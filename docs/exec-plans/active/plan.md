@@ -13,7 +13,7 @@ Status: draft
 | ID | Milestone(s) |
 |---|---|
 | `A-01` (Dependency matrix & barrel encapsulation) | `M-01` (enforced on every milestone `M-02`..`M-12`) |
-| `A-02` (Zero cloud SDKs, native addons, `.sh` scripts) | `M-01` (enforced on every milestone `M-02`..`M-12`) |
+| `A-02` (Zero cloud/K8s SDKs, native addons, `.sh` scripts) | `M-01` (enforced on every milestone `M-02`..`M-12`) |
 | `A-03` (Sessions-only scope, zero legacy Archon domains) | `M-01`, `M-09` |
 | `A-04` (GitHub App `ghu_` OAuth, <=10 allowlist, CLI loopback guard, per-turn principal) | `M-02` (spike), `M-04` |
 | `A-05` (4-role Postgres isolation, safe views, mandatory redaction) | `M-01` (static guard), `M-02` (spike), `M-03` |
@@ -42,9 +42,9 @@ Status: draft
 - **Owns:** `package.json`, `tsconfig.json`, `vitest.config.ts`, `docker-compose.yml`, `scripts/arch-lint.ts`, `tests/arch/`, `.github/workflows/ci.yml`
 - **Covers:** Static enforcement harness for `A-01`, `A-02`, `A-03` and static AST/config guards for `A-05` (no `pg` outside `src/storage/`), `A-06` (no `/var/run/docker.sock` or host `git` on workspace paths), `A-07` (no SDK init omitting `mode: "empty"`), `A-09` (no raw SQL tool in `src/mcp/`), and `A-12` (no raw HTML bypass in `src/web/`).
 - **Work:**
-  - Initialize Node.js 24 TypeScript project (`package.json`, `tsconfig.json`, Vitest) using pure-JS `pg` and pinned `@github/copilot-sdk` with zero Azure packages, native DB addons, or `.sh` scripts.
+  - Initialize Node.js 24 TypeScript project (`package.json`, `tsconfig.json`, Vitest) using pure-JS `pg` and pinned `@github/copilot-sdk` with zero Azure/cloud or Kubernetes/AKS packages (`@azure/*`, `@kubernetes/client-node`), zero K8s manifests, zero native DB addons, and zero `.sh` scripts.
   - Add `docker-compose.yml` running pinned `pgvector/pgvector:pg16` on an isolated `archon-db` Docker network published exclusively to `127.0.0.1`.
-  - Implement `scripts/arch-lint.ts` statically enforcing the exact 10-component dependency matrix & barrel-only imports (`A-01`), forbidden packages/addons/`.sh` files (`A-02`), forbidden legacy Archon domains (`A-03`), and static security AST/config guards (`A-05`, `A-06`, `A-07`, `A-09`, `A-12`). Diagnostics must print rule ID, file/line, and remediation.
+  - Implement `scripts/arch-lint.ts` statically enforcing the exact 10-component dependency matrix & barrel-only imports (`A-01`), forbidden packages/K8s manifests/addons/`.sh` files (`A-02`), forbidden legacy Archon domains (`A-03`), and static security AST/config guards (`A-05`, `A-06`, `A-07`, `A-09`, `A-12`). Diagnostics must print rule ID, file/line, and remediation.
   - Create positive and negative structural fixture tests in `tests/arch/arch-lint.test.ts` proving valid structures pass and every forbidden rule family fails with the expected diagnostic.
   - Wire `npm run lint:arch`, `npm run typecheck`, `npm run test:arch`, and the composite repository gate `npm run gate` plus `.github/workflows/ci.yml`.
 - **Done when:**
@@ -99,11 +99,12 @@ Status: draft
 - **Covers:** `C-04`, `A-06`, `A-08` (generation-fenced Stop, conditional push, GitHub write reconciliation).
 - **Work:**
   - Author hardened non-root Linux `docker/workspace/Dockerfile` (`sudo` purged, `git` installed, minimal toolchain).
-  - Implement per-session container lifecycle (`--cap-drop=ALL`, `no-new-privileges`, CPU/RAM/PID/disk/timeout limits, zero Docker socket, zero host/DB/GitHub creds or `COPILOT_HOME`, default `--network=none` + opt-in internal network with connect-time validated egress proxy blocking RFC1918, metadata, loopback, and Docker gateway).
+  - Define the small internal `WorkspaceRuntime` interface (`start`, `exec`, `stop`, `exportBundle`, `remove`) inside `src/sandbox/` with `DockerWorkspaceRuntime` as the sole v1 implementation (zero Kubernetes/AKS dependencies; optional runtime injection within `sandbox-broker` for testing and a clean future AKS/Kubernetes plug-in seam while keeping barrel-only exports in `src/sandbox/index.ts`).
+  - Implement per-session container lifecycle via `DockerWorkspaceRuntime` enforcing every `A-06` invariant (`--cap-drop=ALL`, `no-new-privileges`, CPU/RAM/PID/disk/timeout limits, zero Docker socket, zero host/DB/GitHub creds or `COPILOT_HOME`, default `--network=none` + opt-in internal network with connect-time validated egress proxy blocking RFC1918, metadata, loopback, and Docker gateway).
   - Implement Docker named-volume standalone Git clone at `/workspace` plus host-owned bare mirror using sanitized Git config and repo-bound credentials.
-  - Implement read-only `--network=none` helper container emitting `git bundle` + complete changed-file manifest (modes, symlinks, binaries, submodules, LFS), independent validation in an isolated broker staging repo (disclosing excluded files), generation-fenced Stop hard-kill/revocation, feature-ref-only conditional remote-ref push, and `prepared -> dispatched -> confirmed | uncertain` GitHub reconciliation.
+  - Implement `WorkspaceRuntime.exportBundle` via a read-only `--network=none` helper container emitting `git bundle` + complete changed-file manifest (modes, symlinks, binaries, submodules, LFS), independent validation in an isolated broker staging repo (disclosing excluded files), generation-fenced Stop hard-kill/revocation (`WorkspaceRuntime.stop` / `remove`), feature-ref-only conditional remote-ref push, and `prepared -> dispatched -> confirmed | uncertain` GitHub reconciliation.
 - **Done when:**
-  - `npx vitest run tests/integration/sandbox/sandbox-broker.test.ts` passes all positive and negative checks for `A-06`, `A-08` (Stop/push reconciliation), and `C-04`.
+  - `npx vitest run tests/integration/sandbox/sandbox-broker.test.ts` passes all positive and negative checks for `A-06`, `A-08` (Stop/push reconciliation), and `C-04`, including `WorkspaceRuntime` lifecycle contract verification (`start`, `exec`, `stop`, `exportBundle`, `remove`) with both `DockerWorkspaceRuntime` and an injected mock/stub runtime enforcing `A-06` policies.
   - `npm run lint:arch` and `npm run gate` pass.
 
 ### `M-06` — Unified Lexical Search, Candidate-Approval Memory & Capability IPC (`C-05`) (Phase 1 Preview)
@@ -184,7 +185,7 @@ Status: draft
 - **Covers:** Final end-to-end verification of `C-01`..`C-10` and `A-01`..`A-12`, Linux v1.1 secret-provider readiness, allowlisted custom workspace images, and optional ACP adapter extension point.
 - **Work:**
   - Implement and test the Linux `0600` keyfile / systemd `LoadCredential` `SecretKeyProvider` adapter alongside the Windows DPAPI + portable key escrow provider.
-  - Add allowlisted custom workspace image configuration in `sandbox-broker` preserving every `A-06` container hardening invariant (`--cap-drop=ALL`, non-root, no `sudo`, no Docker socket, no creds).
+  - Add allowlisted custom workspace image configuration in `sandbox-broker` routed through `WorkspaceRuntime` / `DockerWorkspaceRuntime` preserving every `A-06` container hardening invariant (`--cap-drop=ALL`, non-root, no `sudo`, no Docker socket, no creds) and `A-02` (zero K8s/cloud SDKs in v1).
   - Define and test the optional ACP adapter registration hook in `daemon-app` without widening internal component boundaries.
   - Run the complete end-to-end verification matrix across all invariants (`A-01`..`A-12`) and contracts (`C-01`..`C-10`).
 - **Done when:**
@@ -194,3 +195,4 @@ Status: draft
 ## Progress log
 
 - `2026-12-11` — Initialized the 5 planning artifacts (`AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/plan.md`, `docs/verification.md`) from the signed-off Archon-Lite architecture. Status remains `draft`; architecture is designed, not enforced until `M-01` is implemented and passing.
+- `2026-12-11` — `PLAN UPDATED IN PLACE`: Scoped `C-04` (`sandbox-broker`) container lifecycle behind an internal `WorkspaceRuntime` interface (`start`, `exec`, `stop`, `exportBundle`, `remove`) with `DockerWorkspaceRuntime` as the sole v1 implementation (clean plug-in seam for a future AKS/Kubernetes runtime without adding a new component or widening the 10-component dependency graph). Tightened `A-02`, `A-06`, `C-04`, `M-01`, `M-05`, `M-12`, and `docs/verification.md` to confirm zero Kubernetes/AKS SDKs or manifests in v1 (`@kubernetes/client-node`, `@azure/*`) and verify `WorkspaceRuntime` contract enforcement across `DockerWorkspaceRuntime` and injected mock/stub runtimes. Status remains `draft`; designed, not enforced.
