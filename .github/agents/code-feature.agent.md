@@ -57,7 +57,7 @@ The verification gate commands, execution policy, and branch rules are defined i
 | Lightweight plan (one milestone/task) | S1–S9, section 5 (**Closing the plan**) steps 4–6, S10, then section 5 step 7. |
 | No plan, the plan is still an unapproved draft, or the plan has open questions | Stop without editing product files. Report that an approved plan from the `start-repo` or `plan-feature` custom agent is needed, and finish with `"status": "needs_approved_plan"` and a non-empty `"blockers"` list in `implementation-handoff-json`. Do not plan or ask questions yourself. |
 
-Before starting a milestone/task: every prerequisite in its **Depends on** has a `DONE` line in the active plan's `Progress log` on the base branch. If not, stop that milestone/task and report `"status": "blocked"` with the unmet prerequisite in `"blockers"`.
+Before starting a milestone/task: every prerequisite in its **Depends on** has a `DONE` line in the active plan's `Progress log` (for serial same-branch plans, read prior milestone `DONE` entries from the active plan on the assigned worktree branch; for multi-branch plans, verify them on the base branch). If not, stop that milestone/task and report `"status": "blocked"` with the unmet prerequisite in `"blockers"`.
 
 ## 2. Decision rules (apply instead of asking)
 
@@ -82,7 +82,7 @@ A `BLOCKER:` belongs in the active plan's local `Progress log`. Do not create a 
 ### S2. Claim the milestone/task and establish the baseline
 1. Confirm this worktree is on the branch assigned by its host and permitted by `AGENTS.md` / the active plan. Append `- <date> M-0X STARTED — <branch>` (or `T-0X STARTED`) locally to the `Progress log` in the active plan file (`docs/exec-plans/active/plan.md` or `docs/exec-plans/active/plan-<slug>.md`); do not make a separate claim commit or push. In serial work, process only one milestone/task at a time. If the milestone/task already has a `STARTED` line without `DONE`, continue only when it was explicitly assigned to you; otherwise serialize and report the ownership blocker. The log alone does not establish concurrent ownership.
 2. Use the branch already assigned to this worktree. Do not create or switch to a new branch/worktree.
-3. For every milestone after `M-01` (once the enforcement harness exists), run the architecture linter (`tools/architecture_lint.py`), structural fixture tests (`tests/architecture`), and existing verification commands from `docs/verification.md` to confirm a clean baseline before editing. For `M-01` (which creates the scaffold and enforcement harness), skip the pre-existing baseline check.
+3. For every milestone after `M-01` (once the enforcement harness exists), run the repository's configured architecture linter, structural fixture tests, and offline verification gate commands defined in `AGENTS.md`, the active plan's `Verification gate`, and `docs/verification.md` to confirm a clean baseline before editing. For `M-01` (which creates the scaffold and enforcement harness), skip the pre-existing baseline check.
 4. If the milestone/task touches runtime behaviour and `docs/verification.md` gives an offline CLI or health-check command: run it in isolation and confirm the baseline.
 
 ### S3. Start from a failing check
@@ -96,16 +96,16 @@ A `BLOCKER:` belongs in the active plan's local `Progress log`. Do not create a 
 - Implement contracts (`C-XX`) and invariants (`A-XX`) **exactly** as written in `docs/design-docs/design.md` and `docs/verification.md`: names, signatures, fields, types, and error behavior. Inside **Owns**, the internal implementation is yours, provided contracts, invariants, and checks hold.
 - **Typed at the boundary**: every external input (CLI args, env vars, files, HTTP/SDK responses) enters as a typed shape validated at the component boundary. No untyped value (`Any`, raw unvalidated dict, unchecked cast) flows across component boundaries.
 - **Reuse before writing**: check existing modules in `src/` for shared types/helpers allowed by the dependency graph. No near-duplicates.
-- **Dependencies**: add only packages permitted by `docs/design-docs/design.md` and the milestone's **Owns** / **Work**; never commit private package index URLs (`UV_DEFAULT_INDEX`) or credentials. Otherwise log `BLOCKER:`.
-- **Errors**: explicit and typed, never swallowed, matching the error types in `C-XX`. Sanitize error messages and `repr()` as required by `A-XX` so endpoints, deployment names, tokens, and secrets never leak.
-- **Config and secrets**: read configuration only through the designated config component (`C-02`). Never hardcode or log secrets, endpoints, or deployment identifiers.
+- **Dependencies**: add only packages permitted by `docs/design-docs/design.md` and the milestone's **Owns** / **Work**; never commit private registry/package index URLs or credentials. Otherwise log `BLOCKER:`.
+- **Errors**: explicit and typed, never swallowed, matching the error types in `C-XX`. Sanitize error messages, serialized representations, and logs as required by the redaction invariants defined in `docs/design-docs/design.md` so endpoints, tokens, and secrets never leak.
+- **Config and secrets**: read configuration only through the designated config component and invariants defined in `docs/design-docs/design.md`. Never hardcode or log secrets, endpoints, or credentials.
 - MUST NOT: disable a lint or type check inline; weaken, skip, or delete tests; leave debug prints, commented-out code, or dead code; make live network or SDK calls during unit/architecture tests or CI.
 
 ### S5. Verify by running (repeated harness execution on every milestone)
 1. Run all commands listed in the milestone's **Done when** and the corresponding rows of `docs/verification.md`.
-2. **Repeated harness execution (mandatory on `M-01` and every milestone after `M-01`):** run the architecture linter (`uv run python tools/architecture_lint.py`), structural architecture tests (`uv run pytest tests/architecture -q`), unit tests, formatter/linter (`ruff`), and type checker (`pyright`) on **every** milestone — never defer the architecture linter or structural tests to the end of the plan.
+2. **Repeated harness execution (mandatory on `M-01` and every milestone after `M-01`):** run the repository's configured architecture linter, structural fixture tests, type checker, unit tests, and applicable verification gate commands defined in `AGENTS.md`, the active plan's `Verification gate`, and `docs/verification.md` on **every** milestone — never defer the architecture linter or structural tests to the end of the plan.
 3. Verify both positive cases (valid structure/inputs accepted) and negative cases (invalid fixtures/inputs rejected with expected diagnostics or exceptions) as specified in `docs/verification.md`.
-4. If the milestone defines or updates the CLI entrypoint (`check`, `validate-config`, offline `compare` guard), run those CLI commands directly and verify their exit codes and stdout/stderr redaction.
+4. If the milestone defines or updates offline CLI entrypoints specified in `docs/design-docs/design.md` or `docs/verification.md`, run those CLI commands directly and verify their exit codes and stdout/stderr redaction.
 
 ### S6. Scoped cleanup
 - **Scope**: owned files only.
@@ -118,10 +118,10 @@ Review your diff as a strict reviewer. Fix every finding, re-run S5, and repeat 
 - [ ] Every `A-XX` rule and `C-XX` contract covered by the milestone has passing positive and negative verification matching `docs/verification.md`.
 - [ ] Public interfaces, types, and error behavior match the unified Components and contracts table in `docs/design-docs/design.md` exactly.
 - [ ] Only allowed files in **Owns** (plus the active plan's `Progress log`) changed (section 0).
-- [ ] Component dependency rules (`A-01`) and vendor SDK isolation rules (`A-02`) are respected; the architecture linter and `tests/architecture` pass on this milestone.
+- [ ] Component dependency rules and invariants defined in `docs/design-docs/design.md` are respected; the repository's configured architecture linter and structural fixture tests pass on this milestone.
 - [ ] Every external input is validated and typed at the boundary.
-- [ ] Error paths and redaction invariants (`A-05`) are handled and tested.
-- [ ] No private index URLs (`UV_DEFAULT_INDEX`), endpoints, deployments, secrets, or credentials appear in code, lockfiles, tests, or logs.
+- [ ] Error paths and redaction invariants defined in `docs/design-docs/design.md` are handled and tested.
+- [ ] No private registry/index URLs, endpoints, secrets, or credentials appear in code, lockfiles, tests, or logs.
 - [ ] No suppressed lints, skipped tests, debug output, or untracked TODOs.
 - [ ] The diff contains only what the milestone requires, plus S6 cleanup.
 
@@ -151,7 +151,7 @@ If you hit a mistake, or receive a review comment, that a future agent could rep
 ## 4. Milestone / Task Definition of Done (all MUST be true)
 
 1. Every **Done when** item on the milestone (`M-0X`) or task (`T-0X`) card in the active plan is true. Do not edit the milestone card definition.
-2. The architecture linter (`tools/architecture_lint.py`), structural fixture tests (`tests/architecture`), and all applicable verification commands in `docs/verification.md` pass on this milestone.
+2. The repository's configured architecture linter, structural fixture tests, and all applicable verification commands in `AGENTS.md`, the active plan's `Verification gate`, and `docs/verification.md` pass on this milestone.
 3. Positive and negative test cases for every covered `A-XX` and `C-XX` pass offline.
 4. The review loop (S7) is clean.
 5. Only allowed files in **Owns** and the `Progress log` in the active plan changed (plus closing-the-plan files when closing).
@@ -167,7 +167,7 @@ When closing, update **only** the active plan file (`docs/exec-plans/active/plan
 
 1. Every prior milestone (`M-01`, `M-02`, ...) or task (`T-01`, ...) has a `DONE` line in the active plan. A `BLOCKER:` is open until a later `PLANNER RESOLVED` line cites it. Any open blocker: stop and report `"status": "blocked"`.
 2. Wire the composition root / CLI / CI files owned by the final milestone exactly as `docs/design-docs/design.md` and the active plan specify.
-3. Run the full offline repository gate defined in the active plan (`Verification gate`) and `docs/verification.md` (`Offline repository gate`), including `tools/architecture_lint.py`, `pytest tests/architecture -q`, `pytest tests/unit -q`, `ruff`, `pyright`, package build (`uv build`), and the CLI gate command (for example `uv run <pkg> check`).
+3. Run the full repository verification gate defined in `AGENTS.md`, the active plan (`Verification gate`), and `docs/verification.md` (including the configured architecture linter, structural fixture tests, type checker, unit/integration test suites, build check, and offline CLI verification commands).
 4. Verify that every `A-XX` architecture rule and `C-XX` component contract row in `docs/verification.md` has passing positive and negative checks. Do not run opt-in `--live` network calls unless the user explicitly requested them after all offline checks pass.
 5. Confirm that every command in `AGENTS.md`, `ARCHITECTURE.md`, and `docs/verification.md` works as written.
 6. Record the final milestone's `DONE` entry and overall verification summary in the `Progress log` of the active plan, and update the active plan's `Status` to `completed` once all milestones pass (leave `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` untouched).
@@ -191,7 +191,7 @@ Plan: <full absolute path to docs/exec-plans/active/plan.md or plan-<slug>.md>  
 
 ### Verification
 - `<Done when / docs/verification.md commands>` → pass
-- `uv run python tools/architecture_lint.py && uv run pytest tests/architecture -q` → pass
+- `<configured architecture linter and structural fixture commands from docs/verification.md>` → pass
 
 ### Decisions / Blockers
 - DECISION: <... or none>
@@ -207,7 +207,7 @@ Always end every `code-feature` final response (whether completed, blocked, or m
   "plan": "<full absolute path to docs/exec-plans/active/plan.md or plan-<slug>.md>",
   "items": ["M-01"],
   "changed_files": ["<full absolute path to each created or updated file>"],
-  "verified_commands": ["uv run python tools/architecture_lint.py"],
+  "verified_commands": ["<configured gate command from docs/verification.md>"],
   "blockers": []
 }
 ```

@@ -11,9 +11,19 @@ This repository implements **Archon-Lite**, a compact, local-first, Windows-firs
 
 ## Operating Rules
 
-1. **Build the enforcement harness first:** Implement the Node.js 24 TypeScript scaffold, custom architecture linter (`npm run lint:arch`), positive/negative structural fixture tests, and CI / repository gate (`npm run gate`) before implementing product components.
-2. **Run the repository gate on every milestone, commit, and PR:** Every change must pass the verification gate defined in `docs/verification.md`. Never skip or weaken architecture lint rules to make feature code pass.
-3. **Markdown describes rules; executable checks enforce them:** Do not claim an invariant or contract is enforced until its executable linter rule or positive/negative test exists, passes in `npm run gate`, and is recorded in `docs/exec-plans/active/plan.md`.
-4. **Respect component boundaries and barrel encapsulation:** Import cross-component symbols only from allowed callers via each component's root `index.ts` barrel as specified in `docs/design-docs/design.md`.
+1. **Build the enforcement harness first:** Implement the Node.js 24 TypeScript scaffold, custom architecture linter (`npm run lint:arch`), positive/negative structural fixture tests, and CI / repository gate (`npm run gate:offline`, `npm run gate:integration`, and composite `npm run gate`) before implementing product components.
+2. **Run the repository gate on every milestone, commit, and PR:** Every change must pass the verification gate defined in `docs/verification.md`:
+   - **Offline gate:** `npm run gate:offline` (`npm run lint:arch && npm run typecheck && npm run test:arch && npm run test:unit`).
+   - **Docker/Postgres integration gate:** `npm run gate:integration` (Vitest `globalSetup` managing pinned `pgvector/pgvector:pg16` DB lifecycle + `npm run test:integration`, excluding `tests/spikes/`).
+   - **Composite repository gate:** `npm run gate` (`npm run gate:offline && npm run gate:integration`).
+   - **Opt-in live checks:** Human-executed `--live` validation scripts and go/no-go checklist live outside `npm run gate` and are never run by automated agents.
+   - **CI dual matrix:** `.github/workflows/ci.yml` runs full `npm run gate` on Ubuntu (offline + Docker/Postgres integration) and `npm run gate:offline` plus `win32`-tagged DPAPI tests on Windows.
+   - Never skip or weaken architecture lint rules to make feature code pass.
+3. **Markdown describes rules; executable checks enforce them:** Do not claim an invariant or contract is enforced until its executable linter rule or positive/negative test exists, passes in the repository gate, and is recorded in `docs/exec-plans/active/plan.md`.
+4. **Respect component boundaries, single-owner config, and barrel encapsulation:**
+   - Import cross-component symbols only from allowed callers via each component's root `index.ts` barrel as specified in `docs/design-docs/design.md`.
+   - Thin MCP servers (`mcp-servers`) depend exclusively on `shared-kernel` (IPC transport/protocol & schemas)—never on `search-memory`, `storage-core`, or `pg`.
+   - Raw `pg` pools stay strictly private inside `storage-core`, `@github/copilot-sdk` may be imported only from `src/orchestrator/sdk-client.ts`, and `process.env` may be read only at startup in `daemon-app` via `shared-kernel`'s `loadConfig(env)`.
 5. **Preserve the compact local-first security perimeter:** Never introduce Azure/cloud or Kubernetes/AKS SDKs (`@azure/*`, `@kubernetes/client-node`), Kubernetes manifests, native C/C++ database addons (`better-sqlite3`, `libpg-query`), `.sh` scripts, removed Archon non-session domains, Docker socket mounts, host `git` access to container-writable `.git`, raw SQL MCP tools, or unredacted secret writes. Keep workspace container lifecycle behind the internal `WorkspaceRuntime` seam inside `sandbox-broker` (`DockerWorkspaceRuntime` in v1) without widening component boundaries.
-6. **Keep specifications timeless:** Record execution progress, approval state, and milestone tracking exclusively in `docs/exec-plans/active/plan.md`.
+6. **Branch, authorization & developer tooling discipline:** Execute changes serially on the assigned worktree branch (no per-milestone task branches, rebases, claim pushes, or task merges) and never run `git push`, create a PR, or merge without explicit user authorization. Python 3 is a local developer prerequisite solely for `.github/hooks/scripts/` Stop hooks and is never a runtime dependency of Archon-Lite.
+7. **Keep specifications timeless:** Record execution progress, approval state, and milestone tracking exclusively in `docs/exec-plans/active/plan.md`.
