@@ -33,7 +33,7 @@ Details and executable checks live in `docs/design-docs/design.md` and `docs/ver
 - **Executable enforcement over prose:**
   - Markdown describes rules; executable checks enforce them—never skip or weaken lint rules, and never claim enforcement before `npm run gate` passes and is logged in `docs/exec-plans/active/plan.md`.
 - **Module boundaries & strict isolation:**
-  - Respect the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix, barrel-only `index.ts` imports, single-owner `loadConfig(env)` in `daemon-app`, private `pg` pools in `storage-core`, single-file `@github/copilot-sdk` isolation (`src/orchestrator/sdk-client.ts`) with `mode: "replace"` custom prompts, and `mcp-servers -> shared-kernel` isolation.
+  - Respect the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix, barrel-only `index.ts` imports, single-owner `loadConfig(env)` in `daemon-app`, private `pg` pools in `storage-core`, single-file `@github/copilot-sdk` isolation under `src/` (`src/orchestrator/sdk-client.ts`) with `mode: "replace"` custom prompts, and `mcp-servers -> shared-kernel` isolation.
 - **Zero cloud, K8s, native-addon, or legacy sprawl:**
   - Zero cloud/K8s SDKs (`@azure/*`, `@kubernetes/client-node`), K8s manifests, native DB addons (`better-sqlite3`, `libpg-query`), `.sh` scripts, or legacy non-session Archon domains (`A-02`, `A-03`).
 - **Ubuntu 26 Server security perimeter:**
