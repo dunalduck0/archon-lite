@@ -53,11 +53,11 @@ The verification gate commands, execution policy, and branch rules are defined i
 | "Implement M-0X" or "Implement T-0X" | That one milestone or task (section 3). |
 | "Implement wave N" | Wave N's ready milestones/tasks one at a time, in ascending ID (`M-01`, `M-02`, ... or `T-01`, `T-02`, ...). |
 | "Execute the plan" | Every milestone (`M-01`, `M-02`, ...) or wave in ascending order, following the plan's `Execution policy`; same-branch serial milestones need no per-milestone merge. |
-| Final milestone / integration task | S1–S2, section 5 (**Closing the plan**) steps 1–6, S6–S10, then section 5 step 7. |
-| Lightweight plan (one milestone/task) | S1–S9, section 5 (**Closing the plan**) steps 4–6, S10, then section 5 step 7. |
+| Final milestone / integration task | Run full S1–S9 (including S3–S5 implementation/verification and S7 review loop), run section 5 (**Closing the plan**) checks 1–5, then in S10 write the final milestone's `DONE` line and update `Status: completed` **once** (section 5 step 6) before committing, then follow section 5 step 7. |
+| Lightweight plan (one milestone/task) | Run full S1–S9, run section 5 (**Closing the plan**) checks 3–5, then in S10 write the `DONE` line and update `Status: completed` **once** (section 5 step 6) before committing, then follow section 5 step 7. |
 | No plan, the plan is still an unapproved draft, or the plan has open questions | Stop without editing product files. Report that an approved plan from the `start-repo` or `plan-feature` custom agent is needed, and finish with `"status": "needs_approved_plan"` and a non-empty `"blockers"` list in `implementation-handoff-json`. Do not plan or ask questions yourself. |
 
-Before starting a milestone/task: every prerequisite in its **Depends on** has a `DONE` line in the active plan's `Progress log` (for serial same-branch plans, read prior milestone `DONE` entries from the active plan on the assigned worktree branch; for multi-branch plans, verify them on the base branch). If not, stop that milestone/task and report `"status": "blocked"` with the unmet prerequisite in `"blockers"`.
+Before starting a milestone/task: every prerequisite in its **Depends on** has a `DONE` line in the `Progress log` of the plan file that owns that prerequisite (for example, when a linked `docs/exec-plans/active/plan-<slug>.md` depends on a milestone in `docs/exec-plans/active/plan.md`, verify that prerequisite's `DONE` line in `docs/exec-plans/active/plan.md`; for serial same-branch plans, read prior `DONE` entries from the assigned worktree branch, and for multi-branch plans verify them on the base branch). If not, stop that milestone/task and report `"status": "blocked"` with the unmet prerequisite in `"blockers"`.
 
 ## 2. Decision rules (apply instead of asking)
 
@@ -165,12 +165,12 @@ For the final milestone (`M-0X`) of a `start-repo` / `plan-feature` custom agent
 
 When closing, update **only** the active plan file (`docs/exec-plans/active/plan.md` or the active `docs/exec-plans/active/plan-<slug>.md` referenced by `plan.md`): update its `Status` and `Progress log`. Never edit `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, or `docs/verification.md` — those four files are timeless specifications and never hold execution or enforcement status.
 
-1. Every prior milestone (`M-01`, `M-02`, ...) or task (`T-01`, ...) has a `DONE` line in the active plan. A `BLOCKER:` is open until a later `PLANNER RESOLVED` line cites it. Any open blocker: stop and report `"status": "blocked"`.
-2. Wire the composition root / CLI / CI files owned by the final milestone exactly as `docs/design-docs/design.md` and the active plan specify.
+1. Every prior milestone/task in the active plan (and every cross-plan prerequisite listed in **Depends on**, checked in the plan file that owns it) has a `DONE` line. A `BLOCKER:` in the active plan is open until a later `PLANNER RESOLVED` line cites it. Any open blocker: stop and report `"status": "blocked"`.
+2. Confirm that any composition root / CLI / CI / deployment files owned by the final milestone are wired exactly as `docs/design-docs/design.md` and the active plan specify (implemented and reviewed during S3–S9).
 3. Run the full repository verification gate defined in `AGENTS.md`, the active plan (`Verification gate`), and `docs/verification.md` (including the configured architecture linter, structural fixture tests, type checker, unit/integration test suites, build check, and offline CLI verification commands).
-4. Verify that every `A-XX` architecture rule and `C-XX` component contract row in `docs/verification.md` has passing positive and negative checks. Do not run opt-in `--live` network calls unless the user explicitly requested them after all offline checks pass.
-5. Confirm that every command in `AGENTS.md`, `ARCHITECTURE.md`, and `docs/verification.md` works as written.
-6. Record the final milestone's `DONE` entry and overall verification summary in the `Progress log` of the active plan, and update the active plan's `Status` to `completed` once all milestones pass (leave `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` untouched).
+4. Verify that every `A-XX` architecture rule and `C-XX` component contract row in `docs/verification.md` **belonging to the active plan's phase/scope** has passing positive and negative checks (do not block closing a baseline plan on optional later-phase rows owned by a separate linked plan). Do not run opt-in `--live` network calls unless the user explicitly requested them after all automated checks pass.
+5. Confirm that every command in `AGENTS.md`, `ARCHITECTURE.md`, and `docs/verification.md` applicable to the active plan's phase/scope works as written.
+6. In S10 — only after S3–S9 (including S5 verification and the S7 review loop) and closing checks 1–5 are all clean — record the final milestone's `DONE` entry and overall verification summary **once** in the `Progress log` of the active plan, and update the active plan's `Status` to `completed` (leave `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` untouched), then commit.
 7. Do not push, open a pull request, or merge without explicit user authorization. A pull request is not merge approval. Any merge requires human review and explicit approval of the exact revision, plus authorization, passing required checks, and platform permission.
 
 ## 6. Delivery summary and handoff
