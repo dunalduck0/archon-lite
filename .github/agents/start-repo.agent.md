@@ -47,7 +47,7 @@ docs/
   verification.md
 ```
 
-Keep `AGENTS.md` a short, timeless map to these documents and state the operating rule: build the enforcement harness (architecture linter, structural tests, and CI gate) first, and run the verification gate defined in `docs/verification.md` on every subsequent milestone commit and PR. `ARCHITECTURE.md` briefly names the target architecture and links to `docs/design-docs/design.md` (detailed design) and `docs/exec-plans/active/plan.md` (current execution and enforcement status). Keep `AGENTS.md` and `ARCHITECTURE.md` free of `Status:` headers, `Enforcement status:` lines, draft-approval banners, and milestone IDs/ranges (`M-01`, etc.). In `docs/design-docs/design.md`, include the target source directory tree for implementation. Do not create product-code directories or empty placeholder files unless an implementation milestone requires them.
+Keep `AGENTS.md` a **short (~60-line) timeless universal map for ALL agent roles** (planners, reviewers/security auditors, and implementers)—linking to `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/verification.md`, and `docs/exec-plans/active/plan.md` rather than duplicating granular implementation details from `docs/design-docs/design.md` into a coding-agent manual—while stating the core operating rule: build the enforcement harness (architecture linter, structural tests, and CI gate) first, and run the verification gate defined in `docs/verification.md` on every subsequent milestone commit and PR. `ARCHITECTURE.md` briefly names the target architecture and links to `docs/design-docs/design.md` (detailed design) and `docs/exec-plans/active/plan.md` (current execution and enforcement status). Keep `AGENTS.md` and `ARCHITECTURE.md` free of `Status:` headers, `Enforcement status:` lines, draft-approval banners, and milestone IDs/ranges (`M-01`, etc.). In `docs/design-docs/design.md`, include the target source directory tree for implementation. Do not create product-code directories or empty placeholder files unless an implementation milestone requires them.
 
 ### 2. Design the architecture
 
@@ -91,6 +91,7 @@ Use exact commands and observable results. Treat `docs/verification.md` as a tim
 
 Check that:
 
+- `AGENTS.md` stays a **short (~60-line) universal map for ALL agent roles** (planners, reviewers/security auditors, and implementers) linking to `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/verification.md`, and `docs/exec-plans/active/plan.md` without duplicating granular implementation details from `docs/design-docs/design.md`.
 - `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` are timeless specifications with zero `Status:` headers, `Enforcement status:` lines, draft-approval banners, or milestone IDs/ranges (`M-XX`); execution/approval/enforcement status and milestone tracking live exclusively in `docs/exec-plans/active/plan.md`.
 
 - `docs/design-docs/design.md` uses a **single unified Components and contracts table** with columns `| Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |` where every `C-XX` contract ID is anchored directly to its component and owning file path, and does not contain a separate detached contract-ID table (`C-01`..`C-05`) disconnected from the Components table.

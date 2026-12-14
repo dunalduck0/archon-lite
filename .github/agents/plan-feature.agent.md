@@ -53,7 +53,7 @@ docs/
   verification.md
 ```
 
-Update `AGENTS.md` and `ARCHITECTURE.md` whenever project constraints, environment variables, CLI flags, component names, or dependency order change. Keep `AGENTS.md` a short, timeless map to these documents and ensure it states the operating rule: build the enforcement harness (architecture linter, structural tests, and CI gate) first, and run the verification gate defined in `docs/verification.md` on every subsequent milestone commit and PR. Keep `ARCHITECTURE.md` a concise, timeless entry point naming the exact components and dependency order and linking to `docs/design-docs/design.md` (detailed design) and `docs/exec-plans/active/plan.md` (execution and enforcement status). Remove any `Status:` headers, `Enforcement status:` lines, draft-approval banners, or milestone IDs/ranges from `AGENTS.md` and `ARCHITECTURE.md`.
+Update `AGENTS.md` and `ARCHITECTURE.md` whenever project constraints, high-level operating rules, component names, or dependency order change. Keep `AGENTS.md` a **short (~60-line) timeless universal map for ALL agent roles** (planners, reviewers/security auditors, and implementers)—linking to `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/verification.md`, and `docs/exec-plans/active/plan.md` rather than duplicating granular implementation details from `docs/design-docs/design.md` into a coding-agent manual—while ensuring it states the core operating rule: build the enforcement harness (architecture linter, structural tests, and CI gate) first, and run the verification gate defined in `docs/verification.md` on every subsequent milestone commit and PR. Keep `ARCHITECTURE.md` a concise, timeless entry point naming the exact components and dependency order and linking to `docs/design-docs/design.md` (detailed design) and `docs/exec-plans/active/plan.md` (execution and enforcement status). Remove any `Status:` headers, `Enforcement status:` lines, draft-approval banners, or milestone IDs/ranges from `AGENTS.md` and `ARCHITECTURE.md`.
 
 ### 2. Update the architecture in `docs/design-docs/design.md`
 
@@ -99,6 +99,7 @@ Update the offline repository gate and any opt-in runtime/CLI commands so they m
 
 Before finishing, audit `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/plan.md` (plus any `docs/exec-plans/active/plan-<slug>.md`), and `docs/verification.md` together and verify that:
 
+- `AGENTS.md` stays a **short (~60-line) universal map for ALL agent roles** (planners, reviewers/security auditors, and implementers) linking to `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/verification.md`, and `docs/exec-plans/active/plan.md` without duplicating granular implementation details from `docs/design-docs/design.md`.
 - `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` remain timeless specifications with zero `Status:` headers, `Enforcement status:` lines, draft-approval banners, or milestone IDs/ranges (`M-XX`); execution/approval/enforcement status and milestone tracking live exclusively in `docs/exec-plans/active/plan.md` (and any linked `plan-<slug>.md`).
 
 - Every added, modified, or removed component, contract (`C-XX`), invariant (`A-XX`), CLI flag, environment variable, or data field is synchronized across **all 5 core files** (and any linked `plan-<slug>.md`).
