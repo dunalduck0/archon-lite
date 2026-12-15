@@ -298,6 +298,16 @@ function extractImports(sourceFile: ts.SourceFile): ExtractedImport[] {
         node,
         line: getLineNumber(sourceFile, node),
       });
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      imports.push({
+        specifier: node.argument.literal.text,
+        node,
+        line: getLineNumber(sourceFile, node),
+      });
     } else if (ts.isCallExpression(node)) {
       if (
         node.expression.kind === ts.SyntaxKind.ImportKeyword &&
@@ -785,16 +795,53 @@ interface SystemdDirective {
   line: number;
 }
 
+const SYSTEMD_LIST_KEYS = new Set([
+  'After',
+  'Requires',
+  'BindsTo',
+  'Wants',
+  'ReadWritePaths',
+  'ReadOnlyPaths',
+  'InaccessiblePaths',
+  'RuntimeDirectory',
+  'StateDirectory',
+  'Environment',
+  'EnvironmentFile',
+  'ExecStartPre',
+  'ExecStart',
+  'ExecStartPost',
+  'ExecReload',
+  'ExecStop',
+  'LoadCredential',
+  'LoadCredentialEncrypted',
+  'SetCredential',
+]);
+
 function parseSystemdUnit(content: string): SystemdDirective[] {
   const directives: SystemdDirective[] = [];
   const lines = content.split(/\r?\n/);
   let section = '';
 
   for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i]!.trim();
+    let rawLine = lines[i]!;
+    const startLine = i + 1;
+    let trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) {
       continue;
     }
+
+    // Handle systemd INI line continuations ending with `\`
+    while (trimmed.endsWith('\\') && i + 1 < lines.length) {
+      trimmed = trimmed.slice(0, -1).trimEnd();
+      i++;
+      rawLine = lines[i]!;
+      const nextTrimmed = rawLine.trim();
+      if (nextTrimmed.startsWith('#') || nextTrimmed.startsWith(';')) {
+        continue;
+      }
+      trimmed = `${trimmed} ${nextTrimmed}`.trim();
+    }
+
     const sectionMatch = /^\[([A-Za-z0-9_-]+)\]$/.exec(trimmed);
     if (sectionMatch) {
       section = sectionMatch[1]!;
@@ -806,12 +853,69 @@ function parseSystemdUnit(content: string): SystemdDirective[] {
         section,
         key: trimmed.slice(0, eqIdx).trim(),
         value: trimmed.slice(eqIdx + 1).trim(),
-        line: i + 1,
+        line: startLine,
       });
     }
   }
 
   return directives;
+}
+
+function getEffectiveSystemdScalar(
+  directives: SystemdDirective[],
+  section: string,
+  key: string,
+): SystemdDirective | undefined {
+  let last: SystemdDirective | undefined;
+  for (const d of directives) {
+    if (d.section === section && d.key === key) {
+      last = d;
+    }
+  }
+  return last;
+}
+
+function getEffectiveSystemdList(
+  directives: SystemdDirective[],
+  section: string,
+  key: string,
+): SystemdDirective[] {
+  const effective: SystemdDirective[] = [];
+  for (const d of directives) {
+    if (d.section !== section || d.key !== key) {
+      continue;
+    }
+    if (d.value === '') {
+      effective.length = 0;
+    } else {
+      effective.push(d);
+    }
+  }
+  return effective;
+}
+
+function getAllEffectiveSystemdDirectives(
+  directives: SystemdDirective[],
+): SystemdDirective[] {
+  const seenKeys = new Map<string, { section: string; key: string }>();
+  for (const d of directives) {
+    const id = `${d.section}\0${d.key}`;
+    if (!seenKeys.has(id)) {
+      seenKeys.set(id, { section: d.section, key: d.key });
+    }
+  }
+  const result: SystemdDirective[] = [];
+  for (const { section, key } of seenKeys.values()) {
+    if (SYSTEMD_LIST_KEYS.has(key)) {
+      result.push(...getEffectiveSystemdList(directives, section, key));
+    } else {
+      const scalar = getEffectiveSystemdScalar(directives, section, key);
+      if (scalar) {
+        result.push(scalar);
+      }
+    }
+  }
+  return result;
 }
 
 function checkSystemdUnit(
@@ -821,13 +925,14 @@ function checkSystemdUnit(
 ): void {
   const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
   const directives = parseSystemdUnit(raw);
+  const effectiveDirectives = getAllEffectiveSystemdDirectives(directives);
   const baseName = path.basename(relFile);
   const isRuntimeService = baseName === 'archon-lite.service';
   const isRootless = relFile.includes('/rootless/');
   const isRootful = relFile.includes('/rootful/');
 
-  // 1. Both profiles: forbid MemoryDenyWriteExecute=yes
-  for (const d of directives) {
+  // 1. Both profiles: forbid effective MemoryDenyWriteExecute=yes (last assignment wins per section)
+  for (const d of effectiveDirectives) {
     if (
       d.key === 'MemoryDenyWriteExecute' &&
       /^(yes|true|1|on)$/i.test(d.value)
@@ -836,26 +941,30 @@ function checkSystemdUnit(
         ruleId: 'A-12',
         file: relFile,
         line: d.line,
-        message: 'Forbidden directive `MemoryDenyWriteExecute=yes` breaks Node.js V8 JIT.',
+        message: `Forbidden directive \`MemoryDenyWriteExecute=${d.value}\` under [${d.section}] breaks Node.js V8 JIT.`,
         remediation:
           'Remove `MemoryDenyWriteExecute=yes` from systemd units running Node.js 24 (V8 JIT requires executable heap mappings).',
       });
     }
+  }
 
-    // 2. Both profiles: forbid archon_admin in runtime archon-lite.service
-    if (isRuntimeService && /\barchon_admin\b/.test(d.value)) {
-      violations.push({
-        ruleId: 'A-12',
-        file: relFile,
-        line: d.line,
-        message: `Runtime service "${baseName}" must not load or reference maintenance-only credential "archon_admin" (${d.key}=${d.value}).`,
-        remediation:
-          'Remove `archon_admin` from runtime `archon-lite.service`; load `archon_admin` ONLY in offline maintenance CLI invocations and `archon-lite-backup.service`.',
-      });
+  // 2. Both profiles: forbid effective archon_admin references in runtime archon-lite.service
+  if (isRuntimeService) {
+    for (const d of effectiveDirectives) {
+      if (/\barchon_admin\b/.test(d.value)) {
+        violations.push({
+          ruleId: 'A-12',
+          file: relFile,
+          line: d.line,
+          message: `Runtime service "${baseName}" must not load or reference maintenance-only credential "archon_admin" ([${d.section}] ${d.key}=${d.value}).`,
+          remediation:
+            'Remove `archon_admin` from runtime `archon-lite.service`; load `archon_admin` ONLY in offline maintenance CLI invocations and `archon-lite-backup.service`.',
+        });
+      }
     }
   }
 
-  // 3. Common runtime hardening directives on archon-lite.service
+  // 3. Common runtime hardening directives on archon-lite.service (last assignment wins under [Service])
   if (isRuntimeService) {
     const requiredRuntimeDirectives: Array<[string, string]> = [
       ['UMask', '0077'],
@@ -865,14 +974,16 @@ function checkSystemdUnit(
       ['Restart', 'on-failure'],
     ];
     for (const [key, expected] of requiredRuntimeDirectives) {
-      const found = directives.find((d) => d.key === key && d.value === expected);
-      if (!found) {
+      const effective = getEffectiveSystemdScalar(directives, 'Service', key);
+      if (!effective || effective.value !== expected) {
         violations.push({
           ruleId: 'A-12',
           file: relFile,
-          line: 1,
-          message: `Runtime systemd unit "${baseName}" is missing required hardening directive \`${key}=${expected}\`.`,
-          remediation: `Add \`${key}=${expected}\` under [Service] in ${relFile}.`,
+          line: effective?.line ?? 1,
+          message: effective
+            ? `Runtime systemd unit "${baseName}" has invalid effective [Service] \`${key}=${effective.value}\` (expected \`${key}=${expected}\`).`
+            : `Runtime systemd unit "${baseName}" is missing required hardening directive \`${key}=${expected}\` under [Service].`,
+          remediation: `Set effective \`${key}=${expected}\` under [Service] in ${relFile} without later overrides.`,
         });
       }
     }
@@ -880,141 +991,182 @@ function checkSystemdUnit(
 
   // 4. Rootless profile checks
   if (isRootless) {
-    for (const d of directives) {
-      if (
-        (d.key === 'After' ||
-          d.key === 'Requires' ||
-          d.key === 'BindsTo' ||
-          d.key === 'Wants') &&
-        /(?:^|\s)docker\.service(?:\s|$)/.test(d.value)
-      ) {
-        violations.push({
-          ruleId: 'A-12',
-          file: relFile,
-          line: d.line,
-          message: `Rootless systemd unit must not depend on system \`${d.key}=${d.value}\` (docker.service).`,
-          remediation:
-            'Remove system `After=/Requires=docker.service` from rootless units; use user `docker.service` with `loginctl enable-linger` and an explicit `DOCKER_HOST` startup probe.',
-        });
+    for (const depKey of ['After', 'Requires', 'BindsTo', 'Wants']) {
+      for (const d of getEffectiveSystemdList(directives, 'Unit', depKey)) {
+        if (/(?:^|\s)docker\.service(?:\s|$)/.test(d.value)) {
+          violations.push({
+            ruleId: 'A-12',
+            file: relFile,
+            line: d.line,
+            message: `Rootless systemd unit must not depend on system [Unit] \`${d.key}=${d.value}\` (docker.service).`,
+            remediation:
+              'Remove system `After=/Requires=docker.service` from rootless units; use user `docker.service` with `loginctl enable-linger` and an explicit `DOCKER_HOST` startup probe.',
+          });
+        }
       }
+    }
 
-      if (d.key === 'ReadWritePaths' && /\/run\/user(?:\/|\b)/.test(d.value)) {
+    const effectiveReadWritePaths = getEffectiveSystemdList(
+      directives,
+      'Service',
+      'ReadWritePaths',
+    );
+    for (const d of effectiveReadWritePaths) {
+      if (/\/run\/user(?:\/|\b)/.test(d.value)) {
         violations.push({
           ruleId: 'A-12',
           file: relFile,
           line: d.line,
-          message: `Rootless systemd unit sets overly broad \`ReadWritePaths\` covering \`/run/user/...\` (${d.value}).`,
+          message: `Rootless systemd unit sets overly broad [Service] \`ReadWritePaths\` covering \`/run/user/...\` (${d.value}).`,
           remediation:
             'Restrict `ReadWritePaths` narrowly to Archon-Lite state, SDK homes, and backup staging; never grant write access over Docker’s entire `/run/user/<uid>` directory.',
         });
       }
     }
 
-    const hasReadWritePaths = directives.some(
-      (d) => d.key === 'ReadWritePaths' && d.value.length > 0,
-    );
-    if (!hasReadWritePaths) {
+    if (effectiveReadWritePaths.length === 0) {
       violations.push({
         ruleId: 'A-12',
         file: relFile,
         line: 1,
-        message: 'Rootless systemd unit is missing narrow `ReadWritePaths=`.',
+        message:
+          'Rootless systemd unit is missing effective narrow `ReadWritePaths=` under [Service].',
         remediation:
-          'Declare narrow `ReadWritePaths=` for app state, SDK homes, and backup staging (never `/run/user/...`).',
+          'Declare narrow `ReadWritePaths=` under [Service] for app state, SDK homes, and backup staging (never `/run/user/...`).',
       });
     }
 
-    const hasDockerHostEnv = directives.some(
-      (d) => d.key === 'Environment' && d.value.includes('DOCKER_HOST='),
+    const effectiveEnvs = getEffectiveSystemdList(
+      directives,
+      'Service',
+      'Environment',
     );
-    const hasStartupProbe = directives.some(
-      (d) =>
-        d.key === 'ExecStartPre' ||
-        (d.key === 'ExecStart' && /docker|probe/i.test(d.value)),
+    const hasDockerHostEnv = effectiveEnvs.some((d) =>
+      d.value.includes('DOCKER_HOST='),
     );
+    const effectiveExecStartPre = getEffectiveSystemdList(
+      directives,
+      'Service',
+      'ExecStartPre',
+    );
+    const effectiveExecStart = getEffectiveSystemdList(
+      directives,
+      'Service',
+      'ExecStart',
+    );
+    const hasStartupProbe =
+      effectiveExecStartPre.length > 0 ||
+      effectiveExecStart.some((d) => /docker|probe/i.test(d.value));
     if (!hasDockerHostEnv || !hasStartupProbe) {
       violations.push({
         ruleId: 'A-12',
         file: relFile,
         line: 1,
         message:
-          'Rootless systemd unit must declare `Environment=DOCKER_HOST=...` and an explicit startup reachability probe (`ExecStartPre=`).',
+          'Rootless systemd unit must declare effective [Service] `Environment=DOCKER_HOST=...` and an explicit startup reachability probe (`ExecStartPre=`).',
         remediation:
-          'Set `Environment=DOCKER_HOST=unix:///run/user/%U/docker.sock` and probe Docker socket reachability on startup.',
+          'Set `Environment=DOCKER_HOST=unix:///run/user/%U/docker.sock` and probe Docker socket reachability on startup under [Service].',
       });
     }
   }
 
   // 5. Rootful profile checks
   if (isRootful) {
-    const hasUser = directives.some(
-      (d) => d.key === 'User' && d.value === 'archon-lite',
+    const effectiveUser = getEffectiveSystemdScalar(
+      directives,
+      'Service',
+      'User',
     );
-    if (!hasUser) {
+    if (!effectiveUser || effectiveUser.value !== 'archon-lite') {
       violations.push({
         ruleId: 'A-12',
         file: relFile,
-        line: 1,
-        message: 'Rootful systemd unit is missing `User=archon-lite`.',
+        line: effectiveUser?.line ?? 1,
+        message: effectiveUser
+          ? `Rootful systemd unit has invalid effective [Service] \`User=${effectiveUser.value}\` (expected \`User=archon-lite\`).`
+          : 'Rootful systemd unit is missing `User=archon-lite` under [Service].',
         remediation:
-          'Declare `User=archon-lite` under [Service] so the daemon never runs as host root.',
+          'Declare effective `User=archon-lite` under [Service] so the daemon never runs as host root.',
       });
     }
 
     if (isRuntimeService) {
-      const hasAfterDocker = directives.some(
-        (d) =>
-          d.key === 'After' && /(?:^|\s)docker\.service(?:\s|$)/.test(d.value),
-      );
-      const hasRequiresDocker = directives.some(
-        (d) =>
-          d.key === 'Requires' &&
-          /(?:^|\s)docker\.service(?:\s|$)/.test(d.value),
-      );
+      const hasAfterDocker = getEffectiveSystemdList(
+        directives,
+        'Unit',
+        'After',
+      ).some((d) => /(?:^|\s)docker\.service(?:\s|$)/.test(d.value));
+      const hasRequiresDocker = getEffectiveSystemdList(
+        directives,
+        'Unit',
+        'Requires',
+      ).some((d) => /(?:^|\s)docker\.service(?:\s|$)/.test(d.value));
       if (!hasAfterDocker || !hasRequiresDocker) {
         violations.push({
           ruleId: 'A-12',
           file: relFile,
           line: 1,
           message:
-            'Rootful runtime unit must declare system `After=` and `Requires=` for `docker.service`.',
+            'Rootful runtime unit must declare effective [Unit] `After=` and `Requires=` for `docker.service`.',
           remediation:
             'Add `After=network-online.target docker.service` and `Requires=docker.service` under [Unit] in the rootful profile.',
         });
       }
 
-      const requiredRootfulRuntime: Array<[string, string]> = [
+      for (const [key, expected] of [
         ['RuntimeDirectory', 'archon-lite'],
-        ['RuntimeDirectoryMode', '0700'],
         ['StateDirectory', 'archon-lite'],
-      ];
-      for (const [key, expected] of requiredRootfulRuntime) {
-        const found = directives.find(
-          (d) => d.key === key && d.value === expected,
+      ] as const) {
+        const effectiveList = getEffectiveSystemdList(directives, 'Service', key);
+        const hasExpected = effectiveList.some((d) =>
+          d.value.split(/\s+/).includes(expected),
         );
-        if (!found) {
+        if (!hasExpected) {
           violations.push({
             ruleId: 'A-12',
             file: relFile,
             line: 1,
-            message: `Rootful runtime unit is missing \`${key}=${expected}\`.`,
-            remediation: `Add \`${key}=${expected}\` under [Service] in ${relFile}.`,
+            message: `Rootful runtime unit is missing effective [Service] \`${key}=${expected}\`.`,
+            remediation: `Add \`${key}=${expected}\` under [Service] in ${relFile} without clearing it via \`${key}=\`.`,
           });
         }
       }
+
+      const effectiveRuntimeDirMode = getEffectiveSystemdScalar(
+        directives,
+        'Service',
+        'RuntimeDirectoryMode',
+      );
+      if (
+        !effectiveRuntimeDirMode ||
+        effectiveRuntimeDirMode.value !== '0700'
+      ) {
+        violations.push({
+          ruleId: 'A-12',
+          file: relFile,
+          line: effectiveRuntimeDirMode?.line ?? 1,
+          message: effectiveRuntimeDirMode
+            ? `Rootful runtime unit has invalid effective [Service] \`RuntimeDirectoryMode=${effectiveRuntimeDirMode.value}\` (expected \`0700\`).`
+            : 'Rootful runtime unit is missing effective [Service] `RuntimeDirectoryMode=0700`.',
+          remediation: `Set effective \`RuntimeDirectoryMode=0700\` under [Service] in ${relFile}.`,
+        });
+      }
     }
 
-    const hasReadWritePaths = directives.some(
-      (d) => d.key === 'ReadWritePaths' && d.value.length > 0,
+    const effectiveReadWritePaths = getEffectiveSystemdList(
+      directives,
+      'Service',
+      'ReadWritePaths',
     );
-    if (!hasReadWritePaths) {
+    if (effectiveReadWritePaths.length === 0) {
       violations.push({
         ruleId: 'A-12',
         file: relFile,
         line: 1,
-        message: 'Rootful systemd unit is missing narrow `ReadWritePaths=`.',
+        message:
+          'Rootful systemd unit is missing effective narrow `ReadWritePaths=` under [Service].',
         remediation:
-          'Declare narrow `ReadWritePaths=` for app state and SDK homes under `ProtectSystem=strict`.',
+          'Declare narrow `ReadWritePaths=` under [Service] for app state and SDK homes under `ProtectSystem=strict`.',
       });
     }
   }
@@ -1134,6 +1286,22 @@ function analyzeStorageModule(
         const name = node.typeName.getText(sourceFile);
         const lastSegment = name.split('.').pop() ?? name;
         if (PG_POOL_TYPE_NAMES.has(lastSegment) || pgCtors.has(lastSegment)) {
+          found = true;
+          return;
+        }
+      } else if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteral(node.argument.literal) &&
+        isPgPackage(node.argument.literal.text)
+      ) {
+        if (!node.qualifier) {
+          found = true;
+          return;
+        }
+        const qName = node.qualifier.getText(sourceFile);
+        const lastSegment = qName.split('.').pop() ?? qName;
+        if (PG_POOL_TYPE_NAMES.has(lastSegment)) {
           found = true;
           return;
         }
@@ -1541,6 +1709,22 @@ function checkStorageBarrelExports(
       if (ts.isTypeReferenceNode(node)) {
         const name = node.typeName.getText(sourceFile);
         const lastSegment = name.split('.').pop() ?? name;
+        if (PG_POOL_TYPE_NAMES.has(lastSegment)) {
+          found = true;
+          return;
+        }
+      } else if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteral(node.argument.literal) &&
+        isPgPackage(node.argument.literal.text)
+      ) {
+        if (!node.qualifier) {
+          found = true;
+          return;
+        }
+        const qName = node.qualifier.getText(sourceFile);
+        const lastSegment = qName.split('.').pop() ?? qName;
         if (PG_POOL_TYPE_NAMES.has(lastSegment)) {
           found = true;
           return;

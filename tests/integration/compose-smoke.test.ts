@@ -176,6 +176,123 @@ networks:
       'archon-lite-test-obj3',
     );
     expect(() => validateIsolatedComposeConfig(objectTmpfsConfig)).not.toThrow();
+
+    // Short-syntax host bind mount to PGDATA, anonymous volume, non-PGDATA bind mount, and npipe mount
+    const hostBindPgDataYaml = `
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    volumes:
+      - /srv/archon/postgres:/var/lib/postgresql/data
+networks:
+  archon-test-net:
+    driver: bridge
+`;
+    expect(() =>
+      validateIsolatedComposeConfig(
+        extractComposeIsolationConfig(hostBindPgDataYaml, 'archon-lite-test-bind1'),
+      ),
+    ).toThrow(/non-tmpfs|tmpfs|PostgreSQL data/i);
+
+    const anonVolumeYaml = `
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    volumes:
+      - /var/lib/postgresql/data
+networks:
+  archon-test-net:
+    driver: bridge
+`;
+    expect(() =>
+      validateIsolatedComposeConfig(
+        extractComposeIsolationConfig(anonVolumeYaml, 'archon-lite-test-anon1'),
+      ),
+    ).toThrow(/non-tmpfs|tmpfs|PostgreSQL data/i);
+
+    const arbitraryBindYaml = `
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    volumes:
+      - type: bind
+        source: /tmp/host-dir
+        target: /data
+networks:
+  archon-test-net:
+    driver: bridge
+`;
+    expect(() =>
+      validateIsolatedComposeConfig(
+        extractComposeIsolationConfig(arbitraryBindYaml, 'archon-lite-test-bind2'),
+      ),
+    ).toThrow(/non-tmpfs|tmpfs/i);
+  });
+
+  it('rejects interpolated Compose network, volume, project, or container names and external networks', () => {
+    const interpolatedExternalNetYaml = `
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    networks:
+      - prod_net
+networks:
+  prod_net:
+    name: \${TEST_NETWORK}
+    external: true
+`;
+    expect(() =>
+      validateIsolatedComposeConfig(
+        extractComposeIsolationConfig(interpolatedExternalNetYaml, 'archon-lite-test-interp1'),
+      ),
+    ).toThrow(/interpolation|external/i);
+
+    const interpolatedNetOnlyYaml = `
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+networks:
+  archon-test-net:
+    name: \${TEST_NETWORK}
+`;
+    expect(() =>
+      validateIsolatedComposeConfig(
+        extractComposeIsolationConfig(interpolatedNetOnlyYaml, 'archon-lite-test-interp2'),
+      ),
+    ).toThrow(/interpolation/i);
+
+    const interpolatedVolumeYaml = `
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    volumes:
+      - type: volume
+        source: \${TEST_VOLUME}
+        target: /var/lib/postgresql/data
+networks:
+  archon-test-net:
+    driver: bridge
+`;
+    expect(() =>
+      validateIsolatedComposeConfig(
+        extractComposeIsolationConfig(interpolatedVolumeYaml, 'archon-lite-test-interp3'),
+      ),
+    ).toThrow(/interpolation/i);
+
+    const interpolatedContainerYaml = `
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    container_name: $TEST_CONTAINER
+networks:
+  archon-test-net:
+    driver: bridge
+`;
+    expect(() =>
+      validateIsolatedComposeConfig(
+        extractComposeIsolationConfig(interpolatedContainerYaml, 'archon-lite-test-interp4'),
+      ),
+    ).toThrow(/interpolation/i);
   });
 
   it('fails fast in Linux preflight on non-Linux platforms', () => {

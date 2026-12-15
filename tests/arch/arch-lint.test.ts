@@ -294,6 +294,21 @@ export const run = docker;
     expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /src\/sandbox\/index\.ts|barrel/i);
   });
 
+  it('rejects inline TypeScript import() type nodes bypassing A-01 barrel, A-02, A-05 pg, and A-07 SDK isolation', () => {
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'src/sandbox/internal/docker.ts': 'export interface Internal { ok: true }\n',
+      'src/orchestrator/index.ts': `export type Internal = import('../sandbox/internal/docker.js').Internal;\nexport type Client = import('@github/copilot-sdk').CopilotClient;\n`,
+      'src/search/index.ts': `export type RawPool = import('pg').Pool;\nexport type Az = import('@azure/identity').DefaultAzureCredential;\n`,
+    });
+
+    const violations = lintRepository(dir);
+    expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /src\/sandbox\/index\.ts|barrel/i);
+    expectViolation(violations, 'A-07', 'src/orchestrator/index.ts', /src\/orchestrator\/sdk-client\.ts/);
+    expectViolation(violations, 'A-05', 'src/search/index.ts', /storage-core/i);
+    expectViolation(violations, 'A-02', 'src/search/index.ts', /Azure|cloud/i);
+  });
+
   it('rejects circular import storage-core -> auth-principal', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
@@ -499,17 +514,18 @@ export const internalDb = new Pool();
     });
     expectViolation(lintRepository(wildcardDir), 'A-05', 'src/storage/index.ts', /wildcard|raw.*pg.*pool/i);
 
-    // 3. Unannotated `new Pool()` variable and local named export list
+    // 3. Unannotated `new Pool()` variable (`pool` / `db`) and local named export list
     const unannotatedDir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/storage/index.ts': `import { Pool } from 'pg';
-export const db = new Pool();
+export const pool = new Pool();
 const hidden = new Pool();
 export { hidden };
+export type LeakedPool = import('pg').Pool;
 `,
     });
     const unannotatedViolations = lintRepository(unannotatedDir);
-    expect(unannotatedViolations.filter((v) => v.ruleId === 'A-05').length).toBeGreaterThanOrEqual(2);
+    expect(unannotatedViolations.filter((v) => v.ruleId === 'A-05').length).toBeGreaterThanOrEqual(3);
     expectViolation(unannotatedViolations, 'A-05', 'src/storage/index.ts', /private|raw.*pg.*pool/i);
 
     // 4. `export default` raw Pool / factory
@@ -784,7 +800,7 @@ export async function badPrompts(toolsList: string[]) {
     expectViolation(violations, 'A-07', 'src/orchestrator/sdk-client.ts', /mode:\s*"replace"/i);
   });
 
-  it('fails closed when systemMessage uses shorthand, a variable, or a helper call instead of an inline { mode: "replace", content } literal', () => {
+  it('fails closed when systemMessage uses undefined, shorthand, a variable, a helper call, or spread instead of an inline { mode: "replace", content } literal', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/orchestrator/sdk-client.ts': `import { CopilotClient } from '@github/copilot-sdk';
@@ -792,6 +808,10 @@ function buildMsg() { return { mode: 'append' as const, content: 'hi' }; }
 export async function sneaky(toolsList: string[]) {
   const client = new CopilotClient({ mode: 'empty', useStdio: true });
   const systemMessage = { mode: 'append' as const, content: 'hi' };
+  await client.createSession({
+    tools: { availableTools: toolsList },
+    systemMessage: undefined,
+  });
   await client.createSession({
     tools: { availableTools: toolsList },
     systemMessage,
@@ -809,7 +829,7 @@ export async function sneaky(toolsList: string[]) {
     });
 
     const violations = lintRepository(dir);
-    expect(violations.filter((v) => v.ruleId === 'A-07').length).toBeGreaterThanOrEqual(3);
+    expect(violations.filter((v) => v.ruleId === 'A-07').length).toBeGreaterThanOrEqual(4);
     expectViolation(violations, 'A-07', 'src/orchestrator/sdk-client.ts', /inline|mode:\s*"replace"/i);
   });
 });
@@ -1026,5 +1046,81 @@ Restart=on-failure
       'deploy/systemd/rootful/archon-lite.service',
       /archon_admin|maintenance/i,
     );
+  });
+
+  it('enforces section-specific and override/reset-aware systemd directive checks', () => {
+    // 1. Later-line scalar override (`NoNewPrivileges=yes` then `NoNewPrivileges=no`) and list reset (`ReadWritePaths=`)
+    const overrideDir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'deploy/systemd/rootless/archon-lite.service': `[Unit]
+Description=Overridden Rootless Unit
+After=network-online.target
+
+[Service]
+Environment=DOCKER_HOST=unix:///run/user/%U/docker.sock
+ExecStartPre=/usr/bin/node /opt/archon-lite/dist/app/index.js check-docker
+ExecStart=/usr/bin/node /opt/archon-lite/dist/app/index.js daemon
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/archon-lite
+ReadWritePaths=
+NoNewPrivileges=yes
+NoNewPrivileges=no
+KillMode=control-group
+Restart=on-failure
+`,
+    });
+    const overrideViolations = lintRepository(overrideDir);
+    expectViolation(
+      overrideViolations,
+      'A-12',
+      'deploy/systemd/rootless/archon-lite.service',
+      /NoNewPrivileges=yes/i,
+    );
+    expect(
+      overrideViolations.some((v) => v.message.includes('ReadWritePaths=')),
+    ).toBe(true);
+
+    // 2. Wrong INI section (`NoNewPrivileges=yes` and `User=archon-lite` in [Unit]; `After=/Requires=docker.service` in [Service])
+    const wrongSectionDir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'deploy/systemd/rootful/archon-lite.service': `[Unit]
+Description=Wrong Section Rootful Unit
+User=archon-lite
+NoNewPrivileges=yes
+
+[Service]
+After=network-online.target docker.service
+Requires=docker.service
+RuntimeDirectory=archon-lite
+RuntimeDirectoryMode=0700
+StateDirectory=archon-lite
+ExecStart=/usr/bin/node /opt/archon-lite/dist/app/index.js daemon
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/archon-lite
+KillMode=control-group
+Restart=on-failure
+`,
+    });
+    const wrongSectionViolations = lintRepository(wrongSectionDir);
+    expect(
+      wrongSectionViolations.filter(
+        (v) =>
+          v.ruleId === 'A-12' &&
+          v.file === 'deploy/systemd/rootful/archon-lite.service',
+      ).length,
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      wrongSectionViolations.some((v) => v.message.includes('User=archon-lite')),
+    ).toBe(true);
+    expect(
+      wrongSectionViolations.some((v) =>
+        v.message.includes('NoNewPrivileges=yes'),
+      ),
+    ).toBe(true);
+    expect(
+      wrongSectionViolations.some((v) => v.message.includes('docker.service')),
+    ).toBe(true);
   });
 });

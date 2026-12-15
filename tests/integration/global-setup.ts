@@ -13,9 +13,12 @@ export interface ComposeVolumeMount {
 
 export interface IsolatedComposeConfig {
   projectName: string;
+  composeFileProjectName?: string;
   networkNames: string[];
+  externalNetworks?: string[];
   volumeNames: string[];
   volumeMounts?: ComposeVolumeMount[];
+  containerNames?: string[];
 }
 
 const TEST_PROJECT_PREFIX = 'archon-lite-test-';
@@ -32,6 +35,14 @@ const FORBIDDEN_NETWORK_NAMES = new Set([
 ]);
 const PRODUCTION_VOLUME_PATTERN = /(archon-pgdata|archon-db-data|archon-lite-prod|pgdata)/i;
 const PG_DATA_PATH_PATTERN = /^\/var\/lib\/postgresql(?:\/|$)/;
+const COMPOSE_INTERPOLATION_PATTERN = /\$(?:\{|[A-Za-z_])/;
+
+function hasComposeInterpolation(value: string | undefined): boolean {
+  if (!value) {
+    return false;
+  }
+  return COMPOSE_INTERPOLATION_PATTERN.test(value);
+}
 
 function isPgDataTarget(target: string | undefined): boolean {
   if (!target) {
@@ -44,6 +55,11 @@ export function validateIsolatedComposeConfig(
   config: IsolatedComposeConfig,
 ): void {
   const project = config.projectName.trim();
+  if (hasComposeInterpolation(project)) {
+    throw new Error(
+      `Refusing to start/teardown compose stack: project name "${config.projectName}" uses forbidden variable interpolation.`,
+    );
+  }
   if (
     !project.startsWith(TEST_PROJECT_PREFIX) ||
     FORBIDDEN_PROJECT_NAMES.has(project) ||
@@ -54,8 +70,57 @@ export function validateIsolatedComposeConfig(
     );
   }
 
+  if (config.composeFileProjectName !== undefined) {
+    const fileProject = config.composeFileProjectName.trim();
+    if (hasComposeInterpolation(fileProject)) {
+      throw new Error(
+        `Refusing to start/teardown compose stack: compose top-level name "${config.composeFileProjectName}" uses forbidden variable interpolation.`,
+      );
+    }
+    if (
+      fileProject.length > 0 &&
+      (!fileProject.startsWith(TEST_PROJECT_PREFIX) ||
+        FORBIDDEN_PROJECT_NAMES.has(fileProject) ||
+        fileProject.includes('prod'))
+    ) {
+      throw new Error(
+        `Refusing to start/teardown compose stack: compose top-level name "${config.composeFileProjectName}" collides with production or lacks required "${TEST_PROJECT_PREFIX}" prefix.`,
+      );
+    }
+  }
+
+  for (const containerName of config.containerNames ?? []) {
+    const normalized = containerName.trim();
+    if (hasComposeInterpolation(normalized)) {
+      throw new Error(
+        `Refusing to start/teardown compose stack: container_name "${containerName}" uses forbidden variable interpolation.`,
+      );
+    }
+    if (
+      normalized.length > 0 &&
+      (FORBIDDEN_PROJECT_NAMES.has(normalized) ||
+        normalized.includes('prod') ||
+        !normalized.startsWith(TEST_PROJECT_PREFIX))
+    ) {
+      throw new Error(
+        `Refusing to start/teardown compose stack: static container_name "${containerName}" collides with production or lacks required "${TEST_PROJECT_PREFIX}" prefix.`,
+      );
+    }
+  }
+
+  for (const extNet of config.externalNetworks ?? []) {
+    throw new Error(
+      `Refusing to start/teardown compose stack: external network "${extNet}" is disallowed in docker-compose.test.yml; integration tests must create a dedicated isolated test network.`,
+    );
+  }
+
   for (const network of config.networkNames) {
     const normalized = network.trim();
+    if (hasComposeInterpolation(normalized)) {
+      throw new Error(
+        `Refusing to start/teardown compose stack: network "${network}" uses forbidden variable interpolation.`,
+      );
+    }
     if (
       FORBIDDEN_NETWORK_NAMES.has(normalized) ||
       normalized === 'archon-db' ||
@@ -70,6 +135,11 @@ export function validateIsolatedComposeConfig(
 
   for (const volume of config.volumeNames) {
     const normalized = volume.trim();
+    if (hasComposeInterpolation(normalized)) {
+      throw new Error(
+        `Refusing to start/teardown compose stack: volume "${volume}" uses forbidden variable interpolation.`,
+      );
+    }
     if (
       normalized.length > 0 &&
       (PRODUCTION_VOLUME_PATTERN.test(normalized) || normalized.includes('prod'))
@@ -87,12 +157,18 @@ export function validateIsolatedComposeConfig(
 
   for (const mount of config.volumeMounts ?? []) {
     const mountType = mount.type.trim().toLowerCase();
+    const source = mount.source?.trim() ?? '';
+    const target = mount.target?.trim() ?? '';
+
+    if (hasComposeInterpolation(source) || hasComposeInterpolation(target)) {
+      throw new Error(
+        `Refusing to start/teardown compose stack: volume mount (source "${source}", target "${target}") uses forbidden variable interpolation.`,
+      );
+    }
+
     if (mountType === 'tmpfs') {
       continue;
     }
-
-    const source = mount.source?.trim() ?? '';
-    const target = mount.target?.trim() ?? '';
 
     if (
       source.length > 0 &&
@@ -109,20 +185,20 @@ export function validateIsolatedComposeConfig(
       );
     }
 
-    if (mountType === 'volume') {
-      throw new Error(
-        `Refusing to start/teardown compose stack: compose volume mount (source "${source || '<anonymous>'}", target "${target}") is disallowed in docker-compose.test.yml; integration tests must use tmpfs only.`,
-      );
-    }
+    throw new Error(
+      `Refusing to start/teardown compose stack: non-tmpfs service mount (type "${mountType}", source "${source || '<anonymous>'}", target "${target}") is disallowed in docker-compose.test.yml; integration tests must use tmpfs only.`,
+    );
   }
 }
 
 interface ParsedComposeFile {
+  name?: unknown;
   networks?: Record<string, unknown> | null;
   volumes?: Record<string, unknown> | null;
   services?: Record<
     string,
     {
+      container_name?: unknown;
       volumes?: unknown[];
       networks?: unknown;
     }
@@ -135,19 +211,31 @@ export function extractComposeIsolationConfig(
 ): IsolatedComposeConfig {
   const parsed = YAML.parse(rawYaml) as ParsedComposeFile | null;
   const networkNames = new Set<string>();
+  const externalNetworks = new Set<string>();
   const volumeNames = new Set<string>();
   const volumeMounts: ComposeVolumeMount[] = [];
+  const containerNames = new Set<string>();
+  const composeFileProjectName =
+    typeof parsed?.name === 'string' ? parsed.name : undefined;
 
   if (parsed?.networks && typeof parsed.networks === 'object') {
     for (const [key, value] of Object.entries(parsed.networks)) {
       networkNames.add(key);
-      if (
-        value &&
-        typeof value === 'object' &&
-        'name' in value &&
-        typeof (value as { name?: unknown }).name === 'string'
-      ) {
-        networkNames.add((value as { name: string }).name);
+      if (value && typeof value === 'object') {
+        const netObj = value as { name?: unknown; external?: unknown };
+        if (typeof netObj.name === 'string') {
+          networkNames.add(netObj.name);
+        }
+        if (netObj.external === true) {
+          externalNetworks.add(
+            typeof netObj.name === 'string' ? netObj.name : key,
+          );
+        } else if (netObj.external && typeof netObj.external === 'object') {
+          const extName = (netObj.external as { name?: unknown }).name;
+          const resolvedExt = typeof extName === 'string' ? extName : key;
+          networkNames.add(resolvedExt);
+          externalNetworks.add(resolvedExt);
+        }
       }
     }
   }
@@ -155,19 +243,39 @@ export function extractComposeIsolationConfig(
   if (parsed?.volumes && typeof parsed.volumes === 'object') {
     for (const [key, value] of Object.entries(parsed.volumes)) {
       volumeNames.add(key);
-      if (
-        value &&
-        typeof value === 'object' &&
-        'name' in value &&
-        typeof (value as { name?: unknown }).name === 'string'
-      ) {
-        volumeNames.add((value as { name: string }).name);
+      if (value && typeof value === 'object') {
+        const volObj = value as { name?: unknown; external?: unknown };
+        if (typeof volObj.name === 'string') {
+          volumeNames.add(volObj.name);
+        }
+        if (volObj.external && typeof volObj.external === 'object') {
+          const extName = (volObj.external as { name?: unknown }).name;
+          if (typeof extName === 'string') {
+            volumeNames.add(extName);
+          }
+        }
       }
     }
   }
 
   if (parsed?.services && typeof parsed.services === 'object') {
     for (const svc of Object.values(parsed.services)) {
+      if (typeof svc?.container_name === 'string' && svc.container_name.trim().length > 0) {
+        containerNames.add(svc.container_name.trim());
+      }
+
+      if (Array.isArray(svc?.networks)) {
+        for (const net of svc.networks) {
+          if (typeof net === 'string' && net.trim().length > 0) {
+            networkNames.add(net.trim());
+          }
+        }
+      } else if (svc?.networks && typeof svc.networks === 'object') {
+        for (const netKey of Object.keys(svc.networks as Record<string, unknown>)) {
+          networkNames.add(netKey);
+        }
+      }
+
       if (Array.isArray(svc?.volumes)) {
         for (const vol of svc.volumes) {
           if (typeof vol === 'string') {
@@ -234,9 +342,12 @@ export function extractComposeIsolationConfig(
 
   return {
     projectName,
+    ...(composeFileProjectName !== undefined ? { composeFileProjectName } : {}),
     networkNames: [...networkNames],
+    externalNetworks: [...externalNetworks],
     volumeNames: [...volumeNames],
     volumeMounts,
+    containerNames: [...containerNames],
   };
 }
 
@@ -308,6 +419,19 @@ export default async function setup(): Promise<() => Promise<void>> {
     ARCHON_TEST_PG_PASSWORD: pgPassword,
     ARCHON_TEST_PG_DB: pgDb,
   };
+
+  // Validate resolved `docker compose config` output under the exact spawn environment before starting
+  const resolvedYaml = runDockerCompose(
+    composePath,
+    projectName,
+    ['config'],
+    composeEnv,
+  );
+  const resolvedIsolationConfig = extractComposeIsolationConfig(
+    resolvedYaml,
+    projectName,
+  );
+  validateIsolatedComposeConfig(resolvedIsolationConfig);
 
   try {
     runDockerCompose(
