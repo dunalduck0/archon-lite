@@ -31,7 +31,8 @@ Honor the mode explicitly specified by the caller, or infer it from the target s
 
 1. **Planning / Design Review Mode** — when invoked by `start-repo` or `plan-feature`, or when the review scope consists of planning/architecture artifacts (`AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/*.md`, `docs/verification.md`).
 2. **Code / Implementation Review Mode** — when invoked by `code-feature`, or when reviewing staged changes, a commit range, a branch diff, or a pull request.
-   - **Round 2 Scoped Verification Mode:** When the caller explicitly requests **Round 2** on a Round 1 fix commit range or updated PR diff, focus **strictly** on (a) verifying that accepted Round 1 findings were resolved completely and accurately and (b) checking for new `critical` or `high` regressions introduced by those fixes. Do **not** expand scope into unrelated refactoring, new feature/hardening wishlists, or previously deferred `medium`/`low` items.
+
+**Round 2 Scoped Verification Mode (applies to either mode):** When the caller explicitly requests **Round 2** on updated planning artifacts, a Round 1 fix commit range, or an updated PR diff, focus **strictly** on (a) verifying that accepted Round 1 findings were resolved completely and accurately and (b) checking for new `critical` or `high` regressions introduced by those fixes. Do **not** expand scope into unrelated refactoring, new feature/hardening wishlists, or previously deferred `medium`/`low` items.
 
 When a diff changes both planning documents and implementation code, run **both** checklists over their respective files.
 

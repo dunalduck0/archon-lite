@@ -16,14 +16,12 @@ Core capabilities include async dual-reviewer publication gating, dual local MCP
 ## Custom Agents & Role Guide
 
 - **Planning (`start-repo`, `plan-feature` — `.github/agents/start-repo.agent.md`, `.github/agents/plan-feature.agent.md`):**
-  - Synchronize all 5 planning files together, prune superseded references, and run at least 2 rounds each of `review-code-quality` and `review-code-security` before handoff.
-  - Keep `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` strictly timeless (no status banners or milestone IDs); track status and milestones solely in `docs/exec-plans/active/plan.md`.
-- **Review & security audit (`review-code-quality`, `review-code-security` — `.github/agents/review-code-quality.agent.md`, `.github/agents/review-code-security.agent.md`):**
-  - Strictly read-only dual reviewers supporting planning-artifact audits, full-diff code reviews, and Round 2 fix/regression verification; callers MUST assign them to different model families (and different from the implementer/planner where available) using live spawn-time IDs whenever the runtime exposes a `model` selector, and reviewers never spawn Docker containers or persistent daemons.
-  - Verify plans and diffs against `A-01`..`A-12`, `C-01`..`C-10`, the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix in `docs/design-docs/design.md`, and positive/negative cases in `docs/verification.md`; flag unredacted secrets, host/container or child-process boundary violations, unauthorized credential sharing, or weakened lint/test checks.
+  - Initialize or synchronize all 5 planning files together, keeping the 4 spec files timeless (`AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/verification.md`) and tracking status/milestones only in `docs/exec-plans/active/plan.md`; follow each agent's own definition for review procedures.
+- **Review (`review-code-quality`, `review-code-security` — `.github/agents/review-code-quality.agent.md`, `.github/agents/review-code-security.agent.md`):**
+  - Read-only quality and security reviewers auditing plans and diffs against `A-01`..`A-12`, `C-01`..`C-10`, and `docs/verification.md` (all review rules are owned by their `.agent.md` files).
 - **Implementation (`code-feature` — `.github/agents/code-feature.agent.md`):**
-  - Build the executable enforcement harness (linter, structural fixtures, CI gate) first, before product components, and run the **Linux-only** verification gate (`npm run gate` = `npm run gate:offline && npm run gate:integration`) on every milestone, commit, and PR; stop immediately with `BLOCKER: non-Linux execution environment` on non-Linux hosts.
-  - **PR & auto-merge authorization:** Authorized for one-milestone-per-PR delivery targeting `main` (push, Draft PR, PR-logged review, mark Ready, and conditional squash auto-merge); `.github/agents/code-feature.agent.md` is the single source of truth for all review, PR, and merge procedures.
+  - Build the executable enforcement harness first and run the **Linux-only** `npm run gate` (`npm run gate:offline && npm run gate:integration`) on every milestone (`BLOCKER: non-Linux execution environment` on non-Linux hosts).
+  - **PR & auto-merge authorization:** Enabled for one-milestone-per-PR delivery targeting `main` (all review, PR, and merge procedures are owned solely by `.github/agents/code-feature.agent.md`).
 
 ## Core Universal Invariants
 
