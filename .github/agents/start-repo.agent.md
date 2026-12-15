@@ -5,6 +5,7 @@ tools:
   - read
   - edit
   - search
+  - agent
 target: github-copilot
 hooks:
   Stop:
@@ -98,6 +99,14 @@ Check that:
 - Every node in the Mermaid component diagram uses the **exact component name** from the Components table (no informal prose aliases or external non-component nodes), and every arrow in the diagram matches the `Callers (allowed importers)` column 1-to-1.
 - Every dependency rule (`A-XX`) and `C-XX` contract in `docs/design-docs/design.md` maps to an implementation milestone (`M-0X`) and to positive and negative verification in `docs/verification.md`.
 - The **executable enforcement harness** (project scaffold, custom architecture linter, positive/negative structural fixture tests, and CI / repository gate command) is ordered **first** in `docs/exec-plans/active/plan.md` (`M-01`, before feature/component implementation milestones), **every subsequent milestone's `Done when` runs the architecture linter and repository gate repeatedly** rather than running the linter only once at the end, milestone order is executable, and no proposed check is described as already enforced.
+
+**Independent dual review (mandatory before handoff — at least 2 rounds each):**
+
+- Invoke both `review-code-quality` and `review-code-security` in **planning / design review** mode against all 5 created planning artifacts (`AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/plan.md`, `docs/verification.md`) for **at least 2 rounds each**:
+  - **Round 1:** Run `review-code-quality` and `review-code-security` (in parallel when supported). Fix every `critical` and `high` finding (and any actionable `medium` defect worth addressing) across all 5 planning artifacts, then re-verify cross-artifact parity.
+  - **Round 2 (mandatory second pass):** Run `review-code-quality` and `review-code-security` a second time (in parallel when supported) on the updated artifacts—even if Round 1 had no blocking findings—to verify fixes and catch second-order or newly exposed issues. If Round 2 surfaces any `critical` or `high` findings, fix them and run additional round(s) until neither reviewer returns `BLOCK` or `REQUEST_CHANGES` (or document any unresolved genuine blocker in the handoff).
+- **Optional cross-family model selection:** When the runtime's sub-agent invocation tool supports selecting a model, optionally choose a concrete model ID from a **different model family** (e.g., Claude / GPT / Gemini / Grok) than your own model—and vary across reviewers or rounds when available—using only IDs currently offered at spawn time. Never invent or hardcode a model ID from memory; omit the model override to inherit the default cleanly if cross-family selection is unavailable or uncertain.
+- **When custom review agents cannot be run (no self-review fallback):** If the active client does not expose the `agent` tool at runtime or invoking `review-code-quality` / `review-code-security` fails, **do not fall back to self-review** and do not claim the dual review was completed. Explicitly alert the user under handoff blockers that `review-code-quality` and `review-code-security` could not be run, and let the user manually launch those custom review agents or explicitly decide to drop the review before approving the plan.
 
 Give the user a compact handoff:
 
