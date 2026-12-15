@@ -2,7 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { Client } from 'pg';
 import { describe, expect, it } from 'vitest';
 import { assertLinuxEnvironment } from '../../scripts/check-linux-env.js';
-import { validateIsolatedComposeConfig } from './global-setup.js';
+import {
+  extractComposeIsolationConfig,
+  validateIsolatedComposeConfig,
+} from './global-setup.js';
 
 describe('A-05: Isolated ephemeral PG16 compose smoke & collision guard', () => {
   it('connects to the isolated ephemeral digest-pinned PG16 test stack and executes SELECT 1', async () => {
@@ -114,6 +117,65 @@ describe('A-05: Isolated ephemeral PG16 compose smoke & collision guard', () => 
         volumeNames: ['archon-lite-prod_pgdata'],
       }),
     ).toThrow(/collision|volume|production/i);
+  });
+
+  it('rejects long-form object volume mounts targeting PG data or colliding with production volume sources', () => {
+    const objectVolumeCollisionYaml = `
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    volumes:
+      - type: volume
+        source: archon-pgdata
+        target: /var/lib/postgresql/data
+networks:
+  archon-test-net:
+    driver: bridge
+`;
+    const objectVolumeConfig = extractComposeIsolationConfig(
+      objectVolumeCollisionYaml,
+      'archon-lite-test-obj1',
+    );
+    expect(() => validateIsolatedComposeConfig(objectVolumeConfig)).toThrow(
+      /collision|volume|production|tmpfs/i,
+    );
+
+    const objectBindPgDataYaml = `
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    volumes:
+      - type: bind
+        source: /tmp/ephemeral-db
+        target: /var/lib/postgresql/data
+networks:
+  archon-test-net:
+    driver: bridge
+`;
+    const objectBindConfig = extractComposeIsolationConfig(
+      objectBindPgDataYaml,
+      'archon-lite-test-obj2',
+    );
+    expect(() => validateIsolatedComposeConfig(objectBindConfig)).toThrow(
+      /non-tmpfs|tmpfs|PostgreSQL data/i,
+    );
+
+    const objectTmpfsValidYaml = `
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    volumes:
+      - type: tmpfs
+        target: /var/lib/postgresql/data
+networks:
+  archon-test-net:
+    driver: bridge
+`;
+    const objectTmpfsConfig = extractComposeIsolationConfig(
+      objectTmpfsValidYaml,
+      'archon-lite-test-obj3',
+    );
+    expect(() => validateIsolatedComposeConfig(objectTmpfsConfig)).not.toThrow();
   });
 
   it('fails fast in Linux preflight on non-Linux platforms', () => {

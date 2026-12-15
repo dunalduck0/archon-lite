@@ -316,6 +316,22 @@ export const run = docker;
     expectViolation(violations, 'A-01', 'src/auth/index.ts', /loadConfig/i);
     expectViolation(violations, 'A-01', 'src/sandbox/index.ts', /loadConfig/i);
   });
+
+  it('rejects process.env bracket access, template literals, constant/variable aliasing, and node:process env imports outside src/app/', () => {
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'src/auth/bracket.ts': `export const a = process['env'];\nexport const b = globalThis.process['env'];\nexport const c = process[\`env\`];\n`,
+      'src/sandbox/alias.ts': `const KEY = 'env';\nconst proc = process;\nexport const a = process[KEY];\nexport const b = proc['env'];\nexport const c = proc.env;\n`,
+      'src/search/node-proc.ts': `import { env } from 'node:process';\nexport const x = env.SECRET;\n`,
+      'src/web/reflect.ts': `export const r = Reflect.get(globalThis['process'], 'en' + 'v');\n`,
+    });
+
+    const violations = lintRepository(dir);
+    expect(violations.filter((v) => v.ruleId === 'A-01' && v.file === 'src/auth/bracket.ts').length).toBeGreaterThanOrEqual(3);
+    expect(violations.filter((v) => v.ruleId === 'A-01' && v.file === 'src/sandbox/alias.ts').length).toBeGreaterThanOrEqual(3);
+    expectViolation(violations, 'A-01', 'src/search/node-proc.ts', /loadConfig/i);
+    expectViolation(violations, 'A-01', 'src/web/reflect.ts', /loadConfig/i);
+  });
 });
 
 describe('A-02: Zero cloud/K8s SDKs, native DB addons, K8s manifests, or .sh scripts', () => {
@@ -462,6 +478,50 @@ export function getRawPool(): Pool { return new Pool(); }
     expectViolation(violations, 'A-05', 'src/storage/index.ts', /private|raw.*pg.*pool/i);
   });
 
+  it('rejects src/storage/index.ts leaking raw pg pools via local re-exports, named export lists, unannotated new Pool(), or export default', () => {
+    // 1. Local barrel re-export
+    const reexportDir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'src/storage/pool.ts': `import { Pool } from 'pg';
+export function createPrivatePool() { return new Pool(); }
+`,
+      'src/storage/index.ts': `export { createPrivatePool } from './pool.js';\n`,
+    });
+    expectViolation(lintRepository(reexportDir), 'A-05', 'src/storage/index.ts', /private|raw.*pg.*pool/i);
+
+    // 2. Wildcard re-export from internal pool module
+    const wildcardDir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'src/storage/pool.ts': `import { Pool } from 'pg';
+export const internalDb = new Pool();
+`,
+      'src/storage/index.ts': `export * from './pool.js';\n`,
+    });
+    expectViolation(lintRepository(wildcardDir), 'A-05', 'src/storage/index.ts', /wildcard|raw.*pg.*pool/i);
+
+    // 3. Unannotated `new Pool()` variable and local named export list
+    const unannotatedDir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'src/storage/index.ts': `import { Pool } from 'pg';
+export const db = new Pool();
+const hidden = new Pool();
+export { hidden };
+`,
+    });
+    const unannotatedViolations = lintRepository(unannotatedDir);
+    expect(unannotatedViolations.filter((v) => v.ruleId === 'A-05').length).toBeGreaterThanOrEqual(2);
+    expectViolation(unannotatedViolations, 'A-05', 'src/storage/index.ts', /private|raw.*pg.*pool/i);
+
+    // 4. `export default` raw Pool / factory
+    const defaultExportDir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'src/storage/index.ts': `import { Pool } from 'pg';
+export default new Pool();
+`,
+    });
+    expectViolation(lintRepository(defaultExportDir), 'A-05', 'src/storage/index.ts', /private|raw.*pg.*pool/i);
+  });
+
   it('rejects plaintext DB passwords in compose or Dockerfile', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
@@ -519,6 +579,28 @@ ENV POSTGRES_PASSWORD=hardcoded_pw
     const violations = lintRepository(dir);
     expectViolation(violations, 'A-05', 'docker-compose.test.yml', /@sha256:/);
   });
+
+  it('rejects unallowlisted non-pgvector DB images in Compose files even when digest-pinned', () => {
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'docker-compose.test.yml': `services:
+  postgres:
+    image: postgres:16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    ports:
+      - "127.0.0.1:0:5432"
+`,
+      'deploy/compose.prod.yml': `services:
+  db:
+    image: evil.registry.example/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    ports:
+      - "127.0.0.1:5432:5432"
+`,
+    });
+
+    const violations = lintRepository(dir);
+    expectViolation(violations, 'A-05', 'docker-compose.test.yml', /pgvector\/pgvector:pg16@sha256:/);
+    expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /pgvector\/pgvector:pg16@sha256:/);
+  });
 });
 
 describe('A-06: Hardened container static guards (no Docker socket, no host git on workspace, no forbidden flags/PortBindings)', () => {
@@ -575,6 +657,24 @@ export const hostConfig = {
     const violations = lintRepository(dir);
     expect(violations.filter((v) => v.ruleId === 'A-06').length).toBeGreaterThanOrEqual(5);
     expectViolation(violations, 'A-06', 'src/sandbox/flags.ts', /hardened|PortBindings|privileged/i);
+  });
+
+  it('rejects publish flags (-p, --publish, -P, --publish-all), split host namespace pairs, and --privileged=true in src/sandbox/', () => {
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'src/sandbox/bypass-flags.ts': `export const a = ['run', '-p', '8080:80', 'img'];
+export const b = ['run', '--publish', '8080:80', 'img'];
+export const c = ['run', '--publish=127.0.0.1:8080:80', 'img'];
+export const d = ['run', '-P', 'img'];
+export const e = ['run', '--publish-all', 'img'];
+export const f = ['run', '--network', 'host', '--pid', 'host', '--userns', 'host', 'img'];
+export const g = ['run', '--privileged=true', 'img'];
+`,
+    });
+
+    const violations = lintRepository(dir);
+    expect(violations.filter((v) => v.ruleId === 'A-06').length).toBeGreaterThanOrEqual(9);
+    expectViolation(violations, 'A-06', 'src/sandbox/bypass-flags.ts', /publish|PortBindings|host|hardened/i);
   });
 });
 
@@ -682,6 +782,35 @@ export async function badPrompts(toolsList: string[]) {
     const violations = lintRepository(dir);
     expect(violations.filter((v) => v.ruleId === 'A-07').length).toBeGreaterThanOrEqual(3);
     expectViolation(violations, 'A-07', 'src/orchestrator/sdk-client.ts', /mode:\s*"replace"/i);
+  });
+
+  it('fails closed when systemMessage uses shorthand, a variable, or a helper call instead of an inline { mode: "replace", content } literal', () => {
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'src/orchestrator/sdk-client.ts': `import { CopilotClient } from '@github/copilot-sdk';
+function buildMsg() { return { mode: 'append' as const, content: 'hi' }; }
+export async function sneaky(toolsList: string[]) {
+  const client = new CopilotClient({ mode: 'empty', useStdio: true });
+  const systemMessage = { mode: 'append' as const, content: 'hi' };
+  await client.createSession({
+    tools: { availableTools: toolsList },
+    systemMessage,
+  });
+  await client.createSession({
+    tools: { availableTools: toolsList },
+    systemMessage: buildMsg(),
+  });
+  await client.resumeSession('s1', {
+    tools: { availableTools: toolsList },
+    systemMessage: { mode: 'replace', content: 'x', ...systemMessage },
+  });
+}
+`,
+    });
+
+    const violations = lintRepository(dir);
+    expect(violations.filter((v) => v.ruleId === 'A-07').length).toBeGreaterThanOrEqual(3);
+    expectViolation(violations, 'A-07', 'src/orchestrator/sdk-client.ts', /inline|mode:\s*"replace"/i);
   });
 });
 

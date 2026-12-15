@@ -164,6 +164,7 @@ const ALLOWED_MCP_TOOLS = new Set([
   'edit_memory',
 ]);
 
+const ALLOWED_PG_IMAGE_REPOS = new Set(['pgvector/pgvector']);
 const PG16_DIGEST_REGEX = /^pgvector\/pgvector:pg16@sha256:[a-f0-9]{64}$/;
 const PURE_ENV_VAR_REGEX =
   /^\$\{[A-Za-z_][A-Za-z0-9_]*(?::\?[^}]*)?\}$|^\$[A-Za-z_][A-Za-z0-9_]*$/;
@@ -175,6 +176,8 @@ const FORBIDDEN_CONTAINER_FLAGS = new Set([
   '--network=host',
   '--net=host',
   '--userns=host',
+  '--publish',
+  '--publish-all',
 ]);
 
 const IGNORED_DIRS = new Set(['.git', 'node_modules', 'dist', 'coverage']);
@@ -440,6 +443,106 @@ function checkComposeFile(
     return;
   }
 
+  const isPostgresService = (
+    serviceName: string,
+    serviceVal: YAML.YAMLMap,
+  ): boolean => {
+    if (
+      /(?:^|[-_])(postgres(?:ql)?|pg|pgvector|db|database)(?:$|[-_])/i.test(
+        serviceName,
+      )
+    ) {
+      return true;
+    }
+    const imageNode = serviceVal.get('image', true);
+    if (
+      YAML.isScalar(imageNode) &&
+      typeof imageNode.value === 'string' &&
+      /(?:postgres|pgvector)/i.test(imageNode.value)
+    ) {
+      return true;
+    }
+    const envNode = serviceVal.get('environment', true);
+    if (YAML.isMap(envNode)) {
+      for (const pair of envNode.items) {
+        if (/^POSTGRES_/i.test(String(pair.key))) {
+          return true;
+        }
+      }
+    } else if (YAML.isSeq(envNode)) {
+      for (const item of envNode.items) {
+        if (
+          YAML.isScalar(item) &&
+          /^POSTGRES_/i.test(String(item.value ?? ''))
+        ) {
+          return true;
+        }
+      }
+    }
+    const portsNode = serviceVal.get('ports', true);
+    if (YAML.isSeq(portsNode)) {
+      for (const item of portsNode.items) {
+        if (
+          YAML.isScalar(item) &&
+          /(?:^|:)5432(?:\/|$)/.test(String(item.value ?? '').trim())
+        ) {
+          return true;
+        }
+        if (
+          YAML.isMap(item) &&
+          String(item.get('target') ?? '') === '5432'
+        ) {
+          return true;
+        }
+      }
+    }
+    const exposeNode = serviceVal.get('expose', true);
+    if (YAML.isSeq(exposeNode)) {
+      for (const item of exposeNode.items) {
+        if (
+          YAML.isScalar(item) &&
+          String(item.value ?? '').trim() === '5432'
+        ) {
+          return true;
+        }
+      }
+    }
+    const volumesNode = serviceVal.get('volumes', true);
+    if (YAML.isSeq(volumesNode)) {
+      for (const item of volumesNode.items) {
+        if (
+          YAML.isScalar(item) &&
+          String(item.value ?? '').includes('/var/lib/postgresql')
+        ) {
+          return true;
+        }
+        if (
+          YAML.isMap(item) &&
+          String(item.get('target') ?? '').includes('/var/lib/postgresql')
+        ) {
+          return true;
+        }
+      }
+    }
+    const tmpfsNode = serviceVal.get('tmpfs', true);
+    if (YAML.isSeq(tmpfsNode)) {
+      for (const item of tmpfsNode.items) {
+        if (
+          YAML.isScalar(item) &&
+          String(item.value ?? '').includes('/var/lib/postgresql')
+        ) {
+          return true;
+        }
+      }
+    } else if (
+      YAML.isScalar(tmpfsNode) &&
+      String(tmpfsNode.value ?? '').includes('/var/lib/postgresql')
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   for (const servicePair of servicesNode.items) {
     const serviceName = String(servicePair.key);
     const serviceVal = servicePair.value;
@@ -447,22 +550,47 @@ function checkComposeFile(
       continue;
     }
 
-    // Check image digest pin for pgvector/pgvector
-    const imageNode = serviceVal.get('image', true);
-    if (YAML.isScalar(imageNode) && typeof imageNode.value === 'string') {
-      const imageVal = imageNode.value.trim();
+    // Check explicit repository allowlist + immutable @sha256: digest pin on every Postgres/DB service
+    if (isPostgresService(serviceName, serviceVal)) {
+      const imageNode = serviceVal.get('image', true);
       if (
-        imageVal.includes('pgvector/pgvector') &&
-        !PG16_DIGEST_REGEX.test(imageVal)
+        !YAML.isScalar(imageNode) ||
+        typeof imageNode.value !== 'string' ||
+        imageNode.value.trim().length === 0
       ) {
         violations.push({
           ruleId: 'A-05',
           file: relFile,
-          line: getNodeLine(imageNode),
-          message: `Service "${serviceName}" uses unpinned image "${imageVal}" instead of an immutable @sha256: digest.`,
+          line: getNodeLine(imageNode ?? servicePair.key),
+          message: `Postgres/DB service "${serviceName}" must declare an allowlisted digest-pinned image.`,
           remediation:
-            'Pin PostgreSQL to an immutable image digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>`.',
+            'Use only the allowlisted PostgreSQL image pinned by immutable digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>`.',
         });
+      } else {
+        const imageVal = imageNode.value.trim();
+        if (!PG16_DIGEST_REGEX.test(imageVal)) {
+          const repoMatch = /^([^:@]+)(?:[:@]|$)/.exec(imageVal);
+          const repo = repoMatch?.[1] ?? imageVal;
+          if (!ALLOWED_PG_IMAGE_REPOS.has(repo)) {
+            violations.push({
+              ruleId: 'A-05',
+              file: relFile,
+              line: getNodeLine(imageNode),
+              message: `Postgres/DB service "${serviceName}" uses unallowlisted image repository "${imageVal}".`,
+              remediation:
+                'Use only the allowlisted PostgreSQL image repository pinned by immutable digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>`.',
+            });
+          } else {
+            violations.push({
+              ruleId: 'A-05',
+              file: relFile,
+              line: getNodeLine(imageNode),
+              message: `Service "${serviceName}" uses unpinned image "${imageVal}" instead of an immutable @sha256: digest.`,
+              remediation:
+                'Pin PostgreSQL to an immutable image digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>`.',
+            });
+          }
+        }
       }
     }
 
@@ -919,19 +1047,497 @@ function getEdgeViolationRemediation(sourceDir: string, targetDir: string): stri
   return `Remove disallowed import from \`${sourceDir}\` to \`${targetDir}\`; follow the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix.`;
 }
 
-function checkStorageBarrelExports(
-  sourceFile: ts.SourceFile,
-  relFile: string,
-  violations: ArchViolation[],
-): void {
-  const PG_POOL_TYPE_NAMES = new Set(['Pool', 'PoolClient', 'Client']);
+interface StorageModuleTaintInfo {
+  taintedExports: Set<string>;
+  taintedLocalSymbols: Set<string>;
+  hasAnyTaintedExport: boolean;
+}
 
-  function referencesPgPoolType(typeNode: ts.TypeNode | undefined): boolean {
+const PG_POOL_TYPE_NAMES = new Set(['Pool', 'PoolClient', 'Client']);
+const PG_POOL_FACTORY_NAME_REGEX = /^(get|create|export|raw).*Pool$/i;
+
+function resolveStorageLocalModule(
+  rootDir: string,
+  fromRelFile: string,
+  specifier: string,
+): string | null {
+  if (!specifier.startsWith('.')) {
+    return null;
+  }
+  const baseRel = toPosix(
+    path.normalize(path.join(path.dirname(fromRelFile), specifier)),
+  );
+  const stripped = baseRel.replace(/\.(?:[cm]?js|[cm]?ts|tsx)$/i, '');
+  const candidates = [
+    baseRel,
+    `${stripped}.ts`,
+    `${stripped}.mts`,
+    `${stripped}.tsx`,
+    `${stripped}.js`,
+    `${stripped}.mjs`,
+    `${stripped}/index.ts`,
+    `${stripped}/index.mts`,
+    `${stripped}/index.js`,
+  ];
+  for (const candidate of candidates) {
+    if (!candidate.startsWith('src/storage/')) {
+      continue;
+    }
+    const full = path.join(rootDir, candidate);
+    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function analyzeStorageModule(
+  rootDir: string,
+  relFile: string,
+  cache: Map<string, StorageModuleTaintInfo>,
+  visiting: Set<string>,
+): StorageModuleTaintInfo {
+  const cached = cache.get(relFile);
+  if (cached) {
+    return cached;
+  }
+  if (visiting.has(relFile)) {
+    return {
+      taintedExports: new Set(),
+      taintedLocalSymbols: new Set(),
+      hasAnyTaintedExport: false,
+    };
+  }
+  visiting.add(relFile);
+
+  const content = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
+  const sourceFile = ts.createSourceFile(
+    relFile,
+    content,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+
+  const pgCtors = new Set<string>();
+  const pgNamespaces = new Set<string>();
+  const taintedLocalSymbols = new Set<string>();
+  const taintedModuleNamespaces = new Map<string, StorageModuleTaintInfo>();
+  const taintedExports = new Set<string>();
+
+  const referencesPgPoolType = (typeNode: ts.TypeNode | undefined): boolean => {
     if (!typeNode) {
       return false;
     }
     let found = false;
-    function scan(node: ts.Node): void {
+    const scan = (node: ts.Node): void => {
+      if (ts.isTypeReferenceNode(node)) {
+        const name = node.typeName.getText(sourceFile);
+        const lastSegment = name.split('.').pop() ?? name;
+        if (PG_POOL_TYPE_NAMES.has(lastSegment) || pgCtors.has(lastSegment)) {
+          found = true;
+          return;
+        }
+      }
+      ts.forEachChild(node, scan);
+    };
+    scan(typeNode);
+    return found;
+  };
+
+  // Step 1: Analyze imports from `pg` and local `./` storage modules
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) {
+      continue;
+    }
+    const spec = stmt.moduleSpecifier.text;
+    const clause = stmt.importClause;
+    if (!clause) {
+      continue;
+    }
+
+    if (isPgPackage(spec)) {
+      if (clause.name) {
+        pgNamespaces.add(clause.name.text);
+        taintedLocalSymbols.add(clause.name.text);
+      }
+      const bindings = clause.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) {
+        pgNamespaces.add(bindings.name.text);
+        taintedLocalSymbols.add(bindings.name.text);
+      } else if (bindings && ts.isNamedImports(bindings)) {
+        for (const el of bindings.elements) {
+          const origName = el.propertyName?.text ?? el.name.text;
+          if (PG_POOL_TYPE_NAMES.has(origName)) {
+            pgCtors.add(el.name.text);
+            taintedLocalSymbols.add(el.name.text);
+          }
+        }
+      }
+    } else if (spec.startsWith('.')) {
+      const targetFile = resolveStorageLocalModule(rootDir, relFile, spec);
+      if (!targetFile) {
+        continue;
+      }
+      const depInfo = analyzeStorageModule(rootDir, targetFile, cache, visiting);
+      if (clause.name && depInfo.taintedExports.has('default')) {
+        taintedLocalSymbols.add(clause.name.text);
+      }
+      const bindings = clause.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) {
+        taintedModuleNamespaces.set(bindings.name.text, depInfo);
+      } else if (bindings && ts.isNamedImports(bindings)) {
+        for (const el of bindings.elements) {
+          const origName = el.propertyName?.text ?? el.name.text;
+          if (depInfo.taintedExports.has(origName)) {
+            taintedLocalSymbols.add(el.name.text);
+          }
+        }
+      }
+    }
+  }
+
+  const isTaintedExpr = (
+    expr: ts.Expression,
+    scopeTainted: Set<string>,
+  ): boolean => {
+    let u = unwrapExpression(expr);
+    if (ts.isAwaitExpression(u)) {
+      u = unwrapExpression(u.expression);
+    }
+
+    if (ts.isIdentifier(u)) {
+      return scopeTainted.has(u.text);
+    }
+
+    if (ts.isNewExpression(u)) {
+      const callee = unwrapExpression(u.expression);
+      if (
+        ts.isIdentifier(callee) &&
+        (pgCtors.has(callee.text) || PG_POOL_TYPE_NAMES.has(callee.text))
+      ) {
+        return true;
+      }
+      if (
+        ts.isPropertyAccessExpression(callee) &&
+        ts.isIdentifier(callee.expression) &&
+        pgNamespaces.has(callee.expression.text) &&
+        PG_POOL_TYPE_NAMES.has(callee.name.text)
+      ) {
+        return true;
+      }
+    }
+
+    if (ts.isPropertyAccessExpression(u)) {
+      if (
+        ts.isIdentifier(u.expression) &&
+        pgNamespaces.has(u.expression.text) &&
+        PG_POOL_TYPE_NAMES.has(u.name.text)
+      ) {
+        return true;
+      }
+      if (ts.isIdentifier(u.expression)) {
+        const nsInfo = taintedModuleNamespaces.get(u.expression.text);
+        if (nsInfo?.taintedExports.has(u.name.text)) {
+          return true;
+        }
+      }
+    }
+
+    if (ts.isCallExpression(u)) {
+      const callee = unwrapExpression(u.expression);
+      if (ts.isIdentifier(callee) && scopeTainted.has(callee.text)) {
+        return true;
+      }
+      if (ts.isPropertyAccessExpression(callee)) {
+        if (
+          callee.name.text === 'connect' &&
+          isTaintedExpr(callee.expression, scopeTainted)
+        ) {
+          return true;
+        }
+        if (ts.isIdentifier(callee.expression)) {
+          const nsInfo = taintedModuleNamespaces.get(callee.expression.text);
+          if (nsInfo?.taintedExports.has(callee.name.text)) {
+            return true;
+          }
+        }
+      }
+    }
+
+    if (ts.isArrowFunction(u) || ts.isFunctionExpression(u)) {
+      if (referencesPgPoolType(u.type)) {
+        return true;
+      }
+      return functionBodyReturnsTainted(u.body, scopeTainted);
+    }
+
+    if (ts.isObjectLiteralExpression(u)) {
+      for (const prop of u.properties) {
+        if (
+          ts.isShorthandPropertyAssignment(prop) &&
+          scopeTainted.has(prop.name.text)
+        ) {
+          return true;
+        }
+        if (
+          ts.isPropertyAssignment(prop) &&
+          isTaintedExpr(prop.initializer, scopeTainted)
+        ) {
+          return true;
+        }
+        if (
+          (ts.isMethodDeclaration(prop) || ts.isGetAccessorDeclaration(prop)) &&
+          (referencesPgPoolType(prop.type) ||
+            functionBodyReturnsTainted(prop.body, scopeTainted))
+        ) {
+          return true;
+        }
+        if (
+          ts.isSpreadAssignment(prop) &&
+          isTaintedExpr(prop.expression, scopeTainted)
+        ) {
+          return true;
+        }
+      }
+    }
+
+    if (ts.isArrayLiteralExpression(u)) {
+      return u.elements.some((el) => isTaintedExpr(el, scopeTainted));
+    }
+
+    if (ts.isConditionalExpression(u)) {
+      return (
+        isTaintedExpr(u.whenTrue, scopeTainted) ||
+        isTaintedExpr(u.whenFalse, scopeTainted)
+      );
+    }
+
+    return false;
+  };
+
+  const functionBodyReturnsTainted = (
+    body: ts.ConciseBody | undefined,
+    outerTainted: Set<string>,
+  ): boolean => {
+    if (!body) {
+      return false;
+    }
+    if (!ts.isBlock(body)) {
+      return isTaintedExpr(body, outerTainted);
+    }
+
+    const localTainted = new Set(outerTainted);
+    let returnsTainted = false;
+
+    const scanBlock = (node: ts.Node): void => {
+      if (returnsTainted) {
+        return;
+      }
+      if (
+        node !== body &&
+        (ts.isFunctionDeclaration(node) ||
+          ts.isFunctionExpression(node) ||
+          ts.isArrowFunction(node) ||
+          ts.isMethodDeclaration(node) ||
+          ts.isGetAccessorDeclaration(node) ||
+          ts.isClassDeclaration(node))
+      ) {
+        return;
+      }
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+        if (
+          referencesPgPoolType(node.type) ||
+          (node.initializer && isTaintedExpr(node.initializer, localTainted))
+        ) {
+          localTainted.add(node.name.text);
+        }
+      } else if (ts.isReturnStatement(node) && node.expression) {
+        if (isTaintedExpr(node.expression, localTainted)) {
+          returnsTainted = true;
+          return;
+        }
+      }
+      ts.forEachChild(node, scanBlock);
+    };
+
+    scanBlock(body);
+    return returnsTainted;
+  };
+
+  // Step 2: Fixed-point taint propagation across top-level declarations
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    for (const stmt of sourceFile.statements) {
+      if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+        const fnName = stmt.name.text;
+        if (
+          !taintedLocalSymbols.has(fnName) &&
+          (PG_POOL_FACTORY_NAME_REGEX.test(fnName) ||
+            referencesPgPoolType(stmt.type) ||
+            functionBodyReturnsTainted(stmt.body, taintedLocalSymbols))
+        ) {
+          taintedLocalSymbols.add(fnName);
+          changed = true;
+        }
+      } else if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          if (!ts.isIdentifier(decl.name)) {
+            continue;
+          }
+          const varName = decl.name.text;
+          if (
+            !taintedLocalSymbols.has(varName) &&
+            (PG_POOL_FACTORY_NAME_REGEX.test(varName) ||
+              PG_POOL_TYPE_NAMES.has(varName) ||
+              referencesPgPoolType(decl.type) ||
+              (decl.initializer &&
+                isTaintedExpr(decl.initializer, taintedLocalSymbols)))
+          ) {
+            taintedLocalSymbols.add(varName);
+            changed = true;
+          }
+        }
+      } else if (ts.isTypeAliasDeclaration(stmt)) {
+        if (
+          !taintedLocalSymbols.has(stmt.name.text) &&
+          referencesPgPoolType(stmt.type)
+        ) {
+          taintedLocalSymbols.add(stmt.name.text);
+          changed = true;
+        }
+      }
+    }
+    if (!changed) {
+      break;
+    }
+  }
+
+  // Step 3: Collect exported symbols that are tainted
+  for (const stmt of sourceFile.statements) {
+    if (ts.isExportAssignment(stmt)) {
+      if (isTaintedExpr(stmt.expression, taintedLocalSymbols)) {
+        taintedExports.add('default');
+      }
+      continue;
+    }
+
+    if (ts.isExportDeclaration(stmt)) {
+      if (stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        const spec = stmt.moduleSpecifier.text;
+        if (isPgPackage(spec)) {
+          if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+            for (const el of stmt.exportClause.elements) {
+              taintedExports.add(el.name.text);
+            }
+          } else {
+            taintedExports.add('*');
+          }
+        } else if (spec.startsWith('.')) {
+          const targetFile = resolveStorageLocalModule(rootDir, relFile, spec);
+          if (targetFile) {
+            const depInfo = analyzeStorageModule(
+              rootDir,
+              targetFile,
+              cache,
+              visiting,
+            );
+            if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+              for (const el of stmt.exportClause.elements) {
+                const origName = el.propertyName?.text ?? el.name.text;
+                if (depInfo.taintedExports.has(origName)) {
+                  taintedExports.add(el.name.text);
+                }
+              }
+            } else if (
+              stmt.exportClause &&
+              ts.isNamespaceExport(stmt.exportClause)
+            ) {
+              if (depInfo.hasAnyTaintedExport) {
+                taintedExports.add(stmt.exportClause.name.text);
+              }
+            } else if (!stmt.exportClause) {
+              for (const exp of depInfo.taintedExports) {
+                if (exp !== 'default') {
+                  taintedExports.add(exp);
+                }
+              }
+            }
+          }
+        }
+      } else if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+        for (const el of stmt.exportClause.elements) {
+          const localName = el.propertyName?.text ?? el.name.text;
+          if (taintedLocalSymbols.has(localName)) {
+            taintedExports.add(el.name.text);
+          }
+        }
+      }
+      continue;
+    }
+
+    const modifiers = ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) : undefined;
+    const isExported = Boolean(
+      modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword),
+    );
+    const isDefault = Boolean(
+      modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword),
+    );
+    if (!isExported) {
+      continue;
+    }
+
+    if (ts.isFunctionDeclaration(stmt)) {
+      const fnName = stmt.name?.text;
+      const tainted =
+        (fnName ? taintedLocalSymbols.has(fnName) : false) ||
+        referencesPgPoolType(stmt.type) ||
+        functionBodyReturnsTainted(stmt.body, taintedLocalSymbols);
+      if (tainted) {
+        if (isDefault) {
+          taintedExports.add('default');
+        }
+        if (fnName) {
+          taintedExports.add(fnName);
+        }
+      }
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && taintedLocalSymbols.has(decl.name.text)) {
+          taintedExports.add(decl.name.text);
+        }
+      }
+    } else if (ts.isTypeAliasDeclaration(stmt)) {
+      if (taintedLocalSymbols.has(stmt.name.text)) {
+        taintedExports.add(stmt.name.text);
+      }
+    }
+  }
+
+  visiting.delete(relFile);
+  const info: StorageModuleTaintInfo = {
+    taintedExports,
+    taintedLocalSymbols,
+    hasAnyTaintedExport: taintedExports.size > 0,
+  };
+  cache.set(relFile, info);
+  return info;
+}
+
+function checkStorageBarrelExports(
+  rootDir: string,
+  sourceFile: ts.SourceFile,
+  relFile: string,
+  violations: ArchViolation[],
+): void {
+  const cache = new Map<string, StorageModuleTaintInfo>();
+  const selfInfo = analyzeStorageModule(rootDir, relFile, cache, new Set());
+
+  const referencesPgPoolType = (typeNode: ts.TypeNode | undefined): boolean => {
+    if (!typeNode) {
+      return false;
+    }
+    let found = false;
+    const scan = (node: ts.Node): void => {
       if (ts.isTypeReferenceNode(node)) {
         const name = node.typeName.getText(sourceFile);
         const lastSegment = name.split('.').pop() ?? name;
@@ -941,41 +1547,128 @@ function checkStorageBarrelExports(
         }
       }
       ts.forEachChild(node, scan);
-    }
+    };
     scan(typeNode);
     return found;
-  }
+  };
 
   for (const stmt of sourceFile.statements) {
-    if (
-      ts.isExportDeclaration(stmt) &&
-      stmt.moduleSpecifier &&
-      ts.isStringLiteral(stmt.moduleSpecifier) &&
-      isPgPackage(stmt.moduleSpecifier.text)
-    ) {
-      violations.push({
-        ruleId: 'A-05',
-        file: relFile,
-        line: getLineNumber(sourceFile, stmt),
-        message: 'src/storage/index.ts must not re-export raw `pg` symbols.',
-        remediation:
-          'Keep raw `pg` pools private inside `storage-core` and export only typed domain repositories.',
-      });
+    // 1. `export ... from '...'` and local named export lists `export { a, b }`
+    if (ts.isExportDeclaration(stmt)) {
+      if (stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+        const spec = stmt.moduleSpecifier.text;
+        if (isPgPackage(spec)) {
+          violations.push({
+            ruleId: 'A-05',
+            file: relFile,
+            line: getLineNumber(sourceFile, stmt),
+            message: 'src/storage/index.ts must not re-export raw `pg` symbols.',
+            remediation:
+              'Keep raw `pg` pools private inside `storage-core` and export only typed domain repositories.',
+          });
+          continue;
+        }
+
+        if (spec.startsWith('.')) {
+          const targetFile = resolveStorageLocalModule(rootDir, relFile, spec);
+          const depInfo = targetFile
+            ? analyzeStorageModule(rootDir, targetFile, cache, new Set())
+            : null;
+
+          if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+            for (const el of stmt.exportClause.elements) {
+              const origName = el.propertyName?.text ?? el.name.text;
+              const exportedName = el.name.text;
+              if (
+                depInfo?.taintedExports.has(origName) ||
+                PG_POOL_FACTORY_NAME_REGEX.test(origName) ||
+                PG_POOL_FACTORY_NAME_REGEX.test(exportedName) ||
+                PG_POOL_TYPE_NAMES.has(origName) ||
+                PG_POOL_TYPE_NAMES.has(exportedName)
+              ) {
+                violations.push({
+                  ruleId: 'A-05',
+                  file: relFile,
+                  line: getLineNumber(sourceFile, el),
+                  message: `src/storage/index.ts re-exports raw pg pool/client symbol "${exportedName}" from "${spec}".`,
+                  remediation:
+                    'Keep raw `pg` pools strictly private inside `storage-core`; export only typed domain repositories implementing `*StorePort`.',
+                });
+              }
+            }
+          } else if (depInfo?.hasAnyTaintedExport) {
+            violations.push({
+              ruleId: 'A-05',
+              file: relFile,
+              line: getLineNumber(sourceFile, stmt),
+              message: `src/storage/index.ts wildcard re-export from "${spec}" exposes raw pg pool/client symbol(s) (${[...depInfo.taintedExports].join(', ')}).`,
+              remediation:
+                'Do not wildcard re-export internal modules containing raw `pg` pools from `src/storage/index.ts`; export only typed domain repositories.',
+            });
+          }
+        }
+      } else if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+        for (const el of stmt.exportClause.elements) {
+          const localName = el.propertyName?.text ?? el.name.text;
+          const exportedName = el.name.text;
+          if (
+            selfInfo.taintedLocalSymbols.has(localName) ||
+            PG_POOL_FACTORY_NAME_REGEX.test(localName) ||
+            PG_POOL_FACTORY_NAME_REGEX.test(exportedName) ||
+            PG_POOL_TYPE_NAMES.has(localName) ||
+            PG_POOL_TYPE_NAMES.has(exportedName)
+          ) {
+            violations.push({
+              ruleId: 'A-05',
+              file: relFile,
+              line: getLineNumber(sourceFile, el),
+              message: `src/storage/index.ts exports raw pg pool/client symbol "${exportedName}" via named export list.`,
+              remediation:
+                'Keep raw `pg` pools strictly private inside `storage-core`; export only typed domain repositories implementing `*StorePort`.',
+            });
+          }
+        }
+      }
+      continue;
     }
 
-    const isExported =
-      ts.canHaveModifiers(stmt) &&
-      ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+    // 2. `export default <expr>` / `export = <expr>`
+    if (ts.isExportAssignment(stmt)) {
+      if (selfInfo.taintedExports.has('default')) {
+        violations.push({
+          ruleId: 'A-05',
+          file: relFile,
+          line: getLineNumber(sourceFile, stmt),
+          message:
+            'src/storage/index.ts default-exports a raw pg pool/client value or factory.',
+          remediation:
+            'Keep raw `pg` pools strictly private inside `storage-core`; export only typed domain repositories implementing `*StorePort`.',
+        });
+      }
+      continue;
+    }
+
+    const modifiers = ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) : undefined;
+    const isExported = Boolean(
+      modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword),
+    );
+    const isDefault = Boolean(
+      modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword),
+    );
     if (!isExported) {
       continue;
     }
 
-    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
-      const fnName = stmt.name.text;
-      if (
-        /^(get|create|export|raw).*Pool$/i.test(fnName) ||
-        referencesPgPoolType(stmt.type)
-      ) {
+    if (ts.isFunctionDeclaration(stmt)) {
+      const fnName = stmt.name?.text ?? 'default';
+      const tainted =
+        (stmt.name
+          ? selfInfo.taintedExports.has(stmt.name.text) ||
+            PG_POOL_FACTORY_NAME_REGEX.test(stmt.name.text)
+          : false) ||
+        (isDefault && selfInfo.taintedExports.has('default')) ||
+        referencesPgPoolType(stmt.type);
+      if (tainted) {
         violations.push({
           ruleId: 'A-05',
           file: relFile,
@@ -992,8 +1685,9 @@ function checkStorageBarrelExports(
         }
         const varName = decl.name.text;
         if (
-          /^(get|create|export|raw).*Pool$/i.test(varName) ||
-          varName === 'Pool' ||
+          selfInfo.taintedExports.has(varName) ||
+          PG_POOL_FACTORY_NAME_REGEX.test(varName) ||
+          PG_POOL_TYPE_NAMES.has(varName) ||
           referencesPgPoolType(decl.type)
         ) {
           violations.push({
@@ -1006,6 +1700,42 @@ function checkStorageBarrelExports(
           });
         }
       }
+    } else if (ts.isTypeAliasDeclaration(stmt)) {
+      if (
+        selfInfo.taintedExports.has(stmt.name.text) ||
+        referencesPgPoolType(stmt.type)
+      ) {
+        violations.push({
+          ruleId: 'A-05',
+          file: relFile,
+          line: getLineNumber(sourceFile, stmt),
+          message: `src/storage/index.ts exports raw pg pool/client type alias "${stmt.name.text}".`,
+          remediation:
+            'Keep raw `pg` pool/client types strictly private inside `storage-core`; export typed domain repository interfaces only.',
+        });
+      }
+    } else if (ts.isClassDeclaration(stmt)) {
+      const exposesPoolMember = stmt.members.some((member) => {
+        if (
+          (ts.isPropertyDeclaration(member) ||
+            ts.isMethodDeclaration(member) ||
+            ts.isGetAccessorDeclaration(member)) &&
+          referencesPgPoolType(member.type)
+        ) {
+          return true;
+        }
+        return false;
+      });
+      if (exposesPoolMember) {
+        violations.push({
+          ruleId: 'A-05',
+          file: relFile,
+          line: getLineNumber(sourceFile, stmt),
+          message: `src/storage/index.ts exports class "${stmt.name?.text ?? 'default'}" exposing raw pg pool/client member.`,
+          remediation:
+            'Keep raw `pg` pools strictly private inside `storage-core`; export typed domain repositories implementing `*StorePort`.',
+        });
+      }
     }
   }
 }
@@ -1015,10 +1745,40 @@ function checkSandboxFile(
   relFile: string,
   violations: ArchViolation[],
 ): void {
+  const NON_DOCKER_COMMANDS = new Set([
+    'mkdir',
+    'cp',
+    'mv',
+    'rm',
+    'tar',
+    'git',
+    'grep',
+    'rg',
+    'sed',
+    'awk',
+    'ls',
+    'chmod',
+    'chown',
+  ]);
+  const PORT_SPEC_REGEX =
+    /^(?:\d{1,3}(?:\.\d{1,3}){3}:)?\d+(?:-\d+)?(?::\d+(?:-\d+)?)?(?:\/(?:tcp|udp|sctp))?$/;
+
+  const getStaticToken = (expr: ts.Expression | undefined): string | null => {
+    if (!expr) {
+      return null;
+    }
+    const u = unwrapExpression(expr);
+    if (ts.isStringLiteral(u) || ts.isNoSubstitutionTemplateLiteral(u)) {
+      return u.text.trim();
+    }
+    return null;
+  };
+
   function visit(node: ts.Node): void {
     // 1. Docker socket bind-mount & forbidden container flags in string literals
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       const val = node.text;
+      const trimmed = val.trim();
       if (
         val.includes('/var/run/docker.sock') ||
         /(^|:)[^:\s]*docker\.sock(:|$)/.test(val)
@@ -1033,18 +1793,119 @@ function checkSandboxFile(
         });
       }
 
+      if (!isInsideForbiddenConstantOrError(node)) {
+        const isForbiddenSingleToken =
+          FORBIDDEN_CONTAINER_FLAGS.has(trimmed) ||
+          /^--privileged=/i.test(trimmed) ||
+          /^--publish=/i.test(trimmed) ||
+          /^--publish-all=/i.test(trimmed) ||
+          /^-p\d+(?:[:/-]|$)/.test(trimmed);
+
+        if (isForbiddenSingleToken) {
+          violations.push({
+            ruleId: 'A-06',
+            file: relFile,
+            line: getLineNumber(sourceFile, node),
+            message: `Forbidden insecure container flag "${val}" in sandbox-broker.`,
+            remediation:
+              'Use hardened non-root container flags (`--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--network=none`, zero `ports`/`PortBindings`).',
+          });
+        } else if (
+          /\bdocker\s+(?:container\s+)?(?:run|create)\b/.test(trimmed) &&
+          /(?:^|\s)(?:--privileged(?:=\S+)?|--(?:pid|net|network|userns)(?:=|\s+)host|--publish(?:=\S+)?|--publish-all(?:=\S+)?|-p(?:\s|\d)|-P(?:\s|$))/.test(
+            trimmed,
+          )
+        ) {
+          violations.push({
+            ruleId: 'A-06',
+            file: relFile,
+            line: getLineNumber(sourceFile, node),
+            message: `Forbidden insecure Docker run/create flag inside command string "${val}" in sandbox-broker.`,
+            remediation:
+              'Use hardened non-root container flags (`--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--network=none`, zero `ports`/`PortBindings`).',
+          });
+        }
+      }
+    }
+
+    // 1b. Template literals constructing forbidden flags (`--privileged=${...}`, `--publish=${...}`)
+    if (ts.isTemplateExpression(node) && !isInsideForbiddenConstantOrError(node)) {
+      const head = node.head.text.trim();
       if (
-        FORBIDDEN_CONTAINER_FLAGS.has(val) &&
-        !isInsideForbiddenConstantOrError(node)
+        /^--privileged=/i.test(head) ||
+        /^--publish=/i.test(head) ||
+        /^--publish-all=/i.test(head) ||
+        /^-p(?:\d+:|$)/.test(head)
       ) {
         violations.push({
           ruleId: 'A-06',
           file: relFile,
           line: getLineNumber(sourceFile, node),
-          message: `Forbidden insecure container flag "${val}" in sandbox-broker.`,
+          message: `Forbidden insecure container flag template "${head}..." in sandbox-broker.`,
           remediation:
-            'Use hardened non-root container flags (`--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--network=none`, zero `PortBindings`).',
+            'Use hardened non-root container flags (`--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--network=none`, zero `ports`/`PortBindings`).',
         });
+      }
+    }
+
+    // 1c. Token-by-token scan on CLI argument arrays for split host namespace pairs and `-p` / `-P` publish flags
+    if (
+      ts.isArrayLiteralExpression(node) &&
+      !isInsideForbiddenConstantOrError(node)
+    ) {
+      const firstToken = getStaticToken(node.elements[0]);
+      const isNonDockerCmd =
+        firstToken !== null && NON_DOCKER_COMMANDS.has(firstToken);
+
+      for (let i = 0; i < node.elements.length; i++) {
+        const el = node.elements[i]!;
+        const tok = getStaticToken(el);
+        if (tok === null) {
+          continue;
+        }
+        const nextTok =
+          i + 1 < node.elements.length
+            ? getStaticToken(node.elements[i + 1])
+            : null;
+
+        if (
+          (tok === '--network' ||
+            tok === '--net' ||
+            tok === '--pid' ||
+            tok === '--userns') &&
+          nextTok === 'host'
+        ) {
+          violations.push({
+            ruleId: 'A-06',
+            file: relFile,
+            line: getLineNumber(sourceFile, el),
+            message: `Forbidden split host namespace flag pair "${tok} host" in sandbox-broker.`,
+            remediation:
+              'Do not share host PID, network, or user namespaces with workspace containers; default to `--network=none`.',
+          });
+        } else if (
+          tok === '-p' &&
+          (!isNonDockerCmd || (nextTok !== null && PORT_SPEC_REGEX.test(nextTok)))
+        ) {
+          violations.push({
+            ruleId: 'A-06',
+            file: relFile,
+            line: getLineNumber(sourceFile, el),
+            message: 'Forbidden container port-publish flag "-p" in sandbox-broker.',
+            remediation:
+              'Workspace containers must publish zero ports (`-p`/`--publish`/`-P`/`--publish-all`/`PortBindings`).',
+          });
+        } else if (tok === '-P' && !isNonDockerCmd) {
+          violations.push({
+            ruleId: 'A-06',
+            file: relFile,
+            line: getLineNumber(sourceFile, el),
+            message:
+              'Forbidden container publish-all flag "-P" in sandbox-broker.',
+            remediation:
+              'Workspace containers must publish zero ports (`-p`/`--publish`/`-P`/`--publish-all`/`PortBindings`).',
+          });
+        }
       }
     }
 
@@ -1183,7 +2044,7 @@ function checkSdkClientFile(
       });
     }
 
-    // Check systemMessage: { mode: "replace", content }
+    // Check systemMessage: { mode: "replace", content } (fail-closed inline object literal)
     const sysMsgProp = findObjectProperty(optionsNode, 'systemMessage');
     if (!sysMsgProp) {
       violations.push({
@@ -1198,42 +2059,67 @@ function checkSdkClientFile(
     }
 
     if (
-      ts.isPropertyAssignment(sysMsgProp) &&
-      ts.isObjectLiteralExpression(sysMsgProp.initializer)
+      !ts.isPropertyAssignment(sysMsgProp) ||
+      !ts.isObjectLiteralExpression(sysMsgProp.initializer)
     ) {
-      const modeProp = findObjectProperty(sysMsgProp.initializer, 'mode');
-      const contentProp = findObjectProperty(sysMsgProp.initializer, 'content');
+      violations.push({
+        ruleId: 'A-07',
+        file: relFile,
+        line: getLineNumber(sourceFile, sysMsgProp),
+        message: `SDK \`${methodName}()\` \`systemMessage\` must be an inline object literal \`{ mode: "replace", content }\` so \`mode: "replace"\` can be statically verified.`,
+        remediation:
+          'Pass an inline literal `systemMessage: { mode: "replace", content }` backed by versioned prompts in `src/orchestrator/prompts.ts` (do not use shorthand `{ systemMessage }`, variables, or helper calls).',
+      });
+      return;
+    }
 
-      let modeValue: string | null = null;
-      if (
-        modeProp &&
-        ts.isPropertyAssignment(modeProp) &&
-        ts.isStringLiteral(modeProp.initializer)
-      ) {
-        modeValue = modeProp.initializer.text;
-      }
+    const hasSpread = sysMsgProp.initializer.properties.some((prop) =>
+      ts.isSpreadAssignment(prop),
+    );
+    if (hasSpread) {
+      violations.push({
+        ruleId: 'A-07',
+        file: relFile,
+        line: getLineNumber(sourceFile, sysMsgProp),
+        message: `SDK \`${methodName}()\` \`systemMessage\` must not use object spread; \`mode: "replace"\` must be statically verifiable.`,
+        remediation:
+          'Pass an explicit inline literal `systemMessage: { mode: "replace", content }` without object spread.',
+      });
+    }
 
-      if (modeValue !== 'replace') {
-        violations.push({
-          ruleId: 'A-07',
-          file: relFile,
-          line: getLineNumber(sourceFile, modeProp ?? sysMsgProp),
-          message: `SDK \`${methodName}()\` call passes invalid \`systemMessage.mode\` (${modeValue ?? 'missing'}); only \`mode: "replace"\` is permitted.`,
-          remediation:
-            'Set `systemMessage: { mode: "replace", content }` (never `mode: "append"` or omitted `systemMessage`).',
-        });
-      }
+    const modeProp = findObjectProperty(sysMsgProp.initializer, 'mode');
+    const contentProp = findObjectProperty(sysMsgProp.initializer, 'content');
 
-      if (!contentProp) {
-        violations.push({
-          ruleId: 'A-07',
-          file: relFile,
-          line: getLineNumber(sourceFile, sysMsgProp),
-          message: `SDK \`${methodName}()\` \`systemMessage\` is missing \`content\`.`,
-          remediation:
-            'Provide custom versioned prompt `content` in `systemMessage: { mode: "replace", content }`.',
-        });
-      }
+    let modeValue: string | null = null;
+    if (
+      modeProp &&
+      ts.isPropertyAssignment(modeProp) &&
+      (ts.isStringLiteral(modeProp.initializer) ||
+        ts.isNoSubstitutionTemplateLiteral(modeProp.initializer))
+    ) {
+      modeValue = modeProp.initializer.text;
+    }
+
+    if (modeValue !== 'replace') {
+      violations.push({
+        ruleId: 'A-07',
+        file: relFile,
+        line: getLineNumber(sourceFile, modeProp ?? sysMsgProp),
+        message: `SDK \`${methodName}()\` call passes invalid \`systemMessage.mode\` (${modeValue ?? 'missing'}); only \`mode: "replace"\` is permitted.`,
+        remediation:
+          'Set `systemMessage: { mode: "replace", content }` (never `mode: "append"` or omitted `systemMessage`).',
+      });
+    }
+
+    if (!contentProp) {
+      violations.push({
+        ruleId: 'A-07',
+        file: relFile,
+        line: getLineNumber(sourceFile, sysMsgProp),
+        message: `SDK \`${methodName}()\` \`systemMessage\` is missing \`content\`.`,
+        remediation:
+          'Provide custom versioned prompt `content` in `systemMessage: { mode: "replace", content }`.',
+      });
     }
   }
 
@@ -1487,6 +2373,339 @@ function checkWebFile(
   visit(sourceFile);
 }
 
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (true) {
+    if (ts.isParenthesizedExpression(current)) {
+      current = current.expression;
+    } else if (
+      ts.isAsExpression(current) ||
+      ts.isTypeAssertionExpression(current) ||
+      ts.isSatisfiesExpression(current) ||
+      ts.isNonNullExpression(current)
+    ) {
+      current = current.expression;
+    } else {
+      return current;
+    }
+  }
+}
+
+function checkProcessEnvAccess(
+  sourceFile: ts.SourceFile,
+  relFile: string,
+  violations: ArchViolation[],
+): void {
+  const stringConsts = new Map<string, string>();
+  const globalAliases = new Set<string>(['globalThis', 'global']);
+  const processAliases = new Set<string>(['process']);
+
+  const evalStaticString = (expr: ts.Expression): string | null => {
+    const unwrapped = unwrapExpression(expr);
+    if (
+      ts.isStringLiteral(unwrapped) ||
+      ts.isNoSubstitutionTemplateLiteral(unwrapped)
+    ) {
+      return unwrapped.text;
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      return stringConsts.get(unwrapped.text) ?? null;
+    }
+    if (
+      ts.isBinaryExpression(unwrapped) &&
+      unwrapped.operatorToken.kind === ts.SyntaxKind.PlusToken
+    ) {
+      const left = evalStaticString(unwrapped.left);
+      const right = evalStaticString(unwrapped.right);
+      if (left !== null && right !== null) {
+        return left + right;
+      }
+      return null;
+    }
+    if (ts.isTemplateExpression(unwrapped)) {
+      let combined = unwrapped.head.text;
+      for (const span of unwrapped.templateSpans) {
+        const part = evalStaticString(span.expression);
+        if (part === null) {
+          return null;
+        }
+        combined += part + span.literal.text;
+      }
+      return combined;
+    }
+    return null;
+  };
+
+  const isGlobalExpr = (expr: ts.Expression): boolean => {
+    const unwrapped = unwrapExpression(expr);
+    return ts.isIdentifier(unwrapped) && globalAliases.has(unwrapped.text);
+  };
+
+  const isProcessExpr = (expr: ts.Expression): boolean => {
+    const unwrapped = unwrapExpression(expr);
+    if (ts.isIdentifier(unwrapped) && processAliases.has(unwrapped.text)) {
+      return true;
+    }
+    if (
+      ts.isPropertyAccessExpression(unwrapped) &&
+      isGlobalExpr(unwrapped.expression) &&
+      unwrapped.name.text === 'process'
+    ) {
+      return true;
+    }
+    if (
+      ts.isElementAccessExpression(unwrapped) &&
+      isGlobalExpr(unwrapped.expression) &&
+      evalStaticString(unwrapped.argumentExpression) === 'process'
+    ) {
+      return true;
+    }
+    if (
+      ts.isCallExpression(unwrapped) &&
+      ts.isIdentifier(unwrapped.expression) &&
+      unwrapped.expression.text === 'require' &&
+      unwrapped.arguments.length >= 1
+    ) {
+      const reqSpec = evalStaticString(unwrapped.arguments[0]!);
+      if (reqSpec === 'process' || reqSpec === 'node:process') {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Pass 1: inspect `import ... from 'node:process' | 'process'`
+  for (const stmt of sourceFile.statements) {
+    if (
+      ts.isImportDeclaration(stmt) &&
+      ts.isStringLiteral(stmt.moduleSpecifier) &&
+      (stmt.moduleSpecifier.text === 'process' ||
+        stmt.moduleSpecifier.text === 'node:process') &&
+      stmt.importClause
+    ) {
+      if (stmt.importClause.name) {
+        processAliases.add(stmt.importClause.name.text);
+      }
+      const bindings = stmt.importClause.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) {
+        processAliases.add(bindings.name.text);
+      } else if (bindings && ts.isNamedImports(bindings)) {
+        for (const el of bindings.elements) {
+          const importedName = el.propertyName?.text ?? el.name.text;
+          if (importedName === 'env') {
+            violations.push({
+              ruleId: 'A-01',
+              file: relFile,
+              line: getLineNumber(sourceFile, el),
+              message:
+                'Direct `env` import from `node:process` outside `daemon-app` (`src/app/`).',
+              remediation:
+                'Read `process.env` only in `src/app/` via `loadConfig(process.env)` and inject typed config slices.',
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Pass 2: resolve local string constants and global/process variable aliases (fixed point)
+  const varDecls: ts.VariableDeclaration[] = [];
+  const collectVarDecls = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node)) {
+      varDecls.push(node);
+    }
+    ts.forEachChild(node, collectVarDecls);
+  };
+  collectVarDecls(sourceFile);
+
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    for (const decl of varDecls) {
+      if (!decl.initializer) {
+        continue;
+      }
+      if (ts.isIdentifier(decl.name)) {
+        const varName = decl.name.text;
+        const staticStr = evalStaticString(decl.initializer);
+        if (staticStr !== null && !stringConsts.has(varName)) {
+          stringConsts.set(varName, staticStr);
+          changed = true;
+        }
+        if (isGlobalExpr(decl.initializer) && !globalAliases.has(varName)) {
+          globalAliases.add(varName);
+          changed = true;
+        }
+        if (isProcessExpr(decl.initializer) && !processAliases.has(varName)) {
+          processAliases.add(varName);
+          changed = true;
+        }
+      } else if (
+        ts.isObjectBindingPattern(decl.name) &&
+        isGlobalExpr(decl.initializer)
+      ) {
+        for (const el of decl.name.elements) {
+          const propKey = el.propertyName
+            ? ts.isIdentifier(el.propertyName)
+              ? el.propertyName.text
+              : ts.isStringLiteral(el.propertyName)
+                ? el.propertyName.text
+                : ts.isComputedPropertyName(el.propertyName)
+                  ? evalStaticString(el.propertyName.expression)
+                  : null
+            : ts.isIdentifier(el.name)
+              ? el.name.text
+              : null;
+          if (
+            propKey === 'process' &&
+            ts.isIdentifier(el.name) &&
+            !processAliases.has(el.name.text)
+          ) {
+            processAliases.add(el.name.text);
+            changed = true;
+          }
+        }
+      }
+    }
+    if (!changed) {
+      break;
+    }
+  }
+
+  const bindingReadsEnv = (pattern: ts.ObjectBindingPattern): boolean => {
+    for (const el of pattern.elements) {
+      if (!el.propertyName) {
+        if (ts.isIdentifier(el.name) && el.name.text === 'env') {
+          return true;
+        }
+      } else if (
+        ts.isIdentifier(el.propertyName) &&
+        el.propertyName.text === 'env'
+      ) {
+        return true;
+      } else if (
+        ts.isStringLiteral(el.propertyName) &&
+        el.propertyName.text === 'env'
+      ) {
+        return true;
+      } else if (ts.isComputedPropertyName(el.propertyName)) {
+        const k = evalStaticString(el.propertyName.expression);
+        if (k === 'env' || k === null) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  // Pass 3: walk AST for dot access, bracket access, destructuring, and reflective reads
+  const walk = (node: ts.Node): void => {
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === 'env' &&
+      isProcessExpr(node.expression)
+    ) {
+      violations.push({
+        ruleId: 'A-01',
+        file: relFile,
+        line: getLineNumber(sourceFile, node),
+        message: 'Direct `process.env` read outside `daemon-app` (`src/app/`).',
+        remediation:
+          'Read `process.env` only in `src/app/` via `loadConfig(process.env)` and inject typed config slices.',
+      });
+    } else if (
+      ts.isElementAccessExpression(node) &&
+      isProcessExpr(node.expression)
+    ) {
+      const key = evalStaticString(node.argumentExpression);
+      if (key === 'env' || key === null) {
+        violations.push({
+          ruleId: 'A-01',
+          file: relFile,
+          line: getLineNumber(sourceFile, node),
+          message:
+            key === 'env'
+              ? 'Direct `process["env"]` bracket read outside `daemon-app` (`src/app/`).'
+              : 'Dynamic bracket property access on `process` outside `daemon-app` (`src/app/`).',
+          remediation:
+            'Read `process.env` only in `src/app/` via `loadConfig(process.env)` and inject typed config slices.',
+        });
+      }
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isObjectBindingPattern(node.name) &&
+      node.initializer
+    ) {
+      if (isProcessExpr(node.initializer) && bindingReadsEnv(node.name)) {
+        violations.push({
+          ruleId: 'A-01',
+          file: relFile,
+          line: getLineNumber(sourceFile, node),
+          message:
+            'Direct `process.env` destructuring outside `daemon-app` (`src/app/`).',
+          remediation:
+            'Read `process.env` only in `src/app/` via `loadConfig(process.env)` and inject typed config slices.',
+        });
+      } else if (isGlobalExpr(node.initializer)) {
+        for (const el of node.name.elements) {
+          const propKey = el.propertyName
+            ? ts.isIdentifier(el.propertyName)
+              ? el.propertyName.text
+              : ts.isStringLiteral(el.propertyName)
+                ? el.propertyName.text
+                : ts.isComputedPropertyName(el.propertyName)
+                  ? evalStaticString(el.propertyName.expression)
+                  : null
+            : ts.isIdentifier(el.name)
+              ? el.name.text
+              : null;
+          if (
+            propKey === 'process' &&
+            ts.isObjectBindingPattern(el.name) &&
+            bindingReadsEnv(el.name)
+          ) {
+            violations.push({
+              ruleId: 'A-01',
+              file: relFile,
+              line: getLineNumber(sourceFile, el),
+              message:
+                'Direct `globalThis.process.env` destructuring outside `daemon-app` (`src/app/`).',
+              remediation:
+                'Read `process.env` only in `src/app/` via `loadConfig(process.env)` and inject typed config slices.',
+            });
+          }
+        }
+      }
+    } else if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression) &&
+      ((node.expression.expression.text === 'Reflect' &&
+        node.expression.name.text === 'get') ||
+        (node.expression.expression.text === 'Object' &&
+          node.expression.name.text === 'getOwnPropertyDescriptor')) &&
+      node.arguments.length >= 2 &&
+      isProcessExpr(node.arguments[0]!)
+    ) {
+      const key = evalStaticString(node.arguments[1]!);
+      if (key === 'env' || key === null) {
+        violations.push({
+          ruleId: 'A-01',
+          file: relFile,
+          line: getLineNumber(sourceFile, node),
+          message:
+            'Reflective `process.env` read outside `daemon-app` (`src/app/`).',
+          remediation:
+            'Read `process.env` only in `src/app/` via `loadConfig(process.env)` and inject typed config slices.',
+        });
+      }
+    }
+
+    ts.forEachChild(node, walk);
+  };
+
+  walk(sourceFile);
+}
+
 function checkSrcTypeScriptFile(
   rootDir: string,
   relFile: string,
@@ -1641,52 +2860,13 @@ function checkSrcTypeScriptFile(
     }
   }
 
-  // Walk AST for A-01 process.env, A-03 routes/DDL, and A-05 hardcoded DSN / unpinned PG16
-  function walkGeneral(node: ts.Node): void {
-    // A-01: process.env reads outside src/app/
-    if (sourceDir !== 'app') {
-      if (
-        ts.isPropertyAccessExpression(node) &&
-        node.name.text === 'env' &&
-        ((ts.isIdentifier(node.expression) && node.expression.text === 'process') ||
-          (ts.isPropertyAccessExpression(node.expression) &&
-            ts.isIdentifier(node.expression.expression) &&
-            node.expression.expression.text === 'globalThis' &&
-            node.expression.name.text === 'process'))
-      ) {
-        violations.push({
-          ruleId: 'A-01',
-          file: relFile,
-          line: getLineNumber(sourceFile, node),
-          message: 'Direct `process.env` read outside `daemon-app` (`src/app/`).',
-          remediation:
-            'Read `process.env` only in `src/app/` via `loadConfig(process.env)` and inject typed config slices.',
-        });
-      } else if (
-        ts.isVariableDeclaration(node) &&
-        ts.isObjectBindingPattern(node.name) &&
-        node.initializer &&
-        ts.isIdentifier(node.initializer) &&
-        node.initializer.text === 'process' &&
-        node.name.elements.some(
-          (el) =>
-            (el.propertyName &&
-              ts.isIdentifier(el.propertyName) &&
-              el.propertyName.text === 'env') ||
-            (!el.propertyName && ts.isIdentifier(el.name) && el.name.text === 'env'),
-        )
-      ) {
-        violations.push({
-          ruleId: 'A-01',
-          file: relFile,
-          line: getLineNumber(sourceFile, node),
-          message: 'Direct `process.env` destructuring outside `daemon-app` (`src/app/`).',
-          remediation:
-            'Read `process.env` only in `src/app/` via `loadConfig(process.env)` and inject typed config slices.',
-        });
-      }
-    }
+  // A-01: process.env reads outside src/app/ (dot, bracket, destructuring, aliases, node:process imports)
+  if (sourceDir !== 'app') {
+    checkProcessEnvAccess(sourceFile, relFile, violations);
+  }
 
+  // Walk AST for A-03 routes/DDL and A-05 hardcoded DSN / unpinned PG16
+  function walkGeneral(node: ts.Node): void {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       const val = node.text;
 
@@ -1755,7 +2935,7 @@ function checkSrcTypeScriptFile(
 
   // Component-specific static guards
   if (relFile === 'src/storage/index.ts') {
-    checkStorageBarrelExports(sourceFile, relFile, violations);
+    checkStorageBarrelExports(rootDir, sourceFile, relFile, violations);
   }
   if (sourceDir === 'sandbox') {
     checkSandboxFile(sourceFile, relFile, violations);

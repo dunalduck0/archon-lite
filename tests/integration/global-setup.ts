@@ -5,10 +5,17 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { assertLinuxEnvironment } from '../../scripts/check-linux-env.js';
 
+export interface ComposeVolumeMount {
+  type: string;
+  source?: string;
+  target?: string;
+}
+
 export interface IsolatedComposeConfig {
   projectName: string;
   networkNames: string[];
   volumeNames: string[];
+  volumeMounts?: ComposeVolumeMount[];
 }
 
 const TEST_PROJECT_PREFIX = 'archon-lite-test-';
@@ -24,6 +31,14 @@ const FORBIDDEN_NETWORK_NAMES = new Set([
   'archon-lite-prod_archon-db',
 ]);
 const PRODUCTION_VOLUME_PATTERN = /(archon-pgdata|archon-db-data|archon-lite-prod|pgdata)/i;
+const PG_DATA_PATH_PATTERN = /^\/var\/lib\/postgresql(?:\/|$)/;
+
+function isPgDataTarget(target: string | undefined): boolean {
+  if (!target) {
+    return false;
+  }
+  return PG_DATA_PATH_PATTERN.test(target.trim());
+}
 
 export function validateIsolatedComposeConfig(
   config: IsolatedComposeConfig,
@@ -69,6 +84,37 @@ export function validateIsolatedComposeConfig(
       );
     }
   }
+
+  for (const mount of config.volumeMounts ?? []) {
+    const mountType = mount.type.trim().toLowerCase();
+    if (mountType === 'tmpfs') {
+      continue;
+    }
+
+    const source = mount.source?.trim() ?? '';
+    const target = mount.target?.trim() ?? '';
+
+    if (
+      source.length > 0 &&
+      (PRODUCTION_VOLUME_PATTERN.test(source) || source.includes('prod'))
+    ) {
+      throw new Error(
+        `Refusing to start/teardown compose stack: volume mount source "${source}" (type "${mountType}") collides with production volume naming; integration tests must use tmpfs only.`,
+      );
+    }
+
+    if (isPgDataTarget(target)) {
+      throw new Error(
+        `Refusing to start/teardown compose stack: non-tmpfs PostgreSQL data mount (type "${mountType}", source "${source || '<anonymous>'}", target "${target}") is disallowed; integration tests must mount PG data on tmpfs only.`,
+      );
+    }
+
+    if (mountType === 'volume') {
+      throw new Error(
+        `Refusing to start/teardown compose stack: compose volume mount (source "${source || '<anonymous>'}", target "${target}") is disallowed in docker-compose.test.yml; integration tests must use tmpfs only.`,
+      );
+    }
+  }
 }
 
 interface ParsedComposeFile {
@@ -83,14 +129,14 @@ interface ParsedComposeFile {
   >;
 }
 
-function inspectComposeFileForIsolation(
-  composePath: string,
+export function extractComposeIsolationConfig(
+  rawYaml: string,
   projectName: string,
 ): IsolatedComposeConfig {
-  const raw = fs.readFileSync(composePath, 'utf8');
-  const parsed = YAML.parse(raw) as ParsedComposeFile | null;
+  const parsed = YAML.parse(rawYaml) as ParsedComposeFile | null;
   const networkNames = new Set<string>();
   const volumeNames = new Set<string>();
+  const volumeMounts: ComposeVolumeMount[] = [];
 
   if (parsed?.networks && typeof parsed.networks === 'object') {
     for (const [key, value] of Object.entries(parsed.networks)) {
@@ -125,10 +171,61 @@ function inspectComposeFileForIsolation(
       if (Array.isArray(svc?.volumes)) {
         for (const vol of svc.volumes) {
           if (typeof vol === 'string') {
-            const source = vol.split(':')[0] ?? '';
-            if (source && !source.startsWith('/') && !source.startsWith('.')) {
-              volumeNames.add(source);
+            const parts = vol.split(':');
+            if (parts.length === 1) {
+              const target = parts[0]?.trim() ?? '';
+              if (target.length > 0) {
+                volumeMounts.push({ type: 'volume', target });
+              }
+            } else {
+              const source = parts[0]?.trim() ?? '';
+              const target = parts[1]?.trim() ?? '';
+              const isBindPath =
+                source.startsWith('/') ||
+                source.startsWith('.') ||
+                source.startsWith('~');
+              if (source.length > 0 && !isBindPath) {
+                volumeNames.add(source);
+              }
+              volumeMounts.push({
+                type: isBindPath ? 'bind' : 'volume',
+                ...(source.length > 0 ? { source } : {}),
+                ...(target.length > 0 ? { target } : {}),
+              });
             }
+          } else if (vol && typeof vol === 'object') {
+            const obj = vol as {
+              type?: unknown;
+              source?: unknown;
+              target?: unknown;
+            };
+            const rawType =
+              typeof obj.type === 'string' && obj.type.trim().length > 0
+                ? obj.type.trim().toLowerCase()
+                : 'volume';
+            const source =
+              typeof obj.source === 'string' ? obj.source.trim() : '';
+            const target =
+              typeof obj.target === 'string' ? obj.target.trim() : '';
+
+            if (rawType !== 'tmpfs') {
+              const isBindPath =
+                source.startsWith('/') ||
+                source.startsWith('.') ||
+                source.startsWith('~');
+              if (
+                source.length > 0 &&
+                (rawType === 'volume' || !isBindPath)
+              ) {
+                volumeNames.add(source);
+              }
+            }
+
+            volumeMounts.push({
+              type: rawType,
+              ...(source.length > 0 ? { source } : {}),
+              ...(target.length > 0 ? { target } : {}),
+            });
           }
         }
       }
@@ -139,7 +236,16 @@ function inspectComposeFileForIsolation(
     projectName,
     networkNames: [...networkNames],
     volumeNames: [...volumeNames],
+    volumeMounts,
   };
+}
+
+export function inspectComposeFileForIsolation(
+  composePath: string,
+  projectName: string,
+): IsolatedComposeConfig {
+  const raw = fs.readFileSync(composePath, 'utf8');
+  return extractComposeIsolationConfig(raw, projectName);
 }
 
 function runDockerCompose(
