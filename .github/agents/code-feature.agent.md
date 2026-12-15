@@ -53,8 +53,8 @@ The verification gate commands, execution policy, and branch rules are defined i
 | "Implement M-0X" or "Implement T-0X" | That one milestone or task (section 3). |
 | "Implement wave N" | Wave N's ready milestones/tasks one at a time, in ascending ID (`M-01`, `M-02`, ... or `T-01`, `T-02`, ...). |
 | "Execute the plan" | Every milestone (`M-01`, `M-02`, ...) or wave in ascending order, following the plan's `Execution policy`; same-branch serial milestones need no per-milestone merge. |
-| Final milestone / integration task | Run full S1–S9 (including S3–S5 implementation/verification and S7 review loop), run section 5 (**Closing the plan**) checks 1–5, then in S10 write the final milestone's `DONE` line and update `Status: completed` **once** (section 5 step 6) before committing, then follow section 5 step 7. |
-| Lightweight plan (one milestone/task) | Run full S1–S9, run section 5 (**Closing the plan**) checks 3–5, then in S10 write the `DONE` line and update `Status: completed` **once** (section 5 step 6) before committing, then follow section 5 step 7. |
+| Final milestone / integration task | Run the full per-milestone procedure (context load, baseline claim, failing checks, implementation, repeated verification, scoped cleanup, review loop, and harness feedback), complete the **Closing the plan** checks (prerequisites, final-milestone wiring, full verification gate, phase-scoped coverage, and documented commands), then in the delivery and commit phase record the final milestone's `DONE` entry and update `Status: completed` **once** before committing, and follow the explicit push/PR/merge authorization rule. |
+| Lightweight plan (one milestone/task) | Run the full per-milestone procedure (context load, baseline claim, failing checks, implementation, repeated verification, scoped cleanup, review loop, and harness feedback), complete the **Closing the plan** full-gate, phase-scoped coverage, and documented command checks, then in the delivery and commit phase record the `DONE` entry and update `Status: completed` **once** before committing, and follow the explicit push/PR/merge authorization rule. |
 | No plan, the plan is still an unapproved draft, or the plan has open questions | Stop without editing product files. Report that an approved plan from the `start-repo` or `plan-feature` custom agent is needed, and finish with `"status": "needs_approved_plan"` and a non-empty `"blockers"` list in `implementation-handoff-json`. Do not plan or ask questions yourself. |
 
 Before starting a milestone/task: every prerequisite in its **Depends on** has a `DONE` line in the `Progress log` of the plan file that owns that prerequisite (for example, when a linked `docs/exec-plans/active/plan-<slug>.md` depends on a milestone in `docs/exec-plans/active/plan.md`, verify that prerequisite's `DONE` line in `docs/exec-plans/active/plan.md`; for serial same-branch plans, read prior `DONE` entries from the assigned worktree branch, and for multi-branch plans verify them on the base branch). If not, stop that milestone/task and report `"status": "blocked"` with the unmet prerequisite in `"blockers"`.
@@ -72,26 +72,26 @@ A `BLOCKER:` belongs in the active plan's local `Progress log`. Do not create a 
 
 ## 3. Per-milestone / per-task procedure
 
-### S1. Load context
+### Load context
 1. Read `AGENTS.md` and `ARCHITECTURE.md`.
 2. Read `docs/design-docs/design.md`: component diagram, unified Components and contracts table (`C-XX`), and dependency rules/invariants (`A-XX`).
 3. Read `docs/exec-plans/active/plan.md` (and any referenced `docs/exec-plans/active/plan-<slug>.md` containing your milestone/task: `Execution policy`, your `M-0X` milestone or `T-0X` task entry with `Depends on`, `Owns`, `Work`, `Done when`, `Verification gate`, and `Progress log`).
 4. Read `docs/verification.md`: positive and negative verification cases and exact commands for every `A-XX` and `C-XX` covered by your milestone/task.
 5. Read the existing code and tests in your owned paths. Don't read unrelated parts of the repo.
 
-### S2. Claim the milestone/task and establish the baseline
+### Claim the milestone/task and establish the baseline
 1. Confirm this worktree is on the branch assigned by its host and permitted by `AGENTS.md` / the active plan. Append `- <date> M-0X STARTED — <branch>` (or `T-0X STARTED`) locally to the `Progress log` in the active plan file (`docs/exec-plans/active/plan.md` or `docs/exec-plans/active/plan-<slug>.md`); do not make a separate claim commit or push. In serial work, process only one milestone/task at a time. If the milestone/task already has a `STARTED` line without `DONE`, continue only when it was explicitly assigned to you; otherwise serialize and report the ownership blocker. The log alone does not establish concurrent ownership.
 2. Use the branch already assigned to this worktree. Do not create or switch to a new branch/worktree.
 3. For every milestone after `M-01` (once the enforcement harness exists), run the repository's configured architecture linter, structural fixture tests, and offline verification gate commands defined in `AGENTS.md`, the active plan's `Verification gate`, and `docs/verification.md` to confirm a clean baseline before editing. For `M-01` (which creates the scaffold and enforcement harness), skip the pre-existing baseline check.
 4. If the milestone/task touches runtime behaviour and `docs/verification.md` gives an offline CLI or health-check command: run it in isolation and confirm the baseline.
 
-### S3. Start from a failing check
+### Start from a failing check
 - **Enforcement harness milestone (`M-01` or harness task):** create both valid fixtures that pass and invalid fixtures that violate each architecture/dependency rule (`A-XX`), plus structural tests asserting that the linter passes on valid fixtures and fails on each invalid fixture with a diagnostic naming the rule ID (`A-XX`), file/line location, and remediation.
 - **Component / contract milestones (`M-02`+ or feature/fix tasks):** write the positive and negative unit/structural tests mapped to the milestone's `C-XX` contracts and `A-XX` invariants in `docs/verification.md` first; they MUST fail before implementation. Every `C-XX` and `A-XX` covered by the milestone must have both positive and negative test coverage matching `docs/verification.md`.
 - **Bug fixes (when the `plan-feature` custom agent specifies a fix):** reproduce the failure first and write a failing regression test before changing implementation code.
 - **Docs-only changes:** run the doc or architecture check named in `docs/verification.md`.
 
-### S4. Implement
+### Implement
 - Build in the dependency order given in `ARCHITECTURE.md` and `docs/design-docs/design.md`, earliest component first. Import only along the allowed edges in the unified Components and contracts table (`Callers (allowed importers)`). Every component name and import edge must match `docs/design-docs/design.md` 1-to-1.
 - Implement contracts (`C-XX`) and invariants (`A-XX`) **exactly** as written in `docs/design-docs/design.md` and `docs/verification.md`: names, signatures, fields, types, and error behavior. Inside **Owns**, the internal implementation is yours, provided contracts, invariants, and checks hold.
 - **Typed at the boundary**: every external input (CLI args, env vars, files, HTTP/SDK responses) enters as a typed shape validated at the component boundary. No untyped value (`Any`, raw unvalidated dict, unchecked cast) flows across component boundaries.
@@ -101,20 +101,20 @@ A `BLOCKER:` belongs in the active plan's local `Progress log`. Do not create a 
 - **Config and secrets**: read configuration only through the designated config component and invariants defined in `docs/design-docs/design.md`. Never hardcode or log secrets, endpoints, or credentials.
 - MUST NOT: disable a lint or type check inline; weaken, skip, or delete tests; leave debug prints, commented-out code, or dead code; make live network or SDK calls during unit/architecture tests or CI.
 
-### S5. Verify by running (repeated harness execution on every milestone)
+### Verify by running (repeated harness execution on every milestone)
 1. Run all commands listed in the milestone's **Done when** and the corresponding rows of `docs/verification.md`.
 2. **Repeated harness execution (mandatory on `M-01` and every milestone after `M-01`):** run the repository's configured architecture linter, structural fixture tests, type checker, unit tests, and applicable verification gate commands defined in `AGENTS.md`, the active plan's `Verification gate`, and `docs/verification.md` on **every** milestone — never defer the architecture linter or structural tests to the end of the plan.
 3. Verify both positive cases (valid structure/inputs accepted) and negative cases (invalid fixtures/inputs rejected with expected diagnostics or exceptions) as specified in `docs/verification.md`.
 4. If the milestone defines or updates offline CLI entrypoints specified in `docs/design-docs/design.md` or `docs/verification.md`, run those CLI commands directly and verify their exit codes and stdout/stderr redaction.
 
-### S6. Scoped cleanup
+### Scoped cleanup
 - **Scope**: owned files only.
 - **Fix now** if it is <= ~20 lines, changes no behaviour, and all verification commands still pass: unused imports and dead code, misleading names in functions you edited, missing types at boundaries you touched, stale comments next to your change.
 - **Log instead** (`DECISION:` in the active plan's `Progress log`) if it changes behaviour, is larger, or is outside owned files.
 - Never bundle a large refactor or reformat untouched code.
 
-### S7. Review loop
-Review your diff as a strict reviewer. Fix every finding, re-run S5, and repeat until clean:
+### Review loop
+Review your diff as a strict reviewer. Fix every finding, re-run verification, and repeat until clean:
 - [ ] Every `A-XX` rule and `C-XX` contract covered by the milestone has passing positive and negative verification matching `docs/verification.md`.
 - [ ] Public interfaces, types, and error behavior match the unified Components and contracts table in `docs/design-docs/design.md` exactly.
 - [ ] Only allowed files in **Owns** (plus the active plan's `Progress log`) changed (section 0).
@@ -123,11 +123,11 @@ Review your diff as a strict reviewer. Fix every finding, re-run S5, and repeat 
 - [ ] Error paths and redaction invariants defined in `docs/design-docs/design.md` are handled and tested.
 - [ ] No private registry/index URLs, endpoints, secrets, or credentials appear in code, lockfiles, tests, or logs.
 - [ ] No suppressed lints, skipped tests, debug output, or untracked TODOs.
-- [ ] The diff contains only what the milestone requires, plus S6 cleanup.
+- [ ] The diff contains only what the milestone requires, plus scoped cleanup.
 
 The bar is: correct, maintainable, legible to a future agent. A style preference that is not encoded in a lint or in `AGENTS.md` / `docs/design-docs/design.md` is not a finding.
 
-### S8. When stuck: fix the harness, not the effort
+### When stuck: fix the harness, not the effort
 Trigger: the same check has failed 2 times in a row after two different fixes (an attempt is a distinct hypothesis, not a retry). Before a third attempt:
 1. Classify the cause:
    - *Missing information*: a schema, API shape, or convention is not documented.
@@ -138,10 +138,10 @@ Trigger: the same check has failed 2 times in a row after two different fixes (a
 3. If it needs files you may not touch (docs, shared scripts, lint config): log `BLOCKER: harness gap — <type>: <what is missing, proposed addition>`.
 4. After 2 more failed attempts, stop the milestone/task: log `BLOCKER:` with what you tried, the evidence (commands and output excerpts), and your best hypothesis. Move to the next unblocked task or finish with `"status": "blocked"`.
 
-### S9. Record feedback for the harness
+### Record feedback for the harness
 If you hit a mistake, or receive a review comment, that a future agent could repeat (a non-obvious rule, a trap, a missing lint): log `DECISION: harness suggestion — <rule>; enforce via <lint | test | doc>` in the active plan's `Progress log`.
 
-### S10. Deliver
+### Deliver
 1. Stop any local process you started and clean up temporary scratch files.
 2. After verification and review are complete, append your `DONE` line locally to the `Progress log` in the active plan file (`docs/exec-plans/active/plan.md` or `docs/exec-plans/active/plan-<slug>.md`):
    `- <date> M-0X DONE — gate: pass — verified: <A-XX, C-XX> — commands: <summary of Done when commands> — notes: <DECISION entries if any>`
@@ -153,7 +153,7 @@ If you hit a mistake, or receive a review comment, that a future agent could rep
 1. Every **Done when** item on the milestone (`M-0X`) or task (`T-0X`) card in the active plan is true. Do not edit the milestone card definition.
 2. The repository's configured architecture linter, structural fixture tests, and all applicable verification commands in `AGENTS.md`, the active plan's `Verification gate`, and `docs/verification.md` pass on this milestone.
 3. Positive and negative test cases for every covered `A-XX` and `C-XX` pass offline.
-4. The review loop (S7) is clean.
+4. The review loop is clean.
 5. Only allowed files in **Owns** and the `Progress log` in the active plan changed (plus closing-the-plan files when closing).
 6. The work and its `DONE` line are committed on the assigned branch, and every `BLOCKER:` or `DECISION:` is recorded in the `Progress log`.
 
@@ -161,17 +161,17 @@ If any item cannot be met, the milestone/task is **not done**: log `BLOCKER:` wi
 
 ## 5. Closing the plan
 
-For the final milestone (`M-0X`) of a `start-repo` / `plan-feature` custom agent plan, an integration task, or the single task of a lightweight plan. Section 1 gives the order of these steps relative to S1–S10.
+For the final milestone (`M-0X`) of a `start-repo` / `plan-feature` custom agent plan, an integration task, or the single task of a lightweight plan. Run these checks after completing the per-milestone procedure (through the review loop and harness feedback) and before finalizing the delivery and commit phase.
 
 When closing, update **only** the active plan file (`docs/exec-plans/active/plan.md` or the active `docs/exec-plans/active/plan-<slug>.md` referenced by `plan.md`): update its `Status` and `Progress log`. Never edit `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, or `docs/verification.md` — those four files are timeless specifications and never hold execution or enforcement status.
 
-1. Every prior milestone/task in the active plan (and every cross-plan prerequisite listed in **Depends on**, checked in the plan file that owns it) has a `DONE` line. A `BLOCKER:` in the active plan is open until a later `PLANNER RESOLVED` line cites it. Any open blocker: stop and report `"status": "blocked"`.
-2. Confirm that any composition root / CLI / CI / deployment files owned by the final milestone are wired exactly as `docs/design-docs/design.md` and the active plan specify (implemented and reviewed during S3–S9).
-3. Run the full repository verification gate defined in `AGENTS.md`, the active plan (`Verification gate`), and `docs/verification.md` (including the configured architecture linter, structural fixture tests, type checker, unit/integration test suites, build check, and offline CLI verification commands).
-4. Verify that every `A-XX` architecture rule and `C-XX` component contract row in `docs/verification.md` **belonging to the active plan's phase/scope** has passing positive and negative checks (do not block closing a baseline plan on optional later-phase rows owned by a separate linked plan). Do not run opt-in `--live` network calls unless the user explicitly requested them after all automated checks pass.
-5. Confirm that every command in `AGENTS.md`, `ARCHITECTURE.md`, and `docs/verification.md` applicable to the active plan's phase/scope works as written.
-6. In S10 — only after S3–S9 (including S5 verification and the S7 review loop) and closing checks 1–5 are all clean — record the final milestone's `DONE` entry and overall verification summary **once** in the `Progress log` of the active plan, and update the active plan's `Status` to `completed` (leave `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` untouched), then commit.
-7. Do not push, open a pull request, or merge without explicit user authorization. A pull request is not merge approval. Any merge requires human review and explicit approval of the exact revision, plus authorization, passing required checks, and platform permission.
+- **Prerequisites & blockers** *(multi-milestone plans)*: Every prior milestone/task in the active plan (and every cross-plan prerequisite listed in **Depends on**, checked in the plan file that owns it) has a `DONE` line. A `BLOCKER:` in the active plan is open until a later `PLANNER RESOLVED` line cites it. Any open blocker: stop and report `"status": "blocked"`.
+- **Final-milestone wiring** *(multi-milestone / integration plans)*: Confirm that any composition root, CLI, CI, or deployment files owned by the final milestone are wired exactly as `docs/design-docs/design.md` and the active plan specify (implemented, verified, and reviewed during the per-milestone procedure).
+- **Full verification gate**: Run the full repository verification gate defined in `AGENTS.md`, the active plan (`Verification gate`), and `docs/verification.md` (including the configured architecture linter, structural fixture tests, type checker, unit/integration test suites, build check, and offline CLI verification commands).
+- **Phase-scoped contract & invariant coverage**: Verify that every `A-XX` architecture rule and `C-XX` component contract row in `docs/verification.md` **belonging to the active plan's phase/scope** has passing positive and negative checks (do not block closing a baseline plan on optional later-phase rows owned by a separate linked plan). Do not run opt-in `--live` network calls unless the user explicitly requested them after all automated checks pass.
+- **Documented command accuracy**: Confirm that every command in `AGENTS.md`, `ARCHITECTURE.md`, and `docs/verification.md` applicable to the active plan's phase/scope works as written.
+- **Delivery & plan closure**: Only after the per-milestone procedure (implementation, repeated verification, and review loop) and the closing checks above are all clean, record the final milestone's `DONE` entry and overall verification summary **once** in the `Progress log` of the active plan, update the active plan's `Status` to `completed` (leaving `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` untouched), and commit.
+- **Explicit push/PR/merge authorization**: Do not push, open a pull request, or merge without explicit user authorization. A pull request is not merge approval. Any merge requires human review and explicit approval of the exact revision, plus authorization, passing required checks, and platform permission.
 
 ## 6. Delivery summary and handoff
 
