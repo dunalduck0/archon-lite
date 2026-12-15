@@ -154,13 +154,14 @@ def _extract_progress_log(plan_text: str) -> str | None:
 
 
 def _has_done_entry(progress_log: str, item_id: str) -> bool:
-    return bool(
-        re.search(
+    matches = list(
+        re.finditer(
             rf"(?m)^[ \t]*[-*+][ \t]+\d{{4}}-\d{{2}}-\d{{2}}[ \t]+"
-            rf"[`*_]*{re.escape(item_id)}\b[`*_ \t:|-]+\bDONE\b",
+            rf"[`*_]*{re.escape(item_id)}\b[`*_ \t:|-]+\b(DONE|BLOCKED)\b",
             progress_log,
         )
     )
+    return bool(matches) and matches[-1].group(1) == "DONE"
 
 
 def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: str) -> list[str]:
@@ -272,7 +273,8 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: st
             for item in valid_items:
                 if not _has_done_entry(progress_log, item):
                     issues.append(
-                        f"Active plan '{plan_path}' Progress log is missing a '{item} DONE' entry."
+                        f"Active plan '{plan_path}' Progress log is missing an un-superseded "
+                        f"'{item} DONE' entry."
                     )
 
     changed_val = parsed.get("changed_files")
