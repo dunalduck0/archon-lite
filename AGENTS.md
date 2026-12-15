@@ -1,0 +1,43 @@
+# Archon-Lite Repository Map & Agent Rules
+
+## What This Repository Is
+
+**Archon-Lite** is a compact, local-first, Linux-first, sessions-only coding-agent harness running 24/7 on **Ubuntu 26 Server** as a dedicated non-root `systemd` service (`archon-lite`).
+It replaces cloud-dependent Archon services with local PostgreSQL 16+ `pgvector` (`vector(1024)`) RRF hybrid search across `memories` and `searchable_messages`, hardened native Linux Docker Engine workspaces, and GitHub App OAuth for <=10 allowlisted users.
+Core capabilities include async dual-reviewer publication gating, dual local MCPs (`archon-postgres-mcp`, `archon-memory-mcp`), a 24/7 durable PR progress clock, and a single-tab Session Web UI over **LAN / Tailscale HTTPS**.
+
+## Document Map
+
+- `ARCHITECTURE.md` — Concise entry point for the 10-component target architecture, 5 layers, trust boundaries, and runtime topology.
+- `docs/design-docs/design.md` — Authoritative timeless specification: directory tree, 5-layer 28-edge Mermaid dependency graph, data flows, invariants (`A-01`..`A-12`), and unified contracts (`C-01`..`C-10`).
+- `docs/verification.md` — Timeless verification specification mapping every `A-XX` and `C-XX` to positive/negative cases, gate commands, and expected diagnostics.
+- `docs/exec-plans/active/plan.md` — **Single source of truth** for execution status, approval state, milestone ordering, enforcement state, and the `Progress log`.
+
+## Custom Agents & Role Guide
+
+- **Planning agents (`start-repo`, `plan-feature` in `.github/agents/`):**
+  - Synchronize all 5 planning files together on every change and prune superseded references across all artifacts.
+  - Keep `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` strictly timeless (no status banners or milestone IDs); track status and milestones solely in `docs/exec-plans/active/plan.md`.
+- **Review & security-audit agents:**
+  - Verify diffs against `A-01`..`A-12`, `C-01`..`C-10`, the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix in `docs/design-docs/design.md`, and positive/negative cases in `docs/verification.md`.
+  - Flag unredacted secrets, host/container or child-process boundary violations, unauthorized credential sharing, or weakened lint/test checks.
+- **Implementation agents (`code-feature` in `.github/agents/`):**
+  - Build the executable enforcement harness (linter, structural fixtures, CI gate) first, before product components.
+  - Run the **Linux-only** verification gate (`npm run gate` = `npm run gate:offline && npm run gate:integration`) on every milestone, commit, and PR; stop immediately with `BLOCKER: non-Linux execution environment` on non-Linux hosts.
+  - Execute serially on the assigned branch; never run `git push`, create a PR, or merge without explicit user authorization.
+
+## Core Universal Invariants
+
+Details and executable checks live in `docs/design-docs/design.md` and `docs/verification.md`.
+
+- **Executable enforcement over prose:**
+  - Markdown describes rules; executable checks enforce them—never skip or weaken lint rules, and never claim enforcement before `npm run gate` passes and is logged in `docs/exec-plans/active/plan.md`.
+- **Module boundaries & strict isolation:**
+  - Respect the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix, barrel-only `index.ts` imports, single-owner `loadConfig(env)` in `daemon-app`, private `pg` pools in `storage-core`, single-file `@github/copilot-sdk` isolation under `src/` (`src/orchestrator/sdk-client.ts`) with `mode: "replace"` custom prompts, and `mcp-servers -> shared-kernel` isolation.
+- **Zero cloud, K8s, native-addon, or legacy sprawl:**
+  - Zero cloud/K8s SDKs (`@azure/*`, `@kubernetes/client-node`), K8s manifests, native DB addons (`better-sqlite3`, `libpg-query`), `.sh` scripts, or legacy non-session Archon domains (`A-02`, `A-03`).
+- **Ubuntu 26 Server security perimeter:**
+  - Keep daemon HTTP and PostgreSQL (`5432`) strictly loopback-only behind a TLS reverse proxy, workspace containers hardened non-root (rootless default) behind internal `WorkspaceRuntime`, and Git/GitHub operations host-brokered.
+  - Enforce scoped capability IPC over `$RUNTIME_DIRECTORY`, maintenance-only `archon_admin` DB credentials, per-turn acting-user attribution, and mandatory redaction before SDK input, persistence, or SSE output (`A-04`..`A-12`).
+- **Opt-in live checks & developer hooks:**
+  - Human-only `--live` validation scripts stay outside `npm run gate`; Python 3 is a local developer prerequisite solely for `.github/hooks/scripts/` Stop hooks and is never a runtime dependency.
