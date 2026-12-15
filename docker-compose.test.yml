@@ -1,0 +1,38 @@
+# Isolated ephemeral PostgreSQL 16 + pgvector test fixture for `npm run gate:integration`.
+# Strictly separated from production `deploy/compose.prod.yml` (`archon-lite-prod` / `archon-db`).
+#
+# Digest-pinning & update procedure:
+# 1. Inspect the multi-arch OCI index digest:
+#      docker pull pgvector/pgvector:pg16
+#      docker image inspect pgvector/pgvector:pg16 --format '{{json .RepoDigests}}'
+# 2. Update the `@sha256:<64-hex>` digest below (and in `deploy/compose.prod.yml` when present).
+# 3. Re-run `npm run gate` on Linux to verify `A-05` static digest pin and live PG16 connectivity.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    environment:
+      POSTGRES_USER: ${ARCHON_TEST_PG_USER:-archon_test_admin}
+      POSTGRES_PASSWORD: ${ARCHON_TEST_PG_PASSWORD:?ARCHON_TEST_PG_PASSWORD must be provided by global-setup}
+      POSTGRES_DB: ${ARCHON_TEST_PG_DB:-archon_lite_test}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    ports:
+      - "127.0.0.1:0:5432"
+    tmpfs:
+      - /var/lib/postgresql/data:rw,size=512m
+    networks:
+      - archon-test-net
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -h 127.0.0.1",
+        ]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+      start_period: 2s
+
+networks:
+  archon-test-net:
+    driver: bridge
