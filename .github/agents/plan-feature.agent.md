@@ -5,6 +5,7 @@ tools:
   - read
   - edit
   - search
+  - agent
 target: github-copilot
 hooks:
   Stop:
@@ -109,6 +110,14 @@ Before finishing, audit `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design
 - Every node in the Mermaid component diagram uses the **exact component name** from the unified table (and `ARCHITECTURE.md`), and every arrow matches `Callers (allowed importers)` 1-to-1.
 - Every `A-XX` rule and `C-XX` contract in `docs/design-docs/design.md` maps to an `M-0X` milestone in `docs/exec-plans/active/plan.md` (or linked `plan-<slug>.md`) and to positive and negative verification in `docs/verification.md`.
 - The executable enforcement harness is ordered first and every subsequent milestone's `Done when` runs the architecture linter and repository gate repeatedly.
+
+**Independent dual review (mandatory before handoff — at least 2 rounds each):**
+
+- Invoke both `review-code-quality` and `review-code-security` in **planning / design review** mode against all 5 core planning artifacts (`AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/plan.md`, `docs/verification.md`) plus any linked `docs/exec-plans/active/plan-<slug>.md` for **at least 2 rounds each**:
+  - **Round 1:** Run `review-code-quality` and `review-code-security` (in parallel when supported). Fix every `critical` and `high` finding (and any actionable `medium` defect worth addressing) across all synchronized planning artifacts, then re-verify cross-artifact parity.
+  - **Round 2 (mandatory second pass):** Run `review-code-quality` and `review-code-security` a second time (in parallel when supported) on the updated artifacts—even if Round 1 had no blocking findings—to verify fixes and catch second-order or newly exposed issues. If Round 2 surfaces any `critical` or `high` findings, fix them and run additional round(s) until neither reviewer returns `BLOCK` or `REQUEST_CHANGES` (or document any unresolved genuine blocker in the handoff).
+- **Optional cross-family model selection:** When the runtime's sub-agent invocation tool supports selecting a model, optionally choose a concrete model ID from a **different model family** (e.g., Claude / GPT / Gemini / Grok) than your own model—and vary across reviewers or rounds when available—using only IDs currently offered at spawn time. Never invent or hardcode a model ID from memory; omit the model override to inherit the default cleanly if cross-family selection is unavailable or uncertain.
+- **Fallback when sub-agent invocation is unavailable:** If the active client does not expose the `agent` tool at runtime, note that explicitly in the handoff assumptions/blockers and perform two full direct quality and security audit passes across all planning artifacts before emitting `planning-handoff-json`.
 
 Give the user a compact handoff:
 

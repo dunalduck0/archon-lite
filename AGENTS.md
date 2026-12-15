@@ -15,14 +15,14 @@ Core capabilities include async dual-reviewer publication gating, dual local MCP
 
 ## Custom Agents & Role Guide
 
-- **Planning agents (`start-repo`, `plan-feature` in `.github/agents/`):**
-  - Synchronize all 5 planning files together on every change and prune superseded references across all artifacts.
+- **Planning (`start-repo`, `plan-feature` — `.github/agents/start-repo.agent.md`, `.github/agents/plan-feature.agent.md`):**
+  - Synchronize all 5 planning files together, prune superseded references, and run at least 2 rounds each of `review-code-quality` and `review-code-security` before handoff.
   - Keep `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` strictly timeless (no status banners or milestone IDs); track status and milestones solely in `docs/exec-plans/active/plan.md`.
-- **Review & security-audit agents:**
-  - Verify diffs against `A-01`..`A-12`, `C-01`..`C-10`, the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix in `docs/design-docs/design.md`, and positive/negative cases in `docs/verification.md`.
-  - Flag unredacted secrets, host/container or child-process boundary violations, unauthorized credential sharing, or weakened lint/test checks.
-- **Implementation agents (`code-feature` in `.github/agents/`):**
-  - Build the executable enforcement harness (linter, structural fixtures, CI gate) first, before product components.
+- **Review & security audit (`review-code-quality`, `review-code-security` — `.github/agents/review-code-quality.agent.md`, `.github/agents/review-code-security.agent.md`):**
+  - Strictly read-only dual reviewers supporting both planning-artifact audits and code-diff reviews (optionally invoked on a different model family than the author).
+  - Verify plans and diffs against `A-01`..`A-12`, `C-01`..`C-10`, the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix in `docs/design-docs/design.md`, and positive/negative cases in `docs/verification.md`; flag unredacted secrets, host/container or child-process boundary violations, unauthorized credential sharing, or weakened lint/test checks.
+- **Implementation (`code-feature` — `.github/agents/code-feature.agent.md`):**
+  - Build the executable enforcement harness (linter, structural fixtures, CI gate) first, before product components, and run at least 2 rounds each of `review-code-quality` and `review-code-security` before delivering.
   - Run the **Linux-only** verification gate (`npm run gate` = `npm run gate:offline && npm run gate:integration`) on every milestone, commit, and PR; stop immediately with `BLOCKER: non-Linux execution environment` on non-Linux hosts.
   - Execute serially on the assigned branch; never run `git push`, create a PR, or merge without explicit user authorization.
 

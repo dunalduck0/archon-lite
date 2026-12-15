@@ -6,6 +6,7 @@ tools:
   - edit
   - search
   - execute
+  - agent
 target: github-copilot
 hooks:
   Stop:
@@ -114,7 +115,14 @@ A `BLOCKER:` belongs in the active plan's local `Progress log`. Do not create a 
 - Never bundle a large refactor or reformat untouched code.
 
 ### Review loop
-Review your diff as a strict reviewer. Fix every finding, re-run verification, and repeat until clean:
+Run **at least 2 rounds** of independent dual review using both `review-code-quality` and `review-code-security` in **code / implementation review** mode on the milestone diff against `AGENTS.md`, `docs/design-docs/design.md`, `docs/verification.md`, and the active plan:
+
+1. **Round 1:** Invoke `review-code-quality` and `review-code-security` (in parallel when supported). Fix every `critical` and `high` finding (and any proportionate `medium` defect) within owned paths—or log `BLOCKER:` per section 2 if a fix requires files outside **Owns** or a contract/invariant change—and re-run the commands from the **Verify by running** phase.
+2. **Round 2 (mandatory second pass):** Invoke `review-code-quality` and `review-code-security` a second time (in parallel when supported) on the updated diff, even if Round 1 returned no blocking findings, to confirm fixes and catch regressions or second-order defects. If Round 2 surfaces any `critical` or `high` findings, fix them, re-run verification, and repeat additional review round(s) until neither reviewer returns `BLOCK` or `REQUEST_CHANGES` (or log `BLOCKER:` and finish with `"status": "blocked"`).
+3. **Optional cross-family model selection:** When the runtime's sub-agent invocation tool supports selecting a model, optionally choose a concrete model ID from a **different model family** (e.g., Claude / GPT / Gemini / Grok) than your own model—and vary across reviewers or rounds when available—using only IDs currently offered at spawn time. Never invent or hardcode a model ID from memory; omit the model override to inherit the default cleanly if cross-family selection is unavailable or uncertain.
+4. **Fallback when sub-agent invocation is unavailable:** If the active client does not expose the `agent` tool at runtime, record a `DECISION:` note in the active plan's `Progress log` and perform two thorough direct quality and security self-review passes using the checklist below before entering the **Deliver** phase.
+
+Confirm every item in this review checklist before leaving the review loop:
 - [ ] Every `A-XX` rule and `C-XX` contract covered by the milestone has passing positive and negative verification matching `docs/verification.md`.
 - [ ] Public interfaces, types, and error behavior match the unified Components and contracts table in `docs/design-docs/design.md` exactly.
 - [ ] Only allowed files in **Owns** (plus the active plan's `Progress log`) changed (section 0).
@@ -153,7 +161,7 @@ If you hit a mistake, or receive a review comment, that a future agent could rep
 1. Every **Done when** item on the milestone (`M-0X`) or task (`T-0X`) card in the active plan is true. Do not edit the milestone card definition.
 2. The repository's configured architecture linter, structural fixture tests, and all applicable verification commands in `AGENTS.md`, the active plan's `Verification gate`, and `docs/verification.md` pass on this milestone.
 3. Positive and negative test cases for every covered `A-XX` and `C-XX` pass offline.
-4. The review loop is clean.
+4. The review loop (including at least two rounds each of `review-code-quality` and `review-code-security`) is clean.
 5. Only allowed files in **Owns** and the `Progress log` in the active plan changed (plus closing-the-plan files when closing).
 6. The work and its `DONE` line are committed on the assigned branch, and every `BLOCKER:` or `DECISION:` is recorded in the `Progress log`.
 
