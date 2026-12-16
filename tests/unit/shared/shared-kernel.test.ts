@@ -577,21 +577,25 @@ describe('C-01: Deterministic redactSensitive()', () => {
     }
   });
 
-  it('redacts quoted JSON secret fields, Authorization headers, and HTTP(S) URL userinfo', () => {
+  it('redacts quoted JSON secret fields (including spaces/punctuation/escaped quotes), Authorization headers, and single- or dual-component HTTP(S) URL userinfo', () => {
     const structured = JSON.stringify({
       headers: {
-        Authorization: 'Bearer opaque-session-secret-value',
+        Authorization: 'Bearer opaque token,with;special "chars"',
         'x-api-key': 'opaque-header-key-987654',
       },
-      password: 'json-password-secret',
-      upstream: 'https://svcuser:UrlSecretPass99@proxy.example.com/api',
+      password: 'json "escaped" password with spaces',
+      upstreamDual: 'https://svcuser:UrlSecretPass99@proxy.example.com/api',
+      upstreamTokenOnly: 'https://opaqueTokenOnly998877@proxy.example.com/api',
     });
     const res = redactSensitive(structured);
-    expect(res.redactionCount).toBeGreaterThanOrEqual(4);
-    expect(res.redacted).not.toContain('opaque-session-secret-value');
+    expect(res.redactionCount).toBeGreaterThanOrEqual(5);
+    expect(res.redacted).not.toContain('opaque token');
+    expect(res.redacted).not.toContain('special');
     expect(res.redacted).not.toContain('opaque-header-key-987654');
-    expect(res.redacted).not.toContain('json-password-secret');
+    expect(res.redacted).not.toContain('escaped');
+    expect(res.redacted).not.toContain('with spaces');
     expect(res.redacted).not.toContain('UrlSecretPass99');
+    expect(res.redacted).not.toContain('opaqueTokenOnly998877');
   });
 
   it('leaves benign non-secret text untouched with zero redactions', () => {
@@ -823,13 +827,24 @@ describe('C-01: Protected Unix domain socket IPC codecs & permission checks', ()
 
     try {
       assertSecureIpcSocketPath(sockPath, runtimeDir);
-      // Socket outside configured runtimeDirectory MUST fail closed
+      // Socket outside configured runtimeDirectory MUST fail closed before connecting
       expect(() => assertSecureIpcSocketPath(sockPath, otherRuntimeDir)).toThrow(
         SandboxPolicyError,
       );
+      const misdirectedClient = createIpcClient({
+        runtimeDirectory: otherRuntimeDir,
+        socketPath: sockPath,
+        timeoutMs: 2_000,
+      });
+      await expect(
+        misdirectedClient.call({
+          op: 'get_memory',
+          capabilityToken: 'cap-token-should-not-send',
+          payload: { memoryId: 'm1' },
+        }),
+      ).rejects.toThrow(SandboxPolicyError);
 
       const client = createIpcClient({
-        socketPath: sockPath,
         runtimeDirectory: runtimeDir,
         timeoutMs: 2_000,
       });

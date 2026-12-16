@@ -32,8 +32,10 @@ export interface IpcResponse<T = unknown> {
 }
 
 export interface IpcClientOptions {
-  readonly socketPath: string;
-  readonly runtimeDirectory?: string;
+  /** Trusted $RUNTIME_DIRECTORY root that the Unix socket MUST reside inside. */
+  readonly runtimeDirectory: string;
+  /** Optional explicit socket path (must be confined directly inside `runtimeDirectory`); defaults to `<runtimeDirectory>/ipc.sock`. */
+  readonly socketPath?: string;
   readonly timeoutMs?: number;
 }
 
@@ -270,10 +272,13 @@ function mapIpcRemoteError(err: IpcErrorPayload): ArchonError {
 
 export function createIpcClient(options: IpcClientOptions): IpcClient {
   const timeoutMs = options.timeoutMs ?? 10_000;
+  const runtimeDirectory = options.runtimeDirectory;
 
   return {
     async call<T = unknown>(input: IpcCallInput): Promise<T> {
-      assertSecureIpcSocketPath(options.socketPath, options.runtimeDirectory);
+      const targetSocketPath =
+        options.socketPath ?? resolveIpcSocketPath(runtimeDirectory, 'ipc.sock');
+      assertSecureIpcSocketPath(targetSocketPath, runtimeDirectory);
 
       const req: IpcRequest = {
         id: crypto.randomUUID(),
@@ -293,7 +298,7 @@ export function createIpcClient(options: IpcClientOptions): IpcClient {
           }
         };
 
-        const socket = net.createConnection({ path: options.socketPath });
+        const socket = net.createConnection({ path: targetSocketPath });
         const chunks: Buffer[] = [];
         let totalBytes = 0;
 

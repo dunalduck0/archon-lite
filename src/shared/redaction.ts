@@ -33,7 +33,7 @@ const REDACTION_RULES: readonly PatternRule[] = [
   {
     category: 'url_userinfo_credentials',
     createRegex: () =>
-      /\b(?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/([^\s/@:]{1,128}:[^\s/@]{1,256})@/gi,
+      /\b(?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/([^\s/@]{1,256})@/gi,
     captureGroup: 1,
   },
   {
@@ -59,15 +59,21 @@ const REDACTION_RULES: readonly PatternRule[] = [
       /\beyJ[A-Za-z0-9_-]{10,1024}\.eyJ[A-Za-z0-9_-]{10,1024}\.[A-Za-z0-9_-]{10,1024}\b/g,
   },
   {
+    category: 'json_secret_field',
+    createRegex: () =>
+      /"(?:authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret)"\s*:\s*"((?:\\.|[^"\\]){1,2048})"/gi,
+    captureGroup: 1,
+  },
+  {
     category: 'authorization_header',
     createRegex: () =>
-      /(?:["']?Authorization["']?)\s*:\s*['"]?(?:Bearer|Basic|Token)\s+([^\s'"`,;]{6,512})/gi,
+      /\bAuthorization\s*:\s*(?:Bearer|Basic|Token)\s+([^\s'"`,;]{6,512})/gi,
     captureGroup: 1,
   },
   {
     category: 'generic_secret_kv',
     createRegex: () =>
-      /(?:["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret|x-api-key)["']?)\s*[:=]\s*['"]?([^\s'"`,;}{[\]]{6,512})/gi,
+      /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret|x-api-key)\s*[:=]\s*['"]?([^\s'"`,;}{[\]]{6,512})/gi,
     captureGroup: 1,
   },
 ];
