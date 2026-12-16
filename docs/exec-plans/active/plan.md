@@ -4,7 +4,7 @@ Status: approved
 
 ## Execution policy
 
-- **Branch, PR, review & auto-merge workflow:** Repository-level PR/auto-merge authorization and target branch live in `AGENTS.md`; `.github/agents/code-feature.agent.md` is the single source of truth for all review, PR, and merge procedures.
+- **Review, PR & merge workflow:** Follow the repository's **Review, PR & Merge Policy** in `AGENTS.md`.
 - **Linux-only gate execution requirement:** All verification gate commands (`npm run gate:offline`, `npm run gate:integration`, `npm run gate`) **MUST run on Linux** (the Ubuntu 26 Server, a Linux dev container, or the Ubuntu GitHub Actions CI runner). On non-Linux hosts (`process.platform !== 'linux'`), `code-feature` must stop immediately with `BLOCKER: non-Linux execution environment`, and `scripts/check-linux-env.ts` (invoked at the start of both `npm run gate:offline` and `npm run gate:integration`, outside Vitest test discovery so it runs even when a test suite is empty) plus `tests/integration/global-setup.ts` must fail fast with a clear diagnostic when `process.platform !== 'linux'`.
 - **Automated gate vs. human-only live checks:** Human-executed `--live` external checks (see the `--live` Go/No-Go Validation Checklist below) are strictly excluded from `code-feature`'s automated verification gate and from `npm run gate`. Automated `npm run gate` restore drills run against a **second local ephemeral Postgres container**, while separate-host / offsite restore stays in the human-executed `--live` Go/No-Go checklist.
 - **Developer hook prerequisite:** Python 3 is a local developer prerequisite solely for `.github/hooks/scripts/` Stop hooks; it is never a runtime dependency of Archon-Lite.

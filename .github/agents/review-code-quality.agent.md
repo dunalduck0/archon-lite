@@ -48,7 +48,7 @@ Read all present planning artifacts together before reporting findings (`AGENTS.
    - Every invariant (`A-XX`) and contract (`C-XX`) in `docs/design-docs/design.md` maps to an implementation milestone (`M-0X` / `T-0X`) in the active plan AND to a verification row in `docs/verification.md`.
    - Zero stale or superseded references remain across any artifact (removed/renamed components, contracts, invariants, CLI flags, env vars, or schema fields).
    - `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` stay **strictly timeless**: zero `Status:` / `Enforcement status:` headers, draft-approval banners, mutable run-status markers, or milestone IDs (`M-XX`) outside code fences; execution status and milestones live solely in `docs/exec-plans/active/plan.md` (and linked `plan-<slug>.md`).
-   - `AGENTS.md` remains concise (~60 lines) and role-universal rather than duplicating granular `design.md` prose.
+   - `AGENTS.md` remains concise (`<= 80 lines`), role-universal, and the single source of truth for the repository's `Review, PR & Merge Policy` rather than duplicating granular `design.md` prose.
 
 2. **Verification & Negative-Case Completeness**
    - Every `A-XX` and `C-XX` row in `docs/verification.md` specifies a concrete **positive case**, a concrete **negative case** (representative violation or invalid input), an exact runnable **command**, and an **observable expected result** (including rule ID, location, and remediation for linter/structural diagnostics).

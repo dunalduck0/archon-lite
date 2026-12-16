@@ -16,12 +16,25 @@ Core capabilities include async dual-reviewer publication gating, dual local MCP
 ## Custom Agents & Role Guide
 
 - **Planning (`start-repo`, `plan-feature` — `.github/agents/start-repo.agent.md`, `.github/agents/plan-feature.agent.md`):**
-  - Initialize or synchronize all 5 planning files together, keeping the 4 spec files timeless (`AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/verification.md`) and tracking status/milestones only in `docs/exec-plans/active/plan.md`; follow each agent's own definition for review procedures.
+  - Initialize or synchronize all 5 planning files together, keeping the 4 spec files timeless (`AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/verification.md`) and tracking status/milestones only in `docs/exec-plans/active/plan.md`.
 - **Review (`review-code-quality`, `review-code-security` — `.github/agents/review-code-quality.agent.md`, `.github/agents/review-code-security.agent.md`):**
-  - Read-only quality and security reviewers auditing plans and diffs against `A-01`..`A-12`, `C-01`..`C-10`, and `docs/verification.md` (all review rules are owned by their `.agent.md` files).
+  - Strictly read-only quality and security reviewers auditing plans and diffs against `A-01`..`A-12`, `C-01`..`C-10`, and `docs/verification.md` (never spawning Docker containers or persistent daemons).
 - **Implementation (`code-feature` — `.github/agents/code-feature.agent.md`):**
   - Build the executable enforcement harness first and run the **Linux-only** `npm run gate` (`npm run gate:offline && npm run gate:integration`) on every milestone (`BLOCKER: non-Linux execution environment` on non-Linux hosts).
-  - **PR & auto-merge authorization:** Enabled for one-milestone-per-PR delivery targeting `main` (all review, PR, and merge procedures are owned solely by `.github/agents/code-feature.agent.md`).
+
+## Review, PR & Merge Policy
+
+`AGENTS.md` is the single source of truth for this repository's review, PR, and merge workflow:
+
+- **Planning reviews (`start-repo`, `plan-feature`):** 2-round cap (`Round 1` full planning-artifact audit -> fix `critical`/`high`, `medium`/`low` optional; `Round 2` scoped fix/regression verification -> fix any `critical`/`high` regression; never run Round 3+); callers MUST assign `review-code-quality` and `review-code-security` to different model families (and different from planner where available, using live spawn-time IDs) whenever the runtime exposes a `model` selector, and escalate unresolved `critical`/`high` blockers to the user.
+- **Milestone implementation delivery (`code-feature`) — 7-step one-milestone-per-PR flow targeting `main`:**
+  1. Implement, verify (`npm run gate`), and commit the milestone on its branch.
+  2. Push and open a **Draft PR** targeting `main` (`gh pr create --draft`, no Agent assessment block).
+  3. **Round 1 dual review:** Run `review-code-quality` and `review-code-security` in parallel on the full PR diff using **different model families** (and different from implementer where available, live spawn-time IDs).
+  4. **Triage & post PR record:** Fix all `critical`/`high` findings (`medium`/`low` optional) and post a structured Markdown PR comment (`gh pr comment`) recording models, verdicts, accepted findings to fix, and deferred items.
+  5. Commit fixes, re-run `npm run gate`, push to the PR, and post the fix commit SHA comment.
+  6. **Round 2 dual review (hard 2-round cap):** Run both reviewers scoped strictly to Round 1 fixes & regressions, post the Round 2 PR comment, fix any `critical`/`high` regression + re-run `npm run gate` + push. Never run Round 3+.
+  7. **Ready → Native Copilot Review → Conditional Auto-Merge:** Commit plan-bookkeeping-only `DONE` (and final plan completion status when closing) in `docs/exec-plans/active/plan.md`, push, and mark PR Ready (`gh pr ready`). Wait (up to 10 min after ~30s grace) until `GET /repos/{owner}/{repo}/pulls/{n}/reviews` has a `copilot-pull-request-reviewer[bot]` review matching `headRefOid` AND `GET /repos/{owner}/{repo}/pulls/{n}/requested_reviewers` no longer lists Copilot (never treat empty `reviewThreads` alone as proof of completion; skip only if after ~2 min Copilot was never triggered and is absent from `requested_reviewers`); inspect unresolved GraphQL `reviewThreads` (at most 1 fix pass for valid `critical`/`high`/quick `medium` findings within owned paths, re-running `npm run gate`, pushing, replying/resolving fixed or deferred non-blocking threads, and re-waiting for CI + refreshed Copilot review on the new head SHA; never defer or resolve unfixable `critical`/`high` findings). Run `gh pr merge --squash --match-head-commit <verified_head_sha>` **only when** zero unaddressed `critical`/`high` findings (custom + native), green CI, and zero unresolved threads all hold on that exact head SHA. On any blocker, timeout, or SHA mismatch, roll back provisional `DONE` and plan completion status, append `BLOCKED` in `plan.md`, leave the PR open, and stop with `"status": "blocked"`.
 
 ## Core Universal Invariants
 
