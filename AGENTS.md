@@ -3,7 +3,7 @@
 ## What This Repository Is
 
 **Archon-Lite** is a compact, local-first, Linux-first, sessions-only coding-agent harness running 24/7 on **Ubuntu 26 Server** as a dedicated non-root `systemd` service (`archon-lite`).
-It replaces cloud-dependent Archon services with local PostgreSQL 16+ `pgvector` (`vector(1024)`) RRF hybrid search across `memories` and `searchable_messages`, hardened native Linux Docker Engine workspaces, and GitHub App OAuth for <=10 allowlisted users.
+It replaces cloud-dependent Archon services with self-hosted PostgreSQL 16+ `pgvector` (`vector(1024)`) deployed on the operator's dedicated Ubuntu 26 Server host (connected over LAN / Tailscale TLS `sslmode=verify-full` + `SCRAM-SHA-256`; ephemeral local PG16 remains test-only), RRF hybrid search across `memories` and `searchable_messages`, hardened native Linux Docker Engine workspaces, and GitHub App OAuth for <=10 allowlisted users.
 Core capabilities include async dual-reviewer publication gating, a single OSS MCP server (`googleapis/genai-toolbox` with declarative `deploy/toolbox/tools.yaml`), a 24/7 durable PR progress clock, and a single-tab Session Web UI over **LAN / Tailscale HTTPS**.
 
 ## Document Map
@@ -44,7 +44,7 @@ Details and executable checks live in `docs/design-docs/design.md` and `docs/ver
 - **Zero cloud, K8s, native-addon, or legacy sprawl:**
   - Zero cloud/K8s SDKs (`@azure/*`, `@kubernetes/client-node`), K8s manifests, native DB addons (`better-sqlite3`, `libpg-query`), `.sh` scripts, or legacy non-session Archon domains (`A-02`, `A-03`).
 - **Ubuntu 26 Server security perimeter:**
-  - Keep daemon HTTP and PostgreSQL (`5432`) strictly loopback-only behind a TLS reverse proxy, `googleapis/genai-toolbox` strictly over daemon-owned inherited `stdio` pipes (zero listening port), workspace containers hardened non-root (rootless default) behind internal `WorkspaceRuntime`, and Git/GitHub operations host-brokered.
+  - Keep daemon HTTP strictly loopback-only behind a TLS reverse proxy, dedicated Ubuntu 26 Server PostgreSQL (`5432`) bound strictly to the private Tailscale/LAN interface (`${ARCHON_PG_BIND_IP:?}:5432`) with mandatory TLS (`hostssl` + `sslmode=verify-full`) and `ufw` peer allowlisting (never `0.0.0.0`), `googleapis/genai-toolbox` strictly over daemon-owned inherited `stdio` pipes (zero listening port), workspace containers hardened non-root (rootless default) behind internal `WorkspaceRuntime`, and Git/GitHub operations host-brokered.
   - Enforce least-privilege `googleapis/genai-toolbox` Postgres MCP roles (`pg_search_ro` server-scoped parameterized + SQL-guarded read-only `query_readonly_views` over 6 safe views with `5s` timeout/caps, `pg_memory_rw` parameterized candidate-only functions with zero arbitrary write SQL), maintenance-only `archon_admin` DB credentials, per-turn acting-user attribution, revision-bound human approval, and mandatory redaction before SDK input, MCP dispatch, persistence, or SSE output (`A-04`..`A-12`).
 - **Opt-in live checks & developer hooks:**
   - Human-only `--live` validation scripts stay outside `npm run gate`; Python 3 is a local developer prerequisite solely for `.github/hooks/scripts/` Stop hooks and is never a runtime dependency.
