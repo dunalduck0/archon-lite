@@ -1,0 +1,1038 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  AllowlistDeniedError,
+  ApprovalRequiredError,
+  ArchonError,
+  AutonomyBudgetExhaustedError,
+  BudgetExhaustedError,
+  BundleValidationError,
+  CapabilityRevokedError,
+  CliAuthForbiddenError,
+  ConfigError,
+  EgressBlockedError,
+  EmbeddingProviderError,
+  EmbeddingValidationError,
+  GenerationStaleError,
+  GitHubApiClient,
+  KeyProviderError,
+  LinuxSecretKeyProvider,
+  PublishConflictError,
+  RecoveryModeBlockedError,
+  RedactedEditConflictError,
+  RepoAccessDeniedError,
+  ReviewIncompleteError,
+  SandboxPolicyError,
+  UnauthorizedError,
+  ValidationError,
+  assertSecureIpcSocketPath,
+  assertSecureRuntimeDir,
+  buildMinimalChildEnv,
+  createIpcClient,
+  decodeIpcFrame,
+  encodeIpcFrame,
+  exportKeyEscrow,
+  importKeyEscrow,
+  loadConfig,
+  parseCapabilityTokenClaims,
+  parseEmbeddingState,
+  parseGenerationLease,
+  parseGithubUserId,
+  parsePatchEditRequest,
+  parsePrReadinessState,
+  parseReviewInputManifest,
+  parseReviewerAttestation,
+  parseSemanticStatus,
+  parseSessionId,
+  redactSensitive,
+  type AuthWebPort,
+  type BrokerStorePort,
+  type IpcRequest,
+  type IpcResponse,
+  type McpLauncherPort,
+  type PrClockStorePort,
+  type SearchMemoryStorePort,
+  type SessionStorePort,
+} from '../../../src/shared/index.js';
+
+const VALID_DIGEST_A = 'a'.repeat(64);
+const VALID_DIGEST_B = 'b'.repeat(64);
+const VALID_DEFAULT_IMAGE = `ghcr.io/archon-lite/workspace@sha256:${VALID_DIGEST_A}`;
+const VALID_RUST_IMAGE = `ghcr.io/archon-lite/workspace-rust@sha256:${VALID_DIGEST_B}`;
+
+function makeValidProdEnv(
+  overrides: Record<string, string | undefined> = {},
+): Record<string, string | undefined> {
+  return {
+    NODE_ENV: 'production',
+    HTTP_BIND_HOST: '127.0.0.1',
+    HTTP_PORT: '3000',
+    PUBLIC_ORIGINS: 'https://archon.example.ts.net',
+    TRUST_PROXY: 'loopback',
+    RUNTIME_DIRECTORY: '/run/archon-lite',
+    CREDENTIALS_DIRECTORY: '/run/credentials/archon-lite.service',
+    AUTH_MODE: 'oauth',
+    GITHUB_APP_CLIENT_ID: 'Iv1.1234567890abcdef',
+    ALLOWED_GITHUB_USER_IDS: '1001,1002',
+    DEFAULT_WORKSPACE_IMAGE: VALID_DEFAULT_IMAGE,
+    WORKSPACE_IMAGE_ALLOWLIST: `${VALID_DEFAULT_IMAGE},${VALID_RUST_IMAGE}`,
+    REPO_WORKSPACE_IMAGES: JSON.stringify({ '424242': VALID_RUST_IMAGE }),
+    EMBEDDING_PROVIDER: 'copilot',
+    EMBEDDING_PROFILE: 'copilot:metis-1024-I16-Binary:1024',
+    ...overrides,
+  };
+}
+
+const tempDirs: string[] = [];
+
+function createTempDir(prefix = 'archon-m02-test-'): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('C-01 / A-04 / A-12: loadConfig(env)', () => {
+  it('accepts a valid production config with loopback bind, PUBLIC_ORIGINS, allowlist <= 10, digest-pinned images, and single embedding_profile', () => {
+    const cfg = loadConfig(makeValidProdEnv());
+    expect(cfg.http.bindHost).toBe('127.0.0.1');
+    expect(cfg.http.port).toBe(3000);
+    expect(cfg.http.bindSocket).toBeUndefined();
+    expect(cfg.http.publicOrigins).toEqual(['https://archon.example.ts.net']);
+    expect(cfg.http.trustProxy).toEqual(['loopback']);
+    expect(cfg.runtimeDirectory).toBe('/run/archon-lite');
+    expect(cfg.credentialsDirectory).toBe('/run/credentials/archon-lite.service');
+    expect(cfg.auth.mode).toBe('oauth');
+    expect(cfg.auth.allowedGithubUserIds).toEqual([1001, 1002]);
+    expect(cfg.workspaceImages.defaultImage).toBe(VALID_DEFAULT_IMAGE);
+    expect(cfg.workspaceImages.allowlist).toContain(VALID_RUST_IMAGE);
+    expect(cfg.workspaceImages.perRepoById[424242]).toBe(VALID_RUST_IMAGE);
+    expect(cfg.embedding.provider).toBe('copilot');
+    expect(cfg.embedding.activeProfile).toBe('copilot:metis-1024-I16-Binary:1024');
+    expect(cfg.embedding.dimensions).toBe(1024);
+  });
+
+  it('accepts an optional Caddy/Nginx proxy-to-daemon Unix domain socket HTTP bind', () => {
+    const cfg = loadConfig(
+      makeValidProdEnv({
+        HTTP_BIND_HOST: undefined,
+        HTTP_BIND_SOCKET: '/run/archon-lite/http.sock',
+        TRUST_PROXY: 'unix',
+      }),
+    );
+    expect(cfg.http.bindSocket).toBe('/run/archon-lite/http.sock');
+    expect(cfg.http.bindHost).toBeUndefined();
+  });
+
+  it('accepts valid CIDR entries in TRUST_PROXY', () => {
+    const cfg = loadConfig(
+      makeValidProdEnv({
+        TRUST_PROXY: '127.0.0.1/32,100.64.0.0/10,::1/128',
+      }),
+    );
+    expect(cfg.http.trustProxy).toEqual(['127.0.0.1/32', '100.64.0.0/10', '::1/128']);
+  });
+
+  it('accepts AUTH_MODE=cli strictly on 127.0.0.1 with dedicated CLI_DEV_PORT distinct from HTTP_PORT', () => {
+    const cfg = loadConfig(
+      makeValidProdEnv({
+        NODE_ENV: 'development',
+        AUTH_MODE: 'cli',
+        HTTP_BIND_HOST: '127.0.0.1',
+        HTTP_PORT: '3000',
+        CLI_DEV_PORT: '3100',
+        PUBLIC_ORIGINS: 'http://127.0.0.1:3100',
+        RUNTIME_DIRECTORY: undefined,
+        ARCHON_DEV_RUNTIME_DIR: '/tmp/archon-dev-runtime',
+      }),
+    );
+    expect(cfg.auth.mode).toBe('cli');
+    expect(cfg.auth.cliDevPort).toBe(3100);
+    expect(cfg.runtimeDirectory).toBe('/tmp/archon-dev-runtime');
+  });
+
+  it('accepts optional plain-fetch OpenAI-compatible/Azure OpenAI fallback embedding override with dimensions=1024', () => {
+    const cfg = loadConfig(
+      makeValidProdEnv({
+        EMBEDDING_PROVIDER: 'openai_compatible',
+        EMBEDDING_PROFILE: 'openai_compatible:text-embedding-3-large:1024',
+        EMBEDDING_FALLBACK_URL: 'https://embeddings.example.com/v1/embeddings',
+        EMBEDDING_FALLBACK_MODEL: 'text-embedding-3-large',
+        EMBEDDING_DIMENSIONS: '1024',
+      }),
+    );
+    expect(cfg.embedding.provider).toBe('openai_compatible');
+    expect(cfg.embedding.dimensions).toBe(1024);
+    expect(cfg.embedding.fallback?.url).toBe('https://embeddings.example.com/v1/embeddings');
+    expect(cfg.embedding.fallback?.model).toBe('text-embedding-3-large');
+  });
+
+  it('rejects non-loopback HTTP bind addresses (0.0.0.0, LAN IP, hostname) with ConfigError', () => {
+    for (const badHost of ['0.0.0.0', '192.168.1.10', '::', 'archon.local']) {
+      expect(() =>
+        loadConfig(makeValidProdEnv({ HTTP_BIND_HOST: badHost })),
+      ).toThrow(ConfigError);
+    }
+  });
+
+  it('rejects non-HTTPS production PUBLIC_ORIGINS and malformed origins', () => {
+    for (const badOrigin of [
+      'http://archon.example.ts.net',
+      'https://archon.example.ts.net/path',
+      'https://archon.example.ts.net?foo=bar',
+      'not-a-url',
+      '',
+    ]) {
+      expect(() =>
+        loadConfig(makeValidProdEnv({ PUBLIC_ORIGINS: badOrigin })),
+      ).toThrow(ConfigError);
+    }
+  });
+
+  it('rejects missing RUNTIME_DIRECTORY in production instead of hard-coding /run/archon-lite', () => {
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          RUNTIME_DIRECTORY: undefined,
+          ARCHON_DEV_RUNTIME_DIR: '/tmp/dev-only',
+        }),
+      ),
+    ).toThrow(ConfigError);
+  });
+
+  it('rejects >10 allowlist entries, empty allowlist, or non-numeric GitHub user IDs', () => {
+    const elevenIds = Array.from({ length: 11 }, (_, i) => String(1000 + i)).join(',');
+    expect(() =>
+      loadConfig(makeValidProdEnv({ ALLOWED_GITHUB_USER_IDS: elevenIds })),
+    ).toThrow(ConfigError);
+    expect(() =>
+      loadConfig(makeValidProdEnv({ ALLOWED_GITHUB_USER_IDS: '' })),
+    ).toThrow(ConfigError);
+    expect(() =>
+      loadConfig(makeValidProdEnv({ ALLOWED_GITHUB_USER_IDS: '1001,octocat' })),
+    ).toThrow(ConfigError);
+    expect(() =>
+      loadConfig(makeValidProdEnv({ ALLOWED_GITHUB_USER_IDS: '0,-5' })),
+    ).toThrow(ConfigError);
+  });
+
+  it('rejects AUTH_MODE=cli on non-loopback bind, missing CLI_DEV_PORT, or CLI_DEV_PORT colliding with HTTP_PORT', () => {
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          AUTH_MODE: 'cli',
+          HTTP_BIND_HOST: '0.0.0.0',
+          CLI_DEV_PORT: '3100',
+        }),
+      ),
+    ).toThrow(CliAuthForbiddenError);
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          AUTH_MODE: 'cli',
+          HTTP_BIND_HOST: '127.0.0.1',
+          HTTP_PORT: '3000',
+          CLI_DEV_PORT: undefined,
+        }),
+      ),
+    ).toThrow(CliAuthForbiddenError);
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          AUTH_MODE: 'cli',
+          HTTP_BIND_HOST: '127.0.0.1',
+          HTTP_PORT: '3000',
+          CLI_DEV_PORT: '3000',
+        }),
+      ),
+    ).toThrow(CliAuthForbiddenError);
+  });
+
+  it('rejects malformed TRUST_PROXY CIDRs', () => {
+    for (const badProxy of ['999.0.0.1/24', '127.0.0.1/33', 'not-a-cidr', '::1/129']) {
+      expect(() =>
+        loadConfig(makeValidProdEnv({ TRUST_PROXY: badProxy })),
+      ).toThrow(ConfigError);
+    }
+  });
+
+  it('rejects non-digest-pinned default/custom workspace images, mutable owner/name keys, and unallowlisted per-repo selections', () => {
+    // Mutable tag-only default image
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          DEFAULT_WORKSPACE_IMAGE: 'ghcr.io/archon-lite/workspace:latest',
+        }),
+      ),
+    ).toThrow(ConfigError);
+
+    // Mutable tag-only allowlist entry
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          WORKSPACE_IMAGE_ALLOWLIST: `${VALID_DEFAULT_IMAGE},rust:1.85`,
+        }),
+      ),
+    ).toThrow(ConfigError);
+
+    // Mutable owner/name key in REPO_WORKSPACE_IMAGES
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          REPO_WORKSPACE_IMAGES: JSON.stringify({ 'octocat/hello-world': VALID_RUST_IMAGE }),
+        }),
+      ),
+    ).toThrow(ConfigError);
+
+    // Valid numeric repo ID pointing to digest-pinned image NOT in allowlist
+    const unallowlisted = `ghcr.io/other/image@sha256:${'c'.repeat(64)}`;
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          REPO_WORKSPACE_IMAGES: JSON.stringify({ '424242': unallowlisted }),
+        }),
+      ),
+    ).toThrow(ConfigError);
+  });
+
+  it('rejects fallback embedding dimensions !== 1024, fixed-1536 text-embedding-ada-002, malformed URLs, and multiple active embedding profiles', () => {
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          EMBEDDING_PROVIDER: 'openai_compatible',
+          EMBEDDING_FALLBACK_URL: 'https://embeddings.example.com/v1/embeddings',
+          EMBEDDING_FALLBACK_MODEL: 'text-embedding-3-large',
+          EMBEDDING_DIMENSIONS: '1536',
+        }),
+      ),
+    ).toThrow(ConfigError);
+
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          EMBEDDING_PROVIDER: 'openai_compatible',
+          EMBEDDING_FALLBACK_URL: 'https://embeddings.example.com/v1/embeddings',
+          EMBEDDING_FALLBACK_MODEL: 'text-embedding-ada-002',
+          EMBEDDING_DIMENSIONS: '1024',
+        }),
+      ),
+    ).toThrow(ConfigError);
+
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          EMBEDDING_PROVIDER: 'openai_compatible',
+          EMBEDDING_FALLBACK_URL: 'http://insecure.example.com/v1/embeddings',
+          EMBEDDING_FALLBACK_MODEL: 'text-embedding-3-large',
+          EMBEDDING_DIMENSIONS: '1024',
+        }),
+      ),
+    ).toThrow(ConfigError);
+
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          EMBEDDING_PROFILE: 'profile-a,profile-b',
+        }),
+      ),
+    ).toThrow(ConfigError);
+  });
+});
+
+describe('C-01: Complete typed ArchonError hierarchy', () => {
+  it('instantiates all 21 concrete ArchonError subclasses with distinct codes and Error inheritance', () => {
+    const instances = [
+      new ConfigError('bad config'),
+      new ValidationError('bad input'),
+      new KeyProviderError('key missing'),
+      new UnauthorizedError('unauth'),
+      new AllowlistDeniedError('denied'),
+      new RepoAccessDeniedError('no repo access'),
+      new CliAuthForbiddenError('cli forbidden'),
+      new CapabilityRevokedError('revoked'),
+      new SandboxPolicyError('policy violation'),
+      new EgressBlockedError('egress blocked'),
+      new BundleValidationError('dirty bundle'),
+      new PublishConflictError('base moved'),
+      new RedactedEditConflictError('redacted overlap'),
+      new RecoveryModeBlockedError('in recovery'),
+      new ApprovalRequiredError('needs human'),
+      new GenerationStaleError('stale gen'),
+      new AutonomyBudgetExhaustedError('autonomy exhausted'),
+      new BudgetExhaustedError('budget exhausted'),
+      new ReviewIncompleteError('review incomplete'),
+      new EmbeddingProviderError('embed error'),
+      new EmbeddingValidationError('bad vector'),
+    ];
+
+    const codes = new Set<string>();
+    for (const err of instances) {
+      expect(err).toBeInstanceOf(Error);
+      expect(err).toBeInstanceOf(ArchonError);
+      expect(err.code.length).toBeGreaterThan(0);
+      codes.add(err.code);
+    }
+    expect(codes.size).toBe(21);
+
+    const leaky = new UnauthorizedError(
+      'Failed auth with ghu_1234567890abcdefghijklmnopqrstuvwxyzABCD',
+    );
+    expect(leaky.message).not.toContain('ghu_1234567890');
+    expect(leaky.message).toContain('[REDACTED]');
+    expect(leaky.toSafeJSON().code).toBe('UNAUTHORIZED');
+  });
+});
+
+describe('C-01: Boundary schemas & runtime validators', () => {
+  it('validates SessionId, GithubUserId, GenerationLease, CapabilityTokenClaims, ReviewInputManifest, ReviewerAttestation, PrReadinessState, PatchEditRequest, EmbeddingState, and SemanticStatus', () => {
+    const sessionId = parseSessionId('550e8400-e29b-41d4-a716-446655440000');
+    const userId = parseGithubUserId(123456);
+    expect(sessionId).toBe('550e8400-e29b-41d4-a716-446655440000');
+    expect(userId).toBe(123456);
+
+    const lease = parseGenerationLease({
+      sessionId,
+      generation: 3,
+      holderUserId: userId,
+      acquiredAt: '2026-12-16T00:00:00.000Z',
+    });
+    expect(lease.generation).toBe(3);
+
+    const claims = parseCapabilityTokenClaims({
+      actorUserId: userId,
+      sessionId,
+      generation: 3,
+      audience: 'archon-memory-mcp',
+      allowedOps: ['search_memories', 'propose_memory'],
+      expiresAt: '2026-12-16T00:15:00.000Z',
+    });
+    expect(claims.audience).toBe('archon-memory-mcp');
+
+    const manifest = parseReviewInputManifest({
+      manifestId: '550e8400-e29b-41d4-a716-446655440001',
+      sessionId,
+      baseSha: 'a'.repeat(40),
+      headSha: 'b'.repeat(40),
+      bundleSha256: 'c'.repeat(64),
+      changedFiles: ['src/shared/index.ts'],
+      reviewerPromptVersions: {
+        codeReviewer: 'code-reviewer-v1',
+        securityReviewer: 'security-reviewer-v1',
+      },
+      createdAt: '2026-12-16T00:00:00.000Z',
+    });
+    expect(manifest.reviewerPromptVersions.codeReviewer).toBe('code-reviewer-v1');
+
+    const attestation = parseReviewerAttestation({
+      manifestId: manifest.manifestId,
+      role: 'security-reviewer',
+      promptVersion: 'security-reviewer-v1',
+      modelId: 'claude-sonnet-5',
+      verdict: 'APPROVE',
+      findings: [],
+      completedAt: '2026-12-16T00:01:00.000Z',
+    });
+    expect(attestation.promptVersion).toBe('security-reviewer-v1');
+
+    expect(parsePrReadinessState('no_checks_reported')).toBe('no_checks_reported');
+    expect(parsePrReadinessState('github_reports_ready')).toBe('github_reports_ready');
+
+    const patch = parsePatchEditRequest({
+      path: 'src/shared/config.ts',
+      expectedContentHash: 'd'.repeat(64),
+      startLine: 1,
+      endLine: 5,
+      replacementText: 'export const x = 1;',
+    });
+    expect(patch.path).toBe('src/shared/config.ts');
+
+    expect(parseEmbeddingState('skipped_unattributed')).toBe('skipped_unattributed');
+    expect(parseSemanticStatus('indexing')).toBe('indexing');
+  });
+
+  it('rejects malformed boundary payloads including missing prompt_version on ReviewInputManifest/ReviewerAttestation', () => {
+    expect(() => parseSessionId('not-a-uuid')).toThrow(ValidationError);
+    expect(() => parseGithubUserId(0)).toThrow(ValidationError);
+    expect(() => parseGithubUserId(-10)).toThrow(ValidationError);
+    expect(() => parseEmbeddingState('unknown_state')).toThrow(ValidationError);
+    expect(() => parseSemanticStatus('offline')).toThrow(ValidationError);
+    expect(() => parsePrReadinessState('optimistic_ready')).toThrow(ValidationError);
+
+    expect(() =>
+      parseReviewInputManifest({
+        manifestId: '550e8400-e29b-41d4-a716-446655440001',
+        sessionId: '550e8400-e29b-41d4-a716-446655440000',
+        baseSha: 'a'.repeat(40),
+        headSha: 'b'.repeat(40),
+        bundleSha256: 'c'.repeat(64),
+        changedFiles: ['src/shared/index.ts'],
+        reviewerPromptVersions: {
+          codeReviewer: '',
+          securityReviewer: 'security-reviewer-v1',
+        },
+        createdAt: '2026-12-16T00:00:00.000Z',
+      }),
+    ).toThrow(ValidationError);
+
+    expect(() =>
+      parseReviewerAttestation({
+        manifestId: '550e8400-e29b-41d4-a716-446655440001',
+        role: 'code-reviewer',
+        promptVersion: '',
+        modelId: 'gpt-5',
+        verdict: 'APPROVE',
+        findings: [],
+        completedAt: '2026-12-16T00:01:00.000Z',
+      }),
+    ).toThrow(ValidationError);
+
+    expect(() =>
+      parsePatchEditRequest({
+        path: '../escape.ts',
+        expectedContentHash: 'd'.repeat(64),
+        startLine: 5,
+        endLine: 2,
+        replacementText: 'bad',
+      }),
+    ).toThrow(ValidationError);
+  });
+});
+
+describe('C-01: Deterministic redactSensitive()', () => {
+  it('redacts GitHub ghu_/ghp_ tokens, Bearer headers, Postgres DSNs, OpenAI sk- keys, and PEM blocks deterministically with exact spans', () => {
+    const sample = [
+      'token=ghu_1234567890abcdefghijklmnopqrstuvwxyzABCD',
+      'Authorization: Bearer ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890',
+      'db=postgres://archon_app:SuperSecretPass!@127.0.0.1:5432/archon',
+      'key=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789',
+      '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----',
+    ].join('\n');
+
+    const r1 = redactSensitive(sample);
+    const r2 = redactSensitive(sample);
+
+    expect(r1).toEqual(r2);
+    expect(r1.redactionCount).toBeGreaterThanOrEqual(5);
+    expect(r1.redacted).not.toContain('ghu_1234567890');
+    expect(r1.redacted).not.toContain('ghp_ABCDEF');
+    expect(r1.redacted).not.toContain('SuperSecretPass!');
+    expect(r1.redacted).not.toContain('sk-proj-abcdef');
+    expect(r1.redacted).not.toContain('MIIEvQIBADAN');
+    expect(r1.redacted).toContain('[REDACTED]');
+    for (const span of r1.redactedSpans) {
+      expect(span.start).toBeGreaterThanOrEqual(0);
+      expect(span.end).toBeGreaterThan(span.start);
+      expect(r1.redacted.slice(span.start, span.end)).toBe('[REDACTED]');
+    }
+  });
+
+  it('leaves benign non-secret text untouched with zero redactions', () => {
+    const clean = 'Hello world! Running git status on branch feat/m-02.';
+    const res = redactSensitive(clean);
+    expect(res.redacted).toBe(clean);
+    expect(res.redactionCount).toBe(0);
+    expect(res.redactedSpans).toEqual([]);
+  });
+});
+
+describe('C-01: Minimal-env allowlist & McpLauncherPort', () => {
+  it('strips CREDENTIALS_DIRECTORY, DOCKER_HOST, DB passwords/URLs, and master keys while keeping explicit safe vars', () => {
+    const daemonEnv: Record<string, string | undefined> = {
+      PATH: '/usr/local/bin:/usr/bin:/bin',
+      LANG: 'C.UTF-8',
+      TZ: 'UTC',
+      NODE_ENV: 'production',
+      CREDENTIALS_DIRECTORY: '/run/credentials/archon-lite.service',
+      DOCKER_HOST: 'unix:///run/user/1000/docker.sock',
+      DATABASE_URL: 'postgres://archon_app:secret@127.0.0.1:5432/archon',
+      PGPASSWORD: 'secret',
+      ARCHON_MASTER_KEY: 'deadbeef',
+      ARCHON_ADMIN_PASSWORD: 'admin-secret',
+      GITHUB_TOKEN: 'ghu_secret',
+    };
+
+    const childEnv = buildMinimalChildEnv(daemonEnv, {
+      ARCHON_IPC_SOCKET: '/run/archon-lite/ipc.sock',
+    });
+
+    expect(childEnv.PATH).toBe('/usr/local/bin:/usr/bin:/bin');
+    expect(childEnv.ARCHON_IPC_SOCKET).toBe('/run/archon-lite/ipc.sock');
+    expect(childEnv.CREDENTIALS_DIRECTORY).toBeUndefined();
+    expect(childEnv.DOCKER_HOST).toBeUndefined();
+    expect(childEnv.DATABASE_URL).toBeUndefined();
+    expect(childEnv.PGPASSWORD).toBeUndefined();
+    expect(childEnv.ARCHON_MASTER_KEY).toBeUndefined();
+    expect(childEnv.ARCHON_ADMIN_PASSWORD).toBeUndefined();
+    expect(childEnv.GITHUB_TOKEN).toBeUndefined();
+  });
+
+  it('throws ValidationError if a caller attempts to inject forbidden secret env vars into extraEnv', () => {
+    expect(() =>
+      buildMinimalChildEnv({ PATH: '/usr/bin' }, { CREDENTIALS_DIRECTORY: '/run/credentials' }),
+    ).toThrow(ValidationError);
+    expect(() =>
+      buildMinimalChildEnv({ PATH: '/usr/bin' }, { DOCKER_HOST: 'unix:///var/run/docker.sock' }),
+    ).toThrow(ValidationError);
+    expect(() =>
+      buildMinimalChildEnv({ PATH: '/usr/bin' }, { DATABASE_URL: 'postgres://x' }),
+    ).toThrow(ValidationError);
+  });
+});
+
+describe('C-01: Native-fetch ETag-capable GitHubApiClient against local fake HTTP server', () => {
+  it('supports GET with ETag caching (If-None-Match -> 304 Not Modified) and maps 401/403/404/500 errors cleanly', async () => {
+    let seenIfNoneMatch: string | undefined;
+    const server = http.createServer((req, res) => {
+      if (req.url === '/repos/octo/demo') {
+        seenIfNoneMatch = req.headers['if-none-match'];
+        if (seenIfNoneMatch === '"etag-v1"') {
+          res.writeHead(304, { etag: '"etag-v1"' });
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          etag: '"etag-v1"',
+        });
+        res.end(JSON.stringify({ id: 424242, full_name: 'octo/demo' }));
+        return;
+      }
+      if (req.url === '/unauthorized') {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ message: 'Bad credentials' }));
+        return;
+      }
+      if (req.url === '/forbidden') {
+        res.writeHead(403, {
+          'content-type': 'application/json',
+          'retry-after': '12',
+        });
+        res.end(JSON.stringify({ message: 'Resource not accessible' }));
+        return;
+      }
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Internal failure' }));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Failed to bind fake HTTP server');
+    }
+
+    try {
+      const client = new GitHubApiClient({
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        timeoutMs: 5_000,
+      });
+
+      const first = await client.requestJson<{ id: number; full_name: string }>({
+        method: 'GET',
+        path: '/repos/octo/demo',
+        token: 'ghu_testtoken12345678901234567890123456',
+      });
+      expect(first.status).toBe(200);
+      expect(first.notModified).toBe(false);
+      expect(first.etag).toBe('"etag-v1"');
+      expect(first.data?.id).toBe(424242);
+
+      const second = await client.requestJson<{ id: number; full_name: string }>({
+        method: 'GET',
+        path: '/repos/octo/demo',
+        token: 'ghu_testtoken12345678901234567890123456',
+        etag: first.etag,
+      });
+      expect(seenIfNoneMatch).toBe('"etag-v1"');
+      expect(second.status).toBe(304);
+      expect(second.notModified).toBe(true);
+      expect(second.data).toBeUndefined();
+
+      await expect(
+        client.requestJson({
+          method: 'GET',
+          path: '/unauthorized',
+          token: 'ghu_testtoken12345678901234567890123456',
+        }),
+      ).rejects.toThrow(UnauthorizedError);
+
+      await expect(
+        client.requestJson({
+          method: 'GET',
+          path: '/forbidden',
+          token: 'ghu_testtoken12345678901234567890123456',
+        }),
+      ).rejects.toThrow(RepoAccessDeniedError);
+
+      await expect(
+        client.requestJson({
+          method: 'GET',
+          path: '/server-error',
+          token: 'ghu_testtoken12345678901234567890123456',
+        }),
+      ).rejects.toThrow(ArchonError);
+
+      await expect(
+        client.requestJson({
+          method: 'GET',
+          path: 'https://evil.example.com/steal',
+          token: 'ghu_testtoken12345678901234567890123456',
+        }),
+      ).rejects.toThrow(ValidationError);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('C-01: Protected Unix domain socket IPC codecs & permission checks', () => {
+  it('encodes/decodes valid IPC frames and rejects malformed frames', () => {
+    const req: IpcRequest = {
+      id: 'req-1',
+      op: 'search_memories',
+      capabilityToken: 'cap-token-abc',
+      payload: { query: 'pgvector', limit: 10 },
+    };
+    const encoded = encodeIpcFrame(req);
+    const decoded = decodeIpcFrame<IpcRequest>(encoded);
+    expect(decoded).toEqual(req);
+
+    expect(() => decodeIpcFrame(Buffer.from('not-json\n', 'utf8'))).toThrow(ValidationError);
+    expect(() => decodeIpcFrame(Buffer.from('{"missing":"fields"}\n', 'utf8'))).toThrow(
+      ValidationError,
+    );
+  });
+
+  it('validates 0700 runtime dir + 0600 socket permissions and round-trips IpcClient calls', async () => {
+    const runtimeDir = createTempDir('archon-ipc-');
+    fs.chmodSync(runtimeDir, 0o700);
+    assertSecureRuntimeDir(runtimeDir);
+
+    const sockPath = path.join(runtimeDir, 'ipc.sock');
+    const server = net.createServer((socket) => {
+      let buf = '';
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const nl = buf.indexOf('\n');
+        if (nl !== -1) {
+          const rawLine = buf.slice(0, nl + 1);
+          const req = decodeIpcFrame<IpcRequest>(Buffer.from(rawLine, 'utf8'));
+          const resp: IpcResponse = {
+            id: req.id,
+            ok: true,
+            result: { echoedOp: req.op },
+          };
+          socket.write(encodeIpcFrame(resp));
+          socket.end();
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(sockPath, () => resolve()));
+    fs.chmodSync(sockPath, 0o600);
+
+    try {
+      assertSecureIpcSocketPath(sockPath);
+      const client = createIpcClient({ socketPath: sockPath, timeoutMs: 2_000 });
+      const res = await client.call<{ echoedOp: string }>({
+        op: 'get_memory',
+        capabilityToken: 'cap-token-xyz',
+        payload: { memoryId: 'm1' },
+      });
+      expect(res.echoedOp).toBe('get_memory');
+
+      // Lax permissions on socket MUST fail closed
+      fs.chmodSync(sockPath, 0o644);
+      expect(() => assertSecureIpcSocketPath(sockPath)).toThrow(SandboxPolicyError);
+
+      // Lax permissions on runtime dir MUST fail closed
+      fs.chmodSync(runtimeDir, 0o755);
+      expect(() => assertSecureRuntimeDir(runtimeDir)).toThrow(SandboxPolicyError);
+    } finally {
+      fs.chmodSync(runtimeDir, 0o700);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_admin scoping & portable key escrow)', () => {
+  it('loads master key, 4 runtime DB credentials, optional fallback embedding API key, and scopes archon_admin strictly to maintenance mode', async () => {
+    const credsDir = createTempDir('archon-creds-');
+    fs.chmodSync(credsDir, 0o700);
+
+    const masterKeyHex = crypto.randomBytes(32).toString('hex');
+    const writeCred = (name: string, val: string): void => {
+      const p = path.join(credsDir, name);
+      fs.writeFileSync(p, val, { mode: 0o600 });
+      fs.chmodSync(p, 0o600);
+    };
+
+    writeCred('master_key', masterKeyHex);
+    writeCred('db_archon_migrator_password', 'migrator-pw');
+    writeCred('db_archon_app_password', 'app-pw');
+    writeCred('db_archon_search_mcp_ro_password', 'search-ro-pw');
+    writeCred('db_archon_memory_mcp_password', 'memory-pw');
+    writeCred('db_archon_admin_password', 'admin-only-pw');
+    writeCred('embedding_fallback_api_key', 'fallback-embed-key');
+
+    // Runtime daemon provider MUST refuse archon_admin
+    const runtimeProvider = new LinuxSecretKeyProvider({
+      credentialsDirectory: credsDir,
+      allowAdminBootstrap: false,
+    });
+    expect((await runtimeProvider.getMasterKey()).toString('hex')).toBe(masterKeyHex);
+    const dbCreds = await runtimeProvider.getRuntimeDbCredentials();
+    expect(dbCreds.archon_app.password).toBe('app-pw');
+    expect(dbCreds.archon_migrator.password).toBe('migrator-pw');
+    expect(dbCreds.archon_search_mcp_ro.password).toBe('search-ro-pw');
+    expect(dbCreds.archon_memory_mcp.password).toBe('memory-pw');
+    expect(await runtimeProvider.getEmbeddingFallbackApiKey()).toBe('fallback-embed-key');
+    await expect(runtimeProvider.getAdminBootstrapCredential()).rejects.toThrow(KeyProviderError);
+
+    // Maintenance provider MAY read archon_admin
+    const maintenanceProvider = new LinuxSecretKeyProvider({
+      credentialsDirectory: credsDir,
+      allowAdminBootstrap: true,
+    });
+    const adminCred = await maintenanceProvider.getAdminBootstrapCredential();
+    expect(adminCred.username).toBe('archon_admin');
+    expect(adminCred.password).toBe('admin-only-pw');
+  });
+
+  it('fails closed with KeyProviderError on insecure 0644 keyfile or 0755 directory permissions', async () => {
+    const dir = createTempDir('archon-keyfile-');
+    fs.chmodSync(dir, 0o700);
+    const keyFile = path.join(dir, 'keys.json');
+    fs.writeFileSync(
+      keyFile,
+      JSON.stringify({
+        masterKeyHex: crypto.randomBytes(32).toString('hex'),
+        runtimeDb: {
+          archon_migrator: 'm1',
+          archon_app: 'a1',
+          archon_search_mcp_ro: 's1',
+          archon_memory_mcp: 'mem1',
+        },
+      }),
+      { mode: 0o644 },
+    );
+    fs.chmodSync(keyFile, 0o644);
+
+    const provider = new LinuxSecretKeyProvider({
+      keyfilePath: keyFile,
+      allowAdminBootstrap: false,
+    });
+    await expect(provider.getMasterKey()).rejects.toThrow(KeyProviderError);
+
+    // Fix to 0600 -> succeeds
+    fs.chmodSync(keyFile, 0o600);
+    expect((await provider.getMasterKey()).length).toBe(32);
+
+    // Make parent directory world-readable 0755 -> fails closed
+    fs.chmodSync(dir, 0o755);
+    await expect(provider.getMasterKey()).rejects.toThrow(KeyProviderError);
+    fs.chmodSync(dir, 0o700);
+  });
+
+  it('round-trips portable passphrase-encrypted key escrow and fails closed on empty passphrase, wrong passphrase, or tampered ciphertext', async () => {
+    const rawKey = crypto.randomBytes(32);
+    const escrow = await exportKeyEscrow(rawKey, 'correct-horse-battery-staple-2026');
+    const restored = await importKeyEscrow(escrow, 'correct-horse-battery-staple-2026');
+    expect(restored.equals(rawKey)).toBe(true);
+
+    await expect(exportKeyEscrow(rawKey, '')).rejects.toThrow(KeyProviderError);
+    await expect(importKeyEscrow(escrow, 'wrong-passphrase')).rejects.toThrow(KeyProviderError);
+
+    const tampered = {
+      ...escrow,
+      ciphertextBase64: Buffer.from('tampered-ciphertext').toString('base64'),
+    };
+    await expect(
+      importKeyEscrow(tampered, 'correct-horse-battery-staple-2026'),
+    ).rejects.toThrow(KeyProviderError);
+
+    // Symlink keyfile MUST fail closed with KeyProviderError
+    const symDir = createTempDir('archon-symlink-');
+    fs.chmodSync(symDir, 0o700);
+    const realFile = path.join(symDir, 'real.json');
+    const linkFile = path.join(symDir, 'link.json');
+    fs.writeFileSync(
+      realFile,
+      JSON.stringify({
+        masterKeyHex: crypto.randomBytes(32).toString('hex'),
+        runtimeDb: {
+          archon_migrator: 'm',
+          archon_app: 'a',
+          archon_search_mcp_ro: 's',
+          archon_memory_mcp: 'mem',
+        },
+      }),
+      { mode: 0o600 },
+    );
+    fs.symlinkSync(realFile, linkFile);
+    const symlinkProvider = new LinuxSecretKeyProvider({
+      keyfilePath: linkFile,
+      allowAdminBootstrap: false,
+    });
+    await expect(symlinkProvider.getMasterKey()).rejects.toThrow(KeyProviderError);
+  });
+});
+
+describe('C-01: All 5 cross-layer runtime port interfaces & McpLauncherPort compile-time contract shape', () => {
+  it('re-exports AuthWebPort, SessionStorePort, BrokerStorePort, SearchMemoryStorePort, PrClockStorePort, and McpLauncherPort from src/shared/index.ts', () => {
+    // Compile-time structural check ensuring all 5 port interfaces and McpLauncherPort are exported with required methods
+    type AssertKeys<T, K extends keyof T> = K;
+    const authMethods: AssertKeys<
+      AuthWebPort,
+      | 'startOAuthLogin'
+      | 'completeOAuthCallback'
+      | 'authenticateSessionCookie'
+      | 'verifyCsrfToken'
+      | 'invalidateSessionsAndCapabilities'
+      | 'validateCliDevMode'
+    >[] = [
+      'startOAuthLogin',
+      'completeOAuthCallback',
+      'authenticateSessionCookie',
+      'verifyCsrfToken',
+      'invalidateSessionsAndCapabilities',
+      'validateCliDevMode',
+    ];
+    const sessionStoreMethods: AssertKeys<
+      SessionStorePort,
+      | 'createSession'
+      | 'listSessions'
+      | 'appendSessionEvent'
+      | 'readSessionEvents'
+      | 'acquireGenerationLease'
+      | 'checkGenerationLease'
+      | 'bumpGenerationLease'
+      | 'saveReviewInputManifest'
+      | 'saveReviewerAttestation'
+      | 'getRecoveryModeState'
+      | 'exitRecoveryMode'
+      | 'journalPublishOperation'
+      | 'readPublishOperation'
+      | 'appendAuditLog'
+      | 'admitAutonomousTurnWithBudget'
+    >[] = [
+      'createSession',
+      'listSessions',
+      'appendSessionEvent',
+      'readSessionEvents',
+      'acquireGenerationLease',
+      'checkGenerationLease',
+      'bumpGenerationLease',
+      'saveReviewInputManifest',
+      'saveReviewerAttestation',
+      'getRecoveryModeState',
+      'exitRecoveryMode',
+      'journalPublishOperation',
+      'readPublishOperation',
+      'appendAuditLog',
+      'admitAutonomousTurnWithBudget',
+    ];
+    const brokerStoreMethods: AssertKeys<
+      BrokerStorePort,
+      | 'recordBrokerOperation'
+      | 'transitionBrokerOperation'
+      | 'listPendingBrokerOperations'
+      | 'assertGenerationAndRecordDispatch'
+      | 'serializeStopAgainstDispatch'
+      | 'appendAuditLog'
+    >[] = [
+      'recordBrokerOperation',
+      'transitionBrokerOperation',
+      'listPendingBrokerOperations',
+      'assertGenerationAndRecordDispatch',
+      'serializeStopAgainstDispatch',
+      'appendAuditLog',
+    ];
+    const searchStoreMethods: AssertKeys<
+      SearchMemoryStorePort,
+      | 'searchSearchableMessagesLexical'
+      | 'searchMemoriesLexical'
+      | 'searchSearchableMessagesVector'
+      | 'searchMemoriesVector'
+      | 'readSearchableSessionEvents'
+      | 'createMemory'
+      | 'getMemory'
+      | 'editMemory'
+      | 'listMemoryRevisions'
+      | 'approveMemory'
+      | 'archiveMemory'
+      | 'remediateSecretMemory'
+      | 'claimPendingEmbeddingRows'
+      | 'storeEmbeddingVector'
+      | 'markEmbeddingState'
+      | 'getEmbeddingCoverageStats'
+      | 'appendAuditLog'
+    >[] = [
+      'searchSearchableMessagesLexical',
+      'searchMemoriesLexical',
+      'searchSearchableMessagesVector',
+      'searchMemoriesVector',
+      'readSearchableSessionEvents',
+      'createMemory',
+      'getMemory',
+      'editMemory',
+      'listMemoryRevisions',
+      'approveMemory',
+      'archiveMemory',
+      'remediateSecretMemory',
+      'claimPendingEmbeddingRows',
+      'storeEmbeddingVector',
+      'markEmbeddingState',
+      'getEmbeddingCoverageStats',
+      'appendAuditLog',
+    ];
+    const prClockStoreMethods: AssertKeys<
+      PrClockStorePort,
+      | 'upsertPrWatch'
+      | 'listDuePrWatches'
+      | 'recordPrObservation'
+      | 'enqueueDelivery'
+      | 'claimDueDeliveries'
+      | 'markDeliveryResult'
+      | 'scheduleWakeTimer'
+      | 'claimDueWakeTimers'
+      | 'getHttpCacheEntry'
+      | 'putHttpCacheEntry'
+      | 'readAutonomyBudget'
+      | 'appendAuditLog'
+    >[] = [
+      'upsertPrWatch',
+      'listDuePrWatches',
+      'recordPrObservation',
+      'enqueueDelivery',
+      'claimDueDeliveries',
+      'markDeliveryResult',
+      'scheduleWakeTimer',
+      'claimDueWakeTimers',
+      'getHttpCacheEntry',
+      'putHttpCacheEntry',
+      'readAutonomyBudget',
+      'appendAuditLog',
+    ];
+    const launcherMethods: AssertKeys<McpLauncherPort, 'spawnMcpServer'>[] = ['spawnMcpServer'];
+
+    expect(authMethods.length).toBe(6);
+    expect(sessionStoreMethods.length).toBe(15);
+    expect(brokerStoreMethods.length).toBe(6);
+    expect(searchStoreMethods.length).toBe(17);
+    expect(prClockStoreMethods.length).toBe(12);
+    expect(launcherMethods.length).toBe(1);
+  });
+});

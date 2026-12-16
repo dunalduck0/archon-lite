@@ -1,0 +1,213 @@
+import {
+  ArchonError,
+  PublishConflictError,
+  RepoAccessDeniedError,
+  UnauthorizedError,
+  ValidationError,
+} from './errors.js';
+
+export type GitHubHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+export interface GitHubApiClientOptions {
+  readonly baseUrl?: string;
+  readonly apiVersion?: string;
+  readonly userAgent?: string;
+  readonly timeoutMs?: number;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface GitHubApiRequest {
+  readonly method: GitHubHttpMethod;
+  readonly path: string;
+  readonly token: string;
+  readonly etag?: string;
+  readonly body?: unknown;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly timeoutMs?: number;
+}
+
+export interface GitHubApiResponse<T> {
+  readonly status: number;
+  readonly notModified: boolean;
+  readonly etag?: string;
+  readonly data?: T;
+  readonly retryAfterSeconds?: number;
+  readonly rateLimitResetEpoch?: number;
+}
+
+function parseOptionalHeaderInt(value: string | null): number | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return undefined;
+  }
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+function normalizeRelativeApiPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('://')) {
+    throw new ValidationError(
+      `GitHubApiClient request path must be a relative API path starting with "/" (got "${trimmed}").`,
+    );
+  }
+  return trimmed;
+}
+
+export class GitHubApiClient {
+  private readonly baseUrl: string;
+  private readonly apiVersion: string;
+  private readonly userAgent: string;
+  private readonly timeoutMs: number;
+  private readonly fetchImpl: typeof fetch;
+
+  public constructor(options: GitHubApiClientOptions = {}) {
+    const rawBase = (options.baseUrl ?? 'https://api.github.com').trim().replace(/\/+$/, '');
+    let parsed: URL;
+    try {
+      parsed = new URL(rawBase);
+    } catch {
+      throw new ValidationError(`Invalid GitHubApiClient baseUrl "${rawBase}".`);
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new ValidationError(
+        `GitHubApiClient baseUrl must use http: or https: (got "${parsed.protocol}").`,
+      );
+    }
+    this.baseUrl = rawBase;
+    this.apiVersion = options.apiVersion ?? '2022-11-28';
+    this.userAgent = options.userAgent ?? 'archon-lite/0.1.0';
+    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  public async requestJson<T = unknown>(
+    req: GitHubApiRequest,
+  ): Promise<GitHubApiResponse<T>> {
+    const apiPath = normalizeRelativeApiPath(req.path);
+    if (req.token.trim().length === 0) {
+      throw new UnauthorizedError('GitHubApiClient request requires a non-empty bearer token.');
+    }
+
+    const url = `${this.baseUrl}${apiPath}`;
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${req.token}`,
+      'X-GitHub-Api-Version': this.apiVersion,
+      'User-Agent': this.userAgent,
+      ...req.headers,
+    };
+
+    if (req.etag) {
+      headers['If-None-Match'] = req.etag;
+    }
+
+    let serializedBody: string | undefined;
+    if (req.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      serializedBody = JSON.stringify(req.body);
+    }
+
+    const timeoutMs = req.timeoutMs ?? this.timeoutMs;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        method: req.method,
+        headers,
+        body: serializedBody,
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err: unknown) {
+      throw new ArchonError(
+        'GITHUB_API_NETWORK_ERROR',
+        `GitHub API request ${req.method} ${apiPath} failed: ${err instanceof Error ? err.message : String(err)}`,
+        502,
+        { cause: err },
+      );
+    }
+
+    const etag = response.headers.get('etag') ?? undefined;
+    const retryAfterSeconds = parseOptionalHeaderInt(response.headers.get('retry-after'));
+    const rateLimitResetEpoch = parseOptionalHeaderInt(
+      response.headers.get('x-ratelimit-reset'),
+    );
+
+    if (response.status === 304) {
+      return {
+        status: 304,
+        notModified: true,
+        ...(etag !== undefined ? { etag } : {}),
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+        ...(rateLimitResetEpoch !== undefined ? { rateLimitResetEpoch } : {}),
+      };
+    }
+
+    const text = await response.text();
+    let parsedJson: unknown;
+    if (text.length > 0) {
+      try {
+        parsedJson = JSON.parse(text);
+      } catch {
+        parsedJson = undefined;
+      }
+    }
+
+    if (!response.ok) {
+      const apiMessage =
+        typeof parsedJson === 'object' &&
+        parsedJson !== null &&
+        'message' in parsedJson &&
+        typeof (parsedJson as { message?: unknown }).message === 'string'
+          ? (parsedJson as { message: string }).message
+          : `HTTP ${response.status}`;
+
+      const details: Record<string, unknown> = {
+        status: response.status,
+        method: req.method,
+        path: apiPath,
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+        ...(rateLimitResetEpoch !== undefined ? { rateLimitResetEpoch } : {}),
+      };
+
+      if (response.status === 401) {
+        throw new UnauthorizedError(`GitHub API unauthorized (${apiPath}): ${apiMessage}`, {
+          details,
+        });
+      }
+      if (response.status === 403) {
+        throw new RepoAccessDeniedError(`GitHub API forbidden (${apiPath}): ${apiMessage}`, {
+          details,
+        });
+      }
+      if (response.status === 409) {
+        throw new PublishConflictError(`GitHub API conflict (${apiPath}): ${apiMessage}`, {
+          details,
+        });
+      }
+      if (response.status === 422) {
+        throw new ValidationError(`GitHub API validation failed (${apiPath}): ${apiMessage}`, {
+          details,
+        });
+      }
+      throw new ArchonError(
+        'GITHUB_API_ERROR',
+        `GitHub API error ${response.status} (${apiPath}): ${apiMessage}`,
+        response.status >= 500 ? 502 : response.status,
+        { details },
+      );
+    }
+
+    return {
+      status: response.status,
+      notModified: false,
+      ...(etag !== undefined ? { etag } : {}),
+      ...(parsedJson !== undefined ? { data: parsedJson as T } : {}),
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+      ...(rateLimitResetEpoch !== undefined ? { rateLimitResetEpoch } : {}),
+    };
+  }
+}

@@ -299,3 +299,4 @@ Executed manually by a human operator against **Ubuntu 26 Server** (using the sh
 - `2026-12-15` M-01 STARTED — dunalduck0-silver-memory
 - `2026-12-15` M-01 DECISION: Pinned `pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30` (resolved live via `docker pull` / `docker image inspect`), pinned `typescript@5.9.3` for `typescript-eslint@8.76.0` peer compatibility (`<6.1.0`), and isolated `tests/integration/global-setup.ts` to the Vitest `integration` project via `test.projects` so offline arch/unit tests never launch Docker.
 - `2026-12-15` M-01 DONE — gate: pass — verified: A-01, A-02, A-03, A-05, A-06, A-07, A-09, A-12 — commands: npm run lint:arch, npx vitest run tests/arch/arch-lint.test.ts, npx vitest run tests/integration/compose-smoke.test.ts, npm run gate — notes: 40/40 arch-lint structural fixture tests and 4/4 isolated PG16 compose smoke tests passed on Linux.
+- `2026-12-16` M-02 STARTED — feat/m-02-shared-kernel
