@@ -69,12 +69,6 @@ const TOOLBOX_RW_ALLOWED_EXTRA_KEYS = new Set<string>([
   'TOOLBOX_PG_MEMORY_RW_PASSWORD',
 ]);
 
-const FORBIDDEN_PRIVILEGED_ROLES = new Set<string>([
-  'archon_app',
-  'archon_migrator',
-  'archon_admin',
-]);
-
 function getAllowedExtraKeys(profile: ChildEnvProfile): ReadonlySet<string> {
   switch (profile) {
     case 'sdk_cli':
@@ -99,33 +93,87 @@ function isAlwaysForbiddenEnvKey(key: string): boolean {
   return ALWAYS_FORBIDDEN_ENV_PATTERNS.some((pattern) => pattern.test(key));
 }
 
+const EXPECTED_TOOLBOX_ROLE_USER: Readonly<Record<'toolbox_ro' | 'toolbox_rw', string>> = {
+  toolbox_ro: 'archon_search_mcp_ro',
+  toolbox_rw: 'archon_memory_mcp',
+};
+
+function isNormalizedAbsolutePosixPath(value: string): boolean {
+  const trimmed = value.trim();
+  return (
+    trimmed.length > 0 &&
+    trimmed.startsWith('/') &&
+    !trimmed.includes('\0') &&
+    !trimmed.split('/').includes('..')
+  );
+}
+
 function assertSafeToolboxRoleValue(
   profile: ChildEnvProfile,
   key: string,
   val: string,
 ): void {
   if (profile === 'toolbox_ro' && key === 'TOOLBOX_PG_SEARCH_RO_USER') {
-    const normalized = val.trim().toLowerCase();
-    if (
-      normalized.length === 0 ||
-      FORBIDDEN_PRIVILEGED_ROLES.has(normalized) ||
-      normalized === 'archon_memory_mcp'
-    ) {
+    if (val.trim() !== EXPECTED_TOOLBOX_ROLE_USER.toolbox_ro) {
       throw new ValidationError(
-        `Refusing to pass privileged or cross-role DB username "${val}" in TOOLBOX_PG_SEARCH_RO_USER.`,
+        `TOOLBOX_PG_SEARCH_RO_USER must be pinned strictly to "${EXPECTED_TOOLBOX_ROLE_USER.toolbox_ro}".`,
       );
     }
   } else if (profile === 'toolbox_rw' && key === 'TOOLBOX_PG_MEMORY_RW_USER') {
-    const normalized = val.trim().toLowerCase();
-    if (
-      normalized.length === 0 ||
-      FORBIDDEN_PRIVILEGED_ROLES.has(normalized) ||
-      normalized === 'archon_search_mcp_ro'
-    ) {
+    if (val.trim() !== EXPECTED_TOOLBOX_ROLE_USER.toolbox_rw) {
       throw new ValidationError(
-        `Refusing to pass privileged or cross-role DB username "${val}" in TOOLBOX_PG_MEMORY_RW_USER.`,
+        `TOOLBOX_PG_MEMORY_RW_USER must be pinned strictly to "${EXPECTED_TOOLBOX_ROLE_USER.toolbox_rw}".`,
       );
     }
+  }
+}
+
+function assertSafeToolboxTlsEnv(
+  profile: ChildEnvProfile,
+  extraEnv: Readonly<Record<string, string>>,
+): void {
+  if (profile === 'sdk_cli') {
+    return;
+  }
+  const hasHost = 'TOOLBOX_PG_HOST' in extraEnv;
+  const hasSslMode = 'TOOLBOX_PG_SSLMODE' in extraEnv;
+  const hasSslRootCert = 'TOOLBOX_PG_SSLROOTCERT' in extraEnv;
+
+  const host = extraEnv.TOOLBOX_PG_HOST?.trim();
+  const sslMode = extraEnv.TOOLBOX_PG_SSLMODE?.trim().toLowerCase();
+  const sslRootCert = extraEnv.TOOLBOX_PG_SSLROOTCERT?.trim();
+
+  if (hasHost && (!host || host.length === 0)) {
+    throw new ValidationError('TOOLBOX_PG_HOST must be a non-empty hostname or IP address.');
+  }
+
+  if (hasSslMode && sslMode !== 'verify-full' && sslMode !== 'disable') {
+    throw new ValidationError(
+      'TOOLBOX_PG_SSLMODE must be "verify-full" (or "disable" strictly when TOOLBOX_PG_HOST is 127.0.0.1).',
+    );
+  }
+
+  if (hasHost && host !== '127.0.0.1') {
+    if (sslMode !== 'verify-full') {
+      throw new ValidationError(
+        `Non-loopback TOOLBOX_PG_HOST under profile "${profile}" requires TOOLBOX_PG_SSLMODE=verify-full.`,
+      );
+    }
+    if (!sslRootCert || !isNormalizedAbsolutePosixPath(sslRootCert)) {
+      throw new ValidationError(
+        `Non-loopback TOOLBOX_PG_HOST under profile "${profile}" requires a normalized absolute TOOLBOX_PG_SSLROOTCERT path.`,
+      );
+    }
+  } else if (sslMode === 'verify-full') {
+    if (!sslRootCert || !isNormalizedAbsolutePosixPath(sslRootCert)) {
+      throw new ValidationError(
+        `TOOLBOX_PG_SSLMODE=verify-full under profile "${profile}" requires a normalized absolute TOOLBOX_PG_SSLROOTCERT path.`,
+      );
+    }
+  } else if (hasSslRootCert && sslRootCert && !isNormalizedAbsolutePosixPath(sslRootCert)) {
+    throw new ValidationError(
+      'TOOLBOX_PG_SSLROOTCERT must be a normalized absolute POSIX path when specified.',
+    );
   }
 }
 
@@ -157,6 +205,8 @@ export function buildMinimalChildEnv(
       result[key] = val;
     }
   }
+
+  assertSafeToolboxTlsEnv(options.profile, extraEnv);
 
   for (const [key, val] of Object.entries(extraEnv)) {
     if (isAlwaysForbiddenEnvKey(key) || !allowedExtraKeys.has(key)) {

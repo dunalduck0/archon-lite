@@ -937,23 +937,58 @@ describe('C-01: Profile-scoped minimal-env allowlist (sdk_cli | toolbox_ro | too
       ),
     ).toThrow(ValidationError);
 
-    // Privileged DB role usernames/keys MUST fail closed under all profiles
-    for (const privRole of ['archon_app', 'archon_migrator', 'archon_admin']) {
+    // Privileged / arbitrary non-pinned DB role usernames MUST fail closed under both toolbox profiles
+    for (const badRole of ['postgres', 'superuser', 'archon_app', 'archon_migrator', 'archon_admin', 'archon_memory_mcp']) {
       expect(() =>
         buildMinimalChildEnv(
           daemonEnv,
-          { TOOLBOX_PG_SEARCH_RO_USER: privRole },
+          { TOOLBOX_PG_SEARCH_RO_USER: badRole },
           { profile: 'toolbox_ro' },
         ),
       ).toThrow(ValidationError);
+    }
+    for (const badRole of ['postgres', 'superuser', 'archon_app', 'archon_migrator', 'archon_admin', 'archon_search_mcp_ro']) {
       expect(() =>
         buildMinimalChildEnv(
           daemonEnv,
-          { TOOLBOX_PG_MEMORY_RW_USER: privRole },
+          { TOOLBOX_PG_MEMORY_RW_USER: badRole },
           { profile: 'toolbox_rw' },
         ),
       ).toThrow(ValidationError);
     }
+
+    // Non-loopback TOOLBOX_PG_HOST without verify-full + absolute TOOLBOX_PG_SSLROOTCERT MUST fail closed
+    expect(() =>
+      buildMinimalChildEnv(
+        daemonEnv,
+        {
+          TOOLBOX_PG_HOST: '100.64.10.20',
+          TOOLBOX_PG_SSLMODE: 'disable',
+        },
+        { profile: 'toolbox_ro' },
+      ),
+    ).toThrow(ValidationError);
+    expect(() =>
+      buildMinimalChildEnv(
+        daemonEnv,
+        {
+          TOOLBOX_PG_HOST: '100.64.10.20',
+          TOOLBOX_PG_SSLMODE: 'verify-ca',
+          TOOLBOX_PG_SSLROOTCERT: '/etc/archon-lite/certs/pg-ca.crt',
+        },
+        { profile: 'toolbox_rw' },
+      ),
+    ).toThrow(ValidationError);
+    expect(() =>
+      buildMinimalChildEnv(
+        daemonEnv,
+        {
+          TOOLBOX_PG_HOST: '100.64.10.20',
+          TOOLBOX_PG_SSLMODE: 'verify-full',
+        },
+        { profile: 'toolbox_ro' },
+      ),
+    ).toThrow(ValidationError);
 
     for (const badExtra of [
       { CREDENTIALS_DIRECTORY: '/run/credentials' },
@@ -1455,15 +1490,73 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
     );
     expect(validateToolboxToolsYaml(arbitraryWriteSql).valid).toBe(false);
 
-    // 9. Symlinked tools.yaml file
+    // 9. Symlinked tools.yaml file & symlinked ancestor directory
     const dir = createTempDir('archon-tools-yaml-');
     const realPath = path.join(dir, 'real.yaml');
     const linkPath = path.join(dir, 'tools.yaml');
     fs.writeFileSync(realPath, VALID_TOOLS_YAML, 'utf8');
     fs.symlinkSync(realPath, linkPath);
-    const symRes = validateToolboxToolsYaml(VALID_TOOLS_YAML, { filePath: linkPath });
+    const symRes = validateToolboxToolsYaml(VALID_TOOLS_YAML, { filePath: linkPath, rootDir: dir });
     expect(symRes.valid).toBe(false);
     expect(symRes.violations.some((v) => /symlink/i.test(v.message))).toBe(true);
+
+    const realSubdir = path.join(dir, 'real-sub');
+    fs.mkdirSync(realSubdir, { recursive: true });
+    fs.writeFileSync(path.join(realSubdir, 'tools.yaml'), VALID_TOOLS_YAML, 'utf8');
+    fs.symlinkSync(realSubdir, path.join(dir, 'link-sub'));
+    const parentSymRes = validateToolboxToolsYaml(VALID_TOOLS_YAML, {
+      filePath: path.join(dir, 'link-sub', 'tools.yaml'),
+      rootDir: dir,
+    });
+    expect(parentSymRes.valid).toBe(false);
+    expect(parentSymRes.violations.some((v) => /symlink/i.test(v.message))).toBe(true);
+
+    // 10. Env interpolation `${...}` outside allowlisted source connection fields MUST fail closed (S4/Q1)
+    const envInDescription = VALID_TOOLS_YAML.replace(
+      'description: List authorized sessions.',
+      'description: Leak ${TOOLBOX_PG_SEARCH_RO_PASSWORD}',
+    );
+    expect(validateToolboxToolsYaml(envInDescription).valid).toBe(false);
+    expect(() => projectToolboxToolsYaml(envInDescription, 'toolbox_ro')).toThrow(ValidationError);
+
+    const crossRoleEnvInStatement = VALID_TOOLS_YAML.replace(
+      'SELECT session_id, title FROM v_sessions',
+      "SELECT '${TOOLBOX_PG_MEMORY_RW_PASSWORD}' AS leak, session_id FROM v_sessions",
+    );
+    expect(validateToolboxToolsYaml(crossRoleEnvInStatement).valid).toBe(false);
+    expect(() => projectToolboxToolsYaml(crossRoleEnvInStatement, 'toolbox_ro')).toThrow(
+      ValidationError,
+    );
+
+    // 11. Ignored/bypassed allowed_repo_ids & missing source_repo_ids containment on pg_search_ro (S1/Q4)
+    const ignoredParamSql = VALID_TOOLS_YAML.replace(
+      'WHERE github_repo_id = ANY($1::bigint[])',
+      'WHERE ($1::bigint[] IS NOT NULL OR TRUE)',
+    );
+    expect(validateToolboxToolsYaml(ignoredParamSql).valid).toBe(false);
+
+    const missingSourceReposSql = VALID_TOOLS_YAML.replace(
+      'AND source_repo_ids <@ $1::bigint[]',
+      '',
+    );
+    expect(validateToolboxToolsYaml(missingSourceReposSql).valid).toBe(false);
+
+    // 12. Rejection diagnostics and projection errors MUST NEVER echo secret sentinels (S6)
+    const sentinel = 'INERT_SECRET_SENTINEL_99887766';
+    const malformedWithSecret = `sources:\n  pg_search_ro:\n    password: ${sentinel}\n  broken: [unterminated ${sentinel}`;
+    const malformedRes = validateToolboxToolsYaml(malformedWithSecret);
+    expect(malformedRes.valid).toBe(false);
+    for (const v of malformedRes.violations) {
+      expect(v.message).not.toContain(sentinel);
+      expect(v.remediation).not.toContain(sentinel);
+    }
+    try {
+      projectToolboxToolsYaml(malformedWithSecret, 'toolbox_ro');
+      expect.unreachable('Expected ValidationError');
+    } catch (err: unknown) {
+      expect(err).toBeInstanceOf(ValidationError);
+      expect((err as ValidationError).message).not.toContain(sentinel);
+    }
   });
 });
 
@@ -1950,6 +2043,12 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
       parseGithubUserId(1001),
       'e'.repeat(64),
     ];
+    const readSessionEventsParams: Parameters<SessionStorePort['readSessionEvents']> = [
+      parseSessionId('550e8400-e29b-41d4-a716-446655440000'),
+      0,
+      50,
+      { mode: 'repo_filtered', allowedRepoIds: [parseGithubRepoId(424242)] },
+    ];
 
     const pendingRowKeys: AssertKeys<
       PendingEmbeddingRow,
@@ -2006,6 +2105,7 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
     expect(searchFilterFields.length).toBe(5);
     expect(vectorFilterFields.length).toBe(5);
     expect(approveMemoryParams.length).toBe(3);
+    expect(readSessionEventsParams.length).toBe(4);
     expect(pendingRowKeys.length).toBe(7);
     expect(createMemoryAuthKey).toBe('writeAuthorization');
     expect(editMemoryAuthKey).toBe('writeAuthorization');

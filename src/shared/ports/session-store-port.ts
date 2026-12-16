@@ -19,6 +19,16 @@ export interface SessionRecord {
   readonly updatedAt: string;
 }
 
+/**
+ * Explicit repository authorization scope for session event and search queries.
+ * - `all_human_shared`: explicitly allowed ONLY for authenticated allowlisted human readers.
+ * - `repo_filtered`: required for agent/MCP callers and multi-repo retrieval/handoff; an empty
+ *   `allowedRepoIds` array fails closed and returns zero rows.
+ */
+export type RepoAccessScope =
+  | { readonly mode: 'all_human_shared' }
+  | { readonly mode: 'repo_filtered'; readonly allowedRepoIds: readonly GithubRepoId[] };
+
 export interface CreateSessionInput {
   readonly sessionId?: SessionId;
   readonly title: string;
@@ -120,7 +130,7 @@ export interface SessionStorePort {
     sessionId: SessionId,
     afterSeq: number,
     limit: number,
-    allowedRepoIds?: readonly GithubRepoId[],
+    repoAccessScope: RepoAccessScope,
   ): Promise<readonly SessionEventRecord[]>;
   acquireGenerationLease(
     sessionId: SessionId,

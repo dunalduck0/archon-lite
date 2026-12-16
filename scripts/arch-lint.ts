@@ -432,7 +432,11 @@ function checkComposeFile(
 ): void {
   const raw = fs.readFileSync(path.join(rootDir, relFile), 'utf8');
   const lineCounter = new LineCounter();
-  const doc = YAML.parseDocument(raw, { lineCounter });
+  const doc = YAML.parseDocument(raw, {
+    lineCounter,
+    strict: true,
+    uniqueKeys: true,
+  });
 
   const getNodeLine = (node: unknown): number => {
     if (
@@ -447,8 +451,95 @@ function checkComposeFile(
     return 1;
   };
 
+  for (const err of doc.errors) {
+    const errLine =
+      err.pos && err.pos.length > 0 ? lineCounter.linePos(err.pos[0]).line : 1;
+    const errCode = typeof err.code === 'string' && err.code.length > 0 ? err.code : 'YAML_ERROR';
+    violations.push({
+      ruleId: 'A-05',
+      file: relFile,
+      line: errLine,
+      message: `Invalid Compose YAML syntax (${errCode}); refusing unparseable Compose configuration fail-closed.`,
+      remediation:
+        'Fix YAML syntax errors or duplicate keys in Compose files so every service image and port binding is statically verifiable.',
+    });
+  }
+
+  // Fail closed on YAML anchors, aliases, and merge keys (`<<`) so effective ports/images/env cannot be hidden
+  const scanComposeAnchorsAliases = (node: unknown): void => {
+    if (!node || typeof node !== 'object') {
+      return;
+    }
+    if ('anchor' in node && typeof (node as { anchor?: unknown }).anchor === 'string') {
+      violations.push({
+        ruleId: 'A-05',
+        file: relFile,
+        line: getNodeLine(node),
+        message: 'YAML anchors are forbidden in Compose files so effective port/image/env bindings remain statically explicit.',
+        remediation:
+          'Remove YAML anchors, aliases, and `<<` merge keys from Compose files and declare each service binding explicitly.',
+      });
+    }
+    if (YAML.isAlias(node)) {
+      violations.push({
+        ruleId: 'A-05',
+        file: relFile,
+        line: getNodeLine(node),
+        message: 'YAML aliases are forbidden in Compose files so effective port/image/env bindings cannot bypass A-05 checks.',
+        remediation:
+          'Remove YAML aliases and `<<` merge keys from Compose files and declare each service binding explicitly.',
+      });
+      return;
+    }
+    if (YAML.isMap(node)) {
+      for (const pair of node.items) {
+        const keyText = YAML.isScalar(pair.key) ? String(pair.key.value ?? '') : '';
+        if (keyText === '<<') {
+          violations.push({
+            ruleId: 'A-05',
+            file: relFile,
+            line: getNodeLine(pair.key),
+            message: 'YAML merge key "<<" is forbidden in Compose files.',
+            remediation:
+              'Remove `<<` merge keys from Compose files and declare each service port/image/env explicitly.',
+          });
+        }
+        scanComposeAnchorsAliases(pair.key);
+        scanComposeAnchorsAliases(pair.value);
+      }
+      return;
+    }
+    if (YAML.isSeq(node)) {
+      for (const item of node.items) {
+        scanComposeAnchorsAliases(item);
+      }
+    }
+  };
+  scanComposeAnchorsAliases(doc.contents);
+
+  if (!YAML.isMap(doc.contents)) {
+    violations.push({
+      ruleId: 'A-05',
+      file: relFile,
+      line: 1,
+      message: 'Compose file root must be a YAML mapping.',
+      remediation: 'Declare a standard Compose mapping with explicit `services:` entries.',
+    });
+    return;
+  }
+
   const servicesNode = doc.get('services', true);
+  if (servicesNode === undefined) {
+    return;
+  }
   if (!YAML.isMap(servicesNode)) {
+    violations.push({
+      ruleId: 'A-05',
+      file: relFile,
+      line: getNodeLine(servicesNode),
+      message: 'Compose `services` must be a literal YAML mapping.',
+      remediation: 'Declare `services:` as an explicit YAML mapping without aliases or indirection.',
+    });
     return;
   }
 
@@ -556,7 +647,28 @@ function checkComposeFile(
     const serviceName = String(servicePair.key);
     const serviceVal = servicePair.value;
     if (!YAML.isMap(serviceVal)) {
+      violations.push({
+        ruleId: 'A-05',
+        file: relFile,
+        line: getNodeLine(serviceVal ?? servicePair.key),
+        message: `Compose service "${serviceName}" must be a literal YAML mapping.`,
+        remediation:
+          'Declare each Compose service as an explicit YAML mapping so image, ports, and environment are statically verifiable.',
+      });
       continue;
+    }
+
+    // Reject `extends:` indirection that could import uninspected ports/images/env
+    const extendsNode = serviceVal.get('extends', true);
+    if (extendsNode !== undefined) {
+      violations.push({
+        ruleId: 'A-05',
+        file: relFile,
+        line: getNodeLine(extendsNode),
+        message: `Compose service "${serviceName}" uses \`extends:\` indirection, which is forbidden under A-05.`,
+        remediation:
+          'Declare all service `image`, `ports`, and `environment` entries directly in the Compose file without `extends:`.',
+      });
     }
 
     // Check explicit repository allowlist + immutable @sha256: digest pin on every Postgres/DB service
@@ -607,7 +719,17 @@ function checkComposeFile(
     // deploy/compose.prod.yml allows 127.0.0.1: or ${ARCHON_PG_BIND_IP:?...}: (never wildcard/bare)
     const isProdCompose = relFile === 'deploy/compose.prod.yml';
     const portsNode = serviceVal.get('ports', true);
-    if (YAML.isSeq(portsNode)) {
+    if (portsNode !== undefined && !YAML.isSeq(portsNode)) {
+      violations.push({
+        ruleId: 'A-05',
+        file: relFile,
+        line: getNodeLine(portsNode),
+        message: `Compose service "${serviceName}" \`ports\` must be a literal YAML sequence.`,
+        remediation: isProdCompose
+          ? 'Declare `ports:` as an explicit YAML sequence of `${ARCHON_PG_BIND_IP:?}:<host>:<container>` or `127.0.0.1:<host>:<container>` entries.'
+          : 'Declare `ports:` as an explicit YAML sequence of `127.0.0.1:<host>:<container>` entries.',
+      });
+    } else if (YAML.isSeq(portsNode)) {
       for (const portItem of portsNode.items) {
         if (YAML.isScalar(portItem)) {
           const portStr = String(portItem.value).trim();
@@ -626,7 +748,11 @@ function checkComposeFile(
             });
           }
         } else if (YAML.isMap(portItem)) {
-          const hostIp = String(portItem.get('host_ip') ?? '').trim();
+          const hostIpNode = portItem.get('host_ip', true);
+          const hostIp =
+            YAML.isScalar(hostIpNode) && typeof hostIpNode.value === 'string'
+              ? hostIpNode.value.trim()
+              : '';
           const isAllowedHostIp =
             hostIp === '127.0.0.1' ||
             (isProdCompose && PROD_COMPOSE_BIND_IP_HOST_REGEX.test(hostIp));
@@ -635,12 +761,21 @@ function checkComposeFile(
               ruleId: 'A-05',
               file: relFile,
               line: getNodeLine(portItem),
-              message: `Compose service "${serviceName}" publishes port mapping with disallowed host_ip "${hostIp}".`,
+              message: `Compose service "${serviceName}" publishes port mapping with disallowed or non-scalar host_ip.`,
               remediation: isProdCompose
-                ? 'Set `host_ip` to `"${ARCHON_PG_BIND_IP:?}"` or `"127.0.0.1"`, or use `${ARCHON_PG_BIND_IP:?}:5432:5432` / `127.0.0.1:5432:5432`.'
-                : 'Set `host_ip: "127.0.0.1"` or use the short `127.0.0.1:<host>:<container>` form.',
+                ? 'Set scalar `host_ip` to `"${ARCHON_PG_BIND_IP:?}"` or `"127.0.0.1"`, or use `${ARCHON_PG_BIND_IP:?}:5432:5432` / `127.0.0.1:5432:5432`.'
+                : 'Set scalar `host_ip: "127.0.0.1"` or use the short `127.0.0.1:<host>:<container>` form.',
             });
           }
+        } else {
+          violations.push({
+            ruleId: 'A-05',
+            file: relFile,
+            line: getNodeLine(portItem),
+            message: `Compose service "${serviceName}" has a non-scalar, non-mapping \`ports\` entry.`,
+            remediation:
+              'Declare every `ports:` item as an explicit string or mapping entry without aliases or nested sequences.',
+          });
         }
       }
     }
@@ -2417,6 +2552,7 @@ function checkToolboxToolsYamlFile(
   const result = validateToolboxToolsYaml(rawBytes, {
     mode: 'full',
     filePath: fullPath,
+    rootDir,
   });
   for (const v of result.violations) {
     violations.push({
@@ -3134,6 +3270,54 @@ export function lintRepository(rootDir: string): ArchViolation[] {
   checkPackageJson(rootDir, violations);
 
   for (const relFile of files) {
+    const fullPath = path.join(rootDir, relFile);
+    let isSymlink: boolean;
+    try {
+      isSymlink = fs.lstatSync(fullPath).isSymbolicLink();
+    } catch {
+      continue;
+    }
+
+    // Fail closed on symlinks in guarded source and deploy paths (A-01 / A-05 / A-09 / A-12)
+    if (isSymlink) {
+      if (relFile === 'src' || relFile.startsWith('src/')) {
+        violations.push({
+          ruleId: 'A-01',
+          file: relFile,
+          line: 1,
+          message: `Symlinked path "${relFile}" inside src/ is forbidden.`,
+          remediation:
+            'Replace symlinks under `src/` with regular directories and files so module-boundary and import checks cannot be bypassed.',
+        });
+      } else if (
+        relFile === 'deploy' ||
+        relFile === 'deploy/toolbox' ||
+        relFile.startsWith('deploy/toolbox/')
+      ) {
+        violations.push({
+          ruleId: 'A-09',
+          file: relFile,
+          line: 1,
+          message: `Symlinked path "${relFile}" in deployment/toolbox tree is forbidden.`,
+          remediation:
+            'Replace symlinked `deploy/` or `deploy/toolbox/` directories/files with regular symlink-free directories and files.',
+        });
+      } else if (
+        relFile.startsWith('deploy/') ||
+        /^docker-compose.*\.ya?ml$/i.test(path.basename(relFile))
+      ) {
+        violations.push({
+          ruleId: relFile.includes('systemd') ? 'A-12' : 'A-05',
+          file: relFile,
+          line: 1,
+          message: `Symlinked deployment/compose path "${relFile}" is forbidden.`,
+          remediation:
+            'Replace symlinked deployment or Compose files with regular files so static security checks inspect the effective artifact.',
+        });
+      }
+      continue;
+    }
+
     // A-02: forbid .sh scripts anywhere in repository
     if (relFile.endsWith('.sh')) {
       violations.push({
@@ -3153,10 +3337,6 @@ export function lintRepository(rootDir: string): ArchViolation[] {
         checkToolboxToolsYamlFile(rootDir, relFile, violations);
         continue;
       }
-      const fullPath = path.join(rootDir, relFile);
-      if (fs.lstatSync(fullPath).isSymbolicLink()) {
-        continue;
-      }
       const baseName = path.basename(relFile);
       if (
         /^docker-compose.*\.ya?ml$/i.test(baseName) ||
@@ -3165,10 +3345,6 @@ export function lintRepository(rootDir: string): ArchViolation[] {
         checkComposeFile(rootDir, relFile, violations);
       }
       checkKubernetesManifest(rootDir, relFile, violations);
-      continue;
-    }
-
-    if (fs.lstatSync(path.join(rootDir, relFile)).isSymbolicLink()) {
       continue;
     }
 

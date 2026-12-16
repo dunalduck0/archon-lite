@@ -4,7 +4,9 @@ import type {
   GithubUserId,
   SessionId,
 } from '../schemas.js';
-import type { AuditLogEntryInput } from './session-store-port.js';
+import type { AuditLogEntryInput, RepoAccessScope } from './session-store-port.js';
+
+export type { RepoAccessScope };
 
 export type MemoryStatus = 'candidate' | 'approved' | 'archived' | 'remediated';
 export type EmbeddingCorpus = 'memories' | 'searchable_messages';
@@ -87,16 +89,6 @@ export interface VectorSearchHit {
   readonly cosineSimilarity: number;
   readonly status?: MemoryStatus;
 }
-
-/**
- * Explicit repository authorization scope for search queries.
- * - `all_human_shared`: explicitly allowed ONLY for authenticated allowlisted human readers.
- * - `repo_filtered`: required for agent/MCP callers and multi-repo retrieval; an empty
- *   `allowedRepoIds` array fails closed and returns zero rows.
- */
-export type RepoAccessScope =
-  | { readonly mode: 'all_human_shared' }
-  | { readonly mode: 'repo_filtered'; readonly allowedRepoIds: readonly GithubRepoId[] };
 
 export interface SearchQueryFilter {
   readonly queryText: string;

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import YAML, { LineCounter } from 'yaml';
 import { ValidationError } from './errors.js';
 
@@ -22,6 +23,7 @@ export interface ToolboxToolsYamlValidationResult {
 export interface ValidateToolboxToolsYamlOptions {
   readonly mode?: ToolboxYamlValidationMode;
   readonly filePath?: string;
+  readonly rootDir?: string;
 }
 
 export const ALLOWED_TOOLBOX_READ_TOOLS = [
@@ -69,7 +71,78 @@ const ALLOWED_PARAM_TYPES = new Set(['string', 'integer', 'float', 'boolean', 'a
 
 const PRIVILEGED_ROLE_REGEX = /\b(?:archon_app|archon_migrator|archon_admin)\b/i;
 const FORBIDDEN_RO_SQL_KEYWORDS_REGEX =
-  /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|COPY|SET|RESET|CALL|DO|EXECUTE|PREPARE|DEALLOCATE|VACUUM|ANALYZE|CLUSTER|REINDEX|LOCK)\b/i;
+  /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|COPY|SET|RESET|CALL|DO|EXECUTE|PREPARE|DEALLOCATE|VACUUM|ANALYZE|CLUSTER|REINDEX|LOCK|UNION|INTERSECT|EXCEPT)\b/i;
+const FORBIDDEN_RO_SQL_FUNCTIONS_REGEX =
+  /\b(?:set_config|pg_sleep|pg_sleep_for|pg_sleep_until|pg_terminate_backend|pg_cancel_backend|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_import|lo_export|dblink|dblink_exec|dblink_connect|txid_current)\s*\(/i;
+const FORBIDDEN_RO_RELATIONS_REGEX =
+  /\b(?:pg_catalog|information_schema|pg_stat_[a-z0-9_]*|pg_roles|pg_authid|pg_shadow|pg_settings|user_credentials|audit_log|broker_operations|oauth_states|browser_sessions)\b/i;
+
+const ALLOWED_ENV_INTERPOLATION_PATHS = new Set<string>([
+  'sources.pg_search_ro.host',
+  'sources.pg_search_ro.port',
+  'sources.pg_search_ro.database',
+  'sources.pg_search_ro.user',
+  'sources.pg_search_ro.password',
+  'sources.pg_search_ro.queryParams.sslmode',
+  'sources.pg_search_ro.queryParams.sslrootcert',
+  'sources.pg_memory_rw.host',
+  'sources.pg_memory_rw.port',
+  'sources.pg_memory_rw.database',
+  'sources.pg_memory_rw.user',
+  'sources.pg_memory_rw.password',
+  'sources.pg_memory_rw.queryParams.sslmode',
+  'sources.pg_memory_rw.queryParams.sslrootcert',
+]);
+
+const PROFILE_ALLOWED_ENV_VARS: Readonly<Record<ToolboxYamlProfile, ReadonlySet<string>>> = {
+  toolbox_ro: new Set([
+    'TOOLBOX_PG_HOST',
+    'TOOLBOX_PG_PORT',
+    'TOOLBOX_PG_DATABASE',
+    'TOOLBOX_PG_SSLMODE',
+    'TOOLBOX_PG_SSLROOTCERT',
+    'TOOLBOX_PG_SEARCH_RO_USER',
+    'TOOLBOX_PG_SEARCH_RO_PASSWORD',
+  ]),
+  toolbox_rw: new Set([
+    'TOOLBOX_PG_HOST',
+    'TOOLBOX_PG_PORT',
+    'TOOLBOX_PG_DATABASE',
+    'TOOLBOX_PG_SSLMODE',
+    'TOOLBOX_PG_SSLROOTCERT',
+    'TOOLBOX_PG_MEMORY_RW_USER',
+    'TOOLBOX_PG_MEMORY_RW_PASSWORD',
+  ]),
+};
+
+interface ExpectedReadToolSpec {
+  readonly viewName: string;
+  readonly requireSourceRepoSubset: boolean;
+  readonly allowNullRepoId: boolean;
+}
+
+const EXPECTED_READ_TOOL_SPECS: Readonly<Record<string, ExpectedReadToolSpec>> = {
+  list_sessions: {
+    viewName: 'v_sessions',
+    requireSourceRepoSubset: false,
+    allowNullRepoId: false,
+  },
+  get_session_events: {
+    viewName: 'v_session_events',
+    requireSourceRepoSubset: true,
+    allowNullRepoId: false,
+  },
+  search_sessions_lexical: {
+    viewName: 'v_searchable_messages',
+    requireSourceRepoSubset: true,
+    allowNullRepoId: false,
+  },
+  search_memory_lexical: {
+    viewName: 'v_memories',
+    requireSourceRepoSubset: false,
+    allowNullRepoId: true,
+  },
+};
 
 interface ExpectedSourceSpec {
   readonly userEnv: string;
@@ -184,17 +257,20 @@ function expectedToolsForMode(mode: ToolboxYamlValidationMode): readonly string[
 
 function scanYamlAstForForbiddenConstructs(
   node: unknown,
+  pathSegments: readonly string[],
   lineCounter: LineCounter,
   violations: ToolboxToolsYamlViolation[],
+  isKey = false,
 ): void {
   if (!node || typeof node !== 'object') {
     return;
   }
+  const joinedPath = pathSegments.join('.') || '<root>';
   if ('anchor' in node && typeof (node as { anchor?: unknown }).anchor === 'string') {
     violations.push({
       ruleId: 'A-09',
       line: getNodeLine(node, lineCounter),
-      message: `YAML anchor "&${(node as { anchor: string }).anchor}" is forbidden in deploy/toolbox/tools.yaml.`,
+      message: `YAML anchor is forbidden in deploy/toolbox/tools.yaml at path "${joinedPath}".`,
       remediation:
         'Remove all YAML anchors, aliases, and merge keys from deploy/toolbox/tools.yaml; declare every source and tool explicitly.',
     });
@@ -203,33 +279,45 @@ function scanYamlAstForForbiddenConstructs(
     violations.push({
       ruleId: 'A-09',
       line: getNodeLine(node, lineCounter),
-      message: `YAML alias "*${node.source}" is forbidden in deploy/toolbox/tools.yaml.`,
+      message: `YAML alias is forbidden in deploy/toolbox/tools.yaml at path "${joinedPath}".`,
       remediation:
         'Remove all YAML aliases and anchors from deploy/toolbox/tools.yaml; declare every source and tool explicitly.',
     });
     return;
   }
   if (YAML.isScalar(node)) {
-    if (typeof node.value === 'string' && PRIVILEGED_ROLE_REGEX.test(node.value)) {
-      violations.push({
-        ruleId: 'A-05',
-        line: getNodeLine(node, lineCounter),
-        message: `Privileged database role referenced in deploy/toolbox/tools.yaml ("${node.value}").`,
-        remediation:
-          'Never reference archon_app, archon_migrator, or archon_admin in deploy/toolbox/tools.yaml; bind strictly to ${TOOLBOX_PG_SEARCH_RO_USER} and ${TOOLBOX_PG_MEMORY_RW_USER}.',
-      });
+    if (typeof node.value === 'string') {
+      if (PRIVILEGED_ROLE_REGEX.test(node.value)) {
+        violations.push({
+          ruleId: 'A-05',
+          line: getNodeLine(node, lineCounter),
+          message: `Privileged database role referenced in deploy/toolbox/tools.yaml at path "${joinedPath}".`,
+          remediation:
+            'Never reference archon_app, archon_migrator, or archon_admin in deploy/toolbox/tools.yaml; bind strictly to ${TOOLBOX_PG_SEARCH_RO_USER} and ${TOOLBOX_PG_MEMORY_RW_USER}.',
+        });
+      }
+      if (node.value.includes('${') && (isKey || !ALLOWED_ENV_INTERPOLATION_PATHS.has(joinedPath))) {
+        violations.push({
+          ruleId: 'A-09',
+          line: getNodeLine(node, lineCounter),
+          message: `Forbidden environment variable interpolation outside allowlisted source connection fields at path "${joinedPath}".`,
+          remediation:
+            'Remove `${...}` environment variable interpolation outside `sources.<name>.{host,port,database,user,password,queryParams.sslmode,queryParams.sslrootcert}`.',
+        });
+      }
     }
     return;
   }
   if (YAML.isMap(node)) {
     const seenKeys = new Set<string>();
     for (const pair of node.items) {
-      const keyStr = YAML.isScalar(pair.key) ? String(pair.key.value ?? '') : String(pair.key);
+      const keyStr = YAML.isScalar(pair.key) ? String(pair.key.value ?? '') : '<non-scalar-key>';
+      const childPath = [...pathSegments, keyStr];
       if (keyStr === '<<') {
         violations.push({
           ruleId: 'A-09',
           line: getNodeLine(pair.key, lineCounter),
-          message: 'YAML merge key "<<" is forbidden in deploy/toolbox/tools.yaml.',
+          message: `YAML merge key "<<" is forbidden in deploy/toolbox/tools.yaml at path "${joinedPath}".`,
           remediation: 'Remove YAML merge keys and declare all fields explicitly.',
         });
       }
@@ -237,21 +325,352 @@ function scanYamlAstForForbiddenConstructs(
         violations.push({
           ruleId: 'A-09',
           line: getNodeLine(pair.key, lineCounter),
-          message: `Duplicate YAML key "${keyStr}" in deploy/toolbox/tools.yaml.`,
+          message: `Duplicate YAML key "${keyStr}" in deploy/toolbox/tools.yaml at path "${joinedPath}".`,
           remediation: `Remove duplicate key "${keyStr}" from deploy/toolbox/tools.yaml.`,
         });
       }
       seenKeys.add(keyStr);
-      scanYamlAstForForbiddenConstructs(pair.key, lineCounter, violations);
-      scanYamlAstForForbiddenConstructs(pair.value, lineCounter, violations);
+      scanYamlAstForForbiddenConstructs(pair.key, childPath, lineCounter, violations, true);
+      scanYamlAstForForbiddenConstructs(pair.value, childPath, lineCounter, violations, false);
     }
     return;
   }
   if (YAML.isSeq(node)) {
-    for (const item of node.items) {
-      scanYamlAstForForbiddenConstructs(item, lineCounter, violations);
+    for (let i = 0; i < node.items.length; i++) {
+      scanYamlAstForForbiddenConstructs(
+        node.items[i],
+        [...pathSegments, `[${i}]`],
+        lineCounter,
+        violations,
+        false,
+      );
     }
   }
+}
+
+function stripSqlStringLiterals(sql: string): string {
+  return sql.replace(/'(?:''|[^'])*'/g, "''");
+}
+
+function extractTopLevelWhereClause(sqlNoStrings: string): string | null {
+  let depth = 0;
+  let whereStart = -1;
+  const upper = sqlNoStrings.toUpperCase();
+  const len = sqlNoStrings.length;
+
+  const isWordChar = (ch: string | undefined): boolean =>
+    ch !== undefined && /[A-Z0-9_]/.test(ch);
+
+  const matchKeywordAt = (idx: number, kw: string): boolean => {
+    if (!upper.startsWith(kw, idx)) {
+      return false;
+    }
+    if (idx > 0 && isWordChar(upper[idx - 1])) {
+      return false;
+    }
+    if (idx + kw.length < len && isWordChar(upper[idx + kw.length])) {
+      return false;
+    }
+    return true;
+  };
+
+  for (let i = 0; i < len; i++) {
+    const ch = sqlNoStrings[i]!;
+    if (ch === '(') {
+      depth++;
+      continue;
+    }
+    if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth !== 0) {
+      continue;
+    }
+    if (whereStart === -1) {
+      if (matchKeywordAt(i, 'WHERE')) {
+        whereStart = i + 5;
+        i += 4;
+      }
+    } else if (
+      matchKeywordAt(i, 'GROUP') ||
+      matchKeywordAt(i, 'HAVING') ||
+      matchKeywordAt(i, 'ORDER') ||
+      matchKeywordAt(i, 'LIMIT') ||
+      matchKeywordAt(i, 'OFFSET') ||
+      matchKeywordAt(i, 'FETCH')
+    ) {
+      return sqlNoStrings.slice(whereStart, i).trim();
+    }
+  }
+
+  return whereStart === -1 ? null : sqlNoStrings.slice(whereStart).trim();
+}
+
+function splitTopLevelByKeyword(expr: string, keyword: 'AND' | 'OR'): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  const upper = expr.toUpperCase();
+  const len = expr.length;
+  const kwLen = keyword.length;
+  const isWordChar = (ch: string | undefined): boolean =>
+    ch !== undefined && /[A-Z0-9_]/.test(ch);
+
+  for (let i = 0; i < len; i++) {
+    const ch = expr[i]!;
+    if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+    } else if (
+      depth === 0 &&
+      upper.startsWith(keyword, i) &&
+      (i === 0 || !isWordChar(upper[i - 1])) &&
+      (i + kwLen >= len || !isWordChar(upper[i + kwLen]))
+    ) {
+      parts.push(expr.slice(start, i).trim());
+      start = i + kwLen;
+      i += kwLen - 1;
+    }
+  }
+  parts.push(expr.slice(start).trim());
+  return parts;
+}
+
+function unwrapOuterParens(expr: string): string {
+  let current = expr.trim();
+  while (current.startsWith('(') && current.endsWith(')')) {
+    let depth = 0;
+    let wrapsEntire = true;
+    for (let i = 0; i < current.length; i++) {
+      if (current[i] === '(') {
+        depth++;
+      } else if (current[i] === ')') {
+        depth--;
+        if (depth === 0 && i < current.length - 1) {
+          wrapsEntire = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsEntire || depth !== 0) {
+      break;
+    }
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
+function validateReadToolStatement(
+  toolName: string,
+  statement: string,
+  statementLine: number,
+  positionalIndex: number,
+  spec: ExpectedReadToolSpec,
+  violations: ToolboxToolsYamlViolation[],
+): void {
+  if (statement.includes('--') || statement.includes('/*')) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `SQL comments are forbidden in pg_search_ro tool "${toolName}" statement.`,
+      remediation: `Remove SQL comments from "${toolName}" statement.`,
+    });
+    return;
+  }
+
+  const trimmedStmt = statement.trim().replace(/;\s*$/, '');
+  const noStrings = stripSqlStringLiterals(trimmedStmt);
+
+  if (noStrings.includes(';')) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `Multi-statement SQL is forbidden on pg_search_ro tool "${toolName}".`,
+      remediation: `Use a single parameterized SELECT statement on "${toolName}".`,
+    });
+    return;
+  }
+
+  if (
+    !/^SELECT\b/i.test(noStrings) ||
+    FORBIDDEN_RO_SQL_KEYWORDS_REGEX.test(noStrings) ||
+    FORBIDDEN_RO_SQL_FUNCTIONS_REGEX.test(noStrings) ||
+    FORBIDDEN_RO_RELATIONS_REGEX.test(noStrings)
+  ) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `pg_search_ro tool "${toolName}" statement contains forbidden SQL keywords, functions, or non-view relations.`,
+      remediation: `Query ONLY safe view "${spec.viewName}" via a single bounded SELECT without DDL/DML, set_config/pg_sleep, set operations, or base/system tables.`,
+    });
+    return;
+  }
+
+  // Verify every FROM/JOIN relation targets ONLY the tool's designated safe view (zero extra tables/views/CTEs)
+  const relationMatches = [...noStrings.matchAll(/\b(?:FROM|JOIN)\s+([a-zA-Z0-9_."]+)/gi)];
+  if (relationMatches.length === 0) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `pg_search_ro tool "${toolName}" must select from designated safe view "${spec.viewName}".`,
+      remediation: `Query \`FROM ${spec.viewName}\` in "${toolName}".`,
+    });
+    return;
+  }
+  for (const match of relationMatches) {
+    const rawTarget = (match[1] ?? '').replace(/"/g, '').toLowerCase();
+    const expectedLower = spec.viewName.toLowerCase();
+    if (rawTarget !== expectedLower && rawTarget !== `public.${expectedLower}`) {
+      violations.push({
+        ruleId: 'A-09',
+        line: statementLine,
+        message: `pg_search_ro tool "${toolName}" may query ONLY safe view "${spec.viewName}".`,
+        remediation: `Restrict FROM/JOIN targets in "${toolName}" strictly to \`${spec.viewName}\`.`,
+      });
+      return;
+    }
+  }
+
+  if (!/\bLIMIT\b/i.test(noStrings)) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `pg_search_ro tool "${toolName}" statement must enforce an explicit row LIMIT.`,
+      remediation: `Add a bounded \`LIMIT LEAST($N::int, 100)\` clause to "${toolName}".`,
+    });
+  }
+
+  const whereClause = extractTopLevelWhereClause(noStrings);
+  if (!whereClause || whereClause.length === 0) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `pg_search_ro tool "${toolName}" statement is missing a WHERE clause enforcing allowed_repo_ids ($${positionalIndex}).`,
+      remediation: `Add a conjunctive WHERE clause enforcing \`github_repo_id = ANY($${positionalIndex}::bigint[])\` in "${toolName}".`,
+    });
+    return;
+  }
+
+  // Reject any top-level OR in WHERE (prevents `WHERE github_repo_id = ANY($1) OR TRUE`)
+  const topOrBranches = splitTopLevelByKeyword(whereClause, 'OR');
+  if (topOrBranches.length > 1) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `pg_search_ro tool "${toolName}" WHERE clause must be strictly conjunctive (top-level OR is forbidden so allowed_repo_ids cannot be bypassed).`,
+      remediation: `Combine top-level WHERE predicates with AND and parenthesize any allowed nullable-repo predicate.`,
+    });
+    return;
+  }
+
+  const conjuncts = splitTopLevelByKeyword(whereClause, 'AND').map(unwrapOuterParens);
+  const exactRepoPredicate = new RegExp(
+    `^(?:[a-z0-9_]+\\.)?github_repo_id\\s*=\\s*ANY\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)$`,
+    'i',
+  );
+  const nullableRepoPredicate = new RegExp(
+    `^(?:(?:[a-z0-9_]+\\.)?github_repo_id\\s+IS\\s+NULL\\s+OR\\s+(?:[a-z0-9_]+\\.)?github_repo_id\\s*=\\s*ANY\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)|(?:[a-z0-9_]+\\.)?github_repo_id\\s*=\\s*ANY\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)\\s+OR\\s+(?:[a-z0-9_]+\\.)?github_repo_id\\s+IS\\s+NULL)$`,
+    'i',
+  );
+
+  const enforcesRepoScope = conjuncts.some((c) => {
+    const normalized = c.replace(/\s+/g, ' ');
+    return (
+      exactRepoPredicate.test(normalized) ||
+      (spec.allowNullRepoId && nullableRepoPredicate.test(normalized))
+    );
+  });
+
+  if (!enforcesRepoScope) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `pg_search_ro tool "${toolName}" WHERE clause does not enforce a conjunctive allowed_repo_ids ($${positionalIndex}) repository-scope predicate.`,
+      remediation: spec.allowNullRepoId
+        ? `Include top-level conjunctive predicate \`(github_repo_id IS NULL OR github_repo_id = ANY($${positionalIndex}::bigint[]))\` in "${toolName}".`
+        : `Include top-level conjunctive predicate \`github_repo_id = ANY($${positionalIndex}::bigint[])\` in "${toolName}".`,
+    });
+  }
+
+  if (spec.requireSourceRepoSubset) {
+    const sourceRepoSubsetPredicate = new RegExp(
+      `^(?:[a-z0-9_]+\\.)?source_repo_ids\\s*<@\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?$`,
+      'i',
+    );
+    const enforcesSourceRepos = conjuncts.some((c) =>
+      sourceRepoSubsetPredicate.test(c.replace(/\s+/g, ' ')),
+    );
+    if (!enforcesSourceRepos) {
+      violations.push({
+        ruleId: 'A-09',
+        line: statementLine,
+        message: `pg_search_ro tool "${toolName}" WHERE clause must also enforce \`source_repo_ids <@ $${positionalIndex}\` provenance containment.`,
+        remediation: `Include top-level conjunctive predicate \`source_repo_ids <@ $${positionalIndex}::bigint[]\` in "${toolName}".`,
+      });
+    }
+  }
+}
+
+function checkSymlinkFreeFilePath(
+  filePath: string,
+  rootDir: string | undefined,
+  violations: ToolboxToolsYamlViolation[],
+): boolean {
+  const resolvedTarget = path.resolve(filePath);
+  const resolvedRoot = rootDir !== undefined ? path.resolve(rootDir) : path.parse(resolvedTarget).root;
+
+  let current = resolvedRoot;
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    violations.push({
+      ruleId: 'A-09',
+      line: 1,
+      message: 'Toolbox tools file path escapes the configured root directory.',
+      remediation: 'Keep deploy/toolbox/tools.yaml inside the expected repository/deployment root.',
+    });
+    return false;
+  }
+
+  const segments = rel.split(path.sep).filter((s) => s.length > 0);
+  for (let i = 0; i < segments.length; i++) {
+    current = path.join(current, segments[i]!);
+    try {
+      const st = fs.lstatSync(current);
+      if (st.isSymbolicLink()) {
+        violations.push({
+          ruleId: 'A-09',
+          line: 1,
+          message:
+            i === segments.length - 1
+              ? 'Symlinked deploy/toolbox/tools.yaml file is forbidden.'
+              : 'Symlinked ancestor directory on deploy/toolbox/tools.yaml path is forbidden.',
+          remediation:
+            'Replace any symlinked ancestor directory or tools.yaml file with real, admin-owned, non-group/world-writable directories and regular files.',
+        });
+        return false;
+      }
+      if (i === segments.length - 1 && !st.isFile()) {
+        violations.push({
+          ruleId: 'A-09',
+          line: 1,
+          message: 'Toolbox tools file must be a regular file.',
+          remediation: 'Point TOOLBOX_TOOLS_FILE to a regular deploy/toolbox/tools.yaml file.',
+        });
+        return false;
+      }
+    } catch {
+      violations.push({
+        ruleId: 'A-09',
+        line: 1,
+        message: 'Unable to inspect toolbox tools file path.',
+        remediation: 'Ensure deploy/toolbox/tools.yaml exists as a readable regular file.',
+      });
+      return false;
+    }
+  }
+  return true;
 }
 
 interface ParsedParameterMeta {
@@ -304,7 +723,7 @@ function validateParameterMap(
     violations.push({
       ruleId: 'A-09',
       line: getNodeLine(paramNode.get('type', true) ?? paramNode, lineCounter),
-      message: `Tool "${toolName}" parameter "${name || '<unnamed>'}" has invalid type "${type}".`,
+      message: `Tool "${toolName}" parameter "${name || '<unnamed>'}" has an invalid parameter type.`,
       remediation: `Set parameter type to one of: ${[...ALLOWED_PARAM_TYPES].join(', ')}.`,
     });
   }
@@ -427,7 +846,7 @@ function validateWriteToolStatement(
       violations.push({
         ruleId: 'A-09',
         line: statementLine,
-        message: `pg_memory_rw tool "${toolName}" argument ${expectedPos} ("${rawArgs[i]}") must be positional placeholder $${expectedPos}.`,
+        message: `pg_memory_rw tool "${toolName}" argument ${expectedPos} must be positional placeholder $${expectedPos}.`,
         remediation: `Bind argument ${expectedPos} strictly as $${expectedPos} (with optional Postgres type cast).`,
       });
     }
@@ -442,34 +861,7 @@ export function validateToolboxToolsYaml(
   const violations: ToolboxToolsYamlViolation[] = [];
 
   if (options.filePath !== undefined) {
-    try {
-      const st = fs.lstatSync(options.filePath);
-      if (st.isSymbolicLink()) {
-        violations.push({
-          ruleId: 'A-09',
-          line: 1,
-          message: `Symlinked deploy/toolbox/tools.yaml ("${options.filePath}") is forbidden.`,
-          remediation:
-            'Replace symlinked tools.yaml with a regular, admin-owned, non-group/world-writable file.',
-        });
-        return { valid: false, violations };
-      }
-      if (!st.isFile()) {
-        violations.push({
-          ruleId: 'A-09',
-          line: 1,
-          message: `Toolbox tools file ("${options.filePath}") must be a regular file.`,
-          remediation: 'Point TOOLBOX_TOOLS_FILE to a regular deploy/toolbox/tools.yaml file.',
-        });
-        return { valid: false, violations };
-      }
-    } catch {
-      violations.push({
-        ruleId: 'A-09',
-        line: 1,
-        message: `Unable to inspect toolbox tools file "${options.filePath}".`,
-        remediation: 'Ensure deploy/toolbox/tools.yaml exists as a readable regular file.',
-      });
+    if (!checkSymlinkFreeFilePath(options.filePath, options.rootDir, violations)) {
       return { valid: false, violations };
     }
   }
@@ -506,10 +898,11 @@ export function validateToolboxToolsYaml(
   for (const err of doc.errors) {
     const errLine =
       err.pos && err.pos.length > 0 ? lineCounter.linePos(err.pos[0]).line : 1;
+    const errCode = typeof err.code === 'string' && err.code.length > 0 ? err.code : 'YAML_ERROR';
     violations.push({
       ruleId: 'A-09',
       line: errLine,
-      message: `YAML parse/policy error in deploy/toolbox/tools.yaml: ${err.message}`,
+      message: `YAML parse/policy error (${errCode}) in deploy/toolbox/tools.yaml.`,
       remediation:
         'Fix invalid YAML syntax, duplicate keys, or forbidden constructs in deploy/toolbox/tools.yaml.',
     });
@@ -525,7 +918,7 @@ export function validateToolboxToolsYaml(
     return { valid: false, violations };
   }
 
-  scanYamlAstForForbiddenConstructs(doc.contents, lineCounter, violations);
+  scanYamlAstForForbiddenConstructs(doc.contents, [], lineCounter, violations);
 
   // Check top-level keys
   for (const pair of doc.contents.items) {
@@ -600,7 +993,7 @@ export function validateToolboxToolsYaml(
         violations.push({
           ruleId: 'A-09',
           line: getNodeLine(pair.value.get('kind', true) ?? pair.key, lineCounter),
-          message: `Source "${sourceName}" has invalid kind "${String(kindVal)}"; expected "postgres".`,
+          message: `Source "${sourceName}" has invalid kind; expected "postgres".`,
           remediation: `Set kind: postgres on source "${sourceName}".`,
         });
       }
@@ -610,7 +1003,7 @@ export function validateToolboxToolsYaml(
         violations.push({
           ruleId: 'A-09',
           line: getNodeLine(pair.value.get('host', true) ?? pair.key, lineCounter),
-          message: `Source "${sourceName}" must bind host strictly to "\${TOOLBOX_PG_HOST}" (got "${String(hostVal)}").`,
+          message: `Source "${sourceName}" field "host" must bind strictly to "\${TOOLBOX_PG_HOST}".`,
           remediation: 'Set `host: ${TOOLBOX_PG_HOST}` so connection host is controlled by validated daemon config.',
         });
       }
@@ -620,7 +1013,7 @@ export function validateToolboxToolsYaml(
         violations.push({
           ruleId: 'A-09',
           line: getNodeLine(pair.value.get('port', true) ?? pair.key, lineCounter),
-          message: `Source "${sourceName}" must bind port strictly to "\${TOOLBOX_PG_PORT}" (got "${String(portVal)}").`,
+          message: `Source "${sourceName}" field "port" must bind strictly to "\${TOOLBOX_PG_PORT}".`,
           remediation: 'Set `port: ${TOOLBOX_PG_PORT}`.',
         });
       }
@@ -630,7 +1023,7 @@ export function validateToolboxToolsYaml(
         violations.push({
           ruleId: 'A-09',
           line: getNodeLine(pair.value.get('database', true) ?? pair.key, lineCounter),
-          message: `Source "${sourceName}" must bind database strictly to "\${TOOLBOX_PG_DATABASE}" (got "${String(dbVal)}").`,
+          message: `Source "${sourceName}" field "database" must bind strictly to "\${TOOLBOX_PG_DATABASE}".`,
           remediation: 'Set `database: ${TOOLBOX_PG_DATABASE}`.',
         });
       }
@@ -640,7 +1033,7 @@ export function validateToolboxToolsYaml(
         violations.push({
           ruleId: 'A-05',
           line: getNodeLine(pair.value.get('user', true) ?? pair.key, lineCounter),
-          message: `Source "${sourceName}" must bind user strictly to "${spec.userEnv}" (got "${String(userVal)}").`,
+          message: `Source "${sourceName}" field "user" must bind strictly to "${spec.userEnv}" (no hardcoded usernames or privileged roles).`,
           remediation: `Use env-var reference \`user: ${spec.userEnv}\`; never hardcode usernames or privileged roles.`,
         });
       }
@@ -650,7 +1043,7 @@ export function validateToolboxToolsYaml(
         violations.push({
           ruleId: 'A-05',
           line: getNodeLine(pair.value.get('password', true) ?? pair.key, lineCounter),
-          message: `Source "${sourceName}" must bind password strictly to "${spec.passwordEnv}" (no plaintext DB passwords).`,
+          message: `Source "${sourceName}" field "password" must bind strictly to "${spec.passwordEnv}" (no plaintext DB passwords).`,
           remediation: `Replace hardcoded/invalid password with \`password: ${spec.passwordEnv}\` injected via SecretKeyProvider.`,
         });
       }
@@ -668,7 +1061,7 @@ export function validateToolboxToolsYaml(
         for (const qPair of queryParamsNode.items) {
           const qKey = YAML.isScalar(qPair.key)
             ? String(qPair.key.value ?? '')
-            : String(qPair.key);
+            : '<non-scalar-key>';
           if (!ALLOWED_QUERY_PARAM_KEYS.has(qKey)) {
             violations.push({
               ruleId: 'A-09',
@@ -683,7 +1076,7 @@ export function validateToolboxToolsYaml(
           violations.push({
             ruleId: 'A-05',
             line: getNodeLine(queryParamsNode.get('sslmode', true) ?? queryParamsNode, lineCounter),
-            message: `Source "${sourceName}" queryParams.sslmode must be "\${TOOLBOX_PG_SSLMODE}" (got "${String(sslmodeVal)}").`,
+            message: `Source "${sourceName}" field "queryParams.sslmode" must bind strictly to "\${TOOLBOX_PG_SSLMODE}".`,
             remediation: 'Set `sslmode: ${TOOLBOX_PG_SSLMODE}` so mandatory verify-full TLS cannot be bypassed.',
           });
         }
@@ -693,7 +1086,7 @@ export function validateToolboxToolsYaml(
           violations.push({
             ruleId: 'A-05',
             line: getNodeLine(sslrootcertNode ?? queryParamsNode, lineCounter),
-            message: `Source "${sourceName}" queryParams.sslrootcert must be "\${TOOLBOX_PG_SSLROOTCERT}" (got "${String(sslrootcertVal)}").`,
+            message: `Source "${sourceName}" field "queryParams.sslrootcert" must bind strictly to "\${TOOLBOX_PG_SSLROOTCERT}".`,
             remediation: 'Set `sslrootcert: ${TOOLBOX_PG_SSLROOTCERT}` on every Postgres source.',
           });
         }
@@ -795,7 +1188,7 @@ export function validateToolboxToolsYaml(
           violations.push({
             ruleId: 'A-09',
             line: getNodeLine(pair.value.get('kind', true) ?? pair.key, lineCounter),
-            message: `Tool "query_readonly_views" must use kind "postgres-execute-sql" (got "${String(kindVal)}").`,
+            message: 'Tool "query_readonly_views" must use kind "postgres-execute-sql".',
             remediation: 'Set `kind: postgres-execute-sql` on `query_readonly_views` bound to `pg_search_ro`.',
           });
         }
@@ -803,7 +1196,7 @@ export function validateToolboxToolsYaml(
           violations.push({
             ruleId: 'A-09',
             line: getNodeLine(pair.value.get('source', true) ?? pair.key, lineCounter),
-            message: `Tool "query_readonly_views" (postgres-execute-sql) MUST bind strictly to "pg_search_ro" (got "${String(sourceVal)}").`,
+            message: 'Tool "query_readonly_views" (postgres-execute-sql) MUST bind strictly to "pg_search_ro".',
             remediation:
               'Bind `query_readonly_views` strictly to `pg_search_ro`; `postgres-execute-sql` is strictly forbidden on `pg_memory_rw` or any other source.',
           });
@@ -837,7 +1230,7 @@ export function validateToolboxToolsYaml(
         violations.push({
           ruleId: 'A-09',
           line: getNodeLine(pair.value.get('kind', true) ?? pair.key, lineCounter),
-          message: `Unknown or forbidden tool kind "${String(kindVal)}" on tool "${toolName}".`,
+          message: `Unknown or forbidden tool kind on tool "${toolName}".`,
           remediation: `Set \`kind: postgres-sql\` on "${toolName}".`,
         });
       }
@@ -849,7 +1242,7 @@ export function validateToolboxToolsYaml(
         violations.push({
           ruleId: 'A-09',
           line: getNodeLine(pair.value.get('source', true) ?? pair.key, lineCounter),
-          message: `Tool "${toolName}" must bind to source "${expectedSource}" (got "${String(sourceVal)}").`,
+          message: `Tool "${toolName}" must bind to source "${expectedSource}".`,
           remediation: `Set \`source: ${expectedSource}\` on tool "${toolName}".`,
         });
       }
@@ -898,27 +1291,6 @@ export function validateToolboxToolsYaml(
       }
 
       if (expectedSource === 'pg_search_ro') {
-        const trimmedStmt = statement.replace(/;\s*$/, '');
-        if (trimmedStmt.includes(';')) {
-          violations.push({
-            ruleId: 'A-09',
-            line: statementLine,
-            message: `Multi-statement SQL is forbidden on pg_search_ro tool "${toolName}".`,
-            remediation: `Use a single parameterized SELECT statement on "${toolName}".`,
-          });
-        }
-        if (
-          !/^(?:SELECT|WITH)\b/i.test(trimmedStmt) ||
-          FORBIDDEN_RO_SQL_KEYWORDS_REGEX.test(trimmedStmt)
-        ) {
-          violations.push({
-            ruleId: 'A-09',
-            line: statementLine,
-            message: `pg_search_ro tool "${toolName}" statement must be a read-only SELECT/WITH query.`,
-            remediation: `Remove write/DDL/session statements from "${toolName}".`,
-          });
-        }
-
         const allowedRepoIdx = parsedParams.findIndex((p) => p.name === 'allowed_repo_ids');
         if (allowedRepoIdx === -1) {
           violations.push({
@@ -937,15 +1309,16 @@ export function validateToolboxToolsYaml(
               remediation: 'Declare `allowed_repo_ids` as `type: array` with `items: { type: integer }`.',
             });
           }
-          const positionalIndex = allowedRepoIdx + 1;
-          const posRegex = new RegExp(`\\$${positionalIndex}(?!\\d)`);
-          if (!posRegex.test(statement)) {
-            violations.push({
-              ruleId: 'A-09',
-              line: statementLine,
-              message: `pg_search_ro tool "${toolName}" statement does not bind positional parameter $${positionalIndex} (allowed_repo_ids).`,
-              remediation: `Filter rows in "${toolName}" using positional placeholder $${positionalIndex} (allowed_repo_ids).`,
-            });
+          const readSpec = EXPECTED_READ_TOOL_SPECS[toolName];
+          if (readSpec) {
+            validateReadToolStatement(
+              toolName,
+              statement,
+              statementLine,
+              allowedRepoIdx + 1,
+              readSpec,
+              violations,
+            );
           }
         }
       } else {
@@ -1005,7 +1378,7 @@ export function validateToolboxToolsYaml(
             violations.push({
               ruleId: 'A-09',
               line: getNodeLine(item, lineCounter),
-              message: `Toolset "${tsName}" references unknown or out-of-scope tool "${String(refTool)}".`,
+              message: `Toolset "${tsName}" references an unknown or out-of-scope tool.`,
               remediation: `Reference only allowlisted tools for mode "${mode}" inside toolset "${tsName}".`,
             });
           }
@@ -1090,6 +1463,18 @@ export function projectToolboxToolsYaml(
     throw new ValidationError(
       `Projected ${profile} tools.yaml failed validation: ${summary}`,
     );
+  }
+
+  // Defense-in-depth: assert EVERY remaining `${...}` reference in the serialized projection
+  // belongs strictly to this profile's env-var allowlist (zero cross-role or stray refs).
+  const allowedProfileVars = PROFILE_ALLOWED_ENV_VARS[profile];
+  for (const match of serialized.matchAll(/\$\{([^}]*)\}/g)) {
+    const envName = match[1] ?? '';
+    if (!allowedProfileVars.has(envName)) {
+      throw new ValidationError(
+        `Projected ${profile} tools.yaml contains disallowed environment interpolation reference.`,
+      );
+    }
   }
 
   return serialized;

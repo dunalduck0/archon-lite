@@ -832,6 +832,57 @@ ENV POSTGRES_PASSWORD=hardcoded_pw
     expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /ARCHON_PG_BIND_IP|127\.0\.0\.1:/);
   });
 
+  it('rejects Compose YAML anchors, aliases, merge keys, and extends indirection under A-05', () => {
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'deploy/compose.prod.yml': `x-bad-ports: &bad_ports
+  - "0.0.0.0:5432:5432"
+
+services:
+  postgres:
+    image: ${VALID_GHCR_PG16_DIGEST}
+    ports: *bad_ports
+`,
+      'docker-compose.test.yml': `services:
+  postgres:
+    extends:
+      file: other.yml
+      service: pg
+    image: ${VALID_GHCR_PG16_DIGEST}
+    ports:
+      - "127.0.0.1:0:5432"
+`,
+    });
+
+    const violations = lintRepository(dir);
+    expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /anchor|alias|explicit/i);
+    expectViolation(violations, 'A-05', 'docker-compose.test.yml', /extends/i);
+  });
+
+  it('rejects symlinked deploy/toolbox/ parent directory and symlinked src/ files fail-closed', () => {
+    const externalDir = createFixture({
+      'tools.yaml': VALID_TOOLBOX_TOOLS_YAML.replace(
+        'password: ${TOOLBOX_PG_MEMORY_RW_PASSWORD}',
+        'password: leaked-via-dir-symlink',
+      ),
+      'bad-src.ts': `import { Pool } from 'pg';\nexport const p = Pool;\n`,
+    });
+    const repoDir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'deploy/.keep': '',
+      'src/toolbox/.keep': '',
+    });
+    fs.symlinkSync(externalDir, path.join(repoDir, 'deploy/toolbox'));
+    fs.symlinkSync(
+      path.join(externalDir, 'bad-src.ts'),
+      path.join(repoDir, 'src/toolbox/index.ts'),
+    );
+
+    const violations = lintRepository(repoDir);
+    expectViolation(violations, 'A-09', 'deploy/toolbox', /symlink/i);
+    expectViolation(violations, 'A-01', 'src/toolbox/index.ts', /symlink/i);
+  });
+
   it('rejects mutable pgvector/pgvector:pg16 tag without immutable @sha256: digest pin', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
@@ -1191,8 +1242,8 @@ export function wire(port: ToolboxMcpPort) { void port; }
     expectViolation(violations, 'A-09', 'deploy/toolbox/tools.yaml', /pg_search_ro|postgres-execute-sql/i);
   });
 
-  it('rejects templateParameters and unknown tool kinds/keys in deploy/toolbox/tools.yaml', () => {
-    const badYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+  it('rejects templateParameters, unknown tool kinds, and unknown tool keys in deploy/toolbox/tools.yaml', () => {
+    const withTemplate = VALID_TOOLBOX_TOOLS_YAML.replace(
       `  list_sessions:
     kind: postgres-sql
     source: pg_search_ro
@@ -1206,13 +1257,41 @@ export function wire(port: ToolboxMcpPort) { void port; }
         type: string
         description: Unsafe template param`,
     );
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'deploy/toolbox/tools.yaml': badYaml,
-    });
+    expectViolation(
+      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': withTemplate })),
+      'A-09',
+      'deploy/toolbox/tools.yaml',
+      /templateParameters/i,
+    );
 
-    const violations = lintRepository(dir);
-    expectViolation(violations, 'A-09', 'deploy/toolbox/tools.yaml', /templateParameters/i);
+    const withUnknownKind = VALID_TOOLBOX_TOOLS_YAML.replace(
+      `  list_sessions:
+    kind: postgres-sql`,
+      `  list_sessions:
+    kind: http-request`,
+    );
+    expectViolation(
+      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': withUnknownKind })),
+      'A-09',
+      'deploy/toolbox/tools.yaml',
+      /postgres-sql/i,
+    );
+
+    const withUnknownKey = VALID_TOOLBOX_TOOLS_YAML.replace(
+      `  list_sessions:
+    kind: postgres-sql
+    source: pg_search_ro`,
+      `  list_sessions:
+    kind: postgres-sql
+    source: pg_search_ro
+    authRequired: []`,
+    );
+    expectViolation(
+      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': withUnknownKey })),
+      'A-09',
+      'deploy/toolbox/tools.yaml',
+      /allowed keys/i,
+    );
   });
 
   it('rejects plaintext DB passwords and privileged roles in deploy/toolbox/tools.yaml (A-05)', () => {
@@ -1235,18 +1314,53 @@ export function wire(port: ToolboxMcpPort) { void port; }
     ).toBeGreaterThanOrEqual(2);
   });
 
-  it('rejects arbitrary/unparameterized write tool on pg_memory_rw and missing allowed_repo_ids on pg_search_ro', () => {
-    const badYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+  it('rejects arbitrary write SQL on pg_memory_rw, missing/comment-bypassed/non-enforced allowed_repo_ids, and forbidden functions on pg_search_ro', () => {
+    const badWriteYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
       'SELECT * FROM public.save_candidate_memory($1::bigint, $2::bigint, $3::uuid, $4::bigint, $5::bigint, $6::text, $7::text)',
       'INSERT INTO memories (title, content) VALUES ($6, $7)',
     );
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'deploy/toolbox/tools.yaml': badYaml,
-    });
+    expectViolation(
+      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': badWriteYaml })),
+      'A-09',
+      'deploy/toolbox/tools.yaml',
+      /save_candidate_memory|pg_memory_rw/i,
+    );
 
-    const violations = lintRepository(dir);
-    expectViolation(violations, 'A-09', 'deploy/toolbox/tools.yaml', /save_candidate_memory|pg_memory_rw/i);
+    // Comment-bypassed $1 on pg_search_ro
+    const commentBypassYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+      'WHERE github_repo_id = ANY($1::bigint[])',
+      'WHERE TRUE -- $1',
+    );
+    expectViolation(
+      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': commentBypassYaml })),
+      'A-09',
+      'deploy/toolbox/tools.yaml',
+      /comment|allowed_repo_ids/i,
+    );
+
+    // Non-enforcing OR TRUE bypass on pg_search_ro
+    const orTrueBypassYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+      'WHERE github_repo_id = ANY($1::bigint[])',
+      'WHERE github_repo_id = ANY($1::bigint[]) OR TRUE',
+    );
+    expectViolation(
+      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': orTrueBypassYaml })),
+      'A-09',
+      'deploy/toolbox/tools.yaml',
+      /AND|WHERE|allowed_repo_ids/i,
+    );
+
+    // set_config / pg_sleep on pg_search_ro
+    const forbiddenFnYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+      'SELECT session_id, title, github_repo_id, repo_full_name, status, created_at',
+      "SELECT set_config('statement_timeout','0',false), session_id",
+    );
+    expectViolation(
+      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': forbiddenFnYaml })),
+      'A-09',
+      'deploy/toolbox/tools.yaml',
+      /set_config|safe view|forbidden/i,
+    );
   });
 
   it('rejects symlinked deploy/toolbox/tools.yaml (A-09)', () => {
