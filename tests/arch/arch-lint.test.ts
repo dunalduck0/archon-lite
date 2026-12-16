@@ -1366,7 +1366,7 @@ export function wire(port: ToolboxMcpPort) { void port; }
       /AND|WHERE|allowed_repo_ids/i,
     );
 
-    // set_config / pg_sleep on pg_search_ro
+    // set_config / pg_sleep / query_to_xml on pg_search_ro (positive function allowlist)
     const forbiddenFnYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
       'SELECT session_id, title, github_repo_id, repo_full_name, status, created_at',
       "SELECT set_config('statement_timeout','0',false), session_id",
@@ -1375,18 +1375,20 @@ export function wire(port: ToolboxMcpPort) { void port; }
       lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': forbiddenFnYaml })),
       'A-09',
       'deploy/toolbox/tools.yaml',
-      /set_config|safe view|forbidden/i,
+      /allowlisted|function|safe view|forbidden/i,
     );
 
     // Dollar-quoting / escape-string bypasses (Q1), comma-join / self-join bypasses (Q2/S1),
-    // and double-quoted identifier / BETWEEN clause-spoofing bypasses
+    // double-quoted identifier / BETWEEN bypasses, query_to_xml nested SQL, and NULL/unbounded LIMIT
     for (const bypassSql of [
-      "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT $2",
-      "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = E'\\'' OR TRUE OR title = '' LIMIT $2",
-      'SELECT m.content FROM v_sessions v, v_memories m WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT $2',
-      'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT $2',
+      "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT LEAST($2::int, 100)",
+      "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = E'\\'' OR TRUE OR title = '' LIMIT LEAST($2::int, 100)",
+      'SELECT m.content FROM v_sessions v, v_memories m WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
+      'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
       'SELECT title, $1::bigint[] AS "FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT " FROM v_sessions LIMIT LEAST($2::int, 100)',
       'SELECT session_id FROM v_sessions WHERE FALSE BETWEEN FALSE AND (github_repo_id = ANY($1::bigint[])) LIMIT LEAST($2::int, 100)',
+      "SELECT query_to_xml('SELECT * FROM v_sessions', true, true, '')::text AS title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)",
+      'SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT NULLIF($2::int, $2::int)',
     ]) {
       const bypassYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
         `      SELECT session_id, title, github_repo_id, repo_full_name, status, created_at
@@ -1400,7 +1402,7 @@ export function wire(port: ToolboxMcpPort) { void port; }
         lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': bypassYaml })),
         'A-09',
         'deploy/toolbox/tools.yaml',
-        /single|dollar|quoting|unquoted|BETWEEN|FROM|join|safe view/i,
+        /single|dollar|quoting|unquoted|BETWEEN|allowlisted|LIMIT|FROM|join|safe view/i,
       );
     }
   });

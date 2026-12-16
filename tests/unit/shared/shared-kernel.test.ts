@@ -1528,7 +1528,8 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
       ValidationError,
     );
 
-    // 11. Ignored/bypassed allowed_repo_ids, dollar-quoting, E'' escapes, comma/self joins, double-quoted identifiers, BETWEEN, and missing source_repo_ids containment on pg_search_ro
+    // 11. Ignored/bypassed allowed_repo_ids, dollar-quoting, E'' escapes, comma/self joins, double-quoted identifiers, BETWEEN,
+    // unlisted/schema-qualified SQL functions (query_to_xml, etc.), unbounded/NULL LIMIT expressions, and missing source_repo_ids containment on pg_search_ro
     for (const badSelect of [
       'SELECT session_id, title FROM v_sessions WHERE ($1::bigint[] IS NOT NULL OR TRUE) LIMIT LEAST($2::int, 100)',
       "SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT LEAST($2::int, 100)",
@@ -1538,6 +1539,16 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
       'SELECT s.session_id FROM v_sessions v, sessions s WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
       'SELECT title, $1::bigint[] AS "FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT " FROM v_sessions LIMIT LEAST($2::int, 100)',
       'SELECT session_id, title FROM v_sessions WHERE FALSE BETWEEN FALSE AND (github_repo_id = ANY($1::bigint[])) LIMIT LEAST($2::int, 100)',
+      "SELECT query_to_xml('SELECT * FROM v_sessions', true, true, '')::text AS title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)",
+      'SELECT public.lower(title) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
+      'SELECT array_agg(title) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
+      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT NULLIF($2::int, $2::int)',
+      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT NULL',
+      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT $2::int',
+      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT 0',
+      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT 101',
+      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT ALL',
+      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 101)',
     ]) {
       const badSqlYaml = VALID_TOOLS_YAML.replace(
         `      SELECT session_id, title FROM v_sessions
@@ -1546,6 +1557,21 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
         `      ${badSelect}`,
       );
       expect(validateToolboxToolsYaml(badSqlYaml).valid).toBe(false);
+    }
+
+    // Positive bounded outer LIMIT variants (literal 1..100, reversed LEAST, GREATEST-clamped LEAST, and allowlisted search functions) MUST pass
+    for (const goodSelect of [
+      'SELECT session_id, lower(coalesce(title, \'\')) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT 50',
+      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST(100, GREATEST($2::int, 1))',
+      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST(GREATEST(1, $2::integer), 25)',
+    ]) {
+      const goodSqlYaml = VALID_TOOLS_YAML.replace(
+        `      SELECT session_id, title FROM v_sessions
+      WHERE github_repo_id = ANY($1::bigint[])
+      LIMIT LEAST($2::int, 100)`,
+        `      ${goodSelect}`,
+      );
+      expect(validateToolboxToolsYaml(goodSqlYaml).valid).toBe(true);
     }
 
     const missingSourceReposSql = VALID_TOOLS_YAML.replace(

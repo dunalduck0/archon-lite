@@ -72,10 +72,73 @@ const ALLOWED_PARAM_TYPES = new Set(['string', 'integer', 'float', 'boolean', 'a
 const PRIVILEGED_ROLE_REGEX = /\b(?:archon_app|archon_migrator|archon_admin)\b/i;
 const FORBIDDEN_RO_SQL_KEYWORDS_REGEX =
   /\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|COPY|SET|RESET|CALL|DO|EXECUTE|PREPARE|DEALLOCATE|VACUUM|ANALYZE|CLUSTER|REINDEX|LOCK|UNION|INTERSECT|EXCEPT)\b/i;
-const FORBIDDEN_RO_SQL_FUNCTIONS_REGEX =
-  /\b(?:set_config|pg_sleep|pg_sleep_for|pg_sleep_until|pg_terminate_backend|pg_cancel_backend|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_import|lo_export|dblink|dblink_exec|dblink_connect|txid_current)\s*\(/i;
 const FORBIDDEN_RO_RELATIONS_REGEX =
   /\b(?:pg_catalog|information_schema|pg_stat_[a-z0-9_]*|pg_roles|pg_authid|pg_shadow|pg_settings|user_credentials|audit_log|broker_operations|oauth_states|browser_sessions)\b/i;
+
+/**
+ * Explicit positive SQL function allowlist for `pg_search_ro` parameterized read tools.
+ * Excludes all SQL-executing (`query_to_xml`, `dblink`, etc.), XML, set-returning,
+ * catalog/admin (`set_config`, `pg_sleep`, `pg_read_file`), and accumulating-aggregate
+ * (`array_agg`, `string_agg`, `json_agg`, `jsonb_agg`, `xmlagg`) functions.
+ */
+const ALLOWED_RO_SQL_FUNCTIONS = new Set<string>([
+  'least',
+  'greatest',
+  'coalesce',
+  'left',
+  'lower',
+  'upper',
+  'trim',
+  'btrim',
+  'replace',
+  'substr',
+  'substring',
+  'length',
+  'char_length',
+  'octet_length',
+  'websearch_to_tsquery',
+  'plainto_tsquery',
+  'ts_rank',
+  'ts_rank_cd',
+  'ts_headline',
+  'similarity',
+  'word_similarity',
+  'any',
+]);
+
+const ALLOWED_RO_PAREN_KEYWORDS = new Set<string>([
+  'select',
+  'where',
+  'and',
+  'or',
+  'not',
+  'in',
+  'like',
+  'ilike',
+  'case',
+  'when',
+  'then',
+  'else',
+  'limit',
+  'offset',
+  'order',
+  'by',
+  'distinct',
+  'cast',
+]);
+
+const ALLOWED_RO_CAST_TYPES = new Set<string>([
+  'varchar',
+  'char',
+  'character',
+  'numeric',
+  'decimal',
+  'timestamp',
+  'timestamptz',
+  'time',
+  'timetz',
+  'interval',
+]);
 
 const ALLOWED_ENV_INTERPOLATION_PATHS = new Set<string>([
   'sources.pg_search_ro.host',
@@ -516,6 +579,159 @@ function unwrapOuterParens(expr: string): string {
   return current;
 }
 
+function splitTopLevelCommas(expr: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i]!;
+    if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ',' && depth === 0) {
+      parts.push(expr.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(expr.slice(start).trim());
+  return parts;
+}
+
+function hasDisallowedReadToolFunctionCall(sqlNoStrings: string): boolean {
+  const fnCallRegex = /([a-z_][a-z0-9_]*(?:\s*\.\s*[a-z_][a-z0-9_]*)*)\s*\(/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fnCallRegex.exec(sqlNoStrings)) !== null) {
+    const rawIdent = match[1]!;
+    const matchStart = match.index;
+
+    // Schema-qualified function calls (e.g. `pg_catalog.lower(...)`, `public.query_to_xml(...)`) are forbidden
+    if (rawIdent.includes('.')) {
+      return true;
+    }
+
+    const lower = rawIdent.toLowerCase();
+
+    // Check if this is a PostgreSQL `::type(precision)` cast modifier rather than a function call
+    const before = sqlNoStrings.slice(0, matchStart).trimEnd();
+    if (before.endsWith('::')) {
+      if (!ALLOWED_RO_CAST_TYPES.has(lower)) {
+        return true;
+      }
+      continue;
+    }
+
+    if (ALLOWED_RO_PAREN_KEYWORDS.has(lower) || ALLOWED_RO_SQL_FUNCTIONS.has(lower)) {
+      continue;
+    }
+
+    return true;
+  }
+  return false;
+}
+
+function extractTopLevelLimitClause(sqlNoStrings: string): {
+  readonly count: number;
+  readonly expr: string | null;
+} {
+  let depth = 0;
+  let limitCount = 0;
+  let limitStart = -1;
+  let limitEnd = sqlNoStrings.length;
+  const upper = sqlNoStrings.toUpperCase();
+  const len = sqlNoStrings.length;
+  const isWordChar = (ch: string | undefined): boolean =>
+    ch !== undefined && /[A-Z0-9_]/.test(ch);
+
+  const matchKeywordAt = (idx: number, kw: string): boolean => {
+    if (!upper.startsWith(kw, idx)) {
+      return false;
+    }
+    if (idx > 0 && isWordChar(upper[idx - 1])) {
+      return false;
+    }
+    if (idx + kw.length < len && isWordChar(upper[idx + kw.length])) {
+      return false;
+    }
+    return true;
+  };
+
+  for (let i = 0; i < len; i++) {
+    const ch = sqlNoStrings[i]!;
+    if (ch === '(') {
+      depth++;
+      continue;
+    }
+    if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth !== 0) {
+      continue;
+    }
+    if (matchKeywordAt(i, 'LIMIT')) {
+      limitCount++;
+      if (limitStart === -1) {
+        limitStart = i + 5;
+      }
+      i += 4;
+    } else if (limitStart !== -1 && limitEnd === len && matchKeywordAt(i, 'OFFSET')) {
+      limitEnd = i;
+    }
+  }
+
+  return {
+    count: limitCount,
+    expr: limitStart === -1 ? null : sqlNoStrings.slice(limitStart, limitEnd).trim(),
+  };
+}
+
+const POSITIVE_INT_1_TO_100_REGEX = /^([1-9]\d?|100)$/;
+const POSITIVE_INT_GE_1_REGEX = /^[1-9]\d*$/;
+const BOUNDED_PARAM_INT_REGEX = /^\$[1-9]\d*(?:::(?:int|int4|integer|bigint))?$/i;
+
+function isBoundedLimitParamExpr(raw: string): boolean {
+  const expr = unwrapOuterParens(raw).replace(/\s+/g, ' ').trim();
+  if (BOUNDED_PARAM_INT_REGEX.test(expr)) {
+    return true;
+  }
+  const greatestMatch = /^GREATEST\s*\((.*)\)$/i.exec(expr);
+  if (!greatestMatch) {
+    return false;
+  }
+  const args = splitTopLevelCommas(greatestMatch[1] ?? '');
+  if (args.length !== 2) {
+    return false;
+  }
+  const a = unwrapOuterParens(args[0]!).replace(/\s+/g, ' ').trim();
+  const b = unwrapOuterParens(args[1]!).replace(/\s+/g, ' ').trim();
+  return (
+    (BOUNDED_PARAM_INT_REGEX.test(a) && POSITIVE_INT_GE_1_REGEX.test(b)) ||
+    (POSITIVE_INT_GE_1_REGEX.test(a) && BOUNDED_PARAM_INT_REGEX.test(b))
+  );
+}
+
+function isValidBoundedOuterLimit(rawLimitExpr: string): boolean {
+  const expr = unwrapOuterParens(rawLimitExpr).replace(/\s+/g, ' ').trim();
+  if (POSITIVE_INT_1_TO_100_REGEX.test(expr)) {
+    return true;
+  }
+  const leastMatch = /^LEAST\s*\((.*)\)$/i.exec(expr);
+  if (!leastMatch) {
+    return false;
+  }
+  const args = splitTopLevelCommas(leastMatch[1] ?? '');
+  if (args.length !== 2) {
+    return false;
+  }
+  const a = unwrapOuterParens(args[0]!).replace(/\s+/g, ' ').trim();
+  const b = unwrapOuterParens(args[1]!).replace(/\s+/g, ' ').trim();
+  return (
+    (isBoundedLimitParamExpr(a) && POSITIVE_INT_1_TO_100_REGEX.test(b)) ||
+    (POSITIVE_INT_1_TO_100_REGEX.test(a) && isBoundedLimitParamExpr(b))
+  );
+}
+
 function validateReadToolStatement(
   toolName: string,
   statement: string,
@@ -575,21 +791,31 @@ function validateReadToolStatement(
     return;
   }
 
-  // Enforce strictly ONE SELECT query (no CTEs, subqueries, joins, LATERAL, BETWEEN, set ops, DDL/DML, or forbidden functions/relations)
+  // Enforce strictly ONE SELECT query (no CTEs, subqueries, joins, LATERAL, BETWEEN, set ops, DDL/DML, or forbidden relations)
   const selectMatches = noStrings.match(/\bSELECT\b/gi) ?? [];
   if (
     !/^SELECT\b/i.test(noStrings) ||
     selectMatches.length !== 1 ||
     /\b(?:WITH|JOIN|LATERAL|VALUES|BETWEEN)\b/i.test(noStrings) ||
     FORBIDDEN_RO_SQL_KEYWORDS_REGEX.test(noStrings) ||
-    FORBIDDEN_RO_SQL_FUNCTIONS_REGEX.test(noStrings) ||
     FORBIDDEN_RO_RELATIONS_REGEX.test(noStrings)
   ) {
     violations.push({
       ruleId: 'A-09',
       line: statementLine,
-      message: `pg_search_ro tool "${toolName}" statement contains forbidden SQL keywords, subqueries/joins, BETWEEN, functions, or non-view relations.`,
-      remediation: `Query ONLY safe view "${spec.viewName}" via a single flat bounded SELECT without joins, subqueries, CTEs, BETWEEN, set_config/pg_sleep, or base/system tables.`,
+      message: `pg_search_ro tool "${toolName}" statement contains forbidden SQL keywords, subqueries/joins, BETWEEN, or non-view relations.`,
+      remediation: `Query ONLY safe view "${spec.viewName}" via a single flat bounded SELECT without joins, subqueries, CTEs, BETWEEN, or base/system tables.`,
+    });
+    return;
+  }
+
+  // Positive SQL function allowlist: reject any schema-qualified or unlisted function call (e.g. query_to_xml, set_config, pg_sleep, array_agg)
+  if (hasDisallowedReadToolFunctionCall(noStrings)) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `pg_search_ro tool "${toolName}" statement calls an unlisted or schema-qualified SQL function outside the positive function allowlist.`,
+      remediation: `Use only allowlisted unqualified scalar/search functions in "${toolName}" (never SQL-executing, XML, catalog, admin, or accumulating-aggregate functions).`,
     });
     return;
   }
@@ -622,12 +848,17 @@ function validateReadToolStatement(
   }
   const tableAlias = fromMatch[1];
 
-  if (!/\bLIMIT\b/i.test(noStrings)) {
+  const outerLimit = extractTopLevelLimitClause(noStrings);
+  if (
+    outerLimit.count !== 1 ||
+    !outerLimit.expr ||
+    !isValidBoundedOuterLimit(outerLimit.expr)
+  ) {
     violations.push({
       ruleId: 'A-09',
       line: statementLine,
-      message: `pg_search_ro tool "${toolName}" statement must enforce an explicit row LIMIT.`,
-      remediation: `Add a bounded \`LIMIT LEAST($N::int, 100)\` clause to "${toolName}".`,
+      message: `pg_search_ro tool "${toolName}" statement must enforce a bounded outer LIMIT ceiling of 1..100 rows (e.g., LIMIT LEAST($N::int, 100) or LIMIT <1..100>).`,
+      remediation: `Add a single outer \`LIMIT LEAST($N::int, 100)\` (or positive integer literal 1..100) clause to "${toolName}"; never use NULL, ALL, NULLIF, >100, or unbounded parameter LIMIT.`,
     });
   }
 
