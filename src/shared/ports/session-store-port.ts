@@ -1,0 +1,142 @@
+import type {
+  GenerationLease,
+  GithubRepoId,
+  GithubUserId,
+  ReviewInputManifest,
+  ReviewerAttestation,
+  SessionId,
+} from '../schemas.js';
+
+export interface SessionRecord {
+  readonly sessionId: SessionId;
+  readonly title: string;
+  readonly githubRepoId: GithubRepoId;
+  readonly repoFullName: string;
+  readonly baseBranch: string;
+  readonly createdByUserId: GithubUserId;
+  readonly currentGeneration: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface CreateSessionInput {
+  readonly sessionId?: SessionId;
+  readonly title: string;
+  readonly githubRepoId: GithubRepoId;
+  readonly repoFullName: string;
+  readonly baseBranch: string;
+  readonly createdByUserId: GithubUserId;
+}
+
+export interface SessionEventRecord {
+  readonly sessionId: SessionId;
+  readonly seq: number;
+  readonly eventType: string;
+  readonly actorUserId: GithubUserId | null;
+  readonly redactedText: string;
+  readonly metadata: Readonly<Record<string, unknown>>;
+  readonly createdAt: string;
+}
+
+export interface AppendSessionEventInput {
+  readonly sessionId: SessionId;
+  readonly eventType: string;
+  readonly actorUserId: GithubUserId | null;
+  readonly text: string;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly indexForSearch?: boolean;
+}
+
+export interface RecoveryModeState {
+  readonly recoveryMode: boolean;
+  readonly restoreEpoch: number;
+  readonly authEpoch: number;
+  readonly reason?: string;
+  readonly updatedAt: string;
+}
+
+export type PublishOperationStatus =
+  | 'review_queued'
+  | 'review_passed'
+  | 'review_blocked'
+  | 'approved'
+  | 'dispatched'
+  | 'confirmed'
+  | 'uncertain'
+  | 'failed';
+
+export interface PublishOperationRecord {
+  readonly opId: string;
+  readonly sessionId: SessionId;
+  readonly generation: number;
+  readonly actorUserId: GithubUserId;
+  readonly status: PublishOperationStatus;
+  readonly manifestId?: string;
+  readonly targetBranch: string;
+  readonly baseSha: string;
+  readonly expectedFeatureSha?: string;
+  readonly overrideReason?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface AuditLogEntryInput {
+  readonly actorUserId: GithubUserId | null;
+  readonly action: string;
+  readonly sessionId?: SessionId;
+  readonly targetType?: string;
+  readonly targetId?: string;
+  readonly details?: Readonly<Record<string, unknown>>;
+}
+
+export interface AdmitAutonomousTurnInput {
+  readonly sessionId: SessionId;
+  readonly actorUserId: GithubUserId;
+  readonly deliveryKey: string;
+  readonly budgetCost?: number;
+  readonly maxCausalBudget: number;
+}
+
+export interface AdmitAutonomousTurnResult {
+  readonly admitted: boolean;
+  readonly duplicate: boolean;
+  readonly lease?: GenerationLease;
+  readonly remainingBudget: number;
+}
+
+export interface SessionStorePort {
+  createSession(input: CreateSessionInput): Promise<SessionRecord>;
+  listSessions(options?: {
+    readonly limit?: number;
+    readonly offset?: number;
+    readonly githubRepoId?: GithubRepoId;
+  }): Promise<readonly SessionRecord[]>;
+  appendSessionEvent(input: AppendSessionEventInput): Promise<SessionEventRecord>;
+  readSessionEvents(
+    sessionId: SessionId,
+    afterSeq: number,
+    limit: number,
+  ): Promise<readonly SessionEventRecord[]>;
+  acquireGenerationLease(
+    sessionId: SessionId,
+    holderUserId: GithubUserId,
+  ): Promise<GenerationLease>;
+  checkGenerationLease(sessionId: SessionId, expectedGeneration: number): Promise<boolean>;
+  bumpGenerationLease(
+    sessionId: SessionId,
+    actorUserId: GithubUserId,
+    reason?: string,
+  ): Promise<GenerationLease>;
+  saveReviewInputManifest(manifest: ReviewInputManifest): Promise<void>;
+  saveReviewerAttestation(attestation: ReviewerAttestation): Promise<void>;
+  getRecoveryModeState(): Promise<RecoveryModeState>;
+  exitRecoveryMode(actorUserId: GithubUserId, reconciliationNote: string): Promise<RecoveryModeState>;
+  journalPublishOperation(
+    op: Omit<PublishOperationRecord, 'createdAt' | 'updatedAt'>,
+  ): Promise<PublishOperationRecord>;
+  readPublishOperation(opId: string): Promise<PublishOperationRecord | null>;
+  appendAuditLog(entry: AuditLogEntryInput): Promise<void>;
+  admitAutonomousTurnWithBudget(
+    input: AdmitAutonomousTurnInput,
+  ): Promise<AdmitAutonomousTurnResult>;
+}
