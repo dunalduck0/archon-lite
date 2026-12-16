@@ -4,8 +4,6 @@ Status: approved
 
 ## Execution policy
 
-- **Serial, same-branch execution:** Execute milestones serially on the assigned worktree branch. Do not create per-milestone task branches, rebase, perform claim pushes, or merge task branches.
-- **Explicit user authorization for remote Git/GitHub actions:** Never run `git push`, create a pull request, or merge without explicit user authorization.
 - **Linux-only gate execution requirement:** All verification gate commands (`npm run gate:offline`, `npm run gate:integration`, `npm run gate`) **MUST run on Linux** (the Ubuntu 26 Server, a Linux dev container, or the Ubuntu GitHub Actions CI runner). On non-Linux hosts (`process.platform !== 'linux'`), `code-feature` must stop immediately with `BLOCKER: non-Linux execution environment`, and `scripts/check-linux-env.ts` (invoked at the start of both `npm run gate:offline` and `npm run gate:integration`, outside Vitest test discovery so it runs even when a test suite is empty) plus `tests/integration/global-setup.ts` must fail fast with a clear diagnostic when `process.platform !== 'linux'`.
 - **Automated gate vs. human-only live checks:** Human-executed `--live` external checks (see the `--live` Go/No-Go Validation Checklist below) are strictly excluded from `code-feature`'s automated verification gate and from `npm run gate`. Automated `npm run gate` restore drills run against a **second local ephemeral Postgres container**, while separate-host / offsite restore stays in the human-executed `--live` Go/No-Go checklist.
 - **Developer hook prerequisite:** Python 3 is a local developer prerequisite solely for `.github/hooks/scripts/` Stop hooks; it is never a runtime dependency of Archon-Lite.
