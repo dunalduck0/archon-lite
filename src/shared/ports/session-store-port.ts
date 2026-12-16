@@ -34,6 +34,7 @@ export interface SessionEventRecord {
   readonly eventType: string;
   readonly actorUserId: GithubUserId | null;
   readonly redactedText: string;
+  readonly sourceRepoIds: readonly GithubRepoId[];
   readonly metadata: Readonly<Record<string, unknown>>;
   readonly createdAt: string;
 }
@@ -43,12 +44,14 @@ export interface AppendSessionEventInput {
   readonly eventType: string;
   readonly actorUserId: GithubUserId | null;
   readonly text: string;
+  readonly sourceRepoIds: readonly GithubRepoId[];
   readonly metadata?: Readonly<Record<string, unknown>>;
   readonly indexForSearch?: boolean;
 }
 
 export interface RecoveryModeState {
   readonly recoveryMode: boolean;
+  readonly instanceEpoch: number;
   readonly restoreEpoch: number;
   readonly authEpoch: number;
   readonly reason?: string;
@@ -111,11 +114,13 @@ export interface SessionStorePort {
     readonly offset?: number;
     readonly githubRepoId?: GithubRepoId;
   }): Promise<readonly SessionRecord[]>;
+  listInstanceRepoIds(): Promise<readonly GithubRepoId[]>;
   appendSessionEvent(input: AppendSessionEventInput): Promise<SessionEventRecord>;
   readSessionEvents(
     sessionId: SessionId,
     afterSeq: number,
     limit: number,
+    allowedRepoIds?: readonly GithubRepoId[],
   ): Promise<readonly SessionEventRecord[]>;
   acquireGenerationLease(
     sessionId: SessionId,

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import YAML, { LineCounter } from 'yaml';
+import { validateToolboxToolsYaml } from '../src/shared/index.js';
 
 export type ArchRuleId =
   | 'A-01'
@@ -34,7 +35,7 @@ const COMPONENT_NAMES: Record<string, string> = {
   search: 'search-memory',
   orchestrator: 'agent-orchestrator',
   'pr-clock': 'pr-clock',
-  mcp: 'mcp-servers',
+  toolbox: 'toolbox-mcp',
   web: 'http-web-api',
   app: 'daemon-app',
 };
@@ -47,7 +48,7 @@ const COMPONENT_LAYERS: Record<string, number> = {
   search: 3,
   orchestrator: 3,
   'pr-clock': 3,
-  mcp: 4,
+  toolbox: 4,
   web: 4,
   app: 4,
 };
@@ -56,7 +57,7 @@ const COMPONENT_LAYERS: Record<string, number> = {
 const ALLOWED_EDGES: Record<string, ReadonlySet<string>> = {
   app: new Set([
     'web',
-    'mcp',
+    'toolbox',
     'pr-clock',
     'orchestrator',
     'search',
@@ -66,7 +67,7 @@ const ALLOWED_EDGES: Record<string, ReadonlySet<string>> = {
     'shared',
   ]),
   web: new Set(['pr-clock', 'orchestrator', 'search', 'shared']),
-  mcp: new Set(['shared']),
+  toolbox: new Set(['shared']),
   'pr-clock': new Set(['orchestrator', 'auth', 'shared']),
   orchestrator: new Set(['search', 'sandbox', 'auth', 'shared']),
   search: new Set(['auth', 'shared']),
@@ -154,20 +155,12 @@ const LEGACY_ARCHON_DOMAINS = new Set([
   'dataset',
 ]);
 
-const ALLOWED_MCP_TOOLS = new Set([
-  'search_sessions',
-  'get_session_events',
-  'search_all',
-  'search_memories',
-  'get_memory',
-  'propose_memory',
-  'edit_memory',
-]);
-
 const ALLOWED_PG_IMAGE_REPOS = new Set([
   'pgvector/pgvector',
   'ghcr.io/dunalduck0/archon-lite/pgvector',
 ]);
+const PROD_COMPOSE_BIND_IP_PORT_PREFIX_REGEX = /^\$\{ARCHON_PG_BIND_IP:\?[^}]*\}:/;
+const PROD_COMPOSE_BIND_IP_HOST_REGEX = /^\$\{ARCHON_PG_BIND_IP:\?[^}]*\}$/;
 const PG16_DIGEST_REGEX =
   /^(?:pgvector\/pgvector|ghcr\.io\/dunalduck0\/archon-lite\/pgvector):pg16@sha256:[a-f0-9]{64}$/;
 const PGVECTOR_IMAGE_REF_REGEX =
@@ -207,7 +200,7 @@ function walkFiles(rootDir: string): string[] {
       const fullPath = path.join(currentDir, entry.name);
       if (entry.isDirectory()) {
         visit(fullPath);
-      } else if (entry.isFile()) {
+      } else if (entry.isFile() || entry.isSymbolicLink()) {
         results.push(toPosix(path.relative(rootDir, fullPath)));
       }
     }
@@ -610,32 +603,42 @@ function checkComposeFile(
       }
     }
 
-    // Check ports prefix 127.0.0.1:
+    // Check ports prefix: docker-compose.test.yml strictly 127.0.0.1:;
+    // deploy/compose.prod.yml allows 127.0.0.1: or ${ARCHON_PG_BIND_IP:?...}: (never wildcard/bare)
+    const isProdCompose = relFile === 'deploy/compose.prod.yml';
     const portsNode = serviceVal.get('ports', true);
     if (YAML.isSeq(portsNode)) {
       for (const portItem of portsNode.items) {
         if (YAML.isScalar(portItem)) {
           const portStr = String(portItem.value).trim();
-          if (!portStr.startsWith('127.0.0.1:')) {
+          const isAllowedPort =
+            portStr.startsWith('127.0.0.1:') ||
+            (isProdCompose && PROD_COMPOSE_BIND_IP_PORT_PREFIX_REGEX.test(portStr));
+          if (!isAllowedPort) {
             violations.push({
               ruleId: 'A-05',
               file: relFile,
               line: getNodeLine(portItem),
-              message: `Compose service "${serviceName}" publishes non-loopback port "${portStr}".`,
-              remediation:
-                'Prefix every compose `ports:` entry with `127.0.0.1:` (for example `127.0.0.1:5432:5432` or `127.0.0.1:0:5432`).',
+              message: `Compose service "${serviceName}" publishes disallowed port "${portStr}".`,
+              remediation: isProdCompose
+                ? 'Prefix every `deploy/compose.prod.yml` `ports:` entry with `${ARCHON_PG_BIND_IP:?}:` or `127.0.0.1:` (never wildcard `0.0.0.0:`, default fallback `:-`, or unprefixed `5432:5432`).'
+                : 'Prefix every `docker-compose.test.yml` `ports:` entry strictly with `127.0.0.1:` (for example `127.0.0.1:0:5432`).',
             });
           }
         } else if (YAML.isMap(portItem)) {
-          const hostIp = portItem.get('host_ip');
-          if (hostIp !== '127.0.0.1') {
+          const hostIp = String(portItem.get('host_ip') ?? '').trim();
+          const isAllowedHostIp =
+            hostIp === '127.0.0.1' ||
+            (isProdCompose && PROD_COMPOSE_BIND_IP_HOST_REGEX.test(hostIp));
+          if (!isAllowedHostIp) {
             violations.push({
               ruleId: 'A-05',
               file: relFile,
               line: getNodeLine(portItem),
-              message: `Compose service "${serviceName}" publishes port mapping without host_ip: "127.0.0.1".`,
-              remediation:
-                'Set `host_ip: "127.0.0.1"` or use the short `127.0.0.1:<host>:<container>` form.',
+              message: `Compose service "${serviceName}" publishes port mapping with disallowed host_ip "${hostIp}".`,
+              remediation: isProdCompose
+                ? 'Set `host_ip` to `"${ARCHON_PG_BIND_IP:?}"` or `"127.0.0.1"`, or use `${ARCHON_PG_BIND_IP:?}:5432:5432` / `127.0.0.1:5432:5432`.'
+                : 'Set `host_ip: "127.0.0.1"` or use the short `127.0.0.1:<host>:<container>` form.',
             });
           }
         }
@@ -1189,8 +1192,8 @@ function getEdgeViolationRemediation(sourceDir: string, targetDir: string): stri
     const portName = L3_STORE_PORTS[sourceDir]!;
     return `Remove L3->L1 skip-layer import; inject \`${portName}\` from \`src/shared/index.ts\` via \`daemon-app\` per the 28-edge matrix.`;
   }
-  if (sourceDir === 'mcp') {
-    return 'mcp-servers may import ONLY `shared-kernel` (`src/shared/index.ts`); call daemon services over the `$RUNTIME_DIRECTORY` Unix domain socket IPC.';
+  if (sourceDir === 'toolbox') {
+    return 'toolbox-mcp may import ONLY `shared-kernel` (`src/shared/index.ts`); never import `search-memory`, `storage-core`, or `pg`.';
   }
   const sourceLayer = COMPONENT_LAYERS[sourceDir];
   const targetLayer = COMPONENT_LAYERS[targetDir];
@@ -2387,68 +2390,43 @@ function checkSdkClientFile(
   visit(sourceFile);
 }
 
-function checkMcpFile(
-  sourceFile: ts.SourceFile,
+function checkToolboxToolsYamlFile(
+  rootDir: string,
   relFile: string,
   violations: ArchViolation[],
 ): void {
-  const RAW_SQL_TOOL_REGEX = /(?:^|[_-])(sql|raw_query|exec_query|execute_query|run_query)(?:$|[_-])/i;
-
-  function validateToolName(toolName: string, node: ts.Node): void {
-    if (RAW_SQL_TOOL_REGEX.test(toolName) || !ALLOWED_MCP_TOOLS.has(toolName)) {
-      violations.push({
-        ruleId: 'A-09',
-        file: relFile,
-        line: getLineNumber(sourceFile, node),
-        message: `Disallowed MCP tool "${toolName}" registered in mcp-servers.`,
-        remediation:
-          'Expose only structured allowlisted MCP tools (`search_sessions`, `get_session_events`, `search_all`, `search_memories`, `get_memory`, `propose_memory`, `edit_memory`) backed by daemon Unix socket IPC; never expose raw SQL execution.',
-      });
-    }
+  const fullPath = path.join(rootDir, relFile);
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(fullPath);
+  } catch {
+    return;
   }
-
-  function visit(node: ts.Node): void {
-    if (ts.isCallExpression(node)) {
-      const calleeName = ts.isIdentifier(node.expression)
-        ? node.expression.text
-        : ts.isPropertyAccessExpression(node.expression)
-          ? node.expression.name.text
-          : '';
-      if (
-        calleeName === 'registerTool' ||
-        calleeName === 'addTool' ||
-        calleeName === 'defineTool' ||
-        calleeName === 'tool'
-      ) {
-        const firstArg = node.arguments[0];
-        if (firstArg && ts.isStringLiteral(firstArg)) {
-          validateToolName(firstArg.text, firstArg);
-        } else if (firstArg && ts.isObjectLiteralExpression(firstArg)) {
-          const nameProp = findObjectProperty(firstArg, 'name');
-          if (
-            nameProp &&
-            ts.isPropertyAssignment(nameProp) &&
-            ts.isStringLiteral(nameProp.initializer)
-          ) {
-            validateToolName(nameProp.initializer.text, nameProp);
-          }
-        }
-      }
-    }
-
-    if (ts.isPropertyAssignment(node) && getPropertyNameText(node.name) === 'name') {
-      if (
-        ts.isStringLiteral(node.initializer) &&
-        RAW_SQL_TOOL_REGEX.test(node.initializer.text)
-      ) {
-        validateToolName(node.initializer.text, node);
-      }
-    }
-
-    ts.forEachChild(node, visit);
+  if (st.isSymbolicLink()) {
+    violations.push({
+      ruleId: 'A-09',
+      file: relFile,
+      line: 1,
+      message: `Symlinked "${relFile}" is forbidden.`,
+      remediation:
+        'Replace symlinked deploy/toolbox/tools.yaml with a regular, admin-owned, non-group/world-writable file.',
+    });
+    return;
   }
-
-  visit(sourceFile);
+  const rawBytes = fs.readFileSync(fullPath);
+  const result = validateToolboxToolsYaml(rawBytes, {
+    mode: 'full',
+    filePath: fullPath,
+  });
+  for (const v of result.violations) {
+    violations.push({
+      ruleId: v.ruleId,
+      file: relFile,
+      line: v.line,
+      message: v.message,
+      remediation: v.remediation,
+    });
+  }
 }
 
 function checkWebFile(
@@ -2956,7 +2934,7 @@ function checkSrcTypeScriptFile(
       continue;
     }
 
-    // A-05 (+ A-09 for mcp): pg package isolation
+    // A-05 (+ A-09 for toolbox): pg package isolation
     if (isPgPackage(spec) && sourceDir !== 'storage') {
       violations.push({
         ruleId: 'A-05',
@@ -2966,14 +2944,14 @@ function checkSrcTypeScriptFile(
         remediation:
           'Keep all `pg` imports and pools strictly private inside `storage-core` (`src/storage/`) behind typed domain repository ports.',
       });
-      if (sourceDir === 'mcp') {
+      if (sourceDir === 'toolbox') {
         violations.push({
           ruleId: 'A-09',
           file: relFile,
           line: imp.line,
-          message: `mcp-servers must not import \`${spec}\` directly.`,
+          message: `toolbox-mcp must not import \`${spec}\` directly.`,
           remediation:
-            'Import only `src/shared/index.ts` in `src/mcp/` and communicate with the daemon via structured Unix domain socket IPC.',
+            'Import only `src/shared/index.ts` in `src/toolbox/`; delegate SQL execution to the daemon-owned `--stdio` `googleapis/genai-toolbox` child processes.',
         });
       }
       continue;
@@ -3032,16 +3010,16 @@ function checkSrcTypeScriptFile(
             });
 
             if (
-              sourceDir === 'mcp' &&
+              sourceDir === 'toolbox' &&
               (targetDir === 'search' || targetDir === 'storage')
             ) {
               violations.push({
                 ruleId: 'A-09',
                 file: relFile,
                 line: imp.line,
-                message: `mcp-servers must not import \`${COMPONENT_NAMES[targetDir]}\` directly.`,
+                message: `toolbox-mcp must not import \`${COMPONENT_NAMES[targetDir]}\` directly.`,
                 remediation:
-                  'Import only `shared-kernel` (`src/shared/index.ts`) in `src/mcp/` and use structured Unix domain socket IPC.',
+                  'Import only `shared-kernel` (`src/shared/index.ts`) in `src/toolbox/` per the 28-edge matrix.',
               });
             }
           }
@@ -3144,9 +3122,6 @@ function checkSrcTypeScriptFile(
   if (relFile === 'src/orchestrator/sdk-client.ts') {
     checkSdkClientFile(sourceFile, relFile, violations);
   }
-  if (sourceDir === 'mcp') {
-    checkMcpFile(sourceFile, relFile, violations);
-  }
   if (sourceDir === 'web') {
     checkWebFile(sourceFile, relFile, violations);
   }
@@ -3172,8 +3147,16 @@ export function lintRepository(rootDir: string): ArchViolation[] {
       continue;
     }
 
-    // Compose files & Kubernetes manifest checks
+    // Compose files, toolbox tools.yaml & Kubernetes manifest checks
     if (relFile.endsWith('.yml') || relFile.endsWith('.yaml')) {
+      if (relFile === 'deploy/toolbox/tools.yaml' || relFile === 'deploy/toolbox/tools.yml') {
+        checkToolboxToolsYamlFile(rootDir, relFile, violations);
+        continue;
+      }
+      const fullPath = path.join(rootDir, relFile);
+      if (fs.lstatSync(fullPath).isSymbolicLink()) {
+        continue;
+      }
       const baseName = path.basename(relFile);
       if (
         /^docker-compose.*\.ya?ml$/i.test(baseName) ||
@@ -3182,6 +3165,10 @@ export function lintRepository(rootDir: string): ArchViolation[] {
         checkComposeFile(rootDir, relFile, violations);
       }
       checkKubernetesManifest(rootDir, relFile, violations);
+      continue;
+    }
+
+    if (fs.lstatSync(path.join(rootDir, relFile)).isSymbolicLink()) {
       continue;
     }
 

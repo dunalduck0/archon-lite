@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -12,7 +11,6 @@ import {
   AutonomyBudgetExhaustedError,
   BudgetExhaustedError,
   BundleValidationError,
-  CapabilityRevokedError,
   CliAuthForbiddenError,
   ConfigError,
   EgressBlockedError,
@@ -31,20 +29,13 @@ import {
   SandboxPolicyError,
   UnauthorizedError,
   ValidationError,
-  assertSecureIpcSocketPath,
-  assertSecureRuntimeDir,
   buildMinimalChildEnv,
-  createIpcClient,
-  decodeIpcFrame,
-  decodeIpcRequest,
-  decodeIpcResponse,
-  encodeIpcFrame,
   exportKeyEscrow,
   importKeyEscrow,
   loadConfig,
-  parseCapabilityTokenClaims,
   parseEmbeddingState,
   parseGenerationLease,
+  parseGithubRepoId,
   parseGithubUserId,
   parsePatchEditRequest,
   parsePrReadinessState,
@@ -52,24 +43,33 @@ import {
   parseReviewerAttestation,
   parseSemanticStatus,
   parseSessionId,
+  projectToolboxToolsYaml,
   redactSensitive,
-  resolveIpcSocketPath,
+  validatePgBindIp,
+  validateToolboxToolsYaml,
+  type AppendSessionEventInput,
   type AuthWebPort,
   type BrokerStorePort,
   type CreateMemoryInput,
   type EditMemoryInput,
-  type IpcRequest,
-  type IpcResponse,
-  type McpLauncherPort,
+  type MemoryRecord,
   type MemoryWriteAuthorization,
   type PendingEmbeddingRow,
   type PrClockStorePort,
+  type RecoveryModeState,
   type SearchMemoryStorePort,
+  type SearchQueryFilter,
+  type SessionEventRecord,
   type SessionStorePort,
+  type ToolboxHealthStatus,
+  type ToolboxInvokeContext,
+  type ToolboxMcpPort,
+  type VectorQueryFilter,
 } from '../../../src/shared/index.js';
 
 const VALID_DIGEST_A = 'a'.repeat(64);
 const VALID_DIGEST_B = 'b'.repeat(64);
+const VALID_TOOLBOX_SHA256 = `sha256:${'d'.repeat(64)}`;
 const VALID_DEFAULT_IMAGE = `ghcr.io/archon-lite/workspace@sha256:${VALID_DIGEST_A}`;
 const VALID_RUST_IMAGE = `ghcr.io/archon-lite/workspace-rust@sha256:${VALID_DIGEST_B}`;
 
@@ -92,6 +92,14 @@ function makeValidProdEnv(
     REPO_WORKSPACE_IMAGES: JSON.stringify({ '424242': VALID_RUST_IMAGE }),
     EMBEDDING_PROVIDER: 'copilot',
     EMBEDDING_PROFILE: 'copilot:metis-1024-I16-Binary:1024',
+    PGHOST: '100.64.10.20',
+    PGPORT: '5432',
+    PGDATABASE: 'archon_lite',
+    PGSSLMODE: 'verify-full',
+    PGSSLROOTCERT: '/etc/archon-lite/certs/pg-ca.crt',
+    TOOLBOX_BINARY_PATH: '/usr/local/bin/genai-toolbox',
+    TOOLBOX_BINARY_SHA256: VALID_TOOLBOX_SHA256,
+    TOOLBOX_TOOLS_FILE: '/opt/archon-lite/deploy/toolbox/tools.yaml',
     ...overrides,
   };
 }
@@ -131,6 +139,83 @@ describe('C-01 / A-04 / A-12: loadConfig(env)', () => {
     expect(cfg.embedding.provider).toBe('copilot');
     expect(cfg.embedding.activeProfile).toBe('copilot:metis-1024-I16-Binary:1024');
     expect(cfg.embedding.dimensions).toBe(1024);
+    expect(cfg.postgres.host).toBe('100.64.10.20');
+    expect(cfg.postgres.port).toBe(5432);
+    expect(cfg.postgres.database).toBe('archon_lite');
+    expect(cfg.postgres.sslMode).toBe('verify-full');
+    expect(cfg.postgres.sslRootCert).toBe('/etc/archon-lite/certs/pg-ca.crt');
+    expect(cfg.toolbox.binaryPath).toBe('/usr/local/bin/genai-toolbox');
+    expect(cfg.toolbox.binarySha256).toBe(VALID_TOOLBOX_SHA256);
+    expect(cfg.toolbox.toolsFilePath).toBe('/opt/archon-lite/deploy/toolbox/tools.yaml');
+    expect(cfg.toolbox.transport).toBe('stdio');
+  });
+
+  it('validates remote PostgreSQL mandatory sslmode=verify-full + PGSSLROOTCERT while permitting loopback 127.0.0.1 and validates ARCHON_PG_BIND_IP', () => {
+    const loopbackCfg = loadConfig(
+      makeValidProdEnv({
+        PGHOST: '127.0.0.1',
+        PGSSLMODE: undefined,
+        PGSSLROOTCERT: undefined,
+        ARCHON_PG_BIND_IP: '100.64.10.20',
+      }),
+    );
+    expect(loopbackCfg.postgres.host).toBe('127.0.0.1');
+    expect(loopbackCfg.postgres.sslMode).toBe('disable');
+    expect(loopbackCfg.postgres.bindIp).toBe('100.64.10.20');
+
+    // Non-loopback PGHOST MUST require sslmode=verify-full + PGSSLROOTCERT
+    for (const badSslMode of [undefined, 'disable', 'allow', 'prefer', 'require', 'verify-ca']) {
+      expect(() =>
+        loadConfig(
+          makeValidProdEnv({
+            PGHOST: '100.64.10.20',
+            PGSSLMODE: badSslMode,
+            PGSSLROOTCERT: '/etc/archon-lite/certs/pg-ca.crt',
+          }),
+        ),
+      ).toThrow(ConfigError);
+    }
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          PGHOST: 'pg.internal.ts.net',
+          PGSSLMODE: 'verify-full',
+          PGSSLROOTCERT: undefined,
+        }),
+      ),
+    ).toThrow(ConfigError);
+
+    // validatePgBindIp accepts ONLY 127.0.0.1 or private LAN/tailnet IPs
+    for (const okIp of ['127.0.0.1', '10.0.1.5', '172.16.4.2', '192.168.1.50', '100.64.10.20', 'fd7a:115c:a1e0::1']) {
+      expect(validatePgBindIp(okIp)).toBe(okIp);
+    }
+    for (const badIp of ['0.0.0.0', '::', '203.0.113.10', '8.8.8.8', '169.254.1.1', '::ffff:127.0.0.1', 'pg.local', '']) {
+      expect(() => validatePgBindIp(badIp)).toThrow(ConfigError);
+      expect(() =>
+        loadConfig(makeValidProdEnv({ ARCHON_PG_BIND_IP: badIp })),
+      ).toThrow(ConfigError);
+    }
+  });
+
+  it('validates digest-pinned --stdio toolbox config and rejects HTTP/TCP transport or malformed TOOLBOX_BINARY_SHA256', () => {
+    for (const badToolboxEnv of [
+      { TOOLBOX_BINARY_PATH: undefined },
+      { TOOLBOX_BINARY_PATH: 'relative/toolbox' },
+      { TOOLBOX_BINARY_SHA256: undefined },
+      { TOOLBOX_BINARY_SHA256: 'sha256:not-hex' },
+      { TOOLBOX_BINARY_SHA256: 'a'.repeat(64) },
+      { TOOLBOX_TOOLS_FILE: undefined },
+      { TOOLBOX_TOOLS_FILE: '../tools.yaml' },
+      { TOOLBOX_TRANSPORT: 'http' },
+      { TOOLBOX_TRANSPORT: 'tcp' },
+      { TOOLBOX_TRANSPORT: 'sse' },
+      { TOOLBOX_PORT: '5000' },
+      { TOOLBOX_HOST: '127.0.0.1' },
+      { TOOLBOX_HTTP_PORT: '5000' },
+      { TOOLBOX_URL: 'http://127.0.0.1:5000' },
+    ] as ReadonlyArray<Record<string, string | undefined>>) {
+      expect(() => loadConfig(makeValidProdEnv(badToolboxEnv))).toThrow(ConfigError);
+    }
   });
 
   it('accepts an optional Caddy/Nginx proxy-to-daemon Unix domain socket HTTP bind', () => {
@@ -448,7 +533,7 @@ describe('C-01 / A-04 / A-12: loadConfig(env)', () => {
 });
 
 describe('C-01: Complete typed ArchonError hierarchy', () => {
-  it('instantiates all 21 concrete ArchonError subclasses with distinct codes and Error inheritance', () => {
+  it('instantiates all 20 concrete ArchonError subclasses with distinct codes and Error inheritance', () => {
     const instances = [
       new ConfigError('bad config'),
       new ValidationError('bad input'),
@@ -457,7 +542,6 @@ describe('C-01: Complete typed ArchonError hierarchy', () => {
       new AllowlistDeniedError('denied'),
       new RepoAccessDeniedError('no repo access'),
       new CliAuthForbiddenError('cli forbidden'),
-      new CapabilityRevokedError('revoked'),
       new SandboxPolicyError('policy violation'),
       new EgressBlockedError('egress blocked'),
       new BundleValidationError('dirty bundle'),
@@ -480,7 +564,7 @@ describe('C-01: Complete typed ArchonError hierarchy', () => {
       expect(err.code.length).toBeGreaterThan(0);
       codes.add(err.code);
     }
-    expect(codes.size).toBe(21);
+    expect(codes.size).toBe(20);
 
     const leaky = new UnauthorizedError(
       'Failed auth with ghu_1234567890abcdefghijklmnopqrstuvwxyzABCD',
@@ -492,7 +576,7 @@ describe('C-01: Complete typed ArchonError hierarchy', () => {
 });
 
 describe('C-01: Boundary schemas & runtime validators', () => {
-  it('validates SessionId, GithubUserId, GenerationLease, CapabilityTokenClaims, ReviewInputManifest, ReviewerAttestation, PrReadinessState, PatchEditRequest, EmbeddingState, and SemanticStatus', () => {
+  it('validates SessionId, GithubUserId, GenerationLease (incl. instanceEpoch), ReviewInputManifest, ReviewerAttestation, PrReadinessState, PatchEditRequest, EmbeddingState, and SemanticStatus', () => {
     const sessionId = parseSessionId('550e8400-e29b-41d4-a716-446655440000');
     const userId = parseGithubUserId(123456);
     expect(sessionId).toBe('550e8400-e29b-41d4-a716-446655440000');
@@ -501,20 +585,12 @@ describe('C-01: Boundary schemas & runtime validators', () => {
     const lease = parseGenerationLease({
       sessionId,
       generation: 3,
+      instanceEpoch: 7,
       holderUserId: userId,
       acquiredAt: '2026-12-16T00:00:00.000Z',
     });
     expect(lease.generation).toBe(3);
-
-    const claims = parseCapabilityTokenClaims({
-      actorUserId: userId,
-      sessionId,
-      generation: 3,
-      audience: 'archon-memory-mcp',
-      allowedOps: ['search_memories', 'propose_memory'],
-      expiresAt: '2026-12-16T00:15:00.000Z',
-    });
-    expect(claims.audience).toBe('archon-memory-mcp');
+    expect(lease.instanceEpoch).toBe(7);
 
     const manifest = parseReviewInputManifest({
       manifestId: '550e8400-e29b-41d4-a716-446655440001',
@@ -616,20 +692,30 @@ describe('C-01: Boundary schemas & runtime validators', () => {
       }),
     ).toThrow(ValidationError);
 
-    // Timezone-less timestamps and invalid calendar dates MUST fail closed
+    // Timezone-less timestamps, invalid calendar dates, and missing/invalid instanceEpoch MUST fail closed
     for (const badTimestamp of [
       '2026-12-16 00:15',
       '2026-12-16T00:15:00',
       '2026-02-30T00:00:00Z',
     ]) {
       expect(() =>
-        parseCapabilityTokenClaims({
-          actorUserId: 123456,
+        parseGenerationLease({
           sessionId: '550e8400-e29b-41d4-a716-446655440000',
           generation: 1,
-          audience: 'archon-memory-mcp',
-          allowedOps: ['search_memories'],
-          expiresAt: badTimestamp,
+          instanceEpoch: 2,
+          holderUserId: 123456,
+          acquiredAt: badTimestamp,
+        }),
+      ).toThrow(ValidationError);
+    }
+    for (const badEpoch of [undefined, -1, 1.5, '2']) {
+      expect(() =>
+        parseGenerationLease({
+          sessionId: '550e8400-e29b-41d4-a716-446655440000',
+          generation: 1,
+          instanceEpoch: badEpoch,
+          holderUserId: 123456,
+          acquiredAt: '2026-12-16T00:00:00.000Z',
         }),
       ).toThrow(ValidationError);
     }
@@ -707,25 +793,25 @@ describe('C-01: Deterministic redactSensitive()', () => {
     expect(res.redacted).not.toContain('opaqueTokenOnly998877');
   });
 
-  it('redacts capability tokens, >2048-char JSON secrets, short/long Authorization headers, and prefixed env assignments without tail leaks', () => {
+  it('redacts auth tokens, >2048-char JSON secrets, short/long Authorization headers, and prefixed env assignments without tail leaks', () => {
     const longJsonSecret = `${'A'.repeat(2100)}_TAIL_LEAK_MARKER`;
     const longBearer = `${'B'.repeat(600)}_BEARER_TAIL`;
     const payload = [
       JSON.stringify({
-        capabilityToken: 'cap-secret-camel-123',
-        capability_token: 'cap-secret-snake-456',
+        authToken: 'auth-secret-camel-123',
+        auth_token: 'auth-secret-snake-456',
         secret: longJsonSecret,
       }),
       'Authorization: Basic dTpw',
       `Authorization: Bearer ${longBearer}`,
       'GITHUB_APP_CLIENT_SECRET=tiny',
-      'ARCHON_CAPABILITY_TOKEN="tok with spaces and \\"quotes\\""',
+      'ARCHON_AUTH_TOKEN="tok with spaces and \\"quotes\\""',
       "DB_PASSWORD='pw with spaces'",
     ].join('\n');
 
     const res = redactSensitive(payload);
-    expect(res.redacted).not.toContain('cap-secret-camel-123');
-    expect(res.redacted).not.toContain('cap-secret-snake-456');
+    expect(res.redacted).not.toContain('auth-secret-camel-123');
+    expect(res.redacted).not.toContain('auth-secret-snake-456');
     expect(res.redacted).not.toContain('TAIL_LEAK_MARKER');
     expect(res.redacted).not.toContain('dTpw');
     expect(res.redacted).not.toContain('BEARER_TAIL');
@@ -743,28 +829,33 @@ describe('C-01: Deterministic redactSensitive()', () => {
   });
 });
 
-describe('C-01: Minimal-env allowlist & McpLauncherPort', () => {
-  it('strips CREDENTIALS_DIRECTORY, DOCKER_HOST, DB passwords/URLs, and master keys while keeping explicit safe vars', () => {
-    const daemonEnv: Record<string, string | undefined> = {
-      PATH: '/usr/local/bin:/usr/bin:/bin',
-      LANG: 'C.UTF-8',
-      TZ: 'UTC',
-      NODE_ENV: 'production',
-      CREDENTIALS_DIRECTORY: '/run/credentials/archon-lite.service',
-      DOCKER_HOST: 'unix:///run/user/1000/docker.sock',
-      DATABASE_URL: 'postgres://archon_app:secret@127.0.0.1:5432/archon',
-      PGPASSWORD: 'secret',
-      ARCHON_MASTER_KEY: 'deadbeef',
-      ARCHON_ADMIN_PASSWORD: 'admin-secret',
-      GITHUB_TOKEN: 'ghu_secret',
-    };
+describe('C-01: Profile-scoped minimal-env allowlist (sdk_cli | toolbox_ro | toolbox_rw)', () => {
+  const daemonEnv: Record<string, string | undefined> = {
+    PATH: '/usr/local/bin:/usr/bin:/bin',
+    LANG: 'C.UTF-8',
+    TZ: 'UTC',
+    NODE_ENV: 'production',
+    CREDENTIALS_DIRECTORY: '/run/credentials/archon-lite.service',
+    DOCKER_HOST: 'unix:///run/user/1000/docker.sock',
+    DATABASE_URL: 'postgres://archon_app:secret@127.0.0.1:5432/archon',
+    PGPASSWORD: 'secret',
+    ARCHON_MASTER_KEY: 'deadbeef',
+    ARCHON_ADMIN_PASSWORD: 'admin-secret',
+    GITHUB_TOKEN: 'ghu_secret',
+    EMBEDDING_FALLBACK_API_KEY: 'embed-secret',
+    TOOLBOX_PG_SEARCH_RO_PASSWORD: 'should-not-inherit-from-source',
+    TOOLBOX_PG_MEMORY_RW_PASSWORD: 'should-not-inherit-from-source',
+  };
 
-    const childEnv = buildMinimalChildEnv(daemonEnv, {
-      ARCHON_IPC_SOCKET: '/run/archon-lite/ipc.sock',
-    });
+  it('strips all DB/secret env vars under sdk_cli profile and allows only COPILOT_HOME / COPILOT_CLI_PATH', () => {
+    const childEnv = buildMinimalChildEnv(
+      daemonEnv,
+      { COPILOT_HOME: '/var/lib/archon-lite/copilot/1001' },
+      { profile: 'sdk_cli' },
+    );
 
     expect(childEnv.PATH).toBe('/usr/local/bin:/usr/bin:/bin');
-    expect(childEnv.ARCHON_IPC_SOCKET).toBe('/run/archon-lite/ipc.sock');
+    expect(childEnv.COPILOT_HOME).toBe('/var/lib/archon-lite/copilot/1001');
     expect(childEnv.CREDENTIALS_DIRECTORY).toBeUndefined();
     expect(childEnv.DOCKER_HOST).toBeUndefined();
     expect(childEnv.DATABASE_URL).toBeUndefined();
@@ -772,19 +863,115 @@ describe('C-01: Minimal-env allowlist & McpLauncherPort', () => {
     expect(childEnv.ARCHON_MASTER_KEY).toBeUndefined();
     expect(childEnv.ARCHON_ADMIN_PASSWORD).toBeUndefined();
     expect(childEnv.GITHUB_TOKEN).toBeUndefined();
+    expect(childEnv.EMBEDDING_FALLBACK_API_KEY).toBeUndefined();
+    expect(childEnv.TOOLBOX_PG_SEARCH_RO_PASSWORD).toBeUndefined();
+    expect(childEnv.TOOLBOX_PG_MEMORY_RW_PASSWORD).toBeUndefined();
+
+    // TOOLBOX_PG_* keys MUST be rejected under sdk_cli
+    expect(() =>
+      buildMinimalChildEnv(
+        daemonEnv,
+        { TOOLBOX_PG_HOST: '127.0.0.1' },
+        { profile: 'sdk_cli' },
+      ),
+    ).toThrow(ValidationError);
+    expect(() =>
+      buildMinimalChildEnv(
+        daemonEnv,
+        { TOOLBOX_PG_SEARCH_RO_PASSWORD: 'pw' },
+        { profile: 'sdk_cli' },
+      ),
+    ).toThrow(ValidationError);
   });
 
-  it('throws ValidationError if a caller attempts to inject forbidden or non-allowlisted env vars into extraEnv', () => {
+  it('isolates toolbox_ro to pg_search_ro env keys and toolbox_rw to pg_memory_rw env keys, rejecting cross-role & privileged keys', () => {
+    const roEnv = buildMinimalChildEnv(
+      daemonEnv,
+      {
+        TOOLBOX_PG_HOST: '100.64.10.20',
+        TOOLBOX_PG_PORT: '5432',
+        TOOLBOX_PG_DATABASE: 'archon_lite',
+        TOOLBOX_PG_SSLMODE: 'verify-full',
+        TOOLBOX_PG_SSLROOTCERT: '/etc/archon-lite/certs/pg-ca.crt',
+        TOOLBOX_PG_SEARCH_RO_USER: 'archon_search_mcp_ro',
+        TOOLBOX_PG_SEARCH_RO_PASSWORD: 'ro-only-password',
+      },
+      { profile: 'toolbox_ro' },
+    );
+    expect(roEnv.TOOLBOX_PG_SEARCH_RO_USER).toBe('archon_search_mcp_ro');
+    expect(roEnv.TOOLBOX_PG_SEARCH_RO_PASSWORD).toBe('ro-only-password');
+    expect(roEnv.TOOLBOX_PG_MEMORY_RW_PASSWORD).toBeUndefined();
+    expect(roEnv.CREDENTIALS_DIRECTORY).toBeUndefined();
+    expect(roEnv.DOCKER_HOST).toBeUndefined();
+
+    const rwEnv = buildMinimalChildEnv(
+      daemonEnv,
+      {
+        TOOLBOX_PG_HOST: '100.64.10.20',
+        TOOLBOX_PG_PORT: '5432',
+        TOOLBOX_PG_DATABASE: 'archon_lite',
+        TOOLBOX_PG_SSLMODE: 'verify-full',
+        TOOLBOX_PG_SSLROOTCERT: '/etc/archon-lite/certs/pg-ca.crt',
+        TOOLBOX_PG_MEMORY_RW_USER: 'archon_memory_mcp',
+        TOOLBOX_PG_MEMORY_RW_PASSWORD: 'rw-only-password',
+      },
+      { profile: 'toolbox_rw' },
+    );
+    expect(rwEnv.TOOLBOX_PG_MEMORY_RW_USER).toBe('archon_memory_mcp');
+    expect(rwEnv.TOOLBOX_PG_MEMORY_RW_PASSWORD).toBe('rw-only-password');
+    expect(rwEnv.TOOLBOX_PG_SEARCH_RO_PASSWORD).toBeUndefined();
+
+    // Cross-role credentials MUST fail closed
+    expect(() =>
+      buildMinimalChildEnv(
+        daemonEnv,
+        { TOOLBOX_PG_MEMORY_RW_PASSWORD: 'rw-pw' },
+        { profile: 'toolbox_ro' },
+      ),
+    ).toThrow(ValidationError);
+    expect(() =>
+      buildMinimalChildEnv(
+        daemonEnv,
+        { TOOLBOX_PG_SEARCH_RO_PASSWORD: 'ro-pw' },
+        { profile: 'toolbox_rw' },
+      ),
+    ).toThrow(ValidationError);
+
+    // Privileged DB role usernames/keys MUST fail closed under all profiles
+    for (const privRole of ['archon_app', 'archon_migrator', 'archon_admin']) {
+      expect(() =>
+        buildMinimalChildEnv(
+          daemonEnv,
+          { TOOLBOX_PG_SEARCH_RO_USER: privRole },
+          { profile: 'toolbox_ro' },
+        ),
+      ).toThrow(ValidationError);
+      expect(() =>
+        buildMinimalChildEnv(
+          daemonEnv,
+          { TOOLBOX_PG_MEMORY_RW_USER: privRole },
+          { profile: 'toolbox_rw' },
+        ),
+      ).toThrow(ValidationError);
+    }
+
     for (const badExtra of [
       { CREDENTIALS_DIRECTORY: '/run/credentials' },
       { DOCKER_HOST: 'unix:///var/run/docker.sock' },
       { DATABASE_URL: 'postgres://x' },
+      { ARCHON_APP_PASSWORD: 'pw' },
+      { ARCHON_ADMIN_PASSWORD: 'pw' },
       { LD_PRELOAD: '/tmp/evil.so' },
       { NODE_OPTIONS: '--require /tmp/evil.js' },
-      { COPILOT_SDK_AUTH_TOKEN: 'secret-token' },
       { PATH: '/tmp/evil-bin' },
+      { EMBEDDING_FALLBACK_API_KEY: 'key' },
+      { GITHUB_TOKEN: 'ghu_abc' },
     ] as ReadonlyArray<Record<string, string>>) {
-      expect(() => buildMinimalChildEnv({ PATH: '/usr/bin' }, badExtra)).toThrow(ValidationError);
+      for (const profile of ['sdk_cli', 'toolbox_ro', 'toolbox_rw'] as const) {
+        expect(() => buildMinimalChildEnv({ PATH: '/usr/bin' }, badExtra, { profile })).toThrow(
+          ValidationError,
+        );
+      }
     }
   });
 });
@@ -973,106 +1160,310 @@ describe('C-01: Native-fetch ETag-capable GitHubApiClient against local fake HTT
   });
 });
 
-describe('C-01: Protected Unix domain socket IPC codecs & permission checks', () => {
-  it('encodes/decodes valid IPC frames and rejects malformed or wrong-direction frames', () => {
-    const req: IpcRequest = {
-      id: 'req-1',
-      op: 'search_memories',
-      capabilityToken: 'cap-token-abc',
-      payload: { query: 'pgvector', limit: 10 },
-    };
-    const encoded = encodeIpcFrame(req);
-    const decoded = decodeIpcRequest(encoded);
-    expect(decoded).toEqual(req);
-    expect(decodeIpcFrame<IpcRequest>(encoded, 'request')).toEqual(req);
+const VALID_TOOLS_YAML = `sources:
+  pg_search_ro:
+    kind: postgres
+    host: \${TOOLBOX_PG_HOST}
+    port: \${TOOLBOX_PG_PORT}
+    database: \${TOOLBOX_PG_DATABASE}
+    user: \${TOOLBOX_PG_SEARCH_RO_USER}
+    password: \${TOOLBOX_PG_SEARCH_RO_PASSWORD}
+    queryParams:
+      sslmode: \${TOOLBOX_PG_SSLMODE}
+      sslrootcert: \${TOOLBOX_PG_SSLROOTCERT}
+  pg_memory_rw:
+    kind: postgres
+    host: \${TOOLBOX_PG_HOST}
+    port: \${TOOLBOX_PG_PORT}
+    database: \${TOOLBOX_PG_DATABASE}
+    user: \${TOOLBOX_PG_MEMORY_RW_USER}
+    password: \${TOOLBOX_PG_MEMORY_RW_PASSWORD}
+    queryParams:
+      sslmode: \${TOOLBOX_PG_SSLMODE}
+      sslrootcert: \${TOOLBOX_PG_SSLROOTCERT}
 
-    // Response-shaped frame MUST be rejected when decoding a request
-    expect(() => decodeIpcRequest(Buffer.from('{"id":"a","ok":true}\n', 'utf8'))).toThrow(
-      ValidationError,
-    );
-    expect(() =>
-      decodeIpcFrame(Buffer.from('{"id":"a","ok":true}\n', 'utf8'), 'request'),
-    ).toThrow(ValidationError);
-    // Request-shaped frame MUST be rejected when decoding a response
-    expect(() => decodeIpcResponse(encoded)).toThrow(ValidationError);
+tools:
+  list_sessions:
+    kind: postgres-sql
+    source: pg_search_ro
+    description: List authorized sessions.
+    parameters:
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized repo IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repo ID
+      - name: limit
+        type: integer
+        description: Row limit
+    statement: |
+      SELECT session_id, title FROM v_sessions
+      WHERE github_repo_id = ANY($1::bigint[])
+      LIMIT LEAST($2::int, 100)
+  get_session_events:
+    kind: postgres-sql
+    source: pg_search_ro
+    description: Read bounded session events.
+    parameters:
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized repo IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repo ID
+      - name: session_id
+        type: string
+        description: Session UUID
+      - name: after_seq
+        type: integer
+        description: Cursor seq
+      - name: limit
+        type: integer
+        description: Row limit
+    statement: |
+      SELECT session_id, seq, redacted_text FROM v_session_events
+      WHERE session_id = $2::uuid AND github_repo_id = ANY($1::bigint[]) AND source_repo_ids <@ $1::bigint[] AND seq > $3::bigint
+      LIMIT LEAST($4::int, 100)
+  search_sessions_lexical:
+    kind: postgres-sql
+    source: pg_search_ro
+    description: Lexical search over sessions.
+    parameters:
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized repo IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repo ID
+      - name: query
+        type: string
+        description: Search query
+      - name: limit
+        type: integer
+        description: Row limit
+    statement: |
+      SELECT id, session_id, content FROM v_searchable_messages
+      WHERE github_repo_id = ANY($1::bigint[]) AND source_repo_ids <@ $1::bigint[] AND content ILIKE '%' || $2::text || '%'
+      LIMIT LEAST($3::int, 100)
+  search_memory_lexical:
+    kind: postgres-sql
+    source: pg_search_ro
+    description: Lexical search over approved memories.
+    parameters:
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized repo IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repo ID
+      - name: query
+        type: string
+        description: Search query
+      - name: limit
+        type: integer
+        description: Row limit
+    statement: |
+      SELECT memory_id, title, content FROM v_memories
+      WHERE (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[])) AND content ILIKE '%' || $2::text || '%'
+      LIMIT LEAST($3::int, 100)
+  query_readonly_views:
+    kind: postgres-execute-sql
+    source: pg_search_ro
+    description: Execute AST-guarded SELECT queries over the 6 safe views.
+  save_memory:
+    kind: postgres-sql
+    source: pg_memory_rw
+    description: Save candidate memory.
+    parameters:
+      - name: actor_user_id
+        type: integer
+        description: Actor user ID
+      - name: github_repo_id
+        type: integer
+        description: Repo ID
+      - name: session_id
+        type: string
+        description: Session ID
+      - name: expected_generation
+        type: integer
+        description: Generation
+      - name: instance_epoch
+        type: integer
+        description: Instance epoch
+      - name: title
+        type: string
+        description: Title
+      - name: content
+        type: string
+        description: Content
+    statement: |
+      SELECT * FROM public.save_candidate_memory($1::bigint, $2::bigint, $3::uuid, $4::bigint, $5::bigint, $6::text, $7::text)
+  update_memory:
+    kind: postgres-sql
+    source: pg_memory_rw
+    description: Edit candidate memory.
+    parameters:
+      - name: actor_user_id
+        type: integer
+        description: Actor user ID
+      - name: session_id
+        type: string
+        description: Session ID
+      - name: expected_generation
+        type: integer
+        description: Generation
+      - name: instance_epoch
+        type: integer
+        description: Instance epoch
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized repo IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repo ID
+      - name: memory_id
+        type: string
+        description: Memory UUID
+      - name: title
+        type: string
+        description: Title
+      - name: content
+        type: string
+        description: Content
+      - name: reason
+        type: string
+        description: Reason
+    statement: |
+      SELECT * FROM public.edit_candidate_memory($1::bigint, $2::uuid, $3::bigint, $4::bigint, $5::bigint[], $6::uuid, $7::text, $8::text, $9::text)
+  archive_memory:
+    kind: postgres-sql
+    source: pg_memory_rw
+    description: Archive candidate memory.
+    parameters:
+      - name: actor_user_id
+        type: integer
+        description: Actor user ID
+      - name: session_id
+        type: string
+        description: Session ID
+      - name: expected_generation
+        type: integer
+        description: Generation
+      - name: instance_epoch
+        type: integer
+        description: Instance epoch
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized repo IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repo ID
+      - name: memory_id
+        type: string
+        description: Memory UUID
+      - name: reason
+        type: string
+        description: Reason
+    statement: |
+      SELECT * FROM public.archive_memory($1::bigint, $2::uuid, $3::bigint, $4::bigint, $5::bigint[], $6::uuid, $7::text)
+`;
 
-    expect(() => decodeIpcFrame(Buffer.from('not-json\n', 'utf8'))).toThrow(ValidationError);
-    expect(() => decodeIpcFrame(Buffer.from('{"missing":"fields"}\n', 'utf8'))).toThrow(
-      ValidationError,
-    );
+describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', () => {
+  it('validates a compliant deploy/toolbox/tools.yaml and projects clean isolated toolbox_ro and toolbox_rw YAML documents', () => {
+    const res = validateToolboxToolsYaml(VALID_TOOLS_YAML);
+    expect(res.valid).toBe(true);
+    expect(res.violations).toEqual([]);
+
+    const roYaml = projectToolboxToolsYaml(Buffer.from(VALID_TOOLS_YAML, 'utf8'), 'toolbox_ro');
+    expect(roYaml).toContain('pg_search_ro');
+    expect(roYaml).toContain('TOOLBOX_PG_SEARCH_RO_PASSWORD');
+    expect(roYaml).not.toContain('pg_memory_rw');
+    expect(roYaml).not.toContain('TOOLBOX_PG_MEMORY_RW_');
+    expect(roYaml).not.toContain('save_memory');
+    expect(validateToolboxToolsYaml(roYaml, { mode: 'toolbox_ro' }).valid).toBe(true);
+
+    const rwYaml = projectToolboxToolsYaml(Buffer.from(VALID_TOOLS_YAML, 'utf8'), 'toolbox_rw');
+    expect(rwYaml).toContain('pg_memory_rw');
+    expect(rwYaml).toContain('TOOLBOX_PG_MEMORY_RW_PASSWORD');
+    expect(rwYaml).not.toContain('pg_search_ro');
+    expect(rwYaml).not.toContain('TOOLBOX_PG_SEARCH_RO_');
+    expect(rwYaml).not.toContain('query_readonly_views');
+    expect(validateToolboxToolsYaml(rwYaml, { mode: 'toolbox_rw' }).valid).toBe(true);
   });
 
-  it('validates 0700 runtime dir + 0600 socket permissions, confines socket to runtime dir, and round-trips IpcClient calls', async () => {
-    const runtimeDir = createTempDir('archon-ipc-');
-    const otherRuntimeDir = createTempDir('archon-ipc-other-');
-    fs.chmodSync(runtimeDir, 0o700);
-    fs.chmodSync(otherRuntimeDir, 0o700);
-    assertSecureRuntimeDir(runtimeDir);
+  it('rejects templateParameters, unknown keys/kinds, duplicate keys, anchors, symlinks, plaintext passwords, postgres-execute-sql on pg_memory_rw, missing allowed_repo_ids, and arbitrary pg_memory_rw SQL', () => {
+    // 1. templateParameters
+    const withTemplateParams = VALID_TOOLS_YAML.replace(
+      'description: List authorized sessions.',
+      'description: List authorized sessions.\n    templateParameters:\n      - name: tbl\n        type: string\n        description: bad',
+    );
+    expect(validateToolboxToolsYaml(withTemplateParams).valid).toBe(false);
+    expect(() => projectToolboxToolsYaml(withTemplateParams, 'toolbox_ro')).toThrow(ValidationError);
 
-    const sockPath = resolveIpcSocketPath(runtimeDir, 'ipc.sock');
-    const server = net.createServer((socket) => {
-      let buf = '';
-      socket.on('data', (chunk) => {
-        buf += chunk.toString('utf8');
-        const nl = buf.indexOf('\n');
-        if (nl !== -1) {
-          const rawLine = buf.slice(0, nl + 1);
-          const req = decodeIpcRequest(Buffer.from(rawLine, 'utf8'));
-          const resp: IpcResponse = {
-            id: req.id,
-            ok: true,
-            result: { echoedOp: req.op },
-          };
-          socket.write(encodeIpcFrame(resp));
-          socket.end();
-        }
-      });
-    });
+    // 2. postgres-execute-sql bound to pg_memory_rw
+    const execSqlOnRw = VALID_TOOLS_YAML.replace(
+      '  query_readonly_views:\n    kind: postgres-execute-sql\n    source: pg_search_ro',
+      '  query_readonly_views:\n    kind: postgres-execute-sql\n    source: pg_memory_rw',
+    );
+    expect(validateToolboxToolsYaml(execSqlOnRw).valid).toBe(false);
 
-    await new Promise<void>((resolve) => server.listen(sockPath, () => resolve()));
-    fs.chmodSync(sockPath, 0o600);
+    // 3. Plaintext password
+    const plaintextPw = VALID_TOOLS_YAML.replace(
+      'password: ${TOOLBOX_PG_SEARCH_RO_PASSWORD}',
+      'password: hardcoded-secret',
+    );
+    const pwRes = validateToolboxToolsYaml(plaintextPw);
+    expect(pwRes.valid).toBe(false);
+    expect(pwRes.violations.some((v) => v.ruleId === 'A-05')).toBe(true);
 
-    try {
-      assertSecureIpcSocketPath(sockPath, runtimeDir);
-      // Socket outside configured runtimeDirectory MUST fail closed before connecting
-      expect(() => assertSecureIpcSocketPath(sockPath, otherRuntimeDir)).toThrow(
-        SandboxPolicyError,
-      );
-      const misdirectedClient = createIpcClient({
-        runtimeDirectory: otherRuntimeDir,
-        socketPath: sockPath,
-        timeoutMs: 2_000,
-      });
-      await expect(
-        misdirectedClient.call({
-          op: 'get_memory',
-          capabilityToken: 'cap-token-should-not-send',
-          payload: { memoryId: 'm1' },
-        }),
-      ).rejects.toThrow(SandboxPolicyError);
+    // 4. Unknown top-level key
+    const unknownKey = `${VALID_TOOLS_YAML}\nextra_top_level: true\n`;
+    expect(validateToolboxToolsYaml(unknownKey).valid).toBe(false);
 
-      const client = createIpcClient({
-        runtimeDirectory: runtimeDir,
-        timeoutMs: 2_000,
-      });
-      const res = await client.call<{ echoedOp: string }>({
-        op: 'get_memory',
-        capabilityToken: 'cap-token-xyz',
-        payload: { memoryId: 'm1' },
-      });
-      expect(res.echoedOp).toBe('get_memory');
+    // 5. YAML anchor / alias
+    const withAnchor = VALID_TOOLS_YAML.replace(
+      'host: ${TOOLBOX_PG_HOST}',
+      'host: &pg_host ${TOOLBOX_PG_HOST}',
+    );
+    expect(validateToolboxToolsYaml(withAnchor).valid).toBe(false);
 
-      // Lax permissions on socket MUST fail closed
-      fs.chmodSync(sockPath, 0o644);
-      expect(() => assertSecureIpcSocketPath(sockPath)).toThrow(SandboxPolicyError);
+    // 6. Duplicate key
+    const withDupKey = VALID_TOOLS_YAML.replace(
+      '    kind: postgres-execute-sql',
+      '    kind: postgres-execute-sql\n    kind: postgres-execute-sql',
+    );
+    expect(validateToolboxToolsYaml(withDupKey).valid).toBe(false);
 
-      // Lax permissions on runtime dir MUST fail closed
-      fs.chmodSync(runtimeDir, 0o755);
-      expect(() => assertSecureRuntimeDir(runtimeDir)).toThrow(SandboxPolicyError);
-    } finally {
-      fs.chmodSync(runtimeDir, 0o700);
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    // 7. Missing positional allowed_repo_ids bind on pg_search_ro parameterized tool
+    const missingAllowedRepoBind = VALID_TOOLS_YAML.replace(
+      'WHERE github_repo_id = ANY($1::bigint[])',
+      'WHERE github_repo_id IS NOT NULL',
+    );
+    expect(validateToolboxToolsYaml(missingAllowedRepoBind).valid).toBe(false);
+
+    // 8. Arbitrary write SQL on pg_memory_rw
+    const arbitraryWriteSql = VALID_TOOLS_YAML.replace(
+      'SELECT * FROM public.archive_memory($1::bigint, $2::uuid, $3::bigint, $4::bigint, $5::bigint[], $6::uuid, $7::text)',
+      'DELETE FROM memories WHERE memory_id = $6::uuid',
+    );
+    expect(validateToolboxToolsYaml(arbitraryWriteSql).valid).toBe(false);
+
+    // 9. Symlinked tools.yaml file
+    const dir = createTempDir('archon-tools-yaml-');
+    const realPath = path.join(dir, 'real.yaml');
+    const linkPath = path.join(dir, 'tools.yaml');
+    fs.writeFileSync(realPath, VALID_TOOLS_YAML, 'utf8');
+    fs.symlinkSync(realPath, linkPath);
+    const symRes = validateToolboxToolsYaml(VALID_TOOLS_YAML, { filePath: linkPath });
+    expect(symRes.valid).toBe(false);
+    expect(symRes.violations.some((v) => /symlink/i.test(v.message))).toBe(true);
   });
 });
 
@@ -1397,9 +1788,8 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
   });
 });
 
-describe('C-01: All 5 cross-layer runtime port interfaces & McpLauncherPort compile-time contract shape', () => {
-  it('re-exports AuthWebPort, SessionStorePort, BrokerStorePort, SearchMemoryStorePort, PrClockStorePort, and McpLauncherPort from src/shared/index.ts', () => {
-    // Compile-time structural check ensuring all 5 port interfaces and McpLauncherPort are exported with required methods
+describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract shape', () => {
+  it('re-exports AuthWebPort, SessionStorePort, BrokerStorePort, SearchMemoryStorePort, PrClockStorePort, and ToolboxMcpPort from src/shared/index.ts', () => {
     type AssertKeys<T, K extends keyof T> = K;
     const authMethods: AssertKeys<
       AuthWebPort,
@@ -1407,20 +1797,21 @@ describe('C-01: All 5 cross-layer runtime port interfaces & McpLauncherPort comp
       | 'completeOAuthCallback'
       | 'authenticateSessionCookie'
       | 'verifyCsrfToken'
-      | 'invalidateSessionsAndCapabilities'
+      | 'invalidateBrowserSessions'
       | 'validateCliDevMode'
     >[] = [
       'startOAuthLogin',
       'completeOAuthCallback',
       'authenticateSessionCookie',
       'verifyCsrfToken',
-      'invalidateSessionsAndCapabilities',
+      'invalidateBrowserSessions',
       'validateCliDevMode',
     ];
     const sessionStoreMethods: AssertKeys<
       SessionStorePort,
       | 'createSession'
       | 'listSessions'
+      | 'listInstanceRepoIds'
       | 'appendSessionEvent'
       | 'readSessionEvents'
       | 'acquireGenerationLease'
@@ -1437,6 +1828,7 @@ describe('C-01: All 5 cross-layer runtime port interfaces & McpLauncherPort comp
     >[] = [
       'createSession',
       'listSessions',
+      'listInstanceRepoIds',
       'appendSessionEvent',
       'readSessionEvents',
       'acquireGenerationLease',
@@ -1473,7 +1865,6 @@ describe('C-01: All 5 cross-layer runtime port interfaces & McpLauncherPort comp
       | 'searchMemoriesLexical'
       | 'searchSearchableMessagesVector'
       | 'searchMemoriesVector'
-      | 'readSearchableSessionEvents'
       | 'createMemory'
       | 'getMemory'
       | 'editMemory'
@@ -1491,7 +1882,6 @@ describe('C-01: All 5 cross-layer runtime port interfaces & McpLauncherPort comp
       'searchMemoriesLexical',
       'searchSearchableMessagesVector',
       'searchMemoriesVector',
-      'readSearchableSessionEvents',
       'createMemory',
       'getMemory',
       'editMemory',
@@ -1533,9 +1923,34 @@ describe('C-01: All 5 cross-layer runtime port interfaces & McpLauncherPort comp
       'readAutonomyBudget',
       'appendAuditLog',
     ];
-    const launcherMethods: AssertKeys<McpLauncherPort, 'spawnMcpServer'>[] = ['spawnMcpServer'];
+    const toolboxMethods: AssertKeys<
+      ToolboxMcpPort,
+      'verifyBinaryIntegrity' | 'start' | 'stop' | 'checkHealth' | 'invokeTool'
+    >[] = ['verifyBinaryIntegrity', 'start', 'stop', 'checkHealth', 'invokeTool'];
 
-    // Compile-time assertions for SearchMemoryStorePort staleness, repo-scope, and write-authorization contracts
+    const recoveryStateEpochKey: AssertKeys<RecoveryModeState, 'instanceEpoch'> = 'instanceEpoch';
+    const appendEventSourceReposKey: AssertKeys<AppendSessionEventInput, 'sourceRepoIds'> =
+      'sourceRepoIds';
+    const eventRecordSourceReposKey: AssertKeys<SessionEventRecord, 'sourceRepoIds'> =
+      'sourceRepoIds';
+    const memoryApprovalFields: AssertKeys<MemoryRecord, 'approvalDigest' | 'revision'>[] = [
+      'approvalDigest',
+      'revision',
+    ];
+    const searchFilterFields: AssertKeys<
+      SearchQueryFilter,
+      'actor' | 'repo' | 'status' | 'since' | 'until'
+    >[] = ['actor', 'repo', 'status', 'since', 'until'];
+    const vectorFilterFields: AssertKeys<
+      VectorQueryFilter,
+      'actor' | 'repo' | 'status' | 'since' | 'until'
+    >[] = ['actor', 'repo', 'status', 'since', 'until'];
+    const approveMemoryParams: Parameters<SearchMemoryStorePort['approveMemory']> = [
+      'mem-1',
+      parseGithubUserId(1001),
+      'e'.repeat(64),
+    ];
+
     const pendingRowKeys: AssertKeys<
       PendingEmbeddingRow,
       'corpus' | 'id' | 'githubRepoId' | 'content' | 'contentHash' | 'embeddingActorUserId' | 'embeddingProfile'
@@ -1553,26 +1968,50 @@ describe('C-01: All 5 cross-layer runtime port interfaces & McpLauncherPort comp
     const editMemoryAuthKey: AssertKeys<EditMemoryInput, 'writeAuthorization'> =
       'writeAuthorization';
     const sampleHumanAuth: MemoryWriteAuthorization = {
-      kind: 'human_ui',
       actorUserId: parseGithubUserId(1001),
+      source: 'human_ui',
     };
     const sampleAgentAuth: MemoryWriteAuthorization = {
-      kind: 'agent_capability',
+      actorUserId: parseGithubUserId(1001),
+      source: 'agent_mcp',
       sessionId: parseSessionId('550e8400-e29b-41d4-a716-446655440000'),
-      expectedGeneration: 2,
-      expiresAt: '2026-12-16T01:00:00.000Z',
+    };
+    const sampleInvokeContext: ToolboxInvokeContext = {
+      actorUserId: parseGithubUserId(1001),
+      sessionId: parseSessionId('550e8400-e29b-41d4-a716-446655440000'),
+      githubRepoId: parseGithubRepoId(424242),
+      expectedGeneration: 3,
+      instanceEpoch: 7,
+      allowedRepoIds: [parseGithubRepoId(424242)],
+      hasFullInstanceRepoAccess: true,
+    };
+    const sampleHealthStatus: ToolboxHealthStatus = {
+      healthy: true,
+      readChildRunning: true,
+      writeChildRunning: true,
+      binarySha256Verified: true,
+      checkedAt: '2026-12-16T00:00:00.000Z',
     };
 
     expect(authMethods.length).toBe(6);
-    expect(sessionStoreMethods.length).toBe(15);
+    expect(sessionStoreMethods.length).toBe(16);
     expect(brokerStoreMethods.length).toBe(6);
-    expect(searchStoreMethods.length).toBe(17);
+    expect(searchStoreMethods.length).toBe(16);
     expect(prClockStoreMethods.length).toBe(12);
-    expect(launcherMethods.length).toBe(1);
+    expect(toolboxMethods.length).toBe(5);
+    expect(recoveryStateEpochKey).toBe('instanceEpoch');
+    expect(appendEventSourceReposKey).toBe('sourceRepoIds');
+    expect(eventRecordSourceReposKey).toBe('sourceRepoIds');
+    expect(memoryApprovalFields.length).toBe(2);
+    expect(searchFilterFields.length).toBe(5);
+    expect(vectorFilterFields.length).toBe(5);
+    expect(approveMemoryParams.length).toBe(3);
     expect(pendingRowKeys.length).toBe(7);
     expect(createMemoryAuthKey).toBe('writeAuthorization');
     expect(editMemoryAuthKey).toBe('writeAuthorization');
-    expect(sampleHumanAuth.kind).toBe('human_ui');
-    expect(sampleAgentAuth.kind).toBe('agent_capability');
+    expect(sampleHumanAuth.source).toBe('human_ui');
+    expect(sampleAgentAuth.source).toBe('agent_mcp');
+    expect(sampleInvokeContext.hasFullInstanceRepoAccess).toBe(true);
+    expect(sampleHealthStatus.healthy).toBe(true);
   });
 });

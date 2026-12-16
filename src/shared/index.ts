@@ -1,5 +1,6 @@
 export {
   loadConfig,
+  validatePgBindIp,
   type ArchonConfig,
   type AuthConfig,
   type AuthMode,
@@ -8,14 +9,16 @@ export {
   type EmbeddingProviderKind,
   type HttpConfig,
   type NodeEnvMode,
+  type PgSslMode,
+  type PostgresConfig,
+  type ToolboxConfig,
   type WorkspaceImagesConfig,
 } from './config.js';
 
 export {
   buildMinimalChildEnv,
-  type McpChildProcessHandle,
-  type McpLauncherPort,
-  type SpawnMcpServerRequest,
+  type BuildMinimalChildEnvOptions,
+  type ChildEnvProfile,
 } from './env-allowlist.js';
 
 export {
@@ -25,7 +28,6 @@ export {
   AutonomyBudgetExhaustedError,
   BudgetExhaustedError,
   BundleValidationError,
-  CapabilityRevokedError,
   CliAuthForbiddenError,
   ConfigError,
   EgressBlockedError,
@@ -54,31 +56,12 @@ export {
 } from './github-api-client.js';
 
 export {
-  MAX_IPC_FRAME_BYTES,
-  assertSecureIpcSocketPath,
-  assertSecureRuntimeDir,
-  createIpcClient,
-  decodeIpcFrame,
-  decodeIpcRequest,
-  decodeIpcResponse,
-  encodeIpcFrame,
-  resolveIpcSocketPath,
-  type IpcCallInput,
-  type IpcClient,
-  type IpcClientOptions,
-  type IpcErrorPayload,
-  type IpcRequest,
-  type IpcResponse,
-} from './ipc.js';
-
-export {
   redactSensitive,
   type RedactedSpan,
   type RedactionResult,
 } from './redaction.js';
 
 export {
-  parseCapabilityTokenClaims,
   parseEmbeddingState,
   parseGenerationLease,
   parseGithubRepoId,
@@ -89,8 +72,6 @@ export {
   parseReviewerAttestation,
   parseSemanticStatus,
   parseSessionId,
-  type CapabilityAudience,
-  type CapabilityTokenClaims,
   type EmbeddingState,
   type GenerationLease,
   type GithubRepoId,
@@ -118,6 +99,20 @@ export {
   type RuntimeDbRoleName,
   type SecretKeyProvider,
 } from './secret-key-provider.js';
+
+export {
+  ALLOWED_TOOLBOX_READ_TOOLS,
+  ALLOWED_TOOLBOX_WRITE_TOOLS,
+  projectToolboxToolsYaml,
+  validateToolboxToolsYaml,
+  type ToolboxSourceName,
+  type ToolboxToolsYamlValidationResult,
+  type ToolboxToolsYamlViolation,
+  type ToolboxYamlProfile,
+  type ToolboxYamlRuleId,
+  type ToolboxYamlValidationMode,
+  type ValidateToolboxToolsYamlOptions,
+} from './toolbox-tools-yaml.js';
 
 export type {
   AuthWebPort,
@@ -164,7 +159,6 @@ export type {
   RepoAccessScope,
   SearchMemoryStorePort,
   SearchQueryFilter,
-  SearchableSessionEventViewRow,
   VectorQueryFilter,
   VectorSearchHit,
 } from './ports/search-memory-store-port.js';
@@ -183,3 +177,12 @@ export type {
   UpsertPrWatchInput,
   WakeTimerRecord,
 } from './ports/pr-clock-store-port.js';
+
+export type {
+  ToolboxHealthStatus,
+  ToolboxInvokeContext,
+  ToolboxMcpPort,
+  ToolboxReadToolName,
+  ToolboxToolName,
+  ToolboxWriteToolName,
+} from './ports/toolbox-mcp-port.js';

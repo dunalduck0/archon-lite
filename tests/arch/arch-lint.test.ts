@@ -53,6 +53,233 @@ const VALID_COMPOSE_TEST_YML = `services:
       - /var/lib/postgresql/data:rw,size=512m
 `;
 
+const VALID_TOOLBOX_TOOLS_YAML = `sources:
+  pg_search_ro:
+    kind: postgres
+    host: \${TOOLBOX_PG_HOST}
+    port: \${TOOLBOX_PG_PORT}
+    database: \${TOOLBOX_PG_DATABASE}
+    user: \${TOOLBOX_PG_SEARCH_RO_USER}
+    password: \${TOOLBOX_PG_SEARCH_RO_PASSWORD}
+    queryParams:
+      sslmode: \${TOOLBOX_PG_SSLMODE}
+      sslrootcert: \${TOOLBOX_PG_SSLROOTCERT}
+  pg_memory_rw:
+    kind: postgres
+    host: \${TOOLBOX_PG_HOST}
+    port: \${TOOLBOX_PG_PORT}
+    database: \${TOOLBOX_PG_DATABASE}
+    user: \${TOOLBOX_PG_MEMORY_RW_USER}
+    password: \${TOOLBOX_PG_MEMORY_RW_PASSWORD}
+    queryParams:
+      sslmode: \${TOOLBOX_PG_SSLMODE}
+      sslrootcert: \${TOOLBOX_PG_SSLROOTCERT}
+
+tools:
+  list_sessions:
+    kind: postgres-sql
+    source: pg_search_ro
+    description: List authorized sessions with optional filters.
+    parameters:
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized GitHub repository IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repository ID
+      - name: limit
+        type: integer
+        description: Maximum rows to return
+    statement: |
+      SELECT session_id, title, github_repo_id, repo_full_name, status, created_at
+      FROM v_sessions
+      WHERE github_repo_id = ANY($1::bigint[])
+      ORDER BY created_at DESC
+      LIMIT LEAST($2::int, 100)
+  get_session_events:
+    kind: postgres-sql
+    source: pg_search_ro
+    description: Read bounded redacted events for an authorized session.
+    parameters:
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized GitHub repository IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repository ID
+      - name: session_id
+        type: string
+        description: Target session UUID
+      - name: after_seq
+        type: integer
+        description: Exclusive lower sequence bound
+      - name: limit
+        type: integer
+        description: Maximum rows to return
+    statement: |
+      SELECT session_id, seq, event_type, redacted_text, created_at
+      FROM v_session_events
+      WHERE session_id = $2::uuid
+        AND github_repo_id = ANY($1::bigint[])
+        AND source_repo_ids <@ $1::bigint[]
+        AND seq > $3::bigint
+      ORDER BY seq ASC
+      LIMIT LEAST($4::int, 100)
+  search_sessions_lexical:
+    kind: postgres-sql
+    source: pg_search_ro
+    description: Lexical search over authorized searchable messages.
+    parameters:
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized GitHub repository IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repository ID
+      - name: query
+        type: string
+        description: Search query text
+      - name: limit
+        type: integer
+        description: Maximum rows to return
+    statement: |
+      SELECT id, session_id, github_repo_id, content, created_at
+      FROM v_searchable_messages
+      WHERE github_repo_id = ANY($1::bigint[])
+        AND source_repo_ids <@ $1::bigint[]
+        AND content ILIKE '%' || $2::text || '%'
+      LIMIT LEAST($3::int, 100)
+  search_memory_lexical:
+    kind: postgres-sql
+    source: pg_search_ro
+    description: Lexical search over approved memories in authorized repos.
+    parameters:
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized GitHub repository IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repository ID
+      - name: query
+        type: string
+        description: Search query text
+      - name: limit
+        type: integer
+        description: Maximum rows to return
+    statement: |
+      SELECT memory_id, github_repo_id, title, content, updated_at
+      FROM v_memories
+      WHERE (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))
+        AND content ILIKE '%' || $2::text || '%'
+      LIMIT LEAST($3::int, 100)
+  query_readonly_views:
+    kind: postgres-execute-sql
+    source: pg_search_ro
+    description: Execute AST-validated read-only SELECT queries against the 6 safe views.
+  save_memory:
+    kind: postgres-sql
+    source: pg_memory_rw
+    description: Save a candidate memory via generation-fenced DB function.
+    parameters:
+      - name: actor_user_id
+        type: integer
+        description: Acting GitHub user ID
+      - name: github_repo_id
+        type: integer
+        description: Target repository ID
+      - name: session_id
+        type: string
+        description: Session UUID
+      - name: expected_generation
+        type: integer
+        description: Expected generation lease
+      - name: instance_epoch
+        type: integer
+        description: Expected instance epoch
+      - name: title
+        type: string
+        description: Memory title
+      - name: content
+        type: string
+        description: Memory content
+    statement: |
+      SELECT * FROM public.save_candidate_memory($1::bigint, $2::bigint, $3::uuid, $4::bigint, $5::bigint, $6::text, $7::text)
+  update_memory:
+    kind: postgres-sql
+    source: pg_memory_rw
+    description: Edit a candidate memory via generation-fenced DB function.
+    parameters:
+      - name: actor_user_id
+        type: integer
+        description: Acting GitHub user ID
+      - name: session_id
+        type: string
+        description: Session UUID
+      - name: expected_generation
+        type: integer
+        description: Expected generation lease
+      - name: instance_epoch
+        type: integer
+        description: Expected instance epoch
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized GitHub repository IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repository ID
+      - name: memory_id
+        type: string
+        description: Target memory UUID
+      - name: title
+        type: string
+        description: Updated title
+      - name: content
+        type: string
+        description: Updated content
+      - name: reason
+        type: string
+        description: Revision reason
+    statement: |
+      SELECT * FROM public.edit_candidate_memory($1::bigint, $2::uuid, $3::bigint, $4::bigint, $5::bigint[], $6::uuid, $7::text, $8::text, $9::text)
+  archive_memory:
+    kind: postgres-sql
+    source: pg_memory_rw
+    description: Archive a candidate memory via generation-fenced DB function.
+    parameters:
+      - name: actor_user_id
+        type: integer
+        description: Acting GitHub user ID
+      - name: session_id
+        type: string
+        description: Session UUID
+      - name: expected_generation
+        type: integer
+        description: Expected generation lease
+      - name: instance_epoch
+        type: integer
+        description: Expected instance epoch
+      - name: allowed_repo_ids
+        type: array
+        description: Authorized GitHub repository IDs
+        items:
+          name: repo_id
+          type: integer
+          description: Repository ID
+      - name: memory_id
+        type: string
+        description: Target memory UUID
+      - name: reason
+        type: string
+        description: Archive reason
+    statement: |
+      SELECT * FROM public.archive_memory($1::bigint, $2::uuid, $3::bigint, $4::bigint, $5::bigint[], $6::uuid, $7::text)
+`;
+
 const VALID_ROOTLESS_SERVICE = `[Unit]
 Description=Archon-Lite Daemon (Rootless Docker Profile)
 # Runs under user systemd with user docker.service (linger enabled); never depends on system docker.service.
@@ -151,6 +378,7 @@ export type SessionStorePort = { create(): void };
 export type BrokerStorePort = { record(): void };
 export type SearchMemoryStorePort = { search(): void };
 export type PrClockStorePort = { poll(): void };
+export type ToolboxMcpPort = { start(): void };
 export function loadConfig(env: NodeJS.ProcessEnv) { return { env }; }
 `,
       'src/storage/index.ts': `import type { SessionStorePort } from '../shared/index.js';
@@ -183,8 +411,8 @@ export function createPrClock(store: PrClockStorePort) {
   void store; void createAuth; void createOrchestrator;
 }
 `,
-      'src/mcp/index.ts': `import type { AuthWebPort } from '../shared/index.js';
-export function createMcp(p: AuthWebPort) { void p; }
+      'src/toolbox/index.ts': `import type { ToolboxMcpPort } from '../shared/index.js';
+export function createToolbox(p: ToolboxMcpPort) { void p; }
 `,
       'src/web/index.ts': `import type { AuthWebPort } from '../shared/index.js';
 import { createSearch } from '../search/index.js';
@@ -201,12 +429,12 @@ import { createSandbox } from '../sandbox/index.js';
 import { createSearch } from '../search/index.js';
 import { createOrchestrator } from '../orchestrator/index.js';
 import { createPrClock } from '../pr-clock/index.js';
-import { createMcp } from '../mcp/index.js';
+import { createToolbox } from '../toolbox/index.js';
 import { createWeb } from '../web/index.js';
 export function boot() {
   const cfg = loadConfig(process.env);
   void cfg; void createRepositories; void createAuth; void createSandbox;
-  void createSearch; void createOrchestrator; void createPrClock; void createMcp; void createWeb;
+  void createSearch; void createOrchestrator; void createPrClock; void createToolbox; void createWeb;
 }
 `,
     });
@@ -268,19 +496,21 @@ export const web = [auth, storage];
     expectViolation(violations, 'A-01', 'src/web/index.ts', /28-edge|same-layer/i);
   });
 
-  it('rejects mcp-servers importing search-memory or storage-core', () => {
+  it('rejects toolbox-mcp importing search-memory or storage-core and rejects removed src/mcp/ directory as unknown component', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/search/index.ts': 'export const s = 1;\n',
       'src/storage/index.ts': 'export const st = 1;\n',
-      'src/mcp/index.ts': `import { s } from '../search/index.js';
+      'src/toolbox/index.ts': `import { s } from '../search/index.js';
 import { st } from '../storage/index.js';
 export const m = [s, st];
 `,
+      'src/mcp/x.ts': 'export const removed = true;\n',
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/mcp/index.ts', /shared-kernel|src\/shared\/index\.ts/i);
+    expectViolation(violations, 'A-01', 'src/toolbox/index.ts', /shared-kernel|src\/shared\/index\.ts/i);
+    expectViolation(violations, 'A-01', 'src/mcp/x.ts', /10 designated component|unknown/i);
   });
 
   it('rejects deep internal cross-component imports bypassing index.ts barrel', () => {
@@ -471,16 +701,17 @@ export function createSessionRepo(): SessionRepo {
     expect(violations, violations.map(formatViolation).join('\n')).toEqual([]);
   });
 
-  it('rejects pg imports outside src/storage/', () => {
+  it('rejects pg imports outside src/storage/ (including src/toolbox/)', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/search/index.ts': `import { Pool } from 'pg';\nexport const p = Pool;\n`,
-      'src/mcp/index.ts': `import { Client } from 'pg';\nexport const c = Client;\n`,
+      'src/toolbox/index.ts': `import { Client } from 'pg';\nexport const c = Client;\n`,
     });
 
     const violations = lintRepository(dir);
     expectViolation(violations, 'A-05', 'src/search/index.ts', /storage-core/i);
-    expectViolation(violations, 'A-05', 'src/mcp/index.ts', /storage-core/i);
+    expectViolation(violations, 'A-05', 'src/toolbox/index.ts', /storage-core/i);
+    expectViolation(violations, 'A-09', 'src/toolbox/index.ts', /shared-kernel|toolbox/i);
   });
 
   it('rejects src/storage/index.ts exporting raw pg Pool or Pool factory', () => {
@@ -561,26 +792,44 @@ ENV POSTGRES_PASSWORD=hardcoded_pw
     expectViolation(violations, 'A-05', 'docker/workspace/Dockerfile', /plaintext|SecretKeyProvider|password/i);
   });
 
-  it('rejects compose ports not prefixed with 127.0.0.1:', () => {
-    const dir = createFixture({
+  it('accepts ${ARCHON_PG_BIND_IP:?}: on deploy/compose.prod.yml while rejecting wildcard/unprefixed ports and non-127.0.0.1 test compose ports', () => {
+    const okProdDir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'deploy/compose.prod.yml': `services:
+  postgres:
+    image: ${VALID_GHCR_PG16_DIGEST}
+    environment:
+      POSTGRES_PASSWORD: \${ARCHON_ADMIN_PASSWORD:?required}
+    ports:
+      - "\${ARCHON_PG_BIND_IP:?ARCHON_PG_BIND_IP required}:5432:5432"
+`,
+    });
+    expect(lintRepository(okProdDir)).toEqual([]);
+
+    const badDir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'docker-compose.test.yml': `services:
   postgres:
     image: ${VALID_PG16_DIGEST}
     ports:
-      - "5432:5432"
+      - "\${ARCHON_PG_BIND_IP:?}:5432:5432"
 `,
       'deploy/compose.prod.yml': `services:
   postgres:
     image: ${VALID_PG16_DIGEST}
     ports:
       - "0.0.0.0:5432:5432"
+      - "5432:5432"
+      - "\${ARCHON_PG_BIND_IP:-0.0.0.0}:5432:5432"
 `,
     });
 
-    const violations = lintRepository(dir);
+    const violations = lintRepository(badDir);
     expectViolation(violations, 'A-05', 'docker-compose.test.yml', /127\.0\.0\.1:/);
-    expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /127\.0\.0\.1:/);
+    expect(
+      violations.filter((v) => v.ruleId === 'A-05' && v.file === 'deploy/compose.prod.yml').length,
+    ).toBeGreaterThanOrEqual(3);
+    expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /ARCHON_PG_BIND_IP|127\.0\.0\.1:/);
   });
 
   it('rejects mutable pgvector/pgvector:pg16 tag without immutable @sha256: digest pin', () => {
@@ -909,48 +1158,117 @@ export async function sneaky(toolsList: string[]) {
   });
 });
 
-describe('A-09: Structured MCP tools only (no raw SQL tools and shared-kernel-only imports)', () => {
-  it('accepts allowlisted structured MCP tools importing only src/shared/index.ts', () => {
+describe('A-09: toolbox-mcp isolation & strict deploy/toolbox/tools.yaml policy', () => {
+  it('accepts src/toolbox/ importing only src/shared/index.ts and a valid deploy/toolbox/tools.yaml with query_readonly_views on pg_search_ro', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
-      'src/shared/index.ts': 'export type IpcClient = { call(): void };\n',
-      'src/mcp/index.ts': `import type { IpcClient } from '../shared/index.js';
-export const postgresTools = [
-  { name: 'search_sessions' },
-  { name: 'get_session_events' },
-  { name: 'search_all' },
-];
-export const memoryTools = [
-  { name: 'search_memories' },
-  { name: 'get_memory' },
-  { name: 'propose_memory' },
-  { name: 'edit_memory' },
-];
-export function wire(client: IpcClient) { void client; }
+      'src/shared/index.ts': 'export type ToolboxMcpPort = { start(): Promise<void> };\n',
+      'src/toolbox/index.ts': `import type { ToolboxMcpPort } from '../shared/index.js';
+export function wire(port: ToolboxMcpPort) { void port; }
 `,
-    });
-    expect(lintRepository(dir)).toEqual([]);
-  });
-
-  it('rejects arbitrary SQL execution tool registered in src/mcp/', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'src/mcp/index.ts': `export function register(server: { registerTool(name: string): void }) {
-  server.registerTool('execute_sql');
-}
-`,
+      'deploy/toolbox/tools.yaml': VALID_TOOLBOX_TOOLS_YAML,
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-09', 'src/mcp/index.ts', /structured|SQL|IPC/i);
+    expect(violations, violations.map(formatViolation).join('\n')).toEqual([]);
   });
 
-  it('rejects src/mcp/ importing src/search/, src/storage/, or pg with A-09 and A-01/A-05 diagnostics', () => {
+  it('rejects postgres-execute-sql bound to pg_memory_rw in deploy/toolbox/tools.yaml', () => {
+    const badYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+      `  query_readonly_views:
+    kind: postgres-execute-sql
+    source: pg_search_ro`,
+      `  query_readonly_views:
+    kind: postgres-execute-sql
+    source: pg_memory_rw`,
+    );
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'deploy/toolbox/tools.yaml': badYaml,
+    });
+
+    const violations = lintRepository(dir);
+    expectViolation(violations, 'A-09', 'deploy/toolbox/tools.yaml', /pg_search_ro|postgres-execute-sql/i);
+  });
+
+  it('rejects templateParameters and unknown tool kinds/keys in deploy/toolbox/tools.yaml', () => {
+    const badYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+      `  list_sessions:
+    kind: postgres-sql
+    source: pg_search_ro
+    description: List authorized sessions with optional filters.`,
+      `  list_sessions:
+    kind: postgres-sql
+    source: pg_search_ro
+    description: List authorized sessions with optional filters.
+    templateParameters:
+      - name: table_name
+        type: string
+        description: Unsafe template param`,
+    );
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'deploy/toolbox/tools.yaml': badYaml,
+    });
+
+    const violations = lintRepository(dir);
+    expectViolation(violations, 'A-09', 'deploy/toolbox/tools.yaml', /templateParameters/i);
+  });
+
+  it('rejects plaintext DB passwords and privileged roles in deploy/toolbox/tools.yaml (A-05)', () => {
+    const badYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+      'user: ${TOOLBOX_PG_SEARCH_RO_USER}',
+      'user: archon_admin',
+    ).replace(
+      'password: ${TOOLBOX_PG_MEMORY_RW_PASSWORD}',
+      'password: plaintext-secret-pw',
+    );
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'deploy/toolbox/tools.yaml': badYaml,
+    });
+
+    const violations = lintRepository(dir);
+    expectViolation(violations, 'A-05', 'deploy/toolbox/tools.yaml', /plaintext|privileged|TOOLBOX_PG_/i);
+    expect(
+      violations.filter((v) => v.ruleId === 'A-05' && v.file === 'deploy/toolbox/tools.yaml').length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('rejects arbitrary/unparameterized write tool on pg_memory_rw and missing allowed_repo_ids on pg_search_ro', () => {
+    const badYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+      'SELECT * FROM public.save_candidate_memory($1::bigint, $2::bigint, $3::uuid, $4::bigint, $5::bigint, $6::text, $7::text)',
+      'INSERT INTO memories (title, content) VALUES ($6, $7)',
+    );
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'deploy/toolbox/tools.yaml': badYaml,
+    });
+
+    const violations = lintRepository(dir);
+    expectViolation(violations, 'A-09', 'deploy/toolbox/tools.yaml', /save_candidate_memory|pg_memory_rw/i);
+  });
+
+  it('rejects symlinked deploy/toolbox/tools.yaml (A-09)', () => {
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'deploy/toolbox/real-tools.yaml': VALID_TOOLBOX_TOOLS_YAML,
+    });
+    fs.symlinkSync(
+      path.join(dir, 'deploy/toolbox/real-tools.yaml'),
+      path.join(dir, 'deploy/toolbox/tools.yaml'),
+    );
+
+    const violations = lintRepository(dir);
+    expectViolation(violations, 'A-09', 'deploy/toolbox/tools.yaml', /symlink/i);
+  });
+
+  it('rejects src/toolbox/ importing src/search/, src/storage/, or pg with A-09 and A-01/A-05 diagnostics', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/search/index.ts': 'export const s = 1;\n',
       'src/storage/index.ts': 'export const st = 1;\n',
-      'src/mcp/index.ts': `import { s } from '../search/index.js';
+      'src/toolbox/index.ts': `import { s } from '../search/index.js';
 import { st } from '../storage/index.js';
 import { Pool } from 'pg';
 export const bad = [s, st, Pool];
@@ -958,9 +1276,9 @@ export const bad = [s, st, Pool];
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-09', 'src/mcp/index.ts', /IPC|shared-kernel/i);
-    expectViolation(violations, 'A-01', 'src/mcp/index.ts', /shared-kernel/i);
-    expectViolation(violations, 'A-05', 'src/mcp/index.ts', /storage-core/i);
+    expectViolation(violations, 'A-09', 'src/toolbox/index.ts', /shared-kernel|toolbox/i);
+    expectViolation(violations, 'A-01', 'src/toolbox/index.ts', /shared-kernel/i);
+    expectViolation(violations, 'A-05', 'src/toolbox/index.ts', /storage-core/i);
   });
 });
 
