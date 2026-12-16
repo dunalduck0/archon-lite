@@ -3306,8 +3306,21 @@ export function lintRepository(rootDir: string): ArchViolation[] {
       continue;
     }
 
-    // Fail closed on symlinks in guarded source and deploy paths (A-01 / A-05 / A-09 / A-12)
+    // Fail closed on symlinks in guarded source, deploy, compose, db/migrations, docker, and manifest paths
     if (isSymlink) {
+      const symBaseName = path.basename(relFile);
+      const isComposeSymlink =
+        /^docker-compose.*\.ya?ml$/i.test(symBaseName) ||
+        /^compose.*\.ya?ml$/i.test(symBaseName);
+      const isDockerfileSymlink =
+        symBaseName === 'Dockerfile' ||
+        symBaseName.startsWith('Dockerfile.') ||
+        symBaseName.endsWith('.Dockerfile');
+      const isDbMigrationSymlink =
+        relFile === 'db' ||
+        relFile === 'db/migrations' ||
+        relFile.startsWith('db/migrations/');
+
       if (relFile === 'src' || relFile.startsWith('src/')) {
         violations.push({
           ruleId: 'A-01',
@@ -3330,17 +3343,36 @@ export function lintRepository(rootDir: string): ArchViolation[] {
           remediation:
             'Replace symlinked `deploy/` or `deploy/toolbox/` directories/files with regular symlink-free directories and files.',
         });
-      } else if (
-        relFile.startsWith('deploy/') ||
-        /^docker-compose.*\.ya?ml$/i.test(path.basename(relFile))
-      ) {
+      } else if (relFile.startsWith('deploy/') || isComposeSymlink || isDbMigrationSymlink) {
         violations.push({
           ruleId: relFile.includes('systemd') ? 'A-12' : 'A-05',
           file: relFile,
           line: 1,
-          message: `Symlinked deployment/compose path "${relFile}" is forbidden.`,
+          message: `Symlinked guarded deployment, Compose, or DB migration path "${relFile}" is forbidden.`,
           remediation:
-            'Replace symlinked deployment or Compose files with regular files so static security checks inspect the effective artifact.',
+            'Replace symlinked deployment, Compose, or `db/migrations/` directories/files with regular files so static security checks inspect the effective artifact.',
+        });
+      } else if (isDockerfileSymlink || relFile === 'docker' || relFile.startsWith('docker/')) {
+        violations.push({
+          ruleId: isDockerfileSymlink ? 'A-05' : 'A-06',
+          file: relFile,
+          line: 1,
+          message: `Symlinked Dockerfile or container asset path "${relFile}" is forbidden.`,
+          remediation:
+            'Replace symlinked Dockerfiles or `docker/` directories with regular files so static credential and sandbox checks inspect the effective artifact.',
+        });
+      } else if (
+        relFile === 'package.json' ||
+        relFile.endsWith('.yml') ||
+        relFile.endsWith('.yaml')
+      ) {
+        violations.push({
+          ruleId: 'A-02',
+          file: relFile,
+          line: 1,
+          message: `Symlinked manifest/config path "${relFile}" is forbidden.`,
+          remediation:
+            'Replace symlinked package or YAML manifests with regular files so A-02 checks cannot be bypassed.',
         });
       }
       continue;

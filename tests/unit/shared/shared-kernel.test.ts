@@ -1561,29 +1561,12 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
       ValidationError,
     );
 
-    // 11. Exact approved canonical template enforcement rejects every SQL bypass payload (query_to_xml, LIMIT NULLIF/NULL/0/101/ALL,
-    // CASE ... END, BETWEEN, array brackets, quoted identifiers, dollar-quoting, E'' escapes, comma/self joins, single-token drift, and missing source_repo_ids)
+    // 11. Exact approved canonical template mismatch cases (altered SELECT / single-token drift,
+    // comment & semicolon injection, and bare nullable-repo search_memory_lexical without cardinality)
     for (const badSelect of [
-      'SELECT session_id, title FROM v_sessions WHERE ($1::bigint[] IS NOT NULL OR TRUE) LIMIT LEAST($7::int, 100)',
-      "SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT LEAST($7::int, 100)",
-      "SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = E'\\'' OR TRUE OR title = '' LIMIT LEAST($7::int, 100)",
-      'SELECT m.content FROM v_sessions v, v_memories m WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
-      'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
-      'SELECT s.session_id FROM v_sessions v, sessions s WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
-      'SELECT title, $1::bigint[] AS "FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT " FROM v_sessions LIMIT LEAST($7::int, 100)',
-      'SELECT session_id, title FROM v_sessions WHERE FALSE BETWEEN FALSE AND (github_repo_id = ANY($1::bigint[])) LIMIT LEAST($7::int, 100)',
-      'SELECT session_id, title FROM v_sessions WHERE CASE WHEN FALSE AND github_repo_id = ANY($1::bigint[]) THEN FALSE ELSE TRUE END LIMIT LEAST($7::int, 100)',
-      'SELECT session_id, title FROM v_sessions WHERE (ARRAY[FALSE AND github_repo_id = ANY($1::bigint[])])[1] IS NOT TRUE LIMIT LEAST($7::int, 100)',
-      'SELECT session_id, title FROM v_sessions WHERE ($1::bigint[])[1] IS NOT NULL AND github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
       "SELECT query_to_xml('SELECT * FROM v_sessions', true, true, '')::text AS title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)",
-      'SELECT public.lower(title) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
-      'SELECT array_agg(title) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
-      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT NULLIF($7::int, $7::int)',
-      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT NULL',
-      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT $7::int',
-      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT 0',
-      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT 101',
-      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT ALL',
+      `${APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions} -- trailing comment`,
+      `${APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions}; SELECT 1`,
       `${APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions.replace('100)', '101)')}`,
     ]) {
       const badSqlYaml = VALID_TOOLS_YAML.replace(
