@@ -78,7 +78,7 @@ Every `C-XX` contract ID must be anchored directly to its component and owning f
 
 ### 4. Plan executable enforcement
 
-In `docs/exec-plans/active/plan.md`, keep `## Execution policy` strictly limited to plan-specific execution constraints (such as target OS/runtime requirements, opt-in live checks, and plan scope)—do not put review, PR, or merge instructions in `plan.md` (those live exclusively in `AGENTS.md`). Order small, actionable implementation milestones (`M-01`, `M-02`, ...) with dependencies (`Depends on`), owned paths (`Owns`), `Work`, and objective completion criteria (`Done when`). Order the **executable enforcement harness** **first** in `plan.md` (`M-01`, before feature/component implementation milestones):
+In `docs/exec-plans/active/plan.md`, order small, actionable implementation milestones (`M-01`, `M-02`, ...) with dependencies (`Depends on`), owned paths (`Owns`), `Work`, and objective completion criteria (`Done when`). Order the **executable enforcement harness** **first** in `plan.md` (`M-01`, before feature/component implementation milestones):
 
 - Project scaffold, a custom architecture linter (or equivalent static check for architecture/dependency rules), positive/negative structural fixture tests for the allowed component layout and contracts that can be checked mechanically, and the CI / repository gate command to run those checks.
 - Subsequent milestones (`M-02`, ...) for the designed source structure and public contract declarations; include a thin first-path implementation only when needed to exercise those boundaries. Require **every subsequent milestone's `Done when` to run the architecture linter and repository gate repeatedly** rather than running the linter only once at the end.
