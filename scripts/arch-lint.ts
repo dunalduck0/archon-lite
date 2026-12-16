@@ -164,8 +164,14 @@ const ALLOWED_MCP_TOOLS = new Set([
   'edit_memory',
 ]);
 
-const ALLOWED_PG_IMAGE_REPOS = new Set(['pgvector/pgvector']);
-const PG16_DIGEST_REGEX = /^pgvector\/pgvector:pg16@sha256:[a-f0-9]{64}$/;
+const ALLOWED_PG_IMAGE_REPOS = new Set([
+  'pgvector/pgvector',
+  'ghcr.io/dunalduck0/archon-lite/pgvector',
+]);
+const PG16_DIGEST_REGEX =
+  /^(?:pgvector\/pgvector|ghcr\.io\/dunalduck0\/archon-lite\/pgvector):pg16@sha256:[a-f0-9]{64}$/;
+const PGVECTOR_IMAGE_REF_REGEX =
+  /(?:^|[\s"'`])(?:[a-z0-9.-]+\/)*[a-z0-9._-]+\/pgvector(?::[^\s"'`@]+)?(?:@sha256:[a-f0-9]+)?(?:$|[\s"'`])/i;
 const PURE_ENV_VAR_REGEX =
   /^\$\{[A-Za-z_][A-Za-z0-9_]*(?::\?[^}]*)?\}$|^\$[A-Za-z_][A-Za-z0-9_]*$/;
 const SENSITIVE_DB_ENV_KEY_REGEX =
@@ -574,7 +580,7 @@ function checkComposeFile(
           line: getNodeLine(imageNode ?? servicePair.key),
           message: `Postgres/DB service "${serviceName}" must declare an allowlisted digest-pinned image.`,
           remediation:
-            'Use only the allowlisted PostgreSQL image pinned by immutable digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>`.',
+            'Use only an allowlisted PostgreSQL image pinned by immutable digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>` or `ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:<64-hex-digest>`.',
         });
       } else {
         const imageVal = imageNode.value.trim();
@@ -588,7 +594,7 @@ function checkComposeFile(
               line: getNodeLine(imageNode),
               message: `Postgres/DB service "${serviceName}" uses unallowlisted image repository "${imageVal}".`,
               remediation:
-                'Use only the allowlisted PostgreSQL image repository pinned by immutable digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>`.',
+                'Use only an allowlisted PostgreSQL image repository pinned by immutable digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>` or `ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:<64-hex-digest>`.',
             });
           } else {
             violations.push({
@@ -597,7 +603,7 @@ function checkComposeFile(
               line: getNodeLine(imageNode),
               message: `Service "${serviceName}" uses unpinned image "${imageVal}" instead of an immutable @sha256: digest.`,
               remediation:
-                'Pin PostgreSQL to an immutable image digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>`.',
+                'Pin PostgreSQL to an immutable image digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>` or `ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:<64-hex-digest>`.',
             });
           }
         }
@@ -3095,19 +3101,30 @@ function checkSrcTypeScriptFile(
         });
       }
 
-      // A-05: unpinned pgvector/pgvector image reference in src/
+      // A-05: unallowlisted or unpinned pgvector image reference in src/
+      const trimmedVal = val.trim();
+      const looksLikePgvectorImage =
+        !/^https?:\/\//i.test(trimmedVal) &&
+        (val.includes('pgvector/pgvector') ||
+          val.includes('ghcr.io/dunalduck0/archon-lite/pgvector') ||
+          PGVECTOR_IMAGE_REF_REGEX.test(val));
       if (
-        val.includes('pgvector/pgvector') &&
-        !PG16_DIGEST_REGEX.test(val.trim()) &&
+        looksLikePgvectorImage &&
+        !PG16_DIGEST_REGEX.test(trimmedVal) &&
         !isInsideForbiddenConstantOrError(node)
       ) {
+        const repoMatch = /^([^:@]+)(?:[:@]|$)/.exec(trimmedVal);
+        const repo = repoMatch?.[1] ?? trimmedVal;
+        const isAllowedRepo = ALLOWED_PG_IMAGE_REPOS.has(repo);
         violations.push({
           ruleId: 'A-05',
           file: relFile,
           line: getLineNumber(sourceFile, node),
-          message: `Unpinned pgvector image reference "${val}" in source code.`,
+          message: isAllowedRepo
+            ? `Unpinned pgvector image reference "${val}" in source code.`
+            : `Unallowlisted or unpinned pgvector image reference "${val}" in source code.`,
           remediation:
-            'Pin PostgreSQL to an immutable `@sha256:<64-hex>` digest (`pgvector/pgvector:pg16@sha256:...`).',
+            'Use only an allowlisted PostgreSQL image pinned by immutable `@sha256:<64-hex>` digest (`pgvector/pgvector:pg16@sha256:...` or `ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:...`).',
         });
       }
     }

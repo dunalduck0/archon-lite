@@ -37,6 +37,8 @@ const VALID_PACKAGE_JSON = JSON.stringify(
 
 const VALID_PG16_DIGEST =
   'pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30';
+const VALID_GHCR_PG16_DIGEST =
+  'ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30';
 
 const VALID_COMPOSE_TEST_YML = `services:
   postgres:
@@ -616,6 +618,79 @@ ENV POSTGRES_PASSWORD=hardcoded_pw
     const violations = lintRepository(dir);
     expectViolation(violations, 'A-05', 'docker-compose.test.yml', /pgvector\/pgvector:pg16@sha256:/);
     expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /pgvector\/pgvector:pg16@sha256:/);
+  });
+
+  it('accepts allowlisted GHCR mirror ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:<64-hex> in compose and src/', () => {
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'docker-compose.test.yml': `services:
+  postgres:
+    image: ${VALID_GHCR_PG16_DIGEST}
+    ports:
+      - "127.0.0.1:0:5432"
+`,
+      'deploy/compose.prod.yml': `services:
+  postgres:
+    image: ${VALID_GHCR_PG16_DIGEST}
+    ports:
+      - "127.0.0.1:5432:5432"
+`,
+      'src/storage/maintenance.ts': `export const PG_IMAGE = '${VALID_GHCR_PG16_DIGEST}';\n`,
+    });
+
+    expect(lintRepository(dir)).toEqual([]);
+  });
+
+  it('rejects unallowlisted GHCR pgvector repo and unpinned GHCR mirror in compose and src/', () => {
+    const dir = createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'docker-compose.test.yml': `services:
+  postgres:
+    image: ghcr.io/evil/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    ports:
+      - "127.0.0.1:0:5432"
+`,
+      'deploy/compose.prod.yml': `services:
+  postgres:
+    image: ghcr.io/dunalduck0/archon-lite/pgvector:pg16
+    ports:
+      - "127.0.0.1:5432:5432"
+`,
+      'src/storage/bad-ghcr-unpinned.ts': `export const PG_IMAGE = 'ghcr.io/dunalduck0/archon-lite/pgvector:pg16';\n`,
+      'src/storage/bad-ghcr-evil.ts': `export const PG_IMAGE = 'ghcr.io/evil/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30';\n`,
+    });
+
+    const violations = lintRepository(dir);
+    expectViolation(
+      violations,
+      'A-05',
+      'docker-compose.test.yml',
+      /allowlisted.*ghcr\.io\/dunalduck0\/archon-lite\/pgvector:pg16@sha256:/i,
+    );
+    expect(
+      violations.some(
+        (v) =>
+          v.ruleId === 'A-05' &&
+          v.file === 'docker-compose.test.yml' &&
+          /unallowlisted/i.test(v.message),
+      ),
+    ).toBe(true);
+    expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /@sha256:/);
+    expectViolation(violations, 'A-05', 'src/storage/bad-ghcr-unpinned.ts', /@sha256:/);
+    expectViolation(
+      violations,
+      'A-05',
+      'src/storage/bad-ghcr-evil.ts',
+      /allowlisted.*ghcr\.io\/dunalduck0\/archon-lite\/pgvector:pg16@sha256:/i,
+    );
+    expect(
+      violations.some(
+        (v) =>
+          v.ruleId === 'A-05' &&
+          v.file === 'src/storage/bad-ghcr-evil.ts' &&
+          /unallowlisted/i.test(v.message),
+      ),
+    ).toBe(true);
   });
 });
 
