@@ -4,7 +4,7 @@
 
 **Archon-Lite** is a compact, local-first, Linux-first, sessions-only coding-agent harness running 24/7 on **Ubuntu 26 Server** as a dedicated non-root `systemd` service (`archon-lite`).
 It replaces cloud-dependent Archon services with local PostgreSQL 16+ `pgvector` (`vector(1024)`) RRF hybrid search across `memories` and `searchable_messages`, hardened native Linux Docker Engine workspaces, and GitHub App OAuth for <=10 allowlisted users.
-Core capabilities include async dual-reviewer publication gating, dual local MCPs (`archon-postgres-mcp`, `archon-memory-mcp`), a 24/7 durable PR progress clock, and a single-tab Session Web UI over **LAN / Tailscale HTTPS**.
+Core capabilities include async dual-reviewer publication gating, a single OSS MCP server (`googleapis/genai-toolbox` with declarative `deploy/toolbox/tools.yaml`), a 24/7 durable PR progress clock, and a single-tab Session Web UI over **LAN / Tailscale HTTPS**.
 
 ## Document Map
 
@@ -40,11 +40,11 @@ Details and executable checks live in `docs/design-docs/design.md` and `docs/ver
 - **Executable enforcement over prose:**
   - Markdown describes rules; executable checks enforce them—never skip or weaken lint rules, and never claim enforcement before `npm run gate` passes and is logged in `docs/exec-plans/active/plan.md`.
 - **Module boundaries & strict isolation:**
-  - Respect the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix, barrel-only `index.ts` imports, single-owner `loadConfig(env)` in `daemon-app`, private `pg` pools in `storage-core`, single-file `@github/copilot-sdk` isolation under `src/` (`src/orchestrator/sdk-client.ts`) with `mode: "replace"` custom prompts, and `mcp-servers -> shared-kernel` isolation.
+  - Respect the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix, barrel-only `index.ts` imports, single-owner `loadConfig(env)` in `daemon-app`, private `pg` pools in `storage-core`, single-file `@github/copilot-sdk` isolation under `src/` (`src/orchestrator/sdk-client.ts`) with `mode: "replace"` custom prompts, and `toolbox-mcp -> shared-kernel` isolation.
 - **Zero cloud, K8s, native-addon, or legacy sprawl:**
   - Zero cloud/K8s SDKs (`@azure/*`, `@kubernetes/client-node`), K8s manifests, native DB addons (`better-sqlite3`, `libpg-query`), `.sh` scripts, or legacy non-session Archon domains (`A-02`, `A-03`).
 - **Ubuntu 26 Server security perimeter:**
-  - Keep daemon HTTP and PostgreSQL (`5432`) strictly loopback-only behind a TLS reverse proxy, workspace containers hardened non-root (rootless default) behind internal `WorkspaceRuntime`, and Git/GitHub operations host-brokered.
-  - Enforce scoped capability IPC over `$RUNTIME_DIRECTORY`, maintenance-only `archon_admin` DB credentials, per-turn acting-user attribution, and mandatory redaction before SDK input, persistence, or SSE output (`A-04`..`A-12`).
+  - Keep daemon HTTP and PostgreSQL (`5432`) strictly loopback-only behind a TLS reverse proxy, `googleapis/genai-toolbox` strictly over daemon-owned inherited `stdio` pipes (zero listening port), workspace containers hardened non-root (rootless default) behind internal `WorkspaceRuntime`, and Git/GitHub operations host-brokered.
+  - Enforce least-privilege `googleapis/genai-toolbox` Postgres MCP roles (`pg_search_ro` server-scoped parameterized + SQL-guarded read-only `query_readonly_views` over 6 safe views with `5s` timeout/caps, `pg_memory_rw` parameterized candidate-only functions with zero arbitrary write SQL), maintenance-only `archon_admin` DB credentials, per-turn acting-user attribution, revision-bound human approval, and mandatory redaction before SDK input, MCP dispatch, persistence, or SSE output (`A-04`..`A-12`).
 - **Opt-in live checks & developer hooks:**
   - Human-only `--live` validation scripts stay outside `npm run gate`; Python 3 is a local developer prerequisite solely for `.github/hooks/scripts/` Stop hooks and is never a runtime dependency.
