@@ -38,15 +38,30 @@ export interface CapabilityTokenClaims {
 export interface ReviewInputManifest {
   readonly manifestId: string;
   readonly sessionId: SessionId;
+  readonly githubHost: string;
+  readonly githubRepoId: GithubRepoId;
+  readonly sourceRef: string;
+  readonly targetRef: string;
   readonly baseSha: string;
   readonly headSha: string;
+  readonly mergeBaseSha: string;
   readonly bundleSha256: string;
+  readonly diffSha256: string;
+  readonly changedFilesManifestSha256: string;
   readonly changedFiles: readonly string[];
+  readonly policyVersion: string;
   readonly reviewerPromptVersions: {
     readonly codeReviewer: string;
     readonly securityReviewer: string;
   };
+  readonly requestedModels: {
+    readonly codeReviewer: string;
+    readonly securityReviewer: string;
+  };
+  readonly actorUserId: GithubUserId;
+  readonly generation: number;
   readonly createdAt: string;
+  readonly expiresAt: string;
 }
 
 export interface ReviewFinding {
@@ -81,6 +96,11 @@ const UUID_REGEX =
 const GIT_SHA_REGEX = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/i;
 const OP_NAME_REGEX = /^[a-z][a-z0-9_]{1,63}$/;
+const STRICT_ISO_8601_TZ_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+const GITHUB_HOST_REGEX =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$|^localhost$/i;
+const GIT_REF_REGEX = /^refs\/[A-Za-z0-9._/-]+$/;
 
 const CAPABILITY_AUDIENCES = new Set<CapabilityAudience>([
   'archon-postgres-mcp',
@@ -130,9 +150,61 @@ function assertNonEmptyString(input: unknown, label: string): string {
 
 function assertIsoTimestamp(input: unknown, label: string): string {
   const value = assertNonEmptyString(input, label);
-  const parsed = Date.parse(value);
-  if (Number.isNaN(parsed)) {
+  const match = STRICT_ISO_8601_TZ_REGEX.exec(value);
+  if (!match) {
+    throw new ValidationError(
+      `${label} must be a strict ISO-8601 timestamp with an explicit Z or ±HH:MM timezone offset.`,
+    );
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    throw new ValidationError(`${label} contains an out-of-range ISO-8601 date or time component.`);
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    throw new ValidationError(`${label} is not a valid calendar date.`);
+  }
+  if (Number.isNaN(Date.parse(value))) {
     throw new ValidationError(`${label} must be a valid ISO-8601 timestamp.`);
+  }
+  return value;
+}
+
+function assertGitRef(input: unknown, label: string): string {
+  const value = assertNonEmptyString(input, label);
+  if (
+    !GIT_REF_REGEX.test(value) ||
+    value.includes('..') ||
+    value.includes('//') ||
+    value.endsWith('/') ||
+    value.endsWith('.lock')
+  ) {
+    throw new ValidationError(`${label} must be a valid canonical Git ref (e.g. "refs/heads/...").`);
+  }
+  return value;
+}
+
+function assertGithubHost(input: unknown, label: string): string {
+  const value = assertNonEmptyString(input, label).toLowerCase();
+  if (!GITHUB_HOST_REGEX.test(value)) {
+    throw new ValidationError(`${label} must be a valid GitHub hostname (e.g. "github.com").`);
   }
   return value;
 }
@@ -251,14 +323,32 @@ export function parseReviewInputManifest(input: unknown): ReviewInputManifest {
     throw new ValidationError('ReviewInputManifest.manifestId must be a valid UUID.');
   }
   const sessionId = parseSessionId(obj.sessionId);
+  const githubHost = assertGithubHost(obj.githubHost, 'ReviewInputManifest.githubHost');
+  const githubRepoId = parseGithubRepoId(obj.githubRepoId);
+  const sourceRef = assertGitRef(obj.sourceRef, 'ReviewInputManifest.sourceRef');
+  const targetRef = assertGitRef(obj.targetRef, 'ReviewInputManifest.targetRef');
   if (typeof obj.baseSha !== 'string' || !GIT_SHA_REGEX.test(obj.baseSha)) {
     throw new ValidationError('ReviewInputManifest.baseSha must be a 40- or 64-hex Git SHA.');
   }
   if (typeof obj.headSha !== 'string' || !GIT_SHA_REGEX.test(obj.headSha)) {
     throw new ValidationError('ReviewInputManifest.headSha must be a 40- or 64-hex Git SHA.');
   }
+  if (typeof obj.mergeBaseSha !== 'string' || !GIT_SHA_REGEX.test(obj.mergeBaseSha)) {
+    throw new ValidationError('ReviewInputManifest.mergeBaseSha must be a 40- or 64-hex Git SHA.');
+  }
   if (typeof obj.bundleSha256 !== 'string' || !SHA256_HEX_REGEX.test(obj.bundleSha256)) {
     throw new ValidationError('ReviewInputManifest.bundleSha256 must be a 64-hex SHA-256 digest.');
+  }
+  if (typeof obj.diffSha256 !== 'string' || !SHA256_HEX_REGEX.test(obj.diffSha256)) {
+    throw new ValidationError('ReviewInputManifest.diffSha256 must be a 64-hex SHA-256 digest.');
+  }
+  if (
+    typeof obj.changedFilesManifestSha256 !== 'string' ||
+    !SHA256_HEX_REGEX.test(obj.changedFilesManifestSha256)
+  ) {
+    throw new ValidationError(
+      'ReviewInputManifest.changedFilesManifestSha256 must be a 64-hex SHA-256 digest.',
+    );
   }
   if (!Array.isArray(obj.changedFiles)) {
     throw new ValidationError('ReviewInputManifest.changedFiles must be an array of paths.');
@@ -267,6 +357,7 @@ export function parseReviewInputManifest(input: unknown): ReviewInputManifest {
     assertSafeRelativeRepoPath(file, `ReviewInputManifest.changedFiles[${idx}]`),
   );
 
+  const policyVersion = assertNonEmptyString(obj.policyVersion, 'ReviewInputManifest.policyVersion');
   const versions = assertRecord(
     obj.reviewerPromptVersions,
     'ReviewInputManifest.reviewerPromptVersions',
@@ -279,20 +370,58 @@ export function parseReviewInputManifest(input: unknown): ReviewInputManifest {
     versions.securityReviewer,
     'ReviewInputManifest.reviewerPromptVersions.securityReviewer',
   );
+
+  const models = assertRecord(obj.requestedModels, 'ReviewInputManifest.requestedModels');
+  const codeReviewerModel = assertNonEmptyString(
+    models.codeReviewer,
+    'ReviewInputManifest.requestedModels.codeReviewer',
+  );
+  const securityReviewerModel = assertNonEmptyString(
+    models.securityReviewer,
+    'ReviewInputManifest.requestedModels.securityReviewer',
+  );
+
+  const actorUserId = parseGithubUserId(obj.actorUserId);
+  if (
+    typeof obj.generation !== 'number' ||
+    !Number.isSafeInteger(obj.generation) ||
+    obj.generation < 0
+  ) {
+    throw new ValidationError('ReviewInputManifest.generation must be a non-negative safe integer.');
+  }
   const createdAt = assertIsoTimestamp(obj.createdAt, 'ReviewInputManifest.createdAt');
+  const expiresAt = assertIsoTimestamp(obj.expiresAt, 'ReviewInputManifest.expiresAt');
+  if (Date.parse(expiresAt) <= Date.parse(createdAt)) {
+    throw new ValidationError('ReviewInputManifest.expiresAt must be strictly after createdAt.');
+  }
 
   return {
     manifestId: obj.manifestId.toLowerCase(),
     sessionId,
+    githubHost,
+    githubRepoId,
+    sourceRef,
+    targetRef,
     baseSha: obj.baseSha.toLowerCase(),
     headSha: obj.headSha.toLowerCase(),
+    mergeBaseSha: obj.mergeBaseSha.toLowerCase(),
     bundleSha256: obj.bundleSha256.toLowerCase(),
+    diffSha256: obj.diffSha256.toLowerCase(),
+    changedFilesManifestSha256: obj.changedFilesManifestSha256.toLowerCase(),
     changedFiles,
+    policyVersion,
     reviewerPromptVersions: {
       codeReviewer,
       securityReviewer,
     },
+    requestedModels: {
+      codeReviewer: codeReviewerModel,
+      securityReviewer: securityReviewerModel,
+    },
+    actorUserId,
+    generation: obj.generation,
     createdAt,
+    expiresAt,
   };
 }
 

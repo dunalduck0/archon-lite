@@ -319,6 +319,12 @@ export function loadConfig(
   }
   const authMode: AuthMode = rawAuthMode;
 
+  if (authMode === 'cli' && envMode === 'production') {
+    throw new ConfigError(
+      'AUTH_MODE=cli is forbidden when NODE_ENV=production; production deployments must use GitHub App OAuth.',
+    );
+  }
+
   const rawBindSocket = env.HTTP_BIND_SOCKET?.trim();
   const rawBindHost = env.HTTP_BIND_HOST?.trim();
   const httpPort =
@@ -512,11 +518,11 @@ export function loadConfig(
     fallbackConfig = { url, model };
   }
 
-  const defaultProfile =
+  const canonicalProfileBase =
     embeddingProvider === 'copilot'
       ? 'copilot:metis-1024-I16-Binary:1024'
       : `openai_compatible:${fallbackConfig!.model}:1024`;
-  const activeProfile = (env.EMBEDDING_PROFILE ?? defaultProfile).trim();
+  const activeProfile = (env.EMBEDDING_PROFILE ?? canonicalProfileBase).trim();
   if (
     activeProfile.length === 0 ||
     activeProfile.includes(',') ||
@@ -525,6 +531,14 @@ export function loadConfig(
   ) {
     throw new ConfigError(
       `EMBEDDING_PROFILE ("${activeProfile}") must identify strictly ONE active embedding profile per deployment.`,
+    );
+  }
+  if (
+    activeProfile !== canonicalProfileBase &&
+    !activeProfile.startsWith(`${canonicalProfileBase}:`)
+  ) {
+    throw new ConfigError(
+      `EMBEDDING_PROFILE ("${activeProfile}") is incompatible with active embedding configuration; expected "${canonicalProfileBase}" (or "${canonicalProfileBase}:<revision>") so incompatible vector spaces are never mixed.`,
     );
   }
 

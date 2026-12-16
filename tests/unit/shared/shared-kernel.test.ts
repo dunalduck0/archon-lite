@@ -20,6 +20,7 @@ import {
   EmbeddingValidationError,
   GenerationStaleError,
   GitHubApiClient,
+  GitHubRateLimitError,
   KeyProviderError,
   LinuxSecretKeyProvider,
   PublishConflictError,
@@ -55,9 +56,13 @@ import {
   resolveIpcSocketPath,
   type AuthWebPort,
   type BrokerStorePort,
+  type CreateMemoryInput,
+  type EditMemoryInput,
   type IpcRequest,
   type IpcResponse,
   type McpLauncherPort,
+  type MemoryWriteAuthorization,
+  type PendingEmbeddingRow,
   type PrClockStorePort,
   type SearchMemoryStorePort,
   type SessionStorePort,
@@ -232,33 +237,53 @@ describe('C-01 / A-04 / A-12: loadConfig(env)', () => {
     ).toThrow(ConfigError);
   });
 
-  it('rejects AUTH_MODE=cli on non-loopback bind, missing CLI_DEV_PORT, or CLI_DEV_PORT colliding with HTTP_PORT', () => {
+  it('rejects AUTH_MODE=cli in production even with a distinct CLI_DEV_PORT, and enforces loopback/distinct port in dev mode', () => {
+    // Production MUST always reject AUTH_MODE=cli with ConfigError
     expect(() =>
       loadConfig(
         makeValidProdEnv({
+          NODE_ENV: 'production',
+          AUTH_MODE: 'cli',
+          HTTP_BIND_HOST: '127.0.0.1',
+          HTTP_PORT: '3000',
+          CLI_DEV_PORT: '3100',
+        }),
+      ),
+    ).toThrow(ConfigError);
+
+    // Development mode enforces strict 127.0.0.1 + explicit distinct CLI_DEV_PORT
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          NODE_ENV: 'development',
           AUTH_MODE: 'cli',
           HTTP_BIND_HOST: '0.0.0.0',
           CLI_DEV_PORT: '3100',
+          PUBLIC_ORIGINS: 'http://127.0.0.1:3100',
         }),
       ),
     ).toThrow(CliAuthForbiddenError);
     expect(() =>
       loadConfig(
         makeValidProdEnv({
+          NODE_ENV: 'development',
           AUTH_MODE: 'cli',
           HTTP_BIND_HOST: '127.0.0.1',
           HTTP_PORT: '3000',
           CLI_DEV_PORT: undefined,
+          PUBLIC_ORIGINS: 'http://127.0.0.1:3100',
         }),
       ),
     ).toThrow(CliAuthForbiddenError);
     expect(() =>
       loadConfig(
         makeValidProdEnv({
+          NODE_ENV: 'development',
           AUTH_MODE: 'cli',
           HTTP_BIND_HOST: '127.0.0.1',
           HTTP_PORT: '3000',
           CLI_DEV_PORT: '3000',
+          PUBLIC_ORIGINS: 'http://127.0.0.1:3100',
         }),
       ),
     ).toThrow(CliAuthForbiddenError);
@@ -387,6 +412,38 @@ describe('C-01 / A-04 / A-12: loadConfig(env)', () => {
         }),
       ),
     ).toThrow(ConfigError);
+
+    // Reusing copilot profile ID while switching to openai_compatible override MUST fail closed
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          EMBEDDING_PROVIDER: 'openai_compatible',
+          EMBEDDING_FALLBACK_URL: 'https://embeddings.example.com/v1/embeddings',
+          EMBEDDING_FALLBACK_MODEL: 'text-embedding-3-large',
+          EMBEDDING_PROFILE: 'copilot:metis-1024-I16-Binary:1024',
+        }),
+      ),
+    ).toThrow(ConfigError);
+
+    // Changing fallback model while keeping old model's profile ID MUST fail closed
+    expect(() =>
+      loadConfig(
+        makeValidProdEnv({
+          EMBEDDING_PROVIDER: 'openai_compatible',
+          EMBEDDING_FALLBACK_URL: 'https://embeddings.example.com/v1/embeddings',
+          EMBEDDING_FALLBACK_MODEL: 'text-embedding-3-small',
+          EMBEDDING_PROFILE: 'openai_compatible:text-embedding-3-large:1024',
+        }),
+      ),
+    ).toThrow(ConfigError);
+
+    // Explicit revision suffix on canonical profile is accepted
+    const revised = loadConfig(
+      makeValidProdEnv({
+        EMBEDDING_PROFILE: 'copilot:metis-1024-I16-Binary:1024:v2',
+      }),
+    );
+    expect(revised.embedding.activeProfile).toBe('copilot:metis-1024-I16-Binary:1024:v2');
   });
 });
 
@@ -462,17 +519,36 @@ describe('C-01: Boundary schemas & runtime validators', () => {
     const manifest = parseReviewInputManifest({
       manifestId: '550e8400-e29b-41d4-a716-446655440001',
       sessionId,
+      githubHost: 'github.com',
+      githubRepoId: 424242,
+      sourceRef: 'refs/heads/feat/m-02',
+      targetRef: 'refs/heads/main',
       baseSha: 'a'.repeat(40),
       headSha: 'b'.repeat(40),
+      mergeBaseSha: 'e'.repeat(40),
       bundleSha256: 'c'.repeat(64),
+      diffSha256: 'f'.repeat(64),
+      changedFilesManifestSha256: '1'.repeat(64),
       changedFiles: ['src/shared/index.ts'],
+      policyVersion: 'policy-v1',
       reviewerPromptVersions: {
         codeReviewer: 'code-reviewer-v1',
         securityReviewer: 'security-reviewer-v1',
       },
+      requestedModels: {
+        codeReviewer: 'claude-sonnet-5.5',
+        securityReviewer: 'gpt-6.2-sol',
+      },
+      actorUserId: userId,
+      generation: 3,
       createdAt: '2026-12-16T00:00:00.000Z',
+      expiresAt: '2026-12-16T01:00:00.000Z',
     });
     expect(manifest.reviewerPromptVersions.codeReviewer).toBe('code-reviewer-v1');
+    expect(manifest.githubHost).toBe('github.com');
+    expect(manifest.githubRepoId).toBe(424242);
+    expect(manifest.mergeBaseSha).toBe('e'.repeat(40));
+    expect(manifest.requestedModels.securityReviewer).toBe('gpt-6.2-sol');
 
     const attestation = parseReviewerAttestation({
       manifestId: manifest.manifestId,
@@ -513,17 +589,50 @@ describe('C-01: Boundary schemas & runtime validators', () => {
       parseReviewInputManifest({
         manifestId: '550e8400-e29b-41d4-a716-446655440001',
         sessionId: '550e8400-e29b-41d4-a716-446655440000',
+        githubHost: 'github.com',
+        githubRepoId: 424242,
+        sourceRef: 'refs/heads/feat/m-02',
+        targetRef: 'refs/heads/main',
         baseSha: 'a'.repeat(40),
         headSha: 'b'.repeat(40),
+        mergeBaseSha: 'e'.repeat(40),
         bundleSha256: 'c'.repeat(64),
+        diffSha256: 'f'.repeat(64),
+        changedFilesManifestSha256: '1'.repeat(64),
         changedFiles: ['src/shared/index.ts'],
+        policyVersion: 'policy-v1',
         reviewerPromptVersions: {
           codeReviewer: '',
           securityReviewer: 'security-reviewer-v1',
         },
+        requestedModels: {
+          codeReviewer: 'claude-sonnet-5.5',
+          securityReviewer: 'gpt-6.2-sol',
+        },
+        actorUserId: 123456,
+        generation: 1,
         createdAt: '2026-12-16T00:00:00.000Z',
+        expiresAt: '2026-12-16T01:00:00.000Z',
       }),
     ).toThrow(ValidationError);
+
+    // Timezone-less timestamps and invalid calendar dates MUST fail closed
+    for (const badTimestamp of [
+      '2026-12-16 00:15',
+      '2026-12-16T00:15:00',
+      '2026-02-30T00:00:00Z',
+    ]) {
+      expect(() =>
+        parseCapabilityTokenClaims({
+          actorUserId: 123456,
+          sessionId: '550e8400-e29b-41d4-a716-446655440000',
+          generation: 1,
+          audience: 'archon-memory-mcp',
+          allowedOps: ['search_memories'],
+          expiresAt: badTimestamp,
+        }),
+      ).toThrow(ValidationError);
+    }
 
     expect(() =>
       parseReviewerAttestation({
@@ -596,6 +705,33 @@ describe('C-01: Deterministic redactSensitive()', () => {
     expect(res.redacted).not.toContain('with spaces');
     expect(res.redacted).not.toContain('UrlSecretPass99');
     expect(res.redacted).not.toContain('opaqueTokenOnly998877');
+  });
+
+  it('redacts capability tokens, >2048-char JSON secrets, short/long Authorization headers, and prefixed env assignments without tail leaks', () => {
+    const longJsonSecret = `${'A'.repeat(2100)}_TAIL_LEAK_MARKER`;
+    const longBearer = `${'B'.repeat(600)}_BEARER_TAIL`;
+    const payload = [
+      JSON.stringify({
+        capabilityToken: 'cap-secret-camel-123',
+        capability_token: 'cap-secret-snake-456',
+        secret: longJsonSecret,
+      }),
+      'Authorization: Basic dTpw',
+      `Authorization: Bearer ${longBearer}`,
+      'GITHUB_APP_CLIENT_SECRET=tiny',
+      'ARCHON_CAPABILITY_TOKEN="tok with spaces and \\"quotes\\""',
+      "DB_PASSWORD='pw with spaces'",
+    ].join('\n');
+
+    const res = redactSensitive(payload);
+    expect(res.redacted).not.toContain('cap-secret-camel-123');
+    expect(res.redacted).not.toContain('cap-secret-snake-456');
+    expect(res.redacted).not.toContain('TAIL_LEAK_MARKER');
+    expect(res.redacted).not.toContain('dTpw');
+    expect(res.redacted).not.toContain('BEARER_TAIL');
+    expect(res.redacted).not.toContain('tiny');
+    expect(res.redacted).not.toContain('tok with spaces');
+    expect(res.redacted).not.toContain('pw with spaces');
   });
 
   it('leaves benign non-secret text untouched with zero redactions', () => {
@@ -687,9 +823,31 @@ describe('C-01: Native-fetch ETag-capable GitHubApiClient against local fake HTT
       if (req.url === '/forbidden') {
         res.writeHead(403, {
           'content-type': 'application/json',
-          'retry-after': '12',
         });
         res.end(JSON.stringify({ message: 'Resource not accessible' }));
+        return;
+      }
+      if (req.url === '/rate-limited-403') {
+        res.writeHead(403, {
+          'content-type': 'application/json',
+          'retry-after': '12',
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': '1800000000',
+        });
+        res.end(JSON.stringify({ message: 'API rate limit exceeded' }));
+        return;
+      }
+      if (req.url === '/rate-limited-429') {
+        res.writeHead(429, {
+          'content-type': 'application/json',
+          'retry-after': '30',
+        });
+        res.end(JSON.stringify({ message: 'Too many requests' }));
+        return;
+      }
+      if (req.url === '/malformed-200') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{not-valid-json');
         return;
       }
       res.writeHead(500, { 'content-type': 'application/json' });
@@ -744,6 +902,55 @@ describe('C-01: Native-fetch ETag-capable GitHubApiClient against local fake HTT
           token: 'ghu_testtoken12345678901234567890123456',
         }),
       ).rejects.toThrow(RepoAccessDeniedError);
+
+      await expect(
+        client.requestJson({
+          method: 'GET',
+          path: '/rate-limited-403',
+          token: 'ghu_testtoken12345678901234567890123456',
+        }),
+      ).rejects.toMatchObject({
+        code: 'GITHUB_RATE_LIMITED',
+        retryAfterSeconds: 12,
+        rateLimitResetEpoch: 1800000000,
+      });
+
+      await expect(
+        client.requestJson({
+          method: 'GET',
+          path: '/rate-limited-429',
+          token: 'ghu_testtoken12345678901234567890123456',
+        }),
+      ).rejects.toThrow(GitHubRateLimitError);
+
+      await expect(
+        client.requestJson({
+          method: 'GET',
+          path: '/malformed-200',
+          token: 'ghu_testtoken12345678901234567890123456',
+        }),
+      ).rejects.toMatchObject({ code: 'GITHUB_API_INVALID_JSON' });
+
+      // Mid-body read failure MUST map to GITHUB_API_NETWORK_ERROR (ArchonError)
+      const failingBodyClient = new GitHubApiClient({
+        baseUrl: 'https://api.github.com',
+        fetchImpl: async () =>
+          ({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () => {
+              throw new TypeError('terminated');
+            },
+          }) as unknown as Response,
+      });
+      await expect(
+        failingBodyClient.requestJson({
+          method: 'GET',
+          path: '/repos/octo/demo',
+          token: 'ghu_testtoken12345678901234567890123456',
+        }),
+      ).rejects.toMatchObject({ code: 'GITHUB_API_NETWORK_ERROR' });
 
       await expect(
         client.requestJson({
@@ -994,6 +1201,103 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
       allowAdminBootstrap: true,
     });
     expect((await maintProvider.getAdminBootstrapCredential()).password).toBe('maint-pw');
+
+    // Admin-only maintenance configuration (no runtime keyfilePath required) MUST succeed
+    const adminOnlyMaintProvider = new LinuxSecretKeyProvider({
+      adminKeyfilePath: adminKeyfile,
+      allowAdminBootstrap: true,
+    });
+    expect((await adminOnlyMaintProvider.getAdminBootstrapCredential()).password).toBe('maint-pw');
+  });
+
+  it('rejects runtime CREDENTIALS_DIRECTORY containing db_archon_admin_password, supports root-owned ACL-masked LoadCredential modes, and preserves exact password whitespace', async () => {
+    const masterKeyHex = crypto.randomBytes(32).toString('hex');
+
+    // Runtime CREDENTIALS_DIRECTORY containing db_archon_admin_password MUST fail closed (A-05)
+    const poisonedCredsDir = createTempDir('archon-creds-poison-');
+    fs.chmodSync(poisonedCredsDir, 0o700);
+    fs.writeFileSync(path.join(poisonedCredsDir, 'master_key'), `${masterKeyHex}\n`, {
+      mode: 0o600,
+    });
+    fs.writeFileSync(path.join(poisonedCredsDir, 'db_archon_admin_password'), 'admin-secret', {
+      mode: 0o600,
+    });
+    const poisonedRuntimeProvider = new LinuxSecretKeyProvider({
+      credentialsDirectory: poisonedCredsDir,
+      allowAdminBootstrap: false,
+    });
+    await expect(poisonedRuntimeProvider.getMasterKey()).rejects.toThrow(KeyProviderError);
+
+    // Preserve leading/trailing spaces in passwords while stripping at most one trailing newline in credential files
+    const wsCredsDir = createTempDir('archon-creds-ws-');
+    fs.chmodSync(wsCredsDir, 0o700);
+    fs.writeFileSync(path.join(wsCredsDir, 'master_key'), `${masterKeyHex}\n`, { mode: 0o600 });
+    fs.writeFileSync(path.join(wsCredsDir, 'db_archon_migrator_password'), ' mig-pw \n', {
+      mode: 0o600,
+    });
+    fs.writeFileSync(path.join(wsCredsDir, 'db_archon_app_password'), ' app-pw \r\n', {
+      mode: 0o600,
+    });
+    fs.writeFileSync(path.join(wsCredsDir, 'db_archon_search_mcp_ro_password'), ' ro-pw ', {
+      mode: 0o600,
+    });
+    fs.writeFileSync(path.join(wsCredsDir, 'db_archon_memory_mcp_password'), ' mem-pw ', {
+      mode: 0o600,
+    });
+    const wsProvider = new LinuxSecretKeyProvider({
+      credentialsDirectory: wsCredsDir,
+      allowAdminBootstrap: false,
+    });
+    const wsCreds = await wsProvider.getRuntimeDbCredentials();
+    expect(wsCreds.archon_migrator.password).toBe(' mig-pw ');
+    expect(wsCreds.archon_app.password).toBe(' app-pw ');
+    expect(wsCreds.archon_search_mcp_ro.password).toBe(' ro-pw ');
+    expect(wsCreds.archon_memory_mcp.password).toBe(' mem-pw ');
+
+    // Preserve exact JSON keyfile passwords (no trimming)
+    const wsKeyDir = createTempDir('archon-kf-ws-');
+    fs.chmodSync(wsKeyDir, 0o700);
+    const wsKeyFile = path.join(wsKeyDir, 'runtime.json');
+    fs.writeFileSync(
+      wsKeyFile,
+      JSON.stringify({
+        masterKeyHex,
+        runtimeDb: {
+          archon_migrator: ' m ',
+          archon_app: ' secret ',
+          archon_search_mcp_ro: ' r ',
+          archon_memory_mcp: ' mem ',
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const wsKfProvider = new LinuxSecretKeyProvider({
+      keyfilePath: wsKeyFile,
+      allowAdminBootstrap: false,
+    });
+    expect((await wsKfProvider.getRuntimeDbCredentials()).archon_app.password).toBe(' secret ');
+
+    // When running as root (simulating systemd root-owned LoadCredential mount), ACL mask 0o550/0o440 is accepted while 0o660/0o644 fails closed
+    if (typeof process.getuid === 'function' && process.getuid() === 0) {
+      const aclDir = createTempDir('archon-creds-acl-');
+      fs.writeFileSync(path.join(aclDir, 'master_key'), `${masterKeyHex}\n`, { mode: 0o440 });
+      fs.chmodSync(path.join(aclDir, 'master_key'), 0o440);
+      fs.chmodSync(aclDir, 0o550);
+      try {
+        const aclProvider = new LinuxSecretKeyProvider({
+          credentialsDirectory: aclDir,
+          allowAdminBootstrap: false,
+        });
+        expect((await aclProvider.getMasterKey()).toString('hex')).toBe(masterKeyHex);
+
+        // Group-writable 0o660 MUST still fail closed
+        fs.chmodSync(aclDir, 0o700);
+        fs.chmodSync(path.join(aclDir, 'master_key'), 0o660);
+        await expect(aclProvider.getMasterKey()).rejects.toThrow(KeyProviderError);
+      } finally {
+        fs.chmodSync(aclDir, 0o700);
+      }
+    }
   });
 
   it('fails closed with KeyProviderError on insecure 0644 keyfile or 0755 directory permissions', async () => {
@@ -1055,6 +1359,15 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
     };
     await expect(
       importKeyEscrow(missingBase64, 'correct-horse-battery-staple-2026'),
+    ).rejects.toThrow(KeyProviderError);
+
+    // Oversized scrypt parameters exceeding maxmem MUST reject with KeyProviderError, never raw crypto Error
+    const oversizedScrypt = {
+      ...escrow,
+      scryptParams: { N: 65536, r: 8, p: 1 },
+    };
+    await expect(
+      importKeyEscrow(oversizedScrypt, 'correct-horse-battery-staple-2026'),
     ).rejects.toThrow(KeyProviderError);
 
     // Symlink keyfile MUST fail closed with KeyProviderError
@@ -1222,11 +1535,44 @@ describe('C-01: All 5 cross-layer runtime port interfaces & McpLauncherPort comp
     ];
     const launcherMethods: AssertKeys<McpLauncherPort, 'spawnMcpServer'>[] = ['spawnMcpServer'];
 
+    // Compile-time assertions for SearchMemoryStorePort staleness, repo-scope, and write-authorization contracts
+    const pendingRowKeys: AssertKeys<
+      PendingEmbeddingRow,
+      'corpus' | 'id' | 'githubRepoId' | 'content' | 'contentHash' | 'embeddingActorUserId' | 'embeddingProfile'
+    >[] = [
+      'corpus',
+      'id',
+      'githubRepoId',
+      'content',
+      'contentHash',
+      'embeddingActorUserId',
+      'embeddingProfile',
+    ];
+    const createMemoryAuthKey: AssertKeys<CreateMemoryInput, 'writeAuthorization'> =
+      'writeAuthorization';
+    const editMemoryAuthKey: AssertKeys<EditMemoryInput, 'writeAuthorization'> =
+      'writeAuthorization';
+    const sampleHumanAuth: MemoryWriteAuthorization = {
+      kind: 'human_ui',
+      actorUserId: parseGithubUserId(1001),
+    };
+    const sampleAgentAuth: MemoryWriteAuthorization = {
+      kind: 'agent_capability',
+      sessionId: parseSessionId('550e8400-e29b-41d4-a716-446655440000'),
+      expectedGeneration: 2,
+      expiresAt: '2026-12-16T01:00:00.000Z',
+    };
+
     expect(authMethods.length).toBe(6);
     expect(sessionStoreMethods.length).toBe(15);
     expect(brokerStoreMethods.length).toBe(6);
     expect(searchStoreMethods.length).toBe(17);
     expect(prClockStoreMethods.length).toBe(12);
     expect(launcherMethods.length).toBe(1);
+    expect(pendingRowKeys.length).toBe(7);
+    expect(createMemoryAuthKey).toBe('writeAuthorization');
+    expect(editMemoryAuthKey).toBe('writeAuthorization');
+    expect(sampleHumanAuth.kind).toBe('human_ui');
+    expect(sampleAgentAuth.kind).toBe('agent_capability');
   });
 });

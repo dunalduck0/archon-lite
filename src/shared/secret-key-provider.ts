@@ -111,12 +111,92 @@ function assertStrictModeAndOwner(
   }
 }
 
+/**
+ * Validates systemd `LoadCredential` (`$CREDENTIALS_DIRECTORY`) paths.
+ * Systemd mounts `$CREDENTIALS_DIRECTORY` as root (`uid === 0`) with POSIX ACLs
+ * granting read/traverse access to the service user, which surfaces as group read/exec
+ * ACL-mask bits (`0o050`/`0o040`). World bits (`0o007`) and group-write (`0o020`) are
+ * always rejected fail-closed. Non-root directories/files owned by the service UID must
+ * still obey strict `0700`/`0600` owner-only permissions.
+ */
+function assertLoadCredentialModeAndOwner(
+  targetPath: string,
+  expectedType: 'file' | 'dir',
+  label: string,
+): void {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(targetPath);
+  } catch (err: unknown) {
+    throw new KeyProviderError(`${label} ("${targetPath}") is unavailable.`, { cause: err });
+  }
+  if (stat.isSymbolicLink()) {
+    throw new KeyProviderError(`${label} ("${targetPath}") must not be a symlink.`);
+  }
+  if (expectedType === 'file' && !stat.isFile()) {
+    throw new KeyProviderError(`${label} ("${targetPath}") must be a regular file.`);
+  }
+  if (expectedType === 'dir' && !stat.isDirectory()) {
+    throw new KeyProviderError(`${label} ("${targetPath}") must be a directory.`);
+  }
+  const perms = stat.mode & 0o777;
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  const isRootOwned = stat.uid === 0;
+  const isCurrentUidOwned = currentUid !== undefined && stat.uid === currentUid;
+
+  if (currentUid !== undefined && !isCurrentUidOwned && !isRootOwned) {
+    throw new KeyProviderError(
+      `${label} ("${targetPath}") is owned by UID ${stat.uid}, expected service UID ${currentUid} or systemd LoadCredential root UID 0.`,
+    );
+  }
+
+  if ((perms & 0o007) !== 0 || (perms & 0o020) !== 0) {
+    throw new KeyProviderError(
+      `${label} ("${targetPath}") has insecure permissions 0${perms.toString(8)}; world access and group-write are forbidden.`,
+    );
+  }
+
+  // Non-root user-owned credential directories/files (e.g. dev/tests) require strict 0700/0600
+  if (!isRootOwned && (perms & 0o077) !== 0) {
+    const required = expectedType === 'dir' ? '0700' : '0600';
+    throw new KeyProviderError(
+      `${label} ("${targetPath}") has insecure permissions 0${perms.toString(8)}; required ${required} or stricter.`,
+    );
+  }
+}
+
+function assertNoAdminCredentialInRuntimeCredsDir(credsDir: string): void {
+  for (const forbiddenName of ['db_archon_admin_password', 'archon_admin']) {
+    const candidate = path.join(credsDir, forbiddenName);
+    let exists = false;
+    try {
+      fs.lstatSync(candidate);
+      exists = true;
+    } catch {
+      // Absent credential file is the expected runtime state.
+    }
+    if (exists) {
+      throw new KeyProviderError(
+        `Runtime CREDENTIALS_DIRECTORY must not contain maintenance-only credential "${forbiddenName}" (A-05).`,
+      );
+    }
+  }
+}
+
+function stripSingleTrailingNewline(raw: string): string {
+  return raw.replace(/\r?\n$/, '');
+}
+
 function readCredentialFileStrict(
   credsDir: string,
   fileName: string,
   required: boolean,
+  allowAdminBootstrap: boolean,
 ): string | undefined {
-  assertStrictModeAndOwner(credsDir, 'dir', 'CREDENTIALS_DIRECTORY');
+  assertLoadCredentialModeAndOwner(credsDir, 'dir', 'CREDENTIALS_DIRECTORY');
+  if (!allowAdminBootstrap) {
+    assertNoAdminCredentialInRuntimeCredsDir(credsDir);
+  }
   const fullPath = path.join(credsDir, fileName);
   if (!fs.existsSync(fullPath)) {
     if (required) {
@@ -126,8 +206,8 @@ function readCredentialFileStrict(
     }
     return undefined;
   }
-  assertStrictModeAndOwner(fullPath, 'file', `Credential "${fileName}"`);
-  const value = fs.readFileSync(fullPath, 'utf8').trim();
+  assertLoadCredentialModeAndOwner(fullPath, 'file', `Credential "${fileName}"`);
+  const value = stripSingleTrailingNewline(fs.readFileSync(fullPath, 'utf8'));
   if (value.length === 0) {
     throw new KeyProviderError(`Credential "${fileName}" is empty.`);
   }
@@ -150,19 +230,23 @@ function deriveEscrowKey(
   p: number,
 ): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
-    crypto.scrypt(
-      passphrase,
-      salt,
-      32,
-      { N, r, p, maxmem: SCRYPT_MAXMEM },
-      (err, derivedKey) => {
-        if (err) {
-          reject(new KeyProviderError('Key escrow derivation failed.', { cause: err }));
-          return;
-        }
-        resolve(derivedKey);
-      },
-    );
+    try {
+      crypto.scrypt(
+        passphrase,
+        salt,
+        32,
+        { N, r, p, maxmem: SCRYPT_MAXMEM },
+        (err, derivedKey) => {
+          if (err) {
+            reject(new KeyProviderError('Key escrow derivation failed.', { cause: err }));
+            return;
+          }
+          resolve(derivedKey);
+        },
+      );
+    } catch (err: unknown) {
+      reject(new KeyProviderError('Key escrow derivation failed.', { cause: err }));
+    }
   });
 }
 
@@ -290,11 +374,6 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
   private readonly allowAdminBootstrap: boolean;
 
   public constructor(options: LinuxSecretKeyProviderOptions) {
-    if (!options.credentialsDirectory && !options.keyfilePath) {
-      throw new KeyProviderError(
-        'LinuxSecretKeyProvider requires credentialsDirectory or keyfilePath.',
-      );
-    }
     this.credentialsDirectory = options.credentialsDirectory;
     this.keyfilePath = options.keyfilePath;
     this.adminKeyfilePath = options.adminKeyfilePath;
@@ -302,6 +381,15 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
     if (!this.allowAdminBootstrap && this.adminKeyfilePath) {
       throw new KeyProviderError(
         'adminKeyfilePath must not be configured in runtime daemon mode.',
+      );
+    }
+    if (
+      !this.credentialsDirectory &&
+      !this.keyfilePath &&
+      !(this.allowAdminBootstrap && this.adminKeyfilePath)
+    ) {
+      throw new KeyProviderError(
+        'LinuxSecretKeyProvider requires credentialsDirectory, keyfilePath, or (in maintenance mode) adminKeyfilePath.',
       );
     }
   }
@@ -346,21 +434,21 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
       'archon_search_mcp_ro',
       'archon_memory_mcp',
     ] as const) {
-      if (typeof db[role] !== 'string' || db[role].trim().length === 0) {
+      if (typeof db[role] !== 'string' || db[role].length === 0) {
         throw new KeyProviderError(`Keyfile is missing runtimeDb.${role} password.`);
       }
     }
     return {
       masterKeyHex: obj.masterKeyHex,
       runtimeDb: {
-        archon_migrator: (db.archon_migrator as string).trim(),
-        archon_app: (db.archon_app as string).trim(),
-        archon_search_mcp_ro: (db.archon_search_mcp_ro as string).trim(),
-        archon_memory_mcp: (db.archon_memory_mcp as string).trim(),
+        archon_migrator: db.archon_migrator as string,
+        archon_app: db.archon_app as string,
+        archon_search_mcp_ro: db.archon_search_mcp_ro as string,
+        archon_memory_mcp: db.archon_memory_mcp as string,
       },
       ...(typeof obj.embeddingFallbackApiKey === 'string' &&
-      obj.embeddingFallbackApiKey.trim().length > 0
-        ? { embeddingFallbackApiKey: obj.embeddingFallbackApiKey.trim() }
+      obj.embeddingFallbackApiKey.length > 0
+        ? { embeddingFallbackApiKey: obj.embeddingFallbackApiKey }
         : {}),
     };
   }
@@ -389,16 +477,21 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
       parsed === null ||
       Array.isArray(parsed) ||
       typeof (parsed as { adminDbPassword?: unknown }).adminDbPassword !== 'string' ||
-      (parsed as { adminDbPassword: string }).adminDbPassword.trim().length === 0
+      (parsed as { adminDbPassword: string }).adminDbPassword.length === 0
     ) {
       throw new KeyProviderError('Admin keyfile must contain a non-empty "adminDbPassword".');
     }
-    return (parsed as { adminDbPassword: string }).adminDbPassword.trim();
+    return (parsed as { adminDbPassword: string }).adminDbPassword;
   }
 
   public async getMasterKey(): Promise<Buffer> {
     if (this.credentialsDirectory) {
-      const hex = readCredentialFileStrict(this.credentialsDirectory, 'master_key', true)!;
+      const hex = readCredentialFileStrict(
+        this.credentialsDirectory,
+        'master_key',
+        true,
+        this.allowAdminBootstrap,
+      )!;
       return parseMasterKeyHex(hex);
     }
     const kf = this.readRuntimeKeyfileStrict();
@@ -414,6 +507,7 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
             this.credentialsDirectory,
             'db_archon_migrator_password',
             true,
+            this.allowAdminBootstrap,
           )!,
         },
         archon_app: {
@@ -422,6 +516,7 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
             this.credentialsDirectory,
             'db_archon_app_password',
             true,
+            this.allowAdminBootstrap,
           )!,
         },
         archon_search_mcp_ro: {
@@ -430,6 +525,7 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
             this.credentialsDirectory,
             'db_archon_search_mcp_ro_password',
             true,
+            this.allowAdminBootstrap,
           )!,
         },
         archon_memory_mcp: {
@@ -438,6 +534,7 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
             this.credentialsDirectory,
             'db_archon_memory_mcp_password',
             true,
+            this.allowAdminBootstrap,
           )!,
         },
       };
@@ -469,6 +566,7 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
         this.credentialsDirectory,
         'db_archon_admin_password',
         true,
+        true,
       )!;
       return { username: 'archon_admin', password };
     }
@@ -484,6 +582,7 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
         this.credentialsDirectory,
         'embedding_fallback_api_key',
         required,
+        this.allowAdminBootstrap,
       );
     }
     const kf = this.readRuntimeKeyfileStrict();

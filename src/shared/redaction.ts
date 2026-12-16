@@ -21,7 +21,13 @@ const REDACTED_MARKER = '[REDACTED]';
 interface PatternRule {
   readonly category: string;
   readonly createRegex: () => RegExp;
-  readonly captureGroup?: number;
+  /**
+   * When present, group 1 MUST capture the leading prefix immediately before the
+   * secret value, and one of `valueGroups` captures the secret value itself so
+   * exact span offsets are computed without ambiguity (even when value == key).
+   */
+  readonly prefixGroup?: number;
+  readonly valueGroups?: readonly number[];
 }
 
 const REDACTION_RULES: readonly PatternRule[] = [
@@ -33,8 +39,9 @@ const REDACTION_RULES: readonly PatternRule[] = [
   {
     category: 'url_userinfo_credentials',
     createRegex: () =>
-      /\b(?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/([^\s/@]{1,256})@/gi,
-    captureGroup: 1,
+      /(\b(?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/)([^\s/@]{1,256})@/gi,
+    prefixGroup: 1,
+    valueGroups: [2],
   },
   {
     category: 'github_token',
@@ -61,20 +68,23 @@ const REDACTION_RULES: readonly PatternRule[] = [
   {
     category: 'json_secret_field',
     createRegex: () =>
-      /"(?:authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret)"\s*:\s*"((?:\\.|[^"\\]){1,2048})"/gi,
-    captureGroup: 1,
+      /("(?:[A-Za-z0-9]+[_-])*(?:authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|capability[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret)"\s*:\s*")((?:\\.|[^"\\])+)"/gi,
+    prefixGroup: 1,
+    valueGroups: [2],
   },
   {
     category: 'authorization_header',
     createRegex: () =>
-      /\bAuthorization\s*:\s*(?:Bearer|Basic|Token)\s+([^\s'"`,;]{6,512})/gi,
-    captureGroup: 1,
+      /(\bAuthorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s'"`,;]+)/gi,
+    prefixGroup: 1,
+    valueGroups: [2],
   },
   {
     category: 'generic_secret_kv',
     createRegex: () =>
-      /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret|x-api-key)\s*[:=]\s*['"]?([^\s'"`,;}{[\]]{6,512})/gi,
-    captureGroup: 1,
+      /(\b(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|capability[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret|x-api-key)\s*[:=]\s*)(?:"((?:\\.|[^"\\])+)"|'((?:\\.|[^'\\])+)'|([^\s'"`,;}{[\]]+))/gi,
+    prefixGroup: 1,
+    valueGroups: [2, 3, 4],
   },
 ];
 
@@ -95,19 +105,29 @@ export function redactSensitive(input: string): RedactionResult {
     while ((match = regex.exec(input)) !== null) {
       let start = match.index;
       let end = match.index + match[0].length;
-      if (rule.captureGroup !== undefined) {
-        const groupText = match[rule.captureGroup];
-        if (groupText === undefined || groupText.length === 0) {
+      if (rule.valueGroups !== undefined) {
+        let groupText: string | undefined;
+        let matchedGroupIndex = -1;
+        for (const groupIdx of rule.valueGroups) {
+          const candidate = match[groupIdx];
+          if (candidate !== undefined && candidate.length > 0) {
+            groupText = candidate;
+            matchedGroupIndex = groupIdx;
+            break;
+          }
+        }
+        if (groupText === undefined || groupText === REDACTED_MARKER) {
           continue;
         }
-        if (groupText === REDACTED_MARKER) {
-          continue;
-        }
-        const offsetInMatch = match[0].lastIndexOf(groupText);
-        if (offsetInMatch < 0) {
-          continue;
-        }
-        start = match.index + offsetInMatch;
+        const prefixLen =
+          rule.prefixGroup !== undefined ? (match[rule.prefixGroup]?.length ?? 0) : 0;
+        // For quoted capture groups (e.g. generic_secret_kv groups 2 & 3), skip the opening quote char
+        const quoteOffset =
+          rule.category === 'generic_secret_kv' &&
+          (matchedGroupIndex === 2 || matchedGroupIndex === 3)
+            ? 1
+            : 0;
+        start = match.index + prefixLen + quoteOffset;
         end = start + groupText.length;
       } else if (match[0] === REDACTED_MARKER) {
         continue;

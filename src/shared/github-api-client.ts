@@ -4,7 +4,25 @@ import {
   RepoAccessDeniedError,
   UnauthorizedError,
   ValidationError,
+  type ArchonErrorOptions,
 } from './errors.js';
+
+export class GitHubRateLimitError extends ArchonError {
+  public readonly retryAfterSeconds?: number;
+  public readonly rateLimitResetEpoch?: number;
+
+  public constructor(
+    message: string,
+    options?: ArchonErrorOptions & {
+      readonly retryAfterSeconds?: number;
+      readonly rateLimitResetEpoch?: number;
+    },
+  ) {
+    super('GITHUB_RATE_LIMITED', message, 429, options);
+    this.retryAfterSeconds = options?.retryAfterSeconds;
+    this.rateLimitResetEpoch = options?.rateLimitResetEpoch;
+  }
+}
 
 export type GitHubHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
@@ -142,6 +160,9 @@ export class GitHubApiClient {
     const rateLimitResetEpoch = parseOptionalHeaderInt(
       response.headers.get('x-ratelimit-reset'),
     );
+    const rateLimitRemaining = parseOptionalHeaderInt(
+      response.headers.get('x-ratelimit-remaining'),
+    );
 
     if (response.status === 304) {
       return {
@@ -153,13 +174,26 @@ export class GitHubApiClient {
       };
     }
 
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (err: unknown) {
+      throw new ArchonError(
+        'GITHUB_API_NETWORK_ERROR',
+        `GitHub API response body read failed for ${req.method} ${apiPath}: ${err instanceof Error ? err.message : String(err)}`,
+        502,
+        { cause: err },
+      );
+    }
+
     let parsedJson: unknown;
+    let jsonParseError: unknown;
     if (text.length > 0) {
       try {
         parsedJson = JSON.parse(text);
-      } catch {
+      } catch (err: unknown) {
         parsedJson = undefined;
+        jsonParseError = err;
       }
     }
 
@@ -178,12 +212,29 @@ export class GitHubApiClient {
         path: apiPath,
         ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
         ...(rateLimitResetEpoch !== undefined ? { rateLimitResetEpoch } : {}),
+        ...(rateLimitRemaining !== undefined ? { rateLimitRemaining } : {}),
       };
 
       if (response.status === 401) {
         throw new UnauthorizedError(`GitHub API unauthorized (${apiPath}): ${apiMessage}`, {
           details,
         });
+      }
+      const isRateLimited =
+        response.status === 429 ||
+        (response.status === 403 &&
+          (retryAfterSeconds !== undefined ||
+            rateLimitRemaining === 0 ||
+            /rate\s*limit/i.test(apiMessage)));
+      if (isRateLimited) {
+        throw new GitHubRateLimitError(
+          `GitHub API rate limited (${response.status} ${apiPath}): ${apiMessage}`,
+          {
+            details,
+            ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+            ...(rateLimitResetEpoch !== undefined ? { rateLimitResetEpoch } : {}),
+          },
+        );
       }
       if (response.status === 403) {
         throw new RepoAccessDeniedError(`GitHub API forbidden (${apiPath}): ${apiMessage}`, {
@@ -205,6 +256,18 @@ export class GitHubApiClient {
         `GitHub API error ${response.status} (${apiPath}): ${apiMessage}`,
         response.status >= 500 ? 502 : response.status,
         { details },
+      );
+    }
+
+    if (text.length > 0 && jsonParseError !== undefined) {
+      throw new ArchonError(
+        'GITHUB_API_INVALID_JSON',
+        `GitHub API returned malformed JSON for ${req.method} ${apiPath} (HTTP ${response.status}).`,
+        502,
+        {
+          cause: jsonParseError,
+          details: { status: response.status, method: req.method, path: apiPath },
+        },
       );
     }
 

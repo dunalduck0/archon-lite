@@ -36,12 +36,30 @@ export interface MemoryRevisionRecord {
   readonly createdAt: string;
 }
 
+/**
+ * Explicit write-authorization context required on memory mutations so storage-core
+ * can enforce the atomic generation fence for agent/MCP writes at commit time while
+ * distinguishing direct authenticated human UI mutations.
+ */
+export type MemoryWriteAuthorization =
+  | {
+      readonly kind: 'agent_capability';
+      readonly sessionId: SessionId;
+      readonly expectedGeneration: number;
+      readonly expiresAt: string;
+    }
+  | {
+      readonly kind: 'human_ui';
+      readonly actorUserId: GithubUserId;
+    };
+
 export interface CreateMemoryInput {
   readonly githubRepoId: GithubRepoId | null;
   readonly sessionId: SessionId | null;
   readonly title: string;
   readonly content: string;
   readonly actorUserId: GithubUserId | null;
+  readonly writeAuthorization: MemoryWriteAuthorization;
 }
 
 export interface EditMemoryInput {
@@ -49,6 +67,7 @@ export interface EditMemoryInput {
   readonly title?: string;
   readonly content: string;
   readonly actorUserId: GithubUserId | null;
+  readonly writeAuthorization: MemoryWriteAuthorization;
   readonly reason?: string;
 }
 
@@ -112,7 +131,11 @@ export interface VectorQueryFilter {
 export interface PendingEmbeddingRow {
   readonly corpus: EmbeddingCorpus;
   readonly id: string;
+  /** Immutable repo ID (`null` only for genuinely unscoped memories) for live repo-access enforcement before embedding. */
+  readonly githubRepoId: GithubRepoId | null;
   readonly content: string;
+  /** Content digest at claim time; echoed back as `expectedContentHash` to prevent stale write-backs after concurrent edits. */
+  readonly contentHash: string;
   readonly embeddingActorUserId: GithubUserId | null;
   readonly embeddingProfile: string | null;
 }
@@ -159,19 +182,29 @@ export interface SearchMemoryStorePort {
     activeProfile: string,
     limit: number,
   ): Promise<readonly PendingEmbeddingRow[]>;
+  /**
+   * Writes an embedding vector only if the row's current content hash still matches
+   * `expectedContentHash`. Returns `true` if written, `false` if rejected as stale.
+   */
   storeEmbeddingVector(input: {
     readonly corpus: EmbeddingCorpus;
     readonly id: string;
     readonly embeddingProfile: string;
+    readonly expectedContentHash: string;
     readonly vector: readonly number[];
-  }): Promise<void>;
+  }): Promise<boolean>;
+  /**
+   * Transitions embedding state only if the row's current content hash still matches
+   * `expectedContentHash`. Returns `true` if applied, `false` if rejected as stale.
+   */
   markEmbeddingState(input: {
     readonly corpus: EmbeddingCorpus;
     readonly id: string;
     readonly state: EmbeddingState;
+    readonly expectedContentHash: string;
     readonly embeddingProfile?: string;
     readonly errorMessage?: string;
-  }): Promise<void>;
+  }): Promise<boolean>;
   getEmbeddingCoverageStats(activeProfile: string): Promise<EmbeddingCoverageStats>;
   appendAuditLog(entry: AuditLogEntryInput): Promise<void>;
 }

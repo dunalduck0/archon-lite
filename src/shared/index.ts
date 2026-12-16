@@ -46,6 +46,7 @@ export {
 
 export {
   GitHubApiClient,
+  GitHubRateLimitError,
   type GitHubApiClientOptions,
   type GitHubApiRequest,
   type GitHubApiResponse,
@@ -158,6 +159,7 @@ export type {
   MemoryRecord,
   MemoryRevisionRecord,
   MemoryStatus,
+  MemoryWriteAuthorization,
   PendingEmbeddingRow,
   RepoAccessScope,
   SearchMemoryStorePort,
