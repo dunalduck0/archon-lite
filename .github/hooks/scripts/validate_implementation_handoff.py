@@ -156,7 +156,7 @@ def _extract_progress_log(plan_text: str) -> str | None:
 def _has_done_entry(progress_log: str, item_id: str) -> bool:
     matches = list(
         re.finditer(
-            rf"(?m)^[ \t]*[-*+][ \t]+\d{{4}}-\d{{2}}-\d{{2}}[ \t]+"
+            rf"(?m)^[ \t]*[-*+][ \t]+`?\d{{4}}-\d{{2}}-\d{{2}}`?[ \t]+"
             rf"[`*_]*{re.escape(item_id)}\b[`*_ \t:|-]+\b(DONE|BLOCKED)\b",
             progress_log,
         )
