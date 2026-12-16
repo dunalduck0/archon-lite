@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  APPROVED_TOOLBOX_SQL_TEMPLATES,
   AllowlistDeniedError,
   ApprovalRequiredError,
   ArchonError,
@@ -1230,13 +1231,26 @@ tools:
           name: repo_id
           type: integer
           description: Repo ID
+      - name: actor
+        type: string
+        description: Optional actor filter
+      - name: repo
+        type: string
+        description: Optional repo filter
+      - name: status
+        type: string
+        description: Optional status filter
+      - name: since
+        type: string
+        description: Optional lower bound
+      - name: until
+        type: string
+        description: Optional upper bound
       - name: limit
         type: integer
         description: Row limit
     statement: |
-      SELECT session_id, title FROM v_sessions
-      WHERE github_repo_id = ANY($1::bigint[])
-      LIMIT LEAST($2::int, 100)
+      ${APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions}
   get_session_events:
     kind: postgres-sql
     source: pg_search_ro
@@ -1259,9 +1273,7 @@ tools:
         type: integer
         description: Row limit
     statement: |
-      SELECT session_id, seq, redacted_text FROM v_session_events
-      WHERE session_id = $2::uuid AND github_repo_id = ANY($1::bigint[]) AND source_repo_ids <@ $1::bigint[] AND seq > $3::bigint
-      LIMIT LEAST($4::int, 100)
+      ${APPROVED_TOOLBOX_SQL_TEMPLATES.get_session_events}
   search_sessions_lexical:
     kind: postgres-sql
     source: pg_search_ro
@@ -1277,13 +1289,26 @@ tools:
       - name: query
         type: string
         description: Search query
+      - name: actor
+        type: string
+        description: Optional actor filter
+      - name: repo
+        type: string
+        description: Optional repo filter
+      - name: status
+        type: string
+        description: Optional status filter
+      - name: since
+        type: string
+        description: Optional lower bound
+      - name: until
+        type: string
+        description: Optional upper bound
       - name: limit
         type: integer
         description: Row limit
     statement: |
-      SELECT id, session_id, content FROM v_searchable_messages
-      WHERE github_repo_id = ANY($1::bigint[]) AND source_repo_ids <@ $1::bigint[] AND content ILIKE '%' || $2::text || '%'
-      LIMIT LEAST($3::int, 100)
+      ${APPROVED_TOOLBOX_SQL_TEMPLATES.search_sessions_lexical}
   search_memory_lexical:
     kind: postgres-sql
     source: pg_search_ro
@@ -1299,13 +1324,20 @@ tools:
       - name: query
         type: string
         description: Search query
+      - name: repo
+        type: string
+        description: Optional repo filter
+      - name: since
+        type: string
+        description: Optional lower bound
+      - name: until
+        type: string
+        description: Optional upper bound
       - name: limit
         type: integer
         description: Row limit
     statement: |
-      SELECT memory_id, title, content FROM v_memories
-      WHERE cardinality($1::bigint[]) > 0 AND (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[])) AND content ILIKE '%' || $2::text || '%'
-      LIMIT LEAST($3::int, 100)
+      ${APPROVED_TOOLBOX_SQL_TEMPLATES.search_memory_lexical}
   query_readonly_views:
     kind: postgres-execute-sql
     source: pg_search_ro
@@ -1520,62 +1552,54 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
     expect(() => projectToolboxToolsYaml(envInDescription, 'toolbox_ro')).toThrow(ValidationError);
 
     const crossRoleEnvInStatement = VALID_TOOLS_YAML.replace(
-      'SELECT session_id, title FROM v_sessions',
+      APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions,
       "SELECT '${TOOLBOX_PG_MEMORY_RW_PASSWORD}' AS leak, session_id FROM v_sessions",
     );
+    expect(crossRoleEnvInStatement).not.toBe(VALID_TOOLS_YAML);
     expect(validateToolboxToolsYaml(crossRoleEnvInStatement).valid).toBe(false);
     expect(() => projectToolboxToolsYaml(crossRoleEnvInStatement, 'toolbox_ro')).toThrow(
       ValidationError,
     );
 
-    // 11. Ignored/bypassed allowed_repo_ids, dollar-quoting, E'' escapes, comma/self joins, double-quoted identifiers, BETWEEN,
-    // unlisted/schema-qualified SQL functions (query_to_xml, etc.), unbounded/NULL LIMIT expressions, and missing source_repo_ids containment on pg_search_ro
+    // 11. Exact approved canonical template enforcement rejects every SQL bypass payload (query_to_xml, LIMIT NULLIF/NULL/0/101/ALL,
+    // CASE ... END, BETWEEN, array brackets, quoted identifiers, dollar-quoting, E'' escapes, comma/self joins, single-token drift, and missing source_repo_ids)
     for (const badSelect of [
-      'SELECT session_id, title FROM v_sessions WHERE ($1::bigint[] IS NOT NULL OR TRUE) LIMIT LEAST($2::int, 100)',
-      "SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT LEAST($2::int, 100)",
-      "SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = E'\\'' OR TRUE OR title = '' LIMIT LEAST($2::int, 100)",
-      'SELECT m.content FROM v_sessions v, v_memories m WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
-      'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
-      'SELECT s.session_id FROM v_sessions v, sessions s WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
-      'SELECT title, $1::bigint[] AS "FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT " FROM v_sessions LIMIT LEAST($2::int, 100)',
-      'SELECT session_id, title FROM v_sessions WHERE FALSE BETWEEN FALSE AND (github_repo_id = ANY($1::bigint[])) LIMIT LEAST($2::int, 100)',
-      'SELECT session_id, title FROM v_sessions WHERE CASE WHEN FALSE AND github_repo_id = ANY($1::bigint[]) THEN FALSE ELSE TRUE END LIMIT LEAST($2::int, 100)',
-      'SELECT session_id, title FROM v_sessions WHERE (ARRAY[FALSE AND github_repo_id = ANY($1::bigint[])])[1] IS NOT TRUE LIMIT LEAST($2::int, 100)',
-      'SELECT session_id, title FROM v_sessions WHERE ($1::bigint[])[1] IS NOT NULL AND github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
-      "SELECT query_to_xml('SELECT * FROM v_sessions', true, true, '')::text AS title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)",
-      'SELECT public.lower(title) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
-      'SELECT array_agg(title) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
-      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT NULLIF($2::int, $2::int)',
+      'SELECT session_id, title FROM v_sessions WHERE ($1::bigint[] IS NOT NULL OR TRUE) LIMIT LEAST($7::int, 100)',
+      "SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT LEAST($7::int, 100)",
+      "SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = E'\\'' OR TRUE OR title = '' LIMIT LEAST($7::int, 100)",
+      'SELECT m.content FROM v_sessions v, v_memories m WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
+      'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
+      'SELECT s.session_id FROM v_sessions v, sessions s WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
+      'SELECT title, $1::bigint[] AS "FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT " FROM v_sessions LIMIT LEAST($7::int, 100)',
+      'SELECT session_id, title FROM v_sessions WHERE FALSE BETWEEN FALSE AND (github_repo_id = ANY($1::bigint[])) LIMIT LEAST($7::int, 100)',
+      'SELECT session_id, title FROM v_sessions WHERE CASE WHEN FALSE AND github_repo_id = ANY($1::bigint[]) THEN FALSE ELSE TRUE END LIMIT LEAST($7::int, 100)',
+      'SELECT session_id, title FROM v_sessions WHERE (ARRAY[FALSE AND github_repo_id = ANY($1::bigint[])])[1] IS NOT TRUE LIMIT LEAST($7::int, 100)',
+      'SELECT session_id, title FROM v_sessions WHERE ($1::bigint[])[1] IS NOT NULL AND github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
+      "SELECT query_to_xml('SELECT * FROM v_sessions', true, true, '')::text AS title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)",
+      'SELECT public.lower(title) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
+      'SELECT array_agg(title) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
+      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT NULLIF($7::int, $7::int)',
       'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT NULL',
-      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT $2::int',
+      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT $7::int',
       'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT 0',
       'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT 101',
       'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT ALL',
-      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 101)',
+      `${APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions.replace('100)', '101)')}`,
     ]) {
       const badSqlYaml = VALID_TOOLS_YAML.replace(
-        `      SELECT session_id, title FROM v_sessions
-      WHERE github_repo_id = ANY($1::bigint[])
-      LIMIT LEAST($2::int, 100)`,
-        `      ${badSelect}`,
+        APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions,
+        badSelect,
       );
+      expect(badSqlYaml).not.toBe(VALID_TOOLS_YAML);
       expect(validateToolboxToolsYaml(badSqlYaml).valid).toBe(false);
     }
 
-    // Positive bounded outer LIMIT variants (literal 1..100, reversed LEAST, GREATEST-clamped LEAST, and allowlisted search functions) MUST pass
-    for (const goodSelect of [
-      'SELECT session_id, lower(coalesce(title, \'\')) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT 50',
-      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST(100, GREATEST($2::int, 1))',
-      'SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST(GREATEST(1, $2::integer), 25)',
-    ]) {
-      const goodSqlYaml = VALID_TOOLS_YAML.replace(
-        `      SELECT session_id, title FROM v_sessions
-      WHERE github_repo_id = ANY($1::bigint[])
-      LIMIT LEAST($2::int, 100)`,
-        `      ${goodSelect}`,
-      );
-      expect(validateToolboxToolsYaml(goodSqlYaml).valid).toBe(true);
-    }
+    // Positive whitespace/multiline formatting and single trailing semicolon normalization MUST match canonical template
+    const formattedCanonicalYaml = VALID_TOOLS_YAML.replace(
+      APPROVED_TOOLBOX_SQL_TEMPLATES.get_session_events,
+      `SELECT session_id, seq, event_type, actor_user_id, redacted_text, source_repo_ids, created_at\n      FROM v_session_events\n      WHERE github_repo_id = ANY($1::bigint[])\n        AND source_repo_ids <@ $1::bigint[]\n        AND session_id = $2::uuid\n        AND seq > COALESCE($3::bigint, 0)\n      ORDER BY seq ASC\n      LIMIT LEAST(GREATEST(COALESCE($4::int, 50), 1), 100);`,
+    );
+    expect(validateToolboxToolsYaml(formattedCanonicalYaml).valid).toBe(true);
 
     const missingSourceReposSql = VALID_TOOLS_YAML.replace(
       'AND source_repo_ids <@ $1::bigint[]',
@@ -1588,9 +1612,10 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
       'WHERE cardinality($1::bigint[]) > 0 AND (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))',
       'WHERE (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))',
     );
+    expect(bareNullableMemorySql).not.toBe(VALID_TOOLS_YAML);
     const bareNullableRes = validateToolboxToolsYaml(bareNullableMemorySql);
     expect(bareNullableRes.valid).toBe(false);
-    expect(bareNullableRes.violations.some((v) => /cardinality/i.test(v.message))).toBe(true);
+    expect(bareNullableRes.violations.some((v) => /APPROVED_TOOLBOX_SQL_TEMPLATES/i.test(v.message))).toBe(true);
 
     // 12. Rejection diagnostics and projection errors MUST NEVER echo secret sentinels in values, keys, or parameter names (S6/S4)
     const sentinel = 'INERT_SECRET_SENTINEL_99887766';

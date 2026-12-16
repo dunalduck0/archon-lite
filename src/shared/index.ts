@@ -103,8 +103,11 @@ export {
 export {
   ALLOWED_TOOLBOX_READ_TOOLS,
   ALLOWED_TOOLBOX_WRITE_TOOLS,
+  APPROVED_TOOLBOX_SQL_TEMPLATES,
+  normalizeToolboxSqlStatement,
   projectToolboxToolsYaml,
   validateToolboxToolsYaml,
+  type ToolboxFixedSqlToolName,
   type ToolboxSourceName,
   type ToolboxToolsYamlValidationResult,
   type ToolboxToolsYamlViolation,

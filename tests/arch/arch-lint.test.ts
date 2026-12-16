@@ -88,15 +88,35 @@ tools:
           name: repo_id
           type: integer
           description: Repository ID
+      - name: actor
+        type: string
+        description: Optional GitHub login or display name filter
+      - name: repo
+        type: string
+        description: Optional repository full_name filter
+      - name: status
+        type: string
+        description: Optional session status filter
+      - name: since
+        type: string
+        description: Optional lower timestamp bound
+      - name: until
+        type: string
+        description: Optional upper timestamp bound
       - name: limit
         type: integer
         description: Maximum rows to return
     statement: |
-      SELECT session_id, title, github_repo_id, repo_full_name, status, created_at
+      SELECT session_id, title, github_repo_id, repo_full_name, github_login, display_name, status, created_at, updated_at
       FROM v_sessions
       WHERE github_repo_id = ANY($1::bigint[])
-      ORDER BY created_at DESC
-      LIMIT LEAST($2::int, 100)
+        AND ($2::text IS NULL OR $2::text = '' OR lower(github_login) = lower($2::text) OR lower(display_name) = lower($2::text))
+        AND ($3::text IS NULL OR $3::text = '' OR lower(repo_full_name) = lower($3::text))
+        AND ($4::text IS NULL OR $4::text = '' OR status = $4::text)
+        AND ($5::timestamptz IS NULL OR created_at >= $5::timestamptz)
+        AND ($6::timestamptz IS NULL OR created_at <= $6::timestamptz)
+      ORDER BY updated_at DESC
+      LIMIT LEAST(GREATEST(COALESCE($7::int, 25), 1), 100)
   get_session_events:
     kind: postgres-sql
     source: pg_search_ro
@@ -119,14 +139,14 @@ tools:
         type: integer
         description: Maximum rows to return
     statement: |
-      SELECT session_id, seq, event_type, redacted_text, created_at
+      SELECT session_id, seq, event_type, actor_user_id, redacted_text, source_repo_ids, created_at
       FROM v_session_events
-      WHERE session_id = $2::uuid
-        AND github_repo_id = ANY($1::bigint[])
+      WHERE github_repo_id = ANY($1::bigint[])
         AND source_repo_ids <@ $1::bigint[]
-        AND seq > $3::bigint
+        AND session_id = $2::uuid
+        AND seq > COALESCE($3::bigint, 0)
       ORDER BY seq ASC
-      LIMIT LEAST($4::int, 100)
+      LIMIT LEAST(GREATEST(COALESCE($4::int, 50), 1), 100)
   search_sessions_lexical:
     kind: postgres-sql
     source: pg_search_ro
@@ -142,16 +162,37 @@ tools:
       - name: query
         type: string
         description: Search query text
+      - name: actor
+        type: string
+        description: Optional actor filter
+      - name: repo
+        type: string
+        description: Optional repository full_name filter
+      - name: status
+        type: string
+        description: Optional session status filter
+      - name: since
+        type: string
+        description: Optional lower timestamp bound
+      - name: until
+        type: string
+        description: Optional upper timestamp bound
       - name: limit
         type: integer
         description: Maximum rows to return
     statement: |
-      SELECT id, session_id, github_repo_id, content, created_at
+      SELECT id, session_id, github_repo_id, repo_full_name, github_login, display_name, status, content, source_repo_ids, created_at
       FROM v_searchable_messages
       WHERE github_repo_id = ANY($1::bigint[])
         AND source_repo_ids <@ $1::bigint[]
-        AND content ILIKE '%' || $2::text || '%'
-      LIMIT LEAST($3::int, 100)
+        AND ($3::text IS NULL OR $3::text = '' OR lower(github_login) = lower($3::text) OR lower(display_name) = lower($3::text))
+        AND ($4::text IS NULL OR $4::text = '' OR lower(repo_full_name) = lower($4::text))
+        AND ($5::text IS NULL OR $5::text = '' OR status = $5::text)
+        AND ($6::timestamptz IS NULL OR created_at >= $6::timestamptz)
+        AND ($7::timestamptz IS NULL OR created_at <= $7::timestamptz)
+        AND (search_tsv @@ websearch_to_tsquery('english', $2::text) OR strpos(lower(content), lower($2::text)) > 0)
+      ORDER BY ts_rank_cd(search_tsv, websearch_to_tsquery('english', $2::text)) DESC, created_at DESC
+      LIMIT LEAST(GREATEST(COALESCE($8::int, 25), 1), 100)
   search_memory_lexical:
     kind: postgres-sql
     source: pg_search_ro
@@ -167,16 +208,29 @@ tools:
       - name: query
         type: string
         description: Search query text
+      - name: repo
+        type: string
+        description: Optional repository full_name filter
+      - name: since
+        type: string
+        description: Optional lower timestamp bound
+      - name: until
+        type: string
+        description: Optional upper timestamp bound
       - name: limit
         type: integer
         description: Maximum rows to return
     statement: |
-      SELECT memory_id, github_repo_id, title, content, updated_at
+      SELECT memory_id, github_repo_id, title, content, revision, updated_at
       FROM v_memories
       WHERE cardinality($1::bigint[]) > 0
         AND (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))
-        AND content ILIKE '%' || $2::text || '%'
-      LIMIT LEAST($3::int, 100)
+        AND ($3::text IS NULL OR $3::text = '' OR lower(repo_full_name) = lower($3::text))
+        AND ($4::timestamptz IS NULL OR updated_at >= $4::timestamptz)
+        AND ($5::timestamptz IS NULL OR updated_at <= $5::timestamptz)
+        AND (search_tsv @@ websearch_to_tsquery('english', $2::text) OR strpos(lower(title), lower($2::text)) > 0 OR strpos(lower(content), lower($2::text)) > 0)
+      ORDER BY ts_rank_cd(search_tsv, websearch_to_tsquery('english', $2::text)) DESC, updated_at DESC
+      LIMIT LEAST(GREATEST(COALESCE($6::int, 25), 1), 100)
   query_readonly_views:
     kind: postgres-execute-sql
     source: pg_search_ro
@@ -1331,7 +1385,7 @@ export function wire(port: ToolboxMcpPort) { void port; }
     ).toBeGreaterThanOrEqual(2);
   });
 
-  it('rejects arbitrary write SQL on pg_memory_rw, missing/comment-bypassed/non-enforced allowed_repo_ids, and forbidden functions on pg_search_ro', () => {
+  it('rejects arbitrary write SQL on pg_memory_rw, missing/comment-bypassed/non-enforced allowed_repo_ids, and any SQL deviation from approved canonical templates on pg_search_ro', () => {
     const badWriteYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
       'SELECT * FROM public.save_candidate_memory($1::bigint, $2::bigint, $3::uuid, $4::bigint, $5::bigint, $6::text, $7::text)',
       'INSERT INTO memories (title, content) VALUES ($6, $7)',
@@ -1340,7 +1394,7 @@ export function wire(port: ToolboxMcpPort) { void port; }
       lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': badWriteYaml })),
       'A-09',
       'deploy/toolbox/tools.yaml',
-      /save_candidate_memory|pg_memory_rw/i,
+      /APPROVED_TOOLBOX_SQL_TEMPLATES\.save_memory/i,
     );
 
     // Comment-bypassed $1 on pg_search_ro
@@ -1352,7 +1406,7 @@ export function wire(port: ToolboxMcpPort) { void port; }
       lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': commentBypassYaml })),
       'A-09',
       'deploy/toolbox/tools.yaml',
-      /comment|allowed_repo_ids/i,
+      /APPROVED_TOOLBOX_SQL_TEMPLATES|comment/i,
     );
 
     // Non-enforcing OR TRUE bypass on pg_search_ro
@@ -1364,48 +1418,56 @@ export function wire(port: ToolboxMcpPort) { void port; }
       lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': orTrueBypassYaml })),
       'A-09',
       'deploy/toolbox/tools.yaml',
-      /AND|WHERE|allowed_repo_ids/i,
+      /APPROVED_TOOLBOX_SQL_TEMPLATES\.list_sessions/i,
     );
 
-    // set_config / pg_sleep / query_to_xml on pg_search_ro (positive function allowlist)
+    // set_config / pg_sleep / query_to_xml on pg_search_ro
     const forbiddenFnYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
-      'SELECT session_id, title, github_repo_id, repo_full_name, status, created_at',
+      'SELECT session_id, title, github_repo_id, repo_full_name, github_login, display_name, status, created_at, updated_at',
       "SELECT set_config('statement_timeout','0',false), session_id",
     );
     expectViolation(
       lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': forbiddenFnYaml })),
       'A-09',
       'deploy/toolbox/tools.yaml',
-      /allowlisted|function|safe view|forbidden/i,
+      /APPROVED_TOOLBOX_SQL_TEMPLATES\.list_sessions/i,
     );
 
-    // Dollar-quoting / escape-string bypasses (Q1), comma-join / self-join bypasses (Q2/S1),
-    // double-quoted identifier / BETWEEN / CASE / array-bracket bypasses, query_to_xml nested SQL, and NULL/unbounded LIMIT
-    for (const bypassSql of [
-      "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT LEAST($2::int, 100)",
-      "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = E'\\'' OR TRUE OR title = '' LIMIT LEAST($2::int, 100)",
-      'SELECT m.content FROM v_sessions v, v_memories m WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
-      'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
-      'SELECT title, $1::bigint[] AS "FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT " FROM v_sessions LIMIT LEAST($2::int, 100)',
-      'SELECT session_id FROM v_sessions WHERE FALSE BETWEEN FALSE AND (github_repo_id = ANY($1::bigint[])) LIMIT LEAST($2::int, 100)',
-      'SELECT session_id FROM v_sessions WHERE CASE WHEN FALSE AND github_repo_id = ANY($1::bigint[]) THEN FALSE ELSE TRUE END LIMIT LEAST($2::int, 100)',
-      'SELECT session_id FROM v_sessions WHERE (ARRAY[FALSE AND github_repo_id = ANY($1::bigint[])])[1] IS NOT TRUE LIMIT LEAST($2::int, 100)',
-      "SELECT query_to_xml('SELECT * FROM v_sessions', true, true, '')::text AS title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)",
-      'SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT NULLIF($2::int, $2::int)',
-    ]) {
-      const bypassYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
-        `      SELECT session_id, title, github_repo_id, repo_full_name, status, created_at
+    const listSessionsCanonicalBlock = `      SELECT session_id, title, github_repo_id, repo_full_name, github_login, display_name, status, created_at, updated_at
       FROM v_sessions
       WHERE github_repo_id = ANY($1::bigint[])
-      ORDER BY created_at DESC
-      LIMIT LEAST($2::int, 100)`,
+        AND ($2::text IS NULL OR $2::text = '' OR lower(github_login) = lower($2::text) OR lower(display_name) = lower($2::text))
+        AND ($3::text IS NULL OR $3::text = '' OR lower(repo_full_name) = lower($3::text))
+        AND ($4::text IS NULL OR $4::text = '' OR status = $4::text)
+        AND ($5::timestamptz IS NULL OR created_at >= $5::timestamptz)
+        AND ($6::timestamptz IS NULL OR created_at <= $6::timestamptz)
+      ORDER BY updated_at DESC
+      LIMIT LEAST(GREATEST(COALESCE($7::int, 25), 1), 100)`;
+
+    // Dollar-quoting / escape-string bypasses, comma-join / self-join bypasses,
+    // double-quoted identifier / BETWEEN / CASE / array-bracket bypasses, query_to_xml nested SQL, and NULL/unbounded LIMIT
+    for (const bypassSql of [
+      "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT LEAST($7::int, 100)",
+      "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = E'\\'' OR TRUE OR title = '' LIMIT LEAST($7::int, 100)",
+      'SELECT m.content FROM v_sessions v, v_memories m WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
+      'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)',
+      'SELECT title, $1::bigint[] AS "FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT " FROM v_sessions LIMIT LEAST($7::int, 100)',
+      'SELECT session_id FROM v_sessions WHERE FALSE BETWEEN FALSE AND (github_repo_id = ANY($1::bigint[])) LIMIT LEAST($7::int, 100)',
+      'SELECT session_id FROM v_sessions WHERE CASE WHEN FALSE AND github_repo_id = ANY($1::bigint[]) THEN FALSE ELSE TRUE END LIMIT LEAST($7::int, 100)',
+      'SELECT session_id FROM v_sessions WHERE (ARRAY[FALSE AND github_repo_id = ANY($1::bigint[])])[1] IS NOT TRUE LIMIT LEAST($7::int, 100)',
+      "SELECT query_to_xml('SELECT * FROM v_sessions', true, true, '')::text AS title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)",
+      'SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT NULLIF($7::int, $7::int)',
+    ]) {
+      const bypassYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+        listSessionsCanonicalBlock,
         `      ${bypassSql}`,
       );
+      expect(bypassYaml).not.toBe(VALID_TOOLBOX_TOOLS_YAML);
       expectViolation(
         lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': bypassYaml })),
         'A-09',
         'deploy/toolbox/tools.yaml',
-        /single|dollar|quoting|unquoted|CASE|BETWEEN|array|allowlisted|LIMIT|FROM|join|safe view/i,
+        /APPROVED_TOOLBOX_SQL_TEMPLATES\.list_sessions/i,
       );
     }
 
@@ -1415,11 +1477,12 @@ export function wire(port: ToolboxMcpPort) { void port; }
         AND (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))`,
       `      WHERE (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))`,
     );
+    expect(bareNullableMemoryYaml).not.toBe(VALID_TOOLBOX_TOOLS_YAML);
     expectViolation(
       lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': bareNullableMemoryYaml })),
       'A-09',
       'deploy/toolbox/tools.yaml',
-      /cardinality/i,
+      /APPROVED_TOOLBOX_SQL_TEMPLATES\.search_memory_lexical/i,
     );
   });
 
