@@ -1304,7 +1304,7 @@ tools:
         description: Row limit
     statement: |
       SELECT memory_id, title, content FROM v_memories
-      WHERE (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[])) AND content ILIKE '%' || $2::text || '%'
+      WHERE cardinality($1::bigint[]) > 0 AND (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[])) AND content ILIKE '%' || $2::text || '%'
       LIMIT LEAST($3::int, 100)
   query_readonly_views:
     kind: postgres-execute-sql
@@ -1539,6 +1539,9 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
       'SELECT s.session_id FROM v_sessions v, sessions s WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
       'SELECT title, $1::bigint[] AS "FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT " FROM v_sessions LIMIT LEAST($2::int, 100)',
       'SELECT session_id, title FROM v_sessions WHERE FALSE BETWEEN FALSE AND (github_repo_id = ANY($1::bigint[])) LIMIT LEAST($2::int, 100)',
+      'SELECT session_id, title FROM v_sessions WHERE CASE WHEN FALSE AND github_repo_id = ANY($1::bigint[]) THEN FALSE ELSE TRUE END LIMIT LEAST($2::int, 100)',
+      'SELECT session_id, title FROM v_sessions WHERE (ARRAY[FALSE AND github_repo_id = ANY($1::bigint[])])[1] IS NOT TRUE LIMIT LEAST($2::int, 100)',
+      'SELECT session_id, title FROM v_sessions WHERE ($1::bigint[])[1] IS NOT NULL AND github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
       "SELECT query_to_xml('SELECT * FROM v_sessions', true, true, '')::text AS title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)",
       'SELECT public.lower(title) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
       'SELECT array_agg(title) FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
@@ -1579,6 +1582,15 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
       '',
     );
     expect(validateToolboxToolsYaml(missingSourceReposSql).valid).toBe(false);
+
+    // Bare nullable-repo search_memory_lexical without outer nonempty-scope conjunct MUST fail closed
+    const bareNullableMemorySql = VALID_TOOLS_YAML.replace(
+      'WHERE cardinality($1::bigint[]) > 0 AND (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))',
+      'WHERE (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))',
+    );
+    const bareNullableRes = validateToolboxToolsYaml(bareNullableMemorySql);
+    expect(bareNullableRes.valid).toBe(false);
+    expect(bareNullableRes.violations.some((v) => /cardinality/i.test(v.message))).toBe(true);
 
     // 12. Rejection diagnostics and projection errors MUST NEVER echo secret sentinels in values, keys, or parameter names (S6/S4)
     const sentinel = 'INERT_SECRET_SENTINEL_99887766';

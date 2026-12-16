@@ -173,7 +173,8 @@ tools:
     statement: |
       SELECT memory_id, github_repo_id, title, content, updated_at
       FROM v_memories
-      WHERE (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))
+      WHERE cardinality($1::bigint[]) > 0
+        AND (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))
         AND content ILIKE '%' || $2::text || '%'
       LIMIT LEAST($3::int, 100)
   query_readonly_views:
@@ -1379,7 +1380,7 @@ export function wire(port: ToolboxMcpPort) { void port; }
     );
 
     // Dollar-quoting / escape-string bypasses (Q1), comma-join / self-join bypasses (Q2/S1),
-    // double-quoted identifier / BETWEEN bypasses, query_to_xml nested SQL, and NULL/unbounded LIMIT
+    // double-quoted identifier / BETWEEN / CASE / array-bracket bypasses, query_to_xml nested SQL, and NULL/unbounded LIMIT
     for (const bypassSql of [
       "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT LEAST($2::int, 100)",
       "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = E'\\'' OR TRUE OR title = '' LIMIT LEAST($2::int, 100)",
@@ -1387,6 +1388,8 @@ export function wire(port: ToolboxMcpPort) { void port; }
       'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
       'SELECT title, $1::bigint[] AS "FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT " FROM v_sessions LIMIT LEAST($2::int, 100)',
       'SELECT session_id FROM v_sessions WHERE FALSE BETWEEN FALSE AND (github_repo_id = ANY($1::bigint[])) LIMIT LEAST($2::int, 100)',
+      'SELECT session_id FROM v_sessions WHERE CASE WHEN FALSE AND github_repo_id = ANY($1::bigint[]) THEN FALSE ELSE TRUE END LIMIT LEAST($2::int, 100)',
+      'SELECT session_id FROM v_sessions WHERE (ARRAY[FALSE AND github_repo_id = ANY($1::bigint[])])[1] IS NOT TRUE LIMIT LEAST($2::int, 100)',
       "SELECT query_to_xml('SELECT * FROM v_sessions', true, true, '')::text AS title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)",
       'SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT NULLIF($2::int, $2::int)',
     ]) {
@@ -1402,9 +1405,22 @@ export function wire(port: ToolboxMcpPort) { void port; }
         lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': bypassYaml })),
         'A-09',
         'deploy/toolbox/tools.yaml',
-        /single|dollar|quoting|unquoted|BETWEEN|allowlisted|LIMIT|FROM|join|safe view/i,
+        /single|dollar|quoting|unquoted|CASE|BETWEEN|array|allowlisted|LIMIT|FROM|join|safe view/i,
       );
     }
+
+    // Bare nullable-repo search_memory_lexical without outer nonempty-scope conjunct MUST fail closed
+    const bareNullableMemoryYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+      `      WHERE cardinality($1::bigint[]) > 0
+        AND (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))`,
+      `      WHERE (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))`,
+    );
+    expectViolation(
+      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': bareNullableMemoryYaml })),
+      'A-09',
+      'deploy/toolbox/tools.yaml',
+      /cardinality/i,
+    );
   });
 
   it('rejects symlinked deploy/toolbox/tools.yaml (A-09)', () => {

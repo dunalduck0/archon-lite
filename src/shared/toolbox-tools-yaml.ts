@@ -85,6 +85,7 @@ const ALLOWED_RO_SQL_FUNCTIONS = new Set<string>([
   'least',
   'greatest',
   'coalesce',
+  'cardinality',
   'left',
   'lower',
   'upper',
@@ -115,10 +116,6 @@ const ALLOWED_RO_PAREN_KEYWORDS = new Set<string>([
   'in',
   'like',
   'ilike',
-  'case',
-  'when',
-  'then',
-  'else',
   'limit',
   'offset',
   'order',
@@ -791,20 +788,25 @@ function validateReadToolStatement(
     return;
   }
 
-  // Enforce strictly ONE SELECT query (no CTEs, subqueries, joins, LATERAL, BETWEEN, set ops, DDL/DML, or forbidden relations)
+  // Enforce strictly ONE SELECT query (no CTEs, subqueries, joins, LATERAL, BETWEEN, CASE/WHEN/THEN/ELSE/END,
+  // ARRAY constructors, non-type-cast [...] brackets, set ops, DDL/DML, or forbidden relations)
   const selectMatches = noStrings.match(/\bSELECT\b/gi) ?? [];
+  const withoutArrayTypeSuffixes = noStrings.replace(/\b[a-z_][a-z0-9_]*\[\]/gi, '');
+  const hasDisallowedBrackets =
+    withoutArrayTypeSuffixes.includes('[') || withoutArrayTypeSuffixes.includes(']');
   if (
     !/^SELECT\b/i.test(noStrings) ||
     selectMatches.length !== 1 ||
-    /\b(?:WITH|JOIN|LATERAL|VALUES|BETWEEN)\b/i.test(noStrings) ||
+    /\b(?:WITH|JOIN|LATERAL|VALUES|BETWEEN|CASE|WHEN|THEN|ELSE|END|ARRAY)\b/i.test(noStrings) ||
+    hasDisallowedBrackets ||
     FORBIDDEN_RO_SQL_KEYWORDS_REGEX.test(noStrings) ||
     FORBIDDEN_RO_RELATIONS_REGEX.test(noStrings)
   ) {
     violations.push({
       ruleId: 'A-09',
       line: statementLine,
-      message: `pg_search_ro tool "${toolName}" statement contains forbidden SQL keywords, subqueries/joins, BETWEEN, or non-view relations.`,
-      remediation: `Query ONLY safe view "${spec.viewName}" via a single flat bounded SELECT without joins, subqueries, CTEs, BETWEEN, or base/system tables.`,
+      message: `pg_search_ro tool "${toolName}" statement contains forbidden SQL keywords, CASE/array-bracket expressions, subqueries/joins, BETWEEN, or non-view relations.`,
+      remediation: `Query ONLY safe view "${spec.viewName}" via a single flat bounded SELECT without joins, subqueries, CTEs, CASE, BETWEEN, array brackets, or base/system tables.`,
     });
     return;
   }
@@ -898,23 +900,55 @@ function validateReadToolStatement(
     'i',
   );
 
-  const enforcesRepoScope = conjuncts.some((c) => {
-    const normalized = c.replace(/\s+/g, ' ');
-    return (
-      exactRepoPredicate.test(normalized) ||
-      (spec.allowNullRepoId && nullableRepoPredicate.test(normalized))
-    );
-  });
+  const enforcesStrictRepoScope = conjuncts.some((c) =>
+    exactRepoPredicate.test(c.replace(/\s+/g, ' ')),
+  );
+  const enforcesNullableRepoScope =
+    spec.allowNullRepoId &&
+    conjuncts.some((c) => nullableRepoPredicate.test(c.replace(/\s+/g, ' ')));
 
-  if (!enforcesRepoScope) {
+  if (!enforcesStrictRepoScope && !enforcesNullableRepoScope) {
     violations.push({
       ruleId: 'A-09',
       line: statementLine,
       message: `pg_search_ro tool "${toolName}" WHERE clause does not enforce a conjunctive allowed_repo_ids ($${positionalIndex}) repository-scope predicate on "${spec.viewName}".`,
       remediation: spec.allowNullRepoId
-        ? `Include top-level conjunctive predicate \`(github_repo_id IS NULL OR github_repo_id = ANY($${positionalIndex}::bigint[]))\` in "${toolName}".`
+        ? `Include top-level conjunctive predicates \`cardinality($${positionalIndex}::bigint[]) > 0\` AND \`(github_repo_id IS NULL OR github_repo_id = ANY($${positionalIndex}::bigint[]))\` in "${toolName}".`
         : `Include top-level conjunctive predicate \`github_repo_id = ANY($${positionalIndex}::bigint[])\` in "${toolName}".`,
     });
+  } else if (enforcesNullableRepoScope && !enforcesStrictRepoScope) {
+    // When nullable global rows (`github_repo_id IS NULL`) are permitted, require an explicit
+    // outer nonempty-scope conjunct so empty `allowed_repo_ids` fails closed and returns zero rows.
+    const nonemptyScopePredicates: readonly RegExp[] = [
+      new RegExp(
+        `^cardinality\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)\\s*>\\s*0$`,
+        'i',
+      ),
+      new RegExp(
+        `^0\\s*<\\s*cardinality\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)$`,
+        'i',
+      ),
+      new RegExp(
+        `^cardinality\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)\\s*>=\\s*1$`,
+        'i',
+      ),
+      new RegExp(
+        `^coalesce\\s*\\(\\s*cardinality\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)\\s*,\\s*0\\s*\\)\\s*>\\s*0$`,
+        'i',
+      ),
+    ];
+    const enforcesNonemptyScope = conjuncts.some((c) => {
+      const normalized = c.replace(/\s+/g, ' ');
+      return nonemptyScopePredicates.some((re) => re.test(normalized));
+    });
+    if (!enforcesNonemptyScope) {
+      violations.push({
+        ruleId: 'A-09',
+        line: statementLine,
+        message: `pg_search_ro tool "${toolName}" allows github_repo_id IS NULL without an outer nonempty-scope conjunct (e.g., \`cardinality($${positionalIndex}::bigint[]) > 0\`), which would leak global rows when allowed_repo_ids is empty.`,
+        remediation: `Add a top-level conjunctive \`cardinality($${positionalIndex}::bigint[]) > 0\` predicate alongside \`(github_repo_id IS NULL OR github_repo_id = ANY($${positionalIndex}::bigint[]))\` in "${toolName}".`,
+      });
+    }
   }
 
   if (spec.requireSourceRepoSubset) {
