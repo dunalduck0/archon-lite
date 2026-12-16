@@ -37,7 +37,7 @@ export interface SecretKeyProvider {
   getMasterKey(): Promise<Buffer>;
   getRuntimeDbCredentials(): Promise<RuntimeDbCredentials>;
   getAdminBootstrapCredential(): Promise<DbRoleCredential>;
-  getEmbeddingFallbackApiKey(): Promise<string | undefined>;
+  getEmbeddingFallbackApiKey(options?: { readonly required?: boolean }): Promise<string | undefined>;
   exportEscrow(passphrase: string): Promise<KeyEscrowBundle>;
   importEscrow(bundle: KeyEscrowBundle, passphrase: string): Promise<Buffer>;
 }
@@ -46,6 +46,12 @@ export interface LinuxSecretKeyProviderOptions {
   readonly credentialsDirectory?: string;
   readonly keyfilePath?: string;
   /**
+   * Separate 0600 maintenance-only keyfile for `archon_admin` when not using
+   * systemd `LoadCredential` in offline/maintenance CLI invocations.
+   * Must NEVER be combined into the runtime `keyfilePath`.
+   */
+  readonly adminKeyfilePath?: string;
+  /**
    * Must remain false in runtime daemon mode (`archon-lite.service`).
    * Only offline/maintenance CLI invocations (`migrate --bootstrap`, `backup`, `restore`)
    * and `archon-lite-backup.service` may set this to true.
@@ -53,7 +59,7 @@ export interface LinuxSecretKeyProviderOptions {
   readonly allowAdminBootstrap?: boolean;
 }
 
-interface KeyfileSchema {
+interface RuntimeKeyfileSchema {
   readonly masterKeyHex: string;
   readonly runtimeDb: {
     readonly archon_migrator: string;
@@ -61,7 +67,6 @@ interface KeyfileSchema {
     readonly archon_search_mcp_ro: string;
     readonly archon_memory_mcp: string;
   };
-  readonly adminDbPassword?: string;
   readonly embeddingFallbackApiKey?: string;
 }
 
@@ -232,6 +237,21 @@ export async function importKeyEscrow(
     throw new KeyProviderError('Invalid scrypt parameters in key escrow bundle.');
   }
 
+  if (
+    typeof bundle.saltBase64 !== 'string' ||
+    typeof bundle.ivBase64 !== 'string' ||
+    typeof bundle.authTagBase64 !== 'string' ||
+    typeof bundle.ciphertextBase64 !== 'string' ||
+    bundle.saltBase64.length === 0 ||
+    bundle.ivBase64.length === 0 ||
+    bundle.authTagBase64.length === 0 ||
+    bundle.ciphertextBase64.length === 0
+  ) {
+    throw new KeyProviderError(
+      'Malformed key escrow bundle: base64 cryptographic fields must be non-empty strings.',
+    );
+  }
+
   const salt = Buffer.from(bundle.saltBase64, 'base64');
   const iv = Buffer.from(bundle.ivBase64, 'base64');
   const authTag = Buffer.from(bundle.authTagBase64, 'base64');
@@ -266,6 +286,7 @@ export async function importKeyEscrow(
 export class LinuxSecretKeyProvider implements SecretKeyProvider {
   private readonly credentialsDirectory?: string;
   private readonly keyfilePath?: string;
+  private readonly adminKeyfilePath?: string;
   private readonly allowAdminBootstrap: boolean;
 
   public constructor(options: LinuxSecretKeyProviderOptions) {
@@ -276,10 +297,16 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
     }
     this.credentialsDirectory = options.credentialsDirectory;
     this.keyfilePath = options.keyfilePath;
+    this.adminKeyfilePath = options.adminKeyfilePath;
     this.allowAdminBootstrap = options.allowAdminBootstrap === true;
+    if (!this.allowAdminBootstrap && this.adminKeyfilePath) {
+      throw new KeyProviderError(
+        'adminKeyfilePath must not be configured in runtime daemon mode.',
+      );
+    }
   }
 
-  private readKeyfileStrict(): KeyfileSchema {
+  private readRuntimeKeyfileStrict(): RuntimeKeyfileSchema {
     if (!this.keyfilePath) {
       throw new KeyProviderError('No keyfilePath configured.');
     }
@@ -296,6 +323,11 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
       throw new KeyProviderError('Keyfile must be a JSON object.');
     }
     const obj = parsed as Record<string, unknown>;
+    if ('adminDbPassword' in obj || 'archon_admin' in obj) {
+      throw new KeyProviderError(
+        'Runtime keyfile must not contain maintenance-only archon_admin credentials (A-05); keep archon_admin in a separate maintenance-only credential source.',
+      );
+    }
     if (typeof obj.masterKeyHex !== 'string') {
       throw new KeyProviderError('Keyfile is missing masterKeyHex.');
     }
@@ -303,6 +335,11 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
       throw new KeyProviderError('Keyfile is missing runtimeDb credentials.');
     }
     const db = obj.runtimeDb as Record<string, unknown>;
+    if ('archon_admin' in db) {
+      throw new KeyProviderError(
+        'Runtime keyfile runtimeDb section must not contain maintenance-only archon_admin credentials (A-05).',
+      );
+    }
     for (const role of [
       'archon_migrator',
       'archon_app',
@@ -321,9 +358,6 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
         archon_search_mcp_ro: (db.archon_search_mcp_ro as string).trim(),
         archon_memory_mcp: (db.archon_memory_mcp as string).trim(),
       },
-      ...(typeof obj.adminDbPassword === 'string' && obj.adminDbPassword.trim().length > 0
-        ? { adminDbPassword: obj.adminDbPassword.trim() }
-        : {}),
       ...(typeof obj.embeddingFallbackApiKey === 'string' &&
       obj.embeddingFallbackApiKey.trim().length > 0
         ? { embeddingFallbackApiKey: obj.embeddingFallbackApiKey.trim() }
@@ -331,12 +365,43 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
     };
   }
 
+  private readAdminKeyfileStrict(): string {
+    if (!this.adminKeyfilePath) {
+      throw new KeyProviderError(
+        'Maintenance adminKeyfilePath is required when loading archon_admin without systemd CREDENTIALS_DIRECTORY.',
+      );
+    }
+    assertStrictModeAndOwner(
+      path.dirname(this.adminKeyfilePath),
+      'dir',
+      'Admin keyfile parent directory',
+    );
+    assertStrictModeAndOwner(this.adminKeyfilePath, 'file', 'Admin keyfile');
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(this.adminKeyfilePath, 'utf8'));
+    } catch (err: unknown) {
+      throw new KeyProviderError('Admin keyfile contains malformed JSON.', { cause: err });
+    }
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed) ||
+      typeof (parsed as { adminDbPassword?: unknown }).adminDbPassword !== 'string' ||
+      (parsed as { adminDbPassword: string }).adminDbPassword.trim().length === 0
+    ) {
+      throw new KeyProviderError('Admin keyfile must contain a non-empty "adminDbPassword".');
+    }
+    return (parsed as { adminDbPassword: string }).adminDbPassword.trim();
+  }
+
   public async getMasterKey(): Promise<Buffer> {
     if (this.credentialsDirectory) {
       const hex = readCredentialFileStrict(this.credentialsDirectory, 'master_key', true)!;
       return parseMasterKeyHex(hex);
     }
-    const kf = this.readKeyfileStrict();
+    const kf = this.readRuntimeKeyfileStrict();
     return parseMasterKeyHex(kf.masterKeyHex);
   }
 
@@ -378,7 +443,7 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
       };
     }
 
-    const kf = this.readKeyfileStrict();
+    const kf = this.readRuntimeKeyfileStrict();
     return {
       archon_migrator: { username: 'archon_migrator', password: kf.runtimeDb.archon_migrator },
       archon_app: { username: 'archon_app', password: kf.runtimeDb.archon_app },
@@ -407,22 +472,26 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
       )!;
       return { username: 'archon_admin', password };
     }
-    const kf = this.readKeyfileStrict();
-    if (!kf.adminDbPassword) {
-      throw new KeyProviderError('adminDbPassword is not present in keyfile.');
-    }
-    return { username: 'archon_admin', password: kf.adminDbPassword };
+    return { username: 'archon_admin', password: this.readAdminKeyfileStrict() };
   }
 
-  public async getEmbeddingFallbackApiKey(): Promise<string | undefined> {
+  public async getEmbeddingFallbackApiKey(options?: {
+    readonly required?: boolean;
+  }): Promise<string | undefined> {
+    const required = options?.required === true;
     if (this.credentialsDirectory) {
       return readCredentialFileStrict(
         this.credentialsDirectory,
         'embedding_fallback_api_key',
-        false,
+        required,
       );
     }
-    const kf = this.readKeyfileStrict();
+    const kf = this.readRuntimeKeyfileStrict();
+    if (!kf.embeddingFallbackApiKey && required) {
+      throw new KeyProviderError(
+        'Required embedding_fallback_api_key is missing while fallback embedding override is configured.',
+      );
+    }
     return kf.embeddingFallbackApiKey;
   }
 

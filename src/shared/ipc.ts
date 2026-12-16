@@ -33,6 +33,7 @@ export interface IpcResponse<T = unknown> {
 
 export interface IpcClientOptions {
   readonly socketPath: string;
+  readonly runtimeDirectory?: string;
   readonly timeoutMs?: number;
 }
 
@@ -47,6 +48,18 @@ export interface IpcClient {
 }
 
 const IPC_OP_REGEX = /^[a-z][a-z0-9_]{1,63}$/;
+const IPC_SOCKET_BASENAME_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export function resolveIpcSocketPath(
+  runtimeDirectory: string,
+  socketFileName = 'ipc.sock',
+): string {
+  assertSecureRuntimeDir(runtimeDirectory);
+  if (!IPC_SOCKET_BASENAME_REGEX.test(socketFileName)) {
+    throw new SandboxPolicyError(`Invalid IPC socket file name "${socketFileName}".`);
+  }
+  return path.join(fs.realpathSync(runtimeDirectory), socketFileName);
+}
 
 export function assertSecureRuntimeDir(dirPath: string): void {
   if (!dirPath.startsWith('/') || dirPath.includes('\0')) {
@@ -80,11 +93,26 @@ export function assertSecureRuntimeDir(dirPath: string): void {
   }
 }
 
-export function assertSecureIpcSocketPath(socketPath: string): void {
+export function assertSecureIpcSocketPath(
+  socketPath: string,
+  expectedRuntimeDirectory?: string,
+): void {
   if (!socketPath.startsWith('/') || socketPath.includes('\0')) {
     throw new SandboxPolicyError(`IPC socket path must be absolute: "${socketPath}".`);
   }
-  assertSecureRuntimeDir(path.dirname(socketPath));
+  const parentDir = path.dirname(socketPath);
+  assertSecureRuntimeDir(parentDir);
+
+  if (expectedRuntimeDirectory !== undefined) {
+    assertSecureRuntimeDir(expectedRuntimeDirectory);
+    const canonicalRuntime = fs.realpathSync(expectedRuntimeDirectory);
+    const canonicalParent = fs.realpathSync(parentDir);
+    if (canonicalParent !== canonicalRuntime) {
+      throw new SandboxPolicyError(
+        `IPC socket "${socketPath}" escapes configured runtime directory "${expectedRuntimeDirectory}".`,
+      );
+    }
+  }
 
   let stat: fs.Stats;
   try {
@@ -111,32 +139,17 @@ export function assertSecureIpcSocketPath(socketPath: string): void {
   }
 }
 
-function validateIpcObject(parsed: unknown): IpcRequest | IpcResponse {
+function validateIpcRequestObject(parsed: unknown): IpcRequest {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new ValidationError('IPC frame must decode to a JSON object.');
+    throw new ValidationError('IPC request frame must decode to a JSON object.');
   }
   const obj = parsed as Record<string, unknown>;
-  if (typeof obj.id !== 'string' || obj.id.trim().length === 0) {
-    throw new ValidationError('IPC frame requires a non-empty string "id".');
-  }
-
   if ('ok' in obj) {
-    if (typeof obj.ok !== 'boolean') {
-      throw new ValidationError('IPC response "ok" must be a boolean.');
-    }
-    if (!obj.ok) {
-      if (
-        typeof obj.error !== 'object' ||
-        obj.error === null ||
-        typeof (obj.error as { code?: unknown }).code !== 'string' ||
-        typeof (obj.error as { message?: unknown }).message !== 'string'
-      ) {
-        throw new ValidationError('IPC error response requires { code, message }.');
-      }
-    }
-    return obj as unknown as IpcResponse;
+    throw new ValidationError('IPC request frame must not contain response field "ok".');
   }
-
+  if (typeof obj.id !== 'string' || obj.id.trim().length === 0) {
+    throw new ValidationError('IPC request frame requires a non-empty string "id".');
+  }
   if (typeof obj.op !== 'string' || !IPC_OP_REGEX.test(obj.op)) {
     throw new ValidationError('IPC request requires a valid snake_case "op".');
   }
@@ -159,6 +172,46 @@ function validateIpcObject(parsed: unknown): IpcRequest | IpcResponse {
   };
 }
 
+function validateIpcResponseObject<T = unknown>(parsed: unknown): IpcResponse<T> {
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new ValidationError('IPC response frame must decode to a JSON object.');
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || obj.id.trim().length === 0) {
+    throw new ValidationError('IPC response frame requires a non-empty string "id".');
+  }
+  if (typeof obj.ok !== 'boolean') {
+    throw new ValidationError('IPC response "ok" must be a boolean.');
+  }
+  if (!obj.ok) {
+    if (
+      typeof obj.error !== 'object' ||
+      obj.error === null ||
+      typeof (obj.error as { code?: unknown }).code !== 'string' ||
+      typeof (obj.error as { message?: unknown }).message !== 'string'
+    ) {
+      throw new ValidationError('IPC error response requires { code, message }.');
+    }
+  }
+  return obj as unknown as IpcResponse<T>;
+}
+
+function validateIpcObject(
+  parsed: unknown,
+  expectedKind?: 'request' | 'response',
+): IpcRequest | IpcResponse {
+  if (expectedKind === 'request') {
+    return validateIpcRequestObject(parsed);
+  }
+  if (expectedKind === 'response') {
+    return validateIpcResponseObject(parsed);
+  }
+  if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) && 'ok' in parsed) {
+    return validateIpcResponseObject(parsed);
+  }
+  return validateIpcRequestObject(parsed);
+}
+
 export function encodeIpcFrame(message: IpcRequest | IpcResponse): Buffer {
   validateIpcObject(message);
   const encoded = Buffer.from(`${JSON.stringify(message)}\n`, 'utf8');
@@ -170,7 +223,7 @@ export function encodeIpcFrame(message: IpcRequest | IpcResponse): Buffer {
   return encoded;
 }
 
-export function decodeIpcFrame<T extends IpcRequest | IpcResponse>(raw: Buffer | string): T {
+function parseRawIpcJson(raw: Buffer | string): unknown {
   const buf = typeof raw === 'string' ? Buffer.from(raw, 'utf8') : raw;
   if (buf.byteLength === 0 || buf.byteLength > MAX_IPC_FRAME_BYTES) {
     throw new ValidationError(
@@ -178,13 +231,26 @@ export function decodeIpcFrame<T extends IpcRequest | IpcResponse>(raw: Buffer |
     );
   }
   const text = buf.toString('utf8').trim();
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    return JSON.parse(text);
   } catch (err: unknown) {
     throw new ValidationError('Malformed JSON in IPC frame.', { cause: err });
   }
-  return validateIpcObject(parsed) as T;
+}
+
+export function decodeIpcRequest(raw: Buffer | string): IpcRequest {
+  return validateIpcRequestObject(parseRawIpcJson(raw));
+}
+
+export function decodeIpcResponse<T = unknown>(raw: Buffer | string): IpcResponse<T> {
+  return validateIpcResponseObject<T>(parseRawIpcJson(raw));
+}
+
+export function decodeIpcFrame<T extends IpcRequest | IpcResponse>(
+  raw: Buffer | string,
+  expectedKind?: 'request' | 'response',
+): T {
+  return validateIpcObject(parseRawIpcJson(raw), expectedKind) as T;
 }
 
 function mapIpcRemoteError(err: IpcErrorPayload): ArchonError {
@@ -207,7 +273,7 @@ export function createIpcClient(options: IpcClientOptions): IpcClient {
 
   return {
     async call<T = unknown>(input: IpcCallInput): Promise<T> {
-      assertSecureIpcSocketPath(options.socketPath);
+      assertSecureIpcSocketPath(options.socketPath, options.runtimeDirectory);
 
       const req: IpcRequest = {
         id: crypto.randomUUID(),
@@ -267,7 +333,7 @@ export function createIpcClient(options: IpcClientOptions): IpcClient {
           if (nlIdx !== -1) {
             socket.end();
             try {
-              const resp = decodeIpcFrame<IpcResponse<T>>(combined.subarray(0, nlIdx + 1));
+              const resp = decodeIpcResponse<T>(combined.subarray(0, nlIdx + 1));
               if (resp.id !== req.id) {
                 finish(() =>
                   reject(

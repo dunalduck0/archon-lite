@@ -29,8 +29,14 @@ export interface Spike1Result {
 export async function runSpike1Live(options: {
   readonly githubToken: string;
   readonly githubUserId: string;
+  readonly cliPath: string;
   readonly model?: string;
 }): Promise<Spike1Result> {
+  if (!path.isAbsolute(options.cliPath) || !fs.existsSync(options.cliPath)) {
+    throw new Error(
+      `Spike 1 requires an explicit existing absolute Copilot CLI executable path via SPIKE_COPILOT_CLI_PATH (got "${options.cliPath}").`,
+    );
+  }
   const copilotHomeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'archon-spike1-'));
   const userCopilotHome = path.join(copilotHomeRoot, options.githubUserId);
   fs.mkdirSync(userCopilotHome, { recursive: true, mode: 0o700 });
@@ -47,6 +53,7 @@ export async function runSpike1Live(options: {
     baseDirectory: userCopilotHome,
     gitHubToken: options.githubToken,
     connection: RuntimeConnection.forStdio({
+      path: options.cliPath,
       env: scrubbedEnv,
     }),
   });
@@ -113,23 +120,27 @@ export async function runSpike1Live(options: {
 async function main(): Promise<void> {
   if (!process.argv.includes('--live')) {
     console.log(
-      'Spike 1 is a human-executed --live probe. Re-run with `--live` and SPIKE_GITHUB_TOKEN / SPIKE_GITHUB_USER_ID set.',
+      'Spike 1 is a human-executed --live probe. Re-run with `--live` and SPIKE_GITHUB_TOKEN, SPIKE_GITHUB_USER_ID, and SPIKE_COPILOT_CLI_PATH set.',
     );
     return;
   }
 
   const token = process.env.SPIKE_GITHUB_TOKEN?.trim() ?? '';
   const userId = process.env.SPIKE_GITHUB_USER_ID?.trim() ?? '';
+  const cliPath = process.env.SPIKE_COPILOT_CLI_PATH?.trim() ?? '';
   const model = process.env.SPIKE_MODEL?.trim() || undefined;
 
-  if (!token || !/^[1-9]\d*$/.test(userId)) {
-    console.error('Missing required SPIKE_GITHUB_TOKEN or numeric SPIKE_GITHUB_USER_ID.');
+  if (!token || !/^[1-9]\d*$/.test(userId) || !cliPath) {
+    console.error(
+      'Missing required SPIKE_GITHUB_TOKEN, numeric SPIKE_GITHUB_USER_ID, or SPIKE_COPILOT_CLI_PATH.',
+    );
     process.exit(1);
   }
 
   const result = await runSpike1Live({
     githubToken: token,
     githubUserId: userId,
+    cliPath,
     ...(model !== undefined ? { model } : {}),
   });
   console.log(JSON.stringify(result, null, 2));

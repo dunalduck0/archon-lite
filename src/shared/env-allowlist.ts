@@ -45,10 +45,21 @@ function isForbiddenChildEnvKey(key: string): boolean {
   return FORBIDDEN_CHILD_ENV_PATTERNS.some((pattern) => pattern.test(key));
 }
 
+const ALLOWED_EXTRA_CHILD_ENV_KEYS = new Set<string>([
+  'ARCHON_IPC_SOCKET',
+  'ARCHON_MCP_SERVER',
+  'ARCHON_SESSION_ID',
+  'ARCHON_GENERATION',
+  'ARCHON_CAPABILITY_TOKEN',
+  'COPILOT_HOME',
+  'COPILOT_CLI_PATH',
+]);
+
 /**
  * Builds a minimal child-process environment allowlist for MCP servers and SDK CLI
  * stdio children, explicitly stripping CREDENTIALS_DIRECTORY, DOCKER_HOST, DB creds,
- * and master encryption keys.
+ * and master encryption keys. Both inherited keys and explicit child-specific extraEnv
+ * keys are strictly allowlisted (never denylist-based).
  */
 export function buildMinimalChildEnv(
   sourceEnv: Readonly<Record<string, string | undefined>>,
@@ -64,9 +75,9 @@ export function buildMinimalChildEnv(
   }
 
   for (const [key, val] of Object.entries(extraEnv)) {
-    if (isForbiddenChildEnvKey(key)) {
+    if (isForbiddenChildEnvKey(key) || !ALLOWED_EXTRA_CHILD_ENV_KEYS.has(key)) {
       throw new ValidationError(
-        `Refusing to pass forbidden sensitive environment variable "${key}" to child process.`,
+        `Refusing to pass non-allowlisted environment variable "${key}" to child process.`,
       );
     }
     result[key] = val;

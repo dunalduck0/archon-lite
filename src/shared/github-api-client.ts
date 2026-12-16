@@ -70,11 +70,18 @@ export class GitHubApiClient {
     try {
       parsed = new URL(rawBase);
     } catch {
-      throw new ValidationError(`Invalid GitHubApiClient baseUrl "${rawBase}".`);
+      throw new ValidationError('Invalid GitHubApiClient baseUrl.');
     }
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    if (parsed.username !== '' || parsed.password !== '') {
+      throw new ValidationError('GitHubApiClient baseUrl must not embed credentials.');
+    }
+    const isLoopback =
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '[::1]';
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
       throw new ValidationError(
-        `GitHubApiClient baseUrl must use http: or https: (got "${parsed.protocol}").`,
+        `GitHubApiClient baseUrl must use https:// (plaintext http:// is allowed only for loopback test hosts).`,
       );
     }
     this.baseUrl = rawBase;

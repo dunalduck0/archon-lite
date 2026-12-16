@@ -82,10 +82,20 @@ export interface VectorSearchHit {
   readonly status?: MemoryStatus;
 }
 
+/**
+ * Explicit repository authorization scope for search queries.
+ * - `all_human_shared`: explicitly allowed ONLY for authenticated allowlisted human readers.
+ * - `repo_filtered`: required for agent/MCP callers and multi-repo retrieval; an empty
+ *   `allowedRepoIds` array fails closed and returns zero rows.
+ */
+export type RepoAccessScope =
+  | { readonly mode: 'all_human_shared' }
+  | { readonly mode: 'repo_filtered'; readonly allowedRepoIds: readonly GithubRepoId[] };
+
 export interface SearchQueryFilter {
   readonly queryText: string;
   readonly limit: number;
-  readonly allowedRepoIds?: readonly GithubRepoId[];
+  readonly repoAccessScope: RepoAccessScope;
   readonly includeCandidates?: boolean;
   readonly sessionId?: SessionId;
 }
@@ -94,7 +104,7 @@ export interface VectorQueryFilter {
   readonly queryVector: readonly number[];
   readonly activeEmbeddingProfile: string;
   readonly limit: number;
-  readonly allowedRepoIds?: readonly GithubRepoId[];
+  readonly repoAccessScope: RepoAccessScope;
   readonly includeCandidates?: boolean;
   readonly sessionId?: SessionId;
 }
@@ -125,12 +135,13 @@ export interface SearchMemoryStorePort {
    * Bounded, redacted, repo-filtered read exclusively through the
    * `archon_search_mcp_ro` safe view `v_session_events` (never exposing
    * raw `payload_jsonb` or `user_credentials`).
+   * `allowedRepoIds` is mandatory; passing an empty array fails closed (returns zero rows).
    */
   readSearchableSessionEvents(
     sessionId: SessionId,
     afterSeq: number,
     limit: number,
-    allowedRepoIds?: readonly GithubRepoId[],
+    allowedRepoIds: readonly GithubRepoId[],
   ): Promise<readonly SearchableSessionEventViewRow[]>;
   createMemory(input: CreateMemoryInput): Promise<MemoryRecord>;
   getMemory(memoryId: string): Promise<MemoryRecord | null>;

@@ -31,9 +31,9 @@ const REDACTION_RULES: readonly PatternRule[] = [
       /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]{1,16384}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/g,
   },
   {
-    category: 'database_dsn_credentials',
+    category: 'url_userinfo_credentials',
     createRegex: () =>
-      /\b(?:postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/([^\s/@:]{1,128}:[^\s/@]{1,256})@/gi,
+      /\b(?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/([^\s/@:]{1,128}:[^\s/@]{1,256})@/gi,
     captureGroup: 1,
   },
   {
@@ -61,13 +61,13 @@ const REDACTION_RULES: readonly PatternRule[] = [
   {
     category: 'authorization_header',
     createRegex: () =>
-      /\bAuthorization\s*:\s*(?:Bearer|Basic|Token)\s+([^\s'"`,;]{8,512})/gi,
+      /(?:["']?Authorization["']?)\s*:\s*['"]?(?:Bearer|Basic|Token)\s+([^\s'"`,;]{6,512})/gi,
     captureGroup: 1,
   },
   {
     category: 'generic_secret_kv',
     createRegex: () =>
-      /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret)\s*[:=]\s*['"]?([^\s'"`,;}{[\]]{6,512})/gi,
+      /(?:["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret|x-api-key)["']?)\s*[:=]\s*['"]?([^\s'"`,;}{[\]]{6,512})/gi,
     captureGroup: 1,
   },
 ];

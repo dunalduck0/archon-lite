@@ -35,6 +35,8 @@ import {
   buildMinimalChildEnv,
   createIpcClient,
   decodeIpcFrame,
+  decodeIpcRequest,
+  decodeIpcResponse,
   encodeIpcFrame,
   exportKeyEscrow,
   importKeyEscrow,
@@ -50,6 +52,7 @@ import {
   parseSemanticStatus,
   parseSessionId,
   redactSensitive,
+  resolveIpcSocketPath,
   type AuthWebPort,
   type BrokerStorePort,
   type IpcRequest,
@@ -261,11 +264,46 @@ describe('C-01 / A-04 / A-12: loadConfig(env)', () => {
     ).toThrow(CliAuthForbiddenError);
   });
 
-  it('rejects malformed TRUST_PROXY CIDRs', () => {
-    for (const badProxy of ['999.0.0.1/24', '127.0.0.1/33', 'not-a-cidr', '::1/129']) {
+  it('rejects malformed TRUST_PROXY CIDRs including /0 all-address ranges', () => {
+    for (const badProxy of [
+      '999.0.0.1/24',
+      '127.0.0.1/33',
+      '0.0.0.0/0',
+      '::/0',
+      'not-a-cidr',
+      '::1/129',
+    ]) {
       expect(() =>
         loadConfig(makeValidProdEnv({ TRUST_PROXY: badProxy })),
       ).toThrow(ConfigError);
+    }
+  });
+
+  it('does not echo credential-bearing PUBLIC_ORIGINS or EMBEDDING_FALLBACK_URL values in ConfigError messages', () => {
+    try {
+      loadConfig(
+        makeValidProdEnv({
+          PUBLIC_ORIGINS: 'https://alice:TopSecretOriginPass@archon.example.ts.net',
+        }),
+      );
+      expect.unreachable('Expected ConfigError');
+    } catch (err: unknown) {
+      expect(err).toBeInstanceOf(ConfigError);
+      expect((err as ConfigError).message).not.toContain('TopSecretOriginPass');
+    }
+
+    try {
+      loadConfig(
+        makeValidProdEnv({
+          EMBEDDING_PROVIDER: 'openai_compatible',
+          EMBEDDING_FALLBACK_URL: 'https://bob:TopSecretEmbedPass@embeddings.example.com/v1',
+          EMBEDDING_FALLBACK_MODEL: 'text-embedding-3-large',
+        }),
+      );
+      expect.unreachable('Expected ConfigError');
+    } catch (err: unknown) {
+      expect(err).toBeInstanceOf(ConfigError);
+      expect((err as ConfigError).message).not.toContain('TopSecretEmbedPass');
     }
   });
 
@@ -539,6 +577,23 @@ describe('C-01: Deterministic redactSensitive()', () => {
     }
   });
 
+  it('redacts quoted JSON secret fields, Authorization headers, and HTTP(S) URL userinfo', () => {
+    const structured = JSON.stringify({
+      headers: {
+        Authorization: 'Bearer opaque-session-secret-value',
+        'x-api-key': 'opaque-header-key-987654',
+      },
+      password: 'json-password-secret',
+      upstream: 'https://svcuser:UrlSecretPass99@proxy.example.com/api',
+    });
+    const res = redactSensitive(structured);
+    expect(res.redactionCount).toBeGreaterThanOrEqual(4);
+    expect(res.redacted).not.toContain('opaque-session-secret-value');
+    expect(res.redacted).not.toContain('opaque-header-key-987654');
+    expect(res.redacted).not.toContain('json-password-secret');
+    expect(res.redacted).not.toContain('UrlSecretPass99');
+  });
+
   it('leaves benign non-secret text untouched with zero redactions', () => {
     const clean = 'Hello world! Running git status on branch feat/m-02.';
     const res = redactSensitive(clean);
@@ -579,20 +634,30 @@ describe('C-01: Minimal-env allowlist & McpLauncherPort', () => {
     expect(childEnv.GITHUB_TOKEN).toBeUndefined();
   });
 
-  it('throws ValidationError if a caller attempts to inject forbidden secret env vars into extraEnv', () => {
-    expect(() =>
-      buildMinimalChildEnv({ PATH: '/usr/bin' }, { CREDENTIALS_DIRECTORY: '/run/credentials' }),
-    ).toThrow(ValidationError);
-    expect(() =>
-      buildMinimalChildEnv({ PATH: '/usr/bin' }, { DOCKER_HOST: 'unix:///var/run/docker.sock' }),
-    ).toThrow(ValidationError);
-    expect(() =>
-      buildMinimalChildEnv({ PATH: '/usr/bin' }, { DATABASE_URL: 'postgres://x' }),
-    ).toThrow(ValidationError);
+  it('throws ValidationError if a caller attempts to inject forbidden or non-allowlisted env vars into extraEnv', () => {
+    for (const badExtra of [
+      { CREDENTIALS_DIRECTORY: '/run/credentials' },
+      { DOCKER_HOST: 'unix:///var/run/docker.sock' },
+      { DATABASE_URL: 'postgres://x' },
+      { LD_PRELOAD: '/tmp/evil.so' },
+      { NODE_OPTIONS: '--require /tmp/evil.js' },
+      { COPILOT_SDK_AUTH_TOKEN: 'secret-token' },
+      { PATH: '/tmp/evil-bin' },
+    ] as ReadonlyArray<Record<string, string>>) {
+      expect(() => buildMinimalChildEnv({ PATH: '/usr/bin' }, badExtra)).toThrow(ValidationError);
+    }
   });
 });
 
 describe('C-01: Native-fetch ETag-capable GitHubApiClient against local fake HTTP server', () => {
+  it('rejects non-loopback plaintext http:// baseUrl and credential-bearing baseUrl', () => {
+    expect(() => new GitHubApiClient({ baseUrl: 'http://api.github.com' })).toThrow(
+      ValidationError,
+    );
+    expect(() => new GitHubApiClient({ baseUrl: 'https://user:pass@api.github.com' })).toThrow(
+      ValidationError,
+    );
+  });
   it('supports GET with ETag caching (If-None-Match -> 304 Not Modified) and maps 401/403/404/500 errors cleanly', async () => {
     let seenIfNoneMatch: string | undefined;
     const server = http.createServer((req, res) => {
@@ -698,7 +763,7 @@ describe('C-01: Native-fetch ETag-capable GitHubApiClient against local fake HTT
 });
 
 describe('C-01: Protected Unix domain socket IPC codecs & permission checks', () => {
-  it('encodes/decodes valid IPC frames and rejects malformed frames', () => {
+  it('encodes/decodes valid IPC frames and rejects malformed or wrong-direction frames', () => {
     const req: IpcRequest = {
       id: 'req-1',
       op: 'search_memories',
@@ -706,8 +771,19 @@ describe('C-01: Protected Unix domain socket IPC codecs & permission checks', ()
       payload: { query: 'pgvector', limit: 10 },
     };
     const encoded = encodeIpcFrame(req);
-    const decoded = decodeIpcFrame<IpcRequest>(encoded);
+    const decoded = decodeIpcRequest(encoded);
     expect(decoded).toEqual(req);
+    expect(decodeIpcFrame<IpcRequest>(encoded, 'request')).toEqual(req);
+
+    // Response-shaped frame MUST be rejected when decoding a request
+    expect(() => decodeIpcRequest(Buffer.from('{"id":"a","ok":true}\n', 'utf8'))).toThrow(
+      ValidationError,
+    );
+    expect(() =>
+      decodeIpcFrame(Buffer.from('{"id":"a","ok":true}\n', 'utf8'), 'request'),
+    ).toThrow(ValidationError);
+    // Request-shaped frame MUST be rejected when decoding a response
+    expect(() => decodeIpcResponse(encoded)).toThrow(ValidationError);
 
     expect(() => decodeIpcFrame(Buffer.from('not-json\n', 'utf8'))).toThrow(ValidationError);
     expect(() => decodeIpcFrame(Buffer.from('{"missing":"fields"}\n', 'utf8'))).toThrow(
@@ -715,12 +791,14 @@ describe('C-01: Protected Unix domain socket IPC codecs & permission checks', ()
     );
   });
 
-  it('validates 0700 runtime dir + 0600 socket permissions and round-trips IpcClient calls', async () => {
+  it('validates 0700 runtime dir + 0600 socket permissions, confines socket to runtime dir, and round-trips IpcClient calls', async () => {
     const runtimeDir = createTempDir('archon-ipc-');
+    const otherRuntimeDir = createTempDir('archon-ipc-other-');
     fs.chmodSync(runtimeDir, 0o700);
+    fs.chmodSync(otherRuntimeDir, 0o700);
     assertSecureRuntimeDir(runtimeDir);
 
-    const sockPath = path.join(runtimeDir, 'ipc.sock');
+    const sockPath = resolveIpcSocketPath(runtimeDir, 'ipc.sock');
     const server = net.createServer((socket) => {
       let buf = '';
       socket.on('data', (chunk) => {
@@ -728,7 +806,7 @@ describe('C-01: Protected Unix domain socket IPC codecs & permission checks', ()
         const nl = buf.indexOf('\n');
         if (nl !== -1) {
           const rawLine = buf.slice(0, nl + 1);
-          const req = decodeIpcFrame<IpcRequest>(Buffer.from(rawLine, 'utf8'));
+          const req = decodeIpcRequest(Buffer.from(rawLine, 'utf8'));
           const resp: IpcResponse = {
             id: req.id,
             ok: true,
@@ -744,8 +822,17 @@ describe('C-01: Protected Unix domain socket IPC codecs & permission checks', ()
     fs.chmodSync(sockPath, 0o600);
 
     try {
-      assertSecureIpcSocketPath(sockPath);
-      const client = createIpcClient({ socketPath: sockPath, timeoutMs: 2_000 });
+      assertSecureIpcSocketPath(sockPath, runtimeDir);
+      // Socket outside configured runtimeDirectory MUST fail closed
+      expect(() => assertSecureIpcSocketPath(sockPath, otherRuntimeDir)).toThrow(
+        SandboxPolicyError,
+      );
+
+      const client = createIpcClient({
+        socketPath: sockPath,
+        runtimeDirectory: runtimeDir,
+        timeoutMs: 2_000,
+      });
       const res = await client.call<{ echoedOp: string }>({
         op: 'get_memory',
         capabilityToken: 'cap-token-xyz',
@@ -784,7 +871,6 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
     writeCred('db_archon_app_password', 'app-pw');
     writeCred('db_archon_search_mcp_ro_password', 'search-ro-pw');
     writeCred('db_archon_memory_mcp_password', 'memory-pw');
-    writeCred('db_archon_admin_password', 'admin-only-pw');
     writeCred('embedding_fallback_api_key', 'fallback-embed-key');
 
     // Runtime daemon provider MUST refuse archon_admin
@@ -801,14 +887,98 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
     expect(await runtimeProvider.getEmbeddingFallbackApiKey()).toBe('fallback-embed-key');
     await expect(runtimeProvider.getAdminBootstrapCredential()).rejects.toThrow(KeyProviderError);
 
-    // Maintenance provider MAY read archon_admin
+    // Missing embedding_fallback_api_key MUST fail closed when required (C-01 negative case 6)
+    const noFallbackCredsDir = createTempDir('archon-creds-nofb-');
+    fs.chmodSync(noFallbackCredsDir, 0o700);
+    fs.writeFileSync(path.join(noFallbackCredsDir, 'master_key'), masterKeyHex, { mode: 0o600 });
+    fs.chmodSync(path.join(noFallbackCredsDir, 'master_key'), 0o600);
+    const noFallbackProvider = new LinuxSecretKeyProvider({
+      credentialsDirectory: noFallbackCredsDir,
+      allowAdminBootstrap: false,
+    });
+    expect(await noFallbackProvider.getEmbeddingFallbackApiKey()).toBeUndefined();
+    await expect(
+      noFallbackProvider.getEmbeddingFallbackApiKey({ required: true }),
+    ).rejects.toThrow(KeyProviderError);
+
+    // Maintenance provider MAY read archon_admin from separate maintenance credentials dir
+    const maintCredsDir = createTempDir('archon-creds-maint-');
+    fs.chmodSync(maintCredsDir, 0o700);
+    fs.writeFileSync(path.join(maintCredsDir, 'db_archon_admin_password'), 'admin-only-pw', {
+      mode: 0o600,
+    });
+    fs.chmodSync(path.join(maintCredsDir, 'db_archon_admin_password'), 0o600);
     const maintenanceProvider = new LinuxSecretKeyProvider({
-      credentialsDirectory: credsDir,
+      credentialsDirectory: maintCredsDir,
       allowAdminBootstrap: true,
     });
     const adminCred = await maintenanceProvider.getAdminBootstrapCredential();
     expect(adminCred.username).toBe('archon_admin');
     expect(adminCred.password).toBe('admin-only-pw');
+  });
+
+  it('rejects combined runtime keyfiles containing adminDbPassword and supports separate maintenance adminKeyfilePath', async () => {
+    const dir = createTempDir('archon-combined-kf-');
+    fs.chmodSync(dir, 0o700);
+    const combinedFile = path.join(dir, 'combined.json');
+    fs.writeFileSync(
+      combinedFile,
+      JSON.stringify({
+        masterKeyHex: crypto.randomBytes(32).toString('hex'),
+        runtimeDb: {
+          archon_migrator: 'm',
+          archon_app: 'a',
+          archon_search_mcp_ro: 's',
+          archon_memory_mcp: 'mem',
+        },
+        adminDbPassword: 'should-not-be-here',
+      }),
+      { mode: 0o600 },
+    );
+    fs.chmodSync(combinedFile, 0o600);
+
+    const runtimeProvider = new LinuxSecretKeyProvider({
+      keyfilePath: combinedFile,
+      allowAdminBootstrap: false,
+    });
+    await expect(runtimeProvider.getMasterKey()).rejects.toThrow(KeyProviderError);
+
+    const runtimeKeyfile = path.join(dir, 'runtime.json');
+    const adminKeyfile = path.join(dir, 'admin.json');
+    fs.writeFileSync(
+      runtimeKeyfile,
+      JSON.stringify({
+        masterKeyHex: crypto.randomBytes(32).toString('hex'),
+        runtimeDb: {
+          archon_migrator: 'm',
+          archon_app: 'a',
+          archon_search_mcp_ro: 's',
+          archon_memory_mcp: 'mem',
+        },
+      }),
+      { mode: 0o600 },
+    );
+    fs.writeFileSync(adminKeyfile, JSON.stringify({ adminDbPassword: 'maint-pw' }), {
+      mode: 0o600,
+    });
+    fs.chmodSync(runtimeKeyfile, 0o600);
+    fs.chmodSync(adminKeyfile, 0o600);
+
+    expect(
+      () =>
+        new LinuxSecretKeyProvider({
+          keyfilePath: runtimeKeyfile,
+          adminKeyfilePath: adminKeyfile,
+          allowAdminBootstrap: false,
+        }),
+    ).toThrow(KeyProviderError);
+
+    const maintProvider = new LinuxSecretKeyProvider({
+      keyfilePath: runtimeKeyfile,
+      adminKeyfilePath: adminKeyfile,
+      allowAdminBootstrap: true,
+    });
+    expect((await maintProvider.getAdminBootstrapCredential()).password).toBe('maint-pw');
   });
 
   it('fails closed with KeyProviderError on insecure 0644 keyfile or 0755 directory permissions', async () => {
@@ -861,6 +1031,15 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
     };
     await expect(
       importKeyEscrow(tampered, 'correct-horse-battery-staple-2026'),
+    ).rejects.toThrow(KeyProviderError);
+
+    // Malformed non-string base64 fields MUST throw KeyProviderError, never raw TypeError
+    const missingBase64 = {
+      ...escrow,
+      saltBase64: undefined as unknown as string,
+    };
+    await expect(
+      importKeyEscrow(missingBase64, 'correct-horse-battery-staple-2026'),
     ).rejects.toThrow(KeyProviderError);
 
     // Symlink keyfile MUST fail closed with KeyProviderError

@@ -96,20 +96,20 @@ function validateOrigin(raw: string, envMode: NodeEnvMode): string {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new ConfigError(`Malformed PUBLIC_ORIGINS entry "${trimmed}".`);
+    throw new ConfigError('Malformed PUBLIC_ORIGINS entry; expected exact origin URL.');
   }
   if (parsed.username !== '' || parsed.password !== '') {
-    throw new ConfigError(`PUBLIC_ORIGINS entry "${trimmed}" must not embed credentials.`);
+    throw new ConfigError('PUBLIC_ORIGINS entries must not embed credentials.');
   }
   if (parsed.origin !== trimmed) {
     throw new ConfigError(
-      `PUBLIC_ORIGINS entry "${trimmed}" must be an exact origin with no path, query, fragment, or trailing slash.`,
+      'PUBLIC_ORIGINS entries must be exact origins with no path, query, fragment, or trailing slash.',
     );
   }
   if (envMode === 'production') {
     if (parsed.protocol !== 'https:') {
       throw new ConfigError(
-        `PUBLIC_ORIGINS entry "${trimmed}" must use https:// in production.`,
+        `PUBLIC_ORIGINS entry "${parsed.origin}" must use https:// in production.`,
       );
     }
   } else if (parsed.protocol !== 'https:') {
@@ -120,7 +120,7 @@ function validateOrigin(raw: string, envMode: NodeEnvMode): string {
         parsed.hostname === '[::1]');
     if (!isLoopbackHttp) {
       throw new ConfigError(
-        `PUBLIC_ORIGINS entry "${trimmed}" must use https:// (or loopback http:// in dev/test).`,
+        `PUBLIC_ORIGINS entry "${parsed.origin}" must use https:// (or loopback http:// in dev/test).`,
       );
     }
   }
@@ -138,12 +138,12 @@ function validateTrustProxyEntry(entry: string): string {
 
   if (net.isIPv4(ipPart)) {
     if (prefixPart !== undefined) {
-      if (!/^(?:0|[1-9]\d?)$/.test(prefixPart)) {
+      if (!/^(?:[1-9]\d?)$/.test(prefixPart)) {
         throw new ConfigError(`Invalid IPv4 CIDR prefix in TRUST_PROXY: "${trimmed}".`);
       }
       const prefix = Number(prefixPart);
-      if (prefix < 0 || prefix > 32) {
-        throw new ConfigError(`IPv4 CIDR prefix out of range in TRUST_PROXY: "${trimmed}".`);
+      if (prefix < 1 || prefix > 32) {
+        throw new ConfigError(`IPv4 CIDR prefix out of range (1..32) in TRUST_PROXY: "${trimmed}".`);
       }
     }
     return trimmed;
@@ -151,12 +151,12 @@ function validateTrustProxyEntry(entry: string): string {
 
   if (net.isIPv6(ipPart)) {
     if (prefixPart !== undefined) {
-      if (!/^(?:0|[1-9]\d{0,2})$/.test(prefixPart)) {
+      if (!/^(?:[1-9]\d{0,2})$/.test(prefixPart)) {
         throw new ConfigError(`Invalid IPv6 CIDR prefix in TRUST_PROXY: "${trimmed}".`);
       }
       const prefix = Number(prefixPart);
-      if (prefix < 0 || prefix > 128) {
-        throw new ConfigError(`IPv6 CIDR prefix out of range in TRUST_PROXY: "${trimmed}".`);
+      if (prefix < 1 || prefix > 128) {
+        throw new ConfigError(`IPv6 CIDR prefix out of range (1..128) in TRUST_PROXY: "${trimmed}".`);
       }
     }
     return trimmed;
@@ -278,7 +278,7 @@ function validateFallbackUrl(raw: string, envMode: NodeEnvMode): string {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new ConfigError(`EMBEDDING_FALLBACK_URL ("${trimmed}") is not a valid URL.`);
+    throw new ConfigError('EMBEDDING_FALLBACK_URL is not a valid URL.');
   }
   if (parsed.username !== '' || parsed.password !== '') {
     throw new ConfigError('EMBEDDING_FALLBACK_URL must not embed credentials.');

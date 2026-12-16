@@ -51,6 +51,24 @@ export function validateVector1024(vector: unknown): {
   return { dimensions: vector.length, l2Norm };
 }
 
+export function assertHttpsProbeEndpoint(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new EmbeddingValidationError('Live embedding override URL is not a valid URL.');
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new EmbeddingValidationError('Live embedding override URL must not embed credentials.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new EmbeddingValidationError(
+      'Live embedding override URL must use https:// (refusing to transmit API key over plaintext HTTP).',
+    );
+  }
+  return parsed.toString();
+}
+
 export async function probeCopilotEmbeddings(
   ghuToken: string,
   inputType: 'query' | 'document' = 'query',
@@ -69,6 +87,7 @@ export async function probeCopilotEmbeddings(
       inputs: ['Archon-Lite local pgvector RRF hybrid search verification probe'],
       inputType,
     }),
+    redirect: 'error',
     signal: AbortSignal.timeout(15_000),
   });
 
@@ -99,7 +118,8 @@ export async function probeOpenAiCompatibleOverride(options: {
   readonly model: string;
   readonly apiKey: string;
 }): Promise<EmbeddingProbeSummary> {
-  const response = await fetch(options.url, {
+  const safeUrl = assertHttpsProbeEndpoint(options.url);
+  const response = await fetch(safeUrl, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${options.apiKey}`,
@@ -111,6 +131,7 @@ export async function probeOpenAiCompatibleOverride(options: {
       input: ['Archon-Lite plain-fetch 1024-dim embedding override verification probe'],
       dimensions: 1024,
     }),
+    redirect: 'error',
     signal: AbortSignal.timeout(15_000),
   });
 
@@ -144,8 +165,13 @@ async function main(): Promise<void> {
   }
 
   if (process.argv.includes('--override')) {
-    const url = process.env.EMBEDDING_FALLBACK_URL?.trim() ?? '';
+    const rawUrl = process.env.EMBEDDING_FALLBACK_URL?.trim() ?? '';
     const model = process.env.EMBEDDING_FALLBACK_MODEL?.trim() ?? '';
+    if (!rawUrl || !model) {
+      console.error('Missing EMBEDDING_FALLBACK_URL or EMBEDDING_FALLBACK_MODEL.');
+      process.exit(1);
+    }
+    const url = assertHttpsProbeEndpoint(rawUrl);
     const provider = new LinuxSecretKeyProvider({
       ...(process.env.CREDENTIALS_DIRECTORY
         ? { credentialsDirectory: process.env.CREDENTIALS_DIRECTORY }
@@ -155,14 +181,8 @@ async function main(): Promise<void> {
         : {}),
       allowAdminBootstrap: false,
     });
-    const apiKey = await provider.getEmbeddingFallbackApiKey();
-    if (!url || !model || !apiKey) {
-      console.error(
-        'Missing EMBEDDING_FALLBACK_URL, EMBEDDING_FALLBACK_MODEL, or LoadCredential/keyfile embedding_fallback_api_key.',
-      );
-      process.exit(1);
-    }
-    const summary = await probeOpenAiCompatibleOverride({ url, model, apiKey });
+    const apiKey = await provider.getEmbeddingFallbackApiKey({ required: true });
+    const summary = await probeOpenAiCompatibleOverride({ url, model, apiKey: apiKey! });
     console.log(JSON.stringify(summary, null, 2));
     return;
   }
