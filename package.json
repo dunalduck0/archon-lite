@@ -10,6 +10,7 @@
     "check:linux": "tsx scripts/check-linux-env.ts",
     "lint": "eslint .",
     "lint:arch": "tsx scripts/arch-lint.ts",
+    "ops:mirror-pgvector": "tsx scripts/mirror-pgvector.ts",
     "typecheck": "tsc --noEmit",
     "test:arch": "vitest run --project arch",
     "test:unit": "vitest run --project unit --passWithNoTests",
