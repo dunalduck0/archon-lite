@@ -4,7 +4,9 @@ import type {
   GithubUserId,
   SessionId,
 } from '../schemas.js';
-import type { AuditLogEntryInput } from './session-store-port.js';
+import type { AuditLogEntryInput, RepoAccessScope } from './session-store-port.js';
+
+export type { RepoAccessScope };
 
 export type MemoryStatus = 'candidate' | 'approved' | 'archived' | 'remediated';
 export type EmbeddingCorpus = 'memories' | 'searchable_messages';
@@ -16,6 +18,8 @@ export interface MemoryRecord {
   readonly title: string;
   readonly content: string;
   readonly status: MemoryStatus;
+  readonly revision: number;
+  readonly approvalDigest: string;
   readonly createdByUserId: GithubUserId | null;
   readonly approvedByUserId: GithubUserId | null;
   readonly embeddingProfile: string | null;
@@ -37,21 +41,16 @@ export interface MemoryRevisionRecord {
 }
 
 /**
- * Explicit write-authorization context required on memory mutations so storage-core
- * can enforce the atomic generation fence for agent/MCP writes at commit time while
- * distinguishing direct authenticated human UI mutations.
+ * Explicit actor provenance attached to memory writes:
+ * - `human_ui`: direct authenticated allowlisted human mutation via http-web-api -> search-memory.
+ * - `agent_mcp`: storage/audit parity for agent-originated candidate writes (live agent writes
+ *   route via `toolbox-mcp` `pg_memory_rw` transactional functions).
  */
-export type MemoryWriteAuthorization =
-  | {
-      readonly kind: 'agent_capability';
-      readonly sessionId: SessionId;
-      readonly expectedGeneration: number;
-      readonly expiresAt: string;
-    }
-  | {
-      readonly kind: 'human_ui';
-      readonly actorUserId: GithubUserId;
-    };
+export interface MemoryWriteAuthorization {
+  readonly actorUserId: GithubUserId;
+  readonly source: 'human_ui' | 'agent_mcp';
+  readonly sessionId?: SessionId;
+}
 
 export interface CreateMemoryInput {
   readonly githubRepoId: GithubRepoId | null;
@@ -69,16 +68,6 @@ export interface EditMemoryInput {
   readonly actorUserId: GithubUserId | null;
   readonly writeAuthorization: MemoryWriteAuthorization;
   readonly reason?: string;
-}
-
-export interface SearchableSessionEventViewRow {
-  readonly sessionId: SessionId;
-  readonly seq: number;
-  readonly eventType: string;
-  readonly actorUserId: GithubUserId | null;
-  readonly redactedText: string;
-  readonly githubRepoId: GithubRepoId;
-  readonly createdAt: string;
 }
 
 export interface LexicalSearchHit {
@@ -101,22 +90,17 @@ export interface VectorSearchHit {
   readonly status?: MemoryStatus;
 }
 
-/**
- * Explicit repository authorization scope for search queries.
- * - `all_human_shared`: explicitly allowed ONLY for authenticated allowlisted human readers.
- * - `repo_filtered`: required for agent/MCP callers and multi-repo retrieval; an empty
- *   `allowedRepoIds` array fails closed and returns zero rows.
- */
-export type RepoAccessScope =
-  | { readonly mode: 'all_human_shared' }
-  | { readonly mode: 'repo_filtered'; readonly allowedRepoIds: readonly GithubRepoId[] };
-
 export interface SearchQueryFilter {
   readonly queryText: string;
   readonly limit: number;
   readonly repoAccessScope: RepoAccessScope;
   readonly includeCandidates?: boolean;
   readonly sessionId?: SessionId;
+  readonly actor?: string;
+  readonly repo?: string;
+  readonly status?: string;
+  readonly since?: string;
+  readonly until?: string;
 }
 
 export interface VectorQueryFilter {
@@ -126,6 +110,11 @@ export interface VectorQueryFilter {
   readonly repoAccessScope: RepoAccessScope;
   readonly includeCandidates?: boolean;
   readonly sessionId?: SessionId;
+  readonly actor?: string;
+  readonly repo?: string;
+  readonly status?: string;
+  readonly since?: string;
+  readonly until?: string;
 }
 
 export interface PendingEmbeddingRow {
@@ -154,23 +143,15 @@ export interface SearchMemoryStorePort {
   searchMemoriesLexical(filter: SearchQueryFilter): Promise<readonly LexicalSearchHit[]>;
   searchSearchableMessagesVector(filter: VectorQueryFilter): Promise<readonly VectorSearchHit[]>;
   searchMemoriesVector(filter: VectorQueryFilter): Promise<readonly VectorSearchHit[]>;
-  /**
-   * Bounded, redacted, repo-filtered read exclusively through the
-   * `archon_search_mcp_ro` safe view `v_session_events` (never exposing
-   * raw `payload_jsonb` or `user_credentials`).
-   * `allowedRepoIds` is mandatory; passing an empty array fails closed (returns zero rows).
-   */
-  readSearchableSessionEvents(
-    sessionId: SessionId,
-    afterSeq: number,
-    limit: number,
-    allowedRepoIds: readonly GithubRepoId[],
-  ): Promise<readonly SearchableSessionEventViewRow[]>;
   createMemory(input: CreateMemoryInput): Promise<MemoryRecord>;
   getMemory(memoryId: string): Promise<MemoryRecord | null>;
   editMemory(input: EditMemoryInput): Promise<MemoryRecord>;
   listMemoryRevisions(memoryId: string): Promise<readonly MemoryRevisionRecord[]>;
-  approveMemory(memoryId: string, humanActorUserId: GithubUserId): Promise<MemoryRecord>;
+  approveMemory(
+    memoryId: string,
+    humanActorUserId: GithubUserId,
+    expectedApprovalDigest: string,
+  ): Promise<MemoryRecord>;
   archiveMemory(memoryId: string, actorUserId: GithubUserId): Promise<MemoryRecord>;
   remediateSecretMemory(
     memoryId: string,

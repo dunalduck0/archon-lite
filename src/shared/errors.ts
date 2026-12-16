@@ -82,12 +82,6 @@ export class CliAuthForbiddenError extends ArchonError {
   }
 }
 
-export class CapabilityRevokedError extends ArchonError {
-  public constructor(message: string, options?: ArchonErrorOptions) {
-    super('CAPABILITY_REVOKED', message, 401, options);
-  }
-}
-
 export class SandboxPolicyError extends ArchonError {
   public constructor(message: string, options?: ArchonErrorOptions) {
     super('SANDBOX_POLICY_VIOLATION', message, 403, options);

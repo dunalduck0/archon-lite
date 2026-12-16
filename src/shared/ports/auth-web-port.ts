@@ -46,7 +46,7 @@ export interface AuthWebPort {
     session: AuthenticatedBrowserSession,
     csrfHeaderToken: string | undefined,
   ): Promise<void>;
-  invalidateSessionsAndCapabilities(options?: {
+  invalidateBrowserSessions(options?: {
     readonly browserSessionId?: string;
     readonly githubUserId?: GithubUserId;
     readonly invalidateAll?: boolean;

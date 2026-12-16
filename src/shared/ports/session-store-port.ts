@@ -19,6 +19,16 @@ export interface SessionRecord {
   readonly updatedAt: string;
 }
 
+/**
+ * Explicit repository authorization scope for session event and search queries.
+ * - `all_human_shared`: explicitly allowed ONLY for authenticated allowlisted human readers.
+ * - `repo_filtered`: required for agent/MCP callers and multi-repo retrieval/handoff; an empty
+ *   `allowedRepoIds` array fails closed and returns zero rows.
+ */
+export type RepoAccessScope =
+  | { readonly mode: 'all_human_shared' }
+  | { readonly mode: 'repo_filtered'; readonly allowedRepoIds: readonly GithubRepoId[] };
+
 export interface CreateSessionInput {
   readonly sessionId?: SessionId;
   readonly title: string;
@@ -34,6 +44,7 @@ export interface SessionEventRecord {
   readonly eventType: string;
   readonly actorUserId: GithubUserId | null;
   readonly redactedText: string;
+  readonly sourceRepoIds: readonly GithubRepoId[];
   readonly metadata: Readonly<Record<string, unknown>>;
   readonly createdAt: string;
 }
@@ -43,12 +54,14 @@ export interface AppendSessionEventInput {
   readonly eventType: string;
   readonly actorUserId: GithubUserId | null;
   readonly text: string;
+  readonly sourceRepoIds: readonly GithubRepoId[];
   readonly metadata?: Readonly<Record<string, unknown>>;
   readonly indexForSearch?: boolean;
 }
 
 export interface RecoveryModeState {
   readonly recoveryMode: boolean;
+  readonly instanceEpoch: number;
   readonly restoreEpoch: number;
   readonly authEpoch: number;
   readonly reason?: string;
@@ -111,11 +124,13 @@ export interface SessionStorePort {
     readonly offset?: number;
     readonly githubRepoId?: GithubRepoId;
   }): Promise<readonly SessionRecord[]>;
+  listInstanceRepoIds(): Promise<readonly GithubRepoId[]>;
   appendSessionEvent(input: AppendSessionEventInput): Promise<SessionEventRecord>;
   readSessionEvents(
     sessionId: SessionId,
     afterSeq: number,
     limit: number,
+    repoAccessScope: RepoAccessScope,
   ): Promise<readonly SessionEventRecord[]>;
   acquireGenerationLease(
     sessionId: SessionId,

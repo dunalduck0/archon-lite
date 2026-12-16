@@ -4,7 +4,6 @@ export type SessionId = string & { readonly __brand: 'SessionId' };
 export type GithubUserId = number & { readonly __brand: 'GithubUserId' };
 export type GithubRepoId = number & { readonly __brand: 'GithubRepoId' };
 
-export type CapabilityAudience = 'archon-postgres-mcp' | 'archon-memory-mcp';
 export type ReviewerRole = 'code-reviewer' | 'security-reviewer';
 export type ReviewVerdict = 'APPROVE' | 'APPROVE_WITH_NOTES' | 'REQUEST_CHANGES' | 'BLOCK';
 export type ReviewFindingSeverity = 'critical' | 'high' | 'medium' | 'low';
@@ -22,17 +21,9 @@ export type SemanticStatus = 'ready' | 'indexing' | 'degraded';
 export interface GenerationLease {
   readonly sessionId: SessionId;
   readonly generation: number;
+  readonly instanceEpoch: number;
   readonly holderUserId: GithubUserId;
   readonly acquiredAt: string;
-}
-
-export interface CapabilityTokenClaims {
-  readonly actorUserId: GithubUserId;
-  readonly sessionId: SessionId;
-  readonly generation: number;
-  readonly audience: CapabilityAudience;
-  readonly allowedOps: readonly string[];
-  readonly expiresAt: string;
 }
 
 export interface ReviewInputManifest {
@@ -95,17 +86,12 @@ const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GIT_SHA_REGEX = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/i;
-const OP_NAME_REGEX = /^[a-z][a-z0-9_]{1,63}$/;
 const STRICT_ISO_8601_TZ_REGEX =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 const GITHUB_HOST_REGEX =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$|^localhost$/i;
 const GIT_REF_REGEX = /^refs\/[A-Za-z0-9._/-]+$/;
 
-const CAPABILITY_AUDIENCES = new Set<CapabilityAudience>([
-  'archon-postgres-mcp',
-  'archon-memory-mcp',
-]);
 const REVIEWER_ROLES = new Set<ReviewerRole>(['code-reviewer', 'security-reviewer']);
 const REVIEW_VERDICTS = new Set<ReviewVerdict>([
   'APPROVE',
@@ -264,56 +250,21 @@ export function parseGenerationLease(input: unknown): GenerationLease {
   ) {
     throw new ValidationError('GenerationLease.generation must be a non-negative safe integer.');
   }
+  if (
+    typeof obj.instanceEpoch !== 'number' ||
+    !Number.isSafeInteger(obj.instanceEpoch) ||
+    obj.instanceEpoch < 0
+  ) {
+    throw new ValidationError('GenerationLease.instanceEpoch must be a non-negative safe integer.');
+  }
   const holderUserId = parseGithubUserId(obj.holderUserId);
   const acquiredAt = assertIsoTimestamp(obj.acquiredAt, 'GenerationLease.acquiredAt');
   return {
     sessionId,
     generation: obj.generation,
+    instanceEpoch: obj.instanceEpoch,
     holderUserId,
     acquiredAt,
-  };
-}
-
-export function parseCapabilityTokenClaims(input: unknown): CapabilityTokenClaims {
-  const obj = assertRecord(input, 'CapabilityTokenClaims');
-  const actorUserId = parseGithubUserId(obj.actorUserId);
-  const sessionId = parseSessionId(obj.sessionId);
-  if (
-    typeof obj.generation !== 'number' ||
-    !Number.isSafeInteger(obj.generation) ||
-    obj.generation < 0
-  ) {
-    throw new ValidationError(
-      'CapabilityTokenClaims.generation must be a non-negative safe integer.',
-    );
-  }
-  if (
-    typeof obj.audience !== 'string' ||
-    !CAPABILITY_AUDIENCES.has(obj.audience as CapabilityAudience)
-  ) {
-    throw new ValidationError(
-      'CapabilityTokenClaims.audience must be "archon-postgres-mcp" or "archon-memory-mcp".',
-    );
-  }
-  if (!Array.isArray(obj.allowedOps) || obj.allowedOps.length === 0) {
-    throw new ValidationError('CapabilityTokenClaims.allowedOps must be a non-empty string array.');
-  }
-  const allowedOps: string[] = [];
-  for (const op of obj.allowedOps) {
-    if (typeof op !== 'string' || !OP_NAME_REGEX.test(op)) {
-      throw new ValidationError(`Invalid capability operation name: ${String(op)}`);
-    }
-    allowedOps.push(op);
-  }
-  const expiresAt = assertIsoTimestamp(obj.expiresAt, 'CapabilityTokenClaims.expiresAt');
-
-  return {
-    actorUserId,
-    sessionId,
-    generation: obj.generation,
-    audience: obj.audience as CapabilityAudience,
-    allowedOps,
-    expiresAt,
   };
 }
 

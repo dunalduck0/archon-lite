@@ -44,9 +44,13 @@ export async function runSpike1Live(options: {
   const createSentinel = `ARCHON_CREATE_${crypto.randomBytes(4).toString('hex')}`;
   const resumeSentinel = `ARCHON_RESUME_${crypto.randomBytes(4).toString('hex')}`;
 
-  const scrubbedEnv = buildMinimalChildEnv(process.env, {
-    COPILOT_HOME: userCopilotHome,
-  });
+  const scrubbedEnv = buildMinimalChildEnv(
+    process.env,
+    {
+      COPILOT_HOME: userCopilotHome,
+    },
+    { profile: 'sdk_cli' },
+  );
 
   const client = new CopilotClient({
     mode: 'empty',
