@@ -1528,7 +1528,7 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
       ValidationError,
     );
 
-    // 11. Ignored/bypassed allowed_repo_ids, dollar-quoting, E'' escapes, comma/self joins, and missing source_repo_ids containment on pg_search_ro (S1/Q1/Q2/Q4)
+    // 11. Ignored/bypassed allowed_repo_ids, dollar-quoting, E'' escapes, comma/self joins, double-quoted identifiers, BETWEEN, and missing source_repo_ids containment on pg_search_ro
     for (const badSelect of [
       'SELECT session_id, title FROM v_sessions WHERE ($1::bigint[] IS NOT NULL OR TRUE) LIMIT LEAST($2::int, 100)',
       "SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT LEAST($2::int, 100)",
@@ -1536,6 +1536,8 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
       'SELECT m.content FROM v_sessions v, v_memories m WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
       'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
       'SELECT s.session_id FROM v_sessions v, sessions s WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
+      'SELECT title, $1::bigint[] AS "FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT " FROM v_sessions LIMIT LEAST($2::int, 100)',
+      'SELECT session_id, title FROM v_sessions WHERE FALSE BETWEEN FALSE AND (github_repo_id = ANY($1::bigint[])) LIMIT LEAST($2::int, 100)',
     ]) {
       const badSqlYaml = VALID_TOOLS_YAML.replace(
         `      SELECT session_id, title FROM v_sessions

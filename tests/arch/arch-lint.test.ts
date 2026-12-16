@@ -1378,12 +1378,15 @@ export function wire(port: ToolboxMcpPort) { void port; }
       /set_config|safe view|forbidden/i,
     );
 
-    // Dollar-quoting / escape-string bypasses (Q1) and comma-join / self-join multi-relation bypasses (Q2/S1)
+    // Dollar-quoting / escape-string bypasses (Q1), comma-join / self-join bypasses (Q2/S1),
+    // and double-quoted identifier / BETWEEN clause-spoofing bypasses
     for (const bypassSql of [
       "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT $2",
       "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = E'\\'' OR TRUE OR title = '' LIMIT $2",
       'SELECT m.content FROM v_sessions v, v_memories m WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT $2',
       'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT $2',
+      'SELECT title, $1::bigint[] AS "FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT " FROM v_sessions LIMIT LEAST($2::int, 100)',
+      'SELECT session_id FROM v_sessions WHERE FALSE BETWEEN FALSE AND (github_repo_id = ANY($1::bigint[])) LIMIT LEAST($2::int, 100)',
     ]) {
       const bypassYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
         `      SELECT session_id, title, github_repo_id, repo_full_name, status, created_at
@@ -1397,7 +1400,7 @@ export function wire(port: ToolboxMcpPort) { void port; }
         lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': bypassYaml })),
         'A-09',
         'deploy/toolbox/tools.yaml',
-        /single|dollar|quoting|FROM|join|safe view/i,
+        /single|dollar|quoting|unquoted|BETWEEN|FROM|join|safe view/i,
       );
     }
   });

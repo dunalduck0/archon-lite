@@ -552,13 +552,15 @@ function validateReadToolStatement(
 
   const trimmedStmt = statement.trim().replace(/;\s*$/, '');
   const noStrings = stripSqlStringLiterals(trimmedStmt);
-  // Any surviving single quote outside replaced `''` pairs indicates an unbalanced literal
-  if (noStrings.replace(/''/g, '').includes("'")) {
+  // Any surviving single quote outside replaced `''` pairs indicates an unbalanced literal.
+  // Reject double-quoted identifiers (`"..."`) outside string literals so quoted aliases
+  // cannot spoof FROM/WHERE/LIMIT clauses.
+  if (noStrings.replace(/''/g, '').includes("'") || noStrings.includes('"')) {
     violations.push({
       ruleId: 'A-09',
       line: statementLine,
-      message: `pg_search_ro tool "${toolName}" statement contains an unbalanced SQL string literal.`,
-      remediation: `Fix malformed SQL quoting in "${toolName}".`,
+      message: `pg_search_ro tool "${toolName}" statement contains unbalanced quotes or forbidden double-quoted identifiers.`,
+      remediation: `Use standard unquoted identifiers and single-quoted literals only in "${toolName}".`,
     });
     return;
   }
@@ -573,12 +575,12 @@ function validateReadToolStatement(
     return;
   }
 
-  // Enforce strictly ONE SELECT query (no CTEs, subqueries, joins, LATERAL, set ops, DDL/DML, or forbidden functions/relations)
+  // Enforce strictly ONE SELECT query (no CTEs, subqueries, joins, LATERAL, BETWEEN, set ops, DDL/DML, or forbidden functions/relations)
   const selectMatches = noStrings.match(/\bSELECT\b/gi) ?? [];
   if (
     !/^SELECT\b/i.test(noStrings) ||
     selectMatches.length !== 1 ||
-    /\b(?:WITH|JOIN|LATERAL|VALUES)\b/i.test(noStrings) ||
+    /\b(?:WITH|JOIN|LATERAL|VALUES|BETWEEN)\b/i.test(noStrings) ||
     FORBIDDEN_RO_SQL_KEYWORDS_REGEX.test(noStrings) ||
     FORBIDDEN_RO_SQL_FUNCTIONS_REGEX.test(noStrings) ||
     FORBIDDEN_RO_RELATIONS_REGEX.test(noStrings)
@@ -586,8 +588,8 @@ function validateReadToolStatement(
     violations.push({
       ruleId: 'A-09',
       line: statementLine,
-      message: `pg_search_ro tool "${toolName}" statement contains forbidden SQL keywords, subqueries/joins, functions, or non-view relations.`,
-      remediation: `Query ONLY safe view "${spec.viewName}" via a single flat bounded SELECT without joins, subqueries, CTEs, set_config/pg_sleep, or base/system tables.`,
+      message: `pg_search_ro tool "${toolName}" statement contains forbidden SQL keywords, subqueries/joins, BETWEEN, functions, or non-view relations.`,
+      remediation: `Query ONLY safe view "${spec.viewName}" via a single flat bounded SELECT without joins, subqueries, CTEs, BETWEEN, set_config/pg_sleep, or base/system tables.`,
     });
     return;
   }
