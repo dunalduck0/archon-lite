@@ -139,6 +139,8 @@ If no real security issue is found, report **zero findings** and `APPROVE`—do 
 
 ## Output Format
 
+Number findings as `S1`, `S2`, … (never `#1`, `#2`, …, which GitHub auto-links to unrelated PRs/issues).
+
 ```markdown
 # Security Review Report
 
@@ -152,7 +154,7 @@ If no real security issue is found, report **zero findings** and `APPROVE`—do 
 <!-- Sort by decreasing severity (critical -> high -> medium -> low), then confidence (5 -> 1).
      If none, write: "No security findings met the evidence standard." -->
 
-### [SEVERITY] Finding N: <short title>
+### [SEVERITY] S1: <short title>
 - **Surface:** <Auth | Secrets | Trust Boundary | Prompt Injection | Supply Chain | Persistence | Exfiltration | Injection | Isolation | Other>
 - **File:** `<repo-relative-path>:<line-or-range>`
 - **Confidence:** <1-5>/5
@@ -165,7 +167,7 @@ If no real security issue is found, report **zero findings** and `APPROVE`—do 
 
 | File | Threat Surface | Findings |
 |---|---|---|
-| `<path>` | `<surface or LOW RISK>` | `<Finding IDs or none>` |
+| `<path>` | `<surface or LOW RISK>` | `<S1, S2 or none>` |
 
 ## Validation Summary
 - **Docs consulted:** <planning/spec files read, or "none present">

@@ -126,6 +126,8 @@ If no issue meets this evidence standard, state that clearly and return **zero f
 
 ## Output Format
 
+Number findings as `Q1`, `Q2`, … (never `#1`, `#2`, …, which GitHub auto-links to unrelated PRs/issues).
+
 ```markdown
 # Quality Review Report
 
@@ -138,7 +140,7 @@ If no issue meets this evidence standard, state that clearly and return **zero f
 <!-- Sort by decreasing severity: critical -> high -> medium -> low.
      If none, write: "No findings met the evidence standard." -->
 
-### [SEVERITY] Finding N: <short title>
+### [SEVERITY] Q1: <short title>
 - **File:** `<repo-relative-path>:<line-or-range>`
 - **Trigger:** <concrete input, state, or workflow step>
 - **Impact:** <material consequence>
