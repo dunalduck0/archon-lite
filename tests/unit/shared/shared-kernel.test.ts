@@ -1528,12 +1528,23 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
       ValidationError,
     );
 
-    // 11. Ignored/bypassed allowed_repo_ids & missing source_repo_ids containment on pg_search_ro (S1/Q4)
-    const ignoredParamSql = VALID_TOOLS_YAML.replace(
-      'WHERE github_repo_id = ANY($1::bigint[])',
-      'WHERE ($1::bigint[] IS NOT NULL OR TRUE)',
-    );
-    expect(validateToolboxToolsYaml(ignoredParamSql).valid).toBe(false);
+    // 11. Ignored/bypassed allowed_repo_ids, dollar-quoting, E'' escapes, comma/self joins, and missing source_repo_ids containment on pg_search_ro (S1/Q1/Q2/Q4)
+    for (const badSelect of [
+      'SELECT session_id, title FROM v_sessions WHERE ($1::bigint[] IS NOT NULL OR TRUE) LIMIT LEAST($2::int, 100)',
+      "SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT LEAST($2::int, 100)",
+      "SELECT session_id, title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = E'\\'' OR TRUE OR title = '' LIMIT LEAST($2::int, 100)",
+      'SELECT m.content FROM v_sessions v, v_memories m WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
+      'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
+      'SELECT s.session_id FROM v_sessions v, sessions s WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT LEAST($2::int, 100)',
+    ]) {
+      const badSqlYaml = VALID_TOOLS_YAML.replace(
+        `      SELECT session_id, title FROM v_sessions
+      WHERE github_repo_id = ANY($1::bigint[])
+      LIMIT LEAST($2::int, 100)`,
+        `      ${badSelect}`,
+      );
+      expect(validateToolboxToolsYaml(badSqlYaml).valid).toBe(false);
+    }
 
     const missingSourceReposSql = VALID_TOOLS_YAML.replace(
       'AND source_repo_ids <@ $1::bigint[]',
@@ -1541,22 +1552,41 @@ describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', 
     );
     expect(validateToolboxToolsYaml(missingSourceReposSql).valid).toBe(false);
 
-    // 12. Rejection diagnostics and projection errors MUST NEVER echo secret sentinels (S6)
+    // 12. Rejection diagnostics and projection errors MUST NEVER echo secret sentinels in values, keys, or parameter names (S6/S4)
     const sentinel = 'INERT_SECRET_SENTINEL_99887766';
-    const malformedWithSecret = `sources:\n  pg_search_ro:\n    password: ${sentinel}\n  broken: [unterminated ${sentinel}`;
-    const malformedRes = validateToolboxToolsYaml(malformedWithSecret);
-    expect(malformedRes.valid).toBe(false);
-    for (const v of malformedRes.violations) {
-      expect(v.message).not.toContain(sentinel);
-      expect(v.remediation).not.toContain(sentinel);
+    const sentinelFixtures = [
+      `sources:\n  pg_search_ro:\n    password: ${sentinel}\n  broken: [unterminated ${sentinel}`,
+      `${VALID_TOOLS_YAML}\n${sentinel}: true\n`,
+      VALID_TOOLS_YAML.replace('name: limit', `name: ${sentinel}\n        ${sentinel}: bad`),
+    ];
+    for (const badYaml of sentinelFixtures) {
+      const res = validateToolboxToolsYaml(badYaml);
+      expect(res.valid).toBe(false);
+      for (const v of res.violations) {
+        expect(v.message).not.toContain(sentinel);
+        expect(v.remediation).not.toContain(sentinel);
+      }
+      try {
+        projectToolboxToolsYaml(badYaml, 'toolbox_ro');
+        expect.unreachable('Expected ValidationError');
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(ValidationError);
+        expect((err as ValidationError).message).not.toContain(sentinel);
+      }
     }
-    try {
-      projectToolboxToolsYaml(malformedWithSecret, 'toolbox_ro');
-      expect.unreachable('Expected ValidationError');
-    } catch (err: unknown) {
-      expect(err).toBeInstanceOf(ValidationError);
-      expect((err as ValidationError).message).not.toContain(sentinel);
-    }
+
+    // 13. Symlinked rootDir itself MUST fail closed (S3)
+    const realRoot = createTempDir('archon-real-root-');
+    fs.writeFileSync(path.join(realRoot, 'tools.yaml'), VALID_TOOLS_YAML, 'utf8');
+    const linkParent = createTempDir('archon-link-parent-');
+    const symlinkedRoot = path.join(linkParent, 'root-link');
+    fs.symlinkSync(realRoot, symlinkedRoot);
+    const rootSymRes = validateToolboxToolsYaml(VALID_TOOLS_YAML, {
+      filePath: path.join(symlinkedRoot, 'tools.yaml'),
+      rootDir: symlinkedRoot,
+    });
+    expect(rootSymRes.valid).toBe(false);
+    expect(rootSymRes.violations.some((v) => /symlink/i.test(v.message))).toBe(true);
   });
 });
 

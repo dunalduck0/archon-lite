@@ -208,6 +208,16 @@ export function buildMinimalChildEnv(
 
   assertSafeToolboxTlsEnv(options.profile, extraEnv);
 
+  const NORMALIZED_TRIM_KEYS = new Set<string>([
+    'TOOLBOX_PG_HOST',
+    'TOOLBOX_PG_PORT',
+    'TOOLBOX_PG_DATABASE',
+    'TOOLBOX_PG_SSLMODE',
+    'TOOLBOX_PG_SSLROOTCERT',
+    'TOOLBOX_PG_SEARCH_RO_USER',
+    'TOOLBOX_PG_MEMORY_RW_USER',
+  ]);
+
   for (const [key, val] of Object.entries(extraEnv)) {
     if (isAlwaysForbiddenEnvKey(key) || !allowedExtraKeys.has(key)) {
       throw new ValidationError(
@@ -215,7 +225,13 @@ export function buildMinimalChildEnv(
       );
     }
     assertSafeToolboxRoleValue(options.profile, key, val);
-    result[key] = val;
+    if (key === 'TOOLBOX_PG_SSLMODE') {
+      result[key] = val.trim().toLowerCase();
+    } else if (NORMALIZED_TRIM_KEYS.has(key)) {
+      result[key] = val.trim();
+    } else {
+      result[key] = val;
+    }
   }
 
   return result;

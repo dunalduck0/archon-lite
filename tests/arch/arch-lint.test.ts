@@ -832,11 +832,14 @@ ENV POSTGRES_PASSWORD=hardcoded_pw
     expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /ARCHON_PG_BIND_IP|127\.0\.0\.1:/);
   });
 
-  it('rejects Compose YAML anchors, aliases, merge keys, and extends indirection under A-05', () => {
+  it('rejects Compose YAML anchors, aliases, merge keys, extends, and top-level include indirection under A-05', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'deploy/compose.prod.yml': `x-bad-ports: &bad_ports
   - "0.0.0.0:5432:5432"
+
+include:
+  - ./hidden-service.yml
 
 services:
   postgres:
@@ -856,16 +859,22 @@ services:
 
     const violations = lintRepository(dir);
     expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /anchor|alias|explicit/i);
+    expect(
+      violations.some(
+        (v) => v.ruleId === 'A-05' && v.file === 'deploy/compose.prod.yml' && /include/i.test(v.message),
+      ),
+    ).toBe(true);
     expectViolation(violations, 'A-05', 'docker-compose.test.yml', /extends/i);
   });
 
-  it('rejects symlinked deploy/toolbox/ parent directory and symlinked src/ files fail-closed', () => {
+  it('rejects symlinked deploy/toolbox/ parent directory, ignored-basename symlinks inside src/, and symlinked .sh scripts fail-closed', () => {
     const externalDir = createFixture({
       'tools.yaml': VALID_TOOLBOX_TOOLS_YAML.replace(
         'password: ${TOOLBOX_PG_MEMORY_RW_PASSWORD}',
         'password: leaked-via-dir-symlink',
       ),
       'bad-src.ts': `import { Pool } from 'pg';\nexport const p = Pool;\n`,
+      'script.sh': '#!/bin/sh\necho bad\n',
     });
     const repoDir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
@@ -877,10 +886,17 @@ services:
       path.join(externalDir, 'bad-src.ts'),
       path.join(repoDir, 'src/toolbox/index.ts'),
     );
+    fs.symlinkSync(externalDir, path.join(repoDir, 'src/toolbox/dist'));
+    fs.symlinkSync(
+      path.join(externalDir, 'script.sh'),
+      path.join(repoDir, 'run.sh'),
+    );
 
     const violations = lintRepository(repoDir);
     expectViolation(violations, 'A-09', 'deploy/toolbox', /symlink/i);
     expectViolation(violations, 'A-01', 'src/toolbox/index.ts', /symlink/i);
+    expectViolation(violations, 'A-01', 'src/toolbox/dist', /symlink/i);
+    expectViolation(violations, 'A-02', 'run.sh', /\.sh|TypeScript/i);
   });
 
   it('rejects mutable pgvector/pgvector:pg16 tag without immutable @sha256: digest pin', () => {
@@ -1361,6 +1377,29 @@ export function wire(port: ToolboxMcpPort) { void port; }
       'deploy/toolbox/tools.yaml',
       /set_config|safe view|forbidden/i,
     );
+
+    // Dollar-quoting / escape-string bypasses (Q1) and comma-join / self-join multi-relation bypasses (Q2/S1)
+    for (const bypassSql of [
+      "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = $$'$$ OR TRUE OR title = $$'$$ LIMIT $2",
+      "SELECT session_id FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) AND title = E'\\'' OR TRUE OR title = '' LIMIT $2",
+      'SELECT m.content FROM v_sessions v, v_memories m WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT $2',
+      'SELECT o.* FROM v_sessions v JOIN v_sessions o ON TRUE WHERE v.github_repo_id = ANY($1::bigint[]) LIMIT $2',
+    ]) {
+      const bypassYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
+        `      SELECT session_id, title, github_repo_id, repo_full_name, status, created_at
+      FROM v_sessions
+      WHERE github_repo_id = ANY($1::bigint[])
+      ORDER BY created_at DESC
+      LIMIT LEAST($2::int, 100)`,
+        `      ${bypassSql}`,
+      );
+      expectViolation(
+        lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': bypassYaml })),
+        'A-09',
+        'deploy/toolbox/tools.yaml',
+        /single|dollar|quoting|FROM|join|safe view/i,
+      );
+    }
   });
 
   it('rejects symlinked deploy/toolbox/tools.yaml (A-09)', () => {

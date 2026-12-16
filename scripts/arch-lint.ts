@@ -191,22 +191,24 @@ function walkFiles(rootDir: string): string[] {
     return results;
   }
 
-  function visit(currentDir: string): void {
+  function visit(currentDir: string, depth: number): void {
     const entries = fs.readdirSync(currentDir, { withFileTypes: true });
     for (const entry of entries) {
-      if (IGNORED_DIRS.has(entry.name)) {
+      if (depth === 0 && IGNORED_DIRS.has(entry.name)) {
         continue;
       }
       const fullPath = path.join(currentDir, entry.name);
-      if (entry.isDirectory()) {
-        visit(fullPath);
-      } else if (entry.isFile() || entry.isSymbolicLink()) {
+      if (entry.isSymbolicLink()) {
+        results.push(toPosix(path.relative(rootDir, fullPath)));
+      } else if (entry.isDirectory()) {
+        visit(fullPath, depth + 1);
+      } else if (entry.isFile()) {
         results.push(toPosix(path.relative(rootDir, fullPath)));
       }
     }
   }
 
-  visit(rootDir);
+  visit(rootDir, 0);
   results.sort();
   return results;
 }
@@ -526,6 +528,19 @@ function checkComposeFile(
       remediation: 'Declare a standard Compose mapping with explicit `services:` entries.',
     });
     return;
+  }
+
+  // Reject top-level `include:` indirection that could load uninspected services/ports/images
+  const includeNode = doc.get('include', true);
+  if (includeNode !== undefined) {
+    violations.push({
+      ruleId: 'A-05',
+      file: relFile,
+      line: getNodeLine(includeNode),
+      message: 'Top-level Compose `include:` indirection is forbidden under A-05.',
+      remediation:
+        'Declare all Compose services, images, and port bindings directly in the Compose file without `include:`.',
+    });
   }
 
   const servicesNode = doc.get('services', true);
@@ -3278,6 +3293,19 @@ export function lintRepository(rootDir: string): ArchViolation[] {
       continue;
     }
 
+    // A-02: forbid .sh scripts anywhere in repository (checked before symlink returns)
+    if (relFile.endsWith('.sh')) {
+      violations.push({
+        ruleId: 'A-02',
+        file: relFile,
+        line: 1,
+        message: `Forbidden shell script "${relFile}".`,
+        remediation:
+          'Remove `.sh` shell scripts; use Node.js 24 TypeScript or declarative systemd/compose/config files.',
+      });
+      continue;
+    }
+
     // Fail closed on symlinks in guarded source and deploy paths (A-01 / A-05 / A-09 / A-12)
     if (isSymlink) {
       if (relFile === 'src' || relFile.startsWith('src/')) {
@@ -3315,19 +3343,6 @@ export function lintRepository(rootDir: string): ArchViolation[] {
             'Replace symlinked deployment or Compose files with regular files so static security checks inspect the effective artifact.',
         });
       }
-      continue;
-    }
-
-    // A-02: forbid .sh scripts anywhere in repository
-    if (relFile.endsWith('.sh')) {
-      violations.push({
-        ruleId: 'A-02',
-        file: relFile,
-        line: 1,
-        message: `Forbidden shell script "${relFile}".`,
-        remediation:
-          'Remove `.sh` shell scripts; use Node.js 24 TypeScript or declarative systemd/compose/config files.',
-      });
       continue;
     }
 

@@ -270,7 +270,7 @@ function scanYamlAstForForbiddenConstructs(
     violations.push({
       ruleId: 'A-09',
       line: getNodeLine(node, lineCounter),
-      message: `YAML anchor is forbidden in deploy/toolbox/tools.yaml at path "${joinedPath}".`,
+      message: 'YAML anchor is forbidden in deploy/toolbox/tools.yaml.',
       remediation:
         'Remove all YAML anchors, aliases, and merge keys from deploy/toolbox/tools.yaml; declare every source and tool explicitly.',
     });
@@ -279,7 +279,7 @@ function scanYamlAstForForbiddenConstructs(
     violations.push({
       ruleId: 'A-09',
       line: getNodeLine(node, lineCounter),
-      message: `YAML alias is forbidden in deploy/toolbox/tools.yaml at path "${joinedPath}".`,
+      message: 'YAML alias is forbidden in deploy/toolbox/tools.yaml.',
       remediation:
         'Remove all YAML aliases and anchors from deploy/toolbox/tools.yaml; declare every source and tool explicitly.',
     });
@@ -291,7 +291,7 @@ function scanYamlAstForForbiddenConstructs(
         violations.push({
           ruleId: 'A-05',
           line: getNodeLine(node, lineCounter),
-          message: `Privileged database role referenced in deploy/toolbox/tools.yaml at path "${joinedPath}".`,
+          message: 'Privileged database role referenced in deploy/toolbox/tools.yaml.',
           remediation:
             'Never reference archon_app, archon_migrator, or archon_admin in deploy/toolbox/tools.yaml; bind strictly to ${TOOLBOX_PG_SEARCH_RO_USER} and ${TOOLBOX_PG_MEMORY_RW_USER}.',
         });
@@ -300,7 +300,7 @@ function scanYamlAstForForbiddenConstructs(
         violations.push({
           ruleId: 'A-09',
           line: getNodeLine(node, lineCounter),
-          message: `Forbidden environment variable interpolation outside allowlisted source connection fields at path "${joinedPath}".`,
+          message: 'Forbidden environment variable interpolation outside allowlisted source connection fields.',
           remediation:
             'Remove `${...}` environment variable interpolation outside `sources.<name>.{host,port,database,user,password,queryParams.sslmode,queryParams.sslrootcert}`.',
         });
@@ -317,7 +317,7 @@ function scanYamlAstForForbiddenConstructs(
         violations.push({
           ruleId: 'A-09',
           line: getNodeLine(pair.key, lineCounter),
-          message: `YAML merge key "<<" is forbidden in deploy/toolbox/tools.yaml at path "${joinedPath}".`,
+          message: 'YAML merge key "<<" is forbidden in deploy/toolbox/tools.yaml.',
           remediation: 'Remove YAML merge keys and declare all fields explicitly.',
         });
       }
@@ -325,8 +325,8 @@ function scanYamlAstForForbiddenConstructs(
         violations.push({
           ruleId: 'A-09',
           line: getNodeLine(pair.key, lineCounter),
-          message: `Duplicate YAML key "${keyStr}" in deploy/toolbox/tools.yaml at path "${joinedPath}".`,
-          remediation: `Remove duplicate key "${keyStr}" from deploy/toolbox/tools.yaml.`,
+          message: 'Duplicate YAML key detected in deploy/toolbox/tools.yaml.',
+          remediation: 'Remove duplicate keys from deploy/toolbox/tools.yaml.',
         });
       }
       seenKeys.add(keyStr);
@@ -350,6 +350,60 @@ function scanYamlAstForForbiddenConstructs(
 
 function stripSqlStringLiterals(sql: string): string {
   return sql.replace(/'(?:''|[^'])*'/g, "''");
+}
+
+function extractTopLevelFromClause(sqlNoStrings: string): string | null {
+  let depth = 0;
+  let fromStart = -1;
+  const upper = sqlNoStrings.toUpperCase();
+  const len = sqlNoStrings.length;
+  const isWordChar = (ch: string | undefined): boolean =>
+    ch !== undefined && /[A-Z0-9_]/.test(ch);
+
+  const matchKeywordAt = (idx: number, kw: string): boolean => {
+    if (!upper.startsWith(kw, idx)) {
+      return false;
+    }
+    if (idx > 0 && isWordChar(upper[idx - 1])) {
+      return false;
+    }
+    if (idx + kw.length < len && isWordChar(upper[idx + kw.length])) {
+      return false;
+    }
+    return true;
+  };
+
+  for (let i = 0; i < len; i++) {
+    const ch = sqlNoStrings[i]!;
+    if (ch === '(') {
+      depth++;
+      continue;
+    }
+    if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth !== 0) {
+      continue;
+    }
+    if (fromStart === -1) {
+      if (matchKeywordAt(i, 'FROM')) {
+        fromStart = i + 4;
+        i += 3;
+      }
+    } else if (
+      matchKeywordAt(i, 'WHERE') ||
+      matchKeywordAt(i, 'GROUP') ||
+      matchKeywordAt(i, 'HAVING') ||
+      matchKeywordAt(i, 'ORDER') ||
+      matchKeywordAt(i, 'LIMIT') ||
+      matchKeywordAt(i, 'OFFSET') ||
+      matchKeywordAt(i, 'FETCH')
+    ) {
+      return sqlNoStrings.slice(fromStart, i).trim();
+    }
+  }
+  return fromStart === -1 ? null : sqlNoStrings.slice(fromStart).trim();
 }
 
 function extractTopLevelWhereClause(sqlNoStrings: string): string | null {
@@ -480,8 +534,34 @@ function validateReadToolStatement(
     return;
   }
 
+  // Fail closed on PostgreSQL quoting/escape forms not modeled by standard SQL literals:
+  // dollar-quoting (`$$`, `$tag$`), `E'...'`, `U&'...'`, backslashes, and unbalanced single quotes.
+  if (
+    /\$(?![1-9]\d*\b)/.test(statement) ||
+    /(?:^|[^a-zA-Z0-9_])(?:E|U&)'/i.test(statement) ||
+    statement.includes('\\')
+  ) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `pg_search_ro tool "${toolName}" statement uses forbidden dollar-quoting, escape strings, or backslashes.`,
+      remediation: `Use only standard single-quoted SQL literals and positional $1..$n placeholders in "${toolName}".`,
+    });
+    return;
+  }
+
   const trimmedStmt = statement.trim().replace(/;\s*$/, '');
   const noStrings = stripSqlStringLiterals(trimmedStmt);
+  // Any surviving single quote outside replaced `''` pairs indicates an unbalanced literal
+  if (noStrings.replace(/''/g, '').includes("'")) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `pg_search_ro tool "${toolName}" statement contains an unbalanced SQL string literal.`,
+      remediation: `Fix malformed SQL quoting in "${toolName}".`,
+    });
+    return;
+  }
 
   if (noStrings.includes(';')) {
     violations.push({
@@ -493,8 +573,12 @@ function validateReadToolStatement(
     return;
   }
 
+  // Enforce strictly ONE SELECT query (no CTEs, subqueries, joins, LATERAL, set ops, DDL/DML, or forbidden functions/relations)
+  const selectMatches = noStrings.match(/\bSELECT\b/gi) ?? [];
   if (
     !/^SELECT\b/i.test(noStrings) ||
+    selectMatches.length !== 1 ||
+    /\b(?:WITH|JOIN|LATERAL|VALUES)\b/i.test(noStrings) ||
     FORBIDDEN_RO_SQL_KEYWORDS_REGEX.test(noStrings) ||
     FORBIDDEN_RO_SQL_FUNCTIONS_REGEX.test(noStrings) ||
     FORBIDDEN_RO_RELATIONS_REGEX.test(noStrings)
@@ -502,15 +586,15 @@ function validateReadToolStatement(
     violations.push({
       ruleId: 'A-09',
       line: statementLine,
-      message: `pg_search_ro tool "${toolName}" statement contains forbidden SQL keywords, functions, or non-view relations.`,
-      remediation: `Query ONLY safe view "${spec.viewName}" via a single bounded SELECT without DDL/DML, set_config/pg_sleep, set operations, or base/system tables.`,
+      message: `pg_search_ro tool "${toolName}" statement contains forbidden SQL keywords, subqueries/joins, functions, or non-view relations.`,
+      remediation: `Query ONLY safe view "${spec.viewName}" via a single flat bounded SELECT without joins, subqueries, CTEs, set_config/pg_sleep, or base/system tables.`,
     });
     return;
   }
 
-  // Verify every FROM/JOIN relation targets ONLY the tool's designated safe view (zero extra tables/views/CTEs)
-  const relationMatches = [...noStrings.matchAll(/\b(?:FROM|JOIN)\s+([a-zA-Z0-9_."]+)/gi)];
-  if (relationMatches.length === 0) {
+  // Strictly enforce a SINGLE table reference in FROM (rejecting comma joins, cross-views, and self-joins)
+  const fromClause = extractTopLevelFromClause(noStrings);
+  if (!fromClause || fromClause.length === 0) {
     violations.push({
       ruleId: 'A-09',
       line: statementLine,
@@ -519,19 +603,22 @@ function validateReadToolStatement(
     });
     return;
   }
-  for (const match of relationMatches) {
-    const rawTarget = (match[1] ?? '').replace(/"/g, '').toLowerCase();
-    const expectedLower = spec.viewName.toLowerCase();
-    if (rawTarget !== expectedLower && rawTarget !== `public.${expectedLower}`) {
-      violations.push({
-        ruleId: 'A-09',
-        line: statementLine,
-        message: `pg_search_ro tool "${toolName}" may query ONLY safe view "${spec.viewName}".`,
-        remediation: `Restrict FROM/JOIN targets in "${toolName}" strictly to \`${spec.viewName}\`.`,
-      });
-      return;
-    }
+
+  const singleFromRegex = new RegExp(
+    `^(?:public\\.)?${spec.viewName}(?:\\s+(?:AS\\s+)?([a-z_][a-z0-9_]*))?$`,
+    'i',
+  );
+  const fromMatch = singleFromRegex.exec(fromClause.replace(/\s+/g, ' '));
+  if (!fromMatch) {
+    violations.push({
+      ruleId: 'A-09',
+      line: statementLine,
+      message: `pg_search_ro tool "${toolName}" FROM clause must reference strictly a single instance of safe view "${spec.viewName}" (no comma joins, self-joins, or extra relations).`,
+      remediation: `Restrict the FROM clause in "${toolName}" strictly to \`FROM ${spec.viewName}\` (with optional single alias).`,
+    });
+    return;
   }
+  const tableAlias = fromMatch[1];
 
   if (!/\bLIMIT\b/i.test(noStrings)) {
     violations.push({
@@ -565,13 +652,16 @@ function validateReadToolStatement(
     return;
   }
 
+  const allowedQualifier = tableAlias
+    ? `(?:(?:${tableAlias}|${spec.viewName})\\.)?`
+    : `(?:${spec.viewName}\\.)?`;
   const conjuncts = splitTopLevelByKeyword(whereClause, 'AND').map(unwrapOuterParens);
   const exactRepoPredicate = new RegExp(
-    `^(?:[a-z0-9_]+\\.)?github_repo_id\\s*=\\s*ANY\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)$`,
+    `^${allowedQualifier}github_repo_id\\s*=\\s*ANY\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)$`,
     'i',
   );
   const nullableRepoPredicate = new RegExp(
-    `^(?:(?:[a-z0-9_]+\\.)?github_repo_id\\s+IS\\s+NULL\\s+OR\\s+(?:[a-z0-9_]+\\.)?github_repo_id\\s*=\\s*ANY\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)|(?:[a-z0-9_]+\\.)?github_repo_id\\s*=\\s*ANY\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)\\s+OR\\s+(?:[a-z0-9_]+\\.)?github_repo_id\\s+IS\\s+NULL)$`,
+    `^(?:${allowedQualifier}github_repo_id\\s+IS\\s+NULL\\s+OR\\s+${allowedQualifier}github_repo_id\\s*=\\s*ANY\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)|${allowedQualifier}github_repo_id\\s*=\\s*ANY\\s*\\(\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?\\s*\\)\\s+OR\\s+${allowedQualifier}github_repo_id\\s+IS\\s+NULL)$`,
     'i',
   );
 
@@ -587,7 +677,7 @@ function validateReadToolStatement(
     violations.push({
       ruleId: 'A-09',
       line: statementLine,
-      message: `pg_search_ro tool "${toolName}" WHERE clause does not enforce a conjunctive allowed_repo_ids ($${positionalIndex}) repository-scope predicate.`,
+      message: `pg_search_ro tool "${toolName}" WHERE clause does not enforce a conjunctive allowed_repo_ids ($${positionalIndex}) repository-scope predicate on "${spec.viewName}".`,
       remediation: spec.allowNullRepoId
         ? `Include top-level conjunctive predicate \`(github_repo_id IS NULL OR github_repo_id = ANY($${positionalIndex}::bigint[]))\` in "${toolName}".`
         : `Include top-level conjunctive predicate \`github_repo_id = ANY($${positionalIndex}::bigint[])\` in "${toolName}".`,
@@ -596,7 +686,7 @@ function validateReadToolStatement(
 
   if (spec.requireSourceRepoSubset) {
     const sourceRepoSubsetPredicate = new RegExp(
-      `^(?:[a-z0-9_]+\\.)?source_repo_ids\\s*<@\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?$`,
+      `^${allowedQualifier}source_repo_ids\\s*<@\\s*\\$${positionalIndex}(?:::[a-z0-9_]+\\[\\])?$`,
       'i',
     );
     const enforcesSourceRepos = conjuncts.some((c) =>
@@ -606,7 +696,7 @@ function validateReadToolStatement(
       violations.push({
         ruleId: 'A-09',
         line: statementLine,
-        message: `pg_search_ro tool "${toolName}" WHERE clause must also enforce \`source_repo_ids <@ $${positionalIndex}\` provenance containment.`,
+        message: `pg_search_ro tool "${toolName}" WHERE clause must also enforce \`source_repo_ids <@ $${positionalIndex}\` provenance containment on "${spec.viewName}".`,
         remediation: `Include top-level conjunctive predicate \`source_repo_ids <@ $${positionalIndex}::bigint[]\` in "${toolName}".`,
       });
     }
@@ -619,21 +709,26 @@ function checkSymlinkFreeFilePath(
   violations: ToolboxToolsYamlViolation[],
 ): boolean {
   const resolvedTarget = path.resolve(filePath);
-  const resolvedRoot = rootDir !== undefined ? path.resolve(rootDir) : path.parse(resolvedTarget).root;
-
-  let current = resolvedRoot;
-  const rel = path.relative(resolvedRoot, resolvedTarget);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    violations.push({
-      ruleId: 'A-09',
-      line: 1,
-      message: 'Toolbox tools file path escapes the configured root directory.',
-      remediation: 'Keep deploy/toolbox/tools.yaml inside the expected repository/deployment root.',
-    });
-    return false;
+  if (rootDir !== undefined) {
+    const resolvedRoot = path.resolve(rootDir);
+    const rel = path.relative(resolvedRoot, resolvedTarget);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      violations.push({
+        ruleId: 'A-09',
+        line: 1,
+        message: 'Toolbox tools file path escapes the configured root directory.',
+        remediation: 'Keep deploy/toolbox/tools.yaml inside the expected repository/deployment root.',
+      });
+      return false;
+    }
   }
 
-  const segments = rel.split(path.sep).filter((s) => s.length > 0);
+  // Always inspect EVERY ancestor component from filesystem root down to resolvedTarget
+  // (including rootDir itself and its ancestors) so symlinks anywhere on the path fail closed.
+  const fsRoot = path.parse(resolvedTarget).root;
+  const fullRel = path.relative(fsRoot, resolvedTarget);
+  const segments = fullRel.split(path.sep).filter((s) => s.length > 0);
+  let current = fsRoot;
   for (let i = 0; i < segments.length; i++) {
     current = path.join(current, segments[i]!);
     try {
@@ -696,12 +791,12 @@ function validateParameterMap(
   }
 
   for (const pair of paramNode.items) {
-    const key = YAML.isScalar(pair.key) ? String(pair.key.value ?? '') : String(pair.key);
+    const key = YAML.isScalar(pair.key) ? String(pair.key.value ?? '') : '<non-scalar-key>';
     if (!ALLOWED_PARAM_KEYS.has(key)) {
       violations.push({
         ruleId: 'A-09',
         line: getNodeLine(pair.key, lineCounter),
-        message: `Unknown parameter key "${key}" on tool "${toolName}".`,
+        message: `Unknown parameter key on tool "${toolName}".`,
         remediation: `Use only allowed parameter keys (${[...ALLOWED_PARAM_KEYS].join(', ')}).`,
       });
     }
@@ -723,7 +818,7 @@ function validateParameterMap(
     violations.push({
       ruleId: 'A-09',
       line: getNodeLine(paramNode.get('type', true) ?? paramNode, lineCounter),
-      message: `Tool "${toolName}" parameter "${name || '<unnamed>'}" has an invalid parameter type.`,
+      message: `Tool "${toolName}" parameter has an invalid parameter type.`,
       remediation: `Set parameter type to one of: ${[...ALLOWED_PARAM_TYPES].join(', ')}.`,
     });
   }
@@ -731,7 +826,7 @@ function validateParameterMap(
     violations.push({
       ruleId: 'A-09',
       line: getNodeLine(paramNode, lineCounter),
-      message: `Tool "${toolName}" parameter "${name || '<unnamed>'}" is missing a non-empty "description".`,
+      message: `Tool "${toolName}" parameter is missing a non-empty "description".`,
       remediation: 'Provide a non-empty string "description" for every parameter.',
     });
   }
@@ -743,18 +838,18 @@ function validateParameterMap(
       violations.push({
         ruleId: 'A-09',
         line: getNodeLine(paramNode, lineCounter),
-        message: `Array parameter "${name || '<unnamed>'}" on tool "${toolName}" is missing "items".`,
+        message: `Array parameter on tool "${toolName}" is missing "items".`,
         remediation: 'Define an "items" mapping specifying the element type for array parameters.',
       });
     } else {
-      const parsedItem = validateParameterMap(itemsNode, `${toolName}.${name}.items`, lineCounter, violations);
+      const parsedItem = validateParameterMap(itemsNode, `${toolName}.items`, lineCounter, violations);
       itemType = parsedItem?.type;
     }
   } else if (itemsNode !== undefined) {
     violations.push({
       ruleId: 'A-09',
       line: getNodeLine(itemsNode, lineCounter),
-      message: `Non-array parameter "${name || '<unnamed>'}" on tool "${toolName}" must not define "items".`,
+      message: `Non-array parameter on tool "${toolName}" must not define "items".`,
       remediation: 'Remove "items" from non-array parameters.',
     });
   }
@@ -922,12 +1017,12 @@ export function validateToolboxToolsYaml(
 
   // Check top-level keys
   for (const pair of doc.contents.items) {
-    const key = YAML.isScalar(pair.key) ? String(pair.key.value ?? '') : String(pair.key);
+    const key = YAML.isScalar(pair.key) ? String(pair.key.value ?? '') : '<non-scalar-key>';
     if (!ALLOWED_TOP_LEVEL_KEYS.has(key)) {
       violations.push({
         ruleId: 'A-09',
         line: getNodeLine(pair.key, lineCounter),
-        message: `Unknown top-level key "${key}" in deploy/toolbox/tools.yaml.`,
+        message: 'Unknown top-level key in deploy/toolbox/tools.yaml.',
         remediation: 'Declare only allowed top-level keys ("sources", "tools", optional "toolsets").',
       });
     }
@@ -957,7 +1052,7 @@ export function validateToolboxToolsYaml(
         violations.push({
           ruleId: 'A-09',
           line: sourceLine,
-          message: `Unexpected or disallowed source "${sourceName}" for mode "${mode}" in deploy/toolbox/tools.yaml.`,
+          message: `Unexpected or disallowed source entry for mode "${mode}" in deploy/toolbox/tools.yaml.`,
           remediation: `Configure ONLY exact source(s): ${expectedSources.join(', ')}.`,
         });
         continue;
@@ -977,12 +1072,12 @@ export function validateToolboxToolsYaml(
       for (const sPair of pair.value.items) {
         const sKey = YAML.isScalar(sPair.key)
           ? String(sPair.key.value ?? '')
-          : String(sPair.key);
+          : '<non-scalar-key>';
         if (!ALLOWED_SOURCE_KEYS.has(sKey)) {
           violations.push({
             ruleId: 'A-09',
             line: getNodeLine(sPair.key, lineCounter),
-            message: `Unknown key "${sKey}" on source "${sourceName}".`,
+            message: `Unknown key on source "${sourceName}".`,
             remediation: `Use only allowed source keys (${[...ALLOWED_SOURCE_KEYS].join(', ')}).`,
           });
         }
@@ -1066,7 +1161,7 @@ export function validateToolboxToolsYaml(
             violations.push({
               ruleId: 'A-09',
               line: getNodeLine(qPair.key, lineCounter),
-              message: `Unknown queryParams key "${qKey}" on source "${sourceName}".`,
+              message: `Unknown queryParams key on source "${sourceName}".`,
               remediation: 'Allow only `sslmode` and `sslrootcert` under `queryParams`.',
             });
           }
@@ -1129,7 +1224,7 @@ export function validateToolboxToolsYaml(
         violations.push({
           ruleId: 'A-09',
           line: toolLine,
-          message: `Unexpected or disallowed tool "${toolName}" in deploy/toolbox/tools.yaml (mode: ${mode}).`,
+          message: `Unexpected or disallowed tool entry in deploy/toolbox/tools.yaml (mode: ${mode}).`,
           remediation: `Expose ONLY allowlisted tools for mode "${mode}": ${expectedTools.join(', ')}.`,
         });
         continue;
@@ -1179,7 +1274,7 @@ export function validateToolboxToolsYaml(
             violations.push({
               ruleId: 'A-09',
               line: getNodeLine(tPair.key, lineCounter),
-              message: `Unknown or forbidden key "${tKey}" on tool "query_readonly_views".`,
+              message: 'Unknown or forbidden key on tool "query_readonly_views".',
               remediation: 'Use only `kind: postgres-execute-sql`, `source: pg_search_ro`, and `description`.',
             });
           }
@@ -1213,7 +1308,7 @@ export function validateToolboxToolsYaml(
           violations.push({
             ruleId: 'A-09',
             line: getNodeLine(tPair.key, lineCounter),
-            message: `Unknown key "${tKey}" on tool "${toolName}".`,
+            message: `Unknown key on tool "${toolName}".`,
             remediation: `Use only allowed keys (${[...ALLOWED_SQL_TOOL_KEYS].join(', ')}) on "${toolName}".`,
           });
         }
@@ -1266,7 +1361,7 @@ export function validateToolboxToolsYaml(
               violations.push({
                 ruleId: 'A-09',
                 line: getNodeLine(pItem, lineCounter),
-                message: `Duplicate parameter "${parsed.name}" on tool "${toolName}".`,
+                message: `Duplicate parameter name on tool "${toolName}".`,
                 remediation: `Ensure every parameter name on "${toolName}" is unique.`,
               });
             }
@@ -1360,15 +1455,12 @@ export function validateToolboxToolsYaml(
       });
     } else {
       for (const tsPair of toolsetsNode.items) {
-        const tsName = YAML.isScalar(tsPair.key)
-          ? String(tsPair.key.value ?? '')
-          : String(tsPair.key);
         if (!YAML.isSeq(tsPair.value)) {
           violations.push({
             ruleId: 'A-09',
             line: getNodeLine(tsPair.value ?? tsPair.key, lineCounter),
-            message: `Toolset "${tsName}" must be a YAML sequence of tool names.`,
-            remediation: `List valid tool names under toolset "${tsName}".`,
+            message: 'Toolset entry must be a YAML sequence of tool names.',
+            remediation: 'List valid tool names under each toolset entry.',
           });
           continue;
         }
@@ -1378,8 +1470,8 @@ export function validateToolboxToolsYaml(
             violations.push({
               ruleId: 'A-09',
               line: getNodeLine(item, lineCounter),
-              message: `Toolset "${tsName}" references an unknown or out-of-scope tool.`,
-              remediation: `Reference only allowlisted tools for mode "${mode}" inside toolset "${tsName}".`,
+              message: 'Toolset entry references an unknown or out-of-scope tool.',
+              remediation: `Reference only allowlisted tools for mode "${mode}" inside each toolset.`,
             });
           }
         }
