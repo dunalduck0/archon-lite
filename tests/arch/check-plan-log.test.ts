@@ -1,0 +1,30 @@
+import { describe, expect, it } from 'vitest';
+import { checkPlanLog } from '../../scripts/check-plan-log.js';
+
+const heading = '## Progress log\n\n';
+const history = '- Started\n  Details\n- Done';
+const base = `Status: draft\n${heading}${history}\n\n## Notes\nOld notes\n`;
+
+describe('plan progress history', () => {
+  it('allows changes outside the log, CRLF checkouts and multiple appended entries', () => {
+    const current = `Status: approved\n${heading}${history}\n- New\n- More\n\n## Notes\nRevised\n`;
+    expect(() => checkPlanLog(base, current.replaceAll('\n', '\r\n'))).not.toThrow();
+    expect(() => checkPlanLog(base, heading + history)).not.toThrow();
+  });
+
+  it.each([
+    ['edit', '- Started\n  Details \n- Done'],
+    ['deletion', '- Started\n  Details'],
+    ['reordering', '- Done\n- Started\n  Details'],
+    ['insertion', '- Started\n  Details\n- Extra\n- Done'],
+    ['last-line extension', history + ' now'],
+    ['continuation', history + '\n  More details'],
+  ])('rejects historical %s', (_, changed) => {
+    expect(() => checkPlanLog(base, heading + changed)).toThrow(/Progress log/);
+  });
+
+  it('rejects missing or ambiguous log sections', () => {
+    expect(() => checkPlanLog(base, '## Notes\n')).toThrow(/exactly one/);
+    expect(() => checkPlanLog(base, base + heading)).toThrow(/exactly one/);
+  });
+});

@@ -31,6 +31,7 @@ Verification is split into an offline gate, a native Linux Docker/Postgres integ
 
 - **Single Ubuntu Linux CI runner (`.github/workflows/ci.yml`):**
   CI runs on a single Ubuntu Linux runner executing the full offline gate (`npm run gate:offline`) and native Docker/Postgres integration gate (`npm run gate:integration`) via `npm run gate`.
+  Before the gate, `npm run check:plan-log -- <base-commit>` compares the working copy of `docs/exec-plans/active/plan.md` with the PR base SHA (including documentation-only PRs) or the previous tip on pushes to `main`. Preserve the `## Progress log` history verbatim and in order; append new bullets at the end. Changes outside the section are unrestricted by this check.
 
 Diagnostics from `npm run lint:arch` and structural fixture tests must identify the violated rule ID (`A-XX`), exact file path and line/symbol location, and concrete remediation guidance.
 
