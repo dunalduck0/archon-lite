@@ -15,7 +15,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
       ["local",["archon_lite"],["archon_app"],"peer",["map=archon_local"],null,true],
       ["local",["archon_lite"],["archon_migrator"],"peer",["map=archon_local"],null,true],
       ["local",["archon_lite"],["archon_admin"],"peer",["map=archon_local"],null,true],
-      ["local",["all"],["all"],"reject",null,true]]'::jsonb
+      ["local",["all"],["all"],"reject",null,null,true]]'::jsonb
     AND (SELECT jsonb_agg(jsonb_build_array(map_name,sys_name,pg_username,error,
               file_name=current_setting('ident_file')) ORDER BY map_number) FROM pg_ident_file_mappings) = '[
       ["archon_local","archon-lite","archon_app",null,true],
