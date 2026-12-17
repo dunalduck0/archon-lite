@@ -134,7 +134,7 @@ Apply this verification to each candidate finding and each modified security con
 - `APPROVE_WITH_NOTES` — only `medium` and/or `low` findings.
 - `APPROVE` — zero findings meeting the evidence standard.
 
-Never default to `APPROVE` without verifying every touched boundary and modified control (Mode A's six pillars or Mode B's Stages 1–3); if evidence is incomplete or a boundary guarantee is unverified, fail closed rather than rubber-stamping. Conversely, if verified artifacts show no real security issue, report **zero findings** and `APPROVE`—do not fabricate findings.
+Never default to `APPROVE` without verifying every touched boundary and modified control (Mode A's six pillars or Mode B's Stages 1–3); if a touched boundary or control has an unverified guarantee or reachable gap, record it as an `S`-numbered finding at the appropriate severity (or document unrunnable verification checks under `Caveats / gaps`) rather than rubber-stamping. Conversely, if verified artifacts show no real security issue, report **zero findings** and `APPROVE`—do not fabricate findings.
 
 ---
 
