@@ -16,8 +16,7 @@ function digest(text: string): string {
 // The app peer reads catalog metadata without access to role secrets.
 async function catalogHash(client: PoolClient): Promise<string> {
   const { rows } = await client.query<{ definition: string }>(`
-    WITH objects AS (SELECT * FROM pg_class WHERE relnamespace IN ('public'::regnamespace,'archon_guard'::regnamespace) OR
-      (relnamespace='pg_catalog'::regnamespace AND relname IN ('pg_roles','pg_authid','pg_auth_members','pg_shadow'))),
+    WITH objects AS (SELECT * FROM pg_class WHERE relnamespace IN ('public'::regnamespace,'archon_guard'::regnamespace)),
     definitions(value) AS (
       SELECT jsonb_build_array('role',rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,
         rolcanlogin,rolreplication,rolconnlimit,rolbypassrls,rolconfig)
@@ -29,6 +28,14 @@ async function catalogHash(client: PoolClient): Promise<string> {
         FROM pg_database WHERE datname IN ('archon_lite','postgres','template1')
       UNION ALL SELECT jsonb_build_array('settings',setrole::regrole,setdatabase=0,setconfig)
         FROM pg_db_role_setting WHERE setdatabase=0 OR setdatabase=(SELECT oid FROM pg_database WHERE datname='archon_lite')
+      UNION ALL SELECT jsonb_build_array('parameter',parname,paracl) FROM pg_parameter_acl
+      UNION ALL SELECT jsonb_build_array('tablespace',spcname,spcacl) FROM pg_tablespace
+      UNION ALL SELECT jsonb_build_array('catalog',relname,relowner::regrole,
+        coalesce(relacl,acldefault('r',relowner)))
+        FROM pg_class WHERE relnamespace='pg_catalog'::regnamespace
+      UNION ALL SELECT jsonb_build_array('catalog-column',c.relname,a.attname,a.attacl)
+        FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+        WHERE c.relnamespace='pg_catalog'::regnamespace AND cardinality(a.attacl)>0
       UNION ALL SELECT jsonb_build_array('schema',nspname,nspowner::regrole,nspacl)
         FROM pg_namespace WHERE nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%'
       UNION ALL SELECT jsonb_build_array('extension',extname,extversion,extowner::regrole) FROM pg_extension

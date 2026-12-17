@@ -1,5 +1,36 @@
 -- First installation only, in the same transaction as 001_storage.sql.
 -- The cluster operator provisions the dedicated DB and its bootstrap peer.
+-- The new roles inherit PUBLIC. Compare existing grants with initdb's policy
+-- before applying our own revocations or trusting a live catalog fingerprint.
+DO $$
+BEGIN
+  IF EXISTS (
+    WITH existing(classoid, objoid, objsubid, acl) AS (
+      SELECT 'pg_class'::regclass, oid, 0, relacl FROM pg_class
+        WHERE relnamespace='pg_catalog'::regnamespace
+      UNION ALL SELECT 'pg_class'::regclass, attrelid, attnum, attacl
+        FROM pg_attribute JOIN pg_class ON pg_class.oid=attrelid
+        WHERE relnamespace='pg_catalog'::regnamespace AND attacl IS NOT NULL
+      UNION ALL SELECT 'pg_proc'::regclass, oid, 0, proacl FROM pg_proc
+        WHERE pronamespace='pg_catalog'::regnamespace
+      UNION ALL SELECT 'pg_namespace'::regclass, oid, 0, nspacl FROM pg_namespace
+    )
+    SELECT classoid, objoid, objsubid, privilege_type, is_grantable
+      FROM existing CROSS JOIN LATERAL aclexplode(acl) WHERE grantee=0
+    EXCEPT
+    SELECT classoid, objoid, objsubid, privilege_type, is_grantable
+      FROM pg_init_privs CROSS JOIN LATERAL aclexplode(initprivs)
+      WHERE privtype='i' AND grantee=0
+  ) OR EXISTS (SELECT FROM pg_parameter_acl CROSS JOIN LATERAL aclexplode(paracl) WHERE grantee=0)
+    OR EXISTS (SELECT FROM pg_default_acl CROSS JOIN LATERAL aclexplode(defaclacl) WHERE grantee=0)
+    OR EXISTS (SELECT FROM pg_tablespace CROSS JOIN LATERAL aclexplode(spcacl) WHERE grantee=0)
+    OR EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace)
+    OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace)
+  THEN
+    RAISE EXCEPTION 'Unexpected initial PostgreSQL privileges or objects' USING ERRCODE='42501';
+  END IF;
+END $$;
+
 -- The rule views parse disk, not the live configuration. Require a server
 -- start/reload after both files settled (pg_stat_file has second precision).
 -- Only this fixed boolean is exposed; no file paths, contents or reload rights.
