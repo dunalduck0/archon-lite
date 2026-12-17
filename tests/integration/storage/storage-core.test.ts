@@ -61,8 +61,6 @@ const state = '/opt/state';
 const controls = '/opt/controls';
 const marker = `${controls}/restore`;
 const fs = `import * as fs from 'node:fs';`;
-const provision = `storage.initializeStateDirectorySentinel('${state}',storage.deriveHostId())`;
-const verify = `storage.verifyStateDirectorySentinel('${state}',storage.deriveHostId())`;
 
 function setup(db: Fixture) {
   const root = (code: string) => db.run('daemon', fs + code, 'root');
@@ -75,7 +73,6 @@ function setup(db: Fixture) {
       fs.chmodSync(path,mode);
     }
   `);
-  db.run('daemon', provision);
   const identity = db.run('daemon', `console.log(storage.recoveryControlIdentity('${marker}'))`);
   db.admin(`INSERT INTO public.browser_sessions(browser_session_id,github_user_id,github_login,
       cookie_hash,csrf_hash,auth_epoch,expires_at,revoked_at)
@@ -111,20 +108,14 @@ function setup(db: Fixture) {
   return { root, run, start, prelude };
 }
 
-it('A-12 recovery_mode: exclusive state provisioning, distinct UIDs, stable crash reclaim and authenticated exit', async () => {
+it('A-12 recovery_mode: private state, distinct UIDs, stable crash reclaim and authenticated exit', async () => {
   await withStorage(db => {
     const { run, root, prelude } = setup(db);
     const host = db.run('daemon', 'console.log(storage.deriveHostId())');
     expect(host).not.toContain(machine);
     expect(db.run('daemon', 'console.log(storage.deriveHostId())')).toBe(host);
-    expect(() => db.run('daemon', provision)).toThrow();
-    const stat = `${fs}const f='${state}/'+fs.readdirSync('${state}')[0]; console.log(fs.statSync(f).mtimeMs)`;
-    const before = db.run('daemon', stat);
-    db.run('daemon', verify);
-    expect(db.run('daemon', stat)).toBe(before);
     for (const user of ['archon-admin','archon-migrator']) {
       expect(() => db.run('daemon', fs + `fs.readdirSync('${state}')`, user)).toThrow(/EACCES/);
-      expect(() => db.run('daemon', provision, user)).toThrow();
     }
     expect(() => db.run('daemon', fs + `fs.writeFileSync('${marker}','x')`)).toThrow(/EACCES/);
     for (const check of ['verifyPriorShutdown','verifyReconciliation']) {
@@ -143,8 +134,7 @@ it('A-12 recovery_mode: exclusive state provisioning, distinct UIDs, stable cras
     for (const table of ['instance_leases','system_state','audit_log']) {
       expect(db.admin(`SELECT jsonb_agg(t) FROM public.${table} t`)).not.toContain(machine);
     }
-    expect(db.run('daemon', fs + `console.log(fs.readFileSync('${state}/'+fs.readdirSync('${state}')[0],'utf8'))`))
-      .not.toContain(machine);
+    expect(db.run('daemon', fs + `console.log(JSON.stringify(fs.readdirSync('${state}')))`)).toBe('[]');
     db.run('daemon', prelude + `const store=await open(); process.exit(0)`);
     run(`const info=await s.getRecoveryModeState(); assert.equal(info.recoveryMode,false);
       assert.equal(info.instanceEpoch,${epoch + 2})`);
@@ -193,7 +183,7 @@ it('A-12 recovery_mode: a safely recreated daemon directory alone does not block
   });
 });
 
-it('A-12 recovery_mode: changed host, sentinel, directory or controls cannot be silently rebound', async () => {
+it('A-12 recovery_mode: changed host, unsafe paths or replaced maintenance controls block reclaim', async () => {
   await withStorage(db => {
     const { run, root, start } = setup(db);
     start();
@@ -219,15 +209,12 @@ it('A-12 recovery_mode: changed host, sentinel, directory or controls cannot be 
       reject(move, back);
       reject(move + `fs.symlinkSync('${path}.old','${path}')`, `fs.unlinkSync('${path}');${back}`);
       reject(`fs.chmodSync('${path}',0o777)`, `fs.chmodSync('${path}',${path === state ? '0o700' : '0o750'})`);
+      const owner = db.peer.uid(path === state ? 'archon-lite' : 'archon-admin');
+      reject(`fs.chownSync('${path}',0,-1)`, `fs.chownSync('${path}',${owner},-1)`);
+      if (path === state) continue;
       const replace = move + `const dir=fs.statSync('${path}.old'); fs.mkdirSync('${path}');
         fs.chownSync('${path}',dir.uid,dir.gid); fs.chmodSync('${path}',dir.mode & 511);`;
       reject(replace, `fs.rmdirSync('${path}');${back}`);
-      if (path === state) {
-        reject(replace + `const file=fs.readdirSync('${path}.old')[0];
-          fs.copyFileSync('${path}.old/'+file,'${path}/'+file);
-          fs.chownSync('${path}/'+file,dir.uid,dir.gid);`,
-        `fs.unlinkSync('${path}/'+fs.readdirSync('${path}')[0]);fs.rmdirSync('${path}');${back}`);
-      }
     }
   });
 });

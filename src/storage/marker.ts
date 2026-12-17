@@ -1,13 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
-import {
-  closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, writeFileSync,
-} from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { basename, dirname } from 'node:path';
 import { ConfigError } from '../shared/index.js';
 
-const sentinel = '.archon-lite-state';
 const appId = Buffer.from('eaaafd19cd134b4683d6c497504f2f31', 'hex');
 const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const validPath = /^(?:\/(?!\.{1,2}(?:\/|$))[\w.-]+)+$/;
@@ -40,7 +37,7 @@ export function deriveHostId(): string {
 
 // Pass the open descriptor, not a pathname that can be replaced between stat
 // calls. st_dev alone is not stable across a remount or reboot.
-function identity(fd: number): string {
+function controlDirectoryIdentity(fd: number): string {
   const stat = fstatSync(fd, { bigint: true });
   const fs = spawnSync('/usr/bin/stat', ['-fLc', '%i', '/proc/self/fd/3'], {
     stdio: ['ignore', 'pipe', 'ignore', fd], encoding: 'utf8', env: {}, timeout: 1000,
@@ -50,10 +47,11 @@ function identity(fd: number): string {
   return `${fs.stdout.trim()}:${stat.ino}:${stat.birthtimeNs}`;
 }
 
-function directory<T>(path: string, owner: number, mode: number, work: (fd: number, id: string) => T): T {
+function directory<T>(path: string, owner: number, mode: number, work: (fd: number) => T): T {
   if (!validPath.test(path) || !Number.isSafeInteger(owner) || owner <= 0) invalid();
-  let fd = openSync('/', flags | constants.O_DIRECTORY);
+  let fd: number | undefined;
   try {
+    fd = openSync('/', flags | constants.O_DIRECTORY);
     for (const component of path.slice(1).split('/')) {
       const next = openSync(`/proc/self/fd/${fd}/${component}`, flags | constants.O_DIRECTORY);
       closeSync(fd);
@@ -63,48 +61,17 @@ function directory<T>(path: string, owner: number, mode: number, work: (fd: numb
     }
     const dir = fstatSync(fd);
     if (dir.uid !== owner || (dir.mode & 0o7777) !== mode) invalid();
-    const result = work(fd, identity(fd));
+    const result = work(fd);
+    // Check for a path swap during this operation, not across restarts.
     const current = lstatSync(path, { bigint: true });
     const opened = fstatSync(fd, { bigint: true });
     if (current.dev !== opened.dev || current.ino !== opened.ino || !current.isDirectory()) invalid();
     return result;
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function stateSentinel(stateDir: string, hostId: string, initialize: boolean): void {
-  const uid = daemon();
-  if (hostId !== deriveHostId()) invalid();
-  try {
-    directory(stateDir, uid, 0o700, (dir, id) => {
-      const path = `/proc/self/fd/${dir}/${sentinel}`;
-      const contents = `archon-lite:v1:${hostId}:${id}\n`;
-      const fd = openSync(path, initialize
-        ? constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_CREAT | constants.O_EXCL : flags, 0o600);
-      try {
-        const file = fstatSync(fd);
-        if (!file.isFile() || file.uid !== uid || (file.mode & 0o7777) !== 0o600 || file.nlink !== 1) invalid();
-        if (initialize) {
-          writeFileSync(fd, contents);
-          fsyncSync(fd);
-          fsyncSync(dir);
-        } else if (file.size !== contents.length || readFileSync(fd, 'utf8') !== contents) invalid();
-      } finally {
-        closeSync(fd);
-      }
-    });
   } catch {
-    invalid();
+    return invalid();
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-}
-
-export function initializeStateDirectorySentinel(stateDir: string, hostId: string): void {
-  stateSentinel(stateDir, hostId, true);
-}
-
-export function verifyStateDirectorySentinel(stateDir: string, hostId: string): void {
-  stateSentinel(stateDir, hostId, false);
 }
 
 // Provisioning records this fingerprint outside the control directory. Startup
@@ -117,7 +84,8 @@ export function recoveryControlIdentity(markerPath: string): string {
       env: {}, encoding: 'utf8', timeout: 1000,
     }));
     if (admin === uid) invalid();
-    return directory(dirname(markerPath), admin, 0o750, (dir, id) => {
+    return directory(dirname(markerPath), admin, 0o750, dir => {
+      const id = controlDirectoryIdentity(dir);
       try {
         lstatSync(`/proc/self/fd/${dir}/${basename(markerPath)}`);
       } catch (error) {
@@ -141,8 +109,8 @@ export interface RecoveryPaths {
 export function verifiedHost(paths: RecoveryPaths): string | null {
   try {
     const host = deriveHostId();
-    verifyStateDirectorySentinel(paths.stateDir, host);
-    return recoveryControlIdentity(paths.markerPath) === paths.controlIdentity ? host : null;
+    return directory(paths.stateDir, daemon(), 0o700, () =>
+      recoveryControlIdentity(paths.markerPath) === paths.controlIdentity ? host : null);
   } catch (error) {
     if (error instanceof ConfigError) return null;
     throw error;
