@@ -6,7 +6,8 @@ import { credentialStore } from './credentials.js';
 import { clockStore } from './clock.js';
 import type { RecoveryModeBlockedError } from '../shared/index.js';
 
-export { bootstrapRolesAndSchema, PG16_IMAGE, type MaintenanceConfig } from './maintenance.js';
+export { bootstrapRolesAndSchema, createEncryptedBackup, restoreIntoRecoveryMode, PG16_IMAGE,
+  type MaintenanceConfig, type EncryptedBackup } from './maintenance.js';
 export { runMigrations } from './migrations.js';
 export type { StorageConfig } from './database.js';
 

@@ -1,12 +1,14 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import {
   EmbeddingValidationError, KeyProviderError, parseGithubRepoId, PublishConflictError, RecoveryModeBlockedError,
   type BrokerStorePort, type PrClockStorePort, type SearchMemoryStorePort, type SessionStorePort,
 } from '../../../src/shared/index.js';
-import { openStorage, runMigrations } from '../../../src/storage/index.js';
+import {
+  createEncryptedBackup, openStorage, restoreIntoRecoveryMode, runMigrations,
+} from '../../../src/storage/index.js';
 import { actor, cluster, repo, sessionInput } from './fixture.js';
 
 let db: Awaited<ReturnType<typeof cluster>>;
@@ -190,4 +192,59 @@ it('recovery_mode: dedicated lock loss halts dispatch, same-host crash reclaims;
   unlinkSync(marker);
   store = await openStorage({ ...db.config, hostId: 'different' }, lost);
   expect((await store.getRecoveryModeState()).recoveryMode).toBe(true);
+});
+
+it('recovery_mode: same-host restore into another PG16 cluster invalidates cookies and requires reconciliation', async () => {
+  const source = await cluster();
+  const target = await cluster(false);
+  const pass = randomBytes(24).toString('hex');
+  const original = await openStorage(source.config, lost);
+  const dest = { ...target.config, keys: { ...source.config.keys,
+    getAdminBootstrapCredential: target.config.keys.getAdminBootstrapCredential } };
+  try {
+    const before = await original.getRecoveryModeState();
+    await original.createSession(sessionInput);
+    await original.createBrowserSession('restore-cookie', actor, 'octo', 'csrf', new Date(Date.now() + 600000).toISOString());
+    expect(await original.readBrowserSession('restore-cookie')).not.toBeNull();
+    const backup = await createEncryptedBackup(source.config, pass);
+    const stopped = async () => true;
+    await expect(restoreIntoRecoveryMode(dest, backup, 'wrong-passphrase', stopped)).rejects.toBeInstanceOf(KeyProviderError);
+    await expect(restoreIntoRecoveryMode(dest, { ...backup, roles: Buffer.alloc(0) }, pass, stopped)).rejects.toBeInstanceOf(KeyProviderError);
+    await expect(restoreIntoRecoveryMode(dest, backup, pass, async () => false)).rejects.toThrow(/shutdown/);
+    await expect(restoreIntoRecoveryMode(source.config, backup, pass, stopped)).rejects.toThrow(/lease|restore/i);
+    expect(existsSync(join(source.config.stateDirectory, 'restore-in-progress'))).toBe(false);
+    expect((await original.getRecoveryModeState()).recoveryMode).toBe(false);
+    await original.createSession(sessionInput);
+    await original.close();
+    const targetAdmin = await target.connect();
+    await targetAdmin.query('CREATE ROLE archon_app');
+    await expect(restoreIntoRecoveryMode(dest, backup, pass, stopped)).rejects.toThrow(/42710/);
+    expect(existsSync(join(dest.stateDirectory, 'restore-in-progress'))).toBe(true);
+    expect((await targetAdmin.query("SELECT to_regclass('public.sessions') AS id")).rows[0].id).toBeNull();
+    await targetAdmin.query('DROP ROLE archon_app');
+    unlinkSync(join(dest.stateDirectory, 'restore-in-progress'));
+    await restoreIntoRecoveryMode(dest, backup, pass, stopped);
+    expect(existsSync(join(dest.stateDirectory, 'restore-in-progress'))).toBe(false);
+    const restored = await openStorage(dest, lost);
+    try {
+      const state = await restored.getRecoveryModeState();
+      expect(state.recoveryMode).toBe(true);
+      expect(state.authEpoch).toBeGreaterThan(before.authEpoch);
+      expect(state.restoreEpoch).toBeGreaterThan(before.restoreEpoch);
+      expect(await restored.listSessions()).toHaveLength(1);
+      expect(await restored.readBrowserSession('restore-cookie')).toBeNull();
+      await expect(restored.createSession(sessionInput)).rejects.toBeInstanceOf(RecoveryModeBlockedError);
+      await expect(restored.exitRecoveryMode(actor, '')).rejects.toBeInstanceOf(RecoveryModeBlockedError);
+      await restored.confirmReconciliation({ priorInstanceStopped: true, githubReconciled: true, workspacesReady: true });
+      await expect(restored.exitRecoveryMode(actor, 'reviewed')).rejects.toBeInstanceOf(RecoveryModeBlockedError);
+      const expires = new Date(Date.now() + 60000).toISOString();
+      await restored.storeOAuthState('fresh', 'proof', expires);
+      expect(await restored.consumeOAuthState('fresh')).toBe('proof');
+      await restored.storeEncryptedCredential(actor, randomUUID());
+      await restored.createBrowserSession('new-cookie', actor, 'octo', 'csrf', expires);
+      expect((await restored.readBrowserSession('new-cookie'))?.authEpoch).toBe(state.authEpoch);
+      expect(await restored.readBrowserSession('restore-cookie')).toBeNull();
+      expect((await restored.exitRecoveryMode(actor, 'human reviewed')).recoveryMode).toBe(false);
+    } finally { await restored.close(); }
+  } finally { await original.close(); await source.dispose(); await target.dispose(); }
 });

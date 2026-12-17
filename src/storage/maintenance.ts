@@ -1,16 +1,29 @@
 import { spawn } from 'node:child_process';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { open, unlink } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ConfigError, KeyProviderError, type SecretKeyProvider } from '../shared/index.js';
-import { hash, roles, validateTarget, type StorageConfig } from './database.js';
+import {
+  ConfigError, KeyProviderError, RecoveryModeBlockedError, type KeyEscrowBundle, type SecretKeyProvider,
+} from '../shared/index.js';
+import { decrypt, encrypt } from './crypto.js';
+import { hash, lockId, roles, validateTarget, type StorageConfig } from './database.js';
 import { candidates, checksum, privileges, runMigrations, schema } from './migrations.js';
 
 export const PG16_IMAGE = 'ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30';
 export interface MaintenanceConfig extends StorageConfig { readonly keys: SecretKeyProvider }
+export interface EncryptedBackup {
+  readonly roles: Buffer;
+  readonly database: Buffer;
+  readonly escrow: KeyEscrowBundle;
+  readonly id: string;
+}
 
 const commands = {
   psql: ['psql', '-X', '--no-password', '--set=ON_ERROR_STOP=1', '--set=VERBOSITY=verbose', '--quiet'],
+  roles: ['pg_dumpall', '--no-password', '--roles-only'],
+  dump: ['pg_dump', '--no-password', '-Fc'],
+  restore: ['pg_restore', '--clean', '--if-exists', '--exit-on-error', '--file=-'],
 };
 
 // Only the passfile line and public root CA precede the tool's stdin stream.
@@ -34,6 +47,7 @@ const launch = `
 
 async function run(
   config: MaintenanceConfig, tool: keyof typeof commands, input: Buffer | string = '',
+  onRestoreLock?: () => Promise<void>,
 ) {
   const p = config.postgres;
   validateTarget(p);
@@ -66,13 +80,28 @@ async function run(
       const problem = /Connection refused|timeout expired|no password supplied|password authentication failed|no pg_hba.conf entry|could not connect|server closed the connection|does not exist|invalid port number|connection timed out/i.exec(chunk.toString());
       if (problem) diagnostic += ` ${problem[0]}`;
     });
+    let locked = false;
     child.stdout.on('data', (chunk: Buffer) => {
       chunks.push(chunk);
+      if (onRestoreLock && !locked && Buffer.concat(chunks).toString().includes('ARCHON_LOCKED\n')) {
+        locked = true;
+        onRestoreLock().then(() => child.stdin.end(input), () => {
+          child.stdin.end('ROLLBACK;\n');
+          reject(new RecoveryModeBlockedError('Could not persist restore marker'));
+        });
+      }
     });
-    child.on('close', code => code === 0 ? resolve(Buffer.concat(chunks)) :
+    child.on('close', code => code === 0 && (!onRestoreLock || locked) ? resolve(Buffer.concat(chunks)) :
       reject(new ConfigError(`PG16 ${tool} failed (exit ${code})${diagnostic}`)));
     child.stdin.write(line);
-    child.stdin.end(input);
+    if (onRestoreLock) {
+      // Keep this very same transaction open while the host fsyncs the marker.
+      // No database overwrite SQL is sent until exclusive ownership is proven.
+      child.stdin.write(`BEGIN;
+        DO $$ BEGIN IF NOT pg_try_advisory_xact_lock(${lockId}) THEN RAISE EXCEPTION 'active lease'; END IF; END $$;
+        \\echo ARCHON_LOCKED
+      `);
+    } else child.stdin.end(input);
   });
 }
 
@@ -115,4 +144,65 @@ export async function bootstrapRolesAndSchema(config: MaintenanceConfig) {
   await runMigrations(config);
 }
 
+export async function createEncryptedBackup(config: MaintenanceConfig, passphrase: string): Promise<EncryptedBackup> {
+  const escrow = await config.keys.exportEscrow(passphrase);
+  const key = await config.keys.importEscrow(escrow, passphrase);
+  const id = randomBytes(16).toString('hex');
+  try {
+    return {
+      id, escrow, roles: encrypt(key, `roles:${id}`, await run(config, 'roles')),
+      database: encrypt(key, `database:${id}`, await run(config, 'dump')),
+    };
+  } finally { key.fill(0); }
+}
+
+async function syncDirectory(directory: string) {
+  const dir = await open(directory, 'r');
+  try { await dir.sync(); } finally { await dir.close(); }
+}
+
 export const markerPath = (config: StorageConfig) => join(config.stateDirectory, 'restore-in-progress');
+
+export async function restoreIntoRecoveryMode(
+  config: MaintenanceConfig, backup: EncryptedBackup, passphrase: string,
+  verifyPriorShutdown: () => Promise<boolean>,
+) {
+  const key = await config.keys.importEscrow(backup.escrow, passphrase);
+  try {
+    const rolesSql = decrypt(key, `roles:${backup.id}`, backup.roles).toString();
+    if (!rolesSql.includes('CREATE ROLE archon_admin;') || !roles.every(r => rolesSql.includes(`CREATE ROLE ${r};`))) {
+      throw new KeyProviderError('Missing PostgreSQL role dump');
+    }
+    // Keep the target bootstrap superuser and its local maintenance password.
+    const replay = rolesSql.replace(/^(?:CREATE|ALTER) ROLE archon_admin\b.*;$/gm, '');
+    const dump = decrypt(key, `database:${backup.id}`, backup.database);
+    if (await verifyPriorShutdown() !== true) {
+      throw new RecoveryModeBlockedError('Prior instance shutdown not verified');
+    }
+    // Render the custom archive through pg_restore so role replay, schema/data
+    // replacement and fencing share one transaction and one advisory lock.
+    const restored = await run(config, 'restore', dump);
+    const epoch = Date.now();
+    const finish = `
+      SET search_path=pg_catalog,public;
+      ${privileges}
+      DELETE FROM public.browser_sessions;
+      DELETE FROM public.oauth_states;
+      UPDATE public.system_state SET restore_epoch=greatest(restore_epoch+1,${epoch}),
+        auth_epoch=greatest(auth_epoch+1,${epoch}),instance_epoch=greatest(instance_epoch+1,${epoch}),
+        recovery_mode=true,reason='restored',updated_at=now();
+      COMMIT;`;
+    await run(config, 'psql', Buffer.concat([Buffer.from(replay), restored, Buffer.from(finish)]), async () => {
+      const marker = await open(markerPath(config), 'wx', 0o600);
+      try { await marker.writeFile(backup.id); await marker.sync(); } finally { await marker.close(); }
+      await syncDirectory(config.stateDirectory);
+    })
+      .catch((error: unknown) => {
+        throw new RecoveryModeBlockedError(`Restore failed: active lease or SQL replay error${error instanceof ConfigError ? ` (${error.message})` : ''}`);
+      });
+    await runMigrations(config);
+    await unlink(markerPath(config));
+    await syncDirectory(config.stateDirectory);
+    return Buffer.from(key);
+  } finally { key.fill(0); }
+}
