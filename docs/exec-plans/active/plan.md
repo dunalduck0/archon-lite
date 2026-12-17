@@ -1,6 +1,6 @@
 # Archon-Lite Execution Plan (Ubuntu 26 Server v1 Baseline)
 
-Status: draft
+Status: approved
 
 ## Execution policy
 
@@ -22,7 +22,7 @@ Status: draft
 
 ## Enforcement & Execution Summary
 
-- **Historical enforcement evidence:** `M-01` through `M-03` and their existing `Progress log` evidence cover the prior baseline only. This revision is a draft; no new rule, port, PostgreSQL perimeter, or runtime behavior is claimed enforced. `T-00` must pass and be logged before claiming the revised static harness is enforced.
+- **Historical enforcement evidence:** `M-01` through `M-03` and their existing `Progress log` evidence cover the prior baseline only. Approval to start `T-00` does not establish enforcement of any new rule, port, PostgreSQL perimeter, or runtime behavior. `T-00` must pass and be logged before claiming the revised static harness is enforced.
 - **Specifications:** Target architecture, contracts (`C-01`..`C-11`), and invariants (`A-01`..`A-12`) live in `docs/design-docs/design.md`. Exact `[v1-baseline]` verification commands and positive/negative cases live in `docs/verification.md`.
 - **Gate discipline:** `T-00` realigns the `M-01`/`M-03` harness first. `T-05` requires `T-04` and precedes SDK integration; every remaining milestone depends transitively on `T-00`.
 
@@ -469,3 +469,5 @@ Executed manually by a human operator against **Ubuntu 26 Server** (using the sh
 - `2026-12-17` - `PLAN UPDATED IN PLACE`: PR #24 review supersedes the prior ordering: `T-00` owns the harness, shared peer templates and disconnected login fixture; `T-01` gates schema/grants and `M-04` now gates candidate transactions before `T-02`. `T-05` owns SDK-independent Session (`C-11`); `M-09` retains six typed tools and turn dispatch. `M-11` owns PR clock wiring, packaging and host checks. Draft only; no approval or implementation claimed.
 - `2026-12-17` - `PLAN UPDATED IN PLACE`: Separate daemon-UID state provisioning and validation from admin DB bootstrap/restore. Retain directory replacement detection alongside app-specific host identity and keep ordinary migrations under `archon-migrator`. `T-02` gates durable eligibility and concurrent reads; `T-03` gates real concurrent embedding claims. Flagged `T-00` sizing without changing its scope. Draft only.
 - `2026-12-17` - `PLAN UPDATED IN PLACE`: Clarified repository-local Windows authoring and Linux CI evidence in `AGENTS.md`. The non-Linux stop applies to gate execution, not development. No change to runtime requirements, approvals or completion evidence.
+- `2026-12-17` - `PLAN APPROVED`: User directed merging PR #24 and then starting `code-feature` according to this plan. Authorization covers starting `T-00` only on the merged baseline `7662930f78205fc441e061d6cf1fbf343a3aabd6`. Retain the shared peer templates and disconnected login fixture in the same harness gate; schema and grants remain separate in `T-01`.
+- `2026-12-17` T-00 STARTED — dunalduck0-t-00-windows-harness-realignment — verified baseline CI Linux Verification Gate / Run full verification gate succeeded on `7662930f78205fc441e061d6cf1fbf343a3aabd6`: https://github.com/dunalduck0/archon-lite/actions/runs/50009079760/job/154153790231.
