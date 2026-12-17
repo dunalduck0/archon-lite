@@ -1,9 +1,10 @@
 import type { PoolClient } from 'pg';
 import {
-  ValidationError, parseGenerationLease, parseGithubRepoId, parseGithubUserId, parseReviewInputManifest,
+  RecoveryModeBlockedError, ValidationError, parseGenerationLease, parseGithubRepoId, parseGithubUserId, parseReviewInputManifest,
   parseReviewerAttestation, parseSessionId, redactSensitive, type AgentReadScope, type AgentSessionEvent,
   type AgentSessionSummary, type AuditLogEntryInput, type BrokerOperationRecord, type BrokerOperationState,
   type BrokerStorePort, type GenerationLease, type GithubRepoId, type GithubUserId, type PublishOperationRecord,
+  type PublishOperationStatus,
   type SessionEventRecord, type SessionId, type SessionRecord, type SessionStorePort,
 } from '../shared/index.js';
 import { integer, stale, type Lease } from './lease.js';
@@ -52,11 +53,15 @@ export function redactedJson(input: unknown): string {
   return json;
 }
 
+function repoIds(ids: readonly GithubRepoId[]): GithubRepoId[] {
+  if (!Array.isArray(ids) || ids.length > 4096) invalid();
+  return Array.from(ids, parseGithubRepoId);
+}
+
 function scope(input: AgentReadScope) {
   parseGithubUserId(input.actorUserId);
   limit(input.limit, 100);
-  if (!Array.isArray(input.allowedRepoIds) || input.allowedRepoIds.length > 4096) invalid();
-  return Array.from(input.allowedRepoIds, parseGithubRepoId);
+  return repoIds(input.allowedRepoIds);
 }
 
 const sessionFields = `session_id AS "sessionId",title,github_repo_id AS "githubRepoId",
@@ -151,6 +156,12 @@ async function audit(client: PoolClient, entry: AuditLogEntryInput) {
     entry.targetId && text(entry.targetId), redactedJson(entry.details ?? {})]);
 }
 
+const publishFrom: Record<PublishOperationStatus, PublishOperationStatus[]> = {
+  review_queued: [], review_passed: ['review_queued'], review_blocked: ['review_queued'],
+  approved: ['review_passed','review_blocked'], dispatched: ['approved'],
+  confirmed: ['dispatched','uncertain'], uncertain: ['dispatched'],
+  failed: ['review_queued','review_passed','review_blocked','approved','dispatched','uncertain'],
+};
 const publishFields = `op_id AS "opId",session_id AS "sessionId",generation::float8 AS generation,
   actor_user_id::float8 AS "actorUserId",status,manifest_id AS "manifestId",target_branch AS "targetBranch",
   base_sha AS "baseSha",expected_feature_sha AS "expectedFeatureSha",override_reason AS "overrideReason",
@@ -164,7 +175,7 @@ function published(row: Stored<PublishOperationRecord>): PublishOperationRecord 
 }
 
 export function sessionStore(lease: Lease): SessionStorePort {
-  const { transaction, instanceEpoch } = lease;
+  const { transaction, reconcile, instanceEpoch } = lease;
   return {
     getRecoveryModeState: lease.getRecoveryModeState, exitRecoveryMode: lease.exitRecoveryMode,
     createSession: input => transaction(async client => {
@@ -176,7 +187,7 @@ export function sessionStore(lease: Lease): SessionStorePort {
         input.githubLogin && text(input.githubLogin), input.displayName && text(input.displayName)]);
       return session(result.rows[0] ?? invalid());
     }),
-    listSessions: (options = {}) => transaction(async client => {
+    listSessions: (options = {}) => reconcile(async client => {
       const result = await client.query<SessionRow>(`SELECT ${sessionFields} FROM public.sessions
         WHERE ($1::bigint IS NULL OR github_repo_id=$1) ORDER BY updated_at DESC,session_id LIMIT $2 OFFSET $3`,
       [options.githubRepoId === undefined ? null : parseGithubRepoId(options.githubRepoId),
@@ -230,9 +241,10 @@ export function sessionStore(lease: Lease): SessionStorePort {
     }),
     getAgentSessionEvents: input => transaction(client =>
       agentEvents(client, input.sessionId, input.afterSeq, input.limit, scope(input))),
-    readSessionEvents: (id, after, count, access) => transaction(async client => {
+    readSessionEvents: (id, after, count, access) => reconcile(async (client, recovering) => {
       if (access.mode === 'repo_filtered') {
-        const entries = await agentEvents(client, id, after, limit(count, 100), access.allowedRepoIds.map(parseGithubRepoId));
+        if (recovering) throw new RecoveryModeBlockedError('Agent replay paused.');
+        const entries = await agentEvents(client, id, after, limit(count, 100), repoIds(access.allowedRepoIds));
         return entries.map(entry => ({ ...entry, metadata: {} }));
       }
       if (access.mode !== 'all_human_shared') invalid();
@@ -329,22 +341,38 @@ export function sessionStore(lease: Lease): SessionStorePort {
       [a.manifestId, redactedJson(a), a.role, a.role === 'code-reviewer' ? 'codeReviewer' : 'securityReviewer', a.promptVersion]);
       if (!result.rowCount) invalid();
     }),
-    journalPublishOperation: op => transaction(async client => {
+    journalPublishOperation: op => reconcile(async (client, recovering) => {
+      if (!Object.hasOwn(publishFrom, op.status) || (op.status === 'review_queued' && op.manifestId)) invalid();
       const current = await lockSession(client, op.sessionId);
-      if (integer(current.generation) !== op.generation) stale();
-      const result = await client.query<Stored<PublishOperationRecord>>(`INSERT INTO public.publish_operations AS p
-        (op_id,session_id,generation,actor_user_id,status,manifest_id,target_branch,base_sha,expected_feature_sha,override_reason)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(op_id) DO UPDATE SET
-          status=excluded.status,manifest_id=excluded.manifest_id,expected_feature_sha=excluded.expected_feature_sha,
-          override_reason=excluded.override_reason,updated_at=now()
-        WHERE (p.session_id,p.generation,p.actor_user_id,p.target_branch,p.base_sha)=
-          (excluded.session_id,excluded.generation,excluded.actor_user_id,excluded.target_branch,excluded.base_sha)
-        RETURNING ${publishFields}`, [key(op.opId), op.sessionId, op.generation, parseGithubUserId(op.actorUserId),
+      const settlement = recovering || integer(current.generation) !== op.generation ||
+        !(await client.query(`SELECT FROM public.session_turns WHERE session_id=$1 AND generation=$2
+          AND actor_user_id=$3 AND instance_epoch=$4`, [op.sessionId, op.generation, op.actorUserId, instanceEpoch])).rowCount;
+      if (settlement && !['confirmed','uncertain','failed'].includes(op.status)) stale();
+      const args = [key(op.opId), op.sessionId, integer(op.generation), parseGithubUserId(op.actorUserId),
         key(op.status), op.manifestId, key(op.targetBranch), key(op.baseSha), op.expectedFeatureSha && key(op.expectedFeatureSha),
-        op.overrideReason && text(op.overrideReason, 2048)]);
-      return published(result.rows[0] ?? invalid());
+        op.overrideReason && text(op.overrideReason, 2048)];
+      const from = publishFrom[op.status].filter(s => !settlement || s === 'dispatched' || s === 'uncertain');
+      const result = op.status === 'review_queued'
+        ? await client.query<Stored<PublishOperationRecord>>(`INSERT INTO public.publish_operations
+            (op_id,session_id,generation,actor_user_id,status,manifest_id,target_branch,base_sha,expected_feature_sha,override_reason)
+            SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 FROM public.session_turns WHERE session_id=$2 AND generation=$3
+              AND actor_user_id=$4 AND instance_epoch=$11 AND finalized_at IS NULL RETURNING ${publishFields}`,
+        [...args, instanceEpoch])
+        : await client.query<Stored<PublishOperationRecord>>(`UPDATE public.publish_operations SET status=$5,
+            manifest_id=coalesce(manifest_id,$6),expected_feature_sha=coalesce(expected_feature_sha,$9),
+            override_reason=coalesce(override_reason,$10),updated_at=now()
+          WHERE op_id=$1 AND session_id=$2 AND generation=$3 AND actor_user_id=$4 AND target_branch=$7 AND base_sha=$8
+            AND status=ANY($11::text[]) AND (manifest_id IS NULL OR $6::uuid IS NULL OR manifest_id=$6)
+            AND (expected_feature_sha IS NULL OR $9::text IS NULL OR expected_feature_sha=$9)
+            AND ($6::uuid IS NULL OR EXISTS(SELECT FROM public.review_runs r WHERE r.manifest_id=$6
+              AND r.session_id=$2 AND r.generation=$3))
+          RETURNING ${publishFields}`, [...args, from]);
+      const row = result.rows[0] ?? stale();
+      if (settlement) await audit(client, { sessionId: op.sessionId, actorUserId: op.actorUserId,
+        action: `publish.${op.status}`, targetId: op.opId });
+      return published(row);
     }),
-    readPublishOperation: id => transaction(async client => {
+    readPublishOperation: id => reconcile(async client => {
       const result = await client.query<Stored<PublishOperationRecord>>(`SELECT ${publishFields}
         FROM public.publish_operations WHERE op_id=$1`, [key(id)]);
       return result.rows[0] ? published(result.rows[0]) : null;
@@ -387,7 +415,7 @@ const allowedFrom: Record<BrokerOperationState, BrokerOperationState[]> = {
 };
 
 export function brokerStore(lease: Lease): BrokerStorePort {
-  const { transaction, instanceEpoch } = lease;
+  const { transaction, reconcile, instanceEpoch } = lease;
   async function fence(client: PoolClient, id: SessionId, generation: number) {
     const session = await lockSession(client, id);
     if (integer(session.generation) !== generation) stale();
@@ -407,7 +435,7 @@ export function brokerStore(lease: Lease): BrokerStorePort {
       [key(opId), sessionId, generation, actorUserId, key(opType), key(idempotencyKey), redactedJson(payload)]);
       return brokerRecord(result.rows[0] ?? invalid());
     }),
-    transitionBrokerOperation: (id, from, to, details) => transaction(async client => {
+    transitionBrokerOperation: (id, from, to, details) => reconcile(async client => {
       if (!Object.hasOwn(allowedFrom, to)) invalid();
       const states = allowedFrom[to].filter(state => from.includes(state));
       if (!states.length) invalid();
@@ -415,9 +443,11 @@ export function brokerStore(lease: Lease): BrokerStorePort {
         state=$3,result=$4,error_code=$5,updated_at=now() WHERE op_id=$1 AND state=ANY($2::text[])
         RETURNING ${brokerFields}`, [key(id), states, to, details?.result && redactedJson(details.result),
         details?.errorCode && text(details.errorCode)]);
-      return brokerRecord(result.rows[0] ?? stale());
+      const op = brokerRecord(result.rows[0] ?? stale());
+      await audit(client, { sessionId: op.sessionId, actorUserId: op.actorUserId, action: `broker.${to}`, targetId: id });
+      return op;
     }),
-    listPendingBrokerOperations: id => transaction(async client => {
+    listPendingBrokerOperations: id => reconcile(async client => {
       const result = await client.query<Stored<BrokerOperationRecord>>(`SELECT ${brokerFields}
         FROM public.broker_operations WHERE ($1::uuid IS NULL OR session_id=$1)
           AND state IN ('prepared','dispatched','uncertain') ORDER BY created_at,op_id`,
@@ -435,6 +465,8 @@ export function brokerStore(lease: Lease): BrokerStorePort {
       const bumped = await client.query<{ generation: string }>(`UPDATE public.sessions SET generation=generation+1,
         updated_at=now() WHERE session_id=$1 RETURNING generation`, [parseSessionId(id)]);
       const newGeneration = integer((bumped.rows[0] ?? stale()).generation);
+      await client.query(`UPDATE public.publish_operations SET status='uncertain',updated_at=now()
+        WHERE session_id=$1 AND status='dispatched'`, [id]);
       const result = await client.query<{ op_id: string; state: BrokerOperationState }>(`UPDATE public.broker_operations
         SET state=CASE WHEN state='prepared' THEN 'revoked' ELSE 'uncertain' END,updated_at=now()
         WHERE session_id=$1 AND state IN ('prepared','dispatched') RETURNING op_id,state`, [id]);

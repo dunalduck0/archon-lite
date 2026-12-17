@@ -136,6 +136,11 @@ it('A-12 recovery_mode: exclusive state provisioning, distinct UIDs, stable cras
     `);
     const epoch = Number(db.admin('SELECT instance_epoch FROM public.system_state'));
     expect(db.admin('SELECT host_id FROM public.instance_leases')).toBe(host);
+    for (const table of ['instance_leases','system_state','audit_log']) {
+      expect(db.admin(`SELECT jsonb_agg(t) FROM public.${table} t`)).not.toContain(machine);
+    }
+    expect(db.run('daemon', fs + `console.log(fs.readFileSync('${state}/'+fs.readdirSync('${state}')[0],'utf8'))`))
+      .not.toContain(machine);
     db.run('daemon', prelude + `const store=await open(); process.exit(0)`);
     run(`const info=await s.getRecoveryModeState(); assert.equal(info.recoveryMode,false);
       assert.equal(info.instanceEpoch,${epoch + 2})`);
@@ -162,7 +167,10 @@ it('A-12 recovery_mode: changed host, sentinel, directory or controls cannot be 
     const old = db.admin('SELECT host_id FROM public.instance_leases');
     const reject = (change: string, undo: string) => {
       root(change);
-      run(`assert.ok((await s.getRecoveryModeState()).recoveryMode); await assert.rejects(exit(s))`);
+      run(`assert.ok((await s.getRecoveryModeState()).recoveryMode); await assert.rejects(exit(s),error=>{
+        assert.doesNotMatch(error.stack+JSON.stringify(error),/${machine}|${'a'.repeat(32)}/);
+        return error.name==='RecoveryModeBlockedError';
+      })`);
       expect(db.admin('SELECT host_id FROM public.instance_leases')).toBe(old);
       root(undo);
       start();
@@ -224,6 +232,10 @@ it('C-02/C-06: serialized human replay, scoped projections and atomic durable pu
       assert.deepEqual((await read([7,8],7)).map(x=>x.seq),[8]);
       assert.deepEqual(await read([7]),[]);
       assert.deepEqual(await read([]),[]);
+      const replay=allowedRepoIds=>s.readSessionEvents(sessionId,0,100,{mode:'repo_filtered',allowedRepoIds});
+      assert.equal((await replay([7,8])).length,2);
+      assert.deepEqual(await replay([7]),[]);
+      for (const ids of [Array(4097).fill(7),'7']) await assert.rejects(replay(ids),{name:'ValidationError'});
       assert.ok(!('metadata' in (await read())[0]));
       assert.equal((await query('SELECT content FROM public.searchable_messages')).length,2);
       await assert.rejects(s.taintTurn(clean));
@@ -298,11 +310,32 @@ it('C-02: journal, dispatch and Stop serialize; only admission charges a deliver
       const actorUserId=1,now=new Date().toISOString(),future='2100-01-01T00:00:00Z';
       const op={opId:'publish',sessionId,generation,actorUserId,status:'review_queued',targetBranch:'main',baseSha:'a'.repeat(40)};
       assert.deepEqual(await s.journalPublishOperation(op),await s.readPublishOperation('publish'));
+      const journal=status=>s.journalPublishOperation({...op,status});
+      await assert.rejects(journal('other'),{name:'ValidationError'});
+      await assert.rejects(journal('dispatched'));
+      const manifestId='b1d859b1-e1dc-4cfb-9b20-259ce02ddc79';
+      await s.saveReviewInputManifest({manifestId,sessionId,generation,actorUserId,githubHost:'github.com',
+        githubRepoId:7,sourceRef:'refs/heads/work',targetRef:'refs/heads/main',baseSha:op.baseSha,
+        headSha:'b'.repeat(40),mergeBaseSha:op.baseSha,bundleSha256:'c'.repeat(64),diffSha256:'d'.repeat(64),
+        changedFilesManifestSha256:'e'.repeat(64),changedFiles:['index.ts'],policyVersion:'v1',
+        reviewerPromptVersions:{codeReviewer:'code',securityReviewer:'security'},
+        requestedModels:{codeReviewer:'a',securityReviewer:'b'},createdAt:now,expiresAt:future});
+      const attestation={manifestId,role:'code-reviewer',promptVersion:'code',modelId:'a',verdict:'APPROVE',
+        findings:[],completedAt:now};
+      await assert.rejects(s.saveReviewerAttestation({...attestation,promptVersion:'wrong'}));
+      await s.saveReviewerAttestation(attestation);
+      await s.journalPublishOperation({...op,status:'review_passed',manifestId});
+      await journal('approved');await journal('dispatched');
+      await assert.rejects(journal('approved'));
       for(const opId of ['sent','waiting'])await b.recordBrokerOperation({opId,sessionId,generation,
         actorUserId,opType:'push',idempotencyKey:opId,payload:{branch:'dev'}});
       await assert.rejects(b.transitionBrokerOperation('waiting',['prepared'],'dispatched'));
       await b.assertGenerationAndRecordDispatch('sent',sessionId,generation);
       const stop=await b.serializeStopAgainstDispatch(sessionId,1);
+      assert.equal((await s.readPublishOperation(op.opId)).status,'uncertain');
+      assert.equal((await journal('confirmed')).manifestId,manifestId);
+      await assert.rejects(journal('failed'));
+      assert.equal(await s.checkGenerationLease(sessionId,generation),false);
       assert.deepEqual(stop.revokedOpIds,['waiting']);assert.deepEqual(stop.uncertainOpIds,['sent']);
       await assert.rejects(b.assertGenerationAndRecordDispatch('waiting',sessionId,generation));
       assert.equal((await b.listPendingBrokerOperations(sessionId))[0].state,'uncertain');
@@ -337,6 +370,41 @@ it('C-02: journal, dispatch and Stop serialize; only admission charges a deliver
       assert.equal(await store.clockFor(2,1).getHttpCacheEntry('GET /repos?page=1 v1'),null);
       await assert.rejects(store.clockFor(1,0).getHttpCacheEntry('GET /repos?page=1 v1'));
     `);
+  });
+});
+
+it('C-02 recovery_mode: reconcile pending work before exit without admitting new writes', async () => {
+  await withStorage(db => {
+    const { run, start, prelude } = setup(db);
+    start();
+    run(`
+      const {sessionId}=await s.createSession(create);
+      const {generation}=await s.bumpGenerationLease(sessionId,1);
+      assert.equal(await s.checkGenerationLease(sessionId,generation),true);
+      await b.recordBrokerOperation({opId:'push',sessionId,generation,actorUserId:1,
+        opType:'push',idempotencyKey:'push',payload:{}});
+      await b.assertGenerationAndRecordDispatch('push',sessionId,generation);
+      await b.serializeStopAgainstDispatch(sessionId,1);
+    `);
+    db.admin('UPDATE public.system_state SET recovery_mode=true');
+    run(`
+      const [{sessionId}]=await s.listSessions();
+      assert.deepEqual(await s.readSessionEvents(sessionId,0,10,{mode:'all_human_shared'}),[]);
+      await assert.rejects(s.acquireGenerationLease(sessionId,1));
+      await assert.rejects(c.listDuePrWatches(new Date().toISOString(),1));
+      await assert.rejects(exit(s),{name:'RecoveryModeBlockedError'});
+    `);
+    db.run('daemon', prelude + `
+      const store=await open({verifyReconciliation:async()=>{
+        const [op]=await store.broker.listPendingBrokerOperations();
+        assert.equal(op.state,'uncertain');
+        await store.broker.transitionBrokerOperation(op.opId,['uncertain'],'confirmed');
+        return true;
+      }});
+      try { assert.equal((await exit(store.sessions)).recoveryMode,false) }
+      finally { await store.close();await peer.end() }
+    `);
+    expect(db.admin("SELECT count(*) FROM public.audit_log WHERE action='broker.confirmed'")).toBe('1');
   });
 });
 

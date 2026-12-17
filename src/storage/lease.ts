@@ -19,6 +19,7 @@ export interface Lease extends Recovery {
   readonly lost: Promise<void>;
   readonly candidates: CandidateTransactions;
   transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T>;
+  reconcile<T>(work: (client: PoolClient, recovering: boolean) => Promise<T>): Promise<T>;
   close(): Promise<void>;
 }
 
@@ -149,7 +150,8 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
     }
   }
 
-  async function run<T>(work: (client: PoolClient, state: State) => Promise<T>, recovery = false): Promise<T> {
+  async function run<T>(work: (client: PoolClient, state: State) => Promise<T>,
+    mode: 'normal' | 'reconcile' | 'recovery' = 'normal'): Promise<T> {
     if (stopped) stale();
     const deadline = performance.now() + 6000;
     const client = await pool.connect().catch(error => { throw failure(error); });
@@ -163,9 +165,9 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
       if (!(await client.query(checkPeer)).rowCount) blocked();
       await checkLock(client);
       const state = (await client.query<State>(`SELECT ${stateColumns} FROM public.system_state
-        WHERE singleton AND instance_epoch=$1 FOR ${recovery ? 'UPDATE' : 'SHARE'}`, [instanceEpoch])).rows[0];
+        WHERE singleton AND instance_epoch=$1 FOR ${mode === 'recovery' ? 'UPDATE' : 'SHARE'}`, [instanceEpoch])).rows[0];
       if (!state) stale();
-      if (!recovery && state.recovery_mode) blocked();
+      if (mode === 'normal' && state.recovery_mode) blocked();
       const result = await work(client, state);
       await checkLock(client);
       if (stopped || (await client.query('COMMIT')).command !== 'COMMIT' || stopped) stale();
@@ -195,6 +197,7 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
 
   return {
     instanceEpoch, lost, close, transaction: work => run(work),
+    reconcile: work => run((client, state) => work(client, state.recovery_mode), 'reconcile'),
     candidates: {
       async saveCandidate(input) {
         const op = { ...input };
@@ -222,29 +225,43 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
         return project(changed.rows[0] ?? blocked());
       }
       return project(state);
-    }, true),
+    }, 'recovery'),
     async exitRecoveryMode(actor, note, reauth) {
       const { browserSessionId, authEpoch } = reauth ?? {};
       if (typeof browserSessionId !== 'string' || !browserSessionId || !Number.isSafeInteger(authEpoch) ||
           typeof note !== 'string' || !note.trim() || note.length > 2048) blocked();
       const user = parseGithubUserId(actor);
-      return run(async (client, state) => {
-        if (!state.recovery_mode || await paths.verifyPriorShutdown() !== true ||
-            await paths.verifyReconciliation() !== true) blocked();
-        const host = verifiedHost(paths);
-        if (!host) blocked();
+      async function authorize(client: PoolClient, state: State) {
         const proof = await client.query(`SELECT FROM public.browser_sessions
           WHERE browser_session_id=$1 AND github_user_id=$2 AND revoked_at IS NULL
             AND expires_at>clock_timestamp() AND auth_epoch=$3 AND auth_epoch=$4 FOR SHARE`,
         [browserSessionId, user, authEpoch, state.auth_epoch]);
         if (!proof.rowCount) throw new UnauthorizedError('Current recovery authorization required.');
+      }
+      // Reconciliation may itself read and settle the journal. Never await
+      // another storage call while holding the exclusive system_state lock.
+      const prior = await run(async (client, state) => {
+        if (!state.recovery_mode || !verifiedHost(paths)) blocked();
+        await authorize(client, state);
+        return state;
+      }, 'reconcile');
+      if (!prior.recovery_mode || await paths.verifyPriorShutdown() !== true ||
+          await paths.verifyReconciliation() !== true) blocked();
+      return run(async (client, state) => {
+        if (!state.recovery_mode || prior.restore_epoch !== state.restore_epoch || prior.auth_epoch !== state.auth_epoch ||
+            (await client.query(`SELECT WHERE EXISTS (SELECT FROM public.broker_operations
+              WHERE state IN ('prepared','dispatched','uncertain')) OR EXISTS (SELECT FROM public.publish_operations
+              WHERE status IN ('dispatched','uncertain'))`)).rowCount) blocked();
+        const host = verifiedHost(paths);
+        if (!host) blocked();
+        await authorize(client, state);
         await bindHost(client, host);
         await client.query(`INSERT INTO public.audit_log(actor_user_id,action,details)
           VALUES ($1,'recovery.exit',jsonb_build_object('note',$2::text))`, [user, redactSensitive(note).redacted]);
         const result = await client.query<State>(`UPDATE public.system_state SET recovery_mode=false,
           reason=NULL,updated_at=now() WHERE singleton RETURNING ${stateColumns}`);
         return project(result.rows[0] ?? blocked());
-      }, true);
+      }, 'recovery');
     },
   };
 }
