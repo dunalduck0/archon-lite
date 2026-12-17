@@ -60,12 +60,28 @@ it('A-05: all four SCRAM roles lack admin access and privileged role dumps', asy
   const hba = '/var/lib/postgresql/data/data/pg_hba.conf';
   const originalHba = docker(['exec', db.name, 'cat', hba]);
   try {
-    docker(['exec', '-i', db.name, 'sh', '-ec', `cat >"${hba}"`], `${originalHba}\nlocal all all trust\n`);
+    for (const badRule of ['local all all trust', 'host all all 10.0.0.0/8 scram-sha-256']) {
+      docker(['exec', '-i', db.name, 'sh', '-ec', `cat >"${hba}"`], `${originalHba}\n${badRule}\n`);
+      await admin.query('SELECT pg_reload_conf()');
+      await expect(bootstrapRolesAndSchema(db.config)).rejects.toThrow(/SQLSTATE P0001/);
+    }
+    // Runtime connections must reject trust auth even if HBA is weakened post-bootstrap.
+    docker(['exec', '-i', db.name, 'sh', '-ec', `cat >"${hba}"`],
+      `hostssl all all samenet trust\n${originalHba}\n`);
     await admin.query('SELECT pg_reload_conf()');
-    await expect(bootstrapRolesAndSchema(db.config)).rejects.toThrow(/SQLSTATE P0001/);
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/SCRAM-SHA-256/);
   } finally {
     docker(['exec', '-i', db.name, 'sh', '-ec', `cat >"${hba}"`], `${originalHba}\n`);
     await admin.query('SELECT pg_reload_conf()');
+  }
+  // Bootstrap must verify role invariants before COMMIT so a poisoned role rolls back.
+  await admin.query('ALTER ROLE archon_migrator NOLOGIN; GRANT archon_admin TO archon_migrator');
+  try {
+    await expect(bootstrapRolesAndSchema(db.config)).rejects.toThrow(/SQLSTATE P0001/);
+    expect((await admin.query(`SELECT rolcanlogin FROM pg_roles WHERE rolname='archon_migrator'`)).rows)
+      .toEqual([{ rolcanlogin: false }]);
+  } finally {
+    await admin.query('REVOKE archon_admin FROM archon_migrator; ALTER ROLE archon_migrator LOGIN');
   }
 });
 
@@ -139,6 +155,14 @@ it('A-05: six barrier views join safely and hide candidate rows before predicate
     .toEqual([expect.objectContaining({ redacted_text: 'visible' })]);
   expect((await read.query(sql.search_sessions_lexical, [[repo], 'hidden', null, null, null, null, null, 1])).rows).toEqual([]);
   expect((await read.query(sql.search_memory_lexical, [[repo], 'hidden', null, null, null, 1])).rows).toEqual([]);
+  // A session-independent approved memory still resolves its repository name for lexical filtering.
+  await admin.query(`INSERT INTO memories(session_id,github_repo_id,title,content,created_by_user_id,
+    modified_by_user_id,write_source,status,approved_by_user_id)
+    VALUES(NULL,$1,'standalone','orphan-memory-token',$2,$2,'human_ui','approved',$2)`, [repo, actor]);
+  expect((await read.query(`SELECT repo_full_name FROM v_memories WHERE title='standalone'`)).rows)
+    .toEqual([{ repo_full_name: 'demo/storage' }]);
+  expect((await read.query(sql.search_memory_lexical, [[repo], 'orphan-memory-token', 'demo/storage', null, null, 5])).rows)
+    .toEqual([expect.objectContaining({ title: 'standalone' })]);
 });
 
 it('A-05: candidate-writing turns quarantine earlier messages from safe views and allow app purge', async () => {
@@ -317,17 +341,30 @@ function expectNoPasswords(output: string) {
 }
 
 it('A-05: TLS checks hostname even with a trusted CA, no maintenance passwords in Docker or logs', async () => {
+  const admin = await db.connect();
   const postgres = { ...db.config.postgres, sslMode: 'verify-full' as const, sslRootCert: db.cert };
-  await expect(runMigrations({ ...db.config, postgres })).rejects.toThrow(/hostname/i);
+  try {
+    docker(['exec', db.name, 'sh', '-ec',
+      'cp /var/lib/postgresql/data/data/wrong.crt /var/lib/postgresql/data/data/server.crt && cp /var/lib/postgresql/data/data/wrong.key /var/lib/postgresql/data/data/server.key']);
+    await admin.query('SELECT pg_reload_conf()');
+    await expect(runMigrations({ ...db.config, postgres: { ...postgres, sslRootCert: db.wrongCert } }))
+      .rejects.toThrow(/hostname/i);
+  } finally {
+    docker(['exec', db.name, 'sh', '-ec',
+      'cp /var/lib/postgresql/data/data/orig.crt /var/lib/postgresql/data/data/server.crt && cp /var/lib/postgresql/data/data/orig.key /var/lib/postgresql/data/data/server.key']);
+    await admin.query('SELECT pg_reload_conf()');
+  }
   await expect(runMigrations({ ...db.config, postgres: { ...postgres, sslRootCert: undefined } })).rejects.toBeInstanceOf(ConfigError);
-  await expect(runMigrations({ ...db.runtimeConfig, postgres: { ...db.config.postgres, host: 'localhost' } }))
-    .rejects.toBeInstanceOf(ConfigError);
+  await expect(runMigrations({
+    ...db.runtimeConfig,
+    postgres: { ...db.config.postgres, host: 'localhost', sslMode: 'disable', sslRootCert: undefined },
+  })).rejects.toBeInstanceOf(ConfigError);
   await expect(runMigrations({
     ...db.runtimeConfig,
     postgres: { ...postgres, host: 'fd7a:115c:a1e0::1', sslRootCert: '/nonexistent/archon-ca.pem' },
   })).rejects.toThrow(/Cannot read PostgreSQL root certificate/);
-  for (const wildcard of ['0.0.0.0', '::']) {
-    await expect(runMigrations({ ...db.runtimeConfig, postgres: { ...postgres, host: wildcard } }))
+  for (const forbidden of ['0.0.0.0', '::', '::0', '0:0:0:0:0:0:0:0', '::ffff:0.0.0.0', '0', '00.0.0.0', '0x0', 'fe80::1%eth0']) {
+    await expect(runMigrations({ ...db.runtimeConfig, postgres: { ...postgres, host: forbidden } }))
       .rejects.toThrow(/Invalid PostgreSQL endpoint/);
   }
   expectNoPasswords(docker(['inspect', db.name]));

@@ -9,21 +9,49 @@ export const privileges = migration('privileges');
 export const candidates = migration('candidates');
 export const checksum = hash(schema + privileges + candidates);
 
-export async function verifySchema(c: ClientBase) {
-  const versions = await c.query<{ version: number; checksum: string }>('SELECT version,checksum FROM public.schema_migrations');
-  if (versions.rows.length !== 1 || versions.rows[0]?.version !== 1 || versions.rows[0].checksum !== checksum) {
-    throw new ConfigError('Storage migration checksum mismatch');
-  }
-  const result = await c.query<{ ok: boolean }>(`WITH runtime AS (
-      SELECT * FROM pg_roles WHERE rolname=ANY($1)
+export const definitionsChecksumExpr = `encode(sha256(convert_to(concat_ws(E'\\n--\\n',
+  (SELECT string_agg(c.relname || ':' || pg_get_viewdef(c.oid, true), E'\\n' ORDER BY c.relname)
+   FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='v'
+     AND c.relname IN ('v_sessions','v_session_events','v_searchable_messages','v_memories','v_review_runs','v_pr_watches')),
+  (SELECT string_agg(p.oid::regprocedure::text || ':' || pg_get_functiondef(p.oid), E'\\n' ORDER BY p.oid::regprocedure::text)
+   FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
+     AND p.proname IN ('save_candidate_memory','edit_candidate_memory','archive_memory',
+       'check_candidate_fence','memory_version','record_memory','append_only'))
+), 'UTF8')), 'hex')`;
+
+const runtimeRolesSql = `ARRAY[${roles.map(role => `'${role}'`).join(',')}]::name[]`;
+
+export const verifySchemaSql = `WITH runtime AS (
+      SELECT * FROM pg_roles WHERE rolname=ANY(${runtimeRolesSql})
     ), relations AS (
       SELECT oid,relname,reloptions,relkind,relowner FROM pg_class
         WHERE relnamespace='public'::regnamespace AND relkind IN ('r','v','m','p')
+    ), app_matrix(table_name,can_select,can_insert,can_update,can_delete) AS (VALUES
+      ('system_state',true,false,true,false),
+      ('instance_leases',true,true,true,false),
+      ('sessions',true,true,true,false),
+      ('session_events',true,true,false,false),
+      ('searchable_messages',true,true,true,true),
+      ('memories',true,true,true,false),
+      ('memory_revisions',true,true,false,false),
+      ('audit_log',false,true,false,false),
+      ('user_credentials',true,true,true,false),
+      ('oauth_states',true,true,false,true),
+      ('browser_sessions',true,true,true,true),
+      ('broker_operations',true,true,true,false),
+      ('publish_operations',true,true,true,false),
+      ('review_runs',true,true,true,false),
+      ('pr_watches',true,true,true,false),
+      ('pr_observations',true,true,false,false),
+      ('pending_session_deliveries',true,true,true,false),
+      ('turn_admissions',true,true,false,false),
+      ('wake_timers',true,true,true,false),
+      ('github_http_cache',true,true,true,false)
     ), required(table_name,columns) AS (VALUES
       ('sessions','session_id github_repo_id generation holder_user_id github_login display_name repo_full_name status'),
       ('session_events','session_id generation seq source_repo_ids payload_jsonb candidate_derived'),
       ('searchable_messages','session_id seq source_repo_ids embedding_profile embedding_actor_user_id embedding_state content_hash'),
-      ('memories','memory_id revision approval_digest content_hash embedding_profile embedding_actor_user_id embedding_state'),
+      ('memories','memory_id repo_full_name revision approval_digest content_hash embedding_profile embedding_actor_user_id embedding_state'),
       ('memory_revisions','memory_id version session_id generation'),('audit_log','session_id generation action'),
       ('system_state','recovery_mode restore_epoch auth_epoch instance_epoch'),('instance_leases','host_id restore_epoch instance_epoch'),
       ('browser_sessions','auth_epoch revoked_at expires_at'),('user_credentials','embedding_quarantined reauth_required'),
@@ -39,6 +67,14 @@ export async function verifySchema(c: ClientBase) {
         AND proname IN ('save_candidate_memory','edit_candidate_memory','archive_memory')
     )
     SELECT (SELECT count(*) FROM runtime)=4 AND (SELECT count(*) FROM views)=6
+      AND (SELECT definitions_checksum FROM public.schema_migrations WHERE version=1)=(${definitionsChecksumExpr})
+      AND pg_get_viewdef('public.v_memories'::regclass, true) ~* 'status\\s*=\\s*''approved'''
+      AND pg_get_viewdef('public.v_session_events'::regclass, true) ~* 'memory_revisions'
+      AND pg_get_viewdef('public.v_session_events'::regclass, true) ~* 'candidate_derived'
+      AND pg_get_viewdef('public.v_searchable_messages'::regclass, true) ~* 'memory_revisions'
+      AND pg_get_viewdef('public.v_searchable_messages'::regclass, true) ~* 'candidate_derived'
+      AND pg_get_functiondef('public.check_candidate_fence(bigint,uuid,bigint,bigint,bigint)'::regprocedure) ~* 'recovery_mode'
+      AND pg_get_functiondef('public.check_candidate_fence(bigint,uuid,bigint,bigint,bigint)'::regprocedure) ~* 'FOR SHARE'
       AND NOT EXISTS (SELECT FROM required q CROSS JOIN LATERAL unnest(string_to_array(q.columns,' ')) AS col(name)
         WHERE NOT EXISTS (SELECT FROM relations t JOIN pg_attribute a ON a.attrelid=t.oid
           WHERE t.relkind='r' AND t.relname=q.table_name AND a.attname=col.name AND NOT a.attisdropped))
@@ -49,7 +85,7 @@ export async function verifySchema(c: ClientBase) {
       AND (SELECT count(*) FROM pg_roles WHERE rolname IN ('archon_owner','archon_memory_owner')
         AND NOT (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolreplication))=2
       AND NOT EXISTS (SELECT FROM pg_auth_members a JOIN pg_roles r ON a.member=r.oid
-        WHERE r.rolname=ANY($1) OR r.rolname IN ('archon_owner','archon_memory_owner'))
+        WHERE r.rolname=ANY(${runtimeRolesSql}) OR r.rolname IN ('archon_owner','archon_memory_owner'))
       AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspowner IN (SELECT oid FROM runtime))
       AND NOT EXISTS (SELECT FROM pg_class WHERE relowner IN (SELECT oid FROM runtime))
       AND NOT EXISTS (SELECT FROM pg_proc WHERE proowner IN (SELECT oid FROM runtime))
@@ -57,18 +93,23 @@ export async function verifySchema(c: ClientBase) {
       AND NOT EXISTS (SELECT FROM runtime r CROSS JOIN pg_database d
         WHERE (d.datname IN ('postgres','template1') AND has_database_privilege(r.oid,d.oid,'CONNECT,TEMP,CREATE'))
            OR (d.datallowconn AND d.datname<>current_database() AND has_database_privilege(r.oid,d.oid,'CONNECT')))
+      AND NOT EXISTS (SELECT FROM pg_db_role_setting s
+        WHERE s.setdatabase=(SELECT oid FROM pg_database WHERE datname=current_database())
+          AND (s.setrole=0 OR s.setrole IN (SELECT oid FROM runtime)))
       AND NOT EXISTS (SELECT FROM runtime r WHERE rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication
         OR rolbypassrls OR rolinherit OR NOT rolcanlogin OR pg_has_role(r.oid,'archon_admin','MEMBER')
         OR NOT has_database_privilege(r.oid,current_database(),'CONNECT')
         OR has_database_privilege(r.oid,current_database(),'CREATE,TEMP')
         OR has_schema_privilege(r.oid,'public','CREATE')
         OR (rolname='archon_search_mcp_ro' AND NOT coalesce(rolconfig @> ARRAY['work_mem=4MB','default_transaction_read_only=on'],false))
+        OR (rolname='archon_memory_mcp' AND NOT coalesce(rolconfig @> ARRAY['idle_in_transaction_session_timeout=5s'],false))
         OR (rolname IN ('archon_memory_mcp','archon_search_mcp_ro') AND
           (rolconnlimit NOT BETWEEN 1 AND 6 OR NOT coalesce(rolconfig @> ARRAY['statement_timeout=5s','lock_timeout=1s'],false))))
-      AND NOT EXISTS (SELECT FROM pg_proc p WHERE p.pronamespace='pg_catalog'::regnamespace
-        AND p.proname IN ('pg_try_advisory_lock','pg_advisory_lock','pg_notify','pg_terminate_backend','lo_create')
-        AND (has_function_privilege('archon_search_mcp_ro',p.oid,'EXECUTE')
-          OR has_function_privilege('archon_memory_mcp',p.oid,'EXECUTE')))
+      AND NOT EXISTS (SELECT FROM pg_proc p CROSS JOIN runtime r
+        WHERE p.pronamespace='pg_catalog'::regnamespace
+          AND p.proname ~ '^(pg_(try_)?advisory_|pg_(notify|terminate_backend|cancel_backend|reload_conf|read_file|read_binary_file|ls_dir|stat_file|log_backend_memory_context|create_restore_point|switch_wal|export_snapshot|replication_origin_|logical_slot_|create_logical_replication_slot|create_physical_replication_slot)|lo_|loread|lowrite|dblink)'
+          AND has_function_privilege(r.oid,p.oid,'EXECUTE')
+          AND NOT (r.rolname='archon_app' AND p.oid::regprocedure::text='pg_try_advisory_lock(bigint)'))
       AND NOT EXISTS (SELECT FROM relations t CROSS JOIN runtime r
         WHERE (rolname IN ('archon_memory_mcp','archon_search_mcp_ro','archon_migrator') AND
           (has_table_privilege(r.oid,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
@@ -76,9 +117,17 @@ export async function verifySchema(c: ClientBase) {
           OR has_any_column_privilege(r.oid,t.oid,'SELECT') <>
              ((r.rolname='archon_search_mcp_ro' AND t.oid IN (SELECT oid FROM views))
               OR (r.rolname='archon_migrator' AND t.relname='schema_migrations'))))
-        OR (rolname='archon_app' AND (t.relkind='v' OR t.relname='schema_migrations')
-          AND has_table_privilege(r.oid,t.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
         OR (t.relname IN ('memory_revisions','audit_log') AND has_table_privilege(r.oid,t.oid,'UPDATE,DELETE,TRUNCATE')))
+      AND NOT EXISTS (SELECT FROM relations t LEFT JOIN app_matrix m ON m.table_name=t.relname
+        WHERE has_table_privilege('archon_app',t.oid,'TRUNCATE,REFERENCES,TRIGGER')
+          OR has_any_column_privilege('archon_app',t.oid,'REFERENCES')
+          OR has_table_privilege('archon_app',t.oid,'SELECT') <> coalesce(m.can_select,false)
+          OR has_any_column_privilege('archon_app',t.oid,'SELECT') <> coalesce(m.can_select,false)
+          OR has_table_privilege('archon_app',t.oid,'INSERT') <> coalesce(m.can_insert,false)
+          OR has_any_column_privilege('archon_app',t.oid,'INSERT') <> coalesce(m.can_insert,false)
+          OR has_table_privilege('archon_app',t.oid,'UPDATE') <> coalesce(m.can_update,false)
+          OR has_any_column_privilege('archon_app',t.oid,'UPDATE') <> coalesce(m.can_update,false)
+          OR has_table_privilege('archon_app',t.oid,'DELETE') <> coalesce(m.can_delete,false))
       AND NOT EXISTS (SELECT FROM pg_proc f CROSS JOIN runtime r WHERE f.pronamespace='public'::regnamespace
         AND (r.rolname<>'archon_app' OR f.proowner IN ('archon_owner'::regrole,'archon_memory_owner'::regrole))
         AND has_function_privilege(r.oid,f.oid,'EXECUTE') <>
@@ -88,8 +137,14 @@ export async function verifySchema(c: ClientBase) {
       AND (SELECT count(*) FROM pg_trigger WHERE tgname IN ('audit_append_only','revisions_append_only',
         'version_memory','record_memory') AND tgenabled IN ('O','A'))=4
       AND (SELECT count(*) FROM pg_attribute WHERE attrelid IN ('public.memories'::regclass,
-        'public.searchable_messages'::regclass) AND attname='embedding' AND format_type(atttypid,atttypmod)='vector(1024)')=2 AS ok`,
-  [roles]);
+        'public.searchable_messages'::regclass) AND attname='embedding' AND format_type(atttypid,atttypmod)='vector(1024)')=2 AS ok`;
+
+export async function verifySchema(c: ClientBase) {
+  const versions = await c.query<{ version: number; checksum: string }>('SELECT version,checksum FROM public.schema_migrations');
+  if (versions.rows.length !== 1 || versions.rows[0]?.version !== 1 || versions.rows[0].checksum !== checksum) {
+    throw new ConfigError('Storage migration checksum mismatch');
+  }
+  const result = await c.query<{ ok: boolean }>(verifySchemaSql);
   if (result.rows[0]?.ok !== true) throw new ConfigError('Storage schema or role privilege drift');
 }
 

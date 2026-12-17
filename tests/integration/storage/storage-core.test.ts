@@ -65,6 +65,78 @@ it('C-02: rejects schema drift even with an unchanged migration checksum', async
   } finally {
     await admin.query('ALTER VIEW v_sessions SET (security_barrier=true)');
   }
+  // Tampering with view predicates or function bodies without changing flags must fail closed.
+  const originalView = (await admin.query<{ def: string }>(
+    `SELECT pg_get_viewdef('public.v_memories'::regclass, true) AS def`,
+  )).rows[0]!.def;
+  await admin.query(`CREATE OR REPLACE VIEW public.v_memories WITH (security_barrier=true) AS
+    SELECT m.memory_id,m.github_repo_id,m.session_id,
+           coalesce(m.repo_full_name,s.repo_full_name,(
+             SELECT s2.repo_full_name FROM public.sessions s2
+             WHERE s2.github_repo_id=m.github_repo_id ORDER BY s2.updated_at DESC LIMIT 1
+           )) AS repo_full_name,
+           m.title,m.content,m.revision,m.search_tsv,m.created_at,m.updated_at,m.status
+    FROM public.memories m LEFT JOIN public.sessions s USING(session_id)`);
+  await admin.query('ALTER VIEW public.v_memories OWNER TO archon_owner');
+  try {
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+  } finally {
+    await admin.query(`CREATE OR REPLACE VIEW public.v_memories WITH (security_barrier=true) AS ${originalView}`);
+    await admin.query('ALTER VIEW public.v_memories OWNER TO archon_owner');
+  }
+
+  const originalFn = (await admin.query<{ def: string }>(
+    `SELECT pg_get_functiondef('public.save_candidate_memory(bigint,bigint,uuid,bigint,bigint,text,text)'::regprocedure) AS def`,
+  )).rows[0]!.def;
+  await admin.query(`CREATE OR REPLACE FUNCTION public.save_candidate_memory(
+    p_actor_user_id bigint,p_github_repo_id bigint,p_session_id uuid,p_expected_generation bigint,
+    p_instance_epoch bigint,p_title text,p_content text
+  ) RETURNS TABLE(memory_id uuid,revision integer) LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path=pg_catalog,public,pg_temp AS $$
+  BEGIN
+    RETURN;
+  END $$`);
+  await admin.query('ALTER FUNCTION public.save_candidate_memory(bigint,bigint,uuid,bigint,bigint,text,text) OWNER TO archon_memory_owner');
+  try {
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+  } finally {
+    await admin.query(originalFn);
+    await admin.query('ALTER FUNCTION public.save_candidate_memory(bigint,bigint,uuid,bigint,bigint,text,text) OWNER TO archon_memory_owner');
+  }
+
+  // Revoked dangerous functions, app grant matrix, per-DB overrides, and writer idle timeout must be verified.
+  for (const role of ['archon_search_mcp_ro', 'archon_migrator']) {
+    await admin.query(`GRANT EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(bigint) TO ${role}`);
+    try {
+      await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+    } finally {
+      await admin.query(`REVOKE EXECUTE ON FUNCTION pg_catalog.pg_advisory_xact_lock(bigint) FROM ${role}`);
+    }
+  }
+  await admin.query('GRANT TRUNCATE ON public.user_credentials TO archon_app');
+  try {
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+  } finally {
+    await admin.query('REVOKE TRUNCATE ON public.user_credentials FROM archon_app');
+  }
+  await admin.query('REVOKE INSERT ON public.sessions FROM archon_app');
+  try {
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+  } finally {
+    await admin.query('GRANT INSERT ON public.sessions TO archon_app');
+  }
+  await admin.query('ALTER ROLE archon_search_mcp_ro IN DATABASE archon_test SET statement_timeout = 0');
+  try {
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+  } finally {
+    await admin.query('ALTER ROLE archon_search_mcp_ro IN DATABASE archon_test RESET ALL');
+  }
+  await admin.query('ALTER ROLE archon_memory_mcp SET idle_in_transaction_session_timeout TO DEFAULT');
+  try {
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+  } finally {
+    await admin.query("ALTER ROLE archon_memory_mcp SET idle_in_transaction_session_timeout='5s'");
+  }
   await runMigrations(db.runtimeConfig);
 });
 

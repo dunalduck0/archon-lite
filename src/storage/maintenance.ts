@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { ConfigError, KeyProviderError, type SecretKeyProvider } from '../shared/index.js';
 import { hash, pinnedRoot, roles, type StorageConfig } from './database.js';
-import { candidates, checksum, privileges, runMigrations, schema } from './migrations.js';
+import { candidates, checksum, definitionsChecksumExpr, privileges, runMigrations, schema, verifySchemaSql } from './migrations.js';
 
 export const PG16_IMAGE = 'ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30';
 export interface MaintenanceConfig extends StorageConfig { readonly keys: SecretKeyProvider }
@@ -36,13 +36,21 @@ const launch = `
   wait "$!"
 `;
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 async function run(
   config: MaintenanceConfig, tool: keyof typeof commands, input: Buffer | string = '',
 ) {
   const p = config.postgres;
   const ca = pinnedRoot(p)?.toString('base64') ?? '';
   const { username, password } = await config.keys.getAdminBootstrapCredential();
-  if (username !== 'archon_admin' || !password || /[\r\n\0]/.test(password)) {
+  if (username !== 'archon_admin' || !password || hasControlChar(password)) {
     throw new KeyProviderError('Invalid maintenance credential');
   }
   const line = `*:*:*:archon_admin:${password.replace(/[:\\]/g, '\\$&')}\n${ca}\n`;
@@ -81,11 +89,15 @@ async function run(
   });
 }
 
-// Send a salted SCRAM verifier, never a runtime password in SQL or server logs.
+// Apply PostgreSQL-compatible SCRAM normalization (SASLprep/NFKC) and send
+// only a salted verifier, never a runtime password in SQL or server logs.
 function verifier(password: string) {
-  if (!/^[\x21-\x7e]+$/.test(password)) throw new KeyProviderError('Expected printable ASCII DB credential');
+  if (!password || hasControlChar(password)) {
+    throw new KeyProviderError('Invalid DB credential');
+  }
+  const normalized = password.normalize('NFKC').replace(/[\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000]/g, ' ');
   const salt = randomBytes(16);
-  const key = pbkdf2Sync(password, salt, 4096, 32, 'sha256');
+  const key = pbkdf2Sync(Buffer.from(normalized, 'utf8'), salt, 4096, 32, 'sha256');
   const client = createHmac('sha256', key).update('Client Key').digest();
   const stored = createHash('sha256').update(client).digest('base64');
   const server = createHmac('sha256', key).update('Server Key').digest('base64');
@@ -113,9 +125,16 @@ export async function bootstrapRolesAndSchema(config: MaintenanceConfig) {
     ${privileges}
     ${schema}
     ${candidates}
-    INSERT INTO public.schema_migrations VALUES(1,'${checksum}') ON CONFLICT DO NOTHING;
-    DO $$ BEGIN IF NOT EXISTS(SELECT FROM public.schema_migrations WHERE version=1 AND checksum='${checksum}')
-      THEN RAISE EXCEPTION 'migration checksum mismatch'; END IF; END $$;
+    INSERT INTO public.schema_migrations(version,checksum,definitions_checksum)
+      VALUES(1,'${checksum}',${definitionsChecksumExpr}) ON CONFLICT DO NOTHING;
+    DO $$ DECLARE verified boolean; BEGIN
+      IF NOT EXISTS(SELECT FROM public.schema_migrations WHERE version=1 AND checksum='${checksum}'
+        AND definitions_checksum=${definitionsChecksumExpr})
+        THEN RAISE EXCEPTION 'migration checksum mismatch'; END IF;
+      SELECT ok INTO verified FROM (${verifySchemaSql}) AS _verify;
+      IF verified IS DISTINCT FROM true
+        THEN RAISE EXCEPTION 'storage schema or role privilege verification failed'; END IF;
+    END $$;
     COMMIT;`);
   await runMigrations(config);
 }

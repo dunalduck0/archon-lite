@@ -2,7 +2,7 @@ SET LOCAL ROLE archon_owner;
 SET LOCAL search_path = pg_catalog, public, pg_temp;
 
 CREATE TABLE IF NOT EXISTS public.schema_migrations (
-  version integer PRIMARY KEY, checksum text NOT NULL
+  version integer PRIMARY KEY, checksum text NOT NULL, definitions_checksum text NOT NULL
 );
 CREATE TABLE IF NOT EXISTS public.system_state (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS public.searchable_messages (
 CREATE INDEX IF NOT EXISTS messages_tsv ON public.searchable_messages USING gin(search_tsv);
 CREATE INDEX IF NOT EXISTS messages_session ON public.searchable_messages(session_id,seq);
 CREATE TABLE IF NOT EXISTS public.memories (
-  memory_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), github_repo_id bigint, session_id uuid,
+  memory_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), github_repo_id bigint, repo_full_name text, session_id uuid,
   title text NOT NULL CHECK (length(btrim(title)) BETWEEN 1 AND 256 AND length(title)<=256),
   content text NOT NULL CHECK (length(btrim(content)) BETWEEN 1 AND 8000 AND length(content)<=8000),
   status text NOT NULL DEFAULT 'candidate' CHECK (status IN ('candidate','approved','archived','remediated')),
@@ -173,8 +173,12 @@ CREATE OR REPLACE VIEW public.v_searchable_messages WITH (security_barrier=true)
     AND NOT EXISTS (SELECT 1 FROM public.memory_revisions r
       WHERE r.session_id=e.session_id AND r.generation=e.generation);
 CREATE OR REPLACE VIEW public.v_memories WITH (security_barrier=true) AS
-  SELECT m.memory_id,m.github_repo_id,m.session_id,s.repo_full_name,m.title,m.content,m.revision,
-         m.search_tsv,m.created_at,m.updated_at,m.status
+  SELECT m.memory_id,m.github_repo_id,m.session_id,
+         coalesce(m.repo_full_name,s.repo_full_name,(
+           SELECT s2.repo_full_name FROM public.sessions s2
+           WHERE s2.github_repo_id=m.github_repo_id ORDER BY s2.updated_at DESC LIMIT 1
+         )) AS repo_full_name,
+         m.title,m.content,m.revision,m.search_tsv,m.created_at,m.updated_at,m.status
   FROM public.memories m LEFT JOIN public.sessions s USING(session_id) WHERE m.status='approved';
 CREATE OR REPLACE VIEW public.v_review_runs WITH (security_barrier=true) AS
   SELECT manifest_id,session_id,github_repo_id,r.generation,r.created_at FROM public.review_runs r JOIN public.sessions USING(session_id);
