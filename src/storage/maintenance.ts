@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ConfigError, KeyProviderError, type SecretKeyProvider } from '../shared/index.js';
 import { hash, roles, validateTarget, type StorageConfig } from './database.js';
 import { candidates, checksum, privileges, runMigrations, schema } from './migrations.js';
@@ -113,3 +114,5 @@ export async function bootstrapRolesAndSchema(config: MaintenanceConfig) {
     COMMIT;`);
   await runMigrations(config);
 }
+
+export const markerPath = (config: StorageConfig) => join(config.stateDirectory, 'restore-in-progress');
