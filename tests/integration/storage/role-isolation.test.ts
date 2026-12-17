@@ -85,6 +85,9 @@ it('A-05: fails closed on grants, checksum and live schema drift, even on repeat
     for (const [change, undo] of [
       ['GRANT UPDATE ON public.audit_log TO archon_app', 'REVOKE UPDATE ON public.audit_log FROM archon_app'],
       ['GRANT CREATE ON SCHEMA public TO PUBLIC', 'REVOKE CREATE ON SCHEMA public FROM PUBLIC'],
+      ['GRANT SELECT ON pg_catalog.pg_roles TO PUBLIC', 'REVOKE SELECT ON pg_catalog.pg_roles FROM PUBLIC'],
+      ['ALTER ROLE archon_app IN DATABASE archon_lite SET statement_timeout=0',
+        'ALTER ROLE archon_app IN DATABASE archon_lite RESET statement_timeout'],
       ['GRANT archon_admin TO archon_app', 'REVOKE archon_admin FROM archon_app'],
       ['ALTER TABLE public.sessions RENAME status TO missing', 'ALTER TABLE public.sessions RENAME missing TO status'],
     ] as const) {

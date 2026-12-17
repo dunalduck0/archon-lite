@@ -16,7 +16,8 @@ function digest(text: string): string {
 // This check also runs as the read-only app peer, without any elevated functions.
 async function catalogHash(client: PoolClient): Promise<string> {
   const { rows } = await client.query<{ definition: string }>(`
-    WITH objects AS (SELECT * FROM pg_class WHERE relnamespace='public'::regnamespace),
+    WITH objects AS (SELECT * FROM pg_class WHERE relnamespace='public'::regnamespace OR
+      (relnamespace='pg_catalog'::regnamespace AND relname IN ('pg_roles','pg_authid','pg_auth_members','pg_shadow'))),
     definitions(value) AS (
       SELECT jsonb_build_array('role',rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,
         rolcanlogin,rolreplication,rolconnlimit,rolbypassrls,rolconfig)
@@ -26,6 +27,8 @@ async function catalogHash(client: PoolClient): Promise<string> {
         WHERE member::regrole::text LIKE 'archon\\_%' OR roleid::regrole::text LIKE 'archon\\_%'
       UNION ALL SELECT jsonb_build_array('db',datname,datdba::regrole,datacl)
         FROM pg_database WHERE datname IN ('archon_lite','postgres','template1')
+      UNION ALL SELECT jsonb_build_array('settings',setrole::regrole,setdatabase=0,setconfig)
+        FROM pg_db_role_setting WHERE setdatabase=0 OR setdatabase=(SELECT oid FROM pg_database WHERE datname='archon_lite')
       UNION ALL SELECT jsonb_build_array('schema',nspname,nspowner::regrole,nspacl)
         FROM pg_namespace WHERE nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%'
       UNION ALL SELECT jsonb_build_array('extension',extname,extversion,extowner::regrole) FROM pg_extension

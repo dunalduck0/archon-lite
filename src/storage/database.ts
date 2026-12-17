@@ -2,12 +2,43 @@ import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname } from 'node:path';
-import { Pool, type PoolClient } from 'pg';
+import { Client, Pool, type ClientConfig, type PoolClient } from 'pg';
 import {
   ArchonError, ConfigError, postgresForCommand, type PostgresConfig,
 } from '../shared/index.js';
 
 type Operation = 'daemon' | 'bootstrap' | 'migrate';
+let postgresUid: number | undefined;
+let runtime: { host: string; pool: Pool } | undefined;
+
+// pg otherwise consults a local passfile on receipt of a password challenge,
+// before the server's authenticated SYSTEM_USER can be inspected.
+class PeerClient extends Client {
+  constructor(options?: ClientConfig) {
+    super({
+      ...options,
+      password: () => { throw new ConfigError('PostgreSQL password authentication is forbidden.'); },
+    });
+    if (this.ssl) throw new ConfigError('Unexpected PostgreSQL transport.');
+  }
+}
+
+function poolFor(config: PostgresConfig, operation: Operation): Pool {
+  const daemon = operation === 'daemon';
+  if (daemon && runtime) {
+    if (runtime.host !== config.host) throw new ConfigError('PostgreSQL socket changed.');
+    return runtime.pool;
+  }
+  const pool = new Pool({
+    Client: PeerClient, host: config.host, port: config.port, database: config.database, user: config.user,
+    max: daemon ? 8 : 1, connectionTimeoutMillis: 3000, allowExitOnIdle: true,
+    options: '-c search_path=pg_catalog -c work_mem=4MB',
+    statement_timeout: daemon ? 5000 : 30_000, lock_timeout: 1000,
+  });
+  pool.on('error', () => process.emitWarning('PostgreSQL idle peer disconnected.'));
+  if (daemon) runtime = { host: config.host, pool };
+  return pool;
+}
 
 function checkSocket(config: PostgresConfig, operation: Operation): void {
   const expected = postgresForCommand(config, operation);
@@ -20,18 +51,24 @@ function checkSocket(config: PostgresConfig, operation: Operation): void {
       Buffer.byteLength(`${host}/.s.PGSQL.5432`) >= 108) {
     throw new ConfigError('Invalid PostgreSQL peer configuration.');
   }
-  const postgres = Number(execFileSync('/usr/bin/id', ['-u', 'postgres'], { env: {}, encoding: 'utf8' }));
+  if (postgresUid === undefined) {
+    const uid = execFileSync('/usr/bin/id', ['-u', 'postgres'], { env: {}, encoding: 'utf8' }).trim();
+    if (!/^[1-9]\d*$/.test(uid) || !Number.isSafeInteger(Number(uid))) {
+      throw new ConfigError('Invalid PostgreSQL owner.');
+    }
+    postgresUid = Number(uid);
+  }
   const dir = lstatSync(host);
   const socket = lstatSync(`${host}/.s.PGSQL.5432`);
   if (realpathSync(host) !== host || !dir.isDirectory() || !socket.isSocket() ||
-      dir.uid !== postgres || socket.uid !== postgres || dir.gid !== socket.gid ||
+      dir.uid !== postgresUid || socket.uid !== postgresUid || dir.gid !== socket.gid ||
       !process.getgroups?.().includes(dir.gid) || (dir.mode & 0o027) !== 0 ||
       (socket.mode & 0o007) !== 0 || (socket.mode & 0o660) !== 0o660) {
     throw new ConfigError('Unsafe PostgreSQL socket or directory.');
   }
   for (let parent = dirname(host); parent !== '/'; parent = dirname(parent)) {
     const stat = lstatSync(parent);
-    if ((stat.uid !== 0 && stat.uid !== postgres) || (stat.mode & 0o022) !== 0) {
+    if ((stat.uid !== 0 && stat.uid !== postgresUid) || (stat.mode & 0o022) !== 0) {
       throw new ConfigError('Unsafe PostgreSQL socket ancestor.');
     }
   }
@@ -45,15 +82,14 @@ export async function withDatabase<T>(
   const config = { ...input };
   let pool: Pool | undefined;
   let client: PoolClient | undefined;
+  let committed = false;
+  let disconnected = false;
+  const onDisconnect = () => { disconnected = true; };
   try {
     checkSocket(config, operation);
-    pool = new Pool({
-      host: config.host, port: config.port, database: config.database, user: config.user,
-      max: 1, connectionTimeoutMillis: 3000,
-      options: '-c search_path=pg_catalog -c work_mem=4MB',
-      statement_timeout: operation === 'daemon' ? 5000 : 30_000, lock_timeout: 1000,
-    });
+    pool = poolFor(config, operation);
     client = await pool.connect();
+    client.on('error', onDisconnect);
     await client.query(operation === 'daemon' ? 'BEGIN READ ONLY' : 'BEGIN');
     const { rows } = await client.query<{ valid: boolean }>(`
       SELECT current_user=$1 AND session_user=$1 AND SYSTEM_USER=$2
@@ -63,14 +99,18 @@ export async function withDatabase<T>(
     if (rows[0]?.valid !== true) throw new ConfigError('Invalid PostgreSQL server or peer.');
     const result = await work(client);
     await client.query('COMMIT');
+    if (disconnected) throw new ConfigError('PostgreSQL peer disconnected.');
+    committed = true;
     return result;
   } catch (error) {
     if (error instanceof ArchonError) throw error;
     const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
-      && /^[0-9A-Z]{5}$/.test(error.code) ? ` (${error.code})` : '';
+      && /^(?:[0-9A-Z]{5}|ENOENT|EACCES|ECONNREFUSED|ECONNRESET|ETIMEDOUT)$/.test(error.code)
+      ? ` (${error.code})` : '';
     throw new ConfigError(`PostgreSQL ${operation} failed${code}.`);
   } finally {
-    client?.release(true);
-    await pool?.end();
+    client?.off('error', onDisconnect);
+    client?.release(!committed || disconnected);
+    if (operation !== 'daemon') await pool?.end();
   }
 }

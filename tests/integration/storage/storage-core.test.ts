@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { withStorage } from './fixture.js';
 
 it('C-02: repeatable offline bootstrap and migrations preserve data and both embedding schemas', async () => {
-  await withStorage(({ admin, run, denied }) => {
+  await withStorage(({ admin, run, denied, peer }) => {
     admin('UPDATE public.system_state SET instance_epoch=42');
     run('bootstrap', 'await storage.bootstrapRolesAndSchema(config)');
     run('migrate', 'await storage.runMigrations(config); await storage.runMigrations(config)');
@@ -28,6 +28,15 @@ it('C-02: repeatable offline bootstrap and migrations preserve data and both emb
     expect(denied('daemon', `INSERT INTO public.memories
       (title,content,content_hash,approval_digest,embedding_state)
       VALUES ('title','body','hash','digest','unknown')`)).toMatch(/23514/);
+    const vector = `[1${',0'.repeat(1023)}]`;
+    const insert = `INSERT INTO public.memories
+      (title,content,content_hash,approval_digest,status,embedding_state,embedding_profile,embedding_actor_user_id,embedding)
+      VALUES ('title','body','hash','digest','approved','embedded','test:v1',1,$1)`;
+    const write = (value: string) => `PREPARE embed(public.vector) AS ${insert}; EXECUTE embed('${value}')`;
+    peer.query('archon-lite', 'archon_app', write(vector));
+    expect(admin('SELECT vector_dims(embedding) FROM public.memories')).toBe('1024');
+    expect(denied('daemon', write(vector.replace('1','0')))).toMatch(/23514/);
+    expect(denied('daemon', write('[1,0]'))).toMatch(/22000|22023/);
     const read = (repo: number, limit: number) => run('daemon', `
       console.log(JSON.stringify(await storage.readSessionLog(config, {
         sessionId:'${session}', allowedRepoIds:[${repo}], afterSeq:0, limit:${limit}

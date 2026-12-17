@@ -39,6 +39,6 @@ END $$;
 CREATE EXTENSION vector WITH SCHEMA public;
 CREATE EXTENSION pg_trgm WITH SCHEMA public;
 REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.vector_norm(public.vector),
+GRANT EXECUTE ON FUNCTION public.vector(public.vector,integer,boolean), public.vector_norm(public.vector),
   public.cosine_distance(public.vector, public.vector), public.similarity(text,text)
   TO archon_owner, archon_app;

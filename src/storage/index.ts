@@ -15,13 +15,14 @@ export async function readSessionLog(config: PostgresConfig, input: {
   readonly afterSeq: number;
   readonly limit: number;
 }): Promise<readonly { seq: number; eventType: string; redactedText: string }[]> {
+  if (!input || typeof input !== 'object') throw new ValidationError('Invalid session log input.');
   const sessionId = parseSessionId(input.sessionId);
   const { afterSeq, limit } = input;
   if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Number.isInteger(limit) ||
       limit < 1 || limit > 100 || !Array.isArray(input.allowedRepoIds)) {
     throw new ValidationError('Invalid session log bounds.');
   }
-  const repos = input.allowedRepoIds.map(parseGithubRepoId);
+  const repos = Array.from(input.allowedRepoIds, parseGithubRepoId);
   return withDatabase(config, 'daemon', async client => {
     await migrate(client, 'daemon');
     const { rows } = await client.query<{ seq: string; event_type: string; redacted_text: string }>(`
