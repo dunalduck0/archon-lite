@@ -23,8 +23,8 @@ it('C-02: repeatable offline bootstrap and migrations preserve data and both emb
       VALUES ('${session}',1,1,'message','safe','{7}','{"private":true}'),
              ('${session}',2,1,'message','excluded','{7,8}','{}')`);
     expect(denied('daemon', `INSERT INTO public.searchable_messages
-      (session_id,seq,generation,content,content_hash,source_repo_ids,embedding_state)
-      VALUES ('${session}',1,1,'test','hash','{7}','unknown')`)).toMatch(/23514/);
+      (session_id,seq,generation,github_repo_id,content,content_hash,source_repo_ids,embedding_state)
+      VALUES ('${session}',1,1,7,'test','hash','{7}','unknown')`)).toMatch(/23514/);
     expect(denied('daemon', `INSERT INTO public.memories
       (title,content,content_hash,approval_digest,embedding_state)
       VALUES ('title','body','hash','digest','unknown')`)).toMatch(/23514/);
