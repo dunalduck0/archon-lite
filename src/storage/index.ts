@@ -26,11 +26,13 @@ export async function readSessionLog(config: PostgresConfig, input: {
   return withDatabase(config, 'daemon', async client => {
     await migrate(client, 'daemon');
     const { rows } = await client.query<{ seq: string; event_type: string; redacted_text: string }>(`
-      SELECT e.seq,e.event_type,e.redacted_text FROM public.session_events e
+      SELECT e.seq,
+        CASE WHEN octet_length(e.event_type)<=128 THEN e.event_type ELSE '[oversized]' END AS event_type,
+        CASE WHEN octet_length(e.redacted_text)<=8192 THEN e.redacted_text ELSE '[oversized]' END AS redacted_text
+      FROM public.session_events e
       JOIN public.sessions s USING (session_id)
       WHERE e.session_id=$1 AND e.seq>$2 AND s.github_repo_id=ANY($3::bigint[])
         AND cardinality(e.source_repo_ids)>0 AND e.source_repo_ids <@ $3::bigint[]
-        AND octet_length(e.redacted_text)<=8192 AND octet_length(e.event_type)<=128
       ORDER BY e.seq LIMIT $4`, [sessionId, afterSeq, repos, limit]);
     const output = [];
     let bytes = 2;

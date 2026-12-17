@@ -66,6 +66,14 @@ function checkSocket(config: PostgresConfig, operation: Operation): void {
       (socket.mode & 0o007) !== 0 || (socket.mode & 0o660) !== 0o660) {
     throw new ConfigError('Unsafe PostgreSQL socket or directory.');
   }
+  // GNU ls marks extended ACLs with '+', and indeterminate access with '?'.
+  // Accept only a plain mode and no alternate access mechanism on either path.
+  const modes = execFileSync('/usr/bin/ls', [
+    '-ldn', '--color=never', '--', host, `${host}/.s.PGSQL.5432`,
+  ], { env: { LC_ALL: 'C' }, encoding: 'utf8', timeout: 1000 }).trimEnd().split('\n');
+  if (modes.length !== 2 || modes.some(line => !/^[ds][rwxSsTt-]{9} /.test(line))) {
+    throw new ConfigError('Unexpected PostgreSQL socket ACL.');
+  }
   for (let parent = dirname(host); parent !== '/'; parent = dirname(parent)) {
     const stat = lstatSync(parent);
     if ((stat.uid !== 0 && stat.uid !== postgresUid) || (stat.mode & 0o022) !== 0) {
@@ -84,12 +92,23 @@ export async function withDatabase<T>(
   let client: PoolClient | undefined;
   let committed = false;
   let disconnected = false;
+  let deadline: NodeJS.Timeout | undefined;
+  const started = performance.now();
   const onDisconnect = () => { disconnected = true; };
   try {
     checkSocket(config, operation);
     pool = poolFor(config, operation);
     client = await pool.connect();
     client.on('error', onDisconnect);
+    if (operation === 'daemon') {
+      const remaining = 6000 - (performance.now() - started);
+      if (remaining <= 0) throw new ConfigError('PostgreSQL read deadline exceeded.');
+      const stream = client.connection.stream;
+      deadline = setTimeout(() => {
+        disconnected = true;
+        stream.destroy(new ConfigError('PostgreSQL read deadline exceeded.'));
+      }, remaining);
+    }
     await client.query(operation === 'daemon' ? 'BEGIN READ ONLY' : 'BEGIN');
     const { rows } = await client.query<{ valid: boolean }>(`
       SELECT current_user=$1 AND session_user=$1 AND SYSTEM_USER=$2
@@ -109,6 +128,7 @@ export async function withDatabase<T>(
       ? ` (${error.code})` : '';
     throw new ConfigError(`PostgreSQL ${operation} failed${code}.`);
   } finally {
+    clearTimeout(deadline);
     client?.off('error', onDisconnect);
     client?.release(!committed || disconnected);
     if (operation !== 'daemon') await pool?.end();

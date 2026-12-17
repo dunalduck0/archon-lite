@@ -1,5 +1,35 @@
 -- First installation only, in the same transaction as 001_storage.sql.
 -- The cluster operator provisions the dedicated DB and its bootstrap peer.
+-- The rule views parse disk, not the live configuration. Require a server
+-- start/reload after both files settled (pg_stat_file has second precision).
+-- Only this fixed boolean is exposed; no file paths, contents or reload rights.
+CREATE SCHEMA archon_guard AUTHORIZATION archon_admin;
+REVOKE ALL ON SCHEMA archon_guard FROM PUBLIC;
+CREATE FUNCTION archon_guard.peer_policy_valid() RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+  SELECT (SELECT bool_and(greatest(info.modification,info.change) + interval '1 second' <= pg_conf_load_time())
+          FROM (VALUES (current_setting('hba_file')), (current_setting('ident_file'))) files(path)
+          CROSS JOIN LATERAL pg_stat_file(files.path) info)
+    AND (SELECT jsonb_agg(jsonb_build_array(type,database,user_name,auth_method,options,error,
+              file_name=current_setting('hba_file')) ORDER BY rule_number) FROM pg_hba_file_rules) = '[
+      ["local",["archon_lite"],["archon_app"],"peer",["map=archon_local"],null,true],
+      ["local",["archon_lite"],["archon_migrator"],"peer",["map=archon_local"],null,true],
+      ["local",["archon_lite"],["archon_admin"],"peer",["map=archon_local"],null,true],
+      ["local",["all"],["all"],"reject",null,true]]'::jsonb
+    AND (SELECT jsonb_agg(jsonb_build_array(map_name,sys_name,pg_username,error,
+              file_name=current_setting('ident_file')) ORDER BY map_number) FROM pg_ident_file_mappings) = '[
+      ["archon_local","archon-lite","archon_app",null,true],
+      ["archon_local","archon-migrator","archon_migrator",null,true],
+      ["archon_local","archon-admin","archon_admin",null,true]]'::jsonb
+$$;
+REVOKE ALL ON FUNCTION archon_guard.peer_policy_valid() FROM PUBLIC;
+DO $$
+BEGIN
+  IF archon_guard.peer_policy_valid() IS NOT TRUE THEN
+    RAISE EXCEPTION 'Invalid or stale PostgreSQL peer policy' USING ERRCODE='28000';
+  END IF;
+END $$;
+
 CREATE ROLE archon_owner NOLOGIN;
 CREATE ROLE archon_migrator LOGIN NOINHERIT CONNECTION LIMIT 2;
 CREATE ROLE archon_app LOGIN NOINHERIT CONNECTION LIMIT 12;
@@ -14,6 +44,8 @@ GRANT CONNECT ON DATABASE archon_lite TO archon_app, archon_migrator;
 ALTER SCHEMA public OWNER TO archon_owner;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO archon_app, archon_migrator;
+GRANT USAGE ON SCHEMA archon_guard TO archon_app, archon_owner;
+GRANT EXECUTE ON FUNCTION archon_guard.peer_policy_valid() TO archon_app, archon_owner;
 ALTER DEFAULT PRIVILEGES FOR ROLE archon_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 -- Even --no-role-passwords reads privileged role attributes via pg_roles.

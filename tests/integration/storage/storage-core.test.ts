@@ -21,7 +21,8 @@ it('C-02: repeatable offline bootstrap and migrations preserve data and both emb
       VALUES ('${session}','Title',7,'org/repo','main',1);
       INSERT INTO public.session_events(session_id,seq,generation,event_type,redacted_text,source_repo_ids,metadata)
       VALUES ('${session}',1,1,'message','safe','{7}','{"private":true}'),
-             ('${session}',2,1,'message','excluded','{7,8}','{}')`);
+             ('${session}',2,1,'message','excluded','{7,8}','{}'),
+             ('${session}',3,1,'message',repeat('x',8193),'{7}','{}')`);
     expect(denied('daemon', `INSERT INTO public.searchable_messages
       (session_id,seq,generation,github_repo_id,content,content_hash,source_repo_ids,embedding_state)
       VALUES ('${session}',1,1,7,'test','hash','{7}','unknown')`)).toMatch(/23514/);
@@ -41,7 +42,10 @@ it('C-02: repeatable offline bootstrap and migrations preserve data and both emb
       console.log(JSON.stringify(await storage.readSessionLog(config, {
         sessionId:'${session}', allowedRepoIds:[${repo}], afterSeq:0, limit:${limit}
       })))`);
-    expect(JSON.parse(read(7, 10))).toEqual([{ seq: 1, eventType: 'message', redactedText: 'safe' }]);
+    expect(JSON.parse(read(7, 10))).toEqual([
+      { seq: 1, eventType: 'message', redactedText: 'safe' },
+      { seq: 3, eventType: 'message', redactedText: '[oversized]' },
+    ]);
     expect(read(8, 10)).toBe('[]');
     expect(() => read(7, 101)).toThrow(/ValidationError/);
   });

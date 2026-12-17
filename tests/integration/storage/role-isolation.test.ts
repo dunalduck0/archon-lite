@@ -90,6 +90,11 @@ it('A-05: fails closed on grants, checksum and live schema drift, even on repeat
         'ALTER ROLE archon_app IN DATABASE archon_lite RESET statement_timeout'],
       ['GRANT archon_admin TO archon_app', 'REVOKE archon_admin FROM archon_app'],
       ['ALTER TABLE public.sessions RENAME status TO missing', 'ALTER TABLE public.sessions RENAME missing TO status'],
+      ['ALTER TABLE public.audit_log SET UNLOGGED', 'ALTER TABLE public.audit_log SET LOGGED'],
+      ['CREATE RULE discard AS ON INSERT TO public.audit_log DO INSTEAD NOTHING',
+        'DROP RULE discard ON public.audit_log'],
+      ['ALTER TABLE public.searchable_messages DISABLE TRIGGER ALL',
+        'ALTER TABLE public.searchable_messages ENABLE TRIGGER ALL'],
     ] as const) {
       admin(change);
       expect(() => run('daemon', validate)).toThrow(/drift/);
@@ -100,5 +105,21 @@ it('A-05: fails closed on grants, checksum and live schema drift, even on repeat
     expect(() => run('daemon', validate)).toThrow(/checksum/);
     expect(() => run('migrate', 'await storage.runMigrations(config)')).toThrow(/checksum/);
     expect(() => run('bootstrap', 'await storage.bootstrapRolesAndSchema(config)')).toThrow(/checksum/);
+  });
+});
+
+it('A-05: rejects changed peer mappings and files corrected without a server reload', async () => {
+  await withStorage(({ ident, writeIdent, reload, run }) => {
+    const validate = 'await storage.validateMigrations(config)';
+    const bootstrap = 'await storage.bootstrapRolesAndSchema(config)';
+    writeIdent(ident.replace('archon-migrator', 'missing-migrator'));
+    reload();
+    expect(() => run('daemon', validate)).toThrow(/peer policy drift/);
+    writeIdent(ident);
+    expect(() => run('bootstrap', bootstrap)).toThrow(/peer policy drift/);
+    expect(() => run('daemon', validate)).toThrow(/peer policy drift/);
+    reload();
+    run('bootstrap', bootstrap);
+    run('daemon', validate);
   });
 });

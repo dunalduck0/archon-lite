@@ -13,10 +13,10 @@ function digest(text: string): string {
 }
 
 // Hash stable catalog definitions, not heap contents, statistics or relfilenodes.
-// This check also runs as the read-only app peer, without any elevated functions.
+// The app peer reads catalog metadata without access to role secrets.
 async function catalogHash(client: PoolClient): Promise<string> {
   const { rows } = await client.query<{ definition: string }>(`
-    WITH objects AS (SELECT * FROM pg_class WHERE relnamespace='public'::regnamespace OR
+    WITH objects AS (SELECT * FROM pg_class WHERE relnamespace IN ('public'::regnamespace,'archon_guard'::regnamespace) OR
       (relnamespace='pg_catalog'::regnamespace AND relname IN ('pg_roles','pg_authid','pg_auth_members','pg_shadow'))),
     definitions(value) AS (
       SELECT jsonb_build_array('role',rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,
@@ -32,22 +32,28 @@ async function catalogHash(client: PoolClient): Promise<string> {
       UNION ALL SELECT jsonb_build_array('schema',nspname,nspowner::regrole,nspacl)
         FROM pg_namespace WHERE nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%'
       UNION ALL SELECT jsonb_build_array('extension',extname,extversion,extowner::regrole) FROM pg_extension
-      UNION ALL SELECT jsonb_build_array('object',relname,relkind,relowner::regrole,relacl,
+      UNION ALL SELECT jsonb_build_array('object',relname,relkind,relpersistence,relowner::regrole,relacl,
         relrowsecurity,relforcerowsecurity) FROM objects
       UNION ALL SELECT jsonb_build_array('column',c.relname,a.attname,a.attnum,format_type(a.atttypid,a.atttypmod),
         a.attnotnull,a.attacl,pg_get_expr(d.adbin,d.adrelid))
         FROM objects c JOIN pg_attribute a ON a.attrelid=c.oid
         LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
         WHERE a.attnum>0 AND NOT a.attisdropped
-      UNION ALL SELECT jsonb_build_array('constraint',conname,convalidated,pg_get_constraintdef(oid))
+      UNION ALL SELECT jsonb_build_array('constraint',conrelid::regclass,conname,convalidated,pg_get_constraintdef(oid))
         FROM pg_constraint WHERE connamespace='public'::regnamespace
+      UNION ALL SELECT jsonb_build_array('rule',ev_class::regclass,rulename,ev_enabled,pg_get_ruledef(oid))
+        FROM pg_rewrite WHERE ev_class IN (SELECT oid FROM objects)
       UNION ALL SELECT jsonb_build_array('index',pg_get_indexdef(indexrelid),indisvalid)
         FROM pg_index WHERE indrelid IN (SELECT oid FROM objects)
       UNION ALL SELECT jsonb_build_array('trigger',pg_get_triggerdef(oid),tgenabled)
         FROM pg_trigger WHERE NOT tgisinternal AND tgrelid IN (SELECT oid FROM objects)
+      UNION ALL SELECT jsonb_build_array('internal',t.tgrelid::regclass,c.conrelid::regclass,
+        c.conname,t.tgfoid::regprocedure,t.tgtype,t.tgenabled)
+        FROM pg_trigger t LEFT JOIN pg_constraint c ON c.oid=t.tgconstraint
+        WHERE t.tgisinternal AND t.tgrelid IN (SELECT oid FROM objects)
       UNION ALL SELECT jsonb_build_array('function',oid::regprocedure,proowner::regrole,proacl,
         prosecdef,proconfig,prosrc) FROM pg_proc
-        WHERE pronamespace='public'::regnamespace OR proacl IS NOT NULL
+        WHERE pronamespace IN ('public'::regnamespace,'archon_guard'::regnamespace) OR proacl IS NOT NULL
       UNION ALL SELECT jsonb_build_array('defaults',defaclrole::regrole,defaclobjtype,defaclacl)
         FROM pg_default_acl
     ) SELECT value::text AS definition FROM definitions ORDER BY value::text COLLATE "C"`);
@@ -83,6 +89,8 @@ export async function migrate(client: PoolClient, mode: 'bootstrap' | 'migrate' 
   if (first.catalog_hash !== await catalogHash(client)) {
     throw new ConfigError('PostgreSQL schema or privilege drift.');
   }
+  const policy = await client.query<{ valid: boolean }>('SELECT archon_guard.peer_policy_valid() AS valid');
+  if (policy.rows[0]?.valid !== true) throw new ConfigError('PostgreSQL peer policy drift.');
 }
 
 export async function runMigrations(config: PostgresConfig): Promise<void> {

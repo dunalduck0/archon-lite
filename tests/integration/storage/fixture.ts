@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withPeerFixture } from './peer-fixture.js';
@@ -49,6 +49,21 @@ function storageFixture(peer: Peer) {
     execFileSync('docker', ['exec', id, 'chmod', mode, path]);
   chmod('2750');
   installClient(id);
+  const writeIdent = (contents: string) => execFileSync('docker', [
+    'exec', '-i', '--user', 'postgres', id, 'dd', `of=${admin('SHOW ident_file')}`, 'status=none',
+  ], { input: contents });
+  const ident = readFileSync('deploy/postgres/pg_ident.conf', 'utf8');
+  // Require a fresh backend to observe the reload after the file timestamp
+  // boundary. A true return from pg_reload_conf alone only confirms signaling.
+  function reload() {
+    const before = admin('SELECT pg_conf_load_time()');
+    if (admin('SELECT pg_sleep(1.05); SELECT pg_reload_conf()') !== 't') throw new Error('Reload failed');
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (admin('SELECT pg_conf_load_time()') !== before) return;
+    }
+    throw new Error('Reload not observed');
+  }
+  reload();
   function run(command: Command, code: string, user: string = peers[command][0]): string {
     const result = spawnSync('docker', [
       'exec', '-i', '-w', root, '--user', user, id, 'env', '-i', 'PATH=/usr/bin:/bin',
@@ -75,7 +90,7 @@ function storageFixture(peer: Peer) {
     if (result.status !== 1 && result.status !== 3) throw new Error('Expected SQL denial');
     return result.stderr;
   }
-  return { peer, admin, run, denied, chmod, socket };
+  return { peer, admin, run, denied, chmod, socket, ident, writeIdent, reload };
 }
 
 export async function withStorage(check: (db: ReturnType<typeof storageFixture>) => void): Promise<void> {
