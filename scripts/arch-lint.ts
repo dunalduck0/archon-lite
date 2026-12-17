@@ -2436,7 +2436,16 @@ function closedSchema(
   const props = field(node, 'properties');
   if (!type || !ts.isStringLiteral(type) || type.text !== 'object' || !literalObject(props) ||
       field(node, 'additionalProperties')?.kind !== ts.SyntaxKind.FalseKeyword) return false;
-  if (mandatory.some(name => !findObjectProperty(props, name)) ||
+  const required = findObjectProperty(node, 'required');
+  const names = new Set<string>();
+  if (required) {
+    if (!ts.isPropertyAssignment(required) || !ts.isArrayLiteralExpression(required.initializer)) return false;
+    for (const entry of required.initializer.elements) {
+      if (!ts.isStringLiteral(entry) || names.has(entry.text) || !findObjectProperty(props, entry.text)) return false;
+      names.add(entry.text);
+    }
+  }
+  if (mandatory.some(name => !names.has(name)) ||
       node.properties.some(p => !p.name ||
         !['type', 'properties', 'additionalProperties', 'required', 'description'].includes(getPropertyNameText(p.name) ?? ''))) {
     return false;

@@ -1067,8 +1067,9 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
   function tool(name: keyof typeof fields) {
     const properties = fields[name];
     const schema = Object.entries(properties).map(([field, type]) => `${field}: { type: '${type}' }`);
+    const required = name === 'list_sessions' ? [] : Object.keys(properties);
     return `defineTool('${name}', {
-      parameters: { type: 'object', properties: { ${schema.join(', ')} }, additionalProperties: false },
+      parameters: { type: 'object', properties: { ${schema.join(', ')} }, required: ${JSON.stringify(required)}, additionalProperties: false },
       handler: handlers.${name},
     })`;
   }
@@ -1092,7 +1093,20 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
     expect(lintRepository(createFixture({ [file]: catalog(['read_file']) }))).toEqual([]);
   });
 
+  it('accepts omission of required for schemas with no mandatory properties', () => {
+    expect(lintRepository(createFixture({ [file]: sdk.replaceAll('required: [], ', '') }))).toEqual([]);
+  });
+
   it.each([
+    catalog(['read_file']).replace('required: ["path"], ', ''),
+    catalog(['read_file']).replace('required: ["path"]', 'required: []'),
+    sdk.replace('required: ["path","contentHash","patch"]', 'required: ["path","patch"]'),
+    sdk.replace('required: ["query","corpus"]', 'required: ["query"]'),
+    sdk.replace('required: []', 'required: ["undeclared"]'),
+    sdk.replace('required: []', 'required: ["actor","actor"]'),
+    sdk.replace('required: []', 'required: [fieldName]'),
+    sdk.replace('required: []', 'required: fromInput'),
+    sdk.replace('required: []', 'required'),
     catalog(['read_file', 'list_sessions']),
     catalog(['apply_patch']),
     catalog(['publish_changes']),
