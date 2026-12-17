@@ -592,6 +592,13 @@ archon_local archon-admin archon_admin
     expect(lintRepository(createFixture(deployment))).toEqual([]);
   });
 
+  it('matches PGHOST to the last socket directory with optional assignment separators', () => {
+    const config = postgres.replace(/ = /g, ' ') + "unix_socket_directories '/run/final'\n";
+    const files = { ...deployment, 'deploy/postgres/postgresql.conf': config };
+    expectViolation(lintRepository(createFixture(files)), 'A-05', 'deploy/daemon.env', /socket/);
+    expect(lintRepository(createFixture({ ...files, 'deploy/daemon.env': 'PGHOST=/run/final' }))).toEqual([]);
+  });
+
   it.each([
     ['src/storage/pool.ts', `import { Pool } from 'pg'; new Pool();`],
     ['src/storage/pool.ts', `import { Pool } from 'pg'; new Pool({host: 'localhost'});`],
@@ -600,6 +607,7 @@ archon_local archon-admin archon_admin
     ['deploy/runtime.env', `PGDATABASE=archon_lite`],
     ['deploy/runtime.env', `PGHOST=/run/not-configured\nPGDATABASE=archon_lite`],
     ['deploy/runtime.env', `PGHOST=/run/archon-pg\nARCHON_APP_PASSWORD=bad`],
+    ['deploy/runtime.env', `Environment="PGHOST=/run/archon-pg" "PGHOST=localhost"`],
     ['docker/workspace/Dockerfile', `FROM scratch\nENV OTHER=1 PGSSLMODE=require`],
     ['compose.yml', `services: {app: {environment: {PGHOST: localhost}}}`],
   ])('rejects production overrides and implicit endpoints in %s (%#)', (file, body) => {
@@ -612,6 +620,9 @@ archon_local archon-admin archon_admin
     ['postgres/postgresql.conf', postgres.replace('0770', '0777')],
     ['postgres/postgresql.conf', postgres.replace('archon-peer', '')],
     ['postgres/postgresql.conf', postgres + "listen_addresses='*'"],
+    ['postgres/postgresql.conf', postgres + "listen_addresses '*'"],
+    ['postgres/postgresql.conf', postgres + 'unix_socket_permissions 0777'],
+    ['postgres/overrides.conf', "include 'other.conf'"],
     ['postgres/pg_hba.conf', 'local all all trust\n' + hba],
     ['postgres/pg_hba.conf', hba.replace('peer', 'scram-sha-256')],
     ['postgres/pg_hba.conf', hba.replace('archon_lite', 'all')],
@@ -1049,27 +1060,44 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
     update_memory: { memoryId: 'string', content: 'string' },
     archive_memory: { memoryId: 'string', reason: 'string' },
     publish_changes: {},
+    read_file: { path: 'string' },
+    apply_patch: { path: 'string', contentHash: 'string', patch: 'string' },
+    run_command: { command: 'string' },
   };
-  const tools = Object.entries(fields).map(([name, properties]) => {
+  function tool(name: keyof typeof fields) {
+    const properties = fields[name];
     const schema = Object.entries(properties).map(([field, type]) => `${field}: { type: '${type}' }`);
     return `defineTool('${name}', {
       parameters: { type: 'object', properties: { ${schema.join(', ')} }, additionalProperties: false },
       handler: handlers.${name},
     })`;
-  });
-  const sdk = `import { CopilotClient, defineTool } from '@github/copilot-sdk';
+  }
+  const catalog = (names: (keyof typeof fields)[]) => `import { CopilotClient, defineTool } from '@github/copilot-sdk';
     const client = new CopilotClient({ mode: 'empty', useStdio: true });
     client.createSession({
-      tools: [${tools.join(',\n')}],
-      availableTools: ${JSON.stringify(Object.keys(fields))},
+      tools: [${names.map(tool).join(',\n')}],
+      availableTools: ${JSON.stringify(names)},
       systemMessage: { mode: 'replace', content: prompt },
     });`;
+  const sdk = catalog([
+    'list_sessions', 'get_session_events', 'hybrid_search', 'save_memory', 'update_memory',
+    'archive_memory', 'publish_changes', 'read_file', 'apply_patch', 'run_command',
+  ]);
   const file = 'src/orchestrator/sdk-client.ts';
-  it('accepts six typed tools alongside the approved broker tool', () => {
+  it('accepts six typed tools alongside approved broker tools', () => {
     expect(lintRepository(createFixture({ [file]: sdk }))).toEqual([]);
   });
 
+  it('accepts read-only reviewer tools without the six direct tools', () => {
+    expect(lintRepository(createFixture({ [file]: catalog(['read_file']) }))).toEqual([]);
+  });
+
   it.each([
+    catalog(['read_file', 'list_sessions']),
+    catalog(['apply_patch']),
+    catalog(['publish_changes']),
+    sdk.replaceAll('read_file', 'unknown_tool'),
+    sdk.replace("contentHash: { type: 'string' }, ", ''),
     sdk.replaceAll('list_sessions', 'execute_sql'),
     sdk.replaceAll('get_session_events', 'database'),
     sdk.replaceAll('hybrid_search', 'search_memory_lexical'),
@@ -1087,7 +1115,7 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
     sdk.replace("actor: { type: 'string' }", "actor: { type: 'object' }"),
     sdk.replace('additionalProperties: false', 'additionalProperties: false, patternProperties: {}'),
     sdk.replace("query: { type: 'string' }, ", ''),
-    sdk.replace(tools[0]! + ',', ''),
+    sdk.replace(tool('list_sessions') + ',', ''),
     sdk.replace('parameters:', 'untyped:'),
     sdk.replace('tools: [', 'tools: [...unknown,'),
     sdk.replace('tools: [', 'mcpServers: {}, tools: ['),
@@ -1139,6 +1167,12 @@ describe('A-12: Web UI raw HTML guard & rootless/rootful systemd unit profile va
   ])('rejects misplaced or privileged backup configuration (%s)', (profile, content) => {
     const file = `deploy/systemd/${profile}/archon-lite-backup.service`;
     expectViolation(lintRepository(createFixture({ [file]: content })), 'A-12', file, /archon-admin/);
+  });
+
+  it.each(['User=root', 'Group=postgres', 'DynamicUser=yes'])('rejects rootless identity changes: %s', directive => {
+    const file = 'deploy/systemd/rootless/archon-lite.service';
+    const unit = VALID_ROOTLESS_SERVICE.replace('[Install]', `${directive}\n[Install]`);
+    expectViolation(lintRepository(createFixture({ [file]: unit })), 'A-12', file, /identity/);
   });
 
   it.each(['Environment=PGUSER=archon_migrator', 'User=archon-admin',

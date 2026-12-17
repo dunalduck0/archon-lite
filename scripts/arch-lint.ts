@@ -451,6 +451,13 @@ interface RepositoryPolicy {
   socketDirectory?: string;
 }
 
+function postgresSetting(line: string) {
+  const match = /^(\w+)(?:\s*=\s*|\s+)(.*)$/.exec(line);
+  if (!match) return undefined;
+  const raw = match[2]!;
+  return { key: match[1]!.toLowerCase(), raw, arg: raw.replace(/^'(.*)'$/, '$1') };
+}
+
 function checkPeerPolicy(
   file: string, text: string, violations: ArchViolation[], policy: RepositoryPolicy,
 ): void {
@@ -473,19 +480,21 @@ function checkPeerPolicy(
   const socketPath = /^(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]+)+$/;
   let hostConfigured = false;
   for (const { value, line } of lines) {
-    const setting = /^(\w+)\s*=\s*(.*)$/.exec(value);
-    const key = setting?.[1]?.toLowerCase();
-    const arg = setting?.[2]?.replace(/^'(.*)'$/, '$1');
-    if (key && arg !== undefined) required.delete(key);
-    const host = /\bPGHOST\s*[:=]\s*["']?([^"'\s]*)/i.exec(value);
-    if (host) hostConfigured = true;
-    if ((key === 'listen_addresses' && setting?.[2] !== "''") ||
+    const setting = postgresSetting(value);
+    const key = setting?.key;
+    const arg = setting?.arg;
+    if (key) required.delete(key);
+    for (const host of value.matchAll(/\bPGHOST\s*[:=]\s*["']?([^"'\s]*)/gi)) {
+      hostConfigured = true;
+      if (!socketPath.test(host[1]!) || (policy.socketDirectory && host[1] !== policy.socketDirectory)) {
+        rejectDatabase(violations, file, line);
+      }
+    }
+    if ((key === 'listen_addresses' && setting?.raw !== "''") ||
         (key === 'unix_socket_directories' && !socketPath.test(arg ?? '')) ||
         (key === 'unix_socket_group' && !/^[a-z_][\w-]*$/i.test(arg ?? '')) ||
         (key === 'unix_socket_permissions' && !/^0[67][67]0$/.test(arg ?? '')) ||
-        (name === 'postgresql.conf' && /^(?:include|hba_file|ident_file)/i.test(value)) ||
-        (host && (!socketPath.test(host[1]!) ||
-          (policy.socketDirectory && host[1] !== policy.socketDirectory))) ||
+        (file.startsWith('deploy/postgres/') && name.endsWith('.conf') && /^(?:include|hba_file|ident_file)/i.test(value)) ||
         /\bARCHON_\w*_PASSWORD\b/i.test(value) ||
         /\b(?:PG(?:USER|HOSTADDR|SSL\w*|PASSWORD|PASSFILE|PORT|SERVICE\w*|OPTIONS)|ARCHON_PG_BIND_IP|DATABASE_URL|POSTGRES_PASSWORD|DB_PASSWORD)\b|postgres(?:ql)?:\/\//i.test(value)) {
       rejectDatabase(violations, file, line);
@@ -1140,9 +1149,16 @@ function checkSystemdUnit(
     }
     return;
   }
-  if (isRuntimeService) {
+  if (isRuntimeService || isRootless) {
     for (const d of effectiveDirectives) {
-      if (/archon[_-](admin|migrator)/i.test(d.value) || forbiddenCredential.test(d.value)) {
+      if (isRootless && d.section === 'Service' &&
+          (d.key === 'User' || d.key === 'Group' || (d.key === 'DynamicUser' && /^(yes|true|1|on)$/i.test(d.value)))) {
+        violations.push({
+          ruleId: 'A-12', file: relFile, line: d.line,
+          message: `Forbidden rootless identity change in ${d.key}.`,
+          remediation: 'Keep the existing user-unit peer identity; remove User, Group or DynamicUser switches.',
+        });
+      } else if (/archon[_-](admin|migrator)/i.test(d.value) || forbiddenCredential.test(d.value)) {
         violations.push({
           ruleId: 'A-12', file: relFile, line: d.line,
           message: `Forbidden maintenance identity or database setting in ${d.key}.`,
@@ -2379,13 +2395,18 @@ function rejectTool(violations: ArchViolation[], file: string, line: number): vo
 }
 
 const filterFields = { actor: 'string', repo: 'string', status: 'string', since: 'string', until: 'string' };
-const toolFields = new Map<string, Record<string, string>>([
+const directToolFields = new Map<string, Record<string, string>>([
   ['list_sessions', { ...filterFields, limit: 'integer', cursor: 'string' }],
   ['get_session_events', { sessionId: 'string', afterSeq: 'integer', limit: 'integer' }],
   ['hybrid_search', { query: 'string', corpus: 'string', filters: 'object' }],
   ['save_memory', { title: 'string', content: 'string' }],
   ['update_memory', { memoryId: 'string', title: 'string', content: 'string', reason: 'string' }],
   ['archive_memory', { memoryId: 'string', reason: 'string' }],
+]);
+const brokerToolFields = new Map<string, Record<string, string>>([
+  ['read_file', { path: 'string' }],
+  ['apply_patch', { path: 'string', contentHash: 'string', patch: 'string' }],
+  ['run_command', { command: 'string' }],
   ['publish_changes', {}],
 ]);
 
@@ -2443,9 +2464,11 @@ function registeredTool(node: ts.Expression): string | undefined {
       node.expression.text !== 'defineTool' || node.arguments.length !== 2) return undefined;
   const [name, config] = node.arguments;
   if (!name || !ts.isStringLiteral(name) || !literalObject(config)) return undefined;
-  const fields = toolFields.get(name.text);
+  const brokerFields = brokerToolFields.get(name.text);
+  const fields = brokerFields ?? directToolFields.get(name.text);
+  const mandatory = brokerFields ? Object.keys(brokerFields) : mandatoryFields.get(name.text);
   const handler = field(config, 'handler');
-  if (!fields || !closedSchema(field(config, 'parameters'), fields, mandatoryFields.get(name.text)) || !handler ||
+  if (!fields || !closedSchema(field(config, 'parameters'), fields, mandatory) || !handler ||
       !(ts.isArrowFunction(handler) || ts.isFunctionExpression(handler) ||
         ts.isPropertyAccessExpression(handler) || (ts.isIdentifier(handler) && handler.text !== 'undefined'))) {
     return undefined;
@@ -2474,8 +2497,11 @@ function checkToolCatalog(
     if (!name || registered.has(name)) return reject(tool);
     registered.add(name);
   }
-  for (const name of toolFields.keys()) {
-    if (name !== 'publish_changes' && !registered.has(name)) return reject(registry);
+  // Only read-only workspace tools may appear without the full main-session set.
+  if ([...registered].some(name => name !== 'read_file')) {
+    for (const name of directToolFields.keys()) {
+      if (!registered.has(name)) return reject(registry);
+    }
   }
   for (const entry of allow.elements) {
     if (!ts.isStringLiteral(entry) || !registered.delete(entry.text)) return reject(entry);
@@ -3396,7 +3422,10 @@ export function lintRepository(rootDir: string): ArchViolation[] {
   const config = 'deploy/postgres/postgresql.conf';
   if (files.includes(config) && fs.lstatSync(path.join(rootDir, config)).isFile()) {
     const text = fs.readFileSync(path.join(rootDir, config), 'utf8');
-    policy.socketDirectory = /^\s*unix_socket_directories\s*=\s*'([^']+)'/im.exec(text)?.[1];
+    for (const line of text.split(/\r?\n/)) {
+      const setting = postgresSetting(line.split('#', 1)[0]!.trim());
+      if (setting?.key === 'unix_socket_directories') policy.socketDirectory = setting.arg;
+    }
   }
 
   checkPackageJson(rootDir, violations);

@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { buildMinimalChildEnv } from './env-allowlist.js';
 import { CliAuthForbiddenError, ConfigError } from './errors.js';
 import type { GithubRepoId, GithubUserId } from './schemas.js';
 
@@ -61,6 +62,7 @@ export interface ArchonConfig {
   readonly envMode: NodeEnvMode;
   readonly http: HttpConfig;
   readonly postgres: PostgresConfig;
+  readonly sdkCliEnv: Readonly<Record<string, string>>;
   readonly runtimeDirectory: string;
   readonly credentialsDirectory?: string;
   readonly keyfilePath?: string;
@@ -588,6 +590,7 @@ export function loadConfig(
       trustProxy,
     },
     postgres: socketConfig(env),
+    sdkCliEnv: buildMinimalChildEnv(env, {}, { profile: 'sdk_cli' }),
     runtimeDirectory,
     ...(credentialsDirectory !== undefined ? { credentialsDirectory } : {}),
     ...(keyfilePath !== undefined ? { keyfilePath } : {}),

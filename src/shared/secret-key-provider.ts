@@ -148,11 +148,11 @@ function readCredentialFileStrict(
   } catch {
     throw new KeyProviderError('Cannot verify the credential directory.');
   }
-  if (files.some(name => /^(db_|pg|postgres|archon[_-](admin|migrator|app))/i.test(name))) {
+  if (files.some(name => /^(db_|database_|pg|postgres|archon[_-](admin|migrator|app))/i.test(name))) {
     throw new KeyProviderError('Database credentials are forbidden with peer authentication.');
   }
   const fullPath = path.join(credsDir, fileName);
-  if (!fs.existsSync(fullPath)) {
+  if (!files.includes(fileName)) {
     if (required) {
       throw new KeyProviderError(
         `Required credential "${fileName}" not found in CREDENTIALS_DIRECTORY.`,

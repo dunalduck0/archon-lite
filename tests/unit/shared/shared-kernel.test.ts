@@ -111,6 +111,14 @@ afterEach(() => {
 });
 
 describe('C-01 / A-04 / A-12: loadConfig(env)', () => {
+  it('projects SDK base environment from the single config read without daemon credentials', () => {
+    const env = makeValidProdEnv({ PATH: '/usr/bin', GITHUB_TOKEN: 'private', DOCKER_HOST: 'private' });
+    const config = loadConfig(env);
+    expect(config.sdkCliEnv).toEqual({ PATH: '/usr/bin', NODE_ENV: 'production' });
+    expect(buildMinimalChildEnv(config.sdkCliEnv, { COPILOT_HOME: '/home/cli' }, { profile: 'sdk_cli' }))
+      .toEqual({ PATH: '/usr/bin', NODE_ENV: 'production', COPILOT_HOME: '/home/cli' });
+  });
+
   it('accepts a valid production config with loopback bind, PUBLIC_ORIGINS, allowlist <= 10, digest-pinned images, and single embedding_profile', () => {
     const cfg = loadConfig(makeValidProdEnv());
     expect(cfg.http.bindHost).toBe('127.0.0.1');
@@ -1096,6 +1104,19 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile & portable
       fs.writeFileSync(keyfilePath, JSON.stringify({ ...keys, [key]: 'obsolete' }));
       await expect(provider.getMasterKey()).rejects.toThrow(KeyProviderError);
     }
+  });
+
+  it('rejects database-prefixed credentials and dangling optional credential symlinks', async () => {
+    const dir = createTempDir();
+    fs.chmodSync(dir, 0o700);
+    const provider = new LinuxSecretKeyProvider({ credentialsDirectory: dir });
+    const unwanted = path.join(dir, 'database_password');
+    fs.writeFileSync(unwanted, 'obsolete');
+    await expect(provider.getEmbeddingFallbackApiKey()).rejects.toThrow(/Database credentials/);
+    fs.unlinkSync(unwanted);
+    await expect(provider.getEmbeddingFallbackApiKey()).resolves.toBeUndefined();
+    fs.symlinkSync(path.join(dir, 'missing'), path.join(dir, 'embedding_fallback_api_key'));
+    await expect(provider.getEmbeddingFallbackApiKey()).rejects.toThrow(/symlink/);
   });
 
   it('rejects DB credentials and supports root-owned ACL-masked LoadCredential modes', async () => {
