@@ -1,11 +1,11 @@
 # Isolated ephemeral PostgreSQL 16 + pgvector test fixture for `npm run gate:integration`.
-# Strictly separated from production `deploy/compose.prod.yml` (`archon-lite-prod` / `archon-db`).
+# Production uses native Unix peer PostgreSQL. Legacy production names stay reserved.
 #
 # Digest-pinning & GHCR mirror update procedure:
 # 1. Inspect the multi-arch OCI index digest:
 #      docker pull pgvector/pgvector:pg16
 #      docker image inspect pgvector/pgvector:pg16 --format '{{json .RepoDigests}}'
-# 2. Update the `@sha256:<64-hex>` digest below (and in `deploy/compose.prod.yml` when present).
+# 2. Update the `@sha256:<64-hex>` digest below (shared with the disconnected peer fixture).
 # 3. Mirror the pinned multi-arch image to GHCR from a workstation (see README.md):
 #      npm run ops:mirror-pgvector
 # 4. Re-run `npm run gate` on Linux to verify `A-05` static digest pin and live PG16 connectivity.

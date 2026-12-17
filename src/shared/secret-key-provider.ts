@@ -3,21 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { KeyProviderError } from './errors.js';
 
-export type RuntimeDbRoleName =
-  | 'archon_migrator'
-  | 'archon_app'
-  | 'archon_search_mcp_ro'
-  | 'archon_memory_mcp';
-
-export interface DbRoleCredential {
-  readonly username: string;
-  readonly password: string;
-}
-
-export type RuntimeDbCredentials = {
-  readonly [K in RuntimeDbRoleName]: DbRoleCredential;
-};
-
 export interface KeyEscrowBundle {
   readonly version: 1;
   readonly kdf: 'scrypt';
@@ -35,8 +20,6 @@ export interface KeyEscrowBundle {
 
 export interface SecretKeyProvider {
   getMasterKey(): Promise<Buffer>;
-  getRuntimeDbCredentials(): Promise<RuntimeDbCredentials>;
-  getAdminBootstrapCredential(): Promise<DbRoleCredential>;
   getEmbeddingFallbackApiKey(options?: { readonly required?: boolean }): Promise<string | undefined>;
   exportEscrow(passphrase: string): Promise<KeyEscrowBundle>;
   importEscrow(bundle: KeyEscrowBundle, passphrase: string): Promise<Buffer>;
@@ -45,28 +28,12 @@ export interface SecretKeyProvider {
 export interface LinuxSecretKeyProviderOptions {
   readonly credentialsDirectory?: string;
   readonly keyfilePath?: string;
-  /**
-   * Separate 0600 maintenance-only keyfile for `archon_admin` when not using
-   * systemd `LoadCredential` in offline/maintenance CLI invocations.
-   * Must NEVER be combined into the runtime `keyfilePath`.
-   */
-  readonly adminKeyfilePath?: string;
-  /**
-   * Must remain false in runtime daemon mode (`archon-lite.service`).
-   * Only offline/maintenance CLI invocations (`migrate --bootstrap`, `backup`, `restore`)
-   * and `archon-lite-backup.service` may set this to true.
-   */
-  readonly allowAdminBootstrap?: boolean;
+  /** Existing embedding probes explicitly opt out. No admin mode exists. */
+  readonly allowAdminBootstrap?: false;
 }
 
 interface RuntimeKeyfileSchema {
   readonly masterKeyHex: string;
-  readonly runtimeDb: {
-    readonly archon_migrator: string;
-    readonly archon_app: string;
-    readonly archon_search_mcp_ro: string;
-    readonly archon_memory_mcp: string;
-  };
   readonly embeddingFallbackApiKey?: string;
 }
 
@@ -165,24 +132,6 @@ function assertLoadCredentialModeAndOwner(
   }
 }
 
-function assertNoAdminCredentialInRuntimeCredsDir(credsDir: string): void {
-  for (const forbiddenName of ['db_archon_admin_password', 'archon_admin']) {
-    const candidate = path.join(credsDir, forbiddenName);
-    let exists = false;
-    try {
-      fs.lstatSync(candidate);
-      exists = true;
-    } catch {
-      // Absent credential file is the expected runtime state.
-    }
-    if (exists) {
-      throw new KeyProviderError(
-        `Runtime CREDENTIALS_DIRECTORY must not contain maintenance-only credential "${forbiddenName}" (A-05).`,
-      );
-    }
-  }
-}
-
 function stripSingleTrailingNewline(raw: string): string {
   return raw.replace(/\r?\n$/, '');
 }
@@ -191,14 +140,19 @@ function readCredentialFileStrict(
   credsDir: string,
   fileName: string,
   required: boolean,
-  allowAdminBootstrap: boolean,
 ): string | undefined {
   assertLoadCredentialModeAndOwner(credsDir, 'dir', 'CREDENTIALS_DIRECTORY');
-  if (!allowAdminBootstrap) {
-    assertNoAdminCredentialInRuntimeCredsDir(credsDir);
+  let files: string[];
+  try {
+    files = fs.readdirSync(credsDir);
+  } catch {
+    throw new KeyProviderError('Cannot verify the credential directory.');
+  }
+  if (files.some(name => /^(db_|database_|pg|postgres|archon[_-](admin|migrator|app))/i.test(name))) {
+    throw new KeyProviderError('Database credentials are forbidden with peer authentication.');
   }
   const fullPath = path.join(credsDir, fileName);
-  if (!fs.existsSync(fullPath)) {
+  if (!files.includes(fileName)) {
     if (required) {
       throw new KeyProviderError(
         `Required credential "${fileName}" not found in CREDENTIALS_DIRECTORY.`,
@@ -370,27 +324,12 @@ export async function importKeyEscrow(
 export class LinuxSecretKeyProvider implements SecretKeyProvider {
   private readonly credentialsDirectory?: string;
   private readonly keyfilePath?: string;
-  private readonly adminKeyfilePath?: string;
-  private readonly allowAdminBootstrap: boolean;
 
   public constructor(options: LinuxSecretKeyProviderOptions) {
     this.credentialsDirectory = options.credentialsDirectory;
     this.keyfilePath = options.keyfilePath;
-    this.adminKeyfilePath = options.adminKeyfilePath;
-    this.allowAdminBootstrap = options.allowAdminBootstrap === true;
-    if (!this.allowAdminBootstrap && this.adminKeyfilePath) {
-      throw new KeyProviderError(
-        'adminKeyfilePath must not be configured in runtime daemon mode.',
-      );
-    }
-    if (
-      !this.credentialsDirectory &&
-      !this.keyfilePath &&
-      !(this.allowAdminBootstrap && this.adminKeyfilePath)
-    ) {
-      throw new KeyProviderError(
-        'LinuxSecretKeyProvider requires credentialsDirectory, keyfilePath, or (in maintenance mode) adminKeyfilePath.',
-      );
+    if (!this.credentialsDirectory && !this.keyfilePath) {
+      throw new KeyProviderError('A credentials directory or keyfile is required.');
     }
   }
 
@@ -410,78 +349,15 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       throw new KeyProviderError('Keyfile must be a JSON object.');
     }
-    const obj = parsed as Record<string, unknown>;
-    if ('adminDbPassword' in obj || 'archon_admin' in obj) {
-      throw new KeyProviderError(
-        'Runtime keyfile must not contain maintenance-only archon_admin credentials (A-05); keep archon_admin in a separate maintenance-only credential source.',
-      );
+    if (Object.keys(parsed).some(key => key !== 'masterKeyHex' && key !== 'embeddingFallbackApiKey') ||
+        !('masterKeyHex' in parsed) || typeof parsed.masterKeyHex !== 'string') {
+      throw new KeyProviderError('Invalid master key or unsupported keyfile field.');
     }
-    if (typeof obj.masterKeyHex !== 'string') {
-      throw new KeyProviderError('Keyfile is missing masterKeyHex.');
+    if (!('embeddingFallbackApiKey' in parsed)) return { masterKeyHex: parsed.masterKeyHex };
+    if (typeof parsed.embeddingFallbackApiKey !== 'string' || !parsed.embeddingFallbackApiKey.trim()) {
+      throw new KeyProviderError('Invalid fallback key.');
     }
-    if (typeof obj.runtimeDb !== 'object' || obj.runtimeDb === null || Array.isArray(obj.runtimeDb)) {
-      throw new KeyProviderError('Keyfile is missing runtimeDb credentials.');
-    }
-    const db = obj.runtimeDb as Record<string, unknown>;
-    if ('archon_admin' in db) {
-      throw new KeyProviderError(
-        'Runtime keyfile runtimeDb section must not contain maintenance-only archon_admin credentials (A-05).',
-      );
-    }
-    for (const role of [
-      'archon_migrator',
-      'archon_app',
-      'archon_search_mcp_ro',
-      'archon_memory_mcp',
-    ] as const) {
-      if (typeof db[role] !== 'string' || db[role].length === 0) {
-        throw new KeyProviderError(`Keyfile is missing runtimeDb.${role} password.`);
-      }
-    }
-    return {
-      masterKeyHex: obj.masterKeyHex,
-      runtimeDb: {
-        archon_migrator: db.archon_migrator as string,
-        archon_app: db.archon_app as string,
-        archon_search_mcp_ro: db.archon_search_mcp_ro as string,
-        archon_memory_mcp: db.archon_memory_mcp as string,
-      },
-      ...(typeof obj.embeddingFallbackApiKey === 'string' &&
-      obj.embeddingFallbackApiKey.length > 0
-        ? { embeddingFallbackApiKey: obj.embeddingFallbackApiKey }
-        : {}),
-    };
-  }
-
-  private readAdminKeyfileStrict(): string {
-    if (!this.adminKeyfilePath) {
-      throw new KeyProviderError(
-        'Maintenance adminKeyfilePath is required when loading archon_admin without systemd CREDENTIALS_DIRECTORY.',
-      );
-    }
-    assertStrictModeAndOwner(
-      path.dirname(this.adminKeyfilePath),
-      'dir',
-      'Admin keyfile parent directory',
-    );
-    assertStrictModeAndOwner(this.adminKeyfilePath, 'file', 'Admin keyfile');
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(fs.readFileSync(this.adminKeyfilePath, 'utf8'));
-    } catch (err: unknown) {
-      throw new KeyProviderError('Admin keyfile contains malformed JSON.', { cause: err });
-    }
-    if (
-      typeof parsed !== 'object' ||
-      parsed === null ||
-      Array.isArray(parsed) ||
-      typeof (parsed as { adminDbPassword?: unknown }).adminDbPassword !== 'string' ||
-      (parsed as { adminDbPassword: string }).adminDbPassword.length === 0
-    ) {
-      throw new KeyProviderError('Admin keyfile must contain a non-empty "adminDbPassword".');
-    }
-    return (parsed as { adminDbPassword: string }).adminDbPassword;
+    return { masterKeyHex: parsed.masterKeyHex, embeddingFallbackApiKey: parsed.embeddingFallbackApiKey };
   }
 
   public async getMasterKey(): Promise<Buffer> {
@@ -490,87 +366,11 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
         this.credentialsDirectory,
         'master_key',
         true,
-        this.allowAdminBootstrap,
       )!;
       return parseMasterKeyHex(hex);
     }
     const kf = this.readRuntimeKeyfileStrict();
     return parseMasterKeyHex(kf.masterKeyHex);
-  }
-
-  public async getRuntimeDbCredentials(): Promise<RuntimeDbCredentials> {
-    if (this.credentialsDirectory) {
-      return {
-        archon_migrator: {
-          username: 'archon_migrator',
-          password: readCredentialFileStrict(
-            this.credentialsDirectory,
-            'db_archon_migrator_password',
-            true,
-            this.allowAdminBootstrap,
-          )!,
-        },
-        archon_app: {
-          username: 'archon_app',
-          password: readCredentialFileStrict(
-            this.credentialsDirectory,
-            'db_archon_app_password',
-            true,
-            this.allowAdminBootstrap,
-          )!,
-        },
-        archon_search_mcp_ro: {
-          username: 'archon_search_mcp_ro',
-          password: readCredentialFileStrict(
-            this.credentialsDirectory,
-            'db_archon_search_mcp_ro_password',
-            true,
-            this.allowAdminBootstrap,
-          )!,
-        },
-        archon_memory_mcp: {
-          username: 'archon_memory_mcp',
-          password: readCredentialFileStrict(
-            this.credentialsDirectory,
-            'db_archon_memory_mcp_password',
-            true,
-            this.allowAdminBootstrap,
-          )!,
-        },
-      };
-    }
-
-    const kf = this.readRuntimeKeyfileStrict();
-    return {
-      archon_migrator: { username: 'archon_migrator', password: kf.runtimeDb.archon_migrator },
-      archon_app: { username: 'archon_app', password: kf.runtimeDb.archon_app },
-      archon_search_mcp_ro: {
-        username: 'archon_search_mcp_ro',
-        password: kf.runtimeDb.archon_search_mcp_ro,
-      },
-      archon_memory_mcp: {
-        username: 'archon_memory_mcp',
-        password: kf.runtimeDb.archon_memory_mcp,
-      },
-    };
-  }
-
-  public async getAdminBootstrapCredential(): Promise<DbRoleCredential> {
-    if (!this.allowAdminBootstrap) {
-      throw new KeyProviderError(
-        'archon_admin credential access is forbidden in runtime daemon mode; allowed ONLY in offline/maintenance CLI ops and backup units.',
-      );
-    }
-    if (this.credentialsDirectory) {
-      const password = readCredentialFileStrict(
-        this.credentialsDirectory,
-        'db_archon_admin_password',
-        true,
-        true,
-      )!;
-      return { username: 'archon_admin', password };
-    }
-    return { username: 'archon_admin', password: this.readAdminKeyfileStrict() };
   }
 
   public async getEmbeddingFallbackApiKey(options?: {
@@ -582,7 +382,6 @@ export class LinuxSecretKeyProvider implements SecretKeyProvider {
         this.credentialsDirectory,
         'embedding_fallback_api_key',
         required,
-        this.allowAdminBootstrap,
       );
     }
     const kf = this.readRuntimeKeyfileStrict();

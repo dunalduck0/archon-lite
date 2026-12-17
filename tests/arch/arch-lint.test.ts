@@ -40,9 +40,14 @@ const VALID_PG16_DIGEST =
 const VALID_GHCR_PG16_DIGEST =
   'ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30';
 
+const peerTemplates = {
+  'deploy/postgres/pg_hba.conf': fs.readFileSync('deploy/postgres/pg_hba.conf', 'utf8'),
+  'deploy/postgres/pg_ident.conf': fs.readFileSync('deploy/postgres/pg_ident.conf', 'utf8'),
+};
+
 const VALID_COMPOSE_TEST_YML = `services:
   postgres:
-    image: ${VALID_PG16_DIGEST}
+    image: ${VALID_GHCR_PG16_DIGEST}
     environment:
       POSTGRES_USER: \${ARCHON_TEST_PG_USER:-archon_test_admin}
       POSTGRES_PASSWORD: \${ARCHON_TEST_PG_PASSWORD:?required}
@@ -53,286 +58,16 @@ const VALID_COMPOSE_TEST_YML = `services:
       - /var/lib/postgresql/data:rw,size=512m
 `;
 
-const VALID_TOOLBOX_TOOLS_YAML = `sources:
-  pg_search_ro:
-    kind: postgres
-    host: \${TOOLBOX_PG_HOST}
-    port: \${TOOLBOX_PG_PORT}
-    database: \${TOOLBOX_PG_DATABASE}
-    user: \${TOOLBOX_PG_SEARCH_RO_USER}
-    password: \${TOOLBOX_PG_SEARCH_RO_PASSWORD}
-    queryParams:
-      sslmode: \${TOOLBOX_PG_SSLMODE}
-      sslrootcert: \${TOOLBOX_PG_SSLROOTCERT}
-  pg_memory_rw:
-    kind: postgres
-    host: \${TOOLBOX_PG_HOST}
-    port: \${TOOLBOX_PG_PORT}
-    database: \${TOOLBOX_PG_DATABASE}
-    user: \${TOOLBOX_PG_MEMORY_RW_USER}
-    password: \${TOOLBOX_PG_MEMORY_RW_PASSWORD}
-    queryParams:
-      sslmode: \${TOOLBOX_PG_SSLMODE}
-      sslrootcert: \${TOOLBOX_PG_SSLROOTCERT}
-
-tools:
-  list_sessions:
-    kind: postgres-sql
-    source: pg_search_ro
-    description: List authorized sessions with optional filters.
-    parameters:
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized GitHub repository IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repository ID
-      - name: actor
-        type: string
-        description: Optional GitHub login or display name filter
-      - name: repo
-        type: string
-        description: Optional repository full_name filter
-      - name: status
-        type: string
-        description: Optional session status filter
-      - name: since
-        type: string
-        description: Optional lower timestamp bound
-      - name: until
-        type: string
-        description: Optional upper timestamp bound
-      - name: limit
-        type: integer
-        description: Maximum rows to return
-    statement: |
-      SELECT session_id, title, github_repo_id, repo_full_name, github_login, display_name, status, created_at, updated_at
-      FROM v_sessions
-      WHERE github_repo_id = ANY($1::bigint[])
-        AND ($2::text IS NULL OR $2::text = '' OR lower(github_login) = lower($2::text) OR lower(display_name) = lower($2::text))
-        AND ($3::text IS NULL OR $3::text = '' OR lower(repo_full_name) = lower($3::text))
-        AND ($4::text IS NULL OR $4::text = '' OR status = $4::text)
-        AND ($5::timestamptz IS NULL OR created_at >= $5::timestamptz)
-        AND ($6::timestamptz IS NULL OR created_at <= $6::timestamptz)
-      ORDER BY updated_at DESC
-      LIMIT LEAST(GREATEST(COALESCE($7::int, 25), 1), 100)
-  get_session_events:
-    kind: postgres-sql
-    source: pg_search_ro
-    description: Read bounded redacted events for an authorized session.
-    parameters:
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized GitHub repository IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repository ID
-      - name: session_id
-        type: string
-        description: Target session UUID
-      - name: after_seq
-        type: integer
-        description: Exclusive lower sequence bound
-      - name: limit
-        type: integer
-        description: Maximum rows to return
-    statement: |
-      SELECT session_id, seq, event_type, actor_user_id, redacted_text, source_repo_ids, created_at
-      FROM v_session_events
-      WHERE github_repo_id = ANY($1::bigint[])
-        AND source_repo_ids <@ $1::bigint[]
-        AND session_id = $2::uuid
-        AND seq > COALESCE($3::bigint, 0)
-      ORDER BY seq ASC
-      LIMIT LEAST(GREATEST(COALESCE($4::int, 50), 1), 100)
-  search_sessions_lexical:
-    kind: postgres-sql
-    source: pg_search_ro
-    description: Lexical search over authorized searchable messages.
-    parameters:
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized GitHub repository IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repository ID
-      - name: query
-        type: string
-        description: Search query text
-      - name: actor
-        type: string
-        description: Optional actor filter
-      - name: repo
-        type: string
-        description: Optional repository full_name filter
-      - name: status
-        type: string
-        description: Optional session status filter
-      - name: since
-        type: string
-        description: Optional lower timestamp bound
-      - name: until
-        type: string
-        description: Optional upper timestamp bound
-      - name: limit
-        type: integer
-        description: Maximum rows to return
-    statement: |
-      SELECT id, session_id, github_repo_id, repo_full_name, github_login, display_name, status, content, source_repo_ids, created_at
-      FROM v_searchable_messages
-      WHERE github_repo_id = ANY($1::bigint[])
-        AND source_repo_ids <@ $1::bigint[]
-        AND ($3::text IS NULL OR $3::text = '' OR lower(github_login) = lower($3::text) OR lower(display_name) = lower($3::text))
-        AND ($4::text IS NULL OR $4::text = '' OR lower(repo_full_name) = lower($4::text))
-        AND ($5::text IS NULL OR $5::text = '' OR status = $5::text)
-        AND ($6::timestamptz IS NULL OR created_at >= $6::timestamptz)
-        AND ($7::timestamptz IS NULL OR created_at <= $7::timestamptz)
-        AND (search_tsv @@ websearch_to_tsquery('english', $2::text) OR strpos(lower(content), lower($2::text)) > 0)
-      ORDER BY ts_rank_cd(search_tsv, websearch_to_tsquery('english', $2::text)) DESC, created_at DESC
-      LIMIT LEAST(GREATEST(COALESCE($8::int, 25), 1), 100)
-  search_memory_lexical:
-    kind: postgres-sql
-    source: pg_search_ro
-    description: Lexical search over approved memories in authorized repos.
-    parameters:
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized GitHub repository IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repository ID
-      - name: query
-        type: string
-        description: Search query text
-      - name: repo
-        type: string
-        description: Optional repository full_name filter
-      - name: since
-        type: string
-        description: Optional lower timestamp bound
-      - name: until
-        type: string
-        description: Optional upper timestamp bound
-      - name: limit
-        type: integer
-        description: Maximum rows to return
-    statement: |
-      SELECT memory_id, github_repo_id, title, content, revision, updated_at
-      FROM v_memories
-      WHERE cardinality($1::bigint[]) > 0
-        AND (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))
-        AND ($3::text IS NULL OR $3::text = '' OR lower(repo_full_name) = lower($3::text))
-        AND ($4::timestamptz IS NULL OR updated_at >= $4::timestamptz)
-        AND ($5::timestamptz IS NULL OR updated_at <= $5::timestamptz)
-        AND (search_tsv @@ websearch_to_tsquery('english', $2::text) OR strpos(lower(title), lower($2::text)) > 0 OR strpos(lower(content), lower($2::text)) > 0)
-      ORDER BY ts_rank_cd(search_tsv, websearch_to_tsquery('english', $2::text)) DESC, updated_at DESC
-      LIMIT LEAST(GREATEST(COALESCE($6::int, 25), 1), 100)
-  query_readonly_views:
-    kind: postgres-execute-sql
-    source: pg_search_ro
-    description: Execute AST-validated read-only SELECT queries against the 6 safe views.
-  save_memory:
-    kind: postgres-sql
-    source: pg_memory_rw
-    description: Save a candidate memory via generation-fenced DB function.
-    parameters:
-      - name: actor_user_id
-        type: integer
-        description: Acting GitHub user ID
-      - name: github_repo_id
-        type: integer
-        description: Target repository ID
-      - name: session_id
-        type: string
-        description: Session UUID
-      - name: expected_generation
-        type: integer
-        description: Expected generation lease
-      - name: instance_epoch
-        type: integer
-        description: Expected instance epoch
-      - name: title
-        type: string
-        description: Memory title
-      - name: content
-        type: string
-        description: Memory content
-    statement: |
-      SELECT * FROM public.save_candidate_memory($1::bigint, $2::bigint, $3::uuid, $4::bigint, $5::bigint, $6::text, $7::text)
-  update_memory:
-    kind: postgres-sql
-    source: pg_memory_rw
-    description: Edit a candidate memory via generation-fenced DB function.
-    parameters:
-      - name: actor_user_id
-        type: integer
-        description: Acting GitHub user ID
-      - name: session_id
-        type: string
-        description: Session UUID
-      - name: expected_generation
-        type: integer
-        description: Expected generation lease
-      - name: instance_epoch
-        type: integer
-        description: Expected instance epoch
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized GitHub repository IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repository ID
-      - name: memory_id
-        type: string
-        description: Target memory UUID
-      - name: title
-        type: string
-        description: Updated title
-      - name: content
-        type: string
-        description: Updated content
-      - name: reason
-        type: string
-        description: Revision reason
-    statement: |
-      SELECT * FROM public.edit_candidate_memory($1::bigint, $2::uuid, $3::bigint, $4::bigint, $5::bigint[], $6::uuid, $7::text, $8::text, $9::text)
-  archive_memory:
-    kind: postgres-sql
-    source: pg_memory_rw
-    description: Archive a candidate memory via generation-fenced DB function.
-    parameters:
-      - name: actor_user_id
-        type: integer
-        description: Acting GitHub user ID
-      - name: session_id
-        type: string
-        description: Session UUID
-      - name: expected_generation
-        type: integer
-        description: Expected generation lease
-      - name: instance_epoch
-        type: integer
-        description: Expected instance epoch
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized GitHub repository IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repository ID
-      - name: memory_id
-        type: string
-        description: Target memory UUID
-      - name: reason
-        type: string
-        description: Archive reason
-    statement: |
-      SELECT * FROM public.archive_memory($1::bigint, $2::uuid, $3::bigint, $4::bigint, $5::bigint[], $6::uuid, $7::text)
+const BACKUP_SERVICE = `[Unit]
+Description=Offline database backup
+[Service]
+Type=oneshot
+User=archon-admin
+ExecStart=/usr/bin/node /opt/archon-lite/dist/app/index.js backup
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/archon-backup
+NoNewPrivileges=yes
 `;
 
 const VALID_ROOTLESS_SERVICE = `[Unit]
@@ -348,11 +83,11 @@ ExecStartPre=/usr/bin/node /opt/archon-lite/dist/app/index.js check-docker
 ExecStart=/usr/bin/node /opt/archon-lite/dist/app/index.js daemon
 UMask=0077
 ProtectSystem=strict
-ReadWritePaths=/var/lib/archon-lite /var/lib/archon-lite/copilot-home /var/lib/archon-lite/backups
+ReadWritePaths=%h/.local/state/archon-lite %h/.local/state/archon-lite/copilot-home
 NoNewPrivileges=yes
 KillMode=control-group
 Restart=on-failure
-LoadCredential=db_app_password:/etc/archon-lite/creds/db_app_password
+LoadCredential=master_key:/etc/archon-lite/creds/master_key
 
 [Install]
 WantedBy=default.target
@@ -377,7 +112,7 @@ ReadWritePaths=/var/lib/archon-lite /var/lib/archon-lite/copilot-home
 NoNewPrivileges=yes
 KillMode=control-group
 Restart=on-failure
-LoadCredential=db_app_password:/etc/archon-lite/creds/db_app_password
+LoadCredential=master_key:/etc/archon-lite/creds/master_key
 
 [Install]
 WantedBy=multi-user.target
@@ -424,78 +159,42 @@ describe('Repository clean baseline', () => {
   });
 });
 
-describe('A-01: 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix, barrel imports & process.env isolation', () => {
-  it('accepts valid 5-layer port-injected downward and same-layer acyclic imports', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'src/shared/index.ts': `export type AuthWebPort = { login(): void };
-export type SessionStorePort = { create(): void };
-export type BrokerStorePort = { record(): void };
-export type SearchMemoryStorePort = { search(): void };
-export type PrClockStorePort = { poll(): void };
-export type ToolboxMcpPort = { start(): void };
-export function loadConfig(env: NodeJS.ProcessEnv) { return { env }; }
-`,
-      'src/storage/index.ts': `import type { SessionStorePort } from '../shared/index.js';
-export function createRepositories(): SessionStorePort { return { create() {} }; }
-`,
-      'src/auth/index.ts': `import type { AuthWebPort } from '../shared/index.js';
-import { createRepositories } from '../storage/index.js';
-export function createAuth(): AuthWebPort { void createRepositories; return { login() {} }; }
-`,
-      'src/sandbox/index.ts': `import type { BrokerStorePort } from '../shared/index.js';
-import { createAuth } from '../auth/index.js';
-export function createSandbox(store: BrokerStorePort) { void store; void createAuth; }
-`,
-      'src/search/index.ts': `import type { SearchMemoryStorePort } from '../shared/index.js';
-import { createAuth } from '../auth/index.js';
-export function createSearch(store: SearchMemoryStorePort) { void store; void createAuth; }
-`,
-      'src/orchestrator/index.ts': `import type { SessionStorePort } from '../shared/index.js';
-import { createAuth } from '../auth/index.js';
-import { createSandbox } from '../sandbox/index.js';
-import { createSearch } from '../search/index.js';
-export function createOrchestrator(store: SessionStorePort) {
-  void store; void createAuth; void createSandbox; void createSearch;
-}
-`,
-      'src/pr-clock/index.ts': `import type { PrClockStorePort } from '../shared/index.js';
-import { createAuth } from '../auth/index.js';
-import { createOrchestrator } from '../orchestrator/index.js';
-export function createPrClock(store: PrClockStorePort) {
-  void store; void createAuth; void createOrchestrator;
-}
-`,
-      'src/toolbox/index.ts': `import type { ToolboxMcpPort } from '../shared/index.js';
-export function createToolbox(p: ToolboxMcpPort) { void p; }
-`,
-      'src/web/index.ts': `import type { AuthWebPort } from '../shared/index.js';
-import { createSearch } from '../search/index.js';
-import { createOrchestrator } from '../orchestrator/index.js';
-import { createPrClock } from '../pr-clock/index.js';
-export function createWeb(auth: AuthWebPort) {
-  void auth; void createSearch; void createOrchestrator; void createPrClock;
-}
-`,
-      'src/app/index.ts': `import { loadConfig } from '../shared/index.js';
-import { createRepositories } from '../storage/index.js';
-import { createAuth } from '../auth/index.js';
-import { createSandbox } from '../sandbox/index.js';
-import { createSearch } from '../search/index.js';
-import { createOrchestrator } from '../orchestrator/index.js';
-import { createPrClock } from '../pr-clock/index.js';
-import { createToolbox } from '../toolbox/index.js';
-import { createWeb } from '../web/index.js';
-export function boot() {
-  const cfg = loadConfig(process.env);
-  void cfg; void createRepositories; void createAuth; void createSandbox;
-  void createSearch; void createOrchestrator; void createPrClock; void createToolbox; void createWeb;
-}
-`,
-    });
+describe('A-01: 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix, barrel imports & process.env isolation', () => {
+  it('accepts exactly the 34 barrel edges and rejects all other cross-component imports', () => {
+    const edges: Record<string, string[]> = {
+      app: ['web', 'pr-clock', 'orchestrator', 'session', 'memory', 'search', 'sandbox', 'auth', 'storage', 'shared'],
+      web: ['pr-clock', 'orchestrator', 'session', 'memory', 'search', 'shared'],
+      'pr-clock': ['orchestrator', 'auth', 'shared'],
+      orchestrator: ['session', 'search', 'memory', 'sandbox', 'auth', 'shared'],
+      memory: ['shared'], session: ['shared'], sandbox: ['auth', 'shared'], search: ['auth', 'shared'],
+      auth: ['storage', 'shared'], storage: ['shared'], shared: [],
+    };
+    expect(Object.values(edges).flat()).toHaveLength(34);
+    const valid: Record<string, string> = {};
+    const forbidden: Record<string, string> = {};
+    for (const [caller, allowed] of Object.entries(edges)) {
+      for (const target of Object.keys(edges)) {
+        if (caller === target) continue;
+        const fixtures = allowed.includes(target) ? valid : forbidden;
+        fixtures[`src/${caller}/${target}.ts`] = `import '../${target}/index.js';`;
+      }
+    }
+    valid['src/app/index.ts'] = `import { loadConfig } from '../shared/index.js'; loadConfig(process.env);`;
+    expect(lintRepository(createFixture(valid))).toEqual([]);
+    const violations = lintRepository(createFixture(forbidden));
+    for (const file of Object.keys(forbidden)) expectViolation(violations, 'A-01', file, /34-edge/);
+  });
 
-    const violations = lintRepository(dir);
-    expect(violations, violations.map(formatViolation).join('\n')).toEqual([]);
+  it('rejects SDK in Session, direct session storage in orchestration and removed paths', () => {
+    const violations = lintRepository(createFixture({
+      'src/session/client.ts': `import '@github/copilot-sdk';`,
+      'src/orchestrator/store.ts': `import type { SessionStorePort } from '../shared/index.js';`,
+      'src/app/old.ts': `import '../toolbox/index.js';`,
+    }));
+    for (const file of ['session/client', 'orchestrator/store', 'app/old']) {
+      expectViolation(violations, 'A-01', file, /34-edge|session/i);
+    }
+    expectViolation(violations, 'A-07', 'session/client', /sdk-client/);
   });
 
   it('rejects skip-layer import http-web-api -> auth-principal and http-web-api -> storage-core', () => {
@@ -510,7 +209,7 @@ export const web = [auth, storage];
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/web/index.ts', /AuthWebPort|28-edge/i);
+    expectViolation(violations, 'A-01', 'src/web/index.ts', /AuthWebPort|34-edge/i);
     expect(
       violations.filter((v) => v.ruleId === 'A-01' && v.file === 'src/web/index.ts').length,
     ).toBeGreaterThanOrEqual(2);
@@ -528,7 +227,7 @@ export const web = [auth, storage];
 
     const violations = lintRepository(dir);
     expectViolation(violations, 'A-01', 'src/sandbox/index.ts', /BrokerStorePort/);
-    expectViolation(violations, 'A-01', 'src/search/index.ts', /SearchMemoryStorePort/);
+    expectViolation(violations, 'A-01', 'src/search/index.ts', /SearchStorePort/);
     expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /SessionStorePort/);
     expectViolation(violations, 'A-01', 'src/pr-clock/index.ts', /PrClockStorePort/);
   });
@@ -545,13 +244,13 @@ export const web = [auth, storage];
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/search/index.ts', /28-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/sandbox/index.ts', /28-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /28-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/web/index.ts', /28-edge|same-layer/i);
+    expectViolation(violations, 'A-01', 'src/search/index.ts', /34-edge|same-layer/i);
+    expectViolation(violations, 'A-01', 'src/sandbox/index.ts', /34-edge|same-layer/i);
+    expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /34-edge|same-layer/i);
+    expectViolation(violations, 'A-01', 'src/web/index.ts', /34-edge|same-layer/i);
   });
 
-  it('rejects toolbox-mcp importing search-memory or storage-core and rejects removed src/mcp/ directory as unknown component', () => {
+  it('rejects removed toolbox and MCP directories as unknown components', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/search/index.ts': 'export const s = 1;\n',
@@ -564,8 +263,8 @@ export const m = [s, st];
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/toolbox/index.ts', /shared-kernel|src\/shared\/index\.ts/i);
-    expectViolation(violations, 'A-01', 'src/mcp/x.ts', /10 designated component|unknown/i);
+    expectViolation(violations, 'A-01', 'src/toolbox/index.ts', /11 designated component|unknown/i);
+    expectViolation(violations, 'A-01', 'src/mcp/x.ts', /11 designated component|unknown/i);
   });
 
   it('rejects deep internal cross-component imports bypassing index.ts barrel', () => {
@@ -604,7 +303,7 @@ export const run = docker;
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/storage/index.ts', /28-edge|circular|acyclic/i);
+    expectViolation(violations, 'A-01', 'src/storage/index.ts', /34-edge|circular|acyclic/i);
   });
 
   it('rejects direct process.env reads outside src/app/', () => {
@@ -617,6 +316,18 @@ export const run = docker;
     const violations = lintRepository(dir);
     expectViolation(violations, 'A-01', 'src/auth/index.ts', /loadConfig/i);
     expectViolation(violations, 'A-01', 'src/sandbox/index.ts', /loadConfig/i);
+  });
+
+  it('allows just one config reader across app files and no direct settings reads', () => {
+    const violations = lintRepository(createFixture({
+      'src/app/index.ts': 'loadConfig(process.env);',
+      'src/app/reload.ts': 'loadConfig(process.env);',
+      'src/app/settings.ts': 'const host = process.env.PGHOST;',
+      'src/auth/settings.ts': 'const auth = loadConfig({});',
+    }));
+    for (const file of ['app/reload', 'app/settings', 'auth/settings']) {
+      expectViolation(violations, 'A-01', file, /loadConfig/);
+    }
   });
 
   it('rejects process.env bracket access, template literals, constant/variable aliasing, and node:process env imports outside src/app/', () => {
@@ -639,6 +350,7 @@ export const run = docker;
 describe('A-02: Zero cloud/K8s SDKs, native DB addons, K8s manifests, or .sh scripts', () => {
   it('accepts clean Node.js 24 TS deps (pure-JS pg, pinned @github/copilot-sdk)', () => {
     const dir = createFixture({
+      ...peerTemplates,
       'package.json': VALID_PACKAGE_JSON,
       'docker-compose.test.yml': VALID_COMPOSE_TEST_YML,
     });
@@ -730,18 +442,11 @@ export const tabs = ['Session', 'flint', 'mnemos', 'meetings'];
 describe('A-05: Private pg in storage-core, no plaintext DB passwords, 127.0.0.1 compose ports & immutable PG16 digest pin', () => {
   it('accepts private pg inside src/storage/, typed repo exports, 127.0.0.1 ports, and @sha256 PG16 pin', () => {
     const dir = createFixture({
+      ...peerTemplates,
       'package.json': VALID_PACKAGE_JSON,
       'docker-compose.test.yml': VALID_COMPOSE_TEST_YML,
-      'deploy/compose.prod.yml': `services:
-  postgres:
-    image: ${VALID_PG16_DIGEST}
-    environment:
-      POSTGRES_PASSWORD: \${ARCHON_ADMIN_PASSWORD:?required}
-    ports:
-      - "127.0.0.1:5432:5432"
-`,
       'src/storage/pool.ts': `import { Pool } from 'pg';
-export function createPrivatePool() { return new Pool(); }
+export function createPrivatePool() { return new Pool({ host: config.host, user: config.user }); }
 `,
       'src/storage/index.ts': `import { createPrivatePool } from './pool.js';
 export interface SessionRepo { ping(): Promise<void>; }
@@ -756,17 +461,14 @@ export function createSessionRepo(): SessionRepo {
     expect(violations, violations.map(formatViolation).join('\n')).toEqual([]);
   });
 
-  it('rejects pg imports outside src/storage/ (including src/toolbox/)', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'src/search/index.ts': `import { Pool } from 'pg';\nexport const p = Pool;\n`,
-      'src/toolbox/index.ts': `import { Client } from 'pg';\nexport const c = Client;\n`,
-    });
-
-    const violations = lintRepository(dir);
+  it('rejects pg imports outside storage, including orchestrator tools', () => {
+    const violations = lintRepository(createFixture({
+      'src/search/index.ts': `import { Pool } from 'pg';`,
+      'src/orchestrator/tools.ts': `import { Client } from 'pg';`,
+    }));
     expectViolation(violations, 'A-05', 'src/search/index.ts', /storage-core/i);
-    expectViolation(violations, 'A-05', 'src/toolbox/index.ts', /storage-core/i);
-    expectViolation(violations, 'A-09', 'src/toolbox/index.ts', /shared-kernel|toolbox/i);
+    expectViolation(violations, 'A-05', 'src/orchestrator/tools.ts', /storage-core/i);
+    expectViolation(violations, 'A-09', 'src/orchestrator/tools.ts', /typed|private/i);
   });
 
   it('rejects src/storage/index.ts exporting raw pg Pool or Pool factory', () => {
@@ -831,7 +533,7 @@ export default new Pool();
       'package.json': VALID_PACKAGE_JSON,
       'docker-compose.test.yml': `services:
   postgres:
-    image: ${VALID_PG16_DIGEST}
+    image: ${VALID_GHCR_PG16_DIGEST}
     environment:
       POSTGRES_PASSWORD: super-secret-plaintext-password
     ports:
@@ -847,44 +549,93 @@ ENV POSTGRES_PASSWORD=hardcoded_pw
     expectViolation(violations, 'A-05', 'docker/workspace/Dockerfile', /plaintext|SecretKeyProvider|password/i);
   });
 
-  it('accepts ${ARCHON_PG_BIND_IP:?}: on deploy/compose.prod.yml while rejecting wildcard/unprefixed ports and non-127.0.0.1 test compose ports', () => {
-    const okProdDir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'deploy/compose.prod.yml': `services:
-  postgres:
-    image: ${VALID_GHCR_PG16_DIGEST}
-    environment:
-      POSTGRES_PASSWORD: \${ARCHON_ADMIN_PASSWORD:?required}
-    ports:
-      - "\${ARCHON_PG_BIND_IP:?ARCHON_PG_BIND_IP required}:5432:5432"
-`,
-    });
-    expect(lintRepository(okProdDir)).toEqual([]);
+  it.each(['5432:5432', '0.0.0.0:0:5432', '127.0.0.1:5432:5432', '${ARCHON_PG_BIND_IP:?}:0:5432'])(
+    'rejects test port %s and every production DB service', binding => {
+      const violations = lintRepository(createFixture({
+        'docker-compose.test.yml': VALID_COMPOSE_TEST_YML.replace('127.0.0.1:0:5432', binding),
+        'deploy/compose.prod.yml': VALID_COMPOSE_TEST_YML,
+      }));
+      expectViolation(violations, 'A-05', 'docker-compose.test.yml', /127\.0\.0\.1:0/);
+      expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /socket|native/i);
+    },
+  );
 
-    const badDir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'docker-compose.test.yml': `services:
-  postgres:
-    image: ${VALID_PG16_DIGEST}
-    ports:
-      - "\${ARCHON_PG_BIND_IP:?}:5432:5432"
-`,
-      'deploy/compose.prod.yml': `services:
-  postgres:
-    image: ${VALID_PG16_DIGEST}
-    ports:
-      - "0.0.0.0:5432:5432"
-      - "5432:5432"
-      - "\${ARCHON_PG_BIND_IP:-0.0.0.0}:5432:5432"
-`,
+  it('requires the pinned GHCR mirror even for a digest-pinned upstream test image', () => {
+    const dir = createFixture({
+      'docker-compose.test.yml': VALID_COMPOSE_TEST_YML.replace(VALID_GHCR_PG16_DIGEST, VALID_PG16_DIGEST),
     });
+    expectViolation(lintRepository(dir), 'A-05', 'docker-compose.test.yml', /ghcr.io/);
+  });
 
-    const violations = lintRepository(badDir);
-    expectViolation(violations, 'A-05', 'docker-compose.test.yml', /127\.0\.0\.1:/);
-    expect(
-      violations.filter((v) => v.ruleId === 'A-05' && v.file === 'deploy/compose.prod.yml').length,
-    ).toBeGreaterThanOrEqual(3);
-    expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /ARCHON_PG_BIND_IP|127\.0\.0\.1:/);
+  const postgres = `listen_addresses = ''
+unix_socket_directories = '/run/archon-pg'
+unix_socket_group = 'archon-peer'
+unix_socket_permissions = 0770
+`;
+  const hba = `local archon_lite archon_app peer map=archon_local
+local archon_lite archon_migrator peer map=archon_local
+local archon_lite archon_admin peer map=archon_local
+local all all reject
+`;
+  const ident = `archon_local archon-lite archon_app
+archon_local archon-migrator archon_migrator
+archon_local archon-admin archon_admin
+`;
+  const deployment = {
+    'deploy/postgres/postgresql.conf': postgres,
+    'deploy/postgres/pg_hba.conf': hba,
+    'deploy/postgres/pg_ident.conf': ident,
+    'deploy/daemon.env': 'PGHOST=/run/archon-pg\nPGDATABASE=archon_lite',
+  };
+
+  it('accepts socket-only production configuration and exact login rules', () => {
+    expect(lintRepository(createFixture(deployment))).toEqual([]);
+  });
+
+  it('matches PGHOST to the last socket directory with optional assignment separators', () => {
+    const config = postgres.replace(/ = /g, ' ') + "unix_socket_directories '/run/final'\n";
+    const files = { ...deployment, 'deploy/postgres/postgresql.conf': config };
+    expectViolation(lintRepository(createFixture(files)), 'A-05', 'deploy/daemon.env', /socket/);
+    expect(lintRepository(createFixture({ ...files, 'deploy/daemon.env': 'PGHOST=/run/final' }))).toEqual([]);
+  });
+
+  it.each([
+    ['src/storage/pool.ts', `import { Pool } from 'pg'; new Pool();`],
+    ['src/storage/pool.ts', `import { Pool } from 'pg'; new Pool({host: 'localhost'});`],
+    ['src/storage/pool.ts', `import { Pool } from 'pg'; new Pool({host: config.host || '/tmp'});`],
+    ['src/storage/pool.ts', `import { Client } from 'pg'; new Client({host: config.host, ssl: true});`],
+    ['deploy/runtime.env', `PGDATABASE=archon_lite`],
+    ['deploy/runtime.env', `PGHOST=/run/not-configured\nPGDATABASE=archon_lite`],
+    ['deploy/runtime.env', `PGHOST=/run/archon-pg\nARCHON_APP_PASSWORD=bad`],
+    ['deploy/runtime.env', `Environment="PGHOST=/run/archon-pg" "PGHOST=localhost"`],
+    ['docker/workspace/Dockerfile', `FROM scratch\nENV OTHER=1 PGSSLMODE=require`],
+    ['compose.yml', `services: {app: {environment: {PGHOST: localhost}}}`],
+  ])('rejects production overrides and implicit endpoints in %s (%#)', (file, body) => {
+    const dir = createFixture({ ...deployment, [file]: body });
+    expectViolation(lintRepository(dir), 'A-05', file, /peer|socket/);
+  });
+
+  it.each([
+    ['postgres/postgresql.conf', postgres.replace("''", "'localhost'")],
+    ['postgres/postgresql.conf', postgres.replace('0770', '0777')],
+    ['postgres/postgresql.conf', postgres.replace('archon-peer', '')],
+    ['postgres/postgresql.conf', postgres + "listen_addresses='*'"],
+    ['postgres/postgresql.conf', postgres + "listen_addresses '*'"],
+    ['postgres/postgresql.conf', postgres + 'unix_socket_permissions 0777'],
+    ['postgres/overrides.conf', "include 'other.conf'"],
+    ['postgres/pg_hba.conf', 'local all all trust\n' + hba],
+    ['postgres/pg_hba.conf', hba.replace('peer', 'scram-sha-256')],
+    ['postgres/pg_hba.conf', hba.replace('archon_lite', 'all')],
+    ['postgres/pg_hba.conf', hba + 'host all all all trust'],
+    ['postgres/pg_ident.conf', ident.replace('archon_app', 'archon_admin')],
+    ['postgres/pg_ident.conf', 'archon_local /.*/ archon_admin\n' + ident],
+    ...['PGHOST=127.0.0.1', 'PGHOST=relative', 'PGHOST=', 'PGHOST=${PGHOST:-/tmp}',
+      'PGUSER=archon_migrator', 'PGPASSWORD=x', 'PGSSLMODE=disable', 'PGSERVICEFILE=/etc/pg',
+      'DATABASE_URL=postgres://host/db'].map((setting): [string, string] => ['daemon.env', setting]),
+  ] as const)('rejects non-peer production config in %s: %s', (filename, content) => {
+    const file = `deploy/${filename}`;
+    const dir = createFixture({ ...deployment, [file]: content });
+    expectViolation(lintRepository(dir), 'A-05', file, /socket|peer/i);
   });
 
   it('rejects Compose YAML anchors, aliases, merge keys, extends, and top-level include indirection under A-05', () => {
@@ -924,10 +675,7 @@ services:
 
   it('rejects symlinked deploy/toolbox/ parent directory, ignored-basename symlinks inside src/, and symlinked .sh scripts fail-closed', () => {
     const externalDir = createFixture({
-      'tools.yaml': VALID_TOOLBOX_TOOLS_YAML.replace(
-        'password: ${TOOLBOX_PG_MEMORY_RW_PASSWORD}',
-        'password: leaked-via-dir-symlink',
-      ),
+      'tools.yaml': 'sources: {}',
       'bad-src.ts': `import { Pool } from 'pg';\nexport const p = Pool;\n`,
       'script.sh': '#!/bin/sh\necho bad\n',
     });
@@ -1013,29 +761,19 @@ services:
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-05', 'docker-compose.test.yml', /pgvector\/pgvector:pg16@sha256:/);
-    expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /pgvector\/pgvector:pg16@sha256:/);
+    expectViolation(violations, 'A-05', 'docker-compose.test.yml', /ghcr\.io\/dunalduck0\/archon-lite\/pgvector:pg16@sha256:/);
+    expectViolation(violations, 'A-05', 'deploy/compose.prod.yml', /ghcr\.io\/dunalduck0\/archon-lite\/pgvector:pg16@sha256:/);
   });
 
-  it('accepts allowlisted GHCR mirror ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:<64-hex> in compose and src/', () => {
+  it('permits the pinned GHCR mirror only in the test Compose file', () => {
     const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'docker-compose.test.yml': `services:
-  postgres:
-    image: ${VALID_GHCR_PG16_DIGEST}
-    ports:
-      - "127.0.0.1:0:5432"
-`,
-      'deploy/compose.prod.yml': `services:
-  postgres:
-    image: ${VALID_GHCR_PG16_DIGEST}
-    ports:
-      - "127.0.0.1:5432:5432"
-`,
-      'src/storage/maintenance.ts': `export const PG_IMAGE = '${VALID_GHCR_PG16_DIGEST}';\n`,
+      ...peerTemplates,
+      'docker-compose.test.yml': VALID_COMPOSE_TEST_YML,
+      'src/storage/maintenance.ts': `export const PG_IMAGE = '${VALID_GHCR_PG16_DIGEST}';`,
     });
-
-    expect(lintRepository(dir)).toEqual([]);
+    const violations = lintRepository(dir);
+    expectViolation(violations, 'A-05', 'src/storage/maintenance.ts', /test|native/);
+    expect(violations).toHaveLength(1);
   });
 
   it('rejects unallowlisted GHCR pgvector repo and unpinned GHCR mirror in compose and src/', () => {
@@ -1174,11 +912,11 @@ describe('A-07: Single-file src/ @github/copilot-sdk isolation, mode: empty, too
 export async function run(promptContent: string, toolsList: string[]) {
   const client = new CopilotClient({ mode: 'empty', useStdio: true });
   await client.createSession({
-    tools: { availableTools: toolsList },
+    tools: { availableTools: [] },
     systemMessage: { mode: 'replace', content: promptContent },
   });
   await client.resumeSession('sess-1', {
-    tools: { availableTools: toolsList },
+    tools: { availableTools: [] },
     systemMessage: { mode: 'replace', content: promptContent },
   });
 }
@@ -1196,7 +934,7 @@ export async function run(promptContent: string, toolsList: string[]) {
 export async function runFreshOnly(promptContent: string, toolsList: string[]) {
   const client = new CopilotClient({ mode: 'empty', useStdio: true });
   await client.createSession({
-    tools: { availableTools: toolsList },
+    tools: { availableTools: [] },
     systemMessage: { mode: 'replace', content: promptContent },
   });
 }
@@ -1240,6 +978,7 @@ export async function bad(promptContent: string) {
   await client.createSession({
     systemMessage: { mode: 'replace', content: promptContent },
   });
+
 }
 `,
     });
@@ -1250,6 +989,12 @@ export async function bad(promptContent: string) {
     expect(violations.some((v) => v.remediation.includes('tools.availableTools'))).toBe(true);
   });
 
+  it('requires explicit stdio even with an empty SDK client mode', () => {
+    const file = 'src/orchestrator/sdk-client.ts';
+    const dir = createFixture({ [file]: `new CopilotClient({ mode: 'empty', useStdio: false });` });
+    expectViolation(lintRepository(dir), 'A-07', file, /stdio/i);
+  });
+
   it('rejects create or resume omitting systemMessage, using mode: append, or referencing default coding-agent prompt', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
@@ -1257,10 +1002,10 @@ export async function bad(promptContent: string) {
 export async function badPrompts(toolsList: string[]) {
   const client = new CopilotClient({ mode: 'empty', useStdio: true });
   await client.createSession({
-    tools: { availableTools: toolsList },
+    tools: { availableTools: [] },
   });
   await client.resumeSession('s1', {
-    tools: { availableTools: toolsList },
+    tools: { availableTools: [] },
     systemMessage: { mode: 'append', content: 'coding-agent' },
   });
 }
@@ -1281,19 +1026,19 @@ export async function sneaky(toolsList: string[]) {
   const client = new CopilotClient({ mode: 'empty', useStdio: true });
   const systemMessage = { mode: 'append' as const, content: 'hi' };
   await client.createSession({
-    tools: { availableTools: toolsList },
+    tools: { availableTools: [] },
     systemMessage: undefined,
   });
   await client.createSession({
-    tools: { availableTools: toolsList },
+    tools: { availableTools: [] },
     systemMessage,
   });
   await client.createSession({
-    tools: { availableTools: toolsList },
+    tools: { availableTools: [] },
     systemMessage: buildMsg(),
   });
   await client.resumeSession('s1', {
-    tools: { availableTools: toolsList },
+    tools: { availableTools: [] },
     systemMessage: { mode: 'replace', content: 'x', ...systemMessage },
   });
 }
@@ -1306,193 +1051,105 @@ export async function sneaky(toolsList: string[]) {
   });
 });
 
-describe('A-09: toolbox-mcp isolation & strict deploy/toolbox/tools.yaml policy', () => {
-  it('accepts src/toolbox/ importing only src/shared/index.ts and a valid deploy/toolbox/tools.yaml with query_readonly_views on pg_search_ro', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'src/shared/index.ts': 'export type ToolboxMcpPort = { start(): Promise<void> };\n',
-      'src/toolbox/index.ts': `import type { ToolboxMcpPort } from '../shared/index.js';
-export function wire(port: ToolboxMcpPort) { void port; }
-`,
-      'deploy/toolbox/tools.yaml': VALID_TOOLBOX_TOOLS_YAML,
-    });
-
-    const violations = lintRepository(dir);
-    expect(violations, violations.map(formatViolation).join('\n')).toEqual([]);
+describe('A-09: direct SDK catalog and closed schemas', () => {
+  const fields = {
+    list_sessions: { actor: 'string', limit: 'integer' },
+    get_session_events: { sessionId: 'string', afterSeq: 'integer' },
+    hybrid_search: { query: 'string', corpus: 'string' },
+    save_memory: { title: 'string', content: 'string' },
+    update_memory: { memoryId: 'string', content: 'string' },
+    archive_memory: { memoryId: 'string', reason: 'string' },
+    publish_changes: {},
+    read_file: { path: 'string' },
+    apply_patch: { path: 'string', contentHash: 'string', patch: 'string' },
+    run_command: { command: 'string' },
+  };
+  function tool(name: keyof typeof fields) {
+    const properties = fields[name];
+    const schema = Object.entries(properties).map(([field, type]) => `${field}: { type: '${type}' }`);
+    const required = name === 'list_sessions' ? [] : Object.keys(properties);
+    return `defineTool('${name}', {
+      parameters: { type: 'object', properties: { ${schema.join(', ')} }, required: ${JSON.stringify(required)}, additionalProperties: false },
+      handler: handlers.${name},
+    })`;
+  }
+  const catalog = (names: (keyof typeof fields)[]) => `import { CopilotClient, defineTool } from '@github/copilot-sdk';
+    const client = new CopilotClient({ mode: 'empty', useStdio: true });
+    client.createSession({
+      tools: [${names.map(tool).join(',\n')}],
+      availableTools: ${JSON.stringify(names)},
+      systemMessage: { mode: 'replace', content: prompt },
+    });`;
+  const sdk = catalog([
+    'list_sessions', 'get_session_events', 'hybrid_search', 'save_memory', 'update_memory',
+    'archive_memory', 'publish_changes', 'read_file', 'apply_patch', 'run_command',
+  ]);
+  const file = 'src/orchestrator/sdk-client.ts';
+  it('accepts six typed tools alongside approved broker tools', () => {
+    expect(lintRepository(createFixture({ [file]: sdk }))).toEqual([]);
   });
 
-  it('rejects postgres-execute-sql bound to pg_memory_rw in deploy/toolbox/tools.yaml', () => {
-    const badYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
-      `  query_readonly_views:
-    kind: postgres-execute-sql
-    source: pg_search_ro`,
-      `  query_readonly_views:
-    kind: postgres-execute-sql
-    source: pg_memory_rw`,
-    );
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'deploy/toolbox/tools.yaml': badYaml,
-    });
-
-    const violations = lintRepository(dir);
-    expectViolation(violations, 'A-09', 'deploy/toolbox/tools.yaml', /pg_search_ro|postgres-execute-sql/i);
+  it('accepts read-only reviewer tools without the six direct tools', () => {
+    expect(lintRepository(createFixture({ [file]: catalog(['read_file']) }))).toEqual([]);
   });
 
-  it('rejects templateParameters, unknown tool kinds, and unknown tool keys in deploy/toolbox/tools.yaml', () => {
-    const withTemplate = VALID_TOOLBOX_TOOLS_YAML.replace(
-      `  list_sessions:
-    kind: postgres-sql
-    source: pg_search_ro
-    description: List authorized sessions with optional filters.`,
-      `  list_sessions:
-    kind: postgres-sql
-    source: pg_search_ro
-    description: List authorized sessions with optional filters.
-    templateParameters:
-      - name: table_name
-        type: string
-        description: Unsafe template param`,
-    );
-    expectViolation(
-      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': withTemplate })),
-      'A-09',
-      'deploy/toolbox/tools.yaml',
-      /templateParameters/i,
-    );
-
-    const withUnknownKind = VALID_TOOLBOX_TOOLS_YAML.replace(
-      `  list_sessions:
-    kind: postgres-sql`,
-      `  list_sessions:
-    kind: http-request`,
-    );
-    expectViolation(
-      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': withUnknownKind })),
-      'A-09',
-      'deploy/toolbox/tools.yaml',
-      /postgres-sql/i,
-    );
-
-    const withUnknownKey = VALID_TOOLBOX_TOOLS_YAML.replace(
-      `  list_sessions:
-    kind: postgres-sql
-    source: pg_search_ro`,
-      `  list_sessions:
-    kind: postgres-sql
-    source: pg_search_ro
-    authRequired: []`,
-    );
-    expectViolation(
-      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': withUnknownKey })),
-      'A-09',
-      'deploy/toolbox/tools.yaml',
-      /allowed keys/i,
-    );
+  it('accepts omission of required for schemas with no mandatory properties', () => {
+    expect(lintRepository(createFixture({ [file]: sdk.replaceAll('required: [], ', '') }))).toEqual([]);
   });
 
-  it('rejects plaintext DB passwords and privileged roles in deploy/toolbox/tools.yaml (A-05)', () => {
-    const badYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
-      'user: ${TOOLBOX_PG_SEARCH_RO_USER}',
-      'user: archon_admin',
-    ).replace(
-      'password: ${TOOLBOX_PG_MEMORY_RW_PASSWORD}',
-      'password: plaintext-secret-pw',
-    );
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'deploy/toolbox/tools.yaml': badYaml,
-    });
-
-    const violations = lintRepository(dir);
-    expectViolation(violations, 'A-05', 'deploy/toolbox/tools.yaml', /plaintext|privileged|TOOLBOX_PG_/i);
-    expect(
-      violations.filter((v) => v.ruleId === 'A-05' && v.file === 'deploy/toolbox/tools.yaml').length,
-    ).toBeGreaterThanOrEqual(2);
+  it.each([
+    catalog(['read_file']).replace('required: ["path"], ', ''),
+    catalog(['read_file']).replace('required: ["path"]', 'required: []'),
+    sdk.replace('required: ["path","contentHash","patch"]', 'required: ["path","patch"]'),
+    sdk.replace('required: ["query","corpus"]', 'required: ["query"]'),
+    sdk.replace('required: []', 'required: ["undeclared"]'),
+    sdk.replace('required: []', 'required: ["actor","actor"]'),
+    sdk.replace('required: []', 'required: [fieldName]'),
+    sdk.replace('required: []', 'required: fromInput'),
+    sdk.replace('required: []', 'required'),
+    catalog(['read_file', 'list_sessions']),
+    catalog(['apply_patch']),
+    catalog(['publish_changes']),
+    sdk.replaceAll('read_file', 'unknown_tool'),
+    sdk.replace("contentHash: { type: 'string' }, ", ''),
+    sdk.replaceAll('list_sessions', 'execute_sql'),
+    sdk.replaceAll('get_session_events', 'database'),
+    sdk.replaceAll('hybrid_search', 'search_memory_lexical'),
+    sdk.replace('"save_memory"', '"shell"'),
+    sdk.replace('"save_memory"', '"*"'),
+    sdk.replace(/availableTools: \[.*\]/, 'availableTools: fromInput'),
+    sdk.replace('systemMessage:', '...other, systemMessage:'),
+    sdk.replace('additionalProperties: false', 'additionalProperties: true'),
+    sdk.replace("actor: { type: 'string' }", 'actor: {}'),
+    sdk.replace('actor: {', 'sql: {'),
+    sdk.replace('actor: {', 'allowedRepoIds: {'),
+    sdk.replace('actor: {', 'unrecognized: {'),
+    sdk.replace('handler: handlers.list_sessions', 'handler: undefined'),
+    sdk.replace('handler: handlers.hybrid_search', 'handler: handlers.search_sessions_lexical'),
+    sdk.replace("actor: { type: 'string' }", "actor: { type: 'object' }"),
+    sdk.replace('additionalProperties: false', 'additionalProperties: false, patternProperties: {}'),
+    sdk.replace("query: { type: 'string' }, ", ''),
+    sdk.replace(tool('list_sessions') + ',', ''),
+    sdk.replace('parameters:', 'untyped:'),
+    sdk.replace('tools: [', 'tools: [...unknown,'),
+    sdk.replace('tools: [', 'mcpServers: {}, tools: ['),
+  ])('rejects unsafe tools or allowlist drift (case %#)', source => {
+    expectViolation(lintRepository(createFixture({ [file]: source })), 'A-09', file, /typed|allowlist/);
   });
 
-  it('rejects arbitrary write SQL on pg_memory_rw and any SQL deviation from approved canonical templates on pg_search_ro', () => {
-    // 1. Arbitrary write SQL on pg_memory_rw
-    const badWriteYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
-      'SELECT * FROM public.save_candidate_memory($1::bigint, $2::bigint, $3::uuid, $4::bigint, $5::bigint, $6::text, $7::text)',
-      'INSERT INTO memories (title, content) VALUES ($6, $7)',
-    );
-    expectViolation(
-      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': badWriteYaml })),
-      'A-09',
-      'deploy/toolbox/tools.yaml',
-      /APPROVED_TOOLBOX_SQL_TEMPLATES\.save_memory/i,
-    );
-
-    // 2. SQL comment / embedded semicolon injection on pg_search_ro
-    const commentBypassYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
-      'WHERE github_repo_id = ANY($1::bigint[])',
-      'WHERE TRUE -- $1',
-    );
-    expectViolation(
-      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': commentBypassYaml })),
-      'A-09',
-      'deploy/toolbox/tools.yaml',
-      /APPROVED_TOOLBOX_SQL_TEMPLATES|comment/i,
-    );
-
-    // 3. Altered unapproved SELECT statement on pg_search_ro
-    const alteredSelectYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
-      'SELECT session_id, title, github_repo_id, repo_full_name, github_login, display_name, status, created_at, updated_at',
-      "SELECT query_to_xml('SELECT * FROM v_sessions', true, true, '')::text AS title",
-    );
-    expectViolation(
-      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': alteredSelectYaml })),
-      'A-09',
-      'deploy/toolbox/tools.yaml',
-      /APPROVED_TOOLBOX_SQL_TEMPLATES\.list_sessions/i,
-    );
-
-    // 4. Bare nullable-repo search_memory_lexical without outer nonempty-scope conjunct MUST fail closed
-    const bareNullableMemoryYaml = VALID_TOOLBOX_TOOLS_YAML.replace(
-      `      WHERE cardinality($1::bigint[]) > 0
-        AND (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))`,
-      `      WHERE (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))`,
-    );
-    expect(bareNullableMemoryYaml).not.toBe(VALID_TOOLBOX_TOOLS_YAML);
-    expectViolation(
-      lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'deploy/toolbox/tools.yaml': bareNullableMemoryYaml })),
-      'A-09',
-      'deploy/toolbox/tools.yaml',
-      /APPROVED_TOOLBOX_SQL_TEMPLATES\.search_memory_lexical/i,
-    );
-  });
-
-  it('rejects symlinked deploy/toolbox/tools.yaml (A-09)', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'deploy/toolbox/real-tools.yaml': VALID_TOOLBOX_TOOLS_YAML,
-    });
-    fs.symlinkSync(
-      path.join(dir, 'deploy/toolbox/real-tools.yaml'),
-      path.join(dir, 'deploy/toolbox/tools.yaml'),
-    );
-
-    const violations = lintRepository(dir);
-    expectViolation(violations, 'A-09', 'deploy/toolbox/tools.yaml', /symlink/i);
-  });
-
-  it('rejects src/toolbox/ importing src/search/, src/storage/, or pg with A-09 and A-01/A-05 diagnostics', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'src/search/index.ts': 'export const s = 1;\n',
-      'src/storage/index.ts': 'export const st = 1;\n',
-      'src/toolbox/index.ts': `import { s } from '../search/index.js';
-import { st } from '../storage/index.js';
-import { Pool } from 'pg';
-export const bad = [s, st, Pool];
-`,
-    });
-
-    const violations = lintRepository(dir);
-    expectViolation(violations, 'A-09', 'src/toolbox/index.ts', /shared-kernel|toolbox/i);
-    expectViolation(violations, 'A-01', 'src/toolbox/index.ts', /shared-kernel/i);
-    expectViolation(violations, 'A-05', 'src/toolbox/index.ts', /storage-core/i);
+  it.each([
+    ['src/shared/ports/sql.ts', 'interface Store { executeSql(sql: string): Promise<void> }'],
+    ['src/shared/ports/sql.ts', 'interface Store { query(sql: string): Promise<void> }'],
+    ['src/orchestrator/sdk-client.ts', `const tools = [defineTool('shell', {})]`],
+    ['src/orchestrator/sdk-client.ts', `client.createSession(unverifiedOptions)`],
+    ['src/orchestrator/catalog.ts', `const config = { availableTools: ['bash'] }`],
+    ['src/orchestrator/bad.ts', `spawn('postgres-mcp')`],
+    ['src/orchestrator/bad.ts', `db.query('SELECT 1')`],
+    ['deploy/toolbox/tools.yaml', 'sources: {}'],
+    ['deploy/mcp.json', '{"mcpServers":{"postgres":{}}}'],
+    ['src/orchestrator/bad.ts', `defineTool('query_readonly_views', {})`],
+  ])('rejects removed DB access in %s', (path, source) => {
+    expectViolation(lintRepository(createFixture({ [path]: source })), 'A-09', path, /typed|private/);
   });
 });
 
@@ -1506,23 +1163,40 @@ describe('A-12: Web UI raw HTML guard & rootless/rootful systemd unit profile va
 `,
       'deploy/systemd/rootless/archon-lite.service': VALID_ROOTLESS_SERVICE,
       'deploy/systemd/rootful/archon-lite.service': VALID_ROOTFUL_SERVICE,
-      'deploy/systemd/rootless/archon-lite-backup.service': `[Unit]
-Description=Archon-Lite Backup (Rootless)
-[Service]
-Type=oneshot
-Environment=DOCKER_HOST=unix:///run/user/%U/docker.sock
-ExecStartPre=/usr/bin/node /opt/archon-lite/dist/app/index.js check-docker
-ExecStart=/usr/bin/node /opt/archon-lite/dist/app/index.js backup
-UMask=0077
-ProtectSystem=strict
-ReadWritePaths=/var/lib/archon-lite/backups
-NoNewPrivileges=yes
-LoadCredential=archon_admin:/etc/archon-lite/creds/archon_admin
-`,
+      'deploy/systemd/maintenance/archon-lite-backup.service': BACKUP_SERVICE,
     });
 
     const violations = lintRepository(dir);
     expect(violations, violations.map(formatViolation).join('\n')).toEqual([]);
+  });
+
+  it.each([
+    ['rootless', BACKUP_SERVICE],
+    ['rootful', BACKUP_SERVICE],
+    ['maintenance', BACKUP_SERVICE.replace('archon-admin', 'archon-lite')],
+    ['maintenance', BACKUP_SERVICE + 'User=archon-lite'],
+    ['maintenance', BACKUP_SERVICE.replace('[Unit]', '[Unit]\nRequires=docker.service')],
+    ['maintenance', BACKUP_SERVICE + 'ExecStartPre=/usr/bin/docker info'],
+    ['maintenance', BACKUP_SERVICE + 'Environment=PGPASSWORD=bad'],
+  ])('rejects misplaced or privileged backup configuration (%s)', (profile, content) => {
+    const file = `deploy/systemd/${profile}/archon-lite-backup.service`;
+    expectViolation(lintRepository(createFixture({ [file]: content })), 'A-12', file, /archon-admin/);
+  });
+
+  it.each(['User=root', 'Group=postgres', 'DynamicUser=yes'])('rejects rootless identity changes: %s', directive => {
+    const file = 'deploy/systemd/rootless/archon-lite.service';
+    const unit = VALID_ROOTLESS_SERVICE.replace('[Install]', `${directive}\n[Install]`);
+    expectViolation(lintRepository(createFixture({ [file]: unit })), 'A-12', file, /identity/);
+  });
+
+  it.each(['Environment=PGUSER=archon_migrator', 'User=archon-admin',
+    'LoadCredential=db_app_password:/etc/creds', 'Environment=PGPASSWORD=bad',
+  ])('rejects daemon maintenance or credentials: %s', directive => {
+    for (const [profile, unit] of [['rootless', VALID_ROOTLESS_SERVICE], ['rootful', VALID_ROOTFUL_SERVICE]] as const) {
+      const file = `deploy/systemd/${profile}/archon-lite.service`;
+      const dir = createFixture({ [file]: unit.replace('[Install]', `${directive}\n[Install]`) });
+      expectViolation(lintRepository(dir), 'A-12', file, /maintenance|peer/);
+    }
   });
 
   it('rejects raw HTML bypasses in src/web/', () => {
