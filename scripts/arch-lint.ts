@@ -446,7 +446,14 @@ const peerMaps = [
   ['archon-admin', 'archon_admin'],
 ] as const;
 
-function checkPeerPolicy(file: string, text: string, violations: ArchViolation[]): void {
+interface RepositoryPolicy {
+  configRead: boolean;
+  socketDirectory?: string;
+}
+
+function checkPeerPolicy(
+  file: string, text: string, violations: ArchViolation[], policy: RepositoryPolicy,
+): void {
   const lines = text.split(/\r?\n/).map((raw, i) => ({
     value: raw.split('#', 1)[0]!.trim(), line: i + 1,
   })).filter(entry => entry.value);
@@ -464,23 +471,30 @@ function checkPeerPolicy(file: string, text: string, violations: ArchViolation[]
   }
   const required = new Set(['listen_addresses', 'unix_socket_directories', 'unix_socket_group', 'unix_socket_permissions']);
   const socketPath = /^(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]+)+$/;
+  let hostConfigured = false;
   for (const { value, line } of lines) {
     const setting = /^(\w+)\s*=\s*(.*)$/.exec(value);
     const key = setting?.[1]?.toLowerCase();
     const arg = setting?.[2]?.replace(/^'(.*)'$/, '$1');
     if (key && arg !== undefined) required.delete(key);
     const host = /\bPGHOST\s*[:=]\s*["']?([^"'\s]*)/i.exec(value);
+    if (host) hostConfigured = true;
     if ((key === 'listen_addresses' && setting?.[2] !== "''") ||
         (key === 'unix_socket_directories' && !socketPath.test(arg ?? '')) ||
         (key === 'unix_socket_group' && !/^[a-z_][\w-]*$/i.test(arg ?? '')) ||
         (key === 'unix_socket_permissions' && !/^0[67][67]0$/.test(arg ?? '')) ||
         (name === 'postgresql.conf' && /^(?:include|hba_file|ident_file)/i.test(value)) ||
-        (host && !socketPath.test(host[1]!)) ||
+        (host && (!socketPath.test(host[1]!) ||
+          (policy.socketDirectory && host[1] !== policy.socketDirectory))) ||
+        /\bARCHON_\w*_PASSWORD\b/i.test(value) ||
         /\b(?:PG(?:USER|HOSTADDR|SSL\w*|PASSWORD|PASSFILE|PORT|SERVICE\w*|OPTIONS)|ARCHON_PG_BIND_IP|DATABASE_URL|POSTGRES_PASSWORD|DB_PASSWORD)\b|postgres(?:ql)?:\/\//i.test(value)) {
       rejectDatabase(violations, file, line);
     }
   }
   if (name === 'postgresql.conf' && required.size) rejectDatabase(violations, file, 1);
+  if (/\.env(?:\.|$)/i.test(name) && !hostConfigured && /\bPGDATABASE\b/i.test(text)) {
+    rejectDatabase(violations, file, 1);
+  }
 }
 
 function checkComposeFile(
@@ -788,6 +802,9 @@ function checkComposeFile(
 
     const isDb = isPostgresService(serviceName, serviceVal);
     const ports = serviceVal.get('ports', true);
+    if (relFile !== 'docker-compose.test.yml' && /\b(?:PG[A-Z_]+|DATABASE_URL|DB_PASSWORD|ARCHON_\w+_PASSWORD)\b/.test(String(serviceVal))) {
+      rejectDatabase(violations, relFile, getNodeLine(servicePair.key));
+    }
     if (isDb && relFile !== 'docker-compose.test.yml') {
       rejectDatabase(violations, relFile, getNodeLine(servicePair.key));
     }
@@ -910,23 +927,12 @@ function checkDockerfile(
     if (trimmed.startsWith('#')) {
       continue;
     }
-    const match =
-      /^(?:ENV|ARG)\s+(POSTGRES_PASSWORD|PGPASSWORD|DATABASE_URL|ARCHON_[A-Z0-9_]*_PASSWORD|DB_PASSWORD)(?:=|\s+)(.+)$/i.exec(
-        trimmed,
-      );
-    if (match) {
-      const key = match[1]!;
-      const value = match[2]!.trim().replace(/^["']|["']$/g, '');
-      if (value.length > 0 && !PURE_ENV_VAR_REGEX.test(value)) {
-        violations.push({
-          ruleId: 'A-05',
-          file: relFile,
-          line: i + 1,
-          message: `Plaintext DB password committed in Dockerfile via "${key}".`,
-          remediation:
-            'Remove DB passwords from Dockerfiles. Production uses only native socket peer authentication.',
-        });
-      }
+    if (/\b(?:PG[A-Z_]+|POSTGRES_PASSWORD|DATABASE_URL|ARCHON_\w+_PASSWORD|DB_PASSWORD)\b|postgres(?:ql)?:\/\//i.test(trimmed)) {
+      violations.push({
+        ruleId: 'A-05', file: relFile, line: i + 1,
+        message: 'Database configuration in a Dockerfile.',
+        remediation: 'Remove database passwords and endpoints. Production uses native socket peer authentication.',
+      });
     }
   }
 }
@@ -2401,14 +2407,17 @@ function field(obj: ts.ObjectLiteralExpression, name: string): ts.Expression | u
   return prop && ts.isPropertyAssignment(prop) ? prop.initializer : undefined;
 }
 
-function closedSchema(node: ts.Expression | undefined, fields: Record<string, string>): boolean {
+function closedSchema(
+  node: ts.Expression | undefined, fields: Record<string, string>, mandatory: readonly string[] = [],
+): boolean {
   if (!literalObject(node)) return false;
   const type = field(node, 'type');
   const props = field(node, 'properties');
   if (!type || !ts.isStringLiteral(type) || type.text !== 'object' || !literalObject(props) ||
       field(node, 'additionalProperties')?.kind !== ts.SyntaxKind.FalseKeyword) return false;
-  if (node.properties.some(p => !p.name ||
-      !['type', 'properties', 'additionalProperties', 'required', 'description'].includes(p.name.getText().replace(/['"]/g, '')))) {
+  if (mandatory.some(name => !findObjectProperty(props, name)) ||
+      node.properties.some(p => !p.name ||
+        !['type', 'properties', 'additionalProperties', 'required', 'description'].includes(getPropertyNameText(p.name) ?? ''))) {
     return false;
   }
   return props.properties.every(prop => {
@@ -2421,6 +2430,14 @@ function closedSchema(node: ts.Expression | undefined, fields: Record<string, st
   });
 }
 
+const mandatoryFields = new Map<string, string[]>([
+  ['get_session_events', ['sessionId']],
+  ['hybrid_search', ['query', 'corpus']],
+  ['save_memory', ['title', 'content']],
+  ['update_memory', ['memoryId']],
+  ['archive_memory', ['memoryId']],
+]);
+
 function registeredTool(node: ts.Expression): string | undefined {
   if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression) ||
       node.expression.text !== 'defineTool' || node.arguments.length !== 2) return undefined;
@@ -2428,7 +2445,7 @@ function registeredTool(node: ts.Expression): string | undefined {
   if (!name || !ts.isStringLiteral(name) || !literalObject(config)) return undefined;
   const fields = toolFields.get(name.text);
   const handler = field(config, 'handler');
-  if (!fields || !closedSchema(field(config, 'parameters'), fields) || !handler ||
+  if (!fields || !closedSchema(field(config, 'parameters'), fields, mandatoryFields.get(name.text)) || !handler ||
       !(ts.isArrowFunction(handler) || ts.isFunctionExpression(handler) ||
         ts.isPropertyAccessExpression(handler) || (ts.isIdentifier(handler) && handler.text !== 'undefined'))) {
     return undefined;
@@ -2478,6 +2495,7 @@ function checkSdkClientFile(
   ): void {
     const line = getLineNumber(sourceFile, callNode);
     if (!optionsNode) {
+      rejectTool(violations, relFile, line);
       violations.push({
         ruleId: 'A-07',
         file: relFile,
@@ -2616,24 +2634,18 @@ function checkSdkClientFile(
       node.expression.text === 'CopilotClient'
     ) {
       const firstArg = node.arguments?.[0];
-      let hasModeEmpty = false;
-      if (firstArg && ts.isObjectLiteralExpression(firstArg)) {
-        const modeProp = findObjectProperty(firstArg, 'mode');
-        if (
-          modeProp &&
-          ts.isPropertyAssignment(modeProp) &&
-          ts.isStringLiteral(modeProp.initializer) &&
-          modeProp.initializer.text === 'empty'
-        ) {
-          hasModeEmpty = true;
-        }
-      }
-      if (!hasModeEmpty) {
+      const options = literalObject(firstArg) ? firstArg : undefined;
+      const mode = options && field(options, 'mode');
+      const connection = options && field(options, 'connection');
+      const stdio = connection
+        ? ts.isCallExpression(connection) && connection.expression.getText(sourceFile) === 'RuntimeConnection.forStdio'
+        : options && field(options, 'useStdio')?.kind === ts.SyntaxKind.TrueKeyword;
+      if (!mode || !ts.isStringLiteral(mode) || mode.text !== 'empty' || !stdio) {
         violations.push({
           ruleId: 'A-07',
           file: relFile,
           line: getLineNumber(sourceFile, node),
-          message: '`new CopilotClient(...)` must explicitly configure client-level `mode: "empty"`.',
+          message: '`new CopilotClient(...)` must explicitly configure `mode: "empty"` and spawned stdio.',
           remediation:
             'Construct `new CopilotClient({ mode: "empty", ... })` per isolated `COPILOT_HOME/<github_user_id>` with explicit spawned stdio transport.',
         });
@@ -2800,6 +2812,7 @@ function checkProcessEnvAccess(
   sourceFile: ts.SourceFile,
   relFile: string,
   violations: ArchViolation[],
+  policy: RepositoryPolicy,
 ): void {
   const stringConsts = new Map<string, string>();
   const globalAliases = new Set<string>(['globalThis', 'global']);
@@ -3004,6 +3017,18 @@ function checkProcessEnvAccess(
 
   // Pass 3: walk AST for dot access, bracket access, destructuring, and reflective reads
   const walk = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'loadConfig') {
+      if (relFile.startsWith('src/app/') && !policy.configRead && node.arguments.length === 1 &&
+          node.arguments[0]?.getText(sourceFile) === 'process.env') {
+        policy.configRead = true;
+        return;
+      }
+      violations.push({
+        ruleId: 'A-01', file: relFile, line: getLineNumber(sourceFile, node),
+        message: 'Misplaced or repeated configuration read.',
+        remediation: 'Invoke loadConfig(process.env) once in daemon-app, then inject typed slices.',
+      });
+    }
     if (
       ts.isPropertyAccessExpression(node) &&
       node.name.text === 'env' &&
@@ -3013,7 +3038,7 @@ function checkProcessEnvAccess(
         ruleId: 'A-01',
         file: relFile,
         line: getLineNumber(sourceFile, node),
-        message: 'Direct `process.env` read outside `daemon-app` (`src/app/`).',
+        message: 'Direct `process.env` read outside the single configuration call.',
         remediation:
           'Read `process.env` only in `src/app/` via `loadConfig(process.env)` and inject typed config slices.',
       });
@@ -3115,6 +3140,7 @@ function checkSrcTypeScriptFile(
   rootDir: string,
   relFile: string,
   violations: ArchViolation[],
+  policy: RepositoryPolicy,
 ): void {
   const parts = relFile.split('/');
   const sourceDir = parts[1];
@@ -3248,26 +3274,36 @@ function checkSrcTypeScriptFile(
               message: `Forbidden component dependency \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir] ?? targetDir}\` via "${spec}".`,
               remediation: getEdgeViolationRemediation(sourceDir, targetDir),
             });
-
           }
         }
       }
     }
   }
 
-  // A-01: process.env reads outside src/app/ (dot, bracket, destructuring, aliases, node:process imports)
-  if (sourceDir !== 'app') {
-    checkProcessEnvAccess(sourceFile, relFile, violations);
-  }
+  checkProcessEnvAccess(sourceFile, relFile, violations, policy);
 
   // Walk AST for A-03 routes/DDL and A-05 hardcoded DSN / unpinned PG16
   function walkGeneral(node: ts.Node): void {
+    if (sourceDir === 'storage' && ts.isNewExpression(node) &&
+        /^(?:pg\.)?(?:Pool|Client)$/.test(node.expression.getText(sourceFile))) {
+      const config = node.arguments?.[0];
+      const options = literalObject(config) ? config : undefined;
+      const host = options && field(options, 'host');
+      if (!options || !host || !(ts.isPropertyAccessExpression(host) || ts.isIdentifier(host)) ||
+          ['ssl', 'password', 'connectionString'].some(key => findObjectProperty(options, key))) {
+        rejectDatabase(violations, relFile, getLineNumber(sourceFile, node));
+      }
+    }
     if (sourceDir !== 'storage' && (
+      (ts.isMethodSignature(node) && /^(?:query|execute)$/i.test(getPropertyNameText(node.name) ?? '')) ||
+      (ts.isPropertyAssignment(node) && getPropertyNameText(node.name) === 'availableTools' &&
+        relFile !== 'src/orchestrator/sdk-client.ts') ||
       (ts.isIdentifier(node) && /^(?:mcpServers?|querySql|executeSql|rawSql|runSql|executeQuery|queryRaw|executeRaw|query_readonly_views|search_sessions_lexical|search_memory_lexical)$/i.test(node.text)) ||
       (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
         node.expression.name.text === 'query') ||
       (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'defineTool' &&
-        !(relFile === 'src/orchestrator/sdk-client.ts' && ts.isArrayLiteralExpression(node.parent))) ||
+        !(relFile === 'src/orchestrator/sdk-client.ts' && ts.isArrayLiteralExpression(node.parent) &&
+          ts.isPropertyAssignment(node.parent.parent) && getPropertyNameText(node.parent.parent.name) === 'tools')) ||
       (ts.isStringLiteralLike(node) && /postgres[-_]?mcp|mcp[-_]?(?:server[-_]?)?postgres|genai-toolbox|^mcpServers$|^search_(sessions|memory)_lexical$/i.test(node.text))
     )) rejectTool(violations, relFile, getLineNumber(sourceFile, node));
 
@@ -3337,12 +3373,11 @@ function checkSrcTypeScriptFile(
     ts.forEachChild(node, walkGeneral);
   }
 
-  walkGeneral(sourceFile);
-
   // Component-specific static guards
   if (relFile === 'src/storage/index.ts') {
     checkStorageBarrelExports(rootDir, sourceFile, relFile, violations);
   }
+  walkGeneral(sourceFile);
   if (sourceDir === 'sandbox') {
     checkSandboxFile(sourceFile, relFile, violations);
   }
@@ -3357,6 +3392,12 @@ function checkSrcTypeScriptFile(
 export function lintRepository(rootDir: string): ArchViolation[] {
   const violations: ArchViolation[] = [];
   const files = walkFiles(rootDir);
+  const policy: RepositoryPolicy = { configRead: false };
+  const config = 'deploy/postgres/postgresql.conf';
+  if (files.includes(config) && fs.lstatSync(path.join(rootDir, config)).isFile()) {
+    const text = fs.readFileSync(path.join(rootDir, config), 'utf8');
+    policy.socketDirectory = /^\s*unix_socket_directories\s*=\s*'([^']+)'/im.exec(text)?.[1];
+  }
 
   checkPackageJson(rootDir, violations);
   if (files.includes('docker-compose.test.yml') || files.some(file => file.startsWith('deploy/postgres/'))) {
@@ -3465,7 +3506,7 @@ export function lintRepository(rootDir: string): ArchViolation[] {
       if (mcp || /\/(?:toolbox|mcp)[/.]/i.test(relFile)) {
         rejectTool(violations, relFile, mcp ? findLineInText(text, mcp[0]) : 1);
       }
-      checkPeerPolicy(relFile, text, violations);
+      checkPeerPolicy(relFile, text, violations, policy);
     }
 
     // Compose and Kubernetes manifest checks
@@ -3509,7 +3550,7 @@ export function lintRepository(rootDir: string): ArchViolation[] {
       relFile.startsWith('src/') &&
       /\.(?:ts|tsx|mts|js|mjs|cjs)$/.test(relFile)
     ) {
-      checkSrcTypeScriptFile(rootDir, relFile, violations);
+      checkSrcTypeScriptFile(rootDir, relFile, violations, policy);
     }
   }
 

@@ -318,6 +318,18 @@ export const run = docker;
     expectViolation(violations, 'A-01', 'src/sandbox/index.ts', /loadConfig/i);
   });
 
+  it('allows just one config reader across app files and no direct settings reads', () => {
+    const violations = lintRepository(createFixture({
+      'src/app/index.ts': 'loadConfig(process.env);',
+      'src/app/reload.ts': 'loadConfig(process.env);',
+      'src/app/settings.ts': 'const host = process.env.PGHOST;',
+      'src/auth/settings.ts': 'const auth = loadConfig({});',
+    }));
+    for (const file of ['app/reload', 'app/settings', 'auth/settings']) {
+      expectViolation(violations, 'A-01', file, /loadConfig/);
+    }
+  });
+
   it('rejects process.env bracket access, template literals, constant/variable aliasing, and node:process env imports outside src/app/', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
@@ -434,7 +446,7 @@ describe('A-05: Private pg in storage-core, no plaintext DB passwords, 127.0.0.1
       'package.json': VALID_PACKAGE_JSON,
       'docker-compose.test.yml': VALID_COMPOSE_TEST_YML,
       'src/storage/pool.ts': `import { Pool } from 'pg';
-export function createPrivatePool() { return new Pool(); }
+export function createPrivatePool() { return new Pool({ host: config.host, user: config.user }); }
 `,
       'src/storage/index.ts': `import { createPrivatePool } from './pool.js';
 export interface SessionRepo { ping(): Promise<void>; }
@@ -578,6 +590,21 @@ archon_local archon-admin archon_admin
 
   it('accepts socket-only production configuration and exact login rules', () => {
     expect(lintRepository(createFixture(deployment))).toEqual([]);
+  });
+
+  it.each([
+    ['src/storage/pool.ts', `import { Pool } from 'pg'; new Pool();`],
+    ['src/storage/pool.ts', `import { Pool } from 'pg'; new Pool({host: 'localhost'});`],
+    ['src/storage/pool.ts', `import { Pool } from 'pg'; new Pool({host: config.host || '/tmp'});`],
+    ['src/storage/pool.ts', `import { Client } from 'pg'; new Client({host: config.host, ssl: true});`],
+    ['deploy/runtime.env', `PGDATABASE=archon_lite`],
+    ['deploy/runtime.env', `PGHOST=/run/not-configured\nPGDATABASE=archon_lite`],
+    ['deploy/runtime.env', `PGHOST=/run/archon-pg\nARCHON_APP_PASSWORD=bad`],
+    ['docker/workspace/Dockerfile', `FROM scratch\nENV OTHER=1 PGSSLMODE=require`],
+    ['compose.yml', `services: {app: {environment: {PGHOST: localhost}}}`],
+  ])('rejects production overrides and implicit endpoints in %s (%#)', (file, body) => {
+    const dir = createFixture({ ...deployment, [file]: body });
+    expectViolation(lintRepository(dir), 'A-05', file, /peer|socket/);
   });
 
   it.each([
@@ -940,6 +967,7 @@ export async function bad(promptContent: string) {
   await client.createSession({
     systemMessage: { mode: 'replace', content: promptContent },
   });
+
 }
 `,
     });
@@ -948,6 +976,12 @@ export async function bad(promptContent: string) {
     expect(violations.filter((v) => v.ruleId === 'A-07').length).toBeGreaterThanOrEqual(2);
     expect(violations.some((v) => v.remediation.includes('mode: "empty"'))).toBe(true);
     expect(violations.some((v) => v.remediation.includes('tools.availableTools'))).toBe(true);
+  });
+
+  it('requires explicit stdio even with an empty SDK client mode', () => {
+    const file = 'src/orchestrator/sdk-client.ts';
+    const dir = createFixture({ [file]: `new CopilotClient({ mode: 'empty', useStdio: false });` });
+    expectViolation(lintRepository(dir), 'A-07', file, /stdio/i);
   });
 
   it('rejects create or resume omitting systemMessage, using mode: append, or referencing default coding-agent prompt', () => {
@@ -1049,6 +1083,10 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
     sdk.replace('actor: {', 'allowedRepoIds: {'),
     sdk.replace('actor: {', 'unrecognized: {'),
     sdk.replace('handler: handlers.list_sessions', 'handler: undefined'),
+    sdk.replace('handler: handlers.hybrid_search', 'handler: handlers.search_sessions_lexical'),
+    sdk.replace("actor: { type: 'string' }", "actor: { type: 'object' }"),
+    sdk.replace('additionalProperties: false', 'additionalProperties: false, patternProperties: {}'),
+    sdk.replace("query: { type: 'string' }, ", ''),
     sdk.replace(tools[0]! + ',', ''),
     sdk.replace('parameters:', 'untyped:'),
     sdk.replace('tools: [', 'tools: [...unknown,'),
@@ -1059,6 +1097,10 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
 
   it.each([
     ['src/shared/ports/sql.ts', 'interface Store { executeSql(sql: string): Promise<void> }'],
+    ['src/shared/ports/sql.ts', 'interface Store { query(sql: string): Promise<void> }'],
+    ['src/orchestrator/sdk-client.ts', `const tools = [defineTool('shell', {})]`],
+    ['src/orchestrator/sdk-client.ts', `client.createSession(unverifiedOptions)`],
+    ['src/orchestrator/catalog.ts', `const config = { availableTools: ['bash'] }`],
     ['src/orchestrator/bad.ts', `spawn('postgres-mcp')`],
     ['src/orchestrator/bad.ts', `db.query('SELECT 1')`],
     ['deploy/toolbox/tools.yaml', 'sources: {}'],

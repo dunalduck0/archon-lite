@@ -55,8 +55,8 @@ export async function withPeerFixture(
     exec('postgres', ['initdb', '-D', data, '--auth-local=peer', '--auth-host=scram-sha-256']);
     for (const file of ['pg_hba.conf', 'pg_ident.conf']) {
       const bytes = readFileSync(`deploy/postgres/${file}`);
-      docker(['cp', `deploy/postgres/${file}`, `${id}:${data}/${file}`]);
-      exec('root', ['chown', 'postgres', `${data}/${file}`]);
+      // Write inside the running mount namespace, not via docker cp into a tmpfs path.
+      exec('postgres', ['dd', `of=${data}/${file}`, 'status=none'], bytes);
       exec('postgres', ['cmp', '-', `${data}/${file}`], bytes);
     }
     // Single-user mode seeds the isolated cluster without adding any login exception.
