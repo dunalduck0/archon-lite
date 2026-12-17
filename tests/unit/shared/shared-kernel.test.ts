@@ -3,9 +3,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
 import {
-  APPROVED_TOOLBOX_SQL_TEMPLATES,
   AllowlistDeniedError,
   ApprovalRequiredError,
   ArchonError,
@@ -34,6 +33,7 @@ import {
   exportKeyEscrow,
   importKeyEscrow,
   loadConfig,
+  postgresForCommand,
   parseEmbeddingState,
   parseGenerationLease,
   parseGithubRepoId,
@@ -44,10 +44,7 @@ import {
   parseReviewerAttestation,
   parseSemanticStatus,
   parseSessionId,
-  projectToolboxToolsYaml,
   redactSensitive,
-  validatePgBindIp,
-  validateToolboxToolsYaml,
   type AppendSessionEventInput,
   type AuthWebPort,
   type BrokerStorePort,
@@ -58,19 +55,16 @@ import {
   type PendingEmbeddingRow,
   type PrClockStorePort,
   type RecoveryModeState,
-  type SearchMemoryStorePort,
+  type SearchStorePort,
+  type MemoryStorePort,
   type SearchQueryFilter,
   type SessionEventRecord,
   type SessionStorePort,
-  type ToolboxHealthStatus,
-  type ToolboxInvokeContext,
-  type ToolboxMcpPort,
   type VectorQueryFilter,
 } from '../../../src/shared/index.js';
 
 const VALID_DIGEST_A = 'a'.repeat(64);
 const VALID_DIGEST_B = 'b'.repeat(64);
-const VALID_TOOLBOX_SHA256 = `sha256:${'d'.repeat(64)}`;
 const VALID_DEFAULT_IMAGE = `ghcr.io/archon-lite/workspace@sha256:${VALID_DIGEST_A}`;
 const VALID_RUST_IMAGE = `ghcr.io/archon-lite/workspace-rust@sha256:${VALID_DIGEST_B}`;
 
@@ -93,14 +87,8 @@ function makeValidProdEnv(
     REPO_WORKSPACE_IMAGES: JSON.stringify({ '424242': VALID_RUST_IMAGE }),
     EMBEDDING_PROVIDER: 'copilot',
     EMBEDDING_PROFILE: 'copilot:metis-1024-I16-Binary:1024',
-    PGHOST: '100.64.10.20',
-    PGPORT: '5432',
+    PGHOST: '/run/archon-pg',
     PGDATABASE: 'archon_lite',
-    PGSSLMODE: 'verify-full',
-    PGSSLROOTCERT: '/etc/archon-lite/certs/pg-ca.crt',
-    TOOLBOX_BINARY_PATH: '/usr/local/bin/genai-toolbox',
-    TOOLBOX_BINARY_SHA256: VALID_TOOLBOX_SHA256,
-    TOOLBOX_TOOLS_FILE: '/opt/archon-lite/deploy/toolbox/tools.yaml',
     ...overrides,
   };
 }
@@ -140,83 +128,33 @@ describe('C-01 / A-04 / A-12: loadConfig(env)', () => {
     expect(cfg.embedding.provider).toBe('copilot');
     expect(cfg.embedding.activeProfile).toBe('copilot:metis-1024-I16-Binary:1024');
     expect(cfg.embedding.dimensions).toBe(1024);
-    expect(cfg.postgres.host).toBe('100.64.10.20');
-    expect(cfg.postgres.port).toBe(5432);
-    expect(cfg.postgres.database).toBe('archon_lite');
-    expect(cfg.postgres.sslMode).toBe('verify-full');
-    expect(cfg.postgres.sslRootCert).toBe('/etc/archon-lite/certs/pg-ca.crt');
-    expect(cfg.toolbox.binaryPath).toBe('/usr/local/bin/genai-toolbox');
-    expect(cfg.toolbox.binarySha256).toBe(VALID_TOOLBOX_SHA256);
-    expect(cfg.toolbox.toolsFilePath).toBe('/opt/archon-lite/deploy/toolbox/tools.yaml');
-    expect(cfg.toolbox.transport).toBe('stdio');
+    expect(cfg.postgres).toEqual({
+      host: '/run/archon-pg', database: 'archon_lite', port: 5432,
+      osUser: 'archon-lite', user: 'archon_app',
+    });
+    expect(cfg).not.toHaveProperty('toolbox');
   });
 
-  it('validates remote PostgreSQL mandatory sslmode=verify-full + PGSSLROOTCERT while permitting loopback 127.0.0.1 and validates ARCHON_PG_BIND_IP', () => {
-    const loopbackCfg = loadConfig(
-      makeValidProdEnv({
-        PGHOST: '127.0.0.1',
-        PGSSLMODE: undefined,
-        PGSSLROOTCERT: undefined,
-        ARCHON_PG_BIND_IP: '100.64.10.20',
-      }),
-    );
-    expect(loopbackCfg.postgres.host).toBe('127.0.0.1');
-    expect(loopbackCfg.postgres.sslMode).toBe('disable');
-    expect(loopbackCfg.postgres.bindIp).toBe('100.64.10.20');
-
-    // Non-loopback PGHOST MUST require sslmode=verify-full + PGSSLROOTCERT
-    for (const badSslMode of [undefined, 'disable', 'allow', 'prefer', 'require', 'verify-ca']) {
-      expect(() =>
-        loadConfig(
-          makeValidProdEnv({
-            PGHOST: '100.64.10.20',
-            PGSSLMODE: badSslMode,
-            PGSSLROOTCERT: '/etc/archon-lite/certs/pg-ca.crt',
-          }),
-        ),
-      ).toThrow(ConfigError);
-    }
-    expect(() =>
-      loadConfig(
-        makeValidProdEnv({
-          PGHOST: 'pg.internal.ts.net',
-          PGSSLMODE: 'verify-full',
-          PGSSLROOTCERT: undefined,
-        }),
-      ),
-    ).toThrow(ConfigError);
-
-    // validatePgBindIp accepts ONLY 127.0.0.1 or private LAN/tailnet IPs
-    for (const okIp of ['127.0.0.1', '10.0.1.5', '172.16.4.2', '192.168.1.50', '100.64.10.20', 'fd7a:115c:a1e0::1']) {
-      expect(validatePgBindIp(okIp)).toBe(okIp);
-    }
-    for (const badIp of ['0.0.0.0', '::', '203.0.113.10', '8.8.8.8', '169.254.1.1', '::ffff:127.0.0.1', 'pg.local', '']) {
-      expect(() => validatePgBindIp(badIp)).toThrow(ConfigError);
-      expect(() =>
-        loadConfig(makeValidProdEnv({ ARCHON_PG_BIND_IP: badIp })),
-      ).toThrow(ConfigError);
-    }
+  it.each([undefined, '', 'localhost', '127.0.0.1', '::1', 'relative', '/', '/tmp/../pg',
+    '/run//pg', '/tmp/pg,localhost', '/tmp/pg:5432', '/run/pg\0', 'postgres://user@host/db',
+  ])('requires an explicit normalized PGHOST socket directory, not %s', PGHOST => {
+    expect(() => loadConfig(makeValidProdEnv({ PGHOST }))).toThrow(ConfigError);
   });
 
-  it('validates digest-pinned --stdio toolbox config and rejects HTTP/TCP transport or malformed TOOLBOX_BINARY_SHA256', () => {
-    for (const badToolboxEnv of [
-      { TOOLBOX_BINARY_PATH: undefined },
-      { TOOLBOX_BINARY_PATH: 'relative/toolbox' },
-      { TOOLBOX_BINARY_SHA256: undefined },
-      { TOOLBOX_BINARY_SHA256: 'sha256:not-hex' },
-      { TOOLBOX_BINARY_SHA256: 'a'.repeat(64) },
-      { TOOLBOX_TOOLS_FILE: undefined },
-      { TOOLBOX_TOOLS_FILE: '../tools.yaml' },
-      { TOOLBOX_TRANSPORT: 'http' },
-      { TOOLBOX_TRANSPORT: 'tcp' },
-      { TOOLBOX_TRANSPORT: 'sse' },
-      { TOOLBOX_PORT: '5000' },
-      { TOOLBOX_HOST: '127.0.0.1' },
-      { TOOLBOX_HTTP_PORT: '5000' },
-      { TOOLBOX_URL: 'http://127.0.0.1:5000' },
-    ] as ReadonlyArray<Record<string, string | undefined>>) {
-      expect(() => loadConfig(makeValidProdEnv(badToolboxEnv))).toThrow(ConfigError);
+  it.each(['PGUSER', 'PGPASSWORD', 'PGPASSFILE', 'PGSERVICE', 'PGSERVICEFILE', 'PGOPTIONS',
+    'PGSSLMODE', 'PGSSLROOTCERT', 'PGSSLCERT', 'PGHOSTADDR', 'PGPORT', 'DATABASE_URL',
+    'POSTGRES_URL', 'ARCHON_ADMIN_PASSWORD', 'ARCHON_PG_BIND_IP', 'ARCHON_DB_PASSWORD',
+  ])('rejects %s overrides without echoing values', key => {
+    const load = () => loadConfig(makeValidProdEnv({ [key]: 'archon_admin' }));
+    expect(load).toThrow(ConfigError);
+    expect(load).not.toThrow(/archon_admin/);
+  });
+
+  it('rejects missing or unmapped databases and all runtime maintenance identities', () => {
+    for (const PGDATABASE of [undefined, '', 'postgres', 'archon_lite host=other']) {
+      expect(() => loadConfig(makeValidProdEnv({ PGDATABASE }))).toThrow(ConfigError);
     }
+    expect(() => loadConfig(makeValidProdEnv({ PGUSER: 'archon_migrator' }))).toThrow(ConfigError);
   });
 
   it('accepts an optional Caddy/Nginx proxy-to-daemon Unix domain socket HTTP bind', () => {
@@ -229,6 +167,18 @@ describe('C-01 / A-04 / A-12: loadConfig(env)', () => {
     );
     expect(cfg.http.bindSocket).toBe('/run/archon-lite/http.sock');
     expect(cfg.http.bindHost).toBeUndefined();
+  });
+
+  it.each([
+    ['daemon', 'archon-lite', 'archon_app'],
+    ['migrate', 'archon-migrator', 'archon_migrator'],
+    ['bootstrap', 'archon-admin', 'archon_admin'],
+    ['backup', 'archon-admin', 'archon_admin'],
+    ['restore', 'archon-admin', 'archon_admin'],
+  ] as const)('pins the OS and SQL peer for %s', (command, osUser, user) => {
+    const config = loadConfig(makeValidProdEnv());
+    expect(postgresForCommand(config.postgres, command)).toMatchObject({ osUser, user });
+    expect(config.postgres.user).toBe('archon_app');
   });
 
   it('accepts valid CIDR entries in TRUST_PROXY', () => {
@@ -830,7 +780,7 @@ describe('C-01: Deterministic redactSensitive()', () => {
   });
 });
 
-describe('C-01: Profile-scoped minimal-env allowlist (sdk_cli | toolbox_ro | toolbox_rw)', () => {
+describe('C-01: Minimal SDK-only environment', () => {
   const daemonEnv: Record<string, string | undefined> = {
     PATH: '/usr/local/bin:/usr/bin:/bin',
     LANG: 'C.UTF-8',
@@ -839,6 +789,8 @@ describe('C-01: Profile-scoped minimal-env allowlist (sdk_cli | toolbox_ro | too
     CREDENTIALS_DIRECTORY: '/run/credentials/archon-lite.service',
     DOCKER_HOST: 'unix:///run/user/1000/docker.sock',
     DATABASE_URL: 'postgres://archon_app:secret@127.0.0.1:5432/archon',
+    PGHOST: '/run/pg',
+    PGSERVICEFILE: '/etc/pg',
     PGPASSWORD: 'secret',
     ARCHON_MASTER_KEY: 'deadbeef',
     ARCHON_ADMIN_PASSWORD: 'admin-secret',
@@ -860,6 +812,8 @@ describe('C-01: Profile-scoped minimal-env allowlist (sdk_cli | toolbox_ro | too
     expect(childEnv.CREDENTIALS_DIRECTORY).toBeUndefined();
     expect(childEnv.DOCKER_HOST).toBeUndefined();
     expect(childEnv.DATABASE_URL).toBeUndefined();
+    expect(childEnv.PGHOST).toBeUndefined();
+    expect(childEnv.PGSERVICEFILE).toBeUndefined();
     expect(childEnv.PGPASSWORD).toBeUndefined();
     expect(childEnv.ARCHON_MASTER_KEY).toBeUndefined();
     expect(childEnv.ARCHON_ADMIN_PASSWORD).toBeUndefined();
@@ -885,112 +839,11 @@ describe('C-01: Profile-scoped minimal-env allowlist (sdk_cli | toolbox_ro | too
     ).toThrow(ValidationError);
   });
 
-  it('isolates toolbox_ro to pg_search_ro env keys and toolbox_rw to pg_memory_rw env keys, rejecting cross-role & privileged keys', () => {
-    const roEnv = buildMinimalChildEnv(
-      daemonEnv,
-      {
-        TOOLBOX_PG_HOST: '100.64.10.20',
-        TOOLBOX_PG_PORT: '5432',
-        TOOLBOX_PG_DATABASE: 'archon_lite',
-        TOOLBOX_PG_SSLMODE: 'verify-full',
-        TOOLBOX_PG_SSLROOTCERT: '/etc/archon-lite/certs/pg-ca.crt',
-        TOOLBOX_PG_SEARCH_RO_USER: 'archon_search_mcp_ro',
-        TOOLBOX_PG_SEARCH_RO_PASSWORD: 'ro-only-password',
-      },
-      { profile: 'toolbox_ro' },
-    );
-    expect(roEnv.TOOLBOX_PG_SEARCH_RO_USER).toBe('archon_search_mcp_ro');
-    expect(roEnv.TOOLBOX_PG_SEARCH_RO_PASSWORD).toBe('ro-only-password');
-    expect(roEnv.TOOLBOX_PG_MEMORY_RW_PASSWORD).toBeUndefined();
-    expect(roEnv.CREDENTIALS_DIRECTORY).toBeUndefined();
-    expect(roEnv.DOCKER_HOST).toBeUndefined();
-
-    const rwEnv = buildMinimalChildEnv(
-      daemonEnv,
-      {
-        TOOLBOX_PG_HOST: '100.64.10.20',
-        TOOLBOX_PG_PORT: '5432',
-        TOOLBOX_PG_DATABASE: 'archon_lite',
-        TOOLBOX_PG_SSLMODE: 'verify-full',
-        TOOLBOX_PG_SSLROOTCERT: '/etc/archon-lite/certs/pg-ca.crt',
-        TOOLBOX_PG_MEMORY_RW_USER: 'archon_memory_mcp',
-        TOOLBOX_PG_MEMORY_RW_PASSWORD: 'rw-only-password',
-      },
-      { profile: 'toolbox_rw' },
-    );
-    expect(rwEnv.TOOLBOX_PG_MEMORY_RW_USER).toBe('archon_memory_mcp');
-    expect(rwEnv.TOOLBOX_PG_MEMORY_RW_PASSWORD).toBe('rw-only-password');
-    expect(rwEnv.TOOLBOX_PG_SEARCH_RO_PASSWORD).toBeUndefined();
-
-    // Cross-role credentials MUST fail closed
-    expect(() =>
-      buildMinimalChildEnv(
-        daemonEnv,
-        { TOOLBOX_PG_MEMORY_RW_PASSWORD: 'rw-pw' },
-        { profile: 'toolbox_ro' },
-      ),
-    ).toThrow(ValidationError);
-    expect(() =>
-      buildMinimalChildEnv(
-        daemonEnv,
-        { TOOLBOX_PG_SEARCH_RO_PASSWORD: 'ro-pw' },
-        { profile: 'toolbox_rw' },
-      ),
-    ).toThrow(ValidationError);
-
-    // Privileged / arbitrary non-pinned DB role usernames MUST fail closed under both toolbox profiles
-    for (const badRole of ['postgres', 'superuser', 'archon_app', 'archon_migrator', 'archon_admin', 'archon_memory_mcp']) {
-      expect(() =>
-        buildMinimalChildEnv(
-          daemonEnv,
-          { TOOLBOX_PG_SEARCH_RO_USER: badRole },
-          { profile: 'toolbox_ro' },
-        ),
-      ).toThrow(ValidationError);
+  it('rejects obsolete profiles and non-allowlisted explicit overrides', () => {
+    for (const profile of ['toolbox_ro', 'toolbox_rw']) {
+      expect(() => Reflect.apply(buildMinimalChildEnv, null, [daemonEnv, {}, { profile }]))
+        .toThrow(ValidationError);
     }
-    for (const badRole of ['postgres', 'superuser', 'archon_app', 'archon_migrator', 'archon_admin', 'archon_search_mcp_ro']) {
-      expect(() =>
-        buildMinimalChildEnv(
-          daemonEnv,
-          { TOOLBOX_PG_MEMORY_RW_USER: badRole },
-          { profile: 'toolbox_rw' },
-        ),
-      ).toThrow(ValidationError);
-    }
-
-    // Non-loopback TOOLBOX_PG_HOST without verify-full + absolute TOOLBOX_PG_SSLROOTCERT MUST fail closed
-    expect(() =>
-      buildMinimalChildEnv(
-        daemonEnv,
-        {
-          TOOLBOX_PG_HOST: '100.64.10.20',
-          TOOLBOX_PG_SSLMODE: 'disable',
-        },
-        { profile: 'toolbox_ro' },
-      ),
-    ).toThrow(ValidationError);
-    expect(() =>
-      buildMinimalChildEnv(
-        daemonEnv,
-        {
-          TOOLBOX_PG_HOST: '100.64.10.20',
-          TOOLBOX_PG_SSLMODE: 'verify-ca',
-          TOOLBOX_PG_SSLROOTCERT: '/etc/archon-lite/certs/pg-ca.crt',
-        },
-        { profile: 'toolbox_rw' },
-      ),
-    ).toThrow(ValidationError);
-    expect(() =>
-      buildMinimalChildEnv(
-        daemonEnv,
-        {
-          TOOLBOX_PG_HOST: '100.64.10.20',
-          TOOLBOX_PG_SSLMODE: 'verify-full',
-        },
-        { profile: 'toolbox_ro' },
-      ),
-    ).toThrow(ValidationError);
-
     for (const badExtra of [
       { CREDENTIALS_DIRECTORY: '/run/credentials' },
       { DOCKER_HOST: 'unix:///var/run/docker.sock' },
@@ -1003,11 +856,8 @@ describe('C-01: Profile-scoped minimal-env allowlist (sdk_cli | toolbox_ro | too
       { EMBEDDING_FALLBACK_API_KEY: 'key' },
       { GITHUB_TOKEN: 'ghu_abc' },
     ] as ReadonlyArray<Record<string, string>>) {
-      for (const profile of ['sdk_cli', 'toolbox_ro', 'toolbox_rw'] as const) {
-        expect(() => buildMinimalChildEnv({ PATH: '/usr/bin' }, badExtra, { profile })).toThrow(
-          ValidationError,
-        );
-      }
+      expect(() => buildMinimalChildEnv({ PATH: '/usr/bin' }, badExtra, { profile: 'sdk_cli' }))
+        .toThrow(ValidationError);
     }
   });
 });
@@ -1196,450 +1046,8 @@ describe('C-01: Native-fetch ETag-capable GitHubApiClient against local fake HTT
   });
 });
 
-const VALID_TOOLS_YAML = `sources:
-  pg_search_ro:
-    kind: postgres
-    host: \${TOOLBOX_PG_HOST}
-    port: \${TOOLBOX_PG_PORT}
-    database: \${TOOLBOX_PG_DATABASE}
-    user: \${TOOLBOX_PG_SEARCH_RO_USER}
-    password: \${TOOLBOX_PG_SEARCH_RO_PASSWORD}
-    queryParams:
-      sslmode: \${TOOLBOX_PG_SSLMODE}
-      sslrootcert: \${TOOLBOX_PG_SSLROOTCERT}
-  pg_memory_rw:
-    kind: postgres
-    host: \${TOOLBOX_PG_HOST}
-    port: \${TOOLBOX_PG_PORT}
-    database: \${TOOLBOX_PG_DATABASE}
-    user: \${TOOLBOX_PG_MEMORY_RW_USER}
-    password: \${TOOLBOX_PG_MEMORY_RW_PASSWORD}
-    queryParams:
-      sslmode: \${TOOLBOX_PG_SSLMODE}
-      sslrootcert: \${TOOLBOX_PG_SSLROOTCERT}
-
-tools:
-  list_sessions:
-    kind: postgres-sql
-    source: pg_search_ro
-    description: List authorized sessions.
-    parameters:
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized repo IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repo ID
-      - name: actor
-        type: string
-        description: Optional actor filter
-      - name: repo
-        type: string
-        description: Optional repo filter
-      - name: status
-        type: string
-        description: Optional status filter
-      - name: since
-        type: string
-        description: Optional lower bound
-      - name: until
-        type: string
-        description: Optional upper bound
-      - name: limit
-        type: integer
-        description: Row limit
-    statement: |
-      ${APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions}
-  get_session_events:
-    kind: postgres-sql
-    source: pg_search_ro
-    description: Read bounded session events.
-    parameters:
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized repo IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repo ID
-      - name: session_id
-        type: string
-        description: Session UUID
-      - name: after_seq
-        type: integer
-        description: Cursor seq
-      - name: limit
-        type: integer
-        description: Row limit
-    statement: |
-      ${APPROVED_TOOLBOX_SQL_TEMPLATES.get_session_events}
-  search_sessions_lexical:
-    kind: postgres-sql
-    source: pg_search_ro
-    description: Lexical search over sessions.
-    parameters:
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized repo IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repo ID
-      - name: query
-        type: string
-        description: Search query
-      - name: actor
-        type: string
-        description: Optional actor filter
-      - name: repo
-        type: string
-        description: Optional repo filter
-      - name: status
-        type: string
-        description: Optional status filter
-      - name: since
-        type: string
-        description: Optional lower bound
-      - name: until
-        type: string
-        description: Optional upper bound
-      - name: limit
-        type: integer
-        description: Row limit
-    statement: |
-      ${APPROVED_TOOLBOX_SQL_TEMPLATES.search_sessions_lexical}
-  search_memory_lexical:
-    kind: postgres-sql
-    source: pg_search_ro
-    description: Lexical search over approved memories.
-    parameters:
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized repo IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repo ID
-      - name: query
-        type: string
-        description: Search query
-      - name: repo
-        type: string
-        description: Optional repo filter
-      - name: since
-        type: string
-        description: Optional lower bound
-      - name: until
-        type: string
-        description: Optional upper bound
-      - name: limit
-        type: integer
-        description: Row limit
-    statement: |
-      ${APPROVED_TOOLBOX_SQL_TEMPLATES.search_memory_lexical}
-  query_readonly_views:
-    kind: postgres-execute-sql
-    source: pg_search_ro
-    description: Execute AST-guarded SELECT queries over the 6 safe views.
-  save_memory:
-    kind: postgres-sql
-    source: pg_memory_rw
-    description: Save candidate memory.
-    parameters:
-      - name: actor_user_id
-        type: integer
-        description: Actor user ID
-      - name: github_repo_id
-        type: integer
-        description: Repo ID
-      - name: session_id
-        type: string
-        description: Session ID
-      - name: expected_generation
-        type: integer
-        description: Generation
-      - name: instance_epoch
-        type: integer
-        description: Instance epoch
-      - name: title
-        type: string
-        description: Title
-      - name: content
-        type: string
-        description: Content
-    statement: |
-      SELECT * FROM public.save_candidate_memory($1::bigint, $2::bigint, $3::uuid, $4::bigint, $5::bigint, $6::text, $7::text)
-  update_memory:
-    kind: postgres-sql
-    source: pg_memory_rw
-    description: Edit candidate memory.
-    parameters:
-      - name: actor_user_id
-        type: integer
-        description: Actor user ID
-      - name: session_id
-        type: string
-        description: Session ID
-      - name: expected_generation
-        type: integer
-        description: Generation
-      - name: instance_epoch
-        type: integer
-        description: Instance epoch
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized repo IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repo ID
-      - name: memory_id
-        type: string
-        description: Memory UUID
-      - name: title
-        type: string
-        description: Title
-      - name: content
-        type: string
-        description: Content
-      - name: reason
-        type: string
-        description: Reason
-    statement: |
-      SELECT * FROM public.edit_candidate_memory($1::bigint, $2::uuid, $3::bigint, $4::bigint, $5::bigint[], $6::uuid, $7::text, $8::text, $9::text)
-  archive_memory:
-    kind: postgres-sql
-    source: pg_memory_rw
-    description: Archive candidate memory.
-    parameters:
-      - name: actor_user_id
-        type: integer
-        description: Actor user ID
-      - name: session_id
-        type: string
-        description: Session ID
-      - name: expected_generation
-        type: integer
-        description: Generation
-      - name: instance_epoch
-        type: integer
-        description: Instance epoch
-      - name: allowed_repo_ids
-        type: array
-        description: Authorized repo IDs
-        items:
-          name: repo_id
-          type: integer
-          description: Repo ID
-      - name: memory_id
-        type: string
-        description: Memory UUID
-      - name: reason
-        type: string
-        description: Reason
-    statement: |
-      SELECT * FROM public.archive_memory($1::bigint, $2::uuid, $3::bigint, $4::bigint, $5::bigint[], $6::uuid, $7::text)
-`;
-
-describe('C-01 / A-09: validateToolboxToolsYaml() & projectToolboxToolsYaml()', () => {
-  it('validates a compliant deploy/toolbox/tools.yaml and projects clean isolated toolbox_ro and toolbox_rw YAML documents', () => {
-    const res = validateToolboxToolsYaml(VALID_TOOLS_YAML);
-    expect(res.valid).toBe(true);
-    expect(res.violations).toEqual([]);
-
-    const roYaml = projectToolboxToolsYaml(Buffer.from(VALID_TOOLS_YAML, 'utf8'), 'toolbox_ro');
-    expect(roYaml).toContain('pg_search_ro');
-    expect(roYaml).toContain('TOOLBOX_PG_SEARCH_RO_PASSWORD');
-    expect(roYaml).not.toContain('pg_memory_rw');
-    expect(roYaml).not.toContain('TOOLBOX_PG_MEMORY_RW_');
-    expect(roYaml).not.toContain('save_memory');
-    expect(validateToolboxToolsYaml(roYaml, { mode: 'toolbox_ro' }).valid).toBe(true);
-
-    const rwYaml = projectToolboxToolsYaml(Buffer.from(VALID_TOOLS_YAML, 'utf8'), 'toolbox_rw');
-    expect(rwYaml).toContain('pg_memory_rw');
-    expect(rwYaml).toContain('TOOLBOX_PG_MEMORY_RW_PASSWORD');
-    expect(rwYaml).not.toContain('pg_search_ro');
-    expect(rwYaml).not.toContain('TOOLBOX_PG_SEARCH_RO_');
-    expect(rwYaml).not.toContain('query_readonly_views');
-    expect(validateToolboxToolsYaml(rwYaml, { mode: 'toolbox_rw' }).valid).toBe(true);
-  });
-
-  it('rejects templateParameters, unknown keys/kinds, duplicate keys, anchors, symlinks, plaintext passwords, postgres-execute-sql on pg_memory_rw, missing allowed_repo_ids, and arbitrary pg_memory_rw SQL', () => {
-    // 1. templateParameters
-    const withTemplateParams = VALID_TOOLS_YAML.replace(
-      'description: List authorized sessions.',
-      'description: List authorized sessions.\n    templateParameters:\n      - name: tbl\n        type: string\n        description: bad',
-    );
-    expect(validateToolboxToolsYaml(withTemplateParams).valid).toBe(false);
-    expect(() => projectToolboxToolsYaml(withTemplateParams, 'toolbox_ro')).toThrow(ValidationError);
-
-    // 2. postgres-execute-sql bound to pg_memory_rw
-    const execSqlOnRw = VALID_TOOLS_YAML.replace(
-      '  query_readonly_views:\n    kind: postgres-execute-sql\n    source: pg_search_ro',
-      '  query_readonly_views:\n    kind: postgres-execute-sql\n    source: pg_memory_rw',
-    );
-    expect(validateToolboxToolsYaml(execSqlOnRw).valid).toBe(false);
-
-    // 3. Plaintext password
-    const plaintextPw = VALID_TOOLS_YAML.replace(
-      'password: ${TOOLBOX_PG_SEARCH_RO_PASSWORD}',
-      'password: hardcoded-secret',
-    );
-    const pwRes = validateToolboxToolsYaml(plaintextPw);
-    expect(pwRes.valid).toBe(false);
-    expect(pwRes.violations.some((v) => v.ruleId === 'A-05')).toBe(true);
-
-    // 4. Unknown top-level key
-    const unknownKey = `${VALID_TOOLS_YAML}\nextra_top_level: true\n`;
-    expect(validateToolboxToolsYaml(unknownKey).valid).toBe(false);
-
-    // 5. YAML anchor / alias
-    const withAnchor = VALID_TOOLS_YAML.replace(
-      'host: ${TOOLBOX_PG_HOST}',
-      'host: &pg_host ${TOOLBOX_PG_HOST}',
-    );
-    expect(validateToolboxToolsYaml(withAnchor).valid).toBe(false);
-
-    // 6. Duplicate key
-    const withDupKey = VALID_TOOLS_YAML.replace(
-      '    kind: postgres-execute-sql',
-      '    kind: postgres-execute-sql\n    kind: postgres-execute-sql',
-    );
-    expect(validateToolboxToolsYaml(withDupKey).valid).toBe(false);
-
-    // 7. Missing positional allowed_repo_ids bind on pg_search_ro parameterized tool
-    const missingAllowedRepoBind = VALID_TOOLS_YAML.replace(
-      'WHERE github_repo_id = ANY($1::bigint[])',
-      'WHERE github_repo_id IS NOT NULL',
-    );
-    expect(validateToolboxToolsYaml(missingAllowedRepoBind).valid).toBe(false);
-
-    // 8. Arbitrary write SQL on pg_memory_rw
-    const arbitraryWriteSql = VALID_TOOLS_YAML.replace(
-      'SELECT * FROM public.archive_memory($1::bigint, $2::uuid, $3::bigint, $4::bigint, $5::bigint[], $6::uuid, $7::text)',
-      'DELETE FROM memories WHERE memory_id = $6::uuid',
-    );
-    expect(validateToolboxToolsYaml(arbitraryWriteSql).valid).toBe(false);
-
-    // 9. Symlinked tools.yaml file & symlinked ancestor directory
-    const dir = createTempDir('archon-tools-yaml-');
-    const realPath = path.join(dir, 'real.yaml');
-    const linkPath = path.join(dir, 'tools.yaml');
-    fs.writeFileSync(realPath, VALID_TOOLS_YAML, 'utf8');
-    fs.symlinkSync(realPath, linkPath);
-    const symRes = validateToolboxToolsYaml(VALID_TOOLS_YAML, { filePath: linkPath, rootDir: dir });
-    expect(symRes.valid).toBe(false);
-    expect(symRes.violations.some((v) => /symlink/i.test(v.message))).toBe(true);
-
-    const realSubdir = path.join(dir, 'real-sub');
-    fs.mkdirSync(realSubdir, { recursive: true });
-    fs.writeFileSync(path.join(realSubdir, 'tools.yaml'), VALID_TOOLS_YAML, 'utf8');
-    fs.symlinkSync(realSubdir, path.join(dir, 'link-sub'));
-    const parentSymRes = validateToolboxToolsYaml(VALID_TOOLS_YAML, {
-      filePath: path.join(dir, 'link-sub', 'tools.yaml'),
-      rootDir: dir,
-    });
-    expect(parentSymRes.valid).toBe(false);
-    expect(parentSymRes.violations.some((v) => /symlink/i.test(v.message))).toBe(true);
-
-    // 10. Env interpolation `${...}` outside allowlisted source connection fields MUST fail closed (S4/Q1)
-    const envInDescription = VALID_TOOLS_YAML.replace(
-      'description: List authorized sessions.',
-      'description: Leak ${TOOLBOX_PG_SEARCH_RO_PASSWORD}',
-    );
-    expect(validateToolboxToolsYaml(envInDescription).valid).toBe(false);
-    expect(() => projectToolboxToolsYaml(envInDescription, 'toolbox_ro')).toThrow(ValidationError);
-
-    const crossRoleEnvInStatement = VALID_TOOLS_YAML.replace(
-      APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions,
-      "SELECT '${TOOLBOX_PG_MEMORY_RW_PASSWORD}' AS leak, session_id FROM v_sessions",
-    );
-    expect(crossRoleEnvInStatement).not.toBe(VALID_TOOLS_YAML);
-    expect(validateToolboxToolsYaml(crossRoleEnvInStatement).valid).toBe(false);
-    expect(() => projectToolboxToolsYaml(crossRoleEnvInStatement, 'toolbox_ro')).toThrow(
-      ValidationError,
-    );
-
-    // 11. Exact approved canonical template mismatch cases (altered SELECT / single-token drift,
-    // comment & semicolon injection, and bare nullable-repo search_memory_lexical without cardinality)
-    for (const badSelect of [
-      "SELECT query_to_xml('SELECT * FROM v_sessions', true, true, '')::text AS title FROM v_sessions WHERE github_repo_id = ANY($1::bigint[]) LIMIT LEAST($7::int, 100)",
-      `${APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions} -- trailing comment`,
-      `${APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions}; SELECT 1`,
-      `${APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions.replace('100)', '101)')}`,
-    ]) {
-      const badSqlYaml = VALID_TOOLS_YAML.replace(
-        APPROVED_TOOLBOX_SQL_TEMPLATES.list_sessions,
-        badSelect,
-      );
-      expect(badSqlYaml).not.toBe(VALID_TOOLS_YAML);
-      expect(validateToolboxToolsYaml(badSqlYaml).valid).toBe(false);
-    }
-
-    // Positive whitespace/multiline formatting and single trailing semicolon normalization MUST match canonical template
-    const formattedCanonicalYaml = VALID_TOOLS_YAML.replace(
-      APPROVED_TOOLBOX_SQL_TEMPLATES.get_session_events,
-      `SELECT session_id, seq, event_type, actor_user_id, redacted_text, source_repo_ids, created_at\n      FROM v_session_events\n      WHERE github_repo_id = ANY($1::bigint[])\n        AND source_repo_ids <@ $1::bigint[]\n        AND session_id = $2::uuid\n        AND seq > COALESCE($3::bigint, 0)\n      ORDER BY seq ASC\n      LIMIT LEAST(GREATEST(COALESCE($4::int, 50), 1), 100);`,
-    );
-    expect(validateToolboxToolsYaml(formattedCanonicalYaml).valid).toBe(true);
-
-    const missingSourceReposSql = VALID_TOOLS_YAML.replace(
-      'AND source_repo_ids <@ $1::bigint[]',
-      '',
-    );
-    expect(validateToolboxToolsYaml(missingSourceReposSql).valid).toBe(false);
-
-    // Bare nullable-repo search_memory_lexical without outer nonempty-scope conjunct MUST fail closed
-    const bareNullableMemorySql = VALID_TOOLS_YAML.replace(
-      'WHERE cardinality($1::bigint[]) > 0 AND (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))',
-      'WHERE (github_repo_id IS NULL OR github_repo_id = ANY($1::bigint[]))',
-    );
-    expect(bareNullableMemorySql).not.toBe(VALID_TOOLS_YAML);
-    const bareNullableRes = validateToolboxToolsYaml(bareNullableMemorySql);
-    expect(bareNullableRes.valid).toBe(false);
-    expect(bareNullableRes.violations.some((v) => /APPROVED_TOOLBOX_SQL_TEMPLATES/i.test(v.message))).toBe(true);
-
-    // 12. Rejection diagnostics and projection errors MUST NEVER echo secret sentinels in values, keys, or parameter names (S6/S4)
-    const sentinel = 'INERT_SECRET_SENTINEL_99887766';
-    const sentinelFixtures = [
-      `sources:\n  pg_search_ro:\n    password: ${sentinel}\n  broken: [unterminated ${sentinel}`,
-      `${VALID_TOOLS_YAML}\n${sentinel}: true\n`,
-      VALID_TOOLS_YAML.replace('name: limit', `name: ${sentinel}\n        ${sentinel}: bad`),
-    ];
-    for (const badYaml of sentinelFixtures) {
-      const res = validateToolboxToolsYaml(badYaml);
-      expect(res.valid).toBe(false);
-      for (const v of res.violations) {
-        expect(v.message).not.toContain(sentinel);
-        expect(v.remediation).not.toContain(sentinel);
-      }
-      try {
-        projectToolboxToolsYaml(badYaml, 'toolbox_ro');
-        expect.unreachable('Expected ValidationError');
-      } catch (err: unknown) {
-        expect(err).toBeInstanceOf(ValidationError);
-        expect((err as ValidationError).message).not.toContain(sentinel);
-      }
-    }
-
-    // 13. Symlinked rootDir itself MUST fail closed (S3)
-    const realRoot = createTempDir('archon-real-root-');
-    fs.writeFileSync(path.join(realRoot, 'tools.yaml'), VALID_TOOLS_YAML, 'utf8');
-    const linkParent = createTempDir('archon-link-parent-');
-    const symlinkedRoot = path.join(linkParent, 'root-link');
-    fs.symlinkSync(realRoot, symlinkedRoot);
-    const rootSymRes = validateToolboxToolsYaml(VALID_TOOLS_YAML, {
-      filePath: path.join(symlinkedRoot, 'tools.yaml'),
-      rootDir: symlinkedRoot,
-    });
-    expect(rootSymRes.valid).toBe(false);
-    expect(rootSymRes.violations.some((v) => /symlink/i.test(v.message))).toBe(true);
-  });
-});
-
-describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_admin scoping & portable key escrow)', () => {
-  it('loads master key, 4 runtime DB credentials, optional fallback embedding API key, and scopes archon_admin strictly to maintenance mode', async () => {
+describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile & portable key escrow)', () => {
+  it('loads only master and optional embedding keys, no DB credential getters', async () => {
     const credsDir = createTempDir('archon-creds-');
     fs.chmodSync(credsDir, 0o700);
 
@@ -1651,25 +1059,15 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
     };
 
     writeCred('master_key', masterKeyHex);
-    writeCred('db_archon_migrator_password', 'migrator-pw');
-    writeCred('db_archon_app_password', 'app-pw');
-    writeCred('db_archon_search_mcp_ro_password', 'search-ro-pw');
-    writeCred('db_archon_memory_mcp_password', 'memory-pw');
     writeCred('embedding_fallback_api_key', 'fallback-embed-key');
 
-    // Runtime daemon provider MUST refuse archon_admin
     const runtimeProvider = new LinuxSecretKeyProvider({
       credentialsDirectory: credsDir,
-      allowAdminBootstrap: false,
     });
     expect((await runtimeProvider.getMasterKey()).toString('hex')).toBe(masterKeyHex);
-    const dbCreds = await runtimeProvider.getRuntimeDbCredentials();
-    expect(dbCreds.archon_app.password).toBe('app-pw');
-    expect(dbCreds.archon_migrator.password).toBe('migrator-pw');
-    expect(dbCreds.archon_search_mcp_ro.password).toBe('search-ro-pw');
-    expect(dbCreds.archon_memory_mcp.password).toBe('memory-pw');
     expect(await runtimeProvider.getEmbeddingFallbackApiKey()).toBe('fallback-embed-key');
-    await expect(runtimeProvider.getAdminBootstrapCredential()).rejects.toThrow(KeyProviderError);
+    expect(runtimeProvider).not.toHaveProperty('getRuntimeDbCredentials');
+    expect(runtimeProvider).not.toHaveProperty('getAdminBootstrapCredential');
 
     // Missing embedding_fallback_api_key MUST fail closed when required (C-01 negative case 6)
     const noFallbackCredsDir = createTempDir('archon-creds-nofb-');
@@ -1678,101 +1076,29 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
     fs.chmodSync(path.join(noFallbackCredsDir, 'master_key'), 0o600);
     const noFallbackProvider = new LinuxSecretKeyProvider({
       credentialsDirectory: noFallbackCredsDir,
-      allowAdminBootstrap: false,
     });
     expect(await noFallbackProvider.getEmbeddingFallbackApiKey()).toBeUndefined();
     await expect(
       noFallbackProvider.getEmbeddingFallbackApiKey({ required: true }),
     ).rejects.toThrow(KeyProviderError);
 
-    // Maintenance provider MAY read archon_admin from separate maintenance credentials dir
-    const maintCredsDir = createTempDir('archon-creds-maint-');
-    fs.chmodSync(maintCredsDir, 0o700);
-    fs.writeFileSync(path.join(maintCredsDir, 'db_archon_admin_password'), 'admin-only-pw', {
-      mode: 0o600,
-    });
-    fs.chmodSync(path.join(maintCredsDir, 'db_archon_admin_password'), 0o600);
-    const maintenanceProvider = new LinuxSecretKeyProvider({
-      credentialsDirectory: maintCredsDir,
-      allowAdminBootstrap: true,
-    });
-    const adminCred = await maintenanceProvider.getAdminBootstrapCredential();
-    expect(adminCred.username).toBe('archon_admin');
-    expect(adminCred.password).toBe('admin-only-pw');
   });
 
-  it('rejects combined runtime keyfiles containing adminDbPassword and supports separate maintenance adminKeyfilePath', async () => {
-    const dir = createTempDir('archon-combined-kf-');
+  it('rejects obsolete DB secrets in keyfiles and retains optional fallback key support', async () => {
+    const dir = createTempDir();
     fs.chmodSync(dir, 0o700);
-    const combinedFile = path.join(dir, 'combined.json');
-    fs.writeFileSync(
-      combinedFile,
-      JSON.stringify({
-        masterKeyHex: crypto.randomBytes(32).toString('hex'),
-        runtimeDb: {
-          archon_migrator: 'm',
-          archon_app: 'a',
-          archon_search_mcp_ro: 's',
-          archon_memory_mcp: 'mem',
-        },
-        adminDbPassword: 'should-not-be-here',
-      }),
-      { mode: 0o600 },
-    );
-    fs.chmodSync(combinedFile, 0o600);
-
-    const runtimeProvider = new LinuxSecretKeyProvider({
-      keyfilePath: combinedFile,
-      allowAdminBootstrap: false,
-    });
-    await expect(runtimeProvider.getMasterKey()).rejects.toThrow(KeyProviderError);
-
-    const runtimeKeyfile = path.join(dir, 'runtime.json');
-    const adminKeyfile = path.join(dir, 'admin.json');
-    fs.writeFileSync(
-      runtimeKeyfile,
-      JSON.stringify({
-        masterKeyHex: crypto.randomBytes(32).toString('hex'),
-        runtimeDb: {
-          archon_migrator: 'm',
-          archon_app: 'a',
-          archon_search_mcp_ro: 's',
-          archon_memory_mcp: 'mem',
-        },
-      }),
-      { mode: 0o600 },
-    );
-    fs.writeFileSync(adminKeyfile, JSON.stringify({ adminDbPassword: 'maint-pw' }), {
-      mode: 0o600,
-    });
-    fs.chmodSync(runtimeKeyfile, 0o600);
-    fs.chmodSync(adminKeyfile, 0o600);
-
-    expect(
-      () =>
-        new LinuxSecretKeyProvider({
-          keyfilePath: runtimeKeyfile,
-          adminKeyfilePath: adminKeyfile,
-          allowAdminBootstrap: false,
-        }),
-    ).toThrow(KeyProviderError);
-
-    const maintProvider = new LinuxSecretKeyProvider({
-      keyfilePath: runtimeKeyfile,
-      adminKeyfilePath: adminKeyfile,
-      allowAdminBootstrap: true,
-    });
-    expect((await maintProvider.getAdminBootstrapCredential()).password).toBe('maint-pw');
-
-    // Admin-only maintenance configuration (no runtime keyfilePath required) MUST succeed
-    const adminOnlyMaintProvider = new LinuxSecretKeyProvider({
-      adminKeyfilePath: adminKeyfile,
-      allowAdminBootstrap: true,
-    });
-    expect((await adminOnlyMaintProvider.getAdminBootstrapCredential()).password).toBe('maint-pw');
+    const keyfilePath = path.join(dir, 'keys.json');
+    const provider = new LinuxSecretKeyProvider({ keyfilePath });
+    const keys = { masterKeyHex: crypto.randomBytes(32).toString('hex'), embeddingFallbackApiKey: ' mock ' };
+    fs.writeFileSync(keyfilePath, JSON.stringify(keys), { mode: 0o600 });
+    expect(await provider.getEmbeddingFallbackApiKey()).toEqual(' mock ');
+    for (const key of ['adminDbPassword', 'runtimeDb', 'archon_admin']) {
+      fs.writeFileSync(keyfilePath, JSON.stringify({ ...keys, [key]: 'obsolete' }));
+      await expect(provider.getMasterKey()).rejects.toThrow(KeyProviderError);
+    }
   });
 
-  it('rejects runtime CREDENTIALS_DIRECTORY containing db_archon_admin_password, supports root-owned ACL-masked LoadCredential modes, and preserves exact password whitespace', async () => {
+  it('rejects DB credentials and supports root-owned ACL-masked LoadCredential modes', async () => {
     const masterKeyHex = crypto.randomBytes(32).toString('hex');
 
     // Runtime CREDENTIALS_DIRECTORY containing db_archon_admin_password MUST fail closed (A-05)
@@ -1786,58 +1112,12 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
     });
     const poisonedRuntimeProvider = new LinuxSecretKeyProvider({
       credentialsDirectory: poisonedCredsDir,
-      allowAdminBootstrap: false,
     });
     await expect(poisonedRuntimeProvider.getMasterKey()).rejects.toThrow(KeyProviderError);
 
-    // Preserve leading/trailing spaces in passwords while stripping at most one trailing newline in credential files
-    const wsCredsDir = createTempDir('archon-creds-ws-');
-    fs.chmodSync(wsCredsDir, 0o700);
-    fs.writeFileSync(path.join(wsCredsDir, 'master_key'), `${masterKeyHex}\n`, { mode: 0o600 });
-    fs.writeFileSync(path.join(wsCredsDir, 'db_archon_migrator_password'), ' mig-pw \n', {
-      mode: 0o600,
-    });
-    fs.writeFileSync(path.join(wsCredsDir, 'db_archon_app_password'), ' app-pw \r\n', {
-      mode: 0o600,
-    });
-    fs.writeFileSync(path.join(wsCredsDir, 'db_archon_search_mcp_ro_password'), ' ro-pw ', {
-      mode: 0o600,
-    });
-    fs.writeFileSync(path.join(wsCredsDir, 'db_archon_memory_mcp_password'), ' mem-pw ', {
-      mode: 0o600,
-    });
-    const wsProvider = new LinuxSecretKeyProvider({
-      credentialsDirectory: wsCredsDir,
-      allowAdminBootstrap: false,
-    });
-    const wsCreds = await wsProvider.getRuntimeDbCredentials();
-    expect(wsCreds.archon_migrator.password).toBe(' mig-pw ');
-    expect(wsCreds.archon_app.password).toBe(' app-pw ');
-    expect(wsCreds.archon_search_mcp_ro.password).toBe(' ro-pw ');
-    expect(wsCreds.archon_memory_mcp.password).toBe(' mem-pw ');
-
-    // Preserve exact JSON keyfile passwords (no trimming)
-    const wsKeyDir = createTempDir('archon-kf-ws-');
-    fs.chmodSync(wsKeyDir, 0o700);
-    const wsKeyFile = path.join(wsKeyDir, 'runtime.json');
-    fs.writeFileSync(
-      wsKeyFile,
-      JSON.stringify({
-        masterKeyHex,
-        runtimeDb: {
-          archon_migrator: ' m ',
-          archon_app: ' secret ',
-          archon_search_mcp_ro: ' r ',
-          archon_memory_mcp: ' mem ',
-        },
-      }),
-      { mode: 0o600 },
-    );
-    const wsKfProvider = new LinuxSecretKeyProvider({
-      keyfilePath: wsKeyFile,
-      allowAdminBootstrap: false,
-    });
-    expect((await wsKfProvider.getRuntimeDbCredentials()).archon_app.password).toBe(' secret ');
+    fs.writeFileSync(path.join(poisonedCredsDir, 'db_archon_app_password'), 'obsolete');
+    fs.unlinkSync(path.join(poisonedCredsDir, 'db_archon_admin_password'));
+    await expect(poisonedRuntimeProvider.getMasterKey()).rejects.toThrow(KeyProviderError);
 
     // When running as root (simulating systemd root-owned LoadCredential mount), ACL mask 0o550/0o440 is accepted while 0o660/0o644 fails closed
     if (typeof process.getuid === 'function' && process.getuid() === 0) {
@@ -1848,7 +1128,6 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
       try {
         const aclProvider = new LinuxSecretKeyProvider({
           credentialsDirectory: aclDir,
-          allowAdminBootstrap: false,
         });
         expect((await aclProvider.getMasterKey()).toString('hex')).toBe(masterKeyHex);
 
@@ -1870,12 +1149,6 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
       keyFile,
       JSON.stringify({
         masterKeyHex: crypto.randomBytes(32).toString('hex'),
-        runtimeDb: {
-          archon_migrator: 'm1',
-          archon_app: 'a1',
-          archon_search_mcp_ro: 's1',
-          archon_memory_mcp: 'mem1',
-        },
       }),
       { mode: 0o644 },
     );
@@ -1883,7 +1156,6 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
 
     const provider = new LinuxSecretKeyProvider({
       keyfilePath: keyFile,
-      allowAdminBootstrap: false,
     });
     await expect(provider.getMasterKey()).rejects.toThrow(KeyProviderError);
 
@@ -1941,26 +1213,19 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile, archon_ad
       realFile,
       JSON.stringify({
         masterKeyHex: crypto.randomBytes(32).toString('hex'),
-        runtimeDb: {
-          archon_migrator: 'm',
-          archon_app: 'a',
-          archon_search_mcp_ro: 's',
-          archon_memory_mcp: 'mem',
-        },
       }),
       { mode: 0o600 },
     );
     fs.symlinkSync(realFile, linkFile);
     const symlinkProvider = new LinuxSecretKeyProvider({
       keyfilePath: linkFile,
-      allowAdminBootstrap: false,
     });
     await expect(symlinkProvider.getMasterKey()).rejects.toThrow(KeyProviderError);
   });
 });
 
 describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract shape', () => {
-  it('re-exports AuthWebPort, SessionStorePort, BrokerStorePort, SearchMemoryStorePort, PrClockStorePort, and ToolboxMcpPort from src/shared/index.ts', () => {
+  it('re-exports AuthWebPort, SessionStorePort, BrokerStorePort, SearchStorePort, MemoryStorePort, and PrClockStorePort from src/shared/index.ts', () => {
     type AssertKeys<T, K extends keyof T> = K;
     const authMethods: AssertKeys<
       AuthWebPort,
@@ -1982,6 +1247,10 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
       SessionStorePort,
       | 'createSession'
       | 'listSessions'
+      | 'listAgentSessions'
+      | 'getAgentSessionEvents'
+      | 'taintTurn'
+      | 'finalizeCleanTurn'
       | 'listInstanceRepoIds'
       | 'appendSessionEvent'
       | 'readSessionEvents'
@@ -1999,6 +1268,10 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
     >[] = [
       'createSession',
       'listSessions',
+      'listAgentSessions',
+      'getAgentSessionEvents',
+      'taintTurn',
+      'finalizeCleanTurn',
       'listInstanceRepoIds',
       'appendSessionEvent',
       'readSessionEvents',
@@ -2030,42 +1303,17 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
       'serializeStopAgainstDispatch',
       'appendAuditLog',
     ];
-    const searchStoreMethods: AssertKeys<
-      SearchMemoryStorePort,
-      | 'searchSearchableMessagesLexical'
-      | 'searchMemoriesLexical'
-      | 'searchSearchableMessagesVector'
-      | 'searchMemoriesVector'
-      | 'createMemory'
-      | 'getMemory'
-      | 'editMemory'
-      | 'listMemoryRevisions'
-      | 'approveMemory'
-      | 'archiveMemory'
-      | 'remediateSecretMemory'
-      | 'claimPendingEmbeddingRows'
-      | 'storeEmbeddingVector'
-      | 'markEmbeddingState'
-      | 'getEmbeddingCoverageStats'
-      | 'appendAuditLog'
-    >[] = [
-      'searchSearchableMessagesLexical',
-      'searchMemoriesLexical',
-      'searchSearchableMessagesVector',
-      'searchMemoriesVector',
-      'createMemory',
-      'getMemory',
-      'editMemory',
-      'listMemoryRevisions',
-      'approveMemory',
-      'archiveMemory',
-      'remediateSecretMemory',
-      'claimPendingEmbeddingRows',
-      'storeEmbeddingVector',
-      'markEmbeddingState',
+    const searchStoreMethods = [
+      'searchSearchableMessagesLexical', 'searchMemoriesLexical',
+      'searchSearchableMessagesVector', 'searchMemoriesVector',
+      'claimPendingEmbeddingRows', 'storeEmbeddingVector', 'markEmbeddingState',
       'getEmbeddingCoverageStats',
-      'appendAuditLog',
-    ];
+    ] satisfies (keyof SearchStorePort)[];
+    const memoryMethods = [
+      'createMemory', 'getMemory', 'listMemories', 'editMemory', 'listMemoryRevisions',
+      'approveMemory', 'archiveMemory', 'remediateSecretMemory', 'appendAuditLog',
+      'saveCandidate', 'updateCandidate', 'archiveCandidate',
+    ] satisfies (keyof MemoryStorePort)[];
     const prClockStoreMethods: AssertKeys<
       PrClockStorePort,
       | 'upsertPrWatch'
@@ -2094,11 +1342,18 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
       'readAutonomyBudget',
       'appendAuditLog',
     ];
-    const toolboxMethods: AssertKeys<
-      ToolboxMcpPort,
-      'verifyBinaryIntegrity' | 'start' | 'stop' | 'checkHealth' | 'invokeTool'
-    >[] = ['verifyBinaryIntegrity', 'start', 'stop', 'checkHealth', 'invokeTool'];
-
+    expectTypeOf<Extract<keyof SearchStorePort, keyof MemoryStorePort>>().toBeNever();
+    expectTypeOf<Parameters<SessionStorePort['exitRecoveryMode']>[2]>().toEqualTypeOf<{
+      readonly browserSessionId: string; readonly authEpoch: number;
+    }>();
+    type AgentEvent = Awaited<ReturnType<SessionStorePort['getAgentSessionEvents']>>[number];
+    expectTypeOf<Extract<keyof AgentEvent, 'metadata' | 'payload_jsonb'>>().toBeNever();
+    expectTypeOf<Parameters<SessionStorePort['listAgentSessions']>[0]>()
+      .toHaveProperty('allowedRepoIds');
+    expectTypeOf<PendingEmbeddingRow>().toHaveProperty('sourceRepoIds');
+    expectTypeOf<MemoryWriteAuthorization['source']>().toEqualTypeOf<'agent_sdk' | 'human_ui'>();
+    expectTypeOf<Parameters<MemoryStorePort['updateCandidate']>[0]>().toHaveProperty('allowedRepoIds');
+    expectTypeOf<Parameters<MemoryStorePort['saveCandidate']>[0]>().toHaveProperty('githubRepoId');
     const recoveryStateEpochKey: AssertKeys<RecoveryModeState, 'instanceEpoch'> = 'instanceEpoch';
     const appendEventSourceReposKey: AssertKeys<AppendSessionEventInput, 'sourceRepoIds'> =
       'sourceRepoIds';
@@ -2116,7 +1371,7 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
       VectorQueryFilter,
       'actor' | 'repo' | 'status' | 'since' | 'until'
     >[] = ['actor', 'repo', 'status', 'since', 'until'];
-    const approveMemoryParams: Parameters<SearchMemoryStorePort['approveMemory']> = [
+    const approveMemoryParams: Parameters<MemoryStorePort['approveMemory']> = [
       'mem-1',
       parseGithubUserId(1001),
       'e'.repeat(64),
@@ -2150,32 +1405,23 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
     };
     const sampleAgentAuth: MemoryWriteAuthorization = {
       actorUserId: parseGithubUserId(1001),
-      source: 'agent_mcp',
+      source: 'agent_sdk',
       sessionId: parseSessionId('550e8400-e29b-41d4-a716-446655440000'),
     };
-    const sampleInvokeContext: ToolboxInvokeContext = {
-      actorUserId: parseGithubUserId(1001),
+    const save: Parameters<MemoryStorePort['saveCandidate']>[0] = {
+      ...sampleAgentAuth, source: 'agent_sdk',
       sessionId: parseSessionId('550e8400-e29b-41d4-a716-446655440000'),
-      githubRepoId: parseGithubRepoId(424242),
-      expectedGeneration: 3,
-      instanceEpoch: 7,
-      allowedRepoIds: [parseGithubRepoId(424242)],
-      hasFullInstanceRepoAccess: true,
+      githubRepoId: parseGithubRepoId(424242), expectedGeneration: 3, instanceEpoch: 7,
+      title: 'title', content: 'body',
     };
-    const sampleHealthStatus: ToolboxHealthStatus = {
-      healthy: true,
-      readChildRunning: true,
-      writeChildRunning: true,
-      binarySha256Verified: true,
-      checkedAt: '2026-12-16T00:00:00.000Z',
-    };
+    expect(save.instanceEpoch).toBe(7);
 
     expect(authMethods.length).toBe(6);
-    expect(sessionStoreMethods.length).toBe(16);
+    expect(sessionStoreMethods.length).toBe(20);
     expect(brokerStoreMethods.length).toBe(6);
-    expect(searchStoreMethods.length).toBe(16);
+    expect(searchStoreMethods.length).toBe(8);
     expect(prClockStoreMethods.length).toBe(12);
-    expect(toolboxMethods.length).toBe(5);
+    expect(memoryMethods.length).toBe(12);
     expect(recoveryStateEpochKey).toBe('instanceEpoch');
     expect(appendEventSourceReposKey).toBe('sourceRepoIds');
     expect(eventRecordSourceReposKey).toBe('sourceRepoIds');
@@ -2188,8 +1434,6 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
     expect(createMemoryAuthKey).toBe('writeAuthorization');
     expect(editMemoryAuthKey).toBe('writeAuthorization');
     expect(sampleHumanAuth.source).toBe('human_ui');
-    expect(sampleAgentAuth.source).toBe('agent_mcp');
-    expect(sampleInvokeContext.hasFullInstanceRepoAccess).toBe(true);
-    expect(sampleHealthStatus.healthy).toBe(true);
+    expect(sampleAgentAuth.source).toBe('agent_sdk');
   });
 });

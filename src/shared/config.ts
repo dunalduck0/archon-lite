@@ -5,7 +5,6 @@ import type { GithubRepoId, GithubUserId } from './schemas.js';
 export type NodeEnvMode = 'production' | 'development' | 'test';
 export type AuthMode = 'oauth' | 'cli';
 export type EmbeddingProviderKind = 'copilot' | 'openai_compatible';
-export type PgSslMode = 'disable' | 'verify-full';
 
 export interface HttpConfig {
   readonly bindHost?: '127.0.0.1';
@@ -22,20 +21,22 @@ export interface AuthConfig {
   readonly allowedGithubUserIds: readonly GithubUserId[];
 }
 
-export interface PostgresConfig {
-  readonly host: string;
-  readonly port: number;
-  readonly database: string;
-  readonly sslMode: PgSslMode;
-  readonly sslRootCert?: string;
-  readonly bindIp?: string;
-}
+const app = { osUser: 'archon-lite', user: 'archon_app' } as const;
+const migrator = { osUser: 'archon-migrator', user: 'archon_migrator' } as const;
+const admin = { osUser: 'archon-admin', user: 'archon_admin' } as const;
+const peers = { daemon: app, migrate: migrator, bootstrap: admin, backup: admin, restore: admin };
+export type DatabaseCommand = keyof typeof peers;
 
-export interface ToolboxConfig {
-  readonly binaryPath: string;
-  readonly binarySha256: string;
-  readonly toolsFilePath: string;
-  readonly transport: 'stdio';
+export type PostgresConfig = {
+  readonly host: string;
+  readonly port: 5432;
+  readonly database: 'archon_lite';
+} & (typeof peers)[DatabaseCommand];
+
+/** The CLI selects the command, never a caller-provided role or OS user. */
+export function postgresForCommand(config: PostgresConfig, command: DatabaseCommand): PostgresConfig {
+  if (!Object.hasOwn(peers, command)) throw new ConfigError('Unknown database command.');
+  return { host: config.host, port: 5432, database: 'archon_lite', ...peers[command] };
 }
 
 export interface WorkspaceImagesConfig {
@@ -60,7 +61,6 @@ export interface ArchonConfig {
   readonly envMode: NodeEnvMode;
   readonly http: HttpConfig;
   readonly postgres: PostgresConfig;
-  readonly toolbox: ToolboxConfig;
   readonly runtimeDirectory: string;
   readonly credentialsDirectory?: string;
   readonly keyfilePath?: string;
@@ -74,128 +74,27 @@ const SHA256_DIGEST_REGEX = /^sha256:[a-f0-9]{64}$/;
 const OCI_NAME_REGEX =
   /^[a-zA-Z0-9][a-zA-Z0-9._:-]*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?$/;
 const EMBEDDING_PROFILE_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:-]{1,127}$/;
-const PG_HOSTNAME_REGEX =
-  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-const PG_DATABASE_REGEX = /^[A-Za-z0-9_.-]{1,63}$/;
-
-const FORBIDDEN_TOOLBOX_NETWORK_ENV_KEYS = [
-  'TOOLBOX_PORT',
-  'TOOLBOX_HOST',
-  'TOOLBOX_ADDRESS',
-  'TOOLBOX_BIND_HOST',
-  'TOOLBOX_BIND_PORT',
-  'TOOLBOX_HTTP_PORT',
-  'TOOLBOX_URL',
-] as const;
-
 const FORBIDDEN_FIXED_NON_1024_MODELS = new Set<string>([
   'text-embedding-ada-002',
   'text-embedding-ada-001',
 ]);
 
-function isPrivateOrTailnetIpv4(ip: string): boolean {
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) {
-    return false;
-  }
-  const [a, b] = parts as [number, number, number, number];
-  // 10.0.0.0/8 (RFC1918)
-  if (a === 10) {
-    return true;
-  }
-  // 172.16.0.0/12 (RFC1918)
-  if (a === 172 && b >= 16 && b <= 31) {
-    return true;
-  }
-  // 192.168.0.0/16 (RFC1918)
-  if (a === 192 && b === 168) {
-    return true;
-  }
-  // 100.64.0.0/10 (Tailscale / RFC6598 CGNAT)
-  if (a === 100 && b >= 64 && b <= 127) {
-    return true;
-  }
-  return false;
-}
-
-function isUlaIpv6(ip: string): boolean {
-  const normalized = ip.toLowerCase();
-  if (normalized.includes('.') || normalized.includes('%')) {
-    return false;
-  }
-  if (normalized === '::' || normalized === '::1') {
-    return false;
-  }
-  const firstGroup = normalized.split(':')[0] ?? '';
-  if (firstGroup.length === 0 || firstGroup.length > 4 || !/^[0-9a-f]+$/.test(firstGroup)) {
-    return false;
-  }
-  const value = Number.parseInt(firstGroup, 16);
-  // fc00::/7 (RFC4193 Unique Local Addresses, including Tailscale fd7a:115c:a1e0::/48)
-  return (value & 0xfe00) === 0xfc00;
-}
-
-/**
- * Validates `ARCHON_PG_BIND_IP` for dedicated Ubuntu 26 Server PostgreSQL deployments.
- * Accepts ONLY `127.0.0.1` or an explicit private LAN (RFC1918) / tailnet (100.64.0.0/10 or
- * IPv6 ULA fc00::/7) interface IP. Rejects wildcards (`0.0.0.0`, `::`), link-local,
- * IPv4-mapped IPv6, hostnames, and public/routable IPs fail-closed with `ConfigError`.
- */
-export function validatePgBindIp(rawIp: string): string {
-  const trimmed = rawIp.trim();
-  if (trimmed.length === 0) {
-    throw new ConfigError('ARCHON_PG_BIND_IP must be a non-empty private LAN/tailnet or 127.0.0.1 IP address.');
-  }
-  if (trimmed === '0.0.0.0' || trimmed === '::') {
-    throw new ConfigError(
-      `Wildcard bind address "${trimmed}" is forbidden for ARCHON_PG_BIND_IP; bind strictly to 127.0.0.1 or a private LAN/tailnet interface IP.`,
-    );
-  }
-  if (trimmed === '127.0.0.1') {
-    return trimmed;
-  }
-  if (net.isIPv4(trimmed)) {
-    if (isPrivateOrTailnetIpv4(trimmed)) {
-      return trimmed;
+function socketConfig(env: Readonly<Record<string, string | undefined>>): PostgresConfig {
+  for (const [name, value] of Object.entries(env)) {
+    if (value === undefined || name === 'PGHOST' || name === 'PGDATABASE') continue;
+    if (/^(?:PG|POSTGRES|DATABASE_|DB_|ARCHON_(?:PG|DB|DATABASE|APP_PASSWORD|MIGRATOR_PASSWORD|ADMIN_PASSWORD))/i.test(name)) {
+      throw new ConfigError('Database overrides are forbidden; use only PGHOST and PGDATABASE.');
     }
-    throw new ConfigError(
-      `ARCHON_PG_BIND_IP "${trimmed}" is not a permitted loopback (127.0.0.1) or private LAN/tailnet IP address.`,
-    );
   }
-  if (net.isIPv6(trimmed)) {
-    if (isUlaIpv6(trimmed)) {
-      return trimmed;
-    }
-    throw new ConfigError(
-      `ARCHON_PG_BIND_IP "${trimmed}" is not a permitted IPv6 ULA (fc00::/7) private/tailnet interface IP.`,
-    );
+  const host = env.PGHOST;
+  if (!host || !/^(?:\/(?!\.{1,2}(?:\/|$))[a-zA-Z0-9_.-]+)+$/.test(host) ||
+      Buffer.byteLength(`${host}/.s.PGSQL.5432`) >= 108) {
+    throw new ConfigError('PGHOST must be an explicit absolute Unix socket directory.');
   }
-  throw new ConfigError(
-    `ARCHON_PG_BIND_IP "${trimmed}" is not a valid IP address; expected 127.0.0.1 or a private LAN/tailnet interface IP.`,
-  );
-}
-
-function validatePgHost(raw: string): string {
-  const trimmed = raw.trim();
-  if (
-    trimmed.length === 0 ||
-    /\s/.test(trimmed) ||
-    trimmed.includes('/') ||
-    trimmed.includes('@') ||
-    trimmed.includes('?')
-  ) {
-    throw new ConfigError('PGHOST must be a valid hostname or IP address without URI components.');
+  if (env.PGDATABASE !== 'archon_lite') {
+    throw new ConfigError('PGDATABASE must name the dedicated peer database.');
   }
-  if (net.isIPv4(trimmed) || net.isIPv6(trimmed)) {
-    if (trimmed === '0.0.0.0' || trimmed === '::') {
-      throw new ConfigError(`PGHOST "${trimmed}" must not be a wildcard address.`);
-    }
-    return trimmed;
-  }
-  if (!PG_HOSTNAME_REGEX.test(trimmed)) {
-    throw new ConfigError(`PGHOST "${trimmed}" is not a valid hostname or IP address.`);
-  }
-  return trimmed;
+  return { host, port: 5432, database: env.PGDATABASE, ...app };
 }
 
 function assertAbsoluteSafePath(raw: string, envName: string): string {
@@ -679,99 +578,6 @@ export function loadConfig(
     );
   }
 
-  // Validate dedicated Ubuntu 26 Server PostgreSQL endpoint (mandatory sslmode=verify-full + PGSSLROOTCERT for non-loopback PGHOST)
-  const pgHost =
-    env.PGHOST !== undefined ? validatePgHost(env.PGHOST) : '127.0.0.1';
-  const pgPort =
-    env.PGPORT !== undefined && env.PGPORT.trim().length > 0
-      ? parsePort(env.PGPORT, 'PGPORT')
-      : 5432;
-  const pgDatabase =
-    env.PGDATABASE !== undefined ? env.PGDATABASE.trim() : 'archon_lite';
-  if (!PG_DATABASE_REGEX.test(pgDatabase)) {
-    throw new ConfigError(
-      'PGDATABASE must be a valid PostgreSQL database name (1..63 chars: letters, digits, _, ., -).',
-    );
-  }
-
-  const rawPgSslMode = env.PGSSLMODE?.trim().toLowerCase();
-  const isLoopbackPgHost = pgHost === '127.0.0.1';
-  let pgSslMode: PgSslMode;
-  let pgSslRootCert: string | undefined;
-
-  if (!isLoopbackPgHost) {
-    if (rawPgSslMode !== 'verify-full') {
-      throw new ConfigError(
-        `Non-loopback PGHOST "${pgHost}" requires PGSSLMODE=verify-full (got "${rawPgSslMode ?? 'unset'}"); cleartext, require, and verify-ca are forbidden.`,
-      );
-    }
-    if (!env.PGSSLROOTCERT || env.PGSSLROOTCERT.trim().length === 0) {
-      throw new ConfigError(
-        `Non-loopback PGHOST "${pgHost}" requires pinned PGSSLROOTCERT when PGSSLMODE=verify-full.`,
-      );
-    }
-    pgSslMode = 'verify-full';
-    pgSslRootCert = assertAbsoluteSafePath(env.PGSSLROOTCERT, 'PGSSLROOTCERT');
-  } else {
-    if (rawPgSslMode === undefined || rawPgSslMode.length === 0 || rawPgSslMode === 'disable') {
-      pgSslMode = 'disable';
-    } else if (rawPgSslMode === 'verify-full') {
-      if (!env.PGSSLROOTCERT || env.PGSSLROOTCERT.trim().length === 0) {
-        throw new ConfigError('PGSSLROOTCERT is required when PGSSLMODE=verify-full.');
-      }
-      pgSslMode = 'verify-full';
-      pgSslRootCert = assertAbsoluteSafePath(env.PGSSLROOTCERT, 'PGSSLROOTCERT');
-    } else {
-      throw new ConfigError(
-        `Unsupported PGSSLMODE "${rawPgSslMode}"; use "verify-full" (or "disable" strictly on 127.0.0.1).`,
-      );
-    }
-  }
-
-  const pgBindIp =
-    env.ARCHON_PG_BIND_IP !== undefined
-      ? validatePgBindIp(env.ARCHON_PG_BIND_IP)
-      : undefined;
-
-  // Validate digest-pinned googleapis/genai-toolbox strictly over daemon-owned inherited --stdio pipes
-  const rawToolboxTransport = env.TOOLBOX_TRANSPORT?.trim().toLowerCase();
-  if (rawToolboxTransport !== undefined && rawToolboxTransport.length > 0 && rawToolboxTransport !== 'stdio') {
-    throw new ConfigError(
-      `Unsupported TOOLBOX_TRANSPORT "${rawToolboxTransport}"; googleapis/genai-toolbox MUST run strictly over daemon-owned inherited --stdio pipes (zero TCP/HTTP listening port).`,
-    );
-  }
-  for (const forbiddenKey of FORBIDDEN_TOOLBOX_NETWORK_ENV_KEYS) {
-    const val = env[forbiddenKey];
-    if (val !== undefined && val.trim().length > 0) {
-      throw new ConfigError(
-        `${forbiddenKey} is forbidden; googleapis/genai-toolbox MUST run strictly over daemon-owned inherited --stdio pipes with zero listening TCP/HTTP port.`,
-      );
-    }
-  }
-
-  const rawToolboxBinaryPath = env.TOOLBOX_BINARY_PATH?.trim() ?? '';
-  if (rawToolboxBinaryPath.length === 0) {
-    throw new ConfigError(
-      'TOOLBOX_BINARY_PATH is required and must be a normalized absolute POSIX path.',
-    );
-  }
-  const toolboxBinaryPath = assertAbsoluteSafePath(rawToolboxBinaryPath, 'TOOLBOX_BINARY_PATH');
-
-  const rawToolboxSha256 = env.TOOLBOX_BINARY_SHA256?.trim() ?? '';
-  if (!SHA256_DIGEST_REGEX.test(rawToolboxSha256)) {
-    throw new ConfigError(
-      'TOOLBOX_BINARY_SHA256 is required and must be a pinned lowercase sha256:<64-hex> checksum.',
-    );
-  }
-
-  const rawToolboxToolsFile = env.TOOLBOX_TOOLS_FILE?.trim() ?? '';
-  if (rawToolboxToolsFile.length === 0) {
-    throw new ConfigError(
-      'TOOLBOX_TOOLS_FILE is required and must be a normalized absolute POSIX path to deploy/toolbox/tools.yaml.',
-    );
-  }
-  const toolboxToolsFilePath = assertAbsoluteSafePath(rawToolboxToolsFile, 'TOOLBOX_TOOLS_FILE');
-
   return {
     envMode,
     http: {
@@ -781,20 +587,7 @@ export function loadConfig(
       publicOrigins,
       trustProxy,
     },
-    postgres: {
-      host: pgHost,
-      port: pgPort,
-      database: pgDatabase,
-      sslMode: pgSslMode,
-      ...(pgSslRootCert !== undefined ? { sslRootCert: pgSslRootCert } : {}),
-      ...(pgBindIp !== undefined ? { bindIp: pgBindIp } : {}),
-    },
-    toolbox: {
-      binaryPath: toolboxBinaryPath,
-      binarySha256: rawToolboxSha256,
-      toolsFilePath: toolboxToolsFilePath,
-      transport: 'stdio',
-    },
+    postgres: socketConfig(env),
     runtimeDirectory,
     ...(credentialsDirectory !== undefined ? { credentialsDirectory } : {}),
     ...(keyfilePath !== undefined ? { keyfilePath } : {}),

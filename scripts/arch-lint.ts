@@ -3,7 +3,6 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import YAML, { LineCounter } from 'yaml';
-import { validateToolboxToolsYaml } from '../src/shared/index.js';
 
 export type ArchRuleId =
   | 'A-01'
@@ -32,10 +31,11 @@ const COMPONENT_NAMES: Record<string, string> = {
   storage: 'storage-core',
   auth: 'auth-principal',
   sandbox: 'sandbox-broker',
-  search: 'search-memory',
+  search: 'shared-search',
   orchestrator: 'agent-orchestrator',
   'pr-clock': 'pr-clock',
-  toolbox: 'toolbox-mcp',
+  memory: 'memory',
+  session: 'session',
   web: 'http-web-api',
   app: 'daemon-app',
 };
@@ -48,16 +48,18 @@ const COMPONENT_LAYERS: Record<string, number> = {
   search: 3,
   orchestrator: 3,
   'pr-clock': 3,
-  toolbox: 4,
+  memory: 3,
+  session: 3,
   web: 4,
   app: 4,
 };
 
-// Explicit 5-layer downward-or-same-layer-acyclic 28-edge matrix from docs/design-docs/design.md
+// Explicit 5-layer downward-or-same-layer-acyclic 34-edge matrix from docs/design-docs/design.md
 const ALLOWED_EDGES: Record<string, ReadonlySet<string>> = {
   app: new Set([
     'web',
-    'toolbox',
+    'memory',
+    'session',
     'pr-clock',
     'orchestrator',
     'search',
@@ -66,10 +68,11 @@ const ALLOWED_EDGES: Record<string, ReadonlySet<string>> = {
     'storage',
     'shared',
   ]),
-  web: new Set(['pr-clock', 'orchestrator', 'search', 'shared']),
-  toolbox: new Set(['shared']),
+  web: new Set(['pr-clock', 'orchestrator', 'search', 'memory', 'session', 'shared']),
+  memory: new Set(['shared']),
+  session: new Set(['shared']),
   'pr-clock': new Set(['orchestrator', 'auth', 'shared']),
-  orchestrator: new Set(['search', 'sandbox', 'auth', 'shared']),
+  orchestrator: new Set(['session', 'memory', 'search', 'sandbox', 'auth', 'shared']),
   search: new Set(['auth', 'shared']),
   sandbox: new Set(['auth', 'shared']),
   auth: new Set(['storage', 'shared']),
@@ -79,8 +82,9 @@ const ALLOWED_EDGES: Record<string, ReadonlySet<string>> = {
 
 const L3_STORE_PORTS: Record<string, string> = {
   sandbox: 'BrokerStorePort',
-  search: 'SearchMemoryStorePort',
-  orchestrator: 'SessionStorePort',
+  search: 'SearchStorePort',
+  memory: 'MemoryStorePort',
+  session: 'SessionStorePort',
   'pr-clock': 'PrClockStorePort',
 };
 
@@ -159,10 +163,8 @@ const ALLOWED_PG_IMAGE_REPOS = new Set([
   'pgvector/pgvector',
   'ghcr.io/dunalduck0/archon-lite/pgvector',
 ]);
-const PROD_COMPOSE_BIND_IP_PORT_PREFIX_REGEX = /^\$\{ARCHON_PG_BIND_IP:\?[^}]*\}:/;
-const PROD_COMPOSE_BIND_IP_HOST_REGEX = /^\$\{ARCHON_PG_BIND_IP:\?[^}]*\}$/;
 const PG16_DIGEST_REGEX =
-  /^(?:pgvector\/pgvector|ghcr\.io\/dunalduck0\/archon-lite\/pgvector):pg16@sha256:[a-f0-9]{64}$/;
+  /^ghcr\.io\/dunalduck0\/archon-lite\/pgvector:pg16@sha256:[a-f0-9]{64}$/;
 const PGVECTOR_IMAGE_REF_REGEX =
   /(?:^|[\s"'`])(?:[a-z0-9.-]+\/)*[a-z0-9._-]+\/pgvector(?::[^\s"'`@]+)?(?:@sha256:[a-f0-9]+)?(?:$|[\s"'`])/i;
 const PURE_ENV_VAR_REGEX =
@@ -414,6 +416,9 @@ function checkPackageJson(
       continue;
     }
     for (const depName of Object.keys(deps as Record<string, unknown>)) {
+      if (/mcp|genai-toolbox/i.test(depName) || (field === 'dependencies' && depName === 'yaml')) {
+        rejectTool(violations, 'package.json', findLineInText(raw, `"${depName}"`));
+      }
       if (isForbiddenPackage(depName)) {
         violations.push({
           ruleId: 'A-02',
@@ -425,6 +430,57 @@ function checkPackageJson(
       }
     }
   }
+}
+
+function rejectDatabase(violations: ArchViolation[], file: string, line: number): void {
+  violations.push({
+    ruleId: 'A-05', file, line,
+    message: 'Invalid PostgreSQL endpoint, secret, socket ACL or ordered login policy.',
+    remediation: 'Use native socket-only PostgreSQL, explicit absolute PGHOST, restricted group/mode and exact archon_local peer rules. Only docker-compose.test.yml may publish 127.0.0.1:0:5432.',
+  });
+}
+
+const peerMaps = [
+  ['archon-lite', 'archon_app'],
+  ['archon-migrator', 'archon_migrator'],
+  ['archon-admin', 'archon_admin'],
+] as const;
+
+function checkPeerPolicy(file: string, text: string, violations: ArchViolation[]): void {
+  const lines = text.split(/\r?\n/).map((raw, i) => ({
+    value: raw.split('#', 1)[0]!.trim(), line: i + 1,
+  })).filter(entry => entry.value);
+  const name = path.basename(file);
+  if (name === 'pg_hba.conf' || name === 'pg_ident.conf') {
+    const expected = name === 'pg_hba.conf'
+      ? [...peerMaps.map(([, role]) => `local archon_lite ${role} peer map=archon_local`), 'local all all reject']
+      : peerMaps.map(([os, role]) => `archon_local ${os} ${role}`);
+    for (let i = 0; i < Math.max(lines.length, expected.length); i++) {
+      if (lines[i]?.value.replace(/\s+/g, ' ') !== expected[i]) {
+        rejectDatabase(violations, file, lines[i]?.line ?? lines.at(-1)?.line ?? 1);
+      }
+    }
+    return;
+  }
+  const required = new Set(['listen_addresses', 'unix_socket_directories', 'unix_socket_group', 'unix_socket_permissions']);
+  const socketPath = /^(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]+)+$/;
+  for (const { value, line } of lines) {
+    const setting = /^(\w+)\s*=\s*(.*)$/.exec(value);
+    const key = setting?.[1]?.toLowerCase();
+    const arg = setting?.[2]?.replace(/^'(.*)'$/, '$1');
+    if (key && arg !== undefined) required.delete(key);
+    const host = /\bPGHOST\s*[:=]\s*["']?([^"'\s]*)/i.exec(value);
+    if ((key === 'listen_addresses' && setting?.[2] !== "''") ||
+        (key === 'unix_socket_directories' && !socketPath.test(arg ?? '')) ||
+        (key === 'unix_socket_group' && !/^[a-z_][\w-]*$/i.test(arg ?? '')) ||
+        (key === 'unix_socket_permissions' && !/^0[67][67]0$/.test(arg ?? '')) ||
+        (name === 'postgresql.conf' && /^(?:include|hba_file|ident_file)/i.test(value)) ||
+        (host && !socketPath.test(host[1]!)) ||
+        /\b(?:PG(?:USER|HOSTADDR|SSL\w*|PASSWORD|PASSFILE|PORT|SERVICE\w*|OPTIONS)|ARCHON_PG_BIND_IP|DATABASE_URL|POSTGRES_PASSWORD|DB_PASSWORD)\b|postgres(?:ql)?:\/\//i.test(value)) {
+      rejectDatabase(violations, file, line);
+    }
+  }
+  if (name === 'postgresql.conf' && required.size) rejectDatabase(violations, file, 1);
 }
 
 function checkComposeFile(
@@ -700,7 +756,7 @@ function checkComposeFile(
           line: getNodeLine(imageNode ?? servicePair.key),
           message: `Postgres/DB service "${serviceName}" must declare an allowlisted digest-pinned image.`,
           remediation:
-            'Use only an allowlisted PostgreSQL image pinned by immutable digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>` or `ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:<64-hex-digest>`.',
+            'Use only an allowlisted PostgreSQL image pinned by immutable digest: `ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:<64-hex-digest>`.',
         });
       } else {
         const imageVal = imageNode.value.trim();
@@ -714,7 +770,7 @@ function checkComposeFile(
               line: getNodeLine(imageNode),
               message: `Postgres/DB service "${serviceName}" uses unallowlisted image repository "${imageVal}".`,
               remediation:
-                'Use only an allowlisted PostgreSQL image repository pinned by immutable digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>` or `ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:<64-hex-digest>`.',
+                'Use only an allowlisted PostgreSQL image repository pinned by immutable digest: `ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:<64-hex-digest>`.',
             });
           } else {
             violations.push({
@@ -723,75 +779,29 @@ function checkComposeFile(
               line: getNodeLine(imageNode),
               message: `Service "${serviceName}" uses unpinned image "${imageVal}" instead of an immutable @sha256: digest.`,
               remediation:
-                'Pin PostgreSQL to an immutable image digest: `pgvector/pgvector:pg16@sha256:<64-hex-digest>` or `ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:<64-hex-digest>`.',
+                'Pin PostgreSQL to an immutable image digest: `ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:<64-hex-digest>`.',
             });
           }
         }
       }
     }
 
-    // Check ports prefix: docker-compose.test.yml strictly 127.0.0.1:;
-    // deploy/compose.prod.yml allows 127.0.0.1: or ${ARCHON_PG_BIND_IP:?...}: (never wildcard/bare)
-    const isProdCompose = relFile === 'deploy/compose.prod.yml';
-    const portsNode = serviceVal.get('ports', true);
-    if (portsNode !== undefined && !YAML.isSeq(portsNode)) {
-      violations.push({
-        ruleId: 'A-05',
-        file: relFile,
-        line: getNodeLine(portsNode),
-        message: `Compose service "${serviceName}" \`ports\` must be a literal YAML sequence.`,
-        remediation: isProdCompose
-          ? 'Declare `ports:` as an explicit YAML sequence of `${ARCHON_PG_BIND_IP:?}:<host>:<container>` or `127.0.0.1:<host>:<container>` entries.'
-          : 'Declare `ports:` as an explicit YAML sequence of `127.0.0.1:<host>:<container>` entries.',
-      });
-    } else if (YAML.isSeq(portsNode)) {
-      for (const portItem of portsNode.items) {
-        if (YAML.isScalar(portItem)) {
-          const portStr = String(portItem.value).trim();
-          const isAllowedPort =
-            portStr.startsWith('127.0.0.1:') ||
-            (isProdCompose && PROD_COMPOSE_BIND_IP_PORT_PREFIX_REGEX.test(portStr));
-          if (!isAllowedPort) {
-            violations.push({
-              ruleId: 'A-05',
-              file: relFile,
-              line: getNodeLine(portItem),
-              message: `Compose service "${serviceName}" publishes disallowed port "${portStr}".`,
-              remediation: isProdCompose
-                ? 'Prefix every `deploy/compose.prod.yml` `ports:` entry with `${ARCHON_PG_BIND_IP:?}:` or `127.0.0.1:` (never wildcard `0.0.0.0:`, default fallback `:-`, or unprefixed `5432:5432`).'
-                : 'Prefix every `docker-compose.test.yml` `ports:` entry strictly with `127.0.0.1:` (for example `127.0.0.1:0:5432`).',
-            });
-          }
-        } else if (YAML.isMap(portItem)) {
-          const hostIpNode = portItem.get('host_ip', true);
-          const hostIp =
-            YAML.isScalar(hostIpNode) && typeof hostIpNode.value === 'string'
-              ? hostIpNode.value.trim()
-              : '';
-          const isAllowedHostIp =
-            hostIp === '127.0.0.1' ||
-            (isProdCompose && PROD_COMPOSE_BIND_IP_HOST_REGEX.test(hostIp));
-          if (!isAllowedHostIp) {
-            violations.push({
-              ruleId: 'A-05',
-              file: relFile,
-              line: getNodeLine(portItem),
-              message: `Compose service "${serviceName}" publishes port mapping with disallowed or non-scalar host_ip.`,
-              remediation: isProdCompose
-                ? 'Set scalar `host_ip` to `"${ARCHON_PG_BIND_IP:?}"` or `"127.0.0.1"`, or use `${ARCHON_PG_BIND_IP:?}:5432:5432` / `127.0.0.1:5432:5432`.'
-                : 'Set scalar `host_ip: "127.0.0.1"` or use the short `127.0.0.1:<host>:<container>` form.',
-            });
-          }
-        } else {
-          violations.push({
-            ruleId: 'A-05',
-            file: relFile,
-            line: getNodeLine(portItem),
-            message: `Compose service "${serviceName}" has a non-scalar, non-mapping \`ports\` entry.`,
-            remediation:
-              'Declare every `ports:` item as an explicit string or mapping entry without aliases or nested sequences.',
-          });
-        }
+    const isDb = isPostgresService(serviceName, serviceVal);
+    const ports = serviceVal.get('ports', true);
+    if (isDb && relFile !== 'docker-compose.test.yml') {
+      rejectDatabase(violations, relFile, getNodeLine(servicePair.key));
+    }
+    if (ports !== undefined || isDb) {
+      const items = YAML.isSeq(ports) ? ports.items : [];
+      if (!YAML.isSeq(ports) || (isDb && items.length !== 1)) {
+        rejectDatabase(violations, relFile, getNodeLine(ports ?? servicePair.key));
+      }
+      for (const item of items) {
+        const valid = YAML.isScalar(item)
+          ? (isDb ? item.value === '127.0.0.1:0:5432' : /^127\.0\.0\.1:/.test(String(item.value)))
+          : YAML.isMap(item) && item.get('host_ip') === '127.0.0.1' &&
+            (!isDb || (String(item.get('published')) === '0' && String(item.get('target')) === '5432'));
+        if (!valid) rejectDatabase(violations, relFile, getNodeLine(item));
       }
     }
 
@@ -811,7 +821,7 @@ function checkComposeFile(
             line: getNodeLine(envPair.value ?? envPair.key),
             message: `Plaintext DB credential committed in compose environment variable "${key}".`,
             remediation:
-              'Never commit plaintext DB passwords; inject credentials at runtime via `SecretKeyProvider` (`LoadCredential`) or required `${ENV_VAR:?...}` interpolation.',
+              'Remove plaintext DB passwords. Only the test fixture may interpolate its ephemeral secret.',
           });
         }
       }
@@ -837,7 +847,7 @@ function checkComposeFile(
             line: getNodeLine(item),
             message: `Plaintext DB credential committed in compose environment entry "${key}".`,
             remediation:
-              'Never commit plaintext DB passwords; inject credentials at runtime via `SecretKeyProvider` (`LoadCredential`) or required `${ENV_VAR:?...}` interpolation.',
+              'Remove plaintext DB passwords. Only the test fixture may interpolate its ephemeral secret.',
           });
         }
       }
@@ -914,7 +924,7 @@ function checkDockerfile(
           line: i + 1,
           message: `Plaintext DB password committed in Dockerfile via "${key}".`,
           remediation:
-            'Never hardcode database passwords in Dockerfiles; supply credentials at runtime via `SecretKeyProvider` (`LoadCredential`).',
+            'Remove DB passwords from Dockerfiles. Production uses only native socket peer authentication.',
         });
       }
     }
@@ -1107,17 +1117,30 @@ function checkSystemdUnit(
     }
   }
 
-  // 2. Both profiles: forbid effective archon_admin references in runtime archon-lite.service
+  const backup = baseName === 'archon-lite-backup.service';
+  const forbiddenCredential = /(?:\bPG(?:PASSWORD|PASSFILE|SERVICE\w*|SSL\w*|USER|HOSTADDR|OPTIONS|PORT)|\bDATABASE_URL|(?:db|postgres|archon)_\w*password|db_archon|archon_db)/i;
+  if (backup) {
+    const user = getEffectiveSystemdScalar(directives, 'Service', 'User');
+    const type = getEffectiveSystemdScalar(directives, 'Service', 'Type');
+    const unsafe = effectiveDirectives.find(d =>
+      /docker|archon[_-]migrator/i.test(d.value) || forbiddenCredential.test(d.value));
+    if (relFile !== 'deploy/systemd/maintenance/archon-lite-backup.service' ||
+        user?.value !== 'archon-admin' || type?.value !== 'oneshot' || unsafe) {
+      violations.push({
+        ruleId: 'A-12', file: relFile, line: unsafe?.line ?? user?.line ?? 1,
+        message: 'Invalid backup service placement, identity, credentials or Docker dependency.',
+        remediation: 'Use the shared maintenance system oneshot with User=archon-admin, no Docker dependency or DB credentials.',
+      });
+    }
+    return;
+  }
   if (isRuntimeService) {
     for (const d of effectiveDirectives) {
-      if (/\barchon_admin\b/.test(d.value)) {
+      if (/archon[_-](admin|migrator)/i.test(d.value) || forbiddenCredential.test(d.value)) {
         violations.push({
-          ruleId: 'A-12',
-          file: relFile,
-          line: d.line,
-          message: `Runtime service "${baseName}" must not load or reference maintenance-only credential "archon_admin" ([${d.section}] ${d.key}=${d.value}).`,
-          remediation:
-            'Remove `archon_admin` from runtime `archon-lite.service`; load `archon_admin` ONLY in offline maintenance CLI invocations and `archon-lite-backup.service`.',
+          ruleId: 'A-12', file: relFile, line: d.line,
+          message: `Forbidden maintenance identity or database setting in ${d.key}.`,
+          remediation: 'Keep maintenance identities and credentials out of daemon units; use only the archon-lite peer.',
         });
       }
     }
@@ -1333,29 +1356,29 @@ function checkSystemdUnit(
 
 function getEdgeViolationRemediation(sourceDir: string, targetDir: string): string {
   if (sourceDir === 'web' && targetDir === 'auth') {
-    return 'Remove skip-layer import `http-web-api -> auth-principal`; inject `AuthWebPort` from `src/shared/index.ts` via `daemon-app` per the 28-edge matrix.';
+    return 'Remove skip-layer import `http-web-api -> auth-principal`; inject `AuthWebPort` from `src/shared/index.ts` via `daemon-app` per the 34-edge matrix.';
   }
   if (sourceDir === 'web' && targetDir === 'storage') {
-    return 'Remove skip-layer import `http-web-api -> storage-core`; access domain operations via L3 services and `shared-kernel` ports per the 28-edge matrix.';
+    return 'Remove skip-layer import `http-web-api -> storage-core`; access domain operations via L3 services and `shared-kernel` ports per the 34-edge matrix.';
   }
   if (targetDir === 'storage' && sourceDir in L3_STORE_PORTS) {
     const portName = L3_STORE_PORTS[sourceDir]!;
-    return `Remove L3->L1 skip-layer import; inject \`${portName}\` from \`src/shared/index.ts\` via \`daemon-app\` per the 28-edge matrix.`;
+    return `Remove L3->L1 skip-layer import; inject \`${portName}\` from \`src/shared/index.ts\` via \`daemon-app\` per the 34-edge matrix.`;
   }
-  if (sourceDir === 'toolbox') {
-    return 'toolbox-mcp may import ONLY `shared-kernel` (`src/shared/index.ts`); never import `search-memory`, `storage-core`, or `pg`.';
+  if (targetDir === 'storage' && sourceDir === 'orchestrator') {
+    return 'Use the Session barrel, never storage or SessionStorePort directly, per the 34-edge matrix.';
   }
   const sourceLayer = COMPONENT_LAYERS[sourceDir];
   const targetLayer = COMPONENT_LAYERS[targetDir];
   if (sourceLayer !== undefined && targetLayer !== undefined) {
     if (sourceLayer === targetLayer) {
-      return `Remove reversed same-layer import \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir]}\`; dependencies must follow the 5-layer downward-or-same-layer-acyclic 28-edge matrix.`;
+      return `Remove reversed same-layer import \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir]}\`; dependencies must follow the 5-layer downward-or-same-layer-acyclic 34-edge matrix.`;
     }
     if (sourceLayer < targetLayer) {
-      return `Remove upward/circular import \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir]}\`; dependencies must remain acyclic and follow the 5-layer 28-edge matrix.`;
+      return `Remove upward/circular import \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir]}\`; dependencies must remain acyclic and follow the 5-layer 34-edge matrix.`;
     }
   }
-  return `Remove disallowed import from \`${sourceDir}\` to \`${targetDir}\`; follow the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix.`;
+  return `Remove disallowed import from \`${sourceDir}\` to \`${targetDir}\`; follow the 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix.`;
 }
 
 interface StorageModuleTaintInfo {
@@ -2341,6 +2364,108 @@ function checkSandboxFile(
   visit(sourceFile);
 }
 
+function rejectTool(violations: ArchViolation[], file: string, line: number): void {
+  violations.push({
+    ruleId: 'A-09', file, line,
+    message: 'Unverified SDK tool, schema, allowlist or database access path.',
+    remediation: 'Register the six typed direct handlers with closed schemas and an exact literal allowlist. Keep SQL private to storage-core; remove MCP and host shell tools.',
+  });
+}
+
+const filterFields = { actor: 'string', repo: 'string', status: 'string', since: 'string', until: 'string' };
+const toolFields = new Map<string, Record<string, string>>([
+  ['list_sessions', { ...filterFields, limit: 'integer', cursor: 'string' }],
+  ['get_session_events', { sessionId: 'string', afterSeq: 'integer', limit: 'integer' }],
+  ['hybrid_search', { query: 'string', corpus: 'string', filters: 'object' }],
+  ['save_memory', { title: 'string', content: 'string' }],
+  ['update_memory', { memoryId: 'string', title: 'string', content: 'string', reason: 'string' }],
+  ['archive_memory', { memoryId: 'string', reason: 'string' }],
+  ['publish_changes', {}],
+]);
+
+/** A spread, computed key or duplicate can override any earlier check. */
+function literalObject(node?: ts.Expression): node is ts.ObjectLiteralExpression {
+  if (!node || !ts.isObjectLiteralExpression(node)) return false;
+  const keys = new Set<string>();
+  for (const prop of node.properties) {
+    if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) return false;
+    const key = getPropertyNameText(prop.name);
+    if (!key || key === '__proto__' || keys.has(key)) return false;
+    keys.add(key);
+  }
+  return true;
+}
+
+function field(obj: ts.ObjectLiteralExpression, name: string): ts.Expression | undefined {
+  const prop = findObjectProperty(obj, name);
+  return prop && ts.isPropertyAssignment(prop) ? prop.initializer : undefined;
+}
+
+function closedSchema(node: ts.Expression | undefined, fields: Record<string, string>): boolean {
+  if (!literalObject(node)) return false;
+  const type = field(node, 'type');
+  const props = field(node, 'properties');
+  if (!type || !ts.isStringLiteral(type) || type.text !== 'object' || !literalObject(props) ||
+      field(node, 'additionalProperties')?.kind !== ts.SyntaxKind.FalseKeyword) return false;
+  if (node.properties.some(p => !p.name ||
+      !['type', 'properties', 'additionalProperties', 'required', 'description'].includes(p.name.getText().replace(/['"]/g, '')))) {
+    return false;
+  }
+  return props.properties.every(prop => {
+    if (!ts.isPropertyAssignment(prop) || !literalObject(prop.initializer)) return false;
+    const key = getPropertyNameText(prop.name);
+    if (!key || !Object.hasOwn(fields, key)) return false;
+    if (fields[key] === 'object') return closedSchema(prop.initializer, filterFields);
+    const kind = field(prop.initializer, 'type');
+    return kind && ts.isStringLiteral(kind) && kind.text === fields[key];
+  });
+}
+
+function registeredTool(node: ts.Expression): string | undefined {
+  if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression) ||
+      node.expression.text !== 'defineTool' || node.arguments.length !== 2) return undefined;
+  const [name, config] = node.arguments;
+  if (!name || !ts.isStringLiteral(name) || !literalObject(config)) return undefined;
+  const fields = toolFields.get(name.text);
+  const handler = field(config, 'handler');
+  if (!fields || !closedSchema(field(config, 'parameters'), fields) || !handler ||
+      !(ts.isArrowFunction(handler) || ts.isFunctionExpression(handler) ||
+        ts.isPropertyAccessExpression(handler) || (ts.isIdentifier(handler) && handler.text !== 'undefined'))) {
+    return undefined;
+  }
+  return name.text;
+}
+
+function checkToolCatalog(
+  options: ts.ObjectLiteralExpression, file: string, source: ts.SourceFile, violations: ArchViolation[],
+): void {
+  const reject = (at: ts.Node) => rejectTool(violations, file, getLineNumber(source, at));
+  if (!literalObject(options)) return reject(options);
+  const tools = field(options, 'tools');
+  // Support the nested tools.availableTools policy shape and pinned SDK's flat
+  // availableTools + tools array. An explicitly empty reviewer catalog is valid.
+  const nested = literalObject(tools);
+  const allow = field(nested ? tools : options, 'availableTools');
+  const registry = nested ? field(tools, 'tools') : tools;
+  if (!allow || !ts.isArrayLiteralExpression(allow) ||
+      (nested && findObjectProperty(options, 'availableTools'))) return reject(options);
+  if (!registry && !allow.elements.length && (!nested || tools.properties.length === 1)) return;
+  if (!registry || !ts.isArrayLiteralExpression(registry)) return reject(options);
+  const registered = new Set<string>();
+  for (const tool of registry.elements) {
+    const name = registeredTool(tool);
+    if (!name || registered.has(name)) return reject(tool);
+    registered.add(name);
+  }
+  for (const name of toolFields.keys()) {
+    if (name !== 'publish_changes' && !registered.has(name)) return reject(registry);
+  }
+  for (const entry of allow.elements) {
+    if (!ts.isStringLiteral(entry) || !registered.delete(entry.text)) return reject(entry);
+  }
+  if (registered.size) reject(allow);
+}
+
 function checkSdkClientFile(
   sourceFile: ts.SourceFile,
   relFile: string,
@@ -2364,9 +2489,10 @@ function checkSdkClientFile(
       return;
     }
 
+    checkToolCatalog(optionsNode, relFile, sourceFile, violations);
     // Check tools.availableTools
     const toolsProp = findObjectProperty(optionsNode, 'tools');
-    let hasAvailableTools = false;
+    let hasAvailableTools = Boolean(findObjectProperty(optionsNode, 'availableTools'));
     if (
       toolsProp &&
       ts.isPropertyAssignment(toolsProp) &&
@@ -2538,46 +2664,6 @@ function checkSdkClientFile(
   }
 
   visit(sourceFile);
-}
-
-function checkToolboxToolsYamlFile(
-  rootDir: string,
-  relFile: string,
-  violations: ArchViolation[],
-): void {
-  const fullPath = path.join(rootDir, relFile);
-  let st: fs.Stats;
-  try {
-    st = fs.lstatSync(fullPath);
-  } catch {
-    return;
-  }
-  if (st.isSymbolicLink()) {
-    violations.push({
-      ruleId: 'A-09',
-      file: relFile,
-      line: 1,
-      message: `Symlinked "${relFile}" is forbidden.`,
-      remediation:
-        'Replace symlinked deploy/toolbox/tools.yaml with a regular, admin-owned, non-group/world-writable file.',
-    });
-    return;
-  }
-  const rawBytes = fs.readFileSync(fullPath);
-  const result = validateToolboxToolsYaml(rawBytes, {
-    mode: 'full',
-    filePath: fullPath,
-    rootDir,
-  });
-  for (const v of result.violations) {
-    violations.push({
-      ruleId: v.ruleId,
-      file: relFile,
-      line: v.line,
-      message: v.message,
-      remediation: v.remediation,
-    });
-  }
 }
 
 function checkWebFile(
@@ -3037,7 +3123,7 @@ function checkSrcTypeScriptFile(
   }
 
   // Check top-level component directory validity (A-01 / A-03)
-  if (!(sourceDir in COMPONENT_NAMES)) {
+  if (!Object.hasOwn(COMPONENT_NAMES, sourceDir)) {
     if (LEGACY_ARCHON_DOMAINS.has(sourceDir.toLowerCase())) {
       violations.push({
         ruleId: 'A-03',
@@ -3052,9 +3138,9 @@ function checkSrcTypeScriptFile(
         ruleId: 'A-01',
         file: relFile,
         line: 1,
-        message: `Unknown component directory "src/${sourceDir}/" outside the 10-component architecture.`,
+        message: `Unknown component directory "src/${sourceDir}/" outside the 11-component architecture.`,
         remediation:
-          'Place code only inside the 10 designated component directories defined in `docs/design-docs/design.md`.',
+          'Place code only inside the 11 designated component directories defined in `docs/design-docs/design.md`.',
       });
     }
     return;
@@ -3085,7 +3171,7 @@ function checkSrcTypeScriptFile(
       continue;
     }
 
-    // A-05 (+ A-09 for toolbox): pg package isolation
+    // A-05 (+ A-09 for SDK tools): pg package isolation
     if (isPgPackage(spec) && sourceDir !== 'storage') {
       violations.push({
         ruleId: 'A-05',
@@ -3095,18 +3181,21 @@ function checkSrcTypeScriptFile(
         remediation:
           'Keep all `pg` imports and pools strictly private inside `storage-core` (`src/storage/`) behind typed domain repository ports.',
       });
-      if (sourceDir === 'toolbox') {
-        violations.push({
-          ruleId: 'A-09',
-          file: relFile,
-          line: imp.line,
-          message: `toolbox-mcp must not import \`${spec}\` directly.`,
-          remediation:
-            'Import only `src/shared/index.ts` in `src/toolbox/`; delegate SQL execution to the daemon-owned `--stdio` `googleapis/genai-toolbox` child processes.',
-        });
+      if (sourceDir === 'orchestrator') {
+        rejectTool(violations, relFile, imp.line);
       }
       continue;
     }
+
+    if ((sourceDir === 'session' && isCopilotSdkPackage(spec)) ||
+        (sourceDir === 'orchestrator' && /\bSessionStorePort\b/.test(imp.node.getText(sourceFile)))) {
+      violations.push({
+        ruleId: 'A-01', file: relFile, line: imp.line,
+        message: 'Session projection boundary violation.',
+        remediation: 'Keep the SDK in orchestrator; use the Session barrel, not its store, per the 34-edge matrix.',
+      });
+    }
+    if (/mcp|genai-toolbox/i.test(spec)) rejectTool(violations, relFile, imp.line);
 
     // A-07: @github/copilot-sdk isolation under src/
     if (isCopilotSdkPackage(spec) && relFile !== 'src/orchestrator/sdk-client.ts') {
@@ -3151,28 +3240,15 @@ function checkSrcTypeScriptFile(
           }
 
           const allowed = ALLOWED_EDGES[sourceDir];
-          if (targetDir in COMPONENT_NAMES && allowed && !allowed.has(targetDir)) {
+          if (!allowed?.has(targetDir)) {
             violations.push({
               ruleId: 'A-01',
               file: relFile,
               line: imp.line,
-              message: `Forbidden component dependency \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir]}\` via "${spec}".`,
+              message: `Forbidden component dependency \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir] ?? targetDir}\` via "${spec}".`,
               remediation: getEdgeViolationRemediation(sourceDir, targetDir),
             });
 
-            if (
-              sourceDir === 'toolbox' &&
-              (targetDir === 'search' || targetDir === 'storage')
-            ) {
-              violations.push({
-                ruleId: 'A-09',
-                file: relFile,
-                line: imp.line,
-                message: `toolbox-mcp must not import \`${COMPONENT_NAMES[targetDir]}\` directly.`,
-                remediation:
-                  'Import only `shared-kernel` (`src/shared/index.ts`) in `src/toolbox/` per the 28-edge matrix.',
-              });
-            }
           }
         }
       }
@@ -3186,6 +3262,15 @@ function checkSrcTypeScriptFile(
 
   // Walk AST for A-03 routes/DDL and A-05 hardcoded DSN / unpinned PG16
   function walkGeneral(node: ts.Node): void {
+    if (sourceDir !== 'storage' && (
+      (ts.isIdentifier(node) && /^(?:mcpServers?|querySql|executeSql|rawSql|runSql|executeQuery|queryRaw|executeRaw|query_readonly_views|search_sessions_lexical|search_memory_lexical)$/i.test(node.text)) ||
+      (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'query') ||
+      (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'defineTool' &&
+        !(relFile === 'src/orchestrator/sdk-client.ts' && ts.isArrayLiteralExpression(node.parent))) ||
+      (ts.isStringLiteralLike(node) && /postgres[-_]?mcp|mcp[-_]?(?:server[-_]?)?postgres|genai-toolbox|^mcpServers$|^search_(sessions|memory)_lexical$/i.test(node.text))
+    )) rejectTool(violations, relFile, getLineNumber(sourceFile, node));
+
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       const val = node.text;
 
@@ -3218,16 +3303,8 @@ function checkSrcTypeScriptFile(
         });
       }
 
-      // A-05: hardcoded Postgres DSN password
-      if (/postgres(?:ql)?:\/\/[^:@\s/$]+:[^@\s/$]+@/i.test(val)) {
-        violations.push({
-          ruleId: 'A-05',
-          file: relFile,
-          line: getLineNumber(sourceFile, node),
-          message: 'Hardcoded PostgreSQL password inside connection URI string.',
-          remediation:
-            'Load database credentials exclusively via `SecretKeyProvider` (`LoadCredential` / `0600` keyfile).',
-        });
+      if (/postgres(?:ql)?:\/\//i.test(val) && !isInsideForbiddenConstantOrError(node)) {
+        rejectDatabase(violations, relFile, getLineNumber(sourceFile, node));
       }
 
       // A-05: unallowlisted or unpinned pgvector image reference in src/
@@ -3239,7 +3316,6 @@ function checkSrcTypeScriptFile(
           PGVECTOR_IMAGE_REF_REGEX.test(val));
       if (
         looksLikePgvectorImage &&
-        !PG16_DIGEST_REGEX.test(trimmedVal) &&
         !isInsideForbiddenConstantOrError(node)
       ) {
         const repoMatch = /^([^:@]+)(?:[:@]|$)/.exec(trimmedVal);
@@ -3250,10 +3326,10 @@ function checkSrcTypeScriptFile(
           file: relFile,
           line: getLineNumber(sourceFile, node),
           message: isAllowedRepo
-            ? `Unpinned pgvector image reference "${val}" in source code.`
+            ? 'PostgreSQL containers are not permitted in runtime code.'
             : `Unallowlisted or unpinned pgvector image reference "${val}" in source code.`,
           remediation:
-            'Use only an allowlisted PostgreSQL image pinned by immutable `@sha256:<64-hex>` digest (`pgvector/pgvector:pg16@sha256:...` or `ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:...`).',
+            'Use native PostgreSQL; only docker-compose.test.yml may use an allowlisted PostgreSQL image pinned by immutable `@sha256:<64-hex>` digest (`ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:...`).',
         });
       }
     }
@@ -3283,6 +3359,11 @@ export function lintRepository(rootDir: string): ArchViolation[] {
   const files = walkFiles(rootDir);
 
   checkPackageJson(rootDir, violations);
+  if (files.includes('docker-compose.test.yml') || files.some(file => file.startsWith('deploy/postgres/'))) {
+    for (const file of ['deploy/postgres/pg_hba.conf', 'deploy/postgres/pg_ident.conf']) {
+      if (!files.includes(file)) rejectDatabase(violations, file, 1);
+    }
+  }
 
   for (const relFile of files) {
     const fullPath = path.join(rootDir, relFile);
@@ -3378,12 +3459,17 @@ export function lintRepository(rootDir: string): ArchViolation[] {
       continue;
     }
 
-    // Compose files, toolbox tools.yaml & Kubernetes manifest checks
-    if (relFile.endsWith('.yml') || relFile.endsWith('.yaml')) {
-      if (relFile === 'deploy/toolbox/tools.yaml' || relFile === 'deploy/toolbox/tools.yml') {
-        checkToolboxToolsYamlFile(rootDir, relFile, violations);
-        continue;
+    if (relFile.startsWith('deploy/') && !/\.md$/i.test(relFile)) {
+      const text = fs.readFileSync(fullPath, 'utf8');
+      const mcp = /mcpServers|postgres[-_]?mcp|mcp[-_]?(?:server[-_]?)?postgres|genai-toolbox/i.exec(text);
+      if (mcp || /\/(?:toolbox|mcp)[/.]/i.test(relFile)) {
+        rejectTool(violations, relFile, mcp ? findLineInText(text, mcp[0]) : 1);
       }
+      checkPeerPolicy(relFile, text, violations);
+    }
+
+    // Compose and Kubernetes manifest checks
+    if (relFile.endsWith('.yml') || relFile.endsWith('.yaml')) {
       const baseName = path.basename(relFile);
       if (
         /^docker-compose.*\.ya?ml$/i.test(baseName) ||

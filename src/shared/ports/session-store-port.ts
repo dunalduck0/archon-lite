@@ -6,6 +6,7 @@ import type {
   ReviewerAttestation,
   SessionId,
 } from '../schemas.js';
+import type { AuthenticatedBrowserSession } from './auth-web-port.js';
 
 export interface SessionRecord {
   readonly sessionId: SessionId;
@@ -22,7 +23,7 @@ export interface SessionRecord {
 /**
  * Explicit repository authorization scope for session event and search queries.
  * - `all_human_shared`: explicitly allowed ONLY for authenticated allowlisted human readers.
- * - `repo_filtered`: required for agent/MCP callers and multi-repo retrieval/handoff; an empty
+ * - `repo_filtered`: required for agent callers and multi-repo retrieval/handoff; an empty
  *   `allowedRepoIds` array fails closed and returns zero rows.
  */
 export type RepoAccessScope =
@@ -67,6 +68,34 @@ export interface RecoveryModeState {
   readonly reason?: string;
   readonly updatedAt: string;
 }
+
+export type RecoveryExitReauthorization = Pick<AuthenticatedBrowserSession, 'browserSessionId' | 'authEpoch'>;
+
+export interface RetrievalFilters {
+  readonly actor?: string;
+  readonly repo?: string;
+  readonly status?: string;
+  readonly since?: string;
+  readonly until?: string;
+}
+
+export interface AgentReadScope {
+  readonly actorUserId: GithubUserId;
+  readonly allowedRepoIds: readonly GithubRepoId[];
+  readonly limit: number;
+}
+
+export interface AgentSessionSummary {
+  readonly sessionId: SessionId;
+  readonly githubRepoId: GithubRepoId;
+  readonly redactedTitle: string;
+  readonly status: string;
+  readonly updatedAt: string;
+}
+
+export type AgentSessionEvent = Pick<SessionEventRecord,
+  'sessionId' | 'seq' | 'eventType' | 'actorUserId' | 'redactedText' | 'sourceRepoIds' | 'createdAt'
+>;
 
 export type PublishOperationStatus =
   | 'review_queued'
@@ -124,6 +153,16 @@ export interface SessionStorePort {
     readonly offset?: number;
     readonly githubRepoId?: GithubRepoId;
   }): Promise<readonly SessionRecord[]>;
+  /** Agent projections: snapshot-local source scope and clean turns only.
+   * Empty scope yields no rows. Bound values before materializing, max 100 rows / 64 KiB. */
+  listAgentSessions(input: AgentReadScope & RetrievalFilters & {
+    readonly cursor?: string;
+  }): Promise<{ readonly sessions: readonly AgentSessionSummary[]; readonly nextCursor?: string }>;
+  getAgentSessionEvents(input: AgentReadScope & {
+    readonly sessionId: SessionId;
+    readonly afterSeq: number;
+  }): Promise<readonly AgentSessionEvent[]>;
+  /** Inventory for live checks only, never an authorization decision or SDK projection. */
   listInstanceRepoIds(): Promise<readonly GithubRepoId[]>;
   appendSessionEvent(input: AppendSessionEventInput): Promise<SessionEventRecord>;
   readSessionEvents(
@@ -137,6 +176,8 @@ export interface SessionStorePort {
     holderUserId: GithubUserId,
   ): Promise<GenerationLease>;
   checkGenerationLease(sessionId: SessionId, expectedGeneration: number): Promise<boolean>;
+  taintTurn(lease: GenerationLease): Promise<void>;
+  finalizeCleanTurn(lease: GenerationLease): Promise<void>;
   bumpGenerationLease(
     sessionId: SessionId,
     actorUserId: GithubUserId,
@@ -145,7 +186,11 @@ export interface SessionStorePort {
   saveReviewInputManifest(manifest: ReviewInputManifest): Promise<void>;
   saveReviewerAttestation(attestation: ReviewerAttestation): Promise<void>;
   getRecoveryModeState(): Promise<RecoveryModeState>;
-  exitRecoveryMode(actorUserId: GithubUserId, reconciliationNote: string): Promise<RecoveryModeState>;
+  exitRecoveryMode(
+    actorUserId: GithubUserId,
+    reconciliationNote: string,
+    reauthorization: RecoveryExitReauthorization,
+  ): Promise<RecoveryModeState>;
   journalPublishOperation(
     op: Omit<PublishOperationRecord, 'createdAt' | 'updatedAt'>,
   ): Promise<PublishOperationRecord>;
