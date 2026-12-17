@@ -1,0 +1,104 @@
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { bootstrapRolesAndSchema, runMigrations } from '../../../src/storage/index.js';
+import { actor, cluster, generation, repo, seedSession } from './fixture.js';
+
+let db: Awaited<ReturnType<typeof cluster>>;
+beforeAll(async () => {
+  db = await cluster();
+});
+afterAll(async () => { await db?.dispose(); });
+
+it('rejects migration checksum and privilege drift', async () => {
+  const admin = await db.connect();
+  await runMigrations(db.config);
+  const checksum = (await admin.query('SELECT checksum FROM schema_migrations')).rows[0].checksum;
+  await admin.query(`UPDATE schema_migrations SET checksum=repeat('0',64)`);
+  await expect(runMigrations(db.config)).rejects.toThrow(/checksum/i);
+  await admin.query('UPDATE schema_migrations SET checksum=$1', [checksum]);
+  await admin.query('GRANT SELECT ON user_credentials TO PUBLIC');
+  await expect(runMigrations(db.config)).rejects.toThrow(/privilege/i);
+  await admin.query('REVOKE SELECT ON user_credentials FROM PUBLIC');
+  await admin.query('ALTER ROLE archon_search_mcp_ro SET work_mem TO DEFAULT');
+  await expect(runMigrations(db.config)).rejects.toThrow(/privilege/i);
+  await admin.query("ALTER ROLE archon_search_mcp_ro SET work_mem='4MB'");
+});
+
+it('rejects auxiliary TEMP drift', async () => {
+  const admin = await db.connect();
+  await admin.query('GRANT TEMP ON DATABASE template1 TO archon_app');
+  try {
+    await expect(runMigrations(db.config)).rejects.toThrow(/privilege/i);
+  } finally {
+    await admin.query('REVOKE TEMP ON DATABASE template1 FROM archon_app');
+  }
+});
+
+it('C-02: repeated offline bootstrap preserves the ledger, schema and application data', async () => {
+  const admin = await db.connect();
+  const id = await seedSession(admin);
+  const ledger = 'SELECT version, checksum FROM schema_migrations ORDER BY version';
+  const before = await admin.query(ledger);
+  expect(before.rows).toEqual([{ version: 1, checksum: expect.stringMatching(/^[a-f0-9]{64}$/) }]);
+  await bootstrapRolesAndSchema(db.config);
+  await runMigrations(db.runtimeConfig);
+  await runMigrations(db.runtimeConfig);
+  expect((await admin.query(ledger)).rows).toEqual(before.rows);
+  expect((await admin.query('SELECT FROM sessions WHERE session_id=$1', [id])).rowCount).toBe(1);
+  const tables = await admin.query(`SELECT tablename FROM pg_tables WHERE schemaname='public'`);
+  expect(tables.rows.map(row => row.tablename)).toEqual(expect.arrayContaining([
+    'sessions', 'session_events', 'searchable_messages', 'memories', 'memory_revisions',
+    'user_credentials', 'oauth_states', 'browser_sessions', 'broker_operations', 'audit_log',
+    'system_state', 'instance_leases', 'pr_watches', 'pr_observations', 'pending_session_deliveries',
+    'wake_timers', 'github_http_cache', 'review_runs',
+  ]));
+  await admin.query(`SELECT recovery_mode,restore_epoch,auth_epoch,instance_epoch FROM system_state`);
+  await admin.query(`SELECT host_id,restore_epoch FROM instance_leases`);
+  await admin.query(`SELECT embedding_quarantined,reauth_required FROM user_credentials`);
+  await admin.query(`SELECT auth_epoch,revoked_at,expires_at FROM browser_sessions`);
+});
+
+it('C-02: rejects schema drift even with an unchanged migration checksum', async () => {
+  const admin = await db.connect();
+  await admin.query('ALTER VIEW v_sessions SET (security_barrier=false)');
+  try {
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+  } finally {
+    await admin.query('ALTER VIEW v_sessions SET (security_barrier=true)');
+  }
+  await runMigrations(db.runtimeConfig);
+});
+
+it('C-02: both corpora enforce vector(1024), attribution, versioned profiles and valid embedding states', async () => {
+  const app = await db.connect('archon_app');
+  const id = await seedSession(app);
+  await app.query(`INSERT INTO session_events(session_id,seq,event_type,actor_user_id,redacted_text,
+    source_repo_ids,payload_jsonb,candidate_derived,generation) VALUES($1,1,'message',$2,'sample',$3,'{}',false,$4)`,
+  [id, actor, [repo], generation]);
+  await app.query(`INSERT INTO searchable_messages(session_id,seq,content,source_repo_ids,content_hash,embedding_state)
+    VALUES($1,1,'sample',$2,repeat('a',64),'skipped_unattributed')`, [id, [repo]]);
+  await app.query(`INSERT INTO memories(session_id,github_repo_id,title,content,created_by_user_id,
+    modified_by_user_id,write_source) VALUES($1,$2,'sample','body',$3,$3,'human_ui')`, [id, repo, actor]);
+  expect((await app.query("SELECT FROM pg_extension WHERE extname='vector'")).rowCount).toBe(1);
+  for (const table of ['memories', 'searchable_messages']) {
+    const fields = await app.query(`SELECT attname,format_type(atttypid,atttypmod) AS type,attnotnull
+      FROM pg_attribute WHERE attrelid=$1::regclass AND NOT attisdropped`, [table]);
+    expect(fields.rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ attname: 'embedding', type: 'vector(1024)' }),
+      { attname: 'embedding_actor_user_id', type: 'bigint', attnotnull: false },
+      expect.objectContaining({ attname: 'content_hash', attnotnull: true }),
+    ]));
+    const initial = await app.query(`SELECT embedding,embedding_actor_user_id,embedding_state
+      FROM ${table} WHERE session_id=$1`, [id]);
+    expect(initial.rows).toEqual([{ embedding: null, embedding_actor_user_id: null, embedding_state: 'skipped_unattributed' }]);
+    const update = `UPDATE ${table} SET embedding_actor_user_id=$2,embedding_state=$3,
+      embedding_profile=$4,embedding=$5 WHERE session_id=$1 RETURNING embedding_profile,vector_dims(embedding) AS dims`;
+    for (const state of ['pending', 'failed']) {
+      expect((await app.query(update, [id, actor, state, 'fixture:v1', null])).rowCount).toBe(1);
+    }
+    await expect(app.query(update, [id, actor, 'invalid', 'fixture:v1', null])).rejects.toMatchObject({ code: '23514' });
+    await expect(app.query(update, [id, actor, 'embedded', 'fixture:v1', '[1,2]'])).rejects.toMatchObject({ code: '22000' });
+    const vector = JSON.stringify(Array(1024).fill(1));
+    expect((await app.query(update, [id, actor, 'embedded', 'fixture:v2', vector])).rows)
+      .toEqual([{ embedding_profile: 'fixture:v2', dims: 1024 }]);
+  }
+});
