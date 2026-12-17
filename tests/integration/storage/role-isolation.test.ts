@@ -26,6 +26,7 @@ it('A-05: all four SCRAM roles lack admin access and privileged role dumps', asy
   expect((await admin.query(`SELECT count(*)::int AS n FROM pg_authid
     WHERE rolname=ANY($1) AND rolpassword LIKE 'SCRAM-SHA-256$%'`, [roles])).rows[0].n).toBe(4);
   for (const role of roles) {
+    await expect(db.connect(role, '')).rejects.toThrow();
     await expect(db.connect(role, randomBytes(16).toString('hex'))).rejects.toMatchObject({ code: '28P01' });
     const c = await db.connect(role);
     for (const owner of ['archon_admin', 'archon_owner', 'archon_memory_owner']) {
@@ -55,6 +56,16 @@ it('A-05: all four SCRAM roles lack admin access and privileged role dumps', asy
     { input: `*:*:*:${role}:${db.runtime[role].password}\n`, encoding: 'utf8' });
     expect(dump.status).not.toBe(0);
     expect(/permission denied.*pg_authid/i.test(dump.stderr)).toBe(true);
+  }
+  const hba = '/var/lib/postgresql/data/data/pg_hba.conf';
+  const originalHba = docker(['exec', db.name, 'cat', hba]);
+  try {
+    docker(['exec', '-i', db.name, 'sh', '-ec', `cat >"${hba}"`], `${originalHba}\nlocal all all trust\n`);
+    await admin.query('SELECT pg_reload_conf()');
+    await expect(bootstrapRolesAndSchema(db.config)).rejects.toThrow(/SQLSTATE P0001/);
+  } finally {
+    docker(['exec', '-i', db.name, 'sh', '-ec', `cat >"${hba}"`], `${originalHba}\n`);
+    await admin.query('SELECT pg_reload_conf()');
   }
 });
 
@@ -128,6 +139,24 @@ it('A-05: six barrier views join safely and hide candidate rows before predicate
     .toEqual([expect.objectContaining({ redacted_text: 'visible' })]);
   expect((await read.query(sql.search_sessions_lexical, [[repo], 'hidden', null, null, null, null, null, 1])).rows).toEqual([]);
   expect((await read.query(sql.search_memory_lexical, [[repo], 'hidden', null, null, null, 1])).rows).toEqual([]);
+});
+
+it('A-05: candidate-writing turns quarantine earlier messages from safe views and allow app purge', async () => {
+  const read = await db.connect('archon_search_mcp_ro');
+  const app = await db.connect('archon_app');
+  const write = await db.connect('archon_memory_mcp');
+  const id = await seedSession(app);
+  await app.query(`INSERT INTO session_events(session_id,seq,event_type,actor_user_id,redacted_text,
+    source_repo_ids,payload_jsonb,candidate_derived,generation) VALUES($1,1,'message',$2,'pre-write',$3,'{}',false,$4)`,
+  [id, actor, [repo], generation]);
+  await app.query(`INSERT INTO searchable_messages(session_id,seq,content,source_repo_ids,content_hash,embedding_state)
+    VALUES($1,1,'pre-write',$2,repeat('b',64),'skipped_unattributed')`, [id, [repo]]);
+  expect((await read.query('SELECT FROM v_session_events WHERE session_id=$1', [id])).rowCount).toBe(1);
+  expect((await read.query('SELECT FROM v_searchable_messages WHERE session_id=$1', [id])).rowCount).toBe(1);
+  await write.query(sql.save_memory, [actor, repo, id, generation, epoch, 'quarantine', 'candidate body']);
+  expect((await read.query('SELECT FROM v_session_events WHERE session_id=$1', [id])).rowCount).toBe(0);
+  expect((await read.query('SELECT FROM v_searchable_messages WHERE session_id=$1', [id])).rowCount).toBe(0);
+  expect((await app.query('DELETE FROM searchable_messages WHERE session_id=$1', [id])).rowCount).toBe(1);
 });
 
 it('A-05: search is view-only even in a read-write transaction; role limits stop long statements', async () => {
@@ -293,6 +322,14 @@ it('A-05: TLS checks hostname even with a trusted CA, no maintenance passwords i
   await expect(runMigrations({ ...db.config, postgres: { ...postgres, sslRootCert: undefined } })).rejects.toBeInstanceOf(ConfigError);
   await expect(runMigrations({ ...db.runtimeConfig, postgres: { ...db.config.postgres, host: 'localhost' } }))
     .rejects.toBeInstanceOf(ConfigError);
+  await expect(runMigrations({
+    ...db.runtimeConfig,
+    postgres: { ...postgres, host: 'fd7a:115c:a1e0::1', sslRootCert: '/nonexistent/archon-ca.pem' },
+  })).rejects.toThrow(/Cannot read PostgreSQL root certificate/);
+  for (const wildcard of ['0.0.0.0', '::']) {
+    await expect(runMigrations({ ...db.runtimeConfig, postgres: { ...postgres, host: wildcard } }))
+      .rejects.toThrow(/Invalid PostgreSQL endpoint/);
+  }
   expectNoPasswords(docker(['inspect', db.name]));
   const logs = spawnSync('docker', ['logs', db.name], { encoding: 'utf8' });
   expect(logs.status).toBe(0);

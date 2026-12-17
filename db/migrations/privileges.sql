@@ -7,8 +7,11 @@ BEGIN
     RAISE EXCEPTION 'A dedicated application database is required';
   END IF;
   IF EXISTS (SELECT FROM pg_catalog.pg_hba_file_rules
-    WHERE error IS NOT NULL OR (type LIKE 'host%' AND auth_method NOT IN ('scram-sha-256','reject'))) THEN
-    RAISE EXCEPTION 'Dedicated cluster requires SCRAM-SHA-256 host authentication';
+    WHERE error IS NOT NULL OR (auth_method NOT IN ('scram-sha-256','reject')
+      AND NOT coalesce(type = 'local' AND auth_method = 'peer'
+        AND user_name IS NOT NULL AND cardinality(user_name) > 0
+        AND user_name <@ ARRAY['postgres','archon_admin'], false))) THEN
+    RAISE EXCEPTION 'Dedicated cluster requires SCRAM-SHA-256 authentication';
   END IF;
   REVOKE ALL ON DATABASE postgres,template1 FROM PUBLIC,
     archon_migrator,archon_app,archon_search_mcp_ro,archon_memory_mcp;

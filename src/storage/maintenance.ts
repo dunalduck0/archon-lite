@@ -52,6 +52,8 @@ async function run(
     '--tmpfs=/run/pg:rw,noexec,nosuid,nodev,uid=999,gid=999,mode=0700',
     '-e', `PGHOST=${p.host}`, '-e', `PGPORT=${p.port}`, '-e', `PGDATABASE=${p.database}`,
     '-e', `PGSSLMODE=${p.sslMode}`, '-e', 'PGUSER=archon_admin', '-e', 'PGCONNECT_TIMEOUT=5',
+    '-e', 'PGREQUIREAUTH=scram-sha-256',
+    ...(p.sslMode === 'verify-full' ? ['-e', 'PGCHANNELBINDING=require'] : []),
     '--entrypoint=sh', PG16_IMAGE, '-ec', launch, 'pg-tool', ...commands[tool]];
   return new Promise<Buffer>((resolve, reject) => {
     const child = spawn('docker', args, { stdio: 'pipe' });

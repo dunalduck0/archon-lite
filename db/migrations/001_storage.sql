@@ -159,14 +159,19 @@ CREATE OR REPLACE VIEW public.v_sessions WITH (security_barrier=true) AS
   SELECT session_id,title,github_repo_id,repo_full_name,github_login,display_name,status,created_at,updated_at
   FROM public.sessions;
 CREATE OR REPLACE VIEW public.v_session_events WITH (security_barrier=true) AS
-  SELECT session_id,github_repo_id,seq,event_type,actor_user_id,redacted_text,source_repo_ids,e.created_at
-  FROM public.session_events e JOIN public.sessions USING(session_id)
-  WHERE NOT candidate_derived AND cardinality(source_repo_ids)>0;
+  SELECT e.session_id,s.github_repo_id,e.seq,e.event_type,e.actor_user_id,e.redacted_text,e.source_repo_ids,e.created_at
+  FROM public.session_events e JOIN public.sessions s USING(session_id)
+  WHERE NOT e.candidate_derived AND cardinality(e.source_repo_ids)>0
+    AND NOT EXISTS (SELECT 1 FROM public.memory_revisions r
+      WHERE r.session_id=e.session_id AND r.generation=e.generation);
 CREATE OR REPLACE VIEW public.v_searchable_messages WITH (security_barrier=true) AS
-  SELECT id,m.session_id,s.github_repo_id,s.repo_full_name,m.github_login,m.display_name,s.status,
+  SELECT m.id,m.session_id,s.github_repo_id,s.repo_full_name,m.github_login,m.display_name,s.status,
          m.content,m.search_tsv,m.source_repo_ids,m.created_at
   FROM public.searchable_messages m JOIN public.sessions s USING(session_id)
-  JOIN public.session_events e USING(session_id,seq) WHERE NOT e.candidate_derived AND cardinality(m.source_repo_ids)>0;
+  JOIN public.session_events e USING(session_id,seq)
+  WHERE NOT e.candidate_derived AND cardinality(m.source_repo_ids)>0
+    AND NOT EXISTS (SELECT 1 FROM public.memory_revisions r
+      WHERE r.session_id=e.session_id AND r.generation=e.generation);
 CREATE OR REPLACE VIEW public.v_memories WITH (security_barrier=true) AS
   SELECT m.memory_id,m.github_repo_id,m.session_id,s.repo_full_name,m.title,m.content,m.revision,
          m.search_tsv,m.created_at,m.updated_at,m.status
@@ -236,7 +241,9 @@ GRANT SELECT, INSERT, UPDATE ON public.sessions,public.searchable_messages,publi
   public.broker_operations,public.publish_operations,public.review_runs,public.pr_watches,public.pending_session_deliveries,
   public.wake_timers,public.github_http_cache,public.instance_leases TO archon_app;
 GRANT SELECT,UPDATE ON public.system_state TO archon_app;
-GRANT SELECT,INSERT,DELETE ON public.oauth_states,public.browser_sessions TO archon_app;
+GRANT DELETE ON public.searchable_messages TO archon_app;
+GRANT SELECT,INSERT,DELETE ON public.oauth_states TO archon_app;
+GRANT SELECT,INSERT,UPDATE,DELETE ON public.browser_sessions TO archon_app;
 GRANT SELECT,INSERT ON public.memory_revisions,public.session_events,public.pr_observations,public.turn_admissions TO archon_app;
 GRANT SELECT ON public.schema_migrations TO archon_migrator;
 GRANT INSERT ON public.audit_log TO archon_app;

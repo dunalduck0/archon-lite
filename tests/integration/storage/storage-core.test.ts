@@ -102,3 +102,16 @@ it('C-02: both corpora enforce vector(1024), attribution, versioned profiles and
       .toEqual([{ embedding_profile: 'fixture:v2', dims: 1024 }]);
   }
 });
+
+it('C-02: archon_app can revoke browser sessions via revoked_at', async () => {
+  const app = await db.connect('archon_app');
+  const cookieHash = 'a'.repeat(64);
+  await app.query(`INSERT INTO browser_sessions(cookie_hash,github_user_id,github_login,csrf,auth_epoch,expires_at)
+    VALUES($1,$2,'octo',$3,0,now() + interval '1 hour')`, [cookieHash, actor, Buffer.from('csrf')]);
+  const revoked = await app.query<{ revoked_at: string | null }>(
+    'UPDATE browser_sessions SET revoked_at=now() WHERE cookie_hash=$1 RETURNING revoked_at',
+    [cookieHash],
+  );
+  expect(revoked.rows[0]?.revoked_at).toBeTruthy();
+  await app.query('DELETE FROM browser_sessions WHERE cookie_hash=$1', [cookieHash]);
+});

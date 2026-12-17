@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { isIPv4, isIPv6 } from 'node:net';
 import { isAbsolute } from 'node:path';
 import { checkServerIdentity, type ConnectionOptions } from 'node:tls';
 import { Client, Pool, types, type ClientBase, type PoolConfig, type QueryResultRow } from 'pg';
@@ -43,7 +44,10 @@ export function limit(value: number) {
 }
 
 export function validateTarget(p: PostgresConfig) {
-  if (!/^[a-z0-9][a-z0-9.-]*$/i.test(p.host) || !/^[a-z0-9_.-]{1,63}$/i.test(p.database)
+  const validHost = (isIPv4(p.host) || isIPv6(p.host))
+    ? p.host !== '0.0.0.0' && p.host !== '::'
+    : /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(p.host);
+  if (!validHost || !/^[a-z0-9_.-]{1,63}$/i.test(p.database)
       || ['postgres','template0','template1'].includes(p.database)
       || !Number.isInteger(p.port) || p.port < 1 || p.port > 65535 ||
       !(p.host === '127.0.0.1' && p.sslMode === 'disable' ||
