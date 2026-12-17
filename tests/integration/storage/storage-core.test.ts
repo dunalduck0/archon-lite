@@ -164,6 +164,35 @@ it('A-12 recovery_mode: exclusive state provisioning, distinct UIDs, stable cras
   });
 });
 
+it('A-12 recovery_mode: a safely recreated daemon directory alone does not block same-host reclaim', async () => {
+  await withStorage(db => {
+    const { run, root, start } = setup(db);
+    start();
+    const epoch = Number(db.admin('SELECT instance_epoch FROM public.system_state'));
+    root(`
+      const dir=fs.statSync('${state}');
+      fs.renameSync('${state}','${state}.previous');
+      fs.mkdirSync('${state}',{mode:0o700});
+      fs.chownSync('${state}',dir.uid,dir.gid);
+    `);
+    run(`
+      const info=await s.getRecoveryModeState();
+      assert.equal(info.recoveryMode,false);
+      assert.equal(info.instanceEpoch,${epoch + 1});
+      assert.deepEqual(fs.readdirSync('${state}'),[]);
+      fs.writeFileSync('${state}/.archon-lite-state','obsolete',{mode:0o600});
+      fs.writeFileSync('${state}/existing','keep');
+    `);
+    run(`
+      assert.equal((await s.getRecoveryModeState()).recoveryMode,false);
+      assert.equal(fs.readFileSync('${state}/.archon-lite-state','utf8'),'obsolete');
+      assert.equal(fs.readFileSync('${state}/existing','utf8'),'keep');
+    `);
+    db.run('daemon', fs + `fs.writeFileSync('${marker}','restore')`, 'archon-admin');
+    run('assert.ok((await s.getRecoveryModeState()).recoveryMode); await assert.rejects(exit(s))');
+  });
+});
+
 it('A-12 recovery_mode: changed host, sentinel, directory or controls cannot be silently rebound', async () => {
   await withStorage(db => {
     const { run, root, start } = setup(db);
