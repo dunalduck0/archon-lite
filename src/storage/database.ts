@@ -31,7 +31,9 @@ function poolFor(config: PostgresConfig, operation: Operation): Pool {
   }
   const pool = new Pool({
     Client: PeerClient, host: config.host, port: config.port, database: config.database, user: config.user,
-    max: daemon ? 8 : 1, connectionTimeoutMillis: 3000, allowExitOnIdle: true,
+    // Bound concurrency but authenticate afresh: a reused backend can have a
+    // different configuration load time than the postmaster accepting peers.
+    max: daemon ? 8 : 1, maxUses: 1, connectionTimeoutMillis: 3000, allowExitOnIdle: true,
     options: '-c search_path=pg_catalog -c work_mem=4MB',
     statement_timeout: daemon ? 5000 : 30_000, lock_timeout: 1000,
   });

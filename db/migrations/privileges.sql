@@ -17,15 +17,20 @@ BEGIN
     )
     SELECT classoid, objoid, objsubid, privilege_type, is_grantable
       FROM existing CROSS JOIN LATERAL aclexplode(acl) WHERE grantee=0
-    EXCEPT
-    SELECT classoid, objoid, objsubid, privilege_type, is_grantable
-      FROM pg_init_privs CROSS JOIN LATERAL aclexplode(initprivs)
-      WHERE privtype='i' AND grantee=0
+    EXCEPT (
+      SELECT classoid, objoid, objsubid, privilege_type, is_grantable
+        FROM pg_init_privs CROSS JOIN LATERAL aclexplode(initprivs)
+        WHERE privtype='i' AND grantee=0
+      -- initdb creates information_schema after populating pg_init_privs.
+      UNION ALL SELECT 'pg_namespace'::regclass, 'information_schema'::regnamespace, 0, 'USAGE', false
+    )
   ) OR EXISTS (SELECT FROM pg_parameter_acl CROSS JOIN LATERAL aclexplode(paracl) WHERE grantee=0)
     OR EXISTS (SELECT FROM pg_default_acl CROSS JOIN LATERAL aclexplode(defaclacl) WHERE grantee=0)
     OR EXISTS (SELECT FROM pg_tablespace CROSS JOIN LATERAL aclexplode(spcacl) WHERE grantee=0)
     OR EXISTS (SELECT FROM pg_class WHERE relnamespace='public'::regnamespace)
     OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace)
+    OR EXISTS (SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner)))
+               WHERE p.prosecdef AND grantee=0)
   THEN
     RAISE EXCEPTION 'Unexpected initial PostgreSQL privileges or objects' USING ERRCODE='42501';
   END IF;
@@ -38,7 +43,10 @@ CREATE SCHEMA archon_guard AUTHORIZATION archon_admin;
 REVOKE ALL ON SCHEMA archon_guard FROM PUBLIC;
 CREATE FUNCTION archon_guard.peer_policy_valid() RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
-  SELECT (SELECT bool_and(greatest(info.modification,info.change) + interval '1 second' <= pg_conf_load_time())
+  -- Only accept the load timestamp inherited from the postmaster at fork.
+  -- A backend that handled a later SIGHUP cannot attest to what new peers use.
+  SELECT pg_conf_load_time() <= (SELECT backend_start FROM pg_stat_activity WHERE pid=pg_backend_pid())
+    AND (SELECT bool_and(greatest(info.modification,info.change) + interval '1 second' <= pg_conf_load_time())
           FROM (VALUES (current_setting('hba_file')), (current_setting('ident_file'))) files(path)
           CROSS JOIN LATERAL pg_stat_file(files.path) info)
     AND (SELECT jsonb_agg(jsonb_build_array(type,database,user_name,auth_method,options,error,

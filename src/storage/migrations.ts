@@ -60,7 +60,7 @@ async function catalogHash(client: PoolClient): Promise<string> {
         WHERE t.tgisinternal AND t.tgrelid IN (SELECT oid FROM objects)
       UNION ALL SELECT jsonb_build_array('function',oid::regprocedure,proowner::regrole,proacl,
         prosecdef,proconfig,prosrc) FROM pg_proc
-        WHERE pronamespace IN ('public'::regnamespace,'archon_guard'::regnamespace) OR proacl IS NOT NULL
+        WHERE proacl IS NOT NULL OR has_schema_privilege('archon_app',pronamespace,'USAGE')
       UNION ALL SELECT jsonb_build_array('defaults',defaclrole::regrole,defaclobjtype,defaclacl)
         FROM pg_default_acl
     ) SELECT value::text AS definition FROM definitions ORDER BY value::text COLLATE "C"`);

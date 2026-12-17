@@ -121,6 +121,9 @@ it('A-05: fails closed on grants, checksum and live schema drift, even on repeat
       ['GRANT UPDATE ON public.audit_log TO archon_app', 'REVOKE UPDATE ON public.audit_log FROM archon_app'],
       ['GRANT CREATE ON SCHEMA public TO PUBLIC', 'REVOKE CREATE ON SCHEMA public FROM PUBLIC'],
       ['GRANT SELECT ON pg_catalog.pg_roles TO PUBLIC', 'REVOKE SELECT ON pg_catalog.pg_roles FROM PUBLIC'],
+      [`CREATE FUNCTION information_schema.fixture_constant() RETURNS integer
+        LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS 'SELECT 1'`,
+        'DROP FUNCTION information_schema.fixture_constant()'],
       ['ALTER ROLE archon_app IN DATABASE archon_lite SET statement_timeout=0',
         'ALTER ROLE archon_app IN DATABASE archon_lite RESET statement_timeout'],
       ['GRANT archon_admin TO archon_app', 'REVOKE archon_admin FROM archon_app'],
@@ -147,6 +150,21 @@ it('A-05: rejects changed peer mappings and files corrected without a server rel
   await withStorage(({ ident, writeIdent, reload, run }) => {
     const validate = 'await storage.validateMigrations(config)';
     const bootstrap = 'await storage.bootstrapRolesAndSchema(config)';
+    expect(run('daemon', `
+      import { withDatabase } from './src/storage/database.js';
+      const pid = () => withDatabase(config, 'daemon', async client =>
+        (await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
+      console.log((await pid()) !== (await pid()));
+    `)).toBe('true');
+    expect(run('bootstrap', `
+      import { withDatabase } from './src/storage/database.js';
+      await withDatabase(config, 'bootstrap', async client => {
+        await client.query('SELECT pg_reload_conf()');
+        await client.query('SELECT pg_sleep(0.5)');
+        const { rows } = await client.query('SELECT archon_guard.peer_policy_valid() AS valid');
+        console.log(rows[0].valid);
+      });
+    `)).toBe('false');
     writeIdent(ident.replace('archon-migrator', 'missing-migrator'));
     reload();
     expect(() => run('daemon', validate)).toThrow(/peer policy drift/);
