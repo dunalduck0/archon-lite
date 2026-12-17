@@ -345,26 +345,28 @@ export function sessionStore(lease: Lease): SessionStorePort {
       await client.query('UPDATE public.session_turns SET tainted=true WHERE session_id=$1 AND generation=$2',
         [turn.sessionId, turn.generation]);
     }),
-    finalizeCleanTurn: lease => transaction(async client => {
-      const turn = parseGenerationLease(lease);
-      await checkTurn(client, turn, instanceEpoch);
-      const args = [turn.sessionId, turn.generation];
-      const clean = await client.query(`UPDATE public.session_turns SET finalized_at=clock_timestamp()
-        WHERE session_id=$1 AND generation=$2 AND NOT tainted AND NOT EXISTS
-          (SELECT FROM public.memory_revisions WHERE session_id=$1 AND generation=$2 AND source='agent_sdk')`, args);
-      if (!clean.rowCount) stale();
-      await client.query(`WITH sources AS (
-        SELECT array_agg(DISTINCT repo ORDER BY repo) repos FROM public.session_events e,
-          unnest(e.source_repo_ids) repo WHERE session_id=$1 AND generation=$2)
-        INSERT INTO public.searchable_messages(session_id,seq,generation,github_repo_id,source_repo_ids,
-          actor_user_id,content,content_hash,embedding_actor_user_id,embedding_state,created_at)
-        SELECT e.session_id,e.seq,e.generation,s.github_repo_id,sources.repos,e.actor_user_id,e.redacted_text,
-          encode(sha256(convert_to(e.redacted_text,'UTF8')),'hex'),e.actor_user_id,
-          CASE WHEN e.actor_user_id IS NULL THEN 'skipped_unattributed' ELSE 'pending' END,e.created_at
-        FROM public.session_events e JOIN public.sessions s USING(session_id) CROSS JOIN sources
-        WHERE e.session_id=$1 AND e.generation=$2 AND e.metadata->'index'='true'::jsonb
-          AND cardinality(sources.repos) BETWEEN 1 AND 256`, args);
-    }),
+    finalizeCleanTurn: async input => {
+      const turn = parseGenerationLease(input);
+      return lease.dispatch(async client => {
+        await checkTurn(client, turn, instanceEpoch);
+        const args = [turn.sessionId, turn.generation];
+        const clean = await client.query(`UPDATE public.session_turns SET finalized_at=clock_timestamp()
+          WHERE session_id=$1 AND generation=$2 AND NOT tainted AND NOT EXISTS
+            (SELECT FROM public.memory_revisions WHERE session_id=$1 AND generation=$2 AND source='agent_sdk')`, args);
+        if (!clean.rowCount) stale();
+        await client.query(`WITH sources AS (
+          SELECT array_agg(DISTINCT repo ORDER BY repo) repos FROM public.session_events e,
+            unnest(e.source_repo_ids) repo WHERE session_id=$1 AND generation=$2)
+          INSERT INTO public.searchable_messages(session_id,seq,generation,github_repo_id,source_repo_ids,
+            actor_user_id,content,content_hash,embedding_actor_user_id,embedding_state,created_at)
+          SELECT e.session_id,e.seq,e.generation,s.github_repo_id,sources.repos,e.actor_user_id,e.redacted_text,
+            encode(sha256(convert_to(e.redacted_text,'UTF8')),'hex'),e.actor_user_id,
+            CASE WHEN e.actor_user_id IS NULL THEN 'skipped_unattributed' ELSE 'pending' END,e.created_at
+          FROM public.session_events e JOIN public.sessions s USING(session_id) CROSS JOIN sources
+          WHERE e.session_id=$1 AND e.generation=$2 AND e.metadata->'index'='true'::jsonb
+            AND cardinality(sources.repos) BETWEEN 1 AND 256`, args);
+      });
+    },
     saveReviewInputManifest: input => transaction(async client => {
       const m = parseReviewInputManifest(input);
       const result = await client.query(`INSERT INTO public.review_runs(manifest_id,session_id,generation,manifest)
@@ -376,14 +378,18 @@ export function sessionStore(lease: Lease): SessionStorePort {
       const a = parseReviewerAttestation(input);
       const result = await client.query(`UPDATE public.review_runs r SET attestations=attestations || jsonb_build_array($2::jsonb)
         WHERE manifest_id=$1 AND NOT EXISTS (SELECT FROM jsonb_array_elements(attestations) e WHERE e->>'role'=$3)
-          AND manifest->'reviewerPromptVersions'->>($4::text)=$5`,
-      [a.manifestId, redactedJson(a), a.role, a.role === 'code-reviewer' ? 'codeReviewer' : 'securityReviewer', a.promptVersion]);
+          AND manifest->'reviewerPromptVersions'->>($4::text)=$5
+          AND manifest->'requestedModels'->>($4::text)=$6`,
+      [a.manifestId, redactedJson(a), a.role, a.role === 'code-reviewer' ? 'codeReviewer' : 'securityReviewer',
+        a.promptVersion, a.modelId]);
       if (!result.rowCount) invalid();
     }),
-    journalPublishOperation: input => {
+    journalPublishOperation: (input, approverUserId) => {
       const op = { ...input };
       return reconcile(async (client, recovering) => {
         if (!Object.hasOwn(publishFrom, op.status) || (op.status === 'review_queued' && op.manifestId)) invalid();
+        if (op.status !== 'approved' && approverUserId !== undefined) invalid();
+        const decisionActor = op.status === 'approved' ? parseGithubUserId(approverUserId) : op.actorUserId;
         const current = await lockSession(client, op.sessionId);
         const settlement = recovering || integer(current.generation) !== op.generation ||
           !(await client.query(`SELECT FROM public.session_turns WHERE session_id=$1 AND generation=$2
@@ -417,14 +423,18 @@ export function sessionStore(lease: Lease): SessionStorePort {
                   AND ($5='review_blocked' OR p.status='review_blocked' OR p.override_reason IS NOT NULL OR
                     (SELECT count(DISTINCT a->>'role')=2 FROM jsonb_array_elements(r.attestations) a
                       WHERE a->>'role' IN ('code-reviewer','security-reviewer')
+                        AND a->>'modelId'=r.manifest->'requestedModels'->>
+                          (CASE a->>'role' WHEN 'code-reviewer' THEN 'codeReviewer' ELSE 'securityReviewer' END)
+                        AND a->>'promptVersion'=r.manifest->'reviewerPromptVersions'->>
+                          (CASE a->>'role' WHEN 'code-reviewer' THEN 'codeReviewer' ELSE 'securityReviewer' END)
                         AND a->>'verdict' IN ('APPROVE','APPROVE_WITH_NOTES')
                         AND NOT EXISTS(SELECT FROM jsonb_array_elements(a->'findings') f
                           WHERE f->>'severity' IN ('high','critical'))))))
             RETURNING ${publishFields}`, [...args, from]);
         const row = result.rows[0] ?? stale();
         if (settlement || op.status === 'approved') await audit(client, {
-          sessionId: op.sessionId, actorUserId: op.actorUserId, action: `publish.${op.status}`, targetId: op.opId,
-          details: { manifestId: row.manifestId ?? null, overrideReason: row.overrideReason ?? null },
+          sessionId: op.sessionId, actorUserId: decisionActor, action: `publish.${op.status}`, targetId: op.opId,
+          details: { turnActorUserId: op.actorUserId, manifestId: row.manifestId ?? null, overrideReason: row.overrideReason ?? null },
         });
         return published(row);
       }, op.status === 'dispatched');

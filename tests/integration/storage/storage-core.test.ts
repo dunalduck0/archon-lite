@@ -341,6 +341,7 @@ it('C-02: journal, dispatch and Stop serialize; only admission charges a deliver
       const attestation={manifestId,role:'code-reviewer',promptVersion:'code',modelId:'a',verdict:'APPROVE',
         findings:[],completedAt:now};
       await assert.rejects(s.saveReviewerAttestation({...attestation,promptVersion:'wrong'}));
+      await assert.rejects(s.saveReviewerAttestation({...attestation,modelId:'fallback'}));
       await s.saveReviewerAttestation(attestation);
       await assert.rejects(s.journalPublishOperation({...op,status:'review_passed',manifestId}));
       await s.saveReviewerAttestation({...attestation,role:'security-reviewer',promptVersion:'security',modelId:'b'});
@@ -350,12 +351,14 @@ it('C-02: journal, dispatch and Stop serialize; only admission charges a deliver
       const blocked={...op,opId:'blocked'};
       await s.journalPublishOperation(blocked);
       await s.journalPublishOperation({...blocked,status:'review_blocked',manifestId});
-      await assert.rejects(s.journalPublishOperation({...blocked,status:'approved'}));
-      await assert.rejects(s.journalPublishOperation({...blocked,status:'approved',overrideReason:' '}));
-      await s.journalPublishOperation({...blocked,status:'approved',overrideReason:'human override'});
+      await assert.rejects(s.journalPublishOperation({...blocked,status:'approved'},2));
+      await assert.rejects(s.journalPublishOperation({...blocked,status:'approved',overrideReason:' '},2));
+      await s.journalPublishOperation({...blocked,status:'approved',overrideReason:'human override'},2);
       await s.journalPublishOperation({...op,status:'review_passed',manifestId});
-      await journal('approved');await journal('dispatched');
-      await assert.rejects(journal('approved'));
+      await assert.rejects(journal('approved'),{name:'ValidationError'});
+      assert.equal((await s.journalPublishOperation({...op,status:'approved'},2)).actorUserId,1);
+      await journal('dispatched');
+      await assert.rejects(s.journalPublishOperation({...op,status:'approved'},2));
       for(const opId of ['sent','waiting'])await b.recordBrokerOperation({opId,sessionId,generation,
         actorUserId,opType:'push',idempotencyKey:opId,payload:{branch:'dev'}});
       await assert.rejects(b.transitionBrokerOperation('waiting',['prepared'],'dispatched'));
@@ -420,31 +423,41 @@ it('C-02: journal, dispatch and Stop serialize; only admission charges a deliver
       await assert.rejects(store.clockFor(1,0).getHttpCacheEntry('GET /repos?page=1 v1'));
     `);
     expect(db.admin(`SELECT count(*) FROM public.audit_log WHERE action='publish.approved'
+      AND actor_user_id=2 AND details->>'turnActorUserId'='1'
       AND details->>'manifestId'='b1d859b1-e1dc-4cfb-9b20-259ce02ddc79'`)).toBe('2');
     expect(db.admin(`SELECT count(*) FROM public.audit_log WHERE target_id='blocked'
       AND details->>'overrideReason'='human override'`)).toBe('1');
-    run(`
+    for (const finalize of [false, true]) run(`
       const {sessionId}=await s.createSession(create);
-      const {generation}=await s.acquireGenerationLease(sessionId,1);
-      await b.recordBrokerOperation({opId:'abort',sessionId,generation,actorUserId:1,
+      const lease=await s.acquireGenerationLease(sessionId,1);
+      const {generation}=lease;
+      const finalize=${finalize};
+      if(finalize) await s.appendSessionEvent({sessionId,lease,actorUserId:1,eventType:'assistant',
+        text:'uncommitted',indexForSearch:true,sourceRepoIds:[7]});
+      else await b.recordBrokerOperation({opId:'abort',sessionId,generation,actorUserId:1,
         opType:'push',idempotencyKey:'abort',payload:{}});
+      const statement=finalize?'INSERT INTO public.searchable_messages':"SET state='dispatched'";
       const original=Client.prototype.query;
       let dispatch;
+      let disconnected=false;
       Client.prototype.query=async function(sql,...args){
-        if(typeof sql==='string'&&sql.includes("SET state='dispatched'")) dispatch=this;
+        if(typeof sql==='string'&&sql.includes(statement)) dispatch=this;
         if(sql==='COMMIT'&&this===dispatch){
           const [{pid}]=await query("SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted");
           assert.equal(this.processID,pid);
           this.connection.stream.destroy();
           await store.lost;
+          disconnected=true;
           throw Error('disconnected');
         }
         return original.call(this,sql,...args);
       };
-      await assert.rejects(b.assertGenerationAndRecordDispatch('abort',sessionId,generation));
+      await assert.rejects(finalize?s.finalizeCleanTurn(lease):b.assertGenerationAndRecordDispatch('abort',sessionId,generation));
       Client.prototype.query=original;
-      assert.ok(dispatch);
+      assert.ok(disconnected);
       assert.equal(dispatch.connection.stream.destroyed,true);
+      assert.deepEqual(await query("SELECT FROM public.searchable_messages WHERE content='uncommitted'"),[]);
+      assert.deepEqual(await storage.readSessionLog(config,{sessionId,afterSeq:0,limit:5,allowedRepoIds:[7]}),[]);
       assert.equal((await query("SELECT state FROM public.broker_operations WHERE op_id='abort'"))[0].state,'prepared');
     `);
   });

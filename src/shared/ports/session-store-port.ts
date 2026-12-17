@@ -198,6 +198,8 @@ export interface SessionStorePort {
   ): Promise<RecoveryModeState>;
   journalPublishOperation(
     op: Omit<PublishOperationRecord, 'createdAt' | 'updatedAt'>,
+    /** Required only for approval, supplied by the authenticated human request. */
+    approverUserId?: GithubUserId,
   ): Promise<PublishOperationRecord>;
   readPublishOperation(opId: string): Promise<PublishOperationRecord | null>;
   appendAuditLog(entry: AuditLogEntryInput): Promise<void>;
