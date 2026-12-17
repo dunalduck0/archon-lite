@@ -3,13 +3,13 @@
 ## What This Repository Is
 
 **Archon-Lite** is a compact, local-first, Linux-first, sessions-only coding-agent harness running 24/7 on **Ubuntu 26 Server** as a dedicated non-root `systemd` service (`archon-lite`).
-It replaces cloud-dependent Archon services with self-hosted PostgreSQL 16+ `pgvector` (`vector(1024)`) deployed on the operator's dedicated Ubuntu 26 Server host (connected over LAN / Tailscale TLS `sslmode=verify-full` + `SCRAM-SHA-256`; ephemeral local PG16 remains test-only), RRF hybrid search across `memories` and `searchable_messages`, hardened native Linux Docker Engine workspaces, and GitHub App OAuth for <=10 allowlisted users.
-Core capabilities include async dual-reviewer publication gating, a single OSS MCP server (`googleapis/genai-toolbox` with declarative `deploy/toolbox/tools.yaml`), a 24/7 durable PR progress clock, and a single-tab Session Web UI over **LAN / Tailscale HTTPS**.
+It replaces cloud-dependent Archon services with native PostgreSQL 16+ `pgvector` (`vector(1024)`) on the daemon's Ubuntu host (Unix socket with peer authentication; ephemeral PG16 containers are test-only), RRF hybrid search shared by the separate Session and Memory domains, hardened native Linux Docker Engine workspaces, and GitHub App OAuth for <=10 allowlisted users.
+Core capabilities include async dual-reviewer publication gating, typed in-process Copilot SDK tools, a 24/7 durable PR progress clock, and a single-tab Session Web UI over **LAN / Tailscale HTTPS**.
 
 ## Document Map
 
 - `ARCHITECTURE.md` — Concise entry point for the 10-component target architecture, 5 layers, trust boundaries, and runtime topology.
-- `docs/design-docs/design.md` — Authoritative timeless specification: directory tree, 5-layer 28-edge Mermaid dependency graph, data flows, invariants (`A-01`..`A-12`), and unified contracts (`C-01`..`C-10`).
+- `docs/design-docs/design.md` — Authoritative timeless specification: directory tree, 5-layer 30-edge Mermaid dependency graph, data flows, invariants (`A-01`..`A-12`), and unified contracts (`C-01`..`C-10`).
 - `docs/verification.md` — Timeless verification specification mapping every `A-XX` and `C-XX` to positive/negative cases, gate commands, and expected diagnostics.
 - `docs/exec-plans/active/plan.md` — **Single source of truth** for execution status, approval state, milestone ordering, enforcement state, and the `Progress log`.
 
@@ -44,11 +44,11 @@ Details and executable checks live in `docs/design-docs/design.md` and `docs/ver
 - **Executable enforcement over prose:**
   - Markdown describes rules; executable checks enforce them—never skip or weaken lint rules, and never claim enforcement before `npm run gate` passes and is logged in `docs/exec-plans/active/plan.md`.
 - **Module boundaries & strict isolation:**
-  - Respect the 5-layer downward-or-same-layer-acyclic 28-edge dependency matrix, barrel-only `index.ts` imports, single-owner `loadConfig(env)` in `daemon-app`, private `pg` pools in `storage-core`, single-file `@github/copilot-sdk` isolation under `src/` (`src/orchestrator/sdk-client.ts`) with `mode: "replace"` custom prompts, and `toolbox-mcp -> shared-kernel` isolation.
+  - Respect the 5-layer downward-or-same-layer-acyclic 30-edge dependency matrix, barrel-only `index.ts` imports, single-owner `loadConfig(env)` in `daemon-app`, private `pg` pools in `storage-core`, and single-file `@github/copilot-sdk` isolation under `src/` (`src/orchestrator/sdk-client.ts`) with `mode: "replace"` custom prompts. Session owns session state and projections, Memory owns the memory lifecycle, and both use the same search service.
 - **Zero cloud, K8s, native-addon, or legacy sprawl:**
   - Zero cloud/K8s SDKs (`@azure/*`, `@kubernetes/client-node`), K8s manifests, native DB addons (`better-sqlite3`, `libpg-query`), `.sh` scripts, or legacy non-session Archon domains (`A-02`, `A-03`).
 - **Ubuntu 26 Server security perimeter:**
-  - Keep daemon HTTP strictly loopback-only behind a TLS reverse proxy, dedicated Ubuntu 26 Server PostgreSQL (`5432`) bound strictly to a preflight-validated private Tailscale/LAN interface (`${ARCHON_PG_BIND_IP:?}:5432`, never `0.0.0.0`/`::`/public IP) with mandatory TLS (`hostssl` + `sslmode=verify-full`) and `ufw` + rootful `DOCKER-USER` peer allowlisting, `googleapis/genai-toolbox` strictly over daemon-owned inherited `stdio` pipes (zero listening port), workspace containers hardened non-root (rootless default) behind internal `WorkspaceRuntime`, and Git/GitHub operations host-brokered.
-  - Enforce least-privilege `googleapis/genai-toolbox` Postgres MCP roles across isolated read-only (`pg_search_ro` over 6 `security_barrier` views with parsed AST/frame caps & `5s` timeout) and write (`pg_memory_rw` parameterized candidate-only functions with `5s`/`1s` timeouts & zero arbitrary write SQL) stdio children, maintenance-only `archon_admin` DB credentials, per-turn acting-user attribution, full-field revision-bound human approval, and mandatory redaction before SDK input, MCP dispatch, persistence, or SSE output (`A-04`..`A-12`).
+  - Keep daemon HTTP strictly loopback-only behind a TLS reverse proxy, production PostgreSQL on a restricted same-host Unix socket with peer authentication and no TCP listener, workspace containers hardened non-root (rootless default) behind internal `WorkspaceRuntime`, and Git/GitHub operations host-brokered.
+  - Enforce separate maintenance peer identities and least-privilege database grants. Require rootless Docker where maintenance UIDs must be isolated from runtime compromise; the explicit rootful fallback grants host-root-equivalent authority. Expose typed SDK tools with no database MCP or arbitrary SQL, per-turn acting-user attribution and repository scope, full-field revision-bound human approval, and mandatory redaction before SDK input, tool dispatch, persistence, or SSE output (`A-04`..`A-12`).
 - **Opt-in live checks & developer hooks:**
   - Human-only `--live` validation scripts stay outside `npm run gate`; Python 3 is a local developer prerequisite solely for `.github/hooks/scripts/` Stop hooks and is never a runtime dependency.
