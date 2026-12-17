@@ -211,11 +211,17 @@ it('A-05: contended candidate times out before locking fences and cannot overwri
         const start = performance.now();
         const wait = assert.rejects(tx.updateCandidate({...row,content:'late'}), /55P03/);
         await blocked();
+        const scope = [8];
+        const queue = Array.from({length:16}, () =>
+          assert.rejects(tx.archiveCandidate({...row,allowedRepoIds:scope,reason:'denied'}), {code:'REPO_ACCESS_DENIED'}));
+        scope.push(7);
+        await assert.rejects(tx.saveCandidate(save), /queue full/);
         await other.query('SELECT FROM public.sessions FOR UPDATE NOWAIT');
         await other.query('SELECT FROM public.system_state FOR UPDATE NOWAIT');
         await wait;
         assert.ok(performance.now() - start < 2000);
         await other.query('ROLLBACK');
+        await Promise.all(queue);
       } finally { await other.end() }
     `));
     expect(admin(snapshot)).toBe(before);

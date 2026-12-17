@@ -6,6 +6,7 @@ import { withDatabase } from './database.js';
 import { migrate } from './migrations.js';
 
 export { bootstrapRolesAndSchema } from './maintenance.js';
+export type { CandidateTransactions } from './candidates.js';
 export { runMigrations, validateMigrations } from './migrations.js';
 
 /** Restricted log projection; never project the event metadata or a raw row. */
