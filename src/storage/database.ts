@@ -283,12 +283,72 @@ class ScramStream extends Duplex {
   }
 }
 
+// Match PostgreSQL's src/common/saslprep.c exact order: non_ascii_space_ranges
+// (0x2000..0x200B) is checked before commonly_mapped_to_nothing_ranges.
+function isSaslprepNonAsciiSpace(cp: number): boolean {
+  return cp === 0x00a0 || cp === 0x1680
+    || (cp >= 0x2000 && cp <= 0x200b)
+    || cp === 0x202f || cp === 0x205f || cp === 0x3000;
+}
+
+function isSaslprepMappedToNothing(cp: number): boolean {
+  return cp === 0x00ad || cp === 0x034f || cp === 0x1806
+    || (cp >= 0x180b && cp <= 0x180d)
+    || (cp >= 0x200b && cp <= 0x200d)
+    || cp === 0x2060
+    || (cp >= 0xfe00 && cp <= 0xfe0f)
+    || cp === 0xfeff;
+}
+
+function isSaslprepProhibited(cp: number): boolean {
+  return cp <= 0x1f || cp === 0x7f
+    || (cp >= 0x80 && cp <= 0x9f)
+    || cp === 0x06dd || cp === 0x070f || cp === 0x180e
+    || cp === 0x2028 || cp === 0x2029
+    || (cp >= 0x2061 && cp <= 0x2063)
+    || (cp >= 0x206a && cp <= 0x206f)
+    || (cp >= 0xd800 && cp <= 0xdfff)
+    || (cp >= 0xe000 && cp <= 0xf8ff)
+    || (cp >= 0xfdd0 && cp <= 0xfdef)
+    || (cp & 0xffff) >= 0xfffe
+    || (cp >= 0xfff9 && cp <= 0xfffd)
+    || (cp >= 0x2ff0 && cp <= 0x2ffb)
+    || cp === 0x0340 || cp === 0x0341
+    || cp === 0x200e || cp === 0x200f
+    || (cp >= 0x202a && cp <= 0x202e)
+    || (cp >= 0x1d173 && cp <= 0x1d17a)
+    || cp === 0xe0001 || (cp >= 0xe0020 && cp <= 0xe007f)
+    || (cp >= 0xf0000 && cp <= 0xffffd)
+    || (cp >= 0x100000 && cp <= 0x10fffd);
+}
+
+export function saslprepPassword(password: string): string {
+  if (!password) throw new KeyProviderError('Invalid DB credential');
+  let mapped = '';
+  for (const ch of password) {
+    const cp = ch.codePointAt(0)!;
+    if (isSaslprepNonAsciiSpace(cp)) {
+      mapped += ' ';
+    } else if (!isSaslprepMappedToNothing(cp)) {
+      mapped += ch;
+    }
+  }
+  const normalized = mapped.normalize('NFKC');
+  if (!normalized) throw new KeyProviderError('Invalid DB credential');
+  for (const ch of normalized) {
+    if (isSaslprepProhibited(ch.codePointAt(0)!)) {
+      throw new KeyProviderError('Invalid DB credential');
+    }
+  }
+  return normalized;
+}
+
 export function connection(p: PostgresConfig, credentials: RuntimeDbCredentials, role: RuntimeDbRoleName): PoolConfig {
   const ca = pinnedRoot(p);
   const { username, password } = credentials[role];
   if (username !== role || !password) throw new KeyProviderError('Incorrect runtime role credential');
   return {
-    host: p.host, port: p.port, database: p.database, user: role, password,
+    host: p.host, port: p.port, database: p.database, user: role, password: saslprepPassword(password),
     ssl: false,
     stream: () => new ScramStream(p, ca),
     max: role === 'archon_app' ? 8 : 1, connectionTimeoutMillis: 5000, keepAlive: true,

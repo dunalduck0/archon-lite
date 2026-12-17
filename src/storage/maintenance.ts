@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { ConfigError, KeyProviderError, type SecretKeyProvider } from '../shared/index.js';
-import { hash, pinnedRoot, roles, type StorageConfig } from './database.js';
+import { hash, pinnedRoot, roles, saslprepPassword, type StorageConfig } from './database.js';
 import { candidates, checksum, definitionsChecksumExpr, privileges, runMigrations, schema, verifySchemaSql } from './migrations.js';
 
 export const PG16_IMAGE = 'ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30';
@@ -36,23 +36,16 @@ const launch = `
   wait "$!"
 `;
 
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
 async function run(
   config: MaintenanceConfig, tool: keyof typeof commands, input: Buffer | string = '',
 ) {
   const p = config.postgres;
   const ca = pinnedRoot(p)?.toString('base64') ?? '';
   const { username, password } = await config.keys.getAdminBootstrapCredential();
-  if (username !== 'archon_admin' || !password || hasControlChar(password)) {
+  if (username !== 'archon_admin' || !password) {
     throw new KeyProviderError('Invalid maintenance credential');
   }
+  saslprepPassword(password);
   const line = `*:*:*:archon_admin:${password.replace(/[:\\]/g, '\\$&')}\n${ca}\n`;
   const args = ['run', '--rm', '--pull=never', '-i', '--log-driver=none', '--network=host', '--user=999:999',
     '--label', `archon.pg-tool=${hash(config.stateDirectory)}`,
@@ -89,13 +82,10 @@ async function run(
   });
 }
 
-// Apply PostgreSQL-compatible SCRAM normalization (SASLprep/NFKC) and send
+// Apply PostgreSQL-compatible RFC 4013 SASLprep normalization and send
 // only a salted verifier, never a runtime password in SQL or server logs.
 function verifier(password: string) {
-  if (!password || hasControlChar(password)) {
-    throw new KeyProviderError('Invalid DB credential');
-  }
-  const normalized = password.normalize('NFKC').replace(/[\u00a0\u1680\u2000-\u200b\u202f\u205f\u3000]/g, ' ');
+  const normalized = saslprepPassword(password);
   const salt = randomBytes(16);
   const key = pbkdf2Sync(Buffer.from(normalized, 'utf8'), salt, 4096, 32, 'sha256');
   const client = createHmac('sha256', key).update('Client Key').digest();
@@ -106,14 +96,24 @@ function verifier(password: string) {
 }
 
 export async function bootstrapRolesAndSchema(config: MaintenanceConfig) {
+  const admin = await config.keys.getAdminBootstrapCredential();
+  if (admin.username !== 'archon_admin' || !admin.password) {
+    throw new KeyProviderError('Invalid maintenance credential');
+  }
   const runtime = await config.keys.getRuntimeDbCredentials();
+  const credentialDigests = new Set<string>([hash(saslprepPassword(admin.password))]);
+  for (const role of roles) {
+    if (runtime[role].username !== role) throw new KeyProviderError('Incorrect DB role');
+    const digest = hash(saslprepPassword(runtime[role].password));
+    if (credentialDigests.has(digest)) {
+      throw new KeyProviderError('Database roles must use distinct credentials');
+    }
+    credentialDigests.add(digest);
+  }
   const create = [...roles, 'archon_owner', 'archon_memory_owner'].map(role => `
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='${role}') THEN CREATE ROLE ${role}; END IF;`).join('');
-  const logins = roles.map(role => {
-    if (runtime[role].username !== role) throw new KeyProviderError('Incorrect DB role');
-    return `ALTER ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
-      PASSWORD '${verifier(runtime[role].password)}';`;
-  }).join('\n');
+  const logins = roles.map(role => `ALTER ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+      PASSWORD '${verifier(runtime[role].password)}';`).join('\n');
   await run(config, 'psql', `BEGIN;
     SELECT pg_advisory_xact_lock(74005);
     DO $$ BEGIN ${create} END $$;
@@ -125,6 +125,7 @@ export async function bootstrapRolesAndSchema(config: MaintenanceConfig) {
     ${privileges}
     ${schema}
     ${candidates}
+    SET LOCAL search_path = pg_catalog, public, pg_temp;
     INSERT INTO public.schema_migrations(version,checksum,definitions_checksum)
       VALUES(1,'${checksum}',${definitionsChecksumExpr}) ON CONFLICT DO NOTHING;
     DO $$ DECLARE verified boolean; BEGIN

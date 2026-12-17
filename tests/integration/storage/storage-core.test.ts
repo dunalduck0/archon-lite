@@ -137,6 +137,45 @@ it('C-02: rejects schema drift even with an unchanged migration checksum', async
   } finally {
     await admin.query("ALTER ROLE archon_memory_mcp SET idle_in_transaction_session_timeout='5s'");
   }
+
+  // Dropped constraints, weakened trigger events, non-public CREATE grants, and unexpected app functions fail closed.
+  const constraintDef = (await admin.query<{ def: string }>(
+    `SELECT pg_get_constraintdef(oid, true) AS def FROM pg_constraint WHERE conname='searchable_messages_embedding_state_check'`,
+  )).rows[0]!.def;
+  await admin.query('ALTER TABLE public.searchable_messages DROP CONSTRAINT searchable_messages_embedding_state_check');
+  try {
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+  } finally {
+    await admin.query(`ALTER TABLE public.searchable_messages ADD CONSTRAINT searchable_messages_embedding_state_check ${constraintDef}`);
+  }
+  await admin.query(`CREATE OR REPLACE TRIGGER record_memory AFTER INSERT ON public.memories
+    FOR EACH ROW EXECUTE FUNCTION public.record_memory()`);
+  try {
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+  } finally {
+    await admin.query(`CREATE OR REPLACE TRIGGER record_memory AFTER INSERT OR UPDATE OF title,content,github_repo_id,status ON public.memories
+      FOR EACH ROW EXECUTE FUNCTION public.record_memory()`);
+  }
+  await admin.query('CREATE SCHEMA extra_ddl; GRANT USAGE, CREATE ON SCHEMA extra_ddl TO archon_search_mcp_ro');
+  try {
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+  } finally {
+    await admin.query('DROP SCHEMA extra_ddl');
+  }
+  await admin.query(`CREATE FUNCTION public.admin_helper() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
+    GRANT EXECUTE ON FUNCTION public.admin_helper() TO archon_app`);
+  try {
+    await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/schema|privilege/i);
+  } finally {
+    await admin.query('DROP FUNCTION public.admin_helper()');
+  }
+  // Custom migrator search_path omitting public must not cause false checksum drift.
+  await admin.query('ALTER ROLE archon_migrator SET search_path = pg_catalog');
+  try {
+    await runMigrations(db.runtimeConfig);
+  } finally {
+    await admin.query('ALTER ROLE archon_migrator RESET search_path');
+  }
   await runMigrations(db.runtimeConfig);
 });
 

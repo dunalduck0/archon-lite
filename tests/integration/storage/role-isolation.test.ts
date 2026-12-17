@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { APPROVED_TOOLBOX_SQL_TEMPLATES as sql, ConfigError, KeyProviderError, parseGithubRepoId } from '../../../src/shared/index.js';
+import { APPROVED_TOOLBOX_SQL_TEMPLATES as sql, ConfigError, KeyProviderError, parseGithubRepoId, type SecretKeyProvider } from '../../../src/shared/index.js';
 import { bootstrapRolesAndSchema, PG16_IMAGE, runMigrations } from '../../../src/storage/index.js';
 import { actor, cluster, docker, epoch, generation, repo, roles, seedSession } from './fixture.js';
 
@@ -60,19 +60,60 @@ it('A-05: all four SCRAM roles lack admin access and privileged role dumps', asy
   const hba = '/var/lib/postgresql/data/data/pg_hba.conf';
   const originalHba = docker(['exec', db.name, 'cat', hba]);
   try {
-    for (const badRule of ['local all all trust', 'host all all 10.0.0.0/8 scram-sha-256']) {
+    for (const badRule of [
+      'local all all trust',
+      'host all all 10.0.0.0/8 scram-sha-256',
+      'hostnogssenc all all 10.0.0.0/8 scram-sha-256',
+    ]) {
       docker(['exec', '-i', db.name, 'sh', '-ec', `cat >"${hba}"`], `${originalHba}\n${badRule}\n`);
       await admin.query('SELECT pg_reload_conf()');
       await expect(bootstrapRolesAndSchema(db.config)).rejects.toThrow(/SQLSTATE P0001/);
     }
-    // Runtime connections must reject trust auth even if HBA is weakened post-bootstrap.
+    // Active trust rule removed on disk without manual reload is deactivated by bootstrap reload.
     docker(['exec', '-i', db.name, 'sh', '-ec', `cat >"${hba}"`],
-      `hostssl all all samenet trust\n${originalHba}\n`);
+      `hostssl all archon_migrator,archon_app samenet trust\n${originalHba}\n`);
     await admin.query('SELECT pg_reload_conf()');
     await expect(runMigrations(db.runtimeConfig)).rejects.toThrow(/SCRAM-SHA-256/);
+    docker(['exec', '-i', db.name, 'sh', '-ec', `cat >"${hba}"`], `${originalHba}\n`);
+    await bootstrapRolesAndSchema(db.config);
+    await expect(db.connect('archon_app', randomBytes(16).toString('hex'))).rejects.toMatchObject({ code: '28P01' });
   } finally {
     docker(['exec', '-i', db.name, 'sh', '-ec', `cat >"${hba}"`], `${originalHba}\n`);
     await admin.query('SELECT pg_reload_conf()');
+  }
+  // Reject passwords shared across roles (including SASLprep-equivalent variants).
+  const sharedKeys: SecretKeyProvider = {
+    getAdminBootstrapCredential: () => db.config.keys.getAdminBootstrapCredential(),
+    getRuntimeDbCredentials: async () => ({
+      ...db.runtime,
+      archon_search_mcp_ro: { username: 'archon_search_mcp_ro' as const, password: `${db.admin.password}\u00ad` },
+    }),
+    getMasterKey: () => db.config.keys.getMasterKey(),
+    getEmbeddingFallbackApiKey: () => db.config.keys.getEmbeddingFallbackApiKey(),
+    exportEscrow: pass => db.config.keys.exportEscrow(pass),
+    importEscrow: (bundle, pass) => db.config.keys.importEscrow(bundle, pass),
+  };
+  await expect(bootstrapRolesAndSchema({ ...db.config, keys: sharedKeys })).rejects.toBeInstanceOf(KeyProviderError);
+  // Unicode passwords with B.1/C.1.2/combining marks authenticate consistently via libpq and runtime pools.
+  const unicodePw = ` uni\u00ad\u200b\u00a0e\u0301-${randomBytes(8).toString('hex')} `;
+  const unicodeKeys: SecretKeyProvider = {
+    ...sharedKeys,
+    getRuntimeDbCredentials: async () => ({
+      ...db.runtime,
+      archon_migrator: { username: 'archon_migrator' as const, password: unicodePw },
+    }),
+  };
+  try {
+    await bootstrapRolesAndSchema({ ...db.config, keys: unicodeKeys });
+    await runMigrations({ ...db.runtimeConfig, keys: unicodeKeys });
+    const libpq = spawnSync('docker', ['exec', '-i', db.name, 'sh', '-ec',
+      `umask 077; export PGPASSFILE=$(mktemp /dev/shm/pass.XXXXXX); trap 'rm "$PGPASSFILE"' EXIT
+       cat >"$PGPASSFILE"; psql -X --no-password -h 127.0.0.1 -U archon_migrator -d "$1" -c 'SELECT 1'`,
+      'libpq', db.config.postgres.database],
+    { input: `*:*:*:archon_migrator:${unicodePw.replace(/[:\\]/g, '\\$&')}\n`, encoding: 'utf8' });
+    expect(libpq.status).toBe(0);
+  } finally {
+    await bootstrapRolesAndSchema(db.config);
   }
   // Bootstrap must verify role invariants before COMMIT so a poisoned role rolls back.
   await admin.query('ALTER ROLE archon_migrator NOLOGIN; GRANT archon_admin TO archon_migrator');

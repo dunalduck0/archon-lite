@@ -16,7 +16,13 @@ export const definitionsChecksumExpr = `encode(sha256(convert_to(concat_ws(E'\\n
   (SELECT string_agg(p.oid::regprocedure::text || ':' || pg_get_functiondef(p.oid), E'\\n' ORDER BY p.oid::regprocedure::text)
    FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
      AND p.proname IN ('save_candidate_memory','edit_candidate_memory','archive_memory',
-       'check_candidate_fence','memory_version','record_memory','append_only'))
+       'check_candidate_fence','memory_version','record_memory','append_only')),
+  (SELECT string_agg(concat_ws(':', c.relname::text, con.conname::text, con.contype::text, pg_get_constraintdef(con.oid, true)), E'\\n' ORDER BY c.relname, con.conname)
+   FROM pg_constraint con JOIN pg_class c ON c.oid=con.conrelid
+   WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p')),
+  (SELECT string_agg(concat_ws(':', c.relname::text, t.tgname::text, t.tgenabled::text, pg_get_triggerdef(t.oid, true)), E'\\n' ORDER BY c.relname, t.tgname)
+   FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+   WHERE c.relnamespace='public'::regnamespace AND NOT t.tgisinternal)
 ), 'UTF8')), 'hex')`;
 
 const runtimeRolesSql = `ARRAY[${roles.map(role => `'${role}'`).join(',')}]::name[]`;
@@ -65,6 +71,11 @@ export const verifySchemaSql = `WITH runtime AS (
     ), functions AS (
       SELECT * FROM pg_proc WHERE pronamespace='public'::regnamespace
         AND proname IN ('save_candidate_memory','edit_candidate_memory','archive_memory')
+    ), ext_funcs AS (
+      SELECT p.oid FROM pg_proc p
+      JOIN pg_depend d ON d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e'
+      JOIN pg_extension e ON d.refclassid='pg_extension'::regclass AND e.oid=d.refobjid
+      WHERE p.pronamespace='public'::regnamespace AND e.extname IN ('vector','pg_trgm')
     )
     SELECT (SELECT count(*) FROM runtime)=4 AND (SELECT count(*) FROM views)=6
       AND (SELECT definitions_checksum FROM public.schema_migrations WHERE version=1)=(${definitionsChecksumExpr})
@@ -96,11 +107,12 @@ export const verifySchemaSql = `WITH runtime AS (
       AND NOT EXISTS (SELECT FROM pg_db_role_setting s
         WHERE s.setdatabase=(SELECT oid FROM pg_database WHERE datname=current_database())
           AND (s.setrole=0 OR s.setrole IN (SELECT oid FROM runtime)))
+      AND NOT EXISTS (SELECT FROM pg_namespace n CROSS JOIN runtime r
+        WHERE has_schema_privilege(r.oid,n.oid,'CREATE'))
       AND NOT EXISTS (SELECT FROM runtime r WHERE rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication
         OR rolbypassrls OR rolinherit OR NOT rolcanlogin OR pg_has_role(r.oid,'archon_admin','MEMBER')
         OR NOT has_database_privilege(r.oid,current_database(),'CONNECT')
         OR has_database_privilege(r.oid,current_database(),'CREATE,TEMP')
-        OR has_schema_privilege(r.oid,'public','CREATE')
         OR (rolname='archon_search_mcp_ro' AND NOT coalesce(rolconfig @> ARRAY['work_mem=4MB','default_transaction_read_only=on'],false))
         OR (rolname='archon_memory_mcp' AND NOT coalesce(rolconfig @> ARRAY['idle_in_transaction_session_timeout=5s'],false))
         OR (rolname IN ('archon_memory_mcp','archon_search_mcp_ro') AND
@@ -128,10 +140,11 @@ export const verifySchemaSql = `WITH runtime AS (
           OR has_table_privilege('archon_app',t.oid,'UPDATE') <> coalesce(m.can_update,false)
           OR has_any_column_privilege('archon_app',t.oid,'UPDATE') <> coalesce(m.can_update,false)
           OR has_table_privilege('archon_app',t.oid,'DELETE') <> coalesce(m.can_delete,false))
-      AND NOT EXISTS (SELECT FROM pg_proc f CROSS JOIN runtime r WHERE f.pronamespace='public'::regnamespace
-        AND (r.rolname<>'archon_app' OR f.proowner IN ('archon_owner'::regrole,'archon_memory_owner'::regrole))
+      AND NOT EXISTS (SELECT FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace CROSS JOIN runtime r
+        WHERE n.nspname NOT IN ('pg_catalog','information_schema')
         AND has_function_privilege(r.oid,f.oid,'EXECUTE') <>
-          (r.rolname='archon_memory_mcp' AND f.oid IN (SELECT oid FROM functions)))
+          ((r.rolname='archon_memory_mcp' AND f.oid IN (SELECT oid FROM functions))
+           OR (r.rolname='archon_app' AND f.oid IN (SELECT oid FROM ext_funcs) AND NOT f.prosecdef)))
       AND NOT has_any_column_privilege('archon_memory_owner','public.user_credentials','SELECT,INSERT,UPDATE')
       AND NOT has_table_privilege('archon_memory_owner','public.user_credentials','DELETE,TRUNCATE')
       AND (SELECT count(*) FROM pg_trigger WHERE tgname IN ('audit_append_only','revisions_append_only',
@@ -140,6 +153,7 @@ export const verifySchemaSql = `WITH runtime AS (
         'public.searchable_messages'::regclass) AND attname='embedding' AND format_type(atttypid,atttypmod)='vector(1024)')=2 AS ok`;
 
 export async function verifySchema(c: ClientBase) {
+  await c.query('SET LOCAL search_path = pg_catalog, public, pg_temp');
   const versions = await c.query<{ version: number; checksum: string }>('SELECT version,checksum FROM public.schema_migrations');
   if (versions.rows.length !== 1 || versions.rows[0]?.version !== 1 || versions.rows[0].checksum !== checksum) {
     throw new ConfigError('Storage migration checksum mismatch');

@@ -12,13 +12,21 @@ BEGIN
         AND NOT coalesce(type = 'local' AND auth_method = 'peer'
           AND user_name IS NOT NULL AND cardinality(user_name) > 0
           AND user_name <@ ARRAY['postgres','archon_admin'], false))
-      OR (auth_method <> 'reject' AND type = 'hostnossl')
-      OR (auth_method <> 'reject' AND type = 'host'
+      OR (auth_method <> 'reject'
+        AND type <> 'local'
+        AND type <> 'hostssl'
         AND NOT coalesce(
-          (address = '127.0.0.1' AND netmask = '255.255.255.255')
-          OR (address = '::1' AND netmask = 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'),
+          type = 'host' AND (
+            (address = '127.0.0.1' AND netmask = '255.255.255.255')
+            OR (address = '::1' AND netmask = 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+          ),
           false))) THEN
     RAISE EXCEPTION 'Dedicated cluster requires SCRAM-SHA-256 and hostssl for non-loopback authentication';
+  END IF;
+  -- Activate the validated on-disk pg_hba.conf before runtime logins commit.
+  PERFORM set_config('archon.hba_before', pg_catalog.pg_conf_load_time()::text, true);
+  IF NOT pg_catalog.pg_reload_conf() THEN
+    RAISE EXCEPTION 'Failed to reload validated pg_hba.conf policy';
   END IF;
   REVOKE ALL ON DATABASE postgres,template1 FROM PUBLIC,
     archon_migrator,archon_app,archon_search_mcp_ro,archon_memory_mcp;
@@ -54,3 +62,28 @@ ALTER ROLE archon_memory_mcp SET statement_timeout='5s';
 ALTER ROLE archon_memory_mcp SET lock_timeout='1s';
 ALTER ROLE archon_memory_mcp SET idle_in_transaction_session_timeout='5s';
 ALTER ROLE archon_memory_mcp CONNECTION LIMIT 6;
+-- Confirm SIGHUP reload activation at a top-level statement boundary.
+SELECT pg_catalog.pg_sleep(0.05);
+DO $confirm_hba$
+BEGIN
+  IF pg_catalog.pg_conf_load_time() <= current_setting('archon.hba_before')::timestamptz THEN
+    RAISE EXCEPTION 'Timed out confirming pg_hba.conf reload activation';
+  END IF;
+  IF EXISTS (SELECT FROM pg_catalog.pg_hba_file_rules
+    WHERE error IS NOT NULL
+      OR (auth_method NOT IN ('scram-sha-256','reject')
+        AND NOT coalesce(type = 'local' AND auth_method = 'peer'
+          AND user_name IS NOT NULL AND cardinality(user_name) > 0
+          AND user_name <@ ARRAY['postgres','archon_admin'], false))
+      OR (auth_method <> 'reject'
+        AND type <> 'local'
+        AND type <> 'hostssl'
+        AND NOT coalesce(
+          type = 'host' AND (
+            (address = '127.0.0.1' AND netmask = '255.255.255.255')
+            OR (address = '::1' AND netmask = 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+          ),
+          false))) THEN
+    RAISE EXCEPTION 'Dedicated cluster requires SCRAM-SHA-256 and hostssl for non-loopback authentication';
+  END IF;
+END $confirm_hba$;
