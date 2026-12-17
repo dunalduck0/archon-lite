@@ -8,6 +8,7 @@
   },
   "scripts": {
     "check:linux": "tsx scripts/check-linux-env.ts",
+    "check:plan-log": "tsx scripts/check-plan-log.ts",
     "lint": "eslint .",
     "lint:arch": "tsx scripts/arch-lint.ts",
     "ops:mirror-pgvector": "tsx scripts/mirror-pgvector.ts",
