@@ -18,16 +18,29 @@ export function limit(n: number, max = 1000): number {
   return n;
 }
 
-export function text(value: string, bytes = 512): string {
-  if (typeof value !== 'string' || value.length > bytes || Buffer.byteLength(value) > bytes || value.includes('\0')) invalid();
+function boundedText(value: string, bytes: number): string {
+  if (typeof value !== 'string' || value.length > bytes || Buffer.byteLength(value) > bytes ||
+      value.includes('\0') || /[\uD800-\uDFFF]/u.test(value)) invalid();
+  return value;
+}
+
+export function key(value: string): string {
+  if (!boundedText(value, 512).trim()) invalid();
+  return value;
+}
+
+export function redactedText(value: string, bytes: number): string {
+  boundedText(value, bytes);
+  // Bound segmented identifiers before invoking the shared detector.
   for (const [identifier] of value.matchAll(/[A-Za-z0-9_-]+/g)) {
     if (identifier.length > 128 && (identifier.match(/[A-Za-z0-9][_-]/g)?.length ?? 0) > 64) invalid();
   }
   return redactSensitive(value).redacted;
 }
 
-export function key(value: string): string {
-  if (!value?.trim() || text(value) !== value) invalid();
+// Identifiers are persisted verbatim or rejected, never substituted.
+export function storedKey(value: string): string {
+  if (redactedText(key(value), 512) !== value) invalid();
   return value;
 }
 
@@ -37,18 +50,40 @@ export function date(value: string): string {
   return value;
 }
 
-export function redactedJson(input: unknown, immutable = false): string {
+const credentialFields = new Set([
+  'authorization', 'proxyauthorization', 'password', 'pgpassword', 'dbpassword', 'secret', 'clientsecret',
+  'apikey', 'xapikey', 'privatekey', 'token', 'accesstoken', 'refreshtoken', 'authtoken', 'capabilitytoken',
+  'idtoken', 'csrftoken', 'githubtoken', 'cookie', 'setcookie', 'sessioncookie', 'credential', 'credentials',
+]);
+
+function credentialField(name: string): boolean {
+  const words = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/);
+  return credentialFields.has(words.join('')) || credentialFields.has(words.at(-1) ?? '') ||
+    credentialFields.has(words.slice(-2).join(''));
+}
+
+export function redactedJson(input: unknown): string {
+  return encodeBoundaryJson(input, 'mask');
+}
+
+function identityJson(input: unknown): string {
+  return encodeBoundaryJson(input, 'reject');
+}
+
+function encodeBoundaryJson(input: unknown, policy: 'mask' | 'reject'): string {
   let nodes = 0;
   let remaining = 65536;
   const chunks: string[] = [];
   function append(encoded: string, original = encoded) {
     remaining -= Math.max(Buffer.byteLength(encoded), Buffer.byteLength(original));
-    if (remaining < 0 || (immutable && encoded !== original)) invalid();
+    if (remaining < 0 || (policy === 'reject' && encoded !== original)) invalid();
     chunks.push(encoded);
   }
-  function string(value: string, max: number) {
+  function string(value: string, max: number, fieldName = false) {
     if (value.length > remaining || Buffer.byteLength(value) > remaining) invalid();
-    append(JSON.stringify(text(value, max)), JSON.stringify(value));
+    const safe = redactedText(value, max);
+    if (fieldName && safe !== value) invalid();
+    append(JSON.stringify(safe), JSON.stringify(value));
   }
   function visit(value: unknown, depth: number): void {
     if (++nodes > 4096 || depth > 20) invalid();
@@ -71,11 +106,10 @@ export function redactedJson(input: unknown, immutable = false): string {
       if (!Object.hasOwn(value, name)) continue;
       if (!first) append(',');
       first = false;
-      string(name, 512);
+      string(name, 512, true);
       append(':');
-      const sensitive = /authorization|password|secret|token|apikey|privatekey|cookie|credential/i.test(
-        name.replace(/[^a-z]/gi, ''));
-      if (immutable && sensitive) invalid();
+      const sensitive = credentialField(name);
+      if (policy === 'reject' && sensitive) invalid();
       visit(sensitive ? '[REDACTED]' : Reflect.get(value, name), depth + 1);
     }
     append('}');
@@ -103,7 +137,7 @@ type SessionRow = Pick<SessionRecord, 'sessionId' | 'title' | 'repoFullName' | '
 };
 
 function session(row: SessionRow): SessionRecord {
-  return { ...row, title: text(row.title, 8192), githubRepoId: parseGithubRepoId(Number(row.githubRepoId)),
+  return { ...row, title: boundedText(row.title, 8192), githubRepoId: parseGithubRepoId(Number(row.githubRepoId)),
     createdByUserId: parseGithubUserId(Number(row.createdByUserId)), currentGeneration: integer(row.currentGeneration),
     createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
 }
@@ -113,16 +147,16 @@ interface EventRow {
   redacted_text: string; source_repo_ids: string[]; created_at: Date; metadata: Record<string, unknown>;
 }
 const eventFields = `session_id,seq,event_type,actor_user_id,redacted_text,source_repo_ids,created_at,metadata->'data' AS metadata`;
-function event(row: EventRow): AgentSessionEvent {
+function projectEvent(row: EventRow): AgentSessionEvent {
   return {
-    sessionId: parseSessionId(row.session_id), seq: integer(row.seq), eventType: text(row.event_type, 256),
+    sessionId: parseSessionId(row.session_id), seq: integer(row.seq), eventType: redactedText(row.event_type, 256),
     actorUserId: row.actor_user_id === null ? null : parseGithubUserId(Number(row.actor_user_id)),
-    redactedText: text(row.redacted_text, 65536),
+    redactedText: redactedText(row.redacted_text, 65536),
     sourceRepoIds: row.source_repo_ids.map(id => parseGithubRepoId(Number(id))), createdAt: row.created_at.toISOString(),
   };
 }
 function humanEvent(row: EventRow): SessionEventRecord {
-  return { ...event(row), metadata: row.metadata ?? {} };
+  return { ...projectEvent(row), metadata: row.metadata ?? {} };
 }
 
 export async function agentEvents(client: PoolClient, id: SessionId, after: number, count: number, repos: GithubRepoId[]) {
@@ -145,7 +179,7 @@ export async function agentEvents(client: PoolClient, id: SessionId, after: numb
   const result: AgentSessionEvent[] = [];
   let bytes = 2;
   for (const row of rows) {
-    const entry = event(row);
+    const entry = projectEvent(row);
     bytes += Buffer.byteLength(JSON.stringify(entry)) + (result.length ? 1 : 0);
     if (bytes > 65536) break;
     result.push(entry);
@@ -191,8 +225,8 @@ async function nextGeneration(client: PoolClient, id: SessionId, actor: GithubUs
 async function audit(client: PoolClient, entry: AuditLogEntryInput) {
   await client.query(`INSERT INTO public.audit_log(actor_user_id,action,session_id,target_type,target_id,details)
     VALUES ($1,$2,$3,$4,$5,$6)`, [entry.actorUserId === null ? null : parseGithubUserId(entry.actorUserId),
-    key(entry.action), entry.sessionId, entry.targetType && text(entry.targetType),
-    entry.targetId && text(entry.targetId), redactedJson(entry.details ?? {})]);
+    storedKey(entry.action), entry.sessionId, entry.targetType && storedKey(entry.targetType),
+    entry.targetId && storedKey(entry.targetId), redactedJson(entry.details ?? {})]);
 }
 
 const publishFrom: Record<PublishOperationStatus, PublishOperationStatus[]> = {
@@ -221,9 +255,9 @@ export function sessionStore(lease: Lease): SessionStorePort {
       const result = await client.query<SessionRow>(`INSERT INTO public.sessions(session_id,title,github_repo_id,
         repo_full_name,base_branch,created_by_user_id,github_login,display_name)
         VALUES (coalesce($1,gen_random_uuid()),$2,$3,$4,$5,$6,$7,$8) RETURNING ${sessionFields}`,
-      [input.sessionId && parseSessionId(input.sessionId), text(input.title, 4096), parseGithubRepoId(input.githubRepoId),
-        key(input.repoFullName), key(input.baseBranch), parseGithubUserId(input.createdByUserId),
-        input.githubLogin && text(input.githubLogin), input.displayName && text(input.displayName)]);
+      [input.sessionId && parseSessionId(input.sessionId), redactedText(input.title, 4096), parseGithubRepoId(input.githubRepoId),
+        storedKey(input.repoFullName), storedKey(input.baseBranch), parseGithubUserId(input.createdByUserId),
+        input.githubLogin && storedKey(input.githubLogin), input.displayName && redactedText(input.displayName, 512)]);
       return session(result.rows[0] ?? invalid());
     }),
     listSessions: (options = {}) => reconcile(async client => {
@@ -271,7 +305,7 @@ export function sessionStore(lease: Lease): SessionStorePort {
       let bytes = 100;
       for (const row of result.rows) {
         const entry = { sessionId: parseSessionId(row.session_id), githubRepoId: parseGithubRepoId(Number(row.github_repo_id)),
-          redactedTitle: text(row.title, 2048), status: text(row.status, 128), updatedAt: row.updated_at.toISOString() };
+          redactedTitle: redactedText(row.title, 2048), status: redactedText(row.status, 128), updatedAt: row.updated_at.toISOString() };
         bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
         if (bytes > 65536 || sessions.length === input.limit) return { sessions, nextCursor: sessions.at(-1)?.sessionId };
         sessions.push(entry);
@@ -295,7 +329,7 @@ export function sessionStore(lease: Lease): SessionStorePort {
       const id = parseSessionId(input.sessionId);
       const turn = input.lease && parseGenerationLease(input.lease);
       const actor = input.actorUserId === null ? null : parseGithubUserId(input.actorUserId);
-      const type = key(input.eventType);
+      const type = storedKey(input.eventType);
       if (type.length > 128 || (turn && (id !== turn.sessionId || (actor !== null && actor !== turn.holderUserId)))) stale();
       const repos = Array.from(input.sourceRepoIds, parseGithubRepoId);
       if (repos.length > 256) invalid();
@@ -303,9 +337,9 @@ export function sessionStore(lease: Lease): SessionStorePort {
       const tool = meta.tool;
       const candidate = typeof tool === 'string' && ['save_memory','update_memory','archive_memory'].includes(tool);
       const tainted = candidate || input.candidateDerived === true || meta.candidateDerived === true;
-      const data = candidate ? { tool, memory_id: typeof meta.memory_id === 'string' ? text(meta.memory_id) : null,
+      const data = candidate ? { tool, memory_id: typeof meta.memory_id === 'string' ? storedKey(meta.memory_id) : null,
         status: 'candidate' } : meta;
-      const body = candidate ? redactedJson(data) : text(input.text, 32768);
+      const body = candidate ? JSON.stringify(data) : redactedText(input.text, 32768);
       const metadata = redactedJson({ data, index: input.indexForSearch === true && !tainted });
       if (turn) {
         const current = await checkTurn(client, turn, instanceEpoch);
@@ -371,7 +405,7 @@ export function sessionStore(lease: Lease): SessionStorePort {
       const m = parseReviewInputManifest(input);
       const result = await client.query(`INSERT INTO public.review_runs(manifest_id,session_id,generation,manifest)
         SELECT $1,session_id,generation,$2 FROM public.sessions WHERE session_id=$3 AND generation=$4
-          AND github_repo_id=$5 FOR SHARE`, [m.manifestId, redactedJson(m, true), m.sessionId, m.generation, m.githubRepoId]);
+          AND github_repo_id=$5 FOR SHARE`, [m.manifestId, identityJson(m), m.sessionId, m.generation, m.githubRepoId]);
       if (!result.rowCount) stale();
     }),
     saveReviewerAttestation: input => transaction(async client => {
@@ -395,9 +429,9 @@ export function sessionStore(lease: Lease): SessionStorePort {
           !(await client.query(`SELECT FROM public.session_turns WHERE session_id=$1 AND generation=$2
             AND actor_user_id=$3 AND instance_epoch=$4`, [op.sessionId, op.generation, op.actorUserId, instanceEpoch])).rowCount;
         if (settlement && !['confirmed','uncertain','failed'].includes(op.status)) stale();
-        const args = [key(op.opId), op.sessionId, integer(op.generation), parseGithubUserId(op.actorUserId),
-          key(op.status), op.manifestId, key(op.targetBranch), key(op.baseSha), op.expectedFeatureSha && key(op.expectedFeatureSha),
-          op.overrideReason && text(op.overrideReason, 2048)];
+        const args = [storedKey(op.opId), op.sessionId, integer(op.generation), parseGithubUserId(op.actorUserId),
+          op.status, op.manifestId, storedKey(op.targetBranch), storedKey(op.baseSha), op.expectedFeatureSha && storedKey(op.expectedFeatureSha),
+          op.overrideReason && redactedText(op.overrideReason, 2048)];
         if (op.overrideReason !== undefined && (op.status !== 'approved' || !op.overrideReason.trim())) invalid();
         const from = publishFrom[op.status].filter(s => !settlement || op.status === 'failed' ||
           s === 'dispatched' || s === 'uncertain');
@@ -502,7 +536,7 @@ export function brokerStore(lease: Lease): BrokerStorePort {
       const result = await client.query<Stored<BrokerOperationRecord>>(`INSERT INTO public.broker_operations
         (op_id,session_id,generation,actor_user_id,op_type,state,idempotency_key,payload)
         VALUES ($1,$2,$3,$4,$5,'prepared',$6,$7) RETURNING ${brokerFields}`,
-      [key(opId), sessionId, generation, actorUserId, key(opType), key(idempotencyKey), redactedJson(payload)]);
+      [storedKey(opId), sessionId, generation, actorUserId, storedKey(opType), storedKey(idempotencyKey), identityJson(payload)]);
       return brokerRecord(result.rows[0] ?? invalid());
     }),
     transitionBrokerOperation: (id, from, to, details) => reconcile(async client => {
@@ -512,7 +546,7 @@ export function brokerStore(lease: Lease): BrokerStorePort {
       const result = await client.query<Stored<BrokerOperationRecord>>(`UPDATE public.broker_operations SET
         state=$3,result=$4,error_code=$5,updated_at=now() WHERE op_id=$1 AND state=ANY($2::text[])
         RETURNING ${brokerFields}`, [key(id), states, to, details?.result && redactedJson(details.result),
-        details?.errorCode && text(details.errorCode)]);
+        details?.errorCode && storedKey(details.errorCode)]);
       const op = brokerRecord(result.rows[0] ?? stale());
       await audit(client, { sessionId: op.sessionId, actorUserId: op.actorUserId, action: `broker.${to}`, targetId: id });
       return op;

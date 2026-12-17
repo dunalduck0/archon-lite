@@ -315,6 +315,57 @@ it('C-02: projection bounds, stable pagination, filters and inventory-only repos
   });
 });
 
+it('C-02: mask descriptive data at storage boundaries without rewriting broker targets or counters', async () => {
+  await withStorage(db => {
+    const { run, start } = setup(db);
+    start();
+    run(`
+      const canary='ghp_'+'z'.repeat(32);
+      const harmless={tokenCount:11,passwordRequired:true,credentialType:'oauth',secretary:'owner'};
+      const nested=[{accessToken:'opaque','X-API-Key':'opaque',db_password:{value:'opaque'},
+        refresh_token:['opaque'],Authorization:'opaque',sessionCookie:'opaque'},canary];
+      const metadata={...harmless,nested};
+      const expected={...harmless,nested:[Object.fromEntries(Object.keys(nested[0]).map(k=>[k,'[REDACTED]'])),'[REDACTED]']};
+      const {sessionId}=await s.createSession({...create,title:'task '+canary});
+      const lease=await s.acquireGenerationLease(sessionId,1);
+      const event=await s.appendSessionEvent({sessionId,lease,eventType:'assistant',actorUserId:1,
+        sourceRepoIds:[7],text:canary,metadata,indexForSearch:true});
+      assert.deepEqual(event.metadata,expected);
+      assert.deepEqual(metadata.nested,nested);
+      assert.equal(nested[0].accessToken,'opaque');
+      assert.equal(event.redactedText,'[REDACTED]');
+      const [stored]=await query("SELECT redacted_text,metadata->'data' AS data FROM public.session_events");
+      assert.deepEqual(stored,{redacted_text:'[REDACTED]',data:expected});
+      await s.appendAuditLog({action:'fixture',actorUserId:1,sessionId,details:metadata});
+      const cache=store.clockFor(1,1);
+      await cache.putHttpCacheEntry({cacheKey:'stats',etag:'v1',payloadJson:metadata});
+      assert.deepEqual((await cache.getHttpCacheEntry('stats')).payloadJson,expected);
+      const input={sessionId,generation:lease.generation,actorUserId:1,opId:'push',
+        idempotencyKey:'push-once',opType:'push'};
+      const record=payload=>b.recordBrokerOperation({...input,payload});
+      for(const payload of [{branch:canary},{target:{ref:'refs/heads/'+canary}},{accessToken:'opaque'}]){
+        await assert.rejects(record(payload),{name:'ValidationError'});
+        assert.deepEqual(await b.listPendingBrokerOperations(sessionId),[]);
+      }
+      const payload={branch:'feature/tokenCount-Fix',...harmless};
+      assert.deepEqual((await record(payload)).payload,payload);
+      assert.deepEqual((await b.listPendingBrokerOperations(sessionId))[0].payload,payload);
+      assert.deepEqual((await b.assertGenerationAndRecordDispatch('push',sessionId,lease.generation)).payload,payload);
+      const confirmed=await b.transitionBrokerOperation('push',['dispatched'],'confirmed',{result:metadata});
+      assert.deepEqual(confirmed.result,expected);
+      assert.equal(await s.readPublishOperation(canary),null);
+      await s.finalizeCleanTurn(lease);
+      assert.equal((await s.listAgentSessions(scope)).sessions[0].redactedTitle,'task [REDACTED]');
+      assert.equal((await s.getAgentSessionEvents({...scope,sessionId,afterSeq:0}))[0].redactedText,'[REDACTED]');
+      assert.deepEqual(await query('SELECT content FROM public.searchable_messages'),[{content:'[REDACTED]'}]);
+    `);
+    const audit = JSON.parse(db.admin("SELECT details FROM public.audit_log WHERE action='fixture'"));
+    expect(audit).toMatchObject({ tokenCount: 11, passwordRequired: true });
+    expect(JSON.stringify(audit)).not.toMatch(/opaque|ghp_/);
+    expect(db.admin('SELECT count(*) FROM public.broker_operations')).toBe('1');
+  });
+});
+
 it('C-02: journal, dispatch and Stop serialize; only admission charges a delivery', async () => {
   await withStorage(db => {
     const { run, start } = setup(db);

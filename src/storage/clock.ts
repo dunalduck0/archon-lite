@@ -6,7 +6,7 @@ import {
   type SessionStorePort, type WakeTimerRecord,
 } from '../shared/index.js';
 import { integer, type Lease } from './lease.js';
-import { budgetCeiling, date, invalid, key, limit, lockSession, redactedJson, text } from './sessions.js';
+import { budgetCeiling, date, invalid, key, limit, lockSession, redactedJson, redactedText, storedKey } from './sessions.js';
 
 const watchFields = `watch_id AS "watchId",session_id AS "sessionId",github_repo_id::float8 AS "githubRepoId",
   repo_full_name AS "repoFullName",pr_number AS "prNumber",mode,actor_user_id::float8 AS "actorUserId",
@@ -66,7 +66,7 @@ export function clockStore(lease: Lease, appendAuditLog: SessionStorePort['appen
           mode=excluded.mode,actor_user_id=excluded.actor_user_id,next_poll_at=excluded.next_poll_at,
           max_causal_autonomy_budget=excluded.max_causal_autonomy_budget,active=excluded.active,updated_at=now()
         RETURNING ${watchFields}`, [parseSessionId(input.sessionId), parseGithubRepoId(input.githubRepoId),
-        key(input.repoFullName), limit(input.prNumber, 2147483647), input.mode, parseGithubUserId(input.actorUserId),
+        storedKey(input.repoFullName), limit(input.prNumber, 2147483647), input.mode, parseGithubUserId(input.actorUserId),
         date(input.nextPollAt), integer(input.maxCausalAutonomyBudget ?? 0), input.active ?? true]);
       return watch(result.rows[0] ?? invalid());
     }),
@@ -77,8 +77,8 @@ export function clockStore(lease: Lease, appendAuditLog: SessionStorePort['appen
     }),
     recordPrObservation: input => transaction(async client => {
       const observation = { watchId: key(input.watchId), sessionId: parseSessionId(input.sessionId),
-        readinessState: parsePrReadinessState(input.readinessState), headSha: key(input.headSha),
-        summary: text(input.summary, 8192), observedAt: date(input.observedAt) };
+        readinessState: parsePrReadinessState(input.readinessState), headSha: storedKey(input.headSha),
+        summary: redactedText(input.summary, 8192), observedAt: date(input.observedAt) };
       const result = await client.query<{ observation_id: string }>(`INSERT INTO public.pr_observations
         (watch_id,session_id,readiness_state,head_sha,summary,observed_at)
         SELECT watch_id,session_id,$3,$4,$5,$6 FROM public.pr_watches WHERE watch_id=$1 AND session_id=$2
@@ -96,7 +96,7 @@ export function clockStore(lease: Lease, appendAuditLog: SessionStorePort['appen
         WHERE (d.session_id,d.actor_user_id,d.kind,d.payload) =
           (excluded.session_id,excluded.actor_user_id,excluded.kind,excluded.payload)
           AND d.watch_id IS NOT DISTINCT FROM excluded.watch_id RETURNING ${deliveryFields}`,
-      [key(input.deliveryKey), parseSessionId(input.sessionId), input.watchId, parseGithubUserId(input.actorUserId),
+      [storedKey(input.deliveryKey), parseSessionId(input.sessionId), input.watchId, parseGithubUserId(input.actorUserId),
         input.kind, redactedJson(input.payload), date(input.nextRetryAt)]);
       return delivery(result.rows[0] ?? invalid());
     }),
@@ -115,13 +115,13 @@ export function clockStore(lease: Lease, appendAuditLog: SessionStorePort['appen
         next_retry_at=coalesce($3,next_retry_at),last_error=$4,updated_at=now()
         WHERE delivery_id=$1 AND status='pending' AND attempts=$5`,
       [key(id), result.status, result.nextRetryAt && date(result.nextRetryAt),
-        result.lastError && text(result.lastError, 2048), limit(result.attempt, 2147483647)]);
+        result.lastError && redactedText(result.lastError, 2048), limit(result.attempt, 2147483647)]);
       if (!changed.rowCount) invalid();
     }),
     scheduleWakeTimer: input => transaction(async client => {
       const result = await client.query<Timer>(`INSERT INTO public.wake_timers(session_id,actor_user_id,run_at,reason)
         VALUES ($1,$2,$3,$4) RETURNING ${timerFields}`, [parseSessionId(input.sessionId),
-        parseGithubUserId(input.actorUserId), date(input.runAt), text(input.reason, 2048)]);
+        parseGithubUserId(input.actorUserId), date(input.runAt), redactedText(input.reason, 2048)]);
       return timer(result.rows[0] ?? invalid());
     }),
     claimDueWakeTimers: (now, count) => transaction(async client => {
@@ -149,7 +149,7 @@ export function clockStore(lease: Lease, appendAuditLog: SessionStorePort['appen
       const result = await client.query(`INSERT INTO public.github_http_cache AS c(cache_key,actor_user_id,etag,payload_json)
         VALUES ($1,$2,$3,$4) ON CONFLICT(cache_key) DO UPDATE SET etag=excluded.etag,
           payload_json=excluded.payload_json,updated_at=now() WHERE c.actor_user_id=excluded.actor_user_id`,
-      [digest, actor, key(entry.etag), redactedJson(entry.payloadJson)]);
+      [digest, actor, storedKey(entry.etag), redactedJson(entry.payloadJson)]);
       if (!result.rowCount) invalid();
     }),
     readAutonomyBudget: sessionId => transaction(async client => {
