@@ -8,8 +8,8 @@ Core capabilities include async dual-reviewer publication gating, typed in-proce
 
 ## Document Map
 
-- `ARCHITECTURE.md` — Concise entry point for the 10-component target architecture, 5 layers, trust boundaries, and runtime topology.
-- `docs/design-docs/design.md` — Authoritative timeless specification: directory tree, 5-layer 30-edge Mermaid dependency graph, data flows, invariants (`A-01`..`A-12`), and unified contracts (`C-01`..`C-10`).
+- `ARCHITECTURE.md` — Concise entry point for the 11-component target architecture, 5 layers, trust boundaries, and runtime topology.
+- `docs/design-docs/design.md` — Authoritative timeless specification: directory tree, 5-layer 34-edge Mermaid dependency graph, data flows, invariants (`A-01`..`A-12`), and unified contracts (`C-01`..`C-11`).
 - `docs/verification.md` — Timeless verification specification mapping every `A-XX` and `C-XX` to positive/negative cases, gate commands, and expected diagnostics.
 - `docs/exec-plans/active/plan.md` — **Single source of truth** for execution status, approval state, milestone ordering, enforcement state, and the `Progress log`.
 
@@ -18,7 +18,7 @@ Core capabilities include async dual-reviewer publication gating, typed in-proce
 - **Planning (`start-repo`, `plan-feature` — `.github/agents/start-repo.agent.md`, `.github/agents/plan-feature.agent.md`):**
   - Initialize or synchronize all 5 planning files together, keeping the 4 spec files timeless (`AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/verification.md`) and tracking status/milestones only in `docs/exec-plans/active/plan.md`.
 - **Review (`review-code-quality`, `review-code-security` — `.github/agents/review-code-quality.agent.md`, `.github/agents/review-code-security.agent.md`):**
-  - Strictly read-only quality and security reviewers auditing plans and diffs against `A-01`..`A-12`, `C-01`..`C-10`, and `docs/verification.md` (never spawning Docker containers or persistent daemons).
+  - Strictly read-only quality and security reviewers auditing plans and diffs against `A-01`..`A-12`, `C-01`..`C-11`, and `docs/verification.md` (never spawning Docker containers or persistent daemons).
 - **Implementation (`code-feature` — `.github/agents/code-feature.agent.md`):**
   - Build the executable enforcement harness first and run the **Linux-only** `npm run gate` (`npm run gate:offline && npm run gate:integration`) on every milestone (`BLOCKER: non-Linux execution environment` on non-Linux hosts).
 
@@ -44,7 +44,7 @@ Details and executable checks live in `docs/design-docs/design.md` and `docs/ver
 - **Executable enforcement over prose:**
   - Markdown describes rules; executable checks enforce them—never skip or weaken lint rules, and never claim enforcement before `npm run gate` passes and is logged in `docs/exec-plans/active/plan.md`.
 - **Module boundaries & strict isolation:**
-  - Respect the 5-layer downward-or-same-layer-acyclic 30-edge dependency matrix, barrel-only `index.ts` imports, single-owner `loadConfig(env)` in `daemon-app`, private `pg` pools in `storage-core`, and single-file `@github/copilot-sdk` isolation under `src/` (`src/orchestrator/sdk-client.ts`) with `mode: "replace"` custom prompts. Session owns session state and projections, Memory owns the memory lifecycle, and both use the same search service.
+  - Respect the 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix, barrel-only `index.ts` imports, single-owner `loadConfig(env)` in `daemon-app`, private `pg` pools in `storage-core`, and single-file `@github/copilot-sdk` isolation under `src/` (`src/orchestrator/sdk-client.ts`) with `mode: "replace"` custom prompts. The in-process `session` module owns lifecycle, event replay and redacted projections independently of SDK orchestration, Memory owns the memory lifecycle, and both use the same search service.
 - **Zero cloud, K8s, native-addon, or legacy sprawl:**
   - Zero cloud/K8s SDKs (`@azure/*`, `@kubernetes/client-node`), K8s manifests, native DB addons (`better-sqlite3`, `libpg-query`), `.sh` scripts, or legacy non-session Archon domains (`A-02`, `A-03`).
 - **Ubuntu 26 Server security perimeter:**
