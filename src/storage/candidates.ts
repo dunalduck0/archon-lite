@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Client } from 'pg';
 import {
   ArchonError, ConfigError, GenerationStaleError, RecoveryModeBlockedError, RepoAccessDeniedError,
@@ -100,7 +101,7 @@ async function fence(client: Client, op: Mutation): Promise<void> {
     SELECT generation=$2 AS fresh, github_repo_id=ANY($3::bigint[]) AS authorized
     FROM public.sessions WHERE session_id=$1 FOR SHARE`, [op.sessionId, op.expectedGeneration, op.repos]);
   if (session.rows[0]?.fresh !== true) throw new GenerationStaleError('Stale candidate generation.');
-  if (op.action === 'save' && session.rows[0].authorized !== true) denied();
+  if (session.rows[0].authorized !== true) denied();
   const state = await client.query<{ recovery_mode: boolean; fresh: boolean }>(`
     SELECT recovery_mode, instance_epoch=$1 AS fresh FROM public.system_state WHERE singleton FOR SHARE`,
   [op.instanceEpoch]);
@@ -151,11 +152,18 @@ async function mutate(client: Client, op: Mutation): Promise<Receipt> {
 async function reconcile(config: PostgresConfig, op: Mutation, receipt: Receipt): Promise<Receipt> {
   const uncertain = new ConfigError('Candidate commit not confirmed; do not retry.');
   const confirmed = await withDatabase(config, 'daemon', async reader => {
-    const result = await reader.query(`SELECT FROM public.memory_revisions
-      WHERE revision_id=$1 AND memory_id=$2 AND version=$3 AND status=$4 AND actor_user_id=$5
-        AND session_id=$6 AND generation=$7 AND source='agent_sdk'`,
-    [op.revisionId, op.memoryId, receipt.revision, receipt.status, op.actorUserId, op.sessionId, op.expectedGeneration]);
-    return result.rowCount === 1;
+    // The old backend can still be committing after the socket closes.
+    // Each READ COMMITTED statement gets a fresh snapshot.
+    const deadline = performance.now() + 1000;
+    for (;;) {
+      const result = await reader.query(`SELECT FROM public.memory_revisions
+        WHERE revision_id=$1 AND memory_id=$2 AND version=$3 AND status=$4 AND actor_user_id=$5
+          AND session_id=$6 AND generation=$7 AND source='agent_sdk'`,
+      [op.revisionId, op.memoryId, receipt.revision, receipt.status, op.actorUserId, op.sessionId, op.expectedGeneration]);
+      if (result.rowCount === 1) return true;
+      if (performance.now() >= deadline) return false;
+      await delay(50);
+    }
   }).catch(() => { throw uncertain; });
   if (!confirmed) throw uncertain;
   return receipt;

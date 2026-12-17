@@ -51,11 +51,27 @@ it('A-05: binds each maintenance operation to its peer and rejects unsafe socket
 });
 
 it('A-05: grants only operational access; neither ordinary peer can export privileged roles', async () => {
-  await withStorage(({ peer, denied, admin }) => {
+  await withStorage(({ peer, denied, admin, run }) => {
     const app = (sql: string) => peer.query('archon-lite', 'archon_app', sql);
     expect(app(`SELECT current_setting('statement_timeout'), current_setting('lock_timeout'),
       current_setting('work_mem'), rolconnlimit FROM pg_roles WHERE rolname=current_user`)).toBe('5s|1s|4MB|12');
     expect(denied('daemon', 'SELECT pg_sleep(10)')).toMatch(/57014/);
+    run('daemon', `
+      import assert from 'node:assert/strict';
+      import { Client } from 'pg';
+      const options = { host:config.host, database:config.database, user:config.user };
+      const owner = new Client(options);
+      const waiter = new Client(options);
+      await owner.connect();
+      await waiter.connect();
+      try {
+        await owner.query('BEGIN; SELECT FROM public.system_state FOR UPDATE');
+        await assert.rejects(waiter.query('SELECT FROM public.system_state FOR UPDATE'), {code:'55P03'});
+      } finally {
+        await owner.end();
+        await waiter.end();
+      }
+    `);
     expect(denied('daemon', 'SELECT * FROM public.audit_log')).toMatch(/42501/);
     expect(app(`SELECT count(*) FROM public.schema_migrations WHERE name='candidates'`)).toBe('1');
     expect(app(`SELECT count(*) FROM pg_proc WHERE proname='guard_candidate'

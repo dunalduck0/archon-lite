@@ -150,7 +150,12 @@ it('C-02: stale, recovery, invalid text, scope and status denials leave all thre
         ]) await assert.rejects(call, e => e.code === 'VALIDATION_ERROR' && !e.message.includes('canary'));
       }
     `);
-    admin('UPDATE public.system_state SET recovery_mode=true');
+    admin('UPDATE public.sessions SET github_repo_id=9');
+    unchanged(`
+      await assert.rejects(tx.updateCandidate({...row,content:'changed'}), {code:'REPO_ACCESS_DENIED'});
+      await assert.rejects(tx.archiveCandidate({...row,reason:'retired'}), {code:'REPO_ACCESS_DENIED'});
+    `);
+    admin('UPDATE public.sessions SET github_repo_id=7; UPDATE public.system_state SET recovery_mode=true');
     unchanged(`${denyAll} await deny({}, 'RECOVERY_MODE_BLOCKED')`);
     admin('UPDATE public.system_state SET recovery_mode=false');
     for (const status of ['approved', 'archived', 'remediated']) {
@@ -278,5 +283,39 @@ it('C-02: loss before commit discards queued work; lost commit acknowledgement r
     }
     expect(admin(`SELECT count(*), (SELECT count(*) FROM public.memory_revisions),
       (SELECT count(*) FROM public.audit_log) FROM public.memories`)).toBe('1|1|1');
+
+    // Lose the acknowledgement while PostgreSQL is inside COMMIT, before
+    // the revision is visible on the separate reconciliation connection.
+    admin(`CREATE FUNCTION public.delay_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_sleep(0.5); RETURN NEW; END $$;
+      CREATE CONSTRAINT TRIGGER delay_commit AFTER INSERT ON public.audit_log
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.delay_commit()`);
+    run('daemon', exercise(`
+      const query = holder.query.bind(holder);
+      const observer = await connect();
+      let inFlight = false;
+      holder.query = async (sql,...args) => {
+        if (sql !== 'COMMIT') return query(sql,...args);
+        const commit = query(sql).then(() => 'acknowledged', () => 'disconnected');
+        for (let i=0; i<50; i++) {
+          const active = await observer.query(
+            "SELECT FROM pg_stat_activity WHERE pid=$1 AND query='COMMIT' AND wait_event='PgSleep'",
+            [holder.processID]);
+          if (active.rowCount) {
+            inFlight = true;
+            throw new Error('lost connection during commit');
+          }
+          await new Promise(resolve => setTimeout(resolve,10));
+        }
+        assert.fail(await commit);
+      };
+      try {
+        const receipt = await tx.saveCandidate(save);
+        assert.equal(inFlight,true);
+        assert.equal(receipt.revision,1);
+      } finally { await observer.end() }
+    `));
+    expect(admin(`SELECT count(*), (SELECT count(*) FROM public.memory_revisions),
+      (SELECT count(*) FROM public.audit_log) FROM public.memories`)).toBe('2|2|2');
   });
 });
