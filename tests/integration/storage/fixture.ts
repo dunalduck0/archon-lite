@@ -93,12 +93,19 @@ function storageFixture(peer: Peer) {
   return { peer, admin, run, denied, chmod, socket, ident, writeIdent, reload };
 }
 
-export async function withStorage(check: (db: ReturnType<typeof storageFixture>) => void): Promise<void> {
+type StorageCheck = (db: ReturnType<typeof storageFixture>) => void;
+
+export async function withFreshStorage(check: StorageCheck): Promise<void> {
   await withPeerFixture('fresh', peer => {
-    const db = storageFixture(peer);
-    db.run('bootstrap', 'await storage.bootstrapRolesAndSchema(config)');
-    check(db);
+    check(storageFixture(peer));
   }, singleUser => {
     singleUser('postgres', 'CREATE ROLE archon_admin LOGIN SUPERUSER;\nCREATE DATABASE archon_lite;\n');
+  });
+}
+
+export async function withStorage(check: StorageCheck): Promise<void> {
+  await withFreshStorage(db => {
+    db.run('bootstrap', 'await storage.bootstrapRolesAndSchema(config)');
+    check(db);
   });
 }

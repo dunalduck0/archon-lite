@@ -2,7 +2,7 @@ import { connect } from 'node:net';
 import { once } from 'node:events';
 import { expect, it } from 'vitest';
 import { loadConfig } from '../../../src/shared/index.js';
-import { withStorage } from './fixture.js';
+import { withFreshStorage, withStorage } from './fixture.js';
 
 it('A-05: rejects even a reachable TCP endpoint and all implicit or credential overrides', async () => {
   const host = process.env.ARCHON_TEST_PG_HOST;
@@ -76,6 +76,41 @@ it('A-05: grants only operational access; neither ordinary peer can export privi
     }
     expect(() => admin('DELETE FROM public.audit_log')).toThrow();
     expect(admin('SELECT count(*) FROM public.audit_log')).toBe('1');
+  });
+});
+
+it('A-05: first bootstrap rejects unexpected initial grants without recording a baseline', async () => {
+  await withFreshStorage(({ admin, run }) => {
+    const bootstrap = 'await storage.bootstrapRolesAndSchema(config)';
+    for (const grant of [
+      'SELECT ON pg_catalog.pg_authid', 'SELECT (starelid) ON pg_catalog.pg_statistic',
+      'SET ON PARAMETER session_replication_role',
+    ]) {
+      admin(`GRANT ${grant} TO PUBLIC`);
+      expect(() => run('bootstrap', bootstrap)).toThrow(/42501/);
+      expect(admin(`SELECT to_regclass('public.schema_migrations') IS NULL
+        AND to_regrole('archon_app') IS NULL`)).toBe('t');
+      admin(`REVOKE ${grant} FROM PUBLIC`);
+    }
+    run('bootstrap', bootstrap);
+    run('daemon', 'await storage.validateMigrations(config)');
+  });
+});
+
+it('A-05: rejects catalog relation, column and parameter grant drift on all validation paths', async () => {
+  await withStorage(({ admin, run }) => {
+    const validate = 'await storage.validateMigrations(config)';
+    for (const grant of [
+      'SELECT ON pg_catalog.pg_statistic', 'SELECT (loid) ON pg_catalog.pg_largeobject',
+      'SET ON PARAMETER session_replication_role',
+    ]) {
+      admin(`GRANT ${grant} TO archon_app`);
+      expect(() => run('daemon', validate)).toThrow(/drift/);
+      expect(() => run('migrate', 'await storage.runMigrations(config)')).toThrow(/drift/);
+      expect(() => run('bootstrap', 'await storage.bootstrapRolesAndSchema(config)')).toThrow(/drift/);
+      admin(`REVOKE ${grant} FROM archon_app`);
+      run('daemon', validate);
+    }
   });
 });
 
