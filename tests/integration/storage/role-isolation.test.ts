@@ -55,6 +55,18 @@ it('A-05: grants only operational access; neither ordinary peer can export privi
     const app = (sql: string) => peer.query('archon-lite', 'archon_app', sql);
     expect(app(`SELECT current_setting('statement_timeout'), current_setting('lock_timeout'),
       current_setting('work_mem'), rolconnlimit FROM pg_roles WHERE rolname=current_user`)).toBe('5s|1s|4MB|12');
+    expect(denied('daemon', 'SELECT pg_sleep(10)')).toMatch(/57014/);
+    expect(denied('daemon', 'SELECT * FROM public.audit_log')).toMatch(/42501/);
+    expect(app(`SELECT count(*) FROM public.schema_migrations WHERE name='candidates'`)).toBe('1');
+    expect(app(`SELECT count(*) FROM pg_proc WHERE proname='guard_candidate'
+      AND proowner='archon_owner'::regrole AND NOT prosecdef
+      AND NOT has_function_privilege(oid,'EXECUTE')`)).toBe('1');
+    for (const value of ["'ghu_canary'", "'ghp_canary'", "'github_pat_canary'",
+      "'-----BEGIN PRIVATE KEY-----'", "repeat('x',65537)"]) {
+      expect(denied('daemon', `INSERT INTO public.memories(title,content,content_hash,approval_digest,source)
+        VALUES ('title',${value},'hash','digest','agent_sdk')`)).toMatch(/23514/);
+    }
+    expect(app('SELECT count(*) FROM public.memories')).toBe('0');
     expect(app(`SELECT bool_or(pg_has_role(oid,'MEMBER')) FROM pg_roles WHERE rolname<>current_user`)).toBe('f');
     expect(app(`SELECT count(*) FROM pg_database WHERE datname IN ('postgres','template1')
       AND (has_database_privilege(oid,'CONNECT') OR has_database_privilege(oid,'TEMP'))`)).toBe('0');
