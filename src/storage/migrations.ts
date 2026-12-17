@@ -30,8 +30,9 @@ export async function verifySchema(c: ClientBase) {
         AND proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp'])=3
       AND (SELECT count(*) FROM pg_roles WHERE rolname IN ('archon_owner','archon_memory_owner')
         AND NOT (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolreplication))=2
-      AND NOT EXISTS (SELECT FROM pg_auth_members a JOIN runtime r ON a.member=r.oid
-        WHERE NOT (r.rolname='archon_migrator' AND a.roleid='archon_owner'::regrole AND NOT a.inherit_option))
+      AND NOT EXISTS (SELECT FROM pg_auth_members a JOIN runtime r ON a.member=r.oid)
+      AND NOT EXISTS (SELECT FROM runtime r CROSS JOIN pg_database d WHERE d.datallowconn
+        AND d.datname<>current_database() AND has_database_privilege(r.oid,d.oid,'CONNECT'))
       AND NOT EXISTS (SELECT FROM runtime r WHERE rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication
         OR rolbypassrls OR NOT rolcanlogin OR pg_has_role(r.oid,'archon_admin','MEMBER')
         OR has_database_privilege(r.oid,current_database(),'CREATE,TEMP')
@@ -67,13 +68,10 @@ export async function runMigrations(config: StorageConfig): Promise<void> {
   try {
     await transaction(pool, async c => {
       await c.query('SELECT pg_advisory_xact_lock(74005)');
+      // Version 1 includes privileged roles, extensions and ownership. Only the
+      // offline bootstrap may install it; runtime migrations require that base.
       const installed = await c.query("SELECT to_regclass('public.schema_migrations') AS ledger");
-      if (!installed.rows[0].ledger) {
-        await c.query(schema);
-        await c.query('SET LOCAL ROLE archon_owner');
-        await c.query('INSERT INTO public.schema_migrations VALUES(1,$1)', [checksum]);
-        await c.query('RESET ROLE');
-      }
+      if (!installed.rows[0].ledger) throw new ConfigError('Initial storage bootstrap required');
       await verifySchema(c);
     });
   } finally { await pool.end(); }

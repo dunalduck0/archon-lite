@@ -7,7 +7,7 @@ import {
   ConfigError, KeyProviderError, RecoveryModeBlockedError, type KeyEscrowBundle, type SecretKeyProvider,
 } from '../shared/index.js';
 import { decrypt, encrypt } from './crypto.js';
-import { lockId, roles, validateTarget, type StorageConfig } from './database.js';
+import { hash, lockId, roles, validateTarget, type StorageConfig } from './database.js';
 import { candidates, checksum, privileges, runMigrations, schema } from './migrations.js';
 
 export const PG16_IMAGE = 'ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30';
@@ -45,7 +45,10 @@ const launch = `
   "$@"
 `;
 
-async function run(config: MaintenanceConfig, tool: keyof typeof commands, input: Buffer | string = '') {
+async function run(
+  config: MaintenanceConfig, tool: keyof typeof commands, input: Buffer | string = '',
+  onRestoreLock?: () => Promise<void>,
+) {
   const p = config.postgres;
   validateTarget(p);
   const { username, password } = await config.keys.getAdminBootstrapCredential();
@@ -55,6 +58,7 @@ async function run(config: MaintenanceConfig, tool: keyof typeof commands, input
   const ca = p.sslMode === 'verify-full' ? readFileSync(p.sslRootCert!).toString('base64') : '';
   const line = `*:*:*:archon_admin:${password.replace(/[:\\]/g, '\\$&')}\n${ca}\n`;
   const args = ['run', '--rm', '-i', '--log-driver=none', '--network=host', '--user=999:999',
+    '--label', `archon.pg-tool=${hash(config.stateDirectory)}`,
     '--cap-drop=ALL', '--security-opt=no-new-privileges', '--read-only',
     '--tmpfs=/run/pg:rw,noexec,nosuid,nodev,uid=999,gid=999,mode=0700',
     '-e', `PGHOST=${p.host}`, '-e', `PGPORT=${p.port}`, '-e', `PGDATABASE=${p.database}`,
@@ -76,11 +80,28 @@ async function run(config: MaintenanceConfig, tool: keyof typeof commands, input
       const problem = /Connection refused|timeout expired|no password supplied|password authentication failed|no pg_hba.conf entry|could not connect|server closed the connection|does not exist|invalid port number|connection timed out/i.exec(chunk.toString());
       if (problem) diagnostic += ` ${problem[0]}`;
     });
-    child.stdout.on('data', chunk => chunks.push(chunk));
-    child.on('close', code => code === 0 ? resolve(Buffer.concat(chunks)) :
+    let locked = false;
+    child.stdout.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+      if (onRestoreLock && !locked && Buffer.concat(chunks).toString().includes('ARCHON_LOCKED\n')) {
+        locked = true;
+        onRestoreLock().then(() => child.stdin.end(input), () => {
+          child.stdin.end('ROLLBACK;\n');
+          reject(new RecoveryModeBlockedError('Could not persist restore marker'));
+        });
+      }
+    });
+    child.on('close', code => code === 0 && (!onRestoreLock || locked) ? resolve(Buffer.concat(chunks)) :
       reject(new ConfigError(`PG16 ${tool} failed (exit ${code})${diagnostic}`)));
     child.stdin.write(line);
-    child.stdin.end(input);
+    if (onRestoreLock) {
+      // Keep this very same transaction open while the host fsyncs the marker.
+      // No database overwrite SQL is sent until exclusive ownership is proven.
+      child.stdin.write(`BEGIN;
+        DO $$ BEGIN IF NOT pg_try_advisory_xact_lock(${lockId}) THEN RAISE EXCEPTION 'active lease'; END IF; END $$;
+        \\echo ARCHON_LOCKED
+      `);
+    } else child.stdin.end(input);
   });
 }
 
@@ -111,7 +132,6 @@ export async function bootstrapRolesAndSchema(config: MaintenanceConfig) {
     ${logins}
     ALTER ROLE archon_owner NOLOGIN;
     ALTER ROLE archon_memory_owner NOLOGIN;
-    GRANT archon_owner TO archon_migrator WITH INHERIT FALSE;
     CREATE EXTENSION IF NOT EXISTS vector;
     CREATE EXTENSION IF NOT EXISTS pg_trgm;
     ${privileges}
@@ -159,17 +179,10 @@ export async function restoreIntoRecoveryMode(
     if (await verifyPriorShutdown() !== true) {
       throw new RecoveryModeBlockedError('Prior instance shutdown not verified');
     }
-    const marker = await open(markerPath(config), 'wx', 0o600);
-    try { await marker.writeFile(backup.id); await marker.sync(); } finally { await marker.close(); }
-    await syncDirectory(config.stateDirectory);
     // Render the custom archive through pg_restore so role replay, schema/data
     // replacement and fencing share one transaction and one advisory lock.
     const restored = await run(config, 'restore', dump);
     const epoch = Date.now();
-    const start = `BEGIN;
-      DO $$ BEGIN IF NOT pg_try_advisory_xact_lock(${lockId}) THEN RAISE EXCEPTION 'active lease'; END IF; END $$;
-      ${replay}
-    `;
     const finish = `
       SET search_path=pg_catalog,public;
       ${privileges}
@@ -179,7 +192,11 @@ export async function restoreIntoRecoveryMode(
         auth_epoch=greatest(auth_epoch+1,${epoch}),instance_epoch=greatest(instance_epoch+1,${epoch}),
         recovery_mode=true,reason='restored',updated_at=now();
       COMMIT;`;
-    await run(config, 'psql', Buffer.concat([Buffer.from(start), restored, Buffer.from(finish)]))
+    await run(config, 'psql', Buffer.concat([Buffer.from(replay), restored, Buffer.from(finish)]), async () => {
+      const marker = await open(markerPath(config), 'wx', 0o600);
+      try { await marker.writeFile(backup.id); await marker.sync(); } finally { await marker.close(); }
+      await syncDirectory(config.stateDirectory);
+    })
       .catch((error: unknown) => {
         throw new RecoveryModeBlockedError(`Restore failed: active lease or SQL replay error${error instanceof ConfigError ? ` (${error.message})` : ''}`);
       });

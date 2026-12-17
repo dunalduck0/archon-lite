@@ -45,11 +45,16 @@ it('serializes, redacts and filters provenance across canonical events and bound
   const secret = 'ghu_' + randomBytes(21).toString('hex');
   const sourceRepoIds = [repo, parseGithubRepoId(2)];
   const event = { sessionId, actorUserId: actor, eventType: 'message', sourceRepoIds,
-    text: `provenance ${secret}`, metadata: { nested: [secret] }, indexForSearch: true };
+    text: `provenance ${secret}`, metadata: { nested: [secret, { client_secret: 'opaque-value' }] }, indexForSearch: true };
   await Promise.all(Array.from({ length: 5 }, () => store.appendSessionEvent(event)));
   const rows = await store.readSessionEvents(sessionId, 0, 10, human);
   expect(rows.map(r => r.seq)).toEqual([1, 2, 3, 4, 5]);
   expect(JSON.stringify(rows)).not.toContain(secret);
+  expect(rows[0]?.metadata.nested).toEqual(['[REDACTED]', { client_secret: '[REDACTED]' }]);
+  await store.appendAuditLog({ actorUserId: actor, action: 'test.redact', details: { inner: { password: 'opaque-value' } } });
+  const admin = await db.connect();
+  expect((await admin.query("SELECT details FROM audit_log WHERE action='test.redact'")).rows[0].details)
+    .toEqual({ inner: { password: '[REDACTED]' } });
   expect(await store.readSessionEvents(sessionId, 0, 10, agent)).toEqual([]);
   const filter = { queryText: 'provenance', limit: 10, repoAccessScope: agent };
   expect(await store.searchSearchableMessagesLexical(filter)).toEqual([]);
@@ -207,6 +212,9 @@ it('recovery_mode: same-host restore into another PG16 cluster invalidates cooki
     await expect(restoreIntoRecoveryMode(dest, { ...backup, roles: Buffer.alloc(0) }, pass, stopped)).rejects.toBeInstanceOf(KeyProviderError);
     await expect(restoreIntoRecoveryMode(dest, backup, pass, async () => false)).rejects.toThrow(/shutdown/);
     await expect(restoreIntoRecoveryMode(source.config, backup, pass, stopped)).rejects.toThrow(/lease|restore/i);
+    expect(existsSync(join(source.config.stateDirectory, 'restore-in-progress'))).toBe(false);
+    expect((await original.getRecoveryModeState()).recoveryMode).toBe(false);
+    await original.createSession(sessionInput);
     await original.close();
     const targetAdmin = await target.connect();
     await targetAdmin.query('CREATE ROLE archon_app');
@@ -228,6 +236,14 @@ it('recovery_mode: same-host restore into another PG16 cluster invalidates cooki
       await expect(restored.createSession(sessionInput)).rejects.toBeInstanceOf(RecoveryModeBlockedError);
       await expect(restored.exitRecoveryMode(actor, '')).rejects.toBeInstanceOf(RecoveryModeBlockedError);
       await restored.confirmReconciliation({ priorInstanceStopped: true, githubReconciled: true, workspacesReady: true });
+      await expect(restored.exitRecoveryMode(actor, 'reviewed')).rejects.toBeInstanceOf(RecoveryModeBlockedError);
+      const expires = new Date(Date.now() + 60000).toISOString();
+      await restored.storeOAuthState('fresh', 'proof', expires);
+      expect(await restored.consumeOAuthState('fresh')).toBe('proof');
+      await restored.storeEncryptedCredential(actor, randomUUID());
+      await restored.createBrowserSession('new-cookie', actor, 'octo', 'csrf', expires);
+      expect((await restored.readBrowserSession('new-cookie'))?.authEpoch).toBe(state.authEpoch);
+      expect(await restored.readBrowserSession('restore-cookie')).toBeNull();
       expect((await restored.exitRecoveryMode(actor, 'human reviewed')).recoveryMode).toBe(false);
     } finally { await restored.close(); }
   } finally { await original.close(); await source.dispose(); await target.dispose(); }

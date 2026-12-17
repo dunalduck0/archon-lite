@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { createHash, randomBytes } from 'node:crypto';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { APPROVED_TOOLBOX_SQL_TEMPLATES as sql, ConfigError } from '../../../src/shared/index.js';
-import { openStorage, runMigrations } from '../../../src/storage/index.js';
+import { createEncryptedBackup, openStorage, runMigrations } from '../../../src/storage/index.js';
 import { actor, cluster, docker, repo, roles, sessionInput } from './fixture.js';
 
 let db: Awaited<ReturnType<typeof cluster>>;
@@ -21,6 +21,14 @@ it('A-05: all four SCRAM roles lack admin access and privileged role dumps', asy
     await expect(db.connect(role, randomBytes(16).toString('hex'))).rejects.toMatchObject({ code: '28P01' });
     const c = await db.connect(role);
     await expect(c.query('SET ROLE archon_admin')).rejects.toMatchObject({ code: '42501' });
+    await expect(c.query('SET ROLE archon_owner')).rejects.toMatchObject({ code: '42501' });
+    await expect(db.connect(role, undefined, 'template1')).rejects.toMatchObject({ code: '42501' });
+    await c.query('SET default_transaction_read_only=off');
+    for (const table of ['audit_log', 'memory_revisions']) {
+      for (const stmt of [`DELETE FROM ${table}`, `UPDATE ${table} SET created_at=now()`, `TRUNCATE ${table}`]) {
+        await expect(c.query(stmt)).rejects.toMatchObject({ code: '42501' });
+      }
+    }
     await expect(c.query('SELECT * FROM pg_authid')).rejects.toMatchObject({ code: '42501' });
     const dump = spawnSync('docker', ['exec', '-i', db.name, 'sh', '-ec',
       `umask 077; export PGPASSFILE=$(mktemp /dev/shm/pass.XXXXXX); trap 'rm "$PGPASSFILE"' EXIT
@@ -28,12 +36,6 @@ it('A-05: all four SCRAM roles lack admin access and privileged role dumps', asy
     { input: `*:*:*:${role}:${db.runtime[role].password}\n`, encoding: 'utf8' });
     expect(dump.status).not.toBe(0);
     expect(dump.stderr).toMatch(/permission denied.*pg_authid/i);
-  }
-  const app = await db.connect('archon_app');
-  for (const table of ['audit_log', 'memory_revisions']) {
-    for (const stmt of [`DELETE FROM ${table}`, `UPDATE ${table} SET created_at=now()`, `TRUNCATE ${table}`]) {
-      await expect(app.query(stmt)).rejects.toMatchObject({ code: '42501' });
-    }
   }
 });
 
@@ -118,4 +120,31 @@ it('A-05: TLS checks hostname even with a trusted CA, no maintenance passwords i
     const output = docker([command, db.name]);
     expect(output.includes(db.admin.password)).toBe(false);
   }
+});
+
+it('A-05: observes the actual pg_dump process with a private 0600 tmpfs passfile and no logged credentials', async () => {
+  const admin = await db.connect();
+  const label = `archon.pg-tool=${createHash('sha256').update(db.config.stateDirectory).digest('hex')}`;
+  const runner = () => docker(['ps', '-aq', '--filter', `label=${label}`]);
+  await admin.query('BEGIN; LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE');
+  const backup = createEncryptedBackup(db.config, randomBytes(24).toString('hex'));
+  try {
+    await vi.waitFor(async () => {
+      const blocked = await admin.query(`SELECT FROM pg_locks WHERE relation='public.sessions'::regclass AND NOT granted`);
+      expect(blocked.rowCount).toBe(1);
+    }, { timeout: 15000, interval: 100 });
+    const id = runner();
+    expect(id).toMatch(/^[0-9a-f]{12}$/);
+    const inspect = docker(['inspect', id]);
+    expect(inspect.includes(db.admin.password)).toBe(false);
+    expect(inspect.includes('PGPASSWORD=')).toBe(false);
+    expect(docker(['inspect', '--format', '{{.HostConfig.LogConfig.Type}}', id])).toBe('none');
+    expect(docker(['exec', id, 'stat', '-f', '-c', '%T', '/run/pg/pass'])).toBe('tmpfs');
+    expect(docker(['exec', id, 'stat', '-c', '%u:%a', '/run/pg/pass'])).toBe('999:600');
+    expect(docker(['top', id, '-eo', 'pid,args']).includes(db.admin.password)).toBe(false);
+  } finally {
+    await admin.query('ROLLBACK');
+    await backup;
+  }
+  await vi.waitFor(() => expect(runner()).toBe(''), { timeout: 5000 });
 });

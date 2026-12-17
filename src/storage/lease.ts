@@ -59,7 +59,12 @@ export async function acquireInstance(config: StorageConfig, onLoss: (error: Rec
           ELSE l.host_id<>$1 OR l.restore_epoch<>s.restore_epoch OR l.instance_epoch<>s.instance_epoch END AS ambiguous
         FROM system_state s LEFT JOIN instance_leases l USING(singleton) FOR UPDATE OF s`, [config.hostId]);
       const blocked = marker || ambiguous;
+      if (blocked) {
+        await c.query('DELETE FROM browser_sessions');
+        await c.query('DELETE FROM oauth_states');
+      }
       await c.query(`UPDATE system_state SET instance_epoch=instance_epoch+1,
+        auth_epoch=auth_epoch+CASE WHEN $1 THEN 1 ELSE 0 END,
         recovery_mode=recovery_mode OR $1,reason=CASE WHEN $1 THEN 'ambiguous restore or lease' ELSE reason END,
         embedding_profile=$2,updated_at=now()`, [blocked, config.embeddingProfile]);
       await c.query(`INSERT INTO instance_leases(host_id,restore_epoch,instance_epoch,backend_pid)
@@ -74,7 +79,7 @@ export async function acquireInstance(config: StorageConfig, onLoss: (error: Rec
     });
     if (lost) throw unavailable();
     active = true;
-    async function fenced<T>(work: (c: ClientBase) => Promise<T>, mode: 'read' | 'write' | 'exit') {
+    async function fenced<T>(work: (c: ClientBase) => Promise<T>, mode: 'read' | 'write' | 'auth' | 'exit') {
       if (lost || closed) throw unavailable();
       return transaction(app, async c => {
         const { rows } = await c.query(`SELECT s.recovery_mode FROM system_state s JOIN instance_leases l USING(singleton)
@@ -83,7 +88,7 @@ export async function acquireInstance(config: StorageConfig, onLoss: (error: Rec
             AND objid=$3 AND objsubid=1) FOR ${mode === 'exit' ? 'UPDATE' : 'SHARE'} OF s`,
         [state.instanceEpoch, lock.pid, lockId]);
         if (!rows.length) { halt(); throw unavailable(); }
-        if (mode !== 'read' && (mode !== 'exit' && rows[0].recovery_mode || await marked(config))) {
+        if (mode !== 'read' && (mode === 'write' && rows[0].recovery_mode || await marked(config))) {
           throw new RecoveryModeBlockedError('Recovery mode blocks mutations');
         }
         const value = await work(c);
@@ -93,11 +98,13 @@ export async function acquireInstance(config: StorageConfig, onLoss: (error: Rec
     }
     const db: Database = {
       profile: config.embeddingProfile, epoch: state.instanceEpoch,
-      read: work => fenced(work, 'read'), write: work => fenced(work, 'write'),
+      read: work => fenced(work, 'read'), write: work => fenced(work, 'write'), auth: work => fenced(work, 'auth'),
     };
     let reconciled = false;
     const exitRecoveryMode: SessionStorePort['exitRecoveryMode'] = (actor, note) => fenced(async c => {
-      if (!reconciled || !note.trim() || !(await readState(c)).recoveryMode) {
+      const session = await c.query(`SELECT FROM browser_sessions b JOIN system_state s USING(auth_epoch)
+        WHERE s.recovery_mode AND b.github_user_id=$1 AND b.expires_at>clock_timestamp() LIMIT 1`, [parseGithubUserId(actor)]);
+      if (!reconciled || !note.trim() || !session.rowCount) {
         throw new RecoveryModeBlockedError('Explicit reauthorization and reconciliation required');
       }
       await c.query(`INSERT INTO audit_log(actor_user_id,action,details)

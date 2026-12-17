@@ -20,7 +20,12 @@ export const lockId = 74004;
 export const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 export const clean = (text: string) => redactSensitive(text).redacted;
 export function json(value: unknown): string {
-  return JSON.stringify(value, (_key, v: unknown) => typeof v === 'string' ? clean(v) : v);
+  return JSON.stringify(value, (key, v: unknown) => {
+    // Ask the shared policy about the field name even for nested/non-string secrets.
+    if (key && redactSensitive(JSON.stringify({ [key]: 'value' })).redactedSpans
+      .some(span => span.category === 'json_secret_field')) return '[REDACTED]';
+    return typeof v === 'string' ? clean(v) : v;
+  });
 }
 export function scopeIds(scope: RepoAccessScope) {
   if (scope.mode === 'all_human_shared') return null;
@@ -119,6 +124,7 @@ export interface Database {
   readonly profile: string;
   readonly epoch: number;
   read<T>(work: (c: ClientBase) => Promise<T>): Promise<T>;
+  auth<T>(work: (c: ClientBase) => Promise<T>): Promise<T>;
   write<T>(work: (c: ClientBase) => Promise<T>): Promise<T>;
 }
 

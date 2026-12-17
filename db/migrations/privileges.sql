@@ -1,6 +1,12 @@
 DO $policy$
 DECLARE f regprocedure;
 BEGIN
+  -- A dedicated cluster must not leave implicit login/TEMP rights on the
+  -- stock auxiliary databases. Never change ACLs on unrelated user databases.
+  IF current_database()<>'postgres' THEN
+    REVOKE CONNECT,TEMPORARY ON DATABASE postgres FROM PUBLIC;
+  END IF;
+  REVOKE CONNECT,TEMPORARY ON DATABASE template1 FROM PUBLIC;
   EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC',current_database());
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO archon_migrator,archon_app,archon_search_mcp_ro,archon_memory_mcp',current_database());
   FOR f IN SELECT oid::regprocedure FROM pg_proc WHERE pronamespace='pg_catalog'::regnamespace AND

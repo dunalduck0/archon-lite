@@ -71,8 +71,8 @@ export async function cluster(bootstrap = true) {
     if (!Number.isInteger(port) || port < 1) throw new Error('Missing ephemeral port');
     const postgres: PostgresConfig = { host: '127.0.0.1', port, database: 'postgres', sslMode: 'disable' };
     const config = { postgres, keys, stateDirectory, hostId: 'fixture', embeddingProfile: 'test:v1' };
-    const connect = async (role: RuntimeDbRoleName | 'archon_admin' = 'archon_admin', pw?: string) => {
-      const client = new Client({ ...postgres, user: role, ssl: false, connectionTimeoutMillis: 5000,
+    const connect = async (role: RuntimeDbRoleName | 'archon_admin' = 'archon_admin', pw?: string, database = postgres.database) => {
+      const client = new Client({ ...postgres, database, user: role, ssl: false, connectionTimeoutMillis: 5000,
         password: pw ?? (role === 'archon_admin' ? admin.password : runtime[role].password) });
       await client.connect();
       clients.push(client);
