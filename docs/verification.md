@@ -4,7 +4,8 @@ This document defines the executable verification gate and positive/negative tes
 
 ## Repository Gate
 
-- **Linux-only execution requirement:** All verification gate commands (`npm run gate:offline`, `npm run gate:integration`, `npm run gate`) **MUST run on Linux** (the Ubuntu 26 Server, a Linux dev container, or the Ubuntu GitHub Actions CI runner). On non-Linux hosts (`process.platform !== 'linux'`), implementation agents (`code-feature`) must stop immediately with `BLOCKER: non-Linux execution environment`, and standalone `scripts/check-linux-env.ts` (invoked outside Vitest test discovery at the start of both `gate:offline` and `gate:integration`) plus Vitest `tests/integration/global-setup.ts` fail fast with a clear diagnostic.
+- **Linux-only execution requirement:** The application and `npm run gate:offline`, `npm run gate:integration` and `npm run gate` require Linux. On non-Linux hosts (`process.platform !== 'linux'`), standalone `scripts/check-linux-env.ts` (before Vitest discovery in both gates, even for empty suites) and `tests/integration/global-setup.ts` must fail fast with a clear diagnostic. This does not block Windows authoring, review, fixes or compatible focused checks.
+- **Verification evidence:** Follow [AGENTS.md](../AGENTS.md#review-pr--merge-policy) for the baseline and delivery sequence. Linux CI runs the full gate after pushes; verify the successful job against the exact revision and record its SHA and run URL. Focused Windows checks and optional Ubuntu troubleshooting are supplemental, not substitutes for required Linux CI or checks outside its coverage.
 
 Verification is split into an offline gate, a native Linux Docker/Postgres integration gate, a composite repository gate, and human-executed opt-in `--live` checks:
 
