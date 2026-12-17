@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { withStorage } from './fixture.js';
 
@@ -42,8 +43,22 @@ function hash(...fields: (string | number)[]): string {
   return createHash('sha256').update(`[${fields.map(v => JSON.stringify(v)).join(', ')}]`).digest('hex');
 }
 
+// Reconstruct the previous installed catalog in the disconnected fixture
+// using the exact original definitions, grants and stored fingerprints.
+function restorePriorCatalog(admin: (sql: string) => string) {
+  const original = readFileSync('db/migrations/001_storage.sql', 'utf8');
+  const tables = original.match(/CREATE TABLE public\.(?:broker|publish)_operations \([\s\S]*?\n\);/g);
+  if (tables?.length !== 2) throw new Error('Expected both legacy definitions.');
+  admin(`SET ROLE archon_owner;
+    DROP INDEX public.session_tool_call_once, public.session_approval_once, public.session_publish_once;
+    ${tables.join('\n')}
+    GRANT SELECT, INSERT, UPDATE ON public.broker_operations, public.publish_operations TO archon_app;
+    DELETE FROM public.schema_migrations WHERE name='session_evidence'`);
+}
+
 it('C-02: migrator upgrades the exact T-01 catalog without changing its checksum or accepting drift', async () => {
   await withStorage(({ admin, run }) => {
+    restorePriorCatalog(admin);
     const baseline = `SELECT checksum,catalog_hash FROM public.schema_migrations WHERE name='001_storage'`;
     const original = admin(baseline);
     admin(`DROP FUNCTION public.guard_candidate() CASCADE;
@@ -61,6 +76,43 @@ it('C-02: migrator upgrades the exact T-01 catalog without changing its checksum
     admin("UPDATE public.schema_migrations SET checksum='invalid' WHERE name='candidates'");
     expect(() => run('daemon', validate)).toThrow(/checksum/);
     expect(() => run('migrate', migrate)).toThrow(/checksum/);
+  });
+});
+
+it('C-02: retire empty legacy tables only; preserve either nonempty table for operator reconciliation', async () => {
+  await withStorage(({ admin, run }) => {
+    const absent = `SELECT to_regclass('public.broker_operations') IS NULL
+      AND to_regclass('public.publish_operations') IS NULL`;
+    expect(admin(absent)).toBe('t');
+    restorePriorCatalog(admin);
+    admin(seed);
+    const checksums = 'SELECT name,checksum,catalog_hash FROM public.schema_migrations ORDER BY name';
+    const before = admin(checksums);
+    const migrate = () => run('migrate', 'await storage.runMigrations(config)');
+    const validate = () => run('daemon', 'await storage.validateMigrations(config)');
+    expect(validate).toThrow(/Offline PostgreSQL migration required/);
+    for (const table of ['broker_operations', 'publish_operations']) {
+      const fields = table === 'broker_operations'
+        ? `op_type,state,idempotency_key,payload) VALUES ('legacy','${session}',3,1,'push','uncertain','legacy','{}')`
+        : `status,target_branch,base_sha) VALUES ('legacy','${session}',3,1,'approved','branch','old')`;
+      admin(`INSERT INTO public.${table}(op_id,session_id,generation,actor_user_id,${fields}`);
+      const snapshot = `SELECT row_to_json(t) FROM public.${table} t`;
+      const row = admin(snapshot);
+      expect(migrate).toThrow(/reconcile.*GitHub.*archive/i);
+      expect(admin(snapshot)).toBe(row);
+      expect(admin(checksums)).toBe(before);
+      // Only the test owner removes the synthetic record to exercise the empty upgrade.
+      admin(`DELETE FROM public.${table} WHERE op_id='legacy'`);
+    }
+    migrate();
+    migrate();
+    validate();
+    expect(admin(absent)).toBe('t');
+    expect(admin(checksums)).toContain(before);
+    expect(admin('SELECT session_id FROM public.sessions')).toBe(session);
+    admin("UPDATE public.schema_migrations SET checksum='invalid' WHERE name='session_evidence'");
+    expect(validate).toThrow(/checksum/);
+    expect(migrate).toThrow(/checksum/);
   });
 });
 

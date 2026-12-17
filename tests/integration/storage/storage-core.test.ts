@@ -362,20 +362,13 @@ it('C-02: mask descriptive data at storage boundaries without rewriting broker t
       const cache=store.clockFor(1,1);
       await cache.putHttpCacheEntry({cacheKey:'stats',etag:'v1',payloadJson:metadata});
       assert.deepEqual((await cache.getHttpCacheEntry('stats')).payloadJson,expected);
-      const input={sessionId,generation:lease.generation,actorUserId:1,opId:'push',
-        idempotencyKey:'push-once',opType:'push'};
-      const record=payload=>b.recordBrokerOperation({...input,payload});
-      for(const payload of [{branch:canary},{target:{ref:'refs/heads/'+canary}},{accessToken:'opaque'}]){
-        await assert.rejects(record(payload),{name:'ValidationError'});
-        assert.deepEqual(await b.listPendingBrokerOperations(sessionId),[]);
-      }
-      const payload={branch:'feature/tokenCount-Fix',...harmless};
-      assert.deepEqual((await record(payload)).payload,payload);
-      assert.deepEqual((await b.listPendingBrokerOperations(sessionId))[0].payload,payload);
-      assert.deepEqual((await b.assertGenerationAndRecordDispatch('push',sessionId,lease.generation)).payload,payload);
-      const confirmed=await b.transitionBrokerOperation('push',['dispatched'],'confirmed',{result:metadata});
-      assert.deepEqual(confirmed.result,expected);
-      assert.equal(await s.readPublishOperation(canary),null);
+      const comment={tool:'comment',toolCallId:'comment-once',issueNumber:17};
+      await assert.rejects(b.assertGenerationAndRecordDispatch(lease,{...comment,toolCallId:canary}),{name:'ValidationError'});
+      await assert.rejects(b.assertGenerationAndRecordDispatch(lease,{...comment,branch:canary}),{name:'ValidationError'});
+      assert.equal((await query('SELECT seq FROM public.session_events')).length,1);
+      const call=await b.assertGenerationAndRecordDispatch(lease,comment);
+      assert.deepEqual(call.metadata,comment);
+      assert.deepEqual((await s.readSessionEvents(sessionId,1,10,{mode:'all_human_shared'}))[0].metadata,comment);
       await s.finalizeCleanTurn(lease);
       assert.equal((await s.listAgentSessions(scope)).sessions[0].redactedTitle,'task [REDACTED]');
       assert.equal((await s.getAgentSessionEvents({...scope,sessionId,afterSeq:0}))[0].redactedText,'[REDACTED]');
@@ -384,69 +377,75 @@ it('C-02: mask descriptive data at storage boundaries without rewriting broker t
     const audit = JSON.parse(db.admin("SELECT details FROM public.audit_log WHERE action='fixture'"));
     expect(audit).toMatchObject({ tokenCount: 11, passwordRequired: true });
     expect(JSON.stringify(audit)).not.toMatch(/opaque|ghp_/);
-    expect(db.admin('SELECT count(*) FROM public.broker_operations')).toBe('1');
+    expect(db.admin("SELECT count(*) FROM public.session_events WHERE event_type='tool_call'")).toBe('1');
   });
 });
 
-it('C-02: journal, dispatch and Stop serialize; only admission charges a delivery', async () => {
+it('C-02: approval binds content and observed refs, Stop fences dispatch; only admission charges a delivery', async () => {
   await withStorage(db => {
     const { run, start } = setup(db);
     start();
     run(`
       const {sessionId}=await s.createSession(create);
-      const {generation}=await s.acquireGenerationLease(sessionId,1);
+      const turn=await s.acquireGenerationLease(sessionId,1);
+      const {generation}=turn;
       const actorUserId=1,now=new Date().toISOString(),future='2100-01-01T00:00:00Z';
-      const op={opId:'publish',sessionId,generation,actorUserId,status:'review_queued',targetBranch:'main',baseSha:'a'.repeat(40)};
-      assert.deepEqual(await s.journalPublishOperation(op),await s.readPublishOperation('publish'));
-      const journal=status=>s.journalPublishOperation({...op,status});
-      await assert.rejects(journal('other'),{name:'ValidationError'});
-      await assert.rejects(journal('dispatched'));
+      const baseSha='a'.repeat(40);
       const manifestId='b1d859b1-e1dc-4cfb-9b20-259ce02ddc79';
       const manifest={manifestId,sessionId,generation,actorUserId,githubHost:'github.com',
-        githubRepoId:7,sourceRef:'refs/heads/work',targetRef:'refs/heads/main',baseSha:op.baseSha,
-        headSha:'b'.repeat(40),mergeBaseSha:op.baseSha,bundleSha256:'c'.repeat(64),diffSha256:'d'.repeat(64),
+        githubRepoId:7,sourceRef:'refs/heads/feature/tokenCount-Fix',targetRef:'refs/heads/main',baseSha,
+        headSha:'b'.repeat(40),mergeBaseSha:baseSha,bundleSha256:'c'.repeat(64),diffSha256:'d'.repeat(64),
         changedFilesManifestSha256:'e'.repeat(64),changedFiles:['index.ts'],policyVersion:'v1',
         reviewerPromptVersions:{codeReviewer:'code',securityReviewer:'security'},
         requestedModels:{codeReviewer:'a',securityReviewer:'b'},createdAt:now,expiresAt:future};
       await assert.rejects(s.saveReviewInputManifest({...manifest,changedFiles:['ghp_'+'x'.repeat(32)]}),{name:'ValidationError'});
+      await assert.rejects(s.saveReviewInputManifest({...manifest,sourceRef:'refs/heads/ghp_'+'x'.repeat(32)}),
+        {name:'ValidationError'});
       await s.saveReviewInputManifest(manifest);
-      await assert.rejects(journal('review_passed'));
+      const approval={manifest,approverUserId:2,expectedFeatureSha:null};
+      const approve=changes=>s.approvePublication(turn,{...approval,...changes});
+      const publish={tool:'publish',toolCallId:'push-once',manifest,observedBaseSha:baseSha,observedFeatureSha:null};
+      const dispatch=changes=>b.assertGenerationAndRecordDispatch(turn,{...publish,...changes});
+      await assert.rejects(dispatch({}));
       const attestation={manifestId,role:'code-reviewer',promptVersion:'code',modelId:'a',verdict:'APPROVE',
         findings:[],completedAt:now};
       await assert.rejects(s.saveReviewerAttestation({...attestation,promptVersion:'wrong'}));
       await assert.rejects(s.saveReviewerAttestation({...attestation,modelId:'fallback'}));
       await s.saveReviewerAttestation(attestation);
-      await assert.rejects(s.journalPublishOperation({...op,status:'review_passed',manifestId}));
+      await assert.rejects(approve({}));
       await s.saveReviewerAttestation({...attestation,role:'security-reviewer',promptVersion:'security',modelId:'b'});
-      const other={...op,opId:'different',targetBranch:'other'};
-      await s.journalPublishOperation(other);
-      await assert.rejects(s.journalPublishOperation({...other,status:'review_passed',manifestId}));
-      const blocked={...op,opId:'blocked'};
-      await s.journalPublishOperation(blocked);
-      await s.journalPublishOperation({...blocked,status:'review_blocked',manifestId});
-      await assert.rejects(s.journalPublishOperation({...blocked,status:'approved'},2));
-      await assert.rejects(s.journalPublishOperation({...blocked,status:'approved',overrideReason:' '},2));
-      await s.journalPublishOperation({...blocked,status:'approved',overrideReason:'human override'},2);
-      await s.journalPublishOperation({...op,status:'review_passed',manifestId});
-      await assert.rejects(journal('approved'),{name:'ValidationError'});
-      assert.equal((await s.journalPublishOperation({...op,status:'approved'},2)).actorUserId,1);
-      await journal('dispatched');
-      await assert.rejects(s.journalPublishOperation({...op,status:'approved'},2));
-      for(const opId of ['sent','waiting'])await b.recordBrokerOperation({opId,sessionId,generation,
-        actorUserId,opType:'push',idempotencyKey:opId,payload:{branch:'dev'}});
-      await assert.rejects(b.transitionBrokerOperation('waiting',['prepared'],'dispatched'));
-      await b.assertGenerationAndRecordDispatch('sent',sessionId,generation);
+      await assert.rejects(approve({approverUserId:undefined}));
+      await assert.rejects(approve({expectedFeatureSha:undefined}));
+      await assert.rejects(approve({manifest:{...manifest,targetRef:'refs/heads/other'}}));
+      await s.finalizeCleanTurn(turn);
+      await approve({});
+      await assert.rejects(approve({expectedFeatureSha:baseSha}));
+      await assert.rejects(dispatch({observedBaseSha:manifest.headSha}),{name:'PublishConflictError'});
+      await assert.rejects(dispatch({observedFeatureSha:baseSha}),{name:'PublishConflictError'});
+      await assert.rejects(dispatch({manifest:{...manifest,diffSha256:'a'.repeat(64)}}));
+      const calls=await Promise.allSettled([dispatch({}),dispatch({})]);
+      assert.equal(calls.filter(r=>r.status==='fulfilled').length,1);
+      await assert.rejects(dispatch({toolCallId:'second-push'}));
+      const history=await s.readSessionEvents(sessionId,0,10,{mode:'all_human_shared'});
+      assert.deepEqual(history.map(e=>e.eventType),['publish_approval','tool_call']);
+      assert.equal(history[0].actorUserId,2);
+      assert.equal(history[0].metadata.expectedFeatureSha,null);
+      assert.equal(history[1].metadata.sourceRef,manifest.sourceRef);
+      const blocked={...manifest,manifestId:'c1d859b1-e1dc-4cfb-9b20-259ce02ddc79'};
+      await s.saveReviewInputManifest(blocked);
+      await s.saveReviewerAttestation({...attestation,manifestId:blocked.manifestId,verdict:'BLOCK'});
+      await s.saveReviewerAttestation({...attestation,manifestId:blocked.manifestId,role:'security-reviewer',
+        promptVersion:'security',modelId:'b'});
+      await assert.rejects(approve({manifest:blocked}));
+      await assert.rejects(approve({manifest:blocked,overrideReason:' '}));
+      await approve({manifest:blocked,expectedFeatureSha:baseSha,overrideReason:'human override'});
+      await assert.rejects(dispatch({manifest:blocked,toolCallId:'blocked',observedFeatureSha:null}),
+        {name:'PublishConflictError'});
       const stop=await b.serializeStopAgainstDispatch(sessionId,1);
-      assert.equal((await s.readPublishOperation('different')).status,'failed');
-      assert.equal((await s.readPublishOperation('blocked')).status,'failed');
-      assert.equal((await s.readPublishOperation(op.opId)).status,'uncertain');
-      assert.equal((await journal('confirmed')).manifestId,manifestId);
-      await assert.rejects(journal('failed'));
+      assert.equal(stop.newGeneration,generation+1);
       assert.equal(await s.checkGenerationLease(sessionId,generation),false);
-      assert.deepEqual(stop.revokedOpIds,['waiting']);assert.deepEqual(stop.uncertainOpIds,['sent']);
-      await assert.rejects(b.assertGenerationAndRecordDispatch('waiting',sessionId,generation));
-      assert.equal((await b.listPendingBrokerOperations(sessionId))[0].state,'uncertain');
-      await b.transitionBrokerOperation('sent',['uncertain'],'confirmed');
+      await assert.rejects(dispatch({manifest:blocked,toolCallId:'blocked',observedFeatureSha:baseSha}),{name:'GenerationStaleError'});
+      assert.equal((await query("SELECT FROM public.session_events WHERE event_type='tool_call'")).length,1);
       const watch=await c.upsertPrWatch({sessionId,actorUserId,githubRepoId:7,repoFullName:'org/repo',
         prNumber:1,mode:'autonomous_repair',maxCausalAutonomyBudget:1,nextPollAt:now});
       assert.deepEqual(await c.listDuePrWatches(now,10),[watch]);
@@ -497,19 +496,16 @@ it('C-02: journal, dispatch and Stop serialize; only admission charges a deliver
     `);
     expect(db.admin(`SELECT count(*) FROM public.audit_log WHERE action='publish.approved'
       AND actor_user_id=2 AND details->>'turnActorUserId'='1'
-      AND details->>'manifestId'='b1d859b1-e1dc-4cfb-9b20-259ce02ddc79'`)).toBe('2');
-    expect(db.admin(`SELECT count(*) FROM public.audit_log WHERE target_id='blocked'
+      AND details->>'manifestId' IS NOT NULL`)).toBe('2');
+    expect(db.admin(`SELECT count(*) FROM public.audit_log WHERE target_id='c1d859b1-e1dc-4cfb-9b20-259ce02ddc79'
       AND details->>'overrideReason'='human override'`)).toBe('1');
     for (const finalize of [false, true]) run(`
       const {sessionId}=await s.createSession(create);
       const lease=await s.acquireGenerationLease(sessionId,1);
-      const {generation}=lease;
       const finalize=${finalize};
       if(finalize) await s.appendSessionEvent({sessionId,lease,actorUserId:1,eventType:'assistant',
         text:'uncommitted',indexForSearch:true,sourceRepoIds:[7]});
-      else await b.recordBrokerOperation({opId:'abort',sessionId,generation,actorUserId:1,
-        opType:'push',idempotencyKey:'abort',payload:{}});
-      const statement=finalize?'INSERT INTO public.searchable_messages':"SET state='dispatched'";
+      const statement=finalize?'INSERT INTO public.searchable_messages':'INSERT INTO public.session_events';
       const original=Client.prototype.query;
       let dispatch;
       let disconnected=false;
@@ -525,49 +521,55 @@ it('C-02: journal, dispatch and Stop serialize; only admission charges a deliver
         }
         return original.call(this,sql,...args);
       };
-      await assert.rejects(finalize?s.finalizeCleanTurn(lease):b.assertGenerationAndRecordDispatch('abort',sessionId,generation));
+      await assert.rejects(finalize?s.finalizeCleanTurn(lease):
+        b.assertGenerationAndRecordDispatch(lease,{tool:'comment',toolCallId:'abort',issueNumber:7}));
       Client.prototype.query=original;
       assert.ok(disconnected);
       assert.equal(dispatch.connection.stream.destroyed,true);
       assert.deepEqual(await query("SELECT FROM public.searchable_messages WHERE content='uncommitted'"),[]);
       assert.deepEqual(await storage.readSessionLog(config,{sessionId,afterSeq:0,limit:5,allowedRepoIds:[7]}),[]);
-      assert.equal((await query("SELECT state FROM public.broker_operations WHERE op_id='abort'"))[0].state,'prepared');
+      assert.deepEqual(await query("SELECT FROM public.session_events WHERE metadata->'data'->>'toolCallId'='abort'"),[]);
     `);
   });
 });
 
-it('C-02 recovery_mode: reconcile pending work before exit without admitting new writes', async () => {
+it('C-02 recovery_mode: recover from human history and GitHub evidence, never replay unknown effects', async () => {
   await withStorage(db => {
     const { run, start, prelude } = setup(db);
     start();
     run(`
       const {sessionId}=await s.createSession(create);
-      const {generation}=await s.bumpGenerationLease(sessionId,1);
-      assert.equal(await s.checkGenerationLease(sessionId,generation),true);
-      await b.recordBrokerOperation({opId:'push',sessionId,generation,actorUserId:1,
-        opType:'push',idempotencyKey:'push',payload:{}});
-      await b.assertGenerationAndRecordDispatch('push',sessionId,generation);
+      const turn=await s.bumpGenerationLease(sessionId,1);
+      assert.equal(await s.checkGenerationLease(sessionId,turn.generation),true);
+      await b.assertGenerationAndRecordDispatch(turn,{tool:'comment',toolCallId:'uncertain',issueNumber:7});
       await b.serializeStopAgainstDispatch(sessionId,1);
     `);
     db.admin('UPDATE public.system_state SET recovery_mode=true');
     run(`
       const [{sessionId}]=await s.listSessions();
-      assert.deepEqual(await s.readSessionEvents(sessionId,0,10,{mode:'all_human_shared'}),[]);
+      const [call]=await s.readSessionEvents(sessionId,0,10,{mode:'all_human_shared'});
+      assert.equal(call.metadata.toolCallId,'uncertain');
       await assert.rejects(s.acquireGenerationLease(sessionId,1));
       await assert.rejects(c.listDuePrWatches(new Date().toISOString(),1));
       await assert.rejects(exit(s),{name:'RecoveryModeBlockedError'});
-    `);
+    `,'{verifyReconciliation:async()=>false}');
     db.run('daemon', prelude + `
       const store=await open({verifyReconciliation:async()=>{
-        const [op]=await store.broker.listPendingBrokerOperations();
-        assert.equal(op.state,'uncertain');
-        await store.broker.transitionBrokerOperation(op.opId,['uncertain'],'confirmed');
-        return true;
+        const [{sessionId}]=await store.sessions.listSessions();
+        const [call]=await store.sessions.readSessionEvents(sessionId,0,10,{mode:'all_human_shared'});
+        const githubFixture=new Map([['uncertain',7]]);
+        return githubFixture.get(call.metadata.toolCallId)===call.metadata.issueNumber;
       }});
-      try { assert.equal((await exit(store.sessions)).recoveryMode,false) }
+      try {
+        assert.equal((await exit(store.sessions)).recoveryMode,false);
+        const {sessionId}=await store.sessions.createSession(create);
+        const lease=await store.sessions.acquireGenerationLease(sessionId,1);
+        await assert.rejects(store.broker.assertGenerationAndRecordDispatch(lease,
+          {tool:'comment',toolCallId:'uncertain',issueNumber:7}));
+      }
       finally { await store.close();await peer.end() }
     `);
-    expect(db.admin("SELECT count(*) FROM public.audit_log WHERE action='broker.confirmed'")).toBe('1');
+    expect(db.admin("SELECT count(*) FROM public.session_events WHERE event_type='tool_call'")).toBe('1');
   });
 });
 
