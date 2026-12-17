@@ -1,0 +1,446 @@
+import type { PoolClient } from 'pg';
+import {
+  ValidationError, parseGenerationLease, parseGithubRepoId, parseGithubUserId, parseReviewInputManifest,
+  parseReviewerAttestation, parseSessionId, redactSensitive, type AgentReadScope, type AgentSessionEvent,
+  type AgentSessionSummary, type AuditLogEntryInput, type BrokerOperationRecord, type BrokerOperationState,
+  type BrokerStorePort, type GenerationLease, type GithubRepoId, type GithubUserId, type PublishOperationRecord,
+  type SessionEventRecord, type SessionId, type SessionRecord, type SessionStorePort,
+} from '../shared/index.js';
+import { integer, stale, type Lease } from './lease.js';
+
+export function invalid(): never {
+  throw new ValidationError('Invalid storage input.');
+}
+
+export function limit(n: number, max = 1000): number {
+  if (!Number.isSafeInteger(n) || n < 1 || n > max) invalid();
+  return n;
+}
+
+export function text(value: string, bytes = 512): string {
+  if (typeof value !== 'string' || Buffer.byteLength(value) > bytes || value.includes('\0')) invalid();
+  return redactSensitive(value).redacted;
+}
+
+export function key(value: string): string {
+  if (!value?.trim() || text(value) !== value) invalid();
+  return value;
+}
+
+export function date(value: string): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+      || !Number.isFinite(Date.parse(value))) invalid();
+  return value;
+}
+
+export function redactedJson(input: unknown): string {
+  let nodes = 0;
+  function visit(value: unknown, depth: number): unknown {
+    if (++nodes > 4096 || depth > 20) invalid();
+    if (typeof value === 'string') return text(value, 65536);
+    if (value === null || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) return value;
+    if (Array.isArray(value)) return value.map(item => visit(item, depth + 1));
+    if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) invalid();
+    return Object.fromEntries(Object.entries(value).map(([name, item]) => {
+      const sensitive = /authorization|password|secret|token|apikey|privatekey|cookie|credential/i.test(
+        name.replace(/[^a-z]/gi, ''));
+      return [text(name), sensitive ? '[REDACTED]' : visit(item, depth + 1)];
+    }));
+  }
+  const json = JSON.stringify(visit(input, 0));
+  if (Buffer.byteLength(json) > 65536) invalid();
+  return json;
+}
+
+function scope(input: AgentReadScope) {
+  parseGithubUserId(input.actorUserId);
+  limit(input.limit, 100);
+  if (!Array.isArray(input.allowedRepoIds) || input.allowedRepoIds.length > 4096) invalid();
+  return Array.from(input.allowedRepoIds, parseGithubRepoId);
+}
+
+const sessionFields = `session_id AS "sessionId",title,github_repo_id AS "githubRepoId",
+  repo_full_name AS "repoFullName",base_branch AS "baseBranch",created_by_user_id AS "createdByUserId",
+  generation AS "currentGeneration",created_at AS "createdAt",updated_at AS "updatedAt"`;
+type SessionRow = Pick<SessionRecord, 'sessionId' | 'title' | 'repoFullName' | 'baseBranch'> & {
+  githubRepoId: string; createdByUserId: string; currentGeneration: string; createdAt: Date; updatedAt: Date;
+};
+
+function session(row: SessionRow): SessionRecord {
+  return { ...row, title: text(row.title, 8192), githubRepoId: parseGithubRepoId(Number(row.githubRepoId)),
+    createdByUserId: parseGithubUserId(Number(row.createdByUserId)), currentGeneration: integer(row.currentGeneration),
+    createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
+}
+
+interface EventRow {
+  session_id: string; seq: string; event_type: string; actor_user_id: string | null;
+  redacted_text: string; source_repo_ids: string[]; created_at: Date; metadata: Record<string, unknown>;
+}
+const eventFields = `session_id,seq,event_type,actor_user_id,redacted_text,source_repo_ids,created_at,metadata->'data' AS metadata`;
+function event(row: EventRow): AgentSessionEvent {
+  return {
+    sessionId: parseSessionId(row.session_id), seq: integer(row.seq), eventType: text(row.event_type, 256),
+    actorUserId: row.actor_user_id === null ? null : parseGithubUserId(Number(row.actor_user_id)),
+    redactedText: text(row.redacted_text, 65536),
+    sourceRepoIds: row.source_repo_ids.map(id => parseGithubRepoId(Number(id))), createdAt: row.created_at.toISOString(),
+  };
+}
+function humanEvent(row: EventRow): SessionEventRecord {
+  return { ...event(row), metadata: row.metadata ?? {} };
+}
+
+async function agentEvents(client: PoolClient, id: SessionId, after: number, count: number, repos: GithubRepoId[]) {
+  const { rows } = await client.query<EventRow>(`SELECT e.session_id,e.seq,e.actor_user_id,e.created_at,
+    CASE WHEN octet_length(e.event_type)<=128 THEN e.event_type ELSE '[oversized]' END AS event_type,
+    CASE WHEN octet_length(e.redacted_text)<=8192 THEN e.redacted_text ELSE '[oversized]' END AS redacted_text,
+    e.source_repo_ids
+    FROM public.session_events e JOIN public.sessions s USING(session_id)
+    JOIN public.session_turns t ON t.session_id=e.session_id AND t.generation=e.generation
+    WHERE e.session_id=$1 AND e.seq>$2 AND s.github_repo_id=ANY($3::bigint[])
+      AND NOT t.tainted AND t.finalized_at IS NOT NULL
+      AND cardinality(e.source_repo_ids) BETWEEN 1 AND 256 AND e.source_repo_ids <@ $3::bigint[]
+      AND s.github_repo_id=ANY(e.source_repo_ids)
+    ORDER BY e.seq LIMIT $4`, [parseSessionId(id), integer(after), repos, count]);
+  const result: AgentSessionEvent[] = [];
+  let bytes = 2;
+  for (const row of rows) {
+    const entry = event(row);
+    bytes += Buffer.byteLength(JSON.stringify(entry)) + (result.length ? 1 : 0);
+    if (bytes > 65536) break;
+    result.push(entry);
+  }
+  return result;
+}
+
+async function lockSession(client: PoolClient, id: SessionId) {
+  const { rows } = await client.query<{ generation: string; github_repo_id: string; autonomy_consumed: number }>(
+    `SELECT generation,github_repo_id,autonomy_consumed FROM public.sessions WHERE session_id=$1 FOR UPDATE`,
+    [parseSessionId(id)]);
+  return rows[0] ?? stale();
+}
+
+async function checkTurn(client: PoolClient, lease: GenerationLease, epoch: number) {
+  const { sessionId, generation, holderUserId, instanceEpoch } = parseGenerationLease(lease);
+  if (instanceEpoch !== epoch) stale();
+  const session = await lockSession(client, sessionId);
+  if (integer(session.generation) !== generation) stale();
+  const turn = await client.query(`SELECT FROM public.session_turns WHERE session_id=$1 AND generation=$2
+    AND actor_user_id=$3 AND instance_epoch=$4 AND finalized_at IS NULL FOR UPDATE`,
+  [sessionId, generation, holderUserId, epoch]);
+  if (!turn.rowCount) stale();
+  return session;
+}
+
+async function nextGeneration(client: PoolClient, id: SessionId, actor: GithubUserId, epoch: number,
+  delivery?: string, cost = 0): Promise<GenerationLease> {
+  const result = await client.query<{ generation: string; acquired: Date }>(`
+    WITH bumped AS (UPDATE public.sessions SET generation=generation+1,updated_at=now(),
+      autonomy_consumed=autonomy_consumed+$5 WHERE session_id=$1 RETURNING session_id,generation)
+    INSERT INTO public.session_turns(session_id,generation,actor_user_id,instance_epoch,delivery_key)
+      SELECT session_id,generation,$2,$3,$4 FROM bumped RETURNING generation,now() AS acquired`,
+  [parseSessionId(id), parseGithubUserId(actor), epoch, delivery, cost]);
+  const row = result.rows[0] ?? stale();
+  return { sessionId: id, generation: integer(row.generation), holderUserId: actor,
+    instanceEpoch: epoch, acquiredAt: row.acquired.toISOString() };
+}
+
+async function audit(client: PoolClient, entry: AuditLogEntryInput) {
+  await client.query(`INSERT INTO public.audit_log(actor_user_id,action,session_id,target_type,target_id,details)
+    VALUES ($1,$2,$3,$4,$5,$6)`, [entry.actorUserId === null ? null : parseGithubUserId(entry.actorUserId),
+    key(entry.action), entry.sessionId, entry.targetType && text(entry.targetType),
+    entry.targetId && text(entry.targetId), redactedJson(entry.details ?? {})]);
+}
+
+const publishFields = `op_id AS "opId",session_id AS "sessionId",generation::float8 AS generation,
+  actor_user_id::float8 AS "actorUserId",status,manifest_id AS "manifestId",target_branch AS "targetBranch",
+  base_sha AS "baseSha",expected_feature_sha AS "expectedFeatureSha",override_reason AS "overrideReason",
+  created_at AS "createdAt",updated_at AS "updatedAt"`;
+type Stored<T> = Omit<T, 'createdAt' | 'updatedAt'> & {createdAt: Date; updatedAt: Date};
+function published(row: Stored<PublishOperationRecord>): PublishOperationRecord {
+  const { manifestId, expectedFeatureSha, overrideReason, ...op } = row;
+  return { ...op, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
+    ...(manifestId ? { manifestId } : {}), ...(expectedFeatureSha ? { expectedFeatureSha } : {}),
+    ...(overrideReason ? { overrideReason } : {}) };
+}
+
+export function sessionStore(lease: Lease): SessionStorePort {
+  const { transaction, instanceEpoch } = lease;
+  return {
+    getRecoveryModeState: lease.getRecoveryModeState, exitRecoveryMode: lease.exitRecoveryMode,
+    createSession: input => transaction(async client => {
+      const result = await client.query<SessionRow>(`INSERT INTO public.sessions(session_id,title,github_repo_id,
+        repo_full_name,base_branch,created_by_user_id,github_login,display_name)
+        VALUES (coalesce($1,gen_random_uuid()),$2,$3,$4,$5,$6,$7,$8) RETURNING ${sessionFields}`,
+      [input.sessionId && parseSessionId(input.sessionId), text(input.title, 4096), parseGithubRepoId(input.githubRepoId),
+        key(input.repoFullName), key(input.baseBranch), parseGithubUserId(input.createdByUserId),
+        input.githubLogin && text(input.githubLogin), input.displayName && text(input.displayName)]);
+      return session(result.rows[0] ?? invalid());
+    }),
+    listSessions: (options = {}) => transaction(async client => {
+      const result = await client.query<SessionRow>(`SELECT ${sessionFields} FROM public.sessions
+        WHERE ($1::bigint IS NULL OR github_repo_id=$1) ORDER BY updated_at DESC,session_id LIMIT $2 OFFSET $3`,
+      [options.githubRepoId === undefined ? null : parseGithubRepoId(options.githubRepoId),
+        limit(options.limit ?? 100), integer(options.offset ?? 0)]);
+      return result.rows.map(session);
+    }),
+    listInstanceRepoIds: () => transaction(async client => {
+      const result = await client.query<{ id: string }>(`SELECT DISTINCT id FROM (
+        SELECT github_repo_id AS id FROM public.sessions
+        UNION ALL SELECT unnest(source_repo_ids) FROM public.session_events
+        UNION ALL SELECT unnest(source_repo_ids) FROM public.searchable_messages
+        UNION ALL SELECT github_repo_id FROM public.searchable_messages
+        UNION ALL SELECT github_repo_id FROM public.memories
+        UNION ALL SELECT (manifest->>'githubRepoId')::bigint FROM public.review_runs
+        UNION ALL SELECT github_repo_id FROM public.pr_watches
+        ) inventory WHERE id IS NOT NULL ORDER BY id LIMIT 4097`);
+      if (result.rows.length > 4096) invalid();
+      return result.rows.map(row => parseGithubRepoId(Number(row.id)));
+    }),
+    listAgentSessions: input => transaction(async client => {
+      const repos = scope(input);
+      const { cursor, actor, status, repo, since, until } = input;
+      for (const filter of [actor, status, repo]) if (filter !== undefined) key(filter);
+      if (since !== undefined) date(since);
+      if (until !== undefined) date(until);
+      if (since && until && Date.parse(since) > Date.parse(until)) invalid();
+      type Summary = { session_id: string; github_repo_id: string; title: string; status: string; updated_at: Date };
+      const result = await client.query<Summary>(`SELECT s.session_id,s.github_repo_id,s.updated_at,
+        CASE WHEN octet_length(title)<=2048 THEN title ELSE '[oversized]' END AS title,
+        CASE WHEN octet_length(status)<=128 THEN status ELSE '[oversized]' END AS status
+        FROM public.sessions s WHERE s.github_repo_id=ANY($1::bigint[])
+          AND ($2::uuid IS NULL OR s.session_id>$2)
+          AND ($3::text IS NULL OR lower(github_login)=lower($3) OR lower(display_name)=lower($3))
+          AND ($4::text IS NULL OR lower(repo_full_name)=lower($4) OR lower(split_part(repo_full_name,'/',2))=lower($4))
+          AND ($5::text IS NULL OR status=$5)
+          AND ($6::timestamptz IS NULL OR updated_at>=$6) AND ($7::timestamptz IS NULL OR updated_at<=$7)
+          AND NOT EXISTS (SELECT FROM public.session_events e WHERE e.session_id=s.session_id
+            AND (cardinality(e.source_repo_ids)=0 OR NOT e.source_repo_ids <@ $1::bigint[]))
+        ORDER BY s.session_id LIMIT $8`,
+      [repos, cursor === undefined ? null : parseSessionId(cursor), actor, repo, status, since, until, input.limit + 1]);
+      const sessions: AgentSessionSummary[] = [];
+      let bytes = 100;
+      for (const row of result.rows) {
+        const entry = { sessionId: parseSessionId(row.session_id), githubRepoId: parseGithubRepoId(Number(row.github_repo_id)),
+          redactedTitle: text(row.title, 2048), status: text(row.status, 128), updatedAt: row.updated_at.toISOString() };
+        bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
+        if (bytes > 65536 || sessions.length === input.limit) return { sessions, nextCursor: sessions.at(-1)?.sessionId };
+        sessions.push(entry);
+      }
+      return { sessions };
+    }),
+    getAgentSessionEvents: input => transaction(client =>
+      agentEvents(client, input.sessionId, input.afterSeq, input.limit, scope(input))),
+    readSessionEvents: (id, after, count, access) => transaction(async client => {
+      if (access.mode === 'repo_filtered') {
+        const entries = await agentEvents(client, id, after, limit(count, 100), access.allowedRepoIds.map(parseGithubRepoId));
+        return entries.map(entry => ({ ...entry, metadata: {} }));
+      }
+      if (access.mode !== 'all_human_shared') invalid();
+      const result = await client.query<EventRow>(`SELECT ${eventFields} FROM public.session_events
+        WHERE session_id=$1 AND seq>$2 ORDER BY seq LIMIT $3`, [parseSessionId(id), integer(after), limit(count)]);
+      return result.rows.map(humanEvent);
+    }),
+    appendSessionEvent: input => transaction(async client => {
+      const id = parseSessionId(input.sessionId);
+      const turn = input.lease && parseGenerationLease(input.lease);
+      const actor = input.actorUserId === null ? null : parseGithubUserId(input.actorUserId);
+      const type = key(input.eventType);
+      if (type.length > 128 || (turn && (id !== turn.sessionId || (actor !== null && actor !== turn.holderUserId)))) stale();
+      const repos = Array.from(input.sourceRepoIds, parseGithubRepoId);
+      if (repos.length > 256) invalid();
+      const meta = input.metadata ?? {};
+      const tool = meta.tool;
+      const candidate = typeof tool === 'string' && ['save_memory','update_memory','archive_memory'].includes(tool);
+      const tainted = candidate || input.candidateDerived === true || meta.candidateDerived === true;
+      const data = candidate ? { tool, memory_id: typeof meta.memory_id === 'string' ? text(meta.memory_id) : null,
+        status: 'candidate' } : meta;
+      const body = candidate ? redactedJson(data) : text(input.text, 32768);
+      const metadata = redactedJson({ data, index: input.indexForSearch === true && !tainted });
+      if (turn) {
+        const current = await checkTurn(client, turn, instanceEpoch);
+        if (!repos.includes(parseGithubRepoId(Number(current.github_repo_id)))) invalid();
+        if (tainted) await client.query(`UPDATE public.session_turns SET tainted=true
+          WHERE session_id=$1 AND generation=$2`, [id, turn.generation]);
+      } else if (tainted || type !== 'user' || actor === null) stale();
+      const result = await client.query<EventRow>(`WITH numbered AS (
+        UPDATE public.sessions SET next_seq=next_seq+1,updated_at=now() WHERE session_id=$1 RETURNING next_seq-1 n)
+        INSERT INTO public.session_events(session_id,seq,generation,event_type,actor_user_id,
+          redacted_text,source_repo_ids,metadata)
+          SELECT $1,n,$2,$3,$4,$5,ARRAY(
+            SELECT DISTINCT repo FROM unnest($6::bigint[] || coalesce((
+              SELECT source_repo_ids FROM public.session_events WHERE session_id=$1 AND generation=$2 AND $2>0
+              ORDER BY seq DESC LIMIT 1), '{}'::bigint[])) repo ORDER BY repo
+          ),$7 FROM numbered RETURNING ${eventFields}`,
+      [id, turn?.generation ?? 0, type, actor, body, repos, metadata]);
+      const entry = humanEvent(result.rows[0] ?? stale());
+      if (entry.sourceRepoIds.length > 256) invalid();
+      return entry;
+    }),
+    acquireGenerationLease: (id, actor) => transaction(client => nextGeneration(client, id, actor, instanceEpoch)),
+    checkGenerationLease: (id, generation) => transaction(async client => {
+      const result = await client.query(`SELECT FROM public.session_turns JOIN public.sessions USING(session_id,generation)
+        WHERE session_id=$1 AND generation=$2 AND instance_epoch=$3 AND finalized_at IS NULL`,
+      [parseSessionId(id), integer(generation), instanceEpoch]);
+      return result.rowCount === 1;
+    }),
+    bumpGenerationLease: (id, actor, reason) => transaction(async client => {
+      const next = await nextGeneration(client, id, actor, instanceEpoch);
+      await audit(client, { actorUserId: actor, action: 'generation.bump', sessionId: id, details: { reason: reason ?? '' } });
+      return next;
+    }),
+    taintTurn: lease => transaction(async client => {
+      const turn = parseGenerationLease(lease);
+      await checkTurn(client, turn, instanceEpoch);
+      await client.query('UPDATE public.session_turns SET tainted=true WHERE session_id=$1 AND generation=$2',
+        [turn.sessionId, turn.generation]);
+    }),
+    finalizeCleanTurn: lease => transaction(async client => {
+      const turn = parseGenerationLease(lease);
+      await checkTurn(client, turn, instanceEpoch);
+      const args = [turn.sessionId, turn.generation];
+      const clean = await client.query(`UPDATE public.session_turns SET finalized_at=clock_timestamp()
+        WHERE session_id=$1 AND generation=$2 AND NOT tainted AND NOT EXISTS
+          (SELECT FROM public.memory_revisions WHERE session_id=$1 AND generation=$2 AND source='agent_sdk')`, args);
+      if (!clean.rowCount) stale();
+      await client.query(`WITH sources AS (
+        SELECT array_agg(DISTINCT repo ORDER BY repo) repos FROM public.session_events e,
+          unnest(e.source_repo_ids) repo WHERE session_id=$1 AND generation=$2)
+        INSERT INTO public.searchable_messages(session_id,seq,generation,github_repo_id,source_repo_ids,
+          actor_user_id,content,content_hash,embedding_actor_user_id,embedding_state,created_at)
+        SELECT e.session_id,e.seq,e.generation,s.github_repo_id,sources.repos,e.actor_user_id,e.redacted_text,
+          encode(sha256(convert_to(e.redacted_text,'UTF8')),'hex'),e.actor_user_id,
+          CASE WHEN e.actor_user_id IS NULL THEN 'skipped_unattributed' ELSE 'pending' END,e.created_at
+        FROM public.session_events e JOIN public.sessions s USING(session_id) CROSS JOIN sources
+        WHERE e.session_id=$1 AND e.generation=$2 AND e.metadata->'index'='true'::jsonb
+          AND cardinality(sources.repos) BETWEEN 1 AND 256 AND octet_length(e.redacted_text)<=8192`, args);
+    }),
+    saveReviewInputManifest: input => transaction(async client => {
+      const m = parseReviewInputManifest(input);
+      const result = await client.query(`INSERT INTO public.review_runs(manifest_id,session_id,generation,manifest)
+        SELECT $1,session_id,generation,$2 FROM public.sessions WHERE session_id=$3 AND generation=$4
+          AND github_repo_id=$5 FOR SHARE`, [m.manifestId, redactedJson(m), m.sessionId, m.generation, m.githubRepoId]);
+      if (!result.rowCount) stale();
+    }),
+    saveReviewerAttestation: input => transaction(async client => {
+      const a = parseReviewerAttestation(input);
+      const result = await client.query(`UPDATE public.review_runs r SET attestations=attestations || jsonb_build_array($2::jsonb)
+        WHERE manifest_id=$1 AND NOT EXISTS (SELECT FROM jsonb_array_elements(attestations) e WHERE e->>'role'=$3)
+          AND manifest->'reviewerPromptVersions'->>($4::text)=$5`,
+      [a.manifestId, redactedJson(a), a.role, a.role === 'code-reviewer' ? 'codeReviewer' : 'securityReviewer', a.promptVersion]);
+      if (!result.rowCount) invalid();
+    }),
+    journalPublishOperation: op => transaction(async client => {
+      const current = await lockSession(client, op.sessionId);
+      if (integer(current.generation) !== op.generation) stale();
+      const result = await client.query<Stored<PublishOperationRecord>>(`INSERT INTO public.publish_operations AS p
+        (op_id,session_id,generation,actor_user_id,status,manifest_id,target_branch,base_sha,expected_feature_sha,override_reason)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(op_id) DO UPDATE SET
+          status=excluded.status,manifest_id=excluded.manifest_id,expected_feature_sha=excluded.expected_feature_sha,
+          override_reason=excluded.override_reason,updated_at=now()
+        WHERE (p.session_id,p.generation,p.actor_user_id,p.target_branch,p.base_sha)=
+          (excluded.session_id,excluded.generation,excluded.actor_user_id,excluded.target_branch,excluded.base_sha)
+        RETURNING ${publishFields}`, [key(op.opId), op.sessionId, op.generation, parseGithubUserId(op.actorUserId),
+        key(op.status), op.manifestId, key(op.targetBranch), key(op.baseSha), op.expectedFeatureSha && key(op.expectedFeatureSha),
+        op.overrideReason && text(op.overrideReason, 2048)]);
+      return published(result.rows[0] ?? invalid());
+    }),
+    readPublishOperation: id => transaction(async client => {
+      const result = await client.query<Stored<PublishOperationRecord>>(`SELECT ${publishFields}
+        FROM public.publish_operations WHERE op_id=$1`, [key(id)]);
+      return result.rows[0] ? published(result.rows[0]) : null;
+    }),
+    appendAuditLog: entry => transaction(client => audit(client, entry)),
+    admitAutonomousTurnWithBudget: input => transaction(async client => {
+      const { sessionId: id, deliveryKey, actorUserId: actor, budgetCost = 1, maxCausalBudget } = input;
+      const current = await lockSession(client, id);
+      const delivery = await client.query<{ budget: number; duplicate: boolean }>(`SELECT
+        w.max_causal_autonomy_budget AS budget,
+        EXISTS(SELECT FROM public.session_turns WHERE delivery_key=$1) AS duplicate
+        FROM public.pending_session_deliveries d JOIN public.pr_watches w USING(session_id,actor_user_id)
+        WHERE d.delivery_key=$1 AND d.session_id=$2 AND d.actor_user_id=$3 AND w.active
+          AND w.mode='autonomous_repair' AND ((d.kind='autonomous_repair' AND w.watch_id=d.watch_id)
+            OR (d.kind='wake_timer' AND (d.watch_id IS NULL OR w.watch_id=d.watch_id)))
+        ORDER BY w.max_causal_autonomy_budget LIMIT 1 FOR SHARE OF w,d`, [key(deliveryKey), id, parseGithubUserId(actor)]);
+      const row = delivery.rows[0] ?? invalid();
+      const remaining = Math.max(0, Math.min(integer(maxCausalBudget), row.budget) - current.autonomy_consumed);
+      if (row.duplicate || limit(budgetCost, 2147483647) > remaining) {
+        return { admitted: false, duplicate: row.duplicate, remainingBudget: remaining };
+      }
+      const lease = await nextGeneration(client, id, actor, instanceEpoch, deliveryKey, budgetCost);
+      return { admitted: true, duplicate: false, lease, remainingBudget: remaining - budgetCost };
+    }),
+  } satisfies SessionStorePort;
+}
+
+const brokerFields = `op_id AS "opId",session_id AS "sessionId",generation::float8 AS generation,
+  actor_user_id::float8 AS "actorUserId",op_type AS "opType",state,idempotency_key AS "idempotencyKey",
+  payload,result,error_code AS "errorCode",created_at AS "createdAt",updated_at AS "updatedAt"`;
+function brokerRecord(row: Stored<BrokerOperationRecord>): BrokerOperationRecord {
+  const { result, errorCode, ...op } = row;
+  return { ...op, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
+    ...(result ? { result } : {}), ...(errorCode ? { errorCode } : {}) };
+}
+
+const allowedFrom: Record<BrokerOperationState, BrokerOperationState[]> = {
+  prepared: [], dispatched: [], confirmed: ['dispatched','uncertain'], failed: ['prepared','dispatched','uncertain'],
+  revoked: ['prepared'], uncertain: ['dispatched'],
+};
+
+export function brokerStore(lease: Lease): BrokerStorePort {
+  const { transaction, instanceEpoch } = lease;
+  async function fence(client: PoolClient, id: SessionId, generation: number) {
+    const session = await lockSession(client, id);
+    if (integer(session.generation) !== generation) stale();
+    const turn = await client.query<{ actor_user_id: string }>(`SELECT actor_user_id FROM public.session_turns
+      WHERE session_id=$1 AND generation=$2 AND instance_epoch=$3 AND finalized_at IS NULL`,
+    [id, generation, instanceEpoch]);
+    return parseGithubUserId(Number((turn.rows[0] ?? stale()).actor_user_id));
+  }
+  return {
+    appendAuditLog: entry => transaction(client => audit(client, entry)),
+    recordBrokerOperation: input => transaction(async client => {
+      const { opId, sessionId, generation, actorUserId, opType, idempotencyKey, payload } = input;
+      if (await fence(client, sessionId, generation) !== actorUserId) stale();
+      const result = await client.query<Stored<BrokerOperationRecord>>(`INSERT INTO public.broker_operations
+        (op_id,session_id,generation,actor_user_id,op_type,state,idempotency_key,payload)
+        VALUES ($1,$2,$3,$4,$5,'prepared',$6,$7) RETURNING ${brokerFields}`,
+      [key(opId), sessionId, generation, actorUserId, key(opType), key(idempotencyKey), redactedJson(payload)]);
+      return brokerRecord(result.rows[0] ?? invalid());
+    }),
+    transitionBrokerOperation: (id, from, to, details) => transaction(async client => {
+      if (!Object.hasOwn(allowedFrom, to)) invalid();
+      const states = allowedFrom[to].filter(state => from.includes(state));
+      if (!states.length) invalid();
+      const result = await client.query<Stored<BrokerOperationRecord>>(`UPDATE public.broker_operations SET
+        state=$3,result=$4,error_code=$5,updated_at=now() WHERE op_id=$1 AND state=ANY($2::text[])
+        RETURNING ${brokerFields}`, [key(id), states, to, details?.result && redactedJson(details.result),
+        details?.errorCode && text(details.errorCode)]);
+      return brokerRecord(result.rows[0] ?? stale());
+    }),
+    listPendingBrokerOperations: id => transaction(async client => {
+      const result = await client.query<Stored<BrokerOperationRecord>>(`SELECT ${brokerFields}
+        FROM public.broker_operations WHERE ($1::uuid IS NULL OR session_id=$1)
+          AND state IN ('prepared','dispatched','uncertain') ORDER BY created_at,op_id`,
+      [id === undefined ? null : parseSessionId(id)]);
+      return result.rows.map(brokerRecord);
+    }),
+    assertGenerationAndRecordDispatch: (op, id, generation) => transaction(async client => {
+      const actor = await fence(client, id, generation);
+      const result = await client.query<Stored<BrokerOperationRecord>>(`UPDATE public.broker_operations
+        SET state='dispatched',updated_at=now() WHERE op_id=$1 AND session_id=$2 AND generation=$3
+          AND actor_user_id=$4 AND state='prepared' RETURNING ${brokerFields}`, [key(op), id, generation, actor]);
+      return brokerRecord(result.rows[0] ?? stale());
+    }),
+    serializeStopAgainstDispatch: (id, actor) => transaction(async client => {
+      const bumped = await client.query<{ generation: string }>(`UPDATE public.sessions SET generation=generation+1,
+        updated_at=now() WHERE session_id=$1 RETURNING generation`, [parseSessionId(id)]);
+      const newGeneration = integer((bumped.rows[0] ?? stale()).generation);
+      const result = await client.query<{ op_id: string; state: BrokerOperationState }>(`UPDATE public.broker_operations
+        SET state=CASE WHEN state='prepared' THEN 'revoked' ELSE 'uncertain' END,updated_at=now()
+        WHERE session_id=$1 AND state IN ('prepared','dispatched') RETURNING op_id,state`, [id]);
+      await audit(client, { sessionId: id, actorUserId: actor, action: 'session.stop', details: { newGeneration } });
+      return { newGeneration, revokedOpIds: result.rows.filter(r => r.state === 'revoked').map(r => r.op_id),
+        uncertainOpIds: result.rows.filter(r => r.state === 'uncertain').map(r => r.op_id) };
+    }),
+  } satisfies BrokerStorePort;
+}

@@ -31,6 +31,8 @@ export type RepoAccessScope =
   | { readonly mode: 'repo_filtered'; readonly allowedRepoIds: readonly GithubRepoId[] };
 
 export interface CreateSessionInput {
+  readonly githubLogin?: string;
+  readonly displayName?: string;
   readonly sessionId?: SessionId;
   readonly title: string;
   readonly githubRepoId: GithubRepoId;
@@ -51,6 +53,8 @@ export interface SessionEventRecord {
 }
 
 export interface AppendSessionEventInput {
+  readonly lease?: GenerationLease;
+  readonly candidateDerived?: boolean;
   readonly sessionId: SessionId;
   readonly eventType: string;
   readonly actorUserId: GithubUserId | null;
