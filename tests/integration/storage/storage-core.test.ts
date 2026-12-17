@@ -216,6 +216,12 @@ it('A-12 recovery_mode: changed host, unsafe paths or replaced maintenance contr
         fs.chownSync('${path}',dir.uid,dir.gid); fs.chmodSync('${path}',dir.mode & 511);`;
       reject(replace, `fs.rmdirSync('${path}');${back}`);
     }
+    root(`fs.writeFileSync('/etc/machine-id','${'b'.repeat(32)}')`);
+    db.admin('UPDATE public.system_state SET recovery_mode=true,restore_epoch=restore_epoch+1');
+    run(`assert.ok((await s.getRecoveryModeState()).recoveryMode);
+      await assert.rejects(exit(s,'revoked'));assert.equal((await exit(s)).recoveryMode,false)`);
+    expect(db.admin('SELECT host_id FROM public.instance_leases')).not.toBe(old);
+    run('assert.equal((await s.getRecoveryModeState()).recoveryMode,false)');
   });
 });
 

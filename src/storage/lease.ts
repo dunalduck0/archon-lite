@@ -74,10 +74,13 @@ function project(row: State): RecoveryModeState {
 }
 
 async function bindHost(client: PoolClient, host: string) {
-  await client.query(`INSERT INTO public.instance_leases(host_id,restore_epoch,instance_epoch)
+  // A different host can only take over after the restore protocol rotates the epoch.
+  const bound = await client.query(`INSERT INTO public.instance_leases AS prior(host_id,restore_epoch,instance_epoch)
     SELECT $1,restore_epoch,instance_epoch FROM public.system_state WHERE singleton
     ON CONFLICT(singleton) DO UPDATE SET host_id=excluded.host_id, restore_epoch=excluded.restore_epoch,
-      instance_epoch=excluded.instance_epoch,acquired_at=now(),heartbeat_at=now()`, [host]);
+      instance_epoch=excluded.instance_epoch,acquired_at=now(),heartbeat_at=now()
+    WHERE prior.host_id=excluded.host_id OR prior.restore_epoch<excluded.restore_epoch`, [host]);
+  if (bound.rowCount !== 1) blocked();
 }
 
 async function acquire(holder: PoolClient, options: LeaseOptions) {
@@ -290,8 +293,11 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
       }
       // Reconciliation may itself read and settle the journal. Never await
       // another storage call while holding the exclusive system_state lock.
+      const host = verifiedHost(paths);
+      if (!host) blocked();
       const prior = await run(async (client, state) => {
-        if (!state.recovery_mode || !verifiedHost(paths)) blocked();
+        if (!state.recovery_mode || (await client.query(`SELECT FROM public.instance_leases
+          WHERE singleton AND host_id<>$1 AND restore_epoch>=$2`, [host, state.restore_epoch])).rowCount) blocked();
         await authorize(client, state);
         return state;
       }, 'reconcile');
@@ -302,8 +308,7 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
             (await client.query(`SELECT WHERE EXISTS (SELECT FROM public.broker_operations
               WHERE state IN ('prepared','dispatched','uncertain')) OR EXISTS (SELECT FROM public.publish_operations
               WHERE status IN ('dispatched','uncertain'))`)).rowCount) blocked();
-        const host = verifiedHost(paths);
-        if (!host) blocked();
+        if (verifiedHost(paths) !== host) blocked();
         await authorize(client, state);
         await bindHost(client, host);
         await client.query(`INSERT INTO public.audit_log(actor_user_id,action,details)
