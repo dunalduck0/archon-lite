@@ -49,353 +49,353 @@ it('C-02: repeatable offline bootstrap and migrations preserve data and both emb
     expect(read(8, 10)).toBe('[]');
     expect(() => read(7, 101)).toThrow(/ValidationError/);
   });
+});
 
-  type Fixture = Parameters<Parameters<typeof withStorage>[0]>[0];
-  const machine = '0123456789abcdef0123456789abcdef';
-  const state = '/opt/state';
-  const controls = '/opt/controls';
-  const marker = `${controls}/restore`;
-  const fs = `import * as fs from 'node:fs';`;
-  const provision = `storage.initializeStateDirectorySentinel('${state}',storage.deriveHostId())`;
-  const verify = `storage.verifyStateDirectorySentinel('${state}',storage.deriveHostId())`;
+type Fixture = Parameters<Parameters<typeof withStorage>[0]>[0];
+const machine = '0123456789abcdef0123456789abcdef';
+const state = '/opt/state';
+const controls = '/opt/controls';
+const marker = `${controls}/restore`;
+const fs = `import * as fs from 'node:fs';`;
+const provision = `storage.initializeStateDirectorySentinel('${state}',storage.deriveHostId())`;
+const verify = `storage.verifyStateDirectorySentinel('${state}',storage.deriveHostId())`;
 
-  function setup(db: Fixture) {
-    const root = (code: string) => db.run('daemon', fs + code, 'root');
-    root(`
-      fs.writeFileSync('/etc/machine-id','${machine}\\n');
-      for (const [path,uid,mode] of [['${state}',${db.peer.uid('archon-lite')},0o700],
-        ['${controls}',${db.peer.uid('archon-admin')},0o750]]) {
-        fs.mkdirSync(path);
-        fs.chownSync(path,uid,fs.statSync(config.host).gid);
-        fs.chmodSync(path,mode);
-      }
-    `);
-    db.run('daemon', provision);
-    const identity = db.run('daemon', `console.log(storage.recoveryControlIdentity('${marker}'))`);
-    db.admin(`INSERT INTO public.browser_sessions(browser_session_id,github_user_id,github_login,
-        cookie_hash,csrf_hash,auth_epoch,expires_at,revoked_at)
-      SELECT id,CASE WHEN id='other' THEN 2 ELSE 1 END,'owner',id,'csrf',
-        CASE WHEN id='stale' THEN 0 ELSE 1 END,
-        now()+CASE WHEN id='expired' THEN interval '-1 day' ELSE interval '1 day' END,
-        CASE WHEN id='revoked' THEN now() END
-      FROM unnest(ARRAY['ok','other','revoked','stale','expired']) id;
-      UPDATE public.system_state SET auth_epoch=1`);
-    const prelude = `
-      ${fs}
-      import assert from 'node:assert/strict';
-      import { Client } from 'pg';
-      const open = (overrides={}) => storage.openStorage(config,{
-        stateDir:'${state}',markerPath:'${marker}',controlIdentity:${JSON.stringify(identity)},
-        verifyPriorShutdown:async()=>true, verifyReconciliation:async()=>true,...overrides
-      });
-      const exit = (s,id='ok',authEpoch=1) =>
-        s.exitRecoveryMode(1,'Reconciled',{browserSessionId:id,authEpoch});
-      const create = {title:'Title',githubRepoId:7,repoFullName:'org/repo',baseBranch:'main',
-        createdByUserId:1,githubLogin:'owner',displayName:'Test Name'};
-      const scope = {actorUserId:1,allowedRepoIds:[7],limit:100};
-      const peer = new Client({host:config.host,user:config.user,database:config.database});
-      await peer.connect();
-      const query = async sql => (await peer.query(sql)).rows;
-    `;
-    const run = (code: string, overrides = '{}') => db.run('daemon', prelude + `
-      const store=await open(${overrides});
-      const {sessions:s,broker:b,clock:c,candidates}=store;
-      try { ${code} } finally { await store.close(); await peer.end() }
-    `);
-    const start = () => run(`assert.equal((await exit(s)).recoveryMode,false)`);
-    return { root, run, start, prelude };
-  }
-
-  it('A-12 recovery_mode: exclusive state provisioning, distinct UIDs, stable crash reclaim and authenticated exit', async () => {
-    await withStorage(db => {
-      const { run, root, prelude } = setup(db);
-      const host = db.run('daemon', 'console.log(storage.deriveHostId())');
-      expect(host).not.toContain(machine);
-      expect(db.run('daemon', 'console.log(storage.deriveHostId())')).toBe(host);
-      expect(() => db.run('daemon', provision)).toThrow();
-      const stat = `${fs}const f='${state}/'+fs.readdirSync('${state}')[0]; console.log(fs.statSync(f).mtimeMs)`;
-      const before = db.run('daemon', stat);
-      db.run('daemon', verify);
-      expect(db.run('daemon', stat)).toBe(before);
-      for (const user of ['archon-admin','archon-migrator']) {
-        expect(() => db.run('daemon', fs + `fs.readdirSync('${state}')`, user)).toThrow(/EACCES/);
-        expect(() => db.run('daemon', provision, user)).toThrow();
-      }
-      expect(() => db.run('daemon', fs + `fs.writeFileSync('${marker}','x')`)).toThrow(/EACCES/);
-      for (const check of ['verifyPriorShutdown','verifyReconciliation']) {
-        run('await assert.rejects(exit(s),/recover/i)', `{${check}:async()=>false}`);
-      }
-      run(`
-        assert.ok((await s.getRecoveryModeState()).recoveryMode);
-        await assert.rejects(open());
-        await assert.rejects(s.createSession(create));
-        for(const id of ['fake','revoked','expired','other','stale']) await assert.rejects(exit(s,id));
-        await assert.rejects(exit(s,'ok',0));
-        assert.equal((await exit(s)).recoveryMode,false);
-      `);
-      const epoch = Number(db.admin('SELECT instance_epoch FROM public.system_state'));
-      expect(db.admin('SELECT host_id FROM public.instance_leases')).toBe(host);
-      db.run('daemon', prelude + `const store=await open(); process.exit(0)`);
-      run(`const info=await s.getRecoveryModeState(); assert.equal(info.recoveryMode,false);
-        assert.equal(info.instanceEpoch,${epoch + 2})`);
-      db.run('daemon', fs + `fs.writeFileSync('${marker}','x')`, 'archon-admin');
-      for (const action of [`unlinkSync('${marker}')`,`renameSync('${marker}','${marker}2')`]) {
-        expect(() => db.run('daemon', fs + `fs.${action}`)).toThrow(/EACCES/);
-      }
-      run('assert.ok((await s.getRecoveryModeState()).recoveryMode); await assert.rejects(exit(s))');
-      root(`fs.unlinkSync('${marker}');fs.symlinkSync('/nonexistent','${marker}')`);
-      run('await assert.rejects(exit(s))');
-      root(`fs.unlinkSync('${marker}')`);
-      run(`await exit(s)`);
-      db.admin('UPDATE public.system_state SET restore_epoch=restore_epoch+1');
-      run('assert.ok((await s.getRecoveryModeState()).recoveryMode); await exit(s)');
-      db.admin('UPDATE public.instance_leases SET instance_epoch=0');
-      run('assert.ok((await s.getRecoveryModeState()).recoveryMode)');
+function setup(db: Fixture) {
+  const root = (code: string) => db.run('daemon', fs + code, 'root');
+  root(`
+    fs.writeFileSync('/etc/machine-id','${machine}\\n');
+    for (const [path,uid,mode] of [['${state}',${db.peer.uid('archon-lite')},0o700],
+      ['${controls}',${db.peer.uid('archon-admin')},0o750]]) {
+      fs.mkdirSync(path);
+      fs.chownSync(path,uid,fs.statSync(config.host).gid);
+      fs.chmodSync(path,mode);
+    }
+  `);
+  db.run('daemon', provision);
+  const identity = db.run('daemon', `console.log(storage.recoveryControlIdentity('${marker}'))`);
+  db.admin(`INSERT INTO public.browser_sessions(browser_session_id,github_user_id,github_login,
+      cookie_hash,csrf_hash,auth_epoch,expires_at,revoked_at)
+    SELECT id,CASE WHEN id='other' THEN 2 ELSE 1 END,'owner',id,'csrf',
+      CASE WHEN id='stale' THEN 0 ELSE 1 END,
+      now()+CASE WHEN id='expired' THEN interval '-1 day' ELSE interval '1 day' END,
+      CASE WHEN id='revoked' THEN now() END
+    FROM unnest(ARRAY['ok','other','revoked','stale','expired']) id;
+    UPDATE public.system_state SET auth_epoch=1`);
+  const prelude = `
+    ${fs}
+    import assert from 'node:assert/strict';
+    import { Client } from 'pg';
+    const open = (overrides={}) => storage.openStorage(config,{
+      stateDir:'${state}',markerPath:'${marker}',controlIdentity:${JSON.stringify(identity)},
+      verifyPriorShutdown:async()=>true, verifyReconciliation:async()=>true,...overrides
     });
-  });
+    const exit = (s,id='ok',authEpoch=1) =>
+      s.exitRecoveryMode(1,'Reconciled',{browserSessionId:id,authEpoch});
+    const create = {title:'Title',githubRepoId:7,repoFullName:'org/repo',baseBranch:'main',
+      createdByUserId:1,githubLogin:'owner',displayName:'Test Name'};
+    const scope = {actorUserId:1,allowedRepoIds:[7],limit:100};
+    const peer = new Client({host:config.host,user:config.user,database:config.database});
+    await peer.connect();
+    const query = async sql => (await peer.query(sql)).rows;
+  `;
+  const run = (code: string, overrides = '{}') => db.run('daemon', prelude + `
+    const store=await open(${overrides});
+    const {sessions:s,broker:b,clock:c,candidates}=store;
+    try { ${code} } finally { await store.close(); await peer.end() }
+  `);
+  const start = () => run(`assert.equal((await exit(s)).recoveryMode,false)`);
+  return { root, run, start, prelude };
+}
 
-  it('A-12 recovery_mode: changed host, sentinel, directory or controls cannot be silently rebound', async () => {
-    await withStorage(db => {
-      const { run, root, start } = setup(db);
+it('A-12 recovery_mode: exclusive state provisioning, distinct UIDs, stable crash reclaim and authenticated exit', async () => {
+  await withStorage(db => {
+    const { run, root, prelude } = setup(db);
+    const host = db.run('daemon', 'console.log(storage.deriveHostId())');
+    expect(host).not.toContain(machine);
+    expect(db.run('daemon', 'console.log(storage.deriveHostId())')).toBe(host);
+    expect(() => db.run('daemon', provision)).toThrow();
+    const stat = `${fs}const f='${state}/'+fs.readdirSync('${state}')[0]; console.log(fs.statSync(f).mtimeMs)`;
+    const before = db.run('daemon', stat);
+    db.run('daemon', verify);
+    expect(db.run('daemon', stat)).toBe(before);
+    for (const user of ['archon-admin','archon-migrator']) {
+      expect(() => db.run('daemon', fs + `fs.readdirSync('${state}')`, user)).toThrow(/EACCES/);
+      expect(() => db.run('daemon', provision, user)).toThrow();
+    }
+    expect(() => db.run('daemon', fs + `fs.writeFileSync('${marker}','x')`)).toThrow(/EACCES/);
+    for (const check of ['verifyPriorShutdown','verifyReconciliation']) {
+      run('await assert.rejects(exit(s),/recover/i)', `{${check}:async()=>false}`);
+    }
+    run(`
+      assert.ok((await s.getRecoveryModeState()).recoveryMode);
+      await assert.rejects(open());
+      await assert.rejects(s.createSession(create));
+      for(const id of ['fake','revoked','expired','other','stale']) await assert.rejects(exit(s,id));
+      await assert.rejects(exit(s,'ok',0));
+      assert.equal((await exit(s)).recoveryMode,false);
+    `);
+    const epoch = Number(db.admin('SELECT instance_epoch FROM public.system_state'));
+    expect(db.admin('SELECT host_id FROM public.instance_leases')).toBe(host);
+    db.run('daemon', prelude + `const store=await open(); process.exit(0)`);
+    run(`const info=await s.getRecoveryModeState(); assert.equal(info.recoveryMode,false);
+      assert.equal(info.instanceEpoch,${epoch + 2})`);
+    db.run('daemon', fs + `fs.writeFileSync('${marker}','x')`, 'archon-admin');
+    for (const action of [`unlinkSync('${marker}')`,`renameSync('${marker}','${marker}2')`]) {
+      expect(() => db.run('daemon', fs + `fs.${action}`)).toThrow(/EACCES/);
+    }
+    run('assert.ok((await s.getRecoveryModeState()).recoveryMode); await assert.rejects(exit(s))');
+    root(`fs.unlinkSync('${marker}');fs.symlinkSync('/nonexistent','${marker}')`);
+    run('await assert.rejects(exit(s))');
+    root(`fs.unlinkSync('${marker}')`);
+    run(`await exit(s)`);
+    db.admin('UPDATE public.system_state SET restore_epoch=restore_epoch+1');
+    run('assert.ok((await s.getRecoveryModeState()).recoveryMode); await exit(s)');
+    db.admin('UPDATE public.instance_leases SET instance_epoch=0');
+    run('assert.ok((await s.getRecoveryModeState()).recoveryMode)');
+  });
+});
+
+it('A-12 recovery_mode: changed host, sentinel, directory or controls cannot be silently rebound', async () => {
+  await withStorage(db => {
+    const { run, root, start } = setup(db);
+    start();
+    const old = db.admin('SELECT host_id FROM public.instance_leases');
+    const reject = (change: string, undo: string) => {
+      root(change);
+      run(`assert.ok((await s.getRecoveryModeState()).recoveryMode); await assert.rejects(exit(s))`);
+      expect(db.admin('SELECT host_id FROM public.instance_leases')).toBe(old);
+      root(undo);
       start();
-      const old = db.admin('SELECT host_id FROM public.instance_leases');
-      const reject = (change: string, undo: string) => {
-        root(change);
-        run(`assert.ok((await s.getRecoveryModeState()).recoveryMode); await assert.rejects(exit(s))`);
-        expect(db.admin('SELECT host_id FROM public.instance_leases')).toBe(old);
-        root(undo);
-        start();
+    };
+    const restore = `fs.writeFileSync('/etc/machine-id','${machine}')`;
+    reject(`fs.writeFileSync('/etc/machine-id','${'a'.repeat(32)}')`, restore);
+    reject(`fs.unlinkSync('/etc/machine-id')`, restore);
+    reject(`fs.writeFileSync('/etc/machine-id','invalid')`, restore);
+    for (const path of [state, controls]) {
+      const move = `fs.renameSync('${path}','${path}.old');`;
+      const back = `fs.renameSync('${path}.old','${path}')`;
+      reject(move, back);
+      reject(move + `fs.symlinkSync('${path}.old','${path}')`, `fs.unlinkSync('${path}');${back}`);
+      reject(`fs.chmodSync('${path}',0o777)`, `fs.chmodSync('${path}',${path === state ? '0o700' : '0o750'})`);
+      const replace = move + `const dir=fs.statSync('${path}.old'); fs.mkdirSync('${path}');
+        fs.chownSync('${path}',dir.uid,dir.gid); fs.chmodSync('${path}',dir.mode & 511);`;
+      reject(replace, `fs.rmdirSync('${path}');${back}`);
+      if (path === state) {
+        reject(replace + `const file=fs.readdirSync('${path}.old')[0];
+          fs.copyFileSync('${path}.old/'+file,'${path}/'+file);
+          fs.chownSync('${path}/'+file,dir.uid,dir.gid);`,
+        `fs.unlinkSync('${path}/'+fs.readdirSync('${path}')[0]);fs.rmdirSync('${path}');${back}`);
+      }
+    }
+  });
+});
+
+it('C-02/C-06: serialized human replay, scoped projections and atomic durable publication', async () => {
+  await withStorage(db => {
+    const { run, start } = setup(db);
+    start();
+    run(`
+      const {sessionId}=await s.createSession(create);
+      const lease=await s.acquireGenerationLease(sessionId,1);
+      const append=(lease,text,extra={})=>s.appendSessionEvent({sessionId,lease,actorUserId:1,
+        eventType:'assistant',text,indexForSearch:true,sourceRepoIds:[7,8],...extra});
+      const secret='ghp_'+'z'.repeat(32);
+      await Promise.all(Array.from({length:6},()=>append(lease,secret,
+        {metadata:{nested:[{accessToken:'hidden'},secret],password:['hidden'],secret:{value:'hidden'}}})));
+      const human=()=>s.readSessionEvents(sessionId,0,200,{mode:'all_human_shared'});
+      const read=(allowedRepoIds=[7,8],afterSeq=0)=>s.getAgentSessionEvents({...scope,sessionId,allowedRepoIds,afterSeq});
+      const rows=await human();
+      assert.deepEqual(rows.map(x=>x.seq),[1,2,3,4,5,6]);
+      assert.ok(!JSON.stringify(rows).includes('hidden')&&!JSON.stringify(rows).includes(secret));
+      assert.ok(!(await query('SELECT metadata,redacted_text FROM public.session_events'))
+        .some(r=>JSON.stringify(r).includes('hidden')||JSON.stringify(r).includes(secret)));
+      assert.deepEqual(await read(),[]);
+      assert.deepEqual(await query('SELECT content FROM public.searchable_messages'),[]);
+      await Promise.all([read().then(r=>assert.deepEqual(r,[])),s.taintTurn(lease)]);
+      assert.deepEqual(await read(),[]);
+      await assert.rejects(s.finalizeCleanTurn(lease));
+      const clean=await s.acquireGenerationLease(sessionId,1);
+      await assert.rejects(append(lease,'late'));
+      await append(clean,'ok'); await append(clean,'ok2',{sourceRepoIds:[7]});
+      assert.deepEqual(await read(),[]);
+      const [during]=await Promise.all([read(),s.finalizeCleanTurn(clean)]);
+      assert.ok(during.length===0||during.length===2);
+      assert.deepEqual((await read()).map(x=>x.seq),[7,8]);
+      assert.deepEqual((await read([7,8],7)).map(x=>x.seq),[8]);
+      assert.deepEqual(await read([7]),[]);
+      assert.deepEqual(await read([]),[]);
+      assert.ok(!('metadata' in (await read())[0]));
+      assert.equal((await query('SELECT content FROM public.searchable_messages')).length,2);
+      await assert.rejects(s.taintTurn(clean));
+      await assert.rejects(append(clean,'late'));
+      for(const extra of [{candidateDerived:true},{metadata:{tool:'save_memory',memory_id:'abc',content:'private'}}]){
+        const next=await s.acquireGenerationLease(sessionId,1);
+        await append(next,'private',extra); await assert.rejects(s.finalizeCleanTurn(next));
+      }
+      const unfinished=await s.acquireGenerationLease(sessionId,1);
+      await append(unfinished,'not final');
+      assert.equal((await read()).length,2);
+      assert.equal((await human()).length,11);
+      console.log(sessionId);
+    `);
+    run(`
+      const [{sessionId}]=await s.listSessions();
+      const old={sessionId,holderUserId:1,generation:5,instanceEpoch:2,acquiredAt:new Date().toISOString()};
+      await assert.rejects(s.finalizeCleanTurn(old));
+      assert.equal((await s.getAgentSessionEvents({...scope,sessionId,afterSeq:0,allowedRepoIds:[7,8]})).length,2);
+      assert.equal((await query('SELECT content FROM public.searchable_messages')).length,2);
+    `);
+  });
+});
+
+it('C-02: projection bounds, stable pagination, filters and inventory-only repositories', async () => {
+  await withStorage(db => {
+    const { run, start } = setup(db);
+    start();
+    run(`
+      await s.createSession(create); await s.createSession({...create,title:'second'});
+      const list=async extra=>s.listAgentSessions({...scope,...extra});
+      for(const filter of [{actor:'owner'},{actor:'Test Name'},{repo:'org/repo'},{repo:'repo'},
+        {status:'active'},{since:'2000-01-01T00:00:00Z',until:'2100-01-01T00:00:00Z'}])
+        assert.equal((await list(filter)).sessions.length,2);
+      for(const filter of [{actor:'test2'},{repo:'other'},{status:'closed'},{allowedRepoIds:[]},
+        {allowedRepoIds:[8]},{until:'2000-01-01T00:00:00Z'}]) assert.deepEqual((await list(filter)).sessions,[]);
+      for(const bad of [{cursor:'bad'},{since:'invalid'},{limit:101},{actor:''},{repo:'x'.repeat(999)}])
+        await assert.rejects(list(bad));
+      const page=await list({limit:1});
+      const next=await list({limit:1,cursor:page.nextCursor});
+      assert.notEqual(page.sessions[0].sessionId,next.sessions[0].sessionId);
+      assert.equal(next.nextCursor,undefined);
+    `);
+    db.admin(`INSERT INTO public.memories(github_repo_id,title,content,content_hash,approval_digest)
+      VALUES (11,'title','content','hash','digest');
+      INSERT INTO public.pr_watches(session_id,github_repo_id,repo_full_name,pr_number,actor_user_id,next_poll_at)
+      SELECT session_id,12,'o/r',3,1,now() FROM public.sessions LIMIT 1;
+      INSERT INTO public.sessions(title,github_repo_id,repo_full_name,base_branch,created_by_user_id)
+      SELECT repeat('x',1900),7,'org/repo','main',1 FROM generate_series(1,110)`);
+    run(`
+      assert.deepEqual(await s.listInstanceRepoIds(),[7,11,12]);
+      const ids=new Set(); let cursor;
+      do{
+        const page=await s.listAgentSessions({...scope,cursor});
+        assert.ok(Buffer.byteLength(JSON.stringify(page))<=65536&&page.sessions.length<=100);
+        for(const r of page.sessions){assert.ok(!ids.has(r.sessionId));ids.add(r.sessionId)}
+        cursor=page.nextCursor;
+      }while(cursor);
+      assert.equal(ids.size,112);
+      assert.equal((await s.listSessions({limit:200})).length,112);
+    `);
+  });
+});
+
+it('C-02: journal, dispatch and Stop serialize; only admission charges a delivery', async () => {
+  await withStorage(db => {
+    const { run, start } = setup(db);
+    start();
+    run(`
+      const {sessionId}=await s.createSession(create);
+      const {generation}=await s.acquireGenerationLease(sessionId,1);
+      const actorUserId=1,now=new Date().toISOString(),future='2100-01-01T00:00:00Z';
+      const op={opId:'publish',sessionId,generation,actorUserId,status:'review_queued',targetBranch:'main',baseSha:'a'.repeat(40)};
+      assert.deepEqual(await s.journalPublishOperation(op),await s.readPublishOperation('publish'));
+      for(const opId of ['sent','waiting'])await b.recordBrokerOperation({opId,sessionId,generation,
+        actorUserId,opType:'push',idempotencyKey:opId,payload:{branch:'dev'}});
+      await assert.rejects(b.transitionBrokerOperation('waiting',['prepared'],'dispatched'));
+      await b.assertGenerationAndRecordDispatch('sent',sessionId,generation);
+      const stop=await b.serializeStopAgainstDispatch(sessionId,1);
+      assert.deepEqual(stop.revokedOpIds,['waiting']);assert.deepEqual(stop.uncertainOpIds,['sent']);
+      await assert.rejects(b.assertGenerationAndRecordDispatch('waiting',sessionId,generation));
+      assert.equal((await b.listPendingBrokerOperations(sessionId))[0].state,'uncertain');
+      await b.transitionBrokerOperation('sent',['uncertain'],'confirmed');
+      const watch=await c.upsertPrWatch({sessionId,actorUserId,githubRepoId:7,repoFullName:'org/repo',
+        prNumber:1,mode:'autonomous_repair',maxCausalAutonomyBudget:1,nextPollAt:now});
+      assert.deepEqual(await c.listDuePrWatches(now,10),[watch]);
+      const {watchId}=watch;
+      const observation=await c.recordPrObservation({sessionId,watchId,readinessState:'pending',headSha:'b'.repeat(40),
+        summary:'waiting',observedAt:now});
+      assert.equal(observation.watchId,watchId);
+      const delivery={sessionId,watchId,actorUserId,deliveryKey:'one',kind:'autonomous_repair',payload:{},nextRetryAt:now};
+      const queued=await c.enqueueDelivery(delivery);
+      assert.deepEqual(await c.enqueueDelivery(delivery),queued);
+      assert.equal((await c.claimDueDeliveries(now,10)).length,1);
+      assert.deepEqual(await c.claimDueDeliveries(now,10),[]);
+      await c.markDeliveryResult(queued.deliveryId,{status:'failed',nextRetryAt:future});
+      assert.equal((await c.readAutonomyBudget(sessionId)).consumed,0);
+      const admit=deliveryKey=>s.admitAutonomousTurnWithBudget({sessionId,deliveryKey,actorUserId,maxCausalBudget:1});
+      const results=await Promise.all([admit('one'),admit('one')]);
+      assert.equal(results.filter(r=>r.admitted&&r.lease).length,1);
+      assert.equal(results.filter(r=>r.duplicate).length,1);
+      await c.enqueueDelivery({...delivery,deliveryKey:'two'});
+      assert.equal((await admit('two')).admitted,false);
+      assert.equal((await c.readAutonomyBudget(sessionId)).consumed,1);
+      await c.scheduleWakeTimer({sessionId,actorUserId,runAt:now,reason:'wake'});
+      assert.equal((await c.claimDueWakeTimers(now,1)).length,1);
+      assert.equal((await c.claimDueWakeTimers(now,1)).length,0);
+      const cache=store.clockFor(1,1);
+      await cache.putHttpCacheEntry({cacheKey:'GET /repos?page=1 v1',etag:'e',payloadJson:{ok:true}});
+      assert.equal((await cache.getHttpCacheEntry('GET /repos?page=1 v1')).etag,'e');
+      assert.equal(await store.clockFor(2,1).getHttpCacheEntry('GET /repos?page=1 v1'),null);
+      await assert.rejects(store.clockFor(1,0).getHttpCacheEntry('GET /repos?page=1 v1'));
+    `);
+  });
+});
+
+it('A-05/A-09 recovery_mode: Stop bypasses row contention; killing only the holder rolls back before takeover', async () => {
+  await withStorage(db => {
+    const { run, start } = setup(db);
+    start();
+    run(`
+      const {sessionId}=await s.createSession(create);
+      const lease=await s.acquireGenerationLease(sessionId,1);
+      const context=l=>({sessionId,expectedGeneration:l.generation,instanceEpoch:l.instanceEpoch,actorUserId:1,source:'agent_sdk'});
+      const save=l=>candidates.saveCandidate({...context(l),githubRepoId:7,title:'Title',content:'body'});
+      await s.taintTurn(lease);
+      const {memoryId}=await save(lease);
+      await peer.query('BEGIN; SELECT FROM public.memories FOR UPDATE');
+      const edit=()=>candidates.updateCandidate({...context(lease),memoryId,allowedRepoIds:[7],content:'edit'});
+      const timeout=assert.rejects(edit(),/55P03/);
+      const waitForLock=async()=>{
+        const until=performance.now()+800;
+        while(!(await query("SELECT FROM pg_locks WHERE NOT granted AND locktype='transactionid'")).length)
+          assert.ok(performance.now()<until,'contention not observed');
       };
-      const restore = `fs.writeFileSync('/etc/machine-id','${machine}')`;
-      reject(`fs.writeFileSync('/etc/machine-id','${'a'.repeat(32)}')`, restore);
-      reject(`fs.unlinkSync('/etc/machine-id')`, restore);
-      reject(`fs.writeFileSync('/etc/machine-id','invalid')`, restore);
-      for (const path of [state, controls]) {
-        const move = `fs.renameSync('${path}','${path}.old');`;
-        const back = `fs.renameSync('${path}.old','${path}')`;
-        reject(move, back);
-        reject(move + `fs.symlinkSync('${path}.old','${path}')`, `fs.unlinkSync('${path}');${back}`);
-        reject(`fs.chmodSync('${path}',0o777)`, `fs.chmodSync('${path}',${path === state ? '0o700' : '0o750'})`);
-        const replace = move + `const dir=fs.statSync('${path}.old'); fs.mkdirSync('${path}');
-          fs.chownSync('${path}',dir.uid,dir.gid); fs.chmodSync('${path}',dir.mode & 511);`;
-        reject(replace, `fs.rmdirSync('${path}');${back}`);
-        if (path === state) {
-          reject(replace + `const file=fs.readdirSync('${path}.old')[0];
-            fs.copyFileSync('${path}.old/'+file,'${path}/'+file);
-            fs.chownSync('${path}/'+file,dir.uid,dir.gid);`,
-          `fs.unlinkSync('${path}/'+fs.readdirSync('${path}')[0]);fs.rmdirSync('${path}');${back}`);
+      await waitForLock();
+      await b.serializeStopAgainstDispatch(sessionId,1);
+      assert.equal((await query("SELECT count(*)::int n FROM pg_locks WHERE NOT granted AND locktype='transactionid'"))[0].n,1);
+      await timeout;await peer.query('ROLLBACK');
+      const active=await s.acquireGenerationLease(sessionId,1);
+      await s.taintTurn(active);
+      const original=Client.prototype.query;
+      let signal;
+      const paused=new Promise(resolve=>signal=resolve);
+      let resume;
+      const gate=new Promise(resolve=>resume=resolve);
+      Client.prototype.query=async function(sql,...args){
+        const result=await original.call(this,sql,...args);
+        if(typeof sql==='string'&&sql.includes('INSERT INTO public.audit_log')&&args[0]?.[1]==='candidate.save'){
+          signal(this);await gate;
         }
-      }
-    });
-  });
-
-  it('C-02/C-06: serialized human replay, scoped projections and atomic durable publication', async () => {
-    await withStorage(db => {
-      const { run, start } = setup(db);
-      start();
-      run(`
-        const {sessionId}=await s.createSession(create);
-        const lease=await s.acquireGenerationLease(sessionId,1);
-        const append=(lease,text,extra={})=>s.appendSessionEvent({sessionId,lease,actorUserId:1,
-          eventType:'assistant',text,indexForSearch:true,sourceRepoIds:[7,8],...extra});
-        const secret='ghp_'+'z'.repeat(32);
-        await Promise.all(Array.from({length:6},()=>append(lease,secret,
-          {metadata:{nested:[{accessToken:'hidden'},secret],password:['hidden'],secret:{value:'hidden'}}})));
-        const human=()=>s.readSessionEvents(sessionId,0,200,{mode:'all_human_shared'});
-        const read=(allowedRepoIds=[7,8],afterSeq=0)=>s.getAgentSessionEvents({...scope,sessionId,allowedRepoIds,afterSeq});
-        const rows=await human();
-        assert.deepEqual(rows.map(x=>x.seq),[1,2,3,4,5,6]);
-        assert.ok(!JSON.stringify(rows).includes('hidden')&&!JSON.stringify(rows).includes(secret));
-        assert.ok(!(await query('SELECT metadata,redacted_text FROM public.session_events'))
-          .some(r=>JSON.stringify(r).includes('hidden')||JSON.stringify(r).includes(secret)));
-        assert.deepEqual(await read(),[]);
-        assert.deepEqual(await query('SELECT content FROM public.searchable_messages'),[]);
-        await Promise.all([read().then(r=>assert.deepEqual(r,[])),s.taintTurn(lease)]);
-        assert.deepEqual(await read(),[]);
-        await assert.rejects(s.finalizeCleanTurn(lease));
-        const clean=await s.acquireGenerationLease(sessionId,1);
-        await assert.rejects(append(lease,'late'));
-        await append(clean,'ok'); await append(clean,'ok2',{sourceRepoIds:[7]});
-        assert.deepEqual(await read(),[]);
-        const [during]=await Promise.all([read(),s.finalizeCleanTurn(clean)]);
-        assert.ok(during.length===0||during.length===2);
-        assert.deepEqual((await read()).map(x=>x.seq),[7,8]);
-        assert.deepEqual((await read([7,8],7)).map(x=>x.seq),[8]);
-        assert.deepEqual(await read([7]),[]);
-        assert.deepEqual(await read([]),[]);
-        assert.ok(!('metadata' in (await read())[0]));
-        assert.equal((await query('SELECT content FROM public.searchable_messages')).length,2);
-        await assert.rejects(s.taintTurn(clean));
-        await assert.rejects(append(clean,'late'));
-        for(const extra of [{candidateDerived:true},{metadata:{tool:'save_memory',memory_id:'abc',content:'private'}}]){
-          const next=await s.acquireGenerationLease(sessionId,1);
-          await append(next,'private',extra); await assert.rejects(s.finalizeCleanTurn(next));
-        }
-        const unfinished=await s.acquireGenerationLease(sessionId,1);
-        await append(unfinished,'not final');
-        assert.equal((await read()).length,2);
-        assert.equal((await human()).length,11);
-        console.log(sessionId);
-      `);
-      run(`
-        const [{sessionId}]=await s.listSessions();
-        const old={sessionId,holderUserId:1,generation:5,instanceEpoch:2,acquiredAt:new Date().toISOString()};
-        await assert.rejects(s.finalizeCleanTurn(old));
-        assert.equal((await s.getAgentSessionEvents({...scope,sessionId,afterSeq:0,allowedRepoIds:[7,8]})).length,2);
-        assert.equal((await query('SELECT content FROM public.searchable_messages')).length,2);
-      `);
-    });
-  });
-
-  it('C-02: projection bounds, stable pagination, filters and inventory-only repositories', async () => {
-    await withStorage(db => {
-      const { run, start } = setup(db);
-      start();
-      run(`
-        await s.createSession(create); await s.createSession({...create,title:'second'});
-        const list=async extra=>s.listAgentSessions({...scope,...extra});
-        for(const filter of [{actor:'owner'},{actor:'Test Name'},{repo:'org/repo'},{repo:'repo'},
-          {status:'active'},{since:'2000-01-01T00:00:00Z',until:'2100-01-01T00:00:00Z'}])
-          assert.equal((await list(filter)).sessions.length,2);
-        for(const filter of [{actor:'test2'},{repo:'other'},{status:'closed'},{allowedRepoIds:[]},
-          {allowedRepoIds:[8]},{until:'2000-01-01T00:00:00Z'}]) assert.deepEqual((await list(filter)).sessions,[]);
-        for(const bad of [{cursor:'bad'},{since:'invalid'},{limit:101},{actor:''},{repo:'x'.repeat(999)}])
-          await assert.rejects(list(bad));
-        const page=await list({limit:1});
-        const next=await list({limit:1,cursor:page.nextCursor});
-        assert.notEqual(page.sessions[0].sessionId,next.sessions[0].sessionId);
-        assert.equal(next.nextCursor,undefined);
-      `);
-      db.admin(`INSERT INTO public.memories(github_repo_id,title,content,content_hash,approval_digest)
-        VALUES (11,'title','content','hash','digest');
-        INSERT INTO public.pr_watches(session_id,github_repo_id,repo_full_name,pr_number,actor_user_id,next_poll_at)
-        SELECT session_id,12,'o/r',3,1,now() FROM public.sessions LIMIT 1;
-        INSERT INTO public.sessions(title,github_repo_id,repo_full_name,base_branch,created_by_user_id)
-        SELECT repeat('x',1900),7,'org/repo','main',1 FROM generate_series(1,110)`);
-      run(`
-        assert.deepEqual(await s.listInstanceRepoIds(),[7,11,12]);
-        const ids=new Set(); let cursor;
-        do{
-          const page=await s.listAgentSessions({...scope,cursor});
-          assert.ok(Buffer.byteLength(JSON.stringify(page))<=65536&&page.sessions.length<=100);
-          for(const r of page.sessions){assert.ok(!ids.has(r.sessionId));ids.add(r.sessionId)}
-          cursor=page.nextCursor;
-        }while(cursor);
-        assert.equal(ids.size,112);
-        assert.equal((await s.listSessions({limit:200})).length,112);
-      `);
-    });
-  });
-
-  it('C-02: journal, dispatch and Stop serialize; only admission charges a delivery', async () => {
-    await withStorage(db => {
-      const { run, start } = setup(db);
-      start();
-      run(`
-        const {sessionId}=await s.createSession(create);
-        const {generation}=await s.acquireGenerationLease(sessionId,1);
-        const actorUserId=1,now=new Date().toISOString(),future='2100-01-01T00:00:00Z';
-        const op={opId:'publish',sessionId,generation,actorUserId,status:'review_queued',targetBranch:'main',baseSha:'a'.repeat(40)};
-        assert.deepEqual(await s.journalPublishOperation(op),await s.readPublishOperation('publish'));
-        for(const opId of ['sent','waiting'])await b.recordBrokerOperation({opId,sessionId,generation,
-          actorUserId,opType:'push',idempotencyKey:opId,payload:{branch:'dev'}});
-        await assert.rejects(b.transitionBrokerOperation('waiting',['prepared'],'dispatched'));
-        await b.assertGenerationAndRecordDispatch('sent',sessionId,generation);
-        const stop=await b.serializeStopAgainstDispatch(sessionId,1);
-        assert.deepEqual(stop.revokedOpIds,['waiting']);assert.deepEqual(stop.uncertainOpIds,['sent']);
-        await assert.rejects(b.assertGenerationAndRecordDispatch('waiting',sessionId,generation));
-        assert.equal((await b.listPendingBrokerOperations(sessionId))[0].state,'uncertain');
-        await b.transitionBrokerOperation('sent',['uncertain'],'confirmed');
-        const watch=await c.upsertPrWatch({sessionId,actorUserId,githubRepoId:7,repoFullName:'org/repo',
-          prNumber:1,mode:'autonomous_repair',maxCausalAutonomyBudget:1,nextPollAt:now});
-        assert.deepEqual(await c.listDuePrWatches(now,10),[watch]);
-        const {watchId}=watch;
-        const observation=await c.recordPrObservation({sessionId,watchId,readinessState:'pending',headSha:'b'.repeat(40),
-          summary:'waiting',observedAt:now});
-        assert.equal(observation.watchId,watchId);
-        const delivery={sessionId,watchId,actorUserId,deliveryKey:'one',kind:'autonomous_repair',payload:{},nextRetryAt:now};
-        const queued=await c.enqueueDelivery(delivery);
-        assert.deepEqual(await c.enqueueDelivery(delivery),queued);
-        assert.equal((await c.claimDueDeliveries(now,10)).length,1);
-        assert.deepEqual(await c.claimDueDeliveries(now,10),[]);
-        await c.markDeliveryResult(queued.deliveryId,{status:'failed',nextRetryAt:future});
-        assert.equal((await c.readAutonomyBudget(sessionId)).consumed,0);
-        const admit=deliveryKey=>s.admitAutonomousTurnWithBudget({sessionId,deliveryKey,actorUserId,maxCausalBudget:1});
-        const results=await Promise.all([admit('one'),admit('one')]);
-        assert.equal(results.filter(r=>r.admitted&&r.lease).length,1);
-        assert.equal(results.filter(r=>r.duplicate).length,1);
-        await c.enqueueDelivery({...delivery,deliveryKey:'two'});
-        assert.equal((await admit('two')).admitted,false);
-        assert.equal((await c.readAutonomyBudget(sessionId)).consumed,1);
-        await c.scheduleWakeTimer({sessionId,actorUserId,runAt:now,reason:'wake'});
-        assert.equal((await c.claimDueWakeTimers(now,1)).length,1);
-        assert.equal((await c.claimDueWakeTimers(now,1)).length,0);
-        const cache=store.clockFor(1,1);
-        await cache.putHttpCacheEntry({cacheKey:'GET /repos?page=1 v1',etag:'e',payloadJson:{ok:true}});
-        assert.equal((await cache.getHttpCacheEntry('GET /repos?page=1 v1')).etag,'e');
-        assert.equal(await store.clockFor(2,1).getHttpCacheEntry('GET /repos?page=1 v1'),null);
-        await assert.rejects(store.clockFor(1,0).getHttpCacheEntry('GET /repos?page=1 v1'));
-      `);
-    });
-  });
-
-  it('A-05/A-09 recovery_mode: Stop bypasses row contention; killing only the holder rolls back before takeover', async () => {
-    await withStorage(db => {
-      const { run, start } = setup(db);
-      start();
-      run(`
-        const {sessionId}=await s.createSession(create);
-        const lease=await s.acquireGenerationLease(sessionId,1);
-        const context=l=>({sessionId,expectedGeneration:l.generation,instanceEpoch:l.instanceEpoch,actorUserId:1,source:'agent_sdk'});
-        const save=l=>candidates.saveCandidate({...context(l),githubRepoId:7,title:'Title',content:'body'});
-        await s.taintTurn(lease);
-        const {memoryId}=await save(lease);
-        await peer.query('BEGIN; SELECT FROM public.memories FOR UPDATE');
-        const edit=()=>candidates.updateCandidate({...context(lease),memoryId,allowedRepoIds:[7],content:'edit'});
-        const timeout=assert.rejects(edit(),/55P03/);
-        const waitForLock=async()=>{
-          const until=performance.now()+800;
-          while(!(await query("SELECT FROM pg_locks WHERE NOT granted AND locktype='transactionid'")).length)
-            assert.ok(performance.now()<until,'contention not observed');
-        };
-        await waitForLock();
-        await b.serializeStopAgainstDispatch(sessionId,1);
-        assert.equal((await query("SELECT count(*)::int n FROM pg_locks WHERE NOT granted AND locktype='transactionid'"))[0].n,1);
-        await timeout;await peer.query('ROLLBACK');
-        const active=await s.acquireGenerationLease(sessionId,1);
-        await s.taintTurn(active);
-        const original=Client.prototype.query;
-        let signal;
-        const paused=new Promise(resolve=>signal=resolve);
-        let resume;
-        const gate=new Promise(resolve=>resume=resolve);
-        Client.prototype.query=async function(sql,...args){
-          const result=await original.call(this,sql,...args);
-          if(typeof sql==='string'&&sql.includes('INSERT INTO public.audit_log')&&args[0]?.[1]==='candidate.save'){
-            signal(this);await gate;
-          }
-          return result;
-        };
-        const write=assert.rejects(save(active));
-        const holder=await paused;
-        const queued=assert.rejects(save(active));
-        holder.connection.stream.destroy();
-        await Promise.race([store.lost,new Promise((_,reject)=>setTimeout(()=>reject(Error('no loss signal')),1500).unref())]);
-        resume();await Promise.all([write,queued]);Client.prototype.query=original;
-        await assert.rejects(s.acquireGenerationLease(sessionId,1));
-        assert.equal((await query('SELECT memory_id FROM public.memories')).length,1);
-        assert.equal((await query('SELECT revision_id FROM public.memory_revisions')).length,1);
-        assert.ok((await query('SELECT tainted FROM public.session_turns ORDER BY generation DESC LIMIT 1'))[0].tainted);
-      `);
-      expect(db.admin("SELECT count(*) FROM public.audit_log WHERE action='candidate.save'")).toBe('1');
-      run(`
-        const [{sessionId,currentGeneration}]=await s.listSessions();
-        const {instanceEpoch,recoveryMode}=await s.getRecoveryModeState();
-        assert.equal(recoveryMode,false);
-        await assert.rejects(candidates.saveCandidate({sessionId,actorUserId:1,source:'agent_sdk',githubRepoId:7,
-          expectedGeneration:currentGeneration,instanceEpoch:instanceEpoch-1,title:'old',content:'old'}));
-        assert.equal((await query('SELECT memory_id FROM public.memories')).length,1);
-      `);
-    });
+        return result;
+      };
+      const write=assert.rejects(save(active));
+      const holder=await paused;
+      const queued=assert.rejects(save(active));
+      holder.connection.stream.destroy();
+      await Promise.race([store.lost,new Promise((_,reject)=>setTimeout(()=>reject(Error('no loss signal')),1500).unref())]);
+      resume();await Promise.all([write,queued]);Client.prototype.query=original;
+      await assert.rejects(s.acquireGenerationLease(sessionId,1));
+      assert.equal((await query('SELECT memory_id FROM public.memories')).length,1);
+      assert.equal((await query('SELECT revision_id FROM public.memory_revisions')).length,1);
+      assert.ok((await query('SELECT tainted FROM public.session_turns ORDER BY generation DESC LIMIT 1'))[0].tainted);
+    `);
+    expect(db.admin("SELECT count(*) FROM public.audit_log WHERE action='candidate.save'")).toBe('1');
+    run(`
+      const [{sessionId,currentGeneration}]=await s.listSessions();
+      const {instanceEpoch,recoveryMode}=await s.getRecoveryModeState();
+      assert.equal(recoveryMode,false);
+      await assert.rejects(candidates.saveCandidate({sessionId,actorUserId:1,source:'agent_sdk',githubRepoId:7,
+        expectedGeneration:currentGeneration,instanceEpoch:instanceEpoch-1,title:'old',content:'old'}));
+      assert.equal((await query('SELECT memory_id FROM public.memories')).length,1);
+    `);
   });
 });
