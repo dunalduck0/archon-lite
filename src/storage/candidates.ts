@@ -42,8 +42,14 @@ function denied(): never {
 function text(value: unknown, maxBytes: number): string {
   if (typeof value !== 'string' || value.length > maxBytes || Buffer.byteLength(value) > maxBytes ||
       !value.trim() || /[\0\uD800-\uDFFF]/u.test(value) ||
-      /gh[pousr]_|github_pat_|-----BEGIN [^-]*PRIVATE KEY/i.test(value) ||
-      redactSensitive(value).redactionCount !== 0) invalid();
+      /gh[pousr]_|github_pat_|-----BEGIN [^-]*PRIVATE KEY/i.test(value)) invalid();
+  // Bound possible restart points for the shared redactor's segmented key
+  // pattern. Reject pathological identifiers rather than scanning fragments
+  // that could split a secret across a boundary.
+  for (const [identifier] of value.matchAll(/[A-Za-z0-9_-]+/g)) {
+    if (identifier.length > 128 && (identifier.match(/[A-Za-z0-9][_-]/g)?.length ?? 0) > 64) invalid();
+  }
+  if (redactSensitive(value).redactionCount !== 0) invalid();
   return value;
 }
 
@@ -92,10 +98,16 @@ async function holdsLock(client: Client): Promise<boolean> {
 async function fence(client: Client, op: Mutation): Promise<void> {
   if (op.action !== 'save') {
     // Do not pin Stop or recovery behind a candidate waiting for human approval.
-    const target = await client.query(`SELECT FROM public.memories
+    const target = await client.query<{ title: string | null; content: string | null }>(`
+      SELECT CASE WHEN octet_length(title)<=512 THEN title END AS title,
+             CASE WHEN octet_length(content)<=65536 THEN content END AS content
+      FROM public.memories
       WHERE memory_id=$1 AND status='candidate' AND github_repo_id=ANY($2::bigint[]) FOR UPDATE`,
     [op.memoryId, op.repos]);
-    if (target.rowCount !== 1) denied();
+    const stored = target.rows[0];
+    if (!stored) denied();
+    if (op.title === undefined) text(stored.title, 512);
+    if (op.content === undefined) text(stored.content, 65536);
   }
   const session = await client.query<{ fresh: boolean; authorized: boolean }>(`
     SELECT generation=$2 AS fresh, github_repo_id=ANY($3::bigint[]) AS authorized
@@ -109,8 +121,7 @@ async function fence(client: Client, op: Mutation): Promise<void> {
   if (state.rows[0].fresh !== true) throw new GenerationStaleError('Stale candidate epoch.');
 }
 
-// Keep candidate bodies in PostgreSQL, including when archiving. The trigger
-// computes both hashes from the final row before RETURNING sees it.
+// The trigger computes both hashes from the final row before RETURNING sees it.
 const insert = `
   INSERT INTO public.memories(memory_id,github_repo_id,session_id,generation,created_by_user_id,
     title,content,source,status,embedding_state)
@@ -147,10 +158,18 @@ async function mutate(client: Client, op: Mutation): Promise<Receipt> {
   return { memoryId: op.memoryId, status, revision };
 }
 
-// Only a read may use another connection. The immutable, locally generated
-// revision ID witnesses the entire transaction, even after later edits.
-async function reconcile(config: PostgresConfig, op: Mutation, receipt: Receipt): Promise<Receipt> {
-  const uncertain = new ConfigError('Candidate commit not confirmed; do not retry.');
+export class CandidateCommitUnconfirmedError extends ConfigError {
+  constructor(memoryId: string, revisionId: string, readonly reconcile: () => Promise<Receipt>) {
+    super('Candidate commit not confirmed; do not retry the write.', { details: { memoryId, revisionId } });
+  }
+}
+
+// Only a read may use another connection. Retain the immutable witness but
+// not the candidate text if a caller needs to check again after recovery.
+type Witness = Pick<Mutation, 'revisionId' | 'actorUserId' | 'sessionId' | 'expectedGeneration'>;
+async function reconcile(config: PostgresConfig, op: Witness, receipt: Receipt): Promise<Receipt> {
+  const uncertain = new CandidateCommitUnconfirmedError(receipt.memoryId, op.revisionId,
+    () => reconcile(config, op, receipt));
   const confirmed = await withDatabase(config, 'daemon', async reader => {
     // The old backend can still be committing after the socket closes.
     // Each READ COMMITTED statement gets a fresh snapshot.
@@ -159,7 +178,7 @@ async function reconcile(config: PostgresConfig, op: Mutation, receipt: Receipt)
       const result = await reader.query(`SELECT FROM public.memory_revisions
         WHERE revision_id=$1 AND memory_id=$2 AND version=$3 AND status=$4 AND actor_user_id=$5
           AND session_id=$6 AND generation=$7 AND source='agent_sdk'`,
-      [op.revisionId, op.memoryId, receipt.revision, receipt.status, op.actorUserId, op.sessionId, op.expectedGeneration]);
+      [op.revisionId, receipt.memoryId, receipt.revision, receipt.status, op.actorUserId, op.sessionId, op.expectedGeneration]);
       if (result.rowCount === 1) return true;
       if (performance.now() >= deadline) return false;
       await delay(50);
@@ -221,7 +240,8 @@ export function bindCandidateTransactions(client: Client, config: PostgresConfig
       if (committing) {
         stop();
         client.connection.stream.destroy();
-        return reconcile(peer, op, committing);
+        const { revisionId, actorUserId, sessionId, expectedGeneration } = op;
+        return reconcile(peer, { revisionId, actorUserId, sessionId, expectedGeneration }, committing);
       }
       if (client.getTransactionStatus() !== 'I') {
         try {

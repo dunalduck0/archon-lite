@@ -143,13 +143,21 @@ it('C-02: stale, recovery, invalid text, scope and status denials leave all thre
         await assert.rejects(tx.archiveCandidate({...row,allowedRepoIds,reason:'x'}), {code:'REPO_ACCESS_DENIED'});
       }
       for (const value of ['ghu_canary','ghp_canary','github_pat_canary','-----BEGIN RSA PRIVATE KEY-----',
-                           'password=canary','x'.repeat(65537),'']) {
+                           'password=canary','x'.repeat(65537),'a-'.repeat(32768),'']) {
         for (const call of [
           tx.saveCandidate({...save,title:value}), tx.saveCandidate({...save,content:value}),
           tx.updateCandidate({...row,content:'edited',reason:value}), tx.archiveCandidate({...row,reason:value})
         ]) await assert.rejects(call, e => e.code === 'VALIDATION_ERROR' && !e.message.includes('canary'));
       }
     `);
+    admin("UPDATE public.memories SET title='password=canary'");
+    unchanged(`
+      await assert.rejects(tx.updateCandidate({...row,content:'changed'}), {code:'VALIDATION_ERROR'});
+      await assert.rejects(tx.archiveCandidate({...row,reason:'retired'}), {code:'VALIDATION_ERROR'});
+    `);
+    admin("UPDATE public.memories SET title='safe',content='password=canary'");
+    unchanged(`await assert.rejects(tx.archiveCandidate({...row,reason:'retired'}), {code:'VALIDATION_ERROR'})`);
+    admin("UPDATE public.memories SET content='safe'");
     admin('UPDATE public.sessions SET github_repo_id=9');
     unchanged(`
       await assert.rejects(tx.updateCandidate({...row,content:'changed'}), {code:'REPO_ACCESS_DENIED'});
@@ -247,6 +255,36 @@ it('A-05: contended candidate times out before locking fences and cannot overwri
   });
 });
 
+it('A-05: watchdog rolls back in-flight work; admission expiry leaves a healthy holder usable', async () => {
+  await withStorage(({ admin, run }) => {
+    admin(seed);
+    const empty = admin(snapshot);
+    // Two separate statements each fit within 5s, but together exceed 6s.
+    admin(`CREATE FUNCTION public.slow_write() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN PERFORM pg_sleep(3.2); RETURN NEW; END $$;
+      CREATE TRIGGER slow_memory BEFORE INSERT ON public.memories
+        FOR EACH ROW EXECUTE FUNCTION public.slow_write();
+      CREATE TRIGGER slow_audit BEFORE INSERT ON public.audit_log
+        FOR EACH ROW EXECUTE FUNCTION public.slow_write()`);
+    run('daemon', exercise(`
+      const [active, queued] = await Promise.allSettled([tx.saveCandidate(save),tx.saveCandidate(save)]);
+      assert.equal(active.status,'rejected');
+      assert.equal(queued.status,'rejected');
+      await assert.rejects(tx.saveCandidate(save), /lock lost/);
+    `));
+    admin('DROP TRIGGER slow_audit ON public.audit_log');
+    expect(admin(snapshot)).toBe(empty);
+    run('daemon', exercise(`
+      const results = await Promise.allSettled([tx.saveCandidate(save),tx.saveCandidate(save),tx.saveCandidate(save)]);
+      assert.deepEqual(results.map(r => r.status), ['fulfilled','fulfilled','rejected']);
+      assert.match(results[2].reason.message, /admission expired/);
+      await tx.saveCandidate({...save, content:'x'.repeat(65536)});
+    `));
+    expect(admin(`SELECT count(*), (SELECT count(*) FROM public.memory_revisions),
+      (SELECT count(*) FROM public.audit_log) FROM public.memories`)).toBe('3|3|3');
+  });
+});
+
 it('C-02: loss before commit discards queued work; lost commit acknowledgement reconciles exactly once', async () => {
   await withStorage(({ admin, run }) => {
     admin(seed);
@@ -287,10 +325,10 @@ it('C-02: loss before commit discards queued work; lost commit acknowledgement r
     // Lose the acknowledgement while PostgreSQL is inside COMMIT, before
     // the revision is visible on the separate reconciliation connection.
     admin(`CREATE FUNCTION public.delay_commit() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN PERFORM pg_sleep(0.5); RETURN NEW; END $$;
+      BEGIN PERFORM pg_sleep(CASE WHEN NEW.actor_user_id=5 THEN 1.8 ELSE 0.5 END); RETURN NEW; END $$;
       CREATE CONSTRAINT TRIGGER delay_commit AFTER INSERT ON public.audit_log
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.delay_commit()`);
-    run('daemon', exercise(`
+    const loseCommit = `
       const query = holder.query.bind(holder);
       const observer = await connect();
       let inFlight = false;
@@ -309,6 +347,8 @@ it('C-02: loss before commit discards queued work; lost commit acknowledgement r
         }
         assert.fail(await commit);
       };
+    `;
+    run('daemon', exercise(`${loseCommit}
       try {
         const receipt = await tx.saveCandidate(save);
         assert.equal(inFlight,true);
@@ -317,5 +357,24 @@ it('C-02: loss before commit discards queued work; lost commit acknowledgement r
     `));
     expect(admin(`SELECT count(*), (SELECT count(*) FROM public.memory_revisions),
       (SELECT count(*) FROM public.audit_log) FROM public.memories`)).toBe('2|2|2');
+    run('daemon', exercise(`${loseCommit}
+      try {
+        const [result] = await Promise.allSettled([tx.saveCandidate({...save,actorUserId:5})]);
+        assert.equal(inFlight,true);
+        assert.equal(result.status,'rejected');
+        const err = result.reason;
+        assert.ok(err instanceof storage.CandidateCommitUnconfirmedError);
+        assert.deepEqual(Object.keys(err.details).sort(), ['memoryId','revisionId']);
+        await observer.query('SELECT pg_sleep(1)');
+        const confirmed = await err.reconcile();
+        assert.deepEqual(confirmed, {memoryId:err.details.memoryId,revision:1,status:'candidate'});
+        const witness = await observer.query('SELECT FROM public.memory_revisions WHERE memory_id=$1 AND revision_id=$2',
+          [err.details.memoryId,err.details.revisionId]);
+        assert.equal(witness.rowCount,1);
+        await assert.rejects(tx.saveCandidate(save), /lock lost/);
+      } finally { await observer.end() }
+    `));
+    expect(admin(`SELECT count(*), (SELECT count(*) FROM public.memory_revisions),
+      (SELECT count(*) FROM public.audit_log) FROM public.memories`)).toBe('3|3|3');
   });
 });
