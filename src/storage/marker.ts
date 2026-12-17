@@ -27,7 +27,7 @@ function daemon(): number {
 export function deriveHostId(): string {
   daemon();
   try {
-    const machine = readFileSync('/etc/machine-id', 'ascii');
+    const machine = readFileSync('/etc/machine-id', 'utf8');
     if (!/^(?!0{32})[a-f0-9]{32}\n?$/.test(machine)) invalid();
     const id = createHmac('sha256', Buffer.from(machine.trim(), 'hex')).update(appId).digest();
     id[6] = (id.readUInt8(6) & 15) | 64;
@@ -110,12 +110,13 @@ export function verifyStateDirectorySentinel(stateDir: string, hostId: string): 
 // Provisioning records this fingerprint outside the control directory. Startup
 // compares against that pin; it must never learn a new pin from a missing marker.
 export function recoveryControlIdentity(markerPath: string): string {
-  daemon();
+  const uid = daemon();
   if (!validPath.test(markerPath)) invalid();
   try {
     const admin = Number(execFileSync('/usr/bin/id', ['-u', 'archon-admin'], {
       env: {}, encoding: 'utf8', timeout: 1000,
     }));
+    if (admin === uid) invalid();
     return directory(dirname(markerPath), admin, 0o750, (dir, id) => {
       try {
         lstatSync(`/proc/self/fd/${dir}/${basename(markerPath)}`);

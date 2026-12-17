@@ -6,7 +6,7 @@ import {
   type SessionStorePort, type WakeTimerRecord,
 } from '../shared/index.js';
 import { integer, type Lease } from './lease.js';
-import { date, invalid, key, limit, redactedJson, text } from './sessions.js';
+import { budgetCeiling, date, invalid, key, limit, lockSession, redactedJson, text } from './sessions.js';
 
 const watchFields = `watch_id AS "watchId",session_id AS "sessionId",github_repo_id::float8 AS "githubRepoId",
   repo_full_name AS "repoFullName",pr_number AS "prNumber",mode,actor_user_id::float8 AS "actorUserId",
@@ -54,8 +54,10 @@ export function clockStore(lease: Lease, appendAuditLog: SessionStorePort['appen
   }
   return {
     appendAuditLog,
-    upsertPrWatch: input => transaction(async client => {
+    upsertPrWatch: request => transaction(async client => {
+      const input = { ...request };
       if (!['notify_only','autonomous_repair'].includes(input.mode)) invalid();
+      await lockSession(client, input.sessionId);
       const result = await client.query<Watch>(`INSERT INTO public.pr_watches(session_id,github_repo_id,
         repo_full_name,pr_number,mode,actor_user_id,next_poll_at,max_causal_autonomy_budget,active)
         SELECT session_id,github_repo_id,$3,$4,$5,$6,$7,$8,$9 FROM public.sessions
@@ -111,9 +113,9 @@ export function clockStore(lease: Lease, appendAuditLog: SessionStorePort['appen
       if (!['pending','failed','delivered','dead_letter'].includes(result.status)) invalid();
       const changed = await client.query(`UPDATE public.pending_session_deliveries SET status=$2,
         next_retry_at=coalesce($3,next_retry_at),last_error=$4,updated_at=now()
-        WHERE delivery_id=$1 AND status IN ('pending','failed') AND attempts>0`,
+        WHERE delivery_id=$1 AND status='pending' AND attempts=$5`,
       [key(id), result.status, result.nextRetryAt && date(result.nextRetryAt),
-        result.lastError && text(result.lastError, 2048)]);
+        result.lastError && text(result.lastError, 2048), limit(result.attempt, 2147483647)]);
       if (!changed.rowCount) invalid();
     }),
     scheduleWakeTimer: input => transaction(async client => {
@@ -152,8 +154,7 @@ export function clockStore(lease: Lease, appendAuditLog: SessionStorePort['appen
     }),
     readAutonomyBudget: sessionId => transaction(async client => {
       const result = await client.query<{ consumed: number; maximum: number }>(`SELECT autonomy_consumed AS consumed,
-        coalesce((SELECT min(max_causal_autonomy_budget) FROM public.pr_watches w WHERE w.session_id=s.session_id
-          AND active AND mode='autonomous_repair'),0) AS maximum FROM public.sessions s WHERE session_id=$1`,
+        ${budgetCeiling} AS maximum FROM public.sessions s WHERE session_id=$1`,
       [parseSessionId(sessionId)]);
       const { consumed, maximum } = result.rows[0] ?? invalid();
       return { sessionId, consumed, limit: maximum, remaining: Math.max(0, maximum - consumed) };

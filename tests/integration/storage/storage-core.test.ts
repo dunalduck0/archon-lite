@@ -19,9 +19,11 @@ it('C-02: repeatable offline bootstrap and migrations preserve data and both emb
     const session = 'ca92f16c-f641-4dbb-95b9-84e2426ba162';
     admin(`INSERT INTO public.sessions(session_id,title,github_repo_id,repo_full_name,base_branch,created_by_user_id)
       VALUES ('${session}','Title',7,'org/repo','main',1);
+      INSERT INTO public.session_turns(session_id,generation,instance_epoch,actor_user_id,finalized_at)
+      VALUES ('${session}',1,42,1,now()),('${session}',2,42,1,now());
       INSERT INTO public.session_events(session_id,seq,generation,event_type,redacted_text,source_repo_ids,metadata)
       VALUES ('${session}',1,1,'message','safe','{7}','{"private":true}'),
-             ('${session}',2,1,'message','excluded','{7,8}','{}'),
+             ('${session}',2,2,'message','excluded','{7,8}','{}'),
              ('${session}',3,1,'message',repeat('x',8193),'{7}','{}')`);
     expect(denied('daemon', `INSERT INTO public.searchable_messages
       (session_id,seq,generation,github_repo_id,content,content_hash,source_repo_ids,embedding_state)
@@ -42,6 +44,8 @@ it('C-02: repeatable offline bootstrap and migrations preserve data and both emb
       console.log(JSON.stringify(await storage.readSessionLog(config, {
         sessionId:'${session}', allowedRepoIds:[${repo}], afterSeq:0, limit:${limit}
       })))`);
+    expect(read(7, 10)).toBe('[]');
+    admin('UPDATE public.system_state SET recovery_mode=false');
     expect(JSON.parse(read(7, 10))).toEqual([
       { seq: 1, eventType: 'message', redactedText: 'safe' },
       { seq: 3, eventType: 'message', redactedText: '[oversized]' },
@@ -179,6 +183,7 @@ it('A-12 recovery_mode: changed host, sentinel, directory or controls cannot be 
     reject(`fs.writeFileSync('/etc/machine-id','${'a'.repeat(32)}')`, restore);
     reject(`fs.unlinkSync('/etc/machine-id')`, restore);
     reject(`fs.writeFileSync('/etc/machine-id','invalid')`, restore);
+    reject(`fs.writeFileSync('/etc/machine-id',Buffer.from('${machine}').map(byte=>byte|128))`, restore);
     for (const path of [state, controls]) {
       const move = `fs.renameSync('${path}','${path}.old');`;
       const back = `fs.renameSync('${path}.old','${path}')`;
@@ -212,23 +217,33 @@ it('C-02/C-06: serialized human replay, scoped projections and atomic durable pu
         {metadata:{nested:[{accessToken:'hidden'},secret],password:['hidden'],secret:{value:'hidden'}}})));
       const human=()=>s.readSessionEvents(sessionId,0,200,{mode:'all_human_shared'});
       const read=(allowedRepoIds=[7,8],afterSeq=0)=>s.getAgentSessionEvents({...scope,sessionId,allowedRepoIds,afterSeq});
+      const log=(allowedRepoIds=[7,8])=>storage.readSessionLog(config,{sessionId,allowedRepoIds,afterSeq:0,limit:100});
+      await assert.rejects(append(lease,'x',{metadata:{value:'a-'.repeat(16000)}}),{name:'ValidationError'});
+      await assert.rejects(append(lease,'x',{metadata:{value:Array(16).fill('x'.repeat(5000))}}),{name:'ValidationError'});
+      await assert.rejects(append(lease,'x',{metadata:{value:'\\n'.repeat(33000)}}),{name:'ValidationError'});
       const rows=await human();
       assert.deepEqual(rows.map(x=>x.seq),[1,2,3,4,5,6]);
       assert.ok(!JSON.stringify(rows).includes('hidden')&&!JSON.stringify(rows).includes(secret));
       assert.ok(!(await query('SELECT metadata,redacted_text FROM public.session_events'))
         .some(r=>JSON.stringify(r).includes('hidden')||JSON.stringify(r).includes(secret)));
       assert.deepEqual(await read(),[]);
+      assert.deepEqual(await log(),[]);
       assert.deepEqual(await query('SELECT content FROM public.searchable_messages'),[]);
       await Promise.all([read().then(r=>assert.deepEqual(r,[])),s.taintTurn(lease)]);
       assert.deepEqual(await read(),[]);
+      assert.deepEqual(await log(),[]);
       await assert.rejects(s.finalizeCleanTurn(lease));
       const clean=await s.acquireGenerationLease(sessionId,1);
       await assert.rejects(append(lease,'late'));
-      await append(clean,'ok'); await append(clean,'ok2',{sourceRepoIds:[7]});
+      await append(clean,'ok',{sourceRepoIds:[7]}); await append(clean,'x'.repeat(9216));
       assert.deepEqual(await read(),[]);
       const [during]=await Promise.all([read(),s.finalizeCleanTurn(clean)]);
       assert.ok(during.length===0||during.length===2);
       assert.deepEqual((await read()).map(x=>x.seq),[7,8]);
+      assert.deepEqual((await read())[0].sourceRepoIds,[7,8]);
+      assert.deepEqual(await log([7]),[]);
+      assert.deepEqual((await log()).map(x=>x.seq),[7,8]);
+      assert.equal((await query('SELECT max(octet_length(content)) n FROM public.searchable_messages'))[0].n,9216);
       assert.deepEqual((await read([7,8],7)).map(x=>x.seq),[8]);
       assert.deepEqual(await read([7]),[]);
       assert.deepEqual(await read([]),[]);
@@ -314,16 +329,30 @@ it('C-02: journal, dispatch and Stop serialize; only admission charges a deliver
       await assert.rejects(journal('other'),{name:'ValidationError'});
       await assert.rejects(journal('dispatched'));
       const manifestId='b1d859b1-e1dc-4cfb-9b20-259ce02ddc79';
-      await s.saveReviewInputManifest({manifestId,sessionId,generation,actorUserId,githubHost:'github.com',
+      const manifest={manifestId,sessionId,generation,actorUserId,githubHost:'github.com',
         githubRepoId:7,sourceRef:'refs/heads/work',targetRef:'refs/heads/main',baseSha:op.baseSha,
         headSha:'b'.repeat(40),mergeBaseSha:op.baseSha,bundleSha256:'c'.repeat(64),diffSha256:'d'.repeat(64),
         changedFilesManifestSha256:'e'.repeat(64),changedFiles:['index.ts'],policyVersion:'v1',
         reviewerPromptVersions:{codeReviewer:'code',securityReviewer:'security'},
-        requestedModels:{codeReviewer:'a',securityReviewer:'b'},createdAt:now,expiresAt:future});
+        requestedModels:{codeReviewer:'a',securityReviewer:'b'},createdAt:now,expiresAt:future};
+      await assert.rejects(s.saveReviewInputManifest({...manifest,changedFiles:['ghp_'+'x'.repeat(32)]}),{name:'ValidationError'});
+      await s.saveReviewInputManifest(manifest);
+      await assert.rejects(journal('review_passed'));
       const attestation={manifestId,role:'code-reviewer',promptVersion:'code',modelId:'a',verdict:'APPROVE',
         findings:[],completedAt:now};
       await assert.rejects(s.saveReviewerAttestation({...attestation,promptVersion:'wrong'}));
       await s.saveReviewerAttestation(attestation);
+      await assert.rejects(s.journalPublishOperation({...op,status:'review_passed',manifestId}));
+      await s.saveReviewerAttestation({...attestation,role:'security-reviewer',promptVersion:'security',modelId:'b'});
+      const other={...op,opId:'different',targetBranch:'other'};
+      await s.journalPublishOperation(other);
+      await assert.rejects(s.journalPublishOperation({...other,status:'review_passed',manifestId}));
+      const blocked={...op,opId:'blocked'};
+      await s.journalPublishOperation(blocked);
+      await s.journalPublishOperation({...blocked,status:'review_blocked',manifestId});
+      await assert.rejects(s.journalPublishOperation({...blocked,status:'approved'}));
+      await assert.rejects(s.journalPublishOperation({...blocked,status:'approved',overrideReason:' '}));
+      await s.journalPublishOperation({...blocked,status:'approved',overrideReason:'human override'});
       await s.journalPublishOperation({...op,status:'review_passed',manifestId});
       await journal('approved');await journal('dispatched');
       await assert.rejects(journal('approved'));
@@ -332,6 +361,8 @@ it('C-02: journal, dispatch and Stop serialize; only admission charges a deliver
       await assert.rejects(b.transitionBrokerOperation('waiting',['prepared'],'dispatched'));
       await b.assertGenerationAndRecordDispatch('sent',sessionId,generation);
       const stop=await b.serializeStopAgainstDispatch(sessionId,1);
+      assert.equal((await s.readPublishOperation('different')).status,'failed');
+      assert.equal((await s.readPublishOperation('blocked')).status,'failed');
       assert.equal((await s.readPublishOperation(op.opId)).status,'uncertain');
       assert.equal((await journal('confirmed')).manifestId,manifestId);
       await assert.rejects(journal('failed'));
@@ -350,16 +381,34 @@ it('C-02: journal, dispatch and Stop serialize; only admission charges a deliver
       const delivery={sessionId,watchId,actorUserId,deliveryKey:'one',kind:'autonomous_repair',payload:{},nextRetryAt:now};
       const queued=await c.enqueueDelivery(delivery);
       assert.deepEqual(await c.enqueueDelivery(delivery),queued);
-      assert.equal((await c.claimDueDeliveries(now,10)).length,1);
+      const [claim]=await c.claimDueDeliveries(now,10);
+      assert.equal(claim.attempts,1);
       assert.deepEqual(await c.claimDueDeliveries(now,10),[]);
-      await c.markDeliveryResult(queued.deliveryId,{status:'failed',nextRetryAt:future});
+      await c.markDeliveryResult(queued.deliveryId,{attempt:claim.attempts,status:'failed',nextRetryAt:future});
+      const [retry]=await c.claimDueDeliveries(future,10);
+      assert.equal(retry.attempts,2);
+      await assert.rejects(c.markDeliveryResult(queued.deliveryId,{attempt:1,status:'dead_letter'}));
       assert.equal((await c.readAutonomyBudget(sessionId)).consumed,0);
-      const admit=deliveryKey=>s.admitAutonomousTurnWithBudget({sessionId,deliveryKey,actorUserId,maxCausalBudget:1});
+      const admit=(deliveryKey,attempt=2)=>s.admitAutonomousTurnWithBudget({sessionId,deliveryKey,actorUserId,
+        maxCausalBudget:3,attempt});
+      assert.equal((await admit('one',1)).admitted,false);
       const results=await Promise.all([admit('one'),admit('one')]);
       assert.equal(results.filter(r=>r.admitted&&r.lease).length,1);
       assert.equal(results.filter(r=>r.duplicate).length,1);
-      await c.enqueueDelivery({...delivery,deliveryKey:'two'});
-      assert.equal((await admit('two')).admitted,false);
+      await c.markDeliveryResult(queued.deliveryId,{attempt:2,status:'delivered'});
+      assert.ok((await admit('one')).duplicate);
+      const broader=await c.upsertPrWatch({...watch,prNumber:2,maxCausalAutonomyBudget:3});
+      const second=await c.enqueueDelivery({...delivery,watchId:broader.watchId,deliveryKey:'two'});
+      await c.claimDueDeliveries(now,10);
+      await c.upsertPrWatch({...watch,maxCausalAutonomyBudget:3});
+      assert.equal((await admit('two',1)).admitted,false);
+      await s.finalizeCleanTurn(results.find(r=>r.admitted).lease);
+      await c.upsertPrWatch(watch);
+      assert.equal((await c.readAutonomyBudget(sessionId)).remaining,0);
+      assert.equal((await admit('two',1)).admitted,false);
+      await c.upsertPrWatch({...watch,maxCausalAutonomyBudget:3});
+      await c.markDeliveryResult(second.deliveryId,{attempt:1,status:'dead_letter'});
+      assert.equal((await admit('two',1)).admitted,false);
       assert.equal((await c.readAutonomyBudget(sessionId)).consumed,1);
       await c.scheduleWakeTimer({sessionId,actorUserId,runAt:now,reason:'wake'});
       assert.equal((await c.claimDueWakeTimers(now,1)).length,1);
@@ -369,6 +418,34 @@ it('C-02: journal, dispatch and Stop serialize; only admission charges a deliver
       assert.equal((await cache.getHttpCacheEntry('GET /repos?page=1 v1')).etag,'e');
       assert.equal(await store.clockFor(2,1).getHttpCacheEntry('GET /repos?page=1 v1'),null);
       await assert.rejects(store.clockFor(1,0).getHttpCacheEntry('GET /repos?page=1 v1'));
+    `);
+    expect(db.admin(`SELECT count(*) FROM public.audit_log WHERE action='publish.approved'
+      AND details->>'manifestId'='b1d859b1-e1dc-4cfb-9b20-259ce02ddc79'`)).toBe('2');
+    expect(db.admin(`SELECT count(*) FROM public.audit_log WHERE target_id='blocked'
+      AND details->>'overrideReason'='human override'`)).toBe('1');
+    run(`
+      const {sessionId}=await s.createSession(create);
+      const {generation}=await s.acquireGenerationLease(sessionId,1);
+      await b.recordBrokerOperation({opId:'abort',sessionId,generation,actorUserId:1,
+        opType:'push',idempotencyKey:'abort',payload:{}});
+      const original=Client.prototype.query;
+      let dispatch;
+      Client.prototype.query=async function(sql,...args){
+        if(typeof sql==='string'&&sql.includes("SET state='dispatched'")) dispatch=this;
+        if(sql==='COMMIT'&&this===dispatch){
+          const [{pid}]=await query("SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted");
+          assert.equal(this.processID,pid);
+          this.connection.stream.destroy();
+          await store.lost;
+          throw Error('disconnected');
+        }
+        return original.call(this,sql,...args);
+      };
+      await assert.rejects(b.assertGenerationAndRecordDispatch('abort',sessionId,generation));
+      Client.prototype.query=original;
+      assert.ok(dispatch);
+      assert.equal(dispatch.connection.stream.destroyed,true);
+      assert.equal((await query("SELECT state FROM public.broker_operations WHERE op_id='abort'"))[0].state,'prepared');
     `);
   });
 });

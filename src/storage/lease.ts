@@ -19,7 +19,8 @@ export interface Lease extends Recovery {
   readonly lost: Promise<void>;
   readonly candidates: CandidateTransactions;
   transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T>;
-  reconcile<T>(work: (client: PoolClient, recovering: boolean) => Promise<T>): Promise<T>;
+  dispatch<T>(work: (client: PoolClient) => Promise<T>): Promise<T>;
+  reconcile<T>(work: (client: PoolClient, recovering: boolean) => Promise<T>, dispatch?: boolean): Promise<T>;
   close(): Promise<void>;
 }
 
@@ -111,12 +112,14 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
   });
   let signal: () => void;
   const lost = new Promise<void>(resolve => { signal = resolve; });
+  const queued = new Set<() => void>();
   let stopped = false;
   const active = new Set<PoolClient>();
   function stop() {
     if (stopped) return;
     stopped = true;
     signal();
+    for (const cancel of queued) cancel();
     for (const client of active) client.connection.stream.destroy();
   }
   pool.on('error', stop);
@@ -143,6 +146,38 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
   });
   const writes = bindCandidateTransactions(holder, config);
 
+  // Candidate transactions own the connection until their commit resolves.
+  // Dispatch shares that same bounded lane; Stop never waits in this queue.
+  let tail = Promise.resolve();
+  let pending = 0;
+  async function onHolder<T>(work: () => Promise<T>): Promise<T> {
+    if (stopped) stale();
+    if (pending >= 17) throw new ConfigError('Instance queue full.');
+    const previous = tail;
+    let release: () => void = () => stale();
+    tail = new Promise<void>(resolve => { release = resolve; });
+    pending++;
+    let timer: NodeJS.Timeout | undefined;
+    let cancel: () => void = () => stale();
+    const cancellation = new Promise<never>((_, reject) => {
+      cancel = () => reject(new GenerationStaleError('Instance lock lost.'));
+      timer = setTimeout(() => reject(new ConfigError('Instance admission expired.')), 6000);
+    });
+    queued.add(cancel);
+    try {
+      await Promise.race([previous, cancellation]);
+      queued.delete(cancel);
+      clearTimeout(timer);
+      if (stopped) stale();
+      return await work();
+    } finally {
+      clearTimeout(timer);
+      queued.delete(cancel);
+      pending--;
+      void previous.then(release);
+    }
+  }
+
   async function checkLock(client: PoolClient) {
     if (stopped || !(await client.query(lockHeld, [pid, instanceLockKey])).rowCount) {
       stop();
@@ -151,10 +186,10 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
   }
 
   async function run<T>(work: (client: PoolClient, state: State) => Promise<T>,
-    mode: 'normal' | 'reconcile' | 'recovery' = 'normal'): Promise<T> {
+    mode: 'normal' | 'reconcile' | 'recovery' = 'normal', dedicated = false): Promise<T> {
     if (stopped) stale();
     const deadline = performance.now() + 6000;
-    const client = await pool.connect().catch(error => { throw failure(error); });
+    const client = dedicated ? holder : await pool.connect().catch(error => { throw failure(error); });
     active.add(client);
     const timeout = setTimeout(() => client.connection.stream.destroy(), deadline - performance.now());
     const disconnected = () => client.connection.stream.destroy();
@@ -162,7 +197,7 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
     try {
       if (stopped || performance.now() >= deadline) stale();
       await client.query('BEGIN');
-      if (!(await client.query(checkPeer)).rowCount) blocked();
+      if (!dedicated && !(await client.query(checkPeer)).rowCount) blocked();
       await checkLock(client);
       const state = (await client.query<State>(`SELECT ${stateColumns} FROM public.system_state
         WHERE singleton AND instance_epoch=$1 FOR ${mode === 'recovery' ? 'UPDATE' : 'SHARE'}`, [instanceEpoch])).rows[0];
@@ -173,13 +208,35 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
       if (stopped || (await client.query('COMMIT')).command !== 'COMMIT' || stopped) stale();
       return result;
     } catch (error) {
+      if (dedicated && !stopped && client.getTransactionStatus() !== 'I') {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          stop();
+          stale();
+        }
+      }
       throw failure(error);
     } finally {
       clearTimeout(timeout);
       active.delete(client);
       client.off('error', disconnected);
-      client.release(true);
+      if (!dedicated) client.release(true);
     }
+  }
+
+  function getRecoveryModeState() {
+    const host = verifiedHost(paths);
+    return run(async (client, state) => {
+      if (!state.recovery_mode && (!host || !(await client.query(`SELECT FROM public.instance_leases
+        WHERE singleton AND host_id=$1 AND instance_epoch=$2 AND restore_epoch=$3`,
+      [host, instanceEpoch, state.restore_epoch])).rowCount)) {
+        const changed = await client.query<State>(`UPDATE public.system_state SET recovery_mode=true,
+          reason='Unverified lease identity', updated_at=now() WHERE singleton RETURNING ${stateColumns}`);
+        return project(changed.rows[0] ?? blocked());
+      }
+      return project(state);
+    }, 'recovery');
   }
 
   async function requireTaint(turn: CandidateTurn) {
@@ -197,35 +254,28 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
 
   return {
     instanceEpoch, lost, close, transaction: work => run(work),
-    reconcile: work => run((client, state) => work(client, state.recovery_mode), 'reconcile'),
+    dispatch: work => onHolder(() => run(work, 'normal', true)),
+    reconcile: (work, dispatch) => dispatch
+      ? onHolder(() => run(client => work(client, false), 'normal', true))
+      : run((client, state) => work(client, state.recovery_mode), 'reconcile'),
     candidates: {
       async saveCandidate(input) {
         const op = { ...input };
         await requireTaint(op);
-        return writes.saveCandidate(op);
+        return onHolder(() => writes.saveCandidate(op));
       },
       async updateCandidate(input) {
         const op = { ...input, allowedRepoIds: [...input.allowedRepoIds] };
         await requireTaint(op);
-        return writes.updateCandidate(op);
+        return onHolder(() => writes.updateCandidate(op));
       },
       async archiveCandidate(input) {
         const op = { ...input, allowedRepoIds: [...input.allowedRepoIds] };
         await requireTaint(op);
-        return writes.archiveCandidate(op);
+        return onHolder(() => writes.archiveCandidate(op));
       },
     },
-    getRecoveryModeState: () => run(async (client, state) => {
-      const host = verifiedHost(paths);
-      if (!state.recovery_mode && (!host || !(await client.query(`SELECT FROM public.instance_leases
-        WHERE singleton AND host_id=$1 AND instance_epoch=$2 AND restore_epoch=$3`,
-      [host, instanceEpoch, state.restore_epoch])).rowCount)) {
-        const changed = await client.query<State>(`UPDATE public.system_state SET recovery_mode=true,
-          reason='Unverified lease identity', updated_at=now() WHERE singleton RETURNING ${stateColumns}`);
-        return project(changed.rows[0] ?? blocked());
-      }
-      return project(state);
-    }, 'recovery'),
+    getRecoveryModeState,
     async exitRecoveryMode(actor, note, reauth) {
       const { browserSessionId, authEpoch } = reauth ?? {};
       if (typeof browserSessionId !== 'string' || !browserSessionId || !Number.isSafeInteger(authEpoch) ||

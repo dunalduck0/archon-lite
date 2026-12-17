@@ -1,11 +1,11 @@
 import {
-  parseGithubRepoId, parseSessionId, redactSensitive, ValidationError,
+  parseGithubRepoId, parseSessionId, ValidationError,
   type GithubRepoId, type GithubUserId, type PostgresConfig, type SessionId,
 } from '../shared/index.js';
 import { withDatabase } from './database.js';
 import { migrate } from './migrations.js';
 import { acquireInstance, type LeaseOptions } from './lease.js';
-import { brokerStore, sessionStore } from './sessions.js';
+import { agentEvents, brokerStore, sessionStore } from './sessions.js';
 import { clockStore } from './clock.js';
 
 export { bootstrapRolesAndSchema } from './maintenance.js';
@@ -38,32 +38,13 @@ export async function readSessionLog(config: PostgresConfig, input: {
   const sessionId = parseSessionId(input.sessionId);
   const { afterSeq, limit } = input;
   if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Number.isInteger(limit) ||
-      limit < 1 || limit > 100 || !Array.isArray(input.allowedRepoIds)) {
+      limit < 1 || limit > 100 || !Array.isArray(input.allowedRepoIds) || input.allowedRepoIds.length > 4096) {
     throw new ValidationError('Invalid session log bounds.');
   }
   const repos = Array.from(input.allowedRepoIds, parseGithubRepoId);
   return withDatabase(config, 'daemon', async client => {
     await migrate(client, 'daemon');
-    const { rows } = await client.query<{ seq: string; event_type: string; redacted_text: string }>(`
-      SELECT e.seq,
-        CASE WHEN octet_length(e.event_type)<=128 THEN e.event_type ELSE '[oversized]' END AS event_type,
-        CASE WHEN octet_length(e.redacted_text)<=8192 THEN e.redacted_text ELSE '[oversized]' END AS redacted_text
-      FROM public.session_events e
-      JOIN public.sessions s USING (session_id)
-      WHERE e.session_id=$1 AND e.seq>$2 AND s.github_repo_id=ANY($3::bigint[])
-        AND cardinality(e.source_repo_ids)>0 AND e.source_repo_ids <@ $3::bigint[]
-      ORDER BY e.seq LIMIT $4`, [sessionId, afterSeq, repos, limit]);
-    const output = [];
-    let bytes = 2;
-    for (const row of rows) {
-      const seq = Number(row.seq);
-      if (!Number.isSafeInteger(seq)) throw new ValidationError('Invalid session log sequence.');
-      const entry = { seq, eventType: redactSensitive(row.event_type).redacted,
-        redactedText: redactSensitive(row.redacted_text).redacted };
-      bytes += Buffer.byteLength(JSON.stringify(entry)) + (output.length ? 1 : 0);
-      if (bytes > 65536) break;
-      output.push(entry);
-    }
-    return output;
+    const rows = await agentEvents(client, sessionId, afterSeq, limit, repos);
+    return rows.map(({ seq, eventType, redactedText }) => ({ seq, eventType, redactedText }));
   });
 }

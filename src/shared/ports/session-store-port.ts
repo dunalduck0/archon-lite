@@ -136,6 +136,7 @@ export interface AuditLogEntryInput {
 }
 
 export interface AdmitAutonomousTurnInput {
+  readonly attempt: number;
   readonly sessionId: SessionId;
   readonly actorUserId: GithubUserId;
   readonly deliveryKey: string;
