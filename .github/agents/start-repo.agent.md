@@ -49,7 +49,7 @@ docs/
 
 Keep `AGENTS.md` a **concise (`<= 80 lines`) timeless universal map for ALL agent roles** (planners, reviewers/security auditors, and implementers). Link to `docs/design-docs/design.md`, `docs/verification.md`, and `docs/exec-plans/active/plan.md` rather than duplicating design details. Include two repository-level operating rules:
 - Build the enforcement harness (architecture linter, structural tests, and CI gate) first, and run the verification gate defined in `docs/verification.md` on every subsequent milestone commit and PR.
-- As in `talk-feature`, summarize the agreed PR creation practice and permissions in `AGENTS.md` and direct all roles to `[Review and PR lifecycle](docs/review-pr-lifecycle.md)` for detailed procedures. Preserve an existing lifecycle. If absent, write the established or explicitly agreed policy in `docs/review-pr-lifecycle.md`, using the defaults below where applicable. This operational reference is not a fifth planning artifact. Never infer push, PR or merge authority. Initial creation review belongs to step 6 of this agent.
+- Summarize agreed PR creation practice and permissions in `AGENTS.md`. Preserve an existing `docs/review-pr-lifecycle.md`; create one only if the user supplies policy instructions. Link it from the map only when present. This optional operational reference is not a fifth planning artifact. The defaults below guide the agents when no policy is specified; do not turn them into a policy file or infer push, PR or merge authority. Initial creation review belongs to step 6 of this agent.
 
 **Design review default for `talk-feature`:** After saving and checking a new or materially revised design, run `simplify-design` once, read-only in fresh context on a verified different model family from every material author. If verification fails, keep the draft and report review blocked. This never replaces planning or implementation reviews.
 
@@ -119,7 +119,7 @@ Use exact commands and observable results. Treat `docs/verification.md` as a tim
 
 Check that:
 
-- `AGENTS.md` stays a **concise (`<= 80 lines`) universal map for ALL agent roles**, links to the design, verification, execution plan and `docs/review-pr-lifecycle.md`, and duplicates neither design details nor review procedures.
+- `AGENTS.md` stays a **concise (`<= 80 lines`) universal map for ALL agent roles**, links to the design, verification, execution plan and any existing `docs/review-pr-lifecycle.md`, and duplicates neither design details nor review procedures.
 - `AGENTS.md`, `docs/design-docs/design.md`, and `docs/verification.md` are timeless specifications with zero `Status:` headers, `Enforcement status:` lines, draft-approval banners, or milestone IDs/ranges (`M-XX`); execution/approval/enforcement status and milestone tracking live exclusively in `docs/exec-plans/active/plan.md`.
 
 - `docs/design-docs/design.md` uses a **single unified Components and contracts table** with columns `| Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |` where every `C-XX` contract ID is anchored directly to its component and owning file path, and does not contain a separate detached contract-ID table (`C-01`..`C-05`) disconnected from the Components table.

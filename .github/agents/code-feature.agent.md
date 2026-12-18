@@ -22,7 +22,7 @@ hooks:
 
 **Harness**: everything around the code that lets an agent work reliably (docs, commands, architecture lints, structural and unit tests, isolated runtime, logs).
 
-Review, PR, and merge policy (including branch and authorization rules) lives in [the lifecycle](../../docs/review-pr-lifecycle.md); plan-specific execution constraints live in `docs/exec-plans/active/plan.md` (and any referenced `docs/exec-plans/active/plan-<slug>.md`); verification gate commands live in `docs/verification.md`.
+Review, PR, and merge policy (including branch and authorization rules) lives in [the lifecycle](../../docs/review-pr-lifecycle.md) when present, otherwise in any inline rules in `AGENTS.md`; plan-specific execution constraints live in `docs/exec-plans/active/plan.md` (and any referenced `docs/exec-plans/active/plan-<slug>.md`); verification gate commands live in `docs/verification.md`.
 
 ## 0. Role and boundaries
 
@@ -114,13 +114,13 @@ A `BLOCKER:` belongs in the active plan's local `Progress log`. Do not create a 
 - Never bundle a large refactor or reformat untouched code.
 
 ### Review loop
-Follow the repository's **Review, PR & Merge Policy** in `docs/review-pr-lifecycle.md` (which defines the exact review cadence, model-family rules, PR comment/triage format, and merge authority for this repository). Record `<pre-milestone-parent-sha>` (`git rev-parse HEAD` before the milestone's first commit), commit verified implementation changes using Conventional Commits (`feat(<area>): <summary> [M-0X]` or `[T-0X]`), and run independent reviews against `AGENTS.md`, `docs/design-docs/design.md`, `docs/verification.md`, and the active plan:
+Follow the repository's **Review, PR & Merge Policy** in `docs/review-pr-lifecycle.md` or, if absent, `AGENTS.md` for review cadence, model-family rules, PR comment/triage format and merge authority. Record `<pre-milestone-parent-sha>` (`git rev-parse HEAD` before the milestone's first commit), commit verified implementation changes using Conventional Commits (`feat(<area>): <summary> [M-0X]` or `[T-0X]`), and run independent reviews against `AGENTS.md`, `docs/design-docs/design.md`, `docs/verification.md`, and the active plan:
 
 - **Fallback ONLY when the repository defines no review/PR policy:** Run `review-code-quality` and `review-code-security` locally in **code / implementation review** mode with a **2-round cap** (assigning different model families when the runtime exposes a `model` selector): Round 1 full diff on the explicit `<pre-milestone-parent-sha>..<milestone-head-sha>` commit range (never an inferred `merge-base..HEAD` range, which can be empty on the default branch or include earlier milestones on a reused branch) → fix `critical`/`high` findings (`medium`/`low` optional) and re-verify; Round 2 mandatory scoped second pass on the Round 1 fix commit range (`<milestone-head-sha>..<round1-fix-head-sha>` if fixes were committed, otherwise `<pre-milestone-parent-sha>..<milestone-head-sha>`) → fix any `critical`/`high` regression and re-verify; hard 2-round cap (stop with `BLOCKER:` and `"status": "blocked"` if any `critical`/`high` finding still remains after Round 2). Do not push, open a PR, or merge without explicit user authorization.
 - **Universal review & fix invariants (apply regardless of policy):**
   - Fix blocking findings within owned paths and re-run the full verification commands from **Verify by running** after any fix edits. If a required fix touches files outside **Owns** or requires a contract/invariant change, do not edit unowned files—log `BLOCKER:` per **Decision rules** and stop with `"status": "blocked"`.
   - **No self-review fallback:** If the active client does not expose the `agent` tool at runtime or invoking required custom review agents (`review-code-quality` / `review-code-security`) fails, **do not fall back to self-review** and do not mark the milestone `DONE` or enter the **Deliver** phase. Log `BLOCKER: custom review agents unavailable — cannot run review-code-quality / review-code-security` in the active plan's `Progress log`, stop with `"status": "blocked"` (including that blocker in `implementation-handoff-json`), and explicitly alert the user.
-  - **Live spawn-time model IDs only:** When the lifecycle requires cross-family model selection and the runtime's sub-agent tool exposes a `model` selector, pick concrete live IDs offered at spawn time—never invent or hardcode retired model IDs from memory or YAML frontmatter; fall back to default inheritance only if the client runtime exposes no `model` selector.
+  - **Live spawn-time model IDs only:** When repository policy requires cross-family model selection and the runtime's sub-agent tool exposes a `model` selector, pick concrete live IDs offered at spawn time—never invent or hardcode retired model IDs from memory or YAML frontmatter; fall back to default inheritance only if the client runtime exposes no `model` selector.
 
 Confirm every item in this review checklist before leaving the review loop:
 - [ ] Every `A-XX` rule and `C-XX` contract covered by the milestone has passing positive and negative verification matching `docs/verification.md`.
@@ -165,7 +165,7 @@ If you hit a mistake, or receive a review comment, that a future agent could rep
 1. Every **Done when** item on the milestone (`M-0X`) or task (`T-0X`) card in the active plan is true. Do not edit the milestone card definition.
 2. The repository's configured architecture linter, structural fixture tests, and all applicable verification commands in `AGENTS.md`, the active plan's `Verification gate`, and `docs/verification.md` pass on this milestone.
 3. Positive and negative test cases for every covered `A-XX` and `C-XX` pass offline.
-4. The **Review loop** satisfied the repository's **Review, PR & Merge Policy** in `docs/review-pr-lifecycle.md` (or the local explicit-commit-range dual-review fallback when none is defined) with zero unresolved blocking findings.
+4. The **Review loop** satisfied the repository's **Review, PR & Merge Policy** in the lifecycle or inline in `AGENTS.md` (or the local explicit-commit-range dual-review fallback when neither defines a policy) with zero unresolved blocking findings.
 5. Only allowed files in **Owns** and the `Progress log` in the active plan changed (plus closing-the-plan files when closing).
 6. The work and its un-superseded `DONE` line are committed on the milestone branch, every `BLOCKER:` or `DECISION:` is recorded in the `Progress log`, and delivery completed cleanly under the **Review, PR & Merge Policy** (or the local-commit fallback when none is defined) with zero blockers.
 

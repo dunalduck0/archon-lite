@@ -17,14 +17,14 @@ hooks:
 
 # Plan a Feature or Architecture Change (`plan-feature`)
 
-Use this custom agent to add a feature, fix, or architecture/requirement change in an existing repository initialized by `start-repo`. Keep the work limited to the six steps below. For a brand-new repository with no planning artifacts, use the `start-repo` custom agent.
+Use this custom agent to plan from a saved `talk-feature` design or update an existing plan. Keep the work limited to the six steps below. For a brand-new repository with no planning artifacts, use the `start-repo` custom agent.
 
 ## Boundaries
 
 - **Synchronize the four core planning files and linked plans:**
   - If none of the four core files listed in step 1 exists, stop and direct the caller to run `start-repo` first.
   - If the invocation does not specify what feature, fix, or requirement/architecture change to make, stop immediately without modifying any files and ask for explicit update instructions.
-  - Read **all four core planning files** and any linked `docs/exec-plans/active/plan-<slug>.md` files first. Check and update **all affected artifacts together**; never leave the others out of sync.
+  - Inspect all four paths and read every existing core file and linked plan first. On an explicit request to plan a `talk-feature` design with its map, create any missing `plan.md` (initial draft with a `Progress log`) and `verification.md` in steps 4 and 5. Preserve the design, map and any existing policy. Check and update **all affected artifacts together**.
   - **Small update vs. brand-new feature plan placement (keep `plan.md` compact):**
     - **Small update** (for example, adding a CLI flag or refining a contract): update the four core files **in place**.
     - **Brand-new feature or larger addition:** create a focused `docs/exec-plans/active/plan-<slug>.md` per step 4, link it from `plan.md` and synchronize the three timeless specifications in place.
@@ -39,7 +39,7 @@ Use this custom agent to add a feature, fix, or architecture/requirement change 
 
 ### 1. Inspect and synchronize the repository map
 
-Read all four core planning files and any linked `plan-<slug>.md` files before making any edits:
+Inspect the four core paths and read all existing files and linked `plan-<slug>.md` files before making any edits:
 
 ```text
 AGENTS.md
@@ -53,7 +53,7 @@ docs/
   verification.md
 ```
 
-Keep `AGENTS.md` a **concise (`<= 80 lines`) timeless universal map for ALL agent roles** (planners, reviewers/security auditors, and implementers). Update project constraints and operating rules, and link to the design, verification and execution plan rather than repeating design details. Retain the PR creation summary and link to `docs/review-pr-lifecycle.md` for detailed procedures. Do not duplicate them in the map or plans. Preserve existing inline rules if the lifecycle has not yet been initialized.
+Keep `AGENTS.md` a **concise (`<= 80 lines`) timeless universal map for ALL agent roles** (planners, reviewers/security auditors, and implementers). Update project constraints and operating rules, and link to the design, verification and execution plan rather than repeating design details. Retain any PR creation summary and link to `docs/review-pr-lifecycle.md` only when present. Otherwise preserve existing inline rules. Do not duplicate procedures in plans.
 
 ### 2. Update the architecture in `docs/design-docs/design.md`
 

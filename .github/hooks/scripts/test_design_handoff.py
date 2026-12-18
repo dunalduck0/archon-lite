@@ -50,7 +50,7 @@ class DesignHandoffTest(unittest.TestCase):
         self.assertEqual(self.check("Done."), "block")
         self.assertIsNone(self.check("Missing the decision on storage.\n" + NO_WRITE_MARKER))
 
-    def test_initial_design_needs_both_companions_and_a_map_pointer(self):
+    def test_design_needs_map_but_not_lifecycle_without_policy(self):
         self.map.unlink()
         self.lifecycle.unlink()
         self.design.write_text("# Initial design", encoding="utf-8")
@@ -58,18 +58,35 @@ class DesignHandoffTest(unittest.TestCase):
         self.assertEqual(self.check(DESIGN_MARKER), "block")
         self.map.write_text("[Design](docs/design-docs/design.md)", encoding="utf-8")
         self.record("create", path=self.map)
+        self.assertIsNone(self.check(DESIGN_MARKER))
+        self.assertFalse(self.lifecycle.exists())
+        self.map.write_text("[Review](docs/review-pr-lifecycle.md)", encoding="utf-8")
         self.assertEqual(self.check(DESIGN_MARKER), "block")
-        self.lifecycle.write_text("Manual approval required.", encoding="utf-8")
+        self.map.write_text("Keep our inline policy.", encoding="utf-8")
         self.record("create", path=self.lifecycle)
         self.assertEqual(self.check(DESIGN_MARKER), "block")
-        self.map.write_text("```\n[Policy](docs/review-pr-lifecycle.md)\n```", encoding="utf-8")
-        self.assertEqual(self.check(DESIGN_MARKER), "block")
-        self.map.write_text(
-            "[Design](docs/design-docs/design.md)\n[Policy](docs/review-pr-lifecycle.md)",
-            encoding="utf-8",
-        )
-        self.record(path=self.map)
-        self.assertIsNone(self.check(DESIGN_MARKER))
+
+    def test_existing_lifecycle_needs_content_and_a_visible_link(self):
+        self.design.write_text("# Design", encoding="utf-8")
+        self.record()
+        link = "[Policy](docs/review-pr-lifecycle.md)"
+        for text in (
+            "[Design](docs/design-docs/design.md)", f"```\n{link}\n```",
+            f"`{link}`", f"<!--\n{link}\n-->", f"!{link}",
+            "[unused]: docs/review-pr-lifecycle.md",
+        ):
+            with self.subTest(text=text):
+                self.map.write_text(text, encoding="utf-8")
+                self.assertEqual(self.check(DESIGN_MARKER), "block")
+        for text in (
+            link, '[Policy](./docs/review-pr-lifecycle.md#review "Details")',
+            '[Policy][pr]\n\n[PR]: <docs/review-pr-lifecycle.md> "Details"',
+            '[PR][]\n\n[PR]: docs/review-pr-lifecycle.md',
+            '[PR]\n\n[PR]: docs/review-pr-lifecycle.md',
+        ):
+            with self.subTest(text=text):
+                self.map.write_text(text, encoding="utf-8")
+                self.assertIsNone(self.check(DESIGN_MARKER))
         self.lifecycle.write_text(" \n", encoding="utf-8-sig")
         self.assertEqual(self.check(DESIGN_MARKER), "block")
 
