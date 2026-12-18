@@ -6,14 +6,14 @@ Core capabilities include live Copilot SDK coding sessions, automatic scoped Mem
 
 ## Document Map
 
-- `ARCHITECTURE.md` — Concise entry point for the 11-component target architecture, 5 layers, trust boundaries, and runtime topology.
-- `docs/design-docs/design.md` — Timeless specification: directory tree, dependency graph, data flows, invariants (`A-01`..`A-12`), and unified contracts (`C-01`..`C-11`).
-- `docs/verification.md` — Timeless verification specification mapping every `A-XX` and `C-XX` to positive/negative cases, gate commands, and expected diagnostics.
-- `docs/exec-plans/active/plan.md` and linked `plan-<slug>.md` files — **Single source of truth** for execution status, approval state, milestone ordering, enforcement state, and the `Progress log`. Keep the other four specs timeless.
+- `AGENTS.md` — Repository map, agent roles and review, PR and merge policy.
+- [Architecture and design](docs/design-docs/design.md) — Runtime topology, trust boundaries, directory tree, dependency graph, data flows, invariants (`A-01`..`A-12`) and contracts (`C-01`..`C-11`).
+- [Verification](docs/verification.md) — Positive/negative cases, gate commands and expected diagnostics for every `A-XX` and `C-XX`.
+- [Execution plan](docs/exec-plans/active/plan.md) and linked `plan-<slug>.md` files — **Single source of truth** for execution status, approval state, milestone ordering, enforcement state, and the `Progress log`. Keep the other three specs timeless.
 
 ## Custom Agents & Role Guide
 
-- **Planning:** [`plan-feature`](.github/agents/plan-feature.agent.md) updates the five planning documents and linked plans together. It does not implement code.
+- **Planning:** [`plan-feature`](.github/agents/plan-feature.agent.md) updates the four core planning documents and linked plans together. It does not implement code.
 - **Review:** [`review-code-quality`](.github/agents/review-code-quality.agent.md) and [`review-code-security`](.github/agents/review-code-security.agent.md) audit plans and diffs against `A-01`..`A-12`, `C-01`..`C-11` and `docs/verification.md`. Strictly read-only; never spawn Docker containers or persistent daemons.
 - **Implementation:** [`code-feature`](.github/agents/code-feature.agent.md) builds the executable enforcement harness first. Prefer one Windows session per milestone or task for authoring, review and fixes. The application and full gates remain Linux-only; Windows is not a blocker for development.
 
@@ -23,9 +23,9 @@ Core capabilities include live Copilot SDK coding sessions, automatic scoped Mem
 
 ### Planning workflow (`plan-feature`)
 
-1. **Scope.** Follow the [planner contract](.github/agents/plan-feature.agent.md#steps). If no change is specified, stop and ask. Read all five files and linked plans before editing. Clarify material decisions and record assumptions.
-2. **Synchronize.** Align this map, architecture, design diagram and contracts. Update `plan.md` in place for small changes; link a focused `plan-<slug>.md` for new features or larger additions. Plan harness changes first. Map each rule and contract to a milestone and positive/negative cases, commands and expected results in `docs/verification.md`.
-3. **Audit and review.** Check all five files and linked plans for consistency, coverage and stale references. Run `review-code-quality` and `review-code-security` **in parallel in each round**. Whenever a `model` selector exists, choose live spawn-time IDs from different families (also different from the planner where available).
+1. **Scope.** Follow the [planner contract](.github/agents/plan-feature.agent.md#steps). If no change is specified, stop and ask. Read all four core files and linked plans before editing. Clarify material decisions and record assumptions.
+2. **Synchronize.** Align this map with the design's dependency diagram and contracts. Update `plan.md` in place for small changes; link a focused `plan-<slug>.md` for new features or larger additions. Plan harness changes first. Map each rule and contract to a milestone and positive/negative cases, commands and expected results in `docs/verification.md`.
+3. **Audit and review.** Check all four core files and linked plans for consistency, coverage and stale references. Run `review-code-quality` and `review-code-security` **in parallel in each round**. Whenever a `model` selector exists, choose live spawn-time IDs from different families (also different from the planner where available).
    - **Round 1:** Both reviewers audit all planning artifacts. Fix `critical`/`high`; `medium`/`low` optional.
    - **Round 2:** Re-run both reviewers strictly on Round 1 fixes and regressions. Fix any `critical`/`high` regression. Never run Round 3+. Escalate unresolved `critical`/`high` findings or unavailable reviewers to the user; no self-review.
 4. **Hand off for approval.** Report absolute paths, changes, milestones, dependencies, planned checks, assumptions and blockers. New or changed rules are designed, not enforced. End with `planning-handoff-json`. Implementation requires user approval of the plan.

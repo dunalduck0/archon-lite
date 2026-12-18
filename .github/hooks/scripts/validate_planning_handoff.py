@@ -14,14 +14,12 @@ from typing import Any
 TARGET_AGENTS = frozenset({"start-repo", "plan-feature"})
 ARTIFACT_KEY_MAP = {
     "agents": "AGENTS.md",
-    "architecture": "ARCHITECTURE.md",
     "design": "docs/design-docs/design.md",
     "plan": "docs/exec-plans/active/plan.md",
     "verification": "docs/verification.md",
 }
 TIMELESS_SPECS = (
     "AGENTS.md",
-    "ARCHITECTURE.md",
     "docs/design-docs/design.md",
     "docs/verification.md",
 )
@@ -61,7 +59,7 @@ _ID_FIELDS = (
 _SCHEMA_HINT = (
     "Expected trailing fenced block:\n```planning-handoff-json\n"
     '{"agent": "start-repo" | "plan-feature", "status": "designed_not_enforced", '
-    '"artifacts": {"agents": "<abs>", "architecture": "<abs>", "design": "<abs>", '
+    '"artifacts": {"agents": "<abs>", "design": "<abs>", '
     '"plan": "<abs>", "verification": "<abs>", "feature_plans": []}, '
     '"contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01"]}\n```'
 )
