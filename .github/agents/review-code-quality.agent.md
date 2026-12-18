@@ -32,9 +32,9 @@ Honor the mode explicitly specified by the caller, or infer it from the target s
 1. **Planning / Design Review Mode** — when invoked by `start-repo` or `plan-feature`, or when the review scope consists of planning/architecture artifacts (`AGENTS.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/*.md`, `docs/verification.md`).
 2. **Code / Implementation Review Mode** — when invoked by `code-feature`, or when reviewing staged changes, a commit range, a branch diff, or a pull request.
 
-**Both rounds, either mode:** For PRs, inspect the cumulative merge-base-to-head diff and resulting files alongside the incremental delta. Trace interactions with earlier PR work and affected callers, contracts, tests, plans and verification, including unchanged files. A commit range or file list is a starting point, not a boundary. Report material cross-file inconsistencies.
+**Review scope in either mode:** `docs/review-pr-lifecycle.md` governs the number and timing of PR reviews. For each requested PR review, inspect the cumulative merge-base-to-head diff and resulting files alongside the incremental delta. Trace interactions with earlier PR work and affected callers, contracts, tests, plans and verification, including unchanged files. A commit range or file list is a starting point, not a boundary. Report material cross-file inconsistencies.
 
-**Round 2:** Verify accepted Round 1 fixes and reassess the integrated result for inconsistencies and regressions even when there are no fixes. Avoid unrelated refactoring, wishlists and reopening unrelated deferred `medium`/`low` items.
+**On follow-up:** Verify accepted fixes and reassess the integrated result for inconsistencies and regressions even when there are no fixes. Avoid unrelated refactoring, wishlists and reopening unrelated deferred `medium`/`low` items.
 
 When a diff changes both planning documents and implementation code, run **both** checklists over their respective files.
 
