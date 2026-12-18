@@ -3232,10 +3232,10 @@ function checkSrcTypeScriptFile(
       continue;
     }
 
-    // A-05 (+ A-09 for SDK tools): pg package isolation
+    // A-01 (+ A-09 for SDK tools): pg package isolation
     if (isPgPackage(spec) && sourceDir !== 'storage') {
       violations.push({
-        ruleId: 'A-05',
+        ruleId: 'A-01',
         file: relFile,
         line: imp.line,
         message: `Forbidden direct \`pg\` import "${spec}" outside \`src/storage/\`.`,

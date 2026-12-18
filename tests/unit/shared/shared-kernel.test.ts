@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import ts from 'typescript';
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
 import {
   AllowlistDeniedError,
@@ -1245,7 +1246,19 @@ describe('C-01: Linux SecretKeyProvider (LoadCredential, 0600 keyfile & portable
   });
 });
 
-describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract shape', () => {
+describe('C-01 / C-02: public port contracts', () => {
+  it('keeps store ports and peer command selection out of the shared barrel', () => {
+    // Runtime module keys omit type-only exports, including the port interfaces.
+    const file = 'src/shared/index.ts';
+    const program = ts.createProgram([file], { module: ts.ModuleKind.NodeNext, types: [] });
+    const checker = program.getTypeChecker();
+    const source = program.getSourceFile(file);
+    const barrel = source && checker.getSymbolAtLocation(source);
+    if (!barrel) throw new Error(`Missing module: ${file}`);
+    const names = checker.getExportsOfModule(barrel).map(symbol => symbol.name);
+    expect(names.filter(name => name.endsWith('StorePort') || name === 'postgresForCommand')).toEqual([]);
+  });
+
   it('re-exports AuthWebPort, SessionStorePort, BrokerStorePort, SearchStorePort, MemoryStorePort, and PrClockStorePort from src/shared/index.ts', () => {
     type AssertKeys<T, K extends keyof T> = K;
     const authMethods: AssertKeys<
