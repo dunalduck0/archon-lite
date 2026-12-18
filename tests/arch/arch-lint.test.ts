@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  ALLOWED_EDGES,
   formatViolation,
   lintRepository,
   type ArchViolation,
@@ -72,25 +73,31 @@ NoNewPrivileges=yes
 
 const VALID_ROOTLESS_SERVICE = `[Unit]
 Description=Archon-Lite Daemon (Rootless Docker Profile)
-# Runs under user systemd with user docker.service (linger enabled); never depends on system docker.service.
+# System-managed daemon, user Docker with linger enabled.
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-Environment=DOCKER_HOST=unix:///run/user/%U/docker.sock
-ExecStartPre=/usr/bin/node /opt/archon-lite/dist/app/index.js check-docker
+User=archon-lite
+RuntimeDirectory=archon-lite
+RuntimeDirectoryMode=0700
+StateDirectory=archon-lite
+StateDirectoryMode=0700
+EnvironmentFile=/etc/archon-lite/postgres.env
+Environment=DOCKER_HOST=unix:///run/user/1001/docker.sock
+ExecStartPre=/usr/bin/timeout 10 /usr/bin/docker info
 ExecStart=/usr/bin/node /opt/archon-lite/dist/app/index.js daemon
 UMask=0077
 ProtectSystem=strict
-ReadWritePaths=%h/.local/state/archon-lite %h/.local/state/archon-lite/copilot-home
+ReadWritePaths=/var/lib/archon-lite /run/archon-lite
 NoNewPrivileges=yes
 KillMode=control-group
 Restart=on-failure
 LoadCredential=master_key:/etc/archon-lite/creds/master_key
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target
 `;
 
 const VALID_ROOTFUL_SERVICE = `[Unit]
@@ -159,30 +166,72 @@ describe('Repository clean baseline', () => {
   });
 });
 
-describe('A-01: 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix, barrel imports & process.env isolation', () => {
-  it('accepts exactly the 34 barrel edges and rejects all other cross-component imports', () => {
-    const edges: Record<string, string[]> = {
-      app: ['web', 'pr-clock', 'orchestrator', 'session', 'memory', 'search', 'sandbox', 'auth', 'storage', 'shared'],
-      web: ['pr-clock', 'orchestrator', 'session', 'memory', 'search', 'shared'],
-      'pr-clock': ['orchestrator', 'auth', 'shared'],
-      orchestrator: ['session', 'search', 'memory', 'sandbox', 'auth', 'shared'],
-      memory: ['shared'], session: ['shared'], sandbox: ['auth', 'shared'], search: ['auth', 'shared'],
-      auth: ['storage', 'shared'], storage: ['shared'], shared: [],
-    };
-    expect(Object.values(edges).flat()).toHaveLength(34);
+describe('A-01: component policy, barrel imports & process.env isolation', () => {
+  it('exercises every cross-component import from the single policy', () => {
+    const count = Object.values(ALLOWED_EDGES).reduce((n, targets) => n + targets.size, 0);
+    expect(count).toBe(33);
     const valid: Record<string, string> = {};
     const forbidden: Record<string, string> = {};
-    for (const [caller, allowed] of Object.entries(edges)) {
-      for (const target of Object.keys(edges)) {
+    for (const [caller, allowed] of Object.entries(ALLOWED_EDGES)) {
+      for (const target of Object.keys(ALLOWED_EDGES)) {
         if (caller === target) continue;
-        const fixtures = allowed.includes(target) ? valid : forbidden;
+        const fixtures = allowed.has(target) ? valid : forbidden;
         fixtures[`src/${caller}/${target}.ts`] = `import '../${target}/index.js';`;
       }
     }
     valid['src/app/index.ts'] = `import { loadConfig } from '../shared/index.js'; loadConfig(process.env);`;
     expect(lintRepository(createFixture(valid))).toEqual([]);
     const violations = lintRepository(createFixture(forbidden));
-    for (const file of Object.keys(forbidden)) expectViolation(violations, 'A-01', file, /34-edge/);
+    const matrix = new RegExp(`${count}-edge`);
+    for (const file of Object.keys(forbidden)) expectViolation(violations, 'A-01', file, matrix);
+  });
+
+  const design = 'docs/design-docs/design.md';
+  const original = fs.readFileSync(design, 'utf8');
+  it.each([
+    ['diagram', 'http-web-api --> session', ''],
+    ['diagram', 'http-web-api --> session', '$&\n  http-web-api --> memory'],
+    ['diagram', 'http-web-api --> session', '$&\n  $&'],
+    ['diagram', 'session["session"]', 'session["memory"]'],
+    ['diagram', 'session["session"]', '$&\n    $&'],
+    ['diagram', 'subgraph L3', 'subgraph L2'],
+    ['diagram', 'session["session"]', ''],
+    ['table', '`src/session/index.ts`', '`src/web/index.ts`'],
+    ['table', '`src/session/index.ts` | `agent-orchestrator`,', '`src/session/index.ts` |'],
+    ['table', '`src/session/index.ts` |', '$& `memory`,'],
+    ['table', '`src/session/index.ts` |', '$& `daemon-app`,'],
+    ['table', '`C-11` | `session`', '`C-11` | `memory`'],
+    ['table', '| `C-11`', '| `C-12`'],
+    ['table', '### Runtime ports', '| `C-11` | `session` | `src/session/index.ts` | None |\n### Runtime ports'],
+  ])('rejects independent %s drift (%#)', (mirror, before, after) => {
+    const bad = original.replace(before, after);
+    expectViolation(lintRepository(createFixture({ [design]: bad })), 'A-01', design, new RegExp(mirror));
+  });
+
+  it('enforces isolation even if both mirrors and the permission count were updated', () => {
+    const denied = {
+      'src/web/memory.ts': `import '../memory/index.js'`,
+      'src/web/sandbox.ts': `import '../sandbox/index.js'`,
+      'src/session/auth.ts': `import '../auth/index.js'`,
+      'src/memory/session.ts': `import '../session/index.js'`,
+      'src/web/escape.ts': `import '../../scripts/secret.js'`,
+      'src/web/dynamic.ts': 'import(target)',
+      'src/web/alias.ts': `import 'src/memory/index.js'`,
+      'src/web/alternate.ts': `import '../session/index.mts'`,
+      'src/session/unknown.ts': `import '../unknown/index.js'`,
+    };
+    const violations = lintRepository(createFixture(denied));
+    for (const file of Object.keys(denied)) expectViolation(violations, 'A-01', file, /barrel|matrix/);
+  });
+
+  it.each([
+    ['web', 'AuthWebPort'], ['session', 'SessionStorePort'], ['sandbox', 'BrokerStorePort'],
+    ['memory', 'MemoryStorePort'], ['search', 'SearchStorePort'], ['pr-clock', 'PrClockStorePort'],
+  ])('restricts injected port ownership to %s and the wiring/provider boundaries', (owner, port) => {
+    const source = `import type { ${port} as Port } from '../shared/index.js';`;
+    expect(lintRepository(createFixture({ [`src/${owner}/index.ts`]: source }))).toEqual([]);
+    const file = 'src/orchestrator/ports.ts';
+    expectViolation(lintRepository(createFixture({ [file]: source })), 'A-01', file, /port/i);
   });
 
   it('rejects SDK in Session, direct session storage in orchestration and removed paths', () => {
@@ -192,7 +241,7 @@ describe('A-01: 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix
       'src/app/old.ts': `import '../toolbox/index.js';`,
     }));
     for (const file of ['session/client', 'orchestrator/store', 'app/old']) {
-      expectViolation(violations, 'A-01', file, /34-edge|session/i);
+      expectViolation(violations, 'A-01', file, /matrix|session/i);
     }
     expectViolation(violations, 'A-07', 'session/client', /sdk-client/);
   });
@@ -209,13 +258,13 @@ export const web = [auth, storage];
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/web/index.ts', /AuthWebPort|34-edge/i);
+    expectViolation(violations, 'A-01', 'src/web/index.ts', /AuthWebPort/i);
     expect(
       violations.filter((v) => v.ruleId === 'A-01' && v.file === 'src/web/index.ts').length,
     ).toBeGreaterThanOrEqual(2);
   });
 
-  it('rejects L3 -> storage-core skip-layer imports for all four L3 components', () => {
+  it('directs L3 storage bypasses to their service boundaries', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/storage/index.ts': 'export const storage = 1;\n',
@@ -244,10 +293,9 @@ export const web = [auth, storage];
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/search/index.ts', /34-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/sandbox/index.ts', /34-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /34-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/web/index.ts', /34-edge|same-layer/i);
+    for (const caller of ['search', 'sandbox', 'orchestrator', 'web']) {
+      expectViolation(violations, 'A-01', `src/${caller}/index.ts`, /same-layer/i);
+    }
   });
 
   it('rejects removed toolbox and MCP directories as unknown components', () => {
@@ -303,7 +351,7 @@ export const run = docker;
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/storage/index.ts', /34-edge|circular|acyclic/i);
+    expectViolation(violations.filter(v => /cycle/i.test(v.message)), 'A-01', 'src/storage/index.ts', /acyclic/i);
   });
 
   it('rejects direct process.env reads outside src/app/', () => {
@@ -324,8 +372,9 @@ export const run = docker;
       'src/app/reload.ts': 'loadConfig(process.env);',
       'src/app/settings.ts': 'const host = process.env.PGHOST;',
       'src/auth/settings.ts': 'const auth = loadConfig({});',
+      'src/auth/namespace.ts': `import * as kernel from '../shared/index.js'; kernel.loadConfig({});`,
     }));
-    for (const file of ['app/reload', 'app/settings', 'auth/settings']) {
+    for (const file of ['app/reload', 'app/settings', 'auth/settings', 'auth/namespace']) {
       expectViolation(violations, 'A-01', file, /loadConfig/);
     }
   });
@@ -348,6 +397,11 @@ export const run = docker;
 });
 
 describe('A-02: Zero cloud/K8s SDKs, native DB addons, K8s manifests, or .sh scripts', () => {
+  it('requires the SDK capability-probe version', () => {
+    const file = 'package.json';
+    expectViolation(lintRepository(createFixture({ [file]: VALID_PACKAGE_JSON.replace('1.0.34', '^1.0.34') })),
+      'A-02', file, /pin/i);
+  });
   it('accepts clean Node.js 24 TS deps (pure-JS pg, pinned @github/copilot-sdk)', () => {
     const dir = createFixture({
       ...peerTemplates,
@@ -414,7 +468,7 @@ describe('A-03: Sessions-only domain scope (no legacy Archon domains)', () => {
   it('accepts sessions-only paths, routes, tables, and UI', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
-      'src/web/index.ts': `export const routes = ['/api/sessions', '/api/memories'];
+      'src/web/index.ts': `export const routes = ['/api/sessions', '/api/sessions/events'];
 export const tabs = ['Session'];
 `,
       'db/migrations/001_init.sql': `CREATE TABLE sessions (id UUID PRIMARY KEY);\n`,
@@ -439,7 +493,53 @@ export const tabs = ['Session', 'flint', 'mnemos', 'meetings'];
   });
 });
 
+describe('A-04/A-12: production proxy and CLI separation', () => {
+  const proxy = 'deploy/proxy/Caddyfile';
+  const config = 'deploy/daemon.env';
+  const env = 'ALLOWED_GITHUB_USER_IDS=42,17\nHTTP_PORT=3000\nCLI_DEV_PORT=3001';
+  const upstream = 'reverse_proxy 127.0.0.1:{$HTTP_PORT}';
+  it('accepts numeric users and Host-preserving production loopback', () => {
+    expect(lintRepository(createFixture({ [config]: env, [proxy]: upstream }))).toEqual([]);
+  });
+  it.each([
+    [config, env.replace('17', 'name')], [config, env.replace('3001', '3000')],
+    [config, 'AUTH_MODE=cli\nALLOWED_GITHUB_USER_IDS=12'],
+    [proxy, upstream.replace('HTTP_PORT', 'CLI_DEV_PORT')],
+    [proxy, upstream.replace('{$HTTP_PORT}', '3001')],
+    [proxy, upstream + ' {\n header_up Host other\n}'],
+    [proxy, upstream + ' {\n header_up X-User {http.request.header.Tailscale-User-Login}\n}'],
+    [proxy, upstream + ' {\n header_up X-User {header.X-Forwarded-User}\n}'],
+  ])('rejects unsafe settings in %s (%#)', (file, text) => {
+    expectViolation(lintRepository(createFixture({ [file]: text })), 'A-04', file, /HTTP_PORT/);
+  });
+  it('rejects a non-loopback production target', () => {
+    expectViolation(lintRepository(createFixture({ [proxy]: upstream.replace('127.0.0.1', '0.0.0.0') })),
+      'A-12', proxy, /loopback/);
+  });
+});
+
 describe('A-05: Private pg in storage-core, no plaintext DB passwords, 127.0.0.1 compose ports & immutable PG16 digest pin', () => {
+  it.each([['migrate', 'archon-migrator'], ['migrate --bootstrap', 'archon-admin']])(
+    'restricts %s to its offline peer', (command, peer) => {
+      const file = 'deploy/postgres/commands.conf';
+      const argv = `sudo -u ${peer} node dist/app/index.js ${command}`;
+      expect(lintRepository(createFixture({ ...peerTemplates, [file]: argv }))).toEqual([]);
+      expectViolation(lintRepository(createFixture({ ...peerTemplates, [file]: argv.replace(peer, 'archon-lite') })),
+        'A-05', file, /peer/);
+    });
+  it('keeps the socket directory out of app-writable paths', () => {
+    const file = 'deploy/postgres/provision.conf';
+    expectViolation(lintRepository(createFixture({ ...peerTemplates, [file]: 'install -d -o archon-lite -m 0777 /run/archon-pg' })),
+      'A-05', file, /socket/);
+  });
+  it('requires a single literal socket setting in the protected file', () => {
+    const file = 'deploy/postgres.env';
+    const host = 'PGHOST=/run/archon-pg\n';
+    expect(lintRepository(createFixture({ [file]: host }))).toEqual([]);
+    for (const extra of [host, 'PGDATABASE=archon_lite\n']) {
+      expectViolation(lintRepository(createFixture({ [file]: host + extra })), 'A-05', file, /socket/);
+    }
+  });
   it('accepts private pg inside src/storage/, typed repo exports, 127.0.0.1 ports, and @sha256 PG16 pin', () => {
     const dir = createFixture({
       ...peerTemplates,
@@ -830,6 +930,50 @@ services:
 });
 
 describe('A-06: Hardened container static guards (no Docker socket, no host git on workspace, no forbidden flags/PortBindings)', () => {
+  const broker = 'src/sandbox/runtime.ts';
+  const operator = 'docker/workspace/prepare.ts';
+  const prepare = `execFile('npm', ['ci','--ignore-scripts','--no-audit','--no-fund'])`;
+  const run = `['run', '--read-only', '--network=none', '--mount', 'type=bind,src=/sealed,dst=/deps,readonly', image]`;
+  it('separates operator preparation, linked worktree administration and offline views', () => {
+    expect(lintRepository(createFixture({
+      [operator]: prepare,
+      [broker]: `execFile('git', ['--git-dir', mirror, 'worktree', 'add', '-b', ref, tree, head]);
+        const args = ${run}; execFile('docker', args);`,
+    }))).toEqual([]);
+  });
+  it.each([
+    [operator, prepare.replace("'--ignore-scripts',", '')],
+    [operator, prepare.replace("'--no-fund'", "'--no-fund', ...args")],
+    [broker, prepare], [broker, `spawn('npm', ['install'])`],
+    [broker, `spawn('git', ['clone', repo, tree])`],
+    [broker, `execFile('git', argv)`],
+    ['src/orchestrator/run.ts', `execFile('git', ['status'])`],
+    ['src/orchestrator/run.ts', `prepareDependencies(repo)`],
+    ['src/orchestrator/run.ts', `import '../../docker/workspace/prepare.js'`],
+    [broker, `exec(command)`], [broker, `execFile(input.program, input.argv)`],
+    [broker, `spawn('docker', ['exec', box, 'npm', 'install'])`],
+    [broker, `spawn('docker', ['network', 'connect', net, box])`],
+    [broker, `spawn('docker', ['exec', box, 'sh', '-c', command])`],
+    [broker, `spawn('docker', ['exec', box, ...argv])`],
+    [broker, `execFile('docker', ['run', '--read-only', '--network=none', '--mount', 'type=bind,src=/tools,dst=/toolchain,readonly=false', image])`],
+    [broker, `execFile('git', ['worktree', 'add', '/workspace', head])`],
+    [broker, `const command = 'git clone origin target'`],
+    [broker, `const bind = \`\${mirror}/.git:/git:ro\``],
+    [broker, `const bind = \`\${cache}:/deps:rw\``],
+    [broker, `const opts = ['--mount', 'type=bind,src=/sealed,dst=/deps']`],
+    [broker, `const args = ${run.replace('readonly', 'rw')}`],
+    [broker, `const args = ${run.replace('/sealed', '/tree/.git')}`],
+    [broker, `const args = ${run.replace('/sealed', '/run/postgresql')}`],
+    [broker, `const args = ${run.replace("'--read-only',", '')}`],
+    [broker, `const args = ${run.replace("'--network=none',", '')}`],
+    [broker, `const args = ${run.replace('=none', '=bridge')}`],
+    [broker, `const args = ${run.replace('image]', "'--net','bridge',image]")}`],
+    [broker, `const args = ${run.replace('image]', "'--read-only=false',image]")}`],
+    [broker, `const args = ['-v','cache:/workspace/node_modules:rw']`],
+    [broker, `const host = {NetworkMode:'bridge', ReadonlyRootfs:false}`],
+  ])('rejects unsafe execution or mounts in %s (%#)', (file, text) => {
+    expectViolation(lintRepository(createFixture({ [file]: text })), 'A-06', file, /broker|offline|network=none|read-only/);
+  });
   it('accepts hardened src/sandbox/ container flags', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
@@ -905,7 +1049,7 @@ export const g = ['run', '--privileged=true', 'img'];
 });
 
 describe('A-07: Single-file src/ @github/copilot-sdk isolation, mode: empty, tools.availableTools & systemMessage mode: replace', () => {
-  it('accepts compliant branch (a): sdk-client.ts with create + resume both passing systemMessage mode: replace', () => {
+  it('rejects persisted resume even with explicit tools and a replacement prompt', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/orchestrator/sdk-client.ts': `import { CopilotClient } from '@github/copilot-sdk';
@@ -924,14 +1068,14 @@ export async function run(promptContent: string, toolsList: string[]) {
     });
 
     const violations = lintRepository(dir);
-    expect(violations, violations.map(formatViolation).join('\n')).toEqual([]);
+    expectViolation(violations, 'A-07', 'sdk-client.ts', /resume/i);
   });
 
-  it('accepts compliant branch (b): fresh-session-only sdk-client.ts with create passing systemMessage mode: replace and no resume call', () => {
+  it('accepts fresh creation for an isolated reviewer', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/orchestrator/sdk-client.ts': `import { CopilotClient } from '@github/copilot-sdk';
-export async function runFreshOnly(promptContent: string, toolsList: string[]) {
+export async function createReviewSession(promptContent: string) {
   const client = new CopilotClient({ mode: 'empty', useStdio: true });
   await client.createSession({
     tools: { availableTools: [] },
@@ -995,6 +1139,25 @@ export async function bad(promptContent: string) {
     expectViolation(lintRepository(dir), 'A-07', file, /stdio/i);
   });
 
+  it('allows callbacks closing over an immutable generation fence', () => {
+    const file = 'src/orchestrator/sdk-client.ts';
+    const source = `const fence = Object.freeze({lease, actor, scope});
+      session.on(event => receive(fence, event)); session.setTools(bindTools(fence));`;
+    expect(lintRepository(createFixture({ [file]: source }))).toEqual([]);
+  });
+  it.each([
+    `session.on(event => receive(currentLease, event))`,
+    `session.setTools(bindTools(currentLease))`,
+    `session.setTools(tools)`,
+    `const fence = Object.freeze({lease, actor, scope}); session.on(event => receive(fence, currentLease))`,
+    `const fence = Object.freeze({lease, actor, scope}); session.setTools(build(fence, currentLease))`,
+    `function runUserTurn() { return client.createSession({availableTools: [], systemMessage:{mode:'replace',content:prompt}}) }`,
+    `const followUp = () => client.createSession({availableTools: [], systemMessage:{mode:'replace',content:prompt}})`,
+  ])('rejects unfenced continuity (%#)', source => {
+    const file = 'src/orchestrator/sdk-client.ts';
+    expectViolation(lintRepository(createFixture({ [file]: source })), 'A-07', file, /generation|live/);
+  });
+
   it('rejects create or resume omitting systemMessage, using mode: append, or referencing default coding-agent prompt', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
@@ -1051,46 +1214,87 @@ export async function sneaky(toolsList: string[]) {
   });
 });
 
+describe('A-08: publication evidence and dispatch ownership', () => {
+  const review = 'src/orchestrator/review.ts';
+  const broker = 'src/sandbox/publish.ts';
+  const evidence = `type ReviewerRole = 'code-reviewer' | 'security-reviewer';
+    interface ReviewerResult { verdict: Verdict; findings: Finding[] }
+    interface TrustedReviewRun { manifestDigest: string; role: ReviewerRole; runId: string;
+      promptVersion: string; promptHash: string; actualModel: string; completedAt: string; coverage: Coverage }
+    const publicationRoles = ['code-reviewer', 'security-reviewer'] as const;
+    export function submitPublishApproval(manifest: Manifest, humanActor: HumanActor, expectedFeatureSha: string|null) {}`;
+  const dispatch = `async function executeConditionalPublish(lease: GenerationLease, call: BrokerToolCall) {
+    await store.assertGenerationAndRecordDispatch(lease, call);
+    await github.createComment(call);
+  }`;
+  it('accepts separate reviewer output, trusted evidence, human approval and fenced writes', () => {
+    expect(lintRepository(createFixture({ [review]: evidence, [broker]: dispatch }))).toEqual([]);
+  });
+  it.each([
+    [review, evidence.replace(" | 'security-reviewer'", '')],
+    [review, evidence.replace(", 'security-reviewer'", '')],
+    [review, evidence.replace('verdict:', 'actualModel: string; verdict:')],
+    [review, evidence.replace('findings:', 'role: ReviewerRole; findings:')],
+    [review, evidence.replace('runId: string;', '')],
+    [review, evidence.replace('actualModel: string', 'actualModel?: string')],
+    [review, evidence.replace('humanActor: HumanActor', 'actor: AgentActor')],
+    [review, 'await github.createComment(input)'],
+    [review, `await github.requestJson({method:'POST', path, token, body})`],
+    ['src/search/provider.ts', `await github.createComment(input)`],
+    [review, `fetch(url, {method: 'PATCH'})`],
+    [broker, dispatch.replace('await store.assertGenerationAndRecordDispatch(lease, call);', '')],
+    [broker, dispatch.replace('await store.', 'store.')],
+    [broker, dispatch.replace('await github.createComment(call);', '$& await github.createComment(call);')],
+    [broker, dispatch.replace('await github.createComment(call);', 'await Promise.all([github.createComment(call), github.createComment(call)])')],
+    ['src/shared/ports/broker-store-port.ts', 'interface BrokerStorePort { recordOperation(): Promise<void> }'],
+    ['src/sandbox/index.ts', 'export { replayOperation } from "./publish.js"'],
+    ['src/orchestrator/sdk-client.ts', `defineTool('approve_publication', {})`],
+  ])('rejects unsafe publication boundaries in %s (%#)', (file, text) => {
+    expectViolation(lintRepository(createFixture({ [file]: text })), 'A-08', file, /review|broker|human/i);
+  });
+});
+
 describe('A-09: direct SDK catalog and closed schemas', () => {
   const fields = {
     list_sessions: { actor: 'string', limit: 'integer' },
     get_session_events: { sessionId: 'string', afterSeq: 'integer' },
     hybrid_search: { query: 'string', corpus: 'string' },
     save_memory: { title: 'string', content: 'string' },
-    update_memory: { memoryId: 'string', content: 'string' },
-    archive_memory: { memoryId: 'string', reason: 'string' },
+    request_memory_change: { action: 'string', selection: 'string' },
     publish_changes: {},
     read_file: { path: 'string' },
     apply_patch: { path: 'string', contentHash: 'string', patch: 'string' },
-    run_command: { command: 'string' },
+    run_check: { checkId: 'string' },
   };
   function tool(name: keyof typeof fields) {
     const properties = fields[name];
     const schema = Object.entries(properties).map(([field, type]) => `${field}: { type: '${type}' }`);
-    const required = name === 'list_sessions' ? [] : Object.keys(properties);
+    const required = name === 'list_sessions' ? [] : name === 'request_memory_change' ? ['action'] : Object.keys(properties);
     return `defineTool('${name}', {
       parameters: { type: 'object', properties: { ${schema.join(', ')} }, required: ${JSON.stringify(required)}, additionalProperties: false },
       handler: handlers.${name},
     })`;
   }
-  const catalog = (names: (keyof typeof fields)[]) => `import { CopilotClient, defineTool } from '@github/copilot-sdk';
+  const catalog = (names: (keyof typeof fields)[], role = 'Interactive') => `import { CopilotClient, defineTool } from '@github/copilot-sdk';
+    function create${role}Session() {
     const client = new CopilotClient({ mode: 'empty', useStdio: true });
     client.createSession({
       tools: [${names.map(tool).join(',\n')}],
       availableTools: ${JSON.stringify(names)},
       systemMessage: { mode: 'replace', content: prompt },
-    });`;
-  const sdk = catalog([
-    'list_sessions', 'get_session_events', 'hybrid_search', 'save_memory', 'update_memory',
-    'archive_memory', 'publish_changes', 'read_file', 'apply_patch', 'run_command',
-  ]);
+    }); }`;
+  const local = ['read_file', 'apply_patch', 'run_check', 'get_session_events'] as const;
+  const full = ['list_sessions', 'hybrid_search', 'publish_changes', ...local] as const;
+  const sdk = catalog([...full, 'request_memory_change']);
+  const extraction = catalog(['save_memory'], 'Extraction');
   const file = 'src/orchestrator/sdk-client.ts';
-  it('accepts six typed tools alongside approved broker tools', () => {
-    expect(lintRepository(createFixture({ [file]: sdk }))).toEqual([]);
+  it.each([sdk, catalog([...local], 'Local'), catalog([...full], 'Unattended'), extraction])(
+    'accepts the exact role-specific catalog (%#)', source => {
+      expect(lintRepository(createFixture({ [file]: source }))).toEqual([]);
   });
 
-  it('accepts read-only reviewer tools without the six direct tools', () => {
-    expect(lintRepository(createFixture({ [file]: catalog(['read_file']) }))).toEqual([]);
+  it('accepts read-only reviewer tools', () => {
+    expect(lintRepository(createFixture({ [file]: catalog(['read_file'], 'Review') }))).toEqual([]);
   });
 
   it('accepts omission of required for schemas with no mandatory properties', () => {
@@ -1098,8 +1302,22 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
   });
 
   it.each([
-    catalog(['read_file']).replace('required: ["path"], ', ''),
-    catalog(['read_file']).replace('required: ["path"]', 'required: []'),
+    catalog(['read_file'], 'Review').replace('required: ["path"], ', ''),
+    catalog(['read_file'], 'Review').replace('required: ["path"]', 'required: []'),
+    catalog([...local, 'list_sessions'], 'Local'),
+    catalog([...full], 'Interactive'),
+    catalog([...full, 'request_memory_change'], 'Unattended'),
+    catalog([...full, 'save_memory']),
+    catalog(['save_memory', 'read_file'], 'Extraction'),
+    catalog([...local], 'Review'),
+    catalog(['save_memory'], 'Unattended'),
+    extraction.replace('title: {', "actorUserId: {type:'string'}, title: {"),
+    sdk.replace('action: {', "lease: {type:'string'}, action: {"),
+    sdk.replaceAll('request_memory_change', 'update_memory'),
+    sdk.replaceAll('request_memory_change', 'archive_memory'),
+    sdk.replaceAll('run_check', 'run_command'),
+    sdk.replace('checkId: {', 'command: {'),
+    sdk.replace('handler: handlers.run_check', 'handler: (input: any) => send(input)'),
     sdk.replace('required: ["path","contentHash","patch"]', 'required: ["path","patch"]'),
     sdk.replace('required: ["query","corpus"]', 'required: ["query"]'),
     sdk.replace('required: []', 'required: ["undeclared"]'),
@@ -1115,8 +1333,8 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
     sdk.replaceAll('list_sessions', 'execute_sql'),
     sdk.replaceAll('get_session_events', 'database'),
     sdk.replaceAll('hybrid_search', 'search_memory_lexical'),
-    sdk.replace('"save_memory"', '"shell"'),
-    sdk.replace('"save_memory"', '"*"'),
+    sdk.replace('"request_memory_change"', '"shell"'),
+    sdk.replace('"request_memory_change"', '"*"'),
     sdk.replace(/availableTools: \[.*\]/, 'availableTools: fromInput'),
     sdk.replace('systemMessage:', '...other, systemMessage:'),
     sdk.replace('additionalProperties: false', 'additionalProperties: true'),
@@ -1137,6 +1355,11 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
     expectViolation(lintRepository(createFixture({ [file]: source })), 'A-09', file, /typed|allowlist/);
   });
 
+  it('names the approved broker tool when arbitrary exec is registered', () => {
+    const source = sdk.replaceAll('run_check', 'run_command');
+    expectViolation(lintRepository(createFixture({ [file]: source })), 'A-06', file, /run_check/);
+  });
+
   it.each([
     ['src/shared/ports/sql.ts', 'interface Store { executeSql(sql: string): Promise<void> }'],
     ['src/shared/ports/sql.ts', 'interface Store { query(sql: string): Promise<void> }'],
@@ -1153,8 +1376,98 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
   });
 });
 
-describe('A-12: Web UI raw HTML guard & rootless/rootful systemd unit profile validator', () => {
-  it('accepts clean src/web/ plus valid rootless and rootful systemd unit fixtures', () => {
+describe('A-09–A-11: Memory, search and clock surfaces', () => {
+  const memory = 'src/shared/ports/memory-store-port.ts';
+  const clock = 'src/shared/ports/pr-clock-store-port.ts';
+  const search = 'src/shared/ports/search-store-port.ts';
+  const change = `type MemoryChange = {action:'add'; content:string} |
+    {action:'update'|'delete'; expected:{memoryId:string;revision:number;revisionDigest:string}}`;
+  const poll = `interface PrClockStorePort {
+    commitPoll(input: PollCommit): Promise<void>;
+    scheduleWakeTimer(input: Wake): Promise<Delivery>;
+    claimDueDeliveries(now: string, limit: number): Promise<Delivery[]>;
+  }`;
+  it('accepts CAS, scoped dual corpus, active eligibility, volatile signals and atomic scheduling', () => {
+    expect(lintRepository(createFixture({
+      [memory]: change, [clock]: poll,
+      'src/shared/ports/session-store-port.ts': `interface SessionStorePort { admitAutonomousTurnWithBudget(input: Admission): Promise<Lease> }`,
+      'src/web/search.ts': `unifiedSearch(query, scope, actor, {corpus:'sessions'})`,
+      'src/search/worker.ts': `interface EmbeddingProvider { embed(input: Input): Promise<Vector> }
+        const cooldown = new Map(); unifiedSearch(query, scope, actor, {corpus:'all'})`,
+      'src/pr-clock/poll.ts': `await github.get(url, {ifNoneMatch: validator})`,
+      'db/migrations/search.sql': `CREATE TABLE memories (embedding vector(1024)); SELECT * FROM memories WHERE status='active'`,
+    }))).toEqual([]);
+  });
+  it.each([
+    ['A-09', memory, change.replace('expected:', 'expected?:')],
+    ['A-09', memory, change.replace(';revisionDigest:string', '')],
+    ['A-09', 'src/web/route.ts', `post('/api/memories', change)`],
+    ['A-09', 'src/web/route.ts', `post('/api/sessions/extract-memory', run)`],
+    ['A-09', 'src/web/route.ts', `post('/api/memory-approval', run)`],
+    ['A-09', 'src/web/route.ts', `post('/api/extraction', run)`],
+    ['A-09', 'src/web/route.ts', `get('/api/memory-review-queue', list)`],
+    ['A-09', 'src/web/ui.ts', `const tabs=['Memory approval queue']`],
+    ['A-09', 'src/orchestrator/extraction.ts', `session.appendSessionEvent(transcript)`],
+    ['A-10', 'src/web/search.ts', `unifiedSearch(q, scope, actor, {corpus:'all'})`],
+    ['A-10', 'src/web/search.ts', `unifiedSearch(q, scope, actor, {corpus:'memories'})`],
+    ['A-10', 'src/web/search.ts', `unifiedSearch(q, scope, actor, {corpus: request.corpus})`],
+    ['A-10', 'src/web/search.ts', `const options = {corpus:'all'}`],
+    ['A-10', 'src/search/provider.ts', `interface EmbeddingProvider { embed(input: any): Promise<Vector> }`],
+    ['A-10', 'src/memory/index.ts', `import '../search/index.js'`],
+    ['A-10', 'src/orchestrator/sdk-client.ts', `store.searchMemoriesLexical(filter)`],
+    ['A-10', 'src/storage/search.ts', `const q = "SELECT * FROM memories WHERE status='candidate'"`],
+    ['A-10', search, 'interface SearchStorePort { setEmbeddingCooldown(user: Id): Promise<void> }'],
+    ['A-10', 'db/migrations/vector.sql', 'CREATE TABLE items (v vector(1536))'],
+    ['A-10', 'src/search/provider.ts', 'const request = {dimensions: 1536}'],
+    ['A-11', clock, poll.replace('PollCommit', 'any')],
+    ['A-11', clock, poll.replace('commitPoll', 'debitAutonomyBudget')],
+    ['A-11', 'src/storage/clock.ts', 'const claim = `UPDATE sessions SET autonomy_budget = autonomy_budget - 1`'],
+    ['A-11', 'src/pr-clock/poll.ts', `github.post(url, {ifNoneMatch: validator})`],
+    ['A-11', 'src/auth/check.ts', `github.get(url, {ifNoneMatch: validator})`],
+    ['A-11', 'src/auth/check.ts', `github.requestJson({method:'GET', path, token, etag})`],
+    ['A-11', 'src/pr-clock/poll.ts', `github.requestJson({method:'POST', path, token, etag})`],
+  ] as const)('%s rejects an unsafe surface in %s (%#)', (rule, file, text) => {
+    expectViolation(lintRepository(createFixture({ [file]: text })), rule, file, /Memory|search|clock|poll|admission|validator/i);
+  });
+
+  it.each([
+    ['T-08', 'A-11', clock, 'getHttpCacheEntry'],
+    ['T-08', 'A-11', clock, 'putHttpCacheEntry'],
+    ['T-08', 'A-11', 'src/storage/index.ts', 'clockFor'],
+    ['T-08', 'A-10', 'src/storage/credentials.ts', 'embedding_quarantined_at'],
+    ['T-09', 'A-09', memory, 'approveMemory'],
+    ['T-09', 'A-09', memory, 'saveCandidate'],
+    ['T-09', 'A-09', 'src/storage/index.ts', 'CandidateTransactions'],
+    ['T-09', 'A-09', 'src/shared/ports/session-store-port.ts', 'taintTurn'],
+    ['T-09', 'A-10', search, 'includeCandidates'],
+    ['T-10', 'A-11', clock, 'recordPrObservation'],
+    ['T-10', 'A-11', clock, 'enqueueDelivery'],
+    ['T-11', 'A-11', clock, 'claimDueWakeTimers'],
+  ] as const)('%s activates %s retirement of %s: %s', (owner, rule, file, symbol) => {
+    const dir = createFixture({ [file]: `interface Legacy { ${symbol}(): Promise<void> }` });
+    expectViolation(lintRepository(dir, [owner]), rule, file, /remove|retire/i);
+  });
+
+  it('accepts replacement ports and preserves immutable historical SQL with all retirements active', () => {
+    const dir = createFixture({
+      [clock]: poll, [memory]: change,
+      'src/pr-clock/poll.ts': `github.requestJson({method:'GET', path, token, etag})`,
+      'db/migrations/baseline.sql': 'CREATE TABLE github_http_cache(id int); CREATE TABLE pr_observations(id int);',
+    });
+    expect(lintRepository(dir, ['T-08', 'T-09', 'T-10', 'T-11'])).toEqual([]);
+  });
+
+  it.each([
+    ['T-08', 'github_http_cache'], ['T-10', 'pr_observations'], ['T-11', 'wake_timers'],
+  ] as const)('%s rejects retired live SQL for %s', (owner, table) => {
+    const file = 'src/storage/clock.ts';
+    const dir = createFixture({ [file]: `const sql = 'SELECT * FROM public.${table}'` });
+    expectViolation(lintRepository(dir, [owner]), 'A-11', file, /retired/);
+  });
+});
+
+describe('A-12: Web UI raw HTML guard & rootless system unit', () => {
+  it('accepts safe web output and a non-root system unit using user Docker', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/web/index.ts': `export function renderSafe(text: string): string {
@@ -1162,8 +1475,6 @@ describe('A-12: Web UI raw HTML guard & rootless/rootful systemd unit profile va
 }
 `,
       'deploy/systemd/rootless/archon-lite.service': VALID_ROOTLESS_SERVICE,
-      'deploy/systemd/rootful/archon-lite.service': VALID_ROOTFUL_SERVICE,
-      'deploy/systemd/maintenance/archon-lite-backup.service': BACKUP_SERVICE,
     });
 
     const violations = lintRepository(dir);
@@ -1171,6 +1482,7 @@ describe('A-12: Web UI raw HTML guard & rootless/rootful systemd unit profile va
   });
 
   it.each([
+    ['maintenance', BACKUP_SERVICE],
     ['rootless', BACKUP_SERVICE],
     ['rootful', BACKUP_SERVICE],
     ['maintenance', BACKUP_SERVICE.replace('archon-admin', 'archon-lite')],
@@ -1181,6 +1493,19 @@ describe('A-12: Web UI raw HTML guard & rootless/rootful systemd unit profile va
   ])('rejects misplaced or privileged backup configuration (%s)', (profile, content) => {
     const file = `deploy/systemd/${profile}/archon-lite-backup.service`;
     expectViolation(lintRepository(createFixture({ [file]: content })), 'A-12', file, /archon-admin/);
+  });
+
+  it.each([
+    ['rootful', VALID_ROOTFUL_SERVICE],
+    ['rootless', VALID_ROOTLESS_SERVICE.replace('User=archon-lite', '')],
+    ['rootless', VALID_ROOTLESS_SERVICE.replace('StateDirectoryMode=0700', 'StateDirectoryMode=0755')],
+    ['rootless', VALID_ROOTLESS_SERVICE.replace('/run/user/1001', '/var/run')],
+    ['rootless', VALID_ROOTLESS_SERVICE.replace('/run/archon-lite', '/var/lib')],
+    ['rootless', VALID_ROOTLESS_SERVICE.replace('/run/archon-lite', '/etc/archon-lite/controls')],
+    ['rootless', VALID_ROOTLESS_SERVICE.replace('EnvironmentFile=/etc/archon-lite/postgres.env', '')],
+  ])('rejects unsupported deployment %s (%#)', (profile, text) => {
+    const file = `deploy/systemd/${profile}/archon-lite.service`;
+    expectViolation(lintRepository(createFixture({ [file]: text })), 'A-12', file, /rootless|archon-lite|0700|Docker/);
   });
 
   it.each(['User=root', 'Group=postgres', 'DynamicUser=yes'])('rejects rootless identity changes: %s', directive => {
@@ -1245,7 +1570,7 @@ Restart=on-failure
     expect(violations.some((v) => v.message.includes('/run/user/'))).toBe(true);
   });
 
-  it('rejects rootful systemd unit omitting User=archon-lite or After=/Requires=docker.service', () => {
+  it('diagnoses both missing daemon identity and unsupported rootful Docker', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'deploy/systemd/rootful/archon-lite.service': `[Unit]
