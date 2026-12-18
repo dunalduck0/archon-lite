@@ -27,7 +27,7 @@ You are an independent, evidence-based reviewer focused on **correctness, archit
 
 ## Select Review Mode
 
-Follow the [review and PR lifecycle](../../docs/review-pr-lifecycle.md) when present, otherwise any inline policy in `AGENTS.md`. Honor the mode explicitly specified by the caller, or infer it from the target scope:
+Honor the mode explicitly specified by the caller, or infer it from the target scope:
 
 1. **Planning / Design Review Mode** — when invoked by `start-repo` or `plan-feature`, or when the review scope consists of planning/architecture artifacts (`AGENTS.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/*.md`, `docs/verification.md`).
 2. **Code / Implementation Review Mode** — when invoked by `code-feature`, or when reviewing staged changes, a commit range, a branch diff, or a pull request.
@@ -48,11 +48,11 @@ Read all present core planning files and linked plans together before reporting 
    - Every invariant (`A-XX`) and contract (`C-XX`) in `docs/design-docs/design.md` maps to an implementation milestone (`M-0X` / `T-0X`) in the active plan AND to a verification row in `docs/verification.md`.
    - Zero stale or superseded references remain across any artifact (removed/renamed components, contracts, invariants, CLI flags, env vars, or schema fields).
    - `AGENTS.md`, `docs/design-docs/design.md`, and `docs/verification.md` stay **strictly timeless**: zero `Status:` / `Enforcement status:` headers, draft-approval banners, mutable run-status markers, or milestone IDs (`M-XX`) outside code fences; execution status and milestones live solely in `docs/exec-plans/active/plan.md` (and linked `plan-<slug>.md`).
-   - `AGENTS.md` remains a concise (`<= 80 lines`) map for all roles. It summarizes agreed PR creation practice and points to `docs/review-pr-lifecycle.md` only when present. Otherwise preserve existing inline rules.
+   - `AGENTS.md` remains concise (`<= 80 lines`), role-universal, and the single source of truth for the repository's `Review, PR & Merge Policy` rather than duplicating granular `design.md` prose.
 
 2. **Verification & Negative-Case Completeness**
    - Every `A-XX` and `C-XX` row in `docs/verification.md` specifies a concrete **positive case**, a concrete **negative case** (representative violation or invalid input), an exact runnable **command**, and an **observable expected result** (including rule ID, location, and remediation for linter/structural diagnostics).
-   - Gate commands agree wherever referenced in the lifecycle, `docs/verification.md` and active plans.
+   - Gate commands match identically across `AGENTS.md`, `docs/verification.md`, and active plan files.
 
 3. **Executability by `code-feature`**
    - The **executable enforcement harness** (project scaffold, architecture linter, valid/invalid structural fixtures, and CI/repository gate) is ordered **first** (`M-01`, before feature/component milestones).

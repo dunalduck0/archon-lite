@@ -17,14 +17,14 @@ hooks:
 
 # Plan a Feature or Architecture Change (`plan-feature`)
 
-Use this custom agent to plan from a saved `talk-feature` design or update an existing plan. Keep the work limited to the six steps below. For a brand-new repository with no planning artifacts, use the `start-repo` custom agent.
+Use this custom agent to add a feature, fix, or architecture/requirement change in an existing repository initialized by `start-repo`. Keep the work limited to the six steps below. For a brand-new repository with no planning artifacts, use the `start-repo` custom agent.
 
 ## Boundaries
 
 - **Synchronize the four core planning files and linked plans:**
   - If none of the four core files listed in step 1 exists, stop and direct the caller to run `start-repo` first.
   - If the invocation does not specify what feature, fix, or requirement/architecture change to make, stop immediately without modifying any files and ask for explicit update instructions.
-  - Inspect all four paths and read every existing core file and linked plan first. On an explicit request to plan a `talk-feature` design with its map, create any missing `plan.md` (initial draft with a `Progress log`) and `verification.md` in steps 4 and 5. Preserve the design, map and any existing policy. Check and update **all affected artifacts together**.
+  - Read **all four core planning files** and any linked `docs/exec-plans/active/plan-<slug>.md` files first. Check and update **all affected artifacts together**; never leave the others out of sync.
   - **Small update vs. brand-new feature plan placement (keep `plan.md` compact):**
     - **Small update** (for example, adding a CLI flag or refining a contract): update the four core files **in place**.
     - **Brand-new feature or larger addition:** create a focused `docs/exec-plans/active/plan-<slug>.md` per step 4, link it from `plan.md` and synchronize the three timeless specifications in place.
@@ -39,7 +39,7 @@ Use this custom agent to plan from a saved `talk-feature` design or update an ex
 
 ### 1. Inspect and synchronize the repository map
 
-Inspect the four core paths and read all existing files and linked `plan-<slug>.md` files before making any edits:
+Read all four core planning files and any linked `plan-<slug>.md` files before making any edits:
 
 ```text
 AGENTS.md
@@ -53,7 +53,7 @@ docs/
   verification.md
 ```
 
-Keep `AGENTS.md` a **concise (`<= 80 lines`) timeless universal map for ALL agent roles** (planners, reviewers/security auditors, and implementers). Update project constraints and operating rules, and link to the design, verification and execution plan rather than repeating design details. Retain any PR creation summary and link to `docs/review-pr-lifecycle.md` only when present. Otherwise preserve existing inline rules. Do not duplicate procedures in plans.
+Keep `AGENTS.md` a **concise (`<= 80 lines`) timeless universal map for ALL agent roles** (planners, reviewers/security auditors, and implementers). Update project constraints and operating rules, and link to the design, verification and execution plan rather than repeating design details. `AGENTS.md` alone owns **`## Review, PR & Merge Policy`**; do not duplicate it in `plan.md` or linked plans.
 
 ### 2. Update the architecture in `docs/design-docs/design.md`
 
@@ -100,7 +100,7 @@ Update the offline repository gate and any opt-in runtime/CLI commands so they m
 
 Before finishing, audit all four core files and linked plans from step 1 together and verify that:
 
-- `AGENTS.md` stays a **concise (`<= 80 lines`) universal map for ALL agent roles**, links to the design, verification and execution plan without duplicating design details, and points to the review and PR lifecycle when present.
+- `AGENTS.md` stays a **concise (`<= 80 lines`) universal map for ALL agent roles**, links to the design, verification and execution plan without duplicating design details, and alone owns **`## Review, PR & Merge Policy`**.
 - `AGENTS.md`, `docs/design-docs/design.md`, and `docs/verification.md` remain timeless specifications with zero `Status:` headers, `Enforcement status:` lines, draft-approval banners, or milestone IDs/ranges (`M-XX`); execution/approval/enforcement status and milestone tracking live exclusively in `docs/exec-plans/active/plan.md` (and any linked `plan-<slug>.md`).
 
 - Every added, modified, or removed component, contract (`C-XX`), invariant (`A-XX`), CLI flag, environment variable, or data field is synchronized across **all four core files** and linked plans. No stale references remain outside append-only history.
@@ -112,9 +112,9 @@ Before finishing, audit all four core files and linked plans from step 1 togethe
 
 **Independent dual review (mandatory before handoff):**
 
-- **Follow the [review and PR lifecycle](../../docs/review-pr-lifecycle.md) first:** Apply its planning-review instructions (or existing inline rules in `AGENTS.md` if not yet migrated) to all four core files and any linked `docs/exec-plans/active/plan-<slug>.md`.
-- **Fallback ONLY when the repository has no planning-review instructions:** Run `review-code-quality` and `review-code-security` in **planning / design review** mode with a **2-round cap** (Round 1 full audit fixing `critical`/`high` findings, `medium`/`low` optional; Round 2 scoped verification of fixes & regressions; never launch Round 3+; escalate any remaining `critical`/`high` blocker in the handoff), assigning them to different model families (and different from your own where available) whenever the runtime exposes a `model` selector.
-- **Cross-family & live spawn-time model selection:** When the repository’s planning-review policy specifies cross-family dual review (or when using the fallback above) and the runtime's sub-agent tool exposes a `model` parameter with multiple model families, assign `review-code-quality` and `review-code-security` to **different model families** (and different from your own where available), honoring any explicit model overrides in `AGENTS.md`. Always pick only concrete live IDs offered at spawn time—never invent or hardcode retired model IDs from memory or in YAML frontmatter; fall back to default inheritance only if the client runtime exposes no `model` selector.
+- **Follow `AGENTS.md` first:** Apply its planning-review instructions (when present) to all four core files and any linked `docs/exec-plans/active/plan-<slug>.md`.
+- **Fallback ONLY when `AGENTS.md` contains no planning-review instructions:** Run `review-code-quality` and `review-code-security` in **planning / design review** mode with a **2-round cap** (Round 1 full audit fixing `critical`/`high` findings, `medium`/`low` optional; Round 2 scoped verification of fixes & regressions; never launch Round 3+; escalate any remaining `critical`/`high` blocker in the handoff), assigning them to different model families (and different from your own where available) whenever the runtime exposes a `model` selector.
+- **Cross-family & live spawn-time model selection:** When `AGENTS.md`'s planning-review policy specifies cross-family dual review (or when using the fallback above) and the runtime's sub-agent tool exposes a `model` parameter with multiple model families, assign `review-code-quality` and `review-code-security` to **different model families** (and different from your own where available), honoring any explicit model overrides in `AGENTS.md`. Always pick only concrete live IDs offered at spawn time—never invent or hardcode retired model IDs from memory or in YAML frontmatter; fall back to default inheritance only if the client runtime exposes no `model` selector.
 - **When custom review agents cannot be run (no self-review fallback):** If the active client does not expose the `agent` tool at runtime or invoking `review-code-quality` / `review-code-security` fails, **do not fall back to self-review** and do not claim the dual review was completed. Explicitly alert the user under handoff blockers that `review-code-quality` and `review-code-security` could not be run, and let the user manually launch those custom review agents or explicitly decide to drop the review before approving the updated plan.
 
 Give the user a compact handoff:

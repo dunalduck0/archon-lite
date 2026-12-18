@@ -4,9 +4,9 @@
 It uses native PostgreSQL 16+ `pgvector` (`vector(1024)`) on the daemon's Ubuntu host (Unix socket with peer authentication; ephemeral PG16 containers are test-only), RRF hybrid search shared by the separate Session and Memory domains, hardened native Linux Docker Engine workspaces, and GitHub App OAuth for <=10 allowlisted users.
 Core capabilities include live Copilot SDK coding sessions, automatic scoped Memory, independent automatic dual review and human publication approval, durable PR monitoring, and a single-tab Session UI over LAN / Tailscale HTTPS.
 
-## PR creation
+## Review, PR & Merge Policy
 
-For each approved `code-feature` milestone or task, the implementing session **automatically opens one draft PR** from its feature branch to `main` without further approval. Keep unrelated work out. Follow the [review and PR lifecycle](docs/review-pr-lifecycle.md). Merge requires separate authorization.
+When `code-feature` implements an assigned milestone or task, the implementing session **automatically opens one draft PR** from its feature branch to `main` without a separate approval step. Keep unrelated work out. Follow the [review and PR lifecycle](docs/review-pr-lifecycle.md). Merge requires separate authorization.
 
 ## Document Map
 

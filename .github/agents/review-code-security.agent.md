@@ -32,7 +32,7 @@ Focus on **security flaws, trust-boundary violations, secret/credential exposure
 
 ## Select Review Mode
 
-Follow the [review and PR lifecycle](../../docs/review-pr-lifecycle.md) when present, otherwise any inline policy in `AGENTS.md`. Honor the mode explicitly specified by the caller, or infer it from the target scope:
+Honor the mode explicitly specified by the caller, or infer it from the target scope:
 
 1. **Planning / Design Security Review Mode** — when invoked by `start-repo` or `plan-feature`, or when reviewing planning/architecture artifacts (`AGENTS.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/*.md`, `docs/verification.md`).
 2. **Code / Implementation Security Review Mode** — when invoked by `code-feature`, or when reviewing staged changes, a commit range, a branch diff, or a pull request.

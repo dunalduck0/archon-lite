@@ -2,7 +2,7 @@
 
 ## Create the draft before PR review
 
-For [approved `code-feature` work](../AGENTS.md#pr-creation), the implementing session pushes its feature branch and automatically opens a draft PR to `main` (`gh pr create --draft`, no Agent assessment block) or reuses the matching draft. Before Round 1, verify `gh pr view <number> --json state,baseRefName,headRefName,headRefOid,isDraft` shows an open draft from that branch to `main` at the expected SHA. If not, stop; local review cannot replace the draft. Plan reviews do not require a PR.
+After committing the assigned `code-feature` milestone or task, the implementing session pushes its feature branch and [automatically opens a draft PR](../AGENTS.md#review-pr--merge-policy) to `main` (`gh pr create --draft`, no Agent assessment block) or reuses the matching draft. Before Round 1, verify `gh pr view <number> --json state,baseRefName,headRefName,headRefOid,isDraft` shows an open draft from that branch to `main` at the expected SHA. If not, stop; local review cannot replace the draft. Plan reviews do not require a PR.
 
 The session or authorized automation can coordinate reviews, post results and handle delivery. The same gates apply to both. Neither PR creation nor automation grants merge authority.
 

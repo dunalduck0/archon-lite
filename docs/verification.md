@@ -1,6 +1,6 @@
 # Archon-Lite verification specification
 
-[Contracts and flows](design-docs/design.md) · [Ownership, execution and enforcement evidence](exec-plans/active/plan.md) · [Review and PR lifecycle](review-pr-lifecycle.md)
+[Contracts and flows](design-docs/design.md) · [Ownership, execution and enforcement evidence](exec-plans/active/plan.md) · [Repository policy](../AGENTS.md#review-pr--merge-policy)
 
 ## Repository gate
 
