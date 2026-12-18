@@ -531,9 +531,9 @@ function checkPackageJson(
 }
 
 function writableSocketMode(command: string): boolean {
-  const mode = /(?:^chmod\s+|(?:^|\s)(?:-m\s*|--mode[=\s]+))["']?([^\s"']+)/.exec(command)?.[1];
+  const mode = /(?:^chmod\s+(?:-\S*\s+)*|(?:^|\s)(?:-[a-zA-Z]*m\s*|--mode[=\s]+))["']?([^\s"']+)/.exec(command)?.[1];
   if (!mode) return false;
-  if (/^[0-7]{3,4}$/.test(mode)) return (Number.parseInt(mode, 8) & 0o022) !== 0;
+  if (/^0*[0-7]{3,4}$/.test(mode)) return (Number.parseInt(mode, 8) & 0o022) !== 0;
   return mode.split(',').some(clause => {
     const [, who, operations] = /^([ugoa]*)(.*)$/.exec(clause)!;
     return (!who || /[goa]/.test(who)) && /[+=][rwxXstugo]*[wu]/.test(operations!);
@@ -2228,11 +2228,12 @@ function executionGuard(source: ts.SourceFile, violations: ArchViolation[]): (no
     }
   }
   return node => {
+    if (ts.isStringLiteralLike(node) && isProcessModule(node) &&
+        !(ts.isImportDeclaration(node.parent) && node.parent.moduleSpecifier === node)) {
+      return rejectWorkspace(source, node, violations, 'Use direct static child_process imports for checked execution.');
+    }
     if (ts.isCallExpression(node)) {
       const name = callName(node);
-      if ((name === 'require' || node.expression.kind === ts.SyntaxKind.ImportKeyword) && isProcessModule(node.arguments[0])) {
-        return rejectWorkspace(source, node, violations, 'Use direct static child_process imports for checked execution.');
-      }
       const expr = node.expression;
       const member = ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr);
       // RegExp.exec and WorkspaceRuntime.exec are not child processes.
@@ -2313,7 +2314,8 @@ function checkExecution(source: ts.SourceFile, call: ts.CallExpression, violatio
     const argv = dockerArgs(args)?.elements;
     const command = staticToken(argv?.[0]);
     if (!argv || !command || !/^(?:run|create|exec|start|stop|kill|rm|inspect|wait|logs|cp)$/.test(command) ||
-        argv.some(ts.isSpreadElement) || (command === 'exec' && !staticToken(argv[2]))) {
+        argv.some(ts.isSpreadElement) || (command === 'exec' &&
+          (staticToken(argv[1])?.startsWith('-') || !staticToken(argv[2]) || staticToken(argv[2])?.startsWith('-')))) {
       reject('Require a fixed Docker command and directly inspectable argv.');
     }
     return;

@@ -528,7 +528,8 @@ describe('A-05: Private pg in storage-core, no plaintext DB passwords, 127.0.0.1
         'A-05', file, /peer/);
     });
   it.each(['install -d -o archon-lite -m 0750', 'install -d -m 0777', 'install -d -m 1777',
-    'chmod 2770', 'chmod o+w', 'chmod a+rwx'])('rejects writable socket directory: %s', command => {
+    'chmod 2770', 'chmod o+w', 'chmod a+rwx', 'chmod -R 777', 'chmod -v o+w',
+    'install -dm 0777'])('rejects writable socket directory: %s', command => {
     const file = 'deploy/postgres/provision.conf';
     expectViolation(lintRepository(createFixture({ ...peerTemplates, [file]: `${command} /run/archon-pg` })),
       'A-05', file, /socket/);
@@ -960,9 +961,13 @@ describe('A-06: Hardened container static guards (no Docker socket, no host git 
     [broker, `execFile('docker', input.argv)`],
     [broker, `const args = ${run}; args.push(...input); execFile('docker', args)`],
     [broker, `execFile('docker', ['exec', box, command])`],
+    [broker, `execFile('docker', ['exec', '-u', 'root', box, command])`],
     [broker, `import * as proc from 'node:child_process'; proc.exec(command)`],
     [broker, `import { exec as run } from 'child_process'; run(command)`],
     [broker, `require('node:child_process').exec(command)`],
+    [broker, `export { exec as run } from 'node:child_process'`],
+    [broker, `process.getBuiltinModule('child_process').exec(command)`],
+    [broker, `createRequire(import.meta.url)('node:child_process').exec(command)`],
     [broker, `import cp from 'node:child_process'; promisify(cp.exec)`],
     [broker, `import {fork} from 'node:child_process'; fork(script)`],
     ['src/orchestrator/run.ts', `execFile('git', ['status'])`],
