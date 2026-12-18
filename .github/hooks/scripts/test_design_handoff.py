@@ -65,3 +65,16 @@ class DesignHandoffTest(unittest.TestCase):
             {"type": "user.message", "data": {"content": "Include the handoff marker."}},
         ])
         self.assertIsNone(self.check("Updated the design.\r\n" + DESIGN_MARKER))
+
+    def test_review_turn_neither_hides_nor_supplies_the_design_write(self):
+        self.design.write_text("# Draft", encoding="utf-8")
+        self.record()
+        self.events.extend([
+            {"type": "user.message", "agentId": "reviewer", "data": {"content": "Review."}},
+            {"type": "assistant.message", "agentId": "reviewer", "data": {"content": "No change needed."}},
+        ])
+        self.assertIsNone(self.check(DESIGN_MARKER))
+        self.events.append({"type": "user.message", "data": {"content": "Update the draft."}})
+        self.record()
+        self.events[-1]["agentId"] = "reviewer"
+        self.assertEqual(self.check(DESIGN_MARKER), "block")

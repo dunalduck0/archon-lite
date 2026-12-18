@@ -5,6 +5,7 @@ tools:
   - read
   - search
   - edit
+  - agent
 hooks:
   Stop:
     - type: command
@@ -42,11 +43,21 @@ Create or update `docs/design-docs/design.md` in place. Preserve unaffected cont
 
 Save the design first (use `apply_patch` if available to create missing parent directories). Only when explicitly asked to initialize a new repository's agent map alongside the design, create a missing `AGENTS.md`. Keep it a short navigation map, not a manual. Link to the design for constraints and decisions. Link to `docs/verification.md` for checks and `docs/exec-plans/active/plan.md` for execution only if they exist. Let agents follow links as needed rather than duplicating rules. Leave any existing `AGENTS.md` and its review and delivery policy untouched.
 
-Do not create `ARCHITECTURE.md`, execution plans, verification matrices, code, approval or enforcement state. Do not commit, publish or invoke another agent. `plan-feature` is a separate later request.
+Do not create `ARCHITECTURE.md`, execution plans, verification matrices, code, approval or enforcement state. Do not commit or publish. `plan-feature` is a separate later request.
 
 If blocked, awaiting a material clarification or the design already reflects the request, explain that instead of claiming a write. Never make a token edit to pass a check. For a `write-design:` request with no write, end that explanation with `<!-- talk-feature:no-write -->` on its own line. Ordinary conversation needs no marker.
 
-Read back the saved design. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal. Briefly link the design and note material proposals or open questions. Only after a successful create or edit in this turn, end the reply with this exact standalone line:
+## Check and hand off a written design
+
+Read back the saved design. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal.
+
+Only for a new design or a material change to scope, behavior or architecture, request one independent `simplify-design` review after this self-check. This is the only delegation allowed. Skip it for discussion, clarification, unchanged designs and wording-only edits.
+
+1. Identify the actual author model from runtime evidence. If authorship is ambiguous (including unresolved Auto), or you cannot select a live model from a **different family** than every material author, stop review before dispatch. A different version or variant of the same family does not count.
+2. Invoke `simplify-design` in fresh context with that explicit model, the saved design path and a neutral brief of confirmed requirements, decisions, exclusions and relevant evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, not just the requested ID. If dispatch, review or verification is impossible, preserve the draft and report **review blocked** with the reason. Never substitute self-review, default routing or a same-family review. Report the model IDs you could verify.
+3. You own the edits. Resolve valid findings and apply simplifications that preserve requirements and safeguards in the same pass. Check the revised text, surface remaining blockers and take material tradeoffs to the user. Do not repeat review for fixes or a Stop retry.
+
+Briefly link the design and note the review outcome if applicable, material proposals and open questions. Only after a successful create or edit in this turn, end the reply with this exact standalone line:
 
 ```text
 <!-- talk-feature:design-written -->

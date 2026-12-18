@@ -13,13 +13,13 @@ Core capabilities include live Copilot SDK coding sessions, automatic scoped Mem
 
 ## Custom Agents & Role Guide
 
-- **Design and planning:** [`talk-feature`](.github/agents/talk-feature.agent.md) discusses without edits. Use `write-design: Design this repo from our discussion` for a hook-checked design from visible context or a supplied summary. Separately, [`plan-feature`](.github/agents/plan-feature.agent.md) synchronizes the four core planning documents and linked plans without implementing code.
+- **Design and planning:** [`talk-feature`](.github/agents/talk-feature.agent.md) discusses without edits. Use `write-design: Design this repo from our discussion` for a hook-checked design from visible context or a supplied summary. [`simplify-design`](.github/agents/simplify-design.agent.md) independently recommends reductions without edits. Separately, [`plan-feature`](.github/agents/plan-feature.agent.md) synchronizes the four core planning documents and linked plans without implementing code.
 - **Review:** [`review-code-quality`](.github/agents/review-code-quality.agent.md) and [`review-code-security`](.github/agents/review-code-security.agent.md) audit plans and diffs against `A-01`..`A-12`, `C-01`..`C-11` and `docs/verification.md`. Strictly read-only; never spawn Docker containers or persistent daemons.
 - **Implementation:** [`code-feature`](.github/agents/code-feature.agent.md) builds the executable enforcement harness first. Prefer one Windows session per milestone or task for authoring, review and fixes. The application and full gates remain Linux-only; Windows is not a blocker for development.
 
 ## Review, PR & Merge Policy
 
-`AGENTS.md` is the single source of truth for this repository's review, PR, and merge workflow.
+`AGENTS.md` is the single source of truth for this repository's review, PR, and merge workflow. After saving and checking a new or materially revised design, `talk-feature` runs one read-only `simplify-design` pass in fresh context on a different model family. If that cannot be verified, keep the draft and report review blocked. This never replaces planning or implementation reviews.
 
 ### Planning workflow (`plan-feature`)
 

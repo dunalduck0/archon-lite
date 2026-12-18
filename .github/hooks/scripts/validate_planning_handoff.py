@@ -107,13 +107,16 @@ def _stop_decision(ev: dict[str, Any]) -> str | None:
     return out["decision"] if isinstance(out, dict) and isinstance(out.get("decision"), str) else ""
 
 
-def _load_turn_events(path_val: Any) -> list[dict[str, Any]]:
+def _load_turn_events(path_val: Any, *, parent_only: bool = False) -> list[dict[str, Any]]:
     if not isinstance(path_val, str) or not (p := Path(_clean(path_val))).is_file():
         return []
     events: list[dict[str, Any]] = []
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             if isinstance(obj := json.loads(line), dict):
+                # A delegated review has its own user.message in the same transcript.
+                if parent_only and obj.get("agentId"):
+                    continue
                 events.append(obj)
         except json.JSONDecodeError:
             pass
@@ -443,7 +446,10 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         ),
         None,
     )
-    turn = _load_turn_events(payload.get("transcriptPath") or payload.get("transcript_path"))
+    turn = _load_turn_events(
+        payload.get("transcriptPath") or payload.get("transcript_path"),
+        parent_only=target == "talk-feature",
+    )
     blocks = 0
     for ev in reversed(turn):
         if (d := _stop_decision(ev)) is not None:
