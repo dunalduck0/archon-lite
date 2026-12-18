@@ -54,12 +54,14 @@ const credentialFields = new Set([
   'authorization', 'proxyauthorization', 'password', 'pgpassword', 'dbpassword', 'secret', 'clientsecret',
   'apikey', 'xapikey', 'privatekey', 'token', 'accesstoken', 'refreshtoken', 'authtoken', 'capabilitytoken',
   'idtoken', 'csrftoken', 'githubtoken', 'cookie', 'setcookie', 'sessioncookie', 'credential', 'credentials',
+  'authorizationheader', 'privatekeypem', 'accesstokenvalue',
 ]);
 
 function credentialField(name: string): boolean {
-  const words = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/);
-  return credentialFields.has(words.join('')) || credentialFields.has(words.at(-1) ?? '') ||
-    credentialFields.has(words.slice(-2).join(''));
+  const words = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  // Allow a namespace prefix, but never match a credential inside a counter or flag.
+  return credentialFields.has(words.join('')) ||
+    [1, 2, 3].some(size => credentialFields.has(words.slice(-size).join('')));
 }
 
 export function redactedJson(input: unknown): string {
@@ -324,6 +326,8 @@ export function sessionStore(lease: Lease): SessionStorePort {
       if (until !== undefined) date(until);
       if (since && until && Date.parse(since) > Date.parse(until)) invalid();
       type Summary = { session_id: string; github_repo_id: string; title: string; status: string; updated_at: Date };
+      // Discovery has no turn content. Keep the provenance and recovery fences,
+      // but require clean finalization only for projections that include output.
       const result = await client.query<Summary>(`SELECT s.session_id,s.github_repo_id,s.updated_at,
         CASE WHEN octet_length(title)<=2048 THEN title ELSE '[oversized]' END AS title,
         CASE WHEN octet_length(status)<=128 THEN status ELSE '[oversized]' END AS status

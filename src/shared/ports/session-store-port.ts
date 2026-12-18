@@ -141,11 +141,13 @@ export interface SessionStorePort {
     readonly offset?: number;
     readonly githubRepoId?: GithubRepoId;
   }): Promise<readonly SessionRecord[]>;
-  /** Agent projections: snapshot-local source scope and clean turns only.
+  /** Metadata only, even for new sessions or active/tainted turns. Never include turn output.
+   * Both projections require live repo scope, known provenance and normal mode.
    * Empty scope yields no rows. Bound values before materializing, max 100 rows / 64 KiB. */
   listAgentSessions(input: AgentReadScope & RetrievalFilters & {
     readonly cursor?: string;
   }): Promise<{ readonly sessions: readonly AgentSessionSummary[]; readonly nextCursor?: string }>;
+  /** Output requires durable clean finalization in the event query snapshot. */
   getAgentSessionEvents(input: AgentReadScope & {
     readonly sessionId: SessionId;
     readonly afterSeq: number;

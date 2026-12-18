@@ -230,7 +230,16 @@ it('C-02/C-06: serialized human replay, scoped projections and atomic durable pu
     const { run, start } = setup(db);
     start();
     run(`
-      const {sessionId}=await s.createSession(create);
+      const {sessionId}=await s.createSession({...create,title:'task ghp_'+'z'.repeat(32)});
+      const discover=async()=>{
+        const page=await s.listAgentSessions({...scope,allowedRepoIds:[7,8]});
+        assert.equal(page.sessions.length,1);
+        const [summary]=page.sessions;
+        assert.deepEqual(summary,{sessionId,githubRepoId:7,redactedTitle:'task [REDACTED]',status:'active',
+          updatedAt:new Date(summary.updatedAt).toISOString()});
+        assert.deepEqual((await s.listAgentSessions({...scope,allowedRepoIds:[8]})).sessions,[]);
+      };
+      await discover();
       const lease=await s.acquireGenerationLease(sessionId,1);
       const append=(lease,text,extra={})=>s.appendSessionEvent({sessionId,lease,actorUserId:1,
         eventType:'assistant',text,indexForSearch:true,sourceRepoIds:[7,8],...extra});
@@ -248,19 +257,27 @@ it('C-02/C-06: serialized human replay, scoped projections and atomic durable pu
       assert.ok(!JSON.stringify(rows).includes('hidden')&&!JSON.stringify(rows).includes(secret));
       assert.ok(!(await query('SELECT metadata,redacted_text FROM public.session_events'))
         .some(r=>JSON.stringify(r).includes('hidden')||JSON.stringify(r).includes(secret)));
+      await discover();
+      assert.deepEqual((await s.listAgentSessions(scope)).sessions,[]);
       assert.deepEqual(await read(),[]);
       assert.deepEqual(await log(),[]);
       assert.deepEqual(await query('SELECT content FROM public.searchable_messages'),[]);
       await Promise.all([read().then(r=>assert.deepEqual(r,[])),s.taintTurn(lease)]);
+      await discover();
+      assert.deepEqual((await s.listAgentSessions(scope)).sessions,[]);
       assert.deepEqual(await read(),[]);
       assert.deepEqual(await log(),[]);
+      assert.deepEqual(await query('SELECT content FROM public.searchable_messages'),[]);
       await assert.rejects(s.finalizeCleanTurn(lease));
       const clean=await s.acquireGenerationLease(sessionId,1);
       await assert.rejects(append(lease,'late'));
       await append(clean,'ok',{sourceRepoIds:[7]}); await append(clean,'x'.repeat(9216));
+      await discover();
       assert.deepEqual(await read(),[]);
+      assert.deepEqual(await query('SELECT content FROM public.searchable_messages'),[]);
       const [during]=await Promise.all([read(),s.finalizeCleanTurn(clean)]);
       assert.ok(during.length===0||during.length===2);
+      await discover();
       assert.deepEqual((await read()).map(x=>x.seq),[7,8]);
       assert.deepEqual((await read())[0].sourceRepoIds,[7,8]);
       assert.deepEqual(await log([7]),[]);
@@ -283,6 +300,7 @@ it('C-02/C-06: serialized human replay, scoped projections and atomic durable pu
       }
       const unfinished=await s.acquireGenerationLease(sessionId,1);
       await append(unfinished,'not final');
+      await discover();
       assert.equal((await read()).length,2);
       assert.equal((await human()).length,11);
       console.log(sessionId);
@@ -343,9 +361,12 @@ it('C-02: mask descriptive data at storage boundaries without rewriting broker t
     start();
     run(`
       const canary='ghp_'+'z'.repeat(32);
-      const harmless={tokenCount:11,passwordRequired:true,credentialType:'oauth',secretary:'owner'};
+      const harmless={tokenCount:11,passwordRequired:true,credentialType:'oauth',secretary:'owner',
+        accessTokenValueCount:2,authorizationHeaderRequired:false,privateKeyPemFormat:'test'};
       const nested=[{accessToken:'opaque','X-API-Key':'opaque',db_password:{value:'opaque'},
-        refresh_token:['opaque'],Authorization:'opaque',sessionCookie:'opaque'},canary];
+        refresh_token:['opaque'],Authorization:'opaque',sessionCookie:'opaque',
+        authorizationHeader:'opaque',privateKeyPem:'opaque',accessTokenValue:'opaque',
+        http_authorization_header:'opaque','provider-private-key-pem':'opaque',oauthAccessTokenValue:'opaque'},canary];
       const metadata={...harmless,nested};
       const expected={...harmless,nested:[Object.fromEntries(Object.keys(nested[0]).map(k=>[k,'[REDACTED]'])),'[REDACTED]']};
       const {sessionId}=await s.createSession({...create,title:'task '+canary});
@@ -549,6 +570,8 @@ it('C-02 recovery_mode: recover from human history and GitHub evidence, never re
       const [{sessionId}]=await s.listSessions();
       const [call]=await s.readSessionEvents(sessionId,0,10,{mode:'all_human_shared'});
       assert.equal(call.metadata.toolCallId,'uncertain');
+      await assert.rejects(s.listAgentSessions(scope),{name:'RecoveryModeBlockedError'});
+      await assert.rejects(s.getAgentSessionEvents({...scope,sessionId,afterSeq:0}),{name:'RecoveryModeBlockedError'});
       await assert.rejects(s.acquireGenerationLease(sessionId,1));
       await assert.rejects(c.listDuePrWatches(new Date().toISOString(),1));
       await assert.rejects(exit(s),{name:'RecoveryModeBlockedError'});
