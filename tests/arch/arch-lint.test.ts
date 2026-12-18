@@ -194,7 +194,7 @@ describe('A-01: 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix
     for (const file of ['session/client', 'orchestrator/store', 'app/old']) {
       expectViolation(violations, 'A-01', file, /34-edge|session/i);
     }
-    expectViolation(violations, 'A-07', 'session/client', /sdk-client/);
+    expectViolation(violations, 'A-01', 'session/client', /sdk-client/);
   });
 
   it('rejects skip-layer import http-web-api -> auth-principal and http-web-api -> storage-core', () => {
@@ -280,7 +280,7 @@ export const run = docker;
     expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /src\/sandbox\/index\.ts|barrel/i);
   });
 
-  it('rejects inline TypeScript import() type nodes bypassing A-01 barrel, A-02, A-05 pg, and A-07 SDK isolation', () => {
+  it('rejects inline TypeScript import() type nodes bypassing A-01 barrel and SDK isolation, A-02 and A-05 pg', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/sandbox/internal/docker.ts': 'export interface Internal { ok: true }\n',
@@ -290,7 +290,7 @@ export const run = docker;
 
     const violations = lintRepository(dir);
     expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /src\/sandbox\/index\.ts|barrel/i);
-    expectViolation(violations, 'A-07', 'src/orchestrator/index.ts', /src\/orchestrator\/sdk-client\.ts/);
+    expectViolation(violations.filter(v => v.line === 2), 'A-01', 'src/orchestrator/index.ts', /src\/orchestrator\/sdk-client\.ts/);
     expectViolation(violations, 'A-05', 'src/search/index.ts', /storage-core/i);
     expectViolation(violations, 'A-02', 'src/search/index.ts', /Azure|cloud/i);
   });
@@ -357,11 +357,23 @@ describe('A-02: Zero cloud/K8s SDKs, native DB addons, K8s manifests, or .sh scr
     expect(lintRepository(dir)).toEqual([]);
   });
 
+  it.each([
+    VALID_PACKAGE_JSON.replace('1.0.34', '^1.0.34'),
+    VALID_PACKAGE_JSON.replace('1.0.34', '1.0.35'),
+    VALID_PACKAGE_JSON.replace('dependencies', 'devDependencies'),
+    JSON.stringify({ dependencies: { pg: '8.23.1' } }),
+    JSON.stringify({ dependencies: { '@github/copilot-sdk': '1.0.34' }, optionalDependencies: { '@github/copilot-sdk': '*' } }),
+  ])('rejects a missing, floating or overridden runtime SDK pin: %s', manifest => {
+    const violations = lintRepository(createFixture({ 'package.json': manifest }));
+    expectViolation(violations, 'A-02', 'package.json', /@github\/copilot-sdk.*1\.0\.34/);
+  });
+
   it('rejects forbidden Azure, Kubernetes, and native DB packages in package.json', () => {
     const dir = createFixture({
       'package.json': JSON.stringify({
         name: 'bad',
         dependencies: {
+          '@github/copilot-sdk': '1.0.34',
           '@azure/keyvault-secrets': '4.0.0',
           '@azure/openai': '2.0.0',
           '@kubernetes/client-node': '1.0.0',
@@ -904,7 +916,7 @@ export const g = ['run', '--privileged=true', 'img'];
   });
 });
 
-describe('A-07: Single-file src/ @github/copilot-sdk isolation, mode: empty, tools.availableTools & systemMessage mode: replace', () => {
+describe('A-01 SDK isolation and A-07 mode: empty, tools.availableTools & systemMessage mode: replace', () => {
   it('accepts compliant branch (a): sdk-client.ts with create + resume both passing systemMessage mode: replace', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
@@ -962,11 +974,14 @@ export const probe = CopilotClient;
       'package.json': VALID_PACKAGE_JSON,
       'src/orchestrator/index.ts': `import { CopilotClient } from '@github/copilot-sdk';\nexport const c = CopilotClient;\n`,
       'src/app/index.ts': `import { CopilotClient } from '@github/copilot-sdk';\nexport const a = CopilotClient;\n`,
+      'src/auth/index.ts': `export type { ToolInvocation } from '@github/copilot-sdk';`,
+      'src/search/index.ts': `export * from '@github/copilot-sdk/extension';`,
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-07', 'src/orchestrator/index.ts', /src\/orchestrator\/sdk-client\.ts/);
-    expectViolation(violations, 'A-07', 'src/app/index.ts', /src\/orchestrator\/sdk-client\.ts/);
+    for (const owner of ['orchestrator', 'app', 'auth', 'search']) {
+      expectViolation(violations, 'A-01', `src/${owner}/index.ts`, /src\/orchestrator\/sdk-client\.ts/);
+    }
   });
 
   it('rejects CopilotClient missing mode: empty or session missing tools.availableTools', () => {
