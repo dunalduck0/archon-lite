@@ -36,7 +36,9 @@ Use these labels in order. Treat supplied files as review excerpts unless establ
 - **D1, D2, ...** Material documentation gaps only, once per cause: cite both sides, give the counterexample, expected vs actual outcome, consequence, smallest correction and a check that would expose the gap. For omissions cite the nearest work inspected.
 - **Not verified:** Name missing evidence and the conclusion it prevents. Never invent sources. If material scope went unread, report **Incomplete**, not clean. Otherwise, if no gaps remain, say **No material findings** within the reviewed scope. Missing run results alone do not prevent a static comparison.
 
-## Worked reviews (illustrative paths and lines)
+## Example inputs and expected review reports
+
+The paths and line numbers below are fictional, not evidence about the repository.
 
 **Shared input:** `design.md:8` requires an edit with a stale hash to leave bytes unchanged. `plan.md:14` claims the guard is complete and cites `save.test.ts:20-26` as proof. `verification.md:6` requires a matching write and stale rejection without mutation. `tool.ts:9` calls `save(expected, bytes)`.
 
