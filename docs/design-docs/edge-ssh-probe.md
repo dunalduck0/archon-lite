@@ -13,12 +13,23 @@ The available browser tools could neither create nor verify a fresh temporary pr
 ## Run 2: paired check and repeat procedure
 
 1. Register the temporary, session-only `edge-ssh-probe` custom subagent and confirm it appears in Copilot Desktop's native roster. Invoke it once for the remaining checks.
-2. Discover Edge with `list_browser`. In the same invocation, run the local Node/Playwright harness. Use strict host verification and noninteractive, read-only SSH. Require `SSH_OK Ubuntu`, a fresh nonsecret nonce and exit code `0`. All three were observed.
+2. Run the local Node/Playwright harness. The probe also called `list_browser` for discovery, but that is not a prerequisite for Playwright control. Use strict host verification and noninteractive, read-only SSH. Require `SSH_OK Ubuntu`, a fresh nonsecret nonce and exit code `0`. All three were observed.
 3. Serve a test page on Windows loopback. Launch headless Microsoft Edge with a new, empty disposable user-data directory. Never use the everyday profile; stop if the disposable profile cannot be verified. Edge 159 displayed `Ready` with the SSH nonce.
 4. Use Playwright, not Browser MCP, to click `Confirm`. Require visible `Confirmed` with the identical nonce. This passed and Node exited `0`.
 5. Close Edge, stop the local server and remove the temporary profile, test script and session-only extension. All were cleaned up.
 
 SSH used existing trust and authentication. No secrets or credentials were collected or recorded, no personal tabs were accessed and nothing was installed. Neither run exercised Archon-Lite, its browser fixture or PostgreSQL. The scripted click does not demonstrate adaptive exploration.
+
+## Follow-up: rendered content comparison
+
+With Edge 159.0.4402.55, separate disposable profiles rendered the same synthetic page and nonce at 960 × 600 pixels (device pixel ratio 1). Comparing page content at matching states gave:
+
+| State | Differing pixels | PNG comparison |
+|---|---:|---|
+| Ready | 0 of 576,000 | Byte-identical |
+| Confirmed | 0 of 576,000 | Byte-identical |
+
+Each result compares two captures of the same state, not `Ready` against `Confirmed`. It covers only this page content under these conditions, not browser chrome, other pages or general rendering equivalence.
 
 ## Proposed end-to-end acceptance criteria (not tested)
 
