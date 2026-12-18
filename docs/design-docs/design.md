@@ -93,6 +93,8 @@ Each component exists because it alone holds knowledge that callers should not n
 
 **Testing without new layers.** Session lifecycle is testable apart from the SDK because the orchestrator injects its own `sdk-client.ts` seam, so tests use a fake live instance without adding a component. Whether to reuse or rebuild is a decision over flow 2's compatibility and rebuild conditions, so it can be tested as data. One active turn, late-callback rejection and Stop-versus-dispatch ordering are tested with the fake client and real storage transactions. Memory rules are testable apart from ranking: with embeddings disabled and fixed records, tests cover target resolution, supersede, tombstone, lineage and extraction admission. Conditional writes are tested against storage directly, and ranking quality is tested separately.
 
+**Development verification (proposal).** From the first runnable Session shell, let a coding agent exercise the real UI in each worktree through the same [app integration fixture](../verification.md#worktree-browser-checks) as CI. Use ephemeral PostgreSQL, disposable repositories and synthetic providers behind normal authentication and dispatch boundaries. This adds no browser tool, authentication shortcut or permission to the offline product runner.
+
 ## End-to-end flows
 
 ### 1. Sign in, ask and see the result

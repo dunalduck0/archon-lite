@@ -4,9 +4,7 @@ Archon-Lite is a local-first coding agent with one shared Session interface on U
 
 ## Review, PR & Merge Policy
 
-For a plan or an assigned `code-feature` milestone or task, the working session **automatically opens one draft PR** from its feature branch to `main` under existing push and PR permissions. No additional per-item approval is needed. Keep unrelated work out. Merge requires separate authorization.
-
-This section incorporates the [review and PR lifecycle](docs/review-pr-lifecycle.md) as mandatory policy for both plans and implementations. Follow it instead of local fallback rules: run quality and security in parallel on different model families, post both rounds on the draft, then verify Ready before native review.
+Plans and assigned implementation work use one draft PR to `main` under existing permissions. The [review and PR lifecycle](docs/review-pr-lifecycle.md) governs creation, review, readiness and separate merge authorization.
 
 ## Document Map
 
@@ -17,5 +15,6 @@ This section incorporates the [review and PR lifecycle](docs/review-pr-lifecycle
 ## Agents
 
 - [talk-feature](.github/agents/talk-feature.agent.md) records design decisions; [simplify-design](.github/agents/simplify-design.agent.md) advises.
-- [plan-feature](.github/agents/plan-feature.agent.md) plans from the saved design.
-- [code-feature](.github/agents/code-feature.agent.md) implements assigned work. [Quality](.github/agents/review-code-quality.agent.md) and [security](.github/agents/review-code-security.agent.md) reviewers are read-only.
+- [plan-feature](.github/agents/plan-feature.agent.md) updates the plan and verification cases; [simplify-plan](.github/agents/simplify-plan.agent.md) checks delivery cost and sequencing.
+- [code-feature](.github/agents/code-feature.agent.md) implements approved assignments; [simplify-code](.github/agents/simplify-code.agent.md) checks the change for unnecessary complexity.
+- [Quality](.github/agents/review-code-quality.agent.md) and [security](.github/agents/review-code-security.agent.md) reviewers are read-only.
