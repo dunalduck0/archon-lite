@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copilot Stop / SubagentStop hook validator for start-repo and plan-feature custom agents."""
+"""Copilot Stop / SubagentStop hook validator for design and planning handoffs."""
 
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-TARGET_AGENTS = frozenset({"start-repo", "plan-feature"})
+TARGET_AGENTS = frozenset({"talk-feature", "start-repo", "plan-feature"})
+DESIGN_MARKER = "<!-- talk-feature:design-written -->"
 ARTIFACT_KEY_MAP = {
     "agents": "AGENTS.md",
     "design": "docs/design-docs/design.md",
@@ -380,18 +381,6 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     if target is None:
         return {}
 
-    turn, blocks = (
-        _load_turn_events(payload.get("transcriptPath") or payload.get("transcript_path")),
-        0,
-    )
-    for ev in reversed(turn):
-        if (d := _stop_decision(ev)) is not None:
-            if d != "block":
-                break
-            blocks += 1
-    if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
-        return {}
-
     direct = next(
         (
             payload[k].strip()
@@ -400,6 +389,18 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         ),
         None,
     )
+    turn = []
+    if target != "talk-feature" or direct is None:
+        turn = _load_turn_events(payload.get("transcriptPath") or payload.get("transcript_path"))
+    blocks = 0
+    for ev in reversed(turn):
+        if (d := _stop_decision(ev)) is not None:
+            if d != "block":
+                break
+            blocks += 1
+    if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
+        return {}
+
     if (
         final_msg := direct
         if direct is not None
@@ -408,7 +409,22 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         return {}
 
     raw_cwd = str(payload.get("cwd") or os.getcwd())
-    root, low = Path(_clean(raw_cwd)).resolve(), final_msg.lower()
+    root = Path(_clean(raw_cwd)).resolve()
+    if target == "talk-feature":
+        if final_msg.splitlines()[-1:] != [DESIGN_MARKER]:
+            return {}
+        design = root / ARTIFACT_KEY_MAP["design"]
+        try:
+            if design.is_file() and design.read_text(encoding="utf-8-sig").strip():
+                return {}
+        except (OSError, UnicodeError) as exc:
+            return {"decision": "block", "reason": f"Cannot read written design: {exc}"}
+        return {
+            "decision": "block",
+            "reason": f"Missing or empty {design}. Save the design or report the blocker without the handoff marker.",
+        }
+
+    low = final_msg.lower()
     modified = any(
         isinstance(d := ev.get("data"), dict)
         and (
