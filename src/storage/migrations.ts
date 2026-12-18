@@ -115,14 +115,7 @@ export async function migrate(client: PoolClient, mode: 'bootstrap' | 'migrate' 
   if (!third) {
     if (mode === 'daemon') throw new ConfigError('Offline PostgreSQL migration required.');
     if (mode === 'bootstrap') await client.query('SET LOCAL ROLE archon_owner');
-    try {
-      await client.query(evidence);
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'P0A01') {
-        throw new ConfigError('Stop the daemon, reconcile legacy operations against GitHub and archive all rows before retrying the offline migration with empty tables.');
-      }
-      throw error;
-    }
+    await client.query(evidence);
     await client.query(`INSERT INTO public.schema_migrations(name,checksum,catalog_hash)
       VALUES ('session_evidence',$1,$2)`, [digest(evidence), await catalogHash(client)]);
   }

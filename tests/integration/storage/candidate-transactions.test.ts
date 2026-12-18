@@ -79,37 +79,38 @@ it('C-02: migrator upgrades the exact T-01 catalog without changing its checksum
   });
 });
 
-it('C-02: retire empty legacy tables only; preserve either nonempty table for operator reconciliation', async () => {
+it('C-02: offline upgrade drops both populated legacy tables and preserves Session history', async () => {
   await withStorage(({ admin, run }) => {
     const absent = `SELECT to_regclass('public.broker_operations') IS NULL
       AND to_regclass('public.publish_operations') IS NULL`;
     expect(admin(absent)).toBe('t');
     restorePriorCatalog(admin);
     admin(seed);
+    admin(`INSERT INTO public.broker_operations
+        (op_id,session_id,generation,actor_user_id,op_type,state,idempotency_key,payload)
+        VALUES ('legacy','${session}',3,1,'push','uncertain','legacy','{}');
+      INSERT INTO public.publish_operations
+        (op_id,session_id,generation,actor_user_id,status,target_branch,base_sha)
+        VALUES ('legacy','${session}',3,1,'approved','branch','old');
+      INSERT INTO public.session_events(session_id,seq,generation,event_type,actor_user_id,redacted_text,source_repo_ids)
+        VALUES ('${session}',1,3,'user',1,'keep this history','{7}');
+      UPDATE public.sessions SET next_seq=2 WHERE session_id='${session}'`);
+    const history = `SELECT row_to_json(s),row_to_json(e) FROM public.sessions s
+      JOIN public.session_events e USING(session_id) WHERE s.session_id='${session}'`;
+    const original = admin(history);
+    expect(original).toContain('keep this history');
     const checksums = 'SELECT name,checksum,catalog_hash FROM public.schema_migrations ORDER BY name';
     const before = admin(checksums);
     const migrate = () => run('migrate', 'await storage.runMigrations(config)');
     const validate = () => run('daemon', 'await storage.validateMigrations(config)');
     expect(validate).toThrow(/Offline PostgreSQL migration required/);
-    for (const table of ['broker_operations', 'publish_operations']) {
-      const fields = table === 'broker_operations'
-        ? `op_type,state,idempotency_key,payload) VALUES ('legacy','${session}',3,1,'push','uncertain','legacy','{}')`
-        : `status,target_branch,base_sha) VALUES ('legacy','${session}',3,1,'approved','branch','old')`;
-      admin(`INSERT INTO public.${table}(op_id,session_id,generation,actor_user_id,${fields}`);
-      const snapshot = `SELECT row_to_json(t) FROM public.${table} t`;
-      const row = admin(snapshot);
-      expect(migrate).toThrow(/reconcile.*GitHub.*archive/i);
-      expect(admin(snapshot)).toBe(row);
-      expect(admin(checksums)).toBe(before);
-      // Only the test owner removes the synthetic record to exercise the empty upgrade.
-      admin(`DELETE FROM public.${table} WHERE op_id='legacy'`);
-    }
+    expect(admin('SELECT count(*) FROM public.broker_operations CROSS JOIN public.publish_operations')).toBe('1');
     migrate();
     migrate();
     validate();
     expect(admin(absent)).toBe('t');
     expect(admin(checksums)).toContain(before);
-    expect(admin('SELECT session_id FROM public.sessions')).toBe(session);
+    expect(admin(history)).toBe(original);
     admin("UPDATE public.schema_migrations SET checksum='invalid' WHERE name='session_evidence'");
     expect(validate).toThrow(/checksum/);
     expect(migrate).toThrow(/checksum/);

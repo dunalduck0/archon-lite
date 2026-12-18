@@ -1,12 +1,4 @@
--- Offline only. Exclude concurrent writers between the emptiness check and DROP.
-LOCK TABLE public.publish_operations, public.broker_operations IN ACCESS EXCLUSIVE MODE;
-DO $$
-BEGIN
-  IF EXISTS (SELECT FROM public.publish_operations) OR EXISTS (SELECT FROM public.broker_operations) THEN
-    RAISE EXCEPTION 'Legacy operations present: reconcile against GitHub and archive before retrying'
-      USING ERRCODE = 'P0A01';
-  END IF;
-END $$;
+-- Offline retirement intentionally discards all legacy operation rows.
 DROP TABLE public.publish_operations, public.broker_operations;
 
 -- Only storage-issued evidence has the top-level marker. Arbitrary caller
