@@ -14,9 +14,11 @@ Review all available design artifacts in scope for consistency with one another:
 
 Review the current documents by default. Separate commitments from proposals, deferrals, completed baselines and superseded history. Review design-only work without demanding later artifacts. Only if asked to compare revisions, check whether affected references agree with the revised decision, not whether the decision changed.
 
-For each in-scope capability, including promises outside numbered rules, check internally:
+Trace each behavior the documents commit to for the feature or release under review, whether stated in a numbered rule, prose or a diagram. For example, "only owners can publish" requires denying editors, and "the explorer adapts to the page" requires more than replaying a script. "We may add retries later" is not a current commitment.
 
-- **Meaning:** Do the same actors have the same permissions, prerequisites and observable outcomes under the same conditions? Follow dependencies to what earlier work actually supplies. Ignore equivalent wording.
+For each behavior, check internally:
+
+- **Meaning:** Do the documents agree on who can do what (a user in a given role, an agent or a service), under which conditions and with what observable result? Follow dependencies to what earlier work actually supplies. Ignore equivalent wording.
 - **Ownership:** Where planning covers this capability, find work that actually delivers it or evidence it already exists. Check shared and linked work before concluding it is unowned. An ID, test or runbook alone does not implement behavior.
 - **Proof:** Could the acceptance cases pass if the promise were false? Check success and relevant failure paths. Compare claims with what the cited evidence actually observed, including target, revision and attribution. A planned check is not a result. Unavailable evidence limits the review; it does not prove a defect.
 
