@@ -12,14 +12,17 @@ This section incorporates the [review and PR lifecycle](docs/review-pr-lifecycle
 
 ## Document Map
 
-- `AGENTS.md` — Repository map, agent roles, PR creation and project constraints.
+- `AGENTS.md` — Which agent to use, how to open a PR and which rules apply across the repository.
 - [Architecture and design](docs/design-docs/design.md) — Runtime topology, trust boundaries, directory tree, dependency graph, data flows, invariants (`A-01`..`A-12`) and contracts (`C-01`..`C-11`).
 - [Verification](docs/verification.md) — Positive/negative cases, gate commands and expected diagnostics for every `A-XX` and `C-XX`.
 - [Execution plan](docs/exec-plans/active/plan.md) and linked `plan-<slug>.md` files — **Single source of truth** for execution status, approval state, milestone ordering, enforcement state, and the `Progress log`. Keep the other three specs timeless.
 
 ## Custom Agents & Role Guide
 
-- **Design and planning:** [`talk-feature`](.github/agents/talk-feature.agent.md) discusses without edits. Use `write-design: Design this repo from our discussion` to write the design and initialize the map. It preserves existing policy and creates a missing lifecycle only from user instructions. [`simplify-design`](.github/agents/simplify-design.agent.md) independently recommends reductions without edits. Separately, [`plan-feature`](.github/agents/plan-feature.agent.md) synchronizes the four core planning documents and linked plans without implementing code.
+- **Design:** [`talk-feature`](.github/agents/talk-feature.agent.md) discusses ideas without editing files. Ask it to "Design this repo from our discussion" to write the design and create `AGENTS.md` if missing. The `write-design:` prefix is optional.
+- **Review rules:** `talk-feature` keeps existing rules. If `docs/review-pr-lifecycle.md` is missing, it asks how reviews and PRs should work unless you already told it. It creates and links that file only if you provide instructions. Otherwise it writes just the design and `AGENTS.md`.
+- **Design review:** [`simplify-design`](.github/agents/simplify-design.agent.md) recommends ways to simplify a design without editing it.
+- **Planning:** [`plan-feature`](.github/agents/plan-feature.agent.md) synchronizes the four core planning documents and linked plans without implementing code.
 - **Review:** [`review-code-quality`](.github/agents/review-code-quality.agent.md) and [`review-code-security`](.github/agents/review-code-security.agent.md) audit plans and diffs against `A-01`..`A-12`, `C-01`..`C-11` and `docs/verification.md`. Strictly read-only; never spawn Docker containers or persistent daemons.
 - **Implementation:** [`code-feature`](.github/agents/code-feature.agent.md) builds the executable enforcement harness first. Prefer one Windows session per milestone or task for authoring, review and fixes. The application and full gates remain Linux-only; Windows is not a blocker for development.
 
