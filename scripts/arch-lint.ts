@@ -530,6 +530,16 @@ function checkPackageJson(
   }
 }
 
+function writableSocketMode(command: string): boolean {
+  const mode = /(?:^chmod\s+|(?:^|\s)(?:-m\s*|--mode[=\s]+))["']?([^\s"']+)/.exec(command)?.[1];
+  if (!mode) return false;
+  if (/^[0-7]{3,4}$/.test(mode)) return (Number.parseInt(mode, 8) & 0o022) !== 0;
+  return mode.split(',').some(clause => {
+    const [, who, operations] = /^([ugoa]*)(.*)$/.exec(clause)!;
+    return (!who || /[goa]/.test(who)) && /[+=][rwxXstugo]*[wu]/.test(operations!);
+  });
+}
+
 function rejectDatabase(violations: ArchViolation[], file: string, line: number): void {
   violations.push({
     ruleId: 'A-05', file, line,
@@ -593,7 +603,7 @@ function checkPeerPolicy(
       }
     }
     if (file.startsWith('deploy/postgres/') && /^(?:install|chmod|chown)\s/.test(value) &&
-        /(?:archon-lite\b|\b0?[0-7][2367][0-7]\b|\b0?[0-7]{2}[2367]\b)/.test(value)) {
+        (/\barchon-lite\b/.test(value) || writableSocketMode(value))) {
       rejectDatabase(violations, file, line);
     }
     const setting = postgresSetting(value);
@@ -2197,8 +2207,80 @@ function rejectWorkspace(source: ts.SourceFile, node: ts.Node, violations: ArchV
 
 const prepareArgs = ['ci', '--ignore-scripts', '--no-audit', '--no-fund'];
 
-function checkExecution(source: ts.SourceFile, call: ts.CallExpression, violations: ArchViolation[]): void {
-  const name = callName(call);
+const processMethod = /^(?:(?:exec(?:File)?|spawn)(?:Sync)?|fork)$/;
+
+function executionGuard(source: ts.SourceFile, violations: ArchViolation[]): (node: ts.Node) => void {
+  const namespaces = new Set<string>();
+  const methods = new Map<string, string>();
+  const isProcessModule = (expr?: ts.Expression) => /^(?:node:)?child_process$/.test(staticToken(expr) ?? '');
+  for (const stmt of source.statements) {
+    if (!ts.isImportDeclaration(stmt) || !isProcessModule(stmt.moduleSpecifier)) continue;
+    const clause = stmt.importClause;
+    if (clause?.name) namespaces.add(clause.name.text);
+    const bindings = clause?.namedBindings;
+    if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const spec of bindings.elements) {
+        const name = spec.propertyName?.text ?? spec.name.text;
+        if (name === 'default') namespaces.add(spec.name.text);
+        else if (processMethod.test(name)) methods.set(spec.name.text, name);
+      }
+    }
+  }
+  return node => {
+    if (ts.isCallExpression(node)) {
+      const name = callName(node);
+      if ((name === 'require' || node.expression.kind === ts.SyntaxKind.ImportKeyword) && isProcessModule(node.arguments[0])) {
+        return rejectWorkspace(source, node, violations, 'Use direct static child_process imports for checked execution.');
+      }
+      const expr = node.expression;
+      const member = ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr);
+      // RegExp.exec and WorkspaceRuntime.exec are not child processes.
+      if (name === 'exec' && member && !namespaces.has(expr.expression.getText(source)) &&
+          !/^(?:cp|childProcess)$/.test(expr.expression.getText(source))) return;
+      checkExecution(source, node, violations, ts.isIdentifier(expr) ? methods.get(name) ?? name : name);
+    }
+    if (!ts.isIdentifier(node) || (!methods.has(node.text) && !namespaces.has(node.text))) return;
+    const parent = node.parent;
+    if (ts.isImportSpecifier(parent) || ts.isNamespaceImport(parent) || ts.isImportClause(parent) ||
+        (ts.isPropertyAccessExpression(parent) && parent.name === node)) return;
+    // A wrapped or reassigned process function no longer has inspectable argv.
+    const target = namespaces.has(node.text) &&
+      (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) ? parent : node;
+    if (ts.isCallExpression(target.parent) && target.parent.expression === target &&
+        (methods.has(node.text) || processMethod.test(callName(target.parent)))) return;
+    rejectWorkspace(source, node, violations, 'Call imported process functions directly with checked argv.');
+  };
+}
+
+function dockerArgs(args: ts.Expression | undefined): ts.ArrayLiteralExpression | undefined {
+  if (!args) return undefined;
+  if (ts.isArrayLiteralExpression(args)) return args;
+  if (!ts.isIdentifier(args)) return undefined;
+  const scope = ts.findAncestor(args, n => ts.isBlock(n) || ts.isSourceFile(n));
+  if (!scope || !(ts.isBlock(scope) || ts.isSourceFile(scope))) return undefined;
+  // A const array is still mutable. Only accept a single use at the call site.
+  let initializer: ts.Expression | undefined;
+  let references = 0;
+  const argsName = args.text;
+  function visit(node: ts.Node): void {
+    if (ts.isIdentifier(node) && node.text === argsName) references++;
+    ts.forEachChild(node, visit);
+  }
+  for (const statement of scope.statements) {
+    if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
+      for (const decl of statement.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.name.text === argsName && decl.initializer && decl.end < args.pos) {
+          initializer = unwrapExpression(decl.initializer);
+        }
+      }
+    }
+    visit(statement);
+  }
+  return references === 2 && initializer && ts.isArrayLiteralExpression(initializer) ? initializer : undefined;
+}
+
+function checkExecution(source: ts.SourceFile, call: ts.CallExpression, violations: ArchViolation[], name: string): void {
   const [program, args, options] = call.arguments;
   const executable = path.posix.basename(staticToken(program) ?? '');
   const broker = source.fileName.startsWith('src/sandbox/');
@@ -2210,10 +2292,7 @@ function checkExecution(source: ts.SourceFile, call: ts.CallExpression, violatio
   if (!operator && /^(?:prepare(?:Npm|Dependencies)|installDependencies|cloneRepository)$/.test(name)) {
     return reject('Provisioning or cloning during coding.');
   }
-  if (!/^(?:exec(?:File)?|spawn)(?:Sync)?$/.test(name)) return;
-  // RegExp.exec and the typed WorkspaceRuntime.exec are not child processes.
-  if (name === 'exec' && ts.isPropertyAccessExpression(call.expression) &&
-      !/^(?:childProcess|cp)$/.test(call.expression.expression.getText(source))) return;
+  if (!processMethod.test(name)) return;
   if (source.fileName.startsWith('src/storage/') && /^(?:spawnSync|execFileSync)$/.test(name) &&
       /^\/usr\/bin\/(?:id|ls|stat)$/.test(staticToken(program) ?? '') &&
       args && ts.isArrayLiteralExpression(args) && literalObject(options) && !findObjectProperty(options, 'shell')) return;
@@ -2226,13 +2305,28 @@ function checkExecution(source: ts.SourceFile, call: ts.CallExpression, violatio
     }
     return;
   }
-  if (!broker || !['git', 'docker'].includes(executable) || /^exec(Sync)?$/.test(name) ||
+  if (!broker || !['git', 'docker'].includes(executable) || /^(?:exec(?:Sync)?|fork)$/.test(name) ||
       (options && (!literalObject(options) || findObjectProperty(options, 'shell')))) {
     return reject('Arbitrary host execution, installation or unbrokered Git.');
   }
-  if (executable === 'git' && (!args || !ts.isArrayLiteralExpression(args) ||
-      args.elements.some(arg => ts.isSpreadElement(arg) || staticToken(arg) === 'clone'))) {
-    reject('Unverified Git argv or per-Session clone.');
+  if (executable === 'docker') {
+    const argv = dockerArgs(args)?.elements;
+    const command = staticToken(argv?.[0]);
+    if (!argv || !command || !/^(?:run|create|exec|start|stop|kill|rm|inspect|wait|logs|cp)$/.test(command) ||
+        argv.some(ts.isSpreadElement) || (command === 'exec' && !staticToken(argv[2]))) {
+      reject('Require a fixed Docker command and directly inspectable argv.');
+    }
+    return;
+  }
+  if (/\/workspace\b|workspaceVolume|workspacePath|containerWorkspace/i.test(call.getText(source))) {
+    return reject('Host Git must use a broker-owned mirror and linked worktree, not a container workspace.');
+  }
+  const argv = args && ts.isArrayLiteralExpression(args) ? args.elements : undefined;
+  const first = staticToken(argv?.[0]);
+  const subcommand = first === '--git-dir' || first === '-C' ? staticToken(argv?.[2]) : first;
+  if (!argv || argv.some(arg => ts.isSpreadElement(arg) || staticToken(arg) === 'clone') ||
+      !subcommand || !/^(?:worktree|status|diff|rev-parse|show|ls-files|ls-tree|cat-file|fetch|add|commit|push|update-ref|branch|init)$/.test(subcommand)) {
+    reject('Unverified Git subcommand, argv or per-Session clone.');
   }
 }
 
@@ -2469,43 +2563,6 @@ function checkSandboxFile(
           remediation:
             'Workspace containers must publish zero `ports` / `PortBindings`.',
         });
-      }
-    }
-
-    // 3. Host `git` invoked on container-writable workspace paths
-    if (ts.isCallExpression(node)) {
-      const calleeText = ts.isIdentifier(node.expression)
-        ? node.expression.text
-        : ts.isPropertyAccessExpression(node.expression)
-          ? node.expression.name.text
-          : '';
-      const isProcessSpawn =
-        calleeText === 'execFile' ||
-        calleeText === 'execFileSync' ||
-        calleeText === 'spawn' ||
-        calleeText === 'spawnSync' ||
-        calleeText === 'exec' ||
-        calleeText === 'execSync';
-
-      if (isProcessSpawn && node.arguments.length >= 1) {
-        const firstArg = node.arguments[0]!;
-        const isHostGit =
-          ts.isStringLiteral(firstArg) &&
-          (firstArg.text === 'git' || /^git\s+/.test(firstArg.text));
-        if (isHostGit) {
-          const callText = node.getText(sourceFile);
-          if (/\/workspace\b|workspaceVolume|workspacePath|containerWorkspace/i.test(callText)) {
-            violations.push({
-              ruleId: 'A-06',
-              file: relFile,
-              line: getLineNumber(sourceFile, node),
-              message:
-                'Host `git` invoked directly on container-writable workspace path.',
-              remediation:
-                'Run Git only on the broker-owned bare mirror and linked worktree. Project files, never Git metadata, into the workspace.',
-            });
-          }
-        }
       }
     }
 
@@ -3376,7 +3433,7 @@ const retirements: readonly [Transition, ArchRuleId, RegExp][] = [
 function checkSearchSql(sql: string, file: string, line: number, violations: ArchViolation[]): void {
   if (/\bvector\s*\(\s*(?!1024\s*\))\d+\s*\)/i.test(sql) ||
       (file.endsWith('/search.ts') &&
-        /\bfrom\s+(?:public\.)?memories\b[^;]*\bstatus\s*(?:=|in\s*\()\s*'(?:candidate|archived|quarantined|remediated)'/i.test(sql))) {
+        /\bfrom\s+(?:public\.)?memories\b[^;]*\bstatus\s*(?:=\s*|in\s*\([^);]*)'(?:candidate|archived|quarantined|remediated)'/i.test(sql))) {
     violations.push({
       ruleId: 'A-10', file, line, message: 'Incompatible search vector or ineligible Memory query.',
       remediation: 'Use vector(1024) and query only scoped active Memory in search.',
@@ -3468,10 +3525,12 @@ function checkPublication(node: ts.Node, source: ts.SourceFile, violations: Arch
   const request = name === 'request' || name === 'requestJson';
   const options = node.arguments[request ? 0 : 1];
   const method = literalObject(options) ? staticToken(field(options, 'method')) : undefined;
+  const readOnlyFetch = !options || (literalObject(options) &&
+    (!findObjectProperty(options, 'method') || /^(GET|HEAD)$/i.test(method ?? '')));
   const write = /^(?:createComment|createPullRequest|updateRef|pushBranch|mergePullRequest|post|patch|put|delete)$/.test(name) &&
     /(?:github|octokit|apiClient|gitHubClient)\b/i.test(node.expression.getText()) ||
     (request && method !== 'GET') ||
-    (name === 'fetch' && method && !/^(GET|HEAD)$/i.test(method) && !/^src\/(?:auth|search|shared)\//.test(file)) ||
+    (name === 'fetch' && !readOnlyFetch && !/^src\/(?:auth|search|shared)\//.test(file)) ||
     (tool === 'git' && options && ts.isArrayLiteralExpression(options) && options.elements.some(e => staticToken(e) === 'push'));
   if (write && (!file.startsWith('src/sandbox/') || !immediatelyFenced(node))) {
     reject('External write outside a single fenced broker dispatch.');
@@ -3725,13 +3784,14 @@ function checkSrcTypeScriptFile(
   }
 
   checkProcessEnvAccess(sourceFile, relFile, violations, policy);
+  const checkProcess = executionGuard(sourceFile, violations);
 
   // Walk AST for A-03 routes/DDL and A-05 hardcoded DSN / unpinned PG16
   function walkGeneral(node: ts.Node): void {
     checkPublication(node, sourceFile, violations);
     checkDomainBoundaries(node, sourceFile, violations, policy);
+    checkProcess(node);
     if (ts.isCallExpression(node)) {
-      checkExecution(sourceFile, node, violations);
       if ((node.expression.kind === ts.SyntaxKind.ImportKeyword || callName(node) === 'require') &&
           (!node.arguments[0] || !ts.isStringLiteral(node.arguments[0]))) violations.push({
         ruleId: 'A-01', file: relFile, line: getLineNumber(sourceFile, node),
@@ -4011,8 +4071,9 @@ export function lintRepository(rootDir: string, additionalRetirements: readonly 
 
     if (relFile.startsWith('docker/workspace/') && /\.[cm]?[jt]s$/.test(relFile)) {
       const source = ts.createSourceFile(relFile, fs.readFileSync(fullPath, 'utf8'), ts.ScriptTarget.Latest, true);
+      const checkProcess = executionGuard(source, violations);
       function visit(node: ts.Node): void {
-        if (ts.isCallExpression(node)) checkExecution(source, node, violations);
+        checkProcess(node);
         ts.forEachChild(node, visit);
       }
       visit(source);

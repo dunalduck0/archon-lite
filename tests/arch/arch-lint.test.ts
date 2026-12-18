@@ -527,10 +527,16 @@ describe('A-05: Private pg in storage-core, no plaintext DB passwords, 127.0.0.1
       expectViolation(lintRepository(createFixture({ ...peerTemplates, [file]: argv.replace(peer, 'archon-lite') })),
         'A-05', file, /peer/);
     });
-  it('keeps the socket directory out of app-writable paths', () => {
+  it.each(['install -d -o archon-lite -m 0750', 'install -d -m 0777', 'install -d -m 1777',
+    'chmod 2770', 'chmod o+w', 'chmod a+rwx'])('rejects writable socket directory: %s', command => {
     const file = 'deploy/postgres/provision.conf';
-    expectViolation(lintRepository(createFixture({ ...peerTemplates, [file]: 'install -d -o archon-lite -m 0777 /run/archon-pg' })),
+    expectViolation(lintRepository(createFixture({ ...peerTemplates, [file]: `${command} /run/archon-pg` })),
       'A-05', file, /socket/);
+  });
+  it('permits a setgid socket directory without group or other write access', () => {
+    expect(lintRepository(createFixture({ ...peerTemplates,
+      'deploy/postgres/provision.conf': 'install -d -o postgres -m 2750 /run/archon-pg',
+    }))).toEqual([]);
   });
   it('requires a single literal socket setting in the protected file', () => {
     const file = 'deploy/postgres.env';
@@ -937,8 +943,11 @@ describe('A-06: Hardened container static guards (no Docker socket, no host git 
   it('separates operator preparation, linked worktree administration and offline views', () => {
     expect(lintRepository(createFixture({
       [operator]: prepare,
-      [broker]: `execFile('git', ['--git-dir', mirror, 'worktree', 'add', '-b', ref, tree, head]);
-        const args = ${run}; execFile('docker', args);`,
+      [broker]: `import {execFile as runProcess} from 'node:child_process';
+        import * as child from 'child_process';
+        runProcess('git', ['--git-dir', mirror, 'worktree', 'add', '-b', ref, tree, head]);
+        const args = ${run}; child.execFile('docker', args);
+        /pattern/.exec(text); runtime.exec(checkId);`,
     }))).toEqual([]);
   });
   it.each([
@@ -947,6 +956,15 @@ describe('A-06: Hardened container static guards (no Docker socket, no host git 
     [broker, prepare], [broker, `spawn('npm', ['install'])`],
     [broker, `spawn('git', ['clone', repo, tree])`],
     [broker, `execFile('git', argv)`],
+    [broker, `execFile('git', ['-C', tree, subcommand])`],
+    [broker, `execFile('docker', input.argv)`],
+    [broker, `const args = ${run}; args.push(...input); execFile('docker', args)`],
+    [broker, `execFile('docker', ['exec', box, command])`],
+    [broker, `import * as proc from 'node:child_process'; proc.exec(command)`],
+    [broker, `import { exec as run } from 'child_process'; run(command)`],
+    [broker, `require('node:child_process').exec(command)`],
+    [broker, `import cp from 'node:child_process'; promisify(cp.exec)`],
+    [broker, `import {fork} from 'node:child_process'; fork(script)`],
     ['src/orchestrator/run.ts', `execFile('git', ['status'])`],
     ['src/orchestrator/run.ts', `prepareDependencies(repo)`],
     ['src/orchestrator/run.ts', `import '../../docker/workspace/prepare.js'`],
@@ -1228,7 +1246,10 @@ describe('A-08: publication evidence and dispatch ownership', () => {
     await github.createComment(call);
   }`;
   it('accepts separate reviewer output, trusted evidence, human approval and fenced writes', () => {
-    expect(lintRepository(createFixture({ [review]: evidence, [broker]: dispatch }))).toEqual([]);
+    expect(lintRepository(createFixture({
+      [review]: `${evidence}\nfetch(url); fetch(url, {method: 'HEAD'}); fetch(url, {headers});`,
+      [broker]: dispatch,
+    }))).toEqual([]);
   });
   it.each([
     [review, evidence.replace(" | 'security-reviewer'", '')],
@@ -1242,6 +1263,8 @@ describe('A-08: publication evidence and dispatch ownership', () => {
     [review, `await github.requestJson({method:'POST', path, token, body})`],
     ['src/search/provider.ts', `await github.createComment(input)`],
     [review, `fetch(url, {method: 'PATCH'})`],
+    [review, `const options = {method: 'POST'}; fetch(url, options)`],
+    [review, `fetch(url, {method: 'GET', ...options})`],
     [broker, dispatch.replace('await store.assertGenerationAndRecordDispatch(lease, call);', '')],
     [broker, dispatch.replace('await store.', 'store.')],
     [broker, dispatch.replace('await github.createComment(call);', '$& await github.createComment(call);')],
@@ -1416,6 +1439,7 @@ describe('A-09–A-11: Memory, search and clock surfaces', () => {
     ['A-10', 'src/memory/index.ts', `import '../search/index.js'`],
     ['A-10', 'src/orchestrator/sdk-client.ts', `store.searchMemoriesLexical(filter)`],
     ['A-10', 'src/storage/search.ts', `const q = "SELECT * FROM memories WHERE status='candidate'"`],
+    ['A-10', 'src/storage/search.ts', `const q = "SELECT * FROM public.memories WHERE status IN ('active', 'candidate')"`],
     ['A-10', search, 'interface SearchStorePort { setEmbeddingCooldown(user: Id): Promise<void> }'],
     ['A-10', 'db/migrations/vector.sql', 'CREATE TABLE items (v vector(1536))'],
     ['A-10', 'src/search/provider.ts', 'const request = {dimensions: 1536}'],
