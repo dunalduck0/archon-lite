@@ -2,11 +2,9 @@
 
 ## Create the draft before PR review
 
-**Implementation review:** After committing the assigned `code-feature` milestone or task, the implementing session pushes its feature branch and [automatically opens a draft PR](../AGENTS.md#review-pr--merge-policy) to `main` (`gh pr create --draft`, no Agent assessment block) or reuses the matching draft.
+**Plans and implementations follow the same process.** After committing the plan or the assigned `code-feature` milestone or task, the working session checks that it can push the feature branch and create or reuse the PR. If either permission is missing, stop before publishing and report which permission is needed. Otherwise push the branch and automatically open a draft PR to `main` (`gh pr create --draft`, no Agent assessment block) or reuse the matching draft.
 
 Before **Round 1**, the first parallel quality and security review of the full PR diff, run `gh pr view <number> --json state,baseRefName,headRefName,headRefOid,isDraft`. Verify an open draft from that branch to `main` at the expected SHA. If verification fails, stop and report why. Reviewing a local diff alone does not count toward either PR round.
-
-**Plan-only review:** Run the two rounds below on the saved documents and return findings to the planning session. Do not create a PR or perform the PR delivery steps for that review.
 
 The session or authorized automation can coordinate reviews, post results and handle delivery. The same gates apply to both. Neither PR creation nor automation grants merge authority.
 
@@ -16,10 +14,10 @@ The session or authorized automation can coordinate reviews, post results and ha
 
 For both plans and implementations, run both reviewers **in parallel in each of two rounds**. If the runtime lets the session choose reviewer models, select from the models available at launch. Use different families for quality and security, also different from the working session's family where available. Use inherited models only when the runtime offers no choice of model. No third round or self-review. Escalate unavailable reviewers and unresolved `critical`/`high` findings.
 
-- **Round 1:** Review the full PR diff or, for plans, all four core documents and linked plans for consistency, coverage and stale references. The session addresses `critical`/`high` findings; `medium`/`low` fixes are optional.
+- **Round 1:** Review the full PR diff. For plans, also check all four core documents and linked plans for consistency, coverage and stale references. The session addresses `critical`/`high` findings; `medium`/`low` fixes are optional.
 - **Round 2:** Review only Round 1 fixes and regressions. The session addresses `critical`/`high` regressions.
 
-For implementation reviews, keep the PR in draft through both rounds. After each round post a structured `gh pr comment <number>` on that draft with models, verdicts, accepted fixes and deferrals (`Q1`/`S1`, then `Q2`/`S2`, never `#1`). Post each fix SHA and reverify.
+Keep the PR in draft through both rounds. After each round post a structured `gh pr comment <number>` on that draft with models, verdicts, accepted fixes and deferrals (`Q1`/`S1`, then `Q2`/`S2`, never `#1`). Post each fix SHA and reverify.
 
 ## Ready and native review
 

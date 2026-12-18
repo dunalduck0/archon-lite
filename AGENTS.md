@@ -6,7 +6,9 @@ Core capabilities include live Copilot SDK coding sessions, automatic scoped Mem
 
 ## Review, PR & Merge Policy
 
-When `code-feature` implements an assigned milestone or task, the implementing session **automatically opens one draft PR** from its feature branch to `main` without a separate approval step. Keep unrelated work out. Follow the [review and PR lifecycle](docs/review-pr-lifecycle.md). Merge requires separate authorization.
+For a plan or an assigned `code-feature` milestone or task, the working session **automatically opens one draft PR** from its feature branch to `main` under existing push and PR permissions. No additional per-item approval is needed. Keep unrelated work out. Merge requires separate authorization.
+
+This section incorporates the [review and PR lifecycle](docs/review-pr-lifecycle.md) as mandatory policy for both plans and implementations. Follow it instead of local fallback rules: run quality and security in parallel on different model families, post both rounds on the draft, then verify Ready before native review.
 
 ## Document Map
 
