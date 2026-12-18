@@ -29,11 +29,10 @@ Review these sources against each other, following explicit references to specs 
 
 ## Report
 
-Use these labels in order. Treat supplied files as review excerpts unless established as the complete deliverable. An absent import target or omitted test is a review limitation, not evidence that the product is broken.
+Trace every behavior internally; report exceptions, not a checklist. Keep scope and limitations to one sentence each. Aim for 60 words per finding. No sublists, repeated citations or new requirements. Treat supplied files as excerpts unless established as the complete deliverable. An absent import target or omitted test is a review limitation, not evidence that the product is broken.
 
-- **Reviewed:** Actual scope and revision if known.
-- **Trace (capability):** One per behavior: promise -> owner -> required case -> supporting evidence, if applicable. Cite each step by file:line or exact section, including the verification row. Group shared evidence once.
-- **D1, D2, ...** Material documentation gaps only, once per cause: cite both sides, give the counterexample, expected vs actual outcome, consequence, smallest correction and a check that would expose the gap. For omissions cite the nearest work inspected.
+- **Reviewed:** Actual scope and revision if known. Group matching behaviors by shared evidence using rule IDs or names and compact source ranges. Do not list individual passing checks.
+- **D1, D2, ...** Material documentation gaps only, once per cause, most consequential first. Cite the claim and conflicting work, verification case or evidence by file:line or exact section. Give the counterexample, expected vs actual outcome, consequence, smallest correction and a check that would expose the gap. For omissions cite the nearest work inspected.
 - **Not verified:** Name missing evidence and the conclusion it prevents. Never invent sources. If material scope went unread, report **Incomplete**, not clean. Otherwise, if no gaps remain, say **No material findings** within the reviewed scope. Missing run results alone do not prevent a static comparison.
 
 ## Example inputs and expected review reports
@@ -44,16 +43,16 @@ The paths and line numbers below are fictional, not evidence about the repositor
 
 **Mismatch input:** `save.ts:12-14` computes `stale`, writes, then returns `conflict` if stale. `save.test.ts:20-26` checks fresh bytes but only the stale status. Expected report:
 
-> **Reviewed:** Edit completion claim. **Trace (save):** `design.md:8` -> `plan.md:14` -> `verification.md:6`; `tool.ts:9` calls `save.ts:12-14`, but `save.test.ts:20-26` checks only the stale status.
-> **D1:** `plan.md:14` overstates coverage. Read A, another edit saves B, then submit C with A's hash. Conflict passes the assertion but C overwrites B. Reopen the guard task until stale edits return conflict **and** a reread still yields B.
+> **Reviewed:** Edit completion claim against `design.md:8` and `verification.md:6`.
+> **D1:** `plan.md:14` overstates coverage. Submit C with A's hash after another edit saves B. `save.ts:12-14` overwrites B but still returns the conflict that `save.test.ts:20-26` checks. Reopen the guard task until the test also rereads B.
 > **Not verified:** Test execution; no run supplied.
 
 **Matching input:** Same sources, but `save` rejects before writing and the test rereads the file. Expected report:
 
-> **Reviewed:** Edit completion claim. **Trace (save):** `design.md:8` -> `plan.md:14` -> `verification.md:6`; `tool.ts:9` calls `save.ts:12-14`, which guards the write. `save.test.ts:20-26` asserts fresh C and stale conflict with B preserved.
-> **Not verified:** Test execution; no run supplied. **No material findings** in the static comparison.
+> **Reviewed:** Fresh and stale edits match `design.md:8`, `plan.md:14` and `verification.md:6` (`save.ts:12-14`, `save.test.ts:20-26`). **No material findings** in the static comparison.
+> **Not verified:** Test execution; no run supplied.
 
 **Prose-only input:** A release promises adaptive browser exploration; the complete plan covers only recorded playback and confirms no selector exists. Expected report:
 
-> **Reviewed:** Browser release plan. **Trace (exploration):** `design.md:32` -> `plan-browser.md:5` (playback guide only).
-> **D1:** Fixed playback completes even if the next action never responds to page state. Assign action selection to the browser task and verify that different page states trigger different actions.
+> **Reviewed:** Browser release plan.
+> **D1:** `plan-browser.md:5` covers playback instructions, not the adaptive exploration in `design.md:32`. Fixed playback can finish without reacting to page state. Assign action selection to the browser task and verify that different page states trigger different actions.
