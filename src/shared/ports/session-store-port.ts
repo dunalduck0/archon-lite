@@ -101,29 +101,12 @@ export type AgentSessionEvent = Pick<SessionEventRecord,
   'sessionId' | 'seq' | 'eventType' | 'actorUserId' | 'redactedText' | 'sourceRepoIds' | 'createdAt'
 >;
 
-export type PublishOperationStatus =
-  | 'review_queued'
-  | 'review_passed'
-  | 'review_blocked'
-  | 'approved'
-  | 'dispatched'
-  | 'confirmed'
-  | 'uncertain'
-  | 'failed';
-
-export interface PublishOperationRecord {
-  readonly opId: string;
-  readonly sessionId: SessionId;
-  readonly generation: number;
-  readonly actorUserId: GithubUserId;
-  readonly status: PublishOperationStatus;
-  readonly manifestId?: string;
-  readonly targetBranch: string;
-  readonly baseSha: string;
-  readonly expectedFeatureSha?: string;
+export interface PublicationApproval {
+  readonly manifest: ReviewInputManifest;
+  readonly approverUserId: GithubUserId;
+  /** Null means the remote feature ref must not exist. */
+  readonly expectedFeatureSha: string | null;
   readonly overrideReason?: string;
-  readonly createdAt: string;
-  readonly updatedAt: string;
 }
 
 export interface AuditLogEntryInput {
@@ -196,12 +179,8 @@ export interface SessionStorePort {
     reconciliationNote: string,
     reauthorization: RecoveryExitReauthorization,
   ): Promise<RecoveryModeState>;
-  journalPublishOperation(
-    op: Omit<PublishOperationRecord, 'createdAt' | 'updatedAt'>,
-    /** Required only for approval, supplied by the authenticated human request. */
-    approverUserId?: GithubUserId,
-  ): Promise<PublishOperationRecord>;
-  readPublishOperation(opId: string): Promise<PublishOperationRecord | null>;
+  /** Only the authenticated human approval path supplies this decision. */
+  approvePublication(lease: GenerationLease, approval: PublicationApproval): Promise<void>;
   appendAuditLog(entry: AuditLogEntryInput): Promise<void>;
   admitAutonomousTurnWithBudget(
     input: AdmitAutonomousTurnInput,

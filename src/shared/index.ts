@@ -114,8 +114,7 @@ export type {
   AppendSessionEventInput,
   AuditLogEntryInput,
   CreateSessionInput,
-  PublishOperationRecord,
-  PublishOperationStatus,
+  PublicationApproval,
   RecoveryExitReauthorization,
   RecoveryModeState,
   RepoAccessScope,
@@ -126,11 +125,8 @@ export type {
 } from './ports/session-store-port.js';
 
 export type {
-  BrokerOperationRecord,
-  BrokerOperationState,
   BrokerStorePort,
-  RecordBrokerOperationInput,
-  StopSerializationResult,
+  BrokerToolCall,
 } from './ports/broker-store-port.js';
 
 export type {

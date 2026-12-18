@@ -73,6 +73,7 @@ export async function migrate(client: PoolClient, mode: 'bootstrap' | 'migrate' 
   const name = '001_storage';
   const checksum = digest(`${privileges}\0${schema}`);
   const candidates = sql('candidates.sql');
+  const evidence = sql('session_evidence.sql');
   if (mode !== 'daemon') await client.query("SELECT pg_advisory_xact_lock(hashtext('archon.migrations'))");
   const { rows } = await client.query<{ installed: boolean }>(
     "SELECT to_regclass('public.schema_migrations') IS NOT NULL AS installed",
@@ -91,13 +92,15 @@ export async function migrate(client: PoolClient, mode: 'bootstrap' | 'migrate' 
   );
   const first = applied.rows[0];
   const second = applied.rows[1];
-  if (applied.rows.length > 2 || first?.name !== name || first.checksum !== checksum ||
-      (second && (second.name !== 'candidates' || second.checksum !== digest(candidates)))) {
+  const third = applied.rows[2];
+  if (applied.rows.length > 3 || first?.name !== name || first.checksum !== checksum ||
+      (second && (second.name !== 'candidates' || second.checksum !== digest(candidates))) ||
+      (third && (third.name !== 'session_evidence' || third.checksum !== digest(evidence)))) {
     throw new ConfigError('PostgreSQL migration checksum mismatch.');
   }
   // Compare the installed tip *before* applying anything; never bless drift
   // during an upgrade or rewrite the original installation fingerprint.
-  if ((second ?? first).catalog_hash !== await catalogHash(client)) {
+  if ((third ?? second ?? first).catalog_hash !== await catalogHash(client)) {
     throw new ConfigError('PostgreSQL schema or privilege drift.');
   }
   const policy = await client.query<{ valid: boolean }>('SELECT archon_guard.peer_policy_valid() AS valid');
@@ -108,6 +111,20 @@ export async function migrate(client: PoolClient, mode: 'bootstrap' | 'migrate' 
     await client.query(candidates);
     await client.query(`INSERT INTO public.schema_migrations(name,checksum,catalog_hash)
       VALUES ('candidates',$1,$2)`, [digest(candidates), await catalogHash(client)]);
+  }
+  if (!third) {
+    if (mode === 'daemon') throw new ConfigError('Offline PostgreSQL migration required.');
+    if (mode === 'bootstrap') await client.query('SET LOCAL ROLE archon_owner');
+    try {
+      await client.query(evidence);
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'P0A01') {
+        throw new ConfigError('Stop the daemon, reconcile legacy operations against GitHub and archive all rows before retrying the offline migration with empty tables.');
+      }
+      throw error;
+    }
+    await client.query(`INSERT INTO public.schema_migrations(name,checksum,catalog_hash)
+      VALUES ('session_evidence',$1,$2)`, [digest(evidence), await catalogHash(client)]);
   }
 }
 

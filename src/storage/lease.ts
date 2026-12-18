@@ -20,7 +20,7 @@ export interface Lease extends Recovery {
   readonly candidates: CandidateTransactions;
   transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T>;
   dispatch<T>(work: (client: PoolClient) => Promise<T>): Promise<T>;
-  reconcile<T>(work: (client: PoolClient, recovering: boolean) => Promise<T>, dispatch?: boolean): Promise<T>;
+  reconcile<T>(work: (client: PoolClient, recovering: boolean) => Promise<T>): Promise<T>;
   close(): Promise<void>;
 }
 
@@ -258,9 +258,7 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
   return {
     instanceEpoch, lost, close, transaction: work => run(work),
     dispatch: work => onHolder(() => run(work, 'normal', true)),
-    reconcile: (work, dispatch) => dispatch
-      ? onHolder(() => run(client => work(client, false), 'normal', true))
-      : run((client, state) => work(client, state.recovery_mode), 'reconcile'),
+    reconcile: work => run((client, state) => work(client, state.recovery_mode), 'reconcile'),
     candidates: {
       async saveCandidate(input) {
         const op = { ...input };
@@ -304,10 +302,7 @@ export async function acquireInstance(input: PostgresConfig, options: LeaseOptio
       if (!prior.recovery_mode || await paths.verifyPriorShutdown() !== true ||
           await paths.verifyReconciliation() !== true) blocked();
       return run(async (client, state) => {
-        if (!state.recovery_mode || prior.restore_epoch !== state.restore_epoch || prior.auth_epoch !== state.auth_epoch ||
-            (await client.query(`SELECT WHERE EXISTS (SELECT FROM public.broker_operations
-              WHERE state IN ('prepared','dispatched','uncertain')) OR EXISTS (SELECT FROM public.publish_operations
-              WHERE status IN ('dispatched','uncertain'))`)).rowCount) blocked();
+        if (!state.recovery_mode || prior.restore_epoch !== state.restore_epoch || prior.auth_epoch !== state.auth_epoch) blocked();
         if (verifiedHost(paths) !== host) blocked();
         await authorize(client, state);
         await bindHost(client, host);
