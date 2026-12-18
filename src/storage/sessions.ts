@@ -2,11 +2,14 @@ import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import {
   RecoveryModeBlockedError, ValidationError, parseGenerationLease, parseGithubRepoId, parseGithubUserId, parseReviewInputManifest,
-  parseReviewerAttestation, parseSessionId, redactSensitive, type AgentReadScope, type AgentSessionEvent,
-  ApprovalRequiredError, PublishConflictError, type AgentSessionSummary, type AuditLogEntryInput,
-  type BrokerStorePort, type GenerationLease, type GithubRepoId, type GithubUserId, type ReviewInputManifest,
-  type SessionEventRecord, type SessionId, type SessionRecord, type SessionStorePort,
+  parseReviewerAttestation, parseSessionId, redactSensitive, ApprovalRequiredError, PublishConflictError,
+  type GenerationLease, type GithubRepoId, type GithubUserId, type ReviewInputManifest, type SessionId,
 } from '../shared/index.js';
+import type { BrokerStorePort } from './ports/broker-store-port.js';
+import type {
+  AgentReadScope, AgentSessionEvent, AgentSessionSummary, AuditLogEntryInput,
+  SessionEventRecord, SessionRecord, SessionStorePort,
+} from './ports/session-store-port.js';
 import { integer, stale, type Lease } from './lease.js';
 
 export function invalid(): never {

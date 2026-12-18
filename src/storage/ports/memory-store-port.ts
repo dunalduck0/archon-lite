@@ -3,7 +3,7 @@ import type {
   GithubRepoId,
   GithubUserId,
   SessionId,
-} from '../schemas.js';
+} from '../../shared/index.js';
 import type { AuditLogEntryInput } from './session-store-port.js';
 
 export type MemoryStatus = 'candidate' | 'approved' | 'archived' | 'remediated';

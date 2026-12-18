@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import {
   UnauthorizedError, parseGithubRepoId, parseGithubUserId, parsePrReadinessState, parseSessionId,
-  type GithubUserId, type PendingDeliveryRecord, type PrClockStorePort, type PrWatchRecord,
-  type SessionStorePort, type WakeTimerRecord,
+  type GithubUserId,
 } from '../shared/index.js';
+import type { PendingDeliveryRecord, PrClockStorePort, PrWatchRecord, WakeTimerRecord } from './ports/pr-clock-store-port.js';
+import type { SessionStorePort } from './ports/session-store-port.js';
 import { integer, type Lease } from './lease.js';
 import { budgetCeiling, date, invalid, key, limit, lockSession, redactedJson, redactedText, storedKey } from './sessions.js';
 

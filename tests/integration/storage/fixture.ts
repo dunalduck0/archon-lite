@@ -71,8 +71,7 @@ function storageFixture(peer: Peer) {
     ], {
       input: `
         import * as storage from './src/storage/index.js';
-        import { postgresForCommand } from './src/shared/index.js';
-        const config = postgresForCommand({host:${JSON.stringify(socket)}}, '${command}');
+        const config = storage.postgresForCommand({host:${JSON.stringify(socket)}}, '${command}');
         ${code}`,
       timeout: 15_000, encoding: 'utf8',
     });
