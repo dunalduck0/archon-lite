@@ -531,7 +531,7 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         )
         for ev in turn
     )
-    if target == "plan-feature" and not modified:
+    if target == "plan-feature" and turn and turn[0].get("type") == "user.message" and not modified:
         explanation, _, last = final_msg.rstrip().rpartition("\n")
         if (
             last == PLAN_NO_WRITE_MARKER

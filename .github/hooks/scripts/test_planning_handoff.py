@@ -29,6 +29,20 @@ class PlanningHandoffTest(unittest.TestCase):
             self.assertEqual(self.check(invalid)["decision"], "block")
         self.assertEqual(self.check(reply, "start-repo")["decision"], "block")
 
+    def test_no_write_requires_a_request_from_the_active_planner(self):
+        payload = {
+            "cwd": str(self.root),
+            "response": "The design is current.\n<!-- plan-feature:no-write -->",
+            "agent_id": "planner",
+        }
+        self.assertEqual(evaluate_hook(payload, agent="plan-feature").get("decision"), "block")
+        log = self.root / "events.jsonl"
+        payload["transcript_path"] = str(log)
+        log.write_text(json.dumps({**self.events[0], "agentId": "reviewer"}), encoding="utf-8")
+        self.assertEqual(evaluate_hook(payload, agent="plan-feature").get("decision"), "block")
+        log.write_text(json.dumps({**self.events[0], "agentId": "planner"}), encoding="utf-8")
+        self.assertEqual(evaluate_hook(payload, agent="plan-feature"), {})
+
     def test_review_and_stop_retry_cannot_hide_a_write(self):
         self.events.extend([
             {"type": "tool.execution_start", "data": {"toolName": "apply_patch"}},
