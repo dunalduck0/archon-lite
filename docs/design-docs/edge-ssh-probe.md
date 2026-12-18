@@ -1,21 +1,29 @@
-# Edge discovery and Ubuntu SSH: partial verification
+# Ubuntu SSH and local Edge control in one Copilot task
 
 **2026-12-18 | GitHub Copilot Desktop on Windows**
 
-One native `general-purpose` task subagent discovered Edge and completed a read-only Ubuntu check in a single synchronous invocation. This verifies that the same subagent could perform both actions, **not** that it could control a browser and test a live backend. No separate Copilot CLI session or second agent was involved.
+**Verified:** in one invocation, a custom subagent read a fresh, nonsecret value (a nonce) from Ubuntu over SSH and used Playwright to confirm that value in a disposable Edge profile on Windows. Copilot Browser MCP provided discovery only. The click changed a local page, not an Ubuntu backend.
 
-## Observed results and repeat procedure
+## Run 1: discovery and SSH only
 
-1. In one synchronous task, discover the `browser-use` tools. The probe found `list_browser`, `list_tabs`, `manage_tab`, `manage_user_tab` and `run_javascript`. Call only `list_browser` to check availability. It reported Edge online.
-2. In that same task, use noninteractive `ssh.exe` with existing host trust and authentication to read the Ubuntu OS name. Require `SSH_OK Ubuntu` and exit code `0`. Both were observed. No secrets or credentials were collected or recorded.
-3. Stop before browser interaction unless a fresh disposable Edge profile can be created and independently verified for this run. The available tools offered neither operation. The probe did not launch Edge, touch a user profile, access user tabs or pages, or verify a marker or page control.
+No custom test subagent was registered. One native `general-purpose` task subagent performed both checks synchronously, without a separate Copilot CLI session. It discovered five `browser-use` tools (`list_browser`, `list_tabs`, `manage_tab`, `manage_user_tab`, `run_javascript`) and called only `list_browser`. Edge was online. A noninteractive, read-only `ssh.exe` check returned `SSH_OK Ubuntu` with exit code `0`.
 
-No suitable custom test subagent was registered, so its capabilities remain unverified. The probe used no repository code, application credentials, database or product resources. It exercised neither Archon-Lite nor a browser test harness.
+The available browser tools could neither create nor verify a fresh temporary profile. This run stopped without launching Edge or accessing any page.
+
+## Run 2: paired check and repeat procedure
+
+1. Register the temporary, session-only `edge-ssh-probe` custom subagent and confirm it appears in Copilot Desktop's native roster. Invoke it once for the remaining checks.
+2. Discover Edge with `list_browser`. In the same invocation, run the local Node/Playwright harness. Use strict host verification and noninteractive, read-only SSH. Require `SSH_OK Ubuntu`, a fresh nonsecret nonce and exit code `0`. All three were observed.
+3. Serve a test page on Windows loopback. Launch headless Microsoft Edge with a new, empty disposable user-data directory. Never use the everyday profile; stop if the disposable profile cannot be verified. Edge 159 displayed `Ready` with the SSH nonce.
+4. Use Playwright, not Browser MCP, to click `Confirm`. Require visible `Confirmed` with the identical nonce. This passed and Node exited `0`.
+5. Close Edge, stop the local server and remove the temporary profile, test script and session-only extension. All were cleaned up.
+
+SSH used existing trust and authentication. No secrets or credentials were collected or recorded, no personal tabs were accessed and nothing was installed. Neither run exercised Archon-Lite, its browser fixture or PostgreSQL. The scripted click does not demonstrate adaptive exploration.
 
 ## Proposed end-to-end acceptance criteria (not tested)
 
 - Keep the only Git worktree on Windows. Send Ubuntu a patch against a pinned baseline, including intended new files. Apply it in a disposable directory, not an Ubuntu Git worktree. Reject a baseline mismatch or incomplete transfer.
-- Require the intended custom subagent to use a new, verified disposable Edge profile per run, never the everyday profile. If isolation cannot be verified, stop. Load a run-specific marker in the test UI, exercise a control and confirm the corresponding change on the same Ubuntu backend.
+- Use a new disposable Edge profile to operate the actual Ubuntu-hosted test app. Correlate a run-specific UI action with an independently observed change on that backend. A local marker alone does not qualify.
 - Run two isolated app and PostgreSQL instances concurrently with synthetic data. Verify independent readiness and no cross-run state. Force one run to fail; confirm its processes, ports, data, temporary files and browser profile are cleaned up, the other run continues, and a fresh run succeeds.
 
-Profile isolation, patch fidelity, live UI-to-backend interaction and concurrent startup and cleanup remain unproven. This evidence grants no permission to use production data or resources.
+Patch fidelity, live UI-to-backend interaction and concurrent app/database isolation and cleanup remain unproven. This evidence grants no permission to use production data or resources.
