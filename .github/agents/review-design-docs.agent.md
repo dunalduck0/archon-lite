@@ -29,7 +29,7 @@ For each promised behavior, whether stated in a numbered rule, prose or a diagra
 ## Worked examples
 
 - **Report a gap:** The design promises an explorer that adapts to page state. The only linked task documents fixed playback; its check passes when the recording finishes. With no existing selector, the feature is unowned and the check would pass without it. Point to the missing implementation and ask for a case where different page states require different actions.
-- **No finding:** The design limits publishing to owners. The plan implements a non-owner guard and verification checks owner success and editor denial. A superseded entry allowing editors is history, not a conflict. A proposed retry option is not missing work.
+- **No finding:** The design requires human approval of the exact commit before the coding agent pushes a branch. The plan checks the approved commit SHA against the branch tip. Verification allows a matching push and rejects missing approval or a changed tip. A superseded note allowing automatic pushes is history, not a conflict.
 
 ## Report format
 
