@@ -1,6 +1,6 @@
 # Archon-Lite Execution Plan (Ubuntu 26 Server v1 Baseline)
 
-Status: draft
+Status: approved
 
 ## Execution policy
 
@@ -202,3 +202,4 @@ Paths below are under `src/` unless qualified. Ownership includes the named comp
 - 2026-12-17 T-06 DONE — gate: pass — verified: A-01–A-12 structural fixtures, 33-edge policy, both mirrors, cycles and staged retirements — commands: `npm run lint:arch`, `npm run gate` (350 architecture, 74 unit, 33 integration), `npm run check:plan-log` — notes: Supersedes the prior T-06 BLOCKED entry after human reconciliation. Implementation `133096c01c6f32e1cfaff07949114be12baf1d5b` passed [Linux push CI](https://github.com/dunalduck0/archon-lite/actions/runs/50211809273/job/154857932720) and [Linux PR CI](https://github.com/dunalduck0/archon-lite/actions/runs/50211811972/job/154857940649); [Round 1](https://github.com/dunalduck0/archon-lite/pull/34#issuecomment-7828276507) and [Round 2](https://github.com/dunalduck0/archon-lite/pull/34#issuecomment-7828375376) blocking findings fixed.
 - 2026-12-17 T-06 BLOCKED — [PR 36](https://github.com/dunalduck0/archon-lite/pull/36) replaced the original T-06 scope. This supersedes the prior provisional T-06 DONE; its results apply only to the earlier proposal. [PR 34](https://github.com/dunalduck0/archon-lite/pull/34) remains open for the revised implementation.
 - 2026-12-17 T-06 BLOCKER: The revised scope requires fresh development approval, implementation and verification. The original proposal's behavioral scans and staged retirement logic are not requirements for the revised harness.
+- 2026-12-17 APPROVED: The user explicitly approved the revised development plan merged in [PR 36](https://github.com/dunalduck0/archon-lite/pull/36) at `4d7fcfbaf1b349dfc33cff9b0f242bcf70f09cae` and authorized resuming T-06 only on [PR 34](https://github.com/dunalduck0/archon-lite/pull/34). This resolves the approval hold only. The revised implementation requires fresh verification and review; no production approval, gate waiver or new completion is implied.
