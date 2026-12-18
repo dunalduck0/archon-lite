@@ -32,7 +32,9 @@ Honor the mode explicitly specified by the caller, or infer it from the target s
 1. **Planning / Design Review Mode** — when invoked by `start-repo` or `plan-feature`, or when the review scope consists of planning/architecture artifacts (`AGENTS.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/*.md`, `docs/verification.md`).
 2. **Code / Implementation Review Mode** — when invoked by `code-feature`, or when reviewing staged changes, a commit range, a branch diff, or a pull request.
 
-**Round 2 Scoped Verification Mode (applies to either mode):** When the caller explicitly requests **Round 2** on updated planning artifacts, a Round 1 fix commit range, or an updated PR diff, focus **strictly** on (a) verifying that accepted Round 1 findings were resolved completely and accurately and (b) checking for new `critical` or `high` regressions introduced by those fixes. Do **not** expand scope into unrelated refactoring, new feature/hardening wishlists, or previously deferred `medium`/`low` items.
+**Both rounds, either mode:** For PRs, inspect the cumulative merge-base-to-head diff and resulting files alongside the incremental delta. Trace interactions with earlier PR work and affected callers, contracts, tests, plans and verification, including unchanged files. A commit range or file list is a starting point, not a boundary. Report material cross-file inconsistencies.
+
+**Round 2:** Verify accepted Round 1 fixes and reassess the integrated result for inconsistencies and regressions even when there are no fixes. Avoid unrelated refactoring, wishlists and reopening unrelated deferred `medium`/`low` items.
 
 When a diff changes both planning documents and implementation code, run **both** checklists over their respective files.
 
@@ -78,7 +80,6 @@ Read all present core planning files and linked plans together before reporting 
 
 - Read both the diff and the surrounding code (callers, guards, types, tests, configs, ownership boundaries, and planning specs when present).
 - Run only fast, **non-containerized** read-only static or unit verification commands (e.g., `git diff`, `tsc --noEmit`, `lint:arch`, targeted non-containerized unit tests) that can prove or disprove material claims—**never** launch Docker containers (`docker run`, `docker compose up`) or persistent background daemons, and run checks **only** when they execute the exact reviewed snapshot. If unstaged changes would skew a staged-diff check, skip running it or explicitly note the snapshot mismatch.
-- **When invoked in Round 2 Scoped Verification Mode:** limit investigation and findings strictly to confirming Round 1 fixes and catching concrete `critical`/`high` regressions introduced by those fixes; do not re-audit untouched diff areas for unrelated new scope or re-raise deferred `medium`/`low` observations.
 - Audit for concrete defects across:
   - **Correctness & Edge Cases**: logic errors, off-by-one/null/empty handling, async/concurrency races, partial-failure state corruption, resource/handle leaks, unbounded loops or memory growth.
   - **Contract & Architecture Fidelity**: deviations from `C-XX` signatures/types/error behavior, forbidden import edges or `A-XX` invariant violations, edits outside milestone `Owns`, untyped/unvalidated boundary inputs (`any`, unchecked casts, raw external payloads).
