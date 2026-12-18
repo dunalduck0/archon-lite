@@ -144,6 +144,22 @@ it('refuses local config helpers or substituted remotes before checkout and afte
   }
 });
 
+it('rejects drift of tracked dependency inputs before dispatching an edit or runner', async () => {
+  const { turns, broker, a, tree } = fixture();
+  await turns.create(a);
+  let runs = 0;
+  for (const name of ['package.json', 'package-lock.json']) {
+    const file = join(tree(a), name);
+    writeFileSync(file, '{"changed": true}');
+    await expect(turns.patch(a, edit)).rejects.toThrow(/dependency/i);
+    await expect(broker.withStableTree(a, async () => ++runs)).rejects.toThrow(/dependency/i);
+    expect(runs).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe('{"changed": true}');
+    expect(readFileSync(join(tree(a), edit.path), 'utf8')).toBe(original);
+    writeFileSync(file, '{}');
+  }
+});
+
 it('bounds regular-file access and denies link, metadata, dependency and credential edits', async () => {
   const { root, turns, a, tree } = fixture();
   await turns.create(a);
