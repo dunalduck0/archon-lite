@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  ALLOWED_EDGES,
   formatViolation,
   lintRepository,
   type ArchViolation,
@@ -159,30 +160,94 @@ describe('Repository clean baseline', () => {
   });
 });
 
-describe('A-01: 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix, barrel imports & process.env isolation', () => {
-  it('accepts exactly the 34 barrel edges and rejects all other cross-component imports', () => {
-    const edges: Record<string, string[]> = {
-      app: ['web', 'pr-clock', 'orchestrator', 'session', 'memory', 'search', 'sandbox', 'auth', 'storage', 'shared'],
-      web: ['pr-clock', 'orchestrator', 'session', 'memory', 'search', 'shared'],
-      'pr-clock': ['orchestrator', 'auth', 'shared'],
-      orchestrator: ['session', 'search', 'memory', 'sandbox', 'auth', 'shared'],
-      memory: ['shared'], session: ['shared'], sandbox: ['auth', 'shared'], search: ['auth', 'shared'],
-      auth: ['storage', 'shared'], storage: ['shared'], shared: [],
-    };
-    expect(Object.values(edges).flat()).toHaveLength(34);
+describe('A-01: component dependencies, barrel imports & process.env isolation', () => {
+  it('accepts exactly the 33 barrel edges and rejects all other cross-component imports', () => {
     const valid: Record<string, string> = {};
     const forbidden: Record<string, string> = {};
-    for (const [caller, allowed] of Object.entries(edges)) {
-      for (const target of Object.keys(edges)) {
+    for (const [caller, allowed] of Object.entries(ALLOWED_EDGES)) {
+      for (const target of Object.keys(ALLOWED_EDGES)) {
         if (caller === target) continue;
-        const fixtures = allowed.includes(target) ? valid : forbidden;
+        const fixtures = allowed.has(target) ? valid : forbidden;
         fixtures[`src/${caller}/${target}.ts`] = `import '../${target}/index.js';`;
       }
     }
+    const count = Object.keys(valid).length;
+    expect(count).toBe(33);
     valid['src/app/index.ts'] = `import { loadConfig } from '../shared/index.js'; loadConfig(process.env);`;
     expect(lintRepository(createFixture(valid))).toEqual([]);
     const violations = lintRepository(createFixture(forbidden));
-    for (const file of Object.keys(forbidden)) expectViolation(violations, 'A-01', file, /34-edge/);
+    const matrix = new RegExp(`${count}-edge`);
+    for (const file of Object.keys(forbidden)) expectViolation(violations, 'A-01', file, matrix);
+  });
+
+  const design = 'docs/design-docs/design.md';
+  const original = fs.readFileSync(design, 'utf8');
+  it.each([
+    ['diagram', 'http-web-api --> session', ''],
+    ['diagram', 'http-web-api --> session', '$&\n  http-web-api --> memory'],
+    ['diagram', 'http-web-api --> session', '$&\n  $&'],
+    ['diagram', 'session["session"]', ''],
+    ['diagram', 'session["session"]', '$&\n    $&'],
+    ['diagram', 'session["session"]', 'session["memory"]'],
+    ['diagram', 'subgraph L3', 'subgraph L2'],
+    ['table', '`src/session/index.ts`', '`src/web/index.ts`'],
+    ['table', '`src/session/index.ts` | `agent-orchestrator`,', '`src/session/index.ts` |'],
+    ['table', '`src/session/index.ts` |', '$& `memory`,'],
+    ['table', '`src/session/index.ts` |', '$& `daemon-app`,'],
+    ['table', '`C-11` | `session`', '`C-11` | `memory`'],
+    ['table', '| `C-11`', '| `C-12`'],
+    ['table', '### Runtime ports', '| `C-11` | `session` | `src/session/index.ts` | None |\n$&'],
+  ])('rejects independent %s drift (case %#)', (mirror, before, after) => {
+    const violations = lintRepository(createFixture({ [design]: original.replace(before, after) }));
+    expectViolation(violations, 'A-01', design, new RegExp(mirror));
+  });
+
+  it('requires the design mirrors in the repository, not just in isolated document fixtures', () => {
+    const violations = lintRepository(createFixture({ 'scripts/arch-lint.ts': '' }));
+    expectViolation(violations, 'A-01', design, /design|diagram/);
+  });
+
+  it('keeps Session and Memory shared-only even if the policy and both mirrors change', () => {
+    for (const dir of ['session', 'memory']) expect([...ALLOWED_EDGES[dir]!]).toEqual(['shared']);
+  });
+
+  it.each([
+    `import '../memory/index.js'`, `export * from '../sandbox/index.js'`,
+    `import '../../scripts/utility.js'`, `import 'src/memory/index.js'`,
+    `import '../session/index.mts'`, `import(target)`,
+  ])('rejects forbidden or unresolved Web imports: %s', source => {
+    const file = 'src/web/imports.ts';
+    expectViolation(lintRepository(createFixture({ [file]: source })), 'A-01', file, /matrix|barrel/);
+  });
+
+  it.each([
+    ['web', 'AuthWebPort'], ['session', 'SessionStorePort'], ['sandbox', 'BrokerStorePort'],
+    ['memory', 'MemoryStorePort'], ['search', 'SearchStorePort'], ['pr-clock', 'PrClockStorePort'],
+  ])('restricts %s port use to consumer, provider and composition root', (consumer, port) => {
+    const provider = consumer === 'web' ? 'auth' : 'storage';
+    const named = `import type { ${port} as Port } from '../shared/index.js';`;
+    const qualified = `import type * as Shared from '../shared/index.js';\ntype Store = Shared.${port};`;
+    expect(lintRepository(createFixture({
+      [`src/${consumer}/ports.ts`]: qualified,
+      [`src/${provider}/ports.ts`]: named,
+      'src/app/ports.ts': named,
+    }))).toEqual([]);
+    const violations = lintRepository(createFixture({
+      'src/orchestrator/named.ts': named,
+      'src/orchestrator/ports.ts': qualified,
+    }));
+    expectViolation(violations, 'A-01', 'orchestrator/named.ts', new RegExp(port));
+    const reference = expectViolation(violations, 'A-01', 'orchestrator/ports.ts', new RegExp(port));
+    expect(reference.line).toBe(2);
+  });
+
+  it.each([
+    `import type { SessionStorePort } from '../session/index.js'`,
+    `export type { SessionStorePort as Store } from '../shared/index.js'`,
+    `type Store = import('../shared/index.js').SessionStorePort`,
+  ])('rejects orchestrator access to the Session store via %s', source => {
+    const file = 'src/orchestrator/access.ts';
+    expectViolation(lintRepository(createFixture({ [file]: source })), 'A-01', file, /SessionStorePort/);
   });
 
   it('rejects SDK in Session, direct session storage in orchestration and removed paths', () => {
@@ -192,7 +257,7 @@ describe('A-01: 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix
       'src/app/old.ts': `import '../toolbox/index.js';`,
     }));
     for (const file of ['session/client', 'orchestrator/store', 'app/old']) {
-      expectViolation(violations, 'A-01', file, /34-edge|session/i);
+      expectViolation(violations, 'A-01', file, /matrix|session/i);
     }
     expectViolation(violations, 'A-07', 'session/client', /sdk-client/);
   });
@@ -209,13 +274,13 @@ export const web = [auth, storage];
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/web/index.ts', /AuthWebPort|34-edge/i);
+    expectViolation(violations, 'A-01', 'src/web/index.ts', /AuthWebPort/);
     expect(
       violations.filter((v) => v.ruleId === 'A-01' && v.file === 'src/web/index.ts').length,
     ).toBeGreaterThanOrEqual(2);
   });
 
-  it('rejects L3 -> storage-core skip-layer imports for all four L3 components', () => {
+  it('directs L3 callers to their ports or the Session barrel instead of storage-core', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/storage/index.ts': 'export const storage = 1;\n',
@@ -244,10 +309,9 @@ export const web = [auth, storage];
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/search/index.ts', /34-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/sandbox/index.ts', /34-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /34-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/web/index.ts', /34-edge|same-layer/i);
+    for (const dir of ['search', 'sandbox', 'orchestrator', 'web']) {
+      expectViolation(violations, 'A-01', `src/${dir}/index.ts`, /same-layer/i);
+    }
   });
 
   it('rejects removed toolbox and MCP directories as unknown components', () => {
@@ -303,7 +367,8 @@ export const run = docker;
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/storage/index.ts', /34-edge|circular|acyclic/i);
+    expectViolation(violations, 'A-01', 'src/storage/index.ts', /upward/);
+    expectViolation(violations.filter(v => v.message.includes('cycle')), 'A-01', 'src/storage/index.ts', /break/i);
   });
 
   it('rejects direct process.env reads outside src/app/', () => {
@@ -324,8 +389,10 @@ export const run = docker;
       'src/app/reload.ts': 'loadConfig(process.env);',
       'src/app/settings.ts': 'const host = process.env.PGHOST;',
       'src/auth/settings.ts': 'const auth = loadConfig({});',
+      'src/auth/namespace.ts': `import * as kernel from '../shared/index.js'; kernel.loadConfig({});`,
+      'src/auth/alias.ts': `import { loadConfig as read } from '../shared/index.js'; read({});`,
     }));
-    for (const file of ['app/reload', 'app/settings', 'auth/settings']) {
+    for (const file of ['app/reload', 'app/settings', 'auth/settings', 'auth/namespace', 'auth/alias']) {
       expectViolation(violations, 'A-01', file, /loadConfig/);
     }
   });
@@ -348,6 +415,12 @@ export const run = docker;
 });
 
 describe('A-02: Zero cloud/K8s SDKs, native DB addons, K8s manifests, or .sh scripts', () => {
+  it('requires an exact SDK pin', () => {
+    const file = 'package.json';
+    expectViolation(lintRepository(createFixture({ [file]: VALID_PACKAGE_JSON.replace('1.0.34', '^1.0.34') })),
+      'A-02', file, /pin/i);
+  });
+
   it('accepts clean Node.js 24 TS deps (pure-JS pg, pinned @github/copilot-sdk)', () => {
     const dir = createFixture({
       ...peerTemplates,
@@ -381,12 +454,14 @@ describe('A-02: Zero cloud/K8s SDKs, native DB addons, K8s manifests, or .sh scr
       'src/storage/index.ts': `import { parse } from 'libpg-query';\nexport const p = parse;\n`,
       'src/search/index.ts': `import { AzureOpenAI } from '@azure/openai';\nexport const o = AzureOpenAI;\n`,
       'src/sandbox/index.ts': `import * as k8s from '@kubernetes/client-node';\nexport const k = k8s;\n`,
+      'src/app/driver.ts': `export * from 'better-sqlite3/lib/index.js';`,
     });
 
     const violations = lintRepository(dir);
     expectViolation(violations, 'A-02', 'src/storage/index.ts', /pure-JS|native/i);
     expectViolation(violations, 'A-02', 'src/search/index.ts', /plain.*fetch|Azure/i);
     expectViolation(violations, 'A-02', 'src/sandbox/index.ts', /Docker|Kubernetes/i);
+    expectViolation(violations, 'A-02', 'src/app/driver.ts', /pure-JS|native/i);
   });
 
   it('rejects Kubernetes manifest YAML and .sh scripts anywhere in repo (including deploy/)', () => {
@@ -414,7 +489,7 @@ describe('A-03: Sessions-only domain scope (no legacy Archon domains)', () => {
   it('accepts sessions-only paths, routes, tables, and UI', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
-      'src/web/index.ts': `export const routes = ['/api/sessions', '/api/memories'];
+      'src/web/index.ts': `export const routes = ['/api/sessions', '/api/sessions/events'];
 export const tabs = ['Session'];
 `,
       'db/migrations/001_init.sql': `CREATE TABLE sessions (id UUID PRIMARY KEY);\n`,
@@ -426,15 +501,15 @@ export const tabs = ['Session'];
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/teams/index.ts': 'export const teams = true;\n',
-      'src/web/index.ts': `export const badRoute = '/api/projects';
-export const tabs = ['Session', 'flint', 'mnemos', 'meetings'];
-`,
+      'src/web/index.ts': `export const badRoute = '/api/projects';`,
+      'src/web/tabs.ts': `export const tabs = ['Session', 'flint', 'mnemos', 'meetings'];`,
       'db/migrations/002_legacy.sql': `CREATE TABLE projects (id TEXT PRIMARY KEY);\n`,
     });
 
     const violations = lintRepository(dir);
     expectViolation(violations, 'A-03', 'src/teams/index.ts', /sessions-only|remove/i);
     expectViolation(violations, 'A-03', 'src/web/index.ts', /sessions-only|remove/i);
+    expectViolation(violations, 'A-03', 'src/web/tabs.ts', /Session UI/);
     expectViolation(violations, 'A-03', 'db/migrations/002_legacy.sql', /sessions-only|remove/i);
   });
 });
@@ -465,8 +540,10 @@ export function createSessionRepo(): SessionRepo {
     const violations = lintRepository(createFixture({
       'src/search/index.ts': `import { Pool } from 'pg';`,
       'src/orchestrator/tools.ts': `import { Client } from 'pg';`,
+      'src/auth/driver.ts': `export * from 'pg-pool/index.js';`,
     }));
     expectViolation(violations, 'A-05', 'src/search/index.ts', /storage-core/i);
+    expectViolation(violations, 'A-05', 'src/auth/driver.ts', /storage-core/i);
     expectViolation(violations, 'A-05', 'src/orchestrator/tools.ts', /storage-core/i);
     expectViolation(violations, 'A-09', 'src/orchestrator/tools.ts', /typed|private/i);
   });
@@ -962,11 +1039,13 @@ export const probe = CopilotClient;
       'package.json': VALID_PACKAGE_JSON,
       'src/orchestrator/index.ts': `import { CopilotClient } from '@github/copilot-sdk';\nexport const c = CopilotClient;\n`,
       'src/app/index.ts': `import { CopilotClient } from '@github/copilot-sdk';\nexport const a = CopilotClient;\n`,
+      'src/orchestrator/reexport.cts': `export * from '@github/copilot-sdk';`,
     });
 
     const violations = lintRepository(dir);
     expectViolation(violations, 'A-07', 'src/orchestrator/index.ts', /src\/orchestrator\/sdk-client\.ts/);
     expectViolation(violations, 'A-07', 'src/app/index.ts', /src\/orchestrator\/sdk-client\.ts/);
+    expectViolation(violations, 'A-07', 'src/orchestrator/reexport.cts', /sdk-client\.ts/);
   });
 
   it('rejects CopilotClient missing mode: empty or session missing tools.availableTools', () => {
@@ -1144,6 +1223,7 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
     ['src/orchestrator/sdk-client.ts', `client.createSession(unverifiedOptions)`],
     ['src/orchestrator/catalog.ts', `const config = { availableTools: ['bash'] }`],
     ['src/orchestrator/bad.ts', `spawn('postgres-mcp')`],
+    ['src/orchestrator/bad.ts', `import '@modelcontextprotocol/server-postgres'`],
     ['src/orchestrator/bad.ts', `db.query('SELECT 1')`],
     ['deploy/toolbox/tools.yaml', 'sources: {}'],
     ['deploy/mcp.json', '{"mcpServers":{"postgres":{}}}'],

@@ -26,6 +26,7 @@ export function formatViolation(v: ArchViolation): string {
   return `[${v.ruleId}] ${v.file}:${v.line} — ${v.message}\n  Remediation: ${v.remediation}`;
 }
 
+// Contract order (C-01 through C-11) in the design table.
 const COMPONENT_NAMES: Record<string, string> = {
   shared: 'shared-kernel',
   storage: 'storage-core',
@@ -35,9 +36,9 @@ const COMPONENT_NAMES: Record<string, string> = {
   orchestrator: 'agent-orchestrator',
   'pr-clock': 'pr-clock',
   memory: 'memory',
-  session: 'session',
   web: 'http-web-api',
   app: 'daemon-app',
+  session: 'session',
 };
 
 const COMPONENT_LAYERS: Record<string, number> = {
@@ -54,8 +55,8 @@ const COMPONENT_LAYERS: Record<string, number> = {
   app: 4,
 };
 
-// Explicit 5-layer downward-or-same-layer-acyclic 34-edge matrix from docs/design-docs/design.md
-const ALLOWED_EDGES: Record<string, ReadonlySet<string>> = {
+// Single import policy. The design diagram and caller table are checked views.
+export const ALLOWED_EDGES: Readonly<Record<string, ReadonlySet<string>>> = {
   app: new Set([
     'web',
     'memory',
@@ -68,7 +69,7 @@ const ALLOWED_EDGES: Record<string, ReadonlySet<string>> = {
     'storage',
     'shared',
   ]),
-  web: new Set(['pr-clock', 'orchestrator', 'search', 'memory', 'session', 'shared']),
+  web: new Set(['pr-clock', 'orchestrator', 'search', 'session', 'shared']),
   memory: new Set(['shared']),
   session: new Set(['shared']),
   'pr-clock': new Set(['orchestrator', 'auth', 'shared']),
@@ -80,14 +81,78 @@ const ALLOWED_EDGES: Record<string, ReadonlySet<string>> = {
   shared: new Set([]),
 };
 
-const L3_STORE_PORTS: Record<string, string> = {
+const INJECTED_PORTS: Record<string, string> = {
+  web: 'AuthWebPort',
   sandbox: 'BrokerStorePort',
   search: 'SearchStorePort',
   memory: 'MemoryStorePort',
   session: 'SessionStorePort',
   'pr-clock': 'PrClockStorePort',
 };
+const portConsumers = new Map(Object.entries(INJECTED_PORTS).map(([dir, port]) => [port, dir]));
 
+const permissions = Object.entries(ALLOWED_EDGES).flatMap(([from, targets]) =>
+  [...targets].map(to => ({ from, to })));
+const matrix = `${permissions.length}-edge matrix`;
+const designPath = 'docs/design-docs/design.md';
+
+function checkDesignMirrors(text: string, violations: ArchViolation[]): void {
+  const lines = text.split(/\r?\n/);
+  const components = Object.entries(COMPONENT_NAMES);
+  const report = (view: string, index: number, issue: string) => violations.push({
+    ruleId: 'A-01', file: designPath, line: Math.max(1, index + 1),
+    message: `Component ${view} drift: ${issue}.`,
+    remediation: `Restore the ${view} from the component map and ${matrix}; declare each entry once.`,
+  });
+
+  // Consume each expected declaration exactly once, including its layer and alias.
+  const layers = new Set(Object.values(COMPONENT_LAYERS).map(n => `L${n}`));
+  const nodes = new Set(components.map(([dir, name]) => `L${COMPONENT_LAYERS[dir]}:${name}["${name}"]`));
+  const arrows = new Set(permissions.map(({ from, to }) => `${COMPONENT_NAMES[from]} --> ${COMPONENT_NAMES[to]}`));
+  const diagram = lines.indexOf('```mermaid');
+  const end = lines.indexOf('```', diagram + 1);
+  if (diagram < 0 || end < 0 || lines.lastIndexOf('```mermaid') !== diagram) {
+    report('diagram', diagram, 'expected one fenced Mermaid diagram');
+  } else {
+    let layer = '';
+    for (let i = diagram + 1; i < end; i++) {
+      const line = lines[i]!.trim();
+      if (!line || line === 'flowchart TD') continue;
+      const group = /^subgraph (L\d+)$/.exec(line);
+      if (!layer && group && layers.delete(group[1]!)) layer = group[1]!;
+      else if (layer && line === 'end') layer = '';
+      else if (!(layer ? nodes.delete(`${layer}:${line}`) : arrows.delete(line))) {
+        report('diagram', i, 'unknown, misplaced or duplicate layer, node or arrow');
+      }
+    }
+    if (layer || layers.size || nodes.size || arrows.size) {
+      report('diagram', diagram, `missing or unclosed ${[...layers, ...nodes, ...arrows, layer].filter(Boolean).join(', ')}`);
+    }
+  }
+
+  const table = lines.findIndex(line => line.startsWith('| Contract ID |'));
+  const rows = new Map(components.map(([dir, name], i) => [
+    `\`C-${String(i + 1).padStart(2, '0')}\``, { dir, name },
+  ]));
+  for (let i = table + 2; table >= 0 && i < lines.length && !lines[i]!.startsWith('#'); i++) {
+    if (!lines[i]!.trim()) continue;
+    const [, id = '', component, owner, callers] = lines[i]!.split('|').map(cell => cell.trim());
+    const row = rows.get(id);
+    if (!row || component !== `\`${row.name}\`` || owner !== `\`src/${row.dir}/index.ts\``) {
+      report('table', i, 'unknown, duplicate or mismatched contract, component or owning barrel');
+      continue;
+    }
+    rows.delete(id);
+    const expected = permissions.filter(edge => edge.to === row.dir)
+      .map(edge => `\`${COMPONENT_NAMES[edge.from]}\``).sort().join(', ') || 'None';
+    if (callers?.split(/\s*,\s*/).sort().join(', ') !== expected) {
+      report('table', i, `expected callers of ${row.name}: ${expected}`);
+    }
+  }
+  if (rows.size) report('table', table, `missing ${[...rows.keys()].join(', ')}`);
+}
+
+const DATABASE_TOOL_PACKAGE = /mcp|genai-toolbox|@modelcontextprotocol\/server-postgres/i;
 const FORBIDDEN_PACKAGE_PREFIXES = [
   '@azure/',
   '@kubernetes/',
@@ -230,7 +295,7 @@ function findLineInText(text: string, needle: string): number {
 }
 
 function isForbiddenPackage(specifier: string): boolean {
-  if (FORBIDDEN_PACKAGES.has(specifier)) {
+  if (FORBIDDEN_PACKAGES.has(specifier.split('/', 1)[0]!)) {
     return true;
   }
   return FORBIDDEN_PACKAGE_PREFIXES.some((prefix) => specifier.startsWith(prefix));
@@ -247,12 +312,7 @@ function getForbiddenPackageRemediation(specifier: string): string {
 }
 
 function isPgPackage(specifier: string): boolean {
-  return (
-    specifier === 'pg' ||
-    specifier.startsWith('pg/') ||
-    specifier === 'pg-pool' ||
-    specifier === 'pg-protocol'
-  );
+  return /^(?:pg|pg-pool|pg-protocol)(?:\/|$)/.test(specifier);
 }
 
 function isCopilotSdkPackage(specifier: string): boolean {
@@ -264,21 +324,23 @@ function isCopilotSdkPackage(specifier: string): boolean {
 
 interface ExtractedImport {
   specifier: string;
-  node: ts.Node;
   line: number;
 }
 
-function extractImports(sourceFile: ts.SourceFile): ExtractedImport[] {
+function extractImports(sourceFile: ts.SourceFile, violations: ArchViolation[]) {
   const imports: ExtractedImport[] = [];
+  const namespaces = new Set<string>();
+  const configReaders = new Set(['loadConfig']);
 
   function visit(node: ts.Node): void {
+    if (ts.isNamespaceImport(node) || ts.isImportEqualsDeclaration(node)) namespaces.add(node.name.text);
+    if (ts.isImportSpecifier(node) && node.propertyName?.text === 'loadConfig') configReaders.add(node.name.text);
     if (
       ts.isImportDeclaration(node) &&
       ts.isStringLiteral(node.moduleSpecifier)
     ) {
       imports.push({
         specifier: node.moduleSpecifier.text,
-        node,
         line: getLineNumber(sourceFile, node),
       });
     } else if (
@@ -288,7 +350,6 @@ function extractImports(sourceFile: ts.SourceFile): ExtractedImport[] {
     ) {
       imports.push({
         specifier: node.moduleSpecifier.text,
-        node,
         line: getLineNumber(sourceFile, node),
       });
     } else if (
@@ -298,7 +359,6 @@ function extractImports(sourceFile: ts.SourceFile): ExtractedImport[] {
     ) {
       imports.push({
         specifier: node.moduleReference.expression.text,
-        node,
         line: getLineNumber(sourceFile, node),
       });
     } else if (
@@ -308,39 +368,24 @@ function extractImports(sourceFile: ts.SourceFile): ExtractedImport[] {
     ) {
       imports.push({
         specifier: node.argument.literal.text,
-        node,
         line: getLineNumber(sourceFile, node),
       });
-    } else if (ts.isCallExpression(node)) {
-      if (
-        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-        node.arguments.length >= 1 &&
-        ts.isStringLiteral(node.arguments[0]!)
-      ) {
-        imports.push({
-          specifier: node.arguments[0]!.text,
-          node,
-          line: getLineNumber(sourceFile, node),
-        });
-      } else if (
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === 'require' &&
-        node.arguments.length >= 1 &&
-        ts.isStringLiteral(node.arguments[0]!)
-      ) {
-        imports.push({
-          specifier: node.arguments[0]!.text,
-          node,
-          line: getLineNumber(sourceFile, node),
-        });
-      }
+    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      const arg = node.arguments[0];
+      const line = getLineNumber(sourceFile, node);
+      if (arg && ts.isStringLiteralLike(arg)) imports.push({ specifier: arg.text, line });
+      else violations.push({
+        ruleId: 'A-01', file: sourceFile.fileName, line, message: 'Unresolved dynamic import.',
+        remediation: 'Use literal imports from approved component barrels.',
+      });
     }
 
     ts.forEachChild(node, visit);
   }
 
   visit(sourceFile);
-  return imports;
+  return { imports, namespaces, configReaders };
 }
 
 function getPropertyNameText(name: ts.PropertyName): string | null {
@@ -416,7 +461,14 @@ function checkPackageJson(
       continue;
     }
     for (const depName of Object.keys(deps as Record<string, unknown>)) {
-      if (/mcp|genai-toolbox/i.test(depName) || (field === 'dependencies' && depName === 'yaml')) {
+      if (depName === '@github/copilot-sdk' && Reflect.get(deps, depName) !== '1.0.34') {
+        violations.push({
+          ruleId: 'A-02', file: 'package.json', line: findLineInText(raw, `"${depName}"`),
+          message: 'Unexpected Copilot SDK version.',
+          remediation: 'Pin @github/copilot-sdk exactly to 1.0.34.',
+        });
+      }
+      if (DATABASE_TOOL_PACKAGE.test(depName) || (field === 'dependencies' && depName === 'yaml')) {
         rejectTool(violations, 'package.json', findLineInText(raw, `"${depName}"`));
       }
       if (isForbiddenPackage(depName)) {
@@ -449,6 +501,29 @@ const peerMaps = [
 interface RepositoryPolicy {
   configRead: boolean;
   socketDirectory?: string;
+  imports: Map<string, Map<string, { file: string; line: number }>>;
+}
+
+// Traverse the actual graph, including forbidden imports, independently of the allowlist.
+function checkCycles(graph: RepositoryPolicy['imports'], violations: ArchViolation[]): void {
+  const visited = new Set<string>();
+  const stack: string[] = [];
+  function visit(from: string): void {
+    if (visited.has(from)) return;
+    visited.add(from);
+    stack.push(from);
+    for (const [to, location] of graph.get(from) ?? []) {
+      const start = stack.indexOf(to);
+      if (start < 0) visit(to);
+      else violations.push({
+        ruleId: 'A-01', ...location,
+        message: `Dependency cycle: ${[...stack.slice(start), to].join(' -> ')}.`,
+        remediation: 'Break the cycle by injecting a port instead of importing the caller.',
+      });
+    }
+    stack.pop();
+  }
+  for (const dir of graph.keys()) visit(dir);
 }
 
 function postgresSetting(line: string) {
@@ -1378,29 +1453,28 @@ function checkSystemdUnit(
 
 function getEdgeViolationRemediation(sourceDir: string, targetDir: string): string {
   if (sourceDir === 'web' && targetDir === 'auth') {
-    return 'Remove skip-layer import `http-web-api -> auth-principal`; inject `AuthWebPort` from `src/shared/index.ts` via `daemon-app` per the 34-edge matrix.';
+    return `Inject AuthWebPort from src/shared/index.ts via daemon-app per the ${matrix}.`;
   }
   if (sourceDir === 'web' && targetDir === 'storage') {
-    return 'Remove skip-layer import `http-web-api -> storage-core`; access domain operations via L3 services and `shared-kernel` ports per the 34-edge matrix.';
+    return `Access storage through L3 services per the ${matrix}.`;
   }
-  if (targetDir === 'storage' && sourceDir in L3_STORE_PORTS) {
-    const portName = L3_STORE_PORTS[sourceDir]!;
-    return `Remove L3->L1 skip-layer import; inject \`${portName}\` from \`src/shared/index.ts\` via \`daemon-app\` per the 34-edge matrix.`;
+  if (targetDir === 'storage' && sourceDir in INJECTED_PORTS) {
+    return `Inject ${INJECTED_PORTS[sourceDir]} from src/shared/index.ts via daemon-app per the ${matrix}.`;
   }
   if (targetDir === 'storage' && sourceDir === 'orchestrator') {
-    return 'Use the Session barrel, never storage or SessionStorePort directly, per the 34-edge matrix.';
+    return `Use the Session barrel, never storage or SessionStorePort directly, per the ${matrix}.`;
   }
   const sourceLayer = COMPONENT_LAYERS[sourceDir];
   const targetLayer = COMPONENT_LAYERS[targetDir];
   if (sourceLayer !== undefined && targetLayer !== undefined) {
     if (sourceLayer === targetLayer) {
-      return `Remove reversed same-layer import \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir]}\`; dependencies must follow the 5-layer downward-or-same-layer-acyclic 34-edge matrix.`;
+      return `Remove the disallowed same-layer import; follow the ${matrix}.`;
     }
     if (sourceLayer < targetLayer) {
-      return `Remove upward/circular import \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir]}\`; dependencies must remain acyclic and follow the 5-layer 34-edge matrix.`;
+      return `Remove the upward import; follow the ${matrix}.`;
     }
   }
-  return `Remove disallowed import from \`${sourceDir}\` to \`${targetDir}\`; follow the 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix.`;
+  return `Remove the disallowed import; use only component barrels in the ${matrix}.`;
 }
 
 interface StorageModuleTaintInfo {
@@ -2848,6 +2922,8 @@ function checkProcessEnvAccess(
   relFile: string,
   violations: ArchViolation[],
   policy: RepositoryPolicy,
+  configReaders: Set<string>,
+  namespaces: Set<string>,
 ): void {
   const stringConsts = new Map<string, string>();
   const globalAliases = new Set<string>(['globalThis', 'global']);
@@ -3052,7 +3128,11 @@ function checkProcessEnvAccess(
 
   // Pass 3: walk AST for dot access, bracket access, destructuring, and reflective reads
   const walk = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'loadConfig') {
+    if (ts.isCallExpression(node) && (
+      (ts.isIdentifier(node.expression) && configReaders.has(node.expression.text)) ||
+      (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'loadConfig' &&
+        ts.isIdentifier(node.expression.expression) && namespaces.has(node.expression.expression.text))
+    )) {
       if (relFile.startsWith('src/app/') && !policy.configRead && node.arguments.length === 1 &&
           node.arguments[0]?.getText(sourceFile) === 'process.env') {
         policy.configRead = true;
@@ -3215,10 +3295,24 @@ function checkSrcTypeScriptFile(
     true,
   );
 
-  // Check imports
-  const extractedImports = extractImports(sourceFile);
-  for (const imp of extractedImports) {
+  function checkPort(name: ts.ModuleExportName): void {
+    const consumer = portConsumers.get(name.text);
+    if (!consumer || sourceDir === consumer || sourceDir === 'shared' || sourceDir === 'app' ||
+        sourceDir === (consumer === 'web' ? 'auth' : 'storage')) return;
+    violations.push({
+      ruleId: 'A-01', file: relFile, line: getLineNumber(sourceFile, name),
+      message: `Wrong consumer of ${name.text}.`,
+      remediation: `Inject ${name.text} only into ${consumer} via daemon-app; use the service barrel elsewhere.`,
+    });
+  }
+
+  const { imports, namespaces, configReaders } = extractImports(sourceFile, violations);
+  for (const imp of imports) {
     const spec = imp.specifier;
+    if (/^(?:src\/|@\/|#|file:|\/|[A-Za-z]:[\\/])/.test(spec)) violations.push({
+      ruleId: 'A-01', file: relFile, line: imp.line, message: 'Unresolved alias or absolute import.',
+      remediation: `Use relative component barrels per the ${matrix}.`,
+    });
 
     // A-02: forbidden cloud / K8s / native DB packages
     if (isForbiddenPackage(spec)) {
@@ -3248,15 +3342,14 @@ function checkSrcTypeScriptFile(
       continue;
     }
 
-    if ((sourceDir === 'session' && isCopilotSdkPackage(spec)) ||
-        (sourceDir === 'orchestrator' && /\bSessionStorePort\b/.test(imp.node.getText(sourceFile)))) {
+    if (sourceDir === 'session' && isCopilotSdkPackage(spec)) {
       violations.push({
         ruleId: 'A-01', file: relFile, line: imp.line,
         message: 'Session projection boundary violation.',
-        remediation: 'Keep the SDK in orchestrator; use the Session barrel, not its store, per the 34-edge matrix.',
+        remediation: `Keep Session SDK-free; use the orchestrator adapter per the ${matrix}.`,
       });
     }
-    if (/mcp|genai-toolbox/i.test(spec)) rejectTool(violations, relFile, imp.line);
+    if (DATABASE_TOOL_PACKAGE.test(spec)) rejectTool(violations, relFile, imp.line);
 
     // A-07: @github/copilot-sdk isolation under src/
     if (isCopilotSdkPackage(spec) && relFile !== 'src/orchestrator/sdk-client.ts') {
@@ -3276,19 +3369,19 @@ function checkSrcTypeScriptFile(
       const resolved = toPosix(
         path.normalize(path.join(path.dirname(relFile), spec)),
       );
-      if (resolved.startsWith('src/')) {
+      if (!resolved.startsWith('src/')) {
+        violations.push({
+          ruleId: 'A-01', file: relFile, line: imp.line, message: 'Import escapes src/.',
+          remediation: `Use a component barrel in the ${matrix}.`,
+        });
+      } else {
         const targetParts = resolved.split('/');
         const targetDir = targetParts[1];
         if (targetDir && targetDir !== sourceDir) {
+          if (!policy.imports.has(sourceDir)) policy.imports.set(sourceDir, new Map());
+          policy.imports.get(sourceDir)!.set(targetDir, { file: relFile, line: imp.line });
           const remainder = targetParts.slice(2).join('/');
-          const isBarrel =
-            remainder === '' ||
-            remainder === 'index' ||
-            remainder === 'index.ts' ||
-            remainder === 'index.tsx' ||
-            remainder === 'index.js' ||
-            remainder === 'index.mjs' ||
-            remainder === 'index.mts';
+          const isBarrel = remainder === 'index.ts' || remainder === 'index.js';
 
           if (!isBarrel && targetDir in COMPONENT_NAMES) {
             violations.push({
@@ -3315,10 +3408,20 @@ function checkSrcTypeScriptFile(
     }
   }
 
-  checkProcessEnvAccess(sourceFile, relFile, violations, policy);
+  checkProcessEnvAccess(sourceFile, relFile, violations, policy, configReaders, namespaces);
 
-  // Walk AST for A-03 routes/DDL and A-05 hardcoded DSN / unpinned PG16
+  // Check port symbols independently of the module edge, including re-exports.
   function walkGeneral(node: ts.Node): void {
+    if (ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) {
+      checkPort(node.propertyName ?? node.name);
+    } else if (ts.isImportTypeNode(node) && node.qualifier && ts.isIdentifier(node.qualifier)) {
+      checkPort(node.qualifier);
+    } else if (ts.isQualifiedName(node) && ts.isIdentifier(node.left) && namespaces.has(node.left.text)) {
+      checkPort(node.right);
+    } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) &&
+        namespaces.has(node.expression.text) && ts.isIdentifier(node.name)) {
+      checkPort(node.name);
+    }
     if (sourceDir === 'storage' && ts.isNewExpression(node) &&
         /^(?:pg\.)?(?:Pool|Client)$/.test(node.expression.getText(sourceFile))) {
       const config = node.arguments?.[0];
@@ -3427,7 +3530,11 @@ function checkSrcTypeScriptFile(
 export function lintRepository(rootDir: string): ArchViolation[] {
   const violations: ArchViolation[] = [];
   const files = walkFiles(rootDir);
-  const policy: RepositoryPolicy = { configRead: false };
+  const policy: RepositoryPolicy = { configRead: false, imports: new Map() };
+  if (files.includes(designPath) || files.includes('scripts/arch-lint.ts')) {
+    const design = path.join(rootDir, designPath);
+    checkDesignMirrors(files.includes(designPath) && fs.lstatSync(design).isFile() ? fs.readFileSync(design, 'utf8') : '', violations);
+  }
   const config = 'deploy/postgres/postgresql.conf';
   if (files.includes(config) && fs.lstatSync(path.join(rootDir, config)).isFile()) {
     const text = fs.readFileSync(path.join(rootDir, config), 'utf8');
@@ -3586,12 +3693,13 @@ export function lintRepository(rootDir: string): ArchViolation[] {
     // Source tree checks (A-01, A-02, A-03, A-05, A-06, A-07, A-09, A-12)
     if (
       relFile.startsWith('src/') &&
-      /\.(?:ts|tsx|mts|js|mjs|cjs)$/.test(relFile)
+      /\.(?:[mc]?[jt]s|[jt]sx)$/.test(relFile)
     ) {
       checkSrcTypeScriptFile(rootDir, relFile, violations, policy);
     }
   }
 
+  checkCycles(policy.imports, violations);
   return violations;
 }
 
