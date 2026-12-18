@@ -4,36 +4,47 @@
 
 **Plans and implementations follow the same process.** After committing the plan or the assigned `code-feature` milestone or task, the working session checks that it can push the feature branch and create or reuse the PR. If either permission is missing, stop before publishing and report which permission is needed. Otherwise push the branch and automatically open a draft PR to `main` (`gh pr create --draft`, no Agent assessment block) or reuse the matching draft.
 
-Before **Round 1**, the first parallel quality and security review of the full PR diff, run `gh pr view <number> --json state,baseRefName,headRefName,headRefOid,isDraft`. Verify an open draft from that branch to `main` at the expected SHA. If verification fails, stop and report why. Reviewing a local diff alone does not count toward either PR round.
+Before dispatching or counting each local round, run `gh pr view <number> --json state,baseRefName,baseRefOid,headRefName,headRefOid,isDraft`. Verify an open draft from that branch to `main` at the expected head SHA. On a changed head, follow the reset rule below. If verification cannot be established, stop and report why. Reviewing a local diff alone does not count toward either PR round.
 
 The session or authorized automation can coordinate reviews, post results and handle delivery. The same gates apply to both. Neither PR creation nor automation grants merge authority.
 
-## Independent review
+## Independent local review
 
 `review-code-quality` and `review-code-security` are **read-only**. They report findings without editing files, changing Git or PR state, spawning Docker containers or starting persistent daemons. The session responsible for the work handles fixes and verification.
 
-For both plans and implementations, run both reviewers **in parallel in each of two rounds**. If the runtime lets the session choose reviewer models, select from the models available at launch. Use different families for quality and security, also different from the working session's family where available. Use inherited models only when the runtime offers no choice of model. No third round or self-review. Escalate unavailable reviewers and unresolved `critical`/`high` findings.
+### Count rounds per PR head
 
-- **Round 1:** Review the full PR diff. For plans, also check all four core documents and linked plans for consistency, coverage and stale references. The session addresses `critical`/`high` findings; `medium`/`low` fixes are optional.
-- **Round 2:** Review only Round 1 fixes and regressions. The session addresses `critical`/`high` regressions.
+For formal plan and implementation PRs, **every new commit pushed to the same PR resets the local round count to 0** for the new head, without human intervention. This includes review fixes, native fixes and bookkeeping, even after two completed rounds. Allow at most two rounds per head; require both on the head that advances to Ready. Prior results are history, not approval of the new head. A retry, Stop hook, CI rerun or duplicate event for the same SHA resumes existing progress; never start a third round or repeat completed work.
 
-Keep the PR in draft through both rounds. After each round post a structured `gh pr comment <number>` on that draft with models, verdicts, accepted fixes and deferrals (`Q1`/`S1`, then `Q2`/`S2`, never `#1`). Post each fix SHA and reverify.
+Keep the PR in draft through local review. Before pushing to a Ready PR, return it to draft (`gh pr ready <number> --undo`) and verify. On any head change, suspend delivery, retire outstanding requests and reconcile the new head with the assigned work. Restore draft if necessary and restart at Round 1 on the latest verified head without waiting for superseded jobs. Never adopt an unexpected head without verification.
+
+- **Round 1:** Initially review the full PR diff. Subsequently review all changes since the last ancestor with a verified, posted quality/security Round 1 pair, including intervening pushes, outstanding findings, fixes and their effects on existing behavior. Never assume only the last commit changed or re-audit unrelated unchanged work. If coverage cannot be established (e.g. rewritten history), use the full PR diff. For plans, check all four core documents and linked plans for consistency, coverage and stale references. Address `critical`/`high` findings; `medium`/`low` fixes are optional.
+- **Round 2:** After posting Round 1 on this SHA, verify only Round 1 fixes (including those carried into this head) and regressions they introduced. Address `critical`/`high` regressions. Even with no fixes, both reviewers must confirm that scope; never turn this into another full audit.
+
+Batch accepted local fixes and reverify each fix SHA. Within that fix chain, allow one automatic follow-up batch for blocking regressions only. Head resets renew review, not the fix chain: escalate repeated or remaining blockers instead of generating more fixes automatically. Record review outcomes and later CI on the PR, not in new tracking commits. Write required `DONE` bookkeeping once; reviewing it does not trigger another `DONE`.
+
+### Dispatch and collect without blocking
+
+1. One coordinator records the PR, immutable base and head SHAs, scope, round and reviewer request IDs. Give both reviewers the same pinned diff and snapshots (not a moving checkout). Select live models from different families, also different from the working session where available. Inherit only when model selection is unavailable. No self-review.
+2. Dispatch quality and security **independently in parallel as background tasks** each round. Prefer native background subagents; only if needed and permitted use asynchronous CLI jobs with completion notifications. Return control to the PR session immediately. Resume on completion events, never foreground waits or polling loops. Escalate unavailable reviewers or missing async support; do not bypass a gate.
+3. Match each completion to the active request, PR, pinned SHAs, round and role. Ignore duplicate, superseded or mismatched results for advancement. Reconcile with existing jobs and posts before resuming. Retry only a missing or failed role in the same round with a fresh request ID.
+4. After both valid results and fresh draft verification, post one structured `gh pr comment <number>` on that draft with head SHA, scope, models, verdicts, accepted fixes and deferrals (`Q1`/`S1`, then `Q2`/`S2`, never `#1`). Count the posted pair once. Post each fix SHA. Neither pending work nor a stale post satisfies a gate.
 
 ## Ready and native review
 
-After both rounds are posted, require no review blockers, all applicable completion checks and a green [Linux CI gate](verification.md#repository-gate) on the reviewed SHA. Unless the user explicitly asked to keep the PR in draft, mark it Ready without waiting for Agent merge or native review.
+After both rounds are posted for the current head, require no review blockers, all applicable completion checks and a green [Linux CI gate](verification.md#repository-gate) on the reviewed SHA. Unless the user explicitly asked to keep the PR in draft, mark it Ready without waiting for Agent merge or native review.
 
 Check `gh pr view <number> --json headRefOid,isDraft` against the expected local head. If still draft, run `gh pr ready <number>`. Verify `headRefOid == expected_local_head` and `isDraft == false` before proceeding.
 
-- **Check whether GitHub started Copilot review.** Wait about 30 seconds after marking Ready or pushing a native review fix. Verify the remote head still matches the expected SHA. A queued or running Copilot Actions job or Copilot in `requested_reviewers` means a review is pending. Do not request another one.
+- **Check whether GitHub started Copilot review.** Schedule a check about 30 seconds after marking Ready. Verify the remote head still matches the expected SHA. A queued or running Copilot Actions job or Copilot in `requested_reviewers` means a review is pending. Do not request another one.
 - **Request a missing review.** If no Copilot review covers the expected SHA and none is pending, run `gh api -X POST repos/{owner}/{repo}/pulls/{n}/copilot-code-review -H "X-GitHub-Api-Version: 2026-03-10"`. A `409 Conflict` means a review is pending. Only `422` or `404` from this POST permits skipping native review.
-- **Verify Copilot reviewed this commit.** Poll for up to **30 minutes per review**, including each refresh. Require a `copilot-pull-request-reviewer[bot]` review with `commit_id` equal to the expected SHA in `GET /repos/{owner}/{repo}/pulls/{n}/reviews` **and** Copilot absent from `GET /repos/{owner}/{repo}/pulls/{n}/requested_reviewers`. An empty thread list does not prove the review ran.
+- **Verify Copilot reviewed this commit.** Poll in the background for up to **30 minutes per review**, including each refresh. Require a `copilot-pull-request-reviewer[bot]` review with `commit_id` equal to the expected SHA in `GET /repos/{owner}/{repo}/pulls/{n}/reviews` **and** Copilot absent from `GET /repos/{owner}/{repo}/pulls/{n}/requested_reviewers`. An empty thread list does not prove the review ran.
 - **Check unresolved discussions.** Use GitHub's GraphQL API (`gh api graphql`) to query the PR's `reviewThreads`. Read every thread where `isResolved` is `false`.
 - **Fix findings in at most two passes per PR.** In pass 1, fix valid `critical`/`high` findings within the assigned scope; quick `medium` fixes are optional. In pass 2, fix only valid `critical`/`high` findings from the refreshed review. Any `critical`/`high` finding outside scope or remaining after pass 2, including new findings, prevents merge. Never defer or resolve those threads.
-- **After each fix push:** Post the fix SHA, reply to and resolve fixed or deferred non-blocking threads. Repeat the review steps above for the new SHA and require the Linux gate on that SHA. Recheck threads even after pass 2.
+- **After each fix push:** Post the fix SHA, reply to and resolve fixed or deferred non-blocking threads. Complete local review, Linux CI and Ready verification for the new head before refreshing native review. Local resets never replenish the two native fix passes per PR. Recheck threads even after pass 2.
 
 ## Merge and outcome
 
-Run `gh pr merge --squash --match-head-commit <verified_head_sha>` only with separate merge authority, `headRefOid == expected_local_head`, the [Linux gate](verification.md#repository-gate) green on that exact PR head, native review satisfied or explicitly unavailable, zero unaddressed `critical`/`high` findings (custom and native) and zero unresolved threads.
+Run `gh pr merge --squash --match-head-commit <verified_head_sha>` only with separate merge authority, `headRefOid == expected_local_head`, both local rounds posted and Ready verified on that head, the [Linux gate](verification.md#repository-gate) green on that exact PR head, native review satisfied or explicitly unavailable, zero unaddressed `critical`/`high` findings (custom and native) and zero unresolved threads.
 
 Report the actual outcome. A completed review or confirmed merge is not blocked. If merge authority is absent, leave the PR open for human action. Only when required work is incomplete and cannot proceed (for example, a timeout or unexpected head), stop and report **Blocked: <reason>** on the PR first if one exists. Do not merge. For `action_required`, request approval immediately with the workflow run URL.
