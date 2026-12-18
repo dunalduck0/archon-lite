@@ -377,7 +377,8 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: st
 def _check_design(
     root: Path, turn: list[dict[str, Any]], final_msg: str, prompt: str
 ) -> dict[str, str]:
-    design = root / ARTIFACT_KEY_MAP["design"]
+    files = (ARTIFACT_KEY_MAP["design"], ARTIFACT_KEY_MAP["agents"], "docs/review-pr-lifecycle.md")
+    targets = {_norm(root / rel) for rel in files}
     # Only credit edits anchored to the original request, including its Stop retries.
     if not turn or turn[0].get("type") != "user.message":
         turn = []
@@ -387,7 +388,7 @@ def _check_design(
         isinstance(edit, dict)
         and edit.get("kind") in {"create", "edit"}
         and isinstance(path := edit.get("path"), str)
-        and _norm(root / _clean(path).replace("\\", "/")) == _norm(design)
+        and _norm(root / _clean(path).replace("\\", "/")) in targets
         for event in turn
         if event.get("type") == "tool.execution_complete"
         and isinstance(data := event.get("data"), dict)
@@ -398,30 +399,37 @@ def _check_design(
     requested = prompt.lstrip().startswith("write-design:")
     if not written and last != DESIGN_MARKER and (not requested or last == NO_WRITE_MARKER):
         return {}
+    if not written:
+        return {
+            "decision": "block",
+            "reason": (
+                "No successful design, map or lifecycle edit recorded in this turn. "
+                f"If blocked or already current, explain why and end with {NO_WRITE_MARKER}."
+            ),
+        }
 
     try:
-        if not design.is_file() or not design.read_text(encoding="utf-8-sig").strip():
-            issue = "Missing or empty design."
-        elif not written:
-            issue = "No successful create/edit of this design was recorded in the current turn."
-        elif last != DESIGN_MARKER:
-            return {
-                "decision": "block",
-                "reason": (
-                    f"Check the saved design, then end the handoff with {DESIGN_MARKER} "
-                    "on its own line. Do not edit again just to retry."
-                ),
-            }
-        else:
-            return {}
+        for rel in files:
+            path = root / rel
+            if not path.is_file() or not (text := path.read_text(encoding="utf-8-sig")).strip():
+                return {"decision": "block", "reason": f"Missing or empty {rel}."}
+            if rel == ARTIFACT_KEY_MAP["agents"] and not re.search(
+                r"\[[^]\n]+\]\(\s*(?:\./)?docs/review-pr-lifecycle\.md(?:#[^)\s]+)?\s*\)",
+                _strip_code_fences(text),
+            ):
+                return {
+                    "decision": "block",
+                    "reason": "Link AGENTS.md to [Review and PR lifecycle](docs/review-pr-lifecycle.md).",
+                }
     except (OSError, UnicodeError) as exc:
-        issue = f"Cannot read design: {exc}"
+        return {"decision": "block", "reason": f"Cannot read design handoff: {exc}"}
+    if last == DESIGN_MARKER:
+        return {}
     return {
         "decision": "block",
         "reason": (
-            f"{issue} Write the requested design to {ARTIFACT_KEY_MAP['design']} and verify it "
-            f"before ending with {DESIGN_MARKER}. If blocked, missing a decision or already current, "
-            f"explain why without claiming a write and end with {NO_WRITE_MARKER}."
+            f"Check the design, map and lifecycle, then end with {DESIGN_MARKER} "
+            "on its own line. Do not edit again just to retry."
         ),
     }
 
