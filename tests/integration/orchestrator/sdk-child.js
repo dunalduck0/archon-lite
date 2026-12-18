@@ -2,6 +2,7 @@
 import { Buffer } from 'node:buffer';
 import { appendFileSync } from 'node:fs';
 import process from 'node:process';
+import { URL } from 'node:url';
 
 const record = value => appendFileSync(new URL('trace', import.meta.url), JSON.stringify(value) + '\n');
 const send = message => {
