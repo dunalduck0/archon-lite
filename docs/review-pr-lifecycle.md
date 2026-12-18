@@ -10,6 +10,8 @@ The session or authorized automation can coordinate reviews, post results and ha
 
 ## Independent local review
 
+For formal plan and implementation PRs, this lifecycle takes precedence over caller defaults for review scope, round limits and dispatch. A request to verify Round 1 fixes never replaces the integrated review below.
+
 `review-code-quality` and `review-code-security` are **read-only**. They report findings without editing files, changing Git or PR state, spawning Docker containers or starting persistent daemons. The session responsible for the work handles fixes and verification.
 
 ### Count rounds per PR head
