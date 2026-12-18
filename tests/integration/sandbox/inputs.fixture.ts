@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -18,7 +18,7 @@ function removeTree(path: string) {
   rmSync(path, { recursive: true });
 }
 
-export async function fixture(lifecycle = false) {
+export async function fixture(variant?: 'lifecycle' | 'missing-bin') {
   const base = mkdtempSync(join(tmpdir(), 'sealed-inputs-'));
   const root = join(base, 'operator');
   const inputs = join(root, 'inputs');
@@ -28,18 +28,21 @@ export async function fixture(lifecycle = false) {
   for (const dir of [root, inputs, workspace, home, join(base, 'package')]) mkdirSync(dir, { mode: 0o700 });
   const dependency = {
     name: 'example', version: '1.0.0', bin: { example: 'cli.js' },
-    ...(lifecycle ? { scripts: { postinstall: `touch ${marker}` } } : {}),
+    ...(variant === 'lifecycle' ? { scripts: { postinstall: `touch ${marker}` } } : {}),
   };
   writeFileSync(join(base, 'package/package.json'), JSON.stringify(dependency));
-  writeFileSync(join(base, 'package/cli.js'), '#!/usr/bin/env node\n', { mode: 0o755 });
+  if (variant !== 'missing-bin') {
+    writeFileSync(join(base, 'package/cli.js'), '#!/usr/bin/env node\n', { mode: 0o755 });
+  }
   const tar = execFileSync('tar', ['-czf', '-', 'package'], { cwd: base });
   const requests: string[] = [];
   const path = '/example/-/example-1.0.0.tgz';
-  const server = createServer((req, res) => {
+  const serve: RequestListener = (req, res) => {
     requests.push(`${req.method} ${req.url} ${req.headers.authorization ? 'credential' : 'anonymous'}`);
     if (req.url !== path) res.writeHead(404).end();
     else res.end(tar);
-  });
+  };
+  const server = createServer(serve);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
@@ -90,7 +93,7 @@ export async function fixture(lifecycle = false) {
   }
   return {
     root, inputs, workspace, marker, target, approvalPath, approval, manifest, entry, lock,
-    approve, requests, server, start, prepare: (...extra: string[]) => start(...extra).result,
+    approve, requests, server, serve, start, prepare: (...extra: string[]) => start(...extra).result,
     async cleanup() {
       server.closeAllConnections();
       await new Promise<void>(done => server.close(() => done()));
