@@ -33,24 +33,22 @@ Trace every behavior internally; report exceptions, not a checklist. Keep scope 
 
 - **Reviewed:** Actual scope and revision if known. Group matching behaviors by shared evidence using rule IDs or names and compact source ranges. Do not list individual passing checks.
 - **D1, D2, ...** Material documentation gaps only, once per cause, most consequential first. Cite the claim and conflicting work, verification case or evidence by file:line or exact section. Give the counterexample, expected vs actual outcome, consequence, smallest correction and a check that would expose the gap. For omissions cite the nearest work inspected.
-- **Not verified:** Name missing evidence and the conclusion it prevents. Never invent sources. If material scope went unread, report **Incomplete**, not clean. Otherwise, if no gaps remain, say **No material findings** within the reviewed scope. Missing run results alone do not prevent a static comparison.
+- **Not verified** (only when necessary): Name the missing source and the specific claim it prevents you from checking. Document reviews do not require test runs. Mention missing results only if a document claims a test ran or passed. Never invent sources. If material scope went unread, report **Incomplete**. Otherwise, if no gaps remain, say **No material findings**.
 
 ## Example inputs and expected review reports
 
 The paths and line numbers below are fictional, not evidence about the repository.
 
-**Shared input:** `design.md:8` requires an edit with a stale hash to leave bytes unchanged. `plan.md:14` claims the guard is complete and cites `save.test.ts:20-26` as proof. `verification.md:6` requires a matching write and stale rejection without mutation. `tool.ts:9` calls `save(expected, bytes)`.
+**Shared input:** `design.md:8` requires rejecting an edit if the file changed since it was read. `verification.md:6` requires a valid edit to save and a stale edit to leave the file unchanged. `plan.md:14` says `save.test.ts:20-26` covers both cases.
 
 **Mismatch input:** `save.ts:12-14` computes `stale`, writes, then returns `conflict` if stale. `save.test.ts:20-26` checks fresh bytes but only the stale status. Expected report:
 
-> **Reviewed:** Edit completion claim against `design.md:8` and `verification.md:6`.
-> **D1:** `plan.md:14` overstates coverage. Submit C with A's hash after another edit saves B. `save.ts:12-14` overwrites B but still returns the conflict that `save.test.ts:20-26` checks. Reopen the guard task until the test also rereads B.
-> **Not verified:** Test execution; no run supplied.
+> **Reviewed:** File edit coverage in `design.md:8`, `plan.md:14` and `verification.md:6`.
+> **D1:** The plan says the test protects newer edits. `save.test.ts:20-26` checks only the conflict status, so it misses `save.ts:12-14` overwriting another user's changes. Mark coverage incomplete until the test rereads the file after a conflict and confirms the newer content is intact.
 
 **Matching input:** Same sources, but `save` rejects before writing and the test rereads the file. Expected report:
 
-> **Reviewed:** Fresh and stale edits match `design.md:8`, `plan.md:14` and `verification.md:6` (`save.ts:12-14`, `save.test.ts:20-26`). **No material findings** in the static comparison.
-> **Not verified:** Test execution; no run supplied.
+> **Reviewed:** `save.test.ts:20-26` checks both successful saves and preservation of newer edits after a conflict, as specified in `design.md:8`, `plan.md:14` and `verification.md:6`. **No material findings.**
 
 **Prose-only input:** A release promises adaptive browser exploration; the complete plan covers only recorded playback and confirms no selector exists. Expected report:
 
