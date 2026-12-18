@@ -65,7 +65,8 @@ Details and executable checks live in `docs/design-docs/design.md` and `docs/ver
 - **Executable enforcement over prose:**
   - Markdown describes rules; executable checks enforce them—never skip or weaken lint rules, and never claim enforcement before `npm run gate` passes and is logged in `docs/exec-plans/active/plan.md`.
 - **Module boundaries & strict isolation:**
-  - Use the architecture linter's component map as the single import policy; check the design's caller table and diagram against it. Keep acyclic barrel-only imports, config in `daemon-app`, private `pg` in `storage-core` and the sole production SDK import in `src/orchestrator/sdk-client.ts`.
+  - Use the architecture linter's component map as the single import policy; require exactly 33 permissions and check the design's caller table and diagram against it. Keep acyclic barrel-only imports (no Web → Memory), config in `daemon-app`, private `pg` in `storage-core` and the sole production SDK import in `src/orchestrator/sdk-client.ts`.
+  - Lint ownership and forbidden dependencies. Test behavior at the implementing boundary from first use; preserve existing protections through each transition. Source patterns cannot prove runtime safety.
   - PostgreSQL owns history. Ordinary same-user follow-ups must reuse the live coding session with new turn fences. Block coding if unsafe; rebuild only on invalidation. Never persist SDK checkpoints. Keep unavailable capabilities disabled.
 - **Zero cloud, K8s, native-addon, or legacy sprawl:**
   - Zero cloud/K8s SDKs (`@azure/*`, `@kubernetes/client-node`), K8s manifests, native DB addons (`better-sqlite3`, `libpg-query`), `.sh` scripts, or legacy non-session Archon domains (`A-02`, `A-03`).
