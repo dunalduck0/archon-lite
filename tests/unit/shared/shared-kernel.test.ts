@@ -34,7 +34,6 @@ import {
   exportKeyEscrow,
   importKeyEscrow,
   loadConfig,
-  postgresForCommand,
   parseEmbeddingState,
   parseGenerationLease,
   parseGithubRepoId,
@@ -46,10 +45,16 @@ import {
   parseSemanticStatus,
   parseSessionId,
   redactSensitive,
-  type AppendSessionEventInput,
   type AuthWebPort,
+  type PostgresConfig,
+} from '../../../src/shared/index.js';
+import {
+  postgresForCommand,
+  type openStorage,
+  type AppendSessionEventInput,
   type BrokerStorePort,
   type CreateMemoryInput,
+  type DatabaseCommand,
   type EditMemoryInput,
   type MemoryRecord,
   type MemoryWriteAuthorization,
@@ -62,7 +67,7 @@ import {
   type SessionEventRecord,
   type SessionStorePort,
   type VectorQueryFilter,
-} from '../../../src/shared/index.js';
+} from '../../../src/storage/index.js';
 
 const VALID_DIGEST_A = 'a'.repeat(64);
 const VALID_DIGEST_B = 'b'.repeat(64);
@@ -186,7 +191,9 @@ describe('C-01 / A-04 / A-12: loadConfig(env)', () => {
     ['restore', 'archon-admin', 'archon_admin'],
   ] as const)('pins the OS and SQL peer for %s', (command, osUser, user) => {
     const config = loadConfig(makeValidProdEnv());
-    expect(postgresForCommand(config.postgres, command)).toMatchObject({ osUser, user });
+    expect(postgresForCommand(config.postgres, command)).toEqual({
+      host: config.postgres.host, database: 'archon_lite', port: 5432, osUser, user,
+    });
     expect(config.postgres.user).toBe('archon_app');
   });
 
@@ -1259,7 +1266,23 @@ describe('C-01 / C-02: public port contracts', () => {
     expect(names.filter(name => name.endsWith('StorePort') || name === 'postgresForCommand')).toEqual([]);
   });
 
-  it('re-exports AuthWebPort, SessionStorePort, BrokerStorePort, SearchStorePort, MemoryStorePort, and PrClockStorePort from src/shared/index.ts', () => {
+  it('preserves exact peer pairs and implements the storage ports through openStorage', () => {
+    expectTypeOf<DatabaseCommand>().toEqualTypeOf<'daemon' | 'migrate' | 'bootstrap' | 'backup' | 'restore'>();
+    expectTypeOf(postgresForCommand).toEqualTypeOf<(config: PostgresConfig, command: DatabaseCommand) => PostgresConfig>();
+    expectTypeOf<Extract<PostgresConfig, { osUser: 'archon-lite' }>['user']>().toEqualTypeOf<'archon_app'>();
+    expectTypeOf<Extract<PostgresConfig, { osUser: 'archon-migrator' }>['user']>().toEqualTypeOf<'archon_migrator'>();
+    expectTypeOf<Extract<PostgresConfig, { osUser: 'archon-admin' }>['user']>().toEqualTypeOf<'archon_admin'>();
+    type Storage = Awaited<ReturnType<typeof openStorage>>;
+    expectTypeOf<Storage['sessions']>().toEqualTypeOf<SessionStorePort>();
+    expectTypeOf<Storage['broker']>().toEqualTypeOf<BrokerStorePort>();
+    expectTypeOf<Storage['clock']>().toEqualTypeOf<PrClockStorePort>();
+    expectTypeOf<ReturnType<Storage['clockFor']>>().toEqualTypeOf<PrClockStorePort>();
+    expectTypeOf<Storage['candidates']>().toEqualTypeOf<
+      Pick<MemoryStorePort, 'saveCandidate' | 'updateCandidate' | 'archiveCandidate'>
+    >();
+  });
+
+  it('exports AuthWebPort from shared and all five store ports from storage', () => {
     type AssertKeys<T, K extends keyof T> = K;
     const authMethods: AssertKeys<
       AuthWebPort,
@@ -1334,12 +1357,12 @@ describe('C-01 / C-02: public port contracts', () => {
       'searchSearchableMessagesVector', 'searchMemoriesVector',
       'claimPendingEmbeddingRows', 'storeEmbeddingVector', 'markEmbeddingState',
       'getEmbeddingCoverageStats',
-    ] satisfies (keyof SearchStorePort)[];
+    ] as const satisfies readonly (keyof SearchStorePort)[];
     const memoryMethods = [
       'createMemory', 'getMemory', 'listMemories', 'editMemory', 'listMemoryRevisions',
       'approveMemory', 'archiveMemory', 'remediateSecretMemory', 'appendAuditLog',
       'saveCandidate', 'updateCandidate', 'archiveCandidate',
-    ] satisfies (keyof MemoryStorePort)[];
+    ] as const satisfies readonly (keyof MemoryStorePort)[];
     const prClockStoreMethods: AssertKeys<
       PrClockStorePort,
       | 'upsertPrWatch'
@@ -1368,6 +1391,11 @@ describe('C-01 / C-02: public port contracts', () => {
       'readAutonomyBudget',
       'appendAuditLog',
     ];
+    expectTypeOf<keyof SessionStorePort>().toEqualTypeOf<typeof sessionStoreMethods[number]>();
+    expectTypeOf<keyof BrokerStorePort>().toEqualTypeOf<typeof brokerStoreMethods[number]>();
+    expectTypeOf<keyof SearchStorePort>().toEqualTypeOf<typeof searchStoreMethods[number]>();
+    expectTypeOf<keyof MemoryStorePort>().toEqualTypeOf<typeof memoryMethods[number]>();
+    expectTypeOf<keyof PrClockStorePort>().toEqualTypeOf<typeof prClockStoreMethods[number]>();
     expectTypeOf<Extract<keyof SearchStorePort, keyof MemoryStorePort>>().toBeNever();
     expectTypeOf<Parameters<SessionStorePort['exitRecoveryMode']>[2]>().toEqualTypeOf<{
       readonly browserSessionId: string; readonly authEpoch: number;
