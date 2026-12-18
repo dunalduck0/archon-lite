@@ -280,7 +280,7 @@ export const run = docker;
     expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /src\/sandbox\/index\.ts|barrel/i);
   });
 
-  it('rejects inline TypeScript import() type nodes bypassing A-01 barrel, A-02, A-05 pg, and A-07 SDK isolation', () => {
+  it('rejects inline TypeScript import() type nodes bypassing A-01 barrel and pg, A-02, and A-07 SDK isolation', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
       'src/sandbox/internal/docker.ts': 'export interface Internal { ok: true }\n',
@@ -291,7 +291,7 @@ export const run = docker;
     const violations = lintRepository(dir);
     expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /src\/sandbox\/index\.ts|barrel/i);
     expectViolation(violations, 'A-07', 'src/orchestrator/index.ts', /src\/orchestrator\/sdk-client\.ts/);
-    expectViolation(violations, 'A-05', 'src/search/index.ts', /storage-core/i);
+    expectViolation(violations, 'A-01', 'src/search/index.ts', /storage-core/i);
     expectViolation(violations, 'A-02', 'src/search/index.ts', /Azure|cloud/i);
   });
 
@@ -461,13 +461,19 @@ export function createSessionRepo(): SessionRepo {
     expect(violations, violations.map(formatViolation).join('\n')).toEqual([]);
   });
 
-  it('rejects pg imports outside storage, including orchestrator tools', () => {
+  it('A-01: rejects pg imports and re-exports outside storage, including orchestrator tools', () => {
     const violations = lintRepository(createFixture({
       'src/search/index.ts': `import { Pool } from 'pg';`,
       'src/orchestrator/tools.ts': `import { Client } from 'pg';`,
+      'src/app/index.ts': `export const ok = true;\nexport type { Pool as Db } from 'pg';`,
+      'src/shared/index.ts': `export * from 'pg';`,
+      'src/auth/index.ts': `import type { Client } from 'pg';`,
     }));
-    expectViolation(violations, 'A-05', 'src/search/index.ts', /storage-core/i);
-    expectViolation(violations, 'A-05', 'src/orchestrator/tools.ts', /storage-core/i);
+    expectViolation(violations, 'A-01', 'src/search/index.ts', /storage-core/i);
+    expectViolation(violations, 'A-01', 'src/orchestrator/tools.ts', /storage-core/i);
+    expect(expectViolation(violations, 'A-01', 'src/app/index.ts', /storage-core/i).line).toBe(2);
+    expectViolation(violations, 'A-01', 'src/shared/index.ts', /storage-core/i);
+    expectViolation(violations, 'A-01', 'src/auth/index.ts', /storage-core/i);
     expectViolation(violations, 'A-09', 'src/orchestrator/tools.ts', /typed|private/i);
   });
 
