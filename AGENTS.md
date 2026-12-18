@@ -6,9 +6,7 @@ Core capabilities include live Copilot SDK coding sessions, automatic scoped Mem
 
 ## PR creation
 
-When authorized, the implementing session opens one **draft PR** per approved `code-feature` milestone or task from its feature branch to `main`. Keep unrelated work out. A commit, push or enabling Agent merge does not open a PR. Push, PR and merge permissions are separate.
-
-Designers, planners, reviewers and implementers must follow the [review and PR lifecycle](docs/review-pr-lifecycle.md) for simplification, reviews, CI, delivery, merge and blockers.
+For each approved `code-feature` milestone or task, the implementing session **automatically opens one draft PR** from its feature branch to `main` without further approval. Keep unrelated work out. Follow the [review and PR lifecycle](docs/review-pr-lifecycle.md). Merge requires separate authorization.
 
 ## Document Map
 
