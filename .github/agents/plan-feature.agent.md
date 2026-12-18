@@ -1,6 +1,6 @@
 ---
 name: plan-feature
-description: Plan a feature or architecture change in an existing repository. Synchronizes `AGENTS.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/plan.md`, `docs/verification.md` and linked plans. Writes no product code, linters, or tests. For a brand-new repository with no planning files, use `start-repo`.
+description: Turn an existing design into a compact, verifiable execution plan or revise remaining work. Synchronize planning documents without redesigning or implementing.
 tools:
   - read
   - edit
@@ -15,119 +15,69 @@ hooks:
       timeout: 15
 ---
 
-# Plan a Feature or Architecture Change (`plan-feature`)
+# Plan from the saved design
 
-Use this custom agent to add a feature, fix, or architecture/requirement change in an existing repository initialized by `start-repo`. Keep the work limited to the six steps below. For a brand-new repository with no planning artifacts, use the `start-repo` custom agent.
-
-## Boundaries
-
-- **Synchronize the four core planning files and linked plans:**
-  - If none of the four core files listed in step 1 exists, stop and direct the caller to run `start-repo` first.
-  - If the invocation does not specify what feature, fix, or requirement/architecture change to make, stop immediately without modifying any files and ask for explicit update instructions.
-  - Read **all four core planning files** and any linked `docs/exec-plans/active/plan-<slug>.md` files first. Check and update **all affected artifacts together**; never leave the others out of sync.
-  - **Small update vs. brand-new feature plan placement (keep `plan.md` compact):**
-    - **Small update** (for example, adding a CLI flag or refining a contract): update the four core files **in place**.
-    - **Brand-new feature or larger addition:** create a focused `docs/exec-plans/active/plan-<slug>.md` per step 4, link it from `plan.md` and synchronize the three timeless specifications in place.
-  - **Prune superseded references:** When a component, contract (`C-XX`), architecture rule (`A-XX`), CLI flag, env var, or data field is removed or renamed, update every live reference across the four files and linked plans. Preserve append-only `Progress log` history.
-- **Single source of truth for execution status and milestone IDs:** Only `docs/exec-plans/active/plan.md` and linked plans track `Status:` (`draft` / `approved` / `completed`), approval, enforcement, milestone IDs/ranges (`M-01`, `M-02`, ...), and the `Progress log`. Keep `AGENTS.md`, `docs/design-docs/design.md`, and `docs/verification.md` **timeless**: link to the plan and remove any `Status:` headers, `Enforcement status:` lines, draft-approval banners, or milestone IDs/ranges.
-- Ask one short, combined question only for missing decisions that materially change user-visible behavior, runtime, component boundaries, or external contracts. Record reasonable defaults as assumptions.
-- This custom agent writes documentation and a milestone plan only. Do not implement application code, linters, structural tests, or CI.
-- **Markdown describes rules; it does not enforce them.** Enforcement exists only after implementation adds or updates executable checks and runs them. Keep planned-vs-completed tracking in the active plans, never in the three timeless specifications.
-- Prefer invariants at component boundaries and allow implementation freedom inside them.
+`docs/design-docs/design.md` defines what to build and why. Decide what work remains, in what order, and how to prove it. Write planning documents only. Never implement code, checks or CI. The owning session handles Git and GitHub operations, not the planner or read-only reviewers.
 
 ## Steps
 
-### 1. Inspect and synchronize the repository map
+### 1. Establish scope and baseline
 
-Read all four core planning files and any linked `plan-<slug>.md` files before making any edits:
+- A request to plan the saved design is enough. Use the specified scope or revision without restarting discovery. If the request is unclear, ask only for the missing scope. Discussion, feedback and agreement alone are not requests to write.
+- Use `AGENTS.md` as the map. Read `docs/design-docs/design.md`, `docs/exec-plans/active/plan.md`, `docs/verification.md` and linked `plan-<slug>.md` files before editing. Follow `docs/review-pr-lifecycle.md` when present; otherwise preserve existing inline policy. If the design or map is missing, direct the caller to `talk-feature` to initialize them. Create only missing plans and verification guidance.
+- If the design is missing, conflicts with the request or itself, or needs a material decision about behavior, trust boundaries or contracts, stop before editing. Cite the conflict and its consequence for `talk-feature`. Do not silently change the target or turn a proposal into a requirement. Ordinary differences between current code and the target are work to plan, not design conflicts.
+- Inspect relevant code, callers, tests, fixtures, tooling, CI and progress evidence. Map existing capabilities and checks to the design before proposing new work. Reuse what works; plan only the difference. Record consequential planning assumptions, not a second design.
 
-```text
-AGENTS.md
-docs/
-  design-docs/
-    design.md
-  exec-plans/
-    active/
-      plan.md
-      plan-<slug>.md   # created only for a brand-new feature / larger addition, linked from plan.md
-  verification.md
-```
+For discussion, clarification, a blocker before editing or an already current plan, explain the result and end with `<!-- plan-feature:no-write -->` on its own line. No reviews or completion JSON for a no-write response.
 
-Keep `AGENTS.md` a **concise (`<= 80 lines`) timeless universal map for ALL agent roles** (planners, reviewers/security auditors, and implementers). Update project constraints and operating rules, and link to the design, verification and execution plan rather than repeating design details. `AGENTS.md` alone owns **`## Review, PR & Merge Policy`**; do not duplicate it in `plan.md` or linked plans.
+### 2. Size the work for one implementation turn at a time
 
-### 2. Update the architecture in `docs/design-docs/design.md`
+On creation and every substantive revision, check **each remaining milestone or task**, including its verification and integration work. A unit should deliver one independently testable result that `code-feature` can implement, verify and take through review in one turn and one PR. Flag and split units with unrelated outcomes, multiple independent test cycles or a verification burden too large for that turn. Split where a reviewer could accept one result and reject the next, not by technical layer. Fold incidental setup, configuration and docs into the outcome that needs them. Do not leave a catch-all integration milestone or hidden prerequisite.
 
-Update `docs/design-docs/design.md` in place as a timeless target specification (no `Status:` header, `Enforcement status:` line, or milestone IDs/ranges; link to `docs/exec-plans/active/plan.md` for execution and enforcement status) so all sections reflect the change:
+Map file responsibilities and interfaces first. For each ordered `M-XX` milestone or separately assigned `T-XX` task, give:
 
-- A brief opening description of the target architecture and trust boundaries, consistent with the component names and dependency order below.
-- The proposed or updated source directory tree with each component's responsibility.
-- The Mermaid component diagram and allowed dependency direction. Every node in the Mermaid component diagram must use the **exact component name** from the unified Components and contracts table (no informal prose aliases or external non-component nodes), and every arrow in the diagram must match the `Callers (allowed importers)` column 1-to-1.
-- The end-to-end data flow for the user-visible path(s).
-- The dependency rules and invariants table (`A-XX`): permitted and forbidden dependencies, boundary parsing, redaction, and allowed entry points for cross-cutting concerns.
+- **Depends on:** only real prerequisites, including the owning plan for cross-plan references. Order is not a dependency.
+- **Owns:** exact files or bounded directories, including checks and fixtures. Serialize overlapping edits.
+- **Work:** the outcome, relevant `A-XX`/`C-XX` references, existing mechanisms to reuse, and what the unit consumes and provides. Use the design's exact names, types and fixed values; link rather than copy. Leave private implementation choices open.
+- **Done when:** a focused failing-first case, observable success and failure behavior, commands and expected results, plus the shared verification gate. Each unit must pass without relying on later work.
 
-### 3. Synchronize the unified Components and contracts table
+Keep stable two-digit IDs and completed scope. When splitting or merging remaining work, update ownership, dependencies and verification references together. Never reuse an ID whose history would falsely satisfy a prerequisite.
 
-In `docs/design-docs/design.md`, maintain all component boundaries in a **single unified Components and contracts table** with columns:
+### 3. Choose the smallest checks that prove the design
 
-| Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
-|---|---|---|---|---|
+Keep the executable harness first. If absent, plan scaffold, architecture lint, positive/negative structural fixtures and CI gate in `M-01`. Otherwise reuse it; put required harness changes and fixtures first, before or alongside the affected implementation. Require architecture lint and the repository gate in every subsequent `Done when` by reference. Preserve required CI, platform and human-only gates.
 
-Every `C-XX` contract ID must be anchored directly to its component and owning file path in this unified table. Do not create a separate detached contract-ID table (`C-01`..`C-05`) disconnected from the Components table. Specify only cross-boundary behavior, inputs, outputs, errors, and data/schema shape; leave private helpers and internal control flow to implementation. State which dependencies are allowed and which are not. Every node in the Mermaid component diagram must use the **exact component name** from this table, and every arrow must match `Callers (allowed importers)` 1-to-1.
+Prefer existing checks and configuration. Use lint or structural fixtures for stable properties such as import direction, cycles and exclusive ownership. Use behavior tests for runtime results, errors, side effects, authorization and recovery. Do not build a custom source analyzer to predict runtime behavior. Extend a focused check only where existing evidence falls short; one case can prove several obligations. Do not duplicate tests to fill rows.
 
-### 4. Update `plan.md` in place (small update) or create a linked `plan-<slug>.md` (brand-new feature)
+In `docs/verification.md`, map every design rule and contract to **Rule / contract | Positive case | Negative case | Command | Expected result** in a table. Specify concrete inputs and assertions, including consequential failure paths. Structural diagnostics identify the rule, location and remedy. Separate automated gates from opt-in checks. Reference shared commands and cases instead of repeating them.
 
-Choose the plan placement that keeps `docs/exec-plans/active/plan.md` concise:
+### 4. Save and check the synchronized draft
 
-- **Small update** (such as adding a 3rd provider adapter, adjusting a flag, or refining an existing component/contract): update `docs/exec-plans/active/plan.md` **in place**, preserving completed `Progress log` history (or resetting milestones cleanly when the user explicitly requests a clean reset) and appending a `PLAN UPDATED IN PLACE` entry to the `Progress log`.
-- **Brand-new feature or larger addition:** create a focused `docs/exec-plans/active/plan-<slug>.md` containing that feature's goal, execution policy, ordered `M-0X` milestones (`Depends on`, `Owns`, `Work`, `Done when`), verification gate, and `Progress log`, and add a short reference entry in `docs/exec-plans/active/plan.md` pointing to `docs/exec-plans/active/plan-<slug>.md` so `plan.md` never grows into a giant file.
+- Keep `AGENTS.md` a timeless map (at most 80 lines). Preserve its PR creation summary and maintain links to the other three documents. Link the lifecycle only when present; otherwise retain existing inline policy. Treat the lifecycle and design as inputs; limit design synchronization to non-semantic corrections such as stale links. Do not rewrite settled decisions.
+- In `docs/exec-plans/active/`, create `plan.md` for the initial plan. Update small changes in place in the owning plan; for a new feature or larger addition to an existing plan, link a focused `plan-<slug>.md` from `plan.md`. Keep the goal, design link, `Execution policy`, `Verification gate`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
+- Only plans track execution IDs, approval, enforcement and `Status: draft`, `approved` or `completed`. Preserve append-only history, prior approvals and unaffected status. Append `PLAN UPDATED IN PLACE` for revisions. New or materially revised plans are draft pending explicit user approval; never carry old approval over to changed work.
+- Read back all four documents and linked plans together. Trace each requirement, `A-XX` and `C-XX` to owned work or existing evidence and positive/negative verification. Check the design's single Components and contracts table against exact Mermaid names and caller arrows. Check interfaces across units, acyclic prerequisites, paths, gates and stale references outside history. Remove placeholders, duplicated prose and implementation transcripts. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
 
-In both cases:
+### 5. Simplify once, then run the required planning reviews
 
-- Keep the **executable enforcement harness** (project scaffold, custom architecture linter, positive/negative structural fixture tests, and CI / repository gate command) ordered **first** (`M-01`, before feature/component implementation milestones), and if the change introduces or modifies architecture rules (`A-XX`) or component boundaries (`C-XX`), update the enforcement harness and its valid/invalid fixtures in the first milestone of the change before or alongside the component implementation.
-- Require **every subsequent milestone's `Done when` to run the architecture linter and repository gate repeatedly** rather than running the linter only once at the end.
-- For every new or changed invariant (`A-XX`), name the concrete check and positive/negative fixtures that will enforce it. Require diagnostics to identify the violated rule, location, and remediation.
+Only after saving and checking a new plan or a material change to scope, sequencing, ownership or verification, request **one** independent `simplify-plan` pass over the whole proposal. Skip this pass for unchanged plans and wording-only edits.
 
-### 5. Synchronize actionable verification in `docs/verification.md`
+1. Identify the actual model IDs of all material plan authors from runtime evidence. If authorship is ambiguous (including unresolved Auto) or you cannot explicitly select a live reviewer from a **different family** than every author, do not dispatch. A different version or variant is not a different family.
+2. Invoke `simplify-plan` in fresh context with that model, saved artifact paths and a neutral brief of confirmed requirements, exclusions, constraints and baseline evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, including the owning session's dispatch records, not the requested ID. If selection, dispatch, review or verification fails, keep the draft and report **review blocked** with the reason. Never substitute default routing, same-family review or self-review.
+3. You own all edits. Accept only demonstrated net savings that preserve required outcomes, dependencies and safeguards. Recheck affected documents and unit sizes. No cuts is valid. Never repeat simplification for edits, review fixes or a Stop retry.
 
-In `docs/verification.md`, update the verification table so every architecture rule (`A-XX`) and every `C-XX` contract ID from the single unified Components and contracts table in `docs/design-docs/design.md` maps to:
+**Independent quality and security reviews remain mandatory** for written plans. Simplification neither substitutes for nor adds rounds to these reviews. Coordinate one review sequence with the owning session:
 
-| Rule / contract | Positive case | Negative case | Command | Expected result |
-|---|---|---|---|---|
+- **Formal plan PR:** Before Round 1, hand the saved plan to the owning session to commit and, under existing push and PR permissions, push and open or reuse a matching draft. Require evidence of an open draft with the correct base, feature branch and exact head SHA. If permission or evidence is missing, report what is needed and stop before Round 1. Never substitute local review.
+- **Local-only:** Run local reviews for explicit local trials or when no formal PR is required. Keep drafts and review results local; these reviews never count as formal PR rounds. Honor a no-push hold on a required PR by pausing before Round 1, not by switching to local review.
+- **Both rounds:** Run `review-code-quality` and `review-code-security` in parallel in planning mode each round, on different live model families when selectable (also different from yours where available). Round 1 covers the full diff, all four documents and linked plans. Round 2 checks only Round 1 fixes and regressions. You fix `critical`/`high` issues; `medium`/`low` optional. Escalate unavailable reviewers or unresolved blockers. No self-review, third round or repeat on a Stop retry.
+- **PR delivery:** The session or authorized automation posts each round's models, verdicts, fixes and deferrals on the verified draft, pushes fixes and reports each new SHA. Keep it in draft through both posted rounds. Once all required checks, exact-head CI and reviews pass, honor any explicit draft hold; otherwise mark and verify Ready at the expected head and follow native review and recheck rules. Never infer approval to implement or merge.
 
-Update the offline repository gate and any opt-in runtime/CLI commands so they match `AGENTS.md`, `docs/design-docs/design.md`, and `docs/exec-plans/active/plan.md` (and any `plan-<slug>.md`). Treat `docs/verification.md` as a timeless verification specification: do not add `Status:` headers, `Enforcement status:` lines, milestone IDs/ranges (`M-01`, `M-01..M-08`, etc.), or mutable run-status markers (`planned`, `not run`, `passed`, `failed`). Point to `docs/exec-plans/active/plan.md` for current execution status and record evidence only in the active plan's `Progress log`.
+### 6. Hand off for approval
 
-### 6. Mandatory four-file consistency audit and handoff
+Report synchronized changes, cuts and splits, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, verified model IDs, review outcomes, actual PR or local-only status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
 
-Before finishing, audit all four core files and linked plans from step 1 together and verify that:
-
-- `AGENTS.md` stays a **concise (`<= 80 lines`) universal map for ALL agent roles**, links to the design, verification and execution plan without duplicating design details, and alone owns **`## Review, PR & Merge Policy`**.
-- `AGENTS.md`, `docs/design-docs/design.md`, and `docs/verification.md` remain timeless specifications with zero `Status:` headers, `Enforcement status:` lines, draft-approval banners, or milestone IDs/ranges (`M-XX`); execution/approval/enforcement status and milestone tracking live exclusively in `docs/exec-plans/active/plan.md` (and any linked `plan-<slug>.md`).
-
-- Every added, modified, or removed component, contract (`C-XX`), invariant (`A-XX`), CLI flag, environment variable, or data field is synchronized across **all four core files** and linked plans. No stale references remain outside append-only history.
-- `docs/exec-plans/active/plan.md` remains compact: small updates are applied in place, while brand-new features live in a focused `docs/exec-plans/active/plan-<slug>.md` linked from `docs/exec-plans/active/plan.md`.
-- `docs/design-docs/design.md` uses a **single unified Components and contracts table** with columns `| Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |` and has no separate detached contract-ID table.
-- Every node in the Mermaid component diagram uses the **exact component name** from the unified table, and every arrow matches `Callers (allowed importers)` 1-to-1.
-- Every `A-XX` rule and `C-XX` contract in `docs/design-docs/design.md` maps to an `M-0X` milestone in `docs/exec-plans/active/plan.md` (or linked `plan-<slug>.md`) and to positive and negative verification in `docs/verification.md`.
-- The executable enforcement harness is ordered first and every subsequent milestone's `Done when` runs the architecture linter and repository gate repeatedly.
-
-**Independent dual review (mandatory before handoff):**
-
-- **Follow `AGENTS.md` first:** Apply its planning-review instructions (when present) to all four core files and any linked `docs/exec-plans/active/plan-<slug>.md`.
-- **Fallback ONLY when `AGENTS.md` contains no planning-review instructions:** Run `review-code-quality` and `review-code-security` in **planning / design review** mode with a **2-round cap** (Round 1 full audit fixing `critical`/`high` findings, `medium`/`low` optional; Round 2 scoped verification of fixes & regressions; never launch Round 3+; escalate any remaining `critical`/`high` blocker in the handoff), assigning them to different model families (and different from your own where available) whenever the runtime exposes a `model` selector.
-- **Cross-family & live spawn-time model selection:** When `AGENTS.md`'s planning-review policy specifies cross-family dual review (or when using the fallback above) and the runtime's sub-agent tool exposes a `model` parameter with multiple model families, assign `review-code-quality` and `review-code-security` to **different model families** (and different from your own where available), honoring any explicit model overrides in `AGENTS.md`. Always pick only concrete live IDs offered at spawn time—never invent or hardcode retired model IDs from memory or in YAML frontmatter; fall back to default inheritance only if the client runtime exposes no `model` selector.
-- **When custom review agents cannot be run (no self-review fallback):** If the active client does not expose the `agent` tool at runtime or invoking `review-code-quality` / `review-code-security` fails, **do not fall back to self-review** and do not claim the dual review was completed. Explicitly alert the user under handoff blockers that `review-code-quality` and `review-code-security` could not be run, and let the user manually launch those custom review agents or explicitly decide to drop the review before approving the updated plan.
-
-Give the user a compact handoff:
-
-- **Exact full absolute file paths on disk** (plain text / inline code) for all four core files and linked plans, along with a summary of synchronized updates and what was pruned.
-- Updated components, contracts (`C-XX`), and invariants (`A-XX`).
-- Ordered milestones (`M-0X`) and dependencies.
-- Planned verification commands, negative cases, and what remains unimplemented.
-- Assumptions and genuine blockers.
-
-State plainly that any new or changed architecture rules are **designed, not enforced** until the planned lint/structural tests are implemented, run, and included in the repository gate.
-
-Always end a completed `plan-feature` handoff message with this exact fenced `planning-handoff-json` block populated with the real full absolute paths on disk (listing any newly created or updated `docs/exec-plans/active/plan-<slug>.md` files in `"feature_plans"`) and the active contract, invariant, and milestone IDs:
+After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include all linked plans in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders:
 
 ```planning-handoff-json
 {
@@ -142,6 +92,6 @@ Always end a completed `plan-feature` handoff message with this exact fenced `pl
   },
   "contracts": ["C-01"],
   "invariants": ["A-01"],
-  "milestones": ["M-01"]
+  "milestones": ["M-01", "T-01"]
 }
 ```

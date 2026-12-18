@@ -40,13 +40,14 @@ WRITE_TOOLS = frozenset(
     }
 )
 MAX_CONSECUTIVE_BLOCKS = 2
+PLAN_NO_WRITE_MARKER = "<!-- plan-feature:no-write -->"
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$")
 _FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _STATUS_HEADER_RE = re.compile(
     r"(?:^[ \t]*(?:(?:[-*+]|>)[ \t]+)?|[ \t]{2,}|[|][ \t]*)[*_]*(?:Enforcement\s+)?Status[*_]*\s*:",
     re.I | re.M,
 )
-_MILESTONE_ID_RE = re.compile(r"(?<![A-Za-z0-9_-])M-\d{2}(?![A-Za-z0-9_-])")
+_MILESTONE_ID_RE = re.compile(r"(?<![A-Za-z0-9_-])[MT]-\d{2}(?![A-Za-z0-9_-])")
 _HANDOFF_JSON_RE = re.compile(
     r"(?:^|\r?\n)```planning-handoff-json[ \t]*\r?\n(.*?)\r?\n```[ \t]*(?=\r?\n|\Z)", re.DOTALL
 )
@@ -272,7 +273,7 @@ def validate_planning_artifacts(root: Path) -> list[str]:
             )
         if m := _MILESTONE_ID_RE.search(prose):
             issues.append(
-                f"{rel} must stay timeless and must not contain milestone IDs "
+                f"{rel} must stay timeless and must not contain milestone or task IDs "
                 f"(found '{m.group(0)}'); track milestones only in docs/exec-plans/active/plan.md."
             )
     return issues
@@ -364,6 +365,8 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: st
                         )
 
     for field, pat, label in _ID_FIELDS:
+        if agent == "plan-feature" and field == "milestones":
+            pat, label = re.compile(r"^[MT]-\d{2}$"), "M-XX or T-XX"
         if not isinstance(val := parsed.get(field), list) or not val:
             issues.append(
                 f"`planning-handoff-json.{field}` must be a non-empty list of {label} strings."
@@ -486,7 +489,7 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         None,
     )
     author_id = None
-    if target == "talk-feature":
+    if target in {"talk-feature", "plan-feature"}:
         author_id = payload.get("agent_id") or payload.get("agentId") or ""
     turn = _load_turn_events(
         payload.get("transcriptPath") or payload.get("transcript_path"), author_id=author_id
@@ -512,7 +515,8 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     modified = any(
         isinstance(d := ev.get("data"), dict)
         and (
-            (
+            (ev.get("type") == "tool.execution_complete" and d.get("fileEdits"))
+            or (
                 ev.get("type") == "tool.execution_start"
                 and str(d.get("toolName") or d.get("name") or "").lower() in WRITE_TOOLS
             )
@@ -527,6 +531,14 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         )
         for ev in turn
     )
+    if target == "plan-feature" and turn and turn[0].get("type") == "user.message" and not modified:
+        explanation, _, last = final_msg.rstrip().rpartition("\n")
+        if (
+            last == PLAN_NO_WRITE_MARKER
+            and explanation.strip()
+            and "```planning-handoff-json" not in explanation
+        ):
+            return {}
     if (
         target == "start-repo"
         and final_msg.strip()
