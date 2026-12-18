@@ -56,6 +56,8 @@ Details and executable checks live in `docs/design-docs/design.md` and `docs/ver
 - **Ubuntu 26 Server security perimeter:**
   - Use loopback HTTP behind host-preserving TLS, socket-only PostgreSQL, rootless Docker behind internal `WorkspaceRuntime`, and host-brokered Git/GitHub. Session records intent; GitHub establishes external outcomes. Never blindly replay writes.
   - Keep peer identities and least privilege separate. Check daemon state safety, not continuity; independently pin maintenance controls for operator recovery. Keep HTTP cache and embedding backoff in memory, never as authority.
-  - Expose typed tools only (no database MCP or arbitrary SQL). Bind actor and live scope, require full-field revision-bound human approval, and redact before SDK input, tool dispatch, persistence or SSE (`A-04`..`A-12`).
+  - Expose typed tools only (no database MCP or arbitrary SQL). The server identifies the user and checks their current repository access; the model cannot supply either.
+  - A human approves the exact Memory revision or reviewed publication, not future edits. See [approval rules](docs/design-docs/design.md#end-to-end-flows).
+  - Send user messages unchanged or, if a secret is detected, ask the user to revise before sending. Mask secrets in retrieved context and tool results before SDK input, and before tool dispatch, storage, logging or SSE (`A-04`..`A-12`).
 - **Opt-in live checks & developer hooks:**
   - Human-only `--live` validation scripts stay outside `npm run gate`; Python 3 is a local developer prerequisite solely for `.github/hooks/scripts/` Stop hooks and is never a runtime dependency.

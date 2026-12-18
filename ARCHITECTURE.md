@@ -1,6 +1,6 @@
 # Archon-Lite target architecture
 
-One Ubuntu 26 Server runs a non-root Node.js 24 TypeScript service, native PostgreSQL 16+ with pgvector, and rootless Linux Docker Engine >=28. Up to ten allowlisted GitHub users share a single-tab Session UI and human search. Each agent action uses the acting user's credentials and live repository scope. Local-first means local data, indexing and workspaces; inference and embeddings send redacted text to the selected providers.
+One Ubuntu 26 Server runs a non-root Node.js 24 TypeScript service, native PostgreSQL 16+ with pgvector, and rootless Linux Docker Engine >=28. Up to ten allowlisted GitHub users share a single-tab Session UI and human search. The server checks each agent action against the authenticated user's current repository permissions. Local-first means local data, indexing and workspaces, not local inference. Accepted user messages reach the SDK unchanged; a detected secret blocks submission for correction. Mask secrets in retrieved context and tool results before sending them to providers.
 
 See [design and contracts](docs/design-docs/design.md), [executable checks](docs/verification.md) and [execution, approval and enforcement](docs/exec-plans/active/plan.md).
 
