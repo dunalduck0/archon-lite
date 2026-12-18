@@ -194,7 +194,7 @@ describe('A-01: 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix
     for (const file of ['session/client', 'orchestrator/store', 'app/old']) {
       expectViolation(violations, 'A-01', file, /34-edge|session/i);
     }
-    expectViolation(violations, 'A-01', 'session/client', /sdk-client/);
+    expectViolation(violations.filter(v => v.message.includes('@github/copilot-sdk')), 'A-01', 'session/client', /sdk-client/);
   });
 
   it('rejects skip-layer import http-web-api -> auth-principal and http-web-api -> storage-core', () => {

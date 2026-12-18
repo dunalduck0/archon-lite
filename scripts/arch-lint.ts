@@ -396,11 +396,25 @@ function checkPackageJson(
     return;
   }
   const raw = fs.readFileSync(pkgPath, 'utf8');
-  let parsed: Record<string, unknown>;
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw) as Record<string, unknown>;
+    parsed = JSON.parse(raw);
   } catch {
-    return;
+    parsed = null;
+  }
+
+  function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+  }
+  const sdk = '@github/copilot-sdk';
+  const manifest = isRecord(parsed) ? parsed : {};
+  const runtime = manifest.dependencies;
+  if (!isRecord(runtime) || runtime[sdk] !== '1.0.34') {
+    violations.push({
+      ruleId: 'A-02', file: 'package.json', line: findLineInText(raw, `"${sdk}"`),
+      message: 'Missing or incompatible Copilot SDK runtime dependency.',
+      remediation: 'Pin `@github/copilot-sdk` to exactly `1.0.34` in dependencies.',
+    });
   }
 
   const depFields = [
@@ -411,11 +425,18 @@ function checkPackageJson(
   ] as const;
 
   for (const field of depFields) {
-    const deps = parsed[field];
+    const deps = manifest[field];
     if (!deps || typeof deps !== 'object') {
       continue;
     }
-    for (const depName of Object.keys(deps as Record<string, unknown>)) {
+    for (const depName of Object.keys(deps)) {
+      if (depName === sdk && field !== 'dependencies') {
+        violations.push({
+          ruleId: 'A-02', file: 'package.json', line: findLineInText(raw, `"${field}"`),
+          message: `Unexpected Copilot SDK declaration in ${field}.`,
+          remediation: 'Keep `@github/copilot-sdk` pinned to `1.0.34` only in dependencies.',
+        });
+      }
       if (/mcp|genai-toolbox/i.test(depName) || (field === 'dependencies' && depName === 'yaml')) {
         rejectTool(violations, 'package.json', findLineInText(raw, `"${depName}"`));
       }
@@ -3258,10 +3279,10 @@ function checkSrcTypeScriptFile(
     }
     if (/mcp|genai-toolbox/i.test(spec)) rejectTool(violations, relFile, imp.line);
 
-    // A-07: @github/copilot-sdk isolation under src/
+    // A-01: @github/copilot-sdk isolation under src/
     if (isCopilotSdkPackage(spec) && relFile !== 'src/orchestrator/sdk-client.ts') {
       violations.push({
-        ruleId: 'A-07',
+        ruleId: 'A-01',
         file: relFile,
         line: imp.line,
         message: `Forbidden \`@github/copilot-sdk\` import outside \`src/orchestrator/sdk-client.ts\`.`,
