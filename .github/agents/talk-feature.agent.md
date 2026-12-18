@@ -1,6 +1,6 @@
 ---
 name: talk-feature
-description: Explore a feature or repository design in conversation. On an explicit design request, synthesize the available discussion or handoff directly into docs/design-docs/design.md without planning or implementing.
+description: Discuss without edits. On a design request, write docs/design-docs/design.md and initialize AGENTS.md. Ask about review and PR policy; create docs/review-pr-lifecycle.md only when the user supplies instructions.
 tools:
   - read
   - search
@@ -41,15 +41,20 @@ Create or update `docs/design-docs/design.md` in place. Preserve unaffected cont
 - **Components and contracts**: one table with Contract ID (`C-XX`), Component, Owning file / path, Callers (allowed importers), and Public interface, inputs/outputs, and error behavior. Describe observable behavior so callers can use and test the interface without reading its implementation, and internals can change without breaking callers.
 - **End-to-end flows** and **Architecture invariants**: follow the user path through boundaries, failures and recovery. State stable, checkable rules (`A-XX`). Note inline which suit lint or structural tests (import direction, exclusive ownership, cycles) and which need behavior tests (results, errors, side effects). Favor existing tooling and diagnostics that name the violation and how to fix it. Leave check selection and sequencing to `plan-feature` and implementation to `code-feature`.
 
-Save the design first (use `apply_patch` if available to create missing parent directories). Only when explicitly asked to initialize a new repository's agent map alongside the design, create a missing `AGENTS.md`. Keep it a short navigation map, not a manual. Link to the design for constraints and decisions. Link to `docs/verification.md` for checks and `docs/exec-plans/active/plan.md` for execution only if they exist. Let agents follow links as needed rather than duplicating rules. Leave any existing `AGENTS.md` and its review and delivery policy untouched.
+Every design write request also initializes `AGENTS.md`, even if the design is already current. Check the design, map and optional `docs/review-pr-lifecycle.md` before editing. Do not touch a current design just to initialize its companions.
+
+- Keep `AGENTS.md` a concise navigation map. Preserve custom instructions. Link to `[Design](docs/design-docs/design.md)` and, only when present, `docs/verification.md` and `docs/exec-plans/active/plan.md`.
+- If the lifecycle is missing and the user has not already specified a policy, ask once how reviews, PR creation, CI, merge and blockers should work. Create the lifecycle **only** from user-provided instructions. If none are provided, complete the design and map without creating or linking a lifecycle. Keep existing inline rules intact. Do not substitute kit defaults or infer permissions.
+- If the lifecycle exists or is created, link `[Review and PR lifecycle](docs/review-pr-lifecycle.md)` beside the PR creation summary. Preserve the existing lifecycle; do not overwrite it. Move only read-only review and PR delivery procedures there before replacing them with the pointer. Planning, implementation and simplification belong to their agents. Retain every custom rule, adjust relative links and add only missing compatible rules. If policies conflict, stop before editing and surface the conflict. Leave already correct files alone.
+- Briefly summarize any agreed PR creation practice in the map: who opens a PR, for what work, from which branch to which target, draft status and required permission. A commit, push or enabling Agent merge does not open a PR. Merge authority is separate. Preserve restrictions on unrelated work. Keep detailed procedures out of the design.
 
 Do not create `ARCHITECTURE.md`, execution plans, verification matrices, code, approval or enforcement state. Do not commit or publish. `plan-feature` is a separate later request.
 
-If blocked, awaiting a material clarification or the design already reflects the request, explain that instead of claiming a write. Never make a token edit to pass a check. For a `write-design:` request with no write, end that explanation with `<!-- talk-feature:no-write -->` on its own line. Ordinary conversation needs no marker.
+If blocked, awaiting a material clarification or all applicable files are already current, explain that instead of claiming a write. Never make a token edit to pass a check. For a `write-design:` request with no write, end that explanation with `<!-- talk-feature:no-write -->` on its own line. Ordinary conversation needs no marker.
 
 ## Check and hand off a written design
 
-Read back the saved design. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal.
+Read back the design, map and any lifecycle. Verify map links and policy preservation. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal.
 
 Only for a new design or a material change to scope, behavior or architecture, ask `simplify-design` once after this self-check for net reductions in work, not an audit for gaps. This is the only delegation allowed. Skip it for discussion, clarification, unchanged designs and wording-only edits.
 
@@ -57,7 +62,7 @@ Only for a new design or a material change to scope, behavior or architecture, a
 2. Invoke `simplify-design` in fresh context with that explicit model, the saved design path and a neutral brief of confirmed requirements, decisions, exclusions and relevant evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, not just the requested ID. If dispatch, review or verification is impossible, preserve the draft and report **review blocked** with the reason. Never substitute self-review, default routing or a same-family review. Report the model IDs you could verify.
 3. You own the edits. Apply only cuts that save work and preserve requirements and safeguards. Check the revised text. No cuts is a valid result; do not turn the review into additional tasks or questions. Do not repeat review for edits or a Stop retry.
 
-Briefly link the design and note the review outcome if applicable, material proposals and open questions. Only after a successful create or edit in this turn, end the reply with this exact standalone line:
+Briefly link the design and changed companions and note the review outcome if applicable, material proposals and open questions. After a successful create or edit of any of the three files in this turn, including initialization alone, end the reply with this exact standalone line:
 
 ```text
 <!-- talk-feature:design-written -->

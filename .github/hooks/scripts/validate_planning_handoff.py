@@ -14,6 +14,7 @@ from typing import Any
 TARGET_AGENTS = frozenset({"talk-feature", "start-repo", "plan-feature"})
 DESIGN_MARKER = "<!-- talk-feature:design-written -->"
 NO_WRITE_MARKER = "<!-- talk-feature:no-write -->"
+LIFECYCLE = "docs/review-pr-lifecycle.md"
 ARTIFACT_KEY_MAP = {
     "agents": "AGENTS.md",
     "design": "docs/design-docs/design.md",
@@ -374,54 +375,88 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: st
     return issues
 
 
+def _links_lifecycle(text: str) -> bool:
+    """Recognize inline and reference links in the map, not examples or images."""
+    prose = re.sub(r"<!--.*?(?:-->|\Z)|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", " ",
+                   _strip_code_fences(text), flags=re.S)
+    target = rf"(?:\./)?{re.escape(LIFECYCLE)}(?:#[^>\s)]+)?"
+    dest = rf'(?:<{target}>|{target})(?:\s+(?:"[^"]*"|\'[^\']*\'|\([^)]*\)))?'
+    label = r"(?<![!\\])\[([^\[\]\n]+)\]"
+    if re.search(rf"{label}\(\s*{dest}\s*\)", prose):
+        return True
+
+    def key(label: str) -> str:
+        return " ".join(label.casefold().split())
+
+    definitions = {}
+    for match in re.finditer(r"^ {0,3}\[([^]\n]+)\]:[ \t]*(.+)$", prose, re.M):
+        definitions.setdefault(key(match[1]), match[2].strip())
+    return any(
+        re.fullmatch(dest, definitions.get(key(link[2] or link[1]), ""))
+        for link in re.finditer(rf"{label}(?:\[([^]\n]*)\]|(?![:(\[]))", prose)
+    )
+
+
 def _check_design(
     root: Path, turn: list[dict[str, Any]], final_msg: str, prompt: str
 ) -> dict[str, str]:
-    design = root / ARTIFACT_KEY_MAP["design"]
+    files = (ARTIFACT_KEY_MAP["design"], ARTIFACT_KEY_MAP["agents"], LIFECYCLE)
+    targets = {_norm(root / rel): rel for rel in files}
     # Only credit edits anchored to the original request, including its Stop retries.
     if not turn or turn[0].get("type") != "user.message":
         turn = []
     elif isinstance(request := turn[0].get("data"), dict):
         prompt = str(request.get("content") or prompt)
-    written = any(
-        isinstance(edit, dict)
-        and edit.get("kind") in {"create", "edit"}
-        and isinstance(path := edit.get("path"), str)
-        and _norm(root / _clean(path).replace("\\", "/")) == _norm(design)
+    written = {
+        targets[target]
         for event in turn
         if event.get("type") == "tool.execution_complete"
         and isinstance(data := event.get("data"), dict)
         and data.get("success") is True
         for edit in data.get("fileEdits") or []
-    )
+        if isinstance(edit, dict)
+        and edit.get("kind") in {"create", "edit"}
+        and isinstance(path := edit.get("path"), str)
+        and (target := _norm(root / _clean(path).replace("\\", "/"))) in targets
+    }
     last = final_msg.rstrip().rpartition("\n")[2]
     requested = prompt.lstrip().startswith("write-design:")
     if not written and last != DESIGN_MARKER and (not requested or last == NO_WRITE_MARKER):
         return {}
+    if not written:
+        return {
+            "decision": "block",
+            "reason": (
+                "No successful design, map or lifecycle edit recorded in this turn. "
+                f"If blocked or already current, explain why and end with {NO_WRITE_MARKER}."
+            ),
+        }
 
     try:
-        if not design.is_file() or not design.read_text(encoding="utf-8-sig").strip():
-            issue = "Missing or empty design."
-        elif not written:
-            issue = "No successful create/edit of this design was recorded in the current turn."
-        elif last != DESIGN_MARKER:
-            return {
-                "decision": "block",
-                "reason": (
-                    f"Check the saved design, then end the handoff with {DESIGN_MARKER} "
-                    "on its own line. Do not edit again just to retry."
-                ),
-            }
-        else:
-            return {}
+        has_policy = LIFECYCLE in written or (root / LIFECYCLE).exists()
+        for rel in files:
+            if rel == LIFECYCLE and not has_policy:
+                continue
+            path = root / rel
+            if not path.is_file() or not (text := path.read_text(encoding="utf-8-sig")).strip():
+                return {"decision": "block", "reason": f"Missing or empty {rel}."}
+            if rel == ARTIFACT_KEY_MAP["agents"] and _links_lifecycle(text) != has_policy:
+                return {
+                    "decision": "block",
+                    "reason": (
+                        f"Link AGENTS.md to [Review and PR lifecycle]({LIFECYCLE})."
+                        if has_policy else f"Remove the broken link to {LIFECYCLE} from AGENTS.md."
+                    ),
+                }
     except (OSError, UnicodeError) as exc:
-        issue = f"Cannot read design: {exc}"
+        return {"decision": "block", "reason": f"Cannot read design handoff: {exc}"}
+    if last == DESIGN_MARKER:
+        return {}
     return {
         "decision": "block",
         "reason": (
-            f"{issue} Write the requested design to {ARTIFACT_KEY_MAP['design']} and verify it "
-            f"before ending with {DESIGN_MARKER}. If blocked, missing a decision or already current, "
-            f"explain why without claiming a write and end with {NO_WRITE_MARKER}."
+            f"Check the design, map and any lifecycle, then end with {DESIGN_MARKER} "
+            "on its own line. Do not edit again just to retry."
         ),
     }
 

@@ -15,6 +15,13 @@ class DesignHandoffTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.design = self.root / "docs/design-docs/design.md"
         self.design.parent.mkdir(parents=True)
+        self.map = self.root / "AGENTS.md"
+        self.lifecycle = self.root / "docs/review-pr-lifecycle.md"
+        self.map.write_text(
+            "Keep our custom instructions.\n[Design](docs/design-docs/design.md)\n"
+            "[Review](docs/review-pr-lifecycle.md)", encoding="utf-8",
+        )
+        self.lifecycle.write_text("Never merge automatically.", encoding="utf-8")
         self.events = [{"type": "user.message", "data": {"content": "Discuss tradeoffs."}}]
 
     def record(self, kind="edit", success=True, path=None):
@@ -36,10 +43,65 @@ class DesignHandoffTest(unittest.TestCase):
         return evaluate_hook(payload, agent="talk-feature").get("decision")
 
     def test_discussion_and_explicit_request_without_a_write(self):
+        self.map.unlink()
+        self.lifecycle.unlink()
         self.assertIsNone(self.check("Consider using a local index."))
         self.events[0]["data"]["content"] = "write-design: Use our discussion."
         self.assertEqual(self.check("Done."), "block")
         self.assertIsNone(self.check("Missing the decision on storage.\n" + NO_WRITE_MARKER))
+
+    def test_design_needs_map_but_not_lifecycle_without_policy(self):
+        self.map.unlink()
+        self.lifecycle.unlink()
+        self.design.write_text("# Initial design", encoding="utf-8")
+        self.record("create")
+        self.assertEqual(self.check(DESIGN_MARKER), "block")
+        self.map.write_text("[Design](docs/design-docs/design.md)", encoding="utf-8")
+        self.record("create", path=self.map)
+        self.assertIsNone(self.check(DESIGN_MARKER))
+        self.assertFalse(self.lifecycle.exists())
+        self.map.write_text("[Review](docs/review-pr-lifecycle.md)", encoding="utf-8")
+        self.assertEqual(self.check(DESIGN_MARKER), "block")
+        self.map.write_text("Keep our inline policy.", encoding="utf-8")
+        self.record("create", path=self.lifecycle)
+        self.assertEqual(self.check(DESIGN_MARKER), "block")
+
+    def test_existing_lifecycle_needs_content_and_a_visible_link(self):
+        self.design.write_text("# Design", encoding="utf-8")
+        self.record()
+        link = "[Policy](docs/review-pr-lifecycle.md)"
+        for text in (
+            "[Design](docs/design-docs/design.md)", f"```\n{link}\n```",
+            f"`{link}`", f"<!--\n{link}\n-->", f"!{link}",
+            "[unused]: docs/review-pr-lifecycle.md",
+        ):
+            with self.subTest(text=text):
+                self.map.write_text(text, encoding="utf-8")
+                self.assertEqual(self.check(DESIGN_MARKER), "block")
+        for text in (
+            link, '[Policy](./docs/review-pr-lifecycle.md#review "Details")',
+            '[Policy][pr]\n\n[PR]: <docs/review-pr-lifecycle.md> "Details"',
+            '[PR][]\n\n[PR]: docs/review-pr-lifecycle.md',
+            '[PR]\n\n[PR]: docs/review-pr-lifecycle.md',
+        ):
+            with self.subTest(text=text):
+                self.map.write_text(text, encoding="utf-8")
+                self.assertIsNone(self.check(DESIGN_MARKER))
+        self.lifecycle.write_text(" \n", encoding="utf-8-sig")
+        self.assertEqual(self.check(DESIGN_MARKER), "block")
+
+    def test_current_design_accepts_only_companion_writes(self):
+        self.design.write_text("# Unchanged", encoding="utf-8")
+        self.events[0]["data"]["content"] = "write-design: Use our discussion."
+        for path in (self.map, self.lifecycle):
+            with self.subTest(path=path):
+                self.events = self.events[:1]
+                self.record("create", path=path)
+                self.assertEqual(self.check(NO_WRITE_MARKER), "block")
+                self.assertIsNone(self.check(DESIGN_MARKER))
+        self.assertEqual(self.design.read_text(encoding="utf-8"), "# Unchanged")
+        self.assertIn("custom instructions", self.map.read_text(encoding="utf-8"))
+        self.assertEqual(self.lifecycle.read_text(encoding="utf-8"), "Never merge automatically.")
 
     def test_existing_design_does_not_prove_delivery(self):
         self.design.write_text("# Existing design", encoding="utf-8")
