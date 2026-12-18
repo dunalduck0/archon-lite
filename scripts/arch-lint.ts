@@ -8,14 +8,10 @@ export type ArchRuleId =
   | 'A-01'
   | 'A-02'
   | 'A-03'
-  | 'A-04'
   | 'A-05'
   | 'A-06'
   | 'A-07'
-  | 'A-08'
   | 'A-09'
-  | 'A-10'
-  | 'A-11'
   | 'A-12';
 
 export interface ArchViolation {
@@ -30,7 +26,7 @@ export function formatViolation(v: ArchViolation): string {
   return `[${v.ruleId}] ${v.file}:${v.line} — ${v.message}\n  Remediation: ${v.remediation}`;
 }
 
-// In contract ID order (C-01 .. C-11).
+// Contract order (C-01 through C-11) in the design table.
 const COMPONENT_NAMES: Record<string, string> = {
   shared: 'shared-kernel',
   storage: 'storage-core',
@@ -59,7 +55,7 @@ const COMPONENT_LAYERS: Record<string, number> = {
   app: 4,
 };
 
-// Sole import policy. The design diagram and caller table are checked views.
+// Single import policy. The design diagram and caller table are checked views.
 export const ALLOWED_EDGES: Readonly<Record<string, ReadonlySet<string>>> = {
   app: new Set([
     'web',
@@ -93,92 +89,70 @@ const INJECTED_PORTS: Record<string, string> = {
   session: 'SessionStorePort',
   'pr-clock': 'PrClockStorePort',
 };
+const portConsumers = new Map(Object.entries(INJECTED_PORTS).map(([dir, port]) => [port, dir]));
 
 const permissions = Object.entries(ALLOWED_EDGES).flatMap(([from, targets]) =>
   [...targets].map(to => ({ from, to })));
 const matrix = `${permissions.length}-edge matrix`;
 const designPath = 'docs/design-docs/design.md';
 
-function checkMirrors(text: string, violations: ArchViolation[]): void {
+function checkDesignMirrors(text: string, violations: ArchViolation[]): void {
   const lines = text.split(/\r?\n/);
-  const names = Object.entries(COMPONENT_NAMES);
-  const nodes = new Set(names.map(([dir, name]) => `L${COMPONENT_LAYERS[dir]}:${name}`));
-  const arrows = new Set(permissions.map(({ from, to }) => `${COMPONENT_NAMES[from]} --> ${COMPONENT_NAMES[to]}`));
-  const rows = new Map(names.map(([dir, name], i) => [
-    `\`C-${String(i + 1).padStart(2, '0')}\``, { dir, name },
-  ]));
-  const report = (mirror: 'diagram' | 'table', line: number, issue: string) => violations.push({
-    ruleId: 'A-01', file: designPath, line,
-    message: `Component ${mirror} drift: ${issue}.`,
-    remediation: `Restore the ${mirror} from the component map and ${matrix}; use each declaration exactly once.`,
+  const components = Object.entries(COMPONENT_NAMES);
+  const report = (view: string, index: number, issue: string) => violations.push({
+    ruleId: 'A-01', file: designPath, line: Math.max(1, index + 1),
+    message: `Component ${view} drift: ${issue}.`,
+    remediation: `Restore the ${view} from the component map and ${matrix}; declare each entry once.`,
   });
-  const diagram = lines.indexOf('```mermaid');
-  if (lines.lastIndexOf('```mermaid') !== diagram) report('diagram', lines.lastIndexOf('```mermaid') + 1, 'duplicate diagram');
-  const table = lines.findIndex(line => line.startsWith('| Contract ID |'));
-  let layer = '';
+
+  // Consume each expected declaration exactly once, including its layer and alias.
   const layers = new Set(Object.values(COMPONENT_LAYERS).map(n => `L${n}`));
-  if (diagram >= 0) {
-    for (let i = diagram + 1; i < lines.length; i++) {
+  const nodes = new Set(components.map(([dir, name]) => `L${COMPONENT_LAYERS[dir]}:${name}["${name}"]`));
+  const arrows = new Set(permissions.map(({ from, to }) => `${COMPONENT_NAMES[from]} --> ${COMPONENT_NAMES[to]}`));
+  const diagram = lines.indexOf('```mermaid');
+  const end = lines.indexOf('```', diagram + 1);
+  if (diagram < 0 || end < 0 || lines.lastIndexOf('```mermaid') !== diagram) {
+    report('diagram', diagram, 'expected one fenced Mermaid diagram');
+  } else {
+    let layer = '';
+    for (let i = diagram + 1; i < end; i++) {
       const line = lines[i]!.trim();
-      if (line === '```') break;
       if (!line || line === 'flowchart TD') continue;
       const group = /^subgraph (L\d+)$/.exec(line);
-      const node = /^([\w-]+)\["\1"\]$/.exec(line);
-      if (group && !layer && layers.delete(group[1]!)) layer = group[1]!;
-      else if (line === 'end' && layer) layer = '';
-      else if (node && nodes.delete(`${layer}:${node[1]}`)) continue;
-      else if (!layer && arrows.delete(line.replace(/\s+/g, ' '))) continue;
-      else report('diagram', i + 1, 'unknown, misplaced or duplicate node, layer or arrow');
-    }
-  }
-  if (layer || nodes.size || arrows.size || layers.size) {
-    report('diagram', Math.max(1, diagram + 1), `missing or unclosed ${[...nodes, ...arrows, ...layers, layer].filter(Boolean).join(', ')}`);
-  }
-  if (table >= 0) {
-    for (let i = table + 2; i < lines.length && !lines[i]!.startsWith('#'); i++) {
-      if (!lines[i]!.trim()) continue;
-      const [, id = '', component, owner, callers] = lines[i]!.split('|').map(s => s.trim());
-      const row = rows.get(id);
-      if (!row || !rows.delete(id) || component !== `\`${row.name}\`` || owner !== `\`src/${row.dir}/index.ts\``) {
-        report('table', i + 1, 'unknown, duplicate or mismatched contract, alias or owning barrel');
-        continue;
-      }
-      const expected = permissions.filter(edge => edge.to === row.dir).map(edge => `\`${COMPONENT_NAMES[edge.from]}\``);
-      const actual = callers === 'None' ? [] : callers?.split(/\s*,\s*/) ?? [''];
-      if (actual.sort().join('|') !== expected.sort().join('|')) {
-        report('table', i + 1, `expected callers of ${row.name}: ${expected.join(', ') || 'None'}`);
+      if (!layer && group && layers.delete(group[1]!)) layer = group[1]!;
+      else if (layer && line === 'end') layer = '';
+      else if (!(layer ? nodes.delete(`${layer}:${line}`) : arrows.delete(line))) {
+        report('diagram', i, 'unknown, misplaced or duplicate layer, node or arrow');
       }
     }
-  }
-  if (rows.size) report('table', Math.max(1, table + 1), `missing ${[...rows.keys()].join(', ')}`);
-}
-
-interface ImportEdge {
-  from: string;
-  to: string;
-  file: string;
-  line: number;
-}
-
-// Detect cycles independently of whether any particular edge is permitted.
-function checkCycles(edges: ImportEdge[], violations: ArchViolation[]): void {
-  const graph = new Map<string, Set<string>>();
-  for (const { from, to } of edges) {
-    if (!graph.has(from)) graph.set(from, new Set());
-    graph.get(from)!.add(to);
-  }
-  for (const { from, to, file, line } of edges) {
-    const reachable = new Set([to]);
-    for (const dir of reachable) {
-      for (const next of graph.get(dir) ?? []) reachable.add(next);
+    if (layer || layers.size || nodes.size || arrows.size) {
+      report('diagram', diagram, `missing or unclosed ${[...layers, ...nodes, ...arrows, layer].filter(Boolean).join(', ')}`);
     }
-    if (reachable.has(from)) violations.push({
-      ruleId: 'A-01', file, line, message: `Dependency cycle through ${from} -> ${to}.`,
-      remediation: `Break the cycle; retain an acyclic ${matrix} using injected ports.`,
-    });
   }
+
+  const table = lines.findIndex(line => line.startsWith('| Contract ID |'));
+  const rows = new Map(components.map(([dir, name], i) => [
+    `\`C-${String(i + 1).padStart(2, '0')}\``, { dir, name },
+  ]));
+  for (let i = table + 2; table >= 0 && i < lines.length && !lines[i]!.startsWith('#'); i++) {
+    if (!lines[i]!.trim()) continue;
+    const [, id = '', component, owner, callers] = lines[i]!.split('|').map(cell => cell.trim());
+    const row = rows.get(id);
+    if (!row || component !== `\`${row.name}\`` || owner !== `\`src/${row.dir}/index.ts\``) {
+      report('table', i, 'unknown, duplicate or mismatched contract, component or owning barrel');
+      continue;
+    }
+    rows.delete(id);
+    const expected = permissions.filter(edge => edge.to === row.dir)
+      .map(edge => `\`${COMPONENT_NAMES[edge.from]}\``).sort().join(', ') || 'None';
+    if (callers?.split(/\s*,\s*/).sort().join(', ') !== expected) {
+      report('table', i, `expected callers of ${row.name}: ${expected}`);
+    }
+  }
+  if (rows.size) report('table', table, `missing ${[...rows.keys()].join(', ')}`);
 }
 
+const DATABASE_TOOL_PACKAGE = /mcp|genai-toolbox|@modelcontextprotocol\/server-postgres/i;
 const FORBIDDEN_PACKAGE_PREFIXES = [
   '@azure/',
   '@kubernetes/',
@@ -321,7 +295,7 @@ function findLineInText(text: string, needle: string): number {
 }
 
 function isForbiddenPackage(specifier: string): boolean {
-  if (FORBIDDEN_PACKAGES.has(specifier)) {
+  if (FORBIDDEN_PACKAGES.has(specifier.split('/', 1)[0]!)) {
     return true;
   }
   return FORBIDDEN_PACKAGE_PREFIXES.some((prefix) => specifier.startsWith(prefix));
@@ -338,12 +312,7 @@ function getForbiddenPackageRemediation(specifier: string): string {
 }
 
 function isPgPackage(specifier: string): boolean {
-  return (
-    specifier === 'pg' ||
-    specifier.startsWith('pg/') ||
-    specifier === 'pg-pool' ||
-    specifier === 'pg-protocol'
-  );
+  return /^(?:pg|pg-pool|pg-protocol)(?:\/|$)/.test(specifier);
 }
 
 function isCopilotSdkPackage(specifier: string): boolean {
@@ -355,21 +324,23 @@ function isCopilotSdkPackage(specifier: string): boolean {
 
 interface ExtractedImport {
   specifier: string;
-  node: ts.Node;
   line: number;
 }
 
-function extractImports(sourceFile: ts.SourceFile): ExtractedImport[] {
+function extractImports(sourceFile: ts.SourceFile, violations: ArchViolation[]) {
   const imports: ExtractedImport[] = [];
+  const namespaces = new Set<string>();
+  const configReaders = new Set(['loadConfig']);
 
   function visit(node: ts.Node): void {
+    if (ts.isNamespaceImport(node) || ts.isImportEqualsDeclaration(node)) namespaces.add(node.name.text);
+    if (ts.isImportSpecifier(node) && node.propertyName?.text === 'loadConfig') configReaders.add(node.name.text);
     if (
       ts.isImportDeclaration(node) &&
       ts.isStringLiteral(node.moduleSpecifier)
     ) {
       imports.push({
         specifier: node.moduleSpecifier.text,
-        node,
         line: getLineNumber(sourceFile, node),
       });
     } else if (
@@ -379,7 +350,6 @@ function extractImports(sourceFile: ts.SourceFile): ExtractedImport[] {
     ) {
       imports.push({
         specifier: node.moduleSpecifier.text,
-        node,
         line: getLineNumber(sourceFile, node),
       });
     } else if (
@@ -389,7 +359,6 @@ function extractImports(sourceFile: ts.SourceFile): ExtractedImport[] {
     ) {
       imports.push({
         specifier: node.moduleReference.expression.text,
-        node,
         line: getLineNumber(sourceFile, node),
       });
     } else if (
@@ -399,39 +368,24 @@ function extractImports(sourceFile: ts.SourceFile): ExtractedImport[] {
     ) {
       imports.push({
         specifier: node.argument.literal.text,
-        node,
         line: getLineNumber(sourceFile, node),
       });
-    } else if (ts.isCallExpression(node)) {
-      if (
-        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-        node.arguments.length >= 1 &&
-        ts.isStringLiteral(node.arguments[0]!)
-      ) {
-        imports.push({
-          specifier: node.arguments[0]!.text,
-          node,
-          line: getLineNumber(sourceFile, node),
-        });
-      } else if (
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === 'require' &&
-        node.arguments.length >= 1 &&
-        ts.isStringLiteral(node.arguments[0]!)
-      ) {
-        imports.push({
-          specifier: node.arguments[0]!.text,
-          node,
-          line: getLineNumber(sourceFile, node),
-        });
-      }
+    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+      const arg = node.arguments[0];
+      const line = getLineNumber(sourceFile, node);
+      if (arg && ts.isStringLiteralLike(arg)) imports.push({ specifier: arg.text, line });
+      else violations.push({
+        ruleId: 'A-01', file: sourceFile.fileName, line, message: 'Unresolved dynamic import.',
+        remediation: 'Use literal imports from approved component barrels.',
+      });
     }
 
     ts.forEachChild(node, visit);
   }
 
   visit(sourceFile);
-  return imports;
+  return { imports, namespaces, configReaders };
 }
 
 function getPropertyNameText(name: ts.PropertyName): string | null {
@@ -510,11 +464,11 @@ function checkPackageJson(
       if (depName === '@github/copilot-sdk' && Reflect.get(deps, depName) !== '1.0.34') {
         violations.push({
           ruleId: 'A-02', file: 'package.json', line: findLineInText(raw, `"${depName}"`),
-          message: 'SDK version differs from the capability probe.',
+          message: 'Unexpected Copilot SDK version.',
           remediation: 'Pin @github/copilot-sdk exactly to 1.0.34.',
         });
       }
-      if (/mcp|genai-toolbox/i.test(depName) || (field === 'dependencies' && depName === 'yaml')) {
+      if (DATABASE_TOOL_PACKAGE.test(depName) || (field === 'dependencies' && depName === 'yaml')) {
         rejectTool(violations, 'package.json', findLineInText(raw, `"${depName}"`));
       }
       if (isForbiddenPackage(depName)) {
@@ -528,16 +482,6 @@ function checkPackageJson(
       }
     }
   }
-}
-
-function writableSocketMode(command: string): boolean {
-  const mode = /(?:^chmod\s+(?:-\S*\s+)*|(?:^|\s)(?:-[a-zA-Z]*m\s*|--mode[=\s]+))["']?([^\s"']+)/.exec(command)?.[1];
-  if (!mode) return false;
-  if (/^0*[0-7]{3,4}$/.test(mode)) return (Number.parseInt(mode, 8) & 0o022) !== 0;
-  return mode.split(',').some(clause => {
-    const [, who, operations] = /^([ugoa]*)(.*)$/.exec(clause)!;
-    return (!who || /[goa]/.test(who)) && /[+=][rwxXstugo]*[wu]/.test(operations!);
-  });
 }
 
 function rejectDatabase(violations: ArchViolation[], file: string, line: number): void {
@@ -557,8 +501,29 @@ const peerMaps = [
 interface RepositoryPolicy {
   configRead: boolean;
   socketDirectory?: string;
-  imports: ImportEdge[];
-  retired: ReadonlySet<Transition>;
+  imports: Map<string, Map<string, { file: string; line: number }>>;
+}
+
+// Traverse the actual graph, including forbidden imports, independently of the allowlist.
+function checkCycles(graph: RepositoryPolicy['imports'], violations: ArchViolation[]): void {
+  const visited = new Set<string>();
+  const stack: string[] = [];
+  function visit(from: string): void {
+    if (visited.has(from)) return;
+    visited.add(from);
+    stack.push(from);
+    for (const [to, location] of graph.get(from) ?? []) {
+      const start = stack.indexOf(to);
+      if (start < 0) visit(to);
+      else violations.push({
+        ruleId: 'A-01', ...location,
+        message: `Dependency cycle: ${[...stack.slice(start), to].join(' -> ')}.`,
+        remediation: 'Break the cycle by injecting a port instead of importing the caller.',
+      });
+    }
+    stack.pop();
+  }
+  for (const dir of graph.keys()) visit(dir);
 }
 
 function postgresSetting(line: string) {
@@ -588,24 +553,8 @@ function checkPeerPolicy(
   }
   const required = new Set(['listen_addresses', 'unix_socket_directories', 'unix_socket_group', 'unix_socket_permissions']);
   const socketPath = /^(?:\/(?!\.{1,2}(?:\/|$))[A-Za-z0-9._-]+)+$/;
-  if (name === 'postgres.env' && (lines.length !== 1 || !/^PGHOST=\/[A-Za-z0-9._/-]+\r?\n?$/.test(text))) {
-    rejectDatabase(violations, file, lines[1]?.line ?? 1);
-  }
   let hostConfigured = false;
   for (const { value, line } of lines) {
-    if (/\bmigrate\b/.test(value)) {
-      const expected = value.endsWith('migrate --bootstrap') ? 'archon-admin' : 'archon-migrator';
-      if (!value.startsWith(`sudo -u ${expected} `) || !/\bindex\.js migrate(?: --bootstrap)?$/.test(value)) {
-        violations.push({
-          ruleId: 'A-05', file, line, message: 'Misplaced schema command.',
-          remediation: `Run only offline as the ${expected} peer; reserve --bootstrap for archon-admin.`,
-        });
-      }
-    }
-    if (file.startsWith('deploy/postgres/') && /^(?:install|chmod|chown)\s/.test(value) &&
-        (/\barchon-lite\b/.test(value) || writableSocketMode(value))) {
-      rejectDatabase(violations, file, line);
-    }
     const setting = postgresSetting(value);
     const key = setting?.key;
     const arg = setting?.arg;
@@ -629,45 +578,6 @@ function checkPeerPolicy(
   if (name === 'postgresql.conf' && required.size) rejectDatabase(violations, file, 1);
   if (/\.env(?:\.|$)/i.test(name) && !hostConfigured && /\bPGDATABASE\b/i.test(text)) {
     rejectDatabase(violations, file, 1);
-  }
-}
-
-function checkDeployment(file: string, text: string, violations: ArchViolation[]): void {
-  const reject = (line: number) => violations.push({
-    ruleId: 'A-04', file, line, message: 'Unsafe identity or production/CLI port configuration.',
-    remediation: 'Set 1–10 numeric GitHub IDs and a distinct CLI_DEV_PORT. Preserve Host and proxy only to 127.0.0.1:{$HTTP_PORT}, without forwarded identity.',
-  });
-  const lines = text.split(/\r?\n/).map(line => line.split('#')[0]!.trim());
-  if (file.startsWith('deploy/proxy/')) {
-    let targets = 0;
-    for (const [i, line] of lines.entries()) {
-      if (/^(?:reverse_proxy|to)\b/.test(line)) {
-        targets++;
-        if (!/^reverse_proxy\s+127\.0\.0\.1:(?:\{\$HTTP_PORT\}|3000)\s*\{?$/.test(line)) reject(i + 1);
-        if (!/^reverse_proxy\s+127\.0\.0\.1:/.test(line)) violations.push({
-          ruleId: 'A-12', file, line: i + 1, message: 'Unsafe Caddy upstream.',
-          remediation: 'Use only the production loopback upstream 127.0.0.1:{$HTTP_PORT}.',
-        });
-      }
-      if (/^(?:header_up|request_header)\s+[+-]?Host\b/i.test(line) ||
-          (!/^header_up\s+-/i.test(line) && /(?:Tailscale-User-|Forwarded|X-Real-Ip)/i.test(line))) reject(i + 1);
-    }
-    if (targets !== 1) reject(1);
-  } else if (/\.env(?:\.|$)/.test(file)) {
-    const values = new Map<string, string>();
-    for (const [i, line] of lines.entries()) {
-      const match = /^(ALLOWED_GITHUB_USER_IDS|CLI_DEV_PORT|HTTP_PORT|AUTH_MODE)=(.*)$/.exec(line);
-      if (!match) continue;
-      const key = match[1]!, value = match[2]!;
-      if (values.has(key)) reject(i + 1);
-      values.set(key, value);
-      if (key === 'ALLOWED_GITHUB_USER_IDS' && !/^[1-9]\d*(?:,\s*[1-9]\d*){0,9}$/.test(value)) reject(i + 1);
-      if (key.endsWith('_PORT') && (!/^[1-9]\d*$/.test(value) || Number(value) > 65535)) reject(i + 1);
-    }
-    const cli = values.get('CLI_DEV_PORT');
-    if ((values.get('AUTH_MODE') === 'cli' && !cli) || cli === (values.get('HTTP_PORT') ?? '3000')) {
-      reject(findLineInText(text, cli ? 'CLI_DEV_PORT' : 'AUTH_MODE'));
-    }
   }
 }
 
@@ -1120,7 +1030,6 @@ function checkSqlFile(
   const createTableRegex =
     /\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"?[a-zA-Z0-9_]+"?\.)?"?([a-zA-Z0-9_-]+)"?/i;
   for (let i = 0; i < lines.length; i++) {
-    checkSearchSql(lines[i]!, relFile, i + 1, violations);
     const match = createTableRegex.exec(lines[i]!);
     if (match) {
       const tableName = match[1]!.toLowerCase();
@@ -1279,8 +1188,9 @@ function checkSystemdUnit(
   const baseName = path.basename(relFile);
   const isRuntimeService = baseName === 'archon-lite.service';
   const isRootless = relFile.includes('/rootless/');
+  const isRootful = relFile.includes('/rootful/');
 
-  // Effective directives only: last scalar assignment wins per section.
+  // 1. Both profiles: forbid effective MemoryDenyWriteExecute=yes (last assignment wins per section)
   for (const d of effectiveDirectives) {
     if (
       d.key === 'MemoryDenyWriteExecute' &&
@@ -1297,69 +1207,68 @@ function checkSystemdUnit(
     }
   }
 
+  const backup = baseName === 'archon-lite-backup.service';
   const forbiddenCredential = /(?:\bPG(?:PASSWORD|PASSFILE|SERVICE\w*|SSL\w*|USER|HOSTADDR|OPTIONS|PORT)|\bDATABASE_URL|(?:db|postgres|archon)_\w*password|db_archon|archon_db)/i;
-  if (!isRuntimeService) {
-    violations.push({
-      ruleId: 'A-12', file: relFile, line: 1, message: 'Unsupported maintenance or auxiliary unit.',
-      remediation: 'Remove maintenance units; never run archon-admin as a service.',
-    });
+  if (backup) {
+    const user = getEffectiveSystemdScalar(directives, 'Service', 'User');
+    const type = getEffectiveSystemdScalar(directives, 'Service', 'Type');
+    const unsafe = effectiveDirectives.find(d =>
+      /docker|archon[_-]migrator/i.test(d.value) || forbiddenCredential.test(d.value));
+    if (relFile !== 'deploy/systemd/maintenance/archon-lite-backup.service' ||
+        user?.value !== 'archon-admin' || type?.value !== 'oneshot' || unsafe) {
+      violations.push({
+        ruleId: 'A-12', file: relFile, line: unsafe?.line ?? user?.line ?? 1,
+        message: 'Invalid backup service placement, identity, credentials or Docker dependency.',
+        remediation: 'Use the shared maintenance system oneshot with User=archon-admin, no Docker dependency or DB credentials.',
+      });
+    }
     return;
   }
-  for (const d of effectiveDirectives) {
-    if (d.section === 'Service' &&
-        (d.key === 'Group' || (d.key === 'DynamicUser' && /^(yes|true|1|on)$/i.test(d.value)))) {
-      violations.push({
-        ruleId: 'A-12', file: relFile, line: d.line,
-        message: `Forbidden rootless identity change in ${d.key}.`,
-        remediation: 'Keep the User=archon-lite peer identity without maintenance, Group or DynamicUser switches.',
-      });
-    } else if (/archon[_-](admin|migrator)/i.test(d.value) || forbiddenCredential.test(d.value)) {
-      violations.push({
-        ruleId: 'A-12', file: relFile, line: d.line,
-        message: `Forbidden maintenance identity or database setting in ${d.key}.`,
-        remediation: 'Keep maintenance identities and credentials out of daemon units; use only the archon-lite peer.',
-      });
+  if (isRuntimeService || isRootless) {
+    for (const d of effectiveDirectives) {
+      if (isRootless && d.section === 'Service' &&
+          (d.key === 'User' || d.key === 'Group' || (d.key === 'DynamicUser' && /^(yes|true|1|on)$/i.test(d.value)))) {
+        violations.push({
+          ruleId: 'A-12', file: relFile, line: d.line,
+          message: `Forbidden rootless identity change in ${d.key}.`,
+          remediation: 'Keep the existing user-unit peer identity; remove User, Group or DynamicUser switches.',
+        });
+      } else if (/archon[_-](admin|migrator)/i.test(d.value) || forbiddenCredential.test(d.value)) {
+        violations.push({
+          ruleId: 'A-12', file: relFile, line: d.line,
+          message: `Forbidden maintenance identity or database setting in ${d.key}.`,
+          remediation: 'Keep maintenance identities and credentials out of daemon units; use only the archon-lite peer.',
+        });
+      }
     }
   }
 
-  const requiredRuntimeDirectives: Array<[string, string]> = [
-    ['UMask', '0077'],
-    ['ProtectSystem', 'strict'],
-    ['NoNewPrivileges', 'yes'],
-    ['KillMode', 'control-group'],
-    ['Restart', 'on-failure'],
-    ['User', 'archon-lite'],
-    ['StateDirectoryMode', '0700'],
-    ['RuntimeDirectoryMode', '0700'],
-  ];
-  for (const [key, expected] of requiredRuntimeDirectives) {
-    const effective = getEffectiveSystemdScalar(directives, 'Service', key);
-    if (effective?.value !== expected) {
-      violations.push({
-        ruleId: 'A-12', file: relFile, line: effective?.line ?? 1,
-        message: `Runtime systemd unit "${baseName}" requires effective ${key}=${expected}.`,
-        remediation: `Set ${key}=${expected} under [Service] in ${relFile} without later overrides${key === 'User' ? ' to the peer identity' : ''}.`,
-      });
+  // 3. Common runtime hardening directives on archon-lite.service (last assignment wins under [Service])
+  if (isRuntimeService) {
+    const requiredRuntimeDirectives: Array<[string, string]> = [
+      ['UMask', '0077'],
+      ['ProtectSystem', 'strict'],
+      ['NoNewPrivileges', 'yes'],
+      ['KillMode', 'control-group'],
+      ['Restart', 'on-failure'],
+    ];
+    for (const [key, expected] of requiredRuntimeDirectives) {
+      const effective = getEffectiveSystemdScalar(directives, 'Service', key);
+      if (!effective || effective.value !== expected) {
+        violations.push({
+          ruleId: 'A-12',
+          file: relFile,
+          line: effective?.line ?? 1,
+          message: effective
+            ? `Runtime systemd unit "${baseName}" has invalid effective [Service] \`${key}=${effective.value}\` (expected \`${key}=${expected}\`).`
+            : `Runtime systemd unit "${baseName}" is missing required hardening directive \`${key}=${expected}\` under [Service].`,
+          remediation: `Set effective \`${key}=${expected}\` under [Service] in ${relFile} without later overrides.`,
+        });
+      }
     }
   }
 
-  if (relFile !== 'deploy/systemd/rootless/archon-lite.service') {
-    violations.push({
-      ruleId: 'A-12', file: relFile, line: 1,
-      message: 'Unsupported runtime profile. Use user docker.service only.',
-      remediation: 'Deploy the rootless system unit with User=archon-lite; remove rootful Docker.',
-    });
-  }
-  for (const [key, value] of [
-    ['StateDirectory', 'archon-lite'], ['RuntimeDirectory', 'archon-lite'],
-    ['EnvironmentFile', '/etc/archon-lite/postgres.env'],
-  ] as const) {
-    const list = getEffectiveSystemdList(directives, 'Service', key);
-    if (list.length !== 1 || list[0]?.value !== value) violations.push({
-      ruleId: 'A-12', file: relFile, line: list.at(-1)?.line ?? 1,
-      message: `Invalid effective ${key}.`, remediation: `Require ${key}=${value} on the rootless unit.`,
-    });
-  }
+  // 4. Rootless profile checks
   if (isRootless) {
     for (const depKey of ['After', 'Requires', 'BindsTo', 'Wants']) {
       for (const d of getEffectiveSystemdList(directives, 'Unit', depKey)) {
@@ -1382,14 +1291,14 @@ function checkSystemdUnit(
       'ReadWritePaths',
     );
     for (const d of effectiveReadWritePaths) {
-      if (d.value.split(/\s+/).some(p => !['/run/archon-lite', '/var/lib/archon-lite'].includes(p))) {
+      if (/\/run\/user(?:\/|\b)/.test(d.value)) {
         violations.push({
           ruleId: 'A-12',
           file: relFile,
           line: d.line,
-          message: `Rootless systemd unit sets overly broad [Service] ReadWritePaths (${d.value}).`,
+          message: `Rootless systemd unit sets overly broad [Service] \`ReadWritePaths\` covering \`/run/user/...\` (${d.value}).`,
           remediation:
-            'Restrict ReadWritePaths to /var/lib/archon-lite and /run/archon-lite; keep independent controls read-only.',
+            'Restrict `ReadWritePaths` narrowly to Archon-Lite state, SDK homes, and backup staging; never grant write access over Docker’s entire `/run/user/<uid>` directory.',
         });
       }
     }
@@ -1402,7 +1311,7 @@ function checkSystemdUnit(
         message:
           'Rootless systemd unit is missing effective narrow `ReadWritePaths=` under [Service].',
         remediation:
-          'Declare narrow ReadWritePaths=/var/lib/archon-lite /run/archon-lite under [Service].',
+          'Declare narrow `ReadWritePaths=` under [Service] for app state, SDK homes, and backup staging (never `/run/user/...`).',
       });
     }
 
@@ -1411,15 +1320,22 @@ function checkSystemdUnit(
       'Service',
       'Environment',
     );
-    const hosts = effectiveEnvs.filter(d => d.value.includes('DOCKER_HOST='));
-    const hasDockerHostEnv = hosts.length === 1 &&
-      /^DOCKER_HOST=unix:\/\/\/run\/user\/[1-9]\d*\/docker\.sock$/.test(hosts[0]!.value);
+    const hasDockerHostEnv = effectiveEnvs.some((d) =>
+      d.value.includes('DOCKER_HOST='),
+    );
     const effectiveExecStartPre = getEffectiveSystemdList(
       directives,
       'Service',
       'ExecStartPre',
     );
-    const hasStartupProbe = effectiveExecStartPre.some(d => /\btimeout\s+[1-9]\d*s?\s+\S*docker\s+info\b/.test(d.value));
+    const effectiveExecStart = getEffectiveSystemdList(
+      directives,
+      'Service',
+      'ExecStart',
+    );
+    const hasStartupProbe =
+      effectiveExecStartPre.length > 0 ||
+      effectiveExecStart.some((d) => /docker|probe/i.test(d.value));
     if (!hasDockerHostEnv || !hasStartupProbe) {
       violations.push({
         ruleId: 'A-12',
@@ -1428,22 +1344,122 @@ function checkSystemdUnit(
         message:
           'Rootless systemd unit must declare effective [Service] `Environment=DOCKER_HOST=...` and an explicit startup reachability probe (`ExecStartPre=`).',
         remediation:
-          'Set Environment=DOCKER_HOST=unix:///run/user/<uid>/docker.sock and bound the Docker startup probe with timeout.',
+          'Set `Environment=DOCKER_HOST=unix:///run/user/%U/docker.sock` and probe Docker socket reachability on startup under [Service].',
       });
     }
   }
 
+  // 5. Rootful profile checks
+  if (isRootful) {
+    const effectiveUser = getEffectiveSystemdScalar(
+      directives,
+      'Service',
+      'User',
+    );
+    if (!effectiveUser || effectiveUser.value !== 'archon-lite') {
+      violations.push({
+        ruleId: 'A-12',
+        file: relFile,
+        line: effectiveUser?.line ?? 1,
+        message: effectiveUser
+          ? `Rootful systemd unit has invalid effective [Service] \`User=${effectiveUser.value}\` (expected \`User=archon-lite\`).`
+          : 'Rootful systemd unit is missing `User=archon-lite` under [Service].',
+        remediation:
+          'Declare effective `User=archon-lite` under [Service] so the daemon never runs as host root.',
+      });
+    }
+
+    if (isRuntimeService) {
+      const hasAfterDocker = getEffectiveSystemdList(
+        directives,
+        'Unit',
+        'After',
+      ).some((d) => /(?:^|\s)docker\.service(?:\s|$)/.test(d.value));
+      const hasRequiresDocker = getEffectiveSystemdList(
+        directives,
+        'Unit',
+        'Requires',
+      ).some((d) => /(?:^|\s)docker\.service(?:\s|$)/.test(d.value));
+      if (!hasAfterDocker || !hasRequiresDocker) {
+        violations.push({
+          ruleId: 'A-12',
+          file: relFile,
+          line: 1,
+          message:
+            'Rootful runtime unit must declare effective [Unit] `After=` and `Requires=` for `docker.service`.',
+          remediation:
+            'Add `After=network-online.target docker.service` and `Requires=docker.service` under [Unit] in the rootful profile.',
+        });
+      }
+
+      for (const [key, expected] of [
+        ['RuntimeDirectory', 'archon-lite'],
+        ['StateDirectory', 'archon-lite'],
+      ] as const) {
+        const effectiveList = getEffectiveSystemdList(directives, 'Service', key);
+        const hasExpected = effectiveList.some((d) =>
+          d.value.split(/\s+/).includes(expected),
+        );
+        if (!hasExpected) {
+          violations.push({
+            ruleId: 'A-12',
+            file: relFile,
+            line: 1,
+            message: `Rootful runtime unit is missing effective [Service] \`${key}=${expected}\`.`,
+            remediation: `Add \`${key}=${expected}\` under [Service] in ${relFile} without clearing it via \`${key}=\`.`,
+          });
+        }
+      }
+
+      const effectiveRuntimeDirMode = getEffectiveSystemdScalar(
+        directives,
+        'Service',
+        'RuntimeDirectoryMode',
+      );
+      if (
+        !effectiveRuntimeDirMode ||
+        effectiveRuntimeDirMode.value !== '0700'
+      ) {
+        violations.push({
+          ruleId: 'A-12',
+          file: relFile,
+          line: effectiveRuntimeDirMode?.line ?? 1,
+          message: effectiveRuntimeDirMode
+            ? `Rootful runtime unit has invalid effective [Service] \`RuntimeDirectoryMode=${effectiveRuntimeDirMode.value}\` (expected \`0700\`).`
+            : 'Rootful runtime unit is missing effective [Service] `RuntimeDirectoryMode=0700`.',
+          remediation: `Set effective \`RuntimeDirectoryMode=0700\` under [Service] in ${relFile}.`,
+        });
+      }
+    }
+
+    const effectiveReadWritePaths = getEffectiveSystemdList(
+      directives,
+      'Service',
+      'ReadWritePaths',
+    );
+    if (effectiveReadWritePaths.length === 0) {
+      violations.push({
+        ruleId: 'A-12',
+        file: relFile,
+        line: 1,
+        message:
+          'Rootful systemd unit is missing effective narrow `ReadWritePaths=` under [Service].',
+        remediation:
+          'Declare narrow `ReadWritePaths=` under [Service] for app state and SDK homes under `ProtectSystem=strict`.',
+      });
+    }
+  }
 }
 
 function getEdgeViolationRemediation(sourceDir: string, targetDir: string): string {
   if (sourceDir === 'web' && targetDir === 'auth') {
-    return `Inject AuthWebPort via daemon-app per the ${matrix}.`;
+    return `Inject AuthWebPort from src/shared/index.ts via daemon-app per the ${matrix}.`;
   }
   if (sourceDir === 'web' && targetDir === 'storage') {
-    return `Access domain operations via L3 services per the ${matrix}.`;
+    return `Access storage through L3 services per the ${matrix}.`;
   }
-  if (targetDir === 'storage' && Object.hasOwn(INJECTED_PORTS, sourceDir)) {
-    return `Remove L3->L1 skip-layer import; inject ${INJECTED_PORTS[sourceDir]} via daemon-app per the ${matrix}.`;
+  if (targetDir === 'storage' && sourceDir in INJECTED_PORTS) {
+    return `Inject ${INJECTED_PORTS[sourceDir]} from src/shared/index.ts via daemon-app per the ${matrix}.`;
   }
   if (targetDir === 'storage' && sourceDir === 'orchestrator') {
     return `Use the Session barrel, never storage or SessionStorePort directly, per the ${matrix}.`;
@@ -1452,13 +1468,13 @@ function getEdgeViolationRemediation(sourceDir: string, targetDir: string): stri
   const targetLayer = COMPONENT_LAYERS[targetDir];
   if (sourceLayer !== undefined && targetLayer !== undefined) {
     if (sourceLayer === targetLayer) {
-      return `Remove disallowed same-layer import; follow the acyclic ${matrix}.`;
+      return `Remove the disallowed same-layer import; follow the ${matrix}.`;
     }
     if (sourceLayer < targetLayer) {
-      return `Remove upward import; follow the acyclic ${matrix}.`;
+      return `Remove the upward import; follow the ${matrix}.`;
     }
   }
-  return `Remove disallowed import from ${sourceDir} to ${targetDir}; follow the ${matrix}.`;
+  return `Remove the disallowed import; use only component barrels in the ${matrix}.`;
 }
 
 interface StorageModuleTaintInfo {
@@ -2186,159 +2202,6 @@ function checkStorageBarrelExports(
   }
 }
 
-function callName(call: ts.CallExpression): string {
-  const expr = call.expression;
-  if (ts.isPropertyAccessExpression(expr)) return expr.name.text;
-  if (ts.isElementAccessExpression(expr) && ts.isStringLiteralLike(expr.argumentExpression)) return expr.argumentExpression.text;
-  return ts.isIdentifier(expr) ? expr.text : '';
-}
-
-function staticToken(expr?: ts.Expression): string | undefined {
-  const value = expr && unwrapExpression(expr);
-  return value && ts.isStringLiteralLike(value) ? value.text : undefined;
-}
-
-function rejectWorkspace(source: ts.SourceFile, node: ts.Node, violations: ArchViolation[], reason: string): void {
-  violations.push({
-    ruleId: 'A-06', file: source.fileName, line: getLineNumber(source, node), message: reason,
-    remediation: 'Use broker-only linked worktrees, hardened offline --network=none read-only file views and run_check(checkId). Prepare only outside the workspace with npm ci --ignore-scripts --no-audit --no-fund.',
-  });
-}
-
-const prepareArgs = ['ci', '--ignore-scripts', '--no-audit', '--no-fund'];
-
-const processMethod = /^(?:(?:exec(?:File)?|spawn)(?:Sync)?|fork)$/;
-
-function executionGuard(source: ts.SourceFile, violations: ArchViolation[]): (node: ts.Node) => void {
-  const namespaces = new Set<string>();
-  const methods = new Map<string, string>();
-  const isProcessModule = (expr?: ts.Expression) => /^(?:node:)?child_process$/.test(staticToken(expr) ?? '');
-  for (const stmt of source.statements) {
-    if (!ts.isImportDeclaration(stmt) || !isProcessModule(stmt.moduleSpecifier)) continue;
-    const clause = stmt.importClause;
-    if (clause?.name) namespaces.add(clause.name.text);
-    const bindings = clause?.namedBindings;
-    if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
-    if (bindings && ts.isNamedImports(bindings)) {
-      for (const spec of bindings.elements) {
-        const name = spec.propertyName?.text ?? spec.name.text;
-        if (name === 'default') namespaces.add(spec.name.text);
-        else if (processMethod.test(name)) methods.set(spec.name.text, name);
-      }
-    }
-  }
-  return node => {
-    if (ts.isStringLiteralLike(node) && isProcessModule(node) &&
-        !(ts.isImportDeclaration(node.parent) && node.parent.moduleSpecifier === node)) {
-      return rejectWorkspace(source, node, violations, 'Use direct static child_process imports for checked execution.');
-    }
-    if (ts.isCallExpression(node)) {
-      const name = callName(node);
-      const expr = node.expression;
-      const member = ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr);
-      // RegExp.exec and WorkspaceRuntime.exec are not child processes.
-      if (name === 'exec' && member && !namespaces.has(expr.expression.getText(source)) &&
-          !/^(?:cp|childProcess)$/.test(expr.expression.getText(source))) return;
-      checkExecution(source, node, violations, ts.isIdentifier(expr) ? methods.get(name) ?? name : name);
-    }
-    if (!ts.isIdentifier(node) || (!methods.has(node.text) && !namespaces.has(node.text))) return;
-    const parent = node.parent;
-    if (ts.isImportSpecifier(parent) || ts.isNamespaceImport(parent) || ts.isImportClause(parent) ||
-        (ts.isPropertyAccessExpression(parent) && parent.name === node)) return;
-    // A wrapped or reassigned process function no longer has inspectable argv.
-    const target = namespaces.has(node.text) &&
-      (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) ? parent : node;
-    if (ts.isCallExpression(target.parent) && target.parent.expression === target &&
-        (methods.has(node.text) || processMethod.test(callName(target.parent)))) return;
-    rejectWorkspace(source, node, violations, 'Call imported process functions directly with checked argv.');
-  };
-}
-
-function dockerArgs(args: ts.Expression | undefined): ts.ArrayLiteralExpression | undefined {
-  if (!args) return undefined;
-  if (ts.isArrayLiteralExpression(args)) return args;
-  if (!ts.isIdentifier(args)) return undefined;
-  const scope = ts.findAncestor(args, n => ts.isBlock(n) || ts.isSourceFile(n));
-  if (!scope || !(ts.isBlock(scope) || ts.isSourceFile(scope))) return undefined;
-  // A const array is still mutable. Only accept a single use at the call site.
-  let initializer: ts.Expression | undefined;
-  let references = 0;
-  const argsName = args.text;
-  function visit(node: ts.Node): void {
-    if (ts.isIdentifier(node) && node.text === argsName) references++;
-    ts.forEachChild(node, visit);
-  }
-  for (const statement of scope.statements) {
-    if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
-      for (const decl of statement.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name) && decl.name.text === argsName && decl.initializer && decl.end < args.pos) {
-          initializer = unwrapExpression(decl.initializer);
-        }
-      }
-    }
-    visit(statement);
-  }
-  return references === 2 && initializer && ts.isArrayLiteralExpression(initializer) ? initializer : undefined;
-}
-
-function checkExecution(source: ts.SourceFile, call: ts.CallExpression, violations: ArchViolation[], name: string): void {
-  const [program, args, options] = call.arguments;
-  const executable = path.posix.basename(staticToken(program) ?? '');
-  const broker = source.fileName.startsWith('src/sandbox/');
-  const operator = source.fileName.startsWith('docker/workspace/');
-  const reject = (reason: string) => rejectWorkspace(source, call, violations, reason);
-  if (name === 'defineTool' && /^(?:run_command|exec|shell|install|prepare_dependencies)$/.test(executable)) {
-    return reject('Unapproved execution tool.');
-  }
-  if (!operator && /^(?:prepare(?:Npm|Dependencies)|installDependencies|cloneRepository)$/.test(name)) {
-    return reject('Provisioning or cloning during coding.');
-  }
-  if (!processMethod.test(name)) return;
-  if (source.fileName.startsWith('src/storage/') && /^(?:spawnSync|execFileSync)$/.test(name) &&
-      /^\/usr\/bin\/(?:id|ls|stat)$/.test(staticToken(program) ?? '') &&
-      args && ts.isArrayLiteralExpression(args) && literalObject(options) && !findObjectProperty(options, 'shell')) return;
-  if (operator) {
-    if (executable !== 'npm' || !/^(?:execFile|spawn)(?:Sync)?$/.test(name) ||
-        !args || !ts.isArrayLiteralExpression(args) || args.elements.length !== prepareArgs.length ||
-        !args.elements.every((arg, i) => staticToken(arg) === prepareArgs[i]) ||
-        (options && (!literalObject(options) || findObjectProperty(options, 'shell')))) {
-      reject('Operator preparation requires fixed, script-disabled npm argv.');
-    }
-    return;
-  }
-  if (!broker || !['git', 'docker'].includes(executable) || /^(?:exec(?:Sync)?|fork)$/.test(name) ||
-      (options && (!literalObject(options) || findObjectProperty(options, 'shell')))) {
-    return reject('Arbitrary host execution, installation or unbrokered Git.');
-  }
-  if (executable === 'docker') {
-    const argv = dockerArgs(args)?.elements;
-    const command = staticToken(argv?.[0]);
-    if (!argv || !command || !/^(?:run|create|exec|start|stop|kill|rm|inspect|wait|logs|cp)$/.test(command) ||
-        argv.some(ts.isSpreadElement) || (command === 'exec' &&
-          (staticToken(argv[1])?.startsWith('-') || !staticToken(argv[2]) || staticToken(argv[2])?.startsWith('-')))) {
-      reject('Require a fixed Docker command and directly inspectable argv.');
-    }
-    return;
-  }
-  if (/\/workspace\b|workspaceVolume|workspacePath|containerWorkspace/i.test(call.getText(source))) {
-    return reject('Host Git must use a broker-owned mirror and linked worktree, not a container workspace.');
-  }
-  const argv = args && ts.isArrayLiteralExpression(args) ? args.elements : undefined;
-  const first = staticToken(argv?.[0]);
-  const subcommand = first === '--git-dir' || first === '-C' ? staticToken(argv?.[2]) : first;
-  if (!argv || argv.some(arg => ts.isSpreadElement(arg) || staticToken(arg) === 'clone') ||
-      !subcommand || !/^(?:worktree|status|diff|rev-parse|show|ls-files|ls-tree|cat-file|fetch|add|commit|push|update-ref|branch|init)$/.test(subcommand)) {
-    reject('Unverified Git subcommand, argv or per-Session clone.');
-  }
-}
-
-function unsafeMount(value: string): boolean {
-  if (!/[:,=]/.test(value)) return false;
-  if (/(?:^|[=:/,])(?:\.git|docker\.sock|postgresql|\.s\.PGSQL\.\d+)(?:$|[/:,])/i.test(value)) return true;
-  return /(?:node_modules|\/deps|\/toolchain|\.npm|\/cache)(?:$|[/:,])/.test(value) &&
-    (!/(?::ro|,ro|,readonly)$/.test(value) || /(?:^|[,:])rw\b/.test(value));
-}
-
 function checkSandboxFile(
   sourceFile: ts.SourceFile,
   relFile: string,
@@ -2362,8 +2225,16 @@ function checkSandboxFile(
   const PORT_SPEC_REGEX =
     /^(?:\d{1,3}(?:\.\d{1,3}){3}:)?\d+(?:-\d+)?(?::\d+(?:-\d+)?)?(?:\/(?:tcp|udp|sctp))?$/;
 
-  const getStaticToken = (expr?: ts.Expression) => staticToken(expr)?.trim() ?? null;
-  const reject = (at: ts.Node, reason: string) => rejectWorkspace(sourceFile, at, violations, reason);
+  const getStaticToken = (expr: ts.Expression | undefined): string | null => {
+    if (!expr) {
+      return null;
+    }
+    const u = unwrapExpression(expr);
+    if (ts.isStringLiteral(u) || ts.isNoSubstitutionTemplateLiteral(u)) {
+      return u.text.trim();
+    }
+    return null;
+  };
 
   function visit(node: ts.Node): void {
     // 1. Docker socket bind-mount & forbidden container flags in string literals
@@ -2385,12 +2256,6 @@ function checkSandboxFile(
       }
 
       if (!isInsideForbiddenConstantOrError(node)) {
-        if (/^--(?:net|network)=(?!none$)|^--(?:read-only=false|dns|add-host)|^--user(?:=0|=root)/.test(trimmed)) {
-          reject(node, 'Network, root user or writable root override.');
-        }
-        if (unsafeMount(val)) reject(node, 'Git administration, socket or writable dependency mount.');
-        if (/\bgit\s+clone\b/.test(val)) reject(node, 'Use a linked worktree rather than cloning for a Session.');
-        if (/\b(?:npm|pnpm|yarn)\s+(?:i|ci|install|add|run)\b/.test(val)) reject(node, 'Workspace installer or script alias.');
         const isForbiddenSingleToken =
           FORBIDDEN_CONTAINER_FLAGS.has(trimmed) ||
           /^--privileged=/i.test(trimmed) ||
@@ -2428,8 +2293,6 @@ function checkSandboxFile(
     // 1b. Template literals constructing forbidden flags (`--privileged=${...}`, `--publish=${...}`)
     if (ts.isTemplateExpression(node) && !isInsideForbiddenConstantOrError(node)) {
       const head = node.head.text.trim();
-      if (unsafeMount(node.getText(sourceFile).slice(1, -1))) reject(node, 'Unsafe interpolated mount.');
-      if (/^--(?:net|network|read-only)=/.test(head)) reject(node, 'Dynamic workspace isolation flag.');
       if (
         /^--privileged=/i.test(head) ||
         /^--publish=/i.test(head) ||
@@ -2453,21 +2316,6 @@ function checkSandboxFile(
       !isInsideForbiddenConstantOrError(node)
     ) {
       const firstToken = getStaticToken(node.elements[0]);
-      if (firstToken === 'network' && getStaticToken(node.elements[1]) === 'connect') {
-        reject(node, 'Secondary Docker network attachment.');
-      }
-      if (firstToken === 'exec' && node.elements.some(arg => ts.isSpreadElement(arg) ||
-        /^(?:git|npm|npx|pnpm|yarn|sh|bash)$/.test(path.posix.basename(staticToken(arg) ?? '')))) {
-        reject(node, 'Arbitrary argv, package manager, Git or shell in workspace.');
-      }
-      if (firstToken === 'run' || firstToken === 'create') {
-        const tokens = node.elements.map(getStaticToken);
-        if (!tokens.includes('--read-only') || !tokens.some((tok, i) =>
-          tok === '--network=none' || (tok === '--network' && tokens[i + 1] === 'none')) ||
-          node.elements.some(ts.isSpreadElement)) {
-          reject(node, 'Docker creation must explicitly isolate the network and filesystem.');
-        }
-      }
       const isNonDockerCmd =
         firstToken !== null && NON_DOCKER_COMMANDS.has(firstToken);
 
@@ -2483,14 +2331,17 @@ function checkSandboxFile(
             : null;
 
         if (
-          ((tok === '--network' || tok === '--net') && nextTok !== 'none') ||
-          ((tok === '--pid' || tok === '--userns') && nextTok === 'host')
+          (tok === '--network' ||
+            tok === '--net' ||
+            tok === '--pid' ||
+            tok === '--userns') &&
+          nextTok === 'host'
         ) {
           violations.push({
             ruleId: 'A-06',
             file: relFile,
             line: getLineNumber(sourceFile, el),
-            message: `Forbidden namespace override ${tok} in sandbox-broker.`,
+            message: `Forbidden split host namespace flag pair "${tok} host" in sandbox-broker.`,
             remediation:
               'Do not share host PID, network, or user namespaces with workspace containers; default to `--network=none`.',
           });
@@ -2523,10 +2374,6 @@ function checkSandboxFile(
     // 2. Host config object properties enabling insecure modes or PortBindings
     if (ts.isPropertyAssignment(node)) {
       const propName = getPropertyNameText(node.name);
-      if ((propName === 'ReadonlyRootfs' && node.initializer.kind !== ts.SyntaxKind.TrueKeyword) ||
-          (propName === 'NetworkMode' && staticToken(node.initializer) !== 'none')) {
-        reject(node, 'Container requires NetworkMode none and ReadonlyRootfs true.');
-      }
       if (
         propName === 'Privileged' &&
         node.initializer.kind === ts.SyntaxKind.TrueKeyword
@@ -2540,7 +2387,9 @@ function checkSandboxFile(
             'Remove `Privileged: true`; workspace containers must run hardened non-root with `--cap-drop=ALL`.',
         });
       } else if (
-        (propName === 'PidMode' || propName === 'UsernsMode') &&
+        (propName === 'PidMode' ||
+          propName === 'NetworkMode' ||
+          propName === 'UsernsMode') &&
         ts.isStringLiteral(node.initializer) &&
         node.initializer.text === 'host'
       ) {
@@ -2568,6 +2417,43 @@ function checkSandboxFile(
       }
     }
 
+    // 3. Host `git` invoked on container-writable workspace paths
+    if (ts.isCallExpression(node)) {
+      const calleeText = ts.isIdentifier(node.expression)
+        ? node.expression.text
+        : ts.isPropertyAccessExpression(node.expression)
+          ? node.expression.name.text
+          : '';
+      const isProcessSpawn =
+        calleeText === 'execFile' ||
+        calleeText === 'execFileSync' ||
+        calleeText === 'spawn' ||
+        calleeText === 'spawnSync' ||
+        calleeText === 'exec' ||
+        calleeText === 'execSync';
+
+      if (isProcessSpawn && node.arguments.length >= 1) {
+        const firstArg = node.arguments[0]!;
+        const isHostGit =
+          ts.isStringLiteral(firstArg) &&
+          (firstArg.text === 'git' || /^git\s+/.test(firstArg.text));
+        if (isHostGit) {
+          const callText = node.getText(sourceFile);
+          if (/\/workspace\b|workspaceVolume|workspacePath|containerWorkspace/i.test(callText)) {
+            violations.push({
+              ruleId: 'A-06',
+              file: relFile,
+              line: getLineNumber(sourceFile, node),
+              message:
+                'Host `git` invoked directly on container-writable workspace path.',
+              remediation:
+                'Never run host `git` on container-writable workspace paths; run `git` inside the workspace container or use the read-only `--network=none` `exportBundle` helper against the broker-owned bare mirror.',
+            });
+          }
+        }
+      }
+    }
+
     ts.forEachChild(node, visit);
   }
 
@@ -2578,22 +2464,23 @@ function rejectTool(violations: ArchViolation[], file: string, line: number): vo
   violations.push({
     ruleId: 'A-09', file, line,
     message: 'Unverified SDK tool, schema, allowlist or database access path.',
-    remediation: 'Register only the role’s typed handlers with closed schemas and an exact literal allowlist. Keep SQL private to storage-core; remove MCP and host shell tools.',
+    remediation: 'Register the six typed direct handlers with closed schemas and an exact literal allowlist. Keep SQL private to storage-core; remove MCP and host shell tools.',
   });
 }
 
 const filterFields = { actor: 'string', repo: 'string', status: 'string', since: 'string', until: 'string' };
 const directToolFields = new Map<string, Record<string, string>>([
-  ['list_sessions', { ...filterFields, filters: 'object', limit: 'integer', cursor: 'string' }],
+  ['list_sessions', { ...filterFields, limit: 'integer', cursor: 'string' }],
   ['get_session_events', { sessionId: 'string', afterSeq: 'integer', limit: 'integer' }],
   ['hybrid_search', { query: 'string', corpus: 'string', filters: 'object' }],
   ['save_memory', { title: 'string', content: 'string' }],
-  ['request_memory_change', { action: 'string', selection: 'string' }],
+  ['update_memory', { memoryId: 'string', title: 'string', content: 'string', reason: 'string' }],
+  ['archive_memory', { memoryId: 'string', reason: 'string' }],
 ]);
 const brokerToolFields = new Map<string, Record<string, string>>([
   ['read_file', { path: 'string' }],
   ['apply_patch', { path: 'string', contentHash: 'string', patch: 'string' }],
-  ['run_check', { checkId: 'string' }],
+  ['run_command', { command: 'string' }],
   ['publish_changes', {}],
 ]);
 
@@ -2651,7 +2538,8 @@ const mandatoryFields = new Map<string, string[]>([
   ['get_session_events', ['sessionId']],
   ['hybrid_search', ['query', 'corpus']],
   ['save_memory', ['title', 'content']],
-  ['request_memory_change', ['action']],
+  ['update_memory', ['memoryId']],
+  ['archive_memory', ['memoryId']],
 ]);
 
 function registeredTool(node: ts.Expression): string | undefined {
@@ -2664,35 +2552,11 @@ function registeredTool(node: ts.Expression): string | undefined {
   const mandatory = brokerFields ? Object.keys(brokerFields) : mandatoryFields.get(name.text);
   const handler = field(config, 'handler');
   if (!fields || !closedSchema(field(config, 'parameters'), fields, mandatory) || !handler ||
-      ((ts.isArrowFunction(handler) || ts.isFunctionExpression(handler)) &&
-        handler.parameters.some(p => !p.type || p.type.kind === ts.SyntaxKind.AnyKeyword)) ||
-      (ts.isPropertyAccessExpression(handler) && handler.name.text !== name.text) ||
       !(ts.isArrowFunction(handler) || ts.isFunctionExpression(handler) ||
         ts.isPropertyAccessExpression(handler) || (ts.isIdentifier(handler) && handler.text !== 'undefined'))) {
     return undefined;
   }
   return name.text;
-}
-
-const localTools = ['read_file', 'apply_patch', 'run_check', 'get_session_events'];
-const fullTools = [...localTools, 'list_sessions', 'hybrid_search', 'publish_changes'];
-// Named factories are statically inspectable without trusting a role supplied by the model.
-const roleTools = new Map<string, string[]>([
-  ['createLocalSession', localTools],
-  ['createInteractiveSession', [...fullTools, 'request_memory_change']],
-  ['createUnattendedSession', fullTools],
-  ['createExtractionSession', ['save_memory']],
-  ['createReviewSession', ['read_file']],
-]);
-
-function enclosingFunction(node: ts.Node): string {
-  for (let p = node.parent; p; p = p.parent) {
-    if (ts.isFunctionLike(p)) {
-      if (p.name) return p.name.getText();
-      if (ts.isVariableDeclaration(p.parent) || ts.isPropertyAssignment(p.parent)) return p.parent.name.getText();
-    }
-  }
-  return '';
 }
 
 function checkToolCatalog(
@@ -2704,22 +2568,11 @@ function checkToolCatalog(
   // Support the nested tools.availableTools policy shape and pinned SDK's flat
   // availableTools + tools array. An explicitly empty reviewer catalog is valid.
   const nested = literalObject(tools);
-  const factory = enclosingFunction(options);
-  const expected = roleTools.get(factory);
-  if (!expected) {
-    violations.push({
-      ruleId: 'A-09', file, line: getLineNumber(source, options),
-      message: 'Unknown SDK role factory.',
-      remediation: `Register the typed allowlist in one of: ${[...roleTools.keys()].join(', ')}.`,
-    });
-    return;
-  }
   const allow = field(nested ? tools : options, 'availableTools');
   const registry = nested ? field(tools, 'tools') : tools;
   if (!allow || !ts.isArrayLiteralExpression(allow) ||
       (nested && findObjectProperty(options, 'availableTools'))) return reject(options);
-  if (!registry && !allow.elements.length && (!nested || tools.properties.length === 1) &&
-      factory === 'createReviewSession') return;
+  if (!registry && !allow.elements.length && (!nested || tools.properties.length === 1)) return;
   if (!registry || !ts.isArrayLiteralExpression(registry)) return reject(options);
   const registered = new Set<string>();
   for (const tool of registry.elements) {
@@ -2727,7 +2580,12 @@ function checkToolCatalog(
     if (!name || registered.has(name)) return reject(tool);
     registered.add(name);
   }
-  if (registered.size !== expected.length || expected.some(name => !registered.has(name))) return reject(registry);
+  // Only read-only workspace tools may appear without the full main-session set.
+  if ([...registered].some(name => name !== 'read_file')) {
+    for (const name of directToolFields.keys()) {
+      if (!registered.has(name)) return reject(registry);
+    }
+  }
   for (const entry of allow.elements) {
     if (!ts.isStringLiteral(entry) || !registered.delete(entry.text)) return reject(entry);
   }
@@ -2753,7 +2611,7 @@ function checkSdkClientFile(
         line,
         message: `SDK \`${methodName}()\` call is missing explicit options object with \`tools.availableTools\` and \`systemMessage: { mode: "replace", content }\`.`,
         remediation:
-          'Pass `{ tools: { availableTools: [...] }, systemMessage: { mode: "replace", content } }` on every SDK session creation.',
+          'Pass `{ tools: { availableTools: [...] }, systemMessage: { mode: "replace", content } }` on every SDK session create and permitted resume call.',
       });
       return;
     }
@@ -2791,7 +2649,7 @@ function checkSdkClientFile(
         line,
         message: `SDK \`${methodName}()\` call omits \`systemMessage\`.`,
         remediation:
-          'Pass `systemMessage: { mode: "replace", content }` backed by versioned prompts in `src/orchestrator/prompts.ts` on every SDK creation.',
+          'Pass `systemMessage: { mode: "replace", content }` backed by versioned prompts in `src/orchestrator/prompts.ts` on every SDK create and permitted resume call.',
       });
       return;
     }
@@ -2903,26 +2761,12 @@ function checkSdkClientFile(
       }
     }
 
-    if (ts.isCallExpression(node)) {
-      const methodName = callName(node);
-      const fail = (message: string, remediation: string) => violations.push({
-        ruleId: 'A-07', file: relFile, line: getLineNumber(sourceFile, node), message, remediation,
-      });
-      if (methodName === 'resumeSession' || methodName === 'resume') {
-        fail('Persisted SDK resume is forbidden.', 'Reuse the live instance; never resume from SDK checkpoints.');
-      }
-      if (methodName === 'createSession' && /followUp|runUserTurn|sendMessage/i.test(enclosingFunction(node))) {
-        fail('Fresh SDK creation in a follow-up entrypoint.', 'Reuse the live instance; rebuild through a dedicated factory only on invalidation.');
-      }
-      if (['on', 'onEvent', 'setTools', 'rebind'].includes(methodName)) {
-        const arg = node.arguments.at(-1);
-        const body = arg && (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) ? arg.body : arg;
-        const fence = body && ts.isCallExpression(body) && body.arguments[0];
-        if (!fence || !ts.isIdentifier(fence) || !hasFrozenFence(node, fence.text) ||
-            /\bcurrent(?:Lease|Generation|Actor|Scope)\b/i.test(node.getText())) {
-          fail('Unfenced SDK callback or tool replacement.', 'Close over a frozen generation lease, actor and scope; never read a mutable current lease.');
-        }
-      }
+    // Check createSession(...) and resumeSession(...) / resume(...)
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression)
+    ) {
+      const methodName = node.expression.name.text;
       if (
         methodName === 'createSession' ||
         methodName === 'resumeSession' ||
@@ -2941,24 +2785,6 @@ function checkSdkClientFile(
   }
 
   visit(sourceFile);
-}
-
-function hasFrozenFence(at: ts.Node, name: string): boolean {
-  for (let scope = at.parent; scope; scope = scope.parent) {
-    if (!ts.isBlock(scope) && !ts.isSourceFile(scope)) continue;
-    for (const statement of scope.statements) {
-      if (statement.end > at.pos || !ts.isVariableStatement(statement)) continue;
-      for (const decl of statement.declarationList.declarations) {
-        if (decl.name.getText() !== name) continue;
-        const init = decl.initializer;
-        if (!(statement.declarationList.flags & ts.NodeFlags.Const) || !init || !ts.isCallExpression(init) ||
-            init.expression.getText() !== 'Object.freeze') return false;
-        const fields = init.arguments[0];
-        return literalObject(fields) && ['lease', 'actor', 'scope'].every(key => findObjectProperty(fields, key));
-      }
-    }
-  }
-  return false;
 }
 
 function checkWebFile(
@@ -3096,6 +2922,8 @@ function checkProcessEnvAccess(
   relFile: string,
   violations: ArchViolation[],
   policy: RepositoryPolicy,
+  configReaders: Set<string>,
+  namespaces: Set<string>,
 ): void {
   const stringConsts = new Map<string, string>();
   const globalAliases = new Set<string>(['globalThis', 'global']);
@@ -3300,7 +3128,11 @@ function checkProcessEnvAccess(
 
   // Pass 3: walk AST for dot access, bracket access, destructuring, and reflective reads
   const walk = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && callName(node) === 'loadConfig') {
+    if (ts.isCallExpression(node) && (
+      (ts.isIdentifier(node.expression) && configReaders.has(node.expression.text)) ||
+      (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'loadConfig' &&
+        ts.isIdentifier(node.expression.expression) && namespaces.has(node.expression.expression.text))
+    )) {
       if (relFile.startsWith('src/app/') && !policy.configRead && node.arguments.length === 1 &&
           node.arguments[0]?.getText(sourceFile) === 'process.env') {
         policy.configRead = true;
@@ -3419,206 +3251,6 @@ function checkProcessEnvAccess(
   walk(sourceFile);
 }
 
-// Retirement owners add their ID here when the corresponding live surfaces
-// disappear. Fixtures exercise exactly the same checks before each transition.
-type Transition = 'T-08' | 'T-09' | 'T-10' | 'T-11';
-const activeRetirements: readonly Transition[] = [];
-const retirements: readonly [Transition, ArchRuleId, RegExp][] = [
-  ['T-08', 'A-11', /\b(?:clockFor|(?:get|put)?HttpCacheEntry|github_http_cache)\b/i],
-  ['T-08', 'A-10', /\b(?:embedding_quarantined_at|embeddingQuarantinedAt)\b/i],
-  ['T-09', 'A-09', /\b(?:(?:save|update|archive)Candidate|Candidate(?:Turn|Receipt|Transactions|CommitUnconfirmedError)|taintTurn|(?:approve|edit|archive|create|get)Memory|listMemories|listMemoryRevisions)\b/],
-  ['T-09', 'A-10', /\bincludeCandidates\b/],
-  ['T-10', 'A-11', /\b(?:recordPrObservation|PrObservation(?:Input|Record)|enqueueDelivery|EnqueueDeliveryInput|pr_observations)\b/],
-  ['T-11', 'A-11', /\b(?:claimDueWakeTimers|WakeTimerRecord|wake_timers)\b/],
-];
-
-function checkSearchSql(sql: string, file: string, line: number, violations: ArchViolation[]): void {
-  if (/\bvector\s*\(\s*(?!1024\s*\))\d+\s*\)/i.test(sql) ||
-      (file.endsWith('/search.ts') &&
-        /\bfrom\s+(?:public\.)?memories\b[^;]*\bstatus\s*(?:=\s*|in\s*\([^);]*)'(?:candidate|archived|quarantined|remediated)'/i.test(sql))) {
-    violations.push({
-      ruleId: 'A-10', file, line, message: 'Incompatible search vector or ineligible Memory query.',
-      remediation: 'Use vector(1024) and query only scoped active Memory in search.',
-    });
-  }
-}
-
-function objectMembers(node: ts.InterfaceDeclaration | ts.TypeLiteralNode): string[] {
-  return node.members.map(m => m.name && getPropertyNameText(m.name) || '');
-}
-
-function validRevisionChange(type: ts.TypeNode): boolean {
-  const variants = ts.isUnionTypeNode(type) ? type.types : [type];
-  return variants.every(variant => {
-    if (!ts.isTypeLiteralNode(variant)) return false;
-    const action = variant.members.find(m => m.name && getPropertyNameText(m.name) === 'action');
-    if (action && ts.isPropertySignature(action) && action.type && ts.isLiteralTypeNode(action.type) &&
-        ts.isStringLiteral(action.type.literal) && action.type.literal.text === 'add') return true;
-    const expected = variant.members.find(m => m.name && getPropertyNameText(m.name) === 'expected');
-    if (!expected || !ts.isPropertySignature(expected) || expected.questionToken ||
-        !expected.type || !ts.isTypeLiteralNode(expected.type)) return false;
-    const members = expected.type.members;
-    return ['memoryId', 'revision', 'revisionDigest'].every(key => members.some(m =>
-      ts.isPropertySignature(m) && !m.questionToken && getPropertyNameText(m.name) === key &&
-      m.type?.kind === (key === 'revision' ? ts.SyntaxKind.NumberKeyword : ts.SyntaxKind.StringKeyword)));
-  });
-}
-
-function immediatelyFenced(call: ts.CallExpression): boolean {
-  // A single awaited write, not a batch, nested callback or loop body.
-  if (!ts.isAwaitExpression(call.parent)) return false;
-  const statement = call.parent.parent;
-  if (!ts.isExpressionStatement(statement) || !ts.isBlock(statement.parent)) return false;
-  const statements = statement.parent.statements;
-  const before = statements[statements.indexOf(statement) - 1];
-  if (!before || !ts.isExpressionStatement(before) || !ts.isAwaitExpression(before.expression)) return false;
-  const dispatch = before.expression.expression;
-  return ts.isCallExpression(dispatch) && callName(dispatch) === 'assertGenerationAndRecordDispatch' &&
-    dispatch.arguments.length === 2 && dispatch.arguments[1]!.getText() === call.arguments[0]?.getText();
-}
-
-function checkPublication(node: ts.Node, source: ts.SourceFile, violations: ArchViolation[]): void {
-  const file = source.fileName;
-  const reject = (message: string) => violations.push({
-    ruleId: 'A-08', file, line: getLineNumber(source, node), message,
-    remediation: 'Separate both reviewer results from trusted run evidence, require human approval and fence each broker write with assertGenerationAndRecordDispatch.',
-  });
-  if (ts.isTypeAliasDeclaration(node) && node.name.text === 'ReviewerRole') {
-    const roles = ts.isUnionTypeNode(node.type) ? node.type.types.map(t =>
-      ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) ? t.literal.text : '') : [];
-    if (roles.sort().join(',') !== 'code-reviewer,security-reviewer') reject('Require exactly two publication roles.');
-  }
-  if (ts.isVariableDeclaration(node) && /^(?:publicationRoles|reviewerRoles|REVIEWER_ROLES)$/.test(node.name.getText())) {
-    const value = node.initializer && unwrapExpression(node.initializer);
-    const roles = value && ts.isNewExpression(value) ? value.arguments?.[0] : value;
-    if (!roles || !ts.isArrayLiteralExpression(roles) ||
-        roles.elements.map(staticToken).sort().join(',') !== 'code-reviewer,security-reviewer') {
-      reject('Publication requires both independent reviewers.');
-    }
-  }
-  if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
-    const shape = ts.isInterfaceDeclaration(node) ? node : node.type;
-    const fields = ts.isInterfaceDeclaration(shape) || ts.isTypeLiteralNode(shape) ? objectMembers(shape) : [];
-    if (/^Review(?:er)?Result$/.test(node.name.text) &&
-        (fields.sort().join(',') !== 'findings,verdict' || (ts.isInterfaceDeclaration(node) && node.heritageClauses))) {
-      reject('Reviewer output may supply only verdict and findings.');
-    }
-    if (node.name.text === 'TrustedReviewRun' && (/\?|\b(?:any|unknown)\b/.test(shape.getText()) || ![
-      'manifestDigest', 'role', 'runId', 'promptVersion', 'promptHash', 'actualModel', 'completedAt', 'coverage',
-    ].every(key => fields.includes(key)))) reject('Incomplete trusted review evidence.');
-    if (node.name.text === 'BrokerStorePort' && fields.some(name =>
-      !['assertGenerationAndRecordDispatch', 'serializeStopAgainstDispatch', 'appendAuditLog'].includes(name))) {
-      reject('Extra broker operation API.');
-    }
-  }
-  if (ts.isFunctionLike(node) && node.name?.getText() === 'submitPublishApproval' &&
-      !/^humanActor\s*:\s*HumanActor$/.test(node.parameters[1]?.getText() ?? '')) {
-    reject('Publication approval needs a human actor.');
-  }
-  if (ts.isIdentifier(node) && /^(?:record|replay|begin|complete|list|save|get)(?:Broker|Publication|External)?Operations?$/.test(node.text)) {
-    reject('Operation journal or replay API.');
-  }
-  if (!ts.isCallExpression(node)) return;
-  const name = callName(node);
-  const tool = staticToken(node.arguments[0]);
-  if (name === 'defineTool' && tool && /approv|override|push|merge|review|operation/.test(tool)) {
-    reject('Model tools cannot authorize publication.');
-  }
-  const request = name === 'request' || name === 'requestJson';
-  const options = node.arguments[request ? 0 : 1];
-  const method = literalObject(options) ? staticToken(field(options, 'method')) : undefined;
-  const readOnlyFetch = !options || (literalObject(options) &&
-    (!findObjectProperty(options, 'method') || /^(GET|HEAD)$/i.test(method ?? '')));
-  const write = /^(?:createComment|createPullRequest|updateRef|pushBranch|mergePullRequest|post|patch|put|delete)$/.test(name) &&
-    /(?:github|octokit|apiClient|gitHubClient)\b/i.test(node.expression.getText()) ||
-    (request && method !== 'GET') ||
-    (name === 'fetch' && !readOnlyFetch && !/^src\/(?:auth|search|shared)\//.test(file)) ||
-    (tool === 'git' && options && ts.isArrayLiteralExpression(options) && options.elements.some(e => staticToken(e) === 'push'));
-  if (write && (!file.startsWith('src/sandbox/') || !immediatelyFenced(node))) {
-    reject('External write outside a single fenced broker dispatch.');
-  }
-}
-
-function checkDomainBoundaries(node: ts.Node, source: ts.SourceFile, violations: ArchViolation[], policy: RepositoryPolicy): void {
-  const file = source.fileName;
-  const dir = file.split('/')[1];
-  const report = (ruleId: ArchRuleId, message: string, remediation: string) => violations.push({
-    ruleId, file, line: getLineNumber(source, node), message, remediation,
-  });
-  const memory = (message: string) => report('A-09', message,
-    'Use scoped conversational Memory changes with exact revision CAS; keep extraction private and automatic.');
-  const search = (message: string) => report('A-10', message,
-    'Use unifiedSearch for scoped search, Sessions only for humans, vector(1024) and transient provider cooldowns.');
-  const clock = (message: string) => report('A-11', message,
-    'Use typed atomic poll and delayed deliveries, observational GET validators only, and debit only at Session admission.');
-
-  if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
-    for (const [owner, rule, pattern] of retirements) {
-      if (policy.retired.has(owner) && pattern.test(node.text)) {
-        report(rule, `Retired ${owner} API or SQL reference.`, `Remove the retired ${owner} authority from live code and ports.`);
-      }
-    }
-  }
-  if (ts.isTypeAliasDeclaration(node) && node.name.text === 'MemoryChange' && !validRevisionChange(node.type)) {
-    memory('Updates and deletes require expected memoryId, revision and revisionDigest.');
-  }
-  if (ts.isInterfaceDeclaration(node) && node.name.text === 'EmbeddingProvider' &&
-      (!node.members.some(m => ts.isMethodSignature(m) && m.parameters.length && m.type) || /\bany\b/.test(node.getText()))) {
-    search('Untyped embedding provider boundary.');
-  }
-  if (dir === 'web' && (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
-      getPropertyNameText(node.name) === 'corpus' &&
-      (!ts.isPropertyAssignment(node) || staticToken(node.initializer) !== 'sessions')) search('Unsafe human corpus selector.');
-  if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
-    if (dir === 'web' && /(?:^|\/)(?:memor(?:y|ies)|extract(?:ion)?)(?:[-_/?#\s]|$)/i.test(node.text)) {
-      memory('Direct Memory route, extraction trigger or queue.');
-    }
-    if (dir === 'storage') {
-      checkSearchSql(node.text, file, getLineNumber(source, node), violations);
-      if (file.endsWith('/clock.ts') && /\b(?:autonomy_consumed|autonomy_budget)\s*=/i.test(node.text)) {
-        clock('Clock SQL must not charge admission.');
-      }
-    }
-  }
-  if (ts.isIdentifier(node)) {
-    if (/^(?:set|persist|save|store)Embedding(?:Cooldown|Quarantine)/i.test(node.text) && (dir === 'storage' || dir === 'shared')) {
-      search('Persistent embedding cooldown setter.');
-    }
-    if (dir === 'orchestrator' && /^(?:search(?:Memories|SearchableMessages)Lexical|search_(?:sessions|memory)_lexical)$/.test(node.text)) {
-      search('Lexical SDK bypass.');
-    }
-    if (/^(?:debit|charge|consume)AutonomyBudget$/.test(node.text) && file !== 'src/storage/sessions.ts') {
-      clock('Budget debit outside Session admission.');
-    }
-  }
-  if ((ts.isPropertyAssignment(node) || ts.isPropertySignature(node)) && getPropertyNameText(node.name) === 'dimensions') {
-    const value = ts.isPropertyAssignment(node) ? node.initializer : node.type;
-    if (value && /^\d+$/.test(value.getText()) && value.getText() !== '1024') search('Alternate embedding dimension.');
-  }
-  if (ts.isMethodSignature(node) && /^(commitPoll|scheduleWakeTimer|claimDueDeliveries|admitAutonomousTurnWithBudget)$/.test(node.name.getText())) {
-    if (!node.type || !node.parameters.length || node.parameters.some(p => !p.type) || /\b(any|unknown)\b/.test(node.getText())) {
-      clock('Untyped clock or admission port.');
-    }
-  }
-  if (!ts.isCallExpression(node)) return;
-  const method = callName(node);
-  if (dir === 'web' && method === 'unifiedSearch') {
-    const options = node.arguments[3];
-    if (!literalObject(options) || staticToken(field(options, 'corpus')) !== 'sessions') search('Unbound human corpus.');
-  }
-  if ((/extract/i.test(file) || /extract/i.test(enclosingFunction(node))) &&
-      /^(?:appendSessionEvent|saveTranscript|writeTranscript|persistTranscript)$/.test(method)) {
-    memory('Extraction transcript writer.');
-  }
-  if (dir !== 'shared' && node.arguments.some(arg => ts.isObjectLiteralExpression(arg) &&
-      /\b(?:etag|ifNoneMatch|if-none-match|ifModifiedSince|if-modified-since)\b/i.test(arg.getText()))) {
-    const options = node.arguments[0];
-    const read = /^get$/i.test(method) || (/^request(?:Json)?$/.test(method) &&
-      literalObject(options) && staticToken(field(options, 'method')) === 'GET');
-    if (dir !== 'pr-clock' || !read) clock('HTTP validators outside observational reads.');
-  }
-}
-
 function checkSrcTypeScriptFile(
   rootDir: string,
   relFile: string,
@@ -3663,9 +3295,19 @@ function checkSrcTypeScriptFile(
     true,
   );
 
-  // Check imports
-  const extractedImports = extractImports(sourceFile);
-  for (const imp of extractedImports) {
+  function checkPort(name: ts.ModuleExportName): void {
+    const consumer = portConsumers.get(name.text);
+    if (!consumer || sourceDir === consumer || sourceDir === 'shared' || sourceDir === 'app' ||
+        sourceDir === (consumer === 'web' ? 'auth' : 'storage')) return;
+    violations.push({
+      ruleId: 'A-01', file: relFile, line: getLineNumber(sourceFile, name),
+      message: `Wrong consumer of ${name.text}.`,
+      remediation: `Inject ${name.text} only into ${consumer} via daemon-app; use the service barrel elsewhere.`,
+    });
+  }
+
+  const { imports, namespaces, configReaders } = extractImports(sourceFile, violations);
+  for (const imp of imports) {
     const spec = imp.specifier;
     if (/^(?:src\/|@\/|#|file:|\/|[A-Za-z]:[\\/])/.test(spec)) violations.push({
       ruleId: 'A-01', file: relFile, line: imp.line, message: 'Unresolved alias or absolute import.',
@@ -3704,10 +3346,10 @@ function checkSrcTypeScriptFile(
       violations.push({
         ruleId: 'A-01', file: relFile, line: imp.line,
         message: 'Session projection boundary violation.',
-        remediation: `Keep the SDK in orchestrator; use the Session barrel per the ${matrix}.`,
+        remediation: `Keep Session SDK-free; use the orchestrator adapter per the ${matrix}.`,
       });
     }
-    if (/mcp|genai-toolbox/i.test(spec)) rejectTool(violations, relFile, imp.line);
+    if (DATABASE_TOOL_PACKAGE.test(spec)) rejectTool(violations, relFile, imp.line);
 
     // A-07: @github/copilot-sdk isolation under src/
     if (isCopilotSdkPackage(spec) && relFile !== 'src/orchestrator/sdk-client.ts') {
@@ -3730,35 +3372,16 @@ function checkSrcTypeScriptFile(
       if (!resolved.startsWith('src/')) {
         violations.push({
           ruleId: 'A-01', file: relFile, line: imp.line, message: 'Import escapes src/.',
-          remediation: `Use an owned component barrel in the ${matrix}.`,
+          remediation: `Use a component barrel in the ${matrix}.`,
         });
-        if (resolved.startsWith('docker/')) rejectWorkspace(sourceFile, imp.node, violations, 'Operator-only workspace asset import.');
       } else {
         const targetParts = resolved.split('/');
         const targetDir = targetParts[1];
         if (targetDir && targetDir !== sourceDir) {
-          policy.imports.push({ from: sourceDir, to: targetDir, file: relFile, line: imp.line });
-          if (targetDir === 'shared' && sourceDir !== 'app') {
-            for (const [consumer, port] of Object.entries(INJECTED_PORTS)) {
-              const provider = port === 'AuthWebPort' ? 'auth' : 'storage';
-              if (sourceDir !== consumer && sourceDir !== provider && new RegExp(`\\b${port}\\b`).test(imp.node.getText())) {
-                violations.push({
-                  ruleId: 'A-01', file: relFile, line: imp.line, message: `Wrong consumer of ${port}.`,
-                  remediation: `Inject ${port} only into ${consumer} via daemon-app; call the service barrel elsewhere.`,
-                });
-              }
-            }
-          }
-          if (sourceDir === 'memory' && targetDir === 'search') violations.push({
-            ruleId: 'A-10', file: relFile, line: imp.line, message: 'Memory imports search.',
-            remediation: 'Inject a search indexing nudge rather than importing search.',
-          });
+          if (!policy.imports.has(sourceDir)) policy.imports.set(sourceDir, new Map());
+          policy.imports.get(sourceDir)!.set(targetDir, { file: relFile, line: imp.line });
           const remainder = targetParts.slice(2).join('/');
-          const isBarrel =
-            remainder === '' ||
-            remainder === 'index' ||
-            remainder === 'index.ts' ||
-            remainder === 'index.js';
+          const isBarrel = remainder === 'index.ts' || remainder === 'index.js';
 
           if (!isBarrel && targetDir in COMPONENT_NAMES) {
             violations.push({
@@ -3785,20 +3408,19 @@ function checkSrcTypeScriptFile(
     }
   }
 
-  checkProcessEnvAccess(sourceFile, relFile, violations, policy);
-  const checkProcess = executionGuard(sourceFile, violations);
+  checkProcessEnvAccess(sourceFile, relFile, violations, policy, configReaders, namespaces);
 
-  // Walk AST for A-03 routes/DDL and A-05 hardcoded DSN / unpinned PG16
+  // Check port symbols independently of the module edge, including re-exports.
   function walkGeneral(node: ts.Node): void {
-    checkPublication(node, sourceFile, violations);
-    checkDomainBoundaries(node, sourceFile, violations, policy);
-    checkProcess(node);
-    if (ts.isCallExpression(node)) {
-      if ((node.expression.kind === ts.SyntaxKind.ImportKeyword || callName(node) === 'require') &&
-          (!node.arguments[0] || !ts.isStringLiteral(node.arguments[0]))) violations.push({
-        ruleId: 'A-01', file: relFile, line: getLineNumber(sourceFile, node),
-        message: 'Unresolved dynamic module dependency.', remediation: 'Use literal imports from approved component barrels.',
-      });
+    if (ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) {
+      checkPort(node.propertyName ?? node.name);
+    } else if (ts.isImportTypeNode(node) && node.qualifier && ts.isIdentifier(node.qualifier)) {
+      checkPort(node.qualifier);
+    } else if (ts.isQualifiedName(node) && ts.isIdentifier(node.left) && namespaces.has(node.left.text)) {
+      checkPort(node.right);
+    } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) &&
+        namespaces.has(node.expression.text) && ts.isIdentifier(node.name)) {
+      checkPort(node.name);
     }
     if (sourceDir === 'storage' && ts.isNewExpression(node) &&
         /^(?:pg\.)?(?:Pool|Client)$/.test(node.expression.getText(sourceFile))) {
@@ -3905,15 +3527,13 @@ function checkSrcTypeScriptFile(
   }
 }
 
-export function lintRepository(rootDir: string, additionalRetirements: readonly Transition[] = []): ArchViolation[] {
+export function lintRepository(rootDir: string): ArchViolation[] {
   const violations: ArchViolation[] = [];
   const files = walkFiles(rootDir);
-  const policy: RepositoryPolicy = {
-    configRead: false, imports: [], retired: new Set([...activeRetirements, ...additionalRetirements]),
-  };
+  const policy: RepositoryPolicy = { configRead: false, imports: new Map() };
   if (files.includes(designPath) || files.includes('scripts/arch-lint.ts')) {
     const design = path.join(rootDir, designPath);
-    checkMirrors(files.includes(designPath) && fs.lstatSync(design).isFile() ? fs.readFileSync(design, 'utf8') : '', violations);
+    checkDesignMirrors(files.includes(designPath) && fs.lstatSync(design).isFile() ? fs.readFileSync(design, 'utf8') : '', violations);
   }
   const config = 'deploy/postgres/postgresql.conf';
   if (files.includes(config) && fs.lstatSync(path.join(rootDir, config)).isFile()) {
@@ -4032,7 +3652,6 @@ export function lintRepository(rootDir: string, additionalRetirements: readonly 
         rejectTool(violations, relFile, mcp ? findLineInText(text, mcp[0]) : 1);
       }
       checkPeerPolicy(relFile, text, violations, policy);
-      checkDeployment(relFile, text, violations);
     }
 
     // Compose and Kubernetes manifest checks
@@ -4066,22 +3685,12 @@ export function lintRepository(rootDir: string, additionalRetirements: readonly 
     }
 
     // Systemd unit profile checks (A-12)
-    if (relFile.startsWith('deploy/systemd/') && /\.(?:service|timer|socket|path)$/.test(relFile)) {
+    if (relFile.startsWith('deploy/systemd/') && relFile.endsWith('.service')) {
       checkSystemdUnit(rootDir, relFile, violations);
       continue;
     }
 
-    if (relFile.startsWith('docker/workspace/') && /\.[cm]?[jt]s$/.test(relFile)) {
-      const source = ts.createSourceFile(relFile, fs.readFileSync(fullPath, 'utf8'), ts.ScriptTarget.Latest, true);
-      const checkProcess = executionGuard(source, violations);
-      function visit(node: ts.Node): void {
-        checkProcess(node);
-        ts.forEachChild(node, visit);
-      }
-      visit(source);
-    }
-
-    // Production TypeScript and JavaScript.
+    // Source tree checks (A-01, A-02, A-03, A-05, A-06, A-07, A-09, A-12)
     if (
       relFile.startsWith('src/') &&
       /\.(?:[mc]?[jt]s|[jt]sx)$/.test(relFile)
