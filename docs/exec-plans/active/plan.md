@@ -1,10 +1,10 @@
 # Archon-Lite Execution Plan (Ubuntu 26 Server v1 Baseline)
 
-Status: draft
+Status: approved
 
 ## Execution policy
 
-**Goal:** deliver the [saved design](../../design-docs/design.md) on the merged baseline through T-02. This revision is unapproved, designed, not enforced. Explicit approval is required before implementation; historical approvals do not transfer. Retire the twice-failed T-06 assignment, not its safeguards. Do not resume PR 34. Follow the [repository delivery policy](../../../AGENTS.md#review-pr--merge-policy), distinct from the product's automatic push flow.
+**Goal:** deliver the [saved design](../../design-docs/design.md) on the merged baseline through T-02. Approval covers only the ready wave recorded in the [Progress log](#progress-log), not enforcement. Explicit approval is required before further implementation; historical approvals do not transfer. Retire the twice-failed T-06 assignment, not its safeguards. Do not resume PR 34. Follow the [repository delivery policy](../../../AGENTS.md#review-pr--merge-policy), distinct from the product's automatic push flow.
 
 Each row is one implementation turn and PR, in suggested order. Only listed prerequisites and common gates block it. Serialize overlapping edits at the integrated tip. Before starting, size the failing fixture, change, integration, Linux gate and two review rounds together. Split before coding if a second independent result or proof environment emerges; do not split a transaction, duplicate its fixture or leave its consumer or safety check for cleanup.
 
@@ -233,3 +233,4 @@ T-33 and T-69 independently prove conditional Git updates and revision-bound rep
 - `2026-12-18` — `PLAN UPDATED IN PLACE`: Round 1 adds T-68 for early proof of confined, stateful Desktop interaction; assigns target preflight, dual-driver evidence and guard ownership. 54 proposed assignments. No capability, approval or implementation claimed.
 - `2026-12-18` — `PLAN UPDATED IN PLACE`: Updated flow 6 supersedes this revision's provisional per-PR authorization and observation framing. Only the Session's own assignment-driven draft is supported. T-34 proves notification delivery, T-56 binds the create response immediately, T-69 owns scoped replies and T-70 joins automatic creation to full maintenance. 56 proposed assignments. Draft pending owner-coordinated simplification, formal reviews and explicit approval. No implementation, enforcement or gate change.
 - `2026-12-18` — `PLAN UPDATED IN PLACE`: Round 1 binds delivery and limits at T-42, requires typed binding at T-10, confines maintenance inputs and worktrees, and verifies public draft and reply payloads. No approval or implementation.
+- `2026-12-18` — `PLAN APPROVED`: The user's "Go as many as possible in parallel" authorizes execution of the ready wave only on the 56-task revision merged in PR #42 (`bc79d0edb52f843c6206581614031fc91e62866f`): T-68, T-25, T-38, T-39, T-20, T-22, T-61 and T-63. No further assignments, live human steps or merges are authorized.
