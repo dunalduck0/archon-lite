@@ -14,7 +14,7 @@ The session or authorized automation can coordinate reviews, post results and ha
 
 `review-code-quality` and `review-code-security` are **read-only**. They report findings without editing files, changing Git or PR state, spawning Docker containers or starting persistent daemons. The session responsible for the work handles fixes and verification.
 
-Run both reviewers **in parallel in each of two rounds**. Select live model IDs from different families, also different from the working session's model where available (for plans, whenever a model selector exists). No third round or self-review. Escalate unavailable reviewers and unresolved `critical`/`high` findings.
+For both plans and implementations, run both reviewers **in parallel in each of two rounds**. If the runtime lets the session choose reviewer models, select from the models available at launch. Use different families for quality and security, also different from the working session's family where available. Use inherited models only when the runtime offers no choice of model. No third round or self-review. Escalate unavailable reviewers and unresolved `critical`/`high` findings.
 
 - **Round 1:** Review the full PR diff or, for plans, all four core documents and linked plans for consistency, coverage and stale references. The session addresses `critical`/`high` findings; `medium`/`low` fixes are optional.
 - **Round 2:** Review only Round 1 fixes and regressions. The session addresses `critical`/`high` regressions. Review never grants plan approval.
