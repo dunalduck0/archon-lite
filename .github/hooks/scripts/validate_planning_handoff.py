@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copilot Stop / SubagentStop hook validator for start-repo and plan-feature custom agents."""
+"""Copilot Stop / SubagentStop hook validator for design and planning handoffs."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-TARGET_AGENTS = frozenset({"start-repo", "plan-feature"})
+TARGET_AGENTS = frozenset({"talk-feature", "start-repo", "plan-feature"})
+DESIGN_MARKER = "<!-- talk-feature:design-written -->"
+NO_WRITE_MARKER = "<!-- talk-feature:no-write -->"
 ARTIFACT_KEY_MAP = {
     "agents": "AGENTS.md",
     "design": "docs/design-docs/design.md",
@@ -105,13 +107,21 @@ def _stop_decision(ev: dict[str, Any]) -> str | None:
     return out["decision"] if isinstance(out, dict) and isinstance(out.get("decision"), str) else ""
 
 
-def _load_turn_events(path_val: Any) -> list[dict[str, Any]]:
+def _load_turn_events(path_val: Any, *, author_id: str | None = None) -> list[dict[str, Any]]:
     if not isinstance(path_val, str) or not (p := Path(_clean(path_val))).is_file():
         return []
     events: list[dict[str, Any]] = []
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             if isinstance(obj := json.loads(line), dict):
+                # A delegated designer and its reviewer each have their own user.message.
+                if author_id is not None:
+                    data = obj.get("data")
+                    if not isinstance(data, dict):
+                        continue
+                    event_id = obj.get("agentId") or data.get("agentId") or ""
+                    if event_id != author_id or (not event_id and data.get("parentToolCallId")):
+                        continue
                 events.append(obj)
         except json.JSONDecodeError:
             pass
@@ -130,7 +140,7 @@ def _load_turn_events(path_val: Any) -> list[dict[str, Any]]:
     return events
 
 
-def _extract_final_message(turn: list[dict[str, Any]]) -> str:
+def _extract_final_message(turn: list[dict[str, Any]], *, scoped: bool = False) -> str:
     attempt = next(
         (turn[i:] for i in range(len(turn) - 1, -1, -1) if turn[i].get("type") == "user.message"),
         turn,
@@ -142,7 +152,7 @@ def _extract_final_message(turn: list[dict[str, Any]]) -> str:
         elif (
             ev.get("type") == "assistant.message"
             and isinstance(d := ev.get("data"), dict)
-            and not (d.get("parentToolCallId") or d.get("agentId"))
+            and (scoped or not (d.get("parentToolCallId") or d.get("agentId")))
         ):
             c = d.get("content")
             text = (
@@ -364,6 +374,58 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: st
     return issues
 
 
+def _check_design(
+    root: Path, turn: list[dict[str, Any]], final_msg: str, prompt: str
+) -> dict[str, str]:
+    design = root / ARTIFACT_KEY_MAP["design"]
+    # Only credit edits anchored to the original request, including its Stop retries.
+    if not turn or turn[0].get("type") != "user.message":
+        turn = []
+    elif isinstance(request := turn[0].get("data"), dict):
+        prompt = str(request.get("content") or prompt)
+    written = any(
+        isinstance(edit, dict)
+        and edit.get("kind") in {"create", "edit"}
+        and isinstance(path := edit.get("path"), str)
+        and _norm(root / _clean(path).replace("\\", "/")) == _norm(design)
+        for event in turn
+        if event.get("type") == "tool.execution_complete"
+        and isinstance(data := event.get("data"), dict)
+        and data.get("success") is True
+        for edit in data.get("fileEdits") or []
+    )
+    last = final_msg.rstrip().rpartition("\n")[2]
+    requested = prompt.lstrip().startswith("write-design:")
+    if not written and last != DESIGN_MARKER and (not requested or last == NO_WRITE_MARKER):
+        return {}
+
+    try:
+        if not design.is_file() or not design.read_text(encoding="utf-8-sig").strip():
+            issue = "Missing or empty design."
+        elif not written:
+            issue = "No successful create/edit of this design was recorded in the current turn."
+        elif last != DESIGN_MARKER:
+            return {
+                "decision": "block",
+                "reason": (
+                    f"Check the saved design, then end the handoff with {DESIGN_MARKER} "
+                    "on its own line. Do not edit again just to retry."
+                ),
+            }
+        else:
+            return {}
+    except (OSError, UnicodeError) as exc:
+        issue = f"Cannot read design: {exc}"
+    return {
+        "decision": "block",
+        "reason": (
+            f"{issue} Write the requested design to {ARTIFACT_KEY_MAP['design']} and verify it "
+            f"before ending with {DESIGN_MARKER}. If blocked, missing a decision or already current, "
+            f"explain why without claiming a write and end with {NO_WRITE_MARKER}."
+        ),
+    }
+
+
 def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[str, Any]:
     """Evaluate a Stop / SubagentStop hook payload and return `{}` or a block decision."""
     if isinstance(agent, str) and agent.strip():
@@ -380,18 +442,6 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     if target is None:
         return {}
 
-    turn, blocks = (
-        _load_turn_events(payload.get("transcriptPath") or payload.get("transcript_path")),
-        0,
-    )
-    for ev in reversed(turn):
-        if (d := _stop_decision(ev)) is not None:
-            if d != "block":
-                break
-            blocks += 1
-    if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
-        return {}
-
     direct = next(
         (
             payload[k].strip()
@@ -400,15 +450,30 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         ),
         None,
     )
-    if (
-        final_msg := direct
-        if direct is not None
-        else (_extract_final_message(turn) if turn else None)
-    ) is None:
+    author_id = None
+    if target == "talk-feature":
+        author_id = payload.get("agent_id") or payload.get("agentId") or ""
+    turn = _load_turn_events(
+        payload.get("transcriptPath") or payload.get("transcript_path"), author_id=author_id
+    )
+    blocks = 0
+    for ev in reversed(turn):
+        if (d := _stop_decision(ev)) is not None:
+            if d != "block":
+                break
+            blocks += 1
+    if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
         return {}
 
+    final_msg = direct if direct is not None else _extract_final_message(turn, scoped=author_id is not None)
     raw_cwd = str(payload.get("cwd") or os.getcwd())
-    root, low = Path(_clean(raw_cwd)).resolve(), final_msg.lower()
+    root = Path(_clean(raw_cwd)).resolve()
+    if target == "talk-feature":
+        return _check_design(root, turn, final_msg, str(payload.get("prompt") or ""))
+    if direct is None and not turn:
+        return {}
+
+    low = final_msg.lower()
     modified = any(
         isinstance(d := ev.get("data"), dict)
         and (
