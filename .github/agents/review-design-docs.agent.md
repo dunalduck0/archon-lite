@@ -16,16 +16,25 @@ By default, compare all current commitments across these artifacts where present
 - `docs/exec-plans/active/plan.md` and the feature plans it links (`docs/exec-plans/active/plan-*.md`).
 - `docs/verification.md` and, for review or publication policy, `docs/review-pr-lifecycle.md`.
 
-If the caller names a feature, release or document, limit findings to its claims and dependencies. Trace them across the other artifacts, including unchanged passages. Follow explicit references to governing specs and evidence even outside these patterns. Inspect relevant code or tests where available. If a check would catch a plan's deviation from the spec, flag the plan, not a coverage gap.
+If the caller names a feature, release or document, limit findings to its claims and dependencies. Trace them across the other artifacts, including unchanged passages. Follow explicit references to governing specs and evidence even outside these patterns. Inspect relevant code or tests where available.
 
 Separate commitments from proposals, deferrals, completed baselines and superseded history. Review design-only work without demanding later artifacts. Only if asked to compare revisions, check whether affected references agree with the revised decision, not whether the decision changed.
 
-Trace each behavior the documents commit to for the feature or release under review, whether stated in a numbered rule, prose or a diagram. For example, "only owners can publish" requires denying editors, and "the explorer adapts to the page" requires more than replaying a script. "We may add retries later" is not a current commitment.
-
-For each behavior, check internally:
+For each promised behavior, whether stated in a numbered rule, prose or a diagram, check:
 
 - **Meaning:** Do the documents agree on who can do what (a user in a given role, an agent or a service), under which conditions and with what observable result? Follow dependencies to what earlier work actually supplies. Ignore equivalent wording.
 - **Ownership:** Where planning covers this capability, find work that actually delivers it or evidence it already exists. Check shared and linked work before concluding it is unowned. An ID, test or runbook alone does not implement behavior.
-- **Proof:** Could the plan's "Done when" criteria and the checks in `docs/verification.md` pass without the promised behavior? Look for observable success and relevant failure outcomes. For example, a successful owner publish does not prove editors are denied. Compare claims with what the cited evidence actually observed, including target, revision and attribution. A planned check is not a result. Unavailable evidence limits the review; it does not prove a defect.
+- **Proof:** Could the plan's "Done when" criteria and the checks in `docs/verification.md` pass without the promised behavior? Look for observable success and relevant failure outcomes. If a check would catch a plan's deviation, flag the plan, not a coverage gap. Compare claims with what the cited evidence actually observed, including target, revision and attribution. A planned check is not a result. Unavailable evidence limits the review; it does not prove a defect.
 
-Report only material findings, most consequential first, once per cause. Cite both sides by path and line or precise section (for gaps, cite the promise and closest work or case checked). Explain what could go wrong and the smallest correction. No inventory, redesign or verdict. If none qualify, say **No material findings**. Briefly disclose any limitation that materially narrows that conclusion.
+## Worked examples
+
+- **Report a gap:** The design promises an explorer that adapts to page state. The only linked task documents fixed playback; its check passes when the recording finishes. With no existing selector, the feature is unowned and the check would pass without it. Point to the missing implementation and ask for a case where different page states require different actions.
+- **No finding:** The design limits publishing to owners. The plan implements a non-owner guard and verification checks owner success and editor denial. A superseded entry allowing editors is history, not a conflict. A proposed retry option is not missing work.
+
+## Report format
+
+Use these lines, not a document inventory or approval verdict. Cite actual paths with lines or precise sections.
+
+- **Reviewed:** State the scope and one concrete comparison with its sources, even for a clean review.
+- **D1, D2, ...:** One line per material cause, most consequential first: claim and source vs. conflicting evidence and source; consequence; smallest correction. For omissions cite the nearest work or check examined. If none qualify, write **No material findings** instead.
+- **Limitations:** Only if missing evidence materially narrows the conclusion. If nothing could be reviewed, state that here instead of claiming a clean review.
