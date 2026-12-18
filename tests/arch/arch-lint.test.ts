@@ -829,6 +829,38 @@ services:
   });
 });
 
+describe('Git launch ownership', () => {
+  it('allows host Git on broker-controlled paths and unrelated process launches elsewhere', () => {
+    expect(lintRepository(createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'src/sandbox/git.ts': `execFileSync('/usr/bin/git', ['--git-dir', trusted, 'status']);`,
+      'src/auth/other.ts': `spawn('node', ['git']);`,
+    }))).toEqual([]);
+  });
+
+  it.each([
+    `import { spawn as launch } from 'node:child_process';\nlaunch('/usr/bin/git', ['status']);`,
+    `import * as cp from 'node:child_process';\ncp.execSync('git status');`,
+    `const binary = 'git';\nexecFile(binary, ['status']);`,
+    `const args = ['git', 'status'];\nspawn('/usr/bin/env', args);`,
+  ])('rejects Git outside sandbox: %s', (source) => {
+    const file = 'src/auth/other.ts';
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, [file]: source })))
+      .toContainEqual(expect.objectContaining({
+        ruleId: 'A-01', file, line: 2, remediation: expect.stringMatching(/sandbox-broker/),
+      }));
+  });
+
+  it('refuses broker Git on a container-writable target via split arguments', () => {
+    const file = 'src/sandbox/git.ts';
+    const source = `const args = ['-C', '/workspace/project', 'status'];\nspawn('/usr/bin/git', args);`;
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, [file]: source })))
+      .toContainEqual(expect.objectContaining({
+        ruleId: 'A-06', file, line: 2, remediation: expect.stringMatching(/broker-owned/),
+      }));
+  });
+});
+
 describe('A-06: Hardened container static guards (no Docker socket, no host git on workspace, no forbidden flags/PortBindings)', () => {
   it('accepts hardened src/sandbox/ container flags', () => {
     const dir = createFixture({
@@ -867,7 +899,11 @@ export function badGit() {
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-06', 'src/sandbox/git.ts', /bare mirror|exportBundle|workspace/i);
+    expectViolation(violations, 'A-06', 'src/sandbox/git.ts', /container-writable/i);
+    expect(violations).toContainEqual(expect.objectContaining({
+      ruleId: 'A-06', line: 3, remediation: expect.stringMatching(/broker-owned/),
+    }));
+    expect(violations[0]?.remediation).not.toMatch(/exportBundle|inside the workspace/);
   });
 
   it('rejects --privileged, --pid=host, --network=host, --userns=host, and PortBindings in src/sandbox/', () => {
