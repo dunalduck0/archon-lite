@@ -1,65 +1,23 @@
-import type { GithubUserId, SessionId } from '../schemas.js';
-import type { AuditLogEntryInput } from './session-store-port.js';
+import type { GenerationLease, GithubUserId, ReviewInputManifest, SessionId } from '../schemas.js';
+import type { AuditLogEntryInput, SessionEventRecord } from './session-store-port.js';
 
-export type BrokerOperationState =
-  | 'prepared'
-  | 'dispatched'
-  | 'confirmed'
-  | 'uncertain'
-  | 'revoked'
-  | 'failed';
-
-export interface BrokerOperationRecord {
-  readonly opId: string;
-  readonly sessionId: SessionId;
-  readonly generation: number;
-  readonly actorUserId: GithubUserId;
-  readonly opType: string;
-  readonly state: BrokerOperationState;
-  readonly idempotencyKey: string;
-  readonly payload: Readonly<Record<string, unknown>>;
-  readonly result?: Readonly<Record<string, unknown>>;
-  readonly errorCode?: string;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-}
-
-export interface RecordBrokerOperationInput {
-  readonly opId: string;
-  readonly sessionId: SessionId;
-  readonly generation: number;
-  readonly actorUserId: GithubUserId;
-  readonly opType: string;
-  readonly idempotencyKey: string;
-  readonly payload: Readonly<Record<string, unknown>>;
-}
-
-export interface StopSerializationResult {
-  readonly newGeneration: number;
-  readonly revokedOpIds: readonly string[];
-  readonly uncertainOpIds: readonly string[];
-}
+/** The broker supplies fresh GitHub observations, never inferred session state. */
+export type BrokerToolCall =
+  | { readonly tool: 'comment'; readonly toolCallId: string; readonly issueNumber: number }
+  | {
+      readonly tool: 'publish';
+      readonly toolCallId: string;
+      readonly manifest: ReviewInputManifest;
+      readonly observedBaseSha: string;
+      readonly observedFeatureSha: string | null;
+    };
 
 export interface BrokerStorePort {
-  recordBrokerOperation(input: RecordBrokerOperationInput): Promise<BrokerOperationRecord>;
-  transitionBrokerOperation(
-    opId: string,
-    fromStates: readonly BrokerOperationState[],
-    toState: BrokerOperationState,
-    details?: {
-      readonly result?: Readonly<Record<string, unknown>>;
-      readonly errorCode?: string;
-    },
-  ): Promise<BrokerOperationRecord>;
-  listPendingBrokerOperations(sessionId?: SessionId): Promise<readonly BrokerOperationRecord[]>;
-  assertGenerationAndRecordDispatch(
-    opId: string,
-    sessionId: SessionId,
-    expectedGeneration: number,
-  ): Promise<BrokerOperationRecord>;
+  /** Commit a single tool call before sending. An absent result is never permission to replay. */
+  assertGenerationAndRecordDispatch(lease: GenerationLease, input: BrokerToolCall): Promise<SessionEventRecord>;
   serializeStopAgainstDispatch(
     sessionId: SessionId,
     actorUserId: GithubUserId,
-  ): Promise<StopSerializationResult>;
+  ): Promise<{ readonly newGeneration: number }>;
   appendAuditLog(entry: AuditLogEntryInput): Promise<void>;
 }

@@ -109,6 +109,7 @@ export interface PrClockStorePort {
   markDeliveryResult(
     deliveryId: string,
     result: {
+      readonly attempt: number;
       readonly status: DeliveryStatus;
       readonly nextRetryAt?: string;
       readonly lastError?: string;

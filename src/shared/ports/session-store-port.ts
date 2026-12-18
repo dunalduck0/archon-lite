@@ -31,6 +31,8 @@ export type RepoAccessScope =
   | { readonly mode: 'repo_filtered'; readonly allowedRepoIds: readonly GithubRepoId[] };
 
 export interface CreateSessionInput {
+  readonly githubLogin?: string;
+  readonly displayName?: string;
   readonly sessionId?: SessionId;
   readonly title: string;
   readonly githubRepoId: GithubRepoId;
@@ -51,6 +53,8 @@ export interface SessionEventRecord {
 }
 
 export interface AppendSessionEventInput {
+  readonly lease?: GenerationLease;
+  readonly candidateDerived?: boolean;
   readonly sessionId: SessionId;
   readonly eventType: string;
   readonly actorUserId: GithubUserId | null;
@@ -97,29 +101,12 @@ export type AgentSessionEvent = Pick<SessionEventRecord,
   'sessionId' | 'seq' | 'eventType' | 'actorUserId' | 'redactedText' | 'sourceRepoIds' | 'createdAt'
 >;
 
-export type PublishOperationStatus =
-  | 'review_queued'
-  | 'review_passed'
-  | 'review_blocked'
-  | 'approved'
-  | 'dispatched'
-  | 'confirmed'
-  | 'uncertain'
-  | 'failed';
-
-export interface PublishOperationRecord {
-  readonly opId: string;
-  readonly sessionId: SessionId;
-  readonly generation: number;
-  readonly actorUserId: GithubUserId;
-  readonly status: PublishOperationStatus;
-  readonly manifestId?: string;
-  readonly targetBranch: string;
-  readonly baseSha: string;
-  readonly expectedFeatureSha?: string;
+export interface PublicationApproval {
+  readonly manifest: ReviewInputManifest;
+  readonly approverUserId: GithubUserId;
+  /** Null means the remote feature ref must not exist. */
+  readonly expectedFeatureSha: string | null;
   readonly overrideReason?: string;
-  readonly createdAt: string;
-  readonly updatedAt: string;
 }
 
 export interface AuditLogEntryInput {
@@ -132,6 +119,7 @@ export interface AuditLogEntryInput {
 }
 
 export interface AdmitAutonomousTurnInput {
+  readonly attempt: number;
   readonly sessionId: SessionId;
   readonly actorUserId: GithubUserId;
   readonly deliveryKey: string;
@@ -153,11 +141,13 @@ export interface SessionStorePort {
     readonly offset?: number;
     readonly githubRepoId?: GithubRepoId;
   }): Promise<readonly SessionRecord[]>;
-  /** Agent projections: snapshot-local source scope and clean turns only.
+  /** Metadata only, even for new sessions or active/tainted turns. Never include turn output.
+   * Both projections require live repo scope, known provenance and normal mode.
    * Empty scope yields no rows. Bound values before materializing, max 100 rows / 64 KiB. */
   listAgentSessions(input: AgentReadScope & RetrievalFilters & {
     readonly cursor?: string;
   }): Promise<{ readonly sessions: readonly AgentSessionSummary[]; readonly nextCursor?: string }>;
+  /** Output requires durable clean finalization in the event query snapshot. */
   getAgentSessionEvents(input: AgentReadScope & {
     readonly sessionId: SessionId;
     readonly afterSeq: number;
@@ -191,10 +181,8 @@ export interface SessionStorePort {
     reconciliationNote: string,
     reauthorization: RecoveryExitReauthorization,
   ): Promise<RecoveryModeState>;
-  journalPublishOperation(
-    op: Omit<PublishOperationRecord, 'createdAt' | 'updatedAt'>,
-  ): Promise<PublishOperationRecord>;
-  readPublishOperation(opId: string): Promise<PublishOperationRecord | null>;
+  /** Only the authenticated human approval path supplies this decision. */
+  approvePublication(lease: GenerationLease, approval: PublicationApproval): Promise<void>;
   appendAuditLog(entry: AuditLogEntryInput): Promise<void>;
   admitAutonomousTurnWithBudget(
     input: AdmitAutonomousTurnInput,

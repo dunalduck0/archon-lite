@@ -1282,8 +1282,7 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
       | 'saveReviewerAttestation'
       | 'getRecoveryModeState'
       | 'exitRecoveryMode'
-      | 'journalPublishOperation'
-      | 'readPublishOperation'
+      | 'approvePublication'
       | 'appendAuditLog'
       | 'admitAutonomousTurnWithBudget'
     >[] = [
@@ -1303,23 +1302,16 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
       'saveReviewerAttestation',
       'getRecoveryModeState',
       'exitRecoveryMode',
-      'journalPublishOperation',
-      'readPublishOperation',
+      'approvePublication',
       'appendAuditLog',
       'admitAutonomousTurnWithBudget',
     ];
     const brokerStoreMethods: AssertKeys<
       BrokerStorePort,
-      | 'recordBrokerOperation'
-      | 'transitionBrokerOperation'
-      | 'listPendingBrokerOperations'
       | 'assertGenerationAndRecordDispatch'
       | 'serializeStopAgainstDispatch'
       | 'appendAuditLog'
     >[] = [
-      'recordBrokerOperation',
-      'transitionBrokerOperation',
-      'listPendingBrokerOperations',
       'assertGenerationAndRecordDispatch',
       'serializeStopAgainstDispatch',
       'appendAuditLog',
@@ -1438,8 +1430,10 @@ describe('C-01: All 6 cross-layer runtime port interfaces compile-time contract 
     expect(save.instanceEpoch).toBe(7);
 
     expect(authMethods.length).toBe(6);
-    expect(sessionStoreMethods.length).toBe(20);
-    expect(brokerStoreMethods.length).toBe(6);
+    expect(sessionStoreMethods.length).toBe(19);
+    expect(brokerStoreMethods.length).toBe(3);
+    expectTypeOf<Parameters<SessionStorePort['approvePublication']>[1]['expectedFeatureSha']>()
+      .toEqualTypeOf<string | null>();
     expect(searchStoreMethods.length).toBe(8);
     expect(prClockStoreMethods.length).toBe(12);
     expect(memoryMethods.length).toBe(12);
