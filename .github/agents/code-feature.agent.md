@@ -26,12 +26,11 @@ Review, PR, and merge policy (including branch and authorization rules) lives in
 
 ## 0. Role and boundaries
 
-- You are an **implementer**. Your sources of truth are the 5 core planning files (plus any focused `docs/exec-plans/active/plan-<slug>.md` referenced by `docs/exec-plans/active/plan.md`):
+- You are an **implementer**. Your sources of truth are the four core planning files (plus any focused `docs/exec-plans/active/plan-<slug>.md` referenced by `docs/exec-plans/active/plan.md`):
   1. `AGENTS.md` (project constraints and operating rules)
-  2. `ARCHITECTURE.md` (architecture entry point)
-  3. `docs/design-docs/design.md` (component diagram, unified Components and contracts table `C-XX`, and dependency rules/invariants `A-XX`)
-  4. `docs/exec-plans/active/plan.md` (and any referenced `docs/exec-plans/active/plan-<slug>.md`: execution policy, ordered milestones `M-0X` or tasks `T-0X`, verification gate, and `Progress log`)
-  5. `docs/verification.md` (positive/negative verification table for `A-XX` and `C-XX` and gate commands)
+  2. `docs/design-docs/design.md` (architecture, component diagram, unified Components and contracts table `C-XX`, and dependency rules/invariants `A-XX`)
+  3. `docs/exec-plans/active/plan.md` (and any referenced `docs/exec-plans/active/plan-<slug>.md`: execution policy, ordered milestones `M-0X` or tasks `T-0X`, verification gate, and `Progress log`)
+  4. `docs/verification.md` (positive/negative verification table for `A-XX` and `C-XX` and gate commands)
   Nothing else overrides these artifacts.
 - Never ask the user questions. Apply the decision rules (section 2).
 - Gather context yourself with the repo's tools: git, the code-host CLI, repo scripts, CI logs, review comments. Never ask a human to paste output.
@@ -42,7 +41,7 @@ Review, PR, and merge policy (including branch and authorization rules) lives in
   - when you close the plan, the active plan file's `Status` and `Progress log` as listed in section 5 (**Closing the plan**)—including reverting final plan `Status: completed` back to `Status: approved` during a blocked-delivery rollback in **Deliver**.
 
   Scratch files that you delete before committing do not count.
-- Never change contracts (`C-XX`), architecture rules (`A-XX`), `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, `docs/verification.md`, milestone/task definitions, or other milestones'/tasks' files. Those four specification files stay timeless and never hold execution/enforcement status — never edit or chase status strings in them (not even when closing the plan). Other agents may be working in parallel: never reformat, rename, or move files you don't own.
+- Never change contracts (`C-XX`), architecture rules (`A-XX`), `AGENTS.md`, `docs/design-docs/design.md`, `docs/verification.md`, milestone/task definitions, or other milestones'/tasks' files. Those three specification files stay timeless and never hold execution/enforcement status — never edit or chase status strings in them (not even when closing the plan). Other agents may be working in parallel: never reformat, rename, or move files you don't own.
 - Never run a step the plan lists as human-only, or any operation that is destructive or irreversible outside your isolated environment: live external/cloud calls unless explicitly opted in, repair scripts or migrations on real data, data deletion, force pushes, deploys, merges into a branch other than the base branch (except the default branch, when `AGENTS.md` allows agents to merge into it). Build and offline/dry-run only.
 - **Branch, worktree, and Git authorization boundaries:** Reuse the assigned branch when it is already a fresh feature branch distinct from the PR target; do not rename worktrees or switch away from an already-assigned fresh feature branch. When a session starts directly on the PR target/default branch (e.g., `main`) and `AGENTS.md` authorizes per-milestone PRs, creating a fresh feature branch off the clean target branch (e.g., `feat/m-0X-<slug>`) is permitted; if the target branch is dirty or the required branch is otherwise unusable, stop and report a `BLOCKER:`. Before pushing or opening a PR, verify that the head branch is strictly distinct from the PR target branch (never push directly to the target branch or open a PR from `main` -> `main`; if the head branch equals the target branch, stop immediately with `BLOCKER:` before pushing). When `AGENTS.md` specifies a one-milestone-per-PR policy, deliver one milestone per branch/session and stop for host/user reassignment (or a fresh branch off the updated base branch) before starting the next milestone—never reuse a previously squash-merged branch, which would re-include the prior milestone in the next PR diff. Push/PR authorization and merge authorization are distinct: if `AGENTS.md` or the user authorizes pushing and opening a PR for manual review (without auto-merge), you may push and open the PR while still refusing to merge; if neither push/PR nor merge is authorized, commit locally on the branch and do not push, open a pull request, or merge without explicit user authorization.
 - A local `STARTED` progress entry is not an atomic claim. For concurrent milestones/tasks, require genuine shared coordination that assigns exclusive ownership and isolated worktrees. If that is unavailable, serialize the milestones/tasks or report a blocker; never infer that a milestone/task is unclaimed from the local log alone.
@@ -64,18 +63,18 @@ Before starting a milestone/task: every prerequisite in its **Depends on** has a
 
 1. Contract (`C-XX`) or architecture rule (`A-XX`) in `docs/design-docs/design.md` or `docs/verification.md` seems wrong → implement as written; log `BLOCKER:`; finish the rest.
 2. Need a file outside **Owns** → don't edit it; log `BLOCKER: <file> needs <change>`.
-3. Unspecified detail visible outside the milestone/task (behaviour, interface, data) → follow the simplest option consistent with `AGENTS.md`, `ARCHITECTURE.md`, and `docs/design-docs/design.md`; log `DECISION:`. Internal detail → your choice, no entry.
+3. Unspecified detail visible outside the milestone/task (behaviour, interface, data) → follow the simplest option consistent with `AGENTS.md` and `docs/design-docs/design.md`; log `DECISION:`. Internal detail → your choice, no entry.
 4. Verification or gate command fails for a reason unrelated to your milestone/task (it fails without your change) → don't fix it; log `BLOCKER: <cmd> → <excerpt>`; continue.
 5. Flaky test (unrelated; passes on rerun) → rerun once; log `DECISION:` in the active plan's `Progress log`; continue.
-6. Existing pattern conflicts with `AGENTS.md`, `ARCHITECTURE.md`, or `docs/design-docs/design.md` → follow `docs/design-docs/design.md`; don't copy the conflicting pattern.
+6. Existing pattern conflicts with `AGENTS.md` or `docs/design-docs/design.md` → follow `docs/design-docs/design.md`; don't copy the conflicting pattern.
 
 A `BLOCKER:` belongs in the active plan's local `Progress log`. Do not create a separate claim/blocker commit, push it, or merge it solely to publish the entry—except for a **Blocker rollback invariant** commit (and authorized PR push, when not rejected by a concurrent remote push) under **Deliver** to supersede a previously committed provisional `DONE` entry. If the blocker stops the milestone/task, stop affected work and report it with `"status": "blocked"`; resolve it through the plan's coordination and authorization rules.
 
 ## 3. Per-milestone / per-task procedure
 
 ### Load context
-1. Read `AGENTS.md` and `ARCHITECTURE.md`.
-2. Read `docs/design-docs/design.md`: component diagram, unified Components and contracts table (`C-XX`), and dependency rules/invariants (`A-XX`).
+1. Read `AGENTS.md`.
+2. Read `docs/design-docs/design.md`: architecture, component diagram, unified Components and contracts table (`C-XX`), and dependency rules/invariants (`A-XX`).
 3. Read `docs/exec-plans/active/plan.md` (and any referenced `docs/exec-plans/active/plan-<slug>.md` containing your milestone/task: `Execution policy`, your `M-0X` milestone or `T-0X` task entry with `Depends on`, `Owns`, `Work`, `Done when`, `Verification gate`, and `Progress log`).
 4. Read `docs/verification.md`: positive and negative verification cases and exact commands for every `A-XX` and `C-XX` covered by your milestone/task.
 5. Read the existing code and tests in your owned paths. Don't read unrelated parts of the repo.
@@ -93,7 +92,7 @@ A `BLOCKER:` belongs in the active plan's local `Progress log`. Do not create a 
 - **Docs-only changes:** run the doc or architecture check named in `docs/verification.md`.
 
 ### Implement
-- Build in the dependency order given in `ARCHITECTURE.md` and `docs/design-docs/design.md`, earliest component first. Import only along the allowed edges in the unified Components and contracts table (`Callers (allowed importers)`). Every component name and import edge must match `docs/design-docs/design.md` 1-to-1.
+- Build in the dependency order given in `docs/design-docs/design.md`, earliest component first. Import only along the allowed edges in the unified Components and contracts table (`Callers (allowed importers)`). Every component name and import edge must match `docs/design-docs/design.md` 1-to-1.
 - Implement contracts (`C-XX`) and invariants (`A-XX`) **exactly** as written in `docs/design-docs/design.md` and `docs/verification.md`: names, signatures, fields, types, and error behavior. Inside **Owns**, the internal implementation is yours, provided contracts, invariants, and checks hold.
 - **Typed at the boundary**: every external input (CLI args, env vars, files, HTTP/SDK responses) enters as a typed shape validated at the component boundary. No untyped value (`Any`, raw unvalidated dict, unchecked cast) flows across component boundaries.
 - **Reuse before writing**: check existing modules in `src/` for shared types/helpers allowed by the dependency graph. No near-duplicates.
@@ -176,14 +175,14 @@ If any item cannot be met, the milestone/task is **not done**: log `BLOCKER:` wi
 
 For the final milestone (`M-0X`) of a `start-repo` / `plan-feature` custom agent plan, an integration task, or the single task of a lightweight plan. Run these checks after completing the per-milestone procedure (through the **Review loop** and **Record feedback for the harness**) and before finalizing the **Deliver** phase.
 
-When closing, update **only** the active plan file (`docs/exec-plans/active/plan.md` or the active `docs/exec-plans/active/plan-<slug>.md` referenced by `plan.md`): update its `Status` and `Progress log`. Never edit `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, or `docs/verification.md` — those four files are timeless specifications and never hold execution or enforcement status.
+When closing, update **only** the active plan file (`docs/exec-plans/active/plan.md` or the active `docs/exec-plans/active/plan-<slug>.md` referenced by `plan.md`): update its `Status` and `Progress log`. Never edit `AGENTS.md`, `docs/design-docs/design.md`, or `docs/verification.md` — those three files are timeless specifications and never hold execution or enforcement status.
 
 - **Prerequisites & blockers**: Every prior milestone/task in the active plan and every cross-plan prerequisite listed in **Depends on** (checked in the plan file that owns it) has an un-superseded `DONE` line (not followed by a later `BLOCKED` entry for that same ID; passes vacuously when a lightweight single-task plan has no prior milestones or cross-plan prerequisites). A `BLOCKER:` in the active plan is open until a later `PLANNER RESOLVED` line cites it. Any open blocker: stop and report `"status": "blocked"`.
 - **Final-milestone wiring**: When the closing milestone/task owns composition root, CLI, CI, or deployment files, confirm they are wired exactly as `docs/design-docs/design.md` and the active plan specify (implemented, verified, and reviewed during the per-milestone procedure; passes vacuously when no such files are owned).
 - **Full verification gate**: Run the full repository verification gate defined in `AGENTS.md`, the active plan (`Verification gate`), and `docs/verification.md` (including the configured architecture linter, structural fixture tests, type checker, unit/integration test suites, build check, and offline CLI verification commands).
 - **Phase-scoped contract & invariant coverage**: Verify that every `A-XX` architecture rule and `C-XX` component contract row in `docs/verification.md` **belonging to the active plan's phase/scope** has passing positive and negative checks (do not block closing a baseline plan on optional later-phase rows owned by a separate linked plan). Do not run opt-in `--live` network calls unless the user explicitly requested them after all automated checks pass.
-- **Documented command accuracy**: Confirm that every command in `AGENTS.md`, `ARCHITECTURE.md`, and `docs/verification.md` applicable to the active plan's phase/scope works as written.
-- **Delivery & plan closure**: Only after the per-milestone procedure (implementation, repeated verification, and pre-delivery **Review loop**) and the closing checks above all pass, record the final milestone's `DONE` entry and overall verification summary **once** in the `Progress log` of the active plan, update the active plan's `Status` to `completed` (leaving `AGENTS.md`, `ARCHITECTURE.md`, `docs/design-docs/design.md`, and `docs/verification.md` untouched), and commit strictly that plan-bookkeeping update. If post-bookkeeping delivery subsequently blocks under `AGENTS.md`'s policy, supersede the provisional `DONE` line by appending `M-0X BLOCKED` and revert `Status: completed` back to `Status: approved` per the **Blocker rollback invariant** in **Deliver**.
+- **Documented command accuracy**: Confirm that every command in `AGENTS.md`, `docs/design-docs/design.md`, and `docs/verification.md` applicable to the active plan's phase/scope works as written.
+- **Delivery & plan closure**: Only after the per-milestone procedure (implementation, repeated verification, and pre-delivery **Review loop**) and the closing checks above all pass, record the final milestone's `DONE` entry and overall verification summary **once** in the `Progress log` of the active plan, update the active plan's `Status` to `completed` (leaving the three timeless specifications untouched), and commit strictly that plan-bookkeeping update. If post-bookkeeping delivery subsequently blocks under `AGENTS.md`'s policy, supersede the provisional `DONE` line by appending `M-0X BLOCKED` and revert `Status: completed` back to `Status: approved` per the **Blocker rollback invariant** in **Deliver**.
 - **PR delivery & authorization policy**: Follow `AGENTS.md`'s **Review, PR & Merge Policy** in the **Deliver** phase (or stop after the local commit without pushing, opening a PR, or merging when `AGENTS.md` defines no PR/merge policy).
 
 ## 6. Delivery summary and handoff

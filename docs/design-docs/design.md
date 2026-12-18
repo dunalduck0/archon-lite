@@ -1,6 +1,8 @@
 # Archon-Lite component design
 
-[Architecture](../../ARCHITECTURE.md) · [Verification](../verification.md) · [Execution, approval and enforcement](../exec-plans/active/plan.md)
+[Repository map](../../AGENTS.md) · [Verification](../verification.md) · [Execution, approval and enforcement](../exec-plans/active/plan.md)
+
+The [dependency diagram](#component-dependency-diagram) lists 11 components in five layers, callers before dependencies. SDK inference, broker-managed Git and authenticated GitHub requests are separate host capabilities, not tools available inside offline workspaces.
 
 ## Scope and assumptions
 
