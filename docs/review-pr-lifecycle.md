@@ -2,7 +2,11 @@
 
 ## Create the draft before PR review
 
-After committing the assigned `code-feature` milestone or task, the implementing session pushes its feature branch and [automatically opens a draft PR](../AGENTS.md#review-pr--merge-policy) to `main` (`gh pr create --draft`, no Agent assessment block) or reuses the matching draft. Before Round 1, verify `gh pr view <number> --json state,baseRefName,headRefName,headRefOid,isDraft` shows an open draft from that branch to `main` at the expected SHA. If not, stop; local review cannot replace the draft. Plan reviews do not require a PR.
+**Implementation review:** After committing the assigned `code-feature` milestone or task, the implementing session pushes its feature branch and [automatically opens a draft PR](../AGENTS.md#review-pr--merge-policy) to `main` (`gh pr create --draft`, no Agent assessment block) or reuses the matching draft.
+
+Before **Round 1**, the first parallel quality and security review of the full PR diff, run `gh pr view <number> --json state,baseRefName,headRefName,headRefOid,isDraft`. Verify an open draft from that branch to `main` at the expected SHA. If verification fails, stop and report why. Reviewing a local diff alone does not count toward either PR round.
+
+**Plan-only review:** When reviewing planning documents rather than an implementation PR, run the two rounds below on the saved documents and return findings to the author. Do not create a PR or perform the PR delivery steps for that review.
 
 The session or authorized automation can coordinate reviews, post results and handle delivery. The same gates apply to both. Neither PR creation nor automation grants merge authority.
 
@@ -15,7 +19,7 @@ Run both reviewers **in parallel in each of two rounds**. Select live model IDs 
 - **Round 1:** Review the full PR diff or, for plans, all four core documents and linked plans for consistency, coverage and stale references. The author addresses `critical`/`high` findings; `medium`/`low` are optional.
 - **Round 2:** Review only Round 1 fixes and regressions. The author addresses `critical`/`high` regressions. Review never grants plan approval.
 
-Keep the PR in draft through both rounds. After each round post a structured `gh pr comment <number>` on that draft with models, verdicts, accepted fixes and deferrals (`Q1`/`S1`, then `Q2`/`S2`, never `#1`). Post each fix SHA and reverify.
+For implementation reviews, keep the PR in draft through both rounds. After each round post a structured `gh pr comment <number>` on that draft with models, verdicts, accepted fixes and deferrals (`Q1`/`S1`, then `Q2`/`S2`, never `#1`). Post each fix SHA and reverify.
 
 ## Ready and native review
 
