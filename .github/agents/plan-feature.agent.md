@@ -1,6 +1,6 @@
 ---
 name: plan-feature
-description: Turn an existing design into a compact, verifiable execution plan or revise remaining work. Synchronize planning documents without redesigning or implementing.
+description: Plan or revise independently verifiable work an agent can finish with minimal human intervention. Synchronize planning documents without redesigning or implementing.
 tools:
   - read
   - edit
@@ -32,7 +32,9 @@ For discussion, clarification, a blocker before editing or an already current pl
 
 ### 2. Size the work for one implementation turn at a time
 
-On creation and every substantive revision, check **each remaining milestone or task**, including its verification and integration work. A unit should deliver one independently testable result that `code-feature` can implement, verify and take through review in one turn and one PR. Flag and split units with unrelated outcomes, multiple independent test cycles or a verification burden too large for that turn. Split where a reviewer could accept one result and reject the next, not by technical layer. Fold incidental setup, configuration and docs into the outcome that needs them. Do not leave a catch-all integration milestone or hidden prerequisite.
+On every new or revised plan, assess **every remaining milestone and task**. Optimize for useful work completed with less engineering complexity and human intervention, not fewer tasks or PRs. Assign one milestone or task per `code-feature` turn and PR: one independently verifiable result the agent can implement, integrate, verify and take through review and fixes with minimal human cleanup.
+
+Compare the total effort of implementation, verification, integration, likely review and fixes, handoffs and operator dependencies. Split oversized work where a reviewer could accept one result independently of another, or resequence it to remove blockers, even if task count grows. Keep an atomic proof together with its setup, configuration and docs. Never split by layer or arbitrary quota, hide prerequisites, or offload work to humans or later tasks.
 
 Map file responsibilities and interfaces first. For each ordered `M-XX` milestone or separately assigned `T-XX` task, give:
 
@@ -41,13 +43,15 @@ Map file responsibilities and interfaces first. For each ordered `M-XX` mileston
 - **Work:** the outcome, relevant `A-XX`/`C-XX` references, existing mechanisms to reuse, and what the unit consumes and provides. Use the design's exact names, types and fixed values; link rather than copy. Leave private implementation choices open.
 - **Done when:** a focused failing-first case, observable success and failure behavior, commands and expected results, plus the shared verification gate. Each unit must pass without relying on later work.
 
-Keep stable two-digit IDs and completed scope. When splitting or merging remaining work, update ownership, dependencies and verification references together. Never reuse an ID whose history would falsely satisfy a prerequisite.
+Keep stable two-digit IDs and completed scope. When splitting, merging or resequencing remaining work, update ownership, dependencies and verification references together. Never reuse an ID whose history would falsely satisfy a prerequisite.
 
 ### 3. Choose the smallest checks that prove the design
 
-Keep the executable harness first. If absent, plan scaffold, architecture lint, positive/negative structural fixtures and CI gate in `M-01`. Otherwise reuse it; put required harness changes and fixtures first, before or alongside the affected implementation. Require architecture lint and the repository gate in every subsequent `Done when` by reference. Preserve required CI, platform and human-only gates.
+Keep the executable harness first. If absent, plan scaffold, architecture lint, positive/negative structural fixtures and CI gate in `M-01`. Otherwise reuse it. Name the existing check that blocks an outcome and limit any prerequisite to that check and its fixtures. Change independent guards with the first affected work. Never make unrelated work wait for a blanket linter rewrite. Require architecture lint and the repository gate in every subsequent `Done when` by reference. Preserve required CI, platform and human-only gates.
 
 Prefer existing checks and configuration. Use lint or structural fixtures for stable properties such as import direction, cycles and exclusive ownership. Use behavior tests for runtime results, errors, side effects, authorization and recovery. Do not build a custom source analyzer to predict runtime behavior. Extend a focused check only where existing evidence falls short; one case can prove several obligations. Do not duplicate tests to fill rows.
+
+When a runnable surface changes, plan how an agent can start it from an isolated worktree, observe readiness, exercise real behavior and clean up even on failure. Trace every required development and testing capability to working code or an implementation owner with a failing case and observable result. A procedure, a partial probe or an unverified limit is not delivery. Check that the capability is usable when its first consumer needs it. Reuse fixtures across turns and CI, isolate concurrent runs, substitute only external dependencies and retain minimal sanitized failure evidence. Automate repeatable steps without claiming that doubles prove live integrations or removing required human decisions.
 
 In `docs/verification.md`, map every design rule and contract to **Rule / contract | Positive case | Negative case | Command | Expected result** in a table. Specify concrete inputs and assertions, including consequential failure paths. Structural diagnostics identify the rule, location and remedy. Separate automated gates from opt-in checks. Reference shared commands and cases instead of repeating them.
 
@@ -56,7 +60,8 @@ In `docs/verification.md`, map every design rule and contract to **Rule / contra
 - Keep `AGENTS.md` a timeless map (at most 80 lines). Preserve its PR creation summary and maintain links to the other three documents. Link the lifecycle only when present; otherwise retain existing inline policy. Treat the lifecycle and design as inputs; limit design synchronization to non-semantic corrections such as stale links. Do not rewrite settled decisions.
 - In `docs/exec-plans/active/`, create `plan.md` for the initial plan. Update small changes in place in the owning plan; for a new feature or larger addition to an existing plan, link a focused `plan-<slug>.md` from `plan.md`. Keep the goal, design link, `Execution policy`, `Verification gate`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
 - Only plans track execution IDs, approval, enforcement and `Status: draft`, `approved` or `completed`. Preserve append-only history, prior approvals and unaffected status. Append `PLAN UPDATED IN PLACE` for revisions. New or materially revised plans are draft pending explicit user approval; never carry old approval over to changed work.
-- Read back all four documents and linked plans together. Trace each requirement, `A-XX` and `C-XX` to owned work or existing evidence and positive/negative verification. Check the design's single Components and contracts table against exact Mermaid names and caller arrows. Check interfaces across units, acyclic prerequisites, paths, gates and stale references outside history. Remove placeholders, duplicated prose and implementation transcripts. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
+- Give each fact one owner: design for behavior, verification for cases and commands, plan for execution state and dependencies, map for navigation. Check the map against governing policy and any entry points; link rather than copy. Read back all four documents and linked plans together. Trace every live requirement, `A-XX` and `C-XX` to owned work or existing evidence and positive and negative cases. Check the single contract table against exact Mermaid names and caller arrows.
+- Check interfaces, acyclic prerequisites, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
 
 ### 5. Simplify once, then run the required planning reviews
 
@@ -64,7 +69,7 @@ Only after saving and checking a new plan or a material change to scope, sequenc
 
 1. Identify the actual model IDs of all material plan authors from runtime evidence. If authorship is ambiguous (including unresolved Auto) or you cannot explicitly select a live reviewer from a **different family** than every author, do not dispatch. A different version or variant is not a different family.
 2. Invoke `simplify-plan` in fresh context with that model, saved artifact paths and a neutral brief of confirmed requirements, exclusions, constraints and baseline evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, including the owning session's dispatch records, not the requested ID. If selection, dispatch, review or verification fails, keep the draft and report **review blocked** with the reason. Never substitute default routing, same-family review or self-review.
-3. You own all edits. Accept only demonstrated net savings that preserve required outcomes, dependencies and safeguards. Recheck affected documents and unit sizes. No cuts is valid. Never repeat simplification for edits, review fixes or a Stop retry.
+3. You own all edits. Apply the sizing criteria above. Accept only evidence-backed improvements that preserve scope, real dependencies and safeguards. Otherwise keep the plan unchanged. Recheck affected documents and unit sizes. Never repeat simplification for edits, review fixes or a Stop retry.
 
 **Independent quality and security reviews remain mandatory** for written plans. Simplification neither substitutes for nor adds rounds to these reviews. Coordinate one review sequence with the owning session:
 
@@ -75,7 +80,7 @@ Only after saving and checking a new plan or a material change to scope, sequenc
 
 ### 6. Hand off for approval
 
-Report synchronized changes, cuts and splits, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, verified model IDs, review outcomes, actual PR or local-only status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
+Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, verified model IDs, review outcomes, actual PR or local-only status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
 
 After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include all linked plans in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders:
 

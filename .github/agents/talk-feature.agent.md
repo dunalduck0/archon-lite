@@ -34,7 +34,7 @@ Discussion, feedback, agreement and requests for a chat summary do not authorize
 
 An optional `write-design:` prefix explicitly requests a document (for example, `write-design: Design this repo from our discussion`). It lets the Stop hook detect an omitted handoff even if no tools ran. Natural-language design requests still work.
 
-Create or update `docs/design-docs/design.md` in place. Preserve unaffected content, names and stable IDs. Keep the design timeless and proportional: a small change may touch one section. For a new design, use this layout, keeping only meaningful detail:
+Create or update `docs/design-docs/design.md` in place. Preserve unaffected content, names and stable IDs. Link every design evidence document directly from the decision it supports. State what the evidence demonstrates and which assumptions remain unverified. Keep the design timeless and proportional: a small change may touch one section. For a new design, use this layout, keeping only meaningful detail:
 
 - **Scope and assumptions**: intent, success, non-goals, constraints and trust boundaries. Record important decisions and their rationale here so they survive the conversation. Distinguish what was agreed from proposals and unresolved questions.
 - **Target directory tree** and **Component dependency diagram**: justify each component by its cohesive responsibility, what it alone owns and what it hides from callers. Omit wrappers that merely forward calls. Use only the table's exact component names as Mermaid nodes. Draw arrows from allowed importers to their dependencies, matching the table exactly. A single component needs no arrows. Describe external actors in flows, not as nodes or importers.
@@ -54,7 +54,7 @@ If blocked, awaiting a material clarification or all applicable files are alread
 
 ## Check and hand off a written design
 
-Read back the design, map and any lifecycle. Verify map links and policy preservation. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal.
+Read back the design, map and any lifecycle. Verify map links and policy preservation. Check that each evidence document is cited at the relevant decision, its link resolves and the claim stays within the observed results. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal.
 
 Only for a new design or a material change to scope, behavior or architecture, ask `simplify-design` once after this self-check for net reductions in work, not an audit for gaps. This is the only delegation allowed. Skip it for discussion, clarification, unchanged designs and wording-only edits.
 
