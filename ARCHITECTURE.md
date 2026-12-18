@@ -6,7 +6,7 @@ See [design and contracts](docs/design-docs/design.md), [executable checks](docs
 
 ## Import order
 
-The 11 components use five layers. Within each layer callers precede dependencies below. The component map in `scripts/arch-lint.ts` must allow exactly 33 barrel imports; check the [diagram and caller table](docs/design-docs/design.md#component-dependency-diagram) against it, not as separate policies. Only the composition root and foundation permit layer skips.
+The 11 components use five layers. Within each layer callers precede dependencies below. The component map in `scripts/arch-lint.ts` owns the allowed barrel imports; the [diagram and caller table](docs/design-docs/design.md#component-dependency-diagram) are checked views, not separate policies. Only the composition root and foundation permit layer skips.
 
 | Layer | Components in dependency order (caller first) |
 |---|---|
@@ -17,8 +17,6 @@ The 11 components use five layers. Within each layer callers precede dependencie
 | L0 | `shared-kernel` owns configuration parsing, types, ports, redaction, key provider and HTTP client. |
 
 `daemon-app` reads the environment once and injects `AuthWebPort` into Web and the five store ports into their services. Only `auth-principal` and `daemon-app` import `storage-core`. `session` and `memory` each import only `shared-kernel`; callbacks nudge the same embedding worker. No database tools or SQL interface for agents.
-
-Architecture lint must check import direction, barrels, cycles, ownership (including private `pg`, config and the sole SDK importer `src/orchestrator/sdk-client.ts`) and forbidden dependencies. Test actual port wiring, data visibility, role permissions, ordering and isolation at the component boundaries, not by inferring behavior from source syntax.
 
 ## What survives restart
 

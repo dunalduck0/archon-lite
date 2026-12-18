@@ -48,8 +48,6 @@ Each arrow is an allowed import, not a runtime callback. Layer skips only from `
 
 The 33 directed permissions include ten composition imports and ten foundation imports (one overlaps), leaving 14 service-specific relationships. Keep this small allowlist: layers and cycle checks alone would still permit unrelated service access. Test real ownership, isolation and cycles independently so even an internally consistent policy change cannot silently expose SQL or the SDK.
 
-Check the permission graph even for components without source, and the actual cross-component imports (including re-exports and type dependencies) even when an edge is already forbidden. Reject cycles in either graph; do not require every permission to be used. No `http-web-api` → `memory` edge. Check port ownership at import boundaries, not callback order or runtime injection by syntax.
-
 ```mermaid
 flowchart TD
   subgraph L4
@@ -258,11 +256,9 @@ Unattended turns (including wakes) intersect every read, embedding query, recons
 
 ## Architecture invariants
 
-Use structural checks for ownership and forbidden dependencies, with rule ID, file, line, offending dependency or symbol and actionable remediation. Keep independent file and configuration safeguards. Prove behavior with positive and negative contract tests at the boundary that implements it: actual registered tools and callbacks, database results and effects, broker and provider observations, and effective deployment settings. Do not infer these from SQL fragments, helper names or statement order. Test API removals against typed and runtime exports and upgraded data.
-
 | Rule | Required boundary |
 |---|---|
-| `A-01` | One acyclic 33-edge import policy, exact checked caller and diagram mirrors, owned `index.ts` barrels only across components. Use the six ports as specified above; orchestrator uses Session, not `SessionStorePort`. `daemon-app` alone reads `process.env`, invokes `loadConfig` once and wires typed slices and ports. |
+| `A-01` | One acyclic import policy, exact checked caller and diagram mirrors, owned `index.ts` barrels only. `daemon-app` alone reads `process.env`, invokes `loadConfig` once and wires typed slices and ports. |
 | `A-02` | Node.js 24, TypeScript, pure-JS pg and pinned SDK. No cloud/Kubernetes SDKs or manifests, native DB addons or `.sh` files. Native Docker only. Python 3 only for local Stop hooks. |
 | `A-03` | Session-only modules, tables, routes and UI. No legacy Archon domains. |
 | `A-04` | Flow 1 OAuth, allowlist, CLI isolation, per-user live authority, durable revocation and credential CAS; no proxy identity or borrowed credentials. |
