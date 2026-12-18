@@ -841,6 +841,7 @@ describe('Git launch ownership', () => {
   it.each([
     `import { spawn as launch } from 'node:child_process';\nlaunch('/usr/bin/git', ['status']);`,
     `import * as cp from 'node:child_process';\ncp.execSync('git status');`,
+    `const execute = promisify(execFile);\nexecute('/usr/bin/git', ['status']);`,
     `const binary = 'git';\nexecFile(binary, ['status']);`,
     `const args = ['git', 'status'];\nspawn('/usr/bin/env', args);`,
   ])('rejects Git outside sandbox: %s', (source) => {
