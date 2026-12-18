@@ -4,12 +4,12 @@
 
 **Archon-Lite** is a compact, local-first, Linux-first, sessions-only coding-agent harness running 24/7 on **Ubuntu 26 Server** as a dedicated non-root `systemd` service (`archon-lite`).
 It replaces cloud-dependent Archon services with native PostgreSQL 16+ `pgvector` (`vector(1024)`) on the daemon's Ubuntu host (Unix socket with peer authentication; ephemeral PG16 containers are test-only), RRF hybrid search shared by the separate Session and Memory domains, hardened native Linux Docker Engine workspaces, and GitHub App OAuth for <=10 allowlisted users.
-Core capabilities include async dual-reviewer publication gating, typed in-process Copilot SDK tools, a 24/7 durable PR progress clock, and a single-tab Session Web UI over **LAN / Tailscale HTTPS**.
+Core capabilities include live Copilot SDK coding sessions, automatic scoped Memory, independent automatic dual review and human publication approval, durable PR monitoring, and a single-tab Session UI over LAN / Tailscale HTTPS.
 
 ## Document Map
 
 - `ARCHITECTURE.md` — Concise entry point for the 11-component target architecture, 5 layers, trust boundaries, and runtime topology.
-- `docs/design-docs/design.md` — Authoritative timeless specification: directory tree, 5-layer 34-edge Mermaid dependency graph, data flows, invariants (`A-01`..`A-12`), and unified contracts (`C-01`..`C-11`).
+- `docs/design-docs/design.md` — Timeless specification: directory tree, dependency graph, data flows, invariants (`A-01`..`A-12`), and unified contracts (`C-01`..`C-11`).
 - `docs/verification.md` — Timeless verification specification mapping every `A-XX` and `C-XX` to positive/negative cases, gate commands, and expected diagnostics.
 - `docs/exec-plans/active/plan.md` — **Single source of truth** for execution status, approval state, milestone ordering, enforcement state, and the `Progress log`.
 
@@ -50,11 +50,16 @@ Details and executable checks live in `docs/design-docs/design.md` and `docs/ver
 - **Executable enforcement over prose:**
   - Markdown describes rules; executable checks enforce them—never skip or weaken lint rules, and never claim enforcement before `npm run gate` passes and is logged in `docs/exec-plans/active/plan.md`.
 - **Module boundaries & strict isolation:**
-  - Respect the 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix, barrel-only `index.ts` imports, single-owner `loadConfig(env)` in `daemon-app`, private `pg` pools in `storage-core`, and single-file `@github/copilot-sdk` isolation under `src/` (`src/orchestrator/sdk-client.ts`) with `mode: "replace"` custom prompts. The in-process `session` module owns lifecycle, event replay and redacted projections independently of SDK orchestration, Memory owns the memory lifecycle, and both use the same search service.
+  - Use the architecture linter's component map as the single import policy; check the design's caller table and diagram against it. Keep acyclic barrel-only imports, config in `daemon-app`, private `pg` in `storage-core` and the sole production SDK import in `src/orchestrator/sdk-client.ts`.
+  - PostgreSQL owns history. Ordinary same-user follow-ups must reuse the live coding session with new turn fences. Block coding if unsafe; rebuild only on invalidation. Never persist SDK checkpoints. Keep unavailable capabilities disabled.
 - **Zero cloud, K8s, native-addon, or legacy sprawl:**
   - Zero cloud/K8s SDKs (`@azure/*`, `@kubernetes/client-node`), K8s manifests, native DB addons (`better-sqlite3`, `libpg-query`), `.sh` scripts, or legacy non-session Archon domains (`A-02`, `A-03`).
 - **Ubuntu 26 Server security perimeter:**
-  - Keep daemon HTTP strictly loopback-only behind a TLS reverse proxy, production PostgreSQL on a restricted same-host Unix socket with peer authentication and no TCP listener, workspace containers hardened non-root (rootless default) behind internal `WorkspaceRuntime`, and Git/GitHub operations host-brokered.
-  - Enforce separate maintenance peer identities and least-privilege database grants. Require rootless Docker where maintenance UIDs must be isolated from runtime compromise; the explicit rootful fallback grants host-root-equivalent authority. Expose typed SDK tools with no database MCP or arbitrary SQL, per-turn acting-user attribution and repository scope, full-field revision-bound human approval, and mandatory redaction before SDK input, tool dispatch, persistence, or SSE output (`A-04`..`A-12`).
+  - Use loopback HTTP behind host-preserving TLS and socket-only PostgreSQL. All coding uses isolated broker-owned Git worktrees; offline rootless sandboxes see files only. GitHub establishes external outcomes. Never blindly replay writes.
+  - Interactive and unattended workspaces use approved checks and read-only dependencies only. Use a pinned image or reuse a verified npm tree prepared once per approved input set outside the workspace with scripts disabled. Dependency changes are manual. No workspace installs, writable dependency caches or automatic fallback.
+  - Separate peer identities. Check daemon state safety, not continuity; independently pin recovery controls. Development data and unpushed work can be lost entirely. Backup and verified restoration are separate production prerequisites. Keep caches in RAM and durable due work in one queue.
+  - Expose typed tools only (no database MCP or arbitrary SQL). The server identifies the user and checks their current repository access; the model cannot supply either.
+  - Human search is Sessions-only. Memory is untrusted context: automatic extraction plus scoped conversational agent requests, never direct UI/API management. Require explicit current intent and exact revisions for destructive changes. Git publication still requires explicit human approval; a branch push is not final delivery. See [flows](docs/design-docs/design.md#end-to-end-flows).
+  - Send user messages unchanged or, if a secret is detected, ask the user to revise before sending. Mask secrets in retrieved context and tool results before SDK input, and before tool dispatch, storage, logging or SSE (`A-04`..`A-12`).
 - **Opt-in live checks & developer hooks:**
   - Human-only `--live` validation scripts stay outside `npm run gate`; Python 3 is a local developer prerequisite solely for `.github/hooks/scripts/` Stop hooks and is never a runtime dependency.
