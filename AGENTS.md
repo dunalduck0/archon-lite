@@ -4,7 +4,7 @@
 
 **Archon-Lite** is a compact, local-first, Linux-first, sessions-only coding-agent harness running 24/7 on **Ubuntu 26 Server** as a dedicated non-root `systemd` service (`archon-lite`).
 It replaces cloud-dependent Archon services with native PostgreSQL 16+ `pgvector` (`vector(1024)`) on the daemon's Ubuntu host (Unix socket with peer authentication; ephemeral PG16 containers are test-only), RRF hybrid search shared by the separate Session and Memory domains, hardened native Linux Docker Engine workspaces, and GitHub App OAuth for <=10 allowlisted users.
-Core capabilities include async dual-reviewer publication gating, typed in-process Copilot SDK tools, a 24/7 durable PR progress clock, and a single-tab Session Web UI over **LAN / Tailscale HTTPS**.
+Core capabilities include fresh, scoped Copilot SDK turns, isolated Memory proposals, automatic dual review and human publication approval, durable PR monitoring, and a single-tab Session UI over LAN / Tailscale HTTPS.
 
 ## Document Map
 
@@ -54,7 +54,8 @@ Details and executable checks live in `docs/design-docs/design.md` and `docs/ver
 - **Zero cloud, K8s, native-addon, or legacy sprawl:**
   - Zero cloud/K8s SDKs (`@azure/*`, `@kubernetes/client-node`), K8s manifests, native DB addons (`better-sqlite3`, `libpg-query`), `.sh` scripts, or legacy non-session Archon domains (`A-02`, `A-03`).
 - **Ubuntu 26 Server security perimeter:**
-  - Keep daemon HTTP strictly loopback-only behind a TLS reverse proxy, production PostgreSQL on a restricted same-host Unix socket with peer authentication and no TCP listener, workspace containers hardened non-root (rootless default) behind internal `WorkspaceRuntime`, and Git/GitHub operations host-brokered.
-  - Enforce separate maintenance peer identities and least-privilege database grants. Require rootless Docker where maintenance UIDs must be isolated from runtime compromise; the explicit rootful fallback grants host-root-equivalent authority. Expose typed SDK tools with no database MCP or arbitrary SQL, per-turn acting-user attribution and repository scope, full-field revision-bound human approval, and mandatory redaction before SDK input, tool dispatch, persistence, or SSE output (`A-04`..`A-12`).
+  - Use loopback HTTP behind host-preserving TLS, socket-only PostgreSQL, rootless Docker behind internal `WorkspaceRuntime`, and host-brokered Git/GitHub. Session records intent; GitHub establishes external outcomes. Never blindly replay writes.
+  - Keep peer identities and least privilege separate. Check daemon state safety, not continuity; independently pin maintenance controls for operator recovery. Keep HTTP cache and embedding backoff in memory, never as authority.
+  - Expose typed tools only (no database MCP or arbitrary SQL). Bind actor and live scope, require full-field revision-bound human approval, and redact before SDK input, tool dispatch, persistence or SSE (`A-04`..`A-12`).
 - **Opt-in live checks & developer hooks:**
   - Human-only `--live` validation scripts stay outside `npm run gate`; Python 3 is a local developer prerequisite solely for `.github/hooks/scripts/` Stop hooks and is never a runtime dependency.
