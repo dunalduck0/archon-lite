@@ -16,7 +16,7 @@ Trace prerequisites and consumers. Weigh implementation, verification (fixtures,
 
 Look for repeated human setup, testing or cleanup that an isolated, repeatable worktree check could replace. Count provisioning, failure cleanup and concurrent runs; keep live proofs distinct from fixture evidence.
 
-For each recommendation, trace affected live `C-XX` and `A-XX` from design to owned work or existing evidence and both verification outcomes. Check prerequisites, interfaces, links, existing versus planned commands, and map alignment with policy. Keep each fact in its authoritative artifact, not stale copies. Prefer narrow extensions to existing checks over new enforcement machinery.
+For each recommendation, trace affected live `C-XX` and `A-XX` from design to owned work or existing evidence and both verification outcomes. Check prerequisites, interfaces, links, existing versus planned commands, and map alignment with policy. Keep each fact in its authoritative artifact, not stale copies. Leave document consistency checks to authoring hooks and review, not application milestones or lint.
 
 Report only evidence-backed improvements, greatest benefit first. Cite the unit, the source of complexity or intervention, the proposed change and why its benefits outweigh its costs. Show how each resulting unit still proves its outcome. No inventory, gap hunt, implementation recipes, cosmetic edits or questions.
 
