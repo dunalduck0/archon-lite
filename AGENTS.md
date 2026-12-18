@@ -13,7 +13,7 @@ Core capabilities include live Copilot SDK coding sessions, automatic scoped Mem
 
 ## Custom Agents & Role Guide
 
-- **Planning:** [`start-repo`](.github/agents/start-repo.agent.md) creates the four core documents only in a new repository. [`plan-feature`](.github/agents/plan-feature.agent.md) keeps them and linked plans in sync. Neither implements code.
+- **Planning:** [`plan-feature`](.github/agents/plan-feature.agent.md) updates the four core planning documents and linked plans together. It does not implement code.
 - **Review:** [`review-code-quality`](.github/agents/review-code-quality.agent.md) and [`review-code-security`](.github/agents/review-code-security.agent.md) audit plans and diffs against `A-01`..`A-12`, `C-01`..`C-11` and `docs/verification.md`. Strictly read-only; never spawn Docker containers or persistent daemons.
 - **Implementation:** [`code-feature`](.github/agents/code-feature.agent.md) builds the executable enforcement harness first. Prefer one Windows session per milestone or task for authoring, review and fixes. The application and full gates remain Linux-only; Windows is not a blocker for development.
 
