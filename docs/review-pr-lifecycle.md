@@ -23,7 +23,9 @@ For implementation reviews, keep the PR in draft through both rounds. After each
 
 ## Ready and native review
 
-Require both posted rounds, no review blockers, all applicable completion checks and the [required Linux CI gate](verification.md#repository-gate) green on the reviewed SHA. Honor an explicit human draft hold. Otherwise mark Ready without waiting for Agent merge or native review. Check `gh pr view <number> --json headRefOid,isDraft` against the expected local head. If still draft, run `gh pr ready <number>`. Verify `headRefOid == expected_local_head` and `isDraft == false` before proceeding.
+After both rounds are posted, require no review blockers, all applicable completion checks and a green [Linux CI gate](verification.md#repository-gate) on the reviewed SHA. Unless the user explicitly asked to keep the PR in draft, mark it Ready without waiting for Agent merge or native review.
+
+Check `gh pr view <number> --json headRefOid,isDraft` against the expected local head. If still draft, run `gh pr ready <number>`. Verify `headRefOid == expected_local_head` and `isDraft == false` before proceeding.
 
 - **Trigger:** Before polling or merging require remote `headRefOid == expected_local_head`. Wait ~30s after Ready and each native fix push. A queued/in-progress Copilot Actions run, Copilot in `requested_reviewers` or `409 Conflict` means pending, even if REST omits the run.
 - **Confirm:** If no `copilot-pull-request-reviewer[bot]` review matches `headRefOid` and none is pending, run `gh api -X POST repos/{owner}/{repo}/pulls/{n}/copilot-code-review -H "X-GitHub-Api-Version: 2026-03-10"`. Skip only native review and only on `422`/`404` from `POST .../copilot-code-review`. Otherwise poll for up to **30 minutes per review**, including each refresh, until a matching bot review appears in `GET /repos/{owner}/{repo}/pulls/{n}/reviews` **and** Copilot is absent from `GET /repos/{owner}/{repo}/pulls/{n}/requested_reviewers`. Empty `reviewThreads` is insufficient.
