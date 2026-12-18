@@ -13,6 +13,7 @@ from typing import Any
 
 TARGET_AGENTS = frozenset({"talk-feature", "start-repo", "plan-feature"})
 DESIGN_MARKER = "<!-- talk-feature:design-written -->"
+NO_WRITE_MARKER = "<!-- talk-feature:no-write -->"
 ARTIFACT_KEY_MAP = {
     "agents": "AGENTS.md",
     "design": "docs/design-docs/design.md",
@@ -365,6 +366,59 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: st
     return issues
 
 
+def _check_design(
+    root: Path, turn: list[dict[str, Any]], final_msg: str, prompt: str
+) -> dict[str, str]:
+    design = root / ARTIFACT_KEY_MAP["design"]
+    # Only credit edits anchored to the original request, including its Stop retries.
+    if not turn or turn[0].get("type") != "user.message":
+        turn = []
+    elif isinstance(request := turn[0].get("data"), dict):
+        prompt = str(request.get("content") or prompt)
+    written = any(
+        isinstance(edit, dict)
+        and edit.get("kind") in {"create", "edit"}
+        and isinstance(path := edit.get("path"), str)
+        and _norm(root / _clean(path).replace("\\", "/")) == _norm(design)
+        for event in turn
+        if event.get("type") == "tool.execution_complete"
+        and isinstance(data := event.get("data"), dict)
+        and data.get("success") is True
+        and not (data.get("agentId") or data.get("parentToolCallId"))
+        for edit in data.get("fileEdits") or []
+    )
+    last = final_msg.rstrip().rpartition("\n")[2]
+    requested = prompt.lstrip().startswith("write-design:")
+    if not written and last != DESIGN_MARKER and (not requested or last == NO_WRITE_MARKER):
+        return {}
+
+    try:
+        if not design.is_file() or not design.read_text(encoding="utf-8-sig").strip():
+            issue = "Missing or empty design."
+        elif not written:
+            issue = "No successful create/edit of this design was recorded in the current turn."
+        elif last != DESIGN_MARKER:
+            return {
+                "decision": "block",
+                "reason": (
+                    f"Check the saved design, then end the handoff with {DESIGN_MARKER} "
+                    "on its own line. Do not edit again just to retry."
+                ),
+            }
+        else:
+            return {}
+    except (OSError, UnicodeError) as exc:
+        issue = f"Cannot read design: {exc}"
+    return {
+        "decision": "block",
+        "reason": (
+            f"{issue} Write the requested design to {ARTIFACT_KEY_MAP['design']} and verify it "
+            f"before ending with {DESIGN_MARKER}. If blocked, missing a decision or already current, "
+            f"explain why without claiming a write and end with {NO_WRITE_MARKER}."
+        ),
+    }
+
+
 def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[str, Any]:
     """Evaluate a Stop / SubagentStop hook payload and return `{}` or a block decision."""
     if isinstance(agent, str) and agent.strip():
@@ -389,9 +443,7 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         ),
         None,
     )
-    turn = []
-    if target != "talk-feature" or direct is None:
-        turn = _load_turn_events(payload.get("transcriptPath") or payload.get("transcript_path"))
+    turn = _load_turn_events(payload.get("transcriptPath") or payload.get("transcript_path"))
     blocks = 0
     for ev in reversed(turn):
         if (d := _stop_decision(ev)) is not None:
@@ -401,28 +453,13 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
         return {}
 
-    if (
-        final_msg := direct
-        if direct is not None
-        else (_extract_final_message(turn) if turn else None)
-    ) is None:
-        return {}
-
+    final_msg = direct if direct is not None else _extract_final_message(turn)
     raw_cwd = str(payload.get("cwd") or os.getcwd())
     root = Path(_clean(raw_cwd)).resolve()
     if target == "talk-feature":
-        if final_msg.splitlines()[-1:] != [DESIGN_MARKER]:
-            return {}
-        design = root / ARTIFACT_KEY_MAP["design"]
-        try:
-            if design.is_file() and design.read_text(encoding="utf-8-sig").strip():
-                return {}
-        except (OSError, UnicodeError) as exc:
-            return {"decision": "block", "reason": f"Cannot read written design: {exc}"}
-        return {
-            "decision": "block",
-            "reason": f"Missing or empty {design}. Save the design or report the blocker without the handoff marker.",
-        }
+        return _check_design(root, turn, final_msg, str(payload.get("prompt") or ""))
+    if direct is None and not turn:
+        return {}
 
     low = final_msg.lower()
     modified = any(

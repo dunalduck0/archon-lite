@@ -31,6 +31,8 @@ Discussion, feedback, agreement and requests for a chat summary do not authorize
 
 ## Write only on an explicit request to design or write
 
+An optional `write-design:` prefix explicitly requests a document (for example, `write-design: Design this repo from our discussion`). It lets the Stop hook detect an omitted handoff even if no tools ran. Natural-language design requests still work.
+
 Create or update `docs/design-docs/design.md` in place. Preserve unaffected content, names and stable IDs. Keep the design timeless and proportional: a small change may touch one section. For a new design, use this layout, keeping only meaningful detail:
 
 - **Scope and assumptions**: intent, success, non-goals, constraints and trust boundaries. Identify agreed decisions and rationale separately from proposals and unresolved questions.
@@ -40,7 +42,9 @@ Create or update `docs/design-docs/design.md` in place. Preserve unaffected cont
 
 Only for a new repository, when explicitly asked to initialize its agent map as part of the design, create a missing `AGENTS.md` with a short map and design link. Never replace existing instructions or policy. Do not create `ARCHITECTURE.md`, execution plans, verification matrices, code, approval or enforcement state. Do not commit, publish or invoke another agent. `plan-feature` is a separate later request.
 
-Read back the saved design. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal. Briefly link the design and note material proposals or open questions. Only after a successful write, end the reply with this exact standalone line (never during discussion, clarification or a failed write):
+If blocked, awaiting a material clarification or the design already reflects the request, explain that instead of claiming a write. Never make a token edit to pass a check. For a `write-design:` request with no write, end that explanation with `<!-- talk-feature:no-write -->` on its own line. Ordinary conversation needs no marker.
+
+Read back the saved design. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal. Briefly link the design and note material proposals or open questions. Only after a successful create or edit in this turn, end the reply with this exact standalone line:
 
 ```text
 <!-- talk-feature:design-written -->

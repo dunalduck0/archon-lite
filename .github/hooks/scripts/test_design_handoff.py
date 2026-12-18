@@ -1,0 +1,67 @@
+"""Run with python -m unittest discover -s .github/hooks/scripts."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from validate_planning_handoff import DESIGN_MARKER, NO_WRITE_MARKER, evaluate_hook
+
+
+class DesignHandoffTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.design = self.root / "docs/design-docs/design.md"
+        self.design.parent.mkdir(parents=True)
+        self.events = [{"type": "user.message", "data": {"content": "Discuss tradeoffs."}}]
+
+    def record(self, kind="edit", success=True, path=None):
+        self.events.append({
+            "type": "tool.execution_complete",
+            "data": {
+                "success": success,
+                "fileEdits": [{"kind": kind, "path": str(path or self.design)}],
+            },
+        })
+
+    def check(self, reply):
+        log = self.root / "events.jsonl"
+        final = {"type": "assistant.message", "data": {"content": reply}}
+        log.write_text("\n".join(map(json.dumps, [*self.events, final])), encoding="utf-8")
+        payload = {"cwd": str(self.root), "transcript_path": str(log)}
+        return evaluate_hook(payload, agent="talk-feature").get("decision")
+
+    def test_discussion_and_explicit_request_without_a_write(self):
+        self.assertIsNone(self.check("Consider using a local index."))
+        self.events[0]["data"]["content"] = "write-design: Use our discussion."
+        self.assertEqual(self.check("Done."), "block")
+        self.assertIsNone(self.check("Missing the decision on storage.\n" + NO_WRITE_MARKER))
+
+    def test_existing_design_does_not_prove_delivery(self):
+        self.design.write_text("# Existing design", encoding="utf-8")
+        self.record("create")
+        self.events.append({"type": "user.message", "data": {"content": "Update design."}})
+        self.record(success=False)
+        self.record(path=self.root / "other" / "design.md")
+        self.assertEqual(self.check(DESIGN_MARKER), "block")
+        self.assertIsNone(self.check("The design is already current."))
+
+    def test_current_write_needs_content_and_handoff(self):
+        self.record("create")
+        self.assertEqual(self.check(DESIGN_MARKER), "block")
+        self.design.write_text(" \n", encoding="utf-8-sig")
+        self.assertEqual(self.check(DESIGN_MARKER), "block")
+        self.design.write_text("# Local index", encoding="utf-8")
+        self.assertEqual(self.check("Done."), "block")
+        self.assertIsNone(self.check(DESIGN_MARKER))
+
+    def test_marker_retry_keeps_the_original_edit(self):
+        self.design.write_text("# Revised design", encoding="utf-8")
+        self.record(path="docs/design-docs/design.md")
+        self.events.extend([
+            {"type": "hook.end", "data": {"hookType": "agentStop", "output": {"decision": "block"}}},
+            {"type": "user.message", "data": {"content": "Include the handoff marker."}},
+        ])
+        self.assertIsNone(self.check("Updated the design.\r\n" + DESIGN_MARKER))
