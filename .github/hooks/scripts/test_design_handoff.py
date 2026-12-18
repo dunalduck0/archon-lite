@@ -26,11 +26,13 @@ class DesignHandoffTest(unittest.TestCase):
             },
         })
 
-    def check(self, reply):
+    def check(self, reply, **hook):
         log = self.root / "events.jsonl"
         final = {"type": "assistant.message", "data": {"content": reply}}
+        if author := hook.get("agent_id") or hook.get("agentId"):
+            final["agentId"] = author
         log.write_text("\n".join(map(json.dumps, [*self.events, final])), encoding="utf-8")
-        payload = {"cwd": str(self.root), "transcript_path": str(log)}
+        payload = {"cwd": str(self.root), "transcript_path": str(log), **hook}
         return evaluate_hook(payload, agent="talk-feature").get("decision")
 
     def test_discussion_and_explicit_request_without_a_write(self):
@@ -78,3 +80,20 @@ class DesignHandoffTest(unittest.TestCase):
         self.record()
         self.events[-1]["agentId"] = "reviewer"
         self.assertEqual(self.check(DESIGN_MARKER), "block")
+
+    def test_delegated_designer_only_gets_credit_for_its_own_write(self):
+        self.design.write_text("# Revised design", encoding="utf-8")
+        self.record()  # Parent's edit cannot satisfy the delegated request.
+        self.events.append({
+            "type": "user.message", "agentId": "designer", "data": {"content": "write-design: Revise it."},
+        })
+        self.record()
+        edit = self.events[-1]
+        edit["agentId"] = "reviewer"
+        direct = {"agent_id": "designer", "last_assistant_message": DESIGN_MARKER}
+        self.assertEqual(self.check("", **direct), "block")
+        edit["agentId"] = "designer"
+        self.events.append({"type": "user.message", "agentId": "reviewer", "data": {"content": "Review."}})
+        self.assertIsNone(self.check("", **direct))
+        self.assertIsNone(self.check(DESIGN_MARKER, agentId="designer"))
+        self.assertEqual(self.check("Done.", agentId="designer"), "block")

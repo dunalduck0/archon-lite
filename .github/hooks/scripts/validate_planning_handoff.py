@@ -107,16 +107,21 @@ def _stop_decision(ev: dict[str, Any]) -> str | None:
     return out["decision"] if isinstance(out, dict) and isinstance(out.get("decision"), str) else ""
 
 
-def _load_turn_events(path_val: Any, *, parent_only: bool = False) -> list[dict[str, Any]]:
+def _load_turn_events(path_val: Any, *, author_id: str | None = None) -> list[dict[str, Any]]:
     if not isinstance(path_val, str) or not (p := Path(_clean(path_val))).is_file():
         return []
     events: list[dict[str, Any]] = []
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             if isinstance(obj := json.loads(line), dict):
-                # A delegated review has its own user.message in the same transcript.
-                if parent_only and obj.get("agentId"):
-                    continue
+                # A delegated designer and its reviewer each have their own user.message.
+                if author_id is not None:
+                    data = obj.get("data")
+                    if not isinstance(data, dict):
+                        continue
+                    event_id = obj.get("agentId") or data.get("agentId") or ""
+                    if event_id != author_id or (not event_id and data.get("parentToolCallId")):
+                        continue
                 events.append(obj)
         except json.JSONDecodeError:
             pass
@@ -135,7 +140,7 @@ def _load_turn_events(path_val: Any, *, parent_only: bool = False) -> list[dict[
     return events
 
 
-def _extract_final_message(turn: list[dict[str, Any]]) -> str:
+def _extract_final_message(turn: list[dict[str, Any]], *, scoped: bool = False) -> str:
     attempt = next(
         (turn[i:] for i in range(len(turn) - 1, -1, -1) if turn[i].get("type") == "user.message"),
         turn,
@@ -147,7 +152,7 @@ def _extract_final_message(turn: list[dict[str, Any]]) -> str:
         elif (
             ev.get("type") == "assistant.message"
             and isinstance(d := ev.get("data"), dict)
-            and not (d.get("parentToolCallId") or d.get("agentId"))
+            and (scoped or not (d.get("parentToolCallId") or d.get("agentId")))
         ):
             c = d.get("content")
             text = (
@@ -387,7 +392,6 @@ def _check_design(
         if event.get("type") == "tool.execution_complete"
         and isinstance(data := event.get("data"), dict)
         and data.get("success") is True
-        and not (data.get("agentId") or data.get("parentToolCallId"))
         for edit in data.get("fileEdits") or []
     )
     last = final_msg.rstrip().rpartition("\n")[2]
@@ -446,9 +450,11 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         ),
         None,
     )
+    author_id = None
+    if target == "talk-feature":
+        author_id = payload.get("agent_id") or payload.get("agentId") or ""
     turn = _load_turn_events(
-        payload.get("transcriptPath") or payload.get("transcript_path"),
-        parent_only=target == "talk-feature",
+        payload.get("transcriptPath") or payload.get("transcript_path"), author_id=author_id
     )
     blocks = 0
     for ev in reversed(turn):
@@ -459,7 +465,7 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
         return {}
 
-    final_msg = direct if direct is not None else _extract_final_message(turn)
+    final_msg = direct if direct is not None else _extract_final_message(turn, scoped=author_id is not None)
     raw_cwd = str(payload.get("cwd") or os.getcwd())
     root = Path(_clean(raw_cwd)).resolve()
     if target == "talk-feature":
