@@ -51,11 +51,11 @@ If blocked, awaiting a material clarification or the design already reflects the
 
 Read back the saved design. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal.
 
-Only for a new design or a material change to scope, behavior or architecture, request one independent `simplify-design` review after this self-check. This is the only delegation allowed. Skip it for discussion, clarification, unchanged designs and wording-only edits.
+Only for a new design or a material change to scope, behavior or architecture, ask `simplify-design` once after this self-check for net reductions in work, not an audit for gaps. This is the only delegation allowed. Skip it for discussion, clarification, unchanged designs and wording-only edits.
 
 1. Identify the actual author model from runtime evidence. If authorship is ambiguous (including unresolved Auto), or you cannot select a live model from a **different family** than every material author, stop review before dispatch. A different version or variant of the same family does not count.
 2. Invoke `simplify-design` in fresh context with that explicit model, the saved design path and a neutral brief of confirmed requirements, decisions, exclusions and relevant evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, not just the requested ID. If dispatch, review or verification is impossible, preserve the draft and report **review blocked** with the reason. Never substitute self-review, default routing or a same-family review. Report the model IDs you could verify.
-3. You own the edits. Resolve valid findings and apply simplifications that preserve requirements and safeguards in the same pass. Check the revised text, surface remaining blockers and take material tradeoffs to the user. Do not repeat review for fixes or a Stop retry.
+3. You own the edits. Apply only cuts that save work and preserve requirements and safeguards. Check the revised text. No cuts is a valid result; do not turn the review into additional tasks or questions. Do not repeat review for edits or a Stop retry.
 
 Briefly link the design and note the review outcome if applicable, material proposals and open questions. Only after a successful create or edit in this turn, end the reply with this exact standalone line:
 
