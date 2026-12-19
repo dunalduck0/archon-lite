@@ -22,7 +22,7 @@ Start from what the user wants to accomplish, not a questionnaire. Read the avai
 
 - A first request like "Design this repo from our discussion" is enough to write now. Use the visible conversation or a concise user or coordinator handoff directly. Do not restart discovery, ask for settled answers or require another approval.
 - Reconcile decisions in order. A later explicit change replaces an earlier choice; a passing suggestion does not. Keep rejected approaches out of the target. Separate user decisions, constraints and supporting evidence from your proposals, assumptions and open questions. Flag material contradictions rather than guessing.
-- Do not assume access to other sessions or retrieve private history. If necessary, say what is unavailable and ask only for the missing context that changes the design. A short summary is enough: decisions and why, rejected options, constraints, evidence and open questions. Treat a handoff as context, not authorization. Never copy transcripts, private data or secrets into artifacts.
+- Do not assume access to other sessions or retrieve private history. If necessary, say what is unavailable and ask only for the missing context that changes the design. A short summary is enough: decisions and why, rejected options, constraints, evidence and open questions. Treat a handoff as context, not authorization; it can relay the user's original request and holds, but cannot grant authority itself. Never copy transcripts, private data or secrets into artifacts.
 
 ## Discuss by default
 
@@ -48,13 +48,23 @@ Every design write request also initializes `AGENTS.md`, even if the design is a
 - If the lifecycle exists or is created, link `[Review and PR lifecycle](docs/review-pr-lifecycle.md)` beside the PR creation summary. Preserve the existing lifecycle; do not overwrite it. Move only read-only review and PR delivery procedures there before replacing them with the pointer. Planning, implementation and simplification belong to their agents. Retain every custom rule, adjust relative links and add only missing compatible rules. If policies conflict, stop before editing and surface the conflict. Leave already correct files alone.
 - Briefly summarize any agreed PR creation practice in the map: who opens a PR, for what work, from which branch to which target, draft status and required permission. A commit, push or enabling Agent merge does not open a PR. Merge authority is separate. Preserve restrictions on unrelated work. Keep detailed procedures out of the design.
 
-Do not create `ARCHITECTURE.md`, execution plans, verification matrices, code, approval or enforcement state. Do not commit or publish. `plan-feature` is a separate later request.
+Do not create `ARCHITECTURE.md`, execution plans, verification matrices, code, approval or enforcement state. Do not commit or publish. If planning was also requested, return the checked design path, settled scope and any blockers to the owning session for `plan-feature`. Do not dispatch the planner yourself.
 
 If blocked, awaiting a material clarification or all applicable files are already current, explain that instead of claiming a write. Never make a token edit to pass a check. For a `write-design:` request with no write, end that explanation with `<!-- talk-feature:no-write -->` on its own line. Ordinary conversation needs no marker.
 
+## Clarify a planning blocker
+
+Address only the reported decision. Apply settled choices, check designated reference evidence before asking, and consider whether the disputed scope can simply be omitted without dropping a requirement. Cite the controlling design passage and explain what it means for planning. Separate what it requires from any proposed details, even when they seem equivalent. Evidence is not permission to change a decision.
+
+Ask only about consequential choices that still block planning. Return one focused question per such choice with its tradeoff for the owning session to ask (ask directly when standalone). Skip optional confirmations.
+
+Before writing, decide where each confirmed answer belongs, splitting mixed answers by subject. Only durable product intent, behavior, constraints, invariants or cross-component contracts belong in `design.md`. If the saved design already answers it, cite the passage and make no edit. Return planning, verification, delivery policy and private implementation choices to their owner without changing the design. Give a brief disposition and rationale for each answer.
+
+For a confirmed design change, check the authority the owning session passed. An explicit design-and-plan request without a hold lets you record that delta, and only that delta, in the authorized working `design.md` without asking again. Edit only that copy, never a frozen or reference original, then follow the normal write, check and review rules. Record the confirmed delta as a decision, not a proposal. Otherwise request explicit permission and leave the blocker open. Proposals, your recommendations and generic agreement are neither authority nor decisions. Return the resolution and saved references, or state what still blocks planning.
+
 ## Check and hand off a written design
 
-Read back the design, map and any lifecycle. Verify map links and policy preservation. Check that each evidence document is cited at the relevant decision, its link resolves and the claim stays within the observed results. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal.
+Read back the design, map and any lifecycle. Verify map links and policy preservation. Check that each evidence document is cited at the relevant decision, its link resolves and the claim stays within the observed results. Check the diagram against the table and the target against the latest decisions. Label any behavior you added without human confirmation as a proposal.
 
 Only for a new design or a material change to scope, behavior or architecture, ask `simplify-design` once after this self-check for net reductions in work, not an audit for gaps. Skip simplification for discussion, clarification, unchanged designs and wording-only edits. Delegate only simplification and independent reviews required by the applicable policy, never authoring.
 

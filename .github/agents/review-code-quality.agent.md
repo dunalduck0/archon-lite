@@ -40,20 +40,20 @@ Review `code-feature` work in both rounds. Use planning artifacts as specificati
 When implementation changes also modify planning documents, read all present core planning files and linked plans together. Check affected claims in four areas:
 
 1. **Cross-Artifact Parity & Timelessness**
-   - `docs/design-docs/design.md` defines component boundaries in a **single unified Components and contracts table** (`| Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |`) with no separate detached contract-ID table.
-   - Every node in the Mermaid component diagram uses the **exact component name** from the unified table, and every directed edge matches `Callers (allowed importers)` 1-to-1 with no undocumented or cyclic prohibited edges.
-   - Every invariant (`A-XX`) and contract (`C-XX`) in `docs/design-docs/design.md` maps to an implementation milestone (`M-0X` / `T-0X`) in the active plan AND to a verification row in `docs/verification.md`.
+   - `docs/design-docs/design.md` defines component boundaries either in a **single unified Components and contracts table** (`| Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |`) with no separate detached contract-ID table, or in a **Component responsibilities table** with component interactions and `INV-N` system invariants.
+   - Every node in the Mermaid component diagram uses the **exact component name** from that table, and every directed edge matches `Callers (allowed importers)` or the documented interactions 1-to-1 with no undocumented or cyclic prohibited edges.
+   - Every invariant (`A-XX` or `INV-N`) and contract (`C-XX` or component) in `docs/design-docs/design.md` maps to an implementation milestone (`M-0X` / `T-0X`) in the active plan AND to a verification row in `docs/verification.md`.
    - Zero stale or superseded references remain across any artifact (removed/renamed components, contracts, invariants, CLI flags, env vars, or schema fields).
    - `AGENTS.md`, `docs/design-docs/design.md`, and `docs/verification.md` stay **strictly timeless**: zero `Status:` / `Enforcement status:` headers, draft-approval banners, mutable run-status markers, or milestone IDs (`M-XX`) outside code fences; execution status and milestones live solely in `docs/exec-plans/active/plan.md` (and linked `plan-<slug>.md`).
    - `AGENTS.md` remains concise (`<= 80 lines`), role-universal and consistent with the linked review and PR lifecycle.
 
 2. **Verification & Negative-Case Completeness**
-   - Every `A-XX` and `C-XX` row in `docs/verification.md` specifies a concrete **positive case**, a concrete **negative case** (representative violation or invalid input), an exact runnable **command**, and an **observable expected result** (including rule ID, location, and remediation for linter/structural diagnostics).
+   - Every invariant and contract row in `docs/verification.md` specifies a concrete **positive case**, a concrete **negative case** (representative violation or invalid input), an exact runnable **command**, and an **observable expected result** (including rule ID, location, and remediation for linter/structural diagnostics).
    - Gate commands match identically across `AGENTS.md`, `docs/verification.md`, and active plan files.
 
 3. **Executability by `code-feature`**
-   - The **executable enforcement harness** (project scaffold, architecture linter, valid/invalid structural fixtures, and CI/repository gate) is ordered **first** (`M-01`, before feature/component milestones).
-   - Every subsequent milestone's `Done when` runs the architecture linter and repository gate repeatedly rather than deferring enforcement to the end.
+   - Each milestone delivers independently verifiable behavior with only the setup and checks it needs. A separate setup or infrastructure milestone is justified only by a concrete blocker or explicit repository requirement, never by a blanket infrastructure-first order.
+   - Every milestone's `Done when` runs the repository's required gate and the existing checks covering that work rather than deferring enforcement to the end.
    - Milestone `Depends on` graphs are acyclic and reference valid IDs; `Owns` paths are concrete, non-conflicting, and sufficient to implement `Work` without forcing edits outside `Owns`; `Done when` criteria are objective and mechanically verifiable.
    - No planned or unimplemented check is framed as already enforced.
 
