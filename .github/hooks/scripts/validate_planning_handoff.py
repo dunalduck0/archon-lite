@@ -51,17 +51,19 @@ _MILESTONE_ID_RE = re.compile(r"(?<![A-Za-z0-9_-])[MT]-\d{2}(?![A-Za-z0-9_-])")
 _HANDOFF_JSON_RE = re.compile(
     r"(?:^|\r?\n)```planning-handoff-json[ \t]*\r?\n(.*?)\r?\n```[ \t]*(?=\r?\n|\Z)", re.DOTALL
 )
-_ID_FIELDS = (
-    ("contracts", re.compile(r"^C-\d{2}$"), "C-XX"),
-    ("invariants", re.compile(r"^A-\d{2}$"), "A-XX"),
-    ("milestones", re.compile(r"^[MT]-\d{2}$"), "M-XX or T-XX"),
-)
+_CONTRACT_RE = re.compile(r"^C-\d{2}$")
+_LEGACY_INVARIANT_RE = re.compile(r"^A-\d{2}$")
+_INVARIANT_RE = re.compile(r"^INV-\d+$")
+_TABLE_RULE_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_LEGACY_HEADERS = ("contract id", "component", "owning file", "callers")
 _SCHEMA_HINT = (
     "Expected trailing fenced block:\n```planning-handoff-json\n"
     '{"agent": "plan-feature", "status": "designed_not_enforced", '
     '"artifacts": {"agents": "<abs>", "design": "<abs>", '
     '"plan": "<abs>", "verification": "<abs>", "feature_plans": []}, '
-    '"contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01", "T-01"]}\n```'
+    '"contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01", "T-01"]}\n```\n'
+    "For a design without C-XX/A-XX IDs, list exact names from its Component table in "
+    '"contracts" and its INV-N IDs in "invariants".'
 )
 
 
@@ -202,6 +204,61 @@ def _strip_code_fences(text: str) -> str:
     return "".join(out)
 
 
+def _plain(cell: str) -> str:
+    cell = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cell)
+    return " ".join(re.sub(r"[*_`]", "", cell).split())
+
+
+def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
+    def cells(line: str) -> list[str]:
+        s = line.strip()
+        return [c.strip() for c in s[s.startswith("|"): len(s) - s.endswith("|")].split("|")]
+
+    lines, tables = _strip_code_fences(text).splitlines(), []
+    for i, line in enumerate(lines[:-1]):
+        if "|" in line and _TABLE_RULE_RE.match(lines[i + 1]):
+            rows = []
+            for row in lines[i + 2:]:
+                if "|" not in row:
+                    break
+                rows.append(cells(row))
+            tables.append(([_plain(c).lower() for c in cells(line)], rows))
+    return tables
+
+
+def _design_refs(text: str) -> tuple[str | None, set[str], set[str]]:
+    """Return the design format with its contract references and invariant IDs."""
+    prose, tables = _strip_code_fences(text), _tables(text)
+    for header, rows in tables:
+        if all(any(h in c for c in header) for h in _LEGACY_HEADERS):
+            col = next(i for i, c in enumerate(header) if "contract id" in c)
+            contracts = {
+                m for r in rows if col < len(r) for m in re.findall(r"\bC-\d{2}\b", r[col])
+            }
+            return "legacy", contracts, set(re.findall(r"(?<![\w-])A-\d{2}(?![\w-])", prose))
+    for header, rows in tables:
+        if header and header[0] == "component":
+            names = {_plain(r[0]).casefold() for r in rows if r and _plain(r[0])}
+            return "behavioral", names, set(re.findall(r"(?<![\w-])INV-\d+(?![\w-])", prose))
+    return None, set(), set()
+
+
+def _design_issue(text: str) -> str | None:
+    fmt, contracts, invariants = _design_refs(text)
+    if fmt is None:
+        return (
+            "docs/design-docs/design.md is missing component contracts: add the unified "
+            "Components and contracts table (Contract ID, Component, Owning file, Callers) or a "
+            "Component responsibilities table with INV-N system invariants."
+        )
+    if fmt == "behavioral" and not (contracts and invariants):
+        return (
+            "docs/design-docs/design.md needs at least one Component table row and one "
+            "INV-N system invariant."
+        )
+    return None
+
+
 def validate_planning_artifacts(root: Path) -> list[str]:
     issues, contents = [], {}
     for rel in ARTIFACT_KEY_MAP.values():
@@ -230,11 +287,6 @@ def validate_planning_artifacts(root: Path) -> list[str]:
             "docs/design-docs/design.md is missing a Mermaid diagram block (```mermaid).",
         ),
         (
-            "docs/design-docs/design.md",
-            lambda t: has_tbl(t, ("contract id", "component", "owning file", "callers")),
-            "docs/design-docs/design.md is missing the unified Components and contracts table.",
-        ),
-        (
             "docs/exec-plans/active/plan.md",
             lambda t: bool(re.search(r"^#{1,3}\s+Milestones\b", t, re.I | re.M)),
             "docs/exec-plans/active/plan.md is missing a '## Milestones' section.",
@@ -253,6 +305,8 @@ def validate_planning_artifacts(root: Path) -> list[str]:
         ),
     )
     issues.extend(msg for rel, pred, msg in checks if rel in contents and not pred(contents[rel]))
+    if (design := contents.get(ARTIFACT_KEY_MAP["design"])) and (issue := _design_issue(design)):
+        issues.append(issue)
     for rel in TIMELESS_SPECS:
         if rel not in contents:
             continue
@@ -355,14 +409,38 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[s
                             f"('{fp}') does not exist."
                         )
 
-    for field, pat, label in _ID_FIELDS:
+    try:
+        design = (root / ARTIFACT_KEY_MAP["design"]).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        design = ""
+    fmt, contracts, invariants = _design_refs(design)
+    behavioral = fmt == "behavioral"
+    fields = (
+        ("contracts", None if behavioral else _CONTRACT_RE,
+         "component name" if behavioral else "C-XX", contracts if fmt else None),
+        ("invariants", _INVARIANT_RE if behavioral else _LEGACY_INVARIANT_RE,
+         "INV-N" if behavioral else "A-XX", invariants if fmt else None),
+        ("milestones", re.compile(r"^[MT]-\d{2}$"), "M-XX or T-XX", None),
+    )
+    for field, pat, label, known in fields:
         if not isinstance(val := parsed.get(field), list) or not val:
             issues.append(
                 f"`planning-handoff-json.{field}` must be a non-empty list of {label} strings."
             )
-        elif bad := [repr(x) for x in val if not isinstance(x, str) or not pat.match(x)]:
+        elif bad := [
+            repr(x) for x in val
+            if not isinstance(x, str) or not x.strip() or (pat and not pat.match(x))
+        ]:
             issues.append(
                 f"`planning-handoff-json.{field}` has invalid {label} entries: {', '.join(bad)}."
+            )
+        elif known is not None and (
+            missing := [repr(x) for x in val
+                        if (_plain(x).casefold() if pat is None else x) not in known]
+        ):
+            issues.append(
+                f"`planning-handoff-json.{field}` entries not found in "
+                f"docs/design-docs/design.md: {', '.join(missing)}."
             )
     return issues
 

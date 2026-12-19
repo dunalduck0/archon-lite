@@ -72,7 +72,7 @@ class PlanningHandoffTest(unittest.TestCase):
         artifacts = {key: str(self.root / name) for key, name in ARTIFACT_KEY_MAP.items()}
         contents = {
             "agents": "# Map",
-            "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|",
+            "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries.",
             "plan": "## Milestones\nT-01\n## Progress log",
             "verification": "| Rule | Positive case | Negative case | Command | Expected result |\n|---|---|---|---|---|",
         }
@@ -98,3 +98,52 @@ class PlanningHandoffTest(unittest.TestCase):
         self.assertEqual(self.check(wrong_author)["decision"], "block")
         Path(artifacts["agents"]).write_text("Start with T-01.", encoding="utf-8")
         self.assertEqual(self.check(handoff("T-01"))["decision"], "block")
+
+    def test_written_plan_references_must_exist_in_either_design_format(self):
+        artifacts = {key: str(self.root / name) for key, name in ARTIFACT_KEY_MAP.items()}
+        legacy = (
+            "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n"
+            "|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries."
+        )
+        behavioral = (
+            "## 2. Architecture\n```mermaid\nflowchart LR\n  Web --> Tools[\"Agent tools\"]\n```\n"
+            "| Component | What it owns |\n|---|---|\n| Web | Requests. |\n| **Agent tools** | Tools. |\n\n"
+            "## 4. System invariants\n| ID | What must always hold |\n|---|---|\n"
+            "| INV-1 · Shared | Members read sessions. |\n| INV-8 · Redaction | Redact. |"
+        )
+        contents = {
+            "agents": "# Map",
+            "plan": "## Milestones\nM-01\n## Progress log",
+            "verification": "| Rule | Positive case | Negative case | Command | Expected result |\n|---|---|---|---|---|",
+        }
+        for key, path in artifacts.items():
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text(contents.get(key, legacy), encoding="utf-8")
+        self.events.append({"type": "tool.execution_start", "data": {"toolName": "edit"}})
+
+        def handoff(contracts, invariants):
+            return "```planning-handoff-json\n" + json.dumps({
+                "agent": "plan-feature", "status": "designed_not_enforced",
+                "artifacts": {**artifacts, "feature_plans": []},
+                "contracts": contracts, "invariants": invariants, "milestones": ["M-01"],
+            }) + "\n```"
+
+        self.assertEqual(self.check(handoff(["C-01"], ["A-01"])), {})
+        for refs in ((["C-02"], ["A-01"]), (["C-01"], ["A-02"]), (["app"], ["A-01"])):
+            self.assertEqual(self.check(handoff(*refs))["decision"], "block")
+
+        Path(artifacts["design"]).write_text(behavioral, encoding="utf-8")
+        self.assertEqual(self.check(handoff(["Web", "agent tools"], ["INV-1", "INV-8"])), {})
+        for refs in (
+            (["C-01"], ["INV-1"]), (["Web"], ["A-01"]), (["Sessions"], ["INV-1"]),
+            (["Web"], ["INV-9"]), ([], ["INV-1"]), (["Web"], []), ([""], ["INV-1"]),
+        ):
+            self.assertEqual(self.check(handoff(*refs))["decision"], "block")
+
+        for design in (
+            behavioral.replace("INV-", "RULE-"),
+            behavioral.replace("| Component |", "| Module |"),
+            behavioral.replace("```mermaid", "```text"),
+        ):
+            Path(artifacts["design"]).write_text(design, encoding="utf-8")
+            self.assertEqual(self.check(handoff(["Web"], ["INV-1"]))["decision"], "block")
