@@ -488,14 +488,61 @@ export function createSessionRepo(): SessionRepo {
     expectViolation(lintRepository(createFixture({ [file]: source })), 'A-01', file, /private.*ports/i);
   });
 
+  it.each(['Client', 'Pool', 'PoolClient'])('allows unrelated %s types in storage interfaces', name => {
+    const violations = lintRepository(createFixture({
+      'src/storage/index.ts': `interface ${name} { id: string }
+export interface Store { customer: ${name} }`,
+    }));
+    expect(violations).toEqual([]);
+  });
+
+  it('distinguishes a local namespace member from a pg import alias', () => {
+    const violations = lintRepository(createFixture({
+      'src/storage/domain.ts': `export interface Customer { id: string }`,
+      'src/storage/index.ts': `import type { Client as Customer } from 'pg';
+import type * as domain from './domain.js';
+export interface Store { customer: domain.Customer }`,
+    }));
+    expect(violations).toEqual([]);
+  });
+
+  it('retains the existing bare Client ban for re-exported type aliases', () => {
+    const barrel = 'src/storage/index.ts';
+    const violations = lintRepository(createFixture({
+      'src/storage/types.ts': `interface Client { id: string }\nexport type Handle = Client;`,
+      [barrel]: `export type { Handle } from './types.js';`,
+    }));
+    expectViolation(violations, 'A-05', barrel, /private/i);
+  });
+
   it.each([
     `export interface Store { open(): Promise<import('pg').Pool> }`,
     `import type { PoolClient as Db } from 'pg';\nexport interface Store { run(fn: (db: Db) => void): void }`,
     `type Handle = import('pg').Client;\ninterface Store { readonly db: Handle }\nexport type { Store };`,
     `import type { Client as Db } from 'pg';\nexport interface Store extends Db {}`,
+    `import { Pool } from 'pg';\ndeclare const pool: Pool;\nexport interface Store { db: typeof pool }`,
+    `import type * as driver from 'pg';\nexport interface Store { db: driver.PoolClient }`,
   ])('rejects pg handles in public storage interfaces (case %#)', source => {
     const barrel = 'src/storage/index.ts';
     expectViolation(lintRepository(createFixture({ [barrel]: source })), 'A-05', barrel, /private/i);
+  });
+
+  it('rejects a pg handle reached through a local namespace type', () => {
+    const barrel = 'src/storage/index.ts';
+    const violations = lintRepository(createFixture({
+      'src/storage/lease.ts': `export type Handle = import('pg').Client;`,
+      [barrel]: `import type * as lease from './lease.js';\nexport interface Store { db: lease.Handle }`,
+    }));
+    expectViolation(violations, 'A-05', barrel, /private/i);
+  });
+
+  it('rejects a local default interface re-export exposing a pg client', () => {
+    const barrel = 'src/storage/index.ts';
+    const violations = lintRepository(createFixture({
+      'src/storage/lease.ts': `import type { Client } from 'pg';\nexport default interface Lease { db: Client }`,
+      [barrel]: `export type { default as Store } from './lease.js';`,
+    }));
+    expectViolation(violations, 'A-05', barrel, /private/i);
   });
 
   it('rejects a local interface re-export exposing a pg client through a callback', () => {
