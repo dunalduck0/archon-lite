@@ -12,7 +12,8 @@ Agents never run anything on WSL. The `CI` job above runs on every push and PR. 
 
 | Command | Run in the session when these paths change | Where it runs | Gate evidence |
 |---|---|---|---|
-| `npm run lint:arch`, `npm run lint`, `npm run typecheck`, `npm run test:arch`, `npm run test:unit` (Arch, Unit and D(name)) | `src/**`, `scripts/**`, `tests/**`, `package.json`, `package-lock.json`, `tsconfig.json`, `eslint.config.mjs`, `vitest.config.ts` | The session's own shell in its Windows worktree, before each push. The `CI` job runs them in `npm run gate`. | Only from the `CI` job |
+| `npm run lint:arch`, `npm run lint`, `npm run typecheck`, `npm run test:arch` (Arch and the typecheck part of Unit) | `src/**`, `scripts/**`, `tests/**`, `package.json`, `package-lock.json`, `tsconfig.json`, `eslint.config.mjs`, `vitest.config.ts` | The session's own shell in its Windows worktree, before each push. The `CI` job runs them in `npm run gate`. | Only from the `CI` job |
+| `npm run test:unit` and D(name) (the test part of Unit) | Never in the session until a Windows-compatible subset has been verified | Only the `CI` job, in `npm run gate` | Only from the `CI` job |
 | `python -m unittest discover -s .github/hooks/scripts` | `.github/hooks/**` | The session's own shell in its Windows worktree, before each push. The `CI` job does not run it. | Required session result for `.github/hooks/**`, reported with its SHA; not part of the gate |
 | DB, I(name), Browser | Never in the session; the integration project refuses non-Linux | Only the `CI` job, in `npm run gate` | Only from the `CI` job |
 | `npm run gate`, `npm run gate:offline`, `npm run gate:integration` | Never in the session; they refuse non-Linux | The `CI` job; the Ubuntu server only when the user asks | Only from the `CI` job |
