@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import {
-  GenerationStaleError, parseGithubRepoId, parseGithubUserId, parseSessionId, SandboxPolicyError,
+  GenerationStaleError, parseGithubRepoId, parseGithubUserId, parseSessionId, RedactedEditConflictError,
+  SandboxPolicyError,
 } from '../../../src/shared/index.js';
 import { WorkspaceBroker, type WorkspaceFence, type WorkspaceRequest } from '../../../src/sandbox/broker.js';
 
@@ -186,12 +187,25 @@ it('bounds regular-file access and denies link, metadata, dependency and credent
       .rejects.toThrow(SandboxPolicyError);
     expect(readFileSync(path(name), 'utf8')).toBe('{}');
   }
-  expect((await turns.read(a, 'secret')).text).toBe('[REDACTED]');
+  expect(await turns.read(a, 'secret')).toEqual({ text: '[REDACTED]', hash: null });
   for (const replacementText of [secret, 'x'.repeat(65536)]) {
     await expect(turns.patch(a, { ...edit, replacementText })).rejects.toThrow();
   }
   expect(readFileSync(join(root, 'outside'), 'utf8')).toBe(original);
   expect(readFileSync(path(edit.path), 'utf8')).toBe(original);
+});
+
+it('rejects sensitive originals identically for matching and stale hashes without modifying them', async () => {
+  const { turns, a, tree } = fixture();
+  await turns.create(a);
+  for (const expectedContentHash of [hash(secret), hash(original)]) {
+    const patch = turns.patch(a, { ...edit, path: 'secret', startLine: 1, endLine: 1, expectedContentHash });
+    await expect(patch).rejects.toBeInstanceOf(RedactedEditConflictError);
+    await expect(patch).rejects.toMatchObject({
+      code: 'REDACTED_EDIT_CONFLICT', message: 'Cannot safely apply a sensitive edit.',
+    });
+    expect(readFileSync(join(tree(a), 'secret'), 'utf8')).toBe(secret);
+  }
 });
 
 it('holds one tree through inspection and rechecks queued authority without blocking a sibling', async () => {
