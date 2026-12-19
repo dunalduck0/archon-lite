@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { SandboxPolicyError, type GithubRepoId } from '../shared/index.js';
 import type { TreeInspection, WorkspaceRequest } from './broker.js';
+import { dependencyInput } from './files.js';
 
 export interface LinkedTree {
   readonly repoId: GithubRepoId;
@@ -92,6 +93,11 @@ export async function inspectLinkedTree(tree: LinkedTree): Promise<TreeInspectio
   if (await git(path, 'rev-parse', '--verify', 'HEAD^{commit}') !== `${head}\n`) {
     throw new SandboxPolicyError('Tree head moved.');
   }
-  const status = await git(path, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=all');
+  // With renames disabled each NUL-delimited record is exactly "XY path".
+  const status = await git(path, 'status', '--porcelain=v1', '-z', '--no-renames',
+    '--untracked-files=all', '--ignore-submodules=all');
+  if (status.split('\0').some(record => dependencyInput.test(basename(record.slice(3))))) {
+    throw new SandboxPolicyError('Unexpected dependency input change.');
+  }
   return { head, branch, dirty: status.length !== 0 };
 }

@@ -7,7 +7,7 @@ import {
 
 const limit = 64 * 1024;
 const directory = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-const dependencyInput = /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc)$/i;
+export const dependencyInput = /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc)$/i;
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 function components(path: string): string[] {

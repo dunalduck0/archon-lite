@@ -2172,7 +2172,11 @@ function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchV
   for (const call of calls) {
     const [program, args] = call.arguments;
     if (!program) continue;
-    const callee = resolve(call.expression);
+    let callee = resolve(call.expression);
+    if (ts.isCallExpression(callee) && callee.arguments[0]
+        && /(?:^|\.)promisify$/.test(callee.expression.getText(source))) {
+      callee = resolve(callee.arguments[0]);
+    }
     const name = ts.isPropertyAccessExpression(callee) ? callee.name.text
       : ts.isElementAccessExpression(callee) ? token(callee.argumentExpression)
       : ts.isIdentifier(callee) ? callee.text : '';
