@@ -49,7 +49,7 @@ function bindCanary(sessionId: string, signal: AbortSignal, observations: Observ
     return token; // No filesystem access, even with a valid canary.
   }
 
-  async function observe(session: CopilotSession): Promise<Reason | undefined> {
+  async function observe(session: CopilotSession, timeoutMs: number): Promise<Reason | undefined> {
     await session.rpc.tools.initializeAndValidate();
     const { tools } = await session.rpc.tools.getCurrentMetadata();
     if (tools?.length !== 1 || tools[0]?.name !== 'read_file' ||
@@ -73,7 +73,8 @@ function bindCanary(sessionId: string, signal: AbortSignal, observations: Observ
       }
     });
     try {
-      const reply = await session.sendAndWait({ prompt: path, clientTurnId });
+      // The probe deadline starts first; don't let the SDK's 60s default preempt it.
+      const reply = await session.sendAndWait({ prompt: path, clientTurnId }, timeoutMs);
       if (observations.invalid) return 'invalid-callback';
       if (!idle || !requestId || reply?.data.content !== token ||
           (await session.rpc.tools.listPendingRequests()).items.length !== 0) {
@@ -90,7 +91,7 @@ function bindCanary(sessionId: string, signal: AbortSignal, observations: Observ
 
 /** SDK 1.0.34 declares CLI 1.0.112. Never infer compatibility from protocol alone. */
 export async function runSdkProbe(options: ProbeOptions) {
-  const { cliPath, githubToken, githubUserId, model } = options;
+  const { cliPath, githubToken, githubUserId, model, timeoutMs = 120_000 } = options;
   if (!/^[1-9]\d*$/.test(githubUserId) || !githubToken.trim() ||
       !isAbsolute(cliPath) || !statSync(cliPath, { throwIfNoEntry: false })?.isFile()) {
     throw new Error('Invalid SDK probe inputs');
@@ -104,7 +105,7 @@ export async function runSdkProbe(options: ProbeOptions) {
     throw new Error('Unexpected SDK/CLI version pair');
   }
   const { version: sdk, copilotCliVersion: requiredCli } = manifest;
-  const deadline = AbortSignal.timeout(options.timeoutMs ?? 120_000);
+  const deadline = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const root = mkdtempSync(join(tmpdir(), 'archon-sdk-'));
   const home = join(root, String(actor));
@@ -143,7 +144,7 @@ export async function runSdkProbe(options: ProbeOptions) {
           handler: first.handler,
         })],
       });
-      const failure = await first.observe(session);
+      const failure = await first.observe(session, timeoutMs);
       if (failure) return blocked(failure);
       idleTurns++;
       signal.throwIfAborted();
@@ -164,7 +165,7 @@ export async function runSdkProbe(options: ProbeOptions) {
         return blocked('replacement-rejected');
       }
       if (observations.invalid) return blocked('invalid-callback');
-      const rebound = await second.observe(session);
+      const rebound = await second.observe(session, timeoutMs);
       if (rebound) return blocked(rebound);
       idleTurns++;
       // sendAndWait drains synchronous subscribers through completionEventId,

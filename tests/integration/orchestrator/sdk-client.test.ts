@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CopilotSession } from '@github/copilot-sdk';
 import { afterEach, expect, it, vi } from 'vitest';
 import { runSdkProbe } from '../../../src/orchestrator/sdk-client.js';
 
@@ -86,6 +87,21 @@ it.each([
   if (reason === 'invalid-callback') expect(events).toContain('refused');
   if (scenario === 'late' || scenario === 'stale-result') {
     expect(result).toMatchObject({ idleTurns: 1, callsWithoutTurnId: 2 });
+  }
+});
+
+it.each([
+  [undefined, 120_000],
+  [90_000, 90_000],
+] as const)('gives both sends the full probe budget (timeoutMs: %s)', async (timeoutMs, budget) => {
+  const peer = fixture('clean');
+  const send = vi.spyOn(CopilotSession.prototype, 'sendAndWait');
+  try {
+    const result = await runSdkProbe({ ...peer.options, timeoutMs });
+    expect(result).toMatchObject({ coding: 'blocked', reason: 'unproven-drain', idleTurns: 2 });
+    expect(send.mock.calls.map(call => call[1])).toEqual([budget, budget]);
+  } finally {
+    send.mockRestore();
   }
 });
 
