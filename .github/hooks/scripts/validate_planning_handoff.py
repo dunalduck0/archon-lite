@@ -239,8 +239,8 @@ def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
 def _declared(prose: str, id_pattern: str) -> set[str]:
     """IDs that open a line, list item, heading or table row, not passing mentions."""
     return set(re.findall(
-        rf"^[ \t]*(?:[-*+][ \t]+|\d+\.[ \t]+|#{{1,6}}[ \t]+|\|[ \t]*)?[*_`]*({id_pattern})(?![\w-])",
-        prose, re.M,
+        rf"^[ \t]*(?:[-*+][ \t]+|\d+\.[ \t]+|#{{1,6}}[ \t]+(?:[Ii]nvariant[ \t]+)?|\|[ \t]*)?[*_`]*({id_pattern})(?![\w-])",
+        "\n".join(_plain(line) for line in prose.splitlines()), re.M,
     ))
 
 
