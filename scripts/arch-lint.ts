@@ -2064,38 +2064,44 @@ function checkStorageBarrelExports(
 
 function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchViolation[]): void {
   const launchers = new Set(['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync']);
-  const values = new Map<string, ts.Expression>();
   const calls: ts.CallExpression[] = [];
   function collect(node: ts.Node): void {
-    if (ts.isImportSpecifier(node) && node.propertyName && launchers.has(node.propertyName.text)) {
-      launchers.add(node.name.text);
-    }
-    if (ts.isVariableDeclaration(node) && node.initializer) {
-      if (ts.isIdentifier(node.name)) values.set(node.name.text, node.initializer);
-      if (ts.isObjectBindingPattern(node.name)) {
-        for (const binding of node.name.elements) {
-          if (binding.propertyName && launchers.has(binding.propertyName.getText(source))) {
-            launchers.add(binding.name.getText(source));
-          }
-        }
-      }
-    }
     if (ts.isCallExpression(node)) calls.push(node);
     ts.forEachChild(node, collect);
   }
   collect(source);
+  if (!calls.length) return;
 
-  // Follow simple local aliases and split argv, not arbitrary runtime expressions.
+  // Bind only this file. Let TypeScript handle lexical scopes and shadowing;
+  // do not load imports, libraries or repository compiler settings.
+  const options = { noLib: true, noResolve: true, allowJs: true, types: [] };
+  const checker = ts.createProgram([source.fileName], options, {
+    ...ts.createCompilerHost(options), getSourceFile: () => source,
+  }).getTypeChecker();
+
   function resolve(expr: ts.Expression): ts.Expression {
-    const seen = new Set<string>();
+    const seen = new Set<ts.Expression>();
     let value = unwrapExpression(expr);
-    while (ts.isIdentifier(value) && !seen.has(value.text)) {
-      const next = values.get(value.text);
-      if (!next) break;
-      seen.add(value.text);
-      value = unwrapExpression(next);
+    while (ts.isIdentifier(value) && !seen.has(value)) {
+      seen.add(value);
+      const symbol = ts.isShorthandPropertyAssignment(value.parent)
+        ? checker.getShorthandAssignmentValueSymbol(value.parent) : checker.getSymbolAtLocation(value);
+      const decl = symbol?.declarations?.[0];
+      if (!decl) break;
+      if ((ts.isImportSpecifier(decl) || ts.isBindingElement(decl)) && decl.propertyName
+          && ts.isIdentifier(decl.propertyName)) return decl.propertyName;
+      if (!ts.isVariableDeclaration(decl) || !decl.initializer) break;
+      value = unwrapExpression(decl.initializer);
     }
     return value;
+  }
+  function launchOption(arg: ts.Expression): string {
+    const value = resolve(arg);
+    if (!ts.isObjectLiteralExpression(value)) return value.getText(source);
+    const cwd = findObjectProperty(value, 'cwd');
+    const target = cwd && (ts.isPropertyAssignment(cwd) ? cwd.initializer
+      : ts.isShorthandPropertyAssignment(cwd) ? cwd.name : undefined);
+    return `${value.getText(source)} ${target ? resolve(target).getText(source) : ''}`;
   }
   function token(expr: ts.Expression): string {
     const value = resolve(expr);
@@ -2118,7 +2124,7 @@ function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchV
     const command = token(program).trim();
     const argv = args && resolve(args);
     const words = argv && ts.isArrayLiteralExpression(argv) ? argv.elements.map(token) : [];
-    const git = /(?:^|[\s;&|])(?:[\w./-]+\/)?git(?:\s|$)/;
+    const git = /(?:^|[\s;&|'"`()])(?:[\w./-]+\/)?git(?:[\s;&|'"`()]|$)/;
     if (!git.test(command) && !(/(?:^|\/)(?:env|sh|bash)$/.test(command) && words.some(w => git.test(w)))) continue;
     const line = getLineNumber(source, call);
     if (!file.startsWith('src/sandbox/')) {
@@ -2127,7 +2133,7 @@ function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchV
         remediation: 'Request the operation from sandbox-broker; launch Git only in src/sandbox/.',
       });
     } else if (/\/workspace\b|workspaceVolume|workspacePath|containerWorkspace/i.test(
-      [call.getText(source), ...call.arguments.map(arg => resolve(arg).getText(source)), ...words].join(' '),
+      [call.getText(source), ...call.arguments.map(launchOption), ...words].join(' '),
     )) {
       violations.push({
         ruleId: 'A-06', file, line, message: 'Host Git targets a container-writable workspace.',

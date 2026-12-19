@@ -82,8 +82,7 @@ export class WorkspaceBroker {
       return this.sessions.run(sessionId, () => this.repos.run(githubRepoId, () =>
         this.fence(request, 'create', async () => {
           if (this.trees.has(sessionId)) throw new SandboxPolicyError('Session already has a tree.');
-          const tree = await createLinkedTree(this.root, request);
-          const observation = await inspectLinkedTree(tree);
+          const { tree, observation } = await createLinkedTree(this.root, request);
           this.trees.set(sessionId, tree);
           return observation;
         }),

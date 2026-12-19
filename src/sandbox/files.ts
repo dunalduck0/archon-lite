@@ -1,14 +1,56 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, rename, unlink, type FileHandle } from 'node:fs/promises';
+import { lstat, open, opendir, rename, unlink, type FileHandle } from 'node:fs/promises';
 import {
   redactSensitive, RedactedEditConflictError, SandboxPolicyError, type PatchEditRequest,
 } from '../shared/index.js';
 
 const limit = 64 * 1024;
 const directory = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-export const dependencyInput = /^(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc)$/i;
+export const dependencyNames = [
+  'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', '.npmrc',
+];
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+
+// Inventory actual inputs, including ignored and nested paths. Never traverse
+// symlinks or accept a manifest whose bytes can be changed via another name.
+export async function dependencySnapshot(root: string): Promise<Map<string, string>> {
+  const inputs = new Map<string, string>();
+  const buffer = Buffer.alloc(limit);
+  const pending = [root];
+  while (pending.length) {
+    const folder = pending.pop()!;
+    const parent = await open(folder, directory);
+    try {
+      const base = `/proc/self/fd/${parent.fd}`;
+      for await (const entry of await opendir(base)) {
+        const path = `${base}/${entry.name}`;
+        if (entry.name.includes('\uFFFD')) throw new SandboxPolicyError('Invalid dependency path.');
+        if (dependencyNames.includes(entry.name.toLowerCase())) {
+          const info = await lstat(path);
+          if (!info.isFile() || info.nlink !== 1) throw new SandboxPolicyError('Linked or unsafe dependency input.');
+          const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          try {
+            const hash = createHash('sha256');
+            for (;;) {
+              const { bytesRead } = await file.read(buffer);
+              if (!bytesRead) break;
+              hash.update(buffer.subarray(0, bytesRead));
+            }
+            inputs.set(`${folder}/${entry.name}`, hash.digest('hex'));
+          } finally {
+            await file.close();
+          }
+        } else if (entry.isDirectory()) {
+          pending.push(`${folder}/${entry.name}`);
+        }
+      }
+    } finally {
+      await parent.close();
+    }
+  }
+  return inputs;
+}
 
 function components(path: string): string[] {
   if (typeof path !== 'string' || path.length > 4096 || /[\\:]|\p{Cc}/u.test(path)
@@ -83,7 +125,7 @@ export function readFile(root: string, path: string) {
 export function patchFile(root: string, edit: PatchEditRequest) {
   return confined(root, edit.path, async (parent, leaf) => {
     const { startLine, endLine, replacementText } = edit;
-    if (dependencyInput.test(leaf) || replacementText.length > limit
+    if (dependencyNames.includes(leaf.toLowerCase()) || replacementText.length > limit
         || replacementText.includes('\0') || Buffer.from(replacementText).toString() !== replacementText) {
       throw new SandboxPolicyError('Disallowed workspace edit.');
     }
@@ -91,10 +133,14 @@ export function patchFile(root: string, edit: PatchEditRequest) {
     const { text, hash, info } = await load(target);
     if (hash === null) throw new RedactedEditConflictError('Cannot safely apply a sensitive edit.');
     if (hash !== edit.expectedContentHash) throw new SandboxPolicyError('Stale file hash.');
-    const lines = text.split('\n');
-    if (endLine > lines.length) throw new SandboxPolicyError('Invalid line range.');
-    lines.splice(startLine - 1, endLine - startLine + 1, replacementText);
-    const updated = lines.join('\n');
+    // Keep delimiters as separate entries so untouched lines retain their bytes.
+    const lines = text.split(/(\r?\n)/);
+    const start = (startLine - 1) * 2;
+    const end = (endLine - 1) * 2;
+    if (end >= lines.length) throw new SandboxPolicyError('Invalid line range.');
+    const delimiter = lines[start + 1] ?? lines[start - 1] ?? '\n';
+    lines.splice(start, end - start + 1, replacementText.replace(/\r?\n/g, delimiter));
+    const updated = lines.join('');
     const bytes = Buffer.from(updated);
     if (bytes.length > limit) throw new SandboxPolicyError('Edit exceeds file limit.');
     if ([replacementText, updated].some(value => redactSensitive(value).redactionCount)) {

@@ -1,10 +1,11 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
-import { basename, join } from 'node:path';
-import { promisify } from 'node:util';
+import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { SandboxPolicyError, type GithubRepoId } from '../shared/index.js';
 import type { TreeInspection, WorkspaceRequest } from './broker.js';
-import { dependencyInput } from './files.js';
+import { dependencyNames, dependencySnapshot } from './files.js';
 
 export interface LinkedTree {
   readonly repoId: GithubRepoId;
@@ -14,26 +15,33 @@ export interface LinkedTree {
   readonly branch: string;
   readonly head: string;
   readonly inode: bigint;
+  readonly inputs: ReadonlyMap<string, string>;
 }
-
-const execute = promisify(execFile);
 
 // Only fixed local operations; no inherited config, network, prompting, hooks or helpers.
 async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execute('/usr/bin/git', [
+  const child = spawn('/usr/bin/git', [
     '--no-pager', '--no-replace-objects', '--no-optional-locks',
     '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
     '-c', 'credential.helper=', '-c', 'protocol.allow=never',
     '-c', 'submodule.recurse=false', ...args,
   ], {
-    cwd, timeout: 30_000, maxBuffer: 65536, encoding: 'utf8',
+    cwd, timeout: 30_000, stdio: ['ignore', 'pipe', 'ignore'],
     env: {
       PATH: '/usr/bin', LC_ALL: 'C', HOME: '/dev/null',
       GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1',
       GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '',
     },
   });
-  return stdout;
+  // Only rev-parse needs the full 40-hex OID. For status and diff we need
+  // presence, not paths. Drain all output and require a successful exit.
+  let prefix = '';
+  child.stdout.on('data', (chunk: Buffer) => {
+    if (prefix.length < 64) prefix += chunk.toString('ascii', 0, 64 - prefix.length);
+  });
+  const [code] = await once(child, 'close');
+  if (code !== 0) throw new SandboxPolicyError('Local Git operation failed.');
+  return prefix;
 }
 
 async function directory(path: string) {
@@ -62,7 +70,7 @@ async function checkRepo(repo: string): Promise<void> {
   await requireBytes(join(repo, 'config'), '[core]\n\tbare = true\n');
 }
 
-export async function createLinkedTree(root: string, request: WorkspaceRequest): Promise<LinkedTree> {
+export async function createLinkedTree(root: string, request: WorkspaceRequest) {
   const { githubRepoId: repoId, expectedHead: head, lease: { sessionId } } = request;
   const repo = join(root, `${repoId}.git`);
   const path = join(root, sessionId);
@@ -71,14 +79,19 @@ export async function createLinkedTree(root: string, request: WorkspaceRequest):
   if (await git(repo, 'rev-parse', '--verify', 'HEAD^{commit}') !== `${head}\n`) {
     throw new SandboxPolicyError('Repository head moved.');
   }
-  // Never adopt or clear a pre-existing directory, even an empty one.
-  await mkdir(path, { mode: 0o700 });
-  const inode = (await directory(path)).ino;
-  await git(repo, 'worktree', 'add', '-b', branch, path, head);
-  return {
-    repoId, repo, path, inode, admin: join(repo, 'worktrees', sessionId),
-    branch: `refs/heads/${branch}`, head,
-  };
+  try {
+    // Never adopt or clear a pre-existing directory, even an empty one.
+    await mkdir(path, { mode: 0o700 });
+    const inode = (await directory(path)).ino;
+    await git(repo, 'worktree', 'add', '-b', branch, path, head);
+    const tree: LinkedTree = {
+      repoId, repo, path, inode, admin: join(repo, 'worktrees', sessionId),
+      branch: `refs/heads/${branch}`, head, inputs: await dependencySnapshot(path),
+    };
+    return { tree, observation: await inspectLinkedTree(tree) };
+  } catch {
+    throw new SandboxPolicyError('Workspace creation incomplete; reconciliation required.');
+  }
 }
 
 export async function inspectLinkedTree(tree: LinkedTree): Promise<TreeInspection> {
@@ -93,11 +106,13 @@ export async function inspectLinkedTree(tree: LinkedTree): Promise<TreeInspectio
   if (await git(path, 'rev-parse', '--verify', 'HEAD^{commit}') !== `${head}\n`) {
     throw new SandboxPolicyError('Tree head moved.');
   }
-  // With renames disabled each NUL-delimited record is exactly "XY path".
-  const status = await git(path, 'status', '--porcelain=v1', '-z', '--no-renames',
-    '--untracked-files=all', '--ignore-submodules=all');
-  if (status.split('\0').some(record => dependencyInput.test(basename(record.slice(3))))) {
+  // A staged change can be masked by restoring the worktree bytes.
+  if (!isDeepStrictEqual(await dependencySnapshot(path), tree.inputs)
+      || await git(path, 'diff', '--cached', '--name-only', '--no-renames', '--no-ext-diff', '--no-textconv',
+        'HEAD', '--', ...dependencyNames.map(name => `:(icase,glob)**/${name}`))) {
     throw new SandboxPolicyError('Unexpected dependency input change.');
   }
+  const status = await git(path, 'status', '--porcelain=v1', '-z', '--no-renames',
+    '--untracked-files=all', '--ignore-submodules=all');
   return { head, branch, dirty: status.length !== 0 };
 }
