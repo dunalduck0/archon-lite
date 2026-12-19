@@ -27,7 +27,7 @@ These documents own their topics. Outside literal output templates, refer to the
 
 For anything `DESIGN`, `LIFECYCLE` or `VERIFICATION` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
 
-You own the implementation, edits and evidence. If `LIFECYCLE` is missing or empty, report `blocked` before publishing and direct the caller to `talk-feature` to create it. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
+You own the implementation, edits and evidence. If `DESIGN`, `LIFECYCLE` or `VERIFICATION` is missing or empty, make no edits and report `blocked`. Direct the caller to `talk-feature` for `DESIGN` or `LIFECYCLE` and to `plan-feature` for `VERIFICATION`. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
 
 ## Establish the assignment before editing
 

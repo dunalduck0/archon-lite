@@ -1,6 +1,6 @@
 ---
 name: talk-feature
-description: Discuss without edits. On a design request, write DESIGN, initialize AGENTS.md and create the required LIFECYCLE from the standard default when missing.
+description: Discuss without edits. On a design request, write the design document, initialize AGENTS.md and create the required review and PR lifecycle document from the standard default when missing.
 tools:
   - read
   - search
