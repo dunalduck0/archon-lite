@@ -82,9 +82,6 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
     )
     if target != TARGET_AGENT:
         return {}
-    message = _message(payload)
-    if '"status": "blocked"' in message or '"status": "needs_approved_plan"' in message:
-        return {}
     cwd = Path(str(payload.get("cwd") or ".")).resolve()
     issue = _posted_comment_review(cwd)
     return {"decision": "block", "reason": issue} if issue else {}

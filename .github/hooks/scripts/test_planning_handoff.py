@@ -63,6 +63,44 @@ class PlanningHandoffTest(unittest.TestCase):
     def test_other_agents_are_not_checked(self):
         self.assertEqual(self.check("review-code-quality", "Done."), {})
 
+    def test_write_must_be_a_successful_current_exact_path(self):
+        good = {"kind": "edit", "path": "docs/exec-plans/active/plan.md"}
+        self.assertEqual(
+            self.check("plan-feature", "Wrote plan.", [good]), {}
+        )
+        bad = [
+            {"kind": "delete", "path": "docs/exec-plans/active/plan.md"},
+            {"kind": "edit", "path": "/tmp/docs/exec-plans/active/plan.md"},
+        ]
+        self.log.write_text(
+            "\n".join(map(json.dumps, [
+                {"type": "user.message", "data": {"content": "Previous."}},
+                {"type": "tool.execution_complete",
+                 "data": {"success": True, "fileEdits": [good]}},
+                {"type": "user.message", "data": {"content": "Current."}},
+                {"type": "tool.execution_complete",
+                 "data": {"success": True, "fileEdits": bad}},
+                {"type": "assistant.message", "data": {"content": "Done."}},
+            ])),
+            encoding="utf-8",
+        )
+        result = evaluate_hook(
+            {"cwd": str(self.root), "transcript_path": str(self.log)},
+            "plan-feature",
+        )
+        self.assertEqual(result["decision"], "block")
+
+    def test_no_write_marker_must_be_explicit_and_final(self):
+        marker = "<!-- plan-feature:no-write -->"
+        self.assertEqual(
+            self.check("plan-feature", "Explaining the marker " + marker)["decision"],
+            "block",
+        )
+        self.assertEqual(
+            self.check("plan-feature", "Blocked because design is unresolved.\n" + marker),
+            {},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

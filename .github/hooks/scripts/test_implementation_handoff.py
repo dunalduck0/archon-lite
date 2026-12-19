@@ -46,9 +46,9 @@ class PostedReviewTest(unittest.TestCase):
         self.assertEqual(self.check()["decision"], "block")
 
     def test_blocked_status_does_not_require_a_review(self):
-        self.run.side_effect = AssertionError("gh must not run")
-        self.assertEqual(self.check("blocked"), {})
-        self.assertEqual(self.check("needs_approved_plan"), {})
+        self.respond({"number": 7, "state": "OPEN", "reviews": []})
+        self.assertEqual(self.check("blocked")["decision"], "block")
+        self.assertEqual(self.check("needs_approved_plan")["decision"], "block")
 
     def test_other_agents_are_not_checked(self):
         self.assertEqual(hook.evaluate_hook({}, agent="plan-feature"), {})

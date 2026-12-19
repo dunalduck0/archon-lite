@@ -68,36 +68,26 @@ def _final_message(payload: dict[str, Any], events: list[dict[str, Any]]) -> str
 
 def _wrote_expected(events: list[dict[str, Any]], artifacts: tuple[str, ...]) -> bool:
     targets = {artifact.replace("\\", "/").casefold() for artifact in artifacts}
-    for event in events:
+    attempt = events
+    for i in range(len(events) - 1, -1, -1):
+        if events[i].get("type") == "user.message":
+            attempt = events[i:]
+            break
+    for event in attempt:
         data = event.get("data")
         if not isinstance(data, dict):
             continue
         edits = data.get("fileEdits") or []
-        requests = data.get("toolRequests") or []
         if event.get("type") == "tool.execution_complete":
             for edit in edits:
                 if (
                     isinstance(edit, dict)
-                    and edit.get("success", True) is True
-                    and edit.get("kind") in {"create", "edit", "delete"}
+                    and data.get("success") is True
+                    and edit.get("kind") in {"create", "edit"}
                     and isinstance(path := edit.get("path"), str)
-                    and path.replace("\\", "/").casefold().endswith(tuple(targets))
+                    and path.replace("\\", "/").lstrip("./").casefold() in targets
                 ):
                     return True
-        if (
-            str(data.get("toolName") or data.get("name") or "").lower() in WRITE_TOOLS
-            or any(
-                isinstance(request, dict)
-                and str(request.get("name") or request.get("toolName") or "").lower()
-                in WRITE_TOOLS
-                for request in requests
-            )
-        ) and event.get("type") in {
-            "tool.execution_start",
-            "assistant.message",
-        }:
-            # Tool-start records do not prove a completed edit; fileEdits below do.
-            continue
     return False
 
 
@@ -114,7 +104,12 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
         return {}
     events = _events(payload.get("transcriptPath") or payload.get("transcript_path"))
     message = _final_message(payload, events)
-    if TARGETS[target]["no_write"] in message:
+    lines = [line.strip() for line in message.splitlines() if line.strip()]
+    if (
+        len(lines) >= 2
+        and lines[-1] == TARGETS[target]["no_write"]
+        and "```" not in "\n".join(lines[:-1])
+    ):
         return {}
     if _wrote_expected(events, TARGETS[target]["artifacts"]):
         return {}
