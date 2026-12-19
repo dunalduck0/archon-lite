@@ -19,7 +19,6 @@ GH_TIMEOUT_SECONDS = 8
 POLICY_HINT = (
     "Post the review rounds to the PR as LIFECYCLE (docs/review-pr-lifecycle.md) specifies."
 )
-_LOCAL_TRIAL_PREFIX = "local-only-trial:"
 _HANDOFF_JSON_RE = re.compile(
     r"(?:^|\r?\n)```implementation-handoff-json[ \t]*\r?\n(.*?)\r?\n```[ \t]*(?=\r?\n|\Z)",
     re.DOTALL,
@@ -83,20 +82,13 @@ def _stop_decision(ev: dict[str, Any]) -> str | None:
     return out["decision"] if isinstance(out, dict) and isinstance(out.get("decision"), str) else ""
 
 
-def _load_turn_events(path_val: Any, *, author_id: str = "") -> list[dict[str, Any]]:
+def _load_turn_events(path_val: Any) -> list[dict[str, Any]]:
     if not isinstance(path_val, str) or not (p := Path(_clean(path_val))).is_file():
         return []
     events: list[dict[str, Any]] = []
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             if isinstance(obj := json.loads(line), dict):
-                # Keep only this author's events; delegated agents have their own user.message.
-                data = obj.get("data")
-                if not isinstance(data, dict):
-                    continue
-                event_id = obj.get("agentId") or data.get("agentId") or ""
-                if event_id != author_id or (not event_id and data.get("parentToolCallId")):
-                    continue
                 events.append(obj)
         except json.JSONDecodeError:
             pass
@@ -213,7 +205,11 @@ def _current_branch(root: Path) -> str | None:
         if dot_git.is_dir():
             head = (dot_git / "HEAD").read_text(encoding="utf-8").strip()
             prefix = "ref: refs/heads/"
-            return (head[len(prefix):] or None) if head.startswith(prefix) else None
+            branch = head[len(prefix):] if head.startswith(prefix) else ""
+            # A branch that looks like an option or carries control characters is never trusted.
+            if not branch or branch.startswith("-") or any(c.isspace() or ord(c) < 32 for c in branch):
+                return None
+            return branch
     return None
 
 
@@ -225,7 +221,8 @@ def _check_posted_review(root: Path) -> str | None:
         if not (branch := _current_branch(root)):
             return f"Cannot verify posted PR reviews: no checked-out branch. {POLICY_HINT}"
         pr = json.loads(subprocess.run(
-            [gh, "pr", "view", branch, "--json", "number,state,headRefName,reviews"], cwd=root,
+            [gh, "pr", "view", "--json", "number,state,headRefName,reviews", "--", branch],
+            cwd=root,
             # gh runs git through PATH, so it gets the same repository-free PATH.
             env={**os.environ, "PATH": os.pathsep.join(_safe_path(root)),
                  "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"},
@@ -253,9 +250,7 @@ def _check_posted_review(root: Path) -> str | None:
     return None
 
 
-def validate_handoff_message(
-    final_msg: str, raw_cwd: str, root: Path, agent: str, request: str = ""
-) -> list[str]:
+def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: str) -> list[str]:
     if not final_msg.strip():
         return [
             "Silent/empty final assistant response detected; "
@@ -422,7 +417,7 @@ def validate_handoff_message(
             f"`implementation-handoff-json.blockers` must be non-empty when status is '{status}'."
         )
 
-    if status == "completed" and not request.lstrip().startswith(_LOCAL_TRIAL_PREFIX):
+    if status == "completed":
         if review_issue := _check_posted_review(root):
             issues.append(review_issue)
 
@@ -445,13 +440,12 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     if target is None:
         return {}
 
-    turn, blocks = (
-        _load_turn_events(
-            payload.get("transcriptPath") or payload.get("transcript_path"),
-            author_id=str(payload.get("agent_id") or payload.get("agentId") or ""),
-        ),
-        0,
-    )
+    try:
+        turn = _load_turn_events(payload.get("transcriptPath") or payload.get("transcript_path"))
+    except Exception:
+        # An unreadable transcript only loses the retry count; it must not skip validation.
+        turn = []
+    blocks = 0
     for ev in reversed(turn):
         if (d := _stop_decision(ev)) is not None:
             if d != "block":
@@ -479,11 +473,7 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
 
         raw_cwd = str(payload.get("cwd") or os.getcwd())
         root = Path(_clean(raw_cwd)).resolve()
-        request = str(payload.get("prompt") or "")
-        if turn and turn[0].get("type") == "user.message":
-            if isinstance(data := turn[0].get("data"), dict):
-                request = str(data.get("content") or request)
-        issues = validate_handoff_message(final_msg, raw_cwd, root, target, request)
+        issues = validate_handoff_message(final_msg, raw_cwd, root, target)
     except Exception as exc:
         issues = [f"Handoff check failed unexpectedly ({type(exc).__name__}: {exc}); retry."]
     if not issues:

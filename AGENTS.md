@@ -13,12 +13,12 @@ The owning session dispatches the authors in sequence, not through nested calls 
 
 ## Document Map
 
-- [Design](docs/design-docs/design.md): product decisions, assumptions, mechanisms, component contracts, flows and invariants.
+- [Design](docs/design-docs/design.md) (`DESIGN`): product decisions, assumptions, mechanisms, component contracts, flows and invariants.
 - [Execution plan](docs/exec-plans/active/plan.md): sequencing, approval, enforcement and progress evidence.
 - [Verification](docs/verification.md) (`VERIFICATION`): verification cases, commands, the repository gate, CI and human checks.
 - [Review and PR lifecycle](docs/review-pr-lifecycle.md) (`LIFECYCLE`): the whole review and PR sequence, from draft PR to merge.
 
-These two paths are fixed on purpose: custom agents and hooks reference them by exactly these paths. Agents must not rename, move or split these files, add alternative policy files or redirect these links. Changing a path requires an explicit owner decision and matching updates to every agent definitions block and the hooks.
+These three paths are fixed on purpose: custom agents and hooks reference them by exactly these paths. Agents must not rename, move or split these files, add alternative policy files or redirect these links. Changing a path requires an explicit owner decision and matching updates to every agent definitions block and the hooks.
 
 ## Agents
 

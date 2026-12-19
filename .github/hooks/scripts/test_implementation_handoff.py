@@ -39,9 +39,9 @@ class PostedReviewTest(unittest.TestCase):
         self.gh.side_effect = None
         self.gh.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(pr))
 
-    def check(self, prompt="Implement M-01."):
+    def check(self):
         message = f"Done.\n```implementation-handoff-json\n{json.dumps(self.handoff)}\n```"
-        payload = {"cwd": str(self.root), "last_assistant_message": message, "prompt": prompt}
+        payload = {"cwd": str(self.root), "last_assistant_message": message}
         return hook.evaluate_hook(payload, agent="code-feature")
 
     def test_completed_needs_a_posted_comment_review(self):
@@ -60,7 +60,7 @@ class PostedReviewTest(unittest.TestCase):
                               "reviews": [{"state": "COMMENTED"}] * count})
                 self.assertEqual(self.check(), {})
         args = self.gh.call_args
-        self.assertEqual(args.args[0][:4], ["gh", "pr", "view", "feature"])
+        self.assertEqual(args.args[0][-2:], ["--", "feature"])
         self.assertLess(args.kwargs["timeout"], 15)
         outside = Path(tempfile.gettempdir()).parent.resolve()
         path = hook.os.pathsep.join([str(self.root / "bin"), ".", str(outside)])
@@ -73,8 +73,10 @@ class PostedReviewTest(unittest.TestCase):
                       "reviews": [{"state": "COMMENTED"}]})
         self.assertIn("not from branch feature", self.check()["reason"])
         self.respond({"number": 7, "state": "OPEN", "reviews": [{"state": "COMMENTED"}]})
-        (self.root / ".git/HEAD").write_text("0123456789abcdef\n", encoding="utf-8")
-        self.assertIn("no checked-out branch", self.check()["reason"])
+        for head in ("0123456789abcdef", "ref: refs/heads/--jq=.", "ref: refs/heads/a\tb"):
+            with self.subTest(head=head):
+                (self.root / ".git/HEAD").write_text(head + "\n", encoding="utf-8")
+                self.assertIn("no checked-out branch", self.check()["reason"])
         (self.root / ".git/HEAD").unlink()
         (self.root / ".git").rmdir()
         worktree = self.root / "gitdir"
@@ -143,35 +145,22 @@ class PostedReviewTest(unittest.TestCase):
         self.gh.return_value = subprocess.CompletedProcess([], 0, stdout="not json")
         self.assertEqual(self.check().get("decision"), "block")
 
-    def test_skips_non_completed_status_and_explicit_local_only_trial(self):
+    def test_skips_non_completed_status(self):
         self.gh.side_effect = AssertionError("gh must not run")
         for status in ("blocked", "needs_approved_plan"):
             with self.subTest(status=status):
                 self.handoff.update(status=status, plan=None, blockers=["Needs approval."])
                 self.assertEqual(self.check(), {})
-        self.handoff.update(status="completed", blockers=[],
-                            plan=str(self.root / "docs/exec-plans/active/plan.md"))
-        self.assertEqual(self.check("local-only-trial: Run M-01."), {})
-        self.respond({"number": 7, "state": "OPEN", "reviews": []})
-        self.assertEqual(self.check("Use a PR, not a local-only-trial: run M-01.").get("decision"),
-                         "block")
 
-    def test_request_comes_from_this_agent_not_a_delegated_prompt(self):
+    def test_unreadable_transcript_still_validates(self):
         self.respond({"number": 7, "state": "OPEN", "reviews": []})
         message = f"Done.\n```implementation-handoff-json\n{json.dumps(self.handoff)}\n```"
-        log = self.root / "events.jsonl"
-
-        def run(request, nested):
-            events = [{"type": "user.message", "data": {"content": request}},
-                      {"type": "user.message", "agentId": "simplifier", "data": {"content": nested}}]
-            log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
-            payload = {"cwd": str(self.root), "transcript_path": str(log),
-                       "last_assistant_message": message}
-            return hook.evaluate_hook(payload, agent="code-feature")
-
-        self.assertEqual(run("local-only-trial: Run M-01.", "Simplify the diff."), {})
-        self.assertEqual(run("Implement M-01.", "local-only-trial: Simplify.").get("decision"),
-                         "block")
+        payload = {"cwd": str(self.root), "transcript_path": str(self.root / "events.jsonl"),
+                   "last_assistant_message": message}
+        (self.root / "events.jsonl").write_text("{}", encoding="utf-8")
+        with mock.patch.object(hook, "_load_turn_events", side_effect=PermissionError("denied")):
+            self.assertEqual(hook.evaluate_hook(payload, agent="code-feature").get("decision"),
+                             "block")
 
     def test_consecutive_block_limit_still_applies(self):
         log = self.root / "events.jsonl"

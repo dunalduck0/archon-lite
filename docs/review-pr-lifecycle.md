@@ -20,8 +20,6 @@ For formal PRs, this lifecycle takes precedence over caller defaults for review 
 
 All reviewers are **read-only**. They report findings without editing files, changing Git or PR state, spawning Docker containers or starting persistent daemons. The author handles fixes and verification. The author's independent simplification pass, when applicable, comes before Round 1 and is not a review round. A standalone document check never counts toward a PR.
 
-**Explicit local-only trial.** Only when the user explicitly requests one and the request starts with `local-only-trial:`, the author commits locally and its pair runs the rounds on pinned local SHAs. Nothing is pushed, opened or posted, and the Linux gate does not run. An implementation trial's `DONE` entry records `gate: local-only`, the local checks and both local round results instead of CI, PR and review URLs. A trial never counts toward a PR, Ready or merge.
-
 Require a verdict from each reviewer based on the most severe finding: `BLOCK` for `critical`, `REQUEST_CHANGES` for `high`, `APPROVE_WITH_NOTES` for `medium` or `low`, `APPROVE` for none. An incomplete review is not a verdict and cannot count. Resolve `critical` and `high` findings before advancing.
 
 ### Count rounds per PR head
@@ -64,7 +62,7 @@ The owning session or its authorized automation publishes on behalf of the read-
 4. **Submit and verify.** Use `POST /repos/{owner}/{repo}/pulls/{number}/reviews` with `event: COMMENT`, `commit_id` set to the pinned head, `body` and optional `comments`. Re-read the submitted review and its comments. Confirm publisher, `COMMENTED` state, `commit_id`, body and expected threads against the request, then recheck PR state and head. Record the review URL and thread IDs. If publication is missing, partial or ambiguous, reconcile before any retry; report a blocker if it cannot be verified. Do not substitute a summary comment.
 5. **Close the loop.** The author provides the disposition and evidence. The owning session replies in each original thread with the fix SHA and verification, or the reason for a permitted non-blocking deferral, then resolves it and verifies resolution. Record equivalent follow-up for body-only findings on the PR by review URL and finding ID. Post each fix SHA. Leave unaddressed blockers open, including on outdated lines. Recheck the current head and thread state before replying or resolving; a fix push still requires re-drafting first and restarts local rounds.
 
-`code-feature`'s Stop hook blocks a `completed` handoff, except for an explicitly requested local-only trial whose request starts with `local-only-trial:`, until `gh` shows an open or merged PR for the branch with at least one posted `COMMENT` review. It runs `gh` only from a `PATH` entry outside the repository and working directory, and fails closed when `gh` is missing, unauthenticated, errors or times out. This is only a floor; this document still defines the required rounds.
+`code-feature`'s Stop hook blocks a `completed` handoff until `gh` shows an open or merged PR for the branch with at least one posted `COMMENT` review. It runs `gh` only from a `PATH` entry outside the repository and working directory, and fails closed when `gh` is missing, unauthenticated, errors or times out. This is only a floor; this document still defines the required rounds.
 
 ## Ready and native review
 

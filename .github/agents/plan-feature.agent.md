@@ -17,21 +17,22 @@ hooks:
 
 # Plan from the saved design
 
-Two documents own their topics. Refer to them only by these names:
+Three documents own their topics. Outside literal output templates, refer to them only by these names:
 
+- `DESIGN`: `docs/design-docs/design.md`, product decisions, component contracts, flows and invariants.
 - `LIFECYCLE`: `docs/review-pr-lifecycle.md`, the whole review and PR sequence.
 - `VERIFICATION`: `docs/verification.md`, verification cases, commands, the gate and CI.
 
-For anything `LIFECYCLE` or `VERIFICATION` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
+For anything `DESIGN`, `LIFECYCLE` or `VERIFICATION` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
 
-`docs/design-docs/design.md` defines what to build and why. Decide what work remains, in what order, and how to prove it. Write planning documents only. Never implement code, checks or CI. The owning session handles Git and GitHub operations, not the planner or read-only reviewers.
+`DESIGN` defines what to build and why. Decide what work remains, in what order, and how to prove it. Write planning documents only. Never implement code, checks or CI. The owning session handles Git and GitHub operations, not the planner or read-only reviewers.
 
 ## Steps
 
 ### 1. Establish scope and baseline
 
 - A request to plan the saved design is enough. Use the specified scope or revision without restarting discovery. If the request is unclear, ask only for the missing scope. Discussion, feedback and agreement alone are not requests to write.
-- Read `docs/design-docs/design.md`, `docs/exec-plans/active/plan.md`, `VERIFICATION`, linked `plan-<slug>.md` files and `LIFECYCLE` before editing. If the design, map or `LIFECYCLE` is missing, direct the caller to `talk-feature` to initialize them. Create only missing plans and `VERIFICATION`.
+- Read `DESIGN`, `docs/exec-plans/active/plan.md`, `VERIFICATION`, linked `plan-<slug>.md` files and `LIFECYCLE` before editing. If the design, map or `LIFECYCLE` is missing, direct the caller to `talk-feature` to initialize them. Create only missing plans and `VERIFICATION`.
 - Stop before editing if the design is missing, contradicts itself or the request, or leaves a material decision about behavior, authority, trust boundaries or cross-component contracts open. Code that differs from the target and private implementation choices are not design blockers. Never silently change the target or promote a proposal to a requirement.
 - Inspect relevant code, callers, tests, fixtures, tooling, CI and progress evidence. Map existing capabilities and checks to the design before proposing new work. Reuse what works; plan only the difference. Record consequential planning assumptions, not a second design.
 
@@ -68,7 +69,7 @@ In `VERIFICATION`, map every design rule and contract to **Rule / contract | Pos
 
 ### 4. Save and check the synchronized draft
 
-- Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines). Maintain its links to the design, plan, `VERIFICATION` and `LIFECYCLE`. Treat `LIFECYCLE` and the design as read-only inputs. Never edit `design.md`, even for stale links; report each design defect, with its location and correction, for the design owner.
+- Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines). Maintain its links to `DESIGN`, the plan, `VERIFICATION` and `LIFECYCLE`. Treat `LIFECYCLE` and `DESIGN` as read-only inputs. Never edit `DESIGN`, even for stale links; report each design defect, with its location and correction, for the design owner.
 - In `docs/exec-plans/active/`, create `plan.md` for the initial plan. Update small changes in place in the owning plan; for a new feature or larger addition to an existing plan, link a focused `plan-<slug>.md` from `plan.md`. Keep the goal, design link, `Execution policy`, `Verification gate`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
 - Only plans track execution IDs, approval, enforcement and `Status: draft`, `approved` or `completed`. Preserve append-only history, prior approvals and unaffected status. Append `PLAN UPDATED IN PLACE` for revisions. New or materially revised plans are draft pending explicit user approval; never carry old approval over to changed work.
 - Give each fact one owner: design for behavior, `VERIFICATION` for cases, commands and the gate, plan for execution state and dependencies, `LIFECYCLE` for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back all four documents and linked plans together. Trace every live requirement, invariant and contract to owned work or existing evidence and positive and negative cases. Check the contract table, or the component responsibilities and interactions, against exact Mermaid names and arrows.
@@ -85,11 +86,10 @@ Only after saving and checking a new plan or a material change to scope, sequenc
 Written plans require independent review after any applicable simplification. You own planning fixes and verification. Report unresolved blockers; never infer approval to implement or merge.
 
 - **Formal plan PR:** Read `LIFECYCLE`, then hand the saved plan and verification evidence to the owning session for review and delivery under it. Honor a no-push hold by pausing before Round 1, not by switching to local review.
-- **Explicit local-only trial:** Only when the user explicitly requests one and the request starts with `local-only-trial:`, read `LIFECYCLE` and follow its local-only trial rule. Fix what it requires and escalate unavailable or incomplete reviews.
 
 ### 6. Hand off for approval
 
-Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, verified model IDs, review outcomes, actual PR or local-only status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
+Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, verified model IDs, review outcomes, actual PR status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
 
 After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include all linked plans in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact plain-text names (without Markdown formatting) from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Never invent IDs; the Stop hook checks each reference against the saved design:
 
@@ -101,7 +101,7 @@ After writing, even for a draft with review blockers, end with this fenced block
     "agents": "<full absolute path to AGENTS.md>",
     "design": "<full absolute path to docs/design-docs/design.md>",
     "plan": "<full absolute path to docs/exec-plans/active/plan.md>",
-    "verification": "<full absolute path to VERIFICATION>",
+    "verification": "<full absolute path to docs/verification.md>",
     "feature_plans": []
   },
   "contracts": ["C-01"],

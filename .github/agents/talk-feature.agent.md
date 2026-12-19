@@ -1,6 +1,6 @@
 ---
 name: talk-feature
-description: Discuss without edits. On a design request, write docs/design-docs/design.md, initialize AGENTS.md and create the required LIFECYCLE from the standard default when missing.
+description: Discuss without edits. On a design request, write DESIGN, initialize AGENTS.md and create the required LIFECYCLE from the standard default when missing.
 tools:
   - read
   - search
@@ -16,12 +16,13 @@ hooks:
 
 # Talk through a feature or repository design
 
-Two documents own their topics. Refer to them only by these names:
+Three documents own their topics. Outside literal output templates, refer to them only by these names:
 
+- `DESIGN`: `docs/design-docs/design.md`, product decisions, component contracts, flows and invariants.
 - `LIFECYCLE`: `docs/review-pr-lifecycle.md`, the whole review and PR sequence.
 - `VERIFICATION`: `docs/verification.md`, verification cases, commands, the gate and CI.
 
-For anything `LIFECYCLE` or `VERIFICATION` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
+For anything `DESIGN`, `LIFECYCLE` or `VERIFICATION` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
 
 Start from what the user wants to accomplish, not a questionnaire. Read the available conversation, relevant repository instructions, existing design and enough code to understand today's behavior. Distinguish what exists from what should change.
 
@@ -41,7 +42,7 @@ Discussion, feedback, agreement and requests for a chat summary do not authorize
 
 An optional `write-design:` prefix explicitly requests a document (for example, `write-design: Design this repo from our discussion`). It lets the Stop hook detect an omitted handoff even if no tools ran. Natural-language design requests still work.
 
-Create or update `docs/design-docs/design.md` in place. Preserve unaffected content, names and stable IDs. Link every design evidence document directly from the decision it supports. State what the evidence demonstrates and which assumptions remain unverified. Keep the design timeless and proportional: a small change may touch one section. For a new design, use this layout, keeping only meaningful detail:
+Create or update `DESIGN` in place. Preserve unaffected content, names and stable IDs. Link every design evidence document directly from the decision it supports. State what the evidence demonstrates and which assumptions remain unverified. Keep the design timeless and proportional: a small change may touch one section. For a new design, use this layout, keeping only meaningful detail:
 
 - **Scope and assumptions**: intent, success, non-goals, constraints and trust boundaries. Record important decisions and their rationale here so they survive the conversation. Distinguish what was agreed from proposals and unresolved questions.
 - **Target directory tree** and **Component dependency diagram**: justify each component by its cohesive responsibility, what it alone owns and what it hides from callers. Omit wrappers that merely forward calls. Use only the table's exact component names as Mermaid nodes. Draw arrows from allowed importers to their dependencies, matching the table exactly. A single component needs no arrows. Describe external actors in flows, not as nodes or importers.
@@ -50,7 +51,7 @@ Create or update `docs/design-docs/design.md` in place. Preserve unaffected cont
 
 Every design write request also initializes `AGENTS.md` and `LIFECYCLE`, even if the design is already current. Read the design, map and `LIFECYCLE` before editing. Do not touch a current design just to initialize its companions.
 
-- Keep `AGENTS.md` a concise map of links with one-line descriptions and no policy text. Preserve custom instructions. Link `[Design](docs/design-docs/design.md)`, `LIFECYCLE` and, only when present, `VERIFICATION` and `docs/exec-plans/active/plan.md`. Keep a short note beside the `LIFECYCLE` and `VERIFICATION` links that their paths are fixed and must not be renamed, moved, split or redirected.
+- Keep `AGENTS.md` a concise map of links with one-line descriptions and no policy text. Preserve custom instructions. Link `DESIGN`, `LIFECYCLE` and, only when present, `VERIFICATION` and `docs/exec-plans/active/plan.md`. Keep a short note beside the `DESIGN`, `LIFECYCLE` and `VERIFICATION` links that their paths are fixed and must not be renamed, moved, split or redirected.
 - If `LIFECYCLE` is missing or empty, first read the standard default: `LIFECYCLE` on the `main` branch of https://github.com/dunalduck0/archon-lite. If you cannot read it, write nothing and ask the caller to supply it; never invent a policy or infer permissions. Otherwise create `LIFECYCLE` from it with relative links adjusted. Never skip creating it. Apply only deviations the user has confirmed, and ask only about deviations, never whether to have one.
 - Preserve an existing non-empty `LIFECYCLE`; do not overwrite it. Move inline review and PR delivery rules from the map into it before replacing them with the link. Planning, implementation and simplification belong to their agents. Retain every custom rule, adjust relative links and add only user-confirmed rules; never import rules or permissions from the standard default into it. If policies conflict, stop before editing and surface the conflict. Leave already correct files alone.
 
@@ -64,9 +65,9 @@ Address only the reported decision. Apply settled choices, check designated refe
 
 Ask only about consequential choices that still block planning. Return one focused question per such choice with its tradeoff for the owning session to ask (ask directly when standalone). Skip optional confirmations.
 
-Before writing, decide where each confirmed answer belongs, splitting mixed answers by subject. Only durable product intent, behavior, constraints, invariants or cross-component contracts belong in `design.md`. If the saved design already answers it, cite the passage and make no edit. Return planning, verification, delivery policy and private implementation choices to their owner without changing the design. Give a brief disposition and rationale for each answer.
+Before writing, decide where each confirmed answer belongs, splitting mixed answers by subject. Only durable product intent, behavior, constraints, invariants or cross-component contracts belong in `DESIGN`. If the saved design already answers it, cite the passage and make no edit. Return planning, verification, delivery policy and private implementation choices to their owner without changing the design. Give a brief disposition and rationale for each answer.
 
-For a confirmed design change, check the authority the owning session passed. An explicit design-and-plan request without a hold lets you record that delta, and only that delta, in the authorized working `design.md` without asking again. Edit only that copy, never a frozen or reference original, then follow the normal write, check and review rules. Record the confirmed delta as a decision, not a proposal. Otherwise request explicit permission and leave the blocker open. Proposals, your recommendations and generic agreement are neither authority nor decisions. Return the resolution and saved references, or state what still blocks planning.
+For a confirmed design change, check the authority the owning session passed. An explicit design-and-plan request without a hold lets you record that delta, and only that delta, in the authorized working `DESIGN` without asking again. Edit only that copy, never a frozen or reference original, then follow the normal write, check and review rules. Record the confirmed delta as a decision, not a proposal. Otherwise request explicit permission and leave the blocker open. Proposals, your recommendations and generic agreement are neither authority nor decisions. Return the resolution and saved references, or state what still blocks planning.
 
 ## Check and hand off a written design
 
