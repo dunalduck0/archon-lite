@@ -49,7 +49,7 @@ describe('M-01 check redaction: fail-closed output redaction', () => {
 
     for (const payload of FIVE_SECRET_PAYLOADS) {
       const redacted = safeRedact(payload.raw);
-      expect(redacted.redacted).toBe(true);
+      expect(redacted.ok).toBe(true);
       expect(redacted.text).not.toContain(payload.secret);
 
       const safeHtml = safeHtmlText(payload.raw);
@@ -77,7 +77,7 @@ describe('M-01 check redaction: fail-closed output redaction', () => {
       redactor: throwingRedactor,
       ...({ allowUnredactedOnFailure: true, bypassRedaction: true } as Record<string, unknown>),
     });
-    expect(rawAttempt.withheld).toBe(true);
+    expect(rawAttempt.ok).toBe(false);
     expect(rawAttempt.text).toBe(WITHHELD_CONTENT_MARKER);
     expect(rawAttempt.text).not.toContain(secret);
 
