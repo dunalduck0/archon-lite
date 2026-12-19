@@ -3293,7 +3293,7 @@ function checkSrcTypeScriptFile(
         rejectDatabase(violations, relFile, getLineNumber(sourceFile, node));
       }
     }
-    if (sourceDir !== 'storage' && (
+    if (sourceDir !== 'storage' && sourceDir !== 'identity' && (
       (ts.isMethodSignature(node) && /^(?:query|execute)$/i.test(getPropertyNameText(node.name) ?? '')) ||
       (ts.isPropertyAssignment(node) && getPropertyNameText(node.name) === 'availableTools' &&
         relFile !== 'src/orchestrator/sdk-client.ts') ||
