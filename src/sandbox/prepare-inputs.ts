@@ -78,7 +78,8 @@ async function chargeArchive(bytes: Buffer, copies: number, budget: { expanded: 
       requireInput(/^[0-7]{6,7}[\0 ]+$/.test(stored) && parseInt(stored, 8) === checksum);
       const type = header.toString('latin1', 156, 157);
       const size = header.toString('latin1', 124, 136);
-      requireInput((type === '0' || type === '5') && /^[0-7]{11}[\0 ]$/.test(size));
+      // GNU tar writes 11 octal digits; npm pack writes 10 followed by space and NUL.
+      requireInput((type === '0' || type === '5') && /^(?:[0-7]{11}[\0 ]|[0-7]{10} \0)$/.test(size));
       remaining = Math.ceil(parseInt(size, 8) / 512);
       requireInput(type === '0' || remaining === 0);
       const path = header.toString('latin1', 0, 100).replace(/\0+$/, '');
