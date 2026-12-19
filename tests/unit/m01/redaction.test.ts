@@ -110,4 +110,29 @@ describe('M-01 check redaction: fail-closed output redaction', () => {
     expect(rendered).toContain('&lt;script&gt;');
     expect(escapeHtml(`"a" & 'b' <c>`)).toBe('&quot;a&quot; &amp; &#39;b&#39; &lt;c&gt;');
   });
+
+  it('redacts multi-cookie headers, quoted Set-Cookie values, and top-level secret keys in structured records', () => {
+    const multiCookie =
+      'Cookie: __Host-archon_oauth_state=state_secret_111; __Host-archon_session=session_secret_222';
+    const redactedMulti = safeRedact(multiCookie);
+    expect(redactedMulti.ok).toBe(true);
+    expect(redactedMulti.text).not.toContain('state_secret_111');
+    expect(redactedMulti.text).not.toContain('session_secret_222');
+
+    const quotedSetCookie = 'Set-Cookie: __Host-archon_session="quoted_session_secret_333"; HttpOnly';
+    const redactedQuoted = safeRedact(quotedSetCookie);
+    expect(redactedQuoted.ok).toBe(true);
+    expect(redactedQuoted.text).not.toContain('quoted_session_secret_333');
+
+    const record = safeRedactRecord({
+      password: 'OpaquePgPassword444',
+      client_secret: 'OpaqueClientSecret555',
+      authorization: 'Bearer OpaqueBearer666',
+      safeField: 'visible-value',
+    });
+    expect(JSON.stringify(record)).not.toContain('OpaquePgPassword444');
+    expect(JSON.stringify(record)).not.toContain('OpaqueClientSecret555');
+    expect(JSON.stringify(record)).not.toContain('OpaqueBearer666');
+    expect(record.safeField).toBe('visible-value');
+  });
 });

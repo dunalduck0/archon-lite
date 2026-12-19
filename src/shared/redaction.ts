@@ -81,8 +81,19 @@ const REDACTION_RULES: readonly PatternRule[] = [
   },
   {
     category: 'cookie_header_secret',
-    createRegex: () =>
-      /(\b(?:Set-)?Cookie\s*:\s*[^=\s;]+=)([^\s;,'"]+)/gi,
+    createRegex: () => /(\bCookie\s*:\s*)([^\r\n]+)/gi,
+    prefixGroup: 1,
+    valueGroups: [2],
+  },
+  {
+    category: 'set_cookie_header_secret',
+    createRegex: () => /(\bSet-Cookie\s*:\s*[^=\s;]+=)("[^"]*"|[^\s;,'"]+)/gi,
+    prefixGroup: 1,
+    valueGroups: [2],
+  },
+  {
+    category: 'archon_cookie_value',
+    createRegex: () => /(\b__Host-archon_(?:session|oauth_state)=)("[^"]*"|[^\s;,'"]+)/gi,
     prefixGroup: 1,
     valueGroups: [2],
   },

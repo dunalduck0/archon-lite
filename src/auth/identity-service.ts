@@ -141,6 +141,8 @@ function validateHttpsCallbackUrl(rawUrl: string): string {
   return parsed.toString();
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
 function validateOriginUrl(rawOrigin: string, label: string): string {
   let parsed: URL;
   try {
@@ -148,10 +150,13 @@ function validateOriginUrl(rawOrigin: string, label: string): string {
   } catch {
     throw new ConfigError(`${label} must be a valid URL origin.`);
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new ConfigError(`${label} must use http:// or https://.`);
+  if (parsed.protocol === 'https:') {
+    return parsed.origin;
   }
-  return parsed.origin;
+  if (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname)) {
+    return parsed.origin;
+  }
+  throw new ConfigError(`${label} must use https:// (http:// is allowed only for loopback test peers).`);
 }
 
 export function createIdentityService(
@@ -260,6 +265,7 @@ export function createIdentityService(
             redirect_uri: callbackUrl,
             code_verifier: consumed.codeVerifier,
           }),
+          signal: AbortSignal.timeout(10_000),
         });
         if (!tokenRes.ok) {
           logger.warn('github_token_exchange_failed', { status: tokenRes.status });
@@ -301,6 +307,7 @@ export function createIdentityService(
             Authorization: `Bearer ${accessToken}`,
             'User-Agent': 'archon-lite-identity',
           },
+          signal: AbortSignal.timeout(10_000),
         });
         if (!userRes.ok) {
           logger.warn('github_user_fetch_failed', { status: userRes.status });

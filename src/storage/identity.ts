@@ -166,6 +166,9 @@ export function createIdentityStore(
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 5_000,
   });
+  pool.on('error', () => {
+    process.emitWarning('Identity PostgreSQL idle peer disconnected.');
+  });
 
   const redactOpts = options?.redactor ? { redactor: options.redactor } : undefined;
   const redactText = (text: string): string => safeRedact(text, redactOpts).text;
@@ -312,6 +315,10 @@ export function createIdentityStore(
     },
 
     async createOAuthState(input): Promise<void> {
+      await pool.query(
+        `DELETE FROM public.identity_oauth_states
+         WHERE expires_at <= now() OR consumed_at IS NOT NULL`,
+      );
       await pool.query(
         `INSERT INTO public.identity_oauth_states (state_hash, cookie_hash, code_verifier, expires_at)
          VALUES ($1, $2, $3, $4)`,

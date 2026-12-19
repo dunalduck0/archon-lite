@@ -74,13 +74,22 @@ export function safeRedactValue(
   }
 }
 
+const SENSITIVE_FIELD_KEY_PATTERN =
+  /(?:authorization|cookie|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|capability[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret|token|session)$/i;
+
 export function safeRedactRecord(
   record: Readonly<Record<string, unknown>>,
   options?: SafeRedactOptions,
 ): Readonly<Record<string, SafeLogScalar>> {
   const out: Record<string, SafeLogScalar> = {};
   for (const [key, value] of Object.entries(record)) {
-    out[key] = safeRedactValue(value, options);
+    const safeKey = safeRedact(key, options).text;
+    if (SENSITIVE_FIELD_KEY_PATTERN.test(key)) {
+      const check = safeRedact('[REDACTED]', options);
+      out[safeKey] = check.ok ? '[REDACTED]' : WITHHELD_CONTENT_MARKER;
+    } else {
+      out[safeKey] = safeRedactValue(value, options);
+    }
   }
   return out;
 }

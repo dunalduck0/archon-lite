@@ -43,33 +43,38 @@ export async function startApplicationFromConfig(
   const key = fs.readFileSync(config.tlsKeyPath);
 
   const store = createIdentityStore(config.postgres);
-  await store.initializeSchema();
+  try {
+    await store.initializeSchema();
 
-  const identity = createIdentityService(store, {
-    initialRosterIds: roster,
-    githubClientId: config.githubClientId,
-    githubClientSecret: config.githubClientSecret,
-    callbackUrl: config.callbackUrl,
-    githubAuthorizeOrigin: config.githubAuthorizeOrigin,
-    githubApiOrigin: config.githubApiOrigin,
-    logger,
-  });
+    const identity = createIdentityService(store, {
+      initialRosterIds: roster,
+      githubClientId: config.githubClientId,
+      githubClientSecret: config.githubClientSecret,
+      callbackUrl: config.callbackUrl,
+      githubAuthorizeOrigin: config.githubAuthorizeOrigin,
+      githubApiOrigin: config.githubApiOrigin,
+      logger,
+    });
 
-  const web = await startWebServer({
-    tls: { cert, key },
-    identity,
-    logger,
-    host: config.host ?? '127.0.0.1',
-    port: config.port ?? 0,
-  });
+    const web = await startWebServer({
+      tls: { cert, key },
+      identity,
+      logger,
+      host: config.host ?? '127.0.0.1',
+      port: config.port ?? 0,
+    });
 
-  return {
-    web,
-    async close(): Promise<void> {
-      await web.close();
-      await store.close();
-    },
-  };
+    return {
+      web,
+      async close(): Promise<void> {
+        await web.close();
+        await store.close();
+      },
+    };
+  } catch (err) {
+    await store.close().catch(() => undefined);
+    throw err;
+  }
 }
 
 function parseConfigPathFromArgv(argv: readonly string[]): string {
