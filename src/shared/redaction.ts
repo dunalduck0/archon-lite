@@ -14,24 +14,33 @@ interface RawMatch {
   start: number;
   end: number;
   category: string;
-  quoted?: boolean;
 }
 
 const REDACTED_MARKER = '[REDACTED]';
 
+const authorizationFields = new Set(['authorization', 'proxyauthorization', 'authorizationheader']);
 const credentialFields = new Set([
-  'authorization', 'proxyauthorization', 'password', 'pgpassword', 'dbpassword', 'secret', 'clientsecret',
+  ...authorizationFields, 'password', 'pgpassword', 'dbpassword', 'secret', 'clientsecret',
   'apikey', 'xapikey', 'privatekey', 'token', 'accesstoken', 'refreshtoken', 'authtoken', 'capabilitytoken',
   'idtoken', 'csrftoken', 'githubtoken', 'cookie', 'setcookie', 'sessioncookie', 'credential', 'credentials',
-  'authorizationheader', 'privatekeypem', 'accesstokenvalue',
+  'privatekeypem', 'accesstokenvalue',
 ]);
 
-function credentialField(name: string): boolean {
+function credentialName(name: string): string | undefined {
   const words = name.replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   // Allow a namespace prefix, but never match a credential inside a counter or flag.
-  return credentialFields.has(words.join('')) ||
-    [1, 2, 3].some(size => credentialFields.has(words.slice(-size).join('')));
+  const full = words.join('');
+  if (credentialFields.has(full)) return full;
+  for (const size of [1, 2, 3]) {
+    const suffix = words.slice(-size).join('');
+    if (credentialFields.has(suffix)) return suffix;
+  }
+  return undefined;
+}
+
+function credentialField(name: string): boolean {
+  return credentialName(name) !== undefined;
 }
 
 // Limit restart points for the segmented key rule, including across chunk boundaries.
@@ -47,25 +56,60 @@ function buffer(parts: readonly string[]) {
   if (!Array.isArray(parts) || parts.length > 4096) throw new RangeError('Invalid field count.');
   let remaining = 65536;
   const chunks: string[] = [];
+  const starts = new Set<number>();
+  let offset = 0;
   const count = parts.length;
   for (let i = 0; i < count; i++) {
     const part = parts[i];
     if (typeof part !== 'string' || part.length > remaining) throw new RangeError('Invalid field size.');
     remaining -= Buffer.byteLength(part);
     if (remaining < 0) throw new RangeError('Invalid field size.');
+    starts.add(offset);
+    offset += part.length;
     chunks.push(part);
   }
   const value = chunks.join('');
   checkSegments(value);
-  return { value, chunks };
+  return { value, chunks, starts };
 }
 
 interface PatternRule {
   readonly category: string;
-  readonly createRegex: () => RegExp;
+  readonly createRegex: (fields: boolean) => RegExp;
   readonly wordStart?: boolean;
+  readonly minimumTail?: number;
   /** When present, group 1 captures the prefix immediately before the value. */
   readonly valueGroup?: number;
+}
+
+// Keep the native word boundary for ordinary text. For projections capture
+// the bounded tail once so a field end inside that tail can also terminate it.
+function token(category: string, prefix: RegExp, alphabet: RegExp, min: number, max = min,
+  optionalTag?: RegExp): PatternRule {
+  // An optional tag also consists of valid tail characters, so it can
+  // contribute to the minimum when the shorter prefix alone matches.
+  const pattern = `${prefix.source}(${optionalTag?.source ?? ''}${alphabet.source}{${min},${max}})`;
+  return { category, wordStart: true, minimumTail: min,
+    createRegex: fields => new RegExp(fields ? pattern : pattern + '\\b', 'g') };
+}
+
+interface Boundaries {
+  readonly starts: ReadonlySet<number>;
+  readonly independentEnds?: ReadonlySet<number>;
+  readonly completeAssignments?: ReadonlyMap<number, number>;
+}
+
+function tokenEnd(input: string, minimum: number, maximum: number, ends: ReadonlySet<number>,
+  independentEnds?: ReadonlySet<number>): number {
+  let end = 0;
+  // Independent values stop at the first complete match. Inside a stream
+  // prefer the longest valid end, even if the greedy maximum bisects a word.
+  for (let i = minimum; i <= maximum; i++) {
+    const word = /\w/.test(input.charAt(i - 1));
+    if (word && independentEnds?.has(i)) return i;
+    if (word !== /\w/.test(input.charAt(i)) || (word && ends.has(i))) end = i;
+  }
+  return end;
 }
 
 const REDACTION_RULES: readonly PatternRule[] = [
@@ -81,127 +125,108 @@ const REDACTION_RULES: readonly PatternRule[] = [
       /((?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/)([^\s/@]{1,256})@/gi,
     valueGroup: 2,
   },
-  {
-    category: 'github_token',
-    wordStart: true,
-    createRegex: () =>
-      /(?:gh[pousr]_[A-Za-z0-9_]{20,255}|github_pat_[A-Za-z0-9_]{20,255})\b/g,
-  },
-  {
-    category: 'api_secret_key',
-    wordStart: true,
-    createRegex: () => /sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,256}\b/g,
-  },
-  {
-    category: 'aws_access_key',
-    wordStart: true,
-    createRegex: () => /(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
-  },
-  {
-    category: 'slack_token',
-    wordStart: true,
-    createRegex: () => /xox[baprs]-[0-9A-Za-z-]{10,200}\b/g,
-  },
-  {
-    category: 'jwt_token',
-    wordStart: true,
-    createRegex: () =>
-      /eyJ[A-Za-z0-9_-]{10,1024}\.eyJ[A-Za-z0-9_-]{10,1024}\.[A-Za-z0-9_-]{10,1024}\b/g,
-  },
+  token('github_token', /(?:gh[pousr]_|github_pat_)/, /[A-Za-z0-9_]/, 20, 255),
+  token('api_secret_key', /sk-/, /[A-Za-z0-9_-]/, 20, 256, /(?:proj-|ant-|live-|test-)?/),
+  token('aws_access_key', /(?:AKIA|ASIA)/, /[0-9A-Z]/, 16),
+  token('slack_token', /xox[baprs]-/, /[0-9A-Za-z-]/, 10, 200),
+  token('jwt_token', /eyJ[A-Za-z0-9_-]{10,1024}\.eyJ[A-Za-z0-9_-]{10,1024}\./, /[A-Za-z0-9_-]/, 10, 1024),
   {
     category: 'json_secret_field',
     createRegex: () =>
       /("([^"\\]+)"\s*:\s*")((?:\\[\s\S]|[^"\\])+)/g,
     valueGroup: 3,
   },
-  {
-    category: 'authorization_header',
-    wordStart: true,
-    createRegex: () =>
-      /(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s'"`,;]+)/gi,
-    valueGroup: 2,
-  },
 ];
 
 // Read the value only after classifying its name. An unrelated assignment
 // must not consume a later credential, or make a long identifier quadratic.
-function assignments(input: string, fieldStarts?: ReadonlySet<number>): RawMatch[] {
+function assignments(input: string, fields?: Boundaries): RawMatch[] {
   const matches: RawMatch[] = [];
+  const scheme = /(?:Bearer|Basic|Token)(?:\s+|$)/iy;
   const value = /"((?:\\[\s\S]|[^"\\])+)|'((?:\\[\s\S]|[^'\\])+)|([^\s'"`,;}{[\]]+)/y;
   for (const match of input.matchAll(/(?<![a-z0-9_-])([a-z0-9_-]+)\s*[:=]\s*/gi)) {
-    if (match.index < value.lastIndex) continue;
     const name = match[1] ?? '';
-    let sensitive = credentialField(name);
+    // A previous value may be joined directly to the start of the next
+    // key. Only inspect the portion not already consumed by that value.
+    const consumed = Math.max(0, value.lastIndex - match.index);
+    if (consumed >= name.length) continue;
+    let key = consumed ? undefined : credentialName(name);
     // An earlier field can be immediately adjacent to this key. Only
     // reconsider actual field starts within the maximum identifier size.
-    if (fieldStarts && !sensitive) {
-      for (let i = Math.max(1, name.length - 512); i < name.length; i++) {
-        if (fieldStarts.has(match.index + i) && credentialField(name.slice(i))) {
-          sensitive = true;
-          break;
-        }
+    if (fields && !key) {
+      for (let i = Math.max(1, consumed, name.length - 512); i < name.length && !key; i++) {
+        if (fields.starts.has(match.index + i)) key = credentialName(name.slice(i));
       }
     }
-    if (!sensitive) continue;
+    if (!key) continue;
     value.lastIndex = match.index + match[0].length;
+    const authorization = authorizationFields.has(key);
+    const category = authorization ? 'authorization_header' : 'generic_secret_kv';
+    if (authorization) {
+      scheme.lastIndex = value.lastIndex;
+      const known = scheme.test(input);
+      if (known) value.lastIndex = scheme.lastIndex;
+      const start = value.lastIndex;
+      if (!/['"]/.test(input.charAt(start))) {
+        // Only a recognized scheme is public. Otherwise hide the whole
+        // header value up to its delimiter, not just the first word.
+        const stop = known ? /[\s'"`,;}{]/ : /[\r\n,;}{]/;
+        while (value.lastIndex < input.length && !stop.test(input.charAt(value.lastIndex))) {
+          value.lastIndex++;
+          if (fields?.independentEnds?.has(value.lastIndex)) break;
+        }
+        if (value.lastIndex > start && input.slice(start, value.lastIndex) !== REDACTED_MARKER) {
+          matches.push({ start, end: value.lastIndex, category });
+        }
+        continue;
+      }
+    }
+    // Do not extend an independently matched unquoted assignment. Quoted
+    // spans start after their opening quote, so still scan for its close.
+    const complete = fields?.completeAssignments?.get(value.lastIndex);
+    if (complete !== undefined) {
+      value.lastIndex = complete;
+      continue;
+    }
     const found = value.exec(input);
     if (!found) continue;
     const secret = found[1] ?? found[2] ?? found[3];
     if (!secret || secret === REDACTED_MARKER) continue;
-    // Preserve the scheme; the header rule masks its entire credential.
-    if (/authorization$/i.test(name) && /^(?:Bearer|Basic|Token)$/i.test(secret)) continue;
-    matches.push({ start: value.lastIndex - secret.length, end: value.lastIndex,
-      category: 'generic_secret_kv', quoted: found[3] === undefined });
+    matches.push({ start: value.lastIndex - secret.length, end: value.lastIndex, category });
   }
   return matches;
 }
 
-function findMatches(input: string, fieldStarts?: ReadonlySet<number>, complete?: readonly RawMatch[]): RawMatch[] {
-  // Block already complete values only for their own detector. Equal-width
-  // delimiters preserve offsets and leave other split matches detectable.
-  function source(category: string) {
-    if (!complete?.length) return input;
-    let result = '';
-    let cursor = 0;
-    for (const span of complete) {
-      if (span.category !== category) continue;
-      result += input.slice(cursor, span.start) + ';'.repeat(span.end - span.start);
-      cursor = span.end;
-    }
-    return result + input.slice(cursor);
-  }
-  const rawMatches = assignments(source('generic_secret_kv'), fieldStarts);
+function findMatches(input: string, fields?: Boundaries, tokenEnds = fields?.starts): RawMatch[] {
+  const rawMatches = assignments(input, fields);
 
   for (const rule of REDACTION_RULES) {
-    const text = source(rule.category);
-    const regex = rule.createRegex();
+    const regex = rule.createRegex(tokenEnds !== undefined);
     let match: RegExpExecArray | null;
-    while ((match = regex.exec(text)) !== null) {
+    while ((match = regex.exec(input)) !== null) {
       // Adjacent fields can end in a word character. Respect field starts
       // without inserting bytes into a split token.
-      if (rule.wordStart && /\w/.test(text.charAt(match.index - 1)) && !fieldStarts?.has(match.index)) {
+      if (rule.wordStart && /\w/.test(input.charAt(match.index - 1)) && !fields?.starts.has(match.index)) {
         regex.lastIndex = match.index + 1;
         continue;
       }
       if (rule.category === 'json_secret_field' && !credentialField(match[2] ?? '')) continue;
       let start = match.index;
       let end = match.index + match[0].length;
+      if (tokenEnds && rule.minimumTail !== undefined) {
+        const minimum = end - (match[1]?.length ?? 0) + rule.minimumTail;
+        end = tokenEnd(input, minimum, end, tokenEnds, fields?.independentEnds);
+        regex.lastIndex = end || start + 1;
+      }
       if (rule.valueGroup !== undefined) {
         const groupText = match[rule.valueGroup];
         if (!groupText || groupText === REDACTED_MARKER) continue;
         start += match[1]?.length ?? 0;
-        // A header's unquoted value can consume brackets. Stop at a
-        // previously masked field, without skipping a following header.
-        if (rule.category === 'authorization_header' && groupText.startsWith(REDACTED_MARKER) &&
-            fieldStarts?.has(start + REDACTED_MARKER.length)) {
-          regex.lastIndex = start + REDACTED_MARKER.length;
-          continue;
-        }
         end = start + groupText.length;
       }
 
       if (end > start) {
-        rawMatches.push({ start, end, category: rule.category, quoted: rule.category === 'json_secret_field' });
+        rawMatches.push({ start, end, category: rule.category });
       }
     }
   }
@@ -226,8 +251,8 @@ function merge(rawMatches: RawMatch[]): RawMatch[] {
 
 /** A chunk list is one complete field. Never emit a partial match or an unchecked tail. */
 function redact(value: string | readonly string[]): RedactionResult {
-  const input = typeof value === 'string' ? value : buffer(value).value;
-  const merged = merge(findMatches(input));
+  const { value: input, starts } = typeof value === 'string' ? { value, starts: undefined } : buffer(value);
+  const merged = merge(findMatches(input, undefined, starts));
   let output = '';
   let cursor = 0;
   const spans: RedactedSpan[] = [];
@@ -254,38 +279,36 @@ function redact(value: string | readonly string[]): RedactionResult {
   };
 }
 
-// A continuation index joins the preceding chunk. Only the caller knows
-// whether a token-shaped prefix is a complete sibling or part of a stream.
+/**
+ * A continuation index joins the preceding chunk. Independent fields can
+ * complete an incomplete match, but a complete value bounds the scan: an
+ * opaque tail and a benign sibling are indistinguishable. Callers must put
+ * a stream in one bounded chunk list, never scatter it across object fields.
+ */
 function fields(parts: readonly string[], continuations?: ReadonlySet<number>): string[] {
-  const { value: input, chunks: values } = buffer(parts);
+  const { value: input, chunks: values, starts } = buffer(parts);
   if (values.length === 1) return [redact(input).redacted];
-  const starts = new Set<number>();
+  const independentEnds = new Set<number>();
   const runStarts = new Set<number>();
-  const complete: RawMatch[] = [];
+  const completeAssignments = new Map<number, number>();
   const local: RawMatch[] = [];
   let offset = 0;
   let base = 0;
   values.forEach((value, i) => {
-    starts.add(offset);
     runStarts.add(offset - base);
-    const continues = i + 1 < values.length && continuations?.has(i + 1);
-    const from = continues ? offset : base;
     offset += value.length;
-    // Joining can erase a token's trailing word boundary. Check intermediate
-    // chunks for tokens but not assignments (e.g. half a header scheme).
-    for (const span of findMatches(input.slice(from, offset), continues ? undefined : runStarts)) {
-      if (continues && span.category === 'generic_secret_kv') continue;
-      span.start += from;
-      span.end += from;
+    if (i + 1 < values.length && continuations?.has(i + 1)) return;
+    independentEnds.add(offset);
+    for (const span of findMatches(input.slice(base, offset), { starts: runStarts })) {
+      span.start += base;
+      span.end += base;
       local.push(span);
-      // Quoted values may still be awaiting a closing quote in a sibling.
-      if (!continues && span.end === offset && !span.quoted) complete.push(span);
+      if (span.end === offset && span.category === 'generic_secret_kv') completeAssignments.set(span.start, offset);
     }
-    if (continues) return;
     runStarts.clear();
     base = offset;
   });
-  const matches = merge(local.concat(findMatches(input, starts, complete)));
+  const matches = merge(local.concat(findMatches(input, { starts, independentEnds, completeAssignments })));
   let index = 0;
   offset = 0;
   return values.map(value => {

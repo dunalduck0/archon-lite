@@ -75,11 +75,67 @@ it('Mask A-05: scans a chunk run before treating any prefix as a complete creden
   expect(redactSensitive.fields(['label', token.slice(0, 24), token.slice(24), 'ordinary'], continuations))
     .toEqual(['label', '[REDACTED]', '[REDACTED]', 'ordinary']);
   const marked = ['Authorization: Bearer [REDACTED]', 'ordinary'];
-  expect(redactSensitive.fields(marked, continuations)).toEqual(marked);
+  expect(redactSensitive.fields(marked)).toEqual(marked);
+  expect(redactSensitive.fields(marked, continuations))
+    .toEqual(['Authorization: Bearer [REDACTED]', '[REDACTED]']);
   expect(redactSensitive.fields(['Authorization: Bea', 'rer DEMO_OPAQUE_A'], continuations))
     .toEqual(['Authorization: Bea', 'rer [REDACTED]']);
   expect(redactSensitive.fields(['AKIA' + 'Z'.repeat(16), 'ordinary'], continuations))
     .toEqual(['[REDACTED]', 'ordinary']);
+});
+
+it('Mask A-05: token ends survive a following word even when the detector reaches its maximum', () => {
+  for (const [first, last, label] of [
+    ['AKIA', 'Z'.repeat(16), 'ordinary'],
+    ['ghp_zzzzzzzz', 'zzzzzzzzzzzzzzzz', 'x'.repeat(250)],
+    ['sk-', 'z'.repeat(20), 'x'.repeat(256)],
+    ['sk-proj-', 'z'.repeat(15), 'x'.repeat(250)],
+    ['xoxb-', 'z'.repeat(10), 'x'.repeat(200)],
+    ['eyJ0123456789.eyJ0123456789.', 'Z'.repeat(10), 'x'.repeat(1024)],
+  ] as const) {
+    const parts = [first, last, label];
+    expect(redactSensitive(first + last).redacted).toBe('[REDACTED]');
+    expect(redactSensitive(parts.join('')).redactionCount).toBe(0);
+    expect(redactSensitive(parts).redacted).toBe('[REDACTED]' + label);
+    for (const run of [undefined, new Set([1, 2])]) {
+      const safe = ['[REDACTED]', '[REDACTED]', label];
+      expect(redactSensitive.fields(parts, run)).toEqual(safe);
+      expect(redactSensitive.fields(safe, run)).toEqual(safe);
+    }
+  }
+  expect(redactSensitive.fields(['ghp_zzzzzzzz', 'zzzzzzzzzzzzzzzz', 'ordinary']))
+    .toEqual(['[REDACTED]', '[REDACTED]', 'ordinary']);
+});
+
+it('Mask C-01: classified authorization assignments consume the credential after the scheme', () => {
+  for (const name of ['Authorization', 'ProxyAuthorization', 'HTTP_Authorization', 'httpAuthorization',
+    'HTTPAuthorizationHeader']) {
+    for (const separator of [': ', '=']) {
+      for (const scheme of ['Bearer', 'Basic', 'Token']) {
+        for (const quote of ['', '"', "'"]) {
+          const prefix = name + separator + scheme + ' ' + quote;
+          const raw = prefix + 'DEMO_OPAQUE_A' + quote;
+          const safe = prefix + '[REDACTED]' + quote;
+          expect(redactSensitive(raw).redacted).toBe(safe);
+          expect(redactSensitive(safe).redactionCount).toBe(0);
+          expect(redactSensitive.fields([raw, 'ordinary'])).toEqual([safe, 'ordinary']);
+        }
+      }
+    }
+  }
+  const unknown = 'ProxyAuthorization: Unfamiliar DEMO_OPAQUE_A';
+  const safe = 'ProxyAuthorization: [REDACTED]';
+  expect(redactSensitive(unknown).redacted).toBe(safe);
+  expect(redactSensitive.fields([unknown, 'ordinary'])).toEqual([safe, 'ordinary']);
+  expect(redactSensitive(safe).redactionCount).toBe(0);
+  expect(redactSensitive('HTTPAuthorizationHeaderRequired: Bearer ordinary').redactionCount).toBe(0);
+  const tail = ['Authorization: Bearer [REDACTED]', 'DEMO_OPAQUE_A'];
+  const projected = ['Authorization: Bearer [REDACTED]', '[REDACTED]'];
+  expect(redactSensitive(tail).redacted).toBe(projected[0]);
+  expect(redactSensitive.fields(tail, new Set([1]))).toEqual(projected);
+  expect(redactSensitive.fields(projected, new Set([1]))).toEqual(projected);
+  expect(redactSensitive.fields(['Authorization: Bearer DEMO_OPAQUE_A', 'Author', 'ization: Basic DEMO_OPAQUE_B']))
+    .toEqual(['Authorization: Bearer [REDACTED]', 'Author', 'ization: Basic [REDACTED]']);
 });
 
 it('Mask C-01: complete sibling values and existing markers do not consume the next label', () => {

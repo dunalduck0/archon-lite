@@ -421,14 +421,22 @@ it('Mask C-01/C-02 A-05: persist only masked fields and fragments, reject unsafe
     }]], fragments: [{ first: 'ghp_zzzzzzzz' }, { last: 'zzzzzzzzzzzzzzzz' }],
     chunks: ['ghp_' + 'z'.repeat(20), 'z'.repeat(12)], label: 'ordinary',
     header: 'Authorization: Bearer [REDACTED]', description: 'ordinary',
-    setting: 'password=DEMO_OPAQUE_A', owner: 'ordinary' };
+    setting: 'password=DEMO_OPAQUE_A', owner: 'ordinary',
+    fixed: ['AKIA', 'Z'.repeat(16), 'ordinary'],
+    bounded: ['ghp_zzzzzzzz', 'zzzzzzzzzzzzzzzz', 'x'.repeat(250)],
+    proxy: 'ProxyAuthorization=Basic DEMO_OPAQUE_B', quoted: 'HTTPAuthorizationHeader: Bearer "DEMO_OPAQUE_C"',
+    continued: ['Authorization: Bearer [REDACTED]', 'DEMO_OPAQUE_A'] };
     const expected = { nested: [[masked, {
       httpAuthorizationHeader: '[REDACTED]', httpPrivateKeyPem: '[REDACTED]',
       apiAccessTokenValue: '[REDACTED]', ...controls,
     }]], fragments: [{ first: '[REDACTED]' }, { last: '[REDACTED]' }],
     chunks: ['[REDACTED]', '[REDACTED]'], label: 'ordinary',
     header: 'Authorization: Bearer [REDACTED]', description: 'ordinary',
-    setting: 'password=[REDACTED]', owner: 'ordinary' };
+    setting: 'password=[REDACTED]', owner: 'ordinary',
+    fixed: ['[REDACTED]', '[REDACTED]', 'ordinary'],
+    bounded: ['[REDACTED]', '[REDACTED]', 'x'.repeat(250)],
+    proxy: 'ProxyAuthorization=Basic [REDACTED]', quoted: 'HTTPAuthorizationHeader: Bearer "[REDACTED]"',
+    continued: ['Authorization: Bearer [REDACTED]', '[REDACTED]'] };
     run(`
       const metadata=${JSON.stringify(metadata)}, expected=${JSON.stringify(expected)};
       const original=structuredClone(metadata);
@@ -459,6 +467,8 @@ it('Mask C-01/C-02 A-05: persist only masked fields and fragments, reject unsafe
       }
       const user={sessionId,eventType:'user',actorUserId:1,sourceRepoIds:[7],text:input.text};
       await assert.rejects(s.appendSessionEvent(user),invalid);
+      await assert.rejects(s.appendSessionEvent({...user,text:metadata.proxy}),invalid);
+      await assert.rejects(s.appendSessionEvent({...user,text:metadata.quoted}),invalid);
       const prompt='  preserve exactly  ';
       assert.equal((await s.appendSessionEvent({...user,text:prompt})).redactedText,prompt);
       const split=await s.appendSessionEvent({...input,text:'prefix ghp_zzzzzzzz',indexForSearch:false,
