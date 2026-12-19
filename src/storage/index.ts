@@ -10,6 +10,20 @@ import { clockStore } from './clock.js';
 
 export { bootstrapRolesAndSchema } from './maintenance.js';
 export { CandidateCommitUnconfirmedError, type CandidateTransactions } from './candidates.js';
+export {
+  createIdentityStore,
+  type CreateIdentityStoreOptions,
+  type IdentityAuditRecord,
+  type IdentityBrowserSessionInput,
+  type IdentityBrowserSessionRecord,
+  type IdentityDatabaseConfig,
+  type IdentityOAuthStateInput,
+  type IdentityRosterMember,
+  type IdentityStore,
+  type IdentitySuspensionState,
+  type InitialAdmissionResult,
+  type VerifySessionResult,
+} from './identity.js';
 export { runMigrations, validateMigrations } from './migrations.js';
 export { deriveHostId, recoveryControlIdentity } from './marker.js';
 export type { LeaseOptions } from './lease.js';

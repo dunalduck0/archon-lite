@@ -61,6 +61,28 @@ export {
 } from './redaction.js';
 
 export {
+  WITHHELD_CONTENT_MARKER,
+  createSafeLogger,
+  escapeHtml,
+  safeHtmlText,
+  safeRedact,
+  safeRedactRecord,
+  safeRedactValue,
+  toSafePublicError,
+  type LogLevel,
+  type RedactorFn,
+  type SafeLogEntry,
+  type SafeLogScalar,
+  type SafeLogger,
+  type SafeLoggerOptions,
+  type SafePublicError,
+  type SafeRedactOptions,
+  type SafeRedactionFailure,
+  type SafeRedactionOutcome,
+  type SafeRedactionSuccess,
+} from './safe-output.js';
+
+export {
   parseEmbeddingState,
   parseGenerationLease,
   parseGithubRepoId,
