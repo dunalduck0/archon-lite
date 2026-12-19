@@ -40,7 +40,7 @@ Discussion, feedback, agreement and requests for a chat summary do not authorize
 
 ## Write only on an explicit request to design or write
 
-An optional `write-design:` prefix explicitly requests a document (for example, `write-design: Design this repo from our discussion`). It lets the Stop hook detect an omitted handoff even if no tools ran. Natural-language design requests still work.
+An optional `write-design:` prefix explicitly requests a document (for example, `write-design: Design this repo from our discussion`). Natural-language design requests still work; the Stop hook checks only for an expected artifact write or an explicit no-write declaration.
 
 Create or update `DESIGN` in place. Preserve unaffected content, names and stable IDs. Link every design evidence document directly from the decision it supports. State what the evidence demonstrates and which assumptions remain unverified. Keep the design timeless and proportional: a small change may touch one section. For a new design, use this eight-section layout, keeping only meaningful detail:
 
