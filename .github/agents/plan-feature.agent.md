@@ -43,6 +43,12 @@ Map file responsibilities and interfaces first. For each ordered `M-XX` mileston
 - **Work:** the outcome, relevant `A-XX`/`C-XX` references, existing mechanisms to reuse, and what the unit consumes and provides. Use the design's exact names, types and fixed values; link rather than copy. Leave private implementation choices open.
 - **Done when:** a focused failing-first case, observable success and failure behavior, commands and expected results, plus the shared verification gate. Each unit must pass without relying on later work.
 
+Trace implementation and acceptance commands, including shared gates, to first use on each platform. Cite successful evidence for the relevant host, versions, lockfile and permissions or schedule an owner to establish and prove each prerequisite **before first use**. Name the check, expected result and what failure blocks. Distinguish:
+
+- **One-time host provisioning:** assign missing shared tools and approved package access once. Do not schedule setup for a proven baseline or serialize independent consumers.
+- **Fresh worktree setup:** keep repeatable restore and smoke checks with each consumer unless a separate handoff is necessary. Native Node and Git may suffice for a standalone check; a Windows `tsx` command needs a working locked install there.
+- **Human or platform proof:** name the authorized operator, required decision or live evidence and stop point. A planned preflight is not access. Neither Linux CI nor a later Ubuntu check proves Windows readiness; a smoke check cannot replace live proof.
+
 Keep stable two-digit IDs and completed scope. When splitting, merging or resequencing remaining work, update ownership, dependencies and verification references together. Never reuse an ID whose history would falsely satisfy a prerequisite.
 
 ### 3. Choose the smallest checks that prove the design
@@ -63,15 +69,9 @@ In `docs/verification.md`, map every design rule and contract to **Rule / contra
 - Give each fact one owner: design for behavior, verification for cases and commands, plan for execution state and dependencies, map for navigation. Check the map against governing policy and any entry points; link rather than copy. Read back all four documents and linked plans together. Trace every live requirement, `A-XX` and `C-XX` to owned work or existing evidence and positive and negative cases. Check the single contract table against exact Mermaid names and caller arrows.
 - Check interfaces, acyclic prerequisites, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
 
-### 5. Simplify once, then run the required planning reviews
+### 5. Run the required planning reviews
 
-Only after saving and checking a new plan or a material change to scope, sequencing, ownership or verification, request **one** independent `simplify-plan` pass over the whole proposal. Skip this pass for unchanged plans and wording-only edits.
-
-1. Identify the actual model IDs of all material plan authors from runtime evidence. If authorship is ambiguous (including unresolved Auto) or you cannot explicitly select a live reviewer from a **different family** than every author, do not dispatch. A different version or variant is not a different family.
-2. Invoke `simplify-plan` in fresh context with that model, saved artifact paths and a neutral brief of confirmed requirements, exclusions, constraints and baseline evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, including the owning session's dispatch records, not the requested ID. If selection, dispatch, review or verification fails, keep the draft and report **review blocked** with the reason. Never substitute default routing, same-family review or self-review.
-3. You own all edits. Apply the sizing criteria above. Accept only evidence-backed improvements that preserve scope, real dependencies and safeguards. Otherwise keep the plan unchanged. Recheck affected documents and unit sizes. Never repeat simplification for edits, review fixes or a Stop retry.
-
-Written plans require independent review after any applicable simplification. You own planning fixes and verification. Report unresolved blockers; never infer approval to implement or merge.
+Written plans require independent review. You own planning fixes and verification. Recheck affected documents and unit sizes after changes. Report unresolved blockers; never infer approval to implement or merge.
 
 - **Formal plan PR:** Hand the saved plan and verification evidence to the owning session for review and delivery under `docs/review-pr-lifecycle.md` or the agreed inline policy. Honor a no-push hold by pausing before Round 1, not by switching to local review.
 - **Local-only:** For an explicit local trial or when no PR is required, keep the draft and results local. Run `review-design-docs` and `review-code-security` (Planning / Design mode) independently in parallel on different live model families when selectable, also different from yours where available. Review all four documents and linked plans in both rounds; recheck fixes and regressions in the second. Fix `critical`/`high` findings; `medium`/`low` optional. Escalate unavailable or incomplete reviews. No self-review, third round or duplicate dispatch on a Stop retry.

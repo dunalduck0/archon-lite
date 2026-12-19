@@ -14,7 +14,7 @@ For written designs, plans and assigned implementation work, the working session
 
 ## Agents
 
-- [talk-feature](.github/agents/talk-feature.agent.md) records design decisions; [simplify-design](.github/agents/simplify-design.agent.md) advises.
-- [plan-feature](.github/agents/plan-feature.agent.md) updates the plan and verification cases; [simplify-plan](.github/agents/simplify-plan.agent.md) checks delivery cost and sequencing.
-- [code-feature](.github/agents/code-feature.agent.md) implements approved assignments; [simplify-code](.github/agents/simplify-code.agent.md) checks the change for unnecessary complexity.
+- [talk-feature](.github/agents/talk-feature.agent.md) discusses freely and owns written designs.
+- [plan-feature](.github/agents/plan-feature.agent.md) sizes and sequences work, checks platform readiness and owns the plan and verification cases.
+- [code-feature](.github/agents/code-feature.agent.md) implements approved assignments and requires independent [simplify-code](.github/agents/simplify-code.agent.md) review of substantive verified changes before Round 1.
 - Both rounds pair [review-code-security](.github/agents/review-code-security.agent.md) with [review-design-docs](.github/agents/review-design-docs.agent.md) for designs and plans, or [review-code-quality](.github/agents/review-code-quality.agent.md) for implementation. All are read-only.
