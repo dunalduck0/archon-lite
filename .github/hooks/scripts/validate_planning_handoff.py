@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ WRITE_TOOLS = frozenset(
     }
 )
 MAX_CONSECUTIVE_BLOCKS = 2
+EVAL_DEADLINE_SECONDS = 10
 PLAN_NO_WRITE_MARKER = "<!-- plan-feature:no-write -->"
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$")
 _FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
@@ -62,7 +64,7 @@ _SCHEMA_HINT = (
     '"artifacts": {"agents": "<abs>", "design": "<abs>", '
     '"plan": "<abs>", "verification": "<abs>", "feature_plans": []}, '
     '"contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01", "T-01"]}\n```\n'
-    "For a design without C-XX/A-XX IDs, list exact names from its Component table in "
+    "For a design without C-XX/A-XX IDs, list exact plain-text names from its Component table in "
     '"contracts" and its INV-N IDs in "invariants".'
 )
 
@@ -205,7 +207,7 @@ def _strip_code_fences(text: str) -> str:
 
 
 def _plain(cell: str) -> str:
-    cell = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cell)
+    cell = re.sub(r"\[([^\[\]\n]*)\]\([^()\n]*\)", r"\1", cell)
     cell = " ".join(re.sub(r"[*`]", "", cell).split())
     return re.sub(r"^(__?)(.+)\1$", r"\2", cell)
 
@@ -215,15 +217,21 @@ def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
         s = line.strip()
         return [c.strip() for c in s[s.startswith("|"): len(s) - s.endswith("|")].split("|")]
 
-    lines, tables = _strip_code_fences(text).splitlines(), []
-    for i, line in enumerate(lines[:-1]):
-        if "|" in line and _TABLE_RULE_RE.match(lines[i + 1].strip()):
-            rows = []
-            for row in lines[i + 2:]:
-                if "|" not in row:
-                    break
-                rows.append(cells(row))
-            tables.append(([_plain(c).lower() for c in cells(line)], rows))
+    lines, tables, i = _strip_code_fences(text).splitlines(), [], 0
+    while i < len(lines) - 1:
+        if (
+            "|" in lines[i]
+            and not _TABLE_RULE_RE.match(lines[i].strip())
+            and _TABLE_RULE_RE.match(lines[i + 1].strip())
+        ):
+            rows, j = [], i + 2
+            while j < len(lines) and "|" in lines[j] and not _TABLE_RULE_RE.match(lines[j].strip()):
+                rows.append(cells(lines[j]))
+                j += 1
+            tables.append(([_plain(c).lower() for c in cells(lines[i])], rows))
+            i = j
+        else:
+            i += 1
     return tables
 
 
@@ -275,7 +283,13 @@ def validate_planning_artifacts(root: Path) -> list[str]:
         p = root / rel
         if not p.is_file():
             issues.append(f"Missing required planning artifact: {rel}")
-        elif not (text := p.read_text(encoding="utf-8", errors="replace")).strip():
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            issues.append(f"Cannot read planning artifact {rel}: {exc}")
+            continue
+        if not text.strip():
             issues.append(f"Empty planning artifact: {rel}")
         else:
             contents[rel] = text
@@ -446,7 +460,7 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[s
             )
         elif known is not None and (
             missing := [repr(x) for x in val
-                        if (_plain(x).casefold() if pat is None else x) not in known]
+                        if (" ".join(x.split()).casefold() if pat is None else x) not in known]
         ):
             issues.append(
                 f"`planning-handoff-json.{field}` entries not found in "
@@ -541,8 +555,10 @@ def _check_design(
     }
 
 
-def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[str, Any]:
-    """Evaluate a Stop / SubagentStop hook payload and return `{}` or a block decision."""
+def _hook_context(
+    payload: dict[str, Any], agent: str | None
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """Return the checked author and its turn, or None when the stop needs no check."""
     if isinstance(agent, str) and agent.strip():
         target = agent.strip() if agent.strip() in TARGET_AGENTS else None
     else:
@@ -555,16 +571,7 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
             None,
         )
     if target is None:
-        return {}
-
-    direct = next(
-        (
-            payload[k].strip()
-            for k in ("last_assistant_message", "response")
-            if isinstance(payload.get(k), str)
-        ),
-        None,
-    )
+        return None
     turn = _load_turn_events(
         payload.get("transcriptPath") or payload.get("transcript_path"),
         author_id=payload.get("agent_id") or payload.get("agentId") or "",
@@ -576,8 +583,23 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
                 break
             blocks += 1
     if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
-        return {}
+        return None
+    return target, turn
 
+
+def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[str, Any]:
+    """Evaluate a Stop / SubagentStop hook payload and return `{}` or a block decision."""
+    if (ctx := _hook_context(payload, agent)) is None:
+        return {}
+    target, turn = ctx
+    direct = next(
+        (
+            payload[k].strip()
+            for k in ("last_assistant_message", "response")
+            if isinstance(payload.get(k), str)
+        ),
+        None,
+    )
     final_msg = direct if direct is not None else _extract_final_message(turn)
     raw_cwd = str(payload.get("cwd") or os.getcwd())
     root = Path(_clean(raw_cwd)).resolve()
@@ -629,16 +651,54 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     }
 
 
+def _evaluate_isolated(raw: str, payload: dict[str, Any], agent: str | None) -> dict[str, Any]:
+    """Run the checks in a child with a deadline so a slow or crashing check blocks the stop."""
+    cmd = [sys.executable, "-B", str(Path(__file__).resolve()), "--evaluate"]
+    try:
+        proc = subprocess.run(
+            cmd + (["--agent", agent] if agent else []), input=raw, capture_output=True,
+            text=True, encoding="utf-8", timeout=EVAL_DEADLINE_SECONDS,
+        )
+        result = json.loads(proc.stdout) if proc.returncode == 0 else None
+        failure = "did not complete" if result is None else ""
+    except subprocess.TimeoutExpired:
+        result, failure = None, f"did not finish within {EVAL_DEADLINE_SECONDS} seconds"
+    except (OSError, ValueError):
+        result, failure = None, "did not complete"
+    if isinstance(result, dict):
+        return result
+    try:
+        if _hook_context(payload, agent) is None:
+            return {}
+    except Exception:
+        if payload.get("stop_hook_active") is True:
+            return {}
+    return {
+        "decision": "block",
+        "reason": (
+            f"Handoff verification {failure}, so this handoff is unchecked. Check that the saved "
+            "documents are concise and well formed, then retry. Report a repeated failure as a "
+            "tool failure, not a design blocker."
+        ),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--agent", default=None)
+    parser.add_argument("--evaluate", action="store_true")
     try:
-        cli_agent = parser.parse_known_args(argv)[0].agent
+        args = parser.parse_known_args(argv)[0]
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
-        result = evaluate_hook(payload, agent=cli_agent) if isinstance(payload, dict) else {}
     except (Exception, SystemExit):
+        args, raw, payload = None, "", None
+    if not isinstance(payload, dict):
         result = {}
+    elif args.evaluate:
+        result = evaluate_hook(payload, agent=args.agent)
+    else:
+        result = _evaluate_isolated(raw, payload, args.agent)
     sys.stdout.write(json.dumps(result) + "\n")
     return 0
 

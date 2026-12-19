@@ -84,7 +84,7 @@ Written plans require independent review after any applicable simplification. Yo
 
 Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, verified model IDs, review outcomes, actual PR or local-only status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
 
-After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include all linked plans in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact names from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Never invent IDs; the Stop hook checks each reference against the saved design:
+After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include all linked plans in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact plain-text names (without Markdown formatting) from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Never invent IDs; the Stop hook checks each reference against the saved design:
 
 ```planning-handoff-json
 {

@@ -170,3 +170,57 @@ class PlanningHandoffTest(unittest.TestCase):
         started = time.monotonic()
         self.assertIsNone(_TABLE_RULE_RE.match("| " + "--- " * 20000 + "x"))
         self.assertLess(time.monotonic() - started, 2)
+
+    def test_slow_crashing_or_unreadable_checks_block_until_the_retry_limit(self):
+        import subprocess
+        import sys
+        import time
+        from unittest import mock
+
+        import validate_planning_handoff as hook
+
+        started = time.monotonic()
+        hook._plain("[" * 30000 + "](" * 30000)
+        self.assertEqual(len(hook._tables("| a |\n" + "|---|---|\n" * 5000)), 1)
+        self.assertLess(time.monotonic() - started, 2)
+        interior = "| Component | Owns |\n|---|---|\n| Web | Requests. |\n|---|---|\n| Tools | Tools. |"
+        self.assertEqual(hook._tables(interior)[0][1], [["Web", "Requests."]])
+
+        artifacts = {key: str(self.root / name) for key, name in ARTIFACT_KEY_MAP.items()}
+        for path in artifacts.values():
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text("text", encoding="utf-8")
+        real_read = Path.read_text
+
+        def read(path, *args, **kwargs):
+            if path.name == Path(artifacts["plan"]).name:
+                raise PermissionError("denied")
+            return real_read(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", read):
+            issues = hook.validate_planning_artifacts(self.root)
+        self.assertTrue(any("Cannot read planning artifact" in issue for issue in issues))
+
+        log = self.root / "events.jsonl"
+        log.write_text(json.dumps(self.events[0]), encoding="utf-8")
+        payload = {"cwd": str(self.root), "transcript_path": str(log), "agentName": "plan-feature"}
+        no_write = {**payload, "response": "Design is current.\n<!-- plan-feature:no-write -->"}
+        script = str(Path(hook.__file__).resolve())
+        for case, expected in ((no_write, None), ({**payload, "response": "Done."}, "block")):
+            out = subprocess.run(
+                [sys.executable, "-B", script], input=json.dumps(case),
+                capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            self.assertEqual(json.loads(out.stdout).get("decision"), expected)
+
+        raw = json.dumps(no_write)
+        with mock.patch.object(hook, "EVAL_DEADLINE_SECONDS", 0.001):
+            result = hook._evaluate_isolated(raw, no_write, None)
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("did not finish", result["reason"])
+        crashed = subprocess.CompletedProcess([], 1, "", "Traceback")
+        with mock.patch.object(hook.subprocess, "run", return_value=crashed):
+            self.assertEqual(hook._evaluate_isolated(raw, no_write, None)["decision"], "block")
+            blocked = {"type": "hook.end", "data": {"hookType": "agentStop", "output": {"decision": "block"}}}
+            log.write_text("\n".join(map(json.dumps, [self.events[0], blocked, blocked])), encoding="utf-8")
+            self.assertEqual(hook._evaluate_isolated(raw, no_write, None), {})
