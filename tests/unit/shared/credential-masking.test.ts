@@ -57,5 +57,8 @@ it('Mask A-05: projects split matches onto just their original fragments', () =>
     ' {"HTTPAuth', 'orizationHeader":"[REDACTED]', '[REDACTED]"}', 'ok'];
   expect(redactSensitive.fields(parts)).toEqual(masked);
   expect(redactSensitive.fields(masked)).toEqual(masked);
+  const token = 'ghp_' + 'z'.repeat(32);
+  expect(redactSensitive.fields([token, 'oauth', 'owner', 'test', token]))
+    .toEqual(['[REDACTED]', 'oauth', 'owner', 'test', '[REDACTED]']);
   expect(redactSensitive('notpassword=password=DEMO_OPAQUE_B').redacted).toBe('notpassword=password=[REDACTED]');
 });

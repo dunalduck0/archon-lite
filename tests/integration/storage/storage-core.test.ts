@@ -453,10 +453,6 @@ it('Mask C-01/C-02 A-05: persist only masked fields and fragments, reject unsafe
       }
       const user={sessionId,eventType:'user',actorUserId:1,sourceRepoIds:[7],text:input.text};
       await assert.rejects(s.appendSessionEvent(user),invalid);
-      await assert.rejects(candidates.saveCandidate({sessionId,expectedGeneration:lease.generation,
-        instanceEpoch:lease.instanceEpoch,actorUserId:1,source:'agent_sdk',githubRepoId:7,
-        title:'Title',content:input.text}),invalid);
-      assert.deepEqual(await query('SELECT memory_id FROM public.memories'),[]);
       const prompt='  preserve exactly  ';
       assert.equal((await s.appendSessionEvent({...user,text:prompt})).redactedText,prompt);
       const split=await s.appendSessionEvent({...input,text:'prefix ghp_zzzzzzzz',indexForSearch:false,
@@ -483,6 +479,12 @@ it('Mask C-01/C-02 A-05: persist only masked fields and fragments, reject unsafe
         {HTTPPrivateKeyPem:'[REDACTED]',tail:'[REDACTED]'});
       await cache.putHttpCacheEntry({...entry,payloadJson:event.metadata});
       assert.deepEqual((await cache.getHttpCacheEntry('mask')).payloadJson,expected);
+      const mutation=await s.acquireGenerationLease(sessionId,1);
+      await s.taintTurn(mutation);
+      await assert.rejects(candidates.saveCandidate({sessionId,expectedGeneration:mutation.generation,
+        instanceEpoch:mutation.instanceEpoch,actorUserId:1,source:'agent_sdk',githubRepoId:7,
+        title:'Title',content:input.text}),invalid);
+      assert.deepEqual(await query('SELECT memory_id FROM public.memories'),[]);
     `);
     expect(JSON.parse(db.admin("SELECT details FROM public.audit_log WHERE action='mask'"))).toEqual(expected);
   });

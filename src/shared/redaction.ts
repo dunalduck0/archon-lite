@@ -231,8 +231,12 @@ function redact(value: string | readonly string[]): RedactionResult {
 // Check both each independent value and the ordered fragments of the same
 // bounded document. Project matches back onto their original string leaves.
 function fields(parts: readonly string[]): string[] {
-  const { value: input, chunks: values } = buffer(parts);
-  if (values.length === 1) return [redact(input).redacted];
+  const { value, chunks } = buffer(parts);
+  if (chunks.length === 1) return [redact(value).redacted];
+  // A self-contained credential is not the start of a longer token made
+  // from adjacent labels. Keep incomplete assignments intact for the joint scan.
+  const values = chunks.map(part => redact(part).redacted === REDACTED_MARKER ? REDACTED_MARKER : part);
+  const input = values.join('');
   let offset = 0;
   const starts = new Set(values.map(value => {
     const start = offset;
