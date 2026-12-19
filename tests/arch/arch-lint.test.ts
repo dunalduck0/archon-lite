@@ -159,112 +159,89 @@ describe('Repository clean baseline', () => {
   });
 });
 
-describe('A-01: 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix, barrel imports & process.env isolation', () => {
-  it('accepts exactly the 34 barrel edges and rejects all other cross-component imports', () => {
-    const edges: Record<string, string[]> = {
-      app: ['web', 'pr-clock', 'orchestrator', 'session', 'memory', 'search', 'sandbox', 'auth', 'storage', 'shared'],
-      web: ['pr-clock', 'orchestrator', 'session', 'memory', 'search', 'shared'],
-      'pr-clock': ['orchestrator', 'auth', 'shared'],
-      orchestrator: ['session', 'search', 'memory', 'sandbox', 'auth', 'shared'],
-      memory: ['shared'], session: ['shared'], sandbox: ['auth', 'shared'], search: ['auth', 'shared'],
-      auth: ['storage', 'shared'], storage: ['shared'], shared: [],
-    };
-    expect(Object.values(edges).flat()).toHaveLength(34);
-    const valid: Record<string, string> = {};
-    const forbidden: Record<string, string> = {};
-    for (const [caller, allowed] of Object.entries(edges)) {
-      for (const target of Object.keys(edges)) {
-        if (caller === target) continue;
-        const fixtures = allowed.includes(target) ? valid : forbidden;
-        fixtures[`src/${caller}/${target}.ts`] = `import '../${target}/index.js';`;
-      }
+describe('A-01: component imports and process.env isolation', () => {
+  // Contract table, keyed by the dependency rather than the importer.
+  const callers: Record<string, string[]> = {
+    app: [],
+    'pr-clock': ['app'],
+    orchestrator: ['app', 'pr-clock'],
+    sandbox: ['app', 'orchestrator'],
+    search: ['orchestrator'],
+    auth: ['app', 'orchestrator', 'sandbox', 'search', 'pr-clock'],
+    storage: ['app', 'orchestrator', 'search', 'pr-clock', 'auth'],
+    shared: ['app', 'orchestrator', 'sandbox', 'search', 'pr-clock', 'auth', 'storage'],
+  };
+
+  for (const [target, allowed] of Object.entries(callers)) {
+    for (const caller of Object.keys(callers)) {
+      if (caller === target) continue;
+      const permitted = allowed.includes(caller);
+      it(`${permitted ? 'allows' : 'rejects'} ${caller} -> ${target}`, () => {
+        const file = `src/${caller}/caller.ts`;
+        const violations = lintRepository(createFixture({ [file]: `\nimport '../${target}/index.js';` }));
+        if (permitted) {
+          expect(violations).toEqual([]);
+        } else {
+          const violation = expectViolation(violations, 'A-01', file, /remove.*dependency/i);
+          expect(violation.line).toBe(2);
+          expect(violation.remediation).toContain(`${caller} -> ${target}`);
+        }
+      });
     }
-    valid['src/app/index.ts'] = `import { loadConfig } from '../shared/index.js'; loadConfig(process.env);`;
-    expect(lintRepository(createFixture(valid))).toEqual([]);
-    const violations = lintRepository(createFixture(forbidden));
-    for (const file of Object.keys(forbidden)) expectViolation(violations, 'A-01', file, /34-edge/);
+  }
+
+  it('allows unused permissions and a single app config import', () => {
+    expect(Object.keys(callers)).toHaveLength(8);
+    expect(Object.values(callers).flat()).toHaveLength(23);
+    expect(lintRepository(createFixture({
+      'src/app/index.ts': `import { loadConfig } from '../shared/index.js'; loadConfig(process.env);`,
+    }))).toEqual([]);
   });
 
-  it('rejects SDK in Session, direct session storage in orchestration and removed paths', () => {
-    const violations = lintRepository(createFixture({
-      'src/session/client.ts': `import '@github/copilot-sdk';`,
-      'src/orchestrator/store.ts': `import type { SessionStorePort } from '../shared/index.js';`,
-      'src/app/old.ts': `import '../toolbox/index.js';`,
-    }));
-    for (const file of ['session/client', 'orchestrator/store', 'app/old']) {
-      expectViolation(violations, 'A-01', file, /34-edge|session/i);
-    }
-    expectViolation(violations, 'A-07', 'session/client', /sdk-client/);
+  it.each(['web', 'session', 'memory', 'toolbox', 'mcp', 'unknown'])(
+    'rejects both the %s directory and imports targeting it',
+    target => {
+      const file = `src/${target}/index.ts`;
+      const caller = 'src/app/old.ts';
+      const violations = lintRepository(createFixture({
+        [file]: 'export const removed = true;',
+        [caller]: `\nimport '../${target}/index.js';`,
+      }));
+      const unknown = expectViolation(violations, 'A-01', file, /component directories/);
+      expect(formatViolation(unknown)).not.toMatch(/\b11\b/);
+      expect(expectViolation(violations, 'A-01', caller, /remove.*dependency/i).line).toBe(2);
+    },
+  );
+
+  it.each([
+    `import type { SessionStorePort } from '../storage/index.js';`,
+    `import { type SessionStorePort as Store } from '../storage/index.js';`,
+    `type Store = import('../storage/index.js').SessionStorePort;`,
+    `import type * as Db from '../storage/index.js'; type Store = Db.SessionStorePort;`,
+    `import type { SessionId as SessionStorePort } from '../shared/index.js';`,
+    `export type { SessionId as SessionStorePort } from '../shared/index.js';`,
+    `type SessionStorePort = import('../shared/index.js').SessionId;`,
+    `import type * as Shared from '../shared/index.js'; type Id = Shared.SessionId;`,
+    `import type * as Shared from '../shared/index.js'; type Store = import('../storage/index.js').SessionStorePort;`,
+  ])('allows storage ports and unrelated shared bindings: %s', source => {
+    expect(lintRepository(createFixture({ 'src/orchestrator/store.ts': source }))).toEqual([]);
   });
 
-  it('rejects skip-layer import http-web-api -> auth-principal and http-web-api -> storage-core', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'src/auth/index.ts': 'export const auth = 1;\n',
-      'src/storage/index.ts': 'export const storage = 1;\n',
-      'src/web/index.ts': `import { auth } from '../auth/index.js';
-import { storage } from '../storage/index.js';
-export const web = [auth, storage];
-`,
-    });
-
-    const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/web/index.ts', /AuthWebPort|34-edge/i);
-    expect(
-      violations.filter((v) => v.ruleId === 'A-01' && v.file === 'src/web/index.ts').length,
-    ).toBeGreaterThanOrEqual(2);
-  });
-
-  it('rejects L3 -> storage-core skip-layer imports for all four L3 components', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'src/storage/index.ts': 'export const storage = 1;\n',
-      'src/sandbox/index.ts': `import { storage } from '../storage/index.js';\nexport const a = storage;\n`,
-      'src/search/index.ts': `import { storage } from '../storage/index.js';\nexport const b = storage;\n`,
-      'src/orchestrator/index.ts': `import { storage } from '../storage/index.js';\nexport const c = storage;\n`,
-      'src/pr-clock/index.ts': `import { storage } from '../storage/index.js';\nexport const d = storage;\n`,
-    });
-
-    const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/sandbox/index.ts', /BrokerStorePort/);
-    expectViolation(violations, 'A-01', 'src/search/index.ts', /SearchStorePort/);
-    expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /SessionStorePort/);
-    expectViolation(violations, 'A-01', 'src/pr-clock/index.ts', /PrClockStorePort/);
-  });
-
-  it('rejects reversed same-layer edges (search->orchestrator, sandbox->orchestrator, orchestrator->pr-clock, web->app)', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'src/orchestrator/index.ts': `import { clock } from '../pr-clock/index.js';\nexport const orch = clock;\n`,
-      'src/pr-clock/index.ts': 'export const clock = 1;\n',
-      'src/search/index.ts': `import { orch } from '../orchestrator/index.js';\nexport const s = orch;\n`,
-      'src/sandbox/index.ts': `import { orch } from '../orchestrator/index.js';\nexport const sb = orch;\n`,
-      'src/app/index.ts': 'export const app = 1;\n',
-      'src/web/index.ts': `import { app } from '../app/index.js';\nexport const w = app;\n`,
-    });
-
-    const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/search/index.ts', /34-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/sandbox/index.ts', /34-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/orchestrator/index.ts', /34-edge|same-layer/i);
-    expectViolation(violations, 'A-01', 'src/web/index.ts', /34-edge|same-layer/i);
-  });
-
-  it('rejects removed toolbox and MCP directories as unknown components', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'src/search/index.ts': 'export const s = 1;\n',
-      'src/storage/index.ts': 'export const st = 1;\n',
-      'src/toolbox/index.ts': `import { s } from '../search/index.js';
-import { st } from '../storage/index.js';
-export const m = [s, st];
-`,
-      'src/mcp/x.ts': 'export const removed = true;\n',
-    });
-
-    const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/toolbox/index.ts', /11 designated component|unknown/i);
-    expectViolation(violations, 'A-01', 'src/mcp/x.ts', /11 designated component|unknown/i);
+  it.each([
+    `import type { SessionStorePort } from '../shared/index.js';`,
+    `import { type SessionStorePort as Store } from '../shared/index.js';`,
+    `export type { SessionStorePort as Store } from '../shared/index.js';`,
+    `type Store = import('../shared/index.js').SessionStorePort;`,
+    `import type * as Shared from '../shared/index.js'; type Store = Shared.SessionStorePort;`,
+    `import type Shared = require('../shared/index.js'); type Store = Shared.SessionStorePort;`,
+    `import type { SessionStorePort } from '../shared/ports/session-store-port.js';`,
+    `import type { SessionStorePort } from '../storage/ports/session.js';`,
+    `type Store = import('../storage/ports/session.js').SessionStorePort;`,
+  ])('requires the storage barrel for the orchestrator port: %s', source => {
+    const file = 'src/orchestrator/store.ts';
+    const violations = lintRepository(createFixture({ [file]: `\n${source}` }));
+    expect(violations).toHaveLength(1);
+    expect(expectViolation(violations, 'A-01', file, /src\/storage\/index\.ts/).line).toBe(2);
   });
 
   it('rejects deep internal cross-component imports bypassing index.ts barrel', () => {
@@ -303,7 +280,7 @@ export const run = docker;
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-01', 'src/storage/index.ts', /34-edge|circular|acyclic/i);
+    expectViolation(violations, 'A-01', 'src/storage/index.ts', /storage -> auth/);
   });
 
   it('rejects direct process.env reads outside src/app/', () => {
@@ -336,14 +313,14 @@ export const run = docker;
       'src/auth/bracket.ts': `export const a = process['env'];\nexport const b = globalThis.process['env'];\nexport const c = process[\`env\`];\n`,
       'src/sandbox/alias.ts': `const KEY = 'env';\nconst proc = process;\nexport const a = process[KEY];\nexport const b = proc['env'];\nexport const c = proc.env;\n`,
       'src/search/node-proc.ts': `import { env } from 'node:process';\nexport const x = env.SECRET;\n`,
-      'src/web/reflect.ts': `export const r = Reflect.get(globalThis['process'], 'en' + 'v');\n`,
+      'src/auth/reflect.ts': `export const r = Reflect.get(globalThis['process'], 'en' + 'v');\n`,
     });
 
     const violations = lintRepository(dir);
     expect(violations.filter((v) => v.ruleId === 'A-01' && v.file === 'src/auth/bracket.ts').length).toBeGreaterThanOrEqual(3);
     expect(violations.filter((v) => v.ruleId === 'A-01' && v.file === 'src/sandbox/alias.ts').length).toBeGreaterThanOrEqual(3);
     expectViolation(violations, 'A-01', 'src/search/node-proc.ts', /loadConfig/i);
-    expectViolation(violations, 'A-01', 'src/web/reflect.ts', /loadConfig/i);
+    expectViolation(violations, 'A-01', 'src/auth/reflect.ts', /loadConfig/i);
   });
 });
 
@@ -414,7 +391,7 @@ describe('A-03: Sessions-only domain scope (no legacy Archon domains)', () => {
   it('accepts sessions-only paths, routes, tables, and UI', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
-      'src/web/index.ts': `export const routes = ['/api/sessions', '/api/memories'];
+      'src/app/index.ts': `export const routes = ['/api/sessions'];
 export const tabs = ['Session'];
 `,
       'db/migrations/001_init.sql': `CREATE TABLE sessions (id UUID PRIMARY KEY);\n`,
@@ -422,20 +399,18 @@ export const tabs = ['Session'];
     expect(lintRepository(dir)).toEqual([]);
   });
 
-  it('rejects src/teams/, /api/projects route, CREATE TABLE projects, and legacy UI tabs', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'src/teams/index.ts': 'export const teams = true;\n',
-      'src/web/index.ts': `export const badRoute = '/api/projects';
-export const tabs = ['Session', 'flint', 'mnemos', 'meetings'];
-`,
-      'db/migrations/002_legacy.sql': `CREATE TABLE projects (id TEXT PRIMARY KEY);\n`,
-    });
+  it.each([
+    ['src/teams/index.ts', 'export const teams = true;', /module/],
+    ['src/app/routes.ts', `export const badRoute = '/api/projects';`, /API routes/],
+    ['db/migrations/002_legacy.sql', 'CREATE TABLE projects (id TEXT PRIMARY KEY);', /tables/],
+  ] as const)('rejects legacy domains in %s', (file, source, remedy) => {
+    expectViolation(lintRepository(createFixture({ [file]: source })), 'A-03', file, remedy);
+  });
 
-    const violations = lintRepository(dir);
-    expectViolation(violations, 'A-03', 'src/teams/index.ts', /sessions-only|remove/i);
-    expectViolation(violations, 'A-03', 'src/web/index.ts', /sessions-only|remove/i);
-    expectViolation(violations, 'A-03', 'db/migrations/002_legacy.sql', /sessions-only|remove/i);
+  it.each(['flint', 'mnemos', 'meetings'])('rejects the legacy %s tab in app', tab => {
+    const file = 'src/app/tabs.ts';
+    const violations = lintRepository(createFixture({ [file]: `\nexport const tabs = ['Session', '${tab}'];` }));
+    expect(expectViolation(violations, 'A-03', file, /single-tab Session UI/).line).toBe(2);
   });
 });
 
@@ -1153,12 +1128,12 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
   });
 });
 
-describe('A-12: Web UI raw HTML guard & rootless/rootful systemd unit profile validator', () => {
-  it('accepts clean src/web/ plus valid rootless and rootful systemd unit fixtures', () => {
+describe('A-12: App UI raw HTML guard & rootless/rootful systemd unit profile validator', () => {
+  it('accepts clean src/app/ plus valid rootless and rootful systemd unit fixtures', () => {
     const dir = createFixture({
       'package.json': VALID_PACKAGE_JSON,
-      'src/web/index.ts': `export function renderSafe(text: string): string {
-  return text.replace(/</g, '&lt;');
+      'src/app/index.ts': `export function renderSafe(el: HTMLElement, text: string) {
+  el.textContent = text;
 }
 `,
       'deploy/systemd/rootless/archon-lite.service': VALID_ROOTLESS_SERVICE,
@@ -1199,19 +1174,21 @@ describe('A-12: Web UI raw HTML guard & rootless/rootful systemd unit profile va
     }
   });
 
-  it('rejects raw HTML bypasses in src/web/', () => {
-    const dir = createFixture({
-      'package.json': VALID_PACKAGE_JSON,
-      'src/web/render.ts': `export function unsafe(el: { innerHTML: string }, html: string) {
-  el.innerHTML = html;
-  return { dangerouslySetInnerHTML: { __html: html }, markdownOpts: { html: true } };
-}
-`,
-    });
-
-    const violations = lintRepository(dir);
-    expect(violations.filter((v) => v.ruleId === 'A-12').length).toBeGreaterThanOrEqual(3);
-    expectViolation(violations, 'A-12', 'src/web/render.ts', /sanitized|raw HTML/i);
+  it.each([
+    ['el.innerHTML = html;', /textContent/],
+    ['el.outerHTML = html;', /textContent/],
+    [`el.insertAdjacentHTML('beforeend', html);`, /escaped text/],
+    ['document.write(html);', /escaped text/],
+    ['const props = { dangerouslySetInnerHTML: { __html: html } };', /escaped text/],
+    ['const options = { html: true };', /html: false/],
+    ['const options = { allowDangerousHtml: true };', /html: false/],
+    ['const options = { sanitize: false };', /sanitization enabled.*src\/app/],
+  ] as const)('rejects raw HTML in app: %s', (source, remedy) => {
+    const file = 'src/app/render.ts';
+    const violations = lintRepository(createFixture({ [file]: `\n${source}` }));
+    const violation = expectViolation(violations, 'A-12', file, remedy);
+    expect(violation.line).toBe(2);
+    expect(violation.message).toContain('daemon-app');
   });
 
   it('rejects rootless systemd unit depending on system docker.service or setting ReadWritePaths=/run/user/...', () => {
