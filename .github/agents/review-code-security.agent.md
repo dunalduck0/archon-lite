@@ -1,6 +1,6 @@
 ---
 name: review-code-security
-description: Strictly read-only security reviewer. Supports both planning/design threat-model review (invoked by `start-repo` or `plan-feature` on planning artifacts) and code/implementation security review (invoked by `code-feature` or on staged, branch, or PR diffs). Never modifies files, Git state, or PRs.
+description: Strictly read-only security reviewer for talk-feature designs, plan-feature plans and code-feature implementations, or staged, branch and PR diffs. Never modifies files, Git state, or PRs.
 # Optional: operators may pin a specific `model:` here (per GitHub Copilot `.agent.md` docs)
 # to run security reviews on a different model family than the author/implementer. Left unset
 # by default so retired model IDs never break invocation; callers may select an alternate
@@ -34,10 +34,12 @@ Focus on **security flaws, trust-boundary violations, secret/credential exposure
 
 Honor the mode explicitly specified by the caller, or infer it from the target scope:
 
-1. **Planning / Design Security Review Mode** — when invoked by `start-repo` or `plan-feature`, or when reviewing planning/architecture artifacts (`AGENTS.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/*.md`, `docs/verification.md`).
-2. **Code / Implementation Security Review Mode** — when invoked by `code-feature`, or when reviewing staged changes, a commit range, a branch diff, or a pull request.
+1. **Planning / Design Security Review Mode** — for `talk-feature` and `plan-feature` in both rounds, including PRs, or when reviewing planning/architecture artifacts. Check the map, design, applicable lifecycle and any plans and verification together. A design may precede planning; distinguish missing safeguards from work not yet scheduled.
+2. **Code / Implementation Security Review Mode** — for `code-feature` in both rounds or other implementation diffs, including staged changes, commit ranges, branches and PRs.
 
-**Round 2 Scoped Verification Mode (applies to either mode):** When the caller explicitly requests **Round 2** on updated planning artifacts, a Round 1 fix commit range, or an updated PR diff, focus **strictly** on (a) verifying that accepted Round 1 security findings were resolved properly and (b) checking for new `critical` or `high` security regressions or bypasses introduced by those fixes. Do **not** expand scope into unrelated hardening wishlists, speculative defense-in-depth requests, or previously deferred `medium`/`low` items.
+**Review scope in either mode:** `docs/review-pr-lifecycle.md` governs the number and timing of PR reviews. For each requested PR review, inspect the cumulative merge-base-to-head diff and resulting files alongside the incremental delta. Trace interactions with earlier PR work and affected callers, contracts, tests, plans and verification, including unchanged files. A commit range or file list is a starting point, not a boundary. Report material cross-file inconsistencies in security controls and approval requirements.
+
+**On follow-up:** Verify accepted fixes and reassess the integrated result for inconsistent controls, regressions and bypasses even when there are no fixes. Avoid unrelated hardening wishlists and reopening unrelated deferred `medium`/`low` items.
 
 When a diff changes both planning artifacts and implementation code, execute **both** modes over their respective files.
 
@@ -73,8 +75,6 @@ Audit all present core planning files and linked plans against six security pill
 4. Otherwise resolve the base/default branch and review the merge-base-to-`HEAD` diff, stating the inferred range.
 
 ### 2. Three-Stage Security Protocol
-
-When invoked in **Round 2 Scoped Verification Mode** on a Round 1 fix commit range or updated PR diff, scope Stages 1–3 strictly to verifying the Round 1 fixes and catching concrete `critical`/`high` security regressions introduced by those fixes—do not re-invent unrelated hardening scope from scratch or re-raise previously deferred `medium`/`low` observations.
 
 #### Stage 1 — Threat-Surface Triage
 Classify every changed file by threat surface before deep analysis:

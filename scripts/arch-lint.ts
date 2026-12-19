@@ -34,58 +34,19 @@ const COMPONENT_NAMES: Record<string, string> = {
   search: 'shared-search',
   orchestrator: 'agent-orchestrator',
   'pr-clock': 'pr-clock',
-  memory: 'memory',
-  session: 'session',
-  web: 'http-web-api',
   app: 'daemon-app',
 };
 
-const COMPONENT_LAYERS: Record<string, number> = {
-  shared: 0,
-  storage: 1,
-  auth: 2,
-  sandbox: 3,
-  search: 3,
-  orchestrator: 3,
-  'pr-clock': 3,
-  memory: 3,
-  session: 3,
-  web: 4,
-  app: 4,
-};
-
-// Explicit 5-layer downward-or-same-layer-acyclic 34-edge matrix from docs/design-docs/design.md
+// Importer -> permitted dependencies in the design's component diagram.
 const ALLOWED_EDGES: Record<string, ReadonlySet<string>> = {
-  app: new Set([
-    'web',
-    'memory',
-    'session',
-    'pr-clock',
-    'orchestrator',
-    'search',
-    'sandbox',
-    'auth',
-    'storage',
-    'shared',
-  ]),
-  web: new Set(['pr-clock', 'orchestrator', 'search', 'memory', 'session', 'shared']),
-  memory: new Set(['shared']),
-  session: new Set(['shared']),
-  'pr-clock': new Set(['orchestrator', 'auth', 'shared']),
-  orchestrator: new Set(['session', 'memory', 'search', 'sandbox', 'auth', 'shared']),
-  search: new Set(['auth', 'shared']),
+  app: new Set(['pr-clock', 'orchestrator', 'sandbox', 'auth', 'storage', 'shared']),
+  'pr-clock': new Set(['orchestrator', 'auth', 'storage', 'shared']),
+  orchestrator: new Set(['sandbox', 'search', 'auth', 'storage', 'shared']),
+  search: new Set(['auth', 'storage', 'shared']),
   sandbox: new Set(['auth', 'shared']),
   auth: new Set(['storage', 'shared']),
   storage: new Set(['shared']),
   shared: new Set([]),
-};
-
-const L3_STORE_PORTS: Record<string, string> = {
-  sandbox: 'BrokerStorePort',
-  search: 'SearchStorePort',
-  memory: 'MemoryStorePort',
-  session: 'SessionStorePort',
-  'pr-clock': 'PrClockStorePort',
 };
 
 const FORBIDDEN_PACKAGE_PREFIXES = [
@@ -1374,33 +1335,6 @@ function checkSystemdUnit(
       });
     }
   }
-}
-
-function getEdgeViolationRemediation(sourceDir: string, targetDir: string): string {
-  if (sourceDir === 'web' && targetDir === 'auth') {
-    return 'Remove skip-layer import `http-web-api -> auth-principal`; inject `AuthWebPort` from `src/shared/index.ts` via `daemon-app` per the 34-edge matrix.';
-  }
-  if (sourceDir === 'web' && targetDir === 'storage') {
-    return 'Remove skip-layer import `http-web-api -> storage-core`; access domain operations via L3 services and `shared-kernel` ports per the 34-edge matrix.';
-  }
-  if (targetDir === 'storage' && sourceDir in L3_STORE_PORTS) {
-    const portName = L3_STORE_PORTS[sourceDir]!;
-    return `Remove L3->L1 skip-layer import; inject \`${portName}\` from \`src/shared/index.ts\` via \`daemon-app\` per the 34-edge matrix.`;
-  }
-  if (targetDir === 'storage' && sourceDir === 'orchestrator') {
-    return 'Use the Session barrel, never storage or SessionStorePort directly, per the 34-edge matrix.';
-  }
-  const sourceLayer = COMPONENT_LAYERS[sourceDir];
-  const targetLayer = COMPONENT_LAYERS[targetDir];
-  if (sourceLayer !== undefined && targetLayer !== undefined) {
-    if (sourceLayer === targetLayer) {
-      return `Remove reversed same-layer import \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir]}\`; dependencies must follow the 5-layer downward-or-same-layer-acyclic 34-edge matrix.`;
-    }
-    if (sourceLayer < targetLayer) {
-      return `Remove upward/circular import \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir]}\`; dependencies must remain acyclic and follow the 5-layer 34-edge matrix.`;
-    }
-  }
-  return `Remove disallowed import from \`${sourceDir}\` to \`${targetDir}\`; follow the 5-layer downward-or-same-layer-acyclic 34-edge dependency matrix.`;
 }
 
 interface StorageModuleTaintInfo {
@@ -2751,7 +2685,7 @@ function checkSdkClientFile(
   visit(sourceFile);
 }
 
-function checkWebFile(
+function checkAppFile(
   sourceFile: ts.SourceFile,
   relFile: string,
   violations: ArchViolation[],
@@ -2766,7 +2700,7 @@ function checkWebFile(
         ruleId: 'A-12',
         file: relFile,
         line: getLineNumber(sourceFile, node),
-        message: 'Forbidden raw HTML bypass `dangerouslySetInnerHTML` in http-web-api.',
+        message: 'Forbidden raw HTML bypass `dangerouslySetInnerHTML` in daemon-app.',
         remediation:
           'Remove raw HTML bypass; render sanitized Markdown and escaped text only.',
       });
@@ -2783,7 +2717,7 @@ function checkWebFile(
         ruleId: 'A-12',
         file: relFile,
         line: getLineNumber(sourceFile, node),
-        message: `Forbidden raw HTML DOM assignment \`.${node.left.name.text} =\` in http-web-api.`,
+        message: `Forbidden raw HTML DOM assignment \`.${node.left.name.text} =\` in daemon-app.`,
         remediation:
           'Use `textContent` or sanitized DOM construction; never assign raw HTML strings.',
       });
@@ -2805,7 +2739,7 @@ function checkWebFile(
           ruleId: 'A-12',
           file: relFile,
           line: getLineNumber(sourceFile, node),
-          message: `Forbidden raw HTML injection call \`${method}()\` in http-web-api.`,
+          message: `Forbidden raw HTML injection call \`${method}()\` in daemon-app.`,
           remediation:
             'Remove raw HTML bypass; render sanitized Markdown and escaped text only.',
         });
@@ -2823,7 +2757,7 @@ function checkWebFile(
           ruleId: 'A-12',
           file: relFile,
           line: getLineNumber(sourceFile, node),
-          message: `Forbidden Markdown raw HTML option \`${propName}: true\` in http-web-api.`,
+          message: `Forbidden Markdown raw HTML option \`${propName}: true\` in daemon-app.`,
           remediation:
             'Keep raw HTML disabled in Markdown rendering (`html: false`) and sanitize all URLs.',
         });
@@ -2835,14 +2769,14 @@ function checkWebFile(
           ruleId: 'A-12',
           file: relFile,
           line: getLineNumber(sourceFile, node),
-          message: 'Forbidden option `sanitize: false` in http-web-api.',
+          message: 'Forbidden option `sanitize: false` in daemon-app.',
           remediation:
-            'Keep HTML/Markdown sanitization enabled at all times in `src/web/`.',
+            'Keep HTML/Markdown sanitization enabled at all times in `src/app/`.',
         });
       }
     }
 
-    // 5. Legacy Archon UI tabs in src/web/
+    // 5. Legacy Archon UI tabs in src/app/
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       const lower = node.text.trim().toLowerCase();
       if (LEGACY_ARCHON_DOMAINS.has(lower)) {
@@ -2850,7 +2784,7 @@ function checkWebFile(
           ruleId: 'A-03',
           file: relFile,
           line: getLineNumber(sourceFile, node),
-          message: `Forbidden legacy Archon UI tab/domain identifier "${node.text}" in http-web-api.`,
+          message: `Forbidden legacy Archon UI tab/domain identifier "${node.text}" in daemon-app.`,
           remediation:
             'Remove legacy non-session tabs/domains; Archon-Lite exposes a single-tab Session UI only.',
         });
@@ -3209,6 +3143,29 @@ function checkProcessEnvAccess(
   walk(sourceFile);
 }
 
+function importsSessionStorePort(node: ts.Node): boolean {
+  if (ts.isImportTypeNode(node)) {
+    return !!node.qualifier && ts.isIdentifier(node.qualifier) && node.qualifier.text === 'SessionStorePort';
+  }
+
+  const bindings = ts.isImportDeclaration(node) ? node.importClause?.namedBindings
+    : ts.isExportDeclaration(node) ? node.exportClause : undefined;
+  if (bindings && (ts.isNamedImports(bindings) || ts.isNamedExports(bindings))) {
+    // Check the original export, not the local name after `as`.
+    return bindings.elements.some(specifier => (specifier.propertyName ?? specifier.name).text === 'SessionStorePort');
+  }
+
+  const namespace = bindings && ts.isNamespaceImport(bindings) ? bindings.name.text
+    : ts.isImportEqualsDeclaration(node) ? node.name.text : undefined;
+  if (!namespace) return false;
+  function referencesPort(child: ts.Node): boolean {
+    if (ts.isQualifiedName(child) && ts.isIdentifier(child.left) &&
+        child.left.text === namespace && child.right.text === 'SessionStorePort') return true;
+    return ts.forEachChild(child, referencesPort) ?? false;
+  }
+  return referencesPort(node.getSourceFile());
+}
+
 function checkSrcTypeScriptFile(
   rootDir: string,
   relFile: string,
@@ -3237,9 +3194,9 @@ function checkSrcTypeScriptFile(
         ruleId: 'A-01',
         file: relFile,
         line: 1,
-        message: `Unknown component directory "src/${sourceDir}/" outside the 11-component architecture.`,
+        message: `Unknown component directory "src/${sourceDir}/".`,
         remediation:
-          'Place code only inside the 11 designated component directories defined in `docs/design-docs/design.md`.',
+          'Place code only inside the component directories defined in `docs/design-docs/design.md`.',
       });
     }
     return;
@@ -3286,14 +3243,6 @@ function checkSrcTypeScriptFile(
       continue;
     }
 
-    if ((sourceDir === 'session' && isCopilotSdkPackage(spec)) ||
-        (sourceDir === 'orchestrator' && /\bSessionStorePort\b/.test(imp.node.getText(sourceFile)))) {
-      violations.push({
-        ruleId: 'A-01', file: relFile, line: imp.line,
-        message: 'Session projection boundary violation.',
-        remediation: 'Keep the SDK in orchestrator; use the Session barrel, not its store, per the 34-edge matrix.',
-      });
-    }
     if (/mcp|genai-toolbox/i.test(spec)) rejectTool(violations, relFile, imp.line);
 
     // A-07: @github/copilot-sdk isolation under src/
@@ -3328,7 +3277,16 @@ function checkSrcTypeScriptFile(
             remainder === 'index.mjs' ||
             remainder === 'index.mts';
 
-          if (!isBarrel && targetDir in COMPONENT_NAMES) {
+          const knownTarget = Object.hasOwn(COMPONENT_NAMES, targetDir);
+          if (sourceDir === 'orchestrator' && targetDir === 'shared' && importsSessionStorePort(imp.node)) {
+            violations.push({
+              ruleId: 'A-01',
+              file: relFile,
+              line: imp.line,
+              message: '`SessionStorePort` belongs to storage, not shared.',
+              remediation: 'Import `SessionStorePort` from the storage barrel `src/storage/index.ts`.',
+            });
+          } else if (!isBarrel && knownTarget) {
             violations.push({
               ruleId: 'A-01',
               file: relFile,
@@ -3344,8 +3302,8 @@ function checkSrcTypeScriptFile(
               ruleId: 'A-01',
               file: relFile,
               line: imp.line,
-              message: `Forbidden component dependency \`${COMPONENT_NAMES[sourceDir]} -> ${COMPONENT_NAMES[targetDir] ?? targetDir}\` via "${spec}".`,
-              remediation: getEdgeViolationRemediation(sourceDir, targetDir),
+              message: `Forbidden component dependency \`${COMPONENT_NAMES[sourceDir]} -> ${knownTarget ? COMPONENT_NAMES[targetDir] : targetDir}\` via "${spec}".`,
+              remediation: `Remove the \`${sourceDir} -> ${targetDir}\` dependency; follow the import directions in the component diagram.`,
             });
           }
         }
@@ -3458,8 +3416,8 @@ function checkSrcTypeScriptFile(
   if (relFile === 'src/orchestrator/sdk-client.ts') {
     checkSdkClientFile(sourceFile, relFile, violations);
   }
-  if (sourceDir === 'web') {
-    checkWebFile(sourceFile, relFile, violations);
+  if (sourceDir === 'app') {
+    checkAppFile(sourceFile, relFile, violations);
   }
 }
 
