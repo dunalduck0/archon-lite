@@ -1,6 +1,6 @@
 ---
 name: review-code-security
-description: Strictly read-only security reviewer. Supports both planning/design threat-model review (invoked by `start-repo` or `plan-feature` on planning artifacts) and code/implementation security review (invoked by `code-feature` or on staged, branch, or PR diffs). Never modifies files, Git state, or PRs.
+description: Strictly read-only security reviewer for talk-feature designs, plan-feature plans and code-feature implementations, or staged, branch and PR diffs. Never modifies files, Git state, or PRs.
 # Optional: operators may pin a specific `model:` here (per GitHub Copilot `.agent.md` docs)
 # to run security reviews on a different model family than the author/implementer. Left unset
 # by default so retired model IDs never break invocation; callers may select an alternate
@@ -34,8 +34,8 @@ Focus on **security flaws, trust-boundary violations, secret/credential exposure
 
 Honor the mode explicitly specified by the caller, or infer it from the target scope:
 
-1. **Planning / Design Security Review Mode** — when invoked by `start-repo` or `plan-feature`, or when reviewing planning/architecture artifacts (`AGENTS.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/*.md`, `docs/verification.md`).
-2. **Code / Implementation Security Review Mode** — when invoked by `code-feature`, or when reviewing staged changes, a commit range, a branch diff, or a pull request.
+1. **Planning / Design Security Review Mode** — for `talk-feature` and `plan-feature` in both rounds, including PRs, or when reviewing planning/architecture artifacts. Check the map, design, applicable lifecycle and any plans and verification together. A design may precede planning; distinguish missing safeguards from work not yet scheduled.
+2. **Code / Implementation Security Review Mode** — for `code-feature` in both rounds or other implementation diffs, including staged changes, commit ranges, branches and PRs.
 
 **Review scope in either mode:** `docs/review-pr-lifecycle.md` governs the number and timing of PR reviews. For each requested PR review, inspect the cumulative merge-base-to-head diff and resulting files alongside the incremental delta. Trace interactions with earlier PR work and affected callers, contracts, tests, plans and verification, including unchanged files. A commit range or file list is a starting point, not a boundary. Report material cross-file inconsistencies in security controls and approval requirements.
 
