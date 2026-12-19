@@ -25,24 +25,25 @@ function boundedText(value: string, bytes: number): string {
 }
 
 export function key(value: string): string {
-  if (!boundedText(value, 512).trim()) invalid();
+  if (redactedText(value, 512) !== value || !value.trim()) invalid();
   return value;
+}
+
+function maskFields(values: readonly string[], continuations?: ReadonlySet<number>): string[] {
+  try {
+    return redactSensitive.fields(values, continuations);
+  } catch (error) {
+    if (error instanceof RangeError) invalid();
+    throw error;
+  }
 }
 
 export function redactedText(value: string, bytes: number): string {
-  boundedText(value, bytes);
-  // Bound segmented identifiers before invoking the shared detector.
-  for (const [identifier] of value.matchAll(/[A-Za-z0-9_-]+/g)) {
-    if (identifier.length > 128 && (identifier.match(/[A-Za-z0-9][_-]/g)?.length ?? 0) > 64) invalid();
-  }
-  return redactSensitive(value).redacted;
+  return maskFields([boundedText(value, bytes)])[0] ?? invalid();
 }
 
 // Identifiers are persisted verbatim or rejected, never substituted.
-export function storedKey(value: string): string {
-  if (redactedText(key(value), 512) !== value) invalid();
-  return value;
-}
+export const storedKey = key;
 
 export function date(value: string): string {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(value)
@@ -50,54 +51,46 @@ export function date(value: string): string {
   return value;
 }
 
-const credentialFields = new Set([
-  'authorization', 'proxyauthorization', 'password', 'pgpassword', 'dbpassword', 'secret', 'clientsecret',
-  'apikey', 'xapikey', 'privatekey', 'token', 'accesstoken', 'refreshtoken', 'authtoken', 'capabilitytoken',
-  'idtoken', 'csrftoken', 'githubtoken', 'cookie', 'setcookie', 'sessioncookie', 'credential', 'credentials',
-  'authorizationheader', 'privatekeypem', 'accesstokenvalue',
-]);
-
-function credentialField(name: string): boolean {
-  const words = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-  // Allow a namespace prefix, but never match a credential inside a counter or flag.
-  return credentialFields.has(words.join('')) ||
-    [1, 2, 3].some(size => credentialFields.has(words.slice(-size).join('')));
-}
-
 export function redactedJson(input: unknown): string {
-  return encodeBoundaryJson(input, 'mask');
+  return encodeBoundaryJson(input, 'mask').json;
 }
 
 function identityJson(input: unknown): string {
-  return encodeBoundaryJson(input, 'reject');
+  return encodeBoundaryJson(input, 'reject').json;
 }
 
-function encodeBoundaryJson(input: unknown, policy: 'mask' | 'reject'): string {
+function encodeBoundaryJson(input: unknown, policy: 'mask' | 'reject', text = '') {
   let nodes = 0;
   let remaining = 65536;
   const chunks: string[] = [];
-  function append(encoded: string, original = encoded) {
-    remaining -= Math.max(Buffer.byteLength(encoded), Buffer.byteLength(original));
-    if (remaining < 0 || (policy === 'reject' && encoded !== original)) invalid();
+  const values = [text];
+  const continuations = new Set<number>();
+  const positions: { position: number; sensitive: boolean }[] = [];
+  function append(encoded: string) {
+    remaining -= Buffer.byteLength(encoded);
+    if (remaining < 0) invalid();
     chunks.push(encoded);
   }
-  function string(value: string, max: number, fieldName = false) {
-    if (value.length > remaining || Buffer.byteLength(value) > remaining) invalid();
-    const safe = redactedText(value, max);
-    if (fieldName && safe !== value) invalid();
-    append(JSON.stringify(safe), JSON.stringify(value));
-  }
-  function visit(value: unknown, depth: number): void {
+  function visit(value: unknown, depth: number, sensitive = false): void {
     if (++nodes > 4096 || depth > 20) invalid();
-    if (typeof value === 'string') return string(value, 65536);
+    if (typeof value === 'string') {
+      positions.push({ position: chunks.length, sensitive });
+      values.push(boundedText(value, remaining));
+      return append(JSON.stringify(value));
+    }
+    if (sensitive) return append('"[REDACTED]"');
     if (value === null || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
       return append(JSON.stringify(value));
     }
     if (Array.isArray(value)) {
       append('[');
+      let previousString = false;
       for (let i = 0; i < value.length; i++) {
         if (i) append(',');
-        visit(value[i], depth + 1);
+        const item: unknown = value[i];
+        if (previousString && typeof item === 'string') continuations.add(values.length);
+        previousString = typeof item === 'string';
+        visit(item, depth + 1);
       }
       return append(']');
     }
@@ -108,16 +101,28 @@ function encodeBoundaryJson(input: unknown, policy: 'mask' | 'reject'): string {
       if (!Object.hasOwn(value, name)) continue;
       if (!first) append(',');
       first = false;
-      string(name, 512, true);
+      if (redactedText(name, 512) !== name) invalid();
+      append(JSON.stringify(name));
       append(':');
-      const sensitive = credentialField(name);
-      if (policy === 'reject' && sensitive) invalid();
-      visit(sensitive ? '[REDACTED]' : Reflect.get(value, name), depth + 1);
+      const credential = redactSensitive.credentialField(name);
+      if (policy === 'reject' && credential) invalid();
+      visit(Reflect.get(value, name), depth + 1, credential);
     }
     append('}');
   }
   visit(input, 0);
-  return chunks.join('');
+  // Keep field order and shape, but scan before emitting any part of a split
+  // credential. Charge expansions without refunding the input byte budget.
+  const [body, ...safe] = maskFields(values, continuations);
+  positions.forEach(({ position, sensitive }, i) => {
+    const encoded = JSON.stringify(sensitive ? '[REDACTED]' : safe[i] ?? invalid());
+    const original = chunks[position] ?? invalid();
+    if (policy === 'reject' && encoded !== original) invalid();
+    remaining -= Math.max(0, Buffer.byteLength(encoded) - Buffer.byteLength(original));
+    if (remaining < 0) invalid();
+    chunks[position] = encoded;
+  });
+  return { json: chunks.join(''), body: body ?? invalid() };
 }
 
 function repoIds(ids: readonly GithubRepoId[]): GithubRepoId[] {
@@ -380,8 +385,10 @@ export function sessionStore(lease: Lease): SessionStorePort {
       const tainted = candidate || input.candidateDerived === true || meta.candidateDerived === true;
       const data = candidate ? { tool, memory_id: typeof meta.memory_id === 'string' ? storedKey(meta.memory_id) : null,
         status: 'candidate' } : meta;
-      const body = candidate ? JSON.stringify(data) : redactedText(input.text, 32768);
-      const metadata = redactedJson({ data, index: input.indexForSearch === true && !tainted });
+      const text = candidate ? JSON.stringify(data) : boundedText(input.text, 32768);
+      const { body, json: metadata } = encodeBoundaryJson(
+        { data, index: input.indexForSearch === true && !tainted }, candidate ? 'reject' : 'mask', text);
+      if ((type === 'user' && (candidate || body !== input.text)) || (candidate && body !== text)) invalid();
       if (turn) {
         const current = await checkTurn(client, turn, instanceEpoch);
         if (!repos.includes(parseGithubRepoId(Number(current.github_repo_id)))) invalid();

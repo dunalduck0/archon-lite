@@ -402,6 +402,110 @@ it('C-02: mask descriptive data at storage boundaries without rewriting broker t
   });
 });
 
+it('Mask C-01/C-02 A-05: persist only masked fields and fragments, reject unsafe identities and input', async () => {
+  await withStorage(db => {
+    const { run, start } = setup(db);
+    start();
+    const upstream = {
+      HTTPAuthorizationHeader: 'DEMO_OPAQUE_A', HTTPPrivateKeyPem: 'DEMO_OPAQUE_B',
+      APIAccessTokenValue: 'DEMO_OPAQUE_C', tokenCount: 3,
+    };
+    const masked = {
+      HTTPAuthorizationHeader: '[REDACTED]', HTTPPrivateKeyPem: '[REDACTED]',
+      APIAccessTokenValue: '[REDACTED]', tokenCount: 3,
+    };
+    const controls = { HTTPAuthorizationHeaderRequired: false, APIAccessTokenValueCount: 4, label: 'ordinary' };
+    const metadata = { nested: [[upstream, {
+      httpAuthorizationHeader: upstream.HTTPAuthorizationHeader, httpPrivateKeyPem: upstream.HTTPPrivateKeyPem,
+      apiAccessTokenValue: upstream.APIAccessTokenValue, ...controls,
+    }]], fragments: [{ first: 'ghp_zzzzzzzz' }, { last: 'zzzzzzzzzzzzzzzz' }],
+    chunks: ['ghp_' + 'z'.repeat(20), 'z'.repeat(12)], label: 'ordinary',
+    header: 'Authorization: Bearer [REDACTED]', description: 'ordinary',
+    setting: 'password=DEMO_OPAQUE_A', owner: 'ordinary',
+    fixed: ['AKIA', 'Z'.repeat(16), 'ordinary'],
+    bounded: ['ghp_zzzzzzzz', 'zzzzzzzzzzzzzzzz', 'x'.repeat(250)],
+    proxy: 'ProxyAuthorization=Basic DEMO_OPAQUE_B', quoted: 'HTTPAuthorizationHeader: Bearer "DEMO_OPAQUE_C"',
+    continued: ['Authorization: Bearer [REDACTED]', 'DEMO_OPAQUE_A'] };
+    const expected = { nested: [[masked, {
+      httpAuthorizationHeader: '[REDACTED]', httpPrivateKeyPem: '[REDACTED]',
+      apiAccessTokenValue: '[REDACTED]', ...controls,
+    }]], fragments: [{ first: '[REDACTED]' }, { last: '[REDACTED]' }],
+    chunks: ['[REDACTED]', '[REDACTED]'], label: 'ordinary',
+    header: 'Authorization: Bearer [REDACTED]', description: 'ordinary',
+    setting: 'password=[REDACTED]', owner: 'ordinary',
+    fixed: ['[REDACTED]', '[REDACTED]', 'ordinary'],
+    bounded: ['[REDACTED]', '[REDACTED]', 'x'.repeat(250)],
+    proxy: 'ProxyAuthorization=Basic [REDACTED]', quoted: 'HTTPAuthorizationHeader: Bearer "[REDACTED]"',
+    continued: ['Authorization: Bearer [REDACTED]', '[REDACTED]'] };
+    run(`
+      const metadata=${JSON.stringify(metadata)}, expected=${JSON.stringify(expected)};
+      const original=structuredClone(metadata);
+      const {sessionId}=await s.createSession(create);
+      const lease=await s.acquireGenerationLease(sessionId,1);
+      const input={sessionId,lease,eventType:'assistant',actorUserId:1,sourceRepoIds:[7,8],
+        text:JSON.stringify(metadata.nested[0][0]),metadata,indexForSearch:true};
+      const event=await s.appendSessionEvent(input);
+      assert.deepEqual(event.metadata,expected);
+      const safeText=JSON.stringify(expected.nested[0][0]);
+      assert.equal(event.redactedText,safeText);
+      await s.appendAuditLog({action:'mask',actorUserId:1,sessionId,details:metadata});
+      const cache=store.clockFor(1,1);
+      const entry={cacheKey:'mask',etag:'v1',payloadJson:metadata};
+      await cache.putHttpCacheEntry(entry);
+      assert.deepEqual(metadata,original);
+      assert.deepEqual((await cache.getHttpCacheEntry('mask')).payloadJson,expected);
+      assert.equal(await store.clockFor(2,1).getHttpCacheEntry('mask'),null);
+      await assert.rejects(store.clockFor(1,0).getHttpCacheEntry('mask'),{name:'UnauthorizedError'});
+      const invalid={name:'ValidationError'};
+      for(const id of ['x'.repeat(513),input.text,'ghp_'+'z'.repeat(32)]) {
+        await assert.rejects(cache.putHttpCacheEntry({...entry,cacheKey:id}),invalid);
+        await assert.rejects(cache.putHttpCacheEntry({...entry,etag:id}),invalid);
+        await assert.rejects(s.appendAuditLog({action:'mask',actorUserId:1,targetId:id}),invalid);
+        await assert.rejects(s.appendSessionEvent({...input,metadata:{[id]:1}}),invalid);
+        await assert.rejects(b.assertGenerationAndRecordDispatch(lease,
+          {tool:'comment',toolCallId:id,issueNumber:1}),invalid);
+      }
+      const user={sessionId,eventType:'user',actorUserId:1,sourceRepoIds:[7],text:input.text};
+      await assert.rejects(s.appendSessionEvent(user),invalid);
+      await assert.rejects(s.appendSessionEvent({...user,text:metadata.proxy}),invalid);
+      await assert.rejects(s.appendSessionEvent({...user,text:metadata.quoted}),invalid);
+      const prompt='  preserve exactly  ';
+      assert.equal((await s.appendSessionEvent({...user,text:prompt})).redactedText,prompt);
+      const split=await s.appendSessionEvent({...input,text:'prefix ghp_zzzzzzzz',indexForSearch:false,
+        metadata:{rest:'zzzzzzzzzzzzzzzz; done',chunks:['pass','word=DEMO_','OPAQUE_B']}});
+      assert.equal(split.redactedText,'prefix [REDACTED]');
+      assert.deepEqual(split.metadata,{rest:'[REDACTED]; done',chunks:['pass','word=[REDACTED]','[REDACTED]']});
+      const replay=await s.readSessionEvents(sessionId,0,10,{mode:'all_human_shared'});
+      assert.deepEqual(replay.map(e=>e.seq),[1,2,3]);
+      assert.deepEqual(replay[0],event);
+      assert.deepEqual(replay[2],split);
+      await s.finalizeCleanTurn(lease);
+      const read=allowedRepoIds=>s.getAgentSessionEvents({...scope,sessionId,afterSeq:0,allowedRepoIds});
+      assert.deepEqual(await read([7]),[]);
+      const [agent,next]=await read([7,8]);
+      assert.equal(agent.redactedText,safeText);
+      assert.equal(next.redactedText,split.redactedText);
+      assert.ok(!('metadata' in agent));
+      assert.deepEqual(await query('SELECT content FROM public.searchable_messages'),[{content:safeText}]);
+      assert.deepEqual(await query('SELECT payload_json FROM public.github_http_cache'),[{payload_json:expected}]);
+      assert.deepEqual(await query("SELECT metadata->'data' AS data,redacted_text FROM public.session_events WHERE seq=1"),
+        [{data:expected,redacted_text:safeText}]);
+      await cache.putHttpCacheEntry({...entry,payloadJson:{HTTPPrivateKeyPem:'ghp_zzzzzzzz',tail:'zzzzzzzzzzzzzzzz'}});
+      assert.deepEqual((await cache.getHttpCacheEntry('mask')).payloadJson,
+        {HTTPPrivateKeyPem:'[REDACTED]',tail:'[REDACTED]'});
+      await cache.putHttpCacheEntry({...entry,payloadJson:event.metadata});
+      assert.deepEqual((await cache.getHttpCacheEntry('mask')).payloadJson,expected);
+      const mutation=await s.acquireGenerationLease(sessionId,1);
+      await s.taintTurn(mutation);
+      await assert.rejects(candidates.saveCandidate({sessionId,expectedGeneration:mutation.generation,
+        instanceEpoch:mutation.instanceEpoch,actorUserId:1,source:'agent_sdk',githubRepoId:7,
+        title:'Title',content:input.text}),invalid);
+      assert.deepEqual(await query('SELECT memory_id FROM public.memories'),[]);
+    `);
+    expect(JSON.parse(db.admin("SELECT details FROM public.audit_log WHERE action='mask'"))).toEqual(expected);
+  });
+});
+
 it('C-02: approval binds content and observed refs, Stop fences dispatch; only admission charges a delivery', async () => {
   await withStorage(db => {
     const { run, start } = setup(db);
