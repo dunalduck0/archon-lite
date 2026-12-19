@@ -1480,16 +1480,22 @@ function analyzeStorageModule(
   const taintedModuleNamespaces = new Map<string, StorageModuleTaintInfo>();
   const taintedExports = new Set<string>();
 
-  const referencesPgPoolType = (typeNode: ts.TypeNode | undefined): boolean => {
+  const referencesPgPoolType = (typeNode: ts.Node | undefined): boolean => {
     if (!typeNode) {
       return false;
     }
     let found = false;
     const scan = (node: ts.Node): void => {
-      if (ts.isTypeReferenceNode(node)) {
-        const name = node.typeName.getText(sourceFile);
-        const lastSegment = name.split('.').pop() ?? name;
-        if (PG_POOL_TYPE_NAMES.has(lastSegment) || pgCtors.has(lastSegment)) {
+      const ref = ts.isTypeReferenceNode(node) ? node.typeName :
+        ts.isExpressionWithTypeArguments(node) ? node.expression :
+        ts.isTypeQueryNode(node) ? node.exprName : undefined;
+      if (ref) {
+        const name = ref.getText(sourceFile);
+        const segments = name.split('.');
+        const lastSegment = segments.pop() ?? name;
+        if (PG_POOL_TYPE_NAMES.has(lastSegment) || pgCtors.has(lastSegment) ||
+            taintedLocalSymbols.has(name) ||
+            taintedModuleNamespaces.get(segments.join('.'))?.taintedExports.has(lastSegment)) {
           found = true;
           return;
         }
@@ -1769,10 +1775,10 @@ function analyzeStorageModule(
             changed = true;
           }
         }
-      } else if (ts.isTypeAliasDeclaration(stmt)) {
+      } else if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) {
         if (
           !taintedLocalSymbols.has(stmt.name.text) &&
-          referencesPgPoolType(stmt.type)
+          referencesPgPoolType(stmt)
         ) {
           taintedLocalSymbols.add(stmt.name.text);
           changed = true;
@@ -1878,9 +1884,10 @@ function analyzeStorageModule(
           taintedExports.add(decl.name.text);
         }
       }
-    } else if (ts.isTypeAliasDeclaration(stmt)) {
+    } else if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) {
       if (taintedLocalSymbols.has(stmt.name.text)) {
         taintedExports.add(stmt.name.text);
+        if (isDefault) taintedExports.add('default');
       }
     }
   }
@@ -2088,16 +2095,17 @@ function checkStorageBarrelExports(
           });
         }
       }
-    } else if (ts.isTypeAliasDeclaration(stmt)) {
+    } else if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) {
       if (
         selfInfo.taintedExports.has(stmt.name.text) ||
-        referencesPgPoolType(stmt.type)
+        (ts.isTypeAliasDeclaration(stmt) && referencesPgPoolType(stmt.type))
       ) {
+        const kind = ts.isInterfaceDeclaration(stmt) ? 'interface' : 'type alias';
         violations.push({
           ruleId: 'A-05',
           file: relFile,
           line: getLineNumber(sourceFile, stmt),
-          message: `src/storage/index.ts exports raw pg pool/client type alias "${stmt.name.text}".`,
+          message: `src/storage/index.ts exports raw pg pool/client ${kind} "${stmt.name.text}".`,
           remediation:
             'Keep raw `pg` pool/client types strictly private inside `storage-core`; export typed domain repository interfaces only.',
         });
@@ -3215,6 +3223,8 @@ function checkSrcTypeScriptFile(
     true,
   );
 
+  const isStorageImplementation = sourceDir === 'storage' && !relFile.startsWith('src/storage/ports/');
+
   // Check imports
   const extractedImports = extractImports(sourceFile);
   for (const imp of extractedImports) {
@@ -3233,12 +3243,14 @@ function checkSrcTypeScriptFile(
     }
 
     // A-01 (+ A-09 for SDK tools): pg package isolation
-    if (isPgPackage(spec) && sourceDir !== 'storage') {
+    if (isPgPackage(spec) && !isStorageImplementation) {
       violations.push({
         ruleId: 'A-01',
         file: relFile,
         line: imp.line,
-        message: `Forbidden direct \`pg\` import "${spec}" outside \`src/storage/\`.`,
+        message: sourceDir === 'storage'
+          ? `Forbidden direct \`pg\` import "${spec}" in a storage port.`
+          : `Forbidden direct \`pg\` import "${spec}" outside \`src/storage/\`.`,
         remediation:
           'Keep all `pg` imports and pools strictly private inside `storage-core` (`src/storage/`) behind typed domain repository ports.',
       });
@@ -3329,7 +3341,7 @@ function checkSrcTypeScriptFile(
         rejectDatabase(violations, relFile, getLineNumber(sourceFile, node));
       }
     }
-    if (sourceDir !== 'storage' && (
+    if (!isStorageImplementation && (
       (ts.isMethodSignature(node) && /^(?:query|execute)$/i.test(getPropertyNameText(node.name) ?? '')) ||
       (ts.isPropertyAssignment(node) && getPropertyNameText(node.name) === 'availableTools' &&
         relFile !== 'src/orchestrator/sdk-client.ts') ||
