@@ -45,7 +45,6 @@ WRITE_TOOLS = frozenset(
         "delete_file",
     }
 )
-MAX_CONSECUTIVE_BLOCKS = 2
 EVAL_DEADLINE_SECONDS = 10
 PLAN_NO_WRITE_MARKER = "<!-- plan-feature:no-write -->"
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$")
@@ -63,6 +62,13 @@ _LEGACY_INVARIANT_RE = re.compile(r"^A-\d{2}$")
 _INVARIANT_RE = re.compile(r"^INV-\d+$")
 _TABLE_RULE_RE = re.compile(r"^(?:\|[ \t]*)?:?-+:?(?:[ \t]*\|[ \t]*:?-+:?)+(?:[ \t]*\|)?$")
 _LEGACY_HEADERS = ("contract id", "component", "owning file", "callers")
+REQUIRED_LIFECYCLE_CONTROLS = (
+    ("Create the draft before PR review", ("gh pr create --draft",)),
+    ("Independent local review", ("review-code-quality", "review-code-security", "COMMENT")),
+    ("Count rounds per PR head", ("Every new commit pushed",)),
+    ("Ready and native review", ("copilot-pull-request-reviewer",)),
+    ("Merge and outcome", ("gh pr merge --squash",)),
+)
 _SCHEMA_HINT = (
     "Expected trailing fenced block:\n```planning-handoff-json\n"
     '{"agent": "plan-feature", "status": "designed_not_enforced", '
@@ -296,11 +302,25 @@ def _lifecycle_issue(text: str) -> str | None:
         for heading in REQUIRED_LIFECYCLE_HEADINGS
         if heading.casefold() not in headings
     ]
-    return (
-        f"{LIFECYCLE} is missing required lifecycle sections: {', '.join(missing)}."
-        if missing
-        else None
-    )
+    if missing:
+        return f"{LIFECYCLE} is missing required lifecycle sections: {', '.join(missing)}."
+    missing_controls = []
+    for section, markers in REQUIRED_LIFECYCLE_CONTROLS:
+        match = re.search(
+            rf"^#{{1,6}}\s+{re.escape(section)}\s*$([\s\S]*?)(?=^#{{1,6}}\s+|\Z)",
+            text,
+            re.I | re.M,
+        )
+        body = match.group(1) if match else ""
+        missing_controls.extend(
+            f"{section}: {marker}" for marker in markers if marker.casefold() not in body.casefold()
+        )
+    if missing_controls:
+        return (
+            f"{LIFECYCLE} is missing required lifecycle controls: "
+            f"{', '.join(missing_controls)}."
+        )
+    return None
 
 
 def validate_planning_artifacts(root: Path) -> list[str]:
@@ -355,8 +375,37 @@ def validate_planning_artifacts(root: Path) -> list[str]:
             lambda t: bool(re.search(r"^#{1,3}\s+Progress\s+log\b", t, re.I | re.M)),
             "docs/exec-plans/active/plan.md is missing a '## Progress log' section.",
         ),
+        (
+            "docs/exec-plans/active/plan.md",
+            lambda t: bool(re.search(r"^#{1,3}\s+Test\s+approach\b", t, re.I | re.M)),
+            "docs/exec-plans/active/plan.md is missing a '## Test approach' section.",
+        ),
     )
     issues.extend(msg for rel, pred, msg in checks if rel in contents and not pred(contents[rel]))
+    if plan := contents.get(ARTIFACT_KEY_MAP["plan"]):
+        rows = [
+            line for line in plan.splitlines()
+            if re.match(r"^\|\s*[MT]-\d{2}\s*\|", line)
+        ]
+        if not rows:
+            issues.append(
+                "docs/exec-plans/active/plan.md is missing executable milestone rows."
+            )
+        else:
+            bad = []
+            for row in rows:
+                item = row.split("|", 3)[1].strip()
+                if not all(token in row for token in (
+                    "Acceptance:", "focused command:", "cumulative command:"
+                )) or not re.search(r"\bS-\d+\b", row) or not re.search(
+                    r"\b(?:A-\d{2}|INV-\d+)\b", row
+                ) or not re.search(r"focused command: `[^`]+` in [^;|]+", row):
+                    bad.append(item)
+            if bad:
+                issues.append(
+                    "docs/exec-plans/active/plan.md milestone rows lack scenario and invariant "
+                    f"acceptance, focused command/run place and cumulative command: {', '.join(bad)}."
+                )
     if (design := contents.get(ARTIFACT_KEY_MAP["design"])) and (issue := _design_issue(design)):
         issues.append(issue)
     for rel in TIMELESS_SPECS:
@@ -602,14 +651,6 @@ def _hook_context(
         payload.get("transcriptPath") or payload.get("transcript_path"),
         author_id=payload.get("agent_id") or payload.get("agentId") or "",
     )
-    blocks = 0
-    for ev in reversed(turn):
-        if (d := _stop_decision(ev)) is not None:
-            if d != "block":
-                break
-            blocks += 1
-    if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
-        return None
     return target, turn
 
 

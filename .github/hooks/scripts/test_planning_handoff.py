@@ -10,10 +10,24 @@ from validate_planning_handoff import ARTIFACT_KEY_MAP, LIFECYCLE, TARGET_AGENTS
 MAP = f"# Map\n[Review and PR lifecycle]({LIFECYCLE})"
 LIFECYCLE_TEXT = """# Lifecycle
 ## Create the draft before PR review
+Use `gh pr create --draft`.
 ## Independent local review
+Use `review-code-quality` and `review-code-security` in both rounds.
+Publish a `COMMENT` review.
 ## Count rounds per PR head
+Every new commit pushed resets the round count.
 ## Ready and native review
+Require `copilot-pull-request-reviewer`.
 ## Merge and outcome
+Use `gh pr merge --squash` with explicit authority.
+"""
+PLAN_TEXT = """## Test approach
+Use the focused command.
+## Milestones
+| ID | Depends on | Owns | Work | Done when |
+|---|---|---|---|---|
+| M-01 | None | `src/` | Prove S-1. | Acceptance: `S-1` and A-01; focused command: `npm run test:unit` in GitHub Actions; cumulative command: `npm run gate` in GitHub Actions. |
+## Progress log
 """
 
 
@@ -84,7 +98,7 @@ class PlanningHandoffTest(unittest.TestCase):
         contents = {
             "agents": MAP,
             "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries.",
-            "plan": "## Milestones\nT-01\n## Progress log",
+            "plan": PLAN_TEXT.replace("M-01", "T-01"),
         }
         for key, path in artifacts.items():
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -114,7 +128,7 @@ class PlanningHandoffTest(unittest.TestCase):
         contents = {
             "agents": MAP,
             "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries.",
-            "plan": "## Milestones\nM-01\n## Progress log",
+            "plan": PLAN_TEXT,
         }
         for key, path in artifacts.items():
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -141,6 +155,22 @@ class PlanningHandoffTest(unittest.TestCase):
             self.assertIn(LIFECYCLE, result["reason"])
 
         Path(artifacts["agents"]).write_text(MAP, encoding="utf-8")
+        policy.write_text(LIFECYCLE_TEXT.replace(
+            "Use `review-code-quality` and `review-code-security` in both rounds.", ""
+        ), encoding="utf-8")
+        result = self.check(reply)
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("required lifecycle controls", result["reason"])
+
+        policy.write_text(LIFECYCLE_TEXT, encoding="utf-8")
+        Path(artifacts["plan"]).write_text(
+            "## Test approach\n## Milestones\nM-01\n## Progress log", encoding="utf-8"
+        )
+        result = self.check(reply)
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("milestone", result["reason"])
+
+        Path(artifacts["plan"]).write_text(PLAN_TEXT, encoding="utf-8")
         policy.write_text("# Lifecycle\n## Merge and outcome\n", encoding="utf-8")
         result = self.check(reply)
         self.assertEqual(result["decision"], "block")
@@ -161,7 +191,7 @@ class PlanningHandoffTest(unittest.TestCase):
         )
         contents = {
             "agents": MAP,
-            "plan": "## Milestones\nM-01\n## Progress log",
+            "plan": PLAN_TEXT,
         }
         for key, path in artifacts.items():
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -306,4 +336,6 @@ class PlanningHandoffTest(unittest.TestCase):
             [sys.executable, "-B", script, "--evaluate"], input=json.dumps({**payload, "response": "Done."}),
             capture_output=True, text=True, encoding="utf-8", timeout=60,
         )
-        self.assertEqual(out.stdout.splitlines(), ['{"checked": false}', "{}"])
+        lines = out.stdout.splitlines()
+        self.assertEqual(json.loads(lines[0]), {"checked": True})
+        self.assertEqual(json.loads(lines[1]).get("decision"), "block")

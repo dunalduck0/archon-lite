@@ -14,7 +14,6 @@ from typing import Any
 
 TARGET_AGENTS = frozenset({"code-feature"})
 VALID_STATUSES = frozenset({"completed", "blocked", "needs_approved_plan"})
-MAX_CONSECUTIVE_BLOCKS = 2
 GH_TIMEOUT_SECONDS = 8
 POLICY_HINT = (
     "Post the review rounds to the PR as LIFECYCLE (docs/review-pr-lifecycle.md) specifies."
@@ -517,17 +516,6 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         ),
         None,
     )
-    blocks = 0
-    for ev in reversed(turn):
-        if (d := _stop_decision(ev)) is not None:
-            if d != "block":
-                break
-            blocks += 1
-    # A retry without a countable turn or reply has nothing useful to check. A supplied
-    # reply still passes through validation, even after the retry cap.
-    if not turn and direct is None and payload.get("stop_hook_active") is True:
-        return {}
-
     # A crash after the retry count is known blocks instead of silently allowing the stop.
     try:
         if (

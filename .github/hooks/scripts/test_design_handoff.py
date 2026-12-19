@@ -9,10 +9,16 @@ from validate_planning_handoff import DESIGN_MARKER, NO_WRITE_MARKER, evaluate_h
 
 LIFECYCLE_TEXT = """# Lifecycle
 ## Create the draft before PR review
+Use `gh pr create --draft`.
 ## Independent local review
+Use `review-code-quality` and `review-code-security` in both rounds.
+Publish a `COMMENT` review.
 ## Count rounds per PR head
+Every new commit pushed resets the round count.
 ## Ready and native review
+Require `copilot-pull-request-reviewer`.
 ## Merge and outcome
+Use `gh pr merge --squash` with explicit authority.
 """
 
 class DesignHandoffTest(unittest.TestCase):
