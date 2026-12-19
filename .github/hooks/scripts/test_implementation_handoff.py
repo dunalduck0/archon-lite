@@ -65,14 +65,12 @@ class PostedReviewTest(unittest.TestCase):
         self.assertLess(args.kwargs["timeout"], 15)
         outside = Path(tempfile.gettempdir()).parent.resolve()
         path = hook.os.pathsep.join([str(self.root / "bin"), ".", str(outside)])
-        overrides = {"PATH": path, "GH_REPO": "other/repo", "GH_HOST": "x",
-                     "GIT_DIR": str(outside), "GIT_CONFIG_COUNT": "1"}
-        with mock.patch.dict(hook.os.environ, overrides):
+        with mock.patch.dict(hook.os.environ, {"PATH": path, "GH_REPO": "other/repo", "GH_HOST": "x"}):
             self.assertEqual(self.check(), {})
         env = self.gh.call_args.kwargs["env"]
         self.assertEqual(env["PATH"], str(outside))
-        for key in ("GH_REPO", "GH_HOST", "GIT_DIR", "GIT_CONFIG_COUNT"):
-            self.assertNotIn(key, env)
+        self.assertNotIn("GH_REPO", env)
+        self.assertNotIn("GH_HOST", env)
 
     def test_pr_must_come_from_the_checked_out_branch(self):
         self.respond({"number": 7, "state": "OPEN", "headRefName": "other",
@@ -123,33 +121,14 @@ class PostedReviewTest(unittest.TestCase):
             self.skipTest("symlinks unavailable")
         with mock.patch.dict(hook.os.environ, {"PATH": str(trusted)}):
             self.assertIsNone(hook._find_gh(self.root))
-        # A PATH entry whose git links into the repository cannot host gh either.
+        # A link to a gh outside the repository runs as the PATH entry, like a snap launcher.
         (trusted / name).unlink()
         (outside_gh := Path(tempfile.mkdtemp()) / name).write_text("", encoding="utf-8")
         outside_gh.chmod(0o755)
         self.addCleanup(lambda: outside_gh.unlink() or outside_gh.parent.rmdir())
         (trusted / name).symlink_to(outside_gh)
-        git = trusted / ("git.exe" if hook.os.name == "nt" else "git")
-        self.addCleanup(lambda: git.unlink(missing_ok=True))
         with mock.patch.dict(hook.os.environ, {"PATH": str(trusted)}):
-            # The validated PATH entry runs, not its target, so launchers keep their name.
             self.assertEqual(hook._find_gh(self.root), str(trusted / name))
-            git.symlink_to(planted)
-            self.assertIsNone(hook._find_gh(self.root))
-
-    def test_gh_is_never_taken_from_the_main_checkout_of_a_linked_worktree(self):
-        mock.patch.stopall()
-        main = self.root / "main"
-        (gitdir := main / ".git/worktrees/wt").mkdir(parents=True)
-        (gitdir / "HEAD").write_text("ref: refs/heads/feature\n", encoding="utf-8")
-        (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
-        (wt := self.root / "wt").mkdir()
-        (wt / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
-        (tools := main / "bin").mkdir()
-        (planted := tools / ("gh.exe" if hook.os.name == "nt" else "gh")).write_text("", encoding="utf-8")
-        planted.chmod(0o755)
-        with mock.patch.dict(hook.os.environ, {"PATH": str(tools)}):
-            self.assertIsNone(hook._find_gh(wt))
 
     def test_unexpected_check_failure_blocks(self):
         with mock.patch.object(hook, "validate_handoff_message", side_effect=PermissionError("x")):

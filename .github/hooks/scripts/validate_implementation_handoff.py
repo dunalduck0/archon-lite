@@ -183,41 +183,33 @@ def _git_dir(root: Path) -> tuple[Path, Path] | None:
 
 
 def _unsafe_dirs(root: Path) -> tuple[Path, ...]:
-    """Working directories, the worktree, its Git directories and main checkout: none may supply gh or git."""
-    dirs = [root, Path.cwd()]
-    if found := _git_dir(root):
-        common = found[1]
-        if (pointer := common / "commondir").is_file():
-            common = (common / pointer.read_text(encoding="utf-8").strip()).resolve()
-        dirs += [found[0], found[1], common, *((common.parent,) if common.name == ".git" else ())]
-    return tuple(dirs)
-
-
-def _exe(name: str) -> str:
-    return f"{name}.exe" if os.name == "nt" else name
+    """The working directories and the enclosing worktree, none of which may supply gh."""
+    found = _git_dir(root)
+    return (root, Path.cwd(), *((found[0],) if found else ()))
 
 
 def _safe_path(root: Path) -> list[str]:
-    """Absolute PATH entries outside the repository whose gh and git do not link back into it."""
+    """Absolute PATH entries outside the repository and working directory."""
     unsafe = _unsafe_dirs(root)
     safe = []
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if not (raw := _clean(entry.strip().strip('"'))) or not _is_abs(raw):
             continue
-        if _is_under(Path(raw), unsafe, strict=False) or any(
-            (tool := Path(raw) / _exe(name)).exists()
-            and _is_under(tool.resolve(), unsafe, strict=False)
-            for name in ("gh", "git")
-        ):
-            continue
-        safe.append(raw)
+        if not _is_under(Path(raw), unsafe, strict=False):
+            safe.append(raw)
     return safe
 
 
 def _find_gh(root: Path) -> str | None:
-    """Find gh in safe PATH entries; run the entry itself so launchers keep their name."""
+    """Resolve gh from safe PATH entries only, never the repository or working directory."""
+    unsafe = _unsafe_dirs(root)
+    name = "gh.exe" if os.name == "nt" else "gh"
     for folder in _safe_path(root):
-        if (candidate := Path(folder) / _exe("gh")).is_file() and os.access(candidate, os.X_OK):
+        if not ((candidate := Path(folder) / name).is_file() and os.access(candidate, os.X_OK)):
+            continue
+        # Reject a trusted-looking link whose real target lives in the repository, but run the
+        # PATH entry itself so launchers selected by argv[0] (such as snap) keep working.
+        if not _is_under(candidate.resolve(), unsafe, strict=False):
             return str(candidate)
     return None
 
@@ -248,10 +240,9 @@ def _check_posted_review(root: Path) -> str | None:
         pr = json.loads(subprocess.run(
             [gh, "pr", "view", "--json", "number,state,headRefName,reviews", "--", branch],
             cwd=root,
-            # gh runs git through PATH, so it gets the same repository-free PATH. GH_REPO, GH_HOST
-            # and GIT_* overrides are dropped so the lookup always targets this worktree's repository.
-            env={**{k: v for k, v in os.environ.items()
-                    if k.upper() not in {"GH_REPO", "GH_HOST"} and not k.upper().startswith("GIT_")},
+            # gh runs git through PATH, so it gets the same repository-free PATH. GH_REPO and
+            # GH_HOST are dropped so the lookup always targets this worktree's own repository.
+            env={**{k: v for k, v in os.environ.items() if k not in {"GH_REPO", "GH_HOST"}},
                  "PATH": os.pathsep.join(_safe_path(root)),
                  "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"},
             stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
