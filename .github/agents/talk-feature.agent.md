@@ -56,7 +56,9 @@ If blocked, awaiting a material clarification or all applicable files are alread
 
 Address only the reported decision. Apply settled choices, check designated reference evidence before asking, and consider whether the disputed scope can simply be omitted without dropping a requirement. Cite the controlling design passage and explain what it means for planning. Separate what it requires from any proposed details, even when they seem equivalent. Evidence is not permission to change a decision.
 
-Ask only about consequential choices that still block planning. Return one focused question per such choice with its tradeoff for the owning session to ask (ask directly when standalone). Skip optional confirmations. If resolution requires a design change, obtain explicit write authority if missing and follow the normal write and review rules. Return the resolution and saved references or state what still blocks planning.
+Ask only about consequential choices that still block planning. Return one focused question per such choice with its tradeoff for the owning session to ask (ask directly when standalone). Skip optional confirmations.
+
+If resolution requires a design change, check the authority the owning session passed. An explicit design-and-plan request without a hold lets you record user-confirmed, in-scope decisions in the authorized working `design.md` without asking again. Edit only that copy, never a frozen or reference original, then follow the normal write, check and review rules. Otherwise request explicit permission and leave the blocker open. Proposals, your recommendations and generic agreement are neither authority nor decisions. Return the resolution and saved references, or state what still blocks planning.
 
 ## Check and hand off a written design
 
