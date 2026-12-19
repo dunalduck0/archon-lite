@@ -183,3 +183,75 @@ export function redactSensitive(input: string): RedactionResult {
     redactedSpans: spans,
   };
 }
+
+export const WITHHELD_CONTENT = '[CONTENT WITHHELD: REDACTION UNAVAILABLE]';
+
+export type RedactorFn = (input: string) => RedactionResult;
+
+export interface SafeRedactionResult {
+  readonly text: string;
+  readonly withheld: boolean;
+  readonly redactionCount: number;
+}
+
+export function redactOrWithhold(
+  input: string,
+  redactor: RedactorFn = redactSensitive,
+): SafeRedactionResult {
+  try {
+    const result = redactor(input);
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      typeof result.redacted !== 'string' ||
+      typeof result.redactionCount !== 'number' ||
+      !Number.isInteger(result.redactionCount) ||
+      result.redactionCount < 0
+    ) {
+      return { text: WITHHELD_CONTENT, withheld: true, redactionCount: 0 };
+    }
+    return {
+      text: result.redacted,
+      withheld: false,
+      redactionCount: result.redactionCount,
+    };
+  } catch {
+    return { text: WITHHELD_CONTENT, withheld: true, redactionCount: 0 };
+  }
+}
+
+export interface LogEntry {
+  readonly level: 'info' | 'warn' | 'error';
+  readonly event: string;
+  readonly message: string;
+  readonly withheld: boolean;
+  readonly timestamp: string;
+}
+
+export interface SafeLogger {
+  info(event: string, message: string): void;
+  warn(event: string, message: string): void;
+  error(event: string, message: string): void;
+}
+
+export function createSafeLogger(
+  sink: (entry: LogEntry) => void,
+  redactor: RedactorFn = redactSensitive,
+): SafeLogger {
+  const emit = (level: LogEntry['level'], event: string, message: string): void => {
+    const safeEvent = redactOrWithhold(event, redactor);
+    const safeMessage = redactOrWithhold(message, redactor);
+    sink({
+      level,
+      event: safeEvent.text,
+      message: safeMessage.text,
+      withheld: safeEvent.withheld || safeMessage.withheld,
+      timestamp: new Date().toISOString(),
+    });
+  };
+  return {
+    info: (event, message) => emit('info', event, message),
+    warn: (event, message) => emit('warn', event, message),
+    error: (event, message) => emit('error', event, message),
+  };
+}
