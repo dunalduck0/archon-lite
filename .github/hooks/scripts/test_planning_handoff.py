@@ -144,6 +144,29 @@ class PlanningHandoffTest(unittest.TestCase):
             behavioral.replace("INV-", "RULE-"),
             behavioral.replace("| Component |", "| Module |"),
             behavioral.replace("```mermaid", "```text"),
+            behavioral.replace("|---|---|\n| Web", "---\n| Web"),
+            behavioral.replace("| Component | What it owns |\n|---|---|", "| Component |\n|---|"),
+            behavioral.replace("| Component |", "<!--\n| Component |").replace("Tools. |", "Tools. |\n-->"),
         ):
             Path(artifacts["design"]).write_text(design, encoding="utf-8")
             self.assertEqual(self.check(handoff(["Web"], ["INV-1"]))["decision"], "block")
+
+        stale = behavioral.replace("| INV-8 · Redaction | Redact. |", "") + "\nWeb redacts per INV-8."
+        Path(artifacts["design"]).write_text(stale, encoding="utf-8")
+        self.assertEqual(self.check(handoff(["Web"], ["INV-8"]))["decision"], "block")
+
+        named = behavioral.replace("| Web | Requests. |", "| Access_Policy | Requests. |")
+        Path(artifacts["design"]).write_text(named, encoding="utf-8")
+        self.assertEqual(self.check(handoff(["access_policy"], ["INV-1"])), {})
+        self.assertEqual(self.check(handoff(["AccessPolicy"], ["INV-1"]))["decision"], "block")
+
+        Path(artifacts["design"]).write_bytes(legacy.encode() + b"\n\x97 Cp1252 dash.")
+        self.assertEqual(self.check(handoff(["C-01"], ["A-01"])), {})
+        self.assertEqual(self.check(handoff(["C-99"], ["A-99"]))["decision"], "block")
+
+        import time
+        from validate_planning_handoff import _TABLE_RULE_RE
+
+        started = time.monotonic()
+        self.assertIsNone(_TABLE_RULE_RE.match("| " + "--- " * 20000 + "x"))
+        self.assertLess(time.monotonic() - started, 2)

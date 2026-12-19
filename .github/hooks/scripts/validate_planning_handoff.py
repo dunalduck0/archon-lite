@@ -54,7 +54,7 @@ _HANDOFF_JSON_RE = re.compile(
 _CONTRACT_RE = re.compile(r"^C-\d{2}$")
 _LEGACY_INVARIANT_RE = re.compile(r"^A-\d{2}$")
 _INVARIANT_RE = re.compile(r"^INV-\d+$")
-_TABLE_RULE_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_TABLE_RULE_RE = re.compile(r"^(?:\|[ \t]*)?:?-{3,}:?(?:[ \t]*\|[ \t]*:?-{3,}:?)+(?:[ \t]*\|)?$")
 _LEGACY_HEADERS = ("contract id", "component", "owning file", "callers")
 _SCHEMA_HINT = (
     "Expected trailing fenced block:\n```planning-handoff-json\n"
@@ -206,7 +206,8 @@ def _strip_code_fences(text: str) -> str:
 
 def _plain(cell: str) -> str:
     cell = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cell)
-    return " ".join(re.sub(r"[*_`]", "", cell).split())
+    cell = " ".join(re.sub(r"[*`]", "", cell).split())
+    return re.sub(r"^(__?)(.+)\1$", r"\2", cell)
 
 
 def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
@@ -216,7 +217,7 @@ def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
 
     lines, tables = _strip_code_fences(text).splitlines(), []
     for i, line in enumerate(lines[:-1]):
-        if "|" in line and _TABLE_RULE_RE.match(lines[i + 1]):
+        if "|" in line and _TABLE_RULE_RE.match(lines[i + 1].strip()):
             rows = []
             for row in lines[i + 2:]:
                 if "|" not in row:
@@ -226,8 +227,17 @@ def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
     return tables
 
 
+def _declared(prose: str, id_pattern: str) -> set[str]:
+    """IDs that open a line, list item, heading or table row, not passing mentions."""
+    return set(re.findall(
+        rf"^[ \t]*(?:[-*+][ \t]+|\d+\.[ \t]+|#{{1,6}}[ \t]+|\|[ \t]*)?[*_`]*({id_pattern})(?![\w-])",
+        prose, re.M,
+    ))
+
+
 def _design_refs(text: str) -> tuple[str | None, set[str], set[str]]:
-    """Return the design format with its contract references and invariant IDs."""
+    """Return the design format with its contract references and declared invariant IDs."""
+    text = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\n" * m[0].count("\n"), text, flags=re.S)
     prose, tables = _strip_code_fences(text), _tables(text)
     for header, rows in tables:
         if all(any(h in c for c in header) for h in _LEGACY_HEADERS):
@@ -235,11 +245,11 @@ def _design_refs(text: str) -> tuple[str | None, set[str], set[str]]:
             contracts = {
                 m for r in rows if col < len(r) for m in re.findall(r"\bC-\d{2}\b", r[col])
             }
-            return "legacy", contracts, set(re.findall(r"(?<![\w-])A-\d{2}(?![\w-])", prose))
+            return "legacy", contracts, _declared(prose, r"A-\d{2}")
     for header, rows in tables:
-        if header and header[0] == "component":
+        if len(header) >= 2 and header[0] == "component":
             names = {_plain(r[0]).casefold() for r in rows if r and _plain(r[0])}
-            return "behavioral", names, set(re.findall(r"(?<![\w-])INV-\d+(?![\w-])", prose))
+            return "behavioral", names, _declared(prose, r"INV-\d+")
     return None, set(), set()
 
 
@@ -410,16 +420,16 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[s
                         )
 
     try:
-        design = (root / ARTIFACT_KEY_MAP["design"]).read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError):
+        design = (root / ARTIFACT_KEY_MAP["design"]).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
         design = ""
     fmt, contracts, invariants = _design_refs(design)
     behavioral = fmt == "behavioral"
     fields = (
         ("contracts", None if behavioral else _CONTRACT_RE,
-         "component name" if behavioral else "C-XX", contracts if fmt else None),
+         "component name" if behavioral else "C-XX", contracts),
         ("invariants", _INVARIANT_RE if behavioral else _LEGACY_INVARIANT_RE,
-         "INV-N" if behavioral else "A-XX", invariants if fmt else None),
+         "INV-N" if behavioral else "A-XX", invariants),
         ("milestones", re.compile(r"^[MT]-\d{2}$"), "M-XX or T-XX", None),
     )
     for field, pat, label, known in fields:

@@ -49,7 +49,7 @@ If two distinct fixes fail the same check, identify the missing information, obs
 
 Inspect the actual diff against scope, contracts and `Done when`. Before pushing and after fixes run compatible checks (`git diff --check`, `npm run typecheck`, relevant unit tests). Commit scoped changes using Conventional Commits with the item ID. Follow the repository's PR creation policy. Keep local results separate from each exact SHA's Linux CI job, URL and outcome.
 
-Run every applicable `Done when` and `docs/verification.md` command and the plan's full `Verification gate`, including architecture lint, structural fixtures, typecheck, unit and integration suites. Check expected success and failure diagnostics, offline CLI exit codes and output redaction. Cover CI gaps in a compatible environment. Require green `CI` job `Linux Verification Gate (Offline + Docker/Postgres Integration)` (`npm run gate`) on the expected SHA; local results never replace it. Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
+Run every applicable `Done when` and `docs/verification.md` command and the plan's full `Verification gate`, including any architecture lint and structural fixtures that the gate or assignment requires, typecheck, unit and integration suites. Check expected success and failure diagnostics, offline CLI exit codes and output redaction. Cover CI gaps in a compatible environment. Require green `CI` job `Linux Verification Gate (Offline + Docker/Postgres Integration)` (`npm run gate`) on the expected SHA; local results never replace it. Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
 
 ## Simplify once before independent review
 
