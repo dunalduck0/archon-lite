@@ -15,14 +15,13 @@ The owning session dispatches the authors in sequence, not through nested calls 
 
 - [Design](docs/design-docs/design.md) (`DESIGN`): product decisions, assumptions, mechanisms, component contracts, flows and invariants.
 - [Execution plan](docs/exec-plans/active/plan.md) (`PLAN`): sequencing, approval, enforcement and progress evidence.
-- [Verification](docs/verification.md) (`VERIFICATION`): verification cases, commands, the repository gate, CI and human checks.
 - [Review and PR lifecycle](docs/review-pr-lifecycle.md) (`LIFECYCLE`): the whole review and PR sequence, from draft PR to merge.
 
-The `DESIGN`, `VERIFICATION` and `LIFECYCLE` paths are fixed on purpose: custom agents and hooks reference them by exactly these paths. Agents must not rename, move or split these files, add alternative policy files or redirect these links. For `PLAN`, only the `plan.md` entry point and the `docs/exec-plans/active/` folder are fixed; it may link `plan-<slug>.md` files in that folder. Changing a path requires an explicit owner decision and matching updates to every agent definitions block and the hooks.
+The `DESIGN` and `LIFECYCLE` paths are fixed on purpose: custom agents and hooks reference them by exactly these paths. Agents must not rename, move or split these files, add alternative policy files or redirect these links. For `PLAN`, only the `plan.md` entry point and the `docs/exec-plans/active/` folder are fixed; it may link `plan-<slug>.md` files in that folder. Changing a path requires an explicit owner decision and matching updates to every agent definitions block and the hooks.
 
 ## Agents
 
 - [talk-feature](.github/agents/talk-feature.agent.md) records design decisions; [simplify-design](.github/agents/simplify-design.agent.md) advises.
-- [plan-feature](.github/agents/plan-feature.agent.md) updates `PLAN` and verification cases; [simplify-plan](.github/agents/simplify-plan.agent.md) checks delivery cost and sequencing.
+- [plan-feature](.github/agents/plan-feature.agent.md) updates `PLAN`, acceptance evidence and the test approach; [simplify-plan](.github/agents/simplify-plan.agent.md) checks delivery cost and sequencing.
 - [code-feature](.github/agents/code-feature.agent.md) implements approved assignments; [simplify-code](.github/agents/simplify-code.agent.md) checks the change for unnecessary complexity.
 - [review-design-docs](.github/agents/review-design-docs.agent.md), [review-code-quality](.github/agents/review-code-quality.agent.md) and [review-code-security](.github/agents/review-code-security.agent.md) review written changes.

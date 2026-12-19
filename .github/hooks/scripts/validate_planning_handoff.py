@@ -20,12 +20,10 @@ ARTIFACT_KEY_MAP = {
     "agents": "AGENTS.md",
     "design": "docs/design-docs/design.md",
     "plan": "docs/exec-plans/active/plan.md",
-    "verification": "docs/verification.md",
 }
 TIMELESS_SPECS = (
     "AGENTS.md",
     "docs/design-docs/design.md",
-    "docs/verification.md",
 )
 WRITE_TOOLS = frozenset(
     {
@@ -62,7 +60,7 @@ _SCHEMA_HINT = (
     "Expected trailing fenced block:\n```planning-handoff-json\n"
     '{"agent": "plan-feature", "status": "designed_not_enforced", '
     '"artifacts": {"agents": "<abs>", "design": "<abs>", '
-    '"plan": "<abs>", "verification": "<abs>", "feature_plans": []}, '
+    '"plan": "<abs>", "feature_plans": []}, '
     '"contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01", "T-01"]}\n```\n'
     "For a design without C-XX/A-XX IDs, list exact plain-text names from its Component table in "
     '"contracts" and its INV-N IDs in "invariants".'
@@ -330,13 +328,6 @@ def validate_planning_artifacts(root: Path) -> list[str]:
             "docs/exec-plans/active/plan.md",
             lambda t: bool(re.search(r"^#{1,3}\s+Progress\s+log\b", t, re.I | re.M)),
             "docs/exec-plans/active/plan.md is missing a '## Progress log' section.",
-        ),
-        (
-            "docs/verification.md",
-            lambda t: has_tbl(
-                t, ("rule", "positive case", "negative case", "command", "expected result")
-            ),
-            "docs/verification.md is missing the verification table.",
         ),
     )
     issues.extend(msg for rel, pred, msg in checks if rel in contents and not pred(contents[rel]))

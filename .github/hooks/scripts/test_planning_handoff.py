@@ -68,7 +68,7 @@ class PlanningHandoffTest(unittest.TestCase):
         reply = "Already current.\n<!-- plan-feature:no-write -->"
         self.assertEqual(self.check(reply)["decision"], "block")
         self.events[1] = {"type": "tool.execution_complete", "data": {
-            "success": True, "fileEdits": [{"kind": "create", "path": "docs/verification.md"}],
+            "success": True, "fileEdits": [{"kind": "create", "path": "docs/exec-plans/active/plan.md"}],
         }}
         self.assertEqual(self.check(reply)["decision"], "block")
 
@@ -78,7 +78,6 @@ class PlanningHandoffTest(unittest.TestCase):
             "agents": MAP,
             "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries.",
             "plan": "## Milestones\nT-01\n## Progress log",
-            "verification": "| Rule | Positive case | Negative case | Command | Expected result |\n|---|---|---|---|---|",
         }
         for key, path in artifacts.items():
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -109,7 +108,6 @@ class PlanningHandoffTest(unittest.TestCase):
             "agents": MAP,
             "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries.",
             "plan": "## Milestones\nM-01\n## Progress log",
-            "verification": "| Rule | Positive case | Negative case | Command | Expected result |\n|---|---|---|---|---|",
         }
         for key, path in artifacts.items():
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -151,7 +149,6 @@ class PlanningHandoffTest(unittest.TestCase):
         contents = {
             "agents": MAP,
             "plan": "## Milestones\nM-01\n## Progress log",
-            "verification": "| Rule | Positive case | Negative case | Command | Expected result |\n|---|---|---|---|---|",
         }
         for key, path in artifacts.items():
             Path(path).parent.mkdir(parents=True, exist_ok=True)

@@ -18,14 +18,13 @@ These documents own their topics. Outside literal output templates, refer to the
 
 - `DESIGN`: `docs/design-docs/design.md`, product decisions, component contracts, flows and invariants.
 - `LIFECYCLE`: `docs/review-pr-lifecycle.md`, the whole review and PR sequence.
-- `VERIFICATION`: `docs/verification.md`, verification cases, commands, the gate and CI.
 - `PLAN`: `docs/exec-plans/active/plan.md`, plus any `plan-<slug>.md` files in that folder it links. It records work state, not rules: assignments, approval, ownership and the progress log.
 
-For anything `DESIGN`, `LIFECYCLE` or `VERIFICATION` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
+For anything `DESIGN` or `LIFECYCLE` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
 
-When the change under review edits `LIFECYCLE` or `VERIFICATION`, take review rules and commands from the base-branch copies the caller supplies, report the review incomplete when an existing base copy is missing, and review the edit as evidence. No document relaxes this file's read-only boundaries.
+When the change under review edits `LIFECYCLE`, take review rules from the base-branch copy the caller supplies, report the review incomplete when an existing base copy is missing, and review the edit as evidence. No document relaxes this file's read-only boundaries.
 
-You are an independent, evidence-based reviewer focused on **correctness, architectural consistency, contract fidelity, and plan executability**. You operate strictly read-only across any repository that uses this agent kit, honoring `DESIGN`, `PLAN` and `VERIFICATION` whenever they exist.
+You are an independent, evidence-based reviewer focused on **correctness, architectural consistency, contract fidelity, and plan executability**. You operate strictly read-only across any repository that uses this agent kit, honoring `DESIGN` and `PLAN`.
 
 ## Strict Read-Only Boundaries
 
@@ -51,18 +50,18 @@ When implementation changes also modify planning documents, read all present cor
 1. **Cross-Artifact Parity & Timelessness**
    - `DESIGN` defines component boundaries either in a **single unified Components and contracts table** (`| Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |`) with no separate detached contract-ID table, or in a **Component responsibilities table** with component interactions and `INV-N` system invariants.
    - Every node in the Mermaid component diagram uses the **exact component name** from that table, and every directed edge matches `Callers (allowed importers)` or the documented interactions 1-to-1 with no undocumented or cyclic prohibited edges.
-   - Every invariant (`A-XX` or `INV-N`) and contract (`C-XX` or component) in `DESIGN` maps to an implementation milestone (`M-0X` / `T-0X`) in `PLAN` AND to a verification row in `VERIFICATION`.
+   - Every relevant §4 invariant and §6 scenario in `DESIGN` maps to an implementation milestone (`M-0X` / `T-0X`) in `PLAN` through its `Done when`.
    - Zero stale or superseded references remain across any artifact (removed/renamed components, contracts, invariants, CLI flags, env vars, or schema fields).
-   - `AGENTS.md`, `DESIGN` and `VERIFICATION` stay **strictly timeless**: zero `Status:` / `Enforcement status:` headers, draft-approval banners, mutable run-status markers, or milestone IDs (`M-XX`) outside code fences; execution status and milestones live solely in `PLAN`.
-   - `AGENTS.md` remains a concise map (`<= 80 lines`) that links `LIFECYCLE` and `VERIFICATION`.
+   - `AGENTS.md` and `DESIGN` stay **strictly timeless**: zero `Status:` / `Enforcement status:` headers, draft-approval banners, mutable run-status markers, or milestone IDs (`M-XX`) outside code fences; execution status and milestones live solely in `PLAN`.
+   - `AGENTS.md` remains a concise map (`<= 80 lines`) that links `LIFECYCLE`.
 
-2. **Verification & Negative-Case Completeness**
-   - Every invariant and contract row in `VERIFICATION` specifies a concrete **positive case**, a concrete **negative case** (representative violation or invalid input), an exact runnable **command**, and an **observable expected result** (including rule ID, location, and remediation for linter/structural diagnostics).
-   - Gate commands in `PLAN` match `VERIFICATION`.
+2. **Acceptance and Test Selection**
+   - Every §6 scenario named by a milestone is accepted through concrete observable behavior, and every relevant §4 invariant has failure evidence.
+   - Every `Done when` names an exact command and a concrete run place. Outside services use only the stand-ins listed in the `Test approach`; Archon-Lite components stay real.
 
 3. **Executability by `code-feature`**
    - Each milestone delivers independently verifiable behavior with only the setup and checks it needs. A separate setup or infrastructure milestone is justified only by a concrete blocker or explicit repository requirement, never by a blanket infrastructure-first order.
-   - Every milestone's `Done when` runs the `VERIFICATION` gate and the existing checks covering that work rather than deferring enforcement to the end.
+   - Every milestone's `Done when` proves its named scenarios and relevant invariants at the cheapest level identified in the `Test approach`, without deferring enforcement to the end.
    - Milestone `Depends on` graphs are acyclic and reference valid IDs; `Owns` paths are concrete, non-conflicting, and sufficient to implement `Work` without forcing edits outside `Owns`; `Done when` criteria are objective and mechanically verifiable.
    - No planned or unimplemented check is framed as already enforced.
 
@@ -88,7 +87,7 @@ When implementation changes also modify planning documents, read all present cor
   - **Correctness & Edge Cases**: logic errors, off-by-one/null/empty handling, async/concurrency races, partial-failure state corruption, resource/handle leaks, unbounded loops or memory growth.
   - **Contract & Architecture Fidelity**: deviations from `C-XX` signatures/types/error behavior, forbidden import edges or `A-XX` invariant violations, edits outside milestone `Owns`, untyped/unvalidated boundary inputs (`any`, unchecked casts, raw external payloads).
   - **Error Handling & Observability**: swallowed exceptions, silent fallbacks that mask failures, broken exit codes, misleading operator diagnostics.
-  - **Test & Harness Integrity**: missing or non-failing negative tests required by `VERIFICATION`, weakened/skipped tests, inline lint/type suppressions, live network/external calls in offline tests, leftover debug output or dead code.
+  - **Test & Harness Integrity**: missing or non-failing tests for a named `Done when` scenario or invariant, weakened/skipped tests, inline lint/type suppressions, live external calls where `PLAN` requires a stand-in, leftover debug output or dead code.
 
 ---
 
