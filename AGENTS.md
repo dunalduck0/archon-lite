@@ -10,8 +10,8 @@ For written designs, plans and assigned implementation work, the working session
 
 The owning session dispatches the authors in sequence, not through nested calls or Stop hooks. For "design and plan", run `talk-feature`, then, if unblocked, `plan-feature` on the checked saved design (including an already current one) without asking again. For planning alone start with `plan-feature`. Never advance discussion or design alone into planning.
 
-1. Only for a **Design blocker:** on a planning request, send the issue, original scope, settled decisions, evidence and actual write permissions to `talk-feature`. Relay any necessary question to the user and return their answer to the designer. A planning request alone does not authorize design edits.
-2. Once resolved against the saved design, resume `plan-feature` with the clarification, design references and prior work. Reuse the same author contexts when available; otherwise pass a concise handoff. Retry once per underlying issue. If unresolved or repeated, surface the blocker and what is still needed instead of cycling.
+1. If the planner reports `Design blocker:`, send the issue, original scope, settled decisions, evidence and actual write permissions to `talk-feature`. Relay only questions that block planning and return the user's answers to the designer. Planning alone does not authorize design edits.
+2. Once resolved against the saved design, resume `plan-feature` with the clarification, design references and prior work. A proposed default is not a resolution. Reuse the same author contexts when available; otherwise pass a concise handoff. Retry once per underlying issue. If unresolved or repeated, surface the blocker and what is still needed instead of cycling.
 3. Preserve required checks, reviews and delivery holds. Stop on tool, environment or review failures; never infer plan approval, implementation or merge authority from a handoff.
 
 ## Document Map
