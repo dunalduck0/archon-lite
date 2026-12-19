@@ -230,6 +230,29 @@ def _current_branch(root: Path) -> str | None:
     return branch
 
 
+def _current_head(root: Path) -> str | None:
+    """Resolve the checked-out commit from Git metadata without running a subprocess."""
+    if not (found := _git_dir(root)):
+        return None
+    worktree_dir, git_dir = found
+    head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+    if not head.startswith("ref: "):
+        return head if re.fullmatch(r"[0-9a-fA-F]{40,64}", head) else None
+    ref = head[5:]
+    common_dir = git_dir
+    if (commondir := git_dir / "commondir").is_file():
+        common_dir = (git_dir / commondir.read_text(encoding="utf-8").strip()).resolve()
+    if (ref_file := common_dir / ref).is_file():
+        oid = ref_file.read_text(encoding="utf-8").strip()
+        return oid if re.fullmatch(r"[0-9a-fA-F]{40,64}", oid) else None
+    if (packed := common_dir / "packed-refs").is_file():
+        for line in packed.read_text(encoding="utf-8").splitlines():
+            if not line.startswith(("#", "^")) and line.endswith(f" {ref}"):
+                oid = line.split(maxsplit=1)[0]
+                return oid if re.fullmatch(r"[0-9a-fA-F]{40,64}", oid) else None
+    return None
+
+
 def _check_posted_review(root: Path) -> str | None:
     """Fail closed unless the branch's open PR has a COMMENT review for its head."""
     if not (gh := _find_gh(root)):
@@ -237,6 +260,8 @@ def _check_posted_review(root: Path) -> str | None:
     try:
         if not (branch := _current_branch(root)):
             return f"Cannot verify posted PR reviews: no checked-out branch. {POLICY_HINT}"
+        if not (local_head := _current_head(root)):
+            return f"Cannot verify posted PR reviews: no checked-out commit. {POLICY_HINT}"
         pr = json.loads(subprocess.run(
             [gh, "pr", "view", "--json", "number,state,headRefName,headRefOid,reviews",
              "--", branch],
@@ -263,6 +288,11 @@ def _check_posted_review(root: Path) -> str | None:
     if pr.get("headRefName") != branch:
         return f"PR #{pr.get('number')} is not from branch {branch}. {POLICY_HINT}"
     head_oid = pr.get("headRefOid")
+    if head_oid != local_head:
+        return (
+            f"PR #{pr.get('number')} head {head_oid or 'unknown'} does not match local "
+            f"HEAD {local_head}. {POLICY_HINT}"
+        )
     reviews = pr.get("reviews")
     if not isinstance(reviews, list) or not any(
         isinstance(r, dict)

@@ -16,6 +16,13 @@ TARGET_AGENTS = frozenset({"talk-feature", "plan-feature"})
 DESIGN_MARKER = "<!-- talk-feature:design-written -->"
 NO_WRITE_MARKER = "<!-- talk-feature:no-write -->"
 LIFECYCLE = "docs/review-pr-lifecycle.md"
+REQUIRED_LIFECYCLE_HEADINGS = (
+    "Create the draft before PR review",
+    "Independent local review",
+    "Count rounds per PR head",
+    "Ready and native review",
+    "Merge and outcome",
+)
 ARTIFACT_KEY_MAP = {
     "agents": "AGENTS.md",
     "design": "docs/design-docs/design.md",
@@ -277,6 +284,25 @@ def _design_issue(text: str) -> str | None:
     return None
 
 
+def _lifecycle_issue(text: str) -> str | None:
+    if not text.strip():
+        return f"Missing or empty required {LIFECYCLE}; ask talk-feature to create it."
+    headings = {
+        " ".join(match.group(1).split()).casefold()
+        for match in re.finditer(r"^#{1,6}\s+(.+?)\s*$", text, re.M)
+    }
+    missing = [
+        heading
+        for heading in REQUIRED_LIFECYCLE_HEADINGS
+        if heading.casefold() not in headings
+    ]
+    return (
+        f"{LIFECYCLE} is missing required lifecycle sections: {', '.join(missing)}."
+        if missing
+        else None
+    )
+
+
 def validate_planning_artifacts(root: Path) -> list[str]:
     issues, contents = [], {}
     for rel in ARTIFACT_KEY_MAP.values():
@@ -298,8 +324,8 @@ def validate_planning_artifacts(root: Path) -> list[str]:
         policy = (root / LIFECYCLE).read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         policy = ""
-    if not policy.strip():
-        issues.append(f"Missing or empty required {LIFECYCLE}; ask talk-feature to create it.")
+    if issue := _lifecycle_issue(policy):
+        issues.append(issue)
     if (agents := contents.get(ARTIFACT_KEY_MAP["agents"])) and not _links_lifecycle(agents):
         issues.append(f"Link AGENTS.md to {LIFECYCLE}.")
 
@@ -538,6 +564,10 @@ def _check_design(
                     "decision": "block",
                     "reason": f"Link AGENTS.md to [Review and PR lifecycle]({LIFECYCLE}).",
                 }
+        if issue := _lifecycle_issue((root / LIFECYCLE).read_text(
+            encoding="utf-8-sig", errors="replace"
+        )):
+            return {"decision": "block", "reason": issue}
     except (OSError, UnicodeError) as exc:
         return {"decision": "block", "reason": f"Cannot read design handoff: {exc}"}
     if last == DESIGN_MARKER:

@@ -23,6 +23,10 @@ class PostedReviewTest(unittest.TestCase):
         plan.write_text("## Progress log\n- 2026-01-01 M-01 DONE — evidence\n", encoding="utf-8")
         (self.root / ".git").mkdir()
         (self.root / ".git/HEAD").write_text("ref: refs/heads/feature\n", encoding="utf-8")
+        (self.root / ".git/refs/heads").mkdir(parents=True)
+        (self.root / ".git/refs/heads/feature").write_text(
+            "a" * 40 + "\n", encoding="utf-8"
+        )
         changed = self.root / "src.py"
         changed.write_text("x = 1\n", encoding="utf-8")
         self.handoff = {
@@ -36,7 +40,7 @@ class PostedReviewTest(unittest.TestCase):
 
     def respond(self, pr):
         pr.setdefault("headRefName", "feature")
-        pr.setdefault("headRefOid", "abc123")
+        pr.setdefault("headRefOid", "a" * 40)
         for review in pr.get("reviews") or []:
             if isinstance(review, dict):
                 review.setdefault("commit", {"oid": pr["headRefOid"]})
@@ -77,7 +81,7 @@ class PostedReviewTest(unittest.TestCase):
         self.assertNotIn("GH_HOST", env)
 
     def test_posted_review_must_match_the_current_pr_head(self):
-        self.respond({"number": 7, "state": "OPEN", "headRefOid": "new-head",
+        self.respond({"number": 7, "state": "OPEN", "headRefOid": "a" * 40,
                       "reviews": [{"state": "COMMENTED", "commit": {"oid": "old-head"}}]})
         result = self.check()
         self.assertEqual(result.get("decision"), "block")
@@ -93,19 +97,32 @@ class PostedReviewTest(unittest.TestCase):
             with self.subTest(head=head):
                 (self.root / ".git/HEAD").write_text(head + "\n", encoding="utf-8")
                 self.assertIn("no checked-out branch", self.check()["reason"])
+        (self.root / ".git/refs/heads/feature").unlink()
+        (self.root / ".git/refs/heads").rmdir()
+        (self.root / ".git/refs").rmdir()
         (self.root / ".git/HEAD").unlink()
         (self.root / ".git").rmdir()
         worktree = self.root / "gitdir"
         worktree.mkdir()
         (worktree / "HEAD").write_text("ref: refs/heads/feature\n", encoding="utf-8")
+        (worktree / "refs/heads").mkdir(parents=True)
+        (worktree / "refs/heads/feature").write_text("a" * 40 + "\n", encoding="utf-8")
         (self.root / ".git").write_text(f"gitdir: {worktree}\n", encoding="utf-8")
         self.assertEqual(self.check(), {})
 
+    def test_posted_review_must_match_the_checked_out_head(self):
+        self.respond({"number": 7, "state": "OPEN", "headRefOid": "b" * 40,
+                      "reviews": [{"state": "COMMENTED",
+                                   "commit": {"oid": "b" * 40}}]})
+        result = self.check()
+        self.assertEqual(result.get("decision"), "block")
+        self.assertIn("does not match local HEAD", result["reason"])
+
     def test_decodes_utf8_gh_output(self):
         script = ("import sys; sys.stdout.buffer.write('{\"number\": 7, \"state\": \"OPEN\", "
-                  "\"headRefName\": \"feature\", \"headRefOid\": \"abc123\", "
+                  "\"headRefName\": \"feature\", \"headRefOid\": \"" + "a" * 40 + "\", "
                   "\"reviews\": [{\"state\": \"COMMENTED\", \"commit\": "
-                  "{\\\"oid\\\": \\\"abc123\\\"}, \"body\": \"\\U0001F44D\"}]}'"
+                  "{\\\"oid\\\": \\\"" + "a" * 40 + "\\\"}, \"body\": \"\\U0001F44D\"}]}'"
                   ".encode('utf-8'))")
         self.gh.side_effect = lambda _, **kwargs: REAL_RUN([sys.executable, "-c", script], **kwargs)
         self.assertEqual(self.check(), {})

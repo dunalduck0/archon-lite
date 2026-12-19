@@ -7,6 +7,13 @@ from pathlib import Path
 
 from validate_planning_handoff import DESIGN_MARKER, NO_WRITE_MARKER, evaluate_hook
 
+LIFECYCLE_TEXT = """# Lifecycle
+## Create the draft before PR review
+## Independent local review
+## Count rounds per PR head
+## Ready and native review
+## Merge and outcome
+"""
 
 class DesignHandoffTest(unittest.TestCase):
     def setUp(self):
@@ -21,7 +28,7 @@ class DesignHandoffTest(unittest.TestCase):
             "Keep our custom instructions.\n[Design](docs/design-docs/design.md)\n"
             "[Review](docs/review-pr-lifecycle.md)", encoding="utf-8",
         )
-        self.lifecycle.write_text("Never merge automatically.", encoding="utf-8")
+        self.lifecycle.write_text(LIFECYCLE_TEXT, encoding="utf-8")
         self.events = [{"type": "user.message", "data": {"content": "Discuss tradeoffs."}}]
 
     def record(self, kind="edit", success=True, path=None):
@@ -61,7 +68,7 @@ class DesignHandoffTest(unittest.TestCase):
         self.assertEqual(self.check(DESIGN_MARKER), "block")
         self.map.write_text("[Review](docs/review-pr-lifecycle.md)", encoding="utf-8")
         self.assertEqual(self.check(DESIGN_MARKER), "block")
-        self.lifecycle.write_text("Post every review round on the PR.", encoding="utf-8")
+        self.lifecycle.write_text(LIFECYCLE_TEXT, encoding="utf-8")
         self.record("create", path=self.lifecycle)
         self.assertIsNone(self.check(DESIGN_MARKER))
         self.map.write_text("Keep our inline policy.", encoding="utf-8")
@@ -102,7 +109,7 @@ class DesignHandoffTest(unittest.TestCase):
                 self.assertIsNone(self.check(DESIGN_MARKER))
         self.assertEqual(self.design.read_text(encoding="utf-8"), "# Unchanged")
         self.assertIn("custom instructions", self.map.read_text(encoding="utf-8"))
-        self.assertEqual(self.lifecycle.read_text(encoding="utf-8"), "Never merge automatically.")
+        self.assertEqual(self.lifecycle.read_text(encoding="utf-8"), LIFECYCLE_TEXT)
 
     def test_existing_design_does_not_prove_delivery(self):
         self.design.write_text("# Existing design", encoding="utf-8")
@@ -110,6 +117,8 @@ class DesignHandoffTest(unittest.TestCase):
         self.events.append({"type": "user.message", "data": {"content": "Update design."}})
         self.record(success=False)
         self.record(path=self.root / "other" / "design.md")
+        self.assertEqual(self.check(DESIGN_MARKER), "block")
+        self.lifecycle.write_text("# Lifecycle\n## Merge and outcome\n", encoding="utf-8")
         self.assertEqual(self.check(DESIGN_MARKER), "block")
         self.assertIsNone(self.check("The design is already current."))
 

@@ -8,6 +8,13 @@ from pathlib import Path
 from validate_planning_handoff import ARTIFACT_KEY_MAP, LIFECYCLE, TARGET_AGENTS, evaluate_hook
 
 MAP = f"# Map\n[Review and PR lifecycle]({LIFECYCLE})"
+LIFECYCLE_TEXT = """# Lifecycle
+## Create the draft before PR review
+## Independent local review
+## Count rounds per PR head
+## Ready and native review
+## Merge and outcome
+"""
 
 
 class PlanningHandoffTest(unittest.TestCase):
@@ -17,7 +24,7 @@ class PlanningHandoffTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.events = [{"type": "user.message", "data": {"content": "Plan the saved design."}}]
         (self.root / LIFECYCLE).parent.mkdir(parents=True)
-        (self.root / LIFECYCLE).write_text("# Lifecycle", encoding="utf-8")
+        (self.root / LIFECYCLE).write_text(LIFECYCLE_TEXT, encoding="utf-8")
 
     def check(self, reply):
         log = self.root / "events.jsonl"
@@ -127,11 +134,17 @@ class PlanningHandoffTest(unittest.TestCase):
             policy.unlink,
         ):
             Path(artifacts["agents"]).write_text(MAP, encoding="utf-8")
-            policy.write_text("# Lifecycle", encoding="utf-8")
+            policy.write_text(LIFECYCLE_TEXT, encoding="utf-8")
             setup()
             result = self.check(reply)
             self.assertEqual(result["decision"], "block")
             self.assertIn(LIFECYCLE, result["reason"])
+
+        Path(artifacts["agents"]).write_text(MAP, encoding="utf-8")
+        policy.write_text("# Lifecycle\n## Merge and outcome\n", encoding="utf-8")
+        result = self.check(reply)
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("required lifecycle sections", result["reason"])
 
     def test_written_plan_references_must_exist_in_either_design_format(self):
         artifacts = {key: str(self.root / name) for key, name in ARTIFACT_KEY_MAP.items()}
