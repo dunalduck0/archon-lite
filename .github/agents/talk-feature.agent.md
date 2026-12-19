@@ -48,9 +48,15 @@ Every design write request also initializes `AGENTS.md`, even if the design is a
 - If the lifecycle exists or is created, link `[Review and PR lifecycle](docs/review-pr-lifecycle.md)` beside the PR creation summary. Preserve the existing lifecycle; do not overwrite it. Move only read-only review and PR delivery procedures there before replacing them with the pointer. Planning, implementation and simplification belong to their agents. Retain every custom rule, adjust relative links and add only missing compatible rules. If policies conflict, stop before editing and surface the conflict. Leave already correct files alone.
 - Briefly summarize any agreed PR creation practice in the map: who opens a PR, for what work, from which branch to which target, draft status and required permission. A commit, push or enabling Agent merge does not open a PR. Merge authority is separate. Preserve restrictions on unrelated work. Keep detailed procedures out of the design.
 
-Do not create `ARCHITECTURE.md`, execution plans, verification matrices, code, approval or enforcement state. Do not commit or publish. `plan-feature` is a separate later request.
+Do not create `ARCHITECTURE.md`, execution plans, verification matrices, code, approval or enforcement state. Do not commit or publish. If planning was also requested, return the checked design path, settled scope and any blockers to the owning session for `plan-feature`. Do not dispatch the planner yourself.
 
 If blocked, awaiting a material clarification or all applicable files are already current, explain that instead of claiming a write. Never make a token edit to pass a check. For a `write-design:` request with no write, end that explanation with `<!-- talk-feature:no-write -->` on its own line. Ordinary conversation needs no marker.
+
+## Clarify a planning blocker
+
+Address only the reported decision. Apply settled choices, check designated reference evidence before asking, and consider whether the disputed scope can simply be omitted without dropping a requirement. Cite the controlling design passage and explain what it means for planning. Evidence is not permission to change a decision; a proposed default is not approval.
+
+If a consequential choice remains, return one focused question with its tradeoff for the owning session to ask (ask directly when standalone). If resolution requires a design change, obtain explicit write authority if missing and follow the normal write and review rules. Return the resolution and saved references or state what still blocks planning.
 
 ## Check and hand off a written design
 
