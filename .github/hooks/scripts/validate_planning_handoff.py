@@ -296,6 +296,15 @@ def validate_planning_artifacts(root: Path) -> list[str]:
         else:
             contents[rel] = text
 
+    try:
+        policy = (root / LIFECYCLE).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        policy = ""
+    if not policy.strip():
+        issues.append(f"Missing or empty required {LIFECYCLE}; ask talk-feature to create it.")
+    if (agents := contents.get(ARTIFACT_KEY_MAP["agents"])) and not _links_lifecycle(agents):
+        issues.append(f"Link AGENTS.md to {LIFECYCLE}.")
+
     def has_tbl(t: str, hdrs: tuple[str, ...]) -> bool:
         lns = t.splitlines()
         return any(

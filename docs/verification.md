@@ -1,10 +1,10 @@
 # Archon-Lite verification specification
 
-[Design and scope](design-docs/design.md) · [Execution and evidence](exec-plans/active/plan.md) · [Repository delivery](../AGENTS.md#review-pr--merge-policy)
+[Design and scope](design-docs/design.md) · [Execution and evidence](exec-plans/active/plan.md) · [Review and PR delivery](review-pr-lifecycle.md)
 
 ## Repository gate
 
-Run from the repository root. Ubuntu CI uses Node 24, `npm ci` and `npm run gate`: `npm run gate:offline` (Linux preflight, architecture lint, ESLint, typecheck including tests, architecture and unit suites), then `npm run gate:integration` (Linux preflight and integration suite including its global guard). Separately run `npm run check:plan-log -- <base-commit>` against the PR base or previous main tip (CI on PRs and updates to existing main). Require exit zero, real nonempty cases, no skips, and unchanged historical lines. Non-Linux gate runs must fail before discovery.
+Run from the repository root. Ubuntu CI uses Node 24, `npm ci` and `npm run gate`: `npm run gate:offline` (Linux preflight, architecture lint, ESLint, typecheck including tests, architecture and unit suites), then `npm run gate:integration` (Linux preflight and integration suite including its global guard). Separately run `npm run check:plan-log -- <base-commit>` against the PR base or previous main tip (CI on PRs and updates to existing main). Require exit zero, real nonempty cases, no skips, and unchanged historical lines. Non-Linux gate runs must fail before discovery. The gate passes only when the `CI` job `Linux Verification Gate (Offline + Docker/Postgres Integration)` is green on the exact SHA under review. Windows authoring is supported, but local results never replace that job, and checks are never weakened to pass it.
 
 **Command key:** **Arch** = `npm run lint:arch && npm run test:arch`; **Unit** = `npm run typecheck && npm run test:unit`; **DB** = `npx vitest run --project integration tests/integration/storage`; **I(name)** = `npx vitest run --project integration tests/integration/name` substituting the indicated path.
 

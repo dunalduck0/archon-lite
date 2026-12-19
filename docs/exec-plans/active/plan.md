@@ -4,7 +4,7 @@ Status: approved
 
 ## Execution policy
 
-**Goal:** deliver the [saved design](../../design-docs/design.md) on the merged baseline through T-02. Approval covers only the ready wave recorded in the [Progress log](#progress-log), not enforcement. Explicit approval is required before further implementation; historical approvals do not transfer. Retire the twice-failed T-06 assignment, not its safeguards. Do not resume PR 34. Follow the [repository delivery policy](../../../AGENTS.md#review-pr--merge-policy), distinct from the product's automatic push flow.
+**Goal:** deliver the [saved design](../../design-docs/design.md) on the merged baseline through T-02. Approval covers only the ready wave recorded in the [Progress log](#progress-log), not enforcement. Explicit approval is required before further implementation; historical approvals do not transfer. Retire the twice-failed T-06 assignment, not its safeguards. Do not resume PR 34. Follow the [repository review and PR policy](../../review-pr-lifecycle.md), distinct from the product's automatic push flow.
 
 Each row is one implementation turn and PR, in suggested order. Only listed prerequisites and common gates block it. Serialize overlapping edits at the integrated tip. Before starting, size the failing fixture, change, integration, Linux gate and two review rounds together. Split before coding if a second independent result or proof environment emerges; do not split a transaction, duplicate its fixture or leave its consumer or safety check for cleanup.
 

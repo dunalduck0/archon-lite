@@ -16,8 +16,10 @@ TARGET_AGENTS = frozenset({"code-feature"})
 VALID_STATUSES = frozenset({"completed", "blocked", "needs_approved_plan"})
 MAX_CONSECUTIVE_BLOCKS = 2
 GH_TIMEOUT_SECONDS = 8
-LIFECYCLE = "docs/review-pr-lifecycle.md"
-_LOCAL_TRIAL_RE = re.compile(r"\blocal-only\s+trial\b", re.I)
+POLICY_HINT = (
+    "Post the review rounds to the PR as LIFECYCLE (docs/review-pr-lifecycle.md) specifies."
+)
+_LOCAL_TRIAL_PREFIX = "local-only-trial:"
 _HANDOFF_JSON_RE = re.compile(
     r"(?:^|\r?\n)```implementation-handoff-json[ \t]*\r?\n(.*?)\r?\n```[ \t]*(?=\r?\n|\Z)",
     re.DOTALL,
@@ -81,13 +83,20 @@ def _stop_decision(ev: dict[str, Any]) -> str | None:
     return out["decision"] if isinstance(out, dict) and isinstance(out.get("decision"), str) else ""
 
 
-def _load_turn_events(path_val: Any) -> list[dict[str, Any]]:
+def _load_turn_events(path_val: Any, *, author_id: str = "") -> list[dict[str, Any]]:
     if not isinstance(path_val, str) or not (p := Path(_clean(path_val))).is_file():
         return []
     events: list[dict[str, Any]] = []
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             if isinstance(obj := json.loads(line), dict):
+                # Keep only this author's events; delegated agents have their own user.message.
+                data = obj.get("data")
+                if not isinstance(data, dict):
+                    continue
+                event_id = obj.get("agentId") or data.get("agentId") or ""
+                if event_id != author_id or (not event_id and data.get("parentToolCallId")):
+                    continue
                 events.append(obj)
         except json.JSONDecodeError:
             pass
@@ -168,28 +177,45 @@ def _has_done_entry(progress_log: str, item_id: str) -> bool:
     return bool(matches) and matches[-1].group(1) == "DONE"
 
 
+def _find_gh(root: Path) -> str | None:
+    """Resolve gh from absolute PATH entries only, never the repository or working directory."""
+    unsafe = (root, Path.cwd())
+    name = "gh.exe" if os.name == "nt" else "gh"
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        folder = Path(entry.strip().strip('"'))
+        if not entry.strip() or not folder.is_absolute() or _is_under(folder, unsafe, strict=False):
+            continue
+        if (candidate := folder / name).is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
 def _check_posted_review(root: Path) -> str | None:
-    """Fail closed unless the branch's open PR has at least one posted COMMENT review."""
-    post = f"Post the review rounds to the draft PR as {LIFECYCLE} specifies."
+    """Fail closed unless the branch's open or merged PR has a posted COMMENT review."""
+    if not (gh := _find_gh(root)):
+        return f"Cannot verify posted PR reviews: gh is not installed. {POLICY_HINT}"
     try:
         pr = json.loads(subprocess.run(
-            ["gh", "pr", "view", "--json", "number,state,reviews"], cwd=root,
-            capture_output=True, text=True, timeout=GH_TIMEOUT_SECONDS, check=True,
+            [gh, "pr", "view", "--json", "number,state,reviews"], cwd=root,
+            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
+            timeout=GH_TIMEOUT_SECONDS, check=True,
         ).stdout)
     except FileNotFoundError:
-        return f"Cannot verify posted PR reviews: gh is not installed. {post}"
+        return f"Cannot verify posted PR reviews: gh is not installed. {POLICY_HINT}"
     except subprocess.TimeoutExpired:
-        return f"Cannot verify posted PR reviews: gh timed out. {post}"
+        return f"Cannot verify posted PR reviews: gh timed out. {POLICY_HINT}"
     except subprocess.CalledProcessError as exc:
         detail = " ".join(str(exc.stderr or "").split())[:200] or f"exit {exc.returncode}"
-        return f"Cannot find an open PR for this branch with gh ({detail}). {post}"
-    except (OSError, ValueError) as exc:
-        return f"Cannot verify posted PR reviews: {exc}. {post}"
-    if not isinstance(pr, dict) or pr.get("state") != "OPEN":
-        return f"No open PR for this branch. {post}"
+        return f"Cannot find a PR for this branch with gh ({detail}). {POLICY_HINT}"
+    except (OSError, ValueError, TypeError) as exc:
+        return f"Cannot verify posted PR reviews: {exc}. {POLICY_HINT}"
+    if not isinstance(pr, dict) or pr.get("state") not in {"OPEN", "MERGED"}:
+        return f"No open or merged PR for this branch. {POLICY_HINT}"
     reviews = pr.get("reviews")
-    if not any(isinstance(r, dict) and r.get("state") == "COMMENTED" for r in reviews or []):
-        return f"PR #{pr.get('number')} has no posted COMMENT review. {post}"
+    if not isinstance(reviews, list) or not any(
+        isinstance(r, dict) and r.get("state") == "COMMENTED" for r in reviews
+    ):
+        return f"PR #{pr.get('number')} has no posted COMMENT review. {POLICY_HINT}"
     return None
 
 
@@ -362,11 +388,21 @@ def validate_handoff_message(
             f"`implementation-handoff-json.blockers` must be non-empty when status is '{status}'."
         )
 
-    if status == "completed" and not _LOCAL_TRIAL_RE.search(request):
+    if status == "completed" and not request.lstrip().startswith(_LOCAL_TRIAL_PREFIX):
         if review_issue := _check_posted_review(root):
             issues.append(review_issue)
 
     return issues
+
+
+def _validate_safely(
+    final_msg: str, raw_cwd: str, root: Path, agent: str, request: str
+) -> list[str]:
+    # A crash after the retry count is known blocks instead of silently allowing the stop.
+    try:
+        return validate_handoff_message(final_msg, raw_cwd, root, agent, request)
+    except Exception as exc:
+        return [f"Handoff check failed unexpectedly ({type(exc).__name__}: {exc}); retry."]
 
 
 def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[str, Any]:
@@ -386,7 +422,10 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         return {}
 
     turn, blocks = (
-        _load_turn_events(payload.get("transcriptPath") or payload.get("transcript_path")),
+        _load_turn_events(
+            payload.get("transcriptPath") or payload.get("transcript_path"),
+            author_id=str(payload.get("agent_id") or payload.get("agentId") or ""),
+        ),
         0,
     )
     for ev in reversed(turn):
@@ -418,7 +457,7 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     if turn and turn[0].get("type") == "user.message":
         if isinstance(data := turn[0].get("data"), dict):
             request = str(data.get("content") or request)
-    if not (issues := validate_handoff_message(final_msg, raw_cwd, root, target, request)):
+    if not (issues := _validate_safely(final_msg, raw_cwd, root, target, request)):
         return {}
     reason = (
         f"Implementation end-hook verification failed for {target}. Fix before completing:\n"
@@ -432,7 +471,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agent", default=None)
     try:
         cli_agent = parser.parse_known_args(argv)[0].agent
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         payload = json.loads(raw) if raw.strip() else {}
         result = evaluate_hook(payload, agent=cli_agent) if isinstance(payload, dict) else {}
     except (Exception, SystemExit):

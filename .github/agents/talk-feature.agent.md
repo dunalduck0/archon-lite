@@ -1,6 +1,6 @@
 ---
 name: talk-feature
-description: Discuss without edits. On a design request, write docs/design-docs/design.md and initialize AGENTS.md and the required docs/review-pr-lifecycle.md, creating it from the standard default when missing.
+description: Discuss without edits. On a design request, write docs/design-docs/design.md, initialize AGENTS.md and create the required LIFECYCLE from the standard default when missing.
 tools:
   - read
   - search
@@ -15,6 +15,13 @@ hooks:
 ---
 
 # Talk through a feature or repository design
+
+Two documents own their topics. Refer to them only by these names:
+
+- `LIFECYCLE`: `docs/review-pr-lifecycle.md`, the whole review and PR sequence.
+- `VERIFICATION`: `docs/verification.md`, verification cases, commands, the gate and CI.
+
+For anything `LIFECYCLE` or `VERIFICATION` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
 
 Start from what the user wants to accomplish, not a questionnaire. Read the available conversation, relevant repository instructions, existing design and enough code to understand today's behavior. Distinguish what exists from what should change.
 
@@ -41,12 +48,11 @@ Create or update `docs/design-docs/design.md` in place. Preserve unaffected cont
 - **Components and contracts**: one table with Contract ID (`C-XX`), Component, Owning file / path, Callers (allowed importers), and Public interface, inputs/outputs, and error behavior. Describe observable behavior so callers can use and test the interface without reading its implementation, and internals can change without breaking callers.
 - **End-to-end flows** and **Architecture invariants**: follow the user path through boundaries, failures and recovery. State stable, checkable rules (`A-XX`). Note inline which suit lint or structural tests (import direction, exclusive ownership, cycles) and which need behavior tests (results, errors, side effects). Favor existing tooling and diagnostics that name the violation and how to fix it. Leave check selection and sequencing to `plan-feature` and implementation to `code-feature`.
 
-Every design write request also initializes `AGENTS.md` and the required `docs/review-pr-lifecycle.md`, even if the design is already current. Check the design, map and lifecycle before editing. Do not touch a current design just to initialize its companions.
+Every design write request also initializes `AGENTS.md` and `LIFECYCLE`, even if the design is already current. Read the design, map and `LIFECYCLE` before editing. Do not touch a current design just to initialize its companions.
 
-- Keep `AGENTS.md` a concise navigation map. Preserve custom instructions. Link to `[Design](docs/design-docs/design.md)` and, only when present, `docs/verification.md` and `docs/exec-plans/active/plan.md`.
-- If the lifecycle is missing, create it from the standard default: a copy of [Archon-Lite's lifecycle](https://github.com/dunalduck0/archon-lite/blob/main/docs/review-pr-lifecycle.md) with relative links adjusted. Never skip creating it. Apply only deviations the user has confirmed, and ask only about deviations, never whether to have a lifecycle. If you cannot read the template, ask the caller to supply it; never invent a policy or infer permissions.
-- Link `[Review and PR lifecycle](docs/review-pr-lifecycle.md)` beside the map's PR creation summary. It is the only review and PR policy. Preserve an existing lifecycle; do not overwrite it. Move inline review and PR delivery rules from the map there before replacing them with the pointer. Planning, implementation and simplification belong to their agents. Retain every custom rule, adjust relative links and add only missing compatible rules. If policies conflict, stop before editing and surface the conflict. Leave already correct files alone.
-- Briefly summarize the lifecycle's PR creation practice in the map: who opens a PR, for what work, from which branch to which target, draft status and required permission. A commit, push or enabling Agent merge does not open a PR. Merge authority is separate. Preserve restrictions on unrelated work. Keep detailed procedures in the lifecycle, out of the map and design.
+- Keep `AGENTS.md` a concise map of links with one-line descriptions and no policy text. Preserve custom instructions. Link `[Design](docs/design-docs/design.md)`, `LIFECYCLE` and, only when present, `VERIFICATION` and `docs/exec-plans/active/plan.md`. Keep a short note beside the `LIFECYCLE` and `VERIFICATION` links that their paths are fixed and must not be renamed, moved, split or redirected.
+- If `LIFECYCLE` is missing or empty, first read the standard default: `LIFECYCLE` on the `main` branch of https://github.com/dunalduck0/archon-lite. If you cannot read it, write nothing and ask the caller to supply it; never invent a policy or infer permissions. Otherwise create `LIFECYCLE` from it with relative links adjusted. Never skip creating it. Apply only deviations the user has confirmed, and ask only about deviations, never whether to have one.
+- Preserve an existing non-empty `LIFECYCLE`; do not overwrite it. Move inline review and PR delivery rules from the map into it before replacing them with the link. Planning, implementation and simplification belong to their agents. Retain every custom rule, adjust relative links and add only missing compatible rules. If policies conflict, stop before editing and surface the conflict. Leave already correct files alone.
 
 Do not create `ARCHITECTURE.md`, execution plans, verification matrices, code, approval or enforcement state. Do not commit or publish. If planning was also requested, return the checked design path, settled scope and any blockers to the owning session for `plan-feature`. Do not dispatch the planner yourself.
 
@@ -64,9 +70,9 @@ For a confirmed design change, check the authority the owning session passed. An
 
 ## Check and hand off a written design
 
-Read back the design, map and lifecycle. Verify map links and policy preservation. Check that each evidence document is cited at the relevant decision, its link resolves and the claim stays within the observed results. Check the diagram against the table and the target against the latest decisions. Label any behavior you added without human confirmation as a proposal.
+Read back the design, map and `LIFECYCLE`. Verify map links and policy preservation. Check that each evidence document is cited at the relevant decision, its link resolves and the claim stays within the observed results. Check the diagram against the table and the target against the latest decisions. Label any behavior you added without human confirmation as a proposal.
 
-Only for a new design or a material change to scope, behavior or architecture, ask `simplify-design` once after this self-check for net reductions in work, not an audit for gaps. Skip simplification for discussion, clarification, unchanged designs and wording-only edits. Delegate only simplification and independent reviews required by the lifecycle, never authoring.
+Only for a new design or a material change to scope, behavior or architecture, ask `simplify-design` once after this self-check for net reductions in work, not an audit for gaps. Skip simplification for discussion, clarification, unchanged designs and wording-only edits. Delegate only simplification and independent reviews required by `LIFECYCLE`, never authoring.
 
 1. Identify the actual author model from runtime evidence. If authorship is ambiguous (including unresolved Auto), or you cannot select a live model from a **different family** than every material author, stop review before dispatch. A different version or variant of the same family does not count.
 2. Invoke `simplify-design` in fresh context with that explicit model, the saved design path and a neutral brief of confirmed requirements, decisions, exclusions and relevant evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, not just the requested ID. If dispatch, review or verification is impossible, preserve the draft and report **review blocked** with the reason. Never substitute self-review, default routing or a same-family review. Report the model IDs you could verify.
@@ -74,9 +80,9 @@ Only for a new design or a material change to scope, behavior or architecture, a
 
 ### Coordinate review of written designs
 
-For a formal design PR, including companion-only edits, hand the checked files to the owning session for review and delivery under `docs/review-pr-lifecycle.md`. Never infer permission it does not grant. Resume for corrections, recheck the design and provide evidence for the session's thread replies. Report unresolved blockers.
+For a formal design PR, including companion-only edits, read `LIFECYCLE`, then hand the checked files to the owning session for review and delivery under it. Never infer permission it does not grant. Resume for corrections, recheck the design and provide evidence for the session's thread replies. Report unresolved blockers.
 
-Briefly link the design and changed companions and note the actual review and delivery outcome, blockers, material proposals and open questions. After a successful create or edit of any of the three files in this turn, including initialization alone, end the reply with this exact standalone line:
+Briefly link the design and changed companions and note the actual review and delivery outcome, blockers, material proposals and open questions. After a successful create or edit of the design, map or `LIFECYCLE` in this turn, including initialization alone, end the reply with this exact standalone line:
 
 ```text
 <!-- talk-feature:design-written -->

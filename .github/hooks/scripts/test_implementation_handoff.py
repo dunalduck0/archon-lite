@@ -2,12 +2,15 @@
 
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import validate_implementation_handoff as hook
+
+REAL_RUN = subprocess.run
 
 
 class PostedReviewTest(unittest.TestCase):
@@ -26,6 +29,7 @@ class PostedReviewTest(unittest.TestCase):
             "verified_commands": ["npm run gate"], "blockers": [],
         }
         self.gh = mock.patch.object(hook.subprocess, "run").start()
+        mock.patch.object(hook, "_find_gh", return_value="gh").start()
         self.addCleanup(mock.patch.stopall)
 
     def respond(self, pr):
@@ -42,20 +46,51 @@ class PostedReviewTest(unittest.TestCase):
         result = self.check()
         self.assertEqual(result.get("decision"), "block")
         self.assertIn("no posted COMMENT review", result["reason"])
-        self.assertIn(hook.LIFECYCLE, result["reason"])
-        self.respond({"number": 7, "state": "OPEN", "reviews": [{"state": "APPROVED"}]})
-        self.assertEqual(self.check().get("decision"), "block")
-        for count in (1, 2):
-            with self.subTest(count=count):
-                self.respond({"number": 7, "state": "OPEN",
+        self.assertIn(hook.POLICY_HINT, result["reason"])
+        for reviews in ([{"state": "APPROVED"}], None, "COMMENTED"):
+            with self.subTest(reviews=reviews):
+                self.respond({"number": 7, "state": "OPEN", "reviews": reviews})
+                self.assertEqual(self.check().get("decision"), "block")
+        for state, count in (("OPEN", 1), ("OPEN", 2), ("MERGED", 1)):
+            with self.subTest(state=state, count=count):
+                self.respond({"number": 7, "state": state,
                               "reviews": [{"state": "COMMENTED"}] * count})
                 self.assertEqual(self.check(), {})
         args = self.gh.call_args
         self.assertEqual(args.args[0][:3], ["gh", "pr", "view"])
         self.assertLess(args.kwargs["timeout"], 15)
 
+    def test_decodes_utf8_gh_output(self):
+        script = ("import sys; sys.stdout.buffer.write('{\"number\": 7, \"state\": \"OPEN\", "
+                  "\"reviews\": [{\"state\": \"APPROVED\", \"body\": \"\\U0001F44D\"}]}'"
+                  ".encode('utf-8'))")
+        self.gh.side_effect = lambda _, **kwargs: REAL_RUN([sys.executable, "-c", script], **kwargs)
+        self.assertEqual(self.check().get("decision"), "block")
+
+    def test_gh_is_never_taken_from_the_repository_or_working_directory(self):
+        mock.patch.stopall()
+        name = "gh.exe" if hook.os.name == "nt" else "gh"
+        planted = self.root / name
+        planted.write_text("", encoding="utf-8")
+        planted.chmod(0o755)
+        with mock.patch.dict(hook.os.environ, {"PATH": f"{self.root}{hook.os.pathsep}."}):
+            self.assertIsNone(hook._find_gh(self.root))
+
+    def test_unexpected_check_failure_blocks(self):
+        with mock.patch.object(hook, "validate_handoff_message", side_effect=PermissionError("x")):
+            self.assertEqual(self.check().get("decision"), "block")
+
+    def test_main_reads_utf8_stdin_under_a_legacy_locale(self):
+        payload = {"cwd": str(self.root), "last_assistant_message": "Done \U0001F4DD"}
+        proc = REAL_RUN(
+            [sys.executable, str(Path(hook.__file__)), "--agent", "code-feature"],
+            input=json.dumps(payload, ensure_ascii=False).encode("utf-8"), capture_output=True,
+            env={**hook.os.environ, "PYTHONIOENCODING": "cp1252"}, check=True,
+        )
+        self.assertEqual(json.loads(proc.stdout).get("decision"), "block")
+
     def test_missing_pr_or_gh_failure_blocks(self):
-        self.respond({"number": 7, "state": "MERGED", "reviews": [{"state": "COMMENTED"}]})
+        self.respond({"number": 7, "state": "CLOSED", "reviews": [{"state": "COMMENTED"}]})
         self.assertEqual(self.check().get("decision"), "block")
         for error in (
             subprocess.CalledProcessError(1, "gh", stderr="no pull requests found for branch"),
@@ -67,7 +102,7 @@ class PostedReviewTest(unittest.TestCase):
                 self.gh.side_effect = error
                 result = self.check()
                 self.assertEqual(result.get("decision"), "block")
-                self.assertIn(hook.LIFECYCLE, result["reason"])
+                self.assertIn(hook.POLICY_HINT, result["reason"])
         self.gh.side_effect = None
         self.gh.return_value = subprocess.CompletedProcess([], 0, stdout="not json")
         self.assertEqual(self.check().get("decision"), "block")
@@ -80,7 +115,27 @@ class PostedReviewTest(unittest.TestCase):
                 self.assertEqual(self.check(), {})
         self.handoff.update(status="completed", blockers=[],
                             plan=str(self.root / "docs/exec-plans/active/plan.md"))
-        self.assertEqual(self.check("Run M-01 as an explicit local-only trial."), {})
+        self.assertEqual(self.check("local-only-trial: Run M-01."), {})
+        self.respond({"number": 7, "state": "OPEN", "reviews": []})
+        self.assertEqual(self.check("Use a PR, not a local-only-trial: run M-01.").get("decision"),
+                         "block")
+
+    def test_request_comes_from_this_agent_not_a_delegated_prompt(self):
+        self.respond({"number": 7, "state": "OPEN", "reviews": []})
+        message = f"Done.\n```implementation-handoff-json\n{json.dumps(self.handoff)}\n```"
+        log = self.root / "events.jsonl"
+
+        def run(request, nested):
+            events = [{"type": "user.message", "data": {"content": request}},
+                      {"type": "user.message", "agentId": "simplifier", "data": {"content": nested}}]
+            log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+            payload = {"cwd": str(self.root), "transcript_path": str(log),
+                       "last_assistant_message": message}
+            return hook.evaluate_hook(payload, agent="code-feature")
+
+        self.assertEqual(run("local-only-trial: Run M-01.", "Simplify the diff."), {})
+        self.assertEqual(run("Implement M-01.", "local-only-trial: Simplify.").get("decision"),
+                         "block")
 
     def test_consecutive_block_limit_still_applies(self):
         log = self.root / "events.jsonl"

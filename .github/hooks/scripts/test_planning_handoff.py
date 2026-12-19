@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from validate_planning_handoff import ARTIFACT_KEY_MAP, TARGET_AGENTS, evaluate_hook
+from validate_planning_handoff import ARTIFACT_KEY_MAP, LIFECYCLE, TARGET_AGENTS, evaluate_hook
+
+MAP = f"# Map\n[Review and PR lifecycle]({LIFECYCLE})"
 
 
 class PlanningHandoffTest(unittest.TestCase):
@@ -14,6 +16,8 @@ class PlanningHandoffTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.events = [{"type": "user.message", "data": {"content": "Plan the saved design."}}]
+        (self.root / LIFECYCLE).parent.mkdir(parents=True)
+        (self.root / LIFECYCLE).write_text("# Lifecycle", encoding="utf-8")
 
     def check(self, reply):
         log = self.root / "events.jsonl"
@@ -71,7 +75,7 @@ class PlanningHandoffTest(unittest.TestCase):
     def test_written_plan_accepts_tasks_without_loosening_completion_checks(self):
         artifacts = {key: str(self.root / name) for key, name in ARTIFACT_KEY_MAP.items()}
         contents = {
-            "agents": "# Map",
+            "agents": MAP,
             "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries.",
             "plan": "## Milestones\nT-01\n## Progress log",
             "verification": "| Rule | Positive case | Negative case | Command | Expected result |\n|---|---|---|---|---|",
@@ -96,8 +100,39 @@ class PlanningHandoffTest(unittest.TestCase):
             self.assertEqual(self.check(reply)["decision"], "block")
         wrong_author = handoff("T-01").replace('"plan-feature"', '"talk-feature"')
         self.assertEqual(self.check(wrong_author)["decision"], "block")
-        Path(artifacts["agents"]).write_text("Start with T-01.", encoding="utf-8")
+        Path(artifacts["agents"]).write_text(MAP + "\nStart with T-01.", encoding="utf-8")
         self.assertEqual(self.check(handoff("T-01"))["decision"], "block")
+
+    def test_written_plan_requires_a_linked_nonempty_lifecycle(self):
+        artifacts = {key: str(self.root / name) for key, name in ARTIFACT_KEY_MAP.items()}
+        contents = {
+            "agents": MAP,
+            "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries.",
+            "plan": "## Milestones\nM-01\n## Progress log",
+            "verification": "| Rule | Positive case | Negative case | Command | Expected result |\n|---|---|---|---|---|",
+        }
+        for key, path in artifacts.items():
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text(contents[key], encoding="utf-8")
+        self.events.append({"type": "tool.execution_start", "data": {"toolName": "edit"}})
+        reply = "```planning-handoff-json\n" + json.dumps({
+            "agent": "plan-feature", "status": "designed_not_enforced",
+            "artifacts": {**artifacts, "feature_plans": []},
+            "contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01"],
+        }) + "\n```"
+        self.assertEqual(self.check(reply), {})
+        policy = self.root / LIFECYCLE
+        for setup in (
+            lambda: Path(artifacts["agents"]).write_text("# Map\n`docs/review-pr-lifecycle.md`", encoding="utf-8"),
+            lambda: policy.write_text(" \n", encoding="utf-8"),
+            policy.unlink,
+        ):
+            Path(artifacts["agents"]).write_text(MAP, encoding="utf-8")
+            policy.write_text("# Lifecycle", encoding="utf-8")
+            setup()
+            result = self.check(reply)
+            self.assertEqual(result["decision"], "block")
+            self.assertIn(LIFECYCLE, result["reason"])
 
     def test_written_plan_references_must_exist_in_either_design_format(self):
         artifacts = {key: str(self.root / name) for key, name in ARTIFACT_KEY_MAP.items()}
@@ -113,7 +148,7 @@ class PlanningHandoffTest(unittest.TestCase):
             "| INV-1 · Shared | Members read sessions. |\n| INV-8 · Redaction | Redact. |"
         )
         contents = {
-            "agents": "# Map",
+            "agents": MAP,
             "plan": "## Milestones\nM-01\n## Progress log",
             "verification": "| Rule | Positive case | Negative case | Command | Expected result |\n|---|---|---|---|---|",
         }
@@ -193,7 +228,7 @@ class PlanningHandoffTest(unittest.TestCase):
             result = hook._evaluate_isolated(payload, None)
         self.assertEqual(result.get("decision"), "block")
         self.assertIn("did not finish", result["reason"])
-        Path(artifacts["agents"]).write_text("# Map", encoding="utf-8")
+        Path(artifacts["agents"]).write_text(MAP, encoding="utf-8")
 
         Path(artifacts["design"]).write_bytes(legacy.encode() + b"\n\x97 Cp1252 dash.")
         self.assertEqual(self.check(handoff(["C-01"], ["A-01"])), {})

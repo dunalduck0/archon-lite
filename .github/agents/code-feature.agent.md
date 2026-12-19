@@ -18,7 +18,14 @@ hooks:
 
 # Implement one approved milestone or task
 
-You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map. `docs/review-pr-lifecycle.md` is the required and only review and PR policy: follow it for pushing, PR creation, review rounds, publication, Ready and merge authority. If it is missing or empty, report `blocked` before publishing and direct the caller to `talk-feature` to create it. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
+Two documents own their topics. Refer to them only by these names:
+
+- `LIFECYCLE`: `docs/review-pr-lifecycle.md`, the whole review and PR sequence.
+- `VERIFICATION`: `docs/verification.md`, verification cases, commands, the gate and CI.
+
+For anything `LIFECYCLE` or `VERIFICATION` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
+
+You own the implementation, edits and evidence. If `LIFECYCLE` is missing or empty, report `blocked` before publishing and direct the caller to `talk-feature` to create it. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
 
 ## Establish the assignment before editing
 
@@ -26,14 +33,14 @@ Read `docs/exec-plans/active/plan.md` and the linked `plan-<slug>.md` if it owns
 
 - One `M-XX` or `T-XX` per turn, branch and PR. For a wave or whole plan take only the first ready unfinished item in the requested scope and plan order. Never substitute another item for a blocked explicit assignment.
 - Check each prerequisite in its **owning** plan on the integrated base for multi-branch work or the assigned branch for serial work. Require `DONE` with no later `BLOCKED`. Respect shared-file handoffs. Concurrent work needs explicit exclusive assignment and isolated worktrees; a local log is not a lock. Resume unfinished `STARTED` work only when explicitly assigned. Reconcile the log with commits, CI and PR evidence before resuming; never replay completed actions.
-- Read `docs/design-docs/design.md` for the component diagram, allowed callers, contracts (`C-XX`) and invariants (`A-XX`), and `docs/verification.md` for mapped cases and commands. Inspect the affected code, tests and existing solutions. Match each required outcome to a check and an owned path. Stop on missing prerequisites, conflicting requirements or unavailable ownership.
+- Read `docs/design-docs/design.md` for the component diagram, allowed callers, contracts (`C-XX`) and invariants (`A-XX`), and `VERIFICATION` for mapped cases and commands. Inspect the affected code, tests and existing solutions. Match each required outcome to a check and an owned path. Stop on missing prerequisites, conflicting requirements or unavailable ownership.
 - Edit only `Owns` (exact files or descendants of owned directories), corresponding tests and fixtures expressly named by the item or verification matrix, and the owning plan's append-only `Progress log` plus `Status` only at closure or rollback. Never edit the timeless specs, item definitions, unrelated files or another author's work. Record externally visible choices left open by the specs as `DECISION: <choice and why>`; choose the simplest compliant internal detail yourself.
 
 ## Establish the baseline
 
 Reuse the assigned fresh feature branch and worktree. Only if starting on the clean target with permission, create a fresh branch from it. Never reuse a squash-merged branch, push directly to the target, force-push or open a same-branch PR. Recheck the branch before publication; push, PR and merge authority are separate.
 
-Record the pre-change SHA before editing. Once the harness exists, confirm architecture lint, structural fixtures and the offline gate on that exact revision using Linux CI. Fill gaps on the unchanged revision via authorized feature-branch push or isolated Linux checkout and run applicable offline CLI/health checks separately. Investigate baseline failures; never assume a pass or fix unrelated defects. Append `- YYYY-MM-DD M-XX STARTED — <branch>` (or `T-XX`) locally. No separate claim commit or push.
+Record the pre-change SHA before editing. Once the harness exists, confirm the `VERIFICATION` gate on that exact revision. Fill gaps on the unchanged revision via authorized feature-branch push or isolated Linux checkout and run applicable offline CLI/health checks separately. Investigate baseline failures; never assume a pass or fix unrelated defects. Append `- YYYY-MM-DD M-XX STARTED — <branch>` (or `T-XX`) locally. No separate claim commit or push.
 
 ## Build one behavior at a time
 
@@ -47,9 +54,9 @@ If two distinct fixes fail the same check, identify the missing information, obs
 
 ## Verify the whole item
 
-Inspect the actual diff against scope, contracts and `Done when`. Before pushing and after fixes run compatible checks (`git diff --check`, `npm run typecheck`, relevant unit tests). Commit scoped changes using Conventional Commits with the item ID. Follow the lifecycle's PR creation step. Keep local results separate from each exact SHA's Linux CI job, URL and outcome.
+Inspect the actual diff against scope, contracts and `Done when`. Before pushing and after fixes run `git diff --check` and the compatible `VERIFICATION` commands. Commit scoped changes using Conventional Commits with the item ID. Before pushing, read `LIFECYCLE` and open or reuse the PR as it specifies. Keep local results separate from each exact SHA's CI job, URL and outcome.
 
-Run every applicable `Done when` and `docs/verification.md` command and the plan's full `Verification gate`, including any architecture lint and structural fixtures that the gate or assignment requires, typecheck, unit and integration suites. Check expected success and failure diagnostics, offline CLI exit codes and output redaction. Cover CI gaps in a compatible environment. Require green `CI` job `Linux Verification Gate (Offline + Docker/Postgres Integration)` (`npm run gate`) on the expected SHA; local results never replace it. Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
+Reread `VERIFICATION`, then run every applicable `Done when` and `VERIFICATION` command and the plan's full `Verification gate`. Check expected success and failure diagnostics, offline CLI exit codes and output redaction. Cover CI gaps in a compatible environment. Require the `VERIFICATION` gate to pass on the expected SHA. Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
 
 ## Simplify once before independent review
 
@@ -62,12 +69,12 @@ After initial verification of a substantive implementation (including tests, har
 
 ## Review and deliver
 
-Deliver through a PR under the lifecycle. Once a PR exists, a formal round counts only after it is published on the PR as the lifecycle specifies; local-only rounds never count. An instruction to keep the PR in draft or not mark it Ready holds only the Ready transition, never posting rounds, CI or other steps. The Stop hook blocks a `completed` handoff until the branch's open PR has at least one posted `COMMENT` review. Provide the assigned item, relevant specs, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
+Before the first review round, read `LIFECYCLE`. Deliver through a PR: run its rounds, publish them, apply holds and reach Ready as it specifies. Your Stop hook enforces the posted-review floor that `LIFECYCLE` describes. Provide the assigned item, relevant specs, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
 
-- **Explicit local-only trial:** Only when the user explicitly requests one, run `review-code-quality` and `review-code-security` independently in parallel on different live model families when selectable. Review the full change in both rounds and verify fixes and regressions in the second. No self-review, third round or proceeding without required reviewers. A trial never counts toward a PR round, Ready or `DONE`.
+- **Explicit local-only trial:** Only when the user explicitly requests one and the request starts with `local-only-trial:`, run the rounds `LIFECYCLE` requires for `code-feature` locally and publish nothing.
 - **Closing only** (final milestone, integration or single-item plan): before `DONE`, confirm all earlier items and cross-plan dependencies have unsuperseded `DONE` entries and no open `BLOCKER:` remains (resolution requires a later `PLANNER RESOLVED` citing it). Verify owned wiring, full gate including build, applicable documented commands and positive/negative coverage for the entire active phase, not future linked phases.
-- Only after confirming scope, all applicable checks, both custom rounds and green Linux CI on the reviewed implementation SHA, append once: `- YYYY-MM-DD M-XX DONE — gate: pass — verified: <IDs> — commands: <summary> — notes: <reviewed SHA, CI URL, PR, both posted round URLs and decisions>`. Use the assigned ID. When closing, include the overall verification summary and set only the owning plan's `Status: completed`. Commit bookkeeping alone. Never include unreviewed changes.
-- Submit the bookkeeping commit through the same lifecycle as the implementation.
+- Only after confirming scope, all applicable checks, the `LIFECYCLE` rounds posted on the PR and the `VERIFICATION` gate passing on the reviewed implementation SHA, append once: `- YYYY-MM-DD M-XX DONE — gate: pass — verified: <IDs> — commands: <summary> — notes: <reviewed SHA, CI URL, PR, posted round URLs and decisions>`. Use the assigned ID. When closing, include the overall verification summary and set only the owning plan's `Status: completed`. Commit bookkeeping alone. Never include unreviewed changes.
+- Submit the bookkeeping commit under `LIFECYCLE` like the implementation.
 
 **Only if required work is incomplete and cannot proceed**, report `blocked` with a reason on the PR first if present. Do not merge. Before `DONE`, record `BLOCKER:` locally in the approved owning log when available; no separate blocker commit. If delivery fails after provisional `DONE`, append `- YYYY-MM-DD M-XX BLOCKED — <reason>` (use the assigned ID) and `- BLOCKER: <reason>` without rewriting history, revert only closing status to `approved`, commit rollback and attempt the authorized non-force push on an active PR. Never roll back a confirmed merge. Stop your own processes and remove temporary files on exit.
 
@@ -82,12 +89,12 @@ Summarize the item, covered IDs, changes, checks and results, decisions, blocker
   "plan": "<full absolute path to docs/exec-plans/active/plan.md or plan-<slug>.md>",
   "items": ["M-01"],
   "changed_files": ["<full absolute path to each created or updated file>"],
-  "verified_commands": ["<configured gate command from docs/verification.md>"],
+  "verified_commands": ["<gate command from VERIFICATION>"],
   "blockers": []
 }
 ```
 
-- `completed` requires clean delivery under the lifecycle, no blockers, an existing active plan with unsuperseded `DONE` for the one assigned ID, and nonempty file and command lists. Never claim completion with outstanding verification or required reviews.
+- `completed` requires clean delivery under `LIFECYCLE`, no blockers, an existing active plan with unsuperseded `DONE` for the one assigned ID, and nonempty file and command lists. Never claim completion with outstanding verification or required reviews.
 - For `blocked` or `needs_approved_plan`, give nonempty `blockers` and the active plan's absolute path or `null`. Keep all arrays; use only actual item IDs, existing absolute file paths inside the repository and commands actually verified.
 
 Maintainer references (not runtime dependencies): [Harness engineering](https://openai.com/index/harness-engineering/) and Superpowers [executing plans](https://github.com/obra/superpowers/tree/main/skills/executing-plans), [subagent-driven development](https://github.com/obra/superpowers/tree/main/skills/subagent-driven-development) and [test-driven development](https://github.com/obra/superpowers/tree/main/skills/test-driven-development).
