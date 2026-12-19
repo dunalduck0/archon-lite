@@ -56,7 +56,7 @@ _HANDOFF_JSON_RE = re.compile(
 _CONTRACT_RE = re.compile(r"^C-\d{2}$")
 _LEGACY_INVARIANT_RE = re.compile(r"^A-\d{2}$")
 _INVARIANT_RE = re.compile(r"^INV-\d+$")
-_TABLE_RULE_RE = re.compile(r"^(?:\|[ \t]*)?:?-{3,}:?(?:[ \t]*\|[ \t]*:?-{3,}:?)+(?:[ \t]*\|)?$")
+_TABLE_RULE_RE = re.compile(r"^(?:\|[ \t]*)?:?-+:?(?:[ \t]*\|[ \t]*:?-+:?)+(?:[ \t]*\|)?$")
 _LEGACY_HEADERS = ("contract id", "component", "owning file", "callers")
 _SCHEMA_HINT = (
     "Expected trailing fenced block:\n```planning-handoff-json\n"
