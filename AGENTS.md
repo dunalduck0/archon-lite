@@ -4,7 +4,7 @@ Archon-Lite is a local-first coding agent with one shared Session interface on U
 
 ## Review, PR & Merge Policy
 
-For plans and assigned implementation work, the working session automatically opens or reuses one draft PR to `main` under existing permissions. It drives the [review and PR lifecycle](docs/review-pr-lifecycle.md) through review, fixes and Ready status, then merges only with separate authorization and all merge conditions satisfied.
+For written designs, plans and assigned implementation work, the working session automatically opens or reuses one draft PR from the feature branch to `main` under existing permissions. It drives the [review and PR lifecycle](docs/review-pr-lifecycle.md) through review, fixes and Ready status, then merges only with separate authorization and all merge conditions satisfied. Discussion alone requires neither a PR nor reviews.
 
 ## Document Map
 
@@ -17,4 +17,4 @@ For plans and assigned implementation work, the working session automatically op
 - [talk-feature](.github/agents/talk-feature.agent.md) records design decisions; [simplify-design](.github/agents/simplify-design.agent.md) advises.
 - [plan-feature](.github/agents/plan-feature.agent.md) updates the plan and verification cases; [simplify-plan](.github/agents/simplify-plan.agent.md) checks delivery cost and sequencing.
 - [code-feature](.github/agents/code-feature.agent.md) implements approved assignments; [simplify-code](.github/agents/simplify-code.agent.md) checks the change for unnecessary complexity.
-- [Quality](.github/agents/review-code-quality.agent.md) and [security](.github/agents/review-code-security.agent.md) reviewers are read-only.
+- Both rounds pair [review-code-security](.github/agents/review-code-security.agent.md) with [review-design-docs](.github/agents/review-design-docs.agent.md) for designs and plans, or [review-code-quality](.github/agents/review-code-quality.agent.md) for implementation. All are read-only.
