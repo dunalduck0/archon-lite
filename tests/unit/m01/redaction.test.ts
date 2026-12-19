@@ -6,7 +6,6 @@ import {
   safeHtmlText,
   safeRedact,
   safeRedactRecord,
-  toSafePublicError,
   type SafeLogEntry,
 } from '../../../src/shared/index.js';
 
@@ -55,9 +54,6 @@ describe('M-01 check redaction: fail-closed output redaction', () => {
       const safeHtml = safeHtmlText(payload.raw);
       expect(safeHtml).not.toContain(payload.secret);
 
-      const publicErr = toSafePublicError(500, payload.raw);
-      expect(publicErr.message).not.toContain(payload.secret);
-
       logger.error(payload.raw, { detail: payload.raw });
       const latestRaw = entries[entries.length - 1]!;
       expect(latestRaw).not.toContain(payload.secret);
@@ -99,11 +95,11 @@ describe('M-01 check redaction: fail-closed output redaction', () => {
     expect(parsed.event).toBe(WITHHELD_CONTENT_MARKER);
     expect(JSON.stringify(parsed.fields)).not.toContain(secret);
 
-    const err = toSafePublicError(503, `db error: ${secret}`, {
+    const htmlErr = safeHtmlText(`db error: ${secret}`, {
       redactor: throwingRedactor,
     });
-    expect(err.message).toBe(WITHHELD_CONTENT_MARKER);
-    expect(err.message).not.toContain(secret);
+    expect(htmlErr).toBe(WITHHELD_CONTENT_MARKER);
+    expect(htmlErr).not.toContain(secret);
   });
 
   it('escapes HTML markup after redaction so active content cannot render raw', () => {

@@ -1,7 +1,7 @@
 import { Pool } from 'pg';
 import {
+  parseGithubUserId,
   safeRedact,
-  ValidationError,
   type RedactorFn,
 } from '../shared/index.js';
 
@@ -71,7 +71,6 @@ export type VerifySessionResult =
 
 export interface IdentityStore {
   initializeSchema(): Promise<void>;
-  getSuspensionState(): Promise<IdentitySuspensionState>;
   suspendAdmissions(reason: string): Promise<IdentitySuspensionState>;
   admitInitialAccount(input: {
     readonly githubUserId: number;
@@ -150,14 +149,6 @@ CREATE TABLE IF NOT EXISTS public.identity_audit_log (
 );
 `;
 
-function parseStrictPositiveId(value: unknown, label: string): number {
-  const num = typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : value;
-  if (typeof num !== 'number' || !Number.isSafeInteger(num) || num <= 0) {
-    throw new ValidationError(`${label} must be a positive safe integer.`);
-  }
-  return num;
-}
-
 function toIsoString(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : String(value);
 }
@@ -182,28 +173,6 @@ export function createIdentityStore(
   return {
     async initializeSchema(): Promise<void> {
       await pool.query(IDENTITY_SCHEMA_SQL);
-    },
-
-    async getSuspensionState(): Promise<IdentitySuspensionState> {
-      const { rows } = await pool.query<{
-        admissions_suspended: boolean;
-        suspension_reason: string | null;
-        suspended_at: Date | string | null;
-      }>(
-        `SELECT admissions_suspended, suspension_reason, suspended_at
-         FROM public.identity_control
-         WHERE singleton = true`,
-      );
-      const row = rows[0];
-      if (!row) {
-        // Fail closed if control row is missing
-        return { suspended: true, reason: 'Identity control state missing.', suspendedAt: null };
-      }
-      return {
-        suspended: row.admissions_suspended,
-        reason: row.suspension_reason,
-        suspendedAt: row.suspended_at ? toIsoString(row.suspended_at) : null,
-      };
     },
 
     async suspendAdmissions(reason: string): Promise<IdentitySuspensionState> {
@@ -246,10 +215,10 @@ export function createIdentityStore(
     },
 
     async admitInitialAccount(input): Promise<InitialAdmissionResult> {
-      const githubUserId = parseStrictPositiveId(input.githubUserId, 'githubUserId');
+      const githubUserId = parseGithubUserId(input.githubUserId);
       const allowedSet = new Set<number>([
-        parseStrictPositiveId(input.initialRosterIds[0], 'initialRosterIds[0]'),
-        parseStrictPositiveId(input.initialRosterIds[1], 'initialRosterIds[1]'),
+        parseGithubUserId(input.initialRosterIds[0]),
+        parseGithubUserId(input.initialRosterIds[1]),
       ]);
       const safeLogin = redactText(input.githubLogin);
 
@@ -369,7 +338,7 @@ export function createIdentityStore(
     },
 
     async createBrowserSession(input): Promise<void> {
-      const githubUserId = parseStrictPositiveId(input.githubUserId, 'githubUserId');
+      const githubUserId = parseGithubUserId(input.githubUserId);
       const safeLogin = redactText(input.githubLogin);
       await pool.query(
         `INSERT INTO public.identity_browser_sessions
@@ -447,7 +416,7 @@ export function createIdentityStore(
       const userId =
         input.githubUserId === undefined || input.githubUserId === null
           ? null
-          : parseStrictPositiveId(input.githubUserId, 'githubUserId');
+          : parseGithubUserId(input.githubUserId);
       const { rows } = await pool.query<{
         audit_id: string;
         github_user_id: string | null;

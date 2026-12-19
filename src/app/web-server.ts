@@ -4,7 +4,6 @@ import type { AddressInfo } from 'node:net';
 import {
   createSafeLogger,
   safeHtmlText,
-  toSafePublicError,
   type RedactorFn,
   type SafeLogger,
 } from '../shared/index.js';
@@ -103,12 +102,12 @@ function sendSafeErrorHtml(
   redactor?: RedactorFn,
   extraCookies?: readonly string[],
 ): void {
-  const safeErr = toSafePublicError(statusCode, message, redactor ? { redactor } : undefined);
-  const safeTitle = safeHtmlText('Archon-Lite Error', redactor ? { redactor } : undefined);
-  const safeMsg = safeHtmlText(safeErr.message, redactor ? { redactor } : undefined);
+  const redactOpts = redactor ? { redactor } : undefined;
+  const safeTitle = safeHtmlText('Archon-Lite Error', redactOpts);
+  const safeMsg = safeHtmlText(message, redactOpts);
   sendHtml(
     res,
-    safeErr.statusCode,
+    statusCode,
     renderHtmlDocument(
       safeTitle,
       `  <main><h1>Access Denied</h1><p>${safeMsg}</p><p><a href="/signin">Return to sign in</a></p></main>`,

@@ -151,20 +151,3 @@ export function createSafeLogger(options?: SafeLoggerOptions): SafeLogger {
     error: (event, fields) => log('error', event, fields),
   };
 }
-
-export interface SafePublicError {
-  readonly statusCode: number;
-  readonly message: string;
-}
-
-export function toSafePublicError(
-  statusCode: number,
-  message: string,
-  options?: SafeRedactOptions,
-): SafePublicError {
-  const outcome = safeRedact(message, options);
-  return {
-    statusCode,
-    message: outcome.text,
-  };
-}

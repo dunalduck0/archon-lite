@@ -69,7 +69,6 @@ export interface IdentityService {
   ): Promise<ProtectedRequestCheckResult>;
   signOut(sessionCookie: string | undefined): Promise<void>;
   suspendAdmissions(reason: string): Promise<IdentitySuspensionState>;
-  getSuspensionState(): Promise<IdentitySuspensionState>;
 }
 
 const DEFAULT_GITHUB_AUTHORIZE_ORIGIN = 'https://github.com';
@@ -466,10 +465,6 @@ export function createIdentityService(
       const state = await store.suspendAdmissions(reason);
       logger.warn('admissions_suspended', { reason });
       return state;
-    },
-
-    async getSuspensionState(): Promise<IdentitySuspensionState> {
-      return store.getSuspensionState();
     },
   };
 }
