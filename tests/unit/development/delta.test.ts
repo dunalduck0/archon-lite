@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,6 +25,17 @@ describe('Delta C-10 A-05', () => {
   afterEach(() => {
     afterApply = undefined;
     f.cleanup();
+  });
+
+  it('runs the standalone TypeScript entry point with plain Node outside the installed project', () => {
+    f.write('delta.ts', readFileSync('tests/development/delta.ts'));
+    const output = execFileSync(process.execPath, ['delta.ts', f.pin, f.added], {
+      cwd: f.root, encoding: 'utf8',
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    });
+    expect(output).toContain(`Delta verified: ${f.pin}, ${f.expected.length} files,`);
+    rmSync(join(f.root, 'delta.ts'));
+    f.unchanged();
   });
 
   it('exports exact pinned blobs and replays only the selected final bytes, paths and modes', () => {
