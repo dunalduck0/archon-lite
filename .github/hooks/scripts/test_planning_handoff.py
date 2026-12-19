@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from validate_planning_handoff import ARTIFACT_KEY_MAP, evaluate_hook
+from validate_planning_handoff import ARTIFACT_KEY_MAP, TARGET_AGENTS, evaluate_hook
 
 
 class PlanningHandoffTest(unittest.TestCase):
@@ -15,19 +15,30 @@ class PlanningHandoffTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.events = [{"type": "user.message", "data": {"content": "Plan the saved design."}}]
 
-    def check(self, reply, agent="plan-feature"):
+    def check(self, reply):
         log = self.root / "events.jsonl"
         final = {"type": "assistant.message", "data": {"content": reply}}
         log.write_text("\n".join(map(json.dumps, [*self.events, final])), encoding="utf-8")
-        return evaluate_hook({"cwd": str(self.root), "transcript_path": str(log)}, agent=agent)
+        return evaluate_hook({"cwd": str(self.root), "transcript_path": str(log)}, agent="plan-feature")
+
+    def test_only_design_and_plan_authors_receive_handoff_checks(self):
+        self.assertEqual(TARGET_AGENTS, {"talk-feature", "plan-feature"})
+        payload = {"cwd": str(self.root), "prompt": "write-design: Update.", "response": "Done."}
+        for agent in ("talk-feature", "plan-feature"):
+            self.assertEqual(evaluate_hook({**payload, "agentName": agent})["decision"], "block")
+        for agent in ("review-design-docs", "review-code-security", "review-code-quality", "code-feature"):
+            self.assertEqual(evaluate_hook({**payload, "agentName": agent}), {})
+            self.assertEqual(evaluate_hook({**payload, "agentName": "plan-feature"}, agent=agent), {})
 
     def test_no_write_needs_an_explanation_and_is_specific_to_the_planner(self):
         marker = "<!-- plan-feature:no-write -->"
         reply = "Resolve the conflicting contracts with talk-feature.\n" + marker
         self.assertEqual(self.check(reply), {})
-        for invalid in (marker, "Done.", reply + "\nDone.", "```planning-handoff-json\n{}\n```\n" + marker):
+        for invalid in (
+            marker, "Done.", reply + "\nDone.", "```planning-handoff-json\n{}\n```\n" + marker,
+            "Current.\n<!-- talk-feature:no-write -->",
+        ):
             self.assertEqual(self.check(invalid)["decision"], "block")
-        self.assertEqual(self.check(reply, "start-repo")["decision"], "block")
 
     def test_no_write_requires_a_request_from_the_active_planner(self):
         payload = {
@@ -83,5 +94,7 @@ class PlanningHandoffTest(unittest.TestCase):
         self.assertEqual(self.check(handoff("M-01", "T-02")), {})
         for reply in (handoff(), handoff("M-01", "T-1"), handoff("X-01"), "Done."):
             self.assertEqual(self.check(reply)["decision"], "block")
+        wrong_author = handoff("T-01").replace('"plan-feature"', '"talk-feature"')
+        self.assertEqual(self.check(wrong_author)["decision"], "block")
         Path(artifacts["agents"]).write_text("Start with T-01.", encoding="utf-8")
         self.assertEqual(self.check(handoff("T-01"))["decision"], "block")
