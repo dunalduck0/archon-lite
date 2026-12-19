@@ -169,9 +169,28 @@ def _has_done_entry(progress_log: str, item_id: str) -> bool:
     return bool(matches) and matches[-1].group(1) == "DONE"
 
 
+def _git_dir(root: Path) -> tuple[Path, Path] | None:
+    """Find the worktree folder and its Git directory without running a subprocess."""
+    for folder in (root, *root.parents):
+        if (dot_git := folder / ".git").is_file():
+            gitdir = dot_git.read_text(encoding="utf-8").strip()
+            if not gitdir.startswith("gitdir:"):
+                return None
+            dot_git = (folder / gitdir[len("gitdir:"):].strip()).resolve()
+        if dot_git.is_dir():
+            return folder, dot_git
+    return None
+
+
+def _unsafe_dirs(root: Path) -> tuple[Path, ...]:
+    """The working directories and the enclosing worktree, none of which may supply gh."""
+    found = _git_dir(root)
+    return (root, Path.cwd(), *((found[0],) if found else ()))
+
+
 def _safe_path(root: Path) -> list[str]:
     """Absolute PATH entries outside the repository and working directory."""
-    unsafe = (root, Path.cwd())
+    unsafe = _unsafe_dirs(root)
     safe = []
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if not (raw := _clean(entry.strip().strip('"'))) or not _is_abs(raw):
@@ -183,7 +202,7 @@ def _safe_path(root: Path) -> list[str]:
 
 def _find_gh(root: Path) -> str | None:
     """Resolve gh from safe PATH entries only, never the repository or working directory."""
-    unsafe = (root, Path.cwd())
+    unsafe = _unsafe_dirs(root)
     name = "gh.exe" if os.name == "nt" else "gh"
     for folder in _safe_path(root):
         if not ((candidate := Path(folder) / name).is_file() and os.access(candidate, os.X_OK)):
@@ -196,21 +215,18 @@ def _find_gh(root: Path) -> str | None:
 
 def _current_branch(root: Path) -> str | None:
     """Read the checked-out branch from Git metadata without running a subprocess."""
-    for folder in (root, *root.parents):
-        if (dot_git := folder / ".git").is_file():
-            gitdir = dot_git.read_text(encoding="utf-8").strip()
-            if not gitdir.startswith("gitdir:"):
-                return None
-            dot_git = (folder / gitdir[len("gitdir:"):].strip()).resolve()
-        if dot_git.is_dir():
-            head = (dot_git / "HEAD").read_text(encoding="utf-8").strip()
-            prefix = "ref: refs/heads/"
-            branch = head[len(prefix):] if head.startswith(prefix) else ""
-            # A branch that looks like an option or carries control characters is never trusted.
-            if not branch or branch.startswith("-") or any(c.isspace() or ord(c) < 32 for c in branch):
-                return None
-            return branch
-    return None
+    if not (found := _git_dir(root)):
+        return None
+    head = (found[1] / "HEAD").read_text(encoding="utf-8").strip()
+    prefix = "ref: refs/heads/"
+    branch = head[len(prefix):] if head.startswith(prefix) else ""
+    # Only a plain Git branch name reaches gh: never an option, URL or forbidden ref character.
+    if (
+        not branch or branch.startswith("-") or ".." in branch or "@{" in branch
+        or any(c.isspace() or ord(c) < 32 or c in ":?*[\\~^\x7f" for c in branch)
+    ):
+        return None
+    return branch
 
 
 def _check_posted_review(root: Path) -> str | None:
@@ -223,8 +239,10 @@ def _check_posted_review(root: Path) -> str | None:
         pr = json.loads(subprocess.run(
             [gh, "pr", "view", "--json", "number,state,headRefName,reviews", "--", branch],
             cwd=root,
-            # gh runs git through PATH, so it gets the same repository-free PATH.
-            env={**os.environ, "PATH": os.pathsep.join(_safe_path(root)),
+            # gh runs git through PATH, so it gets the same repository-free PATH. GH_REPO and
+            # GH_HOST are dropped so the lookup always targets this worktree's own repository.
+            env={**{k: v for k, v in os.environ.items() if k not in {"GH_REPO", "GH_HOST"}},
+                 "PATH": os.pathsep.join(_safe_path(root)),
                  "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"},
             stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
             timeout=GH_TIMEOUT_SECONDS, check=True,
@@ -440,11 +458,12 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     if target is None:
         return {}
 
+    unreadable = False
     try:
         turn = _load_turn_events(payload.get("transcriptPath") or payload.get("transcript_path"))
     except Exception:
         # An unreadable transcript only loses the retry count; it must not skip validation.
-        turn = []
+        turn, unreadable = [], True
     blocks = 0
     for ev in reversed(turn):
         if (d := _stop_decision(ev)) is not None:
@@ -469,11 +488,13 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
             if direct is not None
             else (_extract_final_message(turn) if turn else None)
         ) is None:
-            return {}
-
-        raw_cwd = str(payload.get("cwd") or os.getcwd())
-        root = Path(_clean(raw_cwd)).resolve()
-        issues = validate_handoff_message(final_msg, raw_cwd, root, target)
+            if not unreadable:
+                return {}
+            issues = ["Cannot read the transcript to find the handoff; retry."]
+        else:
+            raw_cwd = str(payload.get("cwd") or os.getcwd())
+            root = Path(_clean(raw_cwd)).resolve()
+            issues = validate_handoff_message(final_msg, raw_cwd, root, target)
     except Exception as exc:
         issues = [f"Handoff check failed unexpectedly ({type(exc).__name__}: {exc}); retry."]
     if not issues:

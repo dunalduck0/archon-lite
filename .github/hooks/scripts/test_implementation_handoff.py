@@ -64,16 +64,20 @@ class PostedReviewTest(unittest.TestCase):
         self.assertLess(args.kwargs["timeout"], 15)
         outside = Path(tempfile.gettempdir()).parent.resolve()
         path = hook.os.pathsep.join([str(self.root / "bin"), ".", str(outside)])
-        with mock.patch.dict(hook.os.environ, {"PATH": path}):
+        with mock.patch.dict(hook.os.environ, {"PATH": path, "GH_REPO": "other/repo", "GH_HOST": "x"}):
             self.assertEqual(self.check(), {})
-        self.assertEqual(self.gh.call_args.kwargs["env"]["PATH"], str(outside))
+        env = self.gh.call_args.kwargs["env"]
+        self.assertEqual(env["PATH"], str(outside))
+        self.assertNotIn("GH_REPO", env)
+        self.assertNotIn("GH_HOST", env)
 
     def test_pr_must_come_from_the_checked_out_branch(self):
         self.respond({"number": 7, "state": "OPEN", "headRefName": "other",
                       "reviews": [{"state": "COMMENTED"}]})
         self.assertIn("not from branch feature", self.check()["reason"])
         self.respond({"number": 7, "state": "OPEN", "reviews": [{"state": "COMMENTED"}]})
-        for head in ("0123456789abcdef", "ref: refs/heads/--jq=.", "ref: refs/heads/a\tb"):
+        for head in ("0123456789abcdef", "ref: refs/heads/--jq=.", "ref: refs/heads/a\tb",
+                     "ref: refs/heads/https://github.com/o/r/pull/1", "ref: refs/heads/a\x7fb"):
             with self.subTest(head=head):
                 (self.root / ".git/HEAD").write_text(head + "\n", encoding="utf-8")
                 self.assertIn("no checked-out branch", self.check()["reason"])
@@ -87,10 +91,11 @@ class PostedReviewTest(unittest.TestCase):
 
     def test_decodes_utf8_gh_output(self):
         script = ("import sys; sys.stdout.buffer.write('{\"number\": 7, \"state\": \"OPEN\", "
-                  "\"reviews\": [{\"state\": \"APPROVED\", \"body\": \"\\U0001F44D\"}]}'"
+                  "\"headRefName\": \"feature\", "
+                  "\"reviews\": [{\"state\": \"COMMENTED\", \"body\": \"\\U0001F44D\"}]}'"
                   ".encode('utf-8'))")
         self.gh.side_effect = lambda _, **kwargs: REAL_RUN([sys.executable, "-c", script], **kwargs)
-        self.assertEqual(self.check().get("decision"), "block")
+        self.assertEqual(self.check(), {})
 
     def test_gh_is_never_taken_from_the_repository_or_working_directory(self):
         mock.patch.stopall()
@@ -100,6 +105,10 @@ class PostedReviewTest(unittest.TestCase):
         planted.chmod(0o755)
         with mock.patch.dict(hook.os.environ, {"PATH": f"{self.root}{hook.os.pathsep}."}):
             self.assertIsNone(hook._find_gh(self.root))
+        # A working subdirectory still never takes gh from elsewhere in the same worktree.
+        (sub := self.root / "packages/app").mkdir(parents=True)
+        with mock.patch.dict(hook.os.environ, {"PATH": str(self.root)}):
+            self.assertIsNone(hook._find_gh(sub))
         if hook.os.name == "nt":
             with mock.patch.dict(hook.os.environ, {"PATH": "\\\\?\\" + str(self.root)}):
                 self.assertIsNone(hook._find_gh(self.root))
@@ -159,6 +168,9 @@ class PostedReviewTest(unittest.TestCase):
                    "last_assistant_message": message}
         (self.root / "events.jsonl").write_text("{}", encoding="utf-8")
         with mock.patch.object(hook, "_load_turn_events", side_effect=PermissionError("denied")):
+            self.assertEqual(hook.evaluate_hook(payload, agent="code-feature").get("decision"),
+                             "block")
+            del payload["last_assistant_message"]
             self.assertEqual(hook.evaluate_hook(payload, agent="code-feature").get("decision"),
                              "block")
 
