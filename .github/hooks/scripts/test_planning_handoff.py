@@ -70,7 +70,8 @@ class PlanningHandoffTest(unittest.TestCase):
         )
         bad = [
             {"kind": "delete", "path": "docs/exec-plans/active/plan.md"},
-            {"kind": "edit", "path": "/tmp/docs/exec-plans/active/plan.md"},
+            {"kind": "edit", "path": "../docs/exec-plans/active/plan.md"},
+            {"kind": "edit", "path": "/docs/exec-plans/active/plan.md"},
         ]
         self.log.write_text(
             "\n".join(map(json.dumps, [
@@ -99,6 +100,10 @@ class PlanningHandoffTest(unittest.TestCase):
         self.assertEqual(
             self.check("plan-feature", "Blocked because design is unresolved.\n" + marker),
             {},
+        )
+        self.assertEqual(self.check("plan-feature", marker), {})
+        self.assertEqual(
+            self.check("plan-feature", "    " + marker)["decision"], "block"
         )
 
 

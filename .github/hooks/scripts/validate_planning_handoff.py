@@ -67,7 +67,7 @@ def _final_message(payload: dict[str, Any], events: list[dict[str, Any]]) -> str
 
 
 def _wrote_expected(events: list[dict[str, Any]], artifacts: tuple[str, ...]) -> bool:
-    targets = {artifact.replace("\\", "/").casefold() for artifact in artifacts}
+    targets = {artifact.replace("\\", "/") for artifact in artifacts}
     attempt = events
     for i in range(len(events) - 1, -1, -1):
         if events[i].get("type") == "user.message":
@@ -85,7 +85,9 @@ def _wrote_expected(events: list[dict[str, Any]], artifacts: tuple[str, ...]) ->
                     and data.get("success") is True
                     and edit.get("kind") in {"create", "edit"}
                     and isinstance(path := edit.get("path"), str)
-                    and path.replace("\\", "/").lstrip("./").casefold() in targets
+                    and not path.startswith(("/", "\\"))
+                    and not any(part in {".", ".."} for part in path.replace("\\", "/").split("/"))
+                    and path.replace("\\", "/") in targets
                 ):
                     return True
     return False
@@ -104,12 +106,10 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
         return {}
     events = _events(payload.get("transcriptPath") or payload.get("transcript_path"))
     message = _final_message(payload, events)
-    lines = [line.strip() for line in message.splitlines() if line.strip()]
-    if (
-        len(lines) >= 2
-        and lines[-1] == TARGETS[target]["no_write"]
-        and "```" not in "\n".join(lines[:-1])
-    ):
+    raw_lines = [line.rstrip("\r") for line in message.splitlines()]
+    while raw_lines and not raw_lines[-1]:
+        raw_lines.pop()
+    if raw_lines and raw_lines[-1] == TARGETS[target]["no_write"]:
         return {}
     if _wrote_expected(events, TARGETS[target]["artifacts"]):
         return {}
