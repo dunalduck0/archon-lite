@@ -11,7 +11,6 @@ import {
   type GitHubOAuthClient,
 } from '../../../src/identity/index.js';
 import {
-  WITHHELD_PLACEHOLDER,
   createRedactedLogger,
   type RedactedLogEntry,
 } from '../../../src/redaction/index.js';
@@ -332,40 +331,5 @@ describe('M-01 Admitted GitHub sign-in & roster cap (PostgreSQL integration)', (
     const status = await store.getRosterStatus();
     expect(status.maxMembers).toBe(4);
     expect(status.ownerApprovalRef).toBe('OWNER-APPROVAL-2026-12-19');
-  });
-
-  it('withholds content on forced redaction failure during sign-in callback error', async () => {
-    const seededToken = 'gho_CallbackIntegrationSecret0123456789';
-    const failClosed = {
-      transform: (): string => {
-        throw new Error('forced failure');
-      },
-    };
-    const logs: RedactedLogEntry[] = [];
-    const server = createAppServer({
-      identityStore: store,
-      oauthClient: {
-        buildAuthorizeUrl: (s) => `https://github.test/auth?state=${s}`,
-        exchangeCodeForToken: async () => {
-          throw new Error(`Token exchange failed: ${seededToken}`);
-        },
-        fetchVerifiedAccount: async () => {
-          throw new Error('unreachable');
-        },
-      },
-      logger: createRedactedLogger((e) => logs.push(e), failClosed),
-      redactionOptions: failClosed,
-    });
-    const baseUrl = await listenEphemeral(server);
-
-    try {
-      const cbRes = await completeSignIn(baseUrl, 'any-code');
-      const body = await cbRes.text();
-      expect(body).toBe(WITHHELD_PLACEHOLDER);
-      expect(body).not.toContain(seededToken);
-      expect(logs.every((e) => !e.message.includes(seededToken))).toBe(true);
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
   });
 });

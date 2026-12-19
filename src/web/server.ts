@@ -123,6 +123,10 @@ function isProtectedPath(pathname: string): boolean {
 
 export function createAppServer(deps: AppServerDeps): http.Server {
   const secureCookies = deps.secureCookies ?? false;
+  const clearSessionCookie = formatCookie(SESSION_COOKIE_NAME, '', {
+    secure: secureCookies,
+    maxAgeSeconds: 0,
+  });
 
   const handleRequest = async (
     req: http.IncomingMessage,
@@ -225,10 +229,6 @@ export function createAppServer(deps: AppServerDeps): http.Server {
             'auth.github.denied',
             `Denied sign-in for non-roster GitHub account ID ${verifiedAccount.githubAccountId}.`,
           );
-          const clearSessionCookie = formatCookie(SESSION_COOKIE_NAME, '', {
-            secure: secureCookies,
-            maxAgeSeconds: 0,
-          });
           sendRedactedResponse(
             res,
             403,
@@ -285,10 +285,6 @@ export function createAppServer(deps: AppServerDeps): http.Server {
       if (token) {
         await deps.identityStore.deleteBrowserSession(token);
       }
-      const clearSessionCookie = formatCookie(SESSION_COOKIE_NAME, '', {
-        secure: secureCookies,
-        maxAgeSeconds: 0,
-      });
       sendRedirect(res, '/', [clearSessionCookie]);
       return;
     }
@@ -311,10 +307,6 @@ export function createAppServer(deps: AppServerDeps): http.Server {
 
       const resolution = await deps.identityStore.resolveAdmittedSession(token);
       if (resolution.status === 'missing_or_expired') {
-        const clearSessionCookie = formatCookie(SESSION_COOKIE_NAME, '', {
-          secure: secureCookies,
-          maxAgeSeconds: 0,
-        });
         sendRedactedResponse(
           res,
           401,
@@ -334,10 +326,6 @@ export function createAppServer(deps: AppServerDeps): http.Server {
           'auth.protected.not_admitted',
           `Refused protected request for non-admitted account ID ${resolution.githubAccountId}.`,
         );
-        const clearSessionCookie = formatCookie(SESSION_COOKIE_NAME, '', {
-          secure: secureCookies,
-          maxAgeSeconds: 0,
-        });
         sendRedactedResponse(
           res,
           403,
