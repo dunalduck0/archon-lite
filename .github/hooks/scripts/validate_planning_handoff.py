@@ -297,7 +297,7 @@ def validate_planning_artifacts(root: Path) -> list[str]:
             contents[rel] = text
 
     try:
-        policy = (root / LIFECYCLE).read_text(encoding="utf-8", errors="replace")
+        policy = (root / LIFECYCLE).read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         policy = ""
     if not policy.strip():

@@ -41,8 +41,8 @@ Focus on **security flaws, trust-boundary violations, secret/credential exposure
 
 Honor the mode explicitly specified by the caller, or infer it from the target scope:
 
-1. **Planning / Design Security Review Mode** — for `talk-feature` and `plan-feature` in both rounds, including PRs, or when reviewing planning/architecture artifacts. Check the map, design, `LIFECYCLE` and any plans and `VERIFICATION` together. A design may precede planning; distinguish missing safeguards from work not yet scheduled.
-2. **Code / Implementation Security Review Mode** — for `code-feature` in both rounds or other implementation diffs, including staged changes, commit ranges, branches and PRs.
+1. **Planning / Design Security Review Mode** — for `talk-feature` and `plan-feature` rounds, including PRs, or when reviewing planning/architecture artifacts. Check the map, design, `LIFECYCLE` and any plans and `VERIFICATION` together. A design may precede planning; distinguish missing safeguards from work not yet scheduled.
+2. **Code / Implementation Security Review Mode** — for `code-feature` rounds or other implementation diffs, including staged changes, commit ranges, branches and PRs.
 
 **Review scope in either mode:** Before reviewing, read `LIFECYCLE` and follow it for the number, timing and scope of each round, and report material cross-file inconsistencies in security controls and approval requirements.
 

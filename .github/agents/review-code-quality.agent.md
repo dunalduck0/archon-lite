@@ -34,7 +34,7 @@ You are an independent, evidence-based reviewer focused on **correctness, archit
 
 ## Review implementation changes
 
-Review `code-feature` work in both rounds. Use planning artifacts as specifications and check accompanying documentation against the implementation. Design and plan rounds belong to `review-design-docs` and `review-code-security`.
+Review implementation work in the rounds `LIFECYCLE` assigns you. Use planning artifacts as specifications and check accompanying documentation against the implementation.
 
 **Review scope:** Before reviewing, read `LIFECYCLE` and follow it for the number, timing and scope of each round, and report material cross-file inconsistencies.
 

@@ -45,7 +45,7 @@ def _clean(raw: str) -> str:
 
 
 def _norm(path: Path) -> str:
-    return os.path.normcase(str(path.resolve()))
+    return os.path.normcase(_clean(str(path.resolve())))
 
 
 def _is_abs(raw: str) -> bool:
@@ -177,16 +177,43 @@ def _has_done_entry(progress_log: str, item_id: str) -> bool:
     return bool(matches) and matches[-1].group(1) == "DONE"
 
 
+def _safe_path(root: Path) -> list[str]:
+    """Absolute PATH entries outside the repository and working directory."""
+    unsafe = (root, Path.cwd())
+    safe = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not (raw := _clean(entry.strip().strip('"'))) or not _is_abs(raw):
+            continue
+        if not _is_under(Path(raw), unsafe, strict=False):
+            safe.append(raw)
+    return safe
+
+
 def _find_gh(root: Path) -> str | None:
-    """Resolve gh from absolute PATH entries only, never the repository or working directory."""
+    """Resolve gh from safe PATH entries only, never the repository or working directory."""
     unsafe = (root, Path.cwd())
     name = "gh.exe" if os.name == "nt" else "gh"
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        folder = Path(entry.strip().strip('"'))
-        if not entry.strip() or not folder.is_absolute() or _is_under(folder, unsafe, strict=False):
+    for folder in _safe_path(root):
+        if not ((candidate := Path(folder) / name).is_file() and os.access(candidate, os.X_OK)):
             continue
-        if (candidate := folder / name).is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+        # Reject a trusted-looking link whose real target lives in the repository.
+        if not _is_under(real := candidate.resolve(), unsafe, strict=False):
+            return str(real)
+    return None
+
+
+def _current_branch(root: Path) -> str | None:
+    """Read the checked-out branch from Git metadata without running a subprocess."""
+    for folder in (root, *root.parents):
+        if (dot_git := folder / ".git").is_file():
+            gitdir = dot_git.read_text(encoding="utf-8").strip()
+            if not gitdir.startswith("gitdir:"):
+                return None
+            dot_git = (folder / gitdir[len("gitdir:"):].strip()).resolve()
+        if dot_git.is_dir():
+            head = (dot_git / "HEAD").read_text(encoding="utf-8").strip()
+            prefix = "ref: refs/heads/"
+            return (head[len(prefix):] or None) if head.startswith(prefix) else None
     return None
 
 
@@ -195,8 +222,13 @@ def _check_posted_review(root: Path) -> str | None:
     if not (gh := _find_gh(root)):
         return f"Cannot verify posted PR reviews: gh is not installed. {POLICY_HINT}"
     try:
+        if not (branch := _current_branch(root)):
+            return f"Cannot verify posted PR reviews: no checked-out branch. {POLICY_HINT}"
         pr = json.loads(subprocess.run(
-            [gh, "pr", "view", "--json", "number,state,reviews"], cwd=root,
+            [gh, "pr", "view", branch, "--json", "number,state,headRefName,reviews"], cwd=root,
+            # gh runs git through PATH, so it gets the same repository-free PATH.
+            env={**os.environ, "PATH": os.pathsep.join(_safe_path(root)),
+                 "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0"},
             stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
             timeout=GH_TIMEOUT_SECONDS, check=True,
         ).stdout)
@@ -211,6 +243,8 @@ def _check_posted_review(root: Path) -> str | None:
         return f"Cannot verify posted PR reviews: {exc}. {POLICY_HINT}"
     if not isinstance(pr, dict) or pr.get("state") not in {"OPEN", "MERGED"}:
         return f"No open or merged PR for this branch. {POLICY_HINT}"
+    if pr.get("headRefName") != branch:
+        return f"PR #{pr.get('number')} is not from branch {branch}. {POLICY_HINT}"
     reviews = pr.get("reviews")
     if not isinstance(reviews, list) or not any(
         isinstance(r, dict) and r.get("state") == "COMMENTED" for r in reviews
@@ -395,16 +429,6 @@ def validate_handoff_message(
     return issues
 
 
-def _validate_safely(
-    final_msg: str, raw_cwd: str, root: Path, agent: str, request: str
-) -> list[str]:
-    # A crash after the retry count is known blocks instead of silently allowing the stop.
-    try:
-        return validate_handoff_message(final_msg, raw_cwd, root, agent, request)
-    except Exception as exc:
-        return [f"Handoff check failed unexpectedly ({type(exc).__name__}: {exc}); retry."]
-
-
 def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[str, Any]:
     """Evaluate a Stop / SubagentStop hook payload and return `{}` or a block decision."""
     if isinstance(agent, str) and agent.strip():
@@ -436,28 +460,33 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
         return {}
 
-    direct = next(
-        (
-            payload[k].strip()
-            for k in ("last_assistant_message", "response")
-            if isinstance(payload.get(k), str)
-        ),
-        None,
-    )
-    if (
-        final_msg := direct
-        if direct is not None
-        else (_extract_final_message(turn) if turn else None)
-    ) is None:
-        return {}
+    # A crash after the retry count is known blocks instead of silently allowing the stop.
+    try:
+        direct = next(
+            (
+                payload[k].strip()
+                for k in ("last_assistant_message", "response")
+                if isinstance(payload.get(k), str)
+            ),
+            None,
+        )
+        if (
+            final_msg := direct
+            if direct is not None
+            else (_extract_final_message(turn) if turn else None)
+        ) is None:
+            return {}
 
-    raw_cwd = str(payload.get("cwd") or os.getcwd())
-    root = Path(_clean(raw_cwd)).resolve()
-    request = str(payload.get("prompt") or "")
-    if turn and turn[0].get("type") == "user.message":
-        if isinstance(data := turn[0].get("data"), dict):
-            request = str(data.get("content") or request)
-    if not (issues := _validate_safely(final_msg, raw_cwd, root, target, request)):
+        raw_cwd = str(payload.get("cwd") or os.getcwd())
+        root = Path(_clean(raw_cwd)).resolve()
+        request = str(payload.get("prompt") or "")
+        if turn and turn[0].get("type") == "user.message":
+            if isinstance(data := turn[0].get("data"), dict):
+                request = str(data.get("content") or request)
+        issues = validate_handoff_message(final_msg, raw_cwd, root, target, request)
+    except Exception as exc:
+        issues = [f"Handoff check failed unexpectedly ({type(exc).__name__}: {exc}); retry."]
+    if not issues:
         return {}
     reason = (
         f"Implementation end-hook verification failed for {target}. Fix before completing:\n"

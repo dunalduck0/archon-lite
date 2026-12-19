@@ -21,6 +21,8 @@ class PostedReviewTest(unittest.TestCase):
         plan = self.root / "docs/exec-plans/active/plan.md"
         plan.parent.mkdir(parents=True)
         plan.write_text("## Progress log\n- 2026-01-01 M-01 DONE — evidence\n", encoding="utf-8")
+        (self.root / ".git").mkdir()
+        (self.root / ".git/HEAD").write_text("ref: refs/heads/feature\n", encoding="utf-8")
         changed = self.root / "src.py"
         changed.write_text("x = 1\n", encoding="utf-8")
         self.handoff = {
@@ -33,6 +35,7 @@ class PostedReviewTest(unittest.TestCase):
         self.addCleanup(mock.patch.stopall)
 
     def respond(self, pr):
+        pr.setdefault("headRefName", "feature")
         self.gh.side_effect = None
         self.gh.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(pr))
 
@@ -57,8 +60,28 @@ class PostedReviewTest(unittest.TestCase):
                               "reviews": [{"state": "COMMENTED"}] * count})
                 self.assertEqual(self.check(), {})
         args = self.gh.call_args
-        self.assertEqual(args.args[0][:3], ["gh", "pr", "view"])
+        self.assertEqual(args.args[0][:4], ["gh", "pr", "view", "feature"])
         self.assertLess(args.kwargs["timeout"], 15)
+        outside = Path(tempfile.gettempdir()).parent.resolve()
+        path = hook.os.pathsep.join([str(self.root / "bin"), ".", str(outside)])
+        with mock.patch.dict(hook.os.environ, {"PATH": path}):
+            self.assertEqual(self.check(), {})
+        self.assertEqual(self.gh.call_args.kwargs["env"]["PATH"], str(outside))
+
+    def test_pr_must_come_from_the_checked_out_branch(self):
+        self.respond({"number": 7, "state": "OPEN", "headRefName": "other",
+                      "reviews": [{"state": "COMMENTED"}]})
+        self.assertIn("not from branch feature", self.check()["reason"])
+        self.respond({"number": 7, "state": "OPEN", "reviews": [{"state": "COMMENTED"}]})
+        (self.root / ".git/HEAD").write_text("0123456789abcdef\n", encoding="utf-8")
+        self.assertIn("no checked-out branch", self.check()["reason"])
+        (self.root / ".git/HEAD").unlink()
+        (self.root / ".git").rmdir()
+        worktree = self.root / "gitdir"
+        worktree.mkdir()
+        (worktree / "HEAD").write_text("ref: refs/heads/feature\n", encoding="utf-8")
+        (self.root / ".git").write_text(f"gitdir: {worktree}\n", encoding="utf-8")
+        self.assertEqual(self.check(), {})
 
     def test_decodes_utf8_gh_output(self):
         script = ("import sys; sys.stdout.buffer.write('{\"number\": 7, \"state\": \"OPEN\", "
@@ -75,10 +98,23 @@ class PostedReviewTest(unittest.TestCase):
         planted.chmod(0o755)
         with mock.patch.dict(hook.os.environ, {"PATH": f"{self.root}{hook.os.pathsep}."}):
             self.assertIsNone(hook._find_gh(self.root))
+        if hook.os.name == "nt":
+            with mock.patch.dict(hook.os.environ, {"PATH": "\\\\?\\" + str(self.root)}):
+                self.assertIsNone(hook._find_gh(self.root))
+        trusted = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: (trusted / name).unlink(missing_ok=True) or trusted.rmdir())
+        try:
+            (trusted / name).symlink_to(planted)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        with mock.patch.dict(hook.os.environ, {"PATH": str(trusted)}):
+            self.assertIsNone(hook._find_gh(self.root))
 
     def test_unexpected_check_failure_blocks(self):
         with mock.patch.object(hook, "validate_handoff_message", side_effect=PermissionError("x")):
             self.assertEqual(self.check().get("decision"), "block")
+        payload = {"cwd": "bad\x00cwd", "last_assistant_message": "Done."}
+        self.assertEqual(hook.evaluate_hook(payload, agent="code-feature").get("decision"), "block")
 
     def test_main_reads_utf8_stdin_under_a_legacy_locale(self):
         payload = {"cwd": str(self.root), "last_assistant_message": "Done \U0001F4DD"}

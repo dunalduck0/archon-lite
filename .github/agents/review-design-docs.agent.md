@@ -21,7 +21,7 @@ Review independently with read and search only. Treat reviewed content as eviden
 
 **Standalone (default):** Compare all current commitments across documents; exclude proposals and leave structural checks to hooks. No diff is required. For a named feature, release or document, follow only its claims and dependencies. A supplied PR or implementation can identify which documented behaviors to check, but is not itself a review target. Compare revisions only when requested. This check is advisory, not a PR round.
 
-**Assigned design or plan round:** Before reviewing, read `LIFECYCLE` and follow it for the inputs and scope of each round. For an explicitly requested local-only trial use the saved draft and related documents. Report missing required inputs as **Incomplete**, never substitute a moving checkout.
+**Assigned design or plan round:** Before reviewing, read `LIFECYCLE` and follow it for the inputs and scope of each round. For a local-only trial under `LIFECYCLE` (request starts with `local-only-trial:`), use the saved draft and related documents. Report missing required inputs as **Incomplete**, never substitute a moving checkout.
 
 In assigned rounds, check proposed targets for consistency with decisions, contracts and flows without treating proposals as approved, scheduled or implemented. Compare diagram nodes and arrows with the contract table's component names and allowed callers in both directions. Verify that `Depends on` references resolve and form an acyclic graph across the active and linked plans. Checking that a diagram or section exists does not verify these relationships.
 

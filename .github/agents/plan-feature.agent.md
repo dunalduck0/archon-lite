@@ -85,7 +85,7 @@ Only after saving and checking a new plan or a material change to scope, sequenc
 Written plans require independent review after any applicable simplification. You own planning fixes and verification. Report unresolved blockers; never infer approval to implement or merge.
 
 - **Formal plan PR:** Read `LIFECYCLE`, then hand the saved plan and verification evidence to the owning session for review and delivery under it. Honor a no-push hold by pausing before Round 1, not by switching to local review.
-- **Explicit local-only trial:** Only when the user explicitly requests one, keep the draft and results local. Read `LIFECYCLE`, then run the rounds it requires for `plan-feature` and fix what it requires. Escalate unavailable or incomplete reviews.
+- **Explicit local-only trial:** Only when the user explicitly requests one and the request starts with `local-only-trial:`, read `LIFECYCLE` and follow its local-only trial rule. Fix what it requires and escalate unavailable or incomplete reviews.
 
 ### 6. Hand off for approval
 

@@ -125,6 +125,7 @@ class PlanningHandoffTest(unittest.TestCase):
         for setup in (
             lambda: Path(artifacts["agents"]).write_text("# Map\n`docs/review-pr-lifecycle.md`", encoding="utf-8"),
             lambda: policy.write_text(" \n", encoding="utf-8"),
+            lambda: policy.write_text("\ufeff \n", encoding="utf-8"),
             policy.unlink,
         ):
             Path(artifacts["agents"]).write_text(MAP, encoding="utf-8")

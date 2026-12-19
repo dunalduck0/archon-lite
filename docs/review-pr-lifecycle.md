@@ -18,7 +18,9 @@ For formal PRs, this lifecycle takes precedence over caller defaults for review 
 | `plan-feature` (written plan) | `review-design-docs` and `review-code-security` | Planning / Design | `D1`, `S1`, ... |
 | `code-feature` (implementation) | `review-code-quality` and `review-code-security` | Code / Implementation | `Q1`, `S1`, ... |
 
-All reviewers are **read-only**. They report findings without editing files, changing Git or PR state, spawning Docker containers or starting persistent daemons. The author handles fixes and verification. The author's independent simplification pass, when applicable, comes before Round 1 and is not a review round. Neither a standalone document check nor a local-only trial counts toward a PR.
+All reviewers are **read-only**. They report findings without editing files, changing Git or PR state, spawning Docker containers or starting persistent daemons. The author handles fixes and verification. The author's independent simplification pass, when applicable, comes before Round 1 and is not a review round. A standalone document check never counts toward a PR.
+
+**Explicit local-only trial.** Only when the user explicitly requests one and the request starts with `local-only-trial:`, the author commits locally and its pair runs the rounds on pinned local SHAs. Nothing is pushed, opened or posted, and the Linux gate does not run. An implementation trial's `DONE` entry records `gate: local-only`, the local checks and both local round results instead of CI, PR and review URLs. A trial never counts toward a PR, Ready or merge.
 
 Require a verdict from each reviewer based on the most severe finding: `BLOCK` for `critical`, `REQUEST_CHANGES` for `high`, `APPROVE_WITH_NOTES` for `medium` or `low`, `APPROVE` for none. An incomplete review is not a verdict and cannot count. Resolve `critical` and `high` findings before advancing.
 
@@ -66,9 +68,9 @@ The owning session or its authorized automation publishes on behalf of the read-
 
 ## Ready and native review
 
-After both rounds are posted for the current head, require no review blockers, all applicable completion checks and a green [Linux CI gate](verification.md#repository-gate) on the reviewed SHA. Unless the user explicitly asked to keep the PR in draft, mark it Ready without waiting for Agent merge or native review. A keep-draft or do-not-mark-Ready instruction holds only this transition, never posting rounds, CI or any other step.
+After both rounds are posted for the current head, require no review blockers, all applicable completion checks and a green [Linux CI gate](verification.md#repository-gate) on the reviewed SHA. Then mark it Ready without waiting for Agent merge or native review. A keep-draft or do-not-mark-Ready instruction holds only this transition and the native review and merge that need it, never posting rounds, CI or any earlier step. Under that hold, verify the PR is still a draft at the expected head and report draft delivery complete.
 
-Check `gh pr view <number> --json headRefOid,isDraft` against the expected local head. If still draft, run `gh pr ready <number>`. Verify `headRefOid == expected_local_head` and `isDraft == false` before proceeding.
+Without a hold, check `gh pr view <number> --json headRefOid,isDraft` against the expected local head. If still draft, run `gh pr ready <number>`. Verify `headRefOid == expected_local_head` and `isDraft == false` before proceeding.
 
 - **Check whether GitHub started Copilot review.** Schedule a check about 30 seconds after marking Ready. Verify the remote head still matches the expected SHA. A queued or running Copilot Actions job or Copilot in `requested_reviewers` means a review is pending. Do not request another one.
 - **Request a missing review.** If no Copilot review covers the expected SHA and none is pending, run `gh api -X POST repos/{owner}/{repo}/pulls/{n}/copilot-code-review -H "X-GitHub-Api-Version: 2026-03-10"`. A `409 Conflict` means a review is pending. Only `422` or `404` from this POST permits skipping native review.
