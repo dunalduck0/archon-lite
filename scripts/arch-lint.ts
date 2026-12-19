@@ -2095,19 +2095,70 @@ function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchV
     }
     return value;
   }
-  function launchOption(arg: ts.Expression): string {
-    const value = resolve(arg);
-    if (!ts.isObjectLiteralExpression(value)) return value.getText(source);
-    const cwd = findObjectProperty(value, 'cwd');
-    const target = cwd && (ts.isPropertyAssignment(cwd) ? cwd.initializer
-      : ts.isShorthandPropertyAssignment(cwd) ? cwd.name : undefined);
-    return `${value.getText(source)} ${target ? resolve(target).getText(source) : ''}`;
+  // Fold only launch strings and literal option bags. Bound both depth and
+  // total expansion (a short sequence of aliases can double its value repeatedly).
+  type LaunchValue = string | Map<string, LaunchValue> | undefined;
+  function constant(expr: ts.Expression): LaunchValue {
+    const active = new Set<ts.Expression>();
+    let remaining = 512;
+    function visit(node: ts.Expression): LaunchValue {
+      const value = resolve(node);
+      if (--remaining < 0 || active.size >= 32 || active.has(value)) return undefined;
+      active.add(value);
+      try {
+        if (ts.isStringLiteralLike(value)) return value.text;
+        if (ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+          const left = visit(value.left);
+          const right = visit(value.right);
+          return typeof left === 'string' && typeof right === 'string' ? left + right : undefined;
+        }
+        if (ts.isTemplateExpression(value)) {
+          let text = value.head.text;
+          for (const span of value.templateSpans) {
+            const part = visit(span.expression);
+            if (typeof part !== 'string') break;
+            text += part + span.literal.text;
+          }
+          return text;
+        }
+        if (ts.isPropertyAccessExpression(value)) {
+          const object = visit(value.expression);
+          return object instanceof Map ? object.get(value.name.text) : undefined;
+        }
+        if (!ts.isObjectLiteralExpression(value)) return undefined;
+        const fields = new Map<string, LaunchValue>();
+        for (const prop of value.properties) {
+          if (ts.isSpreadAssignment(prop)) {
+            const spread = visit(prop.expression);
+            if (spread instanceof Map) spread.forEach((item, key) => fields.set(key, item));
+          } else if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
+            const key = ts.isComputedPropertyName(prop.name) ? visit(prop.name.expression) : getPropertyNameText(prop.name);
+            if (typeof key !== 'string') continue;
+            const item = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name;
+            fields.set(key, visit(item) ?? resolve(item).getText(source));
+          }
+        }
+        return fields;
+      } finally {
+        active.delete(value);
+      }
+    }
+    return visit(expr);
   }
   function token(expr: ts.Expression): string {
-    const value = resolve(expr);
-    if (ts.isStringLiteralLike(value)) return value.text;
-    if (ts.isTemplateExpression(value)) return value.head.text;
-    return '';
+    const value = constant(expr);
+    return typeof value === 'string' ? value : '';
+  }
+  const gitPaths = [
+    'GIT_WORK_TREE', 'GIT_DIR', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE',
+  ];
+  function launchTarget(arg: ts.Expression): string {
+    const value = constant(arg);
+    if (!(value instanceof Map)) return `${value ?? ''} ${resolve(arg).getText(source)}`;
+    const env = value.get('env');
+    const paths = env instanceof Map ? gitPaths.map(key => env.get(key)) : [];
+    return [value.get('cwd'), ...paths].join(' ');
   }
   for (const call of calls) {
     const [program, args] = call.arguments;
@@ -2133,7 +2184,7 @@ function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchV
         remediation: 'Request the operation from sandbox-broker; launch Git only in src/sandbox/.',
       });
     } else if (/\/workspace\b|workspaceVolume|workspacePath|containerWorkspace/i.test(
-      [call.getText(source), ...call.arguments.map(launchOption), ...words].join(' '),
+      [...call.arguments.map(launchTarget), ...words].join(' '),
     )) {
       violations.push({
         ruleId: 'A-06', file, line, message: 'Host Git targets a container-writable workspace.',
