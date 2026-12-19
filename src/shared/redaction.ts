@@ -142,7 +142,7 @@ const REDACTION_RULES: readonly PatternRule[] = [
 // must not consume a later credential, or make a long identifier quadratic.
 function assignments(input: string, fields?: Boundaries): RawMatch[] {
   const matches: RawMatch[] = [];
-  const scheme = /(?:Bearer|Basic|Token)(?:\s+|$)/iy;
+  const scheme = /(?:Bearer|Basic|Token)([ \t]*)/iy;
   const value = /"((?:\\[\s\S]|[^"\\])+)|'((?:\\[\s\S]|[^'\\])+)|([^\s'"`,;}{[\]]+)/y;
   for (const match of input.matchAll(/(?<![a-z0-9_-])([a-z0-9_-]+)\s*[:=]\s*/gi)) {
     const name = match[1] ?? '';
@@ -164,19 +164,39 @@ function assignments(input: string, fields?: Boundaries): RawMatch[] {
     const category = authorization ? 'authorization_header' : 'generic_secret_kv';
     if (authorization) {
       scheme.lastIndex = value.lastIndex;
-      const known = scheme.test(input);
+      const prefix = scheme.exec(input);
+      const known = Boolean(prefix?.[1]);
+      // A bare scheme ends at punctuation or an independent field, not
+      // at a cut inside a stream. Only whitespace introduces a credential.
+      if (prefix && !known && (scheme.lastIndex === input.length || fields?.independentEnds?.has(scheme.lastIndex) ||
+          /['"\r\n,;}{)\]]/.test(input.charAt(scheme.lastIndex)))) {
+        value.lastIndex = scheme.lastIndex;
+        continue;
+      }
       if (known) value.lastIndex = scheme.lastIndex;
       const start = value.lastIndex;
+      const enclosing = input.charAt(match.index - 1);
+      if (/['"]/.test(enclosing) && input.charAt(start) === enclosing) continue;
       if (!/['"]/.test(input.charAt(start))) {
-        // Only a recognized scheme is public. Otherwise hide the whole
-        // header value up to its delimiter, not just the first word.
-        const stop = known ? /[\s'"`,;}{]/ : /[\r\n,;}{]/;
-        while (value.lastIndex < input.length && !stop.test(input.charAt(value.lastIndex))) {
-          value.lastIndex++;
-          if (fields?.independentEnds?.has(value.lastIndex)) break;
+        // Hide the entire unfamiliar scheme and its parameter, including
+        // a quoted parameter, but leave the enclosing log/JSON quote intact.
+        const stop = known ? /[\s'"`,;}{]/ : /[\r\n'",;}{]/;
+        let innerQuote = '';
+        let end = start;
+        for (; end < input.length; end++) {
+          if (end > start && fields?.independentEnds?.has(end)) break;
+          const ch = input.charAt(end);
+          if (ch === '\\' && /['"\\]/.test(input.charAt(end + 1)) && !fields?.independentEnds?.has(end + 1)) {
+            end++;
+          } else if (innerQuote) {
+            if (ch === innerQuote) innerQuote = '';
+          } else if (!known && /['"]/.test(ch) && ch !== enclosing && /[ \t]/.test(input.charAt(end - 1))) {
+            innerQuote = ch;
+          } else if (stop.test(ch)) break;
         }
-        if (value.lastIndex > start && input.slice(start, value.lastIndex) !== REDACTED_MARKER) {
-          matches.push({ start, end: value.lastIndex, category });
+        value.lastIndex = end;
+        if (end > start && input.slice(start, end) !== REDACTED_MARKER) {
+          matches.push({ start, end, category });
         }
         continue;
       }

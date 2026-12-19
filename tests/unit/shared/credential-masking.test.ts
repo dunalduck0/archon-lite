@@ -138,6 +138,32 @@ it('Mask C-01: classified authorization assignments consume the credential after
     .toEqual(['Authorization: Bearer [REDACTED]', 'Author', 'ization: Basic [REDACTED]']);
 });
 
+it('Mask C-01: header masking preserves enclosing quotes, neighboring text and bare schemes', () => {
+  for (const [raw, safe] of [
+    ['Authorization: [REDACTED]', 'Authorization: [REDACTED]'],
+    ['ProxyAuthorization: Unfamiliar DEMO_OPAQUE_B', 'ProxyAuthorization: [REDACTED]'],
+    ['Authorization: Unfamiliar "DEMO_OPAQUE_B"', 'Authorization: [REDACTED]'],
+    ['Authorization: Bearer DEMO_OPAQUE_A', 'Authorization: Bearer [REDACTED]'],
+  ] as const) {
+    const json = redactSensitive(JSON.stringify({ msg: raw, label: 'ordinary' }));
+    expect(json.redactionCount).toBe(raw === safe ? 0 : 1);
+    expect(JSON.parse(json.redacted)).toEqual({ msg: safe, label: 'ordinary' });
+    expect(redactSensitive(json.redacted).redactionCount).toBe(0);
+    const log = redactSensitive(`log='${raw}' label=ordinary`).redacted;
+    expect(log).toBe(`log='${safe}' label=ordinary`);
+    expect(redactSensitive(log).redactionCount).toBe(0);
+  }
+  for (const scheme of ['Bearer', 'Basic', 'Token']) {
+    const bare = `Authorization: ${scheme}`;
+    const json = JSON.stringify({ msg: bare, label: 'ordinary' });
+    expect(redactSensitive(json).redacted).toBe(json);
+    expect(redactSensitive.fields([bare, 'ordinary'])).toEqual([bare, 'ordinary']);
+    expect(redactSensitive.fields([bare, ' DEMO_OPAQUE_A'], new Set([1])))
+      .toEqual([bare, ' [REDACTED]']);
+  }
+  expect(redactSensitive('Authorization: Bearer, Basic, or Token').redactionCount).toBe(0);
+});
+
 it('Mask C-01: complete sibling values and existing markers do not consume the next label', () => {
   for (const [raw, masked] of [
     ['Authorization: Bearer [REDACTED]', 'Authorization: Bearer [REDACTED]'],
