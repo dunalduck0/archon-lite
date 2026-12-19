@@ -1484,6 +1484,7 @@ function analyzeStorageModule(
     if (!typeNode) {
       return false;
     }
+    const isInterface = ts.isInterfaceDeclaration(typeNode);
     let found = false;
     const scan = (node: ts.Node): void => {
       const ref = ts.isTypeReferenceNode(node) ? node.typeName :
@@ -1493,9 +1494,13 @@ function analyzeStorageModule(
         const name = ref.getText(sourceFile);
         const segments = name.split('.');
         const lastSegment = segments.pop() ?? name;
-        if (PG_POOL_TYPE_NAMES.has(lastSegment) || pgCtors.has(lastSegment) ||
-            taintedLocalSymbols.has(name) ||
-            taintedModuleNamespaces.get(segments.join('.'))?.taintedExports.has(lastSegment)) {
+        const namespace = segments.join('.');
+        // Interfaces require a tracked origin; retain the existing name bans elsewhere.
+        const matchesPgName = isInterface
+          ? pgNamespaces.has(namespace) && PG_POOL_TYPE_NAMES.has(lastSegment)
+          : PG_POOL_TYPE_NAMES.has(lastSegment) || pgCtors.has(lastSegment);
+        if (matchesPgName || taintedLocalSymbols.has(name) ||
+            taintedModuleNamespaces.get(namespace)?.taintedExports.has(lastSegment)) {
           found = true;
           return;
         }
