@@ -252,7 +252,8 @@ def _design_refs(text: str) -> tuple[str | None, set[str], set[str]]:
         if all(any(h in c for c in header) for h in _LEGACY_HEADERS):
             col = next(i for i, c in enumerate(header) if "contract id" in c)
             contracts = {
-                m for r in rows if col < len(r) for m in re.findall(r"\bC-\d{2}\b", r[col])
+                _plain(r[col]) for r in rows
+                if col < len(r) and re.fullmatch(r"C-\d{2}", _plain(r[col]))
             }
             return "legacy", contracts, _declared(prose, r"A-\d{2}")
     for header, rows in tables:

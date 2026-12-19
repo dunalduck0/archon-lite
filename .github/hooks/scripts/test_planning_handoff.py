@@ -103,7 +103,8 @@ class PlanningHandoffTest(unittest.TestCase):
         artifacts = {key: str(self.root / name) for key, name in ARTIFACT_KEY_MAP.items()}
         legacy = (
             "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n"
-            "|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries."
+            "|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n"
+            "| `C-03` (formerly C-02) | old | `src/old/` | None |\n\n- **A-01** Boundaries."
         )
         behavioral = (
             "## 2. Architecture\n```mermaid\nflowchart LR\n  Web --> Tools[\"Agent tools\"]\n```\n"
@@ -129,7 +130,7 @@ class PlanningHandoffTest(unittest.TestCase):
             }) + "\n```"
 
         self.assertEqual(self.check(handoff(["C-01"], ["A-01"])), {})
-        for refs in ((["C-02"], ["A-01"]), (["C-01"], ["A-02"]), (["app"], ["A-01"])):
+        for refs in ((["C-02"], ["A-01"]), (["C-03"], ["A-01"]), (["C-01"], ["A-02"]), (["app"], ["A-01"])):
             self.assertEqual(self.check(handoff(*refs))["decision"], "block")
 
         Path(artifacts["design"]).write_text(behavioral, encoding="utf-8")
