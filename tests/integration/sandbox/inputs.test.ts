@@ -9,7 +9,8 @@ import { lookupInputs, treeDigest } from '../../../src/sandbox/input-cache.js';
 import { SandboxPolicyError } from '../../../src/shared/index.js';
 import { fixture } from './inputs.fixture.js';
 
-const refused = { code: 1, output: 'Operator preparation refused.\n' };
+const refusal = (stage: string) => ({ code: 1, output: `Operator preparation refused (${stage}).\n` });
+const refused = refusal('inputs');
 const verified = { code: 0, output: 'Sealed inputs verified.\n' };
 
 it('Inputs C-04 A-06: only the operator recipe can publish, once, from the approved registry', async ({ onTestFinished }) => {
@@ -76,7 +77,7 @@ it('Inputs: rejects even re-hashed unsafe sources and toolchain drift before fet
 it('Inputs: checks the installed package even when the lock hides lifecycle dependence', async ({ onTestFinished }) => {
   const f = await fixture('lifecycle');
   onTestFinished(f.cleanup);
-  expect(await f.prepare()).toEqual(refused);
+  expect(await f.prepare()).toEqual(refusal('installed packages'));
   expect(f.requests).toHaveLength(1);
   expect(existsSync(f.marker)).toBe(false);
   expect(readdirSync(f.root)).toEqual(['approval.json', 'inputs']);
@@ -85,7 +86,7 @@ it('Inputs: checks the installed package even when the lock hides lifecycle depe
 it('Inputs: never publishes when a declared executable is missing', async ({ onTestFinished }) => {
   const f = await fixture('missing-bin');
   onTestFinished(f.cleanup);
-  expect(await f.prepare()).toEqual(refused);
+  expect(await f.prepare()).toEqual(refusal('installed packages'));
   expect(f.requests).toHaveLength(1);
   expect(readdirSync(f.root)).toEqual(['approval.json', 'inputs']);
 });
@@ -98,7 +99,7 @@ it('Inputs: interruption while npm is fetching cannot publish or poison a retry'
   const job = f.start();
   await Promise.race([request, job.result.then(() => { throw new Error('Preparation exited before fetch'); })]);
   job.child.kill('SIGTERM');
-  expect(await job.result).toEqual(refused);
+  expect(await job.result).toEqual(refusal('interrupted'));
   expect(readdirSync(f.root)).toEqual(['approval.json', 'inputs']);
   f.server.on('request', f.serve);
   expect(await f.prepare()).toEqual(verified);
@@ -112,14 +113,14 @@ it('Inputs: refuses redirects and actual tarball integrity failures without a pu
     f.requests.push(req.url ?? '');
     res.writeHead(302, { location: '/other' }).end();
   });
-  expect(await f.prepare()).toEqual(refused);
+  expect(await f.prepare()).toEqual(refusal('npm ci E403'));
   expect(f.requests).toEqual(['/example/-/example-1.0.0.tgz']);
   f.server.removeAllListeners('request');
   f.server.on('request', f.serve);
   f.approve(undefined, { ...f.lock, packages: {
     '': f.manifest, 'node_modules/example': { ...f.entry, integrity: `sha512-${'A'.repeat(86)}==` },
   } });
-  expect(await f.prepare()).toEqual(refused);
+  expect(await f.prepare()).toEqual(refusal('npm ci E403'));
   expect(f.requests).toHaveLength(2);
   expect(readdirSync(f.root)).toEqual(['approval.json', 'inputs']);
 });
@@ -196,10 +197,10 @@ it('Reuse: refuses writable, escaped, dangling or modified contents even when th
   appendFileSync(script, 'tampered');
   chmodSync(script, 0o555);
   await expect(lookup()).rejects.toThrow(/operator/);
-  expect(await f.prepare()).toEqual(refused);
+  expect(await f.prepare()).toEqual(refusal('reuse'));
   expect(readFileSync(receipt)).toEqual(trusted);
   rmSync(receipt);
   await expect(lookup()).rejects.toThrow(/operator/);
-  expect(await f.prepare()).toEqual(refused);
+  expect(await f.prepare()).toEqual(refusal('reuse'));
   expect(f.requests).toHaveLength(1);
 });

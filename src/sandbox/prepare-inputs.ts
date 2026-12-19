@@ -12,6 +12,10 @@ import { treeDigest, verifiedTree } from './input-cache.js';
 import { checkInstalled, validateSources } from './input-policy.js';
 import { approvalFor, approvedBytes, parseObject, readInput, requireInput } from './inputs.js';
 
+// This executable handles one job. Never expose paths, npm output or package
+// data in diagnostics; identify the failed operation instead.
+let stage = 'inputs';
+
 // Do not let npm follow a redirect to an unapproved registry. Supply only
 // exact, integrity-checked tarballs through a per-job loopback registry.
 async function download(url: string, integrity: string, signal: AbortSignal) {
@@ -61,7 +65,7 @@ async function install(project: string, npm: string, registry: string,
       `--registry=http://127.0.0.1:${address.port}/`, '--replace-registry-host=always',
       '--fetch-retries=0', '--no-update-notifier', '--workspaces=false',
     ], {
-      cwd: project, stdio: 'ignore',
+      cwd: project, stdio: ['ignore', 'ignore', 'pipe'],
       env: {
         HOME: job, TMPDIR: job, PATH: dirname(process.execPath),
         npm_config_userconfig: join(job, 'user.npmrc'),
@@ -69,10 +73,18 @@ async function install(project: string, npm: string, registry: string,
         npm_config_cache: join(job, 'cache'),
       },
     });
+    let diagnostic = '';
+    child.stderr.on('data', bytes => {
+      if (diagnostic.length < 4096) diagnostic += bytes;
+    });
     const stop = () => child.kill('SIGKILL');
     signal.addEventListener('abort', stop, { once: true });
     try {
       const [code] = await once(child, 'close');
+      if (code !== 0 && !signal.aborted) {
+        const reason = /^npm error code (E403|EINTEGRITY|EUSAGE|ENOENT|EACCES|EEXIST|ETARGET|ECONNREFUSED|EINVALIDPACKAGENAME)$/m.exec(diagnostic);
+        if (reason) stage = `npm ci ${reason[1]}`;
+      }
       requireInput(code === 0);
     } finally {
       signal.removeEventListener('abort', stop);
@@ -108,16 +120,22 @@ async function prepare(root: string, signal: AbortSignal) {
   const modules = join(project, 'node_modules');
   try {
     if (lstatSync(tree, { throwIfNoEntry: false }) || lstatSync(seal, { throwIfNoEntry: false })) {
+      stage = 'reuse';
       await verifiedTree(approval);
       return;
     }
     await mkdir(project);
     await writeFile(join(project, 'package.json'), manifest);
     await writeFile(join(project, 'package-lock.json'), lock);
+    stage = 'npm ci';
     await install(project, npm, registry, sources.tarballs, signal);
+    stage = 'seal';
     const digest = await treeDigest(modules, true);
+    stage = 'installed packages';
     await checkInstalled(project, sources);
+    stage = 'digest';
     requireInput(await treeDigest(modules) === digest);
+    stage = 'publication';
     requireInput((await approvalFor(root)).key === key);
     signal.throwIfAborted();
     // The receipt lives outside the artifact. A crash before the final
@@ -143,7 +161,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     await prepare(root, controller.signal);
     console.log('Sealed inputs verified.');
   } catch {
-    console.error('Operator preparation refused.');
+    console.error(`Operator preparation refused (${controller.signal.aborted ? 'interrupted' : stage}).`);
     process.exitCode = 1;
   } finally {
     clearTimeout(timer);
