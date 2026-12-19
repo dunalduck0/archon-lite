@@ -4,8 +4,9 @@ import type { Client } from 'pg';
 import {
   ArchonError, ConfigError, GenerationStaleError, RecoveryModeBlockedError, RepoAccessDeniedError,
   ValidationError, parseGithubRepoId, parseGithubUserId, parseSessionId, redactSensitive,
-  type CandidateTurn, type GithubRepoId, type MemoryStorePort, type PostgresConfig,
+  type GithubRepoId, type PostgresConfig,
 } from '../shared/index.js';
+import type { CandidateTurn, MemoryStorePort } from './ports/memory-store-port.js';
 import { withDatabase } from './database.js';
 
 export type CandidateTransactions = Pick<MemoryStorePort, 'saveCandidate' | 'updateCandidate' | 'archiveCandidate'>;

@@ -22,23 +22,15 @@ export interface AuthConfig {
   readonly allowedGithubUserIds: readonly GithubUserId[];
 }
 
-const app = { osUser: 'archon-lite', user: 'archon_app' } as const;
-const migrator = { osUser: 'archon-migrator', user: 'archon_migrator' } as const;
-const admin = { osUser: 'archon-admin', user: 'archon_admin' } as const;
-const peers = { daemon: app, migrate: migrator, bootstrap: admin, backup: admin, restore: admin };
-export type DatabaseCommand = keyof typeof peers;
-
 export type PostgresConfig = {
   readonly host: string;
   readonly port: 5432;
   readonly database: 'archon_lite';
-} & (typeof peers)[DatabaseCommand];
-
-/** The CLI selects the command, never a caller-provided role or OS user. */
-export function postgresForCommand(config: PostgresConfig, command: DatabaseCommand): PostgresConfig {
-  if (!Object.hasOwn(peers, command)) throw new ConfigError('Unknown database command.');
-  return { host: config.host, port: 5432, database: 'archon_lite', ...peers[command] };
-}
+} & (
+  | { readonly osUser: 'archon-lite'; readonly user: 'archon_app' }
+  | { readonly osUser: 'archon-migrator'; readonly user: 'archon_migrator' }
+  | { readonly osUser: 'archon-admin'; readonly user: 'archon_admin' }
+);
 
 export interface WorkspaceImagesConfig {
   readonly defaultImage: string;
@@ -96,7 +88,7 @@ function socketConfig(env: Readonly<Record<string, string | undefined>>): Postgr
   if (env.PGDATABASE !== 'archon_lite') {
     throw new ConfigError('PGDATABASE must name the dedicated peer database.');
   }
-  return { host, port: 5432, database: env.PGDATABASE, ...app };
+  return { host, port: 5432, database: env.PGDATABASE, osUser: 'archon-lite', user: 'archon_app' };
 }
 
 function assertAbsoluteSafePath(raw: string, envName: string): string {

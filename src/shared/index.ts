@@ -1,6 +1,5 @@
 export {
   loadConfig,
-  postgresForCommand,
   type ArchonConfig,
   type AuthConfig,
   type AuthMode,
@@ -9,7 +8,6 @@ export {
   type EmbeddingProviderKind,
   type HttpConfig,
   type NodeEnvMode,
-  type DatabaseCommand,
   type PostgresConfig,
   type WorkspaceImagesConfig,
 } from './config.js';
@@ -104,64 +102,3 @@ export type {
   StartOAuthLoginInput,
   StartOAuthLoginResult,
 } from './ports/auth-web-port.js';
-
-export type {
-  AdmitAutonomousTurnInput,
-  AdmitAutonomousTurnResult,
-  AgentReadScope,
-  AgentSessionEvent,
-  AgentSessionSummary,
-  AppendSessionEventInput,
-  AuditLogEntryInput,
-  CreateSessionInput,
-  PublicationApproval,
-  RecoveryExitReauthorization,
-  RecoveryModeState,
-  RepoAccessScope,
-  RetrievalFilters,
-  SessionEventRecord,
-  SessionRecord,
-  SessionStorePort,
-} from './ports/session-store-port.js';
-
-export type {
-  BrokerStorePort,
-  BrokerToolCall,
-} from './ports/broker-store-port.js';
-
-export type {
-  CreateMemoryInput,
-  EditMemoryInput,
-  CandidateTurn,
-  MemoryRecord,
-  MemoryRevisionRecord,
-  MemoryStatus,
-  MemoryWriteAuthorization,
-  MemoryStorePort,
-} from './ports/memory-store-port.js';
-
-export type {
-  EmbeddingCorpus,
-  EmbeddingCoverageStats,
-  LexicalSearchHit,
-  PendingEmbeddingRow,
-  SearchStorePort,
-  SearchQueryFilter,
-  VectorQueryFilter,
-  VectorSearchHit,
-} from './ports/search-store-port.js';
-
-export type {
-  AutonomyBudgetStatus,
-  DeliveryStatus,
-  EnqueueDeliveryInput,
-  HttpCacheEntry,
-  PendingDeliveryRecord,
-  PrClockStorePort,
-  PrObservationInput,
-  PrObservationRecord,
-  PrWatchMode,
-  PrWatchRecord,
-  UpsertPrWatchInput,
-  WakeTimerRecord,
-} from './ports/pr-clock-store-port.js';

@@ -1,9 +1,10 @@
 import { Client, Pool, type ClientConfig, type PoolClient } from 'pg';
 import {
   ArchonError, ConfigError, GenerationStaleError, RecoveryModeBlockedError, UnauthorizedError,
-  ValidationError, parseGithubUserId, redactSensitive, type CandidateTurn, type PostgresConfig,
-  type RecoveryModeState, type SessionStorePort,
+  ValidationError, parseGithubUserId, redactSensitive, type PostgresConfig,
 } from '../shared/index.js';
+import type { CandidateTurn } from './ports/memory-store-port.js';
+import type { RecoveryModeState, SessionStorePort } from './ports/session-store-port.js';
 import { bindCandidateTransactions, instanceLockKey, type CandidateTransactions } from './candidates.js';
 import { verifiedHost, type RecoveryPaths } from './marker.js';
 import { validateMigrations } from './migrations.js';

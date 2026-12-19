@@ -1,4 +1,4 @@
-import type { GenerationLease, GithubUserId, ReviewInputManifest, SessionId } from '../schemas.js';
+import type { GenerationLease, GithubUserId, ReviewInputManifest, SessionId } from '../../shared/index.js';
 import type { AuditLogEntryInput, SessionEventRecord } from './session-store-port.js';
 
 /** The broker supplies fresh GitHub observations, never inferred session state. */
