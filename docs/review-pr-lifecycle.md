@@ -18,7 +18,7 @@ For formal PRs, this lifecycle takes precedence over caller defaults for review 
 | `plan-feature` (written plan) | `review-design-docs` and `review-code-security` | Planning / Design | `D1`, `S1`, ... |
 | `code-feature` (implementation) | `review-code-quality` and `review-code-security` | Code / Implementation | `Q1`, `S1`, ... |
 
-All reviewers are **read-only**. They report findings without editing files, changing Git or PR state, spawning Docker containers or starting persistent daemons. The author handles fixes and verification. `code-feature` requires `simplify-code` on substantive verified changes before Round 1. `simplify-feature` is independent advice only on explicit user request; its availability never gates implementation or delivery. Neither replaces a required review, counts as a round or repeats on a head reset. Neither a standalone document check nor a local-only trial counts toward a PR.
+All reviewers are **read-only**. They report findings without editing files, changing Git or PR state, spawning Docker containers or starting persistent daemons. The author handles fixes and verification. `code-feature` requires `simplify-code` once on substantive verified changes before Round 1. This pass does not count as a review round or repeat on a head reset. Neither a standalone document check nor a local-only trial counts toward a PR.
 
 Require a verdict from each reviewer based on the most severe finding: `BLOCK` for `critical`, `REQUEST_CHANGES` for `high`, `APPROVE_WITH_NOTES` for `medium` or `low`, `APPROVE` for none. An incomplete review is not a verdict and cannot count. Resolve `critical` and `high` findings before advancing.
 

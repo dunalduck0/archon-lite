@@ -29,15 +29,15 @@ class PlanningHandoffTest(unittest.TestCase):
             self.assertEqual(evaluate_hook({**payload, "agentName": agent})["decision"], "block")
         for agent in (
             "review-design-docs", "review-code-security", "review-code-quality",
-            "simplify-feature", "simplify-code", "code-feature",
+            "simplify-code", "code-feature",
         ):
             self.assertEqual(evaluate_hook({**payload, "agentName": agent}), {})
             self.assertEqual(evaluate_hook({**payload, "agentName": "plan-feature"}, agent=agent), {})
 
-    def test_standalone_advice_neither_requires_nor_replaces_an_author_handoff(self):
+    def test_code_simplification_neither_requires_nor_replaces_an_author_handoff(self):
         payload = {
             "cwd": str(self.root),
-            "agentName": "simplify-feature",
+            "agentName": "simplify-code",
             "response": "No worthwhile simplification found. The existing check covers both cases.",
         }
         for hook, author in (
