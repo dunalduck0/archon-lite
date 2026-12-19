@@ -19,7 +19,6 @@ import { createIdentityService, type IdentityService } from '../../../src/auth/i
 import {
   WITHHELD_CONTENT_MARKER,
   createSafeLogger,
-  type SafeLogEntry,
 } from '../../../src/shared/index.js';
 import { createIdentityStore, type IdentityStore } from '../../../src/storage/index.js';
 
@@ -200,7 +199,7 @@ describe('M-01 integration: check entry, check independence, check redaction', (
   let store: IdentityStore;
   let identity: IdentityService;
   let web: RunningWebServer;
-  let logs: SafeLogEntry[];
+  let logs: string[];
 
   beforeAll(async () => {
     process.env.PGPASSWORD = pgPassword;
@@ -227,7 +226,7 @@ describe('M-01 integration: check entry, check independence, check redaction', (
     await adminClient.end();
 
     logs = [];
-    const logger = createSafeLogger({ sink: (e) => logs.push(e) });
+    const logger = createSafeLogger({ sink: (line) => logs.push(line) });
 
     store = createIdentityStore({
       host: pgHost,

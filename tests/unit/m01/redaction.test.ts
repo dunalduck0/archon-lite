@@ -44,12 +44,13 @@ const FIVE_SECRET_PAYLOADS = [
 
 describe('M-01 check redaction: fail-closed output redaction', () => {
   it('redacts all five secret payload types across direct, log, and public error sinks', () => {
-    const entries: SafeLogEntry[] = [];
-    const logger = createSafeLogger({ sink: (e) => entries.push(e) });
+    const entries: string[] = [];
+    const logger = createSafeLogger({ sink: (line) => entries.push(line) });
 
     for (const payload of FIVE_SECRET_PAYLOADS) {
-      const redactedText = safeRedact(payload.raw);
-      expect(redactedText).not.toContain(payload.secret);
+      const redacted = safeRedact(payload.raw);
+      expect(redacted.redacted).toBe(true);
+      expect(redacted.text).not.toContain(payload.secret);
 
       const safeHtml = safeHtmlText(payload.raw);
       expect(safeHtml).not.toContain(payload.secret);
@@ -58,8 +59,10 @@ describe('M-01 check redaction: fail-closed output redaction', () => {
       expect(publicErr.message).not.toContain(payload.secret);
 
       logger.error(payload.raw, { detail: payload.raw });
-      const latest = entries[entries.length - 1]!;
-      expect(latest.message).not.toContain(payload.secret);
+      const latestRaw = entries[entries.length - 1]!;
+      expect(latestRaw).not.toContain(payload.secret);
+      const latest = JSON.parse(latestRaw) as SafeLogEntry;
+      expect(latest.event).not.toContain(payload.secret);
       expect(JSON.stringify(latest.fields)).not.toContain(payload.secret);
     }
   });
@@ -74,8 +77,9 @@ describe('M-01 check redaction: fail-closed output redaction', () => {
       redactor: throwingRedactor,
       ...({ allowUnredactedOnFailure: true, bypassRedaction: true } as Record<string, unknown>),
     });
-    expect(rawAttempt).toBe(WITHHELD_CONTENT_MARKER);
-    expect(rawAttempt).not.toContain(secret);
+    expect(rawAttempt.withheld).toBe(true);
+    expect(rawAttempt.text).toBe(WITHHELD_CONTENT_MARKER);
+    expect(rawAttempt.text).not.toContain(secret);
 
     const recordAttempt = safeRedactRecord(
       { token: secret, nested: { header: `Authorization: Bearer ${secret}` } },
@@ -84,15 +88,16 @@ describe('M-01 check redaction: fail-closed output redaction', () => {
     expect(JSON.stringify(recordAttempt)).not.toContain(secret);
     expect(recordAttempt.token).toBe(WITHHELD_CONTENT_MARKER);
 
-    const entries: SafeLogEntry[] = [];
+    const entries: string[] = [];
     const logger = createSafeLogger({
-      sink: (e) => entries.push(e),
+      sink: (line) => entries.push(line),
       redactor: throwingRedactor,
     });
     logger.warn(`leaked ${secret}`, { secret });
     expect(entries).toHaveLength(1);
-    expect(entries[0]!.message).toBe(WITHHELD_CONTENT_MARKER);
-    expect(JSON.stringify(entries[0]!.fields)).not.toContain(secret);
+    const parsed = JSON.parse(entries[0]!) as SafeLogEntry;
+    expect(parsed.event).toBe(WITHHELD_CONTENT_MARKER);
+    expect(JSON.stringify(parsed.fields)).not.toContain(secret);
 
     const err = toSafePublicError(503, `db error: ${secret}`, {
       redactor: throwingRedactor,
