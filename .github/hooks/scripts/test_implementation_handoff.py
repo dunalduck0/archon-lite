@@ -179,6 +179,10 @@ class PostedReviewTest(unittest.TestCase):
         with mock.patch.object(hook, "_load_turn_events", side_effect=PermissionError("denied")):
             self.assertEqual(hook.evaluate_hook(payload, agent="code-feature").get("decision"),
                              "block")
+            for transcript in (str(self.root / "missing.jsonl"), None):
+                retry = {**payload, "transcript_path": transcript, "stop_hook_active": True}
+                self.assertEqual(hook.evaluate_hook(retry, agent="code-feature").get("decision"),
+                                 "block")
             del payload["last_assistant_message"]
             self.assertEqual(hook.evaluate_hook(payload, agent="code-feature").get("decision"),
                              "block")

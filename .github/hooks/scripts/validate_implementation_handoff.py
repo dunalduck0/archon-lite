@@ -468,25 +468,28 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     except Exception:
         # An unreadable transcript only loses the retry count; it must not skip validation.
         turn, unreadable = [], True
+    direct = next(
+        (
+            payload[k].strip()
+            for k in ("last_assistant_message", "response")
+            if isinstance(payload.get(k), str)
+        ),
+        None,
+    )
     blocks = 0
     for ev in reversed(turn):
         if (d := _stop_decision(ev)) is not None:
             if d != "block":
                 break
             blocks += 1
-    if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
+    # Without a countable turn, a retry is skipped only when no reply was supplied to check.
+    if blocks >= MAX_CONSECUTIVE_BLOCKS or (
+        not turn and direct is None and payload.get("stop_hook_active") is True
+    ):
         return {}
 
     # A crash after the retry count is known blocks instead of silently allowing the stop.
     try:
-        direct = next(
-            (
-                payload[k].strip()
-                for k in ("last_assistant_message", "response")
-                if isinstance(payload.get(k), str)
-            ),
-            None,
-        )
         if (
             final_msg := direct
             if direct is not None
