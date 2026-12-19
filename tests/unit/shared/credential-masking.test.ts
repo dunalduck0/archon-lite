@@ -62,3 +62,51 @@ it('Mask A-05: projects split matches onto just their original fragments', () =>
     .toEqual(['[REDACTED]', 'oauth', 'owner', 'test', '[REDACTED]']);
   expect(redactSensitive('notpassword=password=DEMO_OPAQUE_B').redacted).toBe('notpassword=password=[REDACTED]');
 });
+
+it('Mask A-05: scans a chunk run before treating any prefix as a complete credential', () => {
+  const token = 'ghp_' + 'z'.repeat(32);
+  const continuations = new Set([1, 2]);
+  for (let cut = 1; cut < token.length; cut++) {
+    const parts = Object.freeze([token.slice(0, cut), '', token.slice(cut), 'ordinary']);
+    const masked = ['[REDACTED]', '', '[REDACTED]', 'ordinary'];
+    expect(redactSensitive.fields(parts, continuations)).toEqual(masked);
+    expect(redactSensitive.fields(masked, continuations)).toEqual(masked);
+  }
+  expect(redactSensitive.fields(['label', token.slice(0, 24), token.slice(24), 'ordinary'], continuations))
+    .toEqual(['label', '[REDACTED]', '[REDACTED]', 'ordinary']);
+  const marked = ['Authorization: Bearer [REDACTED]', 'ordinary'];
+  expect(redactSensitive.fields(marked, continuations)).toEqual(marked);
+  expect(redactSensitive.fields(['Authorization: Bea', 'rer DEMO_OPAQUE_A'], continuations))
+    .toEqual(['Authorization: Bea', 'rer [REDACTED]']);
+  expect(redactSensitive.fields(['AKIA' + 'Z'.repeat(16), 'ordinary'], continuations))
+    .toEqual(['[REDACTED]', 'ordinary']);
+});
+
+it('Mask C-01: complete sibling values and existing markers do not consume the next label', () => {
+  for (const [raw, masked] of [
+    ['Authorization: Bearer [REDACTED]', 'Authorization: Bearer [REDACTED]'],
+    ['Authorization: Bearer DEMO_OPAQUE_A', 'Authorization: Bearer [REDACTED]'],
+    ['password=DEMO_OPAQUE_A', 'password=[REDACTED]'],
+    ['prefix ghp_' + 'z'.repeat(32), 'prefix [REDACTED]'],
+  ] as const) {
+    const safe = [masked, 'ordinary'];
+    expect(redactSensitive.fields([raw, 'ordinary'])).toEqual(safe);
+    expect(redactSensitive.fields(safe)).toEqual(safe);
+  }
+  expect(redactSensitive.fields(['{"password":"DEMO_', 'OPAQUE_A"}']))
+    .toEqual(['{"password":"[REDACTED]', '[REDACTED]"}']);
+});
+
+it('Mask A-05: an independent match must not hide a different split match', () => {
+  const token = 'ghp_' + 'z'.repeat(32);
+  expect(redactSensitive.fields([token.slice(0, 10), token.slice(10), token, 'ordinary']))
+    .toEqual(['[REDACTED]', '[REDACTED]', '[REDACTED]', 'ordinary']);
+  expect(redactSensitive.fields(['password=DEMO_OPAQUE_A', 'pass', 'word=DEMO_OPAQUE_B']))
+    .toEqual(['password=[REDACTED]', 'pass', 'word=[REDACTED]']);
+  expect(redactSensitive.fields(['Authorization: Bea', 'rer DEMO_OPAQUE_A']))
+    .toEqual(['Authorization: [REDACTED]', 'rer [REDACTED]']);
+  for (const prefix of ['password=', 'Authorization: Bearer ']) {
+    expect(redactSensitive.fields([prefix + 'ghp_zzzzzzzz', 'zzzzzzzzzzzzzzzz']))
+      .toEqual([prefix + '[REDACTED]', '[REDACTED]']);
+  }
+});

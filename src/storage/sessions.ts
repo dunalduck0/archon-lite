@@ -29,9 +29,9 @@ export function key(value: string): string {
   return value;
 }
 
-function maskFields(values: readonly string[]): string[] {
+function maskFields(values: readonly string[], continuations?: ReadonlySet<number>): string[] {
   try {
-    return redactSensitive.fields(values);
+    return redactSensitive.fields(values, continuations);
   } catch (error) {
     if (error instanceof RangeError) invalid();
     throw error;
@@ -64,6 +64,7 @@ function encodeBoundaryJson(input: unknown, policy: 'mask' | 'reject', text = ''
   let remaining = 65536;
   const chunks: string[] = [];
   const values = [text];
+  const continuations = new Set<number>();
   const positions: { position: number; sensitive: boolean }[] = [];
   function append(encoded: string) {
     remaining -= Buffer.byteLength(encoded);
@@ -83,9 +84,13 @@ function encodeBoundaryJson(input: unknown, policy: 'mask' | 'reject', text = ''
     }
     if (Array.isArray(value)) {
       append('[');
+      let previousString = false;
       for (let i = 0; i < value.length; i++) {
         if (i) append(',');
-        visit(value[i], depth + 1);
+        const item: unknown = value[i];
+        if (previousString && typeof item === 'string') continuations.add(values.length);
+        previousString = typeof item === 'string';
+        visit(item, depth + 1);
       }
       return append(']');
     }
@@ -108,7 +113,7 @@ function encodeBoundaryJson(input: unknown, policy: 'mask' | 'reject', text = ''
   visit(input, 0);
   // Keep field order and shape, but scan before emitting any part of a split
   // credential. Charge expansions without refunding the input byte budget.
-  const [body, ...safe] = maskFields(values);
+  const [body, ...safe] = maskFields(values, continuations);
   positions.forEach(({ position, sensitive }, i) => {
     const encoded = JSON.stringify(sensitive ? '[REDACTED]' : safe[i] ?? invalid());
     const original = chunks[position] ?? invalid();

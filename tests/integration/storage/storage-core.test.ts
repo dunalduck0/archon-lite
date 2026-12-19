@@ -418,11 +418,17 @@ it('Mask C-01/C-02 A-05: persist only masked fields and fragments, reject unsafe
     const metadata = { nested: [[upstream, {
       httpAuthorizationHeader: upstream.HTTPAuthorizationHeader, httpPrivateKeyPem: upstream.HTTPPrivateKeyPem,
       apiAccessTokenValue: upstream.APIAccessTokenValue, ...controls,
-    }]], fragments: [{ first: 'ghp_zzzzzzzz' }, { last: 'zzzzzzzzzzzzzzzz' }] };
+    }]], fragments: [{ first: 'ghp_zzzzzzzz' }, { last: 'zzzzzzzzzzzzzzzz' }],
+    chunks: ['ghp_' + 'z'.repeat(20), 'z'.repeat(12)], label: 'ordinary',
+    header: 'Authorization: Bearer [REDACTED]', description: 'ordinary',
+    setting: 'password=DEMO_OPAQUE_A', owner: 'ordinary' };
     const expected = { nested: [[masked, {
       httpAuthorizationHeader: '[REDACTED]', httpPrivateKeyPem: '[REDACTED]',
       apiAccessTokenValue: '[REDACTED]', ...controls,
-    }]], fragments: [{ first: '[REDACTED]' }, { last: '[REDACTED]' }] };
+    }]], fragments: [{ first: '[REDACTED]' }, { last: '[REDACTED]' }],
+    chunks: ['[REDACTED]', '[REDACTED]'], label: 'ordinary',
+    header: 'Authorization: Bearer [REDACTED]', description: 'ordinary',
+    setting: 'password=[REDACTED]', owner: 'ordinary' };
     run(`
       const metadata=${JSON.stringify(metadata)}, expected=${JSON.stringify(expected)};
       const original=structuredClone(metadata);

@@ -14,6 +14,7 @@ interface RawMatch {
   start: number;
   end: number;
   category: string;
+  quoted?: boolean;
 }
 
 const REDACTED_MARKER = '[REDACTED]';
@@ -149,21 +150,36 @@ function assignments(input: string, fieldStarts?: ReadonlySet<number>): RawMatch
     if (!secret || secret === REDACTED_MARKER) continue;
     // Preserve the scheme; the header rule masks its entire credential.
     if (/authorization$/i.test(name) && /^(?:Bearer|Basic|Token)$/i.test(secret)) continue;
-    matches.push({ start: value.lastIndex - secret.length, end: value.lastIndex, category: 'generic_secret_kv' });
+    matches.push({ start: value.lastIndex - secret.length, end: value.lastIndex,
+      category: 'generic_secret_kv', quoted: found[3] === undefined });
   }
   return matches;
 }
 
-function findMatches(input: string, fieldStarts?: ReadonlySet<number>): RawMatch[] {
-  const rawMatches = assignments(input, fieldStarts);
+function findMatches(input: string, fieldStarts?: ReadonlySet<number>, complete?: readonly RawMatch[]): RawMatch[] {
+  // Block already complete values only for their own detector. Equal-width
+  // delimiters preserve offsets and leave other split matches detectable.
+  function source(category: string) {
+    if (!complete?.length) return input;
+    let result = '';
+    let cursor = 0;
+    for (const span of complete) {
+      if (span.category !== category) continue;
+      result += input.slice(cursor, span.start) + ';'.repeat(span.end - span.start);
+      cursor = span.end;
+    }
+    return result + input.slice(cursor);
+  }
+  const rawMatches = assignments(source('generic_secret_kv'), fieldStarts);
 
   for (const rule of REDACTION_RULES) {
+    const text = source(rule.category);
     const regex = rule.createRegex();
     let match: RegExpExecArray | null;
-    while ((match = regex.exec(input)) !== null) {
+    while ((match = regex.exec(text)) !== null) {
       // Adjacent fields can end in a word character. Respect field starts
       // without inserting bytes into a split token.
-      if (rule.wordStart && /\w/.test(input.charAt(match.index - 1)) && !fieldStarts?.has(match.index)) {
+      if (rule.wordStart && /\w/.test(text.charAt(match.index - 1)) && !fieldStarts?.has(match.index)) {
         regex.lastIndex = match.index + 1;
         continue;
       }
@@ -174,17 +190,27 @@ function findMatches(input: string, fieldStarts?: ReadonlySet<number>): RawMatch
         const groupText = match[rule.valueGroup];
         if (!groupText || groupText === REDACTED_MARKER) continue;
         start += match[1]?.length ?? 0;
+        // A header's unquoted value can consume brackets. Stop at a
+        // previously masked field, without skipping a following header.
+        if (rule.category === 'authorization_header' && groupText.startsWith(REDACTED_MARKER) &&
+            fieldStarts?.has(start + REDACTED_MARKER.length)) {
+          regex.lastIndex = start + REDACTED_MARKER.length;
+          continue;
+        }
         end = start + groupText.length;
       }
 
       if (end > start) {
-        rawMatches.push({ start, end, category: rule.category });
+        rawMatches.push({ start, end, category: rule.category, quoted: rule.category === 'json_secret_field' });
       }
     }
   }
 
-  rawMatches.sort((a, b) => a.start - b.start || b.end - a.end);
+  return rawMatches;
+}
 
+function merge(rawMatches: RawMatch[]): RawMatch[] {
+  rawMatches.sort((a, b) => a.start - b.start || b.end - a.end);
   const merged: RawMatch[] = [];
   for (const current of rawMatches) {
     const previous = merged[merged.length - 1];
@@ -201,7 +227,7 @@ function findMatches(input: string, fieldStarts?: ReadonlySet<number>): RawMatch
 /** A chunk list is one complete field. Never emit a partial match or an unchecked tail. */
 function redact(value: string | readonly string[]): RedactionResult {
   const input = typeof value === 'string' ? value : buffer(value).value;
-  const merged = findMatches(input);
+  const merged = merge(findMatches(input));
   let output = '';
   let cursor = 0;
   const spans: RedactedSpan[] = [];
@@ -228,22 +254,38 @@ function redact(value: string | readonly string[]): RedactionResult {
   };
 }
 
-// Check both each independent value and the ordered fragments of the same
-// bounded document. Project matches back onto their original string leaves.
-function fields(parts: readonly string[]): string[] {
-  const { value, chunks } = buffer(parts);
-  if (chunks.length === 1) return [redact(value).redacted];
-  // A self-contained credential is not the start of a longer token made
-  // from adjacent labels. Keep incomplete assignments intact for the joint scan.
-  const values = chunks.map(part => redact(part).redacted === REDACTED_MARKER ? REDACTED_MARKER : part);
-  const input = values.join('');
+// A continuation index joins the preceding chunk. Only the caller knows
+// whether a token-shaped prefix is a complete sibling or part of a stream.
+function fields(parts: readonly string[], continuations?: ReadonlySet<number>): string[] {
+  const { value: input, chunks: values } = buffer(parts);
+  if (values.length === 1) return [redact(input).redacted];
+  const starts = new Set<number>();
+  const runStarts = new Set<number>();
+  const complete: RawMatch[] = [];
+  const local: RawMatch[] = [];
   let offset = 0;
-  const starts = new Set(values.map(value => {
-    const start = offset;
+  let base = 0;
+  values.forEach((value, i) => {
+    starts.add(offset);
+    runStarts.add(offset - base);
+    const continues = i + 1 < values.length && continuations?.has(i + 1);
+    const from = continues ? offset : base;
     offset += value.length;
-    return start;
-  }));
-  const matches = findMatches(input, starts);
+    // Joining can erase a token's trailing word boundary. Check intermediate
+    // chunks for tokens but not assignments (e.g. half a header scheme).
+    for (const span of findMatches(input.slice(from, offset), continues ? undefined : runStarts)) {
+      if (continues && span.category === 'generic_secret_kv') continue;
+      span.start += from;
+      span.end += from;
+      local.push(span);
+      // Quoted values may still be awaiting a closing quote in a sibling.
+      if (!continues && span.end === offset && !span.quoted) complete.push(span);
+    }
+    if (continues) return;
+    runStarts.clear();
+    base = offset;
+  });
+  const matches = merge(local.concat(findMatches(input, starts, complete)));
   let index = 0;
   offset = 0;
   return values.map(value => {
@@ -259,7 +301,7 @@ function fields(parts: readonly string[]): string[] {
       if (span.end > offset) break;
       index++;
     }
-    return redact(result + input.slice(cursor, offset)).redacted;
+    return result + input.slice(cursor, offset);
   });
 }
 
