@@ -1,6 +1,7 @@
 """Planning Stop hook cases using an isolated repository and transcript."""
 
 import json
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,7 +41,19 @@ class PlanningHandoffTest(unittest.TestCase):
         (self.root / LIFECYCLE).parent.mkdir(parents=True)
         (self.root / LIFECYCLE).write_text(LIFECYCLE_TEXT, encoding="utf-8")
 
-    def check(self, reply):
+    def approval(self):
+        design = self.root / "docs/design-docs/design.md"
+        return {
+            "revision": f"sha256:{hashlib.sha256(design.read_bytes()).hexdigest()}",
+            "source": "user-approved",
+        }
+
+    def check(self, reply, approve=True):
+        if (self.root / "docs/design-docs/design.md").is_file():
+            marker = f"design-approved:{self.approval()['revision']}" if approve else ""
+            self.events[0]["data"]["content"] = "Plan the saved design." + (
+                "\n" + marker if marker else ""
+            )
         log = self.root / "events.jsonl"
         final = {"type": "assistant.message", "data": {"content": reply}}
         log.write_text("\n".join(map(json.dumps, [*self.events, final])), encoding="utf-8")
@@ -97,7 +110,7 @@ class PlanningHandoffTest(unittest.TestCase):
         artifacts = {key: str(self.root / name) for key, name in ARTIFACT_KEY_MAP.items()}
         contents = {
             "agents": MAP,
-            "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries.",
+            "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries.\n\n## 6. User scenarios\n| S-1 | Scenario. |",
             "plan": PLAN_TEXT.replace("M-01", "T-01"),
         }
         for key, path in artifacts.items():
@@ -107,6 +120,7 @@ class PlanningHandoffTest(unittest.TestCase):
         data = {
             "agent": "plan-feature", "status": "designed_not_enforced",
             "artifacts": {**artifacts, "feature_plans": []},
+            "design_approval": self.approval(),
             "contracts": ["C-01"], "invariants": ["A-01"],
         }
 
@@ -118,6 +132,12 @@ class PlanningHandoffTest(unittest.TestCase):
         self.assertEqual(self.check(handoff("M-01", "T-02")), {})
         for reply in (handoff(), handoff("M-01", "T-1"), handoff("X-01"), "Done."):
             self.assertEqual(self.check(reply)["decision"], "block")
+        missing_approval = handoff("T-01")
+        parsed = json.loads(missing_approval.split("```planning-handoff-json\n", 1)[1].rsplit("\n```", 1)[0])
+        del parsed["design_approval"]
+        self.assertEqual(self.check(
+            "```planning-handoff-json\n" + json.dumps(parsed) + "\n```"
+        )["decision"], "block")
         wrong_author = handoff("T-01").replace('"plan-feature"', '"talk-feature"')
         self.assertEqual(self.check(wrong_author)["decision"], "block")
         Path(artifacts["agents"]).write_text(MAP + "\nStart with T-01.", encoding="utf-8")
@@ -141,7 +161,7 @@ class PlanningHandoffTest(unittest.TestCase):
         artifacts = {key: str(self.root / name) for key, name in ARTIFACT_KEY_MAP.items()}
         contents = {
             "agents": MAP,
-            "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries.",
+            "design": "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n\n- **A-01** Boundaries.\n\n## 6. User scenarios\n| S-1 | Scenario. |",
             "plan": PLAN_TEXT,
         }
         for key, path in artifacts.items():
@@ -151,9 +171,11 @@ class PlanningHandoffTest(unittest.TestCase):
         reply = "```planning-handoff-json\n" + json.dumps({
             "agent": "plan-feature", "status": "designed_not_enforced",
             "artifacts": {**artifacts, "feature_plans": []},
+            "design_approval": self.approval(),
             "contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01"],
         }) + "\n```"
         self.assertEqual(self.check(reply), {})
+        self.assertEqual(self.check(reply, approve=False)["decision"], "block")
         policy = self.root / LIFECYCLE
         for setup in (
             lambda: Path(artifacts["agents"]).write_text("# Map\n`docs/review-pr-lifecycle.md`", encoding="utf-8"),
@@ -187,6 +209,23 @@ class PlanningHandoffTest(unittest.TestCase):
 
         policy.write_text(LIFECYCLE_TEXT, encoding="utf-8")
         Path(artifacts["plan"]).write_text(
+            PLAN_TEXT.replace("S-1", "S-99"), encoding="utf-8"
+        )
+        result = self.check(reply)
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("scenario", result["reason"])
+
+        Path(artifacts["plan"]).write_text(
+            PLAN_TEXT.replace("cumulative command: `npm run gate` in GitHub Actions",
+                              "cumulative command: `npm run gate`"),
+            encoding="utf-8",
+        )
+        result = self.check(reply)
+        self.assertEqual(result["decision"], "block")
+        self.assertIn("run place", result["reason"])
+
+        Path(artifacts["plan"]).write_text(PLAN_TEXT, encoding="utf-8")
+        Path(artifacts["plan"]).write_text(
             "## Test approach\n## Milestones\nM-01\n## Progress log", encoding="utf-8"
         )
         result = self.check(reply)
@@ -204,13 +243,15 @@ class PlanningHandoffTest(unittest.TestCase):
         legacy = (
             "```mermaid\ngraph LR\n```\n| Contract ID | Component | Owning file | Callers |\n"
             "|---|---|---|---|\n| C-01 | app | `src/app/` | None |\n"
-            "| `C-03` (formerly C-02) | old | `src/old/` | None |\n\n- **A-01** Boundaries."
+            "| `C-03` (formerly C-02) | old | `src/old/` | None |\n\n- **A-01** Boundaries.\n"
+            "## 6. User scenarios\n| S-1 | Scenario. |"
         )
         behavioral = (
             "## 2. Architecture\n```mermaid\nflowchart LR\n  Web --> Tools[\"Agent tools\"]\n```\n"
             "| Component | What it owns |\n|---|---|\n| Web | Requests. |\n| **Agent tools** | Tools. |\n\n"
             "## 4. System invariants\n| ID | What must always hold |\n|---|---|\n"
-            "| INV-1 · Shared | Members read sessions. |\n| INV-8 · Redaction | Redact. |"
+            "| INV-1 · Shared | Members read sessions. |\n| INV-8 · Redaction | Redact. |\n"
+            "## 6. User scenarios\n| S-1 | Scenario. |"
         )
         contents = {
             "agents": MAP,
@@ -225,6 +266,7 @@ class PlanningHandoffTest(unittest.TestCase):
             return "```planning-handoff-json\n" + json.dumps({
                 "agent": "plan-feature", "status": "designed_not_enforced",
                 "artifacts": {**artifacts, "feature_plans": []},
+                "design_approval": self.approval(),
                 "contracts": contracts, "invariants": invariants, "milestones": ["M-01"],
             }) + "\n```"
 
@@ -233,6 +275,9 @@ class PlanningHandoffTest(unittest.TestCase):
             self.assertEqual(self.check(handoff(*refs))["decision"], "block")
 
         Path(artifacts["design"]).write_text(behavioral, encoding="utf-8")
+        Path(artifacts["plan"]).write_text(
+            PLAN_TEXT.replace("A-01", "INV-1"), encoding="utf-8"
+        )
         self.assertEqual(self.check(handoff(["Web", "agent tools"], ["INV-1", "INV-8"])), {})
         for refs in (
             (["C-01"], ["INV-1"]), (["Web"], ["A-01"]), (["Sessions"], ["INV-1"]),
@@ -295,6 +340,7 @@ class PlanningHandoffTest(unittest.TestCase):
         Path(artifacts["agents"]).write_text(MAP, encoding="utf-8")
 
         Path(artifacts["design"]).write_bytes(legacy.encode() + b"\n\x97 Cp1252 dash.")
+        Path(artifacts["plan"]).write_text(PLAN_TEXT, encoding="utf-8")
         self.assertEqual(self.check(handoff(["C-01"], ["A-01"])), {})
         self.assertEqual(self.check(handoff(["C-99"], ["A-99"]))["decision"], "block")
 

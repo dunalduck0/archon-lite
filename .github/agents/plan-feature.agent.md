@@ -32,6 +32,7 @@ For anything `DESIGN` or `LIFECYCLE` covers, that document wins; this file only 
 ### 1. Establish scope and baseline
 
 - Plan only from an explicitly approved `DESIGN`. A request to plan is enough only when the owning session states which saved design revision the user approved; otherwise return `needs_approved_design` without writing. If the request is unclear, ask only for the missing scope. Discussion, feedback and agreement alone are not requests to write or approval.
+- Plan only from an explicitly approved `DESIGN`. The kickoff user message must contain `design-approved:sha256:<digest of the saved DESIGN bytes>`. Copy that approved revision into the handoff and do not alter `DESIGN`; the Stop hook verifies the digest. If the marker is absent or does not match, return `needs_approved_design` without writing. If the request is unclear, ask only for the missing scope. Discussion, feedback and agreement alone are not requests to write or approval.
 - Before editing, read `DESIGN`, `LIFECYCLE` and, when present, `PLAN` with its linked files. If `DESIGN`, `AGENTS.md` or `LIFECYCLE` is missing, direct the caller to `talk-feature` to initialize them. If `PLAN` is missing, create it; never recreate an existing one.
 - Stop before editing if `DESIGN` is missing, contradicts itself or the request, or leaves a material decision about behavior, authority, trust boundaries or cross-component contracts open. Code that differs from the target and private implementation choices are not design blockers. Never silently change the target or promote a proposal to a requirement.
 - Inspect relevant code, callers, tests, fixtures, tooling, CI and progress evidence. Map existing capabilities and checks to the design before proposing new work. Reuse what works; plan only the difference. Record consequential planning assumptions, not a second design.
@@ -102,6 +103,10 @@ After writing, even for a draft with review blockers, end with this fenced block
     "design": "<full absolute path to docs/design-docs/design.md>",
     "plan": "<full absolute path to docs/exec-plans/active/plan.md>",
     "feature_plans": []
+  },
+  "design_approval": {
+    "revision": "sha256:<digest of the saved DESIGN bytes>",
+    "source": "user-approved"
   },
   "contracts": ["C-01"],
   "invariants": ["A-01"],

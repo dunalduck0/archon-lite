@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,7 @@ REQUIRED_LIFECYCLE_HEADINGS = (
     "Ready and native review",
     "Merge and outcome",
 )
+_APPROVAL_REVISION_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 ARTIFACT_KEY_MAP = {
     "agents": "AGENTS.md",
     "design": "docs/design-docs/design.md",
@@ -74,6 +76,7 @@ _SCHEMA_HINT = (
     '{"agent": "plan-feature", "status": "designed_not_enforced", '
     '"artifacts": {"agents": "<abs>", "design": "<abs>", '
     '"plan": "<abs>", "feature_plans": []}, '
+    '"design_approval": {"revision": "sha256:<digest>", "source": "user-approved"}, '
     '"contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01", "T-01"]}\n```\n'
     "For a design without C-XX/A-XX IDs, list exact plain-text names from its Component table in "
     '"contracts" and its INV-N IDs in "invariants".'
@@ -383,7 +386,12 @@ def validate_planning_artifacts(root: Path) -> list[str]:
     )
     issues.extend(msg for rel, pred, msg in checks if rel in contents and not pred(contents[rel]))
     if plan := contents.get(ARTIFACT_KEY_MAP["plan"]):
-        issues.extend(_plan_acceptance_issues(ARTIFACT_KEY_MAP["plan"], plan))
+        _, _, invs = _design_refs(contents.get(ARTIFACT_KEY_MAP["design"], ""))
+        issues.extend(_plan_acceptance_issues(
+            ARTIFACT_KEY_MAP["plan"], plan,
+            _design_scenario_ids(contents.get(ARTIFACT_KEY_MAP["design"], "")),
+            invs,
+        ))
     if (design := contents.get(ARTIFACT_KEY_MAP["design"])) and (issue := _design_issue(design)):
         issues.append(issue)
     for rel in TIMELESS_SPECS:
@@ -403,7 +411,22 @@ def validate_planning_artifacts(root: Path) -> list[str]:
     return issues
 
 
-def _plan_acceptance_issues(rel: str, text: str) -> list[str]:
+def _design_scenario_ids(text: str) -> set[str]:
+    match = re.search(
+        r"^#{1,6}\s+(?:6\.\s*)?User scenarios(?:\s+\(acceptance criteria\))?\s*$"
+        r"([\s\S]*?)(?=^#{1,6}\s+|\Z)",
+        text,
+        re.I | re.M,
+    )
+    return set(re.findall(r"\bS-\d+\b", match.group(1) if match else "", re.I))
+
+
+def _plan_acceptance_issues(
+    rel: str,
+    text: str,
+    known_scenarios: set[str],
+    known_invariants: set[str],
+) -> list[str]:
     rows = [
         line for line in text.splitlines()
         if re.match(r"^\|\s*[MT]-\d{2}\s*\|", line)
@@ -413,11 +436,15 @@ def _plan_acceptance_issues(rel: str, text: str) -> list[str]:
     bad = []
     for row in rows:
         item = row.split("|", 3)[1].strip()
+        scenarios = set(re.findall(r"\bS-\d+\b", row, re.I))
+        invariants = set(re.findall(r"\b(?:A-\d{2}|INV-\d+)\b", row, re.I))
         if not all(token in row for token in (
             "Acceptance:", "focused command:", "cumulative command:"
-        )) or not re.search(r"\bS-\d+\b", row) or not re.search(
-            r"\b(?:A-\d{2}|INV-\d+)\b", row
-        ) or not re.search(r"focused command: `[^`]+` in [^;|]+", row):
+        )) or not scenarios or not invariants or scenarios - known_scenarios or (
+            invariants - known_invariants
+        ) or not re.search(r"focused command: `[^`]+` in [^;|]+", row) or not re.search(
+            r"cumulative command: `[^`]+` in [^|]+", row
+        ):
             bad.append(item)
     return [
         f"{rel} milestone rows lack scenario and invariant acceptance, focused "
@@ -437,7 +464,9 @@ def _linked_feature_plans(root: Path, text: str) -> set[str]:
     return links
 
 
-def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[str]:
+def validate_handoff_message(
+    final_msg: str, raw_cwd: str, root: Path, turn: list[dict[str, Any]]
+) -> list[str]:
     if not final_msg.strip():
         return [
             "Silent/empty final assistant response detected; end with ```planning-handoff-json."
@@ -470,6 +499,39 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[s
             f"got {parsed.get('status')!r}."
         )
 
+    approval = parsed.get("design_approval")
+    try:
+        design_bytes = (root / ARTIFACT_KEY_MAP["design"]).read_bytes()
+    except OSError:
+        design_bytes = b""
+    design_revision = f"sha256:{hashlib.sha256(design_bytes).hexdigest()}"
+    if not isinstance(approval, dict):
+        issues.append("`planning-handoff-json.design_approval` must be a JSON object.")
+    elif not isinstance(approval.get("revision"), str) or not _APPROVAL_REVISION_RE.fullmatch(
+        approval["revision"]
+    ):
+        issues.append(
+            "`planning-handoff-json.design_approval.revision` must be a sha256 design digest."
+        )
+    elif approval["revision"] != design_revision:
+        issues.append(
+            "`planning-handoff-json.design_approval.revision` does not match the saved DESIGN."
+        )
+    if not isinstance(approval, dict) or approval.get("source") != "user-approved":
+        issues.append(
+            "`planning-handoff-json.design_approval.source` must equal 'user-approved'."
+        )
+    user_messages = [
+        str(event.get("data", {}).get("content") or "")
+        for event in turn
+        if event.get("type") == "user.message" and isinstance(event.get("data"), dict)
+    ]
+    if not any(f"design-approved:{design_revision}" in message for message in user_messages):
+        issues.append(
+            "The active planner transcript must contain "
+            f"`design-approved:{design_revision}` in a user message."
+        )
+
     if not isinstance(artifacts := parsed.get("artifacts"), dict):
         issues.append("`planning-handoff-json.artifacts` must be a JSON object.")
     else:
@@ -493,7 +555,9 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[s
                     f"`planning-handoff-json.artifacts.{key}` resolved to '{val}', "
                     f"expected '{exp}'."
                 )
-        if (fps := artifacts.get("feature_plans")) is not None:
+        if "feature_plans" not in artifacts:
+            issues.append("`planning-handoff-json.artifacts.feature_plans` is required.")
+        elif (fps := artifacts.get("feature_plans")) is not None:
             if not isinstance(fps, list):
                 issues.append(
                     "`planning-handoff-json.artifacts.feature_plans` must be a list of "
@@ -525,10 +589,14 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[s
                     else:
                         listed.add(_norm(fp_path))
                         try:
+                            fmt, _, invs = _design_refs(design := (root /
+                                ARTIFACT_KEY_MAP["design"]).read_text(
+                                    encoding="utf-8-sig", errors="replace"
+                                ))
                             issues.extend(_plan_acceptance_issues(
                                 str(fp_path.relative_to(root)), fp_path.read_text(
                                     encoding="utf-8", errors="replace"
-                                )
+                                ), _design_scenario_ids(design), invs
                             ))
                         except OSError as exc:
                             issues.append(
@@ -750,7 +818,7 @@ def _evaluate_context(
             return {}
     artifact_issues, handoff_issues = (
         validate_planning_artifacts(root),
-        validate_handoff_message(final_msg, raw_cwd, root),
+        validate_handoff_message(final_msg, raw_cwd, root, turn),
     )
     if not (all_issues := artifact_issues + handoff_issues):
         return {}

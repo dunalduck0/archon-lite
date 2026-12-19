@@ -85,7 +85,7 @@ Only for a new design or a material change to scope, behavior or architecture, a
 
 ### Request design approval
 
-After creating or materially changing `DESIGN`, always stop and ask the user for explicit approval before planning. This applies even when the original request also asked for a plan. A "no" continues the design discussion; a "yes" returns control to the owning session to start `plan-feature`. Never dispatch `plan-feature` yourself. Do not ask again when this turn resolved a `Design blocker:` with the user's direct answer; that answer is the approval for the saved delta.
+After creating or materially changing `DESIGN`, always stop and ask the user for explicit approval before planning. This applies even when the original request also asked for a plan. A "no" continues the design discussion; a "yes" returns control to the owning session, which binds the approved bytes to a `design-approved:sha256:<digest>` marker before starting `plan-feature`. Never dispatch `plan-feature` yourself. Do not ask again when this turn resolved a `Design blocker:` with the user's direct answer; that answer approves the saved delta, and the owning session binds the returned revision with the same marker.
 
 ### Coordinate review of written designs
 
