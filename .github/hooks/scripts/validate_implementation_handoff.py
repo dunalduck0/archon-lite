@@ -523,9 +523,9 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
             if direct is not None
             else (_extract_final_message(turn) if turn else None)
         ) is None:
-            if not unreadable:
-                return {}
-            issues = ["Cannot read the transcript to find the handoff; retry."]
+            issues = [
+                "Cannot read the transcript or find the handoff; retry.",
+            ]
         else:
             raw_cwd = str(payload.get("cwd") or os.getcwd())
             root = Path(_clean(raw_cwd)).resolve()
@@ -550,7 +550,10 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.loads(raw) if raw.strip() else {}
         result = evaluate_hook(payload, agent=cli_agent) if isinstance(payload, dict) else {}
     except (Exception, SystemExit):
-        result = {}
+        result = {
+            "decision": "block",
+            "reason": "Implementation handoff payload could not be evaluated; retry.",
+        } if locals().get("cli_agent") in TARGET_AGENTS else {}
     sys.stdout.write(json.dumps(result) + "\n")
     return 0
 

@@ -223,6 +223,13 @@ class PostedReviewTest(unittest.TestCase):
                 self.assertEqual(hook.evaluate_hook(payload, agent="code-feature").get("decision"),
                                  "block")
 
+    def test_empty_transcript_without_reply_blocks(self):
+        transcript = self.root / "events.jsonl"
+        transcript.write_text("", encoding="utf-8")
+        payload = {"cwd": str(self.root), "transcript_path": str(transcript)}
+        self.assertEqual(hook.evaluate_hook(payload, agent="code-feature").get("decision"),
+                         "block")
+
     def test_consecutive_block_limit_still_applies(self):
         log = self.root / "events.jsonl"
         stop = {"type": "hook.end", "data": {"hookType": "Stop", "output": {"decision": "block"}}}

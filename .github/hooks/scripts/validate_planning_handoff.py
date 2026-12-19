@@ -307,11 +307,11 @@ def _lifecycle_issue(text: str) -> str | None:
     missing_controls = []
     for section, markers in REQUIRED_LIFECYCLE_CONTROLS:
         match = re.search(
-            rf"^#{{1,6}}\s+{re.escape(section)}\s*$([\s\S]*?)(?=^#{{1,6}}\s+|\Z)",
+            rf"^(#{{1,6}})\s+{re.escape(section)}\s*$([\s\S]*?)(?=^\1\s+|\Z)",
             text,
             re.I | re.M,
         )
-        body = match.group(1) if match else ""
+        body = match.group(2) if match else ""
         missing_controls.extend(
             f"{section}: {marker}" for marker in markers if marker.casefold() not in body.casefold()
         )
@@ -383,29 +383,7 @@ def validate_planning_artifacts(root: Path) -> list[str]:
     )
     issues.extend(msg for rel, pred, msg in checks if rel in contents and not pred(contents[rel]))
     if plan := contents.get(ARTIFACT_KEY_MAP["plan"]):
-        rows = [
-            line for line in plan.splitlines()
-            if re.match(r"^\|\s*[MT]-\d{2}\s*\|", line)
-        ]
-        if not rows:
-            issues.append(
-                "docs/exec-plans/active/plan.md is missing executable milestone rows."
-            )
-        else:
-            bad = []
-            for row in rows:
-                item = row.split("|", 3)[1].strip()
-                if not all(token in row for token in (
-                    "Acceptance:", "focused command:", "cumulative command:"
-                )) or not re.search(r"\bS-\d+\b", row) or not re.search(
-                    r"\b(?:A-\d{2}|INV-\d+)\b", row
-                ) or not re.search(r"focused command: `[^`]+` in [^;|]+", row):
-                    bad.append(item)
-            if bad:
-                issues.append(
-                    "docs/exec-plans/active/plan.md milestone rows lack scenario and invariant "
-                    f"acceptance, focused command/run place and cumulative command: {', '.join(bad)}."
-                )
+        issues.extend(_plan_acceptance_issues(ARTIFACT_KEY_MAP["plan"], plan))
     if (design := contents.get(ARTIFACT_KEY_MAP["design"])) and (issue := _design_issue(design)):
         issues.append(issue)
     for rel in TIMELESS_SPECS:
@@ -423,6 +401,40 @@ def validate_planning_artifacts(root: Path) -> list[str]:
                 f"(found '{m.group(0)}'); track milestones only in docs/exec-plans/active/plan.md."
             )
     return issues
+
+
+def _plan_acceptance_issues(rel: str, text: str) -> list[str]:
+    rows = [
+        line for line in text.splitlines()
+        if re.match(r"^\|\s*[MT]-\d{2}\s*\|", line)
+    ]
+    if not rows:
+        return [f"{rel} is missing executable milestone rows."]
+    bad = []
+    for row in rows:
+        item = row.split("|", 3)[1].strip()
+        if not all(token in row for token in (
+            "Acceptance:", "focused command:", "cumulative command:"
+        )) or not re.search(r"\bS-\d+\b", row) or not re.search(
+            r"\b(?:A-\d{2}|INV-\d+)\b", row
+        ) or not re.search(r"focused command: `[^`]+` in [^;|]+", row):
+            bad.append(item)
+    return [
+        f"{rel} milestone rows lack scenario and invariant acceptance, focused "
+        f"command/run place and cumulative command: {', '.join(bad)}."
+    ] if bad else []
+
+
+def _linked_feature_plans(root: Path, text: str) -> set[str]:
+    active = root / "docs/exec-plans/active"
+    links = set()
+    for match in re.finditer(
+        r"\]\((?:\./)?(plan-[^)#\s]+\.md)(?:#[^)]+)?\)", text, re.I
+    ):
+        candidate = (active / match.group(1)).resolve()
+        if candidate.is_relative_to(active.resolve()):
+            links.add(_norm(candidate))
+    return links
 
 
 def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[str]:
@@ -489,6 +501,7 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[s
                 )
             else:
                 active = Path(_norm((root / "docs/exec-plans/active").resolve()))
+                listed = set()
                 for i, fp in enumerate(fps):
                     if not isinstance(fp, str) or not fp.strip() or not _is_abs(fp):
                         issues.append(
@@ -509,6 +522,32 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[s
                             f"`planning-handoff-json.artifacts.feature_plans[{i}]` "
                             f"('{fp}') does not exist."
                         )
+                    else:
+                        listed.add(_norm(fp_path))
+                        try:
+                            issues.extend(_plan_acceptance_issues(
+                                str(fp_path.relative_to(root)), fp_path.read_text(
+                                    encoding="utf-8", errors="replace"
+                                )
+                            ))
+                        except OSError as exc:
+                            issues.append(
+                                f"`planning-handoff-json.artifacts.feature_plans[{i}]` "
+                                f"cannot be read: {exc}."
+                            )
+                try:
+                    linked = _linked_feature_plans(
+                        root, (root / ARTIFACT_KEY_MAP["plan"]).read_text(
+                            encoding="utf-8", errors="replace"
+                        )
+                    )
+                except OSError:
+                    linked = set()
+                if linked != listed:
+                    issues.append(
+                        "`planning-handoff-json.artifacts.feature_plans` must exactly match "
+                        "the linked plan-<slug>.md files in the entry point."
+                    )
 
     try:
         design = (root / ARTIFACT_KEY_MAP["design"]).read_text(encoding="utf-8-sig", errors="replace")
@@ -677,7 +716,10 @@ def _evaluate_context(
     if target == "talk-feature":
         return _check_design(root, turn, final_msg, str(payload.get("prompt") or ""))
     if direct is None and not turn:
-        return {}
+        return {
+            "decision": "block",
+            "reason": "Planning handoff cannot be verified: no direct response or transcript.",
+        }
 
     modified = any(
         isinstance(d := ev.get("data"), dict)
@@ -755,7 +797,13 @@ def _evaluate_isolated(payload: dict[str, Any], agent: str | None) -> dict[str, 
     if not failure and len(lines) == 2 and isinstance(lines[1], dict):
         return lines[1]
     if checked is not True:
-        return {}
+        return {
+            "decision": "block",
+            "reason": (
+                "Planning handoff validation could not establish whether the Stop belongs "
+                "to a checked author; retry or report the tool failure."
+            ),
+        }
     return {
         "decision": "block",
         "reason": (
@@ -779,7 +827,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         args, payload = None, None
     if not isinstance(payload, dict):
-        result = {}
+        result = {
+            "decision": "block",
+            "reason": "Planning handoff payload is malformed; retry with a JSON object.",
+        } if args and (args.agent in TARGET_AGENTS) else {}
     elif args.evaluate:
         ctx = _hook_context(payload, args.agent)
         sys.stdout.write(json.dumps({"checked": ctx is not None}) + "\n")

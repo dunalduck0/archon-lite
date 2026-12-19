@@ -31,16 +31,16 @@ For anything `DESIGN` or `LIFECYCLE` covers, that document wins; this file only 
 
 ### 1. Establish scope and baseline
 
-- A request to plan the saved design is enough. Use the specified scope or revision without restarting discovery. If the request is unclear, ask only for the missing scope. Discussion, feedback and agreement alone are not requests to write.
+- Plan only from an explicitly approved `DESIGN`. A request to plan is enough only when the owning session states which saved design revision the user approved; otherwise return `needs_approved_design` without writing. If the request is unclear, ask only for the missing scope. Discussion, feedback and agreement alone are not requests to write or approval.
 - Before editing, read `DESIGN`, `LIFECYCLE` and, when present, `PLAN` with its linked files. If `DESIGN`, `AGENTS.md` or `LIFECYCLE` is missing, direct the caller to `talk-feature` to initialize them. If `PLAN` is missing, create it; never recreate an existing one.
 - Stop before editing if `DESIGN` is missing, contradicts itself or the request, or leaves a material decision about behavior, authority, trust boundaries or cross-component contracts open. Code that differs from the target and private implementation choices are not design blockers. Never silently change the target or promote a proposal to a requirement.
 - Inspect relevant code, callers, tests, fixtures, tooling, CI and progress evidence. Map existing capabilities and checks to the design before proposing new work. Reuse what works; plan only the difference. Record consequential planning assumptions, not a second design.
 
 For a material design blocker, start the explanation with **Design blocker:** and give the exact unresolved decision, affected work or verification, relevant passages or missing context, and evidence already checked. Return it to the owning session for `talk-feature`, not a nested call. If standalone without a coordinator, give the caller the same handoff. Report format mismatches, missing tools, review failures and environment problems separately, not as design decisions.
 
-On resumption, confirm that the saved design settles the blocker, or that the designer's justified disposition places the answer outside the design. A design decision held only in conversation does not. Continue the original scope from prior work. Do not repeat discovery, edits or completed reviews for unchanged inputs. If the same issue remains, report why and stop rather than requesting another pass.
+On resumption, confirm that the saved design settles the blocker, or that the designer's justified disposition places the answer outside the design. The user's direct answer to the blocker is approval of the saved in-scope delta, so resume planning without another approval request. A design decision held only in conversation does not otherwise count. Continue the original scope from prior work. Do not repeat discovery, edits or completed reviews for unchanged inputs. If the same issue remains, report why and stop rather than requesting another pass.
 
-For discussion, clarification, a blocker before editing or an already current plan, explain the result and end with `<!-- plan-feature:no-write -->` on its own line. No reviews or completion JSON for a no-write response.
+For discussion, clarification, a missing design approval, a blocker before editing or an already current plan, explain the result and end with `<!-- plan-feature:no-write -->` on its own line. No reviews or completion JSON for a no-write response.
 
 ### 2. Size the work for one implementation turn at a time
 

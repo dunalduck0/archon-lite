@@ -122,6 +122,20 @@ class PlanningHandoffTest(unittest.TestCase):
         self.assertEqual(self.check(wrong_author)["decision"], "block")
         Path(artifacts["agents"]).write_text(MAP + "\nStart with T-01.", encoding="utf-8")
         self.assertEqual(self.check(handoff("T-01"))["decision"], "block")
+        Path(artifacts["agents"]).write_text(MAP, encoding="utf-8")
+
+        feature = self.root / "docs/exec-plans/active/plan-feature.md"
+        feature.write_text("## Test approach\n## Milestones\nM-02\n## Progress log", encoding="utf-8")
+        Path(artifacts["plan"]).write_text(
+            PLAN_TEXT.replace("M-01", "T-01") + "\n[Feature](plan-feature.md)",
+            encoding="utf-8",
+        )
+        data["artifacts"]["feature_plans"] = [str(feature)]
+        self.assertEqual(self.check(handoff("T-01"))["decision"], "block")
+        feature.write_text(PLAN_TEXT.replace("M-01", "M-02"), encoding="utf-8")
+        self.assertEqual(self.check(handoff("T-01")), {})
+        data["artifacts"]["feature_plans"] = []
+        self.assertEqual(self.check(handoff("T-01"))["decision"], "block")
 
     def test_written_plan_requires_a_linked_nonempty_lifecycle(self):
         artifacts = {key: str(self.root / name) for key, name in ARTIFACT_KEY_MAP.items()}
@@ -161,6 +175,15 @@ class PlanningHandoffTest(unittest.TestCase):
         result = self.check(reply)
         self.assertEqual(result["decision"], "block")
         self.assertIn("required lifecycle controls", result["reason"])
+
+        policy.write_text(LIFECYCLE_TEXT, encoding="utf-8")
+        nested = LIFECYCLE_TEXT.replace(
+            "## Merge and outcome\nUse `gh pr merge --squash` with explicit authority.",
+            "### Publish reviews\nPublish a `COMMENT` review.\n"
+            "## Merge and outcome\nUse `gh pr merge --squash` with explicit authority.",
+        )
+        policy.write_text(nested, encoding="utf-8")
+        self.assertEqual(self.check(reply), {})
 
         policy.write_text(LIFECYCLE_TEXT, encoding="utf-8")
         Path(artifacts["plan"]).write_text(
@@ -325,8 +348,9 @@ class PlanningHandoffTest(unittest.TestCase):
             self.assertEqual(json.loads(out.stdout).get("decision"), expected)
 
         with mock.patch.object(hook, "EVAL_DEADLINE_SECONDS", 0.001):
-            self.assertEqual(hook._evaluate_isolated(no_write, None), {})
-        for out, expected in (("", None), ('{"checked": false}\n', None), ('{"checked": true}\n', "block")):
+            self.assertEqual(hook._evaluate_isolated(no_write, None).get("decision"), "block")
+        for out, expected in (("", "block"), ('{"checked": false}\n', "block"),
+                              ('{"checked": true}\n', "block")):
             crashed = subprocess.CompletedProcess([], 1, out, "Traceback")
             with mock.patch.object(hook.subprocess, "run", return_value=crashed):
                 self.assertEqual(hook._evaluate_isolated(no_write, None).get("decision"), expected)

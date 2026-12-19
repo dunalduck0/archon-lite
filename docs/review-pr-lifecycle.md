@@ -26,6 +26,8 @@ Require a verdict from each reviewer based on the most severe finding: `BLOCK` f
 
 **Every new commit pushed to the same PR resets the local round count to 0** for the new head, without human intervention. This includes review fixes, native fixes and bookkeeping, even after two completed rounds. Allow at most two rounds per head; require both on the head that advances to Ready. Prior results are history, not approval of the new head. A retry, Stop hook, CI rerun or duplicate event for the same SHA resumes existing progress; never start a third round or repeat completed work.
 
+Start Round 1 only after every commit planned for the assignment, including queued follow-ups, is pushed. Do not review intermediate pushes. A new commit immediately cancels in-progress reviewer requests on the old head: stop them, discard their results and do not post them. Close a finished reviewer job after its result is recorded or when the result is superseded. The reset-on-new-head rule and two-round limit still apply.
+
 Keep the PR in draft through local review. Before pushing to a Ready PR, return it to draft (`gh pr ready <number> --undo`) and verify. On any head change, suspend delivery, retire outstanding requests and reconcile the new head with the assigned work. Restore draft if necessary and restart at Round 1 on the latest verified head without waiting for superseded jobs. Never adopt an unexpected head without verification.
 
 ### Review the integrated PR in both rounds

@@ -71,7 +71,7 @@ Ask only about consequential choices that still block planning. Return one focus
 
 Before writing, decide where each confirmed answer belongs, splitting mixed answers by subject. Only durable product intent, behavior, constraints, invariants or cross-component contracts belong in `DESIGN`. If the saved design already answers it, cite the passage and make no edit. Return planning, verification, delivery policy and private implementation choices to their owner without changing the design. Give a brief disposition and rationale for each answer.
 
-For a confirmed design change, check the authority the owning session passed. An explicit design-and-plan request without a hold lets you record that delta, and only that delta, in the authorized working `DESIGN` without asking again. Edit only that copy, never a frozen or reference original, then follow the normal write, check and review rules. Record the confirmed delta as a decision, not a proposal. Otherwise request explicit permission and leave the blocker open. Proposals, your recommendations and generic agreement are neither authority nor decisions. Return the resolution and saved references, or state what still blocks planning.
+For a confirmed design change, check the authority the owning session passed. An explicit design-and-plan request without a hold lets you record a confirmed delta, and only that delta, in the authorized working `DESIGN`. Edit only that copy, never a frozen or reference original, then follow the normal write, check and review rules. Record the confirmed delta as a decision, not a proposal. Otherwise request explicit permission and leave the blocker open. Proposals, your recommendations and generic agreement are neither authority nor decisions. In the blocker loop, the user's direct answer counts as explicit approval of that saved in-scope delta; return it to the owning session to resume `plan-feature` without another approval question.
 
 ## Check and hand off a written design
 
@@ -82,6 +82,10 @@ Only for a new design or a material change to scope, behavior or architecture, a
 1. Identify the actual author model from runtime evidence. If authorship is ambiguous (including unresolved Auto), or you cannot select a live model from a **different family** than every material author, stop review before dispatch. A different version or variant of the same family does not count.
 2. Invoke `simplify-design` in fresh context with that explicit model, the saved design path, the changed-file list, a base-branch copy of `LIFECYCLE` when the change edits it (or a note that one did not exist at the base) and a neutral brief of confirmed requirements, decisions, exclusions and relevant evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, not just the requested ID. If dispatch, review or verification is impossible, preserve the draft and report **review blocked** with the reason. Never substitute self-review, default routing or a same-family review. Report the model IDs you could verify.
 3. You own the edits. Apply only cuts that save work and preserve requirements and safeguards. Check the revised text. No cuts is a valid result; do not turn simplification into additional tasks or questions. Do not repeat simplification for edits or a Stop retry.
+
+### Request design approval
+
+After creating or materially changing `DESIGN`, always stop and ask the user for explicit approval before planning. This applies even when the original request also asked for a plan. A "no" continues the design discussion; a "yes" returns control to the owning session to start `plan-feature`. Never dispatch `plan-feature` yourself. Do not ask again when this turn resolved a `Design blocker:` with the user's direct answer; that answer is the approval for the saved delta.
 
 ### Coordinate review of written designs
 
