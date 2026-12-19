@@ -105,6 +105,17 @@ it('Inputs: interruption while npm is fetching cannot publish or poison a retry'
   expect(await f.prepare()).toEqual(verified);
 });
 
+it('Inputs: approval replaced during npm ci cannot authorize publication', async ({ onTestFinished }) => {
+  const f = await fixture();
+  onTestFinished(f.cleanup);
+  f.server.prependOnceListener('request', () => {
+    f.approve(undefined, undefined, { revision: 'd'.repeat(40) });
+  });
+  expect(await f.prepare()).toEqual(refusal('publication'));
+  expect(f.requests).toHaveLength(1);
+  expect(readdirSync(f.root)).toEqual(['approval.json', 'inputs']);
+});
+
 it('Inputs: refuses redirects and actual tarball integrity failures without a publication', async ({ onTestFinished }) => {
   const f = await fixture();
   onTestFinished(f.cleanup);

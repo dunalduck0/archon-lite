@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { lstatSync } from 'node:fs';
-import { chmod, mkdir, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, get as httpGet, type IncomingMessage } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import { dirname, join } from 'node:path';
@@ -117,7 +117,7 @@ async function prepare(root: string, signal: AbortSignal) {
   const pending = join(root, `${key}.pending`);
   await mkdir(pending, { mode: 0o700 }); // exclusive per approval, including after a hard interruption
   const project = join(pending, 'project');
-  const modules = join(project, 'node_modules');
+  let staged: string | undefined;
   try {
     if (lstatSync(tree, { throwIfNoEntry: false }) || lstatSync(seal, { throwIfNoEntry: false })) {
       stage = 'reuse';
@@ -129,22 +129,35 @@ async function prepare(root: string, signal: AbortSignal) {
     await writeFile(join(project, 'package-lock.json'), lock);
     stage = 'npm ci';
     await install(project, npm, registry, sources.tarballs, signal);
+    // A cross-parent directory rename needs write access to update `..`.
+    // Stage beside the destination before removing write permissions.
     stage = 'seal';
-    const digest = await treeDigest(modules, true);
+    staged = await mkdtemp(join(root, '.staging-'));
+    await rename(join(project, 'node_modules'), staged);
+    const digest = await treeDigest(staged, true);
     stage = 'installed packages';
-    await checkInstalled(project, sources);
+    await checkInstalled(staged, sources);
     stage = 'digest';
-    requireInput(await treeDigest(modules) === digest);
+    requireInput(await treeDigest(staged) === digest);
     stage = 'publication';
     requireInput((await approvalFor(root)).key === key);
     signal.throwIfAborted();
     // The receipt lives outside the artifact. A crash before the final
     // same-filesystem rename cannot expose a partially prepared tree.
     await writeFile(seal, `${key} ${digest}\n`, { flag: 'wx', mode: 0o400 });
-    signal.throwIfAborted();
-    await rename(modules, tree);
+    try {
+      signal.throwIfAborted();
+      await rename(staged, tree);
+      staged = undefined;
+    } catch (error) {
+      await rm(seal);
+      throw error;
+    }
   } finally {
-    await unlockForRemoval(modules);
+    if (staged) {
+      await unlockForRemoval(staged);
+      await rm(staged, { recursive: true, force: true });
+    }
     await rm(pending, { recursive: true, force: true });
   }
 }

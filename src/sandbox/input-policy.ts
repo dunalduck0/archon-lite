@@ -52,7 +52,8 @@ export function validateSources(manifest: Buffer, lock: Buffer, registry: string
     const entry = record(value);
     only(entry, [...common, 'resolved', 'integrity', 'dev', 'peer', 'optional', 'devOptional',
       'peerDependenciesMeta', 'os', 'cpu', 'libc', 'funding', 'deprecated']);
-    const names = path.slice('node_modules/'.length).split('/node_modules/');
+    const location = path.slice('node_modules/'.length);
+    const names = location.split('/node_modules/');
     const name = names.at(-1);
     requireInput(path.startsWith('node_modules/') && name && names.every(part => packageName.test(part)));
     requireInput(entry.name === undefined || entry.name === name);
@@ -64,7 +65,7 @@ export function validateSources(manifest: Buffer, lock: Buffer, registry: string
     requireInput(typeof sri === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/.test(sri));
     requireInput(!tarballs.has(route) || tarballs.get(route) === sri);
     tarballs.set(route, sri);
-    installed.set(path, { name, version: entry.version });
+    installed.set(location, { name, version: entry.version });
   }
   requireInput(installed.size > 0);
   return { tarballs, installed };
@@ -72,9 +73,9 @@ export function validateSources(manifest: Buffer, lock: Buffer, registry: string
 
 // A lock can omit hasInstallScript. Inspect the actual package manifests
 // after verifying all links; never execute a binary to probe usability.
-export async function checkInstalled(project: string, sources: ReturnType<typeof validateSources>) {
+export async function checkInstalled(modules: string, sources: ReturnType<typeof validateSources>) {
   for (const [path, expected] of sources.installed) {
-    const dir = join(project, path);
+    const dir = join(modules, path);
     const pkg = parseObject(await readInput(join(dir, 'package.json')));
     requireInput(pkg.name === expected.name && pkg.version === expected.version);
     checkScripts(pkg);
