@@ -208,8 +208,9 @@ def _strip_code_fences(text: str) -> str:
 
 def _plain(cell: str) -> str:
     cell = re.sub(r"\[([^\[\]\n]*)\]\([^()\n]*\)", r"\1", cell)
+    code = "`" in cell
     cell = " ".join(re.sub(r"[*`]", "", cell).split())
-    return re.sub(r"^(__?)(.+)\1$", r"\2", cell)
+    return cell if code else re.sub(r"^(__?)(.+)\1$", r"\2", cell)
 
 
 def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:

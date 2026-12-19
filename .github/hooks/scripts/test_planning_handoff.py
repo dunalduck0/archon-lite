@@ -159,6 +159,10 @@ class PlanningHandoffTest(unittest.TestCase):
         Path(artifacts["design"]).write_text(named, encoding="utf-8")
         self.assertEqual(self.check(handoff(["access_policy"], ["INV-1"])), {})
         self.assertEqual(self.check(handoff(["AccessPolicy"], ["INV-1"]))["decision"], "block")
+        coded = behavioral.replace("| Web | Requests. |", "| `__init__` | Requests. |")
+        Path(artifacts["design"]).write_text(coded, encoding="utf-8")
+        self.assertEqual(self.check(handoff(["__init__"], ["INV-1"])), {})
+        self.assertEqual(self.check(handoff(["init"], ["INV-1"]))["decision"], "block")
 
         Path(artifacts["design"]).write_bytes(legacy.encode() + b"\n\x97 Cp1252 dash.")
         self.assertEqual(self.check(handoff(["C-01"], ["A-01"])), {})
