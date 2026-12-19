@@ -109,7 +109,11 @@ function sanitizeReturnTo(returnTo: string | undefined): string {
   }
   try {
     const parsed = new URL(returnTo, RETURN_TO_BASE_ORIGIN);
-    if (parsed.origin !== RETURN_TO_BASE_ORIGIN) {
+    if (
+      parsed.origin !== RETURN_TO_BASE_ORIGIN ||
+      !parsed.pathname.startsWith('/') ||
+      parsed.pathname.startsWith('//')
+    ) {
       return '/sessions';
     }
     return `${parsed.pathname}${parsed.search}${parsed.hash}`;
