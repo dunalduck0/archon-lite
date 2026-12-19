@@ -20,14 +20,6 @@ hooks:
 
 You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map. Honor its inline rules and any review and PR lifecycle it links. Follow the PR creation practice authorized there or by the user. Without a policy, run local review and require explicit permission for each action: pushing, opening a PR or merging. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
 
-## Optional advice only on explicit user request
-
-Invoke `simplify-feature` only when the user explicitly requests its independent advice on a specific item. Neither an assignment nor a blocker triggers it. It is not a prerequisite for tests, implementation, review or delivery. Without a request, go straight to the assignment checks.
-
-For a request, apply the independence rules below. Reuse verified advice on retries. Give the advisor the explicit request, item, last approved scope and checks, proposed changes clearly distinguished from requirements, ownership, current evidence, prior verdicts and the open question. If independence, dispatch or completion cannot be verified, report why the advice is unavailable. Never substitute self-review or treat missing advice as an implementation blocker.
-
-Advice grants no approval. The owning session handles standalone requests directly with the advisor, not as implementation assignments. For explicitly requested advice on an already blocked item, return the advice or limitation with the actual `blocked` or `needs_approved_plan` handoff and stop. Do not edit, log, append `STARTED`, publish or replay reviews, even on dispatch failure. Separately requested implementation follows the ordinary assignment checks.
-
 ## Establish the assignment before editing
 
 Read `docs/exec-plans/active/plan.md` and the linked `plan-<slug>.md` if it owns the assignment. Check approval of the current revision, execution policy, `Depends on`, `Owns`, `Work`, `Done when`, `Verification gate` and `Progress log`. If the plan is missing, unapproved or has open questions, make no edits. Report `needs_approved_plan` with the reason and the need for an approved `plan-feature` plan.
@@ -63,13 +55,11 @@ Run every applicable `Done when` and `docs/verification.md` command and the plan
 
 After initial verification of a substantive implementation (including tests, harness or configuration), invoke `simplify-code` **once** before the first review round. Skip this required pass only for no implementation change, wording-only edits or bookkeeping alone. Supply confirmed behavior, exclusions, ownership, safeguards and verification evidence, plus the exact base and verified head, complete changed-file list and readable diff (including deletions).
 
-**Independence rules for both required code simplification and explicitly requested advice:**
-
-- Before dispatch, identify yourself and every material author from runtime evidence. Explicitly select a live model from a **different family** than all those authors. A variant or unresolved Auto does not count. Use fresh context and a neutral brief, never transcripts or secrets. Neither reviewer has a shell.
+- Before dispatch, identify yourself and every material author from runtime evidence. Explicitly select a live model from a **different family** than all those authors. A variant or unresolved Auto does not count. Use fresh context and a neutral brief, never transcripts or secrets. The reviewer has no shell.
 - Verify completion and the actual reviewer model and family, not just the requested ID. If only the owning session sees runtime records, have it match the author and reviewer model events to this dispatch and confirm independence. No default routing, self-review or substitute.
 - Resume pending work or reuse the verified result for the same request. Never repeat a completed pass for revisions, review fixes, new heads or Stop retries. Include verified model IDs and outcomes in the existing handoff; no separate artifact.
 
-If identification, selection, dispatch, review or verification fails for **required `simplify-code`**, preserve work and follow the blocker procedure with `BLOCKER: simplification review blocked — <reason>`. Stop before review, `DONE` or Ready. Optional advice cannot replace this pass.
+If identification, selection, dispatch, review or verification fails, preserve work and follow the blocker procedure with `BLOCKER: simplification review blocked — <reason>`. Stop before review, `DONE` or Ready.
 
 Check suggestions against the code. Apply only proven net reductions within scope; keep useful test evidence and all required cases. No cuts is valid. If delivery requires changes to ownership, sequencing or verification, stop for `plan-feature`; refer contract or scope changes to the owner for renewed approval. If you edit, commit and repeat **Verify the whole item** on the new head before review.
 
