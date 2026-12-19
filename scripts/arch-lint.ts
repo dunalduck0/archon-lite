@@ -2098,7 +2098,7 @@ function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchV
   // Fold only launch strings and literal option bags. Bound both depth and
   // total expansion (a short sequence of aliases can double its value repeatedly).
   type LaunchValue = string | Map<string, LaunchValue> | undefined;
-  function constant(expr: ts.Expression): LaunchValue {
+  function constant(expr: ts.Expression, dynamicTargets?: string[]): LaunchValue {
     const active = new Set<ts.Expression>();
     let remaining = 512;
     function visit(node: ts.Expression): LaunchValue {
@@ -2116,7 +2116,10 @@ function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchV
           let text = value.head.text;
           for (const span of value.templateSpans) {
             const part = visit(span.expression);
-            if (typeof part !== 'string') break;
+            if (typeof part !== 'string') {
+              dynamicTargets?.push(value.getText(source));
+              break;
+            }
             text += part + span.literal.text;
           }
           return text;
@@ -2131,6 +2134,7 @@ function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchV
           if (ts.isSpreadAssignment(prop)) {
             const spread = visit(prop.expression);
             if (spread instanceof Map) spread.forEach((item, key) => fields.set(key, item));
+            else dynamicTargets?.push(resolve(prop.expression).getText(source));
           } else if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
             const key = ts.isComputedPropertyName(prop.name) ? visit(prop.name.expression) : getPropertyNameText(prop.name);
             if (typeof key !== 'string') continue;
@@ -2150,15 +2154,18 @@ function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchV
     return typeof value === 'string' ? value : '';
   }
   const gitPaths = [
+    'HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM',
     'GIT_WORK_TREE', 'GIT_DIR', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
     'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE',
   ];
   function launchTarget(arg: ts.Expression): string {
-    const value = constant(arg);
-    if (!(value instanceof Map)) return `${value ?? ''} ${resolve(arg).getText(source)}`;
+    // Folding adds evidence; it must not erase raw options or opaque targets.
+    const evidence = [resolve(arg).getText(source)];
+    const value = constant(arg, evidence);
+    if (!(value instanceof Map)) return [...evidence, value].join(' ');
     const env = value.get('env');
-    const paths = env instanceof Map ? gitPaths.map(key => env.get(key)) : [];
-    return [value.get('cwd'), ...paths].join(' ');
+    const paths = env instanceof Map ? gitPaths.map(key => env.get(key)) : [env];
+    return [...evidence, value.get('cwd'), ...paths].join(' ');
   }
   for (const call of calls) {
     const [program, args] = call.arguments;
@@ -2184,7 +2191,7 @@ function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchV
         remediation: 'Request the operation from sandbox-broker; launch Git only in src/sandbox/.',
       });
     } else if (/\/workspace\b|workspaceVolume|workspacePath|containerWorkspace/i.test(
-      [...call.arguments.map(launchTarget), ...words].join(' '),
+      [call.getText(source), ...call.arguments.map(launchTarget), ...words].join(' '),
     )) {
       violations.push({
         ruleId: 'A-06', file, line, message: 'Host Git targets a container-writable workspace.',
