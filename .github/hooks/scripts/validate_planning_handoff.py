@@ -529,20 +529,14 @@ def _check_design(
         }
 
     try:
-        has_policy = LIFECYCLE in written or (root / LIFECYCLE).exists()
         for rel in files:
-            if rel == LIFECYCLE and not has_policy:
-                continue
             path = root / rel
             if not path.is_file() or not (text := path.read_text(encoding="utf-8-sig")).strip():
                 return {"decision": "block", "reason": f"Missing or empty {rel}."}
-            if rel == ARTIFACT_KEY_MAP["agents"] and _links_lifecycle(text) != has_policy:
+            if rel == ARTIFACT_KEY_MAP["agents"] and not _links_lifecycle(text):
                 return {
                     "decision": "block",
-                    "reason": (
-                        f"Link AGENTS.md to [Review and PR lifecycle]({LIFECYCLE})."
-                        if has_policy else f"Remove the broken link to {LIFECYCLE} from AGENTS.md."
-                    ),
+                    "reason": f"Link AGENTS.md to [Review and PR lifecycle]({LIFECYCLE}).",
                 }
     except (OSError, UnicodeError) as exc:
         return {"decision": "block", "reason": f"Cannot read design handoff: {exc}"}
@@ -551,7 +545,7 @@ def _check_design(
     return {
         "decision": "block",
         "reason": (
-            f"Check the design, map and any lifecycle, then end with {DESIGN_MARKER} "
+            f"Check the design, map and lifecycle, then end with {DESIGN_MARKER} "
             "on its own line. Do not edit again just to retry."
         ),
     }

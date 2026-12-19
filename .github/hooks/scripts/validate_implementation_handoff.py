@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,9 @@ from typing import Any
 TARGET_AGENTS = frozenset({"code-feature"})
 VALID_STATUSES = frozenset({"completed", "blocked", "needs_approved_plan"})
 MAX_CONSECUTIVE_BLOCKS = 2
+GH_TIMEOUT_SECONDS = 8
+LIFECYCLE = "docs/review-pr-lifecycle.md"
+_LOCAL_TRIAL_RE = re.compile(r"\blocal-only\s+trial\b", re.I)
 _HANDOFF_JSON_RE = re.compile(
     r"(?:^|\r?\n)```implementation-handoff-json[ \t]*\r?\n(.*?)\r?\n```[ \t]*(?=\r?\n|\Z)",
     re.DOTALL,
@@ -164,7 +168,38 @@ def _has_done_entry(progress_log: str, item_id: str) -> bool:
     return bool(matches) and matches[-1].group(1) == "DONE"
 
 
-def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: str) -> list[str]:
+def _run_gh(args: list[str], cwd: Path) -> str:
+    return subprocess.run(
+        ["gh", *args], cwd=cwd, capture_output=True, text=True,
+        timeout=GH_TIMEOUT_SECONDS, check=True,
+    ).stdout
+
+
+def _check_posted_review(root: Path) -> str | None:
+    """Fail closed unless the branch's open PR has at least one posted COMMENT review."""
+    post = f"Post the review rounds to the draft PR as {LIFECYCLE} specifies."
+    try:
+        pr = json.loads(_run_gh(["pr", "view", "--json", "number,state,reviews"], root))
+    except FileNotFoundError:
+        return f"Cannot verify posted PR reviews: gh is not installed. {post}"
+    except subprocess.TimeoutExpired:
+        return f"Cannot verify posted PR reviews: gh timed out. {post}"
+    except subprocess.CalledProcessError as exc:
+        detail = " ".join(str(exc.stderr or "").split())[:200] or f"exit {exc.returncode}"
+        return f"Cannot find an open PR for this branch with gh ({detail}). {post}"
+    except (OSError, ValueError) as exc:
+        return f"Cannot verify posted PR reviews: {exc}. {post}"
+    if not isinstance(pr, dict) or pr.get("state") != "OPEN":
+        return f"No open PR for this branch. {post}"
+    reviews = pr.get("reviews")
+    if not any(isinstance(r, dict) and r.get("state") == "COMMENTED" for r in reviews or []):
+        return f"PR #{pr.get('number')} has no posted COMMENT review. {post}"
+    return None
+
+
+def validate_handoff_message(
+    final_msg: str, raw_cwd: str, root: Path, agent: str, request: str = ""
+) -> list[str]:
     if not final_msg.strip():
         return [
             "Silent/empty final assistant response detected; "
@@ -331,6 +366,10 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: st
             f"`implementation-handoff-json.blockers` must be non-empty when status is '{status}'."
         )
 
+    if status == "completed" and not _LOCAL_TRIAL_RE.search(request):
+        if review_issue := _check_posted_review(root):
+            issues.append(review_issue)
+
     return issues
 
 
@@ -379,7 +418,11 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
 
     raw_cwd = str(payload.get("cwd") or os.getcwd())
     root = Path(_clean(raw_cwd)).resolve()
-    if not (issues := validate_handoff_message(final_msg, raw_cwd, root, target)):
+    request = str(payload.get("prompt") or "")
+    if turn and turn[0].get("type") == "user.message":
+        if isinstance(data := turn[0].get("data"), dict):
+            request = str(data.get("content") or request)
+    if not (issues := validate_handoff_message(final_msg, raw_cwd, root, target, request)):
         return {}
     reason = (
         f"Implementation end-hook verification failed for {target}. Fix before completing:\n"

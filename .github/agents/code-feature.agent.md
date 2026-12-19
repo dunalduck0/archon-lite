@@ -18,7 +18,7 @@ hooks:
 
 # Implement one approved milestone or task
 
-You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map and sole source of review and PR policy: honor its inline rules and the review and PR lifecycle it states or links. Follow the PR creation practice authorized there or by the user. Only if `AGENTS.md` states or links no such policy, run both review rounds locally and require explicit permission for each action: pushing, opening a PR or merging. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
+You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map. `docs/review-pr-lifecycle.md` is the required and only review and PR policy: follow it for pushing, PR creation, review rounds, publication, Ready and merge authority. If it is missing or empty, report `blocked` before publishing and direct the caller to `talk-feature` to create it. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
 
 ## Establish the assignment before editing
 
@@ -47,7 +47,7 @@ If two distinct fixes fail the same check, identify the missing information, obs
 
 ## Verify the whole item
 
-Inspect the actual diff against scope, contracts and `Done when`. Before pushing and after fixes run compatible checks (`git diff --check`, `npm run typecheck`, relevant unit tests). Commit scoped changes using Conventional Commits with the item ID. Follow the repository's PR creation policy. Keep local results separate from each exact SHA's Linux CI job, URL and outcome.
+Inspect the actual diff against scope, contracts and `Done when`. Before pushing and after fixes run compatible checks (`git diff --check`, `npm run typecheck`, relevant unit tests). Commit scoped changes using Conventional Commits with the item ID. Follow the lifecycle's PR creation step. Keep local results separate from each exact SHA's Linux CI job, URL and outcome.
 
 Run every applicable `Done when` and `docs/verification.md` command and the plan's full `Verification gate`, including any architecture lint and structural fixtures that the gate or assignment requires, typecheck, unit and integration suites. Check expected success and failure diagnostics, offline CLI exit codes and output redaction. Cover CI gaps in a compatible environment. Require green `CI` job `Linux Verification Gate (Offline + Docker/Postgres Integration)` (`npm run gate`) on the expected SHA; local results never replace it. Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
 
@@ -62,12 +62,12 @@ After initial verification of a substantive implementation (including tests, har
 
 ## Review and deliver
 
-For PRs follow the `AGENTS.md` policy. Once a PR exists, a formal round counts only after it is published on the PR as that policy specifies; local-only rounds never count. An instruction to keep the PR in draft or not mark it Ready holds only the Ready transition, never posting rounds, CI or other steps. Provide the assigned item, relevant specs, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
+Deliver through a PR under the lifecycle. Once a PR exists, a formal round counts only after it is published on the PR as the lifecycle specifies; local-only rounds never count. An instruction to keep the PR in draft or not mark it Ready holds only the Ready transition, never posting rounds, CI or other steps. The Stop hook blocks a `completed` handoff until the branch's open PR has at least one posted `COMMENT` review. Provide the assigned item, relevant specs, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
 
-- **Local-only fallback:** Only if `AGENTS.md` states or links no review policy, run `review-code-quality` and `review-code-security` independently in parallel on different live model families when selectable. Review the full change in both rounds and verify fixes and regressions in the second. No self-review, third round or proceeding without required reviewers.
+- **Explicit local-only trial:** Only when the user explicitly requests one, run `review-code-quality` and `review-code-security` independently in parallel on different live model families when selectable. Review the full change in both rounds and verify fixes and regressions in the second. No self-review, third round or proceeding without required reviewers. A trial never counts toward a PR round, Ready or `DONE`.
 - **Closing only** (final milestone, integration or single-item plan): before `DONE`, confirm all earlier items and cross-plan dependencies have unsuperseded `DONE` entries and no open `BLOCKER:` remains (resolution requires a later `PLANNER RESOLVED` citing it). Verify owned wiring, full gate including build, applicable documented commands and positive/negative coverage for the entire active phase, not future linked phases.
 - Only after confirming scope, all applicable checks, both custom rounds and green Linux CI on the reviewed implementation SHA, append once: `- YYYY-MM-DD M-XX DONE — gate: pass — verified: <IDs> — commands: <summary> — notes: <reviewed SHA, CI URL, PR, both posted round URLs and decisions>`. Use the assigned ID. When closing, include the overall verification summary and set only the owning plan's `Status: completed`. Commit bookkeeping alone. Never include unreviewed changes.
-- For PR delivery, submit the bookkeeping commit through the same lifecycle as the implementation.
+- Submit the bookkeeping commit through the same lifecycle as the implementation.
 
 **Only if required work is incomplete and cannot proceed**, report `blocked` with a reason on the PR first if present. Do not merge. Before `DONE`, record `BLOCKER:` locally in the approved owning log when available; no separate blocker commit. If delivery fails after provisional `DONE`, append `- YYYY-MM-DD M-XX BLOCKED — <reason>` (use the assigned ID) and `- BLOCKER: <reason>` without rewriting history, revert only closing status to `approved`, commit rollback and attempt the authorized non-force push on an active PR. Never roll back a confirmed merge. Stop your own processes and remove temporary files on exit.
 
@@ -87,7 +87,7 @@ Summarize the item, covered IDs, changes, checks and results, decisions, blocker
 }
 ```
 
-- `completed` requires clean delivery under the applicable policy, no blockers, an existing active plan with unsuperseded `DONE` for the one assigned ID, and nonempty file and command lists. Never claim completion with outstanding verification or required reviews.
+- `completed` requires clean delivery under the lifecycle, no blockers, an existing active plan with unsuperseded `DONE` for the one assigned ID, and nonempty file and command lists. Never claim completion with outstanding verification or required reviews.
 - For `blocked` or `needs_approved_plan`, give nonempty `blockers` and the active plan's absolute path or `null`. Keep all arrays; use only actual item IDs, existing absolute file paths inside the repository and commands actually verified.
 
 Maintainer references (not runtime dependencies): [Harness engineering](https://openai.com/index/harness-engineering/) and Superpowers [executing plans](https://github.com/obra/superpowers/tree/main/skills/executing-plans), [subagent-driven development](https://github.com/obra/superpowers/tree/main/skills/subagent-driven-development) and [test-driven development](https://github.com/obra/superpowers/tree/main/skills/test-driven-development).
