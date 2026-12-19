@@ -152,7 +152,15 @@ class PlanningHandoffTest(unittest.TestCase):
         )
         data["artifacts"]["feature_plans"] = [str(feature)]
         self.assertEqual(self.check(handoff("T-01"))["decision"], "block")
+        data["artifacts"]["feature_plans"] = None
+        self.assertEqual(self.check(handoff("T-01"))["decision"], "block")
+        data["artifacts"]["feature_plans"] = [str(feature)]
         feature.write_text(PLAN_TEXT.replace("M-01", "M-02"), encoding="utf-8")
+        self.assertEqual(self.check(handoff("T-01")), {})
+        Path(artifacts["plan"]).write_text(
+            PLAN_TEXT.replace("M-01", "T-01") + "\n[Feature][feature]\n\n"
+            "[feature]: plan-feature.md", encoding="utf-8",
+        )
         self.assertEqual(self.check(handoff("T-01")), {})
         data["artifacts"]["feature_plans"] = []
         self.assertEqual(self.check(handoff("T-01"))["decision"], "block")

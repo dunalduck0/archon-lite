@@ -455,10 +455,26 @@ def _plan_acceptance_issues(
 def _linked_feature_plans(root: Path, text: str) -> set[str]:
     active = root / "docs/exec-plans/active"
     links = set()
-    for match in re.finditer(
-        r"\]\((?:\./)?(plan-[^)#\s]+\.md)(?:#[^)]+)?\)", text, re.I
-    ):
-        candidate = (active / match.group(1)).resolve()
+    definitions = {
+        " ".join(match.group(1).casefold().split()): match.group(2).strip().lstrip("<").split(
+            ">", 1
+        )[0].split(maxsplit=1)[0]
+        for match in re.finditer(r"^ {0,3}\[([^]\n]+)\]:[ \t]*(.+)$", text, re.M)
+    }
+    targets = [
+        match.group(1)
+        for match in re.finditer(
+            r"\]\((?:\./)?(plan-[^)#\s]+\.md)(?:#[^)]+)?\)", text, re.I
+        )
+    ]
+    for match in re.finditer(r"\[([^\[\]\n]+)\](?:\[([^\[\]\n]*)\])", text):
+        key = " ".join((match.group(2) or match.group(1)).casefold().split())
+        if target := definitions.get(key):
+            targets.append(target.removeprefix("./").split("#", 1)[0])
+    for target in targets:
+        if not re.fullmatch(r"plan-[^/\\]+\.md", target, re.I):
+            continue
+        candidate = (active / target).resolve()
         if candidate.is_relative_to(active.resolve()):
             links.add(_norm(candidate))
     return links
@@ -555,67 +571,65 @@ def validate_handoff_message(
                     f"`planning-handoff-json.artifacts.{key}` resolved to '{val}', "
                     f"expected '{exp}'."
                 )
-        if "feature_plans" not in artifacts:
-            issues.append("`planning-handoff-json.artifacts.feature_plans` is required.")
-        elif (fps := artifacts.get("feature_plans")) is not None:
-            if not isinstance(fps, list):
-                issues.append(
-                    "`planning-handoff-json.artifacts.feature_plans` must be a list of "
-                    "full absolute paths."
-                )
-            else:
-                active = Path(_norm((root / "docs/exec-plans/active").resolve()))
-                listed = set()
-                for i, fp in enumerate(fps):
-                    if not isinstance(fp, str) or not fp.strip() or not _is_abs(fp):
-                        issues.append(
-                            f"`planning-handoff-json.artifacts.feature_plans[{i}]` "
-                            "must be a full absolute path."
-                        )
-                    elif (
-                        fp_norm := Path(
-                            _norm(fp_path := Path(_clean(fp).replace("\\", "/")).resolve())
-                        )
-                    ) == active or not fp_norm.is_relative_to(active):
-                        issues.append(
-                            f"`planning-handoff-json.artifacts.feature_plans[{i}]` "
-                            f"must reside under '{active}'."
-                        )
-                    elif not fp_path.is_file():
-                        issues.append(
-                            f"`planning-handoff-json.artifacts.feature_plans[{i}]` "
-                            f"('{fp}') does not exist."
-                        )
-                    else:
-                        listed.add(_norm(fp_path))
-                        try:
-                            fmt, _, invs = _design_refs(design := (root /
-                                ARTIFACT_KEY_MAP["design"]).read_text(
-                                    encoding="utf-8-sig", errors="replace"
-                                ))
-                            issues.extend(_plan_acceptance_issues(
-                                str(fp_path.relative_to(root)), fp_path.read_text(
-                                    encoding="utf-8", errors="replace"
-                                ), _design_scenario_ids(design), invs
-                            ))
-                        except OSError as exc:
-                            issues.append(
-                                f"`planning-handoff-json.artifacts.feature_plans[{i}]` "
-                                f"cannot be read: {exc}."
-                            )
-                try:
-                    linked = _linked_feature_plans(
-                        root, (root / ARTIFACT_KEY_MAP["plan"]).read_text(
-                            encoding="utf-8", errors="replace"
-                        )
-                    )
-                except OSError:
-                    linked = set()
-                if linked != listed:
+        fps = artifacts.get("feature_plans")
+        if not isinstance(fps, list):
+            issues.append(
+                "`planning-handoff-json.artifacts.feature_plans` is required and must be "
+                "a list of full absolute paths."
+            )
+        else:
+            active = Path(_norm((root / "docs/exec-plans/active").resolve()))
+            listed = set()
+            for i, fp in enumerate(fps):
+                if not isinstance(fp, str) or not fp.strip() or not _is_abs(fp):
                     issues.append(
-                        "`planning-handoff-json.artifacts.feature_plans` must exactly match "
-                        "the linked plan-<slug>.md files in the entry point."
+                        f"`planning-handoff-json.artifacts.feature_plans[{i}]` "
+                        "must be a full absolute path."
                     )
+                elif (
+                    fp_norm := Path(
+                        _norm(fp_path := Path(_clean(fp).replace("\\", "/")).resolve())
+                    )
+                ) == active or not fp_norm.is_relative_to(active):
+                    issues.append(
+                        f"`planning-handoff-json.artifacts.feature_plans[{i}]` "
+                        f"must reside under '{active}'."
+                    )
+                elif not fp_path.is_file():
+                    issues.append(
+                        f"`planning-handoff-json.artifacts.feature_plans[{i}]` "
+                        f"('{fp}') does not exist."
+                    )
+                else:
+                    listed.add(_norm(fp_path))
+                    try:
+                        _, _, invs = _design_refs(design := (root /
+                            ARTIFACT_KEY_MAP["design"]).read_text(
+                                encoding="utf-8-sig", errors="replace"
+                            ))
+                        issues.extend(_plan_acceptance_issues(
+                            str(fp_path.relative_to(root)), fp_path.read_text(
+                                encoding="utf-8", errors="replace"
+                            ), _design_scenario_ids(design), invs
+                        ))
+                    except OSError as exc:
+                        issues.append(
+                            f"`planning-handoff-json.artifacts.feature_plans[{i}]` "
+                            f"cannot be read: {exc}."
+                        )
+            try:
+                linked = _linked_feature_plans(
+                    root, (root / ARTIFACT_KEY_MAP["plan"]).read_text(
+                        encoding="utf-8", errors="replace"
+                    )
+                )
+            except OSError:
+                linked = set()
+            if linked != listed:
+                issues.append(
+                    "`planning-handoff-json.artifacts.feature_plans` must exactly match "
+                    "the linked plan-<slug>.md files in the entry point."
+                )
 
     try:
         design = (root / ARTIFACT_KEY_MAP["design"]).read_text(encoding="utf-8-sig", errors="replace")
