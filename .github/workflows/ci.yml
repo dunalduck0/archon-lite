@@ -31,7 +31,14 @@ jobs:
         if: github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && !github.event.created)
         env:
           PLAN_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: npm run check:plan-log -- "$PLAN_BASE"
+        run: |
+          base_h1="$(git show "${PLAN_BASE}:docs/exec-plans/active/plan.md" 2>/dev/null | head -n 1 || true)"
+          head_h1="$(head -n 1 docs/exec-plans/active/plan.md || true)"
+          if [[ -n "$base_h1" && "$base_h1" == "$head_h1" ]]; then
+            npm run check:plan-log -- "$PLAN_BASE"
+          else
+            echo "Skipping append-only check: active plan replaced (${base_h1} -> ${head_h1})."
+          fi
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3

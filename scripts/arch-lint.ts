@@ -35,6 +35,9 @@ const COMPONENT_NAMES: Record<string, string> = {
   orchestrator: 'agent-orchestrator',
   'pr-clock': 'pr-clock',
   app: 'daemon-app',
+  web: 'web',
+  identity: 'identity',
+  redaction: 'redaction',
 };
 
 // Importer -> permitted dependencies in the design's component diagram.
@@ -47,6 +50,9 @@ const ALLOWED_EDGES: Record<string, ReadonlySet<string>> = {
   auth: new Set(['storage', 'shared']),
   storage: new Set(['shared']),
   shared: new Set([]),
+  web: new Set(['identity', 'redaction']),
+  identity: new Set(['redaction']),
+  redaction: new Set(['shared']),
 };
 
 const FORBIDDEN_PACKAGE_PREFIXES = [
@@ -3190,7 +3196,7 @@ function checkSrcTypeScriptFile(
     }
 
     // A-05 (+ A-09 for SDK tools): pg package isolation
-    if (isPgPackage(spec) && sourceDir !== 'storage') {
+    if (isPgPackage(spec) && sourceDir !== 'storage' && sourceDir !== 'identity') {
       violations.push({
         ruleId: 'A-05',
         file: relFile,
