@@ -1,6 +1,6 @@
 ---
 name: code-feature
-description: Implement one approved milestone or task with independent simplification before building and after verification, failing-first checks, review, delivery and progress logging.
+description: Implement one approved milestone or task with failing-first checks, verification, independent code simplification, review, delivery and progress logging.
 tools:
   - read
   - edit
@@ -20,9 +20,15 @@ hooks:
 
 You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map. Honor its inline rules and any review and PR lifecycle it links. Follow the PR creation practice authorized there or by the user. Without a policy, run both review rounds locally and require explicit permission for each action: pushing, opening a PR or merging. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
 
-## Establish the assignment before editing
+## Optional advice only on explicit user request
 
-**Explicit read-only advice on a blocked item, even if already started:** Before returning for a prerequisite or approval gap, use the single `simplify-feature` pass below if the item and evidence are available. Apply the same independence and retry rules; reuse verified advice. Supply the last approved scope and checks separately from proposed changes, current proof, prior verdicts and the unresolved decision. Return the advice or blocker in the `blocked` or `needs_approved_plan` handoff and stop. Do not edit, log, append `STARTED`, implement, publish or replay reviews, even on dispatch failure. Advice grants no approval.
+Invoke `simplify-feature` only when the user explicitly requests its independent advice on a specific item. Neither an assignment nor a blocker triggers it. It is not a prerequisite for tests, implementation, review or delivery. Without a request, go straight to the assignment checks.
+
+For a request, apply the independence rules below. Reuse verified advice on retries. Give the advisor the explicit request, item, last approved scope and checks, proposed changes clearly distinguished from requirements, ownership, current evidence, prior verdicts and the open question. If independence, dispatch or completion cannot be verified, report why the advice is unavailable. Never substitute self-review or treat missing advice as an implementation blocker.
+
+Advice grants no approval. The owning session handles standalone requests directly with the advisor, not as implementation assignments. For explicitly requested advice on an already blocked item, return the advice or limitation with the actual `blocked` or `needs_approved_plan` handoff and stop. Do not edit, log, append `STARTED`, publish or replay reviews, even on dispatch failure. Separately requested implementation follows the ordinary assignment checks.
+
+## Establish the assignment before editing
 
 Read `docs/exec-plans/active/plan.md` and the linked `plan-<slug>.md` if it owns the assignment. Check approval of the current revision, execution policy, `Depends on`, `Owns`, `Work`, `Done when`, `Verification gate` and `Progress log`. If the plan is missing, unapproved or has open questions, make no edits. Report `needs_approved_plan` with the reason and the need for an approved `plan-feature` plan.
 
@@ -36,18 +42,6 @@ Read `docs/exec-plans/active/plan.md` and the linked `plan-<slug>.md` if it owns
 Reuse the assigned fresh feature branch and worktree. Only if starting on the clean target with permission, create a fresh branch from it. Never reuse a squash-merged branch, push directly to the target, force-push or open a same-branch PR. Recheck the branch before publication; push, PR and merge authority are separate.
 
 Record the pre-change SHA before editing. Once the harness exists, confirm architecture lint, structural fixtures and the offline gate on that exact revision using Linux CI. Fill gaps on the unchanged revision via authorized feature-branch push or isolated Linux checkout and run applicable offline CLI/health checks separately. Investigate baseline failures; never assume a pass or fix unrelated defects. Append `- YYYY-MM-DD M-XX STARTED — <branch>` (or `T-XX`) locally. No separate claim commit or push.
-
-## Simplify the approach before writing tests or code
-
-Invoke `simplify-feature` **once per assigned milestone or task**, before Red. Give it the approved item and revision, owned paths, relevant contracts, exclusions, checks, baseline evidence and any suggested mechanism, clearly marked as such. Include available evidence the reviewer cannot read directly. Do not request a whole-plan or design pass.
-
-**For both simplifiers**, apply these rules at each pass:
-
-- Before dispatch, identify yourself and every material author of the work under review from runtime evidence. Explicitly select a live model from a **different family** than all those authors. A variant or unresolved Auto does not count. Use fresh context and a neutral brief, never transcripts or secrets. Neither reviewer has a shell.
-- Verify completion and the actual reviewer model and family, not just the requested ID. If only the owning session sees runtime records, have it match the author and reviewer model events to this dispatch and confirm independence. If identification, selection, dispatch, review or verification fails, preserve work and report `BLOCKER: simplification review blocked — <reason>` in the handoff. For implementation, also follow the blocker procedure. Stop before Red or Round 1 respectively. No default routing, self-review or substitute.
-- Before dispatching, check existing session evidence. Resume pending work, verify an outstanding result or reuse a verified result for this assignment. Never repeat a completed pass for revisions, review fixes, new heads or Stop retries. Include verified model IDs and outcomes in the existing handoff; no separate artifact.
-
-Check findings against the repository. Choose only proven, in-scope reductions; no change is valid. Leave optional out-of-scope suggestions unapplied. If delivery requires a change to ownership, sequencing or verification, stop for `plan-feature`; route contract or scope changes to the owner for a design decision and renewed approval. Block on missing prerequisites or required decisions. Never weaken safeguards, acceptance checks or approvals.
 
 ## Build one behavior at a time
 
@@ -67,9 +61,17 @@ Run every applicable `Done when` and `docs/verification.md` command and the plan
 
 ## Simplify the verified change before independent review
 
-After initial verification of a substantive implementation (including tests, harness or configuration), invoke `simplify-code` **once** before Round 1 under the same independence and retry rules above. Skip this pass only for no implementation change, wording-only edits or bookkeeping alone. Supply confirmed behavior, exclusions, ownership, safeguards and verification evidence, plus the exact base and verified head, complete changed-file list and readable diff (including deletions).
+After initial verification of a substantive implementation (including tests, harness or configuration), invoke `simplify-code` **once** before Round 1. Skip this required pass only for no implementation change, wording-only edits or bookkeeping alone. Supply confirmed behavior, exclusions, ownership, safeguards and verification evidence, plus the exact base and verified head, complete changed-file list and readable diff (including deletions).
 
-Check suggestions against the code. Apply only proven net reductions within scope; keep useful test evidence and all required cases. No cuts is valid. If you edit, commit and repeat **Verify the whole item** on the new head before Round 1.
+**Independence rules for both required code simplification and explicitly requested advice:**
+
+- Before dispatch, identify yourself and every material author from runtime evidence. Explicitly select a live model from a **different family** than all those authors. A variant or unresolved Auto does not count. Use fresh context and a neutral brief, never transcripts or secrets. Neither reviewer has a shell.
+- Verify completion and the actual reviewer model and family, not just the requested ID. If only the owning session sees runtime records, have it match the author and reviewer model events to this dispatch and confirm independence. No default routing, self-review or substitute.
+- Resume pending work or reuse the verified result for the same request. Never repeat a completed pass for revisions, review fixes, new heads or Stop retries. Include verified model IDs and outcomes in the existing handoff; no separate artifact.
+
+If identification, selection, dispatch, review or verification fails for **required `simplify-code`**, preserve work and follow the blocker procedure with `BLOCKER: simplification review blocked — <reason>`. Stop before Round 1, `DONE` or Ready. Optional advice cannot replace this pass.
+
+Check suggestions against the code. Apply only proven net reductions within scope; keep useful test evidence and all required cases. No cuts is valid. If delivery requires changes to ownership, sequencing or verification, stop for `plan-feature`; refer contract or scope changes to the owner for renewed approval. If you edit, commit and repeat **Verify the whole item** on the new head before Round 1.
 
 ## Review and deliver
 
