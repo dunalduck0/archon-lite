@@ -83,7 +83,6 @@ class PostedReviewTest(unittest.TestCase):
         self.assertEqual(self.check("Run M-01 as an explicit local-only trial."), {})
 
     def test_consecutive_block_limit_still_applies(self):
-        self.respond({"number": 7, "state": "OPEN", "reviews": []})
         log = self.root / "events.jsonl"
         stop = {"type": "hook.end", "data": {"hookType": "Stop", "output": {"decision": "block"}}}
         events = [{"type": "user.message", "data": {"content": "Implement M-01."}},

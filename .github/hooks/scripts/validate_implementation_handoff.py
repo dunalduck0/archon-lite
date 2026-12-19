@@ -168,18 +168,14 @@ def _has_done_entry(progress_log: str, item_id: str) -> bool:
     return bool(matches) and matches[-1].group(1) == "DONE"
 
 
-def _run_gh(args: list[str], cwd: Path) -> str:
-    return subprocess.run(
-        ["gh", *args], cwd=cwd, capture_output=True, text=True,
-        timeout=GH_TIMEOUT_SECONDS, check=True,
-    ).stdout
-
-
 def _check_posted_review(root: Path) -> str | None:
     """Fail closed unless the branch's open PR has at least one posted COMMENT review."""
     post = f"Post the review rounds to the draft PR as {LIFECYCLE} specifies."
     try:
-        pr = json.loads(_run_gh(["pr", "view", "--json", "number,state,reviews"], root))
+        pr = json.loads(subprocess.run(
+            ["gh", "pr", "view", "--json", "number,state,reviews"], cwd=root,
+            capture_output=True, text=True, timeout=GH_TIMEOUT_SECONDS, check=True,
+        ).stdout)
     except FileNotFoundError:
         return f"Cannot verify posted PR reviews: gh is not installed. {post}"
     except subprocess.TimeoutExpired:
