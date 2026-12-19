@@ -64,7 +64,7 @@ For a confirmed design change, check the authority the owning session passed. An
 
 ## Check and hand off a written design
 
-Read back the design, map and any lifecycle. Verify map links and policy preservation. Check that each evidence document is cited at the relevant decision, its link resolves and the claim stays within the observed results. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal.
+Read back the design, map and any lifecycle. Verify map links and policy preservation. Check that each evidence document is cited at the relevant decision, its link resolves and the claim stays within the observed results. Check the diagram against the table and the target against the latest decisions. Label any behavior you added without human confirmation as a proposal.
 
 Only for a new design or a material change to scope, behavior or architecture, ask `simplify-design` once after this self-check for net reductions in work, not an audit for gaps. Skip simplification for discussion, clarification, unchanged designs and wording-only edits. Delegate only simplification and independent reviews required by the applicable policy, never authoring.
 
