@@ -82,7 +82,7 @@ describe('M-01 check redaction: fail-closed output redaction', () => {
       { redactor: throwingRedactor },
     );
     expect(JSON.stringify(recordAttempt)).not.toContain(secret);
-    expect(recordAttempt.token).toBe(WITHHELD_CONTENT_MARKER);
+    expect(Object.values(recordAttempt).every((v) => v === WITHHELD_CONTENT_MARKER)).toBe(true);
 
     const entries: string[] = [];
     const logger = createSafeLogger({
