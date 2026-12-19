@@ -18,7 +18,7 @@ hooks:
 
 # Implement one approved milestone or task
 
-You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map. Honor its inline rules and any review and PR lifecycle it links. Follow the PR creation practice authorized there or by the user. Without a policy, run both review rounds locally and require explicit permission for each action: pushing, opening a PR or merging. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
+You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map and sole source of review and PR policy: honor its inline rules and the review and PR lifecycle it states or links. Follow the PR creation practice authorized there or by the user. Only if `AGENTS.md` states or links no such policy, run both review rounds locally and require explicit permission for each action: pushing, opening a PR or merging. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
 
 ## Establish the assignment before editing
 
@@ -62,11 +62,11 @@ After initial verification of a substantive implementation (including tests, har
 
 ## Review and deliver
 
-For PRs follow `docs/review-pr-lifecycle.md` when present or the repository's inline policy. Provide the assigned item, relevant specs, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
+For PRs follow the `AGENTS.md` policy. Once a PR exists, a formal round counts only after it is published on the PR as that policy specifies; local-only rounds never count. An instruction to keep the PR in draft or not mark it Ready holds only the Ready transition, never posting rounds, CI or other steps. Provide the assigned item, relevant specs, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
 
-- **Local-only fallback:** Without a repository policy, run `review-code-quality` and `review-code-security` independently in parallel on different live model families when selectable. Review the full change in both rounds and verify fixes and regressions in the second. No self-review, third round or proceeding without required reviewers.
+- **Local-only fallback:** Only if `AGENTS.md` states or links no review policy, run `review-code-quality` and `review-code-security` independently in parallel on different live model families when selectable. Review the full change in both rounds and verify fixes and regressions in the second. No self-review, third round or proceeding without required reviewers.
 - **Closing only** (final milestone, integration or single-item plan): before `DONE`, confirm all earlier items and cross-plan dependencies have unsuperseded `DONE` entries and no open `BLOCKER:` remains (resolution requires a later `PLANNER RESOLVED` citing it). Verify owned wiring, full gate including build, applicable documented commands and positive/negative coverage for the entire active phase, not future linked phases.
-- Only after confirming scope, all applicable checks, both custom rounds and green Linux CI on the reviewed implementation SHA, append once: `- YYYY-MM-DD M-XX DONE — gate: pass — verified: <IDs> — commands: <summary> — notes: <reviewed SHA, CI URL, PR and decisions>`. Use the assigned ID. When closing, include the overall verification summary and set only the owning plan's `Status: completed`. Commit bookkeeping alone. Never include unreviewed changes.
+- Only after confirming scope, all applicable checks, both custom rounds and green Linux CI on the reviewed implementation SHA, append once: `- YYYY-MM-DD M-XX DONE — gate: pass — verified: <IDs> — commands: <summary> — notes: <reviewed SHA, CI URL, PR, both posted round URLs and decisions>`. Use the assigned ID. When closing, include the overall verification summary and set only the owning plan's `Status: completed`. Commit bookkeeping alone. Never include unreviewed changes.
 - For PR delivery, submit the bookkeeping commit through the same lifecycle as the implementation.
 
 **Only if required work is incomplete and cannot proceed**, report `blocked` with a reason on the PR first if present. Do not merge. Before `DONE`, record `BLOCKER:` locally in the approved owning log when available; no separate blocker commit. If delivery fails after provisional `DONE`, append `- YYYY-MM-DD M-XX BLOCKED — <reason>` (use the assigned ID) and `- BLOCKER: <reason>` without rewriting history, revert only closing status to `approved`, commit rollback and attempt the authorized non-force push on an active PR. Never roll back a confirmed merge. Stop your own processes and remove temporary files on exit.
