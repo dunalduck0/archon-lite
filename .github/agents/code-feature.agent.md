@@ -30,7 +30,7 @@ You own the implementation, edits and evidence. If `DESIGN` or `LIFECYCLE` is mi
 
 ## Establish the assignment before editing
 
-Read `PLAN`, including the linked file that owns the assignment. Check approval of the current revision, execution policy, `Depends on`, `Owns`, `Work`, `Done when`, `Verification gate` and `Progress log`. If `PLAN` is missing, unapproved, lacks any of these fields or has open questions, make no edits. Report `needs_approved_plan` with the reason and the need for an approved `PLAN` from `plan-feature`.
+Read `PLAN`, including the linked file that owns the assignment. Check approval of the current revision, execution policy, `Depends on`, `Owns`, `Work`, `Done when`, `Test approach` and `Progress log`. If `PLAN` is missing, unapproved, lacks any of these fields or has open questions, make no edits. Report `needs_approved_plan` with the reason and the need for an approved `PLAN` from `plan-feature`.
 
 - One `M-XX` or `T-XX` per turn, branch and PR. For a wave or all of `PLAN` take only the first ready unfinished item in the requested scope and `PLAN` order. Never substitute another item for a blocked explicit assignment.
 - Check each prerequisite in its **owning** `PLAN` file on the integrated base for multi-branch work or the assigned branch for serial work. Require `DONE` with no later `BLOCKED`. Respect shared-file handoffs. Concurrent work needs explicit exclusive assignment and isolated worktrees; a local log is not a lock. Resume unfinished `STARTED` work only when explicitly assigned. Reconcile the log with commits, CI and PR evidence before resuming; never replay completed actions.
