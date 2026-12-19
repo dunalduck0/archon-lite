@@ -10,9 +10,8 @@ async function main(): Promise<void> {
   }
   const githubToken = process.env.SPIKE_GITHUB_TOKEN?.trim();
   const githubUserId = process.env.SPIKE_GITHUB_USER_ID?.trim();
-  const cliPath = process.env.SPIKE_COPILOT_CLI_PATH?.trim();
-  if (!githubToken || !githubUserId || !cliPath) {
-    console.error('Require SPIKE_GITHUB_TOKEN, numeric SPIKE_GITHUB_USER_ID and absolute SPIKE_COPILOT_CLI_PATH.');
+  if (!githubToken || !githubUserId) {
+    console.error('Require SPIKE_GITHUB_TOKEN and numeric SPIKE_GITHUB_USER_ID.');
     process.exitCode = 1;
     return;
   }
@@ -23,13 +22,12 @@ async function main(): Promise<void> {
   process.once('SIGTERM', interrupt);
   try {
     const result = await runSdkProbe({
-      githubToken, githubUserId, cliPath,
-      model: process.env.SPIKE_MODEL?.trim() || undefined,
+      githubUserId,
+      target: { kind: 'live', githubToken, model: process.env.SPIKE_MODEL?.trim() || undefined },
       signal: stop.signal,
     });
     console.log(JSON.stringify(result));
-    console.error('Coding blocked: direct tools lack trusted turn attribution; idle and pending snapshots cannot prove drain.');
-    process.exitCode = 1;
+    if (!result.ok) process.exitCode = 1;
   } finally {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);
@@ -38,7 +36,7 @@ async function main(): Promise<void> {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   main().catch(() => {
-    console.error('SDK probe failed; coding blocked.');
+    console.error('SDK probe failed during setup or teardown.');
     process.exitCode = 1;
   });
 }

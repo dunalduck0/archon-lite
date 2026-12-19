@@ -8,48 +8,107 @@ import {
 import { buildMinimalChildEnv, parseGithubUserId } from '../shared/index.js';
 import { SDK_PROBE_V1 } from './prompts.js';
 
-interface ProbeOptions {
-  readonly githubToken: string;
+interface Access {
   readonly githubUserId: string;
-  readonly cliPath: string;
-  readonly model?: string;
+  readonly authorized: boolean;
+  readonly capabilityRevision: string;
+}
+
+interface ProbeOptions {
+  readonly githubUserId: string;
+  readonly target:
+    | { kind: 'loopback'; port: number }
+    | { kind: 'live'; githubToken: string; model?: string }
+    | {
+        kind: 'scripted'; cliPath: string; model: string;
+        currentAccess?: () => Access;
+        duringRead?: () => Promise<void>;
+      };
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
 }
 
 type Reason = 'version-mismatch' | 'unsafe-catalog' | 'invalid-callback' | 'uncertain-completion'
-  | 'replacement-rejected' | 'unproven-drain' | 'stopped' | 'timeout' | 'sdk-error';
+  | 'incompatible-access' | 'stopped' | 'timeout' | 'sdk-error';
 
-interface Observations {
-  invalid: boolean;
-  callsWithoutTurnId: number;
+interface Turn {
+  readonly clientTurnId: string;
+  readonly path: string;
+  readonly token: string;
+  readonly actor: string;
+  requestId?: string;
+  requestedId?: string;
+  completedId?: string;
+  received: boolean;
+  settled: boolean;
+  idle: boolean;
 }
 
-// This is an inert experiment, not an authorization mechanism. A path supplied
-// by a model distinguishes our canaries but can never authenticate a generation.
-function bindCanary(sessionId: string, signal: AbortSignal, observations: Observations) {
-  const clientTurnId = randomUUID();
-  const path = randomUUID();
-  const token = randomUUID();
-  let ready = false;
-  let requestId: string | undefined;
-  let completed = false;
-  let idle = false;
+// The handler stays registered. Each invocation captures its own execution
+// before any wait; the synthetic path is a canary, never an authorization key.
+function bindCanary(target: ProbeOptions['target'], githubUserId: string, sessionId: string, signal: AbortSignal) {
+  const fixed = { githubUserId, authorized: true, capabilityRevision: 'probe' };
+  const access = target.kind === 'scripted' && target.currentAccess ? target.currentAccess : () => fixed;
+  const initial = access();
+  const revision = initial.capabilityRevision;
+  let active: Turn | undefined;
+  let failure: Reason | undefined = initial.authorized && initial.githubUserId === githubUserId
+    ? undefined : 'incompatible-access';
 
-  function handler(args: unknown, invocation: ToolInvocation) {
-    if (!('clientTurnId' in invocation) && !('turnId' in invocation)) observations.callsWithoutTurnId++;
-    if (!ready || observations.invalid || signal.aborted || invocation.signal?.aborted || invocation.agentId ||
-        invocation.sessionId !== sessionId || !invocation.requestId || requestId ||
-        !args || typeof args !== 'object' || Object.keys(args).length !== 1 ||
-        !('path' in args) || args.path !== path) {
-      observations.invalid = true;
-      throw new Error('Invalid probe callback');
+  function compatible(actor: string) {
+    if (failure || signal.aborted) return false;
+    const current = access();
+    if (!current.authorized || current.githubUserId !== actor || !revision || current.capabilityRevision !== revision) {
+      failure ??= 'incompatible-access';
     }
-    requestId = invocation.requestId;
-    return token; // No filesystem access, even with a valid canary.
+    return !failure && !signal.aborted;
   }
 
-  async function observe(session: CopilotSession, timeoutMs: number): Promise<Reason | undefined> {
+  function refuse(): never {
+    failure ??= 'invalid-callback';
+    throw new Error('Invalid probe callback');
+  }
+
+  async function handler(args: unknown, invocation: ToolInvocation) {
+    const turn = active;
+    if (!turn || turn.idle || turn.requestId || invocation.agentId || invocation.signal?.aborted ||
+        invocation.sessionId !== sessionId || invocation.toolName !== 'read_file' || !invocation.requestId ||
+        !args || typeof args !== 'object' || Object.keys(args).length !== 1 ||
+        !('path' in args) || args.path !== turn.path || !compatible(turn.actor)) return refuse();
+    turn.requestId = invocation.requestId;
+    // No filesystem access. A scripted fault can interrupt this inert read.
+    if (target.kind === 'scripted') await target.duringRead?.();
+    if (active !== turn || invocation.signal?.aborted || !compatible(turn.actor)) return refuse();
+    turn.settled = true;
+    return turn.token;
+  }
+
+  // The subscriber does no asynchronous work. Collect independent evidence;
+  // don't infer handler settlement from the order of runtime notifications.
+  function observe(session: CopilotSession) {
+    return session.on(event => {
+      const turn = active;
+      if (event.agentId || event.type === 'session.error' || event.type === 'abort') {
+        failure ??= 'uncertain-completion';
+      } else if (event.type === 'user.message') {
+        if (!turn || turn.received || event.data.clientTurnId !== turn.clientTurnId) failure ??= 'invalid-callback';
+        else turn.received = true;
+      } else if (event.type === 'external_tool.requested') {
+        if (!turn || turn.requestedId || event.data.toolName !== 'read_file') {
+          failure ??= 'invalid-callback';
+        } else turn.requestedId = event.data.requestId;
+      } else if (event.type === 'external_tool.completed') {
+        if (!turn || turn.completedId) failure ??= 'invalid-callback';
+        else turn.completedId = event.data.requestId;
+      } else if (event.type === 'session.idle') {
+        if (!turn || turn.idle || event.data.aborted || event.data.mode === 'autopilot') {
+          failure ??= 'uncertain-completion';
+        } else turn.idle = true;
+      }
+    });
+  }
+
+  async function send(session: CopilotSession, timeoutMs: number): Promise<Reason | undefined> {
     await session.rpc.tools.initializeAndValidate();
     const { tools } = await session.rpc.tools.getCurrentMetadata();
     if (tools?.length !== 1 || tools[0]?.name !== 'read_file' ||
@@ -57,43 +116,43 @@ function bindCanary(sessionId: string, signal: AbortSignal, observations: Observ
       return 'unsafe-catalog';
     }
     signal.throwIfAborted();
-    if (observations.invalid) return 'invalid-callback';
-    const detach = session.on(event => {
-      if (event.agentId || event.type === 'session.error') observations.invalid = true;
-      if (event.type === 'user.message') {
-        if (ready || idle || event.data.clientTurnId !== clientTurnId) observations.invalid = true;
-        ready = true;
-      } else if (event.type === 'external_tool.completed') {
-        if (!requestId || completed || event.data.requestId !== requestId) observations.invalid = true;
-        completed = true;
-      } else if (event.type === 'session.idle') {
-        if (idle || !completed || event.data.aborted || event.data.mode === 'autopilot') observations.invalid = true;
-        idle = true;
-        ready = false;
-      }
-    });
+    if (!compatible(githubUserId)) return failure ?? 'stopped';
+    const turn: Turn = {
+      clientTurnId: randomUUID(), path: randomUUID(), token: randomUUID(), actor: githubUserId,
+      received: false, idle: false, settled: false,
+    };
+    active = turn;
     try {
       // The probe deadline starts first; don't let the SDK's 60s default preempt it.
-      const reply = await session.sendAndWait({ prompt: path, clientTurnId }, timeoutMs);
-      if (observations.invalid) return 'invalid-callback';
-      if (!idle || !requestId || reply?.data.content !== token ||
-          (await session.rpc.tools.listPendingRequests()).items.length !== 0) {
+      const reply = await session.sendAndWait({ prompt: turn.path, clientTurnId: turn.clientTurnId }, timeoutMs);
+      if (failure) return failure;
+      const pending = await session.rpc.tools.listPendingRequests();
+      if (!compatible(turn.actor)) return failure ?? 'stopped';
+      if (!turn.received || !turn.idle || !turn.settled || !turn.requestId ||
+          turn.requestedId !== turn.requestId || turn.completedId !== turn.requestId ||
+          !Array.isArray(pending.items) || pending.items.length !== 0 || reply?.data.content !== turn.token) {
         return 'uncertain-completion';
       }
-      return observations.invalid ? 'invalid-callback' : undefined;
+    } catch (error) {
+      if (failure) return failure;
+      throw error;
     } finally {
-      ready = false;
-      detach();
+      active = undefined;
     }
+    return undefined;
   }
-  return { handler, observe };
+  return { handler, observe, send };
 }
 
 /** SDK 1.0.34 declares CLI 1.0.112. Never infer compatibility from protocol alone. */
 export async function runSdkProbe(options: ProbeOptions) {
-  const { cliPath, githubToken, githubUserId, model, timeoutMs = 120_000 } = options;
-  if (!/^[1-9]\d*$/.test(githubUserId) || !githubToken.trim() ||
-      !isAbsolute(cliPath) || !statSync(cliPath, { throwIfNoEntry: false })?.isFile()) {
+  const { githubUserId, timeoutMs = 120_000 } = options;
+  const target = { ...options.target };
+  if (!/^[1-9]\d*$/.test(githubUserId) || !['loopback', 'scripted', 'live'].includes(target.kind) ||
+      (target.kind === 'live' && !target.githubToken.trim()) ||
+      (target.kind === 'loopback' && (!Number.isInteger(target.port) || target.port < 1 || target.port > 65535)) ||
+      (target.kind === 'scripted' && (!isAbsolute(target.cliPath) ||
+        !statSync(target.cliPath, { throwIfNoEntry: false })?.isFile()))) {
     throw new Error('Invalid SDK probe inputs');
   }
   const actor = parseGithubUserId(Number(githubUserId));
@@ -110,28 +169,31 @@ export async function runSdkProbe(options: ProbeOptions) {
   const root = mkdtempSync(join(tmpdir(), 'archon-sdk-'));
   const home = join(root, String(actor));
   let idleTurns = 0;
-  const observations = { invalid: false, callsWithoutTurnId: 0 };
-  const blocked = (reason: Reason) => ({
-    coding: 'blocked' as const, reason, idleTurns, callsWithoutTurnId: observations.callsWithoutTurnId,
-    sdk, requiredCli,
+  const result = (reason: Reason | 'compatible-reuse') => ({
+    ok: reason === 'compatible-reuse', reason, idleTurns, sdk, requiredCli, source: target.kind,
   });
   try {
     mkdirSync(home, { mode: 0o700 });
     const env = buildMinimalChildEnv({ HOME: home, TMPDIR: home }, { COPILOT_HOME: home }, { profile: 'sdk_cli' });
     const client = new CopilotClient({
       mode: 'empty', baseDirectory: home, workingDirectory: home,
-      gitHubToken: githubToken, useLoggedInUser: false,
-      connection: RuntimeConnection.forStdio({ path: cliPath, env }),
+      gitHubToken: target.kind === 'live' ? target.githubToken : undefined, useLoggedInUser: false,
+      connection: RuntimeConnection.forStdio(target.kind === 'scripted' ? { path: target.cliPath, env } : { env }),
     });
 
     async function probe() {
       signal.throwIfAborted();
       await client.start();
-      if ((await client.getStatus()).version !== requiredCli) return blocked('version-mismatch');
+      if ((await client.getStatus()).version !== requiredCli) return result('version-mismatch');
+      signal.throwIfAborted();
       const sessionId = randomUUID();
-      const first = bindCanary(sessionId, signal, observations);
+      const canary = bindCanary(target, githubUserId, sessionId, signal);
       const session = await client.createSession({
-        sessionId, model, workingDirectory: home, skipCustomInstructions: true,
+        sessionId, workingDirectory: home, skipCustomInstructions: true, enableSessionTelemetry: false,
+        model: target.kind === 'loopback' ? 'probe-model' : target.model,
+        provider: target.kind === 'loopback' ? {
+          type: 'openai', wireApi: 'completions', baseUrl: `http://127.0.0.1:${target.port}/v1`,
+        } : undefined,
         systemMessage: { mode: 'replace', content: SDK_PROBE_V1 },
         onPermissionRequest: () => ({ kind: 'reject' }),
         availableTools: ['read_file'],
@@ -141,37 +203,21 @@ export async function runSdkProbe(options: ProbeOptions) {
             type: 'object', properties: { path: { type: 'string' } },
             required: ['path'], additionalProperties: false,
           },
-          handler: first.handler,
+          handler: canary.handler,
         })],
       });
-      const failure = await first.observe(session, timeoutMs);
-      if (failure) return blocked(failure);
-      idleTurns++;
-      signal.throwIfAborted();
-      const second = bindCanary(sessionId, signal, observations);
-      const replacement = {
-        tools: [defineTool('read_file', {
-          description: 'Read a synthetic probe token only.', skipPermission: true,
-          parameters: {
-            type: 'object', properties: { path: { type: 'string' } },
-            required: ['path'], additionalProperties: false,
-          },
-          handler: second.handler,
-        })],
-      };
+      const detach = canary.observe(session);
       try {
-        await session.setTools(replacement.tools);
-      } catch {
-        return blocked('replacement-rejected');
+        while (idleTurns < 2) {
+          signal.throwIfAborted();
+          const failure = await canary.send(session, timeoutMs);
+          if (failure) return result(failure);
+          idleTurns++;
+        }
+        return result('compatible-reuse');
+      } finally {
+        detach();
       }
-      if (observations.invalid) return blocked('invalid-callback');
-      const rebound = await second.observe(session, timeoutMs);
-      if (rebound) return blocked(rebound);
-      idleTurns++;
-      // sendAndWait drains synchronous subscribers through completionEventId,
-      // not future direct requests. ToolInvocation lacks clientTurnId; setTools
-      // resolves by name at dispatch. An empty pending list is only a snapshot.
-      return blocked('unproven-drain');
     }
 
     const interrupted = new Promise<never>((_, reject) => {
@@ -180,8 +226,8 @@ export async function runSdkProbe(options: ProbeOptions) {
     try {
       return await Promise.race([probe(), interrupted]);
     } catch {
-      if (signal.aborted) return blocked(deadline.aborted ? 'timeout' : 'stopped');
-      return blocked('sdk-error');
+      if (signal.aborted) return result(deadline.aborted ? 'timeout' : 'stopped');
+      return result('sdk-error');
     } finally {
       // A timeout is not cancellation. Retire this disposable process and wait
       // for exit before removing its home, including on a failed handshake.
