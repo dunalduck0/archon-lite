@@ -1,3 +1,4 @@
+import { redactForOutput } from '../redaction/index.js';
 import { IdentityStore } from './roster-store.js';
 
 export interface RosterCliResult {
@@ -112,10 +113,11 @@ export async function runRosterCli(
       stderr: `Unknown roster command: "${command}".`,
     };
   } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
     return {
       exitCode: 1,
       stdout: '',
-      stderr: err instanceof Error ? err.message : String(err),
+      stderr: redactForOutput(raw).output,
     };
   }
 }

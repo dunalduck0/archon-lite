@@ -267,12 +267,24 @@ export function createAppServer(deps: AppServerDeps): http.Server {
         return;
       } catch (err: unknown) {
         const detail = err instanceof Error ? err.message : String(err);
-        deps.logger.error('auth.github.callback_error', `GitHub sign-in error: ${detail}`);
+        const rawMessage = `GitHub sign-in error: ${detail}`;
+        deps.logger.error('auth.github.callback_error', rawMessage);
+        const redacted = redactForOutput(rawMessage, deps.redactionOptions);
+        if (redacted.withheld) {
+          res.writeHead(502, {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'Set-Cookie': clearStateCookie,
+          });
+          res.end(WITHHELD_PLACEHOLDER);
+          return;
+        }
         sendRedactedResponse(
           res,
           502,
           'text/html; charset=utf-8',
-          renderErrorPage('Sign-in failed', `GitHub sign-in error: ${detail}`),
+          renderErrorPage('Sign-in failed', redacted.output),
           deps.redactionOptions,
           { 'Set-Cookie': clearStateCookie },
         );

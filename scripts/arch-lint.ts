@@ -3293,12 +3293,12 @@ function checkSrcTypeScriptFile(
         rejectDatabase(violations, relFile, getLineNumber(sourceFile, node));
       }
     }
-    if (sourceDir !== 'storage' && sourceDir !== 'identity' && (
-      (ts.isMethodSignature(node) && /^(?:query|execute)$/i.test(getPropertyNameText(node.name) ?? '')) ||
+    if (sourceDir !== 'storage' && (
+      (sourceDir !== 'identity' && ts.isMethodSignature(node) && /^(?:query|execute)$/i.test(getPropertyNameText(node.name) ?? '')) ||
       (ts.isPropertyAssignment(node) && getPropertyNameText(node.name) === 'availableTools' &&
         relFile !== 'src/orchestrator/sdk-client.ts') ||
       (ts.isIdentifier(node) && /^(?:mcpServers?|querySql|executeSql|rawSql|runSql|executeQuery|queryRaw|executeRaw|query_readonly_views|search_sessions_lexical|search_memory_lexical)$/i.test(node.text)) ||
-      (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+      (sourceDir !== 'identity' && ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
         node.expression.name.text === 'query') ||
       (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'defineTool' &&
         !(relFile === 'src/orchestrator/sdk-client.ts' && ts.isArrayLiteralExpression(node.parent) &&

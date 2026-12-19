@@ -3,6 +3,7 @@ import {
   parseEncryptionKey,
   runRosterCli,
 } from '../src/identity/index.js';
+import { redactForOutput } from '../src/redaction/index.js';
 
 function requireEnv(name: string): string {
   const value = process.env[name]?.trim();
@@ -36,6 +37,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  console.error(err instanceof Error ? err.message : String(err));
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error(redactForOutput(msg).output);
   process.exitCode = 1;
 });

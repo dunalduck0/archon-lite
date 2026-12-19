@@ -49,8 +49,11 @@ export function decryptUserToken(
   const iv = Buffer.from(parts[1]!, 'base64');
   const authTag = Buffer.from(parts[2]!, 'base64');
   const ciphertext = Buffer.from(parts[3]!, 'base64');
+  if (iv.length !== IV_BYTES || authTag.length !== 16) {
+    throw new Error('Invalid encrypted credential IV or authentication tag length.');
+  }
 
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   decipher.setAAD(Buffer.from(`identity:github:${githubAccountId}`, 'utf8'));
   decipher.setAuthTag(authTag);
   const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);

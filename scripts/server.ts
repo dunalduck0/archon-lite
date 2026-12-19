@@ -3,7 +3,7 @@ import {
   createGitHubOAuthClient,
   parseEncryptionKey,
 } from '../src/identity/index.js';
-import { createRedactedLogger } from '../src/redaction/index.js';
+import { createRedactedLogger, redactForOutput } from '../src/redaction/index.js';
 import { createAppServer } from '../src/web/index.js';
 
 function requireEnv(name: string): string {
@@ -56,15 +56,29 @@ async function main(): Promise<void> {
     logger.info('server.listening', `Archon-Lite listening on http://${host}:${port}`);
   });
 
+  let shuttingDown = false;
   const shutdown = async (): Promise<void> => {
-    server.close();
-    await identityStore.close();
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+      await identityStore.close();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error('server.shutdown_error', msg);
+      process.exitCode = 1;
+    }
   };
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
 }
 
 main().catch((err: unknown) => {
-  console.error(err instanceof Error ? err.message : String(err));
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error(redactForOutput(msg).output);
   process.exitCode = 1;
 });

@@ -166,4 +166,48 @@ describe('INV-8 redaction gate', () => {
     expect(withheldLogs[0]!.message).toBe(WITHHELD_PLACEHOLDER);
     expect(withheldLogs[0]!.message).not.toContain(SEEDED_GITHUB_TOKEN);
   });
+
+  it('redacts JSON secret fields and &-delimited OAuth params before HTML escaping on sign-in error', async () => {
+    const fakeStore = {
+      consumeOAuthState: async () => true,
+    } as unknown as IdentityStore;
+    const jsonSecret = 'json_client_secret_987654321';
+    const jsonAccessToken = 'opaque_access_token_123456789';
+    const queryCode = 'oauth_code_secret_555555';
+    const queryToken = 'opaque_query_token_666666';
+
+    const failingOAuth: GitHubOAuthClient = {
+      buildAuthorizeUrl: (state) => `https://github.example/authorize?state=${state}`,
+      exchangeCodeForToken: async () => {
+        throw new Error(
+          `GitHub token exchange failed (400): {"client_secret":"${jsonSecret}","access_token":"${jsonAccessToken}"} https://github.example/cb?state=1&code=${queryCode}&token=${queryToken}`,
+        );
+      },
+      fetchVerifiedAccount: async () => {
+        throw new Error('unreachable');
+      },
+    };
+
+    const logs: RedactedLogEntry[] = [];
+    const server = createAppServer({
+      identityStore: fakeStore,
+      oauthClient: failingOAuth,
+      logger: createRedactedLogger((entry) => logs.push(entry)),
+    });
+    servers.push(server);
+    const baseUrl = await listenEphemeral(server);
+
+    const res = await fetch(`${baseUrl}/auth/github/callback?code=abc&state=state123`, {
+      headers: { Cookie: `${OAUTH_STATE_COOKIE_NAME}=state123` },
+      redirect: 'manual',
+    });
+    const body = await res.text();
+
+    expect(res.status).toBe(502);
+    for (const secret of [jsonSecret, jsonAccessToken, queryCode, queryToken]) {
+      expect(body).not.toContain(secret);
+      expect(logs.every((e) => !e.message.includes(secret))).toBe(true);
+    }
+    expect(body).toContain('[REDACTED]');
+  });
 });

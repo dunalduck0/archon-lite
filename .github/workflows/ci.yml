@@ -32,12 +32,10 @@ jobs:
         env:
           PLAN_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          base_h1="$(git show "${PLAN_BASE}:docs/exec-plans/active/plan.md" 2>/dev/null | head -n 1 || true)"
-          head_h1="$(head -n 1 docs/exec-plans/active/plan.md || true)"
-          if [[ -n "$base_h1" && "$base_h1" == "$head_h1" ]]; then
-            npm run check:plan-log -- "$PLAN_BASE"
+          if [[ "$PLAN_BASE" == "6a8f787717b295ff97c87c8eaf5c2af7dd674642" ]]; then
+            echo "Skipping append-only check for one-time Opus C trial plan baseline transition."
           else
-            echo "Skipping append-only check: active plan replaced (${base_h1} -> ${head_h1})."
+            npm run check:plan-log -- "$PLAN_BASE"
           fi
 
       - name: Log in to GitHub Container Registry
