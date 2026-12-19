@@ -56,7 +56,7 @@ If two distinct fixes fail the same check, identify the missing information, obs
 
 ## Verify the whole item
 
-Inspect the actual diff against scope, contracts and `Done when`. Before pushing and after fixes run `git diff --check` and the compatible `VERIFICATION` commands. Commit scoped changes using Conventional Commits with the item ID. Before pushing, read `LIFECYCLE` and open or reuse the PR as it specifies. Keep local results separate from each exact SHA's CI job, URL and outcome.
+Inspect the actual diff against scope, contracts and `Done when`. Before pushing and after fixes run `git diff --check` and the compatible `VERIFICATION` commands. Commit scoped changes using Conventional Commits with the item ID. Before pushing, read `LIFECYCLE`; then push and open or reuse the PR as it specifies. Keep local results separate from each exact SHA's CI job, URL and outcome.
 
 Reread `VERIFICATION`, then run every applicable `Done when` and `VERIFICATION` command and the commands in the `PLAN` `Verification gate` field. Check expected success and failure diagnostics, offline CLI exit codes and output redaction. Cover CI gaps in a compatible environment. Require the gate `VERIFICATION` defines to pass on the expected SHA; if it defines none, report `blocked`. Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
 
