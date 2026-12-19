@@ -29,9 +29,10 @@ it('Inputs: reconciles commands in both directions and checks the actual link', 
   } });
   approveBin();
   expect(await f.prepare()).toEqual(refusal('installed packages'));
-  approveBin('./cli.js');
+  f.approve();
   expect(await f.prepare()).toEqual(verified);
   const { tree } = await lookupInputs(f.root, f.workspace, f.target);
+  approveBin('./cli.js');
   const sources = validateSources(readFileSync(join(f.inputs, 'package.json')),
     readFileSync(join(f.inputs, 'package-lock.json')), f.approval.registry);
   await checkInstalled(tree, sources);
@@ -53,6 +54,13 @@ it('Inputs: validates nearest lock-backed required resolutions before npm', asyn
   expect(() => validate({ ...f.lock.packages, 'node_modules/example': {
     ...f.entry, dependencies: { other: '2.0.0' },
   } })).toThrow(SandboxPolicyError);
+  const nested = {
+    ...f.lock.packages['node_modules/other'], version: '2.0.0',
+    resolved: `${f.approval.registry}/other/-/other-2.0.0.tgz`,
+  };
+  const shadowed = { ...f.lock.packages, 'node_modules/example/node_modules/other': nested };
+  expect(() => validate(shadowed)).toThrow(SandboxPolicyError);
+  validate({ ...shadowed, 'node_modules/example': { ...f.entry, dependencies: { other: '2.0.0' } } });
 });
 
 it('Inputs: downloads serially before npm and installs a hoisted dependency', async ({ onTestFinished }) => {
@@ -181,7 +189,7 @@ it('Inputs: never publishes when a declared executable is missing', async ({ onT
   expect(readdirSync(f.root)).toEqual(['approval.json', 'inputs']);
 });
 
-it('Inputs: interruption while npm is fetching cannot publish or poison a retry', async ({ onTestFinished }) => {
+it('Inputs: interruption while fetching cannot publish or poison a retry', async ({ onTestFinished }) => {
   const f = await fixture();
   onTestFinished(f.cleanup);
   f.server.removeAllListeners('request');
@@ -195,7 +203,7 @@ it('Inputs: interruption while npm is fetching cannot publish or poison a retry'
   expect(await f.prepare()).toEqual(verified);
 });
 
-it('Inputs: approval replaced during npm ci cannot authorize publication', async ({ onTestFinished }) => {
+it('Inputs: approval replaced during download cannot authorize publication', async ({ onTestFinished }) => {
   const f = await fixture();
   onTestFinished(f.cleanup);
   f.server.prependOnceListener('request', () => {
@@ -214,14 +222,14 @@ it('Inputs: refuses redirects and actual tarball integrity failures without a pu
     f.requests.push(req.url ?? '');
     res.writeHead(302, { location: '/other' }).end();
   });
-  expect(await f.prepare()).toEqual(refusal('npm ci E403'));
+  expect(await f.prepare()).toEqual(refusal('download'));
   expect(f.requests).toEqual(['/example/-/example-1.0.0.tgz']);
   f.server.removeAllListeners('request');
   f.server.on('request', f.serve);
   f.approve(undefined, { ...f.lock, packages: {
     '': f.manifest, 'node_modules/example': { ...f.entry, integrity: `sha512-${'A'.repeat(86)}==` },
   } });
-  expect(await f.prepare()).toEqual(refusal('npm ci E403'));
+  expect(await f.prepare()).toEqual(refusal('download'));
   expect(f.requests).toHaveLength(2);
   expect(readdirSync(f.root)).toEqual(['approval.json', 'inputs']);
 });

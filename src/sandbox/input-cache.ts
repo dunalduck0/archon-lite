@@ -10,7 +10,8 @@ import {
 // Never follow a link, including during sealing. Its canonical relative spelling
 // must point directly to a regular file observed in this very walk.
 export async function treeDigest(root: string, seal = false) {
-  const hash = createHash('sha256');
+  // A receipt issued before graph and archive enforcement cannot attest to it.
+  const hash = createHash('sha256').update('sealed-inputs:graph-and-archive-v1\0');
   const files = new Set<string>();
   const targets: string[] = [];
   async function visit(path: string): Promise<void> {

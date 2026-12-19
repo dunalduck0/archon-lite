@@ -36,11 +36,25 @@ The check image and effective runtime are verified by the runner, not by this jo
    a partial, changed or untrusted artifact. After a hard interruption, isolate
    the failed directory and use a fresh reviewed location.
 
-This conservative profile accepts lock v3, exact direct versions, canonical
-registry tarball URLs with SHA-512 integrity and a fully installable graph.
-It refuses unsupported metadata, install/prepare scripts, native build steps,
-missing packages/binaries and non-contained links. The job serves only verified
-tarballs to `npm ci --ignore-scripts --no-audit --no-fund` over private loopback.
+This conservative profile accepts lock v3, exact versions on **all** installed
+edges (including peers and optional dependencies), canonical registry tarball
+URLs with SHA-512 integrity and a fully installable graph. It checks the nearest
+locked resolution, enumerates installed packages and reconciles their runtime
+edges, executable targets and `.bin` links. It refuses unsupported metadata,
+install/prepare scripts, native build steps and non-contained links. Receipts
+from before these checks do not verify; use a fresh reviewed location.
+
+Use private scratch on trusted storage with at least 1 GiB and 100,000 inodes
+free for the job. Keep this headroom exclusive; the free-space check is not a
+filesystem reservation. Before starting npm, the job downloads serially and
+stream-checks gzip expansion. The job limits are 32 MiB compressed, 64 MiB of
+inflated tar (including padding), 8,192 archive entries, 512 installed packages
+at most eight levels deep and 1,024 commands. Repeated installs of one tarball
+count separately. Only short, simple `package/` tar paths (up to eight levels
+below it), regular files and directories are supported; no archive links,
+sparse files or extended headers. Unsupported or oversized inputs require
+operator action. The job serves only preflighted bytes to
+`npm ci --ignore-scripts --no-audit --no-fund` over private loopback.
 Only the local registry fixture uses an HTTP loopback origin; use HTTPS otherwise.
 The job discards scratch and the download cache. The key hashes the entire
 approval file; even a byte change needs a new operator decision.

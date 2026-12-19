@@ -3,11 +3,12 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { lstatSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, realpath, rename, rm, statfs, writeFile } from 'node:fs/promises';
 import { createServer, get as httpGet, type IncomingMessage } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createGunzip } from 'node:zlib';
 import { treeDigest, verifiedTree } from './input-cache.js';
 import { checkInstalled, validateSources } from './input-policy.js';
 import { approvalFor, approvedBytes, parseObject, readInput, requireInput } from './inputs.js';
@@ -18,41 +19,110 @@ let stage = 'inputs';
 
 // Do not let npm follow a redirect to an unapproved registry. Supply only
 // exact, integrity-checked tarballs through a per-job loopback registry.
-async function download(url: string, integrity: string, signal: AbortSignal) {
+async function download(url: string, integrity: string, space: Buffer, signal: AbortSignal) {
   const get = url.startsWith('https:') ? httpsGet : httpGet;
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     get(url, { signal, agent: false }, resolve).on('error', reject);
   });
-  const chunks: Buffer[] = [];
   let size = 0;
   try {
     requireInput(response.statusCode === 200);
     for await (const chunk of response) {
       requireInput(Buffer.isBuffer(chunk));
-      size += chunk.length;
-      requireInput(size <= 128 * 1024 * 1024);
-      chunks.push(chunk);
+      requireInput(size + chunk.length <= space.length);
+      size += chunk.copy(space, size);
     }
   } finally {
     response.destroy();
   }
-  const bytes = Buffer.concat(chunks);
+  const bytes = space.subarray(0, size);
   requireInput(`sha512-${createHash('sha512').update(bytes).digest('base64')}` === integrity);
   return bytes;
 }
 
-async function install(project: string, npm: string, registry: string,
-  tarballs: Map<string, string>, signal: AbortSignal) {
-  const job = dirname(project);
-  const local = createServer(async (req, res) => {
-    try {
-      const path = req.url ?? '';
-      const sri = tarballs.get(path);
-      requireInput(req.method === 'GET' && sri);
-      res.end(await download(registry + path, sri, signal));
-    } catch {
-      res.writeHead(403).end();
+const MiB = 1024 * 1024;
+
+// Inspect the actual inflated stream, not gzip's wrapping 32-bit size field.
+// Accept only short, ordinary tar files/directories. No sparse files, links,
+// extended sizes or path overrides can amplify extraction beyond these charges.
+async function chargeArchive(bytes: Buffer, copies: number, budget: { expanded: number; entries: number },
+  signal: AbortSignal) {
+  const gzip = createGunzip();
+  gzip.end(bytes);
+  let remaining = 0;
+  let zeros = 0;
+  let tail = Buffer.alloc(0);
+  for await (const chunk of gzip) {
+    signal.throwIfAborted();
+    requireInput(Buffer.isBuffer(chunk));
+    budget.expanded -= chunk.length * copies;
+    requireInput(budget.expanded >= 0);
+    const data = Buffer.concat([tail, chunk]);
+    let offset = 0;
+    for (; offset + 512 <= data.length; offset += 512) {
+      if (remaining) {
+        remaining--;
+        continue;
+      }
+      const header = data.subarray(offset, offset + 512);
+      if (header.every(byte => byte === 0)) {
+        zeros++;
+        continue;
+      }
+      budget.entries -= copies;
+      requireInput(!zeros && budget.entries >= 0 && header.toString('latin1', 257, 262) === 'ustar');
+      // A bad header must not let npm resynchronize inside its payload.
+      const checksum = header.reduce((sum, byte, index) =>
+        sum + (index >= 148 && index < 156 ? 32 : byte), 0);
+      const stored = header.toString('latin1', 148, 156);
+      requireInput(/^[0-7]{6,7}[\0 ]+$/.test(stored) && parseInt(stored, 8) === checksum);
+      const type = header.toString('latin1', 156, 157);
+      const size = header.toString('latin1', 124, 136);
+      requireInput((type === '0' || type === '5') && /^[0-7]{11}[\0 ]$/.test(size));
+      remaining = Math.ceil(parseInt(size, 8) / 512);
+      requireInput(type === '0' || remaining === 0);
+      const path = header.toString('latin1', 0, 100).replace(/\0+$/, '');
+      const parts = path.replace(/\/$/, '').split('/');
+      requireInput((type === '5' || !path.endsWith('/')) &&
+        header.subarray(157, 257).every(byte => byte === 0) &&
+        header.subarray(345, 500).every(byte => byte === 0) &&
+        parts[0] === 'package' && parts.length <= 9 &&
+        parts.every(part => /^[\w@.+-]+$/.test(part) && part !== '.' && part !== '..'));
     }
+    tail = data.subarray(offset);
+  }
+  requireInput(!tail.length && !remaining && zeros >= 2);
+}
+
+async function preflight(registry: string, tarballs: ReturnType<typeof validateSources>['tarballs'],
+  signal: AbortSignal) {
+  const archives = new Map<string, Buffer>();
+  const budget = { expanded: 64 * MiB, entries: 8192 };
+  let space = Buffer.alloc(32 * MiB);
+  for (const [route, { integrity, copies }] of tarballs) {
+    stage = 'download';
+    const bytes = await download(registry + route, integrity,
+      space.subarray(0, Math.floor(space.length / copies)), signal);
+    space = space.subarray(bytes.length * copies);
+    stage = 'archive';
+    await chargeArchive(bytes, copies, budget, signal);
+    archives.set(route, bytes);
+  }
+  return archives;
+}
+
+async function install(project: string, npm: string, registry: string,
+  tarballs: ReturnType<typeof validateSources>['tarballs'], signal: AbortSignal) {
+  const job = dirname(project);
+  const archives = await preflight(registry, tarballs, signal);
+  stage = 'scratch';
+  const disk = await statfs(job);
+  requireInput(disk.bavail * disk.bsize >= 1024 * MiB && disk.ffree >= 100_000);
+  stage = 'npm ci';
+  const local = createServer((req, res) => {
+    const bytes = archives.get(req.url ?? '');
+    if (req.method === 'GET' && bytes) res.end(bytes);
+    else res.writeHead(403).end();
   });
   local.listen(0, '127.0.0.1');
   await once(local, 'listening');
@@ -63,7 +133,7 @@ async function install(project: string, npm: string, registry: string,
     const child = spawn(process.execPath, [
       npm, 'ci', '--ignore-scripts', '--no-audit', '--no-fund',
       `--registry=http://127.0.0.1:${address.port}/`, '--replace-registry-host=always',
-      '--fetch-retries=0', '--no-update-notifier', '--workspaces=false',
+      '--fetch-retries=0', '--maxsockets=1', '--no-update-notifier', '--workspaces=false',
     ], {
       cwd: project, stdio: ['ignore', 'ignore', 'pipe'],
       env: {
@@ -122,12 +192,13 @@ async function prepare(root: string, signal: AbortSignal) {
     if (lstatSync(tree, { throwIfNoEntry: false }) || lstatSync(seal, { throwIfNoEntry: false })) {
       stage = 'reuse';
       await verifiedTree(approval);
+      requireInput((await approvalFor(root)).key === key);
+      signal.throwIfAborted();
       return;
     }
     await mkdir(project);
     await writeFile(join(project, 'package.json'), manifest);
     await writeFile(join(project, 'package-lock.json'), lock);
-    stage = 'npm ci';
     await install(project, npm, registry, sources.tarballs, signal);
     // A cross-parent directory rename needs write access to update `..`.
     // Stage beside the destination before removing write permissions.
@@ -162,7 +233,7 @@ async function prepare(root: string, signal: AbortSignal) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(await realpath(process.argv[1])).href) {
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once('SIGTERM', stop);
@@ -172,6 +243,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const root = process.argv[2];
     requireInput(root && process.argv.length === 3);
     await prepare(root, controller.signal);
+    controller.signal.throwIfAborted();
     console.log('Sealed inputs verified.');
   } catch {
     console.error(`Operator preparation refused (${controller.signal.aborted ? 'interrupted' : stage}).`);
