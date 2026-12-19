@@ -10,7 +10,6 @@ export interface IdentityStoreConfig {
   readonly host: string;
   readonly port: number;
   readonly user: string;
-  readonly password?: string;
   readonly database: string;
   readonly maxConnections?: number;
 }
@@ -103,7 +102,6 @@ export function createPgIdentityStore(config: IdentityStoreConfig): IdentityStor
     host: config.host,
     port: config.port,
     user: config.user,
-    password: config.password,
     database: config.database,
     max: config.maxConnections ?? 8,
     connectionTimeoutMillis: 5000,

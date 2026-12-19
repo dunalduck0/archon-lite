@@ -166,7 +166,7 @@ export async function createAdmissionTestFixture(options?: {
   const logs: LogEntry[] = [];
   const logger = createSafeLogger((entry) => logs.push(entry), options?.redactor);
 
-  const store = createPgIdentityStore({ host, port, user, password, database });
+  const store = createPgIdentityStore({ host, port, user, database });
 
   let web: WebServerHandle | undefined;
   try {
