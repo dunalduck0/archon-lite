@@ -88,7 +88,6 @@ export function parseSignInEnv(
   const pgPortRaw = env.ARCHON_PG_PORT?.trim() ?? '5432';
   const pgUser = env.ARCHON_PG_USER?.trim();
   const pgDatabase = env.ARCHON_PG_DATABASE?.trim();
-  const pgPassword = env.ARCHON_PG_PASSWORD;
 
   if (!pgHost || !pgUser || !pgDatabase) {
     throw new ConfigError('ARCHON_PG_HOST, ARCHON_PG_USER, and ARCHON_PG_DATABASE are required.');
@@ -119,7 +118,6 @@ export function parseSignInEnv(
       host: pgHost,
       port: pgPort,
       user: pgUser,
-      password: pgPassword,
       database: pgDatabase,
     },
   };
