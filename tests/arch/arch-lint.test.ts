@@ -463,6 +463,44 @@ export function createSessionRepo(): SessionRepo {
     expectViolation(lintRepository(createFixture({ [file]: source })), 'A-01', file, /private.*ports/i);
   });
 
+  it('allows storage ports to use sibling types and the shared barrel', () => {
+    expect(lintRepository(createFixture({
+      'src/shared/index.ts': `export type SessionId = string;`,
+      'src/storage/ports/session.ts': `import type { SessionId } from '../../shared/index.js';
+export interface Session { id: SessionId; parent?: Session }`,
+      'src/storage/ports/broker.ts': `import type { Session } from './session.js';
+export interface Broker { session: Session }`,
+      'src/storage/index.ts': `export type { Broker } from './ports/broker.js';`,
+    }))).toEqual([]);
+  });
+
+  it.each([
+    `import type { Lease } from '../lease.js';\nexport interface Store { lease: Lease }`,
+    `export type { Lease } from './nested/../../lease.js';`,
+    `export interface Store { lease: import('../../storage/lease.js').Lease }`,
+    `import type db = require('../lease.js');\nexport interface Store { lease: db.Lease }`,
+    `export type Options = import('../index.js').LeaseOptions;`,
+  ])('A-01: rejects storage port dependencies on implementations or the barrel (case %#)', source => {
+    const file = 'src/storage/ports/session.ts';
+    const violations = lintRepository(createFixture({ [file]: `\n${source}` }));
+    expect(expectViolation(violations, 'A-01', file, /ports.*shared/i).line).toBe(2);
+  });
+
+  it('rejects the port-to-lease edge even when the barrel reaches the lease first in a cycle', () => {
+    const file = 'src/storage/ports/session.ts';
+    const violations = lintRepository(createFixture({
+      'src/storage/index.ts': `import type { LeaseOptions } from './lease.js';
+export type { LeaseOptions };
+export type { SessionStorePort } from './ports/session.js';`,
+      'src/storage/lease.ts': `import type { PoolClient } from 'pg';
+import type { SessionStorePort } from './ports/session.js';
+export interface LeaseOptions { session: SessionStorePort }
+export interface Lease { transaction(work: (db: PoolClient) => void): void }`,
+      [file]: `import type { Lease } from '../lease.js';\nexport interface SessionStorePort { lease: Lease }`,
+    }));
+    expectViolation(violations, 'A-01', file, /ports.*shared/i);
+  });
+
   it.each(['Client', 'Pool', 'PoolClient'])('allows unrelated %s types in storage interfaces', name => {
     const violations = lintRepository(createFixture({
       'src/storage/index.ts': `interface ${name} { id: string }
@@ -497,9 +535,51 @@ export interface Store { customer: domain.Customer }`,
     `import type { Client as Db } from 'pg';\nexport interface Store extends Db {}`,
     `import { Pool } from 'pg';\ndeclare const pool: Pool;\nexport interface Store { db: typeof pool }`,
     `import type * as driver from 'pg';\nexport interface Store { db: driver.PoolClient }`,
+    `import driver = require('pg');\nexport interface Store { db: driver.Pool }`,
+    `import type driver = require('pg');\nexport interface Store { db: driver.Client }`,
+    `import driver from 'pg';\nexport interface Store { db: driver.Pool }`,
+    `import { default as driver } from 'pg';\nexport interface Store { db: driver.Pool }`,
   ])('rejects pg handles in public storage interfaces (case %#)', source => {
     const barrel = 'src/storage/index.ts';
     expectViolation(lintRepository(createFixture({ [barrel]: source })), 'A-05', barrel, /private/i);
+  });
+
+  it('does not treat a non-pg import-equals namespace as pg', () => {
+    expect(lintRepository(createFixture({
+      'src/storage/domain.ts': `export interface Pool { id: string }`,
+      'src/storage/index.ts': `import type domain = require('./domain.js');\nexport interface Store { pool: domain.Pool }`,
+    }))).toEqual([]);
+  });
+
+  it.each([
+    `import driver = require('pg');\nexport { driver };`,
+    `export import driver = require('pg');`,
+  ])('rejects exporting an import-equals pg namespace (case %#)', source => {
+    const barrel = 'src/storage/index.ts';
+    expectViolation(lintRepository(createFixture({ [barrel]: source })), 'A-05', barrel, /private/i);
+  });
+
+  it('rejects re-exporting a local import-equals pg namespace', () => {
+    const barrel = 'src/storage/index.ts';
+    const violations = lintRepository(createFixture({
+      'src/storage/driver.ts': `export import driver = require('pg');`,
+      [barrel]: `export { driver } from './driver.js';`,
+    }));
+    expectViolation(violations, 'A-05', barrel, /private/i);
+  });
+
+  it('propagates pg handles through a reverse-ordered recursive chain beyond four passes', () => {
+    const barrel = 'src/storage/index.ts';
+    const violations = lintRepository(createFixture({
+      'src/storage/lease.ts': `import type { PoolClient } from 'pg';
+export interface Store { a: A }
+interface A { b: B }
+interface B { c: C }
+interface C { d: D }
+interface D { parent?: A; db: PoolClient }`,
+      [barrel]: `export type { Store } from './lease.js';`,
+    }));
+    expectViolation(violations, 'A-05', barrel, /private/i);
   });
 
   it('rejects a pg handle reached through a local namespace type', () => {
