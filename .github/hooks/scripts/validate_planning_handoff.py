@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-TARGET_AGENTS = frozenset({"talk-feature", "start-repo", "plan-feature"})
+TARGET_AGENTS = frozenset({"talk-feature", "plan-feature"})
 DESIGN_MARKER = "<!-- talk-feature:design-written -->"
 NO_WRITE_MARKER = "<!-- talk-feature:no-write -->"
 LIFECYCLE = "docs/review-pr-lifecycle.md"
@@ -51,21 +51,17 @@ _MILESTONE_ID_RE = re.compile(r"(?<![A-Za-z0-9_-])[MT]-\d{2}(?![A-Za-z0-9_-])")
 _HANDOFF_JSON_RE = re.compile(
     r"(?:^|\r?\n)```planning-handoff-json[ \t]*\r?\n(.*?)\r?\n```[ \t]*(?=\r?\n|\Z)", re.DOTALL
 )
-_EXISTING_ERR_RE = re.compile(
-    r"\b(already\s+exist(?:s|ing)?|existing\s+planning|exist(?:s|ing)\s+on\s+disk|cannot\s+overwrite|stop(?:ped|ping)?)\b",
-    re.I,
-)
 _ID_FIELDS = (
     ("contracts", re.compile(r"^C-\d{2}$"), "C-XX"),
     ("invariants", re.compile(r"^A-\d{2}$"), "A-XX"),
-    ("milestones", re.compile(r"^M-\d{2}$"), "M-XX"),
+    ("milestones", re.compile(r"^[MT]-\d{2}$"), "M-XX or T-XX"),
 )
 _SCHEMA_HINT = (
     "Expected trailing fenced block:\n```planning-handoff-json\n"
-    '{"agent": "start-repo" | "plan-feature", "status": "designed_not_enforced", '
+    '{"agent": "plan-feature", "status": "designed_not_enforced", '
     '"artifacts": {"agents": "<abs>", "design": "<abs>", '
     '"plan": "<abs>", "verification": "<abs>", "feature_plans": []}, '
-    '"contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01"]}\n```'
+    '"contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01", "T-01"]}\n```'
 )
 
 
@@ -109,21 +105,20 @@ def _stop_decision(ev: dict[str, Any]) -> str | None:
     return out["decision"] if isinstance(out, dict) and isinstance(out.get("decision"), str) else ""
 
 
-def _load_turn_events(path_val: Any, *, author_id: str | None = None) -> list[dict[str, Any]]:
+def _load_turn_events(path_val: Any, *, author_id: str) -> list[dict[str, Any]]:
     if not isinstance(path_val, str) or not (p := Path(_clean(path_val))).is_file():
         return []
     events: list[dict[str, Any]] = []
     for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             if isinstance(obj := json.loads(line), dict):
-                # A delegated designer and its reviewer each have their own user.message.
-                if author_id is not None:
-                    data = obj.get("data")
-                    if not isinstance(data, dict):
-                        continue
-                    event_id = obj.get("agentId") or data.get("agentId") or ""
-                    if event_id != author_id or (not event_id and data.get("parentToolCallId")):
-                        continue
+                # A delegated author and each reviewer have their own user.message.
+                data = obj.get("data")
+                if not isinstance(data, dict):
+                    continue
+                event_id = obj.get("agentId") or data.get("agentId") or ""
+                if event_id != author_id or (not event_id and data.get("parentToolCallId")):
+                    continue
                 events.append(obj)
         except json.JSONDecodeError:
             pass
@@ -142,7 +137,7 @@ def _load_turn_events(path_val: Any, *, author_id: str | None = None) -> list[di
     return events
 
 
-def _extract_final_message(turn: list[dict[str, Any]], *, scoped: bool = False) -> str:
+def _extract_final_message(turn: list[dict[str, Any]]) -> str:
     attempt = next(
         (turn[i:] for i in range(len(turn) - 1, -1, -1) if turn[i].get("type") == "user.message"),
         turn,
@@ -151,11 +146,7 @@ def _extract_final_message(turn: list[dict[str, Any]], *, scoped: bool = False) 
     for i, ev in enumerate(attempt):
         if ev.get("type") in {"tool.execution_start", "tool.execution_complete"}:
             last_tool = i
-        elif (
-            ev.get("type") == "assistant.message"
-            and isinstance(d := ev.get("data"), dict)
-            and (scoped or not (d.get("parentToolCallId") or d.get("agentId")))
-        ):
+        elif ev.get("type") == "assistant.message" and isinstance(d := ev.get("data"), dict):
             c = d.get("content")
             text = (
                 c
@@ -279,7 +270,7 @@ def validate_planning_artifacts(root: Path) -> list[str]:
     return issues
 
 
-def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: str) -> list[str]:
+def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[str]:
     if not final_msg.strip():
         return [
             "Silent/empty final assistant response detected; end with ```planning-handoff-json."
@@ -302,9 +293,9 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: st
         return ["`planning-handoff-json` root value must be a JSON object."]
 
     issues: list[str] = []
-    if parsed.get("agent") != agent:
+    if parsed.get("agent") != "plan-feature":
         issues.append(
-            f"`planning-handoff-json.agent` must equal '{agent}', got {parsed.get('agent')!r}."
+            f"`planning-handoff-json.agent` must equal 'plan-feature', got {parsed.get('agent')!r}."
         )
     if parsed.get("status") != "designed_not_enforced":
         issues.append(
@@ -365,8 +356,6 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path, agent: st
                         )
 
     for field, pat, label in _ID_FIELDS:
-        if agent == "plan-feature" and field == "milestones":
-            pat, label = re.compile(r"^[MT]-\d{2}$"), "M-XX or T-XX"
         if not isinstance(val := parsed.get(field), list) or not val:
             issues.append(
                 f"`planning-handoff-json.{field}` must be a non-empty list of {label} strings."
@@ -488,11 +477,9 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         ),
         None,
     )
-    author_id = None
-    if target in {"talk-feature", "plan-feature"}:
-        author_id = payload.get("agent_id") or payload.get("agentId") or ""
     turn = _load_turn_events(
-        payload.get("transcriptPath") or payload.get("transcript_path"), author_id=author_id
+        payload.get("transcriptPath") or payload.get("transcript_path"),
+        author_id=payload.get("agent_id") or payload.get("agentId") or "",
     )
     blocks = 0
     for ev in reversed(turn):
@@ -503,7 +490,7 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
         return {}
 
-    final_msg = direct if direct is not None else _extract_final_message(turn, scoped=author_id is not None)
+    final_msg = direct if direct is not None else _extract_final_message(turn)
     raw_cwd = str(payload.get("cwd") or os.getcwd())
     root = Path(_clean(raw_cwd)).resolve()
     if target == "talk-feature":
@@ -511,7 +498,6 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     if direct is None and not turn:
         return {}
 
-    low = final_msg.lower()
     modified = any(
         isinstance(d := ev.get("data"), dict)
         and (
@@ -531,7 +517,7 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         )
         for ev in turn
     )
-    if target == "plan-feature" and turn and turn[0].get("type") == "user.message" and not modified:
+    if turn and turn[0].get("type") == "user.message" and not modified:
         explanation, _, last = final_msg.rstrip().rpartition("\n")
         if (
             last == PLAN_NO_WRITE_MARKER
@@ -539,24 +525,9 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
             and "```planning-handoff-json" not in explanation
         ):
             return {}
-    if (
-        target == "start-repo"
-        and final_msg.strip()
-        and not modified
-        and any((root / r).is_file() for r in ARTIFACT_KEY_MAP.values())
-        and "plan-feature" in low
-        and (
-            bool(_EXISTING_ERR_RE.search(low))
-            or any(
-                Path(r).name.lower() in low or r.lower() in low for r in ARTIFACT_KEY_MAP.values()
-            )
-        )
-    ):
-        return {}
-
     artifact_issues, handoff_issues = (
         validate_planning_artifacts(root),
-        validate_handoff_message(final_msg, raw_cwd, root, target),
+        validate_handoff_message(final_msg, raw_cwd, root),
     )
     if not (all_issues := artifact_issues + handoff_issues):
         return {}
