@@ -166,6 +166,16 @@ export async function createAdmissionTestFixture(options?: {
   const logs: LogEntry[] = [];
   const logger = createSafeLogger((entry) => logs.push(entry), options?.redactor);
 
+  const previousPgPassword = process.env.PGPASSWORD;
+  process.env.PGPASSWORD = password;
+  const restorePgPassword = () => {
+    if (previousPgPassword === undefined) {
+      delete process.env.PGPASSWORD;
+    } else {
+      process.env.PGPASSWORD = previousPgPassword;
+    }
+  };
+
   const store = createPgIdentityStore({ host, port, user, database });
 
   let web: WebServerHandle | undefined;
@@ -241,6 +251,7 @@ export async function createAdmissionTestFixture(options?: {
         await store.close();
         await mockGithub.close();
         await adminClient.end();
+        restorePgPassword();
       },
     };
   } catch (err) {
@@ -248,6 +259,7 @@ export async function createAdmissionTestFixture(options?: {
     await store.close().catch(() => undefined);
     await mockGithub.close().catch(() => undefined);
     await adminClient.end().catch(() => undefined);
+    restorePgPassword();
     throw err;
   }
 }
