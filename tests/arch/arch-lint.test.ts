@@ -819,11 +819,35 @@ describe('Git launch ownership', () => {
     `const execute = promisify(execFile);\nexecute('/usr/bin/git', ['status']);`,
     `const binary = 'git';\nexecFile(binary, ['status']);`,
     `const args = ['git', 'status'];\nspawn('/usr/bin/env', args);`,
+    `import { execSync } from 'node:child_process';\nexecSync('"git" status');`,
+    `import { execSync } from 'node:child_process';\nexecSync('echo $(git rev-parse HEAD)');`,
+    "import { execSync } from 'node:child_process';\nexecSync('echo `git status`');",
   ])('rejects Git outside sandbox: %s', (source) => {
     const file = 'src/auth/other.ts';
     expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, [file]: source })))
       .toContainEqual(expect.objectContaining({
         ruleId: 'A-01', file, line: 2, remediation: expect.stringMatching(/sandbox-broker/),
+      }));
+  });
+
+  it('resolves same-named Git aliases in their lexical scopes only', () => {
+    const file = 'src/auth/other.ts';
+    const source = `function bad() { const binary = 'git'; spawn(binary, ['status']); }
+function ok() { const binary = 'node'; spawn(binary, ['status']); }`;
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, [file]: source })))
+      .toEqual([expect.objectContaining({
+        ruleId: 'A-01', file, line: 1, remediation: expect.stringMatching(/sandbox-broker/),
+      })]);
+  });
+
+  it.each([
+    `const target = '/workspace/project';\nspawn('/usr/bin/git', ['status'], { cwd: target });`,
+    `const cwd = '/workspace'; const options = { cwd }; const alias = options;\nexecSync('git status', alias);`,
+  ])('resolves writable cwd in broker launch options: %s', source => {
+    const file = 'src/sandbox/git.ts';
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, [file]: source })))
+      .toContainEqual(expect.objectContaining({
+        ruleId: 'A-06', file, line: 2, remediation: expect.stringMatching(/broker-owned/),
       }));
   });
 
