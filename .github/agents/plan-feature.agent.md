@@ -54,6 +54,12 @@ Map file responsibilities and interfaces first. For each ordered `M-XX` mileston
 - **Work:** the outcome, relevant contract and invariant references (`C-XX`/`A-XX`, or component names and `INV-N` when the design has no such IDs), existing mechanisms to reuse, and what the unit consumes and provides. Use the design's exact names, types and fixed values; link rather than copy. Leave private implementation choices open.
 - **Done when:** name the design's §6 scenarios it proves and the relevant §4 invariants, the exact command, the concrete place that command runs, and the observable success and failure behavior. Each unit must pass without relying on later work.
 
+Trace implementation and acceptance commands, including shared gates, to first use on each platform. Cite successful evidence for the relevant host, versions, lockfile and permissions or schedule an owner to establish and prove each prerequisite **before first use**. Name the check, expected result and what failure blocks. Distinguish:
+
+- **One-time host provisioning:** assign missing shared tools and approved package access once. Do not schedule setup for a proven baseline or serialize independent consumers.
+- **Fresh worktree setup:** keep repeatable restore and smoke checks with each consumer unless a separate handoff is necessary. Native Node and Git may suffice for a standalone check; a Windows `tsx` command needs a working locked install there.
+- **Human or platform proof:** name the authorized operator, required decision or live evidence and stop point. A planned preflight is not access. Neither Linux CI nor a later Ubuntu check proves Windows readiness; a smoke check cannot replace live proof.
+
 Draw a Mermaid flowchart of milestones, one subgraph per phase, with arrows only from Depends on, pointing from prerequisite to dependent.
 
 Keep stable two-digit IDs and completed scope. When splitting, merging or resequencing remaining work, update ownership, dependencies, the milestone flowchart and verification references together. Never reuse an ID whose history would falsely satisfy a prerequisite.
@@ -81,7 +87,7 @@ Write a short **Test approach** section in the plan. List the selected level for
 
 ### 5. Run the required planning reviews
 
-Written plans require independent review. You own planning fixes and verification. Report unresolved blockers; never infer approval to implement or merge.
+Written plans require independent review. You own planning fixes and verification. Recheck affected documents and unit sizes after changes. Report unresolved blockers; never infer approval to implement or merge.
 
 - **Formal plan PR:** Read the PR workflow, then hand the saved plan and verification evidence to the owning session for review and delivery under it. Honor a no-push hold by pausing before Round 1, not by switching to local review.
 

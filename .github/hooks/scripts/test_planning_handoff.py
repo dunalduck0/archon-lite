@@ -26,7 +26,10 @@ class PlanningHandoffTest(unittest.TestCase):
         payload = {"cwd": str(self.root), "prompt": "write-design: Update.", "response": "Done."}
         for agent in ("talk-feature", "plan-feature"):
             self.assertEqual(evaluate_hook({**payload, "agentName": agent})["decision"], "block")
-        for agent in ("review-design-docs", "review-code-security", "review-code-quality", "code-feature"):
+        for agent in (
+            "review-design-docs", "review-code-security", "review-code-quality",
+            "simplify-feature", "simplify-code", "code-feature",
+        ):
             self.assertEqual(evaluate_hook({**payload, "agentName": agent}), {})
             self.assertEqual(evaluate_hook({**payload, "agentName": "plan-feature"}, agent=agent), {})
 

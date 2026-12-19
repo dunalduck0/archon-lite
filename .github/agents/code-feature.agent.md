@@ -1,6 +1,6 @@
 ---
 name: code-feature
-description: Implement one approved milestone or task, from failing checks through verification, independent simplification and review, delivery and progress logging.
+description: Implement one approved milestone or task with independent simplification before building and after verification, failing-first checks, review, delivery and progress logging.
 tools:
   - read
   - edit
@@ -35,6 +35,18 @@ Reuse the assigned fresh feature branch and worktree. Only if starting on the cl
 
 Record the pre-change SHA before editing. Once the harness exists, confirm architecture lint, structural fixtures and the offline gate on that exact revision using Linux CI. Fill gaps on the unchanged revision via authorized feature-branch push or isolated Linux checkout and run applicable offline CLI/health checks separately. Investigate baseline failures; never assume a pass or fix unrelated defects. Append `- YYYY-MM-DD M-XX STARTED — <branch>` (or `T-XX`) locally. No separate claim commit or push.
 
+## Simplify the approach before writing tests or code
+
+Invoke `simplify-feature` **once per assigned milestone or task**, before Red. Give it the approved item and revision, owned paths, relevant contracts, exclusions, checks, baseline evidence and any suggested mechanism, clearly marked as such. Include available evidence the reviewer cannot read directly. Do not request a whole-plan or design pass.
+
+**For both simplifiers**, apply these rules at each pass:
+
+- Before dispatch, identify yourself and every material author of the work under review from runtime evidence. Explicitly select a live model from a **different family** than all those authors. A variant or unresolved Auto does not count. Use fresh context and a neutral brief, never transcripts or secrets. Neither reviewer has a shell.
+- Verify completion and the actual reviewer model and family, not just the requested ID. If only the owning session sees runtime records, have it match the author and reviewer model events to this dispatch and confirm independence. If identification, selection, dispatch, review or verification fails, preserve work and follow the blocker procedure with `BLOCKER: simplification review blocked — <reason>`. Stop before Red or Round 1 respectively. No default routing, self-review or substitute.
+- Before dispatching, check existing session evidence. Resume pending work, verify an outstanding result or reuse a verified result for this assignment. Never repeat a completed pass for revisions, review fixes, new heads or Stop retries. Include verified model IDs and outcomes in the existing handoff; no separate artifact.
+
+Check findings against the repository. Choose only proven, in-scope reductions; no change is valid. Leave optional out-of-scope suggestions unapplied. If delivery requires a change to ownership, sequencing or verification, stop for `plan-feature`; route contract or scope changes to the owner for a design decision and renewed approval. Block on missing prerequisites or required decisions. Never weaken safeguards, acceptance checks or approvals.
+
 ## Build one behavior at a time
 
 1. **Red.** Reproduce bugs first. Write a focused test of observable behavior, run it before implementation and inspect the failure. It must fail for the intended reason, not setup, syntax or an unrelated failure. If already green, identify the missing behavior and test that before changing code. Preserve failing-first evidence, using an isolated Linux run or authorized test-only CI push for Linux-only cases.
@@ -51,14 +63,11 @@ Inspect the actual diff against scope, contracts and `Done when`. Before you pub
 
 Run every applicable `Done when` and `docs/verification.md` command and the plan's full `Verification gate`, including any architecture lint and structural fixtures that the gate or assignment requires, typecheck, unit and integration suites. Check expected success and failure diagnostics, offline CLI exit codes and output redaction. Cover CI gaps in a compatible environment. Require green `CI` job `Linux Verification Gate (Offline + Docker/Postgres Integration)` (`npm run gate`) on the expected SHA; local results never replace it. Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
 
-## Simplify once before independent review
+## Simplify the verified change before independent review
 
-After initial verification of a substantive implementation (including tests, harness or configuration), run `simplify-code` **once** before the first review round. Skip only for no implementation change, wording-only edits or bookkeeping alone.
+After initial verification of a substantive implementation (including tests, harness or configuration), invoke `simplify-code` **once** before the first review round under the same independence and retry rules above. Skip this pass only for no implementation change, wording-only edits or bookkeeping alone. Supply confirmed behavior, exclusions, ownership, safeguards and verification evidence, plus the exact base and verified head, complete changed-file list and readable diff (including deletions).
 
-1. Identify every material author from runtime evidence. Stop before dispatch unless all author models are known and you can explicitly select a live reviewer from a **different family** than every author. A variant of the same family or unresolved Auto does not count.
-2. Invoke `simplify-code` in fresh context with that model. Supply a neutral brief of confirmed behavior, exclusions, ownership, safeguards and verification evidence, plus the exact base and verified head, complete changed-file list and readable diff (including deletions). The reviewer has no shell. Never forward transcripts or secrets.
-3. Verify complete review and the actual reviewer family from runtime evidence, not the requested ID. If any step fails, including identity checks before dispatch, preserve the work and follow the blocker procedure with `BLOCKER: simplification review blocked — <reason>`. Stop before review, `DONE` or Ready. No default routing, self-review or substitute.
-4. Check suggestions against the code. Apply only proven net reductions within scope; keep useful test evidence and all required cases. No cuts is valid. Record verified model IDs and the outcome in the handoff. If you edit, commit and repeat **Verify the whole item** on the new head before review. Never repeat simplification for revisions, review fixes or a Stop retry.
+Check suggestions against the code. Apply only proven net reductions within scope; keep useful test evidence and all required cases. No cuts is valid. If you edit, commit and repeat **Verify the whole item** on the new head before review.
 
 ## Review and deliver
 
