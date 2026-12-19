@@ -26,7 +26,7 @@ export type WorkspaceFence = <T>(
 export interface TurnWorkspace {
   create(request: WorkspaceRequest): Promise<TreeInspection>;
   inspect(request: WorkspaceRequest): Promise<TreeInspection>;
-  read(request: WorkspaceRequest, path: string): Promise<{text: string; hash: string}>;
+  read(request: WorkspaceRequest, path: string): Promise<{text: string; hash: string | null}>;
   patch(request: WorkspaceRequest, edit: PatchEditRequest): Promise<{hash: string}>;
 }
 

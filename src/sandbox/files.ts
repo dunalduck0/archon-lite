@@ -66,7 +66,8 @@ async function load(path: string) {
     const bytes = await bounded(file, Number(info.size));
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     if (text.includes('\0')) throw new SandboxPolicyError('Expected text.');
-    return { text, hash: digest(bytes), info };
+    const { redacted, redactionCount } = redactSensitive(text);
+    return { text: redacted, hash: redactionCount ? null : digest(bytes), info };
   } finally {
     await file.close();
   }
@@ -75,7 +76,7 @@ async function load(path: string) {
 export function readFile(root: string, path: string) {
   return confined(root, path, async (parent, leaf) => {
     const { text, hash } = await load(`${parent}/${leaf}`);
-    return { text: redactSensitive(text).redacted, hash };
+    return { text, hash };
   });
 }
 
@@ -88,6 +89,7 @@ export function patchFile(root: string, edit: PatchEditRequest) {
     }
     const target = `${parent}/${leaf}`;
     const { text, hash, info } = await load(target);
+    if (hash === null) throw new RedactedEditConflictError('Cannot safely apply a sensitive edit.');
     if (hash !== edit.expectedContentHash) throw new SandboxPolicyError('Stale file hash.');
     const lines = text.split('\n');
     if (endLine > lines.length) throw new SandboxPolicyError('Invalid line range.');
@@ -95,7 +97,7 @@ export function patchFile(root: string, edit: PatchEditRequest) {
     const updated = lines.join('\n');
     const bytes = Buffer.from(updated);
     if (bytes.length > limit) throw new SandboxPolicyError('Edit exceeds file limit.');
-    if ([text, replacementText, updated].some(value => redactSensitive(value).redactionCount)) {
+    if ([replacementText, updated].some(value => redactSensitive(value).redactionCount)) {
       throw new RedactedEditConflictError('Cannot safely apply a sensitive edit.');
     }
 
