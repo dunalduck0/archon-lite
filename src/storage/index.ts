@@ -18,7 +18,6 @@ export {
   type CreateOAuthStateInput,
   type IdentityStore,
   type IdentityStoreConfig,
-  type RosterMemberRecord,
 } from './identity.js';
 export { runMigrations, validateMigrations } from './migrations.js';
 export { deriveHostId, recoveryControlIdentity } from './marker.js';

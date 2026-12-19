@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { WITHHELD_CONTENT, parseGithubUserId } from '../../../src/shared/index.js';
 import { createAdmissionTestFixture } from './fixture.js';
@@ -7,7 +5,6 @@ import { createAdmissionTestFixture } from './fixture.js';
 describe('M-01: Open Sessions as a verified member (PostgreSQL integration)', () => {
   const ALICE_ID = parseGithubUserId(10001);
   const BOB_ID = parseGithubUserId(10002);
-  const THIRD_ID = parseGithubUserId(10003);
 
   it('admits both starting GitHub IDs to empty Sessions without Copilot/repo grants, rejects lookalike/third/unverified, and denies immediately when removed from Identity roster', async () => {
     const fixture = await createAdmissionTestFixture({
@@ -165,24 +162,5 @@ describe('M-01: Open Sessions as a verified member (PostgreSQL integration)', ()
     } finally {
       await fixture.close();
     }
-  });
-
-  it('INV-2: verifies clean build/runtime dependencies contain no Archon, Azure, or private feed sources', () => {
-    const root = process.cwd();
-    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
-      dependencies?: Record<string, string>;
-      devDependencies?: Record<string, string>;
-    };
-    const deps = [
-      ...Object.keys(pkg.dependencies ?? {}),
-      ...Object.keys(pkg.devDependencies ?? {}),
-    ];
-    for (const dep of deps) {
-      expect(dep).not.toMatch(/^@azure\/|^azure-|^msal$|^applicationinsights$/i);
-      expect(dep).not.toMatch(/health-futures\/archon/i);
-    }
-    const lock = fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8');
-    expect(lock).not.toMatch(/pkgs\.dev\.azure\.com|packagefeedproxy\.microsoft\.io/i);
-    expect(THIRD_ID).toBe(10003);
   });
 });

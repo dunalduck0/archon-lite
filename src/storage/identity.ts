@@ -14,12 +14,6 @@ export interface IdentityStoreConfig {
   readonly maxConnections?: number;
 }
 
-export interface RosterMemberRecord {
-  readonly githubUserId: GithubUserId;
-  readonly githubLogin: string | null;
-  readonly admittedAt: string;
-}
-
 export interface CreateOAuthStateInput {
   readonly stateHash: string;
   readonly cookieHash: string;
@@ -52,7 +46,6 @@ export interface IdentityStore {
   ensureSchema(): Promise<void>;
   seedInitialRoster(initialMemberIds: readonly [GithubUserId, GithubUserId]): Promise<void>;
   isMemberAdmitted(githubUserId: GithubUserId): Promise<boolean>;
-  getRosterMember(githubUserId: GithubUserId): Promise<RosterMemberRecord | null>;
   createOAuthState(input: CreateOAuthStateInput): Promise<void>;
   consumeOAuthState(stateHash: string, cookieHash: string): Promise<ConsumedOAuthState | null>;
   createBrowserSession(input: CreateBrowserSessionInput): Promise<void>;
@@ -156,27 +149,6 @@ export function createPgIdentityStore(config: IdentityStoreConfig): IdentityStor
         [id],
       );
       return rows[0]?.admitted === true;
-    },
-
-    async getRosterMember(githubUserId: GithubUserId): Promise<RosterMemberRecord | null> {
-      const id = parseGithubUserId(githubUserId);
-      const { rows } = await pool.query<{
-        github_user_id: string;
-        github_login: string | null;
-        admitted_at: Date;
-      }>(
-        `SELECT github_user_id::text AS github_user_id, github_login, admitted_at
-         FROM identity.roster_members
-         WHERE github_user_id = $1`,
-        [id],
-      );
-      const row = rows[0];
-      if (!row) return null;
-      return {
-        githubUserId: parseGithubUserId(Number(row.github_user_id)),
-        githubLogin: row.github_login,
-        admittedAt: row.admitted_at.toISOString(),
-      };
     },
 
     async createOAuthState(input: CreateOAuthStateInput): Promise<void> {

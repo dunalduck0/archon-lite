@@ -15,7 +15,6 @@ import type {
   CreateBrowserSessionInput,
   CreateOAuthStateInput,
   IdentityStore,
-  RosterMemberRecord,
 } from '../../../src/storage/index.js';
 import { createIdentityService, type GitHubVerifier } from '../../../src/auth/index.js';
 import { createWebServer, parseInitialMemberIds, parseSignInEnv } from '../../../src/app/index.js';
@@ -23,7 +22,7 @@ import { createWebServer, parseInitialMemberIds, parseSignInEnv } from '../../..
 function createMemoryIdentityStore(): IdentityStore & {
   removeRosterMemberForTest(id: GithubUserId): void;
 } {
-  const roster = new Map<number, RosterMemberRecord>();
+  const roster = new Set<number>();
   const states = new Map<
     string,
     { cookieHash: string; codeVerifier: string; returnTo: string; expiresAt: Date; consumed: boolean }
@@ -39,20 +38,11 @@ function createMemoryIdentityStore(): IdentityStore & {
     },
     async seedInitialRoster(initialMemberIds: readonly [GithubUserId, GithubUserId]): Promise<void> {
       for (const id of initialMemberIds) {
-        if (!roster.has(id)) {
-          roster.set(id, {
-            githubUserId: id,
-            githubLogin: null,
-            admittedAt: new Date().toISOString(),
-          });
-        }
+        roster.add(id);
       }
     },
     async isMemberAdmitted(githubUserId: GithubUserId): Promise<boolean> {
       return roster.has(githubUserId);
-    },
-    async getRosterMember(githubUserId: GithubUserId): Promise<RosterMemberRecord | null> {
-      return roster.get(githubUserId) ?? null;
     },
     async createOAuthState(input: CreateOAuthStateInput): Promise<void> {
       states.set(input.stateHash, {
