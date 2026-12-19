@@ -58,7 +58,9 @@ Address only the reported decision. Apply settled choices, check designated refe
 
 Ask only about consequential choices that still block planning. Return one focused question per such choice with its tradeoff for the owning session to ask (ask directly when standalone). Skip optional confirmations.
 
-If resolution requires a design change, check the authority the owning session passed. An explicit design-and-plan request without a hold lets you record user-confirmed, in-scope decisions in the authorized working `design.md` without asking again. Edit only that copy, never a frozen or reference original, then follow the normal write, check and review rules. Otherwise request explicit permission and leave the blocker open. Proposals, your recommendations and generic agreement are neither authority nor decisions. Return the resolution and saved references, or state what still blocks planning.
+Before writing, decide where each confirmed answer belongs, splitting mixed answers by subject. Only durable product intent, behavior, constraints, invariants or cross-component contracts belong in `design.md`. If the saved design already answers it, cite the passage and make no edit. Return planning, verification, delivery policy and private implementation choices to their owner without changing the design. Give a brief disposition and rationale for each answer.
+
+For a confirmed design change, check the authority the owning session passed. An explicit design-and-plan request without a hold lets you record that delta, and only that delta, in the authorized working `design.md` without asking again. Edit only that copy, never a frozen or reference original, then follow the normal write, check and review rules. Otherwise request explicit permission and leave the blocker open. Proposals, your recommendations and generic agreement are neither authority nor decisions. Return the resolution and saved references, or state what still blocks planning.
 
 ## Check and hand off a written design
 

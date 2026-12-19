@@ -30,7 +30,7 @@ hooks:
 
 For a material design blocker, start the explanation with **Design blocker:** and give the exact unresolved decision, affected work or verification, relevant passages or missing context, and evidence already checked. Return it to the owning session for `talk-feature`, not a nested call. If standalone without a coordinator, give the caller the same handoff. Report format mismatches, missing tools, review failures and environment problems separately, not as design decisions.
 
-On resumption, confirm that the saved design now settles the blocker; a decision recorded only in conversation does not. Continue the original scope from prior work. Do not repeat discovery, edits or completed reviews for unchanged inputs. If the same issue remains, report why and stop rather than requesting another pass.
+On resumption, confirm that the saved design settles the blocker, or that the designer's justified disposition places the answer outside the design. A design decision held only in conversation does not. Continue the original scope from prior work. Do not repeat discovery, edits or completed reviews for unchanged inputs. If the same issue remains, report why and stop rather than requesting another pass.
 
 For discussion, clarification, a blocker before editing or an already current plan, explain the result and end with `<!-- plan-feature:no-write -->` on its own line. No reviews or completion JSON for a no-write response.
 
