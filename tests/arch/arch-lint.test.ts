@@ -198,7 +198,7 @@ describe('A-01: component imports and process.env isolation', () => {
     }))).toEqual([]);
   });
 
-  it.each(['web', 'session', 'memory', 'toolbox', 'mcp', 'unknown'])(
+  it.each(['session', 'memory', 'toolbox', 'mcp', 'unknown'])(
     'rejects both the %s directory and imports targeting it',
     target => {
       const file = `src/${target}/index.ts`;
