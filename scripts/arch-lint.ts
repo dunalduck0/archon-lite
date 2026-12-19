@@ -1462,7 +1462,16 @@ function analyzeStorageModule(
   };
 
   // Step 1: Analyze imports from `pg` and local `./` storage modules
+  const trackPgNamespace = (name: string): void => {
+    pgNamespaces.add(name);
+    taintedLocalSymbols.add(name);
+  };
   for (const stmt of sourceFile.statements) {
+    if (ts.isImportEqualsDeclaration(stmt) && ts.isExternalModuleReference(stmt.moduleReference) &&
+        ts.isStringLiteral(stmt.moduleReference.expression) && isPgPackage(stmt.moduleReference.expression.text)) {
+      trackPgNamespace(stmt.name.text);
+      continue;
+    }
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) {
       continue;
     }
@@ -1474,17 +1483,17 @@ function analyzeStorageModule(
 
     if (isPgPackage(spec)) {
       if (clause.name) {
-        pgNamespaces.add(clause.name.text);
-        taintedLocalSymbols.add(clause.name.text);
+        trackPgNamespace(clause.name.text);
       }
       const bindings = clause.namedBindings;
       if (bindings && ts.isNamespaceImport(bindings)) {
-        pgNamespaces.add(bindings.name.text);
-        taintedLocalSymbols.add(bindings.name.text);
+        trackPgNamespace(bindings.name.text);
       } else if (bindings && ts.isNamedImports(bindings)) {
         for (const el of bindings.elements) {
           const origName = el.propertyName?.text ?? el.name.text;
-          if (PG_POOL_TYPE_NAMES.has(origName)) {
+          if (origName === 'default') {
+            trackPgNamespace(el.name.text);
+          } else if (PG_POOL_TYPE_NAMES.has(origName)) {
             pgCtors.add(el.name.text);
             taintedLocalSymbols.add(el.name.text);
           }
@@ -1681,9 +1690,10 @@ function analyzeStorageModule(
     return returnsTainted;
   };
 
-  // Step 2: Fixed-point taint propagation across top-level declarations
-  for (let pass = 0; pass < 4; pass++) {
-    let changed = false;
+  // Step 2: Only top-level declaration names can be added, so growth is finite.
+  let previousSize: number;
+  do {
+    previousSize = taintedLocalSymbols.size;
     for (const stmt of sourceFile.statements) {
       if (ts.isFunctionDeclaration(stmt) && stmt.name) {
         const fnName = stmt.name.text;
@@ -1694,7 +1704,6 @@ function analyzeStorageModule(
             functionBodyReturnsTainted(stmt.body, taintedLocalSymbols))
         ) {
           taintedLocalSymbols.add(fnName);
-          changed = true;
         }
       } else if (ts.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) {
@@ -1711,7 +1720,6 @@ function analyzeStorageModule(
                 isTaintedExpr(decl.initializer, taintedLocalSymbols)))
           ) {
             taintedLocalSymbols.add(varName);
-            changed = true;
           }
         }
       } else if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) {
@@ -1720,14 +1728,10 @@ function analyzeStorageModule(
           referencesPgPoolType(stmt)
         ) {
           taintedLocalSymbols.add(stmt.name.text);
-          changed = true;
         }
       }
     }
-    if (!changed) {
-      break;
-    }
-  }
+  } while (taintedLocalSymbols.size > previousSize);
 
   // Step 3: Collect exported symbols that are tainted
   for (const stmt of sourceFile.statements) {
@@ -1823,7 +1827,7 @@ function analyzeStorageModule(
           taintedExports.add(decl.name.text);
         }
       }
-    } else if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) {
+    } else if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) || ts.isImportEqualsDeclaration(stmt)) {
       if (taintedLocalSymbols.has(stmt.name.text)) {
         taintedExports.add(stmt.name.text);
         if (isDefault) taintedExports.add('default');
@@ -2034,12 +2038,13 @@ function checkStorageBarrelExports(
           });
         }
       }
-    } else if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) {
+    } else if (ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) || ts.isImportEqualsDeclaration(stmt)) {
       if (
         selfInfo.taintedExports.has(stmt.name.text) ||
         (ts.isTypeAliasDeclaration(stmt) && referencesPgPoolType(stmt.type))
       ) {
-        const kind = ts.isInterfaceDeclaration(stmt) ? 'interface' : 'type alias';
+        const kind = ts.isImportEqualsDeclaration(stmt) ? 'namespace' :
+          ts.isInterfaceDeclaration(stmt) ? 'interface' : 'type alias';
         violations.push({
           ruleId: 'A-05',
           file: relFile,
@@ -3185,7 +3190,9 @@ function checkSrcTypeScriptFile(
     true,
   );
 
-  const isStorageImplementation = sourceDir === 'storage' && !relFile.startsWith('src/storage/ports/');
+  const storagePortsDir = 'src/storage/ports/';
+  const isStoragePort = relFile.startsWith(storagePortsDir);
+  const isStorageImplementation = sourceDir === 'storage' && !isStoragePort;
 
   // Check imports
   const extractedImports = extractImports(sourceFile);
@@ -3237,7 +3244,7 @@ function checkSrcTypeScriptFile(
       continue;
     }
 
-    // A-01: cross-component relative imports
+    // A-01: storage port isolation and cross-component relative imports
     if (spec.startsWith('.')) {
       const resolved = toPosix(
         path.normalize(path.join(path.dirname(relFile), spec)),
@@ -3245,6 +3252,15 @@ function checkSrcTypeScriptFile(
       if (resolved.startsWith('src/')) {
         const targetParts = resolved.split('/');
         const targetDir = targetParts[1];
+        if (isStoragePort && targetDir === 'storage' && !resolved.startsWith(storagePortsDir)) {
+          violations.push({
+            ruleId: 'A-01',
+            file: relFile,
+            line: imp.line,
+            message: `Storage port imports the storage implementation or barrel via "${spec}".`,
+            remediation: 'Keep storage ports independent of the implementation; use sibling port types or the shared barrel.',
+          });
+        }
         if (targetDir && targetDir !== sourceDir) {
           const remainder = targetParts.slice(2).join('/');
           const isBarrel =
