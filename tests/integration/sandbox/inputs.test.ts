@@ -6,12 +6,102 @@ import {
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { lookupInputs, treeDigest } from '../../../src/sandbox/input-cache.js';
+import { checkInstalled, validateSources } from '../../../src/sandbox/input-policy.js';
 import { SandboxPolicyError } from '../../../src/shared/index.js';
 import { fixture } from './inputs.fixture.js';
 
 const refusal = (stage: string) => ({ code: 1, output: `Operator preparation refused (${stage}).\n` });
 const refused = refusal('inputs');
 const verified = { code: 0, output: 'Sealed inputs verified.\n' };
+
+it.for(['hidden', 'edge', 'no-bin'] as const)('Inputs: refuses unapproved installed graph: %s', async (variant, { onTestFinished }) => {
+  const f = await fixture(variant);
+  onTestFinished(f.cleanup);
+  expect(await f.prepare()).toEqual(refusal('installed packages'));
+  expect(readdirSync(f.root)).toEqual(['approval.json', 'inputs']);
+});
+
+it('Inputs: reconciles commands in both directions and checks the actual link', async ({ onTestFinished }) => {
+  const f = await fixture();
+  onTestFinished(f.cleanup);
+  const approveBin = (bin?: string) => f.approve(undefined, { ...f.lock, packages: {
+    '': f.manifest, 'node_modules/example': { ...f.entry, bin },
+  } });
+  approveBin();
+  expect(await f.prepare()).toEqual(refusal('installed packages'));
+  approveBin('./cli.js');
+  expect(await f.prepare()).toEqual(verified);
+  const { tree } = await lookupInputs(f.root, f.workspace, f.target);
+  const sources = validateSources(readFileSync(join(f.inputs, 'package.json')),
+    readFileSync(join(f.inputs, 'package-lock.json')), f.approval.registry);
+  await checkInstalled(tree, sources);
+  chmodSync(join(tree, '.bin'), 0o755);
+  const command = join(tree, '.bin/example');
+  rmSync(command);
+  await expect(checkInstalled(tree, sources)).rejects.toThrow();
+  symlinkSync('../example/package.json', command);
+  await expect(checkInstalled(tree, sources)).rejects.toThrow();
+});
+
+it('Inputs: validates nearest lock-backed required resolutions before npm', async ({ onTestFinished }) => {
+  const f = await fixture('pair');
+  onTestFinished(f.cleanup);
+  const validate = (packages: object) => validateSources(Buffer.from(JSON.stringify(f.manifest)),
+    Buffer.from(JSON.stringify({ ...f.lock, packages })), f.approval.registry);
+  validate(f.lock.packages);
+  expect(() => validate({ '': f.manifest, 'node_modules/example': f.entry })).toThrow(SandboxPolicyError);
+  expect(() => validate({ ...f.lock.packages, 'node_modules/example': {
+    ...f.entry, dependencies: { other: '2.0.0' },
+  } })).toThrow(SandboxPolicyError);
+});
+
+it('Inputs: downloads serially before npm and installs a hoisted dependency', async ({ onTestFinished }) => {
+  const f = await fixture('pair');
+  onTestFinished(f.cleanup);
+  f.server.removeAllListeners('request');
+  let active = 0;
+  let peak = 0;
+  let npmStarted = false;
+  f.server.on('request', (req, res) => {
+    peak = Math.max(peak, ++active);
+    const pending = readdirSync(f.root).find(name => name.endsWith('.pending'));
+    if (pending && existsSync(join(f.root, pending, 'cache'))) npmStarted = true;
+    setTimeout(() => {
+      active--;
+      f.serve(req, res);
+    }, 150);
+  });
+  expect(await f.prepare()).toEqual(verified);
+  expect(f.requests).toHaveLength(2);
+  expect(peak).toBe(1);
+  expect(npmStarted).toBe(false);
+});
+
+it.for(['plain', 'repeated'] as const)('Inputs: refuses unsupported or over-budget archives before npm: %s',
+  async (variant, { onTestFinished }) => {
+    const f = await fixture(variant);
+    onTestFinished(f.cleanup);
+    expect(await f.prepare()).toEqual(refusal('archive'));
+    expect(f.requests).toHaveLength(variant === 'plain' ? 1 : 2);
+    expect(readdirSync(f.root)).toEqual(['approval.json', 'inputs']);
+  });
+
+it('Inputs: verifies rather than silently succeeding through a symlinked installation', async ({ onTestFinished }) => {
+  const f = await fixture();
+  onTestFinished(f.cleanup);
+  expect(await f.linked()).toEqual(verified);
+  expect(f.requests).toHaveLength(1);
+});
+
+it.for(['revoke', 'interrupt'] as const)('Inputs: refuses a stale operator hit during digest: %s',
+  async (action, { onTestFinished }) => {
+    const f = await fixture();
+    onTestFinished(f.cleanup);
+    expect(await f.prepare()).toEqual(verified);
+    expect(await f.duringHit(action)).toEqual(refusal(action === 'revoke' ? 'reuse' : 'interrupted'));
+    expect(f.requests).toHaveLength(1);
+    expect(readdirSync(f.root).some(name => name.endsWith('.pending'))).toBe(false);
+  });
 
 it('Inputs C-04 A-06: only the operator recipe can publish, once, from the approved registry', async ({ onTestFinished }) => {
   const f = await fixture();
