@@ -98,6 +98,16 @@ Each component exists because it alone holds knowledge that callers should not n
 
 **Proposed setup and evidence limits.** Reuse the CI backend fixture on Ubuntu with ephemeral PostgreSQL, disposable repositories and synthetic services behind normal authentication and dispatch boundaries. The offline product runner gains no browser tool, authentication shortcut or permissions. Patch fidelity, correlation of real UI actions with Ubuntu backend changes, adaptive exploration, and isolation and cleanup of concurrent app and PostgreSQL instances remain unverified.
 
+## User scenarios (acceptance criteria)
+
+| Scenario | Actor or event | Preconditions | Action | Expected observable result |
+|---|---|---|---|---|
+| S-1 · Isolated coding check | An authorized testing operator | A disposable, authenticated fixture and owned worktree exist. | Run a bounded edit or check through the broker, including interruption or invalid input. | The expected result or diagnostic is returned, unrelated work is untouched, and owned processes and temporary resources are reaped. |
+| S-2 · Safe Session work | Alice, an authenticated member | Alice has a valid login and current rights for the bound repository. | Create, reopen or send to a Session, continue, Stop, edit or attach a repository. | Only permitted work occurs; ordered redacted history, fences, errors and durable edits remain consistent across Stop, revocation and restart. |
+| S-3 · Shared history and Memory | Alice | A Session and eligible shared records exist, and embeddings may be unavailable. | Search history, resolve a Memory target, or add, supersede or tombstone Memory. | Alice receives bounded, cited eligible results, and no stale, ineligible or tampered lineage is revived or disclosed. |
+| S-4 · Reviewed PR delivery | A Session's PR-clock or an authorized coordinator | A confirmed assignment owns an open draft PR and its maintenance ceiling. | Inspect feedback and CI, make an allowed fix, post reviews or decline, or stop the work. | Effects use the assigned actor and scope, preserve a single reviewed push path, and surface uncertain or revocable authority before completion. |
+| S-5 · Host recovery | The Ubuntu host operator or an instance-loss event | The host, persistent state and marker are present; a valid recovery control may also be required. | Start, restart, recover, shut down or lose the daemon or one worker. | Incompatible or unsafe state fails closed, healthy work remains isolated, valid state resumes intact, and no old grant or owned resource revives unexpectedly. |
+
 ## End-to-end flows
 
 ### 1. Sign in, ask and see the result

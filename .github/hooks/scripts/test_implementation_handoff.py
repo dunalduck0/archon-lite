@@ -36,6 +36,10 @@ class PostedReviewTest(unittest.TestCase):
 
     def respond(self, pr):
         pr.setdefault("headRefName", "feature")
+        pr.setdefault("headRefOid", "abc123")
+        for review in pr.get("reviews") or []:
+            if isinstance(review, dict):
+                review.setdefault("commit", {"oid": pr["headRefOid"]})
         self.gh.side_effect = None
         self.gh.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(pr))
 
@@ -72,6 +76,13 @@ class PostedReviewTest(unittest.TestCase):
         self.assertNotIn("GH_REPO", env)
         self.assertNotIn("GH_HOST", env)
 
+    def test_posted_review_must_match_the_current_pr_head(self):
+        self.respond({"number": 7, "state": "OPEN", "headRefOid": "new-head",
+                      "reviews": [{"state": "COMMENTED", "commit": {"oid": "old-head"}}]})
+        result = self.check()
+        self.assertEqual(result.get("decision"), "block")
+        self.assertIn("current head", result["reason"])
+
     def test_pr_must_come_from_the_checked_out_branch(self):
         self.respond({"number": 7, "state": "OPEN", "headRefName": "other",
                       "reviews": [{"state": "COMMENTED"}]})
@@ -92,8 +103,9 @@ class PostedReviewTest(unittest.TestCase):
 
     def test_decodes_utf8_gh_output(self):
         script = ("import sys; sys.stdout.buffer.write('{\"number\": 7, \"state\": \"OPEN\", "
-                  "\"headRefName\": \"feature\", "
-                  "\"reviews\": [{\"state\": \"COMMENTED\", \"body\": \"\\U0001F44D\"}]}'"
+                  "\"headRefName\": \"feature\", \"headRefOid\": \"abc123\", "
+                  "\"reviews\": [{\"state\": \"COMMENTED\", \"commit\": "
+                  "{\\\"oid\\\": \\\"abc123\\\"}, \"body\": \"\\U0001F44D\"}]}'"
                   ".encode('utf-8'))")
         self.gh.side_effect = lambda _, **kwargs: REAL_RUN([sys.executable, "-c", script], **kwargs)
         self.assertEqual(self.check(), {})
@@ -202,6 +214,13 @@ class PostedReviewTest(unittest.TestCase):
         log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
         payload = {"cwd": str(self.root), "transcript_path": str(log),
                    "last_assistant_message": "Done."}
+        self.assertEqual(hook.evaluate_hook(payload, agent="code-feature").get("decision"),
+                         "block")
+        self.handoff.update(status="blocked", blockers=["Unable to obtain required review."])
+        payload["last_assistant_message"] = (
+            "Blocked.\n```implementation-handoff-json\n"
+            f"{json.dumps(self.handoff)}\n```"
+        )
         self.assertEqual(hook.evaluate_hook(payload, agent="code-feature"), {})
 
 

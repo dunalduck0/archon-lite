@@ -231,14 +231,15 @@ def _current_branch(root: Path) -> str | None:
 
 
 def _check_posted_review(root: Path) -> str | None:
-    """Fail closed unless the branch's open PR has a posted COMMENT review."""
+    """Fail closed unless the branch's open PR has a COMMENT review for its head."""
     if not (gh := _find_gh(root)):
         return f"Cannot verify posted PR reviews: gh is not installed. {POLICY_HINT}"
     try:
         if not (branch := _current_branch(root)):
             return f"Cannot verify posted PR reviews: no checked-out branch. {POLICY_HINT}"
         pr = json.loads(subprocess.run(
-            [gh, "pr", "view", "--json", "number,state,headRefName,reviews", "--", branch],
+            [gh, "pr", "view", "--json", "number,state,headRefName,headRefOid,reviews",
+             "--", branch],
             cwd=root,
             # gh runs git through PATH, so it gets the same repository-free PATH. GH_REPO and
             # GH_HOST are dropped so the lookup always targets this worktree's own repository.
@@ -261,11 +262,21 @@ def _check_posted_review(root: Path) -> str | None:
         return f"No open PR for this branch. {POLICY_HINT}"
     if pr.get("headRefName") != branch:
         return f"PR #{pr.get('number')} is not from branch {branch}. {POLICY_HINT}"
+    head_oid = pr.get("headRefOid")
     reviews = pr.get("reviews")
     if not isinstance(reviews, list) or not any(
-        isinstance(r, dict) and r.get("state") == "COMMENTED" for r in reviews
+        isinstance(r, dict)
+        and r.get("state") == "COMMENTED"
+        and isinstance(commit := r.get("commit"), dict)
+        and isinstance(head_oid, str)
+        and commit.get("oid") == head_oid
+        and head_oid
+        for r in reviews
     ):
-        return f"PR #{pr.get('number')} has no posted COMMENT review. {POLICY_HINT}"
+        return (
+            f"PR #{pr.get('number')} has no posted COMMENT review for its current head. "
+            f"{POLICY_HINT}"
+        )
     return None
 
 
@@ -482,10 +493,9 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
             if d != "block":
                 break
             blocks += 1
-    # Without a countable turn, a retry is skipped only when no reply was supplied to check.
-    if blocks >= MAX_CONSECUTIVE_BLOCKS or (
-        not turn and direct is None and payload.get("stop_hook_active") is True
-    ):
+    # A retry without a countable turn or reply has nothing useful to check. A supplied
+    # reply still passes through validation, even after the retry cap.
+    if not turn and direct is None and payload.get("stop_hook_active") is True:
         return {}
 
     # A crash after the retry count is known blocks instead of silently allowing the stop.
