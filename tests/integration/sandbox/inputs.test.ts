@@ -85,6 +85,16 @@ it('Inputs: downloads serially before npm and installs a hoisted dependency', as
   expect(npmStarted).toBe(false);
 });
 
+it('Inputs: seals and reuses a real offline npm pack archive', async ({ onTestFinished }) => {
+  const f = await fixture('npm-pack');
+  onTestFinished(f.cleanup);
+  expect(await f.prepare()).toEqual(verified);
+  const { tree } = await lookupInputs(f.root, f.workspace, f.target);
+  expect(readlinkSync(join(tree, '.bin/example'))).toBe('../example/cli.js');
+  expect(await f.prepare()).toEqual(verified);
+  expect(f.requests).toEqual(['GET /example/-/example-1.0.0.tgz anonymous']);
+});
+
 it.for(['plain', 'repeated'] as const)('Inputs: refuses unsupported or over-budget archives before npm: %s',
   async (variant, { onTestFinished }) => {
     const f = await fixture(variant);

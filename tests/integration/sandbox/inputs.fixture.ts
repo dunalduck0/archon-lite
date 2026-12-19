@@ -2,11 +2,11 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync,
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync,
 } from 'node:fs';
 import { createServer, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export function sha256(bytes: string) {
   return createHash('sha256').update(bytes).digest('hex');
@@ -20,8 +20,21 @@ function removeTree(path: string) {
   rmSync(path, { recursive: true });
 }
 
+function packOffline(base: string) {
+  execFileSync('npm', ['pack', '--offline', '--ignore-scripts', '--no-update-notifier', '--pack-destination', base], {
+    cwd: join(base, 'package'),
+    env: {
+      PATH: dirname(process.execPath), HOME: base, TMPDIR: base,
+      npm_config_cache: join(base, 'pack-cache'),
+      npm_config_userconfig: join(base, 'user.npmrc'),
+      npm_config_globalconfig: join(base, 'global.npmrc'),
+    },
+  });
+  return readFileSync(join(base, 'example-1.0.0.tgz'));
+}
+
 export async function fixture(variant?: 'lifecycle' | 'missing-bin' | 'hidden' | 'edge' | 'no-bin' |
-  'pair' | 'repeated' | 'plain') {
+  'pair' | 'repeated' | 'plain' | 'npm-pack') {
   const base = mkdtempSync(join(tmpdir(), 'sealed-inputs-'));
   const root = join(base, 'operator');
   const inputs = join(root, 'inputs');
@@ -44,7 +57,8 @@ export async function fixture(variant?: 'lifecycle' | 'missing-bin' | 'hidden' |
     writeFileSync(join(hidden, 'package.json'), JSON.stringify({ name: 'hidden', version: '1.0.0' }));
     writeFileSync(join(hidden, 'binding.gyp'), '{}');
   }
-  const tar = execFileSync('tar', [variant === 'plain' ? '-cf' : '-czf', '-', 'package'], { cwd: base });
+  const tar = variant === 'npm-pack' ? packOffline(base) :
+    execFileSync('tar', [variant === 'plain' ? '-cf' : '-czf', '-', 'package'], { cwd: base });
   const pair = variant === 'pair' || variant === 'repeated';
   const otherPath = '/other/-/other-1.0.0.tgz';
   const other = { name: 'other', version: '1.0.0' };
