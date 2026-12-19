@@ -56,15 +56,7 @@ If blocked, awaiting a material clarification or all applicable files are alread
 
 Read back the design, map and any lifecycle. Verify map links and policy preservation. Check that each evidence document is cited at the relevant decision, its link resolves and the claim stays within the observed results. Check the diagram against the table and the target against the latest decisions. Label any behavior you added as a proposal.
 
-Only for a new design or a material change to scope, behavior or architecture, ask `simplify-design` once after this self-check for net reductions in work, not an audit for gaps. Skip simplification for discussion, clarification, unchanged designs and wording-only edits. Delegate only simplification and independent reviews required by the applicable policy, never authoring.
-
-1. Identify the actual author model from runtime evidence. If authorship is ambiguous (including unresolved Auto), or you cannot select a live model from a **different family** than every material author, stop review before dispatch. A different version or variant of the same family does not count.
-2. Invoke `simplify-design` in fresh context with that explicit model, the saved design path and a neutral brief of confirmed requirements, decisions, exclusions and relevant evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, not just the requested ID. If dispatch, review or verification is impossible, preserve the draft and report **review blocked** with the reason. Never substitute self-review, default routing or a same-family review. Report the model IDs you could verify.
-3. You own the edits. Apply only cuts that save work and preserve requirements and safeguards. Check the revised text. No cuts is a valid result; do not turn simplification into additional tasks or questions. Do not repeat simplification for edits or a Stop retry.
-
-### Coordinate review of written designs
-
-For a formal design PR, including companion-only edits, hand the checked files to the owning session for review and delivery under `docs/review-pr-lifecycle.md` or the agreed inline policy. Never infer a PR requirement or permission where none exists. Resume for corrections, recheck the design and provide evidence for the session's thread replies. Report unresolved blockers.
+Own the design edits. Delegate only independent reviews required by policy, never authoring. For a formal design PR, including companion-only edits, hand the checked files to the owning session for review and delivery under `docs/review-pr-lifecycle.md` or the agreed inline policy. Never infer a PR requirement or permission where none exists. Resume for corrections, recheck the design and provide evidence for the session's thread replies. Report unresolved blockers.
 
 Briefly link the design and changed companions and note the actual review and delivery outcome, blockers, material proposals and open questions. After a successful create or edit of any of the three files in this turn, including initialization alone, end the reply with this exact standalone line:
 
