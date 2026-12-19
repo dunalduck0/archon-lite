@@ -1,6 +1,39 @@
+import { spawnSync } from 'node:child_process';
 import { getEventListeners } from 'node:events';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openFixtureChannel } from '../../development/channel.js';
+
+function tsx(...args: string[]) {
+  const cli = createRequire(import.meta.url).resolve('tsx/cli');
+  return spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', timeout: 10_000 });
+}
+
+it('refuses direct execution through a directory link', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'archon-channel-'));
+  try {
+    const link = join(dir, 'alias');
+    symlinkSync(resolve('tests/development'), link, 'junction');
+    const result = tsx(join(link, 'channel.ts'));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr.trim()).toBe(
+      'Live(channel) blocked: Desktop lacks a verifiable effective roster, private task tools and lifecycle handle.',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('keeps ordinary imports inert', () => {
+  const result = tsx('-e', "import('./tests/development/channel.ts').then(() => console.log('imported'))");
+  expect(result.status).toBe(0);
+  expect(result.stdout.trim()).toBe('imported');
+  expect(result.stderr).toBe('');
+});
 
 function binding() {
   const controller = new AbortController();

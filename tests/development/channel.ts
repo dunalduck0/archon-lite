@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
-import { pathToFileURL } from 'node:url';
+import { existsSync, realpathSync } from 'node:fs';
 import { isProxy } from 'node:util/types';
 
 // Inert task definition, not a registration or evidence of Desktop permissions.
@@ -82,7 +82,9 @@ export function openFixtureChannel(task: Binding, fixture: Fixture) {
   return { call, close };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node resolves directory links in the module filename but not in argv.
+const entry = process.argv[1];
+if (entry && existsSync(entry) && realpathSync(entry) === import.meta.filename) {
   console.error('Live(channel) blocked: Desktop lacks a verifiable effective roster, private task tools and lifecycle handle.');
   process.exitCode = 1;
 }
