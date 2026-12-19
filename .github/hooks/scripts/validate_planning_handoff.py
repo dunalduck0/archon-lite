@@ -675,7 +675,8 @@ def _evaluate_isolated(payload: dict[str, Any], agent: str | None) -> dict[str, 
     try:
         proc = subprocess.run(
             cmd + (["--agent", agent] if agent else []), input=json.dumps(payload),
-            capture_output=True, text=True, encoding="utf-8", timeout=EVAL_DEADLINE_SECONDS,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=EVAL_DEADLINE_SECONDS,
         )
         out, failure = proc.stdout, "" if proc.returncode == 0 else "did not complete"
     except subprocess.TimeoutExpired as exc:
