@@ -1,0 +1,61 @@
+import { expect, it } from 'vitest';
+import { redactSensitive } from '../../../src/shared/index.js';
+
+// dunalduck0/redact#2, structured-acronym-boundaries-001
+const input = {
+  HTTPAuthorizationHeader: 'DEMO_OPAQUE_A',
+  HTTPPrivateKeyPem: 'DEMO_OPAQUE_B',
+  APIAccessTokenValue: 'DEMO_OPAQUE_C',
+  tokenCount: 3,
+};
+const expected = {
+  HTTPAuthorizationHeader: '[REDACTED]',
+  HTTPPrivateKeyPem: '[REDACTED]',
+  APIAccessTokenValue: '[REDACTED]',
+  tokenCount: 3,
+};
+
+it('Mask C-01: identifies three independent values, not their keys, counters or flags', () => {
+  const result = redactSensitive(JSON.stringify(input));
+  expect(result.redacted).toBe(JSON.stringify(expected));
+  expect(result.redactionCount).toBe(3);
+  for (const { start, end } of result.redactedSpans) {
+    expect(result.redacted.slice(start, end)).toBe('[REDACTED]');
+  }
+  expect(redactSensitive(result.redacted).redactionCount).toBe(0);
+  for (const control of [{ tokenCount: 3 }, { HTTPAuthorizationHeaderRequired: false,
+    privateKeyPemFormat: 'text', apiAccessTokenValueCount: 2, secretary: 'present' }]) {
+    expect(redactSensitive(JSON.stringify(control)).redacted).toBe(JSON.stringify(control));
+  }
+});
+
+it('Mask C-01: buffers the complete field across every cut, including names, escapes and token prefixes', () => {
+  for (const [raw, safe] of [
+    [JSON.stringify(input), JSON.stringify(expected)],
+    ['{"httpAuthorizationHeader":"DEMO_\\"OPAQUE_A"}', '{"httpAuthorizationHeader":"[REDACTED]"}'],
+    ['Authorization: Bearer DEMO_OPAQUE_A', 'Authorization: Bearer [REDACTED]'],
+    ['HTTPPrivateKeyPem=DEMO_OPAQUE_B', 'HTTPPrivateKeyPem=[REDACTED]'],
+    ["password='DEMO_OPAQUE_B", "password='[REDACTED]"],
+    ['token: ghp_' + 'z'.repeat(32), 'token: [REDACTED]'],
+    ['{"apiAccessTokenValue":"DEMO_OPAQUE_C', '{"apiAccessTokenValue":"[REDACTED]'],
+  ] as const) {
+    for (let cut = 0; cut <= raw.length; cut++) {
+      const chunks = Object.freeze([raw.slice(0, cut), '', raw.slice(cut)]);
+      expect(redactSensitive(chunks).redacted).toBe(safe);
+    }
+  }
+  expect(redactSensitive(['token', 'Count: 3']).redacted).toBe('tokenCount: 3');
+  expect(() => redactSensitive(['é'.repeat(32768), 'x'])).toThrow();
+  expect(() => redactSensitive(Array(4097).fill(''))).toThrow();
+  expect(() => redactSensitive(['a-'.repeat(40), 'b-'.repeat(40)])).toThrow();
+});
+
+it('Mask A-05: projects split matches onto just their original fragments', () => {
+  const parts = Object.freeze(['ordinary', 'ghp_zzzzzzzz', '', 'zzzzzzzzzzzzzzzz; done',
+    ' {"HTTPAuth', 'orizationHeader":"DEMO_', 'OPAQUE_A"}', 'ok']);
+  const masked = ['ordinary', '[REDACTED]', '', '[REDACTED]; done',
+    ' {"HTTPAuth', 'orizationHeader":"[REDACTED]', '[REDACTED]"}', 'ok'];
+  expect(redactSensitive.fields(parts)).toEqual(masked);
+  expect(redactSensitive.fields(masked)).toEqual(masked);
+  expect(redactSensitive('notpassword=password=DEMO_OPAQUE_B').redacted).toBe('notpassword=password=[REDACTED]');
+});

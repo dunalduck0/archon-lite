@@ -453,21 +453,34 @@ it('Mask C-01/C-02 A-05: persist only masked fields and fragments, reject unsafe
       }
       const user={sessionId,eventType:'user',actorUserId:1,sourceRepoIds:[7],text:input.text};
       await assert.rejects(s.appendSessionEvent(user),invalid);
+      await assert.rejects(candidates.saveCandidate({sessionId,expectedGeneration:lease.generation,
+        instanceEpoch:lease.instanceEpoch,actorUserId:1,source:'agent_sdk',githubRepoId:7,
+        title:'Title',content:input.text}),invalid);
+      assert.deepEqual(await query('SELECT memory_id FROM public.memories'),[]);
       const prompt='  preserve exactly  ';
       assert.equal((await s.appendSessionEvent({...user,text:prompt})).redactedText,prompt);
+      const split=await s.appendSessionEvent({...input,text:'prefix ghp_zzzzzzzz',indexForSearch:false,
+        metadata:{rest:'zzzzzzzzzzzzzzzz; done',chunks:['pass','word=DEMO_','OPAQUE_B']}});
+      assert.equal(split.redactedText,'prefix [REDACTED]');
+      assert.deepEqual(split.metadata,{rest:'[REDACTED]; done',chunks:['pass','word=[REDACTED]','[REDACTED]']});
       const replay=await s.readSessionEvents(sessionId,0,10,{mode:'all_human_shared'});
-      assert.deepEqual(replay.map(e=>e.seq),[1,2]);
+      assert.deepEqual(replay.map(e=>e.seq),[1,2,3]);
       assert.deepEqual(replay[0],event);
+      assert.deepEqual(replay[2],split);
       await s.finalizeCleanTurn(lease);
       const read=allowedRepoIds=>s.getAgentSessionEvents({...scope,sessionId,afterSeq:0,allowedRepoIds});
       assert.deepEqual(await read([7]),[]);
-      const [agent]=await read([7,8]);
+      const [agent,next]=await read([7,8]);
       assert.equal(agent.redactedText,safeText);
+      assert.equal(next.redactedText,split.redactedText);
       assert.ok(!('metadata' in agent));
       assert.deepEqual(await query('SELECT content FROM public.searchable_messages'),[{content:safeText}]);
       assert.deepEqual(await query('SELECT payload_json FROM public.github_http_cache'),[{payload_json:expected}]);
       assert.deepEqual(await query("SELECT metadata->'data' AS data,redacted_text FROM public.session_events WHERE seq=1"),
         [{data:expected,redacted_text:safeText}]);
+      await cache.putHttpCacheEntry({...entry,payloadJson:{HTTPPrivateKeyPem:'ghp_zzzzzzzz',tail:'zzzzzzzzzzzzzzzz'}});
+      assert.deepEqual((await cache.getHttpCacheEntry('mask')).payloadJson,
+        {HTTPPrivateKeyPem:'[REDACTED]',tail:'[REDACTED]'});
       await cache.putHttpCacheEntry({...entry,payloadJson:event.metadata});
       assert.deepEqual((await cache.getHttpCacheEntry('mask')).payloadJson,expected);
     `);

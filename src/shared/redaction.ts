@@ -18,16 +18,53 @@ interface RawMatch {
 
 const REDACTED_MARKER = '[REDACTED]';
 
+const credentialFields = new Set([
+  'authorization', 'proxyauthorization', 'password', 'pgpassword', 'dbpassword', 'secret', 'clientsecret',
+  'apikey', 'xapikey', 'privatekey', 'token', 'accesstoken', 'refreshtoken', 'authtoken', 'capabilitytoken',
+  'idtoken', 'csrftoken', 'githubtoken', 'cookie', 'setcookie', 'sessioncookie', 'credential', 'credentials',
+  'authorizationheader', 'privatekeypem', 'accesstokenvalue',
+]);
+
+function credentialField(name: string): boolean {
+  const words = name.replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  // Allow a namespace prefix, but never match a credential inside a counter or flag.
+  return credentialFields.has(words.join('')) ||
+    [1, 2, 3].some(size => credentialFields.has(words.slice(-size).join('')));
+}
+
+// Limit restart points for the segmented key rule, including across chunk boundaries.
+function checkSegments(value: string): void {
+  for (const [identifier] of value.matchAll(/[A-Za-z0-9_-]+/g)) {
+    if (identifier.length > 128 && (identifier.match(/[A-Za-z0-9][_-]/g)?.length ?? 0) > 64) {
+      throw new RangeError('Too many identifier segments.');
+    }
+  }
+}
+
+function buffer(parts: readonly string[]) {
+  if (!Array.isArray(parts) || parts.length > 4096) throw new RangeError('Invalid field count.');
+  let remaining = 65536;
+  const chunks: string[] = [];
+  const count = parts.length;
+  for (let i = 0; i < count; i++) {
+    const part = parts[i];
+    if (typeof part !== 'string' || part.length > remaining) throw new RangeError('Invalid field size.');
+    remaining -= Buffer.byteLength(part);
+    if (remaining < 0) throw new RangeError('Invalid field size.');
+    chunks.push(part);
+  }
+  const value = chunks.join('');
+  checkSegments(value);
+  return { value, chunks };
+}
+
 interface PatternRule {
   readonly category: string;
   readonly createRegex: () => RegExp;
-  /**
-   * When present, group 1 MUST capture the leading prefix immediately before the
-   * secret value, and one of `valueGroups` captures the secret value itself so
-   * exact span offsets are computed without ambiguity (even when value == key).
-   */
-  readonly prefixGroup?: number;
-  readonly valueGroups?: readonly number[];
+  readonly wordStart?: boolean;
+  /** When present, group 1 captures the prefix immediately before the value. */
+  readonly valueGroup?: number;
 }
 
 const REDACTION_RULES: readonly PatternRule[] = [
@@ -38,113 +75,112 @@ const REDACTION_RULES: readonly PatternRule[] = [
   },
   {
     category: 'url_userinfo_credentials',
+    wordStart: true,
     createRegex: () =>
-      /(\b(?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/)([^\s/@]{1,256})@/gi,
-    prefixGroup: 1,
-    valueGroups: [2],
+      /((?:https?|postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/)([^\s/@]{1,256})@/gi,
+    valueGroup: 2,
   },
   {
     category: 'github_token',
+    wordStart: true,
     createRegex: () =>
-      /\b(?:gh[pousr]_[A-Za-z0-9_]{20,255}|github_pat_[A-Za-z0-9_]{20,255})\b/g,
+      /(?:gh[pousr]_[A-Za-z0-9_]{20,255}|github_pat_[A-Za-z0-9_]{20,255})\b/g,
   },
   {
     category: 'api_secret_key',
-    createRegex: () => /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,256}\b/g,
+    wordStart: true,
+    createRegex: () => /sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,256}\b/g,
   },
   {
     category: 'aws_access_key',
-    createRegex: () => /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+    wordStart: true,
+    createRegex: () => /(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
   },
   {
     category: 'slack_token',
-    createRegex: () => /\bxox[baprs]-[0-9A-Za-z-]{10,200}\b/g,
+    wordStart: true,
+    createRegex: () => /xox[baprs]-[0-9A-Za-z-]{10,200}\b/g,
   },
   {
     category: 'jwt_token',
+    wordStart: true,
     createRegex: () =>
-      /\beyJ[A-Za-z0-9_-]{10,1024}\.eyJ[A-Za-z0-9_-]{10,1024}\.[A-Za-z0-9_-]{10,1024}\b/g,
+      /eyJ[A-Za-z0-9_-]{10,1024}\.eyJ[A-Za-z0-9_-]{10,1024}\.[A-Za-z0-9_-]{10,1024}\b/g,
   },
   {
     category: 'json_secret_field',
     createRegex: () =>
-      /("(?:[A-Za-z0-9]+[_-])*(?:authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|capability[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret)"\s*:\s*")((?:\\.|[^"\\])+)"/gi,
-    prefixGroup: 1,
-    valueGroups: [2],
+      /("([^"\\]+)"\s*:\s*")((?:\\[\s\S]|[^"\\])+)/g,
+    valueGroup: 3,
   },
   {
     category: 'authorization_header',
+    wordStart: true,
     createRegex: () =>
-      /(\bAuthorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s'"`,;]+)/gi,
-    prefixGroup: 1,
-    valueGroups: [2],
-  },
-  {
-    category: 'generic_secret_kv',
-    createRegex: () =>
-      /(\b(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|capability[_-]?token|client[_-]?secret|auth[_-]?token|private[_-]?key|db[_-]?password|pgpassword|password|secret|x-api-key)\s*[:=]\s*)(?:"((?:\\.|[^"\\])+)"|'((?:\\.|[^'\\])+)'|([^\s'"`,;}{[\]]+))/gi,
-    prefixGroup: 1,
-    valueGroups: [2, 3, 4],
+      /(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s'"`,;]+)/gi,
+    valueGroup: 2,
   },
 ];
 
-export function redactSensitive(input: string): RedactionResult {
-  if (input.length === 0) {
-    return {
-      redacted: '',
-      redactionCount: 0,
-      redactedSpans: [],
-    };
+// Read the value only after classifying its name. An unrelated assignment
+// must not consume a later credential, or make a long identifier quadratic.
+function assignments(input: string, fieldStarts?: ReadonlySet<number>): RawMatch[] {
+  const matches: RawMatch[] = [];
+  const value = /"((?:\\[\s\S]|[^"\\])+)|'((?:\\[\s\S]|[^'\\])+)|([^\s'"`,;}{[\]]+)/y;
+  for (const match of input.matchAll(/(?<![a-z0-9_-])([a-z0-9_-]+)\s*[:=]\s*/gi)) {
+    if (match.index < value.lastIndex) continue;
+    const name = match[1] ?? '';
+    let sensitive = credentialField(name);
+    // An earlier field can be immediately adjacent to this key. Only
+    // reconsider actual field starts within the maximum identifier size.
+    if (fieldStarts && !sensitive) {
+      for (let i = Math.max(1, name.length - 512); i < name.length; i++) {
+        if (fieldStarts.has(match.index + i) && credentialField(name.slice(i))) {
+          sensitive = true;
+          break;
+        }
+      }
+    }
+    if (!sensitive) continue;
+    value.lastIndex = match.index + match[0].length;
+    const found = value.exec(input);
+    if (!found) continue;
+    const secret = found[1] ?? found[2] ?? found[3];
+    if (!secret || secret === REDACTED_MARKER) continue;
+    // Preserve the scheme; the header rule masks its entire credential.
+    if (/authorization$/i.test(name) && /^(?:Bearer|Basic|Token)$/i.test(secret)) continue;
+    matches.push({ start: value.lastIndex - secret.length, end: value.lastIndex, category: 'generic_secret_kv' });
   }
+  return matches;
+}
 
-  const rawMatches: RawMatch[] = [];
+function findMatches(input: string, fieldStarts?: ReadonlySet<number>): RawMatch[] {
+  const rawMatches = assignments(input, fieldStarts);
 
   for (const rule of REDACTION_RULES) {
     const regex = rule.createRegex();
     let match: RegExpExecArray | null;
     while ((match = regex.exec(input)) !== null) {
+      // Adjacent fields can end in a word character. Respect field starts
+      // without inserting bytes into a split token.
+      if (rule.wordStart && /\w/.test(input.charAt(match.index - 1)) && !fieldStarts?.has(match.index)) {
+        regex.lastIndex = match.index + 1;
+        continue;
+      }
+      if (rule.category === 'json_secret_field' && !credentialField(match[2] ?? '')) continue;
       let start = match.index;
       let end = match.index + match[0].length;
-      if (rule.valueGroups !== undefined) {
-        let groupText: string | undefined;
-        let matchedGroupIndex = -1;
-        for (const groupIdx of rule.valueGroups) {
-          const candidate = match[groupIdx];
-          if (candidate !== undefined && candidate.length > 0) {
-            groupText = candidate;
-            matchedGroupIndex = groupIdx;
-            break;
-          }
-        }
-        if (groupText === undefined || groupText === REDACTED_MARKER) {
-          continue;
-        }
-        const prefixLen =
-          rule.prefixGroup !== undefined ? (match[rule.prefixGroup]?.length ?? 0) : 0;
-        // For quoted capture groups (e.g. generic_secret_kv groups 2 & 3), skip the opening quote char
-        const quoteOffset =
-          rule.category === 'generic_secret_kv' &&
-          (matchedGroupIndex === 2 || matchedGroupIndex === 3)
-            ? 1
-            : 0;
-        start = match.index + prefixLen + quoteOffset;
+      if (rule.valueGroup !== undefined) {
+        const groupText = match[rule.valueGroup];
+        if (!groupText || groupText === REDACTED_MARKER) continue;
+        start += match[1]?.length ?? 0;
         end = start + groupText.length;
-      } else if (match[0] === REDACTED_MARKER) {
-        continue;
       }
 
       if (end > start) {
         rawMatches.push({ start, end, category: rule.category });
       }
     }
-  }
-
-  if (rawMatches.length === 0) {
-    return {
-      redacted: input,
-      redactionCount: 0,
-      redactedSpans: [],
-    };
   }
 
   rawMatches.sort((a, b) => a.start - b.start || b.end - a.end);
@@ -159,6 +195,13 @@ export function redactSensitive(input: string): RedactionResult {
     }
   }
 
+  return merged;
+}
+
+/** A chunk list is one complete field. Never emit a partial match or an unchecked tail. */
+function redact(value: string | readonly string[]): RedactionResult {
+  const input = typeof value === 'string' ? value : buffer(value).value;
+  const merged = findMatches(input);
   let output = '';
   let cursor = 0;
   const spans: RedactedSpan[] = [];
@@ -175,6 +218,7 @@ export function redactSensitive(input: string): RedactionResult {
     });
     cursor = interval.end;
   }
+
   output += input.slice(cursor);
 
   return {
@@ -183,3 +227,36 @@ export function redactSensitive(input: string): RedactionResult {
     redactedSpans: spans,
   };
 }
+
+// Check both each independent value and the ordered fragments of the same
+// bounded document. Project matches back onto their original string leaves.
+function fields(parts: readonly string[]): string[] {
+  const { value: input, chunks: values } = buffer(parts);
+  if (values.length === 1) return [redact(input).redacted];
+  let offset = 0;
+  const starts = new Set(values.map(value => {
+    const start = offset;
+    offset += value.length;
+    return start;
+  }));
+  const matches = findMatches(input, starts);
+  let index = 0;
+  offset = 0;
+  return values.map(value => {
+    const start = offset;
+    offset += value.length;
+    let cursor = start;
+    let result = '';
+    while (cursor < offset) {
+      const span = matches[index];
+      if (!span || span.start >= offset) break;
+      result += input.slice(cursor, Math.max(cursor, span.start)) + REDACTED_MARKER;
+      cursor = Math.min(offset, span.end);
+      if (span.end > offset) break;
+      index++;
+    }
+    return redact(result + input.slice(cursor, offset)).redacted;
+  });
+}
+
+export const redactSensitive = Object.assign(redact, { credentialField, fields });
