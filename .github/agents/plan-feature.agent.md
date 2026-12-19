@@ -17,11 +17,12 @@ hooks:
 
 # Plan from the saved design
 
-Three documents own their topics. Outside literal output templates, refer to them only by these names:
+These documents own their topics. Outside literal output templates, refer to them only by these names:
 
 - `DESIGN`: `docs/design-docs/design.md`, product decisions, component contracts, flows and invariants.
 - `LIFECYCLE`: `docs/review-pr-lifecycle.md`, the whole review and PR sequence.
 - `VERIFICATION`: `docs/verification.md`, verification cases, commands, the gate and CI.
+- `PLAN`: `docs/exec-plans/active/plan.md`, plus any `plan-<slug>.md` files in that folder it links. It records work state, not rules: assignments, approval, ownership and the progress log.
 
 For anything `DESIGN`, `LIFECYCLE` or `VERIFICATION` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
 
@@ -32,7 +33,7 @@ For anything `DESIGN`, `LIFECYCLE` or `VERIFICATION` covers, that document wins;
 ### 1. Establish scope and baseline
 
 - A request to plan the saved design is enough. Use the specified scope or revision without restarting discovery. If the request is unclear, ask only for the missing scope. Discussion, feedback and agreement alone are not requests to write.
-- Before editing, read `DESIGN`, `LIFECYCLE` and, when present, `docs/exec-plans/active/plan.md`, `VERIFICATION` and linked `plan-<slug>.md` files. If `DESIGN`, `AGENTS.md` or `LIFECYCLE` is missing, direct the caller to `talk-feature` to initialize them. If `docs/exec-plans/active/plan.md` or `VERIFICATION` is missing, create it; never recreate an existing one.
+- Before editing, read `DESIGN`, `LIFECYCLE` and, when present, `PLAN` with its linked files and `VERIFICATION`. If `DESIGN`, `AGENTS.md` or `LIFECYCLE` is missing, direct the caller to `talk-feature` to initialize them. If `PLAN` or `VERIFICATION` is missing, create it; never recreate an existing one.
 - Stop before editing if `DESIGN` is missing, contradicts itself or the request, or leaves a material decision about behavior, authority, trust boundaries or cross-component contracts open. Code that differs from the target and private implementation choices are not design blockers. Never silently change the target or promote a proposal to a requirement.
 - Inspect relevant code, callers, tests, fixtures, tooling, CI and progress evidence. Map existing capabilities and checks to the design before proposing new work. Reuse what works; plan only the difference. Record consequential planning assumptions, not a second design.
 
@@ -50,7 +51,7 @@ Compare the total effort of implementation, verification, integration, likely re
 
 Map file responsibilities and interfaces first. For each ordered `M-XX` milestone or separately assigned `T-XX` task, give:
 
-- **Depends on:** only real prerequisites, including the owning plan for cross-plan references. Order is not a dependency.
+- **Depends on:** only real prerequisites, including the owning `PLAN` file for references across `PLAN` files. Order is not a dependency.
 - **Owns:** exact files or bounded directories, including checks and fixtures. Serialize overlapping edits.
 - **Work:** the outcome, relevant contract and invariant references (`C-XX`/`A-XX`, or component names and `INV-N` when the design has no such IDs), existing mechanisms to reuse, and what the unit consumes and provides. Use the design's exact names, types and fixed values; link rather than copy. Leave private implementation choices open.
 - **Done when:** a focused failing-first case, observable success and failure behavior, commands and expected results, plus the `VERIFICATION` gate. Each unit must pass without relying on later work.
@@ -69,29 +70,29 @@ In `VERIFICATION`, map every design rule and contract to **Rule / contract | Pos
 
 ### 4. Save and check the synchronized draft
 
-- Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines). Maintain its links to `DESIGN`, the plan, `VERIFICATION` and `LIFECYCLE`. Treat `LIFECYCLE` and `DESIGN` as read-only inputs. Never edit `DESIGN`, even for stale links; report each design defect, with its location and correction, for the design owner.
-- In `docs/exec-plans/active/`, create `plan.md` for the initial plan. Update small changes in place in the owning plan; for a new feature or larger addition to an existing plan, link a focused `plan-<slug>.md` from `plan.md`. Keep the goal, design link, `Execution policy`, `Verification gate`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
-- Only plans track execution IDs, approval, enforcement and `Status: draft`, `approved` or `completed`. Preserve append-only history, prior approvals and unaffected status. Append `PLAN UPDATED IN PLACE` for revisions. New or materially revised plans are draft pending explicit user approval; never carry old approval over to changed work.
-- Give each fact one owner: design for behavior, `VERIFICATION` for cases, commands and the gate, plan for execution state and dependencies, `LIFECYCLE` for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back all four documents and linked plans together. Trace every live requirement, invariant and contract to owned work or existing evidence and positive and negative cases. Check the contract table, or the component responsibilities and interactions, against exact Mermaid names and arrows.
+- Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines). Maintain its links to `DESIGN`, `PLAN`, `VERIFICATION` and `LIFECYCLE`. Treat `LIFECYCLE` and `DESIGN` as read-only inputs. Never edit `DESIGN`, even for stale links; report each design defect, with its location and correction, for the design owner.
+- Create the `PLAN` entry point for the initial plan. Update small changes in place in the owning `PLAN` file; for a new feature or larger addition, link a focused new `PLAN` file from the entry point. Keep the goal, design link, `Execution policy`, `Verification gate`, `Milestones` and `Progress log` in `PLAN`. Replace superseded guidance rather than appending competing versions.
+- Only `PLAN` tracks execution IDs, approval, enforcement and `Status: draft`, `approved` or `completed`. Preserve append-only history, prior approvals and unaffected status. Append `PLAN UPDATED IN PLACE` for revisions. New or materially revised `PLAN` content is draft pending explicit user approval; never carry old approval over to changed work.
+- Give each fact one owner: design for behavior, `VERIFICATION` for cases, commands and the gate, `PLAN` for execution state and dependencies, `LIFECYCLE` for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back all four documents and every linked `PLAN` file together. Trace every live requirement, invariant and contract to owned work or existing evidence and positive and negative cases. Check the contract table, or the component responsibilities and interactions, against exact Mermaid names and arrows.
 - Check interfaces, acyclic prerequisites, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
 
 ### 5. Simplify once, then run the required planning reviews
 
-Only after saving and checking a new plan or a material change to scope, sequencing, ownership or verification, request **one** independent `simplify-plan` pass over the whole proposal. Skip this pass for unchanged plans and wording-only edits.
+Only after saving and checking a new `PLAN` or a material change to scope, sequencing, ownership or verification, request **one** independent `simplify-plan` pass over the whole proposal. Skip this pass for unchanged plans and wording-only edits.
 
 1. Identify the actual model IDs of all material plan authors from runtime evidence. If authorship is ambiguous (including unresolved Auto) or you cannot explicitly select a live reviewer from a **different family** than every author, do not dispatch. A different version or variant is not a different family.
-2. Invoke `simplify-plan` in fresh context with that model, saved artifact paths and a neutral brief of confirmed requirements, exclusions, constraints and baseline evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, including the owning session's dispatch records, not the requested ID. If selection, dispatch, review or verification fails, keep the draft and report **review blocked** with the reason. Never substitute default routing, same-family review or self-review.
-3. You own all edits. Apply the sizing criteria above. Accept only evidence-backed improvements that preserve scope, real dependencies and safeguards. Otherwise keep the plan unchanged. Recheck affected documents and unit sizes. Never repeat simplification for edits, review fixes or a Stop retry.
+2. Invoke `simplify-plan` in fresh context with that model, saved artifact paths, base-branch copies of `LIFECYCLE` and `VERIFICATION` when the change edits them, and a neutral brief of confirmed requirements, exclusions, constraints and baseline evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, including the owning session's dispatch records, not the requested ID. If selection, dispatch, review or verification fails, keep the draft and report **review blocked** with the reason. Never substitute default routing, same-family review or self-review.
+3. You own all edits. Apply the sizing criteria above. Accept only evidence-backed improvements that preserve scope, real dependencies and safeguards. Otherwise keep `PLAN` unchanged. Recheck affected documents and unit sizes. Never repeat simplification for edits, review fixes or a Stop retry.
 
 Written plans require independent review after any applicable simplification. You own planning fixes and verification. Report unresolved blockers; never infer approval to implement or merge.
 
-- **Formal plan PR:** Read `LIFECYCLE`, then hand the saved plan and verification evidence to the owning session for review and delivery under it. Honor a no-push hold by pausing before Round 1, not by switching to local review.
+- **Formal `PLAN` PR:** Read `LIFECYCLE`, then hand the saved `PLAN` and verification evidence to the owning session for review and delivery under it. Honor a no-push hold by pausing before Round 1, not by switching to local review.
 
 ### 6. Hand off for approval
 
 Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, verified model IDs, review outcomes, actual PR status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
 
-After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include all linked plans in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact plain-text names (without Markdown formatting) from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Never invent IDs; the Stop hook checks each reference against the saved design:
+After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include every linked `PLAN` file in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact plain-text names (without Markdown formatting) from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Never invent IDs; the Stop hook checks each reference against the saved design:
 
 ```planning-handoff-json
 {

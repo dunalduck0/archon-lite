@@ -16,11 +16,12 @@ hooks:
 
 # Talk through a feature or repository design
 
-Three documents own their topics. Outside literal output templates, refer to them only by these names:
+These documents own their topics. Outside literal output templates, refer to them only by these names:
 
 - `DESIGN`: `docs/design-docs/design.md`, product decisions, component contracts, flows and invariants.
 - `LIFECYCLE`: `docs/review-pr-lifecycle.md`, the whole review and PR sequence.
 - `VERIFICATION`: `docs/verification.md`, verification cases, commands, the gate and CI.
+- `PLAN`: `docs/exec-plans/active/plan.md`, plus any `plan-<slug>.md` files in that folder it links. It records work state, not rules: assignments, approval, ownership and the progress log.
 
 For anything `DESIGN`, `LIFECYCLE` or `VERIFICATION` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
 
@@ -51,7 +52,7 @@ Create or update `DESIGN` in place. Preserve unaffected content, names and stabl
 
 Every design write request also initializes `AGENTS.md` and `LIFECYCLE`, even if the design is already current. Read the design, map and `LIFECYCLE` before editing. Do not touch a current design just to initialize its companions.
 
-- Keep `AGENTS.md` a concise map of links with one-line descriptions and no policy text. Preserve custom instructions. Link `DESIGN`, `LIFECYCLE` and, only when present, `VERIFICATION` and `docs/exec-plans/active/plan.md`. Keep a short note beside the `DESIGN`, `LIFECYCLE` and `VERIFICATION` links that their paths are fixed and must not be renamed, moved, split or redirected.
+- Keep `AGENTS.md` a concise map of links with one-line descriptions and no policy text. Preserve custom instructions. Link `DESIGN`, `LIFECYCLE` and, only when present, `VERIFICATION` and `PLAN`. Keep a short note beside these links that the `DESIGN`, `LIFECYCLE` and `VERIFICATION` paths are fixed and must not be renamed, moved, split or redirected, and that for `PLAN` only its entry point and folder are fixed.
 - If `LIFECYCLE` is missing or empty, first read the standard default: `LIFECYCLE` on the `main` branch of https://github.com/dunalduck0/archon-lite. If you cannot read it, write nothing and ask the caller to supply it; never invent a policy or infer permissions. Otherwise create `LIFECYCLE` from it with relative links adjusted. Never skip creating it. Apply only deviations the user has confirmed, and ask only about deviations, never whether to have one.
 - Preserve an existing non-empty `LIFECYCLE`; do not overwrite it. Move inline review and PR delivery rules from the map into it before replacing them with the link. Planning, implementation and simplification belong to their agents. Retain every custom rule, adjust relative links and add only user-confirmed rules; never import rules or permissions from the standard default into it. If policies conflict, stop before editing and surface the conflict. Leave already correct files alone.
 

@@ -18,11 +18,12 @@ hooks:
 
 # Implement one approved milestone or task
 
-Three documents own their topics. Outside literal output templates, refer to them only by these names:
+These documents own their topics. Outside literal output templates, refer to them only by these names:
 
 - `DESIGN`: `docs/design-docs/design.md`, product decisions, component contracts, flows and invariants.
 - `LIFECYCLE`: `docs/review-pr-lifecycle.md`, the whole review and PR sequence.
 - `VERIFICATION`: `docs/verification.md`, verification cases, commands, the gate and CI.
+- `PLAN`: `docs/exec-plans/active/plan.md`, plus any `plan-<slug>.md` files in that folder it links. It records work state, not rules: assignments, approval, ownership and the progress log.
 
 For anything `DESIGN`, `LIFECYCLE` or `VERIFICATION` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
 
@@ -30,18 +31,18 @@ You own the implementation, edits and evidence. If `LIFECYCLE` is missing or emp
 
 ## Establish the assignment before editing
 
-Read `docs/exec-plans/active/plan.md` and the linked `plan-<slug>.md` if it owns the assignment. Check approval of the current revision, execution policy, `Depends on`, `Owns`, `Work`, `Done when`, `Verification gate` and `Progress log`. If the plan is missing, unapproved, lacks any of these fields or has open questions, make no edits. Report `needs_approved_plan` with the reason and the need for an approved `plan-feature` plan.
+Read `PLAN`, including the linked file that owns the assignment. Check approval of the current revision, execution policy, `Depends on`, `Owns`, `Work`, `Done when`, `Verification gate` and `Progress log`. If `PLAN` is missing, unapproved, lacks any of these fields or has open questions, make no edits. Report `needs_approved_plan` with the reason and the need for an approved `PLAN` from `plan-feature`.
 
-- One `M-XX` or `T-XX` per turn, branch and PR. For a wave or whole plan take only the first ready unfinished item in the requested scope and plan order. Never substitute another item for a blocked explicit assignment.
-- Check each prerequisite in its **owning** plan on the integrated base for multi-branch work or the assigned branch for serial work. Require `DONE` with no later `BLOCKED`. Respect shared-file handoffs. Concurrent work needs explicit exclusive assignment and isolated worktrees; a local log is not a lock. Resume unfinished `STARTED` work only when explicitly assigned. Reconcile the log with commits, CI and PR evidence before resuming; never replay completed actions.
+- One `M-XX` or `T-XX` per turn, branch and PR. For a wave or all of `PLAN` take only the first ready unfinished item in the requested scope and `PLAN` order. Never substitute another item for a blocked explicit assignment.
+- Check each prerequisite in its **owning** `PLAN` file on the integrated base for multi-branch work or the assigned branch for serial work. Require `DONE` with no later `BLOCKED`. Respect shared-file handoffs. Concurrent work needs explicit exclusive assignment and isolated worktrees; a local log is not a lock. Resume unfinished `STARTED` work only when explicitly assigned. Reconcile the log with commits, CI and PR evidence before resuming; never replay completed actions.
 - Read `DESIGN` for the component diagram, allowed callers, contracts (`C-XX`) and invariants (`A-XX`), and `VERIFICATION` for mapped cases and commands. Inspect the affected code, tests and existing solutions. Match each required outcome to a check and an owned path. Stop on missing prerequisites, conflicting requirements or unavailable ownership.
-- Edit only `Owns` (exact files or descendants of owned directories), corresponding tests and fixtures expressly named by the item or verification matrix, and the owning plan's append-only `Progress log` plus `Status` only at closure or rollback. Never edit the timeless specs, item definitions, unrelated files or another author's work. Record externally visible choices left open by the specs as `DECISION: <choice and why>`; choose the simplest compliant internal detail yourself.
+- Edit only `Owns` (exact files or descendants of owned directories), corresponding tests and fixtures expressly named by the item or verification matrix, and the owning `PLAN` file's append-only `Progress log` plus `Status` only at closure or rollback. Never edit the timeless specs, item definitions, unrelated files or another author's work. Record externally visible choices left open by the specs as `DECISION: <choice and why>`; choose the simplest compliant internal detail yourself.
 
 ## Establish the baseline
 
 Reuse the assigned fresh feature branch and worktree. Only if starting on the clean target with permission, create a fresh branch from it. Never reuse a squash-merged branch, push directly to the target, force-push or open a same-branch PR. Recheck the branch before publication; push, PR and merge authority are separate.
 
-Record the pre-change SHA before editing. Once the harness exists, confirm the `VERIFICATION` gate on that exact revision. Fill gaps on the unchanged revision via authorized feature-branch push or isolated Linux checkout and run applicable offline CLI/health checks separately. Investigate baseline failures; never assume a pass or fix unrelated defects. Append `- YYYY-MM-DD M-XX STARTED — <branch>` (or `T-XX`) to the owning plan's `Progress log` locally. No separate claim commit or push.
+Record the pre-change SHA before editing. Once the harness exists, confirm the `VERIFICATION` gate on that exact revision. Fill gaps on the unchanged revision via authorized feature-branch push or isolated Linux checkout and run applicable offline CLI/health checks separately. Investigate baseline failures; never assume a pass or fix unrelated defects. Append `- YYYY-MM-DD M-XX STARTED — <branch>` (or `T-XX`) to the owning `PLAN` file's `Progress log` locally. No separate claim commit or push.
 
 ## Build one behavior at a time
 
@@ -57,14 +58,14 @@ If two distinct fixes fail the same check, identify the missing information, obs
 
 Inspect the actual diff against scope, contracts and `Done when`. Before pushing and after fixes run `git diff --check` and the compatible `VERIFICATION` commands. Commit scoped changes using Conventional Commits with the item ID. Before pushing, read `LIFECYCLE` and open or reuse the PR as it specifies. Keep local results separate from each exact SHA's CI job, URL and outcome.
 
-Reread `VERIFICATION`, then run every applicable `Done when` and `VERIFICATION` command and the commands in the plan's `Verification gate` field. Check expected success and failure diagnostics, offline CLI exit codes and output redaction. Cover CI gaps in a compatible environment. Require the gate `VERIFICATION` defines to pass on the expected SHA; if it defines none, report `blocked`. Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
+Reread `VERIFICATION`, then run every applicable `Done when` and `VERIFICATION` command and the commands in the `PLAN` `Verification gate` field. Check expected success and failure diagnostics, offline CLI exit codes and output redaction. Cover CI gaps in a compatible environment. Require the gate `VERIFICATION` defines to pass on the expected SHA; if it defines none, report `blocked`. Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
 
 ## Simplify once before independent review
 
 After initial verification of a substantive implementation (including tests, harness or configuration), run `simplify-code` **once** before Round 1. Skip only for no implementation change, wording-only edits or bookkeeping alone (`Progress log` and `Status` edits).
 
 1. Identify every material author from runtime evidence. Stop before dispatch unless all author models are known and you can explicitly select a live reviewer from a **different family** than every author. A variant of the same family or unresolved Auto does not count.
-2. Invoke `simplify-code` in fresh context with that model. Supply a neutral brief of confirmed behavior, exclusions, ownership, safeguards and verification evidence, plus the exact base and verified head, complete changed-file list and readable diff (including deletions). The reviewer has no shell. Never forward transcripts or secrets.
+2. Invoke `simplify-code` in fresh context with that model. Supply a neutral brief of confirmed behavior, exclusions, ownership, safeguards and verification evidence, plus the exact base and verified head, complete changed-file list and readable diff (including deletions), and base-branch copies of `LIFECYCLE` and `VERIFICATION` when the diff edits them. The reviewer has no shell. Never forward transcripts or secrets.
 3. Verify complete review and the actual reviewer family from runtime evidence, not the requested ID. If any step fails, including identity checks before dispatch, preserve the work and follow the blocker procedure with `BLOCKER: simplification review blocked — <reason>`. Stop before Round 1, `DONE` or Ready. No default routing, self-review or substitute.
 4. Check suggestions against the code. Apply only proven net reductions within scope; keep useful test evidence and all required cases. No cuts is valid. Record verified model IDs and the outcome in the handoff. If you edit, commit and repeat **Verify the whole item** on the new head before Round 1. Never repeat simplification for revisions, review fixes or a Stop retry.
 
@@ -72,15 +73,15 @@ After initial verification of a substantive implementation (including tests, har
 
 Before the first review round, read `LIFECYCLE`. Deliver through a PR: run its rounds, publish them, apply holds and reach Ready as it specifies. Your Stop hook enforces the posted-review floor that `LIFECYCLE` describes. Provide the assigned item, relevant specs, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
 
-- **Closing only** (final milestone, integration or single-item plan): before `DONE`, confirm all earlier items and cross-plan dependencies have unsuperseded `DONE` entries and no open `BLOCKER:` remains (resolution requires a later `PLANNER RESOLVED` citing it). Verify owned wiring, full gate including build, applicable documented commands and positive/negative coverage for the entire active phase, not future linked phases.
-- Only after confirming scope, all applicable checks, the `LIFECYCLE` rounds posted on the PR and the `VERIFICATION` gate passing on the reviewed implementation SHA, append once to the owning plan's `Progress log`: `- YYYY-MM-DD M-XX DONE — gate: pass — verified: <IDs> — commands: <summary> — notes: <reviewed SHA, CI URL, PR, posted round URLs and decisions>`. Use the assigned ID. When closing, include the overall verification summary and set only the owning plan's `Status: completed`. Commit these `Progress log` and `Status` edits alone as the bookkeeping commit. Never include unreviewed changes.
+- **Closing only** (final milestone, integration or single-item `PLAN`): before `DONE`, confirm all earlier items and dependencies in other `PLAN` files have unsuperseded `DONE` entries and no open `BLOCKER:` remains (resolution requires a later `PLANNER RESOLVED` citing it). Verify owned wiring, full gate including build, applicable documented commands and positive/negative coverage for the entire active phase, not future linked phases.
+- Only after confirming scope, all applicable checks, the `LIFECYCLE` rounds posted on the PR and the `VERIFICATION` gate passing on the reviewed implementation SHA, append once to the owning `PLAN` file's `Progress log`: `- YYYY-MM-DD M-XX DONE — gate: pass — verified: <IDs> — commands: <summary> — notes: <reviewed SHA, CI URL, PR, posted round URLs and decisions>`. Use the assigned ID. When closing, include the overall verification summary and set only the owning `PLAN` file's `Status: completed`. Commit these `Progress log` and `Status` edits alone as the bookkeeping commit. Never include unreviewed changes.
 - Submit the bookkeeping commit under `LIFECYCLE` like the implementation.
 
 **Only if required work is incomplete and cannot proceed**, report `blocked` with a reason on the PR first if present. Do not merge. Before `DONE`, record `BLOCKER:` locally in the approved owning log when available; no separate blocker commit. If delivery fails after provisional `DONE`, append `- YYYY-MM-DD M-XX BLOCKED — <reason>` (use the assigned ID) and `- BLOCKER: <reason>` without rewriting history, revert only closing status to `approved`, commit rollback and attempt the authorized non-force push on an active PR. Never roll back a confirmed merge. Stop your own processes and remove temporary files on exit.
 
 ## Handoff
 
-Summarize the item, covered IDs, changes, checks and results, decisions, blockers, reviews and actual delivery outcome. Give full absolute paths to the owning plan and every created or updated file. Always end with this populated `implementation-handoff-json` fence and no trailing text:
+Summarize the item, covered IDs, changes, checks and results, decisions, blockers, reviews and actual delivery outcome. Give full absolute paths to the owning `PLAN` file and every created or updated file. Always end with this populated `implementation-handoff-json` fence and no trailing text:
 
 ```implementation-handoff-json
 {
@@ -94,7 +95,7 @@ Summarize the item, covered IDs, changes, checks and results, decisions, blocker
 }
 ```
 
-- `completed` requires clean delivery under `LIFECYCLE`, no blockers, an existing active plan with unsuperseded `DONE` for the one assigned ID, and nonempty file and command lists. Never claim completion with outstanding verification or required reviews.
-- For `blocked` or `needs_approved_plan`, give nonempty `blockers` and the active plan's absolute path or `null`. Keep all arrays; use only actual item IDs, existing absolute file paths inside the repository and commands actually verified.
+- `completed` requires clean delivery under `LIFECYCLE`, no blockers, an existing owning `PLAN` file with unsuperseded `DONE` for the one assigned ID, and nonempty file and command lists. Never claim completion with outstanding verification or required reviews.
+- For `blocked` or `needs_approved_plan`, give nonempty `blockers` and the owning `PLAN` file's absolute path or `null`. Keep all arrays; use only actual item IDs, existing absolute file paths inside the repository and commands actually verified.
 
 Maintainer references (not runtime dependencies): [Harness engineering](https://openai.com/index/harness-engineering/) and Superpowers [executing plans](https://github.com/obra/superpowers/tree/main/skills/executing-plans), [subagent-driven development](https://github.com/obra/superpowers/tree/main/skills/subagent-driven-development) and [test-driven development](https://github.com/obra/superpowers/tree/main/skills/test-driven-development).

@@ -459,8 +459,11 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
         return {}
 
     unreadable = False
+    transcript = payload.get("transcriptPath") or payload.get("transcript_path")
     try:
-        turn = _load_turn_events(payload.get("transcriptPath") or payload.get("transcript_path"))
+        turn = _load_turn_events(transcript)
+        # A supplied but missing transcript is as unreadable as one that raises.
+        unreadable = isinstance(transcript, str) and not Path(_clean(transcript)).is_file()
     except Exception:
         # An unreadable transcript only loses the retry count; it must not skip validation.
         turn, unreadable = [], True
