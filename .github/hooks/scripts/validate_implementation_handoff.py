@@ -230,7 +230,7 @@ def _current_branch(root: Path) -> str | None:
 
 
 def _check_posted_review(root: Path) -> str | None:
-    """Fail closed unless the branch's open or merged PR has a posted COMMENT review."""
+    """Fail closed unless the branch's open PR has a posted COMMENT review."""
     if not (gh := _find_gh(root)):
         return f"Cannot verify posted PR reviews: gh is not installed. {POLICY_HINT}"
     try:
@@ -256,8 +256,8 @@ def _check_posted_review(root: Path) -> str | None:
         return f"Cannot find a PR for this branch with gh ({detail}). {POLICY_HINT}"
     except (OSError, ValueError, TypeError) as exc:
         return f"Cannot verify posted PR reviews: {exc}. {POLICY_HINT}"
-    if not isinstance(pr, dict) or pr.get("state") not in {"OPEN", "MERGED"}:
-        return f"No open or merged PR for this branch. {POLICY_HINT}"
+    if not isinstance(pr, dict) or pr.get("state") != "OPEN":
+        return f"No open PR for this branch. {POLICY_HINT}"
     if pr.get("headRefName") != branch:
         return f"PR #{pr.get('number')} is not from branch {branch}. {POLICY_HINT}"
     reviews = pr.get("reviews")

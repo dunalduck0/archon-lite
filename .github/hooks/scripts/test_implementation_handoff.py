@@ -54,11 +54,12 @@ class PostedReviewTest(unittest.TestCase):
             with self.subTest(reviews=reviews):
                 self.respond({"number": 7, "state": "OPEN", "reviews": reviews})
                 self.assertEqual(self.check().get("decision"), "block")
-        for state, count in (("OPEN", 1), ("OPEN", 2), ("MERGED", 1)):
+        for state, count in (("OPEN", 1), ("OPEN", 2), ("MERGED", 1), ("CLOSED", 1)):
             with self.subTest(state=state, count=count):
                 self.respond({"number": 7, "state": state,
                               "reviews": [{"state": "COMMENTED"}] * count})
-                self.assertEqual(self.check(), {})
+                self.assertEqual(self.check().get("decision"), None if state == "OPEN" else "block")
+        self.respond({"number": 7, "state": "OPEN", "reviews": [{"state": "COMMENTED"}]})
         args = self.gh.call_args
         self.assertEqual(args.args[0][-2:], ["--", "feature"])
         self.assertLess(args.kwargs["timeout"], 15)
