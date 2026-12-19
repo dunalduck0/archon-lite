@@ -22,9 +22,10 @@ names, links, unsupported index states and changed inputs fail the run.
 The test checks the raw blob export against the pinned Git tree, builds a
 binary patch in a disposable Git database, and applies it both there and to a
 separate export without Git metadata. It compares paths, modes and SHA-256
-byte hashes to the Windows inventory, then removes the temporary files. Only
-the pin and counts are printed on success. Exit 1 means no verified snapshot;
-resolve the reported condition and rerun. No transfer or installation occurs.
+byte hashes to the Windows inventory, then removes the temporary files.
+Require exit 0 **and** a `Delta verified:` line with the approved pin and
+expected file count. A silent exit is not proof. No transfer or installation
+occurs.
 
 The separate Linux regression still uses locked dependencies:
 `npx vitest run --project unit tests/unit/development/delta.test.ts`.

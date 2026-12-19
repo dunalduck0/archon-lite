@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,14 +27,27 @@ describe('Delta C-10 A-05', () => {
     f.cleanup();
   });
 
-  it('runs the standalone TypeScript entry point with plain Node outside the installed project', () => {
-    f.write('delta.ts', readFileSync('tests/development/delta.ts'));
-    const output = execFileSync(process.execPath, ['delta.ts', f.pin, f.added], {
+  it('runs the standalone Node entry point directly and through a directory link', () => {
+    const driver = join(f.root, 'driver');
+    const alias = join(f.root, 'alias');
+    mkdirSync(driver);
+    f.write('driver/delta.ts', readFileSync('tests/development/delta.ts'));
+    symlinkSync(driver, alias, 'junction');
+    const run = (dir: string, pin: string) => spawnSync(process.execPath, [join(dir, 'delta.ts'), pin, f.added], {
       cwd: f.root, encoding: 'utf8',
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
     });
-    expect(output).toContain(`Delta verified: ${f.pin}, ${f.expected.length} files,`);
-    rmSync(join(f.root, 'delta.ts'));
+    for (const dir of [driver, alias]) {
+      const result = run(dir, f.pin);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain(`Delta verified: ${f.pin}, ${f.expected.length} files,`);
+    }
+    const refused = run(alias, '0'.repeat(40));
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain('pinned HEAD');
+    expect(refused.stdout).toBe('');
+    rmSync(alias);
+    rmSync(driver, { recursive: true });
     f.unchanged();
   });
 

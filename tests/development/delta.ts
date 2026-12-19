@@ -1,11 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 type Entry = { path: string; mode: '100644' | '100755' };
@@ -221,7 +220,8 @@ export function captureDelta(root: string, pin: string, additions: string[]): De
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node 24.0 and 24.1 lack import.meta.main. Resolve junctions just as the module loader does.
+if (import.meta.main ?? (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename)) {
   try {
     const delta = captureDelta(process.cwd(), process.argv[2] ?? '', process.argv.slice(3));
     console.log(`Delta verified: ${delta.pin}, ${delta.expected.length} files, ${delta.patch.length} patch bytes`);
