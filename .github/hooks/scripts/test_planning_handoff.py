@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from validate_implementation_handoff import evaluate_hook as evaluate_implementation_hook
 from validate_planning_handoff import ARTIFACT_KEY_MAP, TARGET_AGENTS, evaluate_hook
 
 
@@ -32,6 +33,20 @@ class PlanningHandoffTest(unittest.TestCase):
         ):
             self.assertEqual(evaluate_hook({**payload, "agentName": agent}), {})
             self.assertEqual(evaluate_hook({**payload, "agentName": "plan-feature"}, agent=agent), {})
+
+    def test_standalone_advice_neither_requires_nor_replaces_an_author_handoff(self):
+        payload = {
+            "cwd": str(self.root),
+            "agentName": "simplify-feature",
+            "response": "No worthwhile simplification found. The existing check covers both cases.",
+        }
+        for hook, author in (
+            (evaluate_hook, "plan-feature"),
+            (evaluate_implementation_hook, "code-feature"),
+        ):
+            with self.subTest(author=author):
+                self.assertEqual(hook(payload), {})
+                self.assertEqual(hook(payload, agent=author)["decision"], "block")
 
     def test_no_write_needs_an_explanation_and_is_specific_to_the_planner(self):
         marker = "<!-- plan-feature:no-write -->"
