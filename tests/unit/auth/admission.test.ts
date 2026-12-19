@@ -302,6 +302,22 @@ describe('M-01: Admission, sign-in, and redaction boundary (unit)', () => {
       });
       expect(deniedAfterRemoval.status).toBe(403);
       expect(await deniedAfterRemoval.text()).not.toContain('sessions-surface');
+
+      // Backslash or control-character returnTo values fall back to /sessions (no open redirect)
+      for (const unsafeReturnTo of ['/\\evil.example', '/\t/evil.example', '/sessions\r\nX-Injected: 1']) {
+        const startRes = await fetch(
+          `${baseUrl}/auth/github/start?returnTo=${encodeURIComponent(unsafeReturnTo)}`,
+          { redirect: 'manual' },
+        );
+        const state = new URL(startRes.headers.get('location')!).searchParams.get('state')!;
+        const stateCookie = extractCookiePair(startRes.headers.getSetCookie(), 'archon_oauth_state');
+        const cbRes = await fetch(
+          `${baseUrl}/auth/github/callback?code=code-bob&state=${encodeURIComponent(state)}`,
+          { redirect: 'manual', headers: { cookie: stateCookie! } },
+        );
+        expect(cbRes.status).toBe(302);
+        expect(cbRes.headers.get('location')).toBe('/sessions');
+      }
     } finally {
       await web.close();
     }

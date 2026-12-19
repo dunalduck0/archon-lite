@@ -13,8 +13,7 @@ Configure these environment variables on the HTTPS deployment host before starti
 | `ARCHON_PG_HOST` | Yes | Private PostgreSQL host or socket path. |
 | `ARCHON_PG_PORT` | No | PostgreSQL port (default `5432`). |
 | `ARCHON_PG_USER` | Yes | PostgreSQL role for Identity's tables (`identity.*`). |
-| `ARCHON_PG_PASSWORD` | Optional | Password if TCP auth is used in isolated tests (never committed). |
-| `ARCHON_PG_DATABASE` | Yes | PostgreSQL database name. |
+| `ARCHON_PG_DATABASE` | Yes | PostgreSQL database name (production uses Unix socket peer auth; isolated SCRAM test containers use libpq's `PGPASSWORD`). |
 | `ARCHON_BIND_HOST` | No | Bind address (default `127.0.0.1`). |
 | `ARCHON_BIND_PORT` | No | Bind port (default `3000`). |
 

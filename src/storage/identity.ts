@@ -101,6 +101,7 @@ export function createPgIdentityStore(config: IdentityStoreConfig): IdentityStor
     statement_timeout: 5000,
     lock_timeout: 2000,
   });
+  pool.on('error', () => process.emitWarning('Identity PostgreSQL idle connection error.'));
 
   return {
     async ensureSchema(): Promise<void> {
@@ -127,12 +128,18 @@ export function createPgIdentityStore(config: IdentityStoreConfig): IdentityStor
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
-        await client.query(
-          `INSERT INTO identity.roster_members (github_user_id)
-           VALUES ($1), ($2)
-           ON CONFLICT (github_user_id) DO NOTHING`,
-          [id1, id2],
+        await client.query('LOCK TABLE identity.roster_members IN EXCLUSIVE MODE');
+        const { rows } = await client.query<{ initialized: boolean }>(
+          'SELECT EXISTS(SELECT 1 FROM identity.roster_members) AS initialized',
         );
+        if (rows[0]?.initialized !== true) {
+          await client.query(
+            `INSERT INTO identity.roster_members (github_user_id)
+             VALUES ($1), ($2)
+             ON CONFLICT (github_user_id) DO NOTHING`,
+            [id1, id2],
+          );
+        }
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK').catch(() => undefined);
@@ -152,6 +159,9 @@ export function createPgIdentityStore(config: IdentityStoreConfig): IdentityStor
     },
 
     async createOAuthState(input: CreateOAuthStateInput): Promise<void> {
+      await pool.query(
+        'DELETE FROM identity.oauth_states WHERE expires_at < now() OR consumed_at IS NOT NULL',
+      );
       await pool.query(
         `INSERT INTO identity.oauth_states (state_hash, cookie_hash, code_verifier, return_to, expires_at)
          VALUES ($1, $2, $3, $4, $5)`,

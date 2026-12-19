@@ -73,6 +73,18 @@ const DEFAULT_AUTHORIZE_BASE = 'https://github.com';
 const DEFAULT_API_BASE = 'https://api.github.com';
 const DEFAULT_SESSION_TTL_SECONDS = 8 * 60 * 60;
 const DEFAULT_STATE_TTL_SECONDS = 10 * 60;
+const OAUTH_FETCH_TIMEOUT_MS = 10_000;
+const RETURN_TO_BASE_ORIGIN = 'https://archon.invalid';
+
+function hasUnsafeReturnToChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || code === 0x5c) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
@@ -87,10 +99,23 @@ function pkceChallenge(verifier: string): string {
 }
 
 function sanitizeReturnTo(returnTo: string | undefined): string {
-  if (!returnTo || !returnTo.startsWith('/') || returnTo.startsWith('//')) {
+  if (
+    !returnTo ||
+    !returnTo.startsWith('/') ||
+    returnTo.startsWith('//') ||
+    hasUnsafeReturnToChar(returnTo)
+  ) {
     return '/sessions';
   }
-  return returnTo;
+  try {
+    const parsed = new URL(returnTo, RETURN_TO_BASE_ORIGIN);
+    if (parsed.origin !== RETURN_TO_BASE_ORIGIN) {
+      return '/sessions';
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return '/sessions';
+  }
 }
 
 export function parseCookies(cookieHeader: string | undefined): ReadonlyMap<string, string> {
@@ -159,6 +184,7 @@ export function createGitHubOAuthVerifier(options: GitHubOAuthVerifierOptions): 
             redirect_uri: input.redirectUri,
             code_verifier: input.codeVerifier,
           }),
+          signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
         });
       } catch (err) {
         const raw = err instanceof Error ? err.message : 'GitHub token exchange failed';
@@ -206,6 +232,7 @@ export function createGitHubOAuthVerifier(options: GitHubOAuthVerifierOptions): 
             Authorization: `Bearer ${accessToken}`,
             'User-Agent': 'archon-lite',
           },
+          signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
         });
       } catch (err) {
         const raw = err instanceof Error ? err.message : 'GitHub user lookup failed';
