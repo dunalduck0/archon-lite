@@ -159,10 +159,40 @@ class PlanningHandoffTest(unittest.TestCase):
         Path(artifacts["design"]).write_text(named, encoding="utf-8")
         self.assertEqual(self.check(handoff(["access_policy"], ["INV-1"])), {})
         self.assertEqual(self.check(handoff(["AccessPolicy"], ["INV-1"]))["decision"], "block")
-        coded = behavioral.replace("| Web | Requests. |", "| `__init__` | Requests. |")
+        coded = behavioral.replace("| Web | Requests. |", "| `__init__` | Requests. |\n| `src/*` | Files. |")
         Path(artifacts["design"]).write_text(coded, encoding="utf-8")
-        self.assertEqual(self.check(handoff(["__init__"], ["INV-1"])), {})
-        self.assertEqual(self.check(handoff(["init"], ["INV-1"]))["decision"], "block")
+        self.assertEqual(self.check(handoff(["__init__", "src/*"], ["INV-1"])), {})
+        for name in ("init", "src/"):
+            self.assertEqual(self.check(handoff([name], ["INV-1"]))["decision"], "block")
+
+        import os
+        import subprocess
+        import sys
+        from unittest import mock
+
+        import validate_planning_handoff as hook
+
+        cafe = behavioral.replace("| Web | Requests. |", "| Café | Requests. |")
+        Path(artifacts["design"]).write_text(cafe, encoding="utf-8")
+        payload = {
+            "cwd": str(self.root), "transcript_path": str(self.root / "events.jsonl"),
+            "agentName": "plan-feature", "response": handoff(["Café"], ["INV-1"]).replace("\\u00e9", "é"),
+        }
+        self.assertEqual(self.check(payload["response"]), {})
+        script = str(Path(hook.__file__).resolve())
+        with mock.patch.dict(os.environ, {"PYTHONIOENCODING": "cp1252"}):
+            out = subprocess.run(
+                [sys.executable, "-B", script], input=json.dumps(payload, ensure_ascii=False).encode(),
+                capture_output=True, timeout=60,
+            )
+        self.assertEqual(json.loads(out.stdout), {})
+
+        Path(artifacts["agents"]).write_text("# Map\n" + " " * 60000 + "x", encoding="utf-8")
+        with mock.patch.object(hook, "EVAL_DEADLINE_SECONDS", 2):
+            result = hook._evaluate_isolated(payload, None)
+        self.assertEqual(result.get("decision"), "block")
+        self.assertIn("did not finish", result["reason"])
+        Path(artifacts["agents"]).write_text("# Map", encoding="utf-8")
 
         Path(artifacts["design"]).write_bytes(legacy.encode() + b"\n\x97 Cp1252 dash.")
         self.assertEqual(self.check(handoff(["C-01"], ["A-01"])), {})
@@ -217,14 +247,16 @@ class PlanningHandoffTest(unittest.TestCase):
             )
             self.assertEqual(json.loads(out.stdout).get("decision"), expected)
 
-        raw = json.dumps(no_write)
         with mock.patch.object(hook, "EVAL_DEADLINE_SECONDS", 0.001):
-            result = hook._evaluate_isolated(raw, no_write, None)
-        self.assertEqual(result["decision"], "block")
-        self.assertIn("did not finish", result["reason"])
-        crashed = subprocess.CompletedProcess([], 1, "", "Traceback")
-        with mock.patch.object(hook.subprocess, "run", return_value=crashed):
-            self.assertEqual(hook._evaluate_isolated(raw, no_write, None)["decision"], "block")
-            blocked = {"type": "hook.end", "data": {"hookType": "agentStop", "output": {"decision": "block"}}}
-            log.write_text("\n".join(map(json.dumps, [self.events[0], blocked, blocked])), encoding="utf-8")
-            self.assertEqual(hook._evaluate_isolated(raw, no_write, None), {})
+            self.assertEqual(hook._evaluate_isolated(no_write, None), {})
+        for out, expected in (("", None), ('{"checked": false}\n', None), ('{"checked": true}\n', "block")):
+            crashed = subprocess.CompletedProcess([], 1, out, "Traceback")
+            with mock.patch.object(hook.subprocess, "run", return_value=crashed):
+                self.assertEqual(hook._evaluate_isolated(no_write, None).get("decision"), expected)
+        blocked = {"type": "hook.end", "data": {"hookType": "agentStop", "output": {"decision": "block"}}}
+        log.write_text("\n".join(map(json.dumps, [self.events[0], blocked, blocked])), encoding="utf-8")
+        out = subprocess.run(
+            [sys.executable, "-B", script, "--evaluate"], input=json.dumps({**payload, "response": "Done."}),
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+        )
+        self.assertEqual(out.stdout.splitlines(), ['{"checked": false}', "{}"])

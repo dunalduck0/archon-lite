@@ -207,10 +207,10 @@ def _strip_code_fences(text: str) -> str:
 
 
 def _plain(cell: str) -> str:
-    cell = re.sub(r"\[([^\[\]\n]*)\]\([^()\n]*\)", r"\1", cell)
-    code = "`" in cell
-    cell = " ".join(re.sub(r"[*`]", "", cell).split())
-    return cell if code else re.sub(r"^(__?)(.+)\1$", r"\2", cell)
+    parts = re.sub(r"\[([^\[\]\n]*)\]\([^()\n]*\)", r"\1", cell).split("`")
+    # Odd segments are inline code; keep their characters literal.
+    cell = " ".join("".join(p if i % 2 else p.replace("*", "") for i, p in enumerate(parts)).split())
+    return cell if len(parts) > 1 else re.sub(r"^(__?)(.+)\1$", r"\2", cell)
 
 
 def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
@@ -590,9 +590,13 @@ def _hook_context(
 
 def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[str, Any]:
     """Evaluate a Stop / SubagentStop hook payload and return `{}` or a block decision."""
-    if (ctx := _hook_context(payload, agent)) is None:
-        return {}
-    target, turn = ctx
+    ctx = _hook_context(payload, agent)
+    return {} if ctx is None else _evaluate_context(payload, *ctx)
+
+
+def _evaluate_context(
+    payload: dict[str, Any], target: str, turn: list[dict[str, Any]]
+) -> dict[str, Any]:
     direct = next(
         (
             payload[k].strip()
@@ -652,34 +656,45 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     }
 
 
-def _evaluate_isolated(raw: str, payload: dict[str, Any], agent: str | None) -> dict[str, Any]:
-    """Run the checks in a child with a deadline so a slow or crashing check blocks the stop."""
+def _json_object(text: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _evaluate_isolated(payload: dict[str, Any], agent: str | None) -> dict[str, Any]:
+    """Run the checks in a child with a deadline so a slow or crashing check blocks the stop.
+
+    The child reports its retry bookkeeping before checking, so the parent does no unbounded
+    work. Without that report the retry limit is unknown, and the stop is allowed.
+    """
     cmd = [sys.executable, "-B", str(Path(__file__).resolve()), "--evaluate"]
     try:
         proc = subprocess.run(
-            cmd + (["--agent", agent] if agent else []), input=raw, capture_output=True,
-            text=True, encoding="utf-8", timeout=EVAL_DEADLINE_SECONDS,
+            cmd + (["--agent", agent] if agent else []), input=json.dumps(payload),
+            capture_output=True, text=True, encoding="utf-8", timeout=EVAL_DEADLINE_SECONDS,
         )
-        result = json.loads(proc.stdout) if proc.returncode == 0 else None
-        failure = "did not complete" if result is None else ""
-    except subprocess.TimeoutExpired:
-        result, failure = None, f"did not finish within {EVAL_DEADLINE_SECONDS} seconds"
+        out, failure = proc.stdout, "" if proc.returncode == 0 else "did not complete"
+    except subprocess.TimeoutExpired as exc:
+        out, failure = exc.stdout, f"did not finish within {EVAL_DEADLINE_SECONDS} seconds"
     except (OSError, ValueError):
-        result, failure = None, "did not complete"
-    if isinstance(result, dict):
-        return result
-    try:
-        if _hook_context(payload, agent) is None:
-            return {}
-    except Exception:
-        if payload.get("stop_hook_active") is True:
-            return {}
+        out, failure = "", "did not complete"
+    if isinstance(out, bytes):
+        out = out.decode("utf-8", errors="replace")
+    lines = [_json_object(x) for x in (out or "").splitlines()[:2]]
+    checked = lines[0].get("checked") if lines and lines[0] is not None else None
+    if not failure and len(lines) == 2 and isinstance(lines[1], dict):
+        return lines[1]
+    if checked is not True:
+        return {}
     return {
         "decision": "block",
         "reason": (
-            f"Handoff verification {failure}, so this handoff is unchecked. Check that the saved "
-            "documents are concise and well formed, then retry. Report a repeated failure as a "
-            "tool failure, not a design blocker."
+            f"Handoff verification {failure or 'did not complete'}, so this handoff is unchecked. "
+            "Check that the saved documents are concise and well formed, then retry. Report a "
+            "repeated failure as a tool failure, not a design blocker."
         ),
     }
 
@@ -690,16 +705,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--evaluate", action="store_true")
     try:
         args = parser.parse_known_args(argv)[0]
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         payload = json.loads(raw) if raw.strip() else {}
     except (Exception, SystemExit):
-        args, raw, payload = None, "", None
+        if "--evaluate" in (sys.argv[1:] if argv is None else argv):
+            return 1
+        args, payload = None, None
     if not isinstance(payload, dict):
         result = {}
     elif args.evaluate:
-        result = evaluate_hook(payload, agent=args.agent)
+        ctx = _hook_context(payload, args.agent)
+        sys.stdout.write(json.dumps({"checked": ctx is not None}) + "\n")
+        sys.stdout.flush()
+        result = {} if ctx is None else _evaluate_context(payload, *ctx)
     else:
-        result = _evaluate_isolated(raw, payload, args.agent)
+        result = _evaluate_isolated(payload, args.agent)
     sys.stdout.write(json.dumps(result) + "\n")
     return 0
 
