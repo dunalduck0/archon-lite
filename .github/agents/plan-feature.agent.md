@@ -51,7 +51,7 @@ Keep stable two-digit IDs and completed scope. When splitting, merging or resequ
 
 ### 3. Choose the smallest checks that prove the design
 
-Keep the executable harness first. If absent, plan scaffold, architecture lint, positive/negative structural fixtures and CI gate in `M-01`. Otherwise reuse it. Name the existing check that blocks an outcome and limit any prerequisite to that check and its fixtures. Change independent guards with the first affected work. Never make unrelated work wait for a blanket linter rewrite. Require architecture lint and the repository gate in every subsequent `Done when` by reference. Preserve required CI, platform and human-only gates.
+Start with independently verifiable product behavior. Plan only the setup, scaffolding and checks that behavior needs, preferably in the same milestone, and reuse existing harnesses and checks. Add a separate prerequisite only for a concrete blocker or an explicit repository requirement, limited to that need. Change independent guards with the first affected work. Never make unrelated work wait for a blanket harness or linter build-out. Reference the repository's required gate and the existing checks covering the work in each `Done when`. Preserve required CI, platform and human-only gates.
 
 Prefer existing checks and configuration. Use lint or structural fixtures for stable properties such as import direction, cycles and exclusive ownership. Use behavior tests for runtime results, errors, side effects, authorization and recovery. Do not build a custom source analyzer to predict runtime behavior. Extend a focused check only where existing evidence falls short; one case can prove several obligations. Do not duplicate tests to fill rows.
 

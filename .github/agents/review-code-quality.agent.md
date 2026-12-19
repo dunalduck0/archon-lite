@@ -52,8 +52,8 @@ When implementation changes also modify planning documents, read all present cor
    - Gate commands match identically across `AGENTS.md`, `docs/verification.md`, and active plan files.
 
 3. **Executability by `code-feature`**
-   - The **executable enforcement harness** (project scaffold, architecture linter, valid/invalid structural fixtures, and CI/repository gate) is ordered **first** (`M-01`, before feature/component milestones).
-   - Every subsequent milestone's `Done when` runs the architecture linter and repository gate repeatedly rather than deferring enforcement to the end.
+   - Each milestone delivers independently verifiable behavior with only the setup and checks it needs. A separate setup or infrastructure milestone is justified only by a concrete blocker or explicit repository requirement, never by a blanket infrastructure-first order.
+   - Every milestone's `Done when` runs the repository's required gate and the existing checks covering that work rather than deferring enforcement to the end.
    - Milestone `Depends on` graphs are acyclic and reference valid IDs; `Owns` paths are concrete, non-conflicting, and sufficient to implement `Work` without forcing edits outside `Owns`; `Done when` criteria are objective and mechanically verifiable.
    - No planned or unimplemented check is framed as already enforced.
 
