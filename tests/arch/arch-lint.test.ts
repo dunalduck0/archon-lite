@@ -852,12 +852,34 @@ function ok() { const binary = 'node'; spawn(binary, ['status']); }`;
     `const target = '/workspace/project';\nexecFile('git', [], { env: { GIT_WORK_TREE: target } });`,
     "const base = '/workspace'; const env = { GIT_DIR: `${base}/.git` }; const opts = { env: { ...env } };\nspawn('git', [], { ...opts });",
     `const path = '/workspace/index'; const GIT_INDEX_FILE = path; const env = { GIT_INDEX_FILE };\nexecSync('git status', { env });`,
+    "const cwd = `${workspacePath}/repo`;\nspawn('git', [], { cwd });",
+    "const opts = { cwd: `${root}/workspace` };\nexecSync('git status', opts);",
+    "const target = `${workspacePath}/repo`;\nexecFile('git', [], { env: { GIT_WORK_TREE: target } });",
+    `const opts = { env: buildEnv(workspacePath) };\nspawn('git', [], opts);`,
+    `const opts = { ...optionsFor(workspacePath) };\nspawn('git', [], opts);`,
+    `const options = optionsFor(workspacePath);\nspawn('git', [], { ...options });`,
+    `const opts = { env: containerWorkspaceEnv };\nexecSync('git status', opts);`,
+    `const opts = { env: { HOME: '/workspace' } };\nspawn('git', [], opts);`,
+    `const config = '/workspace/config';\nspawn('git', [], { env: { GIT_CONFIG_GLOBAL: config } });`,
+    `const opts = { env: { GIT_CONFIG_SYSTEM: '/workspace/config' } };\nspawn('git', [], opts);`,
+    `const workspacePath = getPath();\nspawn('git', [], { cwd: workspacePath });`,
   ])('resolves writable Git targets in broker launch options: %s', source => {
     const file = 'src/sandbox/git.ts';
     expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, [file]: source })))
       .toContainEqual(expect.objectContaining({
         ruleId: 'A-06', file, line: 2, remediation: expect.stringMatching(/broker-owned/),
       }));
+  });
+
+  it('allows matching dynamic launch shapes without container-writable evidence', () => {
+    const source = [
+      'const cwd = `${trustedRoot}/repo`;',
+      'spawn("git", [], { cwd, env: buildEnv(trustedRoot) });',
+      'execSync("git status", { ...optionsFor(trustedRoot) });',
+      'spawn("git", [], { env: { HOME: "/trusted", GIT_CONFIG_GLOBAL: "/dev/null" } });',
+    ].join('\n');
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'src/sandbox/git.ts': source })))
+      .toEqual([]);
   });
 
   it('respects later safe overrides and ignores unrelated environment values', () => {
