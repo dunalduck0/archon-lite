@@ -448,7 +448,9 @@ describe('A-05: Private pg in storage-core, no plaintext DB passwords, 127.0.0.1
       'src/storage/pool.ts': `import { Pool } from 'pg';
 export function createPrivatePool() { return new Pool({ host: config.host, user: config.user }); }
 `,
+      'src/storage/ports/session.ts': `export interface SessionStorePort { ping(): Promise<void>; }`,
       'src/storage/index.ts': `import { createPrivatePool } from './pool.js';
+export type { SessionStorePort } from './ports/session.js';
 export interface SessionRepo { ping(): Promise<void>; }
 export function createSessionRepo(): SessionRepo {
   const pool = createPrivatePool();
@@ -475,6 +477,35 @@ export function createSessionRepo(): SessionRepo {
     expectViolation(violations, 'A-01', 'src/shared/index.ts', /storage-core/i);
     expectViolation(violations, 'A-01', 'src/auth/index.ts', /storage-core/i);
     expectViolation(violations, 'A-09', 'src/orchestrator/tools.ts', /typed|private/i);
+  });
+
+  it.each([
+    `import type { PoolClient as Db } from 'pg';\nexport interface Store { run(fn: (db: Db) => void): void }`,
+    `export interface Store { open(): Promise<import('pg').Pool> }`,
+    `export type { Client as Db } from 'pg';`,
+  ])('A-01: rejects pg in storage ports (case %#)', source => {
+    const file = 'src/storage/ports/session.ts';
+    expectViolation(lintRepository(createFixture({ [file]: source })), 'A-01', file, /private.*ports/i);
+  });
+
+  it.each([
+    `export interface Store { open(): Promise<import('pg').Pool> }`,
+    `import type { PoolClient as Db } from 'pg';\nexport interface Store { run(fn: (db: Db) => void): void }`,
+    `type Handle = import('pg').Client;\ninterface Store { readonly db: Handle }\nexport type { Store };`,
+    `import type { Client as Db } from 'pg';\nexport interface Store extends Db {}`,
+  ])('rejects pg handles in public storage interfaces (case %#)', source => {
+    const barrel = 'src/storage/index.ts';
+    expectViolation(lintRepository(createFixture({ [barrel]: source })), 'A-05', barrel, /private/i);
+  });
+
+  it('rejects a local interface re-export exposing a pg client through a callback', () => {
+    const barrel = 'src/storage/index.ts';
+    const violations = lintRepository(createFixture({
+      'src/storage/lease.ts': `import type { PoolClient as Db } from 'pg';
+export interface Lease { transaction<T>(work: (db: Db) => Promise<T>): Promise<T> }`,
+      [barrel]: `export type { Lease as SessionStorePort } from './lease.js';`,
+    }));
+    expectViolation(violations, 'A-05', barrel, /private/i);
   });
 
   it('rejects src/storage/index.ts exporting raw pg Pool or Pool factory', () => {
@@ -1146,6 +1177,9 @@ describe('A-09: direct SDK catalog and closed schemas', () => {
   it.each([
     ['src/shared/ports/sql.ts', 'interface Store { executeSql(sql: string): Promise<void> }'],
     ['src/shared/ports/sql.ts', 'interface Store { query(sql: string): Promise<void> }'],
+    ['src/storage/ports/sql.ts', 'interface Store { query(sql: string): Promise<void> }'],
+    ['src/storage/ports/sql.ts', 'interface Store { execute(sql: string): Promise<void> }'],
+    ['src/storage/ports/sql.ts', 'interface Store { executeSql(sql: string): Promise<void> }'],
     ['src/orchestrator/sdk-client.ts', `const tools = [defineTool('shell', {})]`],
     ['src/orchestrator/sdk-client.ts', `client.createSession(unverifiedOptions)`],
     ['src/orchestrator/catalog.ts', `const config = { availableTools: ['bash'] }`],

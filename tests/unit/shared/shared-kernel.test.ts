@@ -1263,7 +1263,9 @@ describe('C-01 / C-02: public port contracts', () => {
     const barrel = source && checker.getSymbolAtLocation(source);
     if (!barrel) throw new Error(`Missing module: ${file}`);
     const names = checker.getExportsOfModule(barrel).map(symbol => symbol.name);
-    expect(names.filter(name => name.endsWith('StorePort') || name === 'postgresForCommand')).toEqual([]);
+    expect(names.filter(name =>
+      name.endsWith('StorePort') || name === 'postgresForCommand' || name === 'DatabaseCommand',
+    )).toEqual([]);
   });
 
   it('preserves exact peer pairs and implements the storage ports through openStorage', () => {
