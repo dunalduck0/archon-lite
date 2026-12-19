@@ -10,7 +10,6 @@ export interface IdentityDatabaseConfig {
   readonly port?: number;
   readonly database: string;
   readonly user: string;
-  readonly password?: string;
 }
 
 export interface IdentityRosterMember {
@@ -172,7 +171,6 @@ export function createIdentityStore(
     port: config.port,
     database: config.database,
     user: config.user,
-    password: config.password,
     max: 6,
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 5_000,

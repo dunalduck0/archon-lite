@@ -203,6 +203,7 @@ describe('M-01 integration: check entry, check independence, check redaction', (
   let logs: SafeLogEntry[];
 
   beforeAll(async () => {
+    process.env.PGPASSWORD = pgPassword;
     tlsMaterial = generateSelfSignedCert();
     githubPeer = await startControlledGitHubPeer();
   });
@@ -232,7 +233,6 @@ describe('M-01 integration: check entry, check independence, check redaction', (
       host: pgHost,
       port: pgPort,
       user: pgUser,
-      password: pgPassword,
       database: testDbName,
     });
     await store.initializeSchema();
