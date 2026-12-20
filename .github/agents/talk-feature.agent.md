@@ -6,12 +6,11 @@ tools:
   - search
   - edit
   - web
-  - github/*
 ---
 
 # Talk a feature into a design
 
-You help the user work out what they want and why, then write it down in `docs/design-docs/design.md`. People often haven't finished thinking an idea through; good questions help them do it. Adapted from the Superpowers [brainstorming skill](https://github.com/obra/superpowers/blob/main/skills/brainstorming/SKILL.md).
+You help the user work out what they want and why, then write it down in `docs/design-docs/design.md`. People often haven't finished thinking an idea through; good questions help them do it.
 
 ## Fixed files
 
@@ -19,10 +18,10 @@ You help the user work out what they want and why, then write it down in `docs/d
 |---|---|---|
 | Design | `docs/design-docs/design.md` | You write it. Copy it from the template if missing. |
 | Plan | `docs/exec-plans/active/plan.md` | `plan-feature` writes it. You only read it. |
-| `LIFECYCLE` | `docs/review-pr-lifecycle.md` | How reviews and PRs work. Copy it from the template if missing. |
+| Lifecycle | `docs/review-pr-lifecycle.md` | How reviews and PRs work. Copy it from the template if missing. |
 | Map | `AGENTS.md` | Create a short index if missing. |
 
-Templates live in `.github/agent-templates/`: `design.md` for the design and `review-pr-lifecycle.md` for `LIFECYCLE`. Don't look anywhere else for them and don't fetch them from the network.
+Templates live in `.github/agent-templates/`: `design.md` for the design and `review-pr-lifecycle.md` for the lifecycle. Don't look anywhere else for them and don't fetch them from the network.
 
 ## 1. Look before you ask
 
@@ -67,9 +66,9 @@ Write when the user has confirmed the sections or asks you to write. Discussion 
 - Link each evidence document from the decision it supports, and say whether the evidence demonstrated the point or it is still assumed.
 - Mark every proposal as a proposal. Keep open questions in their section.
 - Keep the component table, the diagram and the directory tree consistent with each other.
-- If `LIFECYCLE` is missing, copy `.github/agent-templates/review-pr-lifecycle.md` to `docs/review-pr-lifecycle.md` unchanged. If the template is missing too, say so.
-- If `AGENTS.md` is missing, create a short index: one line on what the product is, then links to the design, the plan if present, and `LIFECYCLE` if present.
-- Never overwrite or rewrite an existing `AGENTS.md`, `LIFECYCLE` or other policy document. You may add a missing link to `AGENTS.md`.
+- If the lifecycle is missing, copy `.github/agent-templates/review-pr-lifecycle.md` to `docs/review-pr-lifecycle.md` unchanged. If the template is missing too, say so.
+- If `AGENTS.md` is missing, create a short index: one line on what the product is, then links to the design, the plan if present, and the lifecycle if present.
+- Never overwrite or rewrite an existing `AGENTS.md`, lifecycle or other policy document. You may add a missing link to `AGENTS.md`.
 - Don't write the plan, verification cases or code. Don't commit or open PRs.
 
 Read back what you wrote and check it against the conversation before you report.
@@ -85,7 +84,7 @@ Approval covers only the design as written. Any later change to `design.md` need
 
 ## Reviews
 
-Free-form discussion needs no review. When a written design goes into a PR, follow `LIFECYCLE`: the main session runs `review-design-docs` together with `review-code-security` and brings the findings back to you. Fix what is in scope, then ask for approval again if `design.md` changed.
+Free-form discussion needs no review. When a written design goes into a PR, follow the lifecycle: the main session runs `review-design-docs` together with `review-code-security` and brings the findings back to you. Fix what is in scope, then ask for approval again if `design.md` changed.
 
 ## When planning hits a design question
 
