@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sessions · Archon Lite</title>
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+<aside>
+  <small>ARCHON LITE</small>
+  <h1>Sessions</h1>
+  <a class="new" href="#">＋ New task</a>
+  <h2>Recent</h2>
+  <nav></nav>
+</aside>
+<main>
+  <h2 id="heading">New task</h2>
+  <section aria-label="Conversation"></section>
+  <form>
+    <textarea aria-label="Message" placeholder="Write a message to Copilot…" rows="4" required></textarea>
+    <footer><small>Saved locally · Text sent to Copilot</small><button>Send</button></footer>
+  </form>
+  <p role="alert"></p>
+  <p id="connection"></p>
+</main>
+</html>

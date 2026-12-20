@@ -1,0 +1,14 @@
+{
+  "name": "archon-lite",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/web/start.js",
+    "test": "node --experimental-vm-modules --test test/*.test.js",
+    "edge": "node test/browser.js",
+    "live": "node test/browser.js live"
+  },
+  "dependencies": { "@github/copilot-sdk": "1.0.34" },
+  "devDependencies": { "playwright-core": "1.60.0" }
+}

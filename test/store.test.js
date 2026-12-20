@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openStore } from '../src/store/index.js';
+
+test('commit identity and ordered runs, recover once, reject late writes', t => {
+  const root = mkdtempSync(join(tmpdir(), 'c2-data-'));
+  const path = join(root, 'test.db');
+  let store = openStore(path);
+  t.after(() => { store.close(); rmSync(root, { recursive: true }); });
+  const request = { requestId: 'one', text: 'first' };
+  const first = store.accept(request);
+  assert.equal(first.status, 'queued');
+  const { sessionId } = first;
+  assert.deepEqual(store.accept(request), first);
+  assert.throws(() => store.accept({ ...request, text: 'changed' }), /Conflict/);
+  assert.throws(() => store.accept({ ...request, sessionId }), /Conflict/);
+  assert.throws(() => store.accept({ requestId: 'bad', sessionId: 'missing', text: 'x' }), /Missing/);
+  store.accept({ requestId: 'two', text: 'second', sessionId });
+  assert.equal(store.claim().requestId, 'one');
+  store.close();
+  store = openStore(path);
+  const interrupted = store.history(sessionId)[0];
+  assert.equal(interrupted.status, 'interrupted');
+  assert.equal(store.finish('one', { reply: 'late' }), false);
+  assert.equal(store.claim().requestId, 'two');
+  assert.equal(store.finish('two', { reply: 'answer' }), true);
+  assert.equal(store.finish('two', { error: 'late' }), false);
+  store.close();
+  store = openStore(path);
+  assert.deepEqual(store.history(sessionId)[0], interrupted);
+  assert.deepEqual(store.context(sessionId), [{ text: 'second', reply: 'answer' }]);
+  assert.equal(store.claim(), undefined);
+  assert.equal(store.list()[0].title, 'first');
+});
+
+test('failed database write rolls back acceptance', t => {
+  const root = mkdtempSync(join(tmpdir(), 'c2-data-'));
+  const path = join(root, 'test.db');
+  const store = openStore(path);
+  const db = new DatabaseSync(path);
+  t.after(() => { db.close(); store.close(); rmSync(root, { recursive: true }); });
+  db.exec(`CREATE TRIGGER full AFTER INSERT ON runs BEGIN SELECT RAISE(ABORT,'disk full'); END`);
+  assert.throws(() => store.accept({ requestId: 'id', text: 'x' }), /disk full/);
+  assert.deepEqual(store.list(), []);
+  db.exec('DROP TRIGGER full');
+  assert.equal(store.accept({ requestId: 'id', text: 'x' }).status, 'queued');
+});

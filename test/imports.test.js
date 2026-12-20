@@ -1,0 +1,49 @@
+import { SourceTextModule } from 'node:vm';
+import { readdirSync, readFileSync } from 'node:fs';
+import { posix } from 'node:path';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+const allowed = { web: ['sessions'], sessions: ['model', 'store'], model: [], store: [] };
+
+function lint(path, source) {
+  const owner = path.split('/')[1];
+  const reject = offset => {
+    const line = source.slice(0, offset).split('\n').length;
+    throw Error(`A-01 ${path}:${line} use static imports along Web → Sessions → Model/Store; SDK only in Model`);
+  };
+  const dynamic = /\b(?:import|require)\s*(?:\/\*[\s\S]*?\*\/\s*)?\(/.exec(source);
+  if (dynamic) reject(dynamic.index);
+  for (const { specifier } of new SourceTextModule(source).moduleRequests) {
+    if (specifier.startsWith('node:') && specifier !== 'node:module') continue;
+    if (specifier === '@github/copilot-sdk' && owner === 'model') continue;
+    if (specifier.startsWith('.') && !/[\\%?#]/.test(specifier)) {
+      const [root, target] = posix.join(posix.dirname(path), specifier).split('/');
+      if (root === 'src' && (owner === target || allowed[owner]?.includes(target))) continue;
+    }
+    reject(source.indexOf(specifier));
+  }
+}
+
+test('A-01 production edges', () => {
+  for (const name of readdirSync('src', { recursive: true })) {
+    if (/\.[cm]?js$/.test(name)) {
+      const path = 'src/' + name.replaceAll('\\', '/');
+      lint(path, readFileSync(path, 'utf8'));
+    }
+  }
+});
+
+test('A-01 valid and forbidden fixtures carry line and remediation', () => {
+  lint('src/model/ok.js', `import { CopilotClient } from '@github/copilot-sdk'`);
+  lint('src/web/ok.js', `import '../sessions/index.js'`);
+  for (const snippet of [
+    `import '@github/copilot-sdk'`,
+    `export * from '../store/index.js'`,
+    `import '../model/index.js'`,
+    `import('@github/copilot-sdk')`,
+    `require('../store/index.js')`
+  ]) {
+    assert.throws(() => lint('src/web/bad.js', '\n' + snippet), /A-01 src\/web\/bad.js:2 use static imports/);
+  }
+});
