@@ -55,7 +55,7 @@ LibreChat's interface is the visual reference: coder-friendly, quiet and consist
 
 ## 6. Session page
 
-**Decisions:** a session tracks the PRs its runs created and the artifacts they produced. PRs appear in a drop-down list. Artifacts are browsed as a file tree. Artifacts are the files in `~/.copilot/session-state/<sdk-session-id>/files/` on the server. Every member sees one merged tree with every participant's files. Viewing a file opens it in a new browser tab.
+**Decisions:** a session tracks the PRs its runs created and the artifacts they produced. PRs appear in a drop-down list. Artifacts are browsed as a file tree. Artifacts are the files in each SDK session's `session-state/<sdk-session-id>/files/` folder, inside its author's own Copilot home on the server. Every member sees one merged tree with every participant's files. Viewing a file opens it in a new browser tab.
 
 ### PR drop-down
 

@@ -21,6 +21,8 @@ These shorthands expand **Owns**, including corresponding unit and integration f
 
 **Ubuntu** below means the isolated source root on the [Ubuntu server](../../../AGENTS.md#environments), one non-interactive command via `ssh homeserver-dev` at a time. Use `npm ci` and `npm run gate` there for each item and require the same gate in CI. Focus commands below are additional when not covered. New npm scripts and test filters are planned at first mention. Fail on missing checks. Keep only sanitized stage, outcome and diagnostic; no secrets, private identifiers or real transcripts.
 
+For each **INV-8** content check, trace a synthetic secret through the named surfaces, including applicable DB rows, logs, live updates, conversations and error responses. Verify redaction, then force redactor failure and verify the content is withheld entirely. Artifact contents in the viewer remain unredacted (UI §8).
+
 ## Test approach
 
 Use existing offline lint and structural fixtures for ownership, import direction and cycles; unit checks for pure policy, ordering, redaction and rendering decisions. Run real modules against peer PostgreSQL for identity, transactions, recovery, tools and PR effects; real Git, filesystem and Docker for checkout and execution. Use scripted Chromium against the application for navigation, admission, live updates and rendering safety. Stand-ins only for GitHub (including OAuth and Git remote), Copilot SDK client, clock, external resource endpoints and the existing registry fixture. Reserve real accounts, Edge, reboot and a disposable GitHub PR for one staged live run owned by the workspace owner.
@@ -91,8 +93,8 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 
 - **Depends on:** none.
 - **Owns:** `scripts/worktree/`, `tests/integration/worktree/`, `tests/integration/global-setup.ts`, `README.md`.
-- **Work:** **First** prove clean source transfer and public dependency installation. Automate manifest-checked staging over SSH including intended new files and deletions, excluding secrets and local state. Reuse Compose isolation and disconnected PostgreSQL fixtures for Identity, Sessions and Memory. Document invocation, readiness and cleanup.
-- **Done when:** Fresh Ubuntu (INV-2), Ubuntu planned `node scripts/worktree/verify.mjs` exercises staging and `npm ci && npm run gate`: concurrent roots reach distinct healthy databases; incomplete input fails before execution, forced failure removes only its resources and a fresh run succeeds.
+- **Work:** **First** prove clean source transfer and public dependency installation. From the Windows worktree root, planned `pwsh -File scripts/worktree/stage.ps1` stages only intended files over SSH, excluding secrets and local state. Reuse Compose and peer PostgreSQL fixtures. Document readiness and cleanup.
+- **Done when:** Fresh Ubuntu (INV-2), planned Ubuntu `node scripts/worktree/verify.mjs` matches received files and hashes to the source manifest, including additions and absence of deleted files. Any mismatch stops before `npm ci && npm run gate`. Concurrent roots reach distinct healthy databases; forced failure cleans only its resources and rerun succeeds.
 
 #### M-02 · Make the five module boundaries checkable
 
@@ -107,15 +109,15 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 
 - **Depends on:** M-02.
 - **Owns:** Identity, DB, Shared.
-- **Work:** Extend the storage-only peer fixture to run Identity. Implement GitHub-only `AuthWebPort` behavior over OAuth state and browser sessions. Bind callback to browser and origin, verify account ID, enforce roster atomically starting with two until owner-approved expansion. Supply membership and browser-specific invalidation without a model.
-- **Done when:** Fresh Ubuntu (INV-1, INV-7, INV-8), Ubuntu `npm run test:integration -- auth`: valid callback authenticates; replay, unadmitted and unauthorized expansion fail, racing for tenth admits one. No raw grants in rows or logs.
+- **Work:** Extend the peer fixture to Identity. Implement GitHub-only `AuthWebPort` sign-in, membership by verified account ID and browser-specific invalidation without a model. Bind OAuth to browser and configured public origins. Reject disallowed Host, Origin or forwarded host and external `returnTo` (absolute, `//` or backslash forms).
+- **Done when:** Fresh Ubuntu (INV-1, INV-7, INV-8), Ubuntu `npm run test:integration -- auth`: admitted callback authenticates; fail the check for missing Secure, HttpOnly or restrictive SameSite session cookie flags. No session for replay, unused callback from another browser/origin, missing or mismatched state cookie or PKCE verifier, unadmitted account or third account before owner approval. No external redirect or raw grant disclosure. After expansion only one racer gets place ten.
 
 #### M-04 · Exercise real sign-in and sign-out from a browser
 
 - **Depends on:** M-03.
 - **Owns:** Web, Identity, packages, `tests/integration/storage/`, `scripts/browser/`, `.github/workflows/ci.yml`, `README.md`.
-- **Work:** **First** prove pinned Chromium and HTTPS access to a disposable app with real peer DB on Ubuntu and Actions. Automate installation, migrations, readiness at sign-in, isolated origins/profiles and teardown in the integration gate. Wire Web → Identity per UI §4 including protected landing page and CSRF-protected sign-out. Document reusable start/exercise/stop commands.
-- **Done when:** Fresh Ubuntu, UI sign-out (INV-1, INV-2, INV-7), Ubuntu `npm run test:integration -- browser`: sign-in changes matching backend state, denial shows only “not admitted”; forged logout fails, genuine logout ends only that browser. Kill one of two fixtures; ports, data, processes and profiles clean up, survivor and rerun work.
+- **Work:** **First** prove pinned Chromium and HTTPS access to a disposable app with real peer DB on Ubuntu and Actions. Automate installation, migrations, readiness at sign-in, isolated origins/profiles and teardown in the gate. Wire Web → Identity per UI §4. Own shared CSRF/Origin validation and browser fixture for mutating routes, starting with sign-out. Document start/exercise/stop commands.
+- **Done when:** Fresh Ubuntu, UI sign-out (INV-1, INV-2, INV-7), Ubuntu `npm run test:integration -- browser`: sign-in opens the protected landing page and changes matching backend state, denial shows only “not admitted”; forged logout fails, genuine logout ends only that browser. Kill one of two fixtures; ports, data, processes and profiles clean up, survivor and rerun work.
 
 #### M-05 · Use one accessible shell on every page
 
@@ -129,28 +131,28 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - **Depends on:** M-03.
 - **Owns:** Sessions, DB, Shared.
 - **Work:** Bind Identity principal and repository to a durable run. Serialize creation, turn takeover and submission; commit message, ordered queued run and retry identity together. Reuse event sequence and fail-closed redaction for history, metadata and logs.
-- **Done when:** Bob claims, Edge closes (INV-1, INV-3, INV-4, INV-8), Ubuntu `npm run test:integration -- sessions`: lost acknowledgement returns original run; changed input or displaced holder denied. Rollback leaves neither half, unsafe content withheld and takeover preserves accepted authors.
+- **Done when:** Bob claims, Edge closes (INV-1, INV-3, INV-4, INV-8), Ubuntu `npm run test:integration -- sessions`: Alice loses the acknowledgement, Bob claims, then Alice's exact retry returns her original receipt with no new work. Changed content and a separate new submission by Alice fail. Rollback leaves neither half; unsafe content is withheld.
 
 #### M-07 · Create, find and open a shared session
 
 - **Depends on:** M-05, M-06.
 - **Owns:** Web, Sessions, DB.
 - **Work:** Connect New session and first submission to shared history and queue pages. Project UI §5 rows from accepted tasks; include creator, not mere turn claimants, as participants. Implement combined URL filters, Me, both directions for each sort and real links. PR marks join in M-22.
-- **Done when:** Fresh Ubuntu, UI Participant: Me (INV-1, INV-4), Ubuntu `npm run test:integration -- browser`: a bookmarked filtered view reopens in order, new-tab links show identical history to another member without source access, and outsiders cannot list or open.
+- **Done when:** Fresh Ubuntu, UI Participant: Me (INV-1, INV-4), Ubuntu `npm run test:integration -- browser`: same-origin creation succeeds, cross-site forgery creates nothing. Bookmarks preserve filters/order; new tabs show identical history to members without source access. Outsiders cannot list or open.
 
 #### M-08 · Follow a conversation through reconnect
 
 - **Depends on:** M-07.
 - **Owns:** Web, Sessions, DB, packages.
-- **Work:** Add claim and submit controls, committed live queue/history and cursor replay with reload fallback. Recheck admission on every update. Sanitize redacted conversation Markdown per UI §§7–8, including Preview/Code, escaped raw HTML and only `http`, `https`, `mailto` links.
-- **Done when:** Bob claims, Edge closes (INV-1, INV-4, INV-8), Ubuntu `npm run test:integration -- browser`: disconnected member catches up once even after cursor loss; invalidated browser gets no events, stale form cannot submit, untrusted markup cannot act.
+- **Work:** Add claim and submit controls, committed live queue/history and cursor replay with reload fallback. Recheck admission on every update. Provide sanitized UI §§7–8 Markdown rendering for reuse in Files.
+- **Done when:** Bob claims, Edge closes (INV-1, INV-4, INV-8), Ubuntu `npm run test:integration -- browser`: same-origin claims/submissions succeed, cross-site forgeries change nothing. Repeat M-06's retry and fresh submission after takeover through Web. Cursor loss recovers once; invalidated browsers get no events. Verify redaction and withholding on live/replayed SDK and tool event fixtures. Conversation Preview/Code escapes raw HTML; only `http`, `https`, `mailto` links work.
 
 #### M-09 · Resolve the author's grant on demand
 
 - **Depends on:** M-04.
 - **Owns:** Identity, Web, DB, Shared.
-- **Work:** Reuse protected keys and credential revisions to obtain, protect, replace and resolve separate Copilot and repository grants for Sessions. Provide service-specific restoration at point of need, not sign-in. Supply isolation failure suspension for admissions and GitHub writes (§5).
-- **Done when:** Alice loses Copilot (INV-3, INV-7, INV-8), Ubuntu `npm run test:integration -- auth`: after reopen, logout does not revoke grants; missing or rejected access gives safe service-specific guidance, no fallback. Attribution mismatch suspends both paths, ordinary denial leaves Bob independent.
+- **Work:** Reuse protected keys and revisions for separate Copilot and repository grants. Offer service-specific restoration when needed, not at sign-in. Suspend admissions and GitHub writes on isolation or attribution failure until fresh positive verification (§5).
+- **Done when:** Alice loses Copilot (INV-3, INV-7, INV-8), Ubuntu `npm run gate`: same-origin restoration succeeds; cross-site forgery changes nothing. Logout preserves grants; ordinary denial gives guidance without fallback or affecting Bob. Tampered ciphertext or swaps across users/kinds fail; restart alone cannot lift suspension. Missing or loosely protected OAuth client secret fails closed; no such secret reaches child environments or logs.
 
 ### Execution
 
@@ -165,15 +167,15 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 
 - **Depends on:** M-08, M-09, M-10.
 - **Owns:** Sessions, Agent tools, Web, DB, Shared, packages, `tests/spikes/spike-1-sdk-oauth-resume.ts`.
-- **Work:** **First** verify SDK 1.0.34 create/resume, explicit authentication, tool restriction and event interfaces against installed types and adapter exercise. Start the scheduler in the server. Bind distinct `CopilotClient` instances, SDK IDs and tools per user with `useLoggedInUser: false`; retire before new work on grant change. Register only permitted capabilities on both paths. Stream saved progress and safe terminal results.
-- **Done when:** Alice loses Copilot, Edge closes, UI sign-out (INV-3, INV-4, INV-8), Ubuntu `npm run gate`: separate client continues through rejection/rotation, running and queued work survive logout, raw SDK errors stay private. No implicit host tools. Live provider proof: M-27.
+- **Work:** **First** verify SDK 1.0.34 create/resume, permission and event interfaces against installed types and adapter. Start scheduling in the server. Bind explicit credentials, `useLoggedInUser: false`, distinct `CopilotClient`, homes, SDK IDs and tools per user. Retire changed clients before new work. Reuse the minimal child environment.
+- **Done when:** Alice loses Copilot, Edge closes, UI sign-out (INV-3, INV-4, INV-8), Ubuntu `npm run gate`: Alice's next call fails without fallback; Bob continues through rejection/rotation. Queued and running tasks survive logout. Create and resume isolate homes, inherit no host credentials, key paths or DB settings and deny ungranted actions. Lost tool or system restrictions prevent resumption. Streamed SDK output and tool results are redacted or withheld on failure; raw errors stay private. Live proof: M-27.
 
 #### M-12 · Stop, answer and resume through a restart
 
 - **Depends on:** M-11.
 - **Owns:** Sessions, Agent tools, Web, DB.
-- **Work:** Connect pending questions, answers and submitter controls to cancellation and durable transitions. Release model and capacity on wait. On boot restore unanswered prompts, continue eligible checkpoints under original identity or show last confirmed step, reason and next action.
-- **Done when:** Stop with Bob queued, Edge closes (INV-1, INV-3, INV-4), Ubuntu `npm run gate`: answer continues once; Stop from running/waiting/blocked fences late events, then Bob starts. Restart never starts stopped work; Bob's controls and interrupting Resume fail, idle author Resume succeeds.
+- **Work:** Only the run's author may answer its pending question, stop or resume it. Release model and capacity on wait. On boot restore unanswered prompts, continue eligible checkpoints under original identity or show last confirmed step, reason and next action.
+- **Done when:** Stop with Bob queued, Edge closes (INV-1, INV-3, INV-4), Ubuntu `npm run gate`: Alice's same-origin answer to her pending question continues her run once. Reject answers from any other admitted member, even the turn holder, and stale or forged answers without changing the run. Reject cross-site answer, Stop and Resume requests. Alice's same-origin Stop from running/waiting/blocked fences late events, then Bob starts. Restart skips stopped work. Bob cannot stop or resume Alice's run; her same-origin Resume succeeds only when free.
 
 ### Sharing
 
@@ -182,7 +184,7 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - **Depends on:** M-12.
 - **Owns:** Agent tools, Sessions, DB, Shared.
 - **Work:** Register Sessions Search, Query, Read and Write per §3. Use bounded shared transcript projections, structured filters before limits and committed retry receipts. Check current run on invocation and fence writes against Stop.
-- **Done when:** Earlier decision (INV-1, INV-3, INV-4, INV-8), Ubuntu `npm run test:integration -- sessions`: find older matching passages across repositories; retried note appears once with run/author and no control change. Forged scope and private records never pass.
+- **Done when:** Earlier decision (INV-1, INV-3, INV-4, INV-8), Ubuntu `npm run test:integration -- sessions`: find older passages across repositories; retried note appears once with run/author and no control change. Notes and search results are redacted or withheld on failure. Forged scope and private records never pass.
 
 #### M-14 · Share and update attributed Memory
 
@@ -195,15 +197,18 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 
 - **Depends on:** M-12.
 - **Owns:** Sessions, Web, DB, packages.
-- **Work:** Merge the session's SDK `files/` trees (UI §6), assign stable collision names such as `report-2.md`, update Files live with hover attribution/time. Bind reads to contained files at open, recheck admission and use real new-tab `/sessions/<id>/files/<path>` links. Reuse Markdown rendering, highlight text, show inert images; keep HTML inert until M-16. Keep unredacted artifacts out of DB/logs.
-- **Done when:** Fresh Ubuntu, UI Bob's report and traversal (INV-1, INV-4, INV-8), Ubuntu `npm run gate`: both reports survive as distinct links, cross-session access works, non-text non-images list without serving. Path escape including replaced links returns not found; outsiders get neither tree nor bytes.
+- **Work:** For each recorded author/SDK-session pair of the requested session, confine listing and reads to `session-state/<sdk-session-id>/files/` inside that author's own Copilot home on the server (UI §6). Merge the trees and recheck admission and containment at open. Update Files live with hover attribution/time and real new-tab `/sessions/<id>/files/<path>` links. Reuse Markdown rendering, highlight text and show inert images.
+- **Done when:** Fresh Ubuntu, UI Bob's report and traversal (INV-1, INV-4, INV-8), Ubuntu `npm run gate`:
+  - After rebuild and restart, bookmarks for `report.md` and `report-2.md` each return the original unredacted file. Cross-session links work; outsiders see neither tree nor bytes. Redact filenames, metadata and viewer errors in DB, logs, live updates and error responses; withhold on forced failure.
+  - Files under the wrong author's home or outside `files/` never appear and return not found, including through replaced links. Directories, FIFOs, sockets and devices cannot be served or stall reads; verify bounded refusal of oversized files. Non-text non-images list without serving.
+  - Direct URLs and Preview/Code escape raw HTML in Markdown and reject links outside `http`, `https`, `mailto`. No raw response can be sniffed into active content. HTML stays inert; SVG and HTML/SVG polyglots renamed `.png` or `.txt` neither execute nor load remote resources in either view or by direct URL.
 
 #### M-16 · Preview static HTML
 
 - **Depends on:** M-15.
 - **Owns:** Web, packages.
 - **Work:** Supply Preview/Code per UI §§7–8 with sandboxed iframe and restrictive CSP. Preserve explicit public and cross-session link navigation in new tabs without granting origin access.
-- **Done when:** Fresh Ubuntu, UI Bob's HTML (INV-1, INV-8), Ubuntu `npm run test:integration -- browser`: source stays as written, deliberate clicks open the intended tabs; scripts, forms, automatic network loads and parent access fail, rendering triggers no action.
+- **Done when:** Fresh Ubuntu, UI Bob's HTML (INV-1, INV-8), Ubuntu `npm run test:integration -- browser`: direct URLs and Preview/Code never serve active HTML. Source stays intact; deliberate public and artifact links open intended tabs. No scripts, forms, parent access or automatic loads. Meta refresh, `<base href/target>`, `<a ping>` and `javascript:`/`data:` links cause no navigation, request or action of their own.
 
 ### Delivery
 
@@ -211,57 +216,57 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 
 - **Depends on:** M-12.
 - **Owns:** Agent tools, Sessions, DB, Shared.
-- **Work:** Bind author-authorized Git checkout and read/edit tools to the run's recorded repository and worktree. Restore against saved progress; check scope and current execution on every action. Keep repository configuration from executing on the host.
-- **Done when:** Bob resumes, restart (INV-3, INV-4, INV-6), Ubuntu `npm run test:integration -- sandbox`: real Git edits survive Stop and restart; changed target, escaped path, stale edit or inconsistent checkout cannot mutate another tree or silently reset work.
+- **Work:** Bind checkout and read/edit tools to the author's recorded repository and worktree. Check current execution on every action. Use a malicious fixture repository here and at push: host Git invokes no hooks, fsmonitor, filters, submodules or non-HTTPS transports; no author token in `.git/config`, credential files or argv.
+- **Done when:** Bob resumes, restart (INV-3, INV-4, INV-6, INV-8), Ubuntu `npm run test:integration -- sandbox`: Git edits survive Stop and restart with the fixture restrictions intact. Reads and edits reject `.git` and symlink escapes; stale edits, changed targets and inconsistent checkouts cannot alter another tree or reset work.
 
 #### M-18 · Produce evidence for exactly the checked commit
 
 - **Depends on:** M-17.
 - **Owns:** Agent tools, Sessions, DB, `docker/workspace/`, `scripts/capacity/`, packages, `.github/workflows/ci.yml`.
-- **Work:** **First** demonstrate enforced resource/network isolation and measure safe concurrency on rootless Docker. Feed measurements into scheduling. Automate trusted fixed-image provisioning, readiness, bounded non-root builds/tests and disposal even on cancellation. Reuse verified inputs where compatible without routine approval. Create the local commit, bind evidence to exactly what ran and invalidate it on changes.
-- **Done when:** Bob resumes, failed CI (INV-4, INV-5, INV-6), Ubuntu `npm run test:integration -- sandbox`: removed container replaced with edits intact, limits enforced, no credentials/sockets/other trees/private services. Reject repository configuration; failed startup blocks, failed checks or drift produce no publishable result. Exercise real Docker in CI too.
+- **Work:** **First** prove resource/network isolation and measure safe rootless Docker concurrency for scheduling. Automate digest-pinned trusted image provisioning, readiness, bounded non-root builds/tests and disposal even on cancellation. Reuse verified inputs. Create the local commit and bind evidence to exactly what ran.
+- **Done when:** Bob resumes, failed CI (INV-4, INV-5, INV-6), Ubuntu `npm run test:integration -- sandbox` and real Docker in CI: replacement retains edits; all capabilities dropped, no privilege gain, process limit enforced. No credentials, control sockets, other trees or egress to loopback, Docker gateway, private LAN or link-local addresses. Reject repository configuration and missing, mismatched or revoked prepared-input approval. Forced startup failure blocks with **zero host build/test dispatches**. Failure or drift yields no publishable evidence.
 
 #### M-19 · Push once under the original identity
 
 - **Depends on:** M-18.
 - **Owns:** Agent tools, Sessions, Identity, DB, Shared.
-- **Work:** Reuse dispatch fencing and operation records for tested-commit push. Check suspension, grant, scope and active run before each write; commit intent before sending, record even late outcomes. Reconcile unknown effects before mutation on retry, Resume and boot. Keep unattended live writes disabled pending M-27.
-- **Done when:** Bob claims, lost response (INV-3, INV-4, INV-5, INV-8), Ubuntu `npm run gate`: remote sees Alice's tested SHA once despite crash and takeover. Ambiguity blocks, denied grant explains recovery, Stop prevents another send without losing an in-flight outcome.
+- **Work:** Reuse the dispatch fence, **not** the human publication-approval gate. Check suspension, author grant, scope and active run before each write; commit intent before sending and record late outcomes. Reconcile before retry, Resume or boot mutations. Keep unattended live writes off pending M-27.
+- **Done when:** Bob claims, lost response (INV-3, INV-4, INV-5, INV-8), Ubuntu `npm run gate`: with no `publish_approval` seeded, ephemeral author credentials push Alice's tested SHA once despite crash and takeover. Repeat M-17's hostile Git checks at push. Comments and CI logs cannot redirect to base or another repository. Ambiguity blocks, denial explains recovery, Stop prevents another send without losing an in-flight outcome.
 
 #### M-20 · Open and recover the intended PR
 
 - **Depends on:** M-19.
 - **Owns:** Agent tools, Sessions, DB.
 - **Work:** Apply the write protocol to PR creation from confirmed push. Save run, repository, PR number, branch and SHA; recover by repository, branch and intended change, not title alone.
-- **Done when:** Lost response (INV-3, INV-4, INV-5), Ubuntu `npm run test:integration -- sessions`: crash after creation adopts one confirmed match without reopening; ambiguous matches block with next action, no mutation before reconciliation.
+- **Done when:** Lost response (INV-3, INV-4, INV-5, INV-8), Ubuntu `npm run test:integration -- sessions`: crash after creation adopts one confirmed match without reopening; ambiguity blocks before mutation. Comments or CI text cannot select another repository or PR. Recorded title and PR text are redacted or withheld on failure.
 
 #### M-21 · Observe the current head while freeing capacity
 
 - **Depends on:** M-20.
 - **Owns:** Sessions, DB, Shared, Web.
 - **Work:** Adapt PR watches, observations and timers for background GitHub reads. Persist head-specific CI, reviews, threads, rules and PR metadata. Show pending work, restore waits, discard obsolete validation and provide current findings for continuation.
-- **Done when:** Required review, changed head (INV-3, INV-4, INV-5, INV-8), Ubuntu `npm run gate`: another session runs during waits, restart restores them, old green and late post-Stop notifications cannot advance work. Pending and failed results remain distinguishable.
+- **Done when:** Required review, changed head (INV-3, INV-4, INV-5, INV-8), Ubuntu `npm run gate`: another session runs during waits; restart restores them. Stale green, non-required reviewer comments and late post-Stop results cannot satisfy required checks or approvals. Pending and failed look distinct. CI logs, PR titles, text and reviews are redacted or withheld on failure.
 
 #### M-22 · Show all session PRs
 
 - **Depends on:** M-21.
 - **Owns:** Web, Sessions.
 - **Work:** Feed UI §§5–6 row marks and live **PRs (n)** menu from Sessions records, with worst status, all specified fields and real GitHub links. Reuse theme and admission checks.
-- **Done when:** Failed CI, UI three PRs (INV-1, INV-8), Ubuntu `npm run test:integration -- browser`: empty menu hidden; one failure turns the three-entry indicator red, updates propagate and Open launches the correct new tab. No unadmitted updates.
+- **Done when:** Failed CI, UI three PRs (INV-1, INV-8), Ubuntu `npm run test:integration -- browser`: empty menu hidden; one failure turns the three-entry indicator red, Open launches the right tab. Live titles are redacted or withheld on failure; no unadmitted updates.
 
 #### M-23 · Respond to feedback without looping
 
 - **Depends on:** M-21.
 - **Owns:** Sessions, Agent tools, DB, Web.
 - **Work:** Continue the original SDK session with current findings. Answer questions through the write protocol without a commit; for code changes rebuild, retest and push to the same branch. Allow up to three automatic attempts across CI and review feedback (§§3, 7); don't substitute the session autonomy counter or generalize the proposed accounting rule beyond this lifecycle.
-- **Done when:** Failed CI and requested changes (INV-3, INV-4, INV-5), Ubuntu `npm run gate`: repeat observations don't charge again; waits, restart, Resume and pushes retain history. Third fix can await approval; fourth, unresolvable or out-of-scope change blocks visibly. Feedback cannot change authority.
+- **Done when:** Failed CI and requested changes (INV-3, INV-4, INV-5), Ubuntu `npm run gate`: repeat observations don't charge again; waits, restart, Resume and pushes retain history. Third fix can await approval; fourth, unresolvable or out-of-scope change blocks visibly. CI logs and comments cannot change actor, push to base, redirect repository/PR or alter branch rules.
 
 #### M-24 · Merge only a confirmed tested head
 
 - **Depends on:** M-21.
 - **Owns:** Agent tools, Sessions, DB, Web.
-- **Work:** Recheck required checks, reviews, blocking threads, branch rules and tested SHA at dispatch. Use M-19 intent/outcome recovery and request merge with that SHA. Return changed heads for fresh validation, including local checks; report only confirmed outcomes.
-- **Done when:** Changed head or lost response, approved PR (INV-3, INV-4, INV-5), Ubuntu `npm run gate`: eligible head merges without extra approval; head race, rule change or blocking thread prevents false success. Lost response confirms the exact merged head or blocks without duplicate.
+- **Work:** Recheck CI, required approvals, blocking threads, branch rules and tested SHA at dispatch. Use M-19 recovery. Neither CI logs nor comments can change rules or target; a non-required reviewer's comment never substitutes for approval.
+- **Done when:** Changed head or lost response, approved PR (INV-3, INV-4, INV-5), Ubuntu `npm run gate`: race the merge against external head B. Observe a request pinned to tested A and **no remote merge of B**, even with green CI, until fresh container evidence for B and fresh GitHub validation agree. Eligible head merges without extra approval; changed rules or blocking threads prevent merge. Lost response confirms exact merged head or blocks without duplicate.
 
 ### Operations
 
@@ -270,7 +275,7 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - **Depends on:** M-18.
 - **Owns:** `deploy/`, `scripts/install/`, `src/app/`, Shared, packages, `tests/operations/install/`, `README.md`.
 - **Work:** **First** verify provisioning of native PostgreSQL with required extensions, peer roles, protected keys, HTTPS trust and rootless service startup on Ubuntu. Automate isolated clean install, build, migrations, initial lease activation, measured capacity, readiness, restart and teardown. Keep automatic writes off.
-- **Done when:** Fresh Ubuntu, restart (INV-2, INV-4, INV-6, INV-8), Ubuntu `npm run verify:install`: HTTPS sign-in returns after service restart without Archon/Azure/private feeds, DB and Docker controls stay private. Missing key or unsafe exposure fails closed and leaves no fixture resources.
+- **Done when:** Fresh Ubuntu, restart (INV-2, INV-3, INV-4, INV-6, INV-8), Ubuntu `npm run verify:install`: HTTPS sign-in returns after restart without Archon/Azure/private feeds; DB and Docker controls stay private. Missing key, missing or loosely permissioned OAuth client secret or unsafe exposure prevents readiness. No client secret in child environments or logs. Repeat M-09's ciphertext and suspension checks after restart; teardown leaves no fixture resources.
 
 #### M-26 · Restore without replaying writes
 
@@ -296,3 +301,4 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 ## Progress log
 
 - 2026-12-19 Initial plan from the saved design and UI design. No implementation milestones completed.
+- 2026-12-19 PLAN UPDATED IN PLACE — Applied the accepted review batch for 6307e67: staging, admission, retries, disclosure, rendering, isolation and delivery evidence.

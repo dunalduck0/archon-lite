@@ -104,7 +104,7 @@ Each accepted task creates one run bound to its authenticated author and target 
 |---|---|
 | Queued | The task is durable. It starts when the session and host have capacity. Show the queue rather than silently refusing work. |
 | Running | Only the current execution may advance the session. Late callbacks from a stopped or superseded execution cannot commit progress or initiate another action. |
-| Waiting | The agent needs a user's answer, a CI result or a required review. Show what's pending. Release execution capacity and the model request. Continue when the answer or result arrives unless stopped. |
+| Waiting | The agent needs the author's answer, a CI result or a required review. Show what's pending. Release execution capacity and the model request. Continue when the answer or result arrives unless stopped. |
 | Stopped | The run no longer holds the session. Only its author may resume it, when the session is free. |
 | Blocked | Safe progress requires intervention. Show the last confirmed step, reason and next action. Do not loop or silently repeat the task. |
 | Finished | Report verified success or a specific failure. An authorization failure identifies the affected service and tells the author how to restore access. |
