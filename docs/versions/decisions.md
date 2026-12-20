@@ -139,3 +139,39 @@ Brief decisions (proxy, new user rules): stand-ins withdrawn (OAuth stand-in, `c
 ## v0.5 completion (round 2)
 
 - **Q (coordinator rule, 11:31):** may live checks sign users out or start new device flows? **A:** no. Stored grants are reused; a new device flow only after GitHub returns 401 on the stored token or when a target scenario needs a fresh sign-in. `remote -- signin` reuses a working cookie; `test:remote` runs the real sign-out only with `--sign-out`.
+
+## v0.6 design (run lifecycle)
+
+| # | Question (talk-feature) | Proxy answer |
+|---|---|---|
+| 1 | Roadmap order? | Members v0.7, push+PR v0.8, CI repair+merge v0.9, Memory/files/UI/backups v1.0 (adaptable). |
+| 2 | Bob? | dunalduck2, `dunalduck2/archon-lite-arena-bob`; not admitted until v0.7; drop meiyang_microsoft. |
+| 3 | What is a run? | One accepted prompt = one run (author, session, repository), several executions; v0.5 history has no run. Accepted. |
+| 4 | When blocked? | Conversation not resumable after restart; 3 recoveries without progress. Accepted. |
+| 5 | Authorization failures? | Split `not-signed-in` into Copilot-refused, GitHub-refused, sign-in-expired messages. Accepted. |
+| 6 | Turn time limits? | Drop whole-turn limits; keep 90 s stall, 10-min command, 5-min clone. Accepted. |
+| 7 | What holds the session / queue? | Running, waiting, blocked hold; sends queue; author may Stop (withdraw) a queued run. |
+| 8 | Stop? | Form POST by author; record stopped + new epoch first, then abort, kill container, cancel clone/question; next queued starts. Accepted. |
+| 9 | Resume? | Only when nothing running/waiting/blocked/queued; same conversation, worktree, author, run; fixed resume message. Accepted. |
+| 10 | Questions mechanism? | Custom `ask_author` tool (survives restarts), not SDK `ask_user`. |
+| 11 | Chat-only questions? | Yes, chat-only gets only `ask_author`. |
+| 12 | Question UI? | Free text answer, ≤ 20,000 chars, author only. Accepted. |
+| 13 | Request IDs? | Hidden per-page ID in both forms; same content → original; different → 409. Accepted. |
+| 14 | Replay? | Per-session event seq as SSE id; in-memory buffer (1,000); `reload` when cursor gone. Accepted. |
+| 15 | Fencing? | Per-run epoch checked by every callback and in the Postgres save transaction. Accepted. |
+| 16 | Recovery? | Running runs resume under author; failed resume blocks, never resends a prompt once a conversation exists. |
+| 17 | Capacity? | slots = max(1, min(⌊cores/2⌋, ⌊free mem/1.5 GB⌋)), shown on home; no operator override; SSH-checkable. |
+| 18 | Storage? | Migration 004 (runs table etc.), file format 2. Accepted. |
+| 19 | Proof? | Offline, e2e and six Flow 4 additions with few real prompts. Accepted. |
+| 20 | AGENTS.md? | Only v0.6 must-show lines. Accepted. |
+| 21 | Length? | Compress v0.5 Decisions into "Carried over (v0.5)". Yes. |
+
+## v0.6 planning (plan-feature)
+
+- **Q (plan-feature, design blocker):** Flow 5/A-18 keep v0.3's "a prompt sent during a PostgreSQL outage still gets a reply", but C-03, A-30, A-31 and C-08 require the run and its epoch to be saved (and fenced inside the Postgres transaction) before anything runs. Which wins? **A:** durability and fencing. During an outage new prompts and run controls are refused with the retryable "The database is unavailable. Try again shortly."; signed-in browsers, open pages and /healthz keep working; executing runs finish in memory with logged failed saves; the same prompt is accepted once PostgreSQL returns. Flow 5 and A-18 amended.
+- **Q (plan-feature): is `read:org` necessary?** **A:** verify first in T-06; remove it only on conclusive live evidence, and any fresh sign-in that needs needs the proxy's confirmation (grant-reuse rule).
+- **Q (plan-feature): does Copilot end its reply after `ask_author`?** **A:** verify first in M-21; every later call in that execution is refused regardless.
+- **Q (plan-feature): can Copilot resume a conversation cut off mid-reply?** **A:** verify first in M-22; on lost context block with `context-lost` and never re-send silently.
+- **Q (plan-feature): how to keep real prompt use low?** **A:** bulk coverage on the scripted SDK; live Flow 4 v0.6 checks target about eight executions as the owner.
+- **Q (plan-feature): when does migration 004 reach production?** **A:** only in M-24, after verified backups and the rollout preflight.
+- **Approval gate (plan):** approved as written (7 milestones M-18..M-24, tasks T-05..T-09). Stale outage summaries in design.md's Database line and AGENTS.md's Must show were aligned with the amended Flow 5 by the proxy.
