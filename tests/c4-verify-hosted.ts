@@ -1,109 +1,165 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { access, readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { Page } from 'playwright';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
 import { BrowserSetupFailure, interruption, withBrowser } from './c4-browser-fixture.ts';
+import { fixtureFirst, fixtureFollowUp, offlineBrowserSecrets, offlinePrompt, offlineTitle } from './c4-hosted-inputs.ts';
 
 const origin = `https://${hostedAddress}:${hostedPort}`;
 const run = interruption();
+const signal = AbortSignal.any([run.signal, AbortSignal.timeout(135_000)]);
+const roots: string[] = [];
+const offline = process.argv.includes('--offline');
+let browserSecrets = offlineBrowserSecrets;
 let stage = 'private inputs';
+const ready = (page: Page) => page.getByText('Ready', { exact: true }).waitFor({ timeout: 7_000 });
+const heading = (page: Page) => page.getByRole('heading', { name: 'Sign in to Archon-Lite' });
+const clickLogin = async (page: Page, secret: string) => {
+  await page.getByLabel('Operator secret').fill(secret);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+};
+async function login(page: Page, actor: keyof typeof offlineBrowserSecrets) {
+  await heading(page).waitFor({ timeout: 7_000 });
+  await clickLogin(page, browserSecrets[actor]);
+  await ready(page);
+}
+const cookieStatus = (page: Page, id: string, submit = false) => page.evaluate(async ({ id, submit }) => {
+  try {
+    return (await fetch(`/api/sessions/${id}${submit ? '/turn' : ''}`, {
+      ...(submit ? { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'synthetic stale send' }) } : {}),
+      signal: AbortSignal.timeout(1_000),
+    })).status;
+  } catch { return 0; }
+}, { id, submit });
+
 try {
   const pin = process.env.C4_TLS_SPKI;
-  const file = process.env.C4_OPERATOR_SECRET_FILE;
-  assert.ok(pin && /^[A-Za-z0-9+/]{43}=$/.test(pin) && file && isAbsolute(file));
-  const secret = (await readFile(file, 'utf8')).replace(/\r?\n$/, '');
-  assert.match(secret, /^[!-~]{32,512}$/);
-  const wrong = randomBytes(32).toString('base64');
+  assert.ok(pin && /^[A-Za-z0-9+/]{43}=$/.test(pin));
+  if (!offline) {
+    const file = process.env.C4_BROWSER_IDENTITIES_FILE;
+    assert.ok(file);
+    const config = JSON.parse(await readFile(file, 'utf8'));
+    assert.ok(typeof config.alice === 'string' && typeof config.bob === 'string' && config.alice !== config.bob);
+    browserSecrets = config;
+  }
+  const hosted = { origin, spki: pin };
   stage = 'wrong pin rejection';
-  await withBrowser(run.signal, async ({ context }) => {
+  await withBrowser(signal, async ({ context, root }) => {
+    roots.push(root);
     await assert.rejects(context.pages()[0].goto(origin, { timeout: 7_000 }), /net::ERR_CERT_/);
-  }, undefined, { origin, spki: wrong });
-  await withBrowser(run.signal, async ({ context, version }) => {
-    const page = context.pages()[0];
-    const heading = page.getByRole('heading', { name: 'Sign in to Archon-Lite' });
-    const credential = page.getByLabel('Operator secret');
-    const login = async (input: string) => {
-      await credential.fill(input);
-      await page.getByRole('button', { name: 'Sign in' }).click();
-    };
-    const status = page.locator('#status');
-    const rows = page.locator('#messages li pre');
-    const ready = () => page.getByText('Ready', { exact: true }).waitFor({ timeout: 7_000 });
-    stage = 'direct pinned login';
-    await page.goto(origin, { timeout: 7_000 });
-    await heading.waitFor({ timeout: 7_000 });
-    await login('disposable-invalid-login');
-    await page.getByText('Sign-in failed.', { exact: true }).waitFor({ timeout: 7_000 });
-    await login(secret);
-    await ready();
-    assert.equal(await rows.count(), 0, 'start on a disposable empty transcript');
+  }, undefined, { origin, spki: randomBytes(32).toString('base64') });
 
-    const offline = process.argv.includes('--offline');
-    if (offline) {
-      stage = 'offline inert reply';
-      assert.equal(secret, 'offline-fixture-secret-not-for-deployment');
-      await page.getByLabel('Message').fill('synthetic fixture request');
-      await page.getByRole('button', { name: 'Send' }).click();
-      assert.equal(await rows.nth(1).textContent({ timeout: 7_000 }), '<img src=x onerror=alert(1)>');
-      assert.equal(await page.locator('#messages img').count(), 0);
-      await ready();
-      console.log(`Headless Edge ${version}: direct pinned offline HTTPS, wrong pin and login rejection, and inert reply passed.`);
-    } else {
-      const marker = `c4-${randomBytes(12).toString('hex')}`;
-      const send = async (prompt: string, index: number) => {
-        await page.getByLabel('Message').fill(prompt);
-        await page.getByRole('button', { name: 'Send' }).click();
-        const reply = rows.nth(index);
-        await reply.or(status.filter({ hasText: /unavailable|timed out|could not/ })).first().waitFor({ timeout: 65_000 });
-        assert.equal(await reply.textContent({ timeout: 2_000 }), marker);
-        await ready();
+  await withBrowser(signal, async ({ context: alice, root, version }) => {
+    roots.push(root);
+    await withBrowser(signal, async ({ context: bob, root: other }) => {
+      roots.push(other);
+      assert.notEqual(root, other);
+      const a = alice.pages()[0];
+      const b = bob.pages()[0];
+      stage = 'direct pinned login and creation';
+      await a.goto(origin, { timeout: 7_000 });
+      await clickLogin(a, 'disposable-invalid-login');
+      await a.getByText('Sign-in failed.', { exact: true }).waitFor({ timeout: 7_000 });
+      await login(a, 'alice');
+      await a.getByRole('link', { name: 'Imported transcript' }).waitFor({ timeout: 7_000 });
+      await a.getByRole('button', { name: 'New session' }).click();
+      await a.getByRole('heading', { name: 'Untitled' }).waitFor({ timeout: 7_000 });
+      assert.equal(await a.locator('#claimant').textContent(), 'alice');
+      await a.getByLabel('Session title').fill(offlineTitle);
+      await a.getByRole('button', { name: 'Rename' }).click();
+      await a.getByRole('heading', { name: offlineTitle }).waitFor({ timeout: 7_000 });
+      assert.equal(await a.locator('img').count(), 0);
+      const link = await a.getByLabel('Session link').inputValue();
+      assert.equal(link, a.url());
+      const id = new URL(link).pathname.split('/').at(-1);
+      assert.ok(id && /^[\w-]{24}$/.test(id));
+      await a.getByRole('button', { name: 'Copy link' }).click();
+      await a.getByText(/^(Link copied\.|Select and copy the session link\.)$/).waitFor({ timeout: 7_000 });
+      const send = async (page: Page, prompt: string) => {
+        await page.getByLabel('Message', { exact: true }).fill(prompt);
+        await page.getByRole('button', { name: 'Send', exact: true }).click();
       };
-      stage = 'first synthetic reply';
-      await send(`Remember this synthetic label for the next turn: ${marker}. Reply with only the label, nothing else.`, 1);
-      stage = 'contextual follow-up';
-      await send('Use the synthetic label I asked you to remember. Reply with only that label again.', 3);
-      console.log(`Headless Edge ${version}: direct pinned HTTPS, wrong pin and login rejection, complete synthetic replies passed.`);
-    }
-    const before = await rows.allTextContents();
-    assert.equal(before.length, offline ? 2 : 4);
-    console.log('Restart checkpoint: signal the Ubuntu supervisor locally now.');
+      const marker = `c4-${randomBytes(12).toString('hex')}`;
+      await send(a, offline ? fixtureFirst : `Remember this synthetic label for the next turn: ${marker}. Reply only with the label.`);
+      if (offline) {
+        await a.getByText('Waiting for the turn…', { exact: true }).waitFor({ timeout: 7_000 });
+        // See committed admission before dropping the POST response on navigation.
+        await a.waitForFunction(async session => (await (await fetch(`/api/sessions/${session}`)).json())
+          .turns?.[0]?.status === 'pending', id, { timeout: 7_000 });
+        await a.reload({ timeout: 7_000 });
+      }
+      await a.waitForFunction(expected => document.querySelectorAll('#messages li pre')[1]?.textContent === expected,
+        offline ? 'alice accepted' : marker, { timeout: offline ? 7_000 : 65_000 });
+      await send(a, offline ? fixtureFollowUp : 'Use the synthetic label I asked you to remember. Reply only with that label again.');
+      await a.waitForFunction(expected => document.querySelectorAll('#messages li pre')[3]?.textContent === expected,
+        offline ? `alice remembered ${fixtureFirst}` : marker, { timeout: offline ? 7_000 : 65_000 });
+      const rowsBefore = await a.locator('#messages li pre').allTextContents();
 
-    stage = 'same browser after restart';
-    const check = () => page.evaluate(async () => {
-      try { return (await fetch('/api/conversation', { signal: AbortSignal.timeout(1_000) })).status; }
-      catch { return 0; }
-    });
-    const deadline = Date.now() + 90_000;
-    let invalidated = false;
-    while (Date.now() < deadline) {
-      run.signal.throwIfAborted();
-      if (await check() === 401) { invalidated = true; break; }
-      await delay(250, undefined, { signal: run.signal });
-    }
-    assert.ok(invalidated, 'prior session must be invalidated');
-    const denied = await page.evaluate(async () => (await fetch('/api/turn', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: 'synthetic stale session rejection' }),
-      signal: AbortSignal.timeout(5_000),
-    })).status);
-    assert.equal(denied, 401);
-    await page.reload({ timeout: 7_000 });
-    await heading.waitFor({ timeout: 7_000 });
-    await login(secret);
-    await ready();
-    await page.locator('#history-only').waitFor({ timeout: 7_000 });
-    assert.deepEqual(await rows.allTextContents(), before);
-    stage = 'explicit logout and reauthentication';
-    await page.getByRole('button', { name: 'Sign out' }).click();
-    await heading.waitFor({ timeout: 7_000 });
-    assert.equal(await check(), 401);
-    await login(secret);
-    await ready();
-    assert.deepEqual(await rows.allTextContents(), before);
-    console.log('Stale session read/send rejection, sign-out, reauthentication and ordered history-only recovery passed.');
-  }, undefined, { origin, spki: pin });
+      stage = 'share, independent logout, claim and imported transcript';
+      await b.goto(link, { timeout: 7_000 });
+      assert.equal(await cookieStatus(b, id), 401);
+      assert.deepEqual(await bob.cookies(origin), []);
+      await login(b, 'bob');
+      await b.getByRole('heading', { name: offlineTitle }).waitFor({ timeout: 7_000 });
+      assert.deepEqual(await b.locator('#messages li pre').allTextContents(), rowsBefore);
+      const [aCookie] = await alice.cookies(origin);
+      const [bCookie] = await bob.cookies(origin);
+      assert.ok(aCookie.httpOnly && bCookie.httpOnly && aCookie.value !== bCookie.value);
+      assert.equal(await b.locator('#claimant').textContent(), 'alice');
+      await b.getByRole('button', { name: 'Claim session' }).click();
+      await b.locator('#claimant').getByText('bob', { exact: true }).waitFor({ timeout: 7_000 });
+      await send(b, 'Synthetic unbound refusal');
+      await b.getByText('No model is available for this author. Nothing was sent.', { exact: true }).waitFor({ timeout: 7_000 });
+      assert.deepEqual(await b.locator('#messages li pre').allTextContents(), rowsBefore);
+      assert.ok(!await b.locator('#history-only').isVisible());
+      await a.reload({ timeout: 7_000 });
+      await ready(a);
+      assert.equal(await a.locator('#claimant').textContent(), 'bob');
+      await b.getByRole('button', { name: 'Sign out' }).click();
+      await heading(b).waitFor({ timeout: 7_000 });
+      assert.equal(await cookieStatus(b, id), 401);
+      assert.equal(await cookieStatus(a, id), 200);
+      await login(b, 'bob');
+      const showImported = async (page: Page) => {
+        await page.getByRole('link', { name: 'Imported transcript' }).click();
+        await ready(page);
+        await page.getByText('Interrupted. Outcome unknown.', { exact: true }).waitFor({ timeout: 7_000 });
+        const rows = await page.locator('#messages li pre').allTextContents();
+        assert.ok(rows.length === 4 && rows[1] === offlineTitle && rows[2] === offlinePrompt && !await page.locator('img').count());
+        assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+      };
+      await Promise.all([showImported(a), showImported(b)]);
+      await Promise.all([a.goto(link, { timeout: 7_000 }), b.goto(link, { timeout: 7_000 })]);
+      await Promise.all([ready(a), ready(b)]);
+      console.log(`Headless Edge ${version}: direct pin, independent profiles, shared link, claim and inert history passed. Restart checkpoint now.`);
+
+      stage = 'invalidate both old sessions after restart';
+      const deadline = Date.now() + 70_000;
+      while (true) {
+        signal.throwIfAborted();
+        assert.ok(Date.now() < deadline, 'restart was not observed');
+        const statuses = await Promise.all([cookieStatus(a, id), cookieStatus(b, id)]);
+        if (statuses.every(status => status === 401)) break;
+        await delay(250, undefined, { signal });
+      }
+      for (const page of [a, b]) assert.equal(await cookieStatus(page, id, true), 401);
+      await Promise.all([a.reload({ timeout: 7_000 }), b.reload({ timeout: 7_000 })]);
+      await Promise.all([login(a, 'alice'), login(b, 'bob')]);
+      for (const page of [a, b]) {
+        assert.equal(page.url(), link);
+        assert.equal(await page.locator('#claimant').textContent(), 'bob');
+        assert.equal(await page.getByRole('heading', { name: offlineTitle }).count(), 1);
+        assert.deepEqual(await page.locator('#messages li pre').allTextContents(), rowsBefore);
+        assert.ok(await page.locator('#history-only').isVisible());
+      }
+      await Promise.all([showImported(a), showImported(b)]);
+    }, undefined, hosted);
+  }, undefined, hosted);
+  for (const path of roots) await assert.rejects(access(path), { code: 'ENOENT' });
+  console.log('Both stale sessions rejected; reauthentication restored history and claimant; disposable profiles removed.');
 } catch (error) {
   const category = error instanceof BrowserSetupFailure ? error.message :
     error instanceof assert.AssertionError ? 'unexpected result' : 'runner unavailable';

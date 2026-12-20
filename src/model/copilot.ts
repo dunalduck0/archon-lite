@@ -10,13 +10,13 @@ export const denyPermission: PermissionHandler = () => ({ kind: 'denied-by-rules
 
 class ModelCleanupFailed extends ModelUnavailable {}
 
-function runtimeEnv(root: string, authHome?: string) {
+function runtimeEnv(root: string) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(comspec|localappdata|path|pathext|systemroot|windir|userprofile|appdata)$/i.test(key)));
   return {
     ...env, TEMP: root, TMP: root, GH_CONFIG_DIR: join(root, 'gh'),
     ...(process.platform === 'linux' ? {
-      HOME: root, TMPDIR: root, COPILOT_HOME: authHome ?? join(root, 'state'),
+      HOME: root, TMPDIR: root, COPILOT_HOME: join(root, 'state'),
       NODE_DISABLE_COMPILE_CACHE: '1',
       XDG_CONFIG_HOME: join(root, 'config'), XDG_CACHE_HOME: join(root, 'cache'),
       XDG_DATA_HOME: join(root, 'data'), XDG_STATE_HOME: join(root, 'xdg-state'),
@@ -50,8 +50,8 @@ async function linuxRuntime(authenticate: boolean) {
     return dir;
   }
   const parent = await privateDirectory(scratch);
-  if (!authenticate) return { parent, path, authHome: undefined };
-  const source = process.env.C4_COPILOT_AUTH_SOURCE ?? 'scoped';
+  if (!authenticate) return { parent, path };
+  const source = process.env.C4_COPILOT_AUTH_SOURCE;
   const login = process.env.C4_COPILOT_LOGIN_DIR;
   if (source === 'arena-existing') {
     const account = userInfo();
@@ -78,14 +78,11 @@ async function linuxRuntime(authenticate: boolean) {
         !socketInfo.isSocket() || socketInfo.uid !== account.uid) throw new ModelUnavailable('authentication configuration');
     const node = await realpath(process.execPath);
     const loader = await realpath('/lib64/ld-linux-x86-64.so.2');
-    return { parent, path, authHome: undefined, guard: { installed, node, loader, provider: {
+    return { parent, path, guard: { installed, node, loader, provider: {
       GH_CONFIG_DIR: ghConfig, XDG_RUNTIME_DIR: sessionRuntime, DBUS_SESSION_BUS_ADDRESS: address,
     } } };
   }
-  if (source !== 'scoped' || !login) throw new ModelUnavailable('authentication configuration');
-  const authHome = await privateDirectory(login);
-  if (inside(parent, authHome) || inside(authHome, parent)) throw new ModelUnavailable('authentication configuration');
-  return { parent, path, authHome };
+  throw new ModelUnavailable('authentication configuration');
 }
 
 const restrictedWrites = 'write-file,remove-dir,remove-file,make-char,make-dir,make-reg,make-sock,make-fifo,make-block,make-sym,refer,truncate';
@@ -157,7 +154,7 @@ async function openRestricted(authenticate: boolean, signal: AbortSignal) {
   }) : undefined;
   const parent = linux?.parent ?? await realpath(tmpdir());
   const checkout = await realpath(process.cwd());
-  if (inside(checkout, parent) || (linux?.authHome && inside(checkout, linux.authHome))) {
+  if (inside(checkout, parent)) {
     throw new ModelUnavailable();
   }
   const root = await mkdtemp(join(parent, 'c4-model-'));
@@ -194,11 +191,11 @@ async function openRestricted(authenticate: boolean, signal: AbortSignal) {
     client = new CopilotClient({
       mode: 'empty', github: { useLoggedInUser: authenticate }, observability: { logLevel: 'none' },
       runtime: RuntimeConnection.forSpawnedStdio({
-        // The SDK chooses COPILOT_HOME from baseDirectory. Session and log
-        // paths are explicitly separate from this operator login directory.
+        // Runtime state stays disposable; only the explicit provider reads
+        // the arena account's existing gh configuration in place.
         path: guard ? '/usr/bin/setpriv' : path, workingDirectory: workspace,
-        baseDirectory: linux?.authHome ?? state,
-        env: { ...runtimeEnv(root, linux?.authHome), ...(guard ? {
+        baseDirectory: state,
+        env: { ...runtimeEnv(root), ...(guard ? {
           ...guard.provider, PATH: '/usr/bin',
         } : {}) },
         // The arena credential is read in place. The CLI and its descendants
@@ -236,9 +233,52 @@ async function openRestricted(authenticate: boolean, signal: AbortSignal) {
   }
 }
 
+type RestrictedConnection = Pick<Awaited<ReturnType<typeof openRestricted>>, 'retire'> & {
+  session: { sendAndWait(input: { prompt: string }, timeout: number): Promise<{ data: { content?: unknown } } | undefined> };
+};
+
+// Shared transport adapter for real and independently injected SDK clients.
+export function createRestrictedProvider(open: (signal: AbortSignal) => Promise<RestrictedConnection>): ModelAdapter {
+  let cleanupFailed = false;
+  return {
+    async open(signal) {
+      if (cleanupFailed) throw new ModelUnavailable();
+      let restricted;
+      try {
+        restricted = await open(signal);
+      } catch (error) {
+        if (error instanceof ModelCleanupFailed) cleanupFailed = true;
+        throw new ModelUnavailable();
+      }
+      return {
+        async send(prompt, sendSignal) {
+          sendSignal.throwIfAborted();
+          const result = await restricted.session.sendAndWait({ prompt }, 60_000);
+          sendSignal.throwIfAborted();
+          if (typeof result?.data.content !== 'string') throw new Error('No complete model reply');
+          return result.data.content;
+        },
+        async retire() {
+          try {
+            await restricted.retire();
+          } catch (error) {
+            cleanupFailed = true;
+            throw error;
+          }
+        },
+      };
+    },
+  };
+}
+
+export function createHostedBindings(source: 'arena-existing' | undefined): ReadonlyMap<string, ModelAdapter> {
+  return source === 'arena-existing'
+    ? new Map([['alice', createRestrictedProvider(signal => openRestricted(true, signal))]]) : new Map();
+}
+
 export function createCopilotAdapter(): ModelAdapter {
   let slot = Promise.resolve();
-  let cleanupFailed = false;
+  const provider = createRestrictedProvider(signal => openRestricted(true, signal));
   return {
     async open(signal) {
       const previous = slot;
@@ -247,29 +287,18 @@ export function createCopilotAdapter(): ModelAdapter {
       await previous;
       try {
         signal.throwIfAborted();
-        if (cleanupFailed) throw new ModelUnavailable();
-        const restricted = await openRestricted(true, signal);
+        const context = await provider.open(signal);
         return {
-          async send(prompt, sendSignal) {
-            sendSignal.throwIfAborted();
-            const result = await restricted.session.sendAndWait({ prompt }, 60_000);
-            sendSignal.throwIfAborted();
-            if (typeof result?.data.content !== 'string') throw new Error('No complete model reply');
-            return result.data.content;
-          },
+          send: context.send,
           async retire() {
             try {
-              await restricted.retire();
-            } catch (error) {
-              cleanupFailed = true;
-              throw error;
+              await context.retire();
             } finally {
               release.resolve();
             }
           },
         };
-      } catch (error) {
-        if (error instanceof ModelCleanupFailed) cleanupFailed = true;
+      } catch {
         release.resolve();
         throw new ModelUnavailable();
       }

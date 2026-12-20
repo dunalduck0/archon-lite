@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sessions · Archon-Lite</title>
+    <script src="/sessions.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>Sessions</h1>
+      <button id="logout" type="button">Sign out</button>
+      <button id="create" type="button" disabled>New session</button>
+      <ul id="sessions" aria-label="Sessions"></ul>
+      <section id="selected" hidden>
+        <h2 id="title"></h2>
+        <form id="rename">
+          <label for="name">Session title</label>
+          <input id="name" required autocomplete="off">
+          <button type="submit">Rename</button>
+        </form>
+        <label for="link">Session link</label>
+        <input id="link" readonly>
+        <button id="copy" type="button">Copy link</button>
+        <p>Claimant: <span id="claimant"></span></p>
+        <button id="claim" type="button">Claim session</button>
+        <ol id="messages" aria-label="Conversation"></ol>
+        <p id="history-only">Earlier saved history is not in the current Copilot context and will not be replayed.</p>
+        <form id="send" autocomplete="off">
+          <label for="prompt">Message</label>
+          <textarea id="prompt" required></textarea>
+          <button type="submit">Send</button>
+        </form>
+      </section>
+      <p id="status" role="status">Loading sessions…</p>
+    </main>
+  </body>
+</html>

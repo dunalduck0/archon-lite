@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { watch } from 'node:fs';
-import { readdir } from 'node:fs/promises';
-import { request } from 'node:https';
-import { createInterface } from 'node:readline';
+import { createHash, X509Certificate } from 'node:crypto';
+import { readFile, readdir } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { hostedConfig } from '../src/server/hosted-config.ts';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
-import { assertFree, disposablePostgres, inspectTranscript } from './c4-postgres.ts';
+import { fixtureFirst, fixtureFollowUp, offlineBrowserSecrets, offlinePrompt, offlineTitle } from './c4-hosted-inputs.ts';
+import { http, importPending, launchHosted, origin, seedPending, token } from './c4-hosted-support.ts';
+import { assertFree, disposablePostgres, inspectWorkspace } from './c4-postgres.ts';
 
-const origin = `https://${hostedAddress}:${hostedPort}`;
 const abort = new AbortController();
 const restart = Promise.withResolvers<void>();
 const stop = () => abort.abort();
@@ -19,150 +16,98 @@ process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
 process.on('SIGUSR1', checkpoint);
 const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(300_000)]);
-let owned: Awaited<ReturnType<typeof launch>> | undefined;
+let owned: Awaited<ReturnType<typeof launchHosted>> | undefined;
 let db: Awaited<ReturnType<typeof disposablePostgres>> | undefined;
 let stage = 'private fixtures';
 let restarted = false;
-let confidential: string[] = [];
-
-async function launch() {
-  signal.throwIfAborted();
-  const child = spawn(process.execPath, ['src/server/start-hosted.ts'], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  let diagnostics = '';
-  let oversized = false;
-  for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', chunk => {
-    if (diagnostics.length + chunk.length > 64 * 1024) oversized = true;
-    else diagnostics += chunk;
-  });
-  const childExit = Promise.withResolvers<number | null>();
-  child.once('error', () => childExit.resolve(null));
-  child.once('exit', code => childExit.resolve(code));
-  const output = createInterface({ input: child.stdout });
-  const bound = Promise.withResolvers<void>();
-  output.on('line', line => { if (line === origin) bound.resolve(); });
-  const kill = (kind: NodeJS.Signals) => {
-    if (!child.pid) return;
-    try { process.kill(-child.pid, kind); } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH') throw error;
-    }
-  };
-  const close = async () => {
-    child.kill('SIGTERM');
-    const outcome = await Promise.race([childExit.promise.then(code => ({ code })), delay(20_000, undefined, { ref: false })]);
-    if (!outcome) {
-      kill('SIGKILL');
-      await childExit.promise;
-      throw new Error('Server required forced termination');
-    }
-    if (outcome.code !== 0) throw new Error('Server did not exit cleanly');
-  };
-  try {
-    await Promise.race([
-      bound.promise,
-      childExit.promise.then(() => { throw new Error('Server exited before bind'); }),
-      delay(8_000, undefined, { signal, ref: false }).then(() => { throw new Error('Bind deadline'); }),
-    ]);
-    return { close, assertQuiet(values: string[]) {
-      assert.ok(!oversized && values.every(value => value && !diagnostics.includes(value)),
-        'App diagnostics must not contain secrets or transcript text');
-    } };
-  } catch (error) {
-    await close();
-    throw error;
-  } finally {
-    output.close();
-  }
-}
+const confidential = [...Object.values(offlineBrowserSecrets), offlinePrompt, offlineTitle, fixtureFirst, fixtureFollowUp];
 
 try {
+  const [mode, tls] = process.argv.slice(2);
+  const offline = mode === '--offline';
+  assert.ok((offline || mode === '--live') && tls && isAbsolute(tls), 'specify a mode and private TLS directory');
   await assertFree(hostedAddress, hostedPort);
-  db = await disposablePostgres();
-  process.env.C4_DATABASE_FILE = db.settingsFile;
-  const { cert, database, runtime, secret } = await hostedConfig();
-  confidential = [secret, database.password];
-  assert.equal(await inspectTranscript(database), undefined, 'supervisor only accepts a fresh disposable database');
-  assert.deepEqual(await readdir(runtime), [], 'supervisor only accepts disposable empty runtime');
-  console.log('Qualified PostgreSQL 17: rootless, authenticated loopback only, private volume, effective 512 MiB cap.');
-  function call(path: string, method: 'GET' | 'POST' = 'GET', cookie?: string) {
-    return new Promise<{ code: number; body: string; cookie?: string }>((resolve, reject) => {
-      const body = method === 'POST' ? JSON.stringify({ secret }) : undefined;
-      const req = request(`${origin}${path}`, {
-        method, ca: cert, agent: false, signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
-        headers: {
-          ...(body ? { Origin: origin, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}),
-          ...(cookie ? { Cookie: cookie } : {}),
-        },
-      }, res => {
-        const chunks: Buffer[] = [];
-        res.on('data', chunk => chunks.push(chunk));
-        res.on('error', reject);
-        res.on('end', () => resolve({ code: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'),
-          cookie: res.headers['set-cookie']?.[0]?.split(';')[0] }));
-      });
-      req.on('error', reject);
-      req.end(body);
-    });
+  const cert = await readFile(join(tls, 'cert.pem'));
+  const spki = createHash('sha256').update(new X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+  const fixture = db = await disposablePostgres();
+  confidential.push(fixture.settings.password);
+  const runtime = process.env.C4_RUNTIME_DIR;
+  const identities = offline ? offlineBrowserSecrets :
+    JSON.parse(await readFile(join(tls, 'identities.json'), 'utf8')) as { alice: string; bob: string };
+  if (!offline) {
+    assert.ok(runtime && isAbsolute(runtime) && process.env.C4_COPILOT_AUTH_SOURCE === 'arena-existing');
+    assert.deepEqual(await readdir(runtime), []);
+    confidential.push(identities.alice, identities.bob);
   }
+  const launch = () => launchHosted(offline ? ['tests/c4-hosted-fixture.ts', tls] : ['src/server/start-hosted.ts'],
+    { ...process.env, C4_DATABASE_FILE: fixture.settingsFile, C4_TLS_CERT_FILE: join(tls, 'cert.pem'),
+      C4_TLS_KEY_FILE: join(tls, 'key.pem'), C4_BROWSER_IDENTITIES_FILE: join(tls, 'identities.json') }, signal);
+  await seedPending(fixture);
+  await importPending(fixture, tls, signal);
+  const call = http(cert, signal);
+  const write = (path: string, body: object, cookie?: string) =>
+    call(path, { method: 'POST', body: JSON.stringify(body), cookie });
+  const sessions = '/api/sessions';
   async function authenticatedRead() {
-    const loginPage = await call('/');
-    assert.equal(loginPage.code, 200);
-    assert.match(loginPage.body, /Sign in to Archon-Lite/);
-    assert.equal((await call('/api/conversation')).code, 401);
-    const login = await call('/api/login', 'POST');
-    assert.equal(login.code, 200);
-    assert.ok(login.cookie);
-    const read = await call('/api/conversation', 'GET', login.cookie);
-    assert.equal(read.code, 200);
-    return JSON.parse(read.body);
+    assert.equal((await call(sessions)).code, 401);
+    const cookie = token(await write('/api/login', { secret: identities.alice }));
+    confidential.push(cookie.slice('__Host-c4='.length));
+    const result = await call(sessions, { cookie });
+    assert.equal(result.code, 200);
+    assert.equal((await write('/api/logout', {}, cookie)).code, 200);
+    return JSON.parse(result.text);
   }
 
   stage = 'own initial bind and authenticated readiness';
   owned = await launch();
-  // Bootstrap authentication precedes browser login: there is only one active
-  // token and the browser obtains its own as the next operator.
-  assert.deepEqual((await authenticatedRead()).messages, []);
-  console.log(`Hosted acceptance ready on ${origin}. At the browser checkpoint signal this supervisor with SIGUSR1 (PID ${process.pid}).`);
-  stage = 'wait for restart signal';
-  await Promise.race([restart.promise, delay(300_000, undefined, { signal, ref: false }).then(() => { throw new Error('Checkpoint timeout'); })]);
-  stage = 'independent settled PostgreSQL inspection';
-  const saved = await inspectTranscript(database);
-  assert.ok(saved);
-  assert.deepEqual(saved.payload.messages.map(entry => entry.role), ['user', 'assistant', 'user', 'assistant']);
-  assert.equal(saved.payload.pending, false);
-  assert.equal(saved.payload.error, null);
-  assert.equal(saved.source_digest, null);
-  confidential.push(...saved.payload.messages.map(entry => entry.text));
-  const digest = createHash('sha256').update(JSON.stringify(saved)).digest('hex');
-  console.log(`PostgreSQL checkpoint: ${saved.payload.messages.length} committed messages, SHA-256 ${digest}.`);
-  const files = await readdir(runtime, { recursive: true });
-  console.log(`Scoped disposable runtime contained CLI event logs: ${files.some(file => file.endsWith('.jsonl')) ? 'yes' : 'not observed'}. External retention unknown.`);
-  stage = 'graceful listener shutdown and CLI cleanup';
+  const initial = await inspectWorkspace(fixture.settings);
+  assert.equal(initial.sessions.length, 1);
+  assert.deepEqual(initial.turns.map(turn => turn.status), ['complete', 'failed']);
+  assert.equal(initial.turns[1].failure, 'interrupted');
+  assert.deepEqual(await authenticatedRead(), initial.sessions);
+  console.log(`${offline ? 'Offline' : 'Live'} direct HTTPS ready on ${origin}; SPKI ${spki}; supervisor PID ${process.pid}.`);
+  stage = 'await browser checkpoint';
+  const waitForStop = (label: string) => delay(300_000, undefined, { signal, ref: false }).then(() => { throw new Error(label); });
+  await Promise.race([restart.promise, waitForStop('Checkpoint timeout')]);
+  stage = 'independent relational checkpoint';
+  const saved = await inspectWorkspace(fixture.settings);
+  assert.equal(saved.sessions.length, 2);
+  assert.deepEqual(saved.sessions.find(row => row.id === initial.sessions[0].id), initial.sessions[0]);
+  const added = saved.sessions.find(row => row.id !== initial.sessions[0].id);
+  assert.ok(added?.title === offlineTitle && added.claimant === 'bob');
+  assert.deepEqual(saved.turns.filter(turn => turn.session_id !== added.id), initial.turns);
+  const turns = saved.turns.filter(turn => turn.session_id === added.id);
+  if (offline) assert.deepEqual(turns.map(turn =>
+    [turn.position, turn.author, turn.status, turn.prompt, turn.reply]), [
+    [1, 'alice', 'complete', fixtureFirst, 'alice accepted'],
+    [2, 'alice', 'complete', fixtureFollowUp, `alice remembered ${fixtureFirst}`],
+  ]);
+  else {
+    assert.deepEqual(turns.map(turn => [turn.position, turn.author, turn.status]), [[1, 'alice', 'complete'], [2, 'alice', 'complete']]);
+    const match = /^c4-[a-f0-9]{24}$/.exec(turns[0].reply ?? '');
+    assert.ok(match);
+    confidential.push(...turns.flatMap(turn => [turn.prompt, turn.reply ?? '']).filter(Boolean));
+    assert.ok(turns[0].prompt.includes(match[0]) && !turns[1].prompt.includes(match[0]));
+    assert.equal(turns[1].reply, match[0]);
+    const files = await readdir(runtime!, { recursive: true });
+    console.log(`Scoped disposable CLI event logs: ${files.some(file => file.endsWith('.jsonl')) ? 'observed' : 'not observed'}.`);
+  }
+
+  stage = 'graceful app and PostgreSQL restart on same volume';
   await owned.close();
+  if (!offline) assert.deepEqual(await readdir(runtime!), []);
   owned.assertQuiet(confidential);
   owned = undefined;
-  assert.deepEqual(await readdir(runtime), [], 'retired session should remove its disposable runtime');
-
-  stage = 'restart PostgreSQL on the same volume';
-  await db.restart();
-  assert.deepEqual(await inspectTranscript(database), saved);
-  stage = 'restart app and verify no replay';
-  let activity = false;
-  const observation = watch(runtime, () => { activity = true; });
-  try {
-    owned = await launch();
-    assert.equal((await call('/api/conversation')).code, 401);
-    await delay(750, undefined, { signal });
-    assert.deepEqual(await inspectTranscript(database), saved);
-    assert.deepEqual(await readdir(runtime), []);
-    assert.equal(activity, false, 'startup must not open a runtime or replay a message');
-  } finally {
-    observation.close();
-  }
-  // Do not mint another access token while the retained browser signs in.
-  console.log('Restart bound again; settled PostgreSQL contents survived both restarts, no startup runtime was created. Stop after browser acceptance.');
+  await assertFree(hostedAddress, hostedPort);
+  await fixture.restart();
+  assert.deepEqual(await inspectWorkspace(fixture.settings), saved);
+  if (!offline) assert.deepEqual(await readdir(runtime!), []);
+  owned = await launch();
+  assert.deepEqual(await authenticatedRead(), saved.sessions);
+  assert.deepEqual(await inspectWorkspace(fixture.settings), saved);
   restarted = true;
-  await delay(300_000, undefined, { signal });
-  throw new Error('Supervisor timeout');
+  console.log('Restart bound; two sessions, imported ordered history and claimant survived. Stop after browser acceptance.');
+  await waitForStop('Supervisor timeout');
 } catch {
   if (!abort.signal.aborted || !restarted) {
     console.error(`Hosted supervisor stopped at ${stage}.`);
@@ -170,9 +115,11 @@ try {
   }
 } finally {
   try {
-    await owned?.close();
-    owned?.assertQuiet(confidential);
-    if (owned) await assertFree(hostedAddress, hostedPort);
+    if (owned) {
+      await owned.close();
+      owned.assertQuiet(confidential);
+      await assertFree(hostedAddress, hostedPort);
+    }
   } catch {
     console.error('Hosted supervisor could not confirm graceful cleanup.');
     process.exitCode = 1;

@@ -1,7 +1,11 @@
 import { ModelUnavailable, type ModelAdapter, type ModelContext } from '../model/contract.ts';
 import { createCopilotAdapter } from '../model/copilot.ts';
-import { openSnapshotStore, validTranscriptText, type DatabaseSettings } from './snapshot-store.ts';
+import { validTranscriptText } from './snapshot-store.ts';
+import { afterMinute } from './turn-deadline.ts';
+export type { Deadline } from './turn-deadline.ts';
 export { validTranscriptText } from './snapshot-store.ts';
+export { sessionIdPattern, validSessionTitle } from './workspace-store.ts';
+export { bindHostedModel, createHostedWorkspace, createWorkspaceConversation } from './workspace-conversation.ts';
 
 export type TurnError = 'model_unavailable' | 'timeout' | 'model_failure' | 'interrupted' | 'storage_failure';
 export type Message = { role: 'user' | 'assistant'; text: string };
@@ -13,13 +17,6 @@ export type Snapshot = {
   storageBlocked?: boolean;
 };
 export type SubmitResult = { busy: boolean; snapshot: Snapshot };
-export type Deadline = (expire: () => void) => () => void;
-
-const afterMinute: Deadline = expire => {
-  const timer = setTimeout(expire, 60_000);
-  return () => clearTimeout(timer);
-};
-
 type SavedSnapshot = Pick<Snapshot, 'messages' | 'pending' | 'error'>;
 type Persistence = {
   initial?: SavedSnapshot;
@@ -137,24 +134,4 @@ export function createConversation(model: ModelAdapter = createCopilotAdapter(),
     await inFlight;
   }
   return { snapshot, submit, close };
-}
-
-export async function createHostedConversation(database: DatabaseSettings, model?: ModelAdapter, deadline?: Deadline) {
-  const store = await openSnapshotStore(database);
-  try {
-    const { initial } = store;
-    if (initial.pending) {
-      initial.pending = false;
-      initial.error = { code: 'interrupted', contextLost: true };
-      await store.save(initial);
-    }
-    const chat = createConversation(model, deadline, store);
-    if (chat.snapshot().storageBlocked) throw new Error('Private transcript storage unavailable');
-    return { ...chat, async close() {
-      try { await chat.close(); } finally { await store.close(); }
-    } };
-  } catch (error) {
-    await store.close();
-    throw error;
-  }
 }

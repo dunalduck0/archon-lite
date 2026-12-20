@@ -1,5 +1,62 @@
 import assert from 'node:assert/strict';
 import { connect, createServer, type Socket } from 'node:net';
+import pg from 'pg';
+
+// Never give the client CommandComplete or ReadyForQuery for the armed write.
+export function postgresAckFilter(armed: (tag: string) => boolean, receiver: (frame: Buffer) => void, drop: () => void) {
+  let buffered = Buffer.alloc(0);
+  let withhold = false;
+  return (chunk: Buffer) => {
+    buffered = Buffer.concat([buffered, chunk]);
+    while (buffered.length >= 5) {
+      const length = 1 + buffered.readUInt32BE(1);
+      assert.ok(length >= 5 && length <= 16 * 1024 * 1024);
+      if (buffered.length < length) return;
+      const frame = buffered.subarray(0, length);
+      buffered = buffered.subarray(length);
+      const kind = frame[0];
+      if (kind === 67 && armed(frame.toString('ascii', 5, frame.length - 1))) withhold = true; // CommandComplete
+      if (!withhold) receiver(frame);
+      if (withhold && kind === 90) { // ReadyForQuery
+        drop();
+        return;
+      }
+    }
+  };
+}
+
+// Attach a test-only filter to the next connection; no extra listener or port.
+export async function withWriterAckFault<T>(open: () => Promise<T>) {
+  const descriptor = Object.getOwnPropertyDescriptor(pg.Client.prototype, 'connect');
+  const connect = pg.Client.prototype.connect;
+  let armed = false;
+  let dropped = false;
+  assert.ok(descriptor);
+  Object.defineProperty(pg.Client.prototype, 'connect', {
+    ...descriptor,
+    value(this: pg.Client, ...args: unknown[]) {
+      const socket = this.connection.stream;
+      const emit = socket.emit.bind(socket);
+      const filter = postgresAckFilter(tag => armed && tag === 'COMMIT', frame => emit('data', frame), () => {
+        armed = false;
+        dropped = true;
+        socket.destroy();
+      });
+      socket.emit = (event: string | symbol, ...values: unknown[]) => {
+        if (event !== 'data' || !Buffer.isBuffer(values[0])) return emit(event, ...values);
+        filter(values[0]);
+        return true;
+      };
+      return Reflect.apply(connect, this, args);
+    },
+  });
+  try {
+    const value = await open();
+    return { value, arm() { armed = true; }, dropped: () => dropped };
+  } finally {
+    Object.defineProperty(pg.Client.prototype, 'connect', descriptor);
+  }
+}
 
 // Forward only the disposable database on loopback. Drop a real successful
 // response after PostgreSQL reaches ReadyForQuery, without simulating commits.
@@ -18,28 +75,12 @@ export async function postgresAckFault(target: number, port = 4436) {
       });
     }
     front.pipe(back);
-    let buffered = Buffer.alloc(0);
-    let withhold = false;
-    back.on('data', chunk => {
-      buffered = Buffer.concat([buffered, chunk]);
-      while (buffered.length >= 5) {
-        const length = 1 + buffered.readUInt32BE(1);
-        assert.ok(length >= 5 && length <= 16 * 1024 * 1024);
-        if (buffered.length < length) return;
-        const frame = buffered.subarray(0, length);
-        buffered = buffered.subarray(length);
-        const kind = frame[0];
-        if (kind === 67 && frame.toString('ascii', 5, frame.length - 1) === armed) withhold = true; // CommandComplete
-        if (!withhold) front.write(frame);
-        if (withhold && kind === 90) { // ReadyForQuery
-          armed = undefined;
-          drops++;
-          front.destroy();
-          back.destroy();
-          return;
-        }
-      }
-    });
+    back.on('data', postgresAckFilter(tag => tag === armed, frame => front.write(frame), () => {
+      armed = undefined;
+      drops++;
+      front.destroy();
+      back.destroy();
+    }));
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

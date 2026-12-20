@@ -1,16 +1,16 @@
 # Archon-Lite arena c4
 
-**Goal:** Move released Ubuntu chat to [private PostgreSQL](../../design-docs/design.md) with explicit v0.2 import, durable history without model replay and unchanged Windows localhost chat.
+**Goal:** Extend exactly v0.3 `91f1b86` to [v0.4 Sessions](../../design-docs/design.md): share history and claims without sharing model authority, preserve the singleton explicitly and retain Windows localhost chat.
 
 ## Execution policy
 
-After explicit implementation approval, one `code-feature` turn for the [cutover](postgres.md). Use End-to-end flows and Architecture invariants as scenario and invariant references. No interim commits, PR or test push; only the contestant publishes the final candidate to the arena branch. Parent stages and supervises acceptance; code-feature owns runnable scripts and fixes.
+After explicit implementation approval, use serial `code-feature` turns in one isolated worktree for [Sessions](sessions.md). These are internal checkpoints, not releases. No interim commit, test push or PR. Only the parent contestant stages and supervises joint acceptance and then commits and pushes the final arena candidate. Implementation owns runnable fixtures and fixes. Scenario and invariant numbers refer to End-to-end flows and Architecture invariants.
 
 Use exact-candidate arena evidence, not production named CI or review gates. [Existing CI](../../../.github/workflows/ci.yml) selects Linux Node 24 and package tests only; no hosted CI claim. Leave `docs/target/` and `docs/versions/` untouched.
 
 ## Test approach
 
-Keep offline lifecycle, validation and loopback checks plus deterministic Windows Edge. Use real Ubuntu processes, HTTPS and Docker PostgreSQL for synthetic migration, storage faults and crash recovery; only the external model (existing fake adapter) and clock need stand-ins. Review imports and configuration separately from production restriction, missing-login and write-boundary checks. The contestant owns Windows live regression and one direct disposable Edge run through Ubuntu live replies and app/database restart under the [arena exception](../../design-docs/design.md#decisions).
+Use offline type, loopback, identity lifetime and turn checks; inspect import direction against the diagram. Use actual Ubuntu HTTPS and Docker PostgreSQL for membership, contention, migration, faults and process recovery. Keep the adapter real; inject distinct external Copilot clients for Alice and Bob and a controlled clock. Browser login uses the operator OAuth stand-in only. Keep Windows deterministic Edge and live regression separate from restriction qualification. The parent contestant owns one two-profile hosted live Edge run under the [arena exception](../../design-docs/design.md#decisions).
 
 ## Roadmap
 
@@ -22,11 +22,15 @@ flowchart TD
   subgraph Hosted["Ubuntu LAN and disk history · released"]
     M02["M-02 Authenticated restart-safe chat"]
   end
-  subgraph Storage["Private PostgreSQL"]
+  subgraph Storage["Private PostgreSQL · released"]
     M03["M-03 Import and recover hosted chat"]
+  end
+  subgraph Shared["Shared workspace"]
+    M04["M-04 Sessions and author-bound chat"]
   end
   M01 --> M02
   M02 --> M03
+  M03 --> M04
 ```
 
 ## Milestones
@@ -34,6 +38,7 @@ flowchart TD
 - M-01 — [Restricted chat and recovery](../../versions/plan-v0.1.md#milestones), complete, no prerequisites. [Release evidence](../../versions/report.md#v01--windows-localhost-chat).
 - M-02 — [Authenticated restart-safe chat](hosted-chat.md#milestones), complete for the arena. The same candidate passed real Ubuntu qualification and restart in disposable Edge.
 - M-03 — [Import and recover hosted chat](postgres.md#milestones), complete for the arena. The same candidate passed real PostgreSQL migration and fault tests and the live Edge/app/database restart.
+- M-04 — [Sessions and author-bound chat](sessions.md#milestones), complete for the arena as one jointly verified candidate.
 
 ## Progress log
 
@@ -55,3 +60,4 @@ flowchart TD
 - 2026-12-20 — PLAN UPDATED IN PLACE. Released scope retained; [v0.2 work and evidence](hosted-chat.md) assigned to M-02.
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-02 remains in progress under the proxy-approved [arena resolution](hosted-chat.md#progress-log); live acceptance is outstanding.
 - 2026-12-20 — PLAN UPDATED IN PLACE. [M-02 released](../../versions/report.md#v02--ubuntu-https-and-disk-history) at `ede0cae`; prior pending statements are historical. Added M-03 for v0.3. No PostgreSQL acceptance yet.
+- 2026-12-20 — PLAN UPDATED IN PLACE. [M-03 released](../../versions/report.md#v03--private-postgresql) at `91f1b86`. Added M-04; no v0.4 verification claimed.

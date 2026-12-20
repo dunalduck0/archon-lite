@@ -53,6 +53,17 @@ export function inspectTranscript(settings: DatabaseSettings) {
   });
 }
 
+export function inspectWorkspace(settings: DatabaseSettings) {
+  return sql(settings, async client => {
+    await client.query('BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ');
+    const sessions = (await client.query('SELECT id, title, claimant FROM public.c4_session ORDER BY id')).rows;
+    const turns = (await client.query(`SELECT session_id, position, author, prompt, reply, status, failure, context_lost, legacy
+      FROM public.c4_turn ORDER BY session_id, position`)).rows;
+    await client.query('COMMIT');
+    return { sessions, turns };
+  });
+}
+
 export async function disposablePostgres(port = 4435, ownershipFixture?: string) {
   await assertFree('127.0.0.1', port);
   assert.match(docker('info', '--format', '{{json .SecurityOptions}}'), /"name=rootless"/);
@@ -133,6 +144,17 @@ export async function disposablePostgres(port = 4435, ownershipFixture?: string)
     }
     return {
       settings, settingsFile, close,
+      backup() {
+        docker('exec', '--user', 'postgres', name, 'sh', '-ec',
+          'pg_dump --format=custom --file="$PGDATA/c4-rollback.dump" -- "$POSTGRES_DB"');
+      },
+      restoreBackup() {
+        const database = `${name}-restore`;
+        docker('exec', '--user', 'postgres', name, 'createdb', '--', database);
+        docker('exec', '--user', 'postgres', name, 'sh', '-ec',
+          'pg_restore --exit-on-error --dbname="$1" "$PGDATA/c4-rollback.dump"', 'restore', database);
+        return { ...settings, database };
+      },
       async start() { docker('start', name); await ready(); },
       stop() { docker('stop', '-t', '5', name); },
       async restart() { docker('restart', '-t', '5', name); await ready(); },

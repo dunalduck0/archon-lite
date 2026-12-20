@@ -35,7 +35,7 @@ export function validState(value: unknown): value is State {
       (error.code === 'timeout' || error.code === 'model_failure' || error.code === 'interrupted')));
 }
 
-async function acquire(settings: DatabaseSettings, resolving = false) {
+export async function acquireWriter(settings: DatabaseSettings, resolving = false) {
   const client = new pg.Client({
     ...settings, host: '127.0.0.1', ssl: false, application_name: 'c4-transcript-writer',
     options: '-c search_path=pg_catalog -c synchronous_commit=on -c client_encoding=UTF8',
@@ -57,7 +57,7 @@ async function acquire(settings: DatabaseSettings, resolving = false) {
   try {
     await client.connect();
     // PostgreSQL advisory locks are database-local. Both entry points use this
-    // same key on the very connection that reads and writes the singleton.
+    // same key on the very connection that reads and writes durable state.
     if (resolving) await client.query('SELECT pg_advisory_lock(961610034, 1)');
     else if ((await client.query<{ owned: boolean }>('SELECT pg_try_advisory_lock(961610034, 1) AS owned')).rows[0]?.owned !== true) {
       throw failure();
@@ -76,7 +76,7 @@ async function acquire(settings: DatabaseSettings, resolving = false) {
   } };
 }
 
-type Writer = Awaited<ReturnType<typeof acquire>>;
+export type Writer = Awaited<ReturnType<typeof acquireWriter>>;
 
 async function read(writer: Writer) {
   const presence = await writer.query<{ relkind: unknown; relpersistence: unknown }>(
@@ -102,7 +102,7 @@ async function initialize(writer: Writer, state: State, digest: string | null) {
 }
 
 export async function openSnapshotStore(settings: DatabaseSettings) {
-  const writer = await acquire(settings);
+  const writer = await acquireWriter(settings);
   try {
     const existing = await read(writer);
     const initial = existing?.state ?? { messages: [], pending: false, error: null };
@@ -145,32 +145,21 @@ export async function openSnapshotStore(settings: DatabaseSettings) {
   }
 }
 
-export async function importSnapshot(settings: DatabaseSettings, state: State, digest: string) {
-  if (!validState(state) || !digestPattern.test(digest)) throw failure();
-  const writer = await acquire(settings);
-  try {
-    const existing = await read(writer);
-    if (existing?.digest === digest) return 'already imported';
-    if (existing) throw failure();
-    await initialize(writer, state, digest);
-    try {
-      await writer.query('COMMIT');
-      return 'imported';
-    } catch {
-      // A lost COMMIT response does not prove rollback. Reacquire ownership
-      // before inspecting the marker, and never repeat the write implicitly.
-      await writer.close();
-      const verifier = await acquire(settings, true);
-      try {
-        if ((await read(verifier))?.digest === digest) return 'import confirmed';
-        throw failure();
-      } finally {
-        await verifier.close();
-      }
-    }
-  } catch {
+// The importer calls this inside its transaction, under the legacy writer key.
+export async function readLegacySnapshot(writer: Writer) {
+  const source = await read(writer);
+  if (!source) throw failure();
+  // A single valid-looking row is not evidence of the released v0.3 schema.
+  const schema = await writer.query<{ columns: string[]; constraints: string[] }>(`SELECT
+    ARRAY(SELECT attname || ':' || format_type(atttypid, atttypmod) || ':' || attnotnull::text
+          FROM pg_attribute WHERE attrelid = '${table}'::regclass AND attnum > 0 AND NOT attisdropped
+          ORDER BY attnum) AS columns,
+    ARRAY(SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = '${table}'::regclass
+          AND contype IN ('p', 'c') AND convalidated ORDER BY contype) AS constraints`);
+  const shape = schema.rows[0];
+  if (shape?.columns.join('|') !== 'singleton:boolean:true|version:integer:true|payload:jsonb:true|source_digest:text:false' ||
+      shape.constraints.join('|') !== 'CHECK (singleton)|PRIMARY KEY (singleton)') {
     throw failure();
-  } finally {
-    await writer.close();
   }
+  return source;
 }

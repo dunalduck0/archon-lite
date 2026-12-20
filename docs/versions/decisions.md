@@ -31,3 +31,11 @@
 | Approve the design and map as saved? | Yes. Change hosted storage only. Keep private PostgreSQL 17, one versioned JSONB snapshot and advisory writer ownership, plus an idempotent explicit disk import that refuses merges. Restart on uncertain storage rather than retrying a possibly committed write. |
 | Approve the single M-03 migration and runtime milestone? | Yes. Both share writer ownership and atomicity, so prove them together against actual Ubuntu PostgreSQL and the real Copilot/Edge path; preserve Windows and use no interim pushes. |
 | Can the importer rewrite text PostgreSQL cannot store? | No. Reject unrepresentable text without changing the original or creating a partial import. Preserve Windows local behavior. |
+
+## v0.4
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| Approve the design, map, no-PR workflow and proposed defaults? | Yes. Use two independent stand-in browser identities; only Alice has the authorized live provider. One active turn globally, at most four warm author-bound contexts, eight-hour and 16-cookie cap, opaque links, 120-character titles, and 64 KiB request limit. |
+| How should storage recover and legacy history gain an owner? | Use exclusive PostgreSQL writer ownership, restart on storage uncertainty, and an explicit transactional singleton cutover with an admitted owner. Never infer ownership, merge, or replay. |
+| Approve the Sessions work split? | Yes. Start T-01 cutover, then T-02 identity and claims and T-03 author-bound execution; ship only after the joint real Ubuntu and two-profile Edge acceptance. |

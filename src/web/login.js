@@ -16,7 +16,7 @@ form.addEventListener('submit', async event => {
       body: JSON.stringify({ secret }),
       signal: AbortSignal.timeout(5_000),
     });
-    if (result.ok) return location.replace('/');
+    if (result.ok) return location.reload();
     status.textContent = 'Sign-in failed.';
   } catch {
     status.textContent = 'Sign-in is unavailable.';

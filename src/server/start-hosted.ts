@@ -1,12 +1,12 @@
-import { createHostedConversation } from '../conversation/index.ts';
-import { listenConversation } from './http.ts';
+import { bindHostedModel, createHostedWorkspace } from '../conversation/index.ts';
+import { listenHosted } from './http.ts';
 import { hostedConfig } from './hosted-config.ts';
 
 try {
-  const { database, ...access } = await hostedConfig();
-  const chat = await createHostedConversation(database);
+  const { database, authSource, ...access } = await hostedConfig();
+  const workspace = await createHostedWorkspace(database, bindHostedModel(authSource));
   try {
-    const server = await listenConversation(chat, access);
+    const server = await listenHosted(workspace, access);
     const stop = () => {
       void server.close().catch(() => {
         console.error('Hosted shutdown did not finish cleanly.');
@@ -17,7 +17,7 @@ try {
     process.once('SIGTERM', stop);
     console.log(server.origin);
   } catch (error) {
-    await chat.close();
+    await workspace.close();
     throw error;
   }
 } catch {
