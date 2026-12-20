@@ -23,3 +23,11 @@
 | Can the scoped Ubuntu Copilot authorization be substituted with a fake? | Initially considered as an operator-only stand-in, then superseded by the explicit proxy decision to use `copilot-dev`'s existing authorized login in place for the arena. Do not obtain, move or export the token or fall back. A real authenticated turn and restart in Edge are required; dedicated scoped production login and per-user credentials remain outstanding. |
 | Do the updated design and plan match that authorization? | Yes. Existing-login use is explicit and limited to the arena, keeps the no-tools gate, and does not authorize off-arena runtime state or other GitHub writes. |
 | Can the official Copilot CLI itself access the existing `gh` provider? | Yes, in place only, with SDK provider readback and no application token handling. The app does not invoke `gh auth token`. Keep the process write restrictions and disposable CLI state. |
+
+## v0.3
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| Approve the design and map as saved? | Yes. Change hosted storage only. Keep private PostgreSQL 17, one versioned JSONB snapshot and advisory writer ownership, plus an idempotent explicit disk import that refuses merges. Restart on uncertain storage rather than retrying a possibly committed write. |
+| Approve the single M-03 migration and runtime milestone? | Yes. Both share writer ownership and atomicity, so prove them together against actual Ubuntu PostgreSQL and the real Copilot/Edge path; preserve Windows and use no interim pushes. |
+| Can the importer rewrite text PostgreSQL cannot store? | No. Reject unrepresentable text without changing the original or creating a partial import. Preserve Windows local behavior. |

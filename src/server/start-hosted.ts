@@ -3,8 +3,8 @@ import { listenConversation } from './http.ts';
 import { hostedConfig } from './hosted-config.ts';
 
 try {
-  const { directory, ...access } = await hostedConfig();
-  const chat = await createHostedConversation(directory);
+  const { database, ...access } = await hostedConfig();
+  const chat = await createHostedConversation(database);
   try {
     const server = await listenConversation(chat, access);
     const stop = () => {

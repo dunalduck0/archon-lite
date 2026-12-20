@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type { Deadline } from '../src/conversation/index.ts';
 import { createHostedConversation } from '../src/conversation/index.ts';
+import { readDatabaseSettings } from '../src/conversation/private-input.ts';
 import { listenConversation } from '../src/server/http.ts';
 
 const reply = Promise.withResolvers<string>();
@@ -9,8 +10,8 @@ let expire: (() => void) | undefined;
 const deadline: Deadline = callback => { expire = callback; return () => { expire = undefined; }; };
 let chat;
 try {
-  const [directory, tls] = process.argv.slice(2);
-  chat = await createHostedConversation(directory, {
+  const [tls] = process.argv.slice(2);
+  chat = await createHostedConversation(await readDatabaseSettings(), {
     async open() {
       process.send?.({ event: 'open' });
       return {

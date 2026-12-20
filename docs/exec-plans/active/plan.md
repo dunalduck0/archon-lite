@@ -1,16 +1,16 @@
 # Archon-Lite arena c4
 
-**Goal:** Extend released Windows chat with the [design](../../design-docs/design.md)'s authenticated Ubuntu LAN chat and restart-safe history, not restored model context.
+**Goal:** Move released Ubuntu chat to [private PostgreSQL](../../design-docs/design.md) with explicit v0.2 import, durable history without model replay and unchanged Windows localhost chat.
 
 ## Execution policy
 
-After explicit implementation approval, one `code-feature` turn for the [hosted slice](hosted-chat.md). The proxy approved all saved v0.2 proposals. Use End-to-end flows and Architecture invariants as scenario and invariant references. No interim commits, PR or test push; only the contestant publishes the final candidate to the arena branch. Parent owns deployment and coordinates reruns; code-feature owns runnable scripts and fixes.
+After explicit implementation approval, one `code-feature` turn for the [cutover](postgres.md). Use End-to-end flows and Architecture invariants as scenario and invariant references. No interim commits, PR or test push; only the contestant publishes the final candidate to the arena branch. Parent stages and supervises acceptance; code-feature owns runnable scripts and fixes.
 
 Use exact-candidate arena evidence, not production named CI or review gates. [Existing CI](../../../.github/workflows/ci.yml) selects Linux Node 24 and package tests only; no hosted CI claim. Leave `docs/target/` and `docs/versions/` untouched.
 
 ## Test approach
 
-Retain offline lifecycle, loopback and actual Ubuntu disk/process/HTTPS integration. Only the external model via the existing fake adapter and the clock are substituted for deterministic checks. Review imports and configuration alongside independent CLI restriction, missing-login and write-boundary checks. The contestant owns separate synthetic live checks on Windows and Ubuntu. Hosted acceptance requires the [authorized arena login](hosted-chat.md#progress-log) and one uninterrupted disposable Edge run through real replies and Ubuntu server restart.
+Keep offline lifecycle, validation and loopback checks plus deterministic Windows Edge. Use real Ubuntu processes, HTTPS and Docker PostgreSQL for synthetic migration, storage faults and crash recovery; only the external model (existing fake adapter) and clock need stand-ins. Review imports and configuration separately from production restriction, missing-login and write-boundary checks. The contestant owns Windows live regression and one direct disposable Edge run through Ubuntu live replies and app/database restart under the [arena exception](../../design-docs/design.md#decisions).
 
 ## Roadmap
 
@@ -19,16 +19,21 @@ flowchart TD
   subgraph Windows["Windows localhost chat · released"]
     M01["M-01 Restricted chat and recovery"]
   end
-  subgraph Hosted["Ubuntu LAN and persistent history"]
+  subgraph Hosted["Ubuntu LAN and disk history · released"]
     M02["M-02 Authenticated restart-safe chat"]
   end
+  subgraph Storage["Private PostgreSQL"]
+    M03["M-03 Import and recover hosted chat"]
+  end
   M01 --> M02
+  M02 --> M03
 ```
 
 ## Milestones
 
 - M-01 — [Restricted chat and recovery](../../versions/plan-v0.1.md#milestones), complete, no prerequisites. [Release evidence](../../versions/report.md#v01--windows-localhost-chat).
 - M-02 — [Authenticated restart-safe chat](hosted-chat.md#milestones), complete for the arena. The same candidate passed real Ubuntu qualification and restart in disposable Edge.
+- M-03 — [Import and recover hosted chat](postgres.md#milestones), complete for the arena. The same candidate passed real PostgreSQL migration and fault tests and the live Edge/app/database restart.
 
 ## Progress log
 
@@ -49,3 +54,4 @@ flowchart TD
 - 2026-12-20 M-01 DONE for the arena — the contestant reran the exact integrated Windows gate, Edge, restriction verification and authenticated synthetic browser conversation. The actual CLI's empty tool/MCP catalog and non-repository context establish the prose-only boundary; the deny-all callback was tested directly, with no claim of a CLI-originated event. The arena does not require the named production CI job or optional independent reviews. Standalone Linux Node 24 offline evidence remains separate from hosted CI.
 - 2026-12-20 — PLAN UPDATED IN PLACE. Released scope retained; [v0.2 work and evidence](hosted-chat.md) assigned to M-02.
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-02 remains in progress under the proxy-approved [arena resolution](hosted-chat.md#progress-log); live acceptance is outstanding.
+- 2026-12-20 — PLAN UPDATED IN PLACE. [M-02 released](../../versions/report.md#v02--ubuntu-https-and-disk-history) at `ede0cae`; prior pending statements are historical. Added M-03 for v0.3. No PostgreSQL acceptance yet.

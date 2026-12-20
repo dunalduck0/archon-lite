@@ -1,6 +1,7 @@
 import { ModelUnavailable, type ModelAdapter, type ModelContext } from '../model/contract.ts';
 import { createCopilotAdapter } from '../model/copilot.ts';
-import { openSnapshotStore } from './snapshot-store.ts';
+import { openSnapshotStore, validTranscriptText, type DatabaseSettings } from './snapshot-store.ts';
+export { validTranscriptText } from './snapshot-store.ts';
 
 export type TurnError = 'model_unavailable' | 'timeout' | 'model_failure' | 'interrupted' | 'storage_failure';
 export type Message = { role: 'user' | 'assistant'; text: string };
@@ -23,13 +24,13 @@ type SavedSnapshot = Pick<Snapshot, 'messages' | 'pending' | 'error'>;
 type Persistence = {
   initial?: SavedSnapshot;
   save(state: SavedSnapshot): Promise<void>;
+  onLoss?(listener: () => void): void;
 };
 
-export function createConversation(model: ModelAdapter = createCopilotAdapter(), deadline = afterMinute, disk?: Persistence) {
-  let saved: SavedSnapshot = disk?.initial ?? { messages: [], pending: false, error: null };
+export function createConversation(model: ModelAdapter = createCopilotAdapter(), deadline = afterMinute, storage?: Persistence) {
+  let saved: SavedSnapshot = storage?.initial ?? { messages: [], pending: false, error: null };
   let historyOnly = saved.messages.length > 0;
   let storageBlocked = false;
-  let storageFailure = false;
   let active: AbortController | undefined;
   let inFlight: Promise<SubmitResult> | undefined;
   let context: ModelContext | undefined;
@@ -39,8 +40,8 @@ export function createConversation(model: ModelAdapter = createCopilotAdapter(),
   const snapshot = (): Snapshot => ({
     messages: saved.messages.map(message => ({ ...message })),
     pending: saved.pending && !storageBlocked,
-    error: storageFailure ? { code: 'storage_failure', contextLost: storageBlocked } : saved.error && { ...saved.error },
-    ...(disk ? { historyOnly, storageBlocked } : {}),
+    error: storageBlocked ? { code: 'storage_failure', contextLost: true } : saved.error && { ...saved.error },
+    ...(storage ? { historyOnly, storageBlocked } : {}),
   });
 
   function retire() {
@@ -50,20 +51,28 @@ export function createConversation(model: ModelAdapter = createCopilotAdapter(),
     return cleanup;
   }
 
+  function blockStorage() {
+    if (storageBlocked) return;
+    storageBlocked = historyOnly = true;
+    active?.abort();
+    void retire();
+  }
+  storage?.onLoss?.(blockStorage);
+
   async function run(prompt: string, turn: AbortController): Promise<SubmitResult> {
     const admitted: SavedSnapshot = {
       messages: [...saved.messages, { role: 'user', text: prompt }], pending: true, error: null,
     };
-    if (disk) {
+    if (storage) {
       try {
-        await disk.save(admitted);
+        await storage.save(admitted);
       } catch {
-        storageFailure = true;
+        blockStorage();
         return { busy: false, snapshot: snapshot() };
       }
     }
-    storageFailure = false;
     saved = admitted;
+    if (storageBlocked) return { busy: false, snapshot: snapshot() };
     let settled: SavedSnapshot = { ...admitted, pending: false };
     const expire = deadline(() => turn.abort());
     const cancelled = new Promise<never>((_, reject) => {
@@ -85,7 +94,7 @@ export function createConversation(model: ModelAdapter = createCopilotAdapter(),
         return await context.send(prompt, turn.signal);
       })()]);
       turn.signal.throwIfAborted();
-      if (!reply.trim()) throw new Error('Empty model reply');
+      if (storage ? !validTranscriptText(reply) : !reply.trim()) throw new Error('Invalid model reply');
       settled = { ...settled, messages: [...settled.messages, { role: 'assistant', text: reply }] };
     } catch (failure) {
       const code = turn.signal.aborted ? 'timeout' :
@@ -96,12 +105,12 @@ export function createConversation(model: ModelAdapter = createCopilotAdapter(),
     } finally {
       expire();
     }
-    if (disk) {
+    if (storageBlocked) return { busy: false, snapshot: snapshot() };
+    if (storage) {
       try {
-        await disk.save(settled);
+        await storage.save(settled);
       } catch {
-        storageFailure = storageBlocked = historyOnly = true;
-        void retire();
+        blockStorage();
         return { busy: false, snapshot: snapshot() };
       }
       historyOnly ||= settled.error?.contextLost === true;
@@ -111,8 +120,8 @@ export function createConversation(model: ModelAdapter = createCopilotAdapter(),
   }
 
   function submit(prompt: string): Promise<SubmitResult> {
-    if (active || closed) return Promise.resolve({ busy: true, snapshot: snapshot() });
     if (storageBlocked) return Promise.resolve({ busy: false, snapshot: snapshot() });
+    if (active || closed) return Promise.resolve({ busy: true, snapshot: snapshot() });
     const turn = new AbortController();
     active = turn;
     return inFlight = run(prompt, turn).finally(() => {
@@ -130,16 +139,17 @@ export function createConversation(model: ModelAdapter = createCopilotAdapter(),
   return { snapshot, submit, close };
 }
 
-export async function createHostedConversation(directory: string, model?: ModelAdapter, deadline?: Deadline) {
-  const store = await openSnapshotStore(directory);
+export async function createHostedConversation(database: DatabaseSettings, model?: ModelAdapter, deadline?: Deadline) {
+  const store = await openSnapshotStore(database);
   try {
-    const initial = await store.load();
-    if (initial?.pending) {
+    const { initial } = store;
+    if (initial.pending) {
       initial.pending = false;
       initial.error = { code: 'interrupted', contextLost: true };
       await store.save(initial);
     }
-    const chat = createConversation(model, deadline, { initial, save: store.save });
+    const chat = createConversation(model, deadline, store);
+    if (chat.snapshot().storageBlocked) throw new Error('Private transcript storage unavailable');
     return { ...chat, async close() {
       try { await chat.close(); } finally { await store.close(); }
     } };

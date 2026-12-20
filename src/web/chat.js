@@ -29,9 +29,7 @@ function render(snapshot) {
   logout.hidden = !hosted;
   const error = snapshot.error;
   if (error?.code === 'storage_failure') {
-    status.textContent = snapshot.storageBlocked ?
-      'The reply outcome could not be saved. Sending is disabled until storage recovery and restart.' :
-      'The message could not be saved and was not sent.';
+    status.textContent = 'Transcript storage is unavailable. Only confirmed history is shown. Restore storage and restart before sending again.';
     return;
   }
   status.textContent = snapshot.pending ? 'Waiting for a full reply…' :
@@ -93,8 +91,7 @@ form.addEventListener('submit', async event => {
     }
     if (!response.ok && response.status !== 409) throw new Error('Submission unavailable');
     const snapshot = await response.json();
-    if (response.ok && prompt.value === text &&
-        (snapshot.error?.code !== 'storage_failure' || snapshot.storageBlocked)) prompt.value = '';
+    if (response.ok && prompt.value === text && !snapshot.storageBlocked) prompt.value = '';
     await restore(snapshot);
     if (response.status === 409 && !snapshot.pending) status.textContent = 'Another turn was already running. Please send again when ready.';
   } catch {

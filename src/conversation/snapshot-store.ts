@@ -1,25 +1,27 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { lstat, open, readdir, realpath, rename, unlink } from 'node:fs/promises';
-import { createServer } from 'node:net';
-import { isAbsolute, join } from 'node:path';
+import pg from 'pg';
 import type { Message, Snapshot } from './index.ts';
 
 type State = Pick<Snapshot, 'messages' | 'pending' | 'error'>;
+export type DatabaseSettings = { port: number; database: string; user: string; password: string };
 const failure = () => new Error('Private transcript storage unavailable');
-const stagePattern = /^\.stage-[0-9a-f-]{36}$/;
+const table = 'public.c4_transcript';
+const digestPattern = /^[0-9a-f]{64}$/;
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+export function validTranscriptText(value: string) {
+  return !!value.trim() && value.isWellFormed() && !value.includes('\0');
+}
+
 function validMessage(value: unknown): value is Message {
   return record(value) && Object.keys(value).length === 2 &&
     (value.role === 'user' || value.role === 'assistant') &&
-    typeof value.text === 'string' && !!value.text.trim();
+    typeof value.text === 'string' && validTranscriptText(value.text);
 }
 
-function validState(value: unknown): value is State {
+export function validState(value: unknown): value is State {
   if (!record(value) || Object.keys(value).length !== 3 || !Array.isArray(value.messages) ||
       typeof value.pending !== 'boolean' || !value.messages.every(validMessage)) return false;
   const { messages, pending, error } = value;
@@ -33,86 +35,142 @@ function validState(value: unknown): value is State {
       (error.code === 'timeout' || error.code === 'model_failure' || error.code === 'interrupted')));
 }
 
-function missing(error: unknown) {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
-}
-
-export async function openSnapshotStore(directory: string) {
-  if (process.platform !== 'linux' || !isAbsolute(directory)) throw failure();
-  const uid = process.getuid?.();
-  const initial = await lstat(directory);
-  if (!initial.isDirectory() || initial.uid !== uid || (initial.mode & 0o7777) !== 0o700) throw failure();
-  const root = await realpath(directory);
-  const dir = await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  const lock = createServer(socket => socket.destroy());
+async function acquire(settings: DatabaseSettings, resolving = false) {
+  const client = new pg.Client({
+    ...settings, host: '127.0.0.1', ssl: false, application_name: 'c4-transcript-writer',
+    options: '-c search_path=pg_catalog -c synchronous_commit=on -c client_encoding=UTF8',
+    keepAlive: true, keepAliveInitialDelayMillis: 1_000,
+    connectionTimeoutMillis: 3_000, query_timeout: 3_000, statement_timeout: 2_500,
+  });
+  let lost = false;
   let closing: Promise<void> | undefined;
-  const close = () => closing ??= (async () => {
-    try { await dir.close(); } finally {
-      if (lock.listening) await new Promise<void>(resolve => lock.close(() => resolve()));
-    }
-  })();
+  const close = () => closing ??= client.end().catch(() => {});
+  const listeners = new Set<() => void>();
+  const lose = () => {
+    if (lost || closing) return;
+    lost = true;
+    for (const listener of listeners) listener();
+    void close();
+  };
+  client.on('error', lose);
+  client.on('end', lose);
   try {
-    const actual = await dir.stat();
-    if (actual.ino !== initial.ino || actual.dev !== initial.dev) throw failure();
-    // An abstract Linux socket is released by the kernel even after SIGKILL.
-    // Device/inode identity also excludes aliases of the same directory.
-    const key = createHash('sha256').update(`${actual.dev}:${actual.ino}`).digest('hex');
-    await new Promise<void>((resolve, reject) => {
-      lock.once('error', reject);
-      lock.listen(`\0archon-c4-${key}`, () => {
-        lock.off('error', reject);
-        resolve();
-      });
-    });
-    const anchored = `/proc/self/fd/${dir.fd}`;
-    const file = join(anchored, 'transcript.json');
-    for (const entry of await readdir(anchored)) {
-      if (stagePattern.test(entry)) await unlink(join(anchored, entry));
+    await client.connect();
+    // PostgreSQL advisory locks are database-local. Both entry points use this
+    // same key on the very connection that reads and writes the singleton.
+    if (resolving) await client.query('SELECT pg_advisory_lock(961610034, 1)');
+    else if ((await client.query<{ owned: boolean }>('SELECT pg_try_advisory_lock(961610034, 1) AS owned')).rows[0]?.owned !== true) {
+      throw failure();
     }
-    const load = async (): Promise<State | undefined> => {
-      let handle;
-      try {
-        handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      } catch (error) {
-        if (missing(error)) return undefined;
-        throw failure();
-      }
-      try {
-        const info = await handle.stat();
-        if (!info.isFile() || info.uid !== uid || info.nlink !== 1 || (info.mode & 0o7777) !== 0o600) throw failure();
-        const decoded = new TextDecoder('utf-8', { fatal: true }).decode(await handle.readFile());
-        const parsed: unknown = JSON.parse(decoded);
-        if (!validState(parsed)) throw failure();
-        return parsed;
-      } catch {
-        throw failure();
-      } finally {
-        await handle.close();
-      }
-    };
-    const save = async (state: State) => {
-      if (!validState(state)) throw failure();
-      const stage = join(anchored, `.stage-${randomUUID()}`);
-      try {
-        const info = await dir.stat();
-        if (info.uid !== uid || (info.mode & 0o7777) !== 0o700) throw failure();
-        const handle = await open(stage, 'wx', 0o600);
-        try {
-          await handle.writeFile(JSON.stringify(state), 'utf8');
-          await handle.sync();
-        } finally {
-          await handle.close();
-        }
-        await rename(stage, file);
-        await dir.sync();
-      } catch {
-        await unlink(stage).catch(() => {});
-        throw failure();
-      }
-    };
-    return { load, save, close };
   } catch {
     await close();
     throw failure();
+  }
+  const query = async <T extends Record<string, unknown>>(text: string, values?: unknown[]) => {
+    if (lost || closing) throw failure();
+    return client.query<T>(text, values);
+  };
+  return { close, lose, query, onLoss(listener: () => void) {
+    listeners.add(listener);
+    if (lost) listener();
+  } };
+}
+
+type Writer = Awaited<ReturnType<typeof acquire>>;
+
+async function read(writer: Writer) {
+  const presence = await writer.query<{ relkind: unknown; relpersistence: unknown }>(
+    "SELECT relkind, relpersistence FROM pg_class WHERE oid = to_regclass('public.c4_transcript')");
+  if (presence.rowCount === 0) return undefined;
+  if (presence.rows[0]?.relkind !== 'r' || presence.rows[0].relpersistence !== 'p') throw failure();
+  const result = await writer.query<{ singleton: unknown; version: unknown; payload: unknown; source_digest: unknown }>(
+    `SELECT singleton, version, payload, source_digest FROM ${table} LIMIT 2`);
+  const row = result.rows[0];
+  if (result.rows.length !== 1 || row.singleton !== true || row.version !== 1 || !validState(row.payload) ||
+      !(row.source_digest === null || (typeof row.source_digest === 'string' && digestPattern.test(row.source_digest)))) {
+    throw failure();
+  }
+  return { state: row.payload, digest: row.source_digest };
+}
+
+async function initialize(writer: Writer, state: State, digest: string | null) {
+  await writer.query('BEGIN');
+  await writer.query(`CREATE TABLE ${table} (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    version integer NOT NULL, payload jsonb NOT NULL, source_digest text)`);
+  await writer.query(`INSERT INTO ${table} VALUES (true, 1, $1::jsonb, $2)`, [JSON.stringify(state), digest]);
+}
+
+export async function openSnapshotStore(settings: DatabaseSettings) {
+  const writer = await acquire(settings);
+  try {
+    const existing = await read(writer);
+    const initial = existing?.state ?? { messages: [], pending: false, error: null };
+    if (!existing) {
+      await initialize(writer, initial, null);
+      await writer.query('COMMIT');
+    }
+    // Errors on an idle socket usually arrive immediately; probe as well to
+    // fail closed if the transport disappears without sending FIN/RST.
+    let probing = false;
+    const heartbeat = setInterval(async () => {
+      if (probing) return;
+      probing = true;
+      try { await writer.query('SELECT 1'); }
+      catch { writer.lose(); }
+      finally { probing = false; }
+    }, 1_000).unref();
+    writer.onLoss(() => clearInterval(heartbeat));
+    return {
+      initial, onLoss: writer.onLoss,
+      async save(state: State) {
+        try {
+          if (!validState(state)) throw failure();
+          const result = await writer.query(`UPDATE ${table} SET payload = $1::jsonb WHERE singleton AND version = 1`,
+            [JSON.stringify(state)]);
+          if (result.rowCount !== 1) throw failure();
+        } catch {
+          writer.lose();
+          throw failure();
+        }
+      },
+      async close() {
+        clearInterval(heartbeat);
+        await writer.close();
+      },
+    };
+  } catch {
+    await writer.close();
+    throw failure();
+  }
+}
+
+export async function importSnapshot(settings: DatabaseSettings, state: State, digest: string) {
+  if (!validState(state) || !digestPattern.test(digest)) throw failure();
+  const writer = await acquire(settings);
+  try {
+    const existing = await read(writer);
+    if (existing?.digest === digest) return 'already imported';
+    if (existing) throw failure();
+    await initialize(writer, state, digest);
+    try {
+      await writer.query('COMMIT');
+      return 'imported';
+    } catch {
+      // A lost COMMIT response does not prove rollback. Reacquire ownership
+      // before inspecting the marker, and never repeat the write implicitly.
+      await writer.close();
+      const verifier = await acquire(settings, true);
+      try {
+        if ((await read(verifier))?.digest === digest) return 'import confirmed';
+        throw failure();
+      } finally {
+        await verifier.close();
+      }
+    }
+  } catch {
+    throw failure();
+  } finally {
+    await writer.close();
   }
 }

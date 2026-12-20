@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createHash, randomBytes, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import { createConversation } from '../conversation/index.ts';
+import { createConversation, validTranscriptText } from '../conversation/index.ts';
 
 type Conversation = ReturnType<typeof createConversation>;
 type Hosted = { cert: Buffer; key: Buffer; secret: string };
@@ -122,7 +122,9 @@ export async function listenConversation(chat: Conversation = createConversation
     if (method === 'POST' && req.url === '/api/turn') {
       if (!isJson(req)) return json(res, 415, { error: { code: 'invalid_request' } });
       const prompt = await readInput(req, 'prompt');
-      if (prompt === undefined) return json(res, 400, { error: { code: 'invalid_request' } });
+      if (prompt === undefined || (hosted && !validTranscriptText(prompt))) {
+        return json(res, 400, { error: { code: 'invalid_request' } });
+      }
       if (hosted && !authorized(req)) return json(res, 401, { error: { code: 'unauthorized' } });
       const result = await chat.submit(prompt);
       if (hosted && !authorized(req)) return json(res, 401, { error: { code: 'unauthorized' } });
