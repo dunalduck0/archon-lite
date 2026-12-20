@@ -493,13 +493,13 @@ function createPrWorkflowStep(): DeterministicRunStep {
             });
           }
         }
-        await pushBranch.handler({
+        const pushedRepair = (await pushBranch.handler({
           repo: ctx.repo,
           branch: ctx.branch,
           headSha: nextSha,
-        });
+        })) as { headSha: string };
         onDelta(
-          `Applied automatic repair #${ctx.repairAttempt} for PR #${ctx.prNumber} and pushed \`${nextSha}\`.\n`,
+          `Applied automatic repair #${ctx.repairAttempt} for PR #${ctx.prNumber} and pushed \`${pushedRepair.headSha}\`.\n`,
         );
         return;
       }
@@ -521,12 +521,16 @@ function createPrWorkflowStep(): DeterministicRunStep {
         }
       }
 
-      await pushBranch.handler({ repo, branch, headSha: initialSha });
+      const pushed = (await pushBranch.handler({
+        repo,
+        branch,
+        headSha: initialSha,
+      })) as { headSha: string };
       const opened = (await openPr.handler({
         repo,
         branch,
         title,
-        headSha: initialSha,
+        headSha: pushed.headSha,
       })) as { prNumber: number; url: string; headSha: string };
       onDelta(`Opened PR #${opened.prNumber} (${opened.url}) at \`${opened.headSha}\`.\n`);
     },

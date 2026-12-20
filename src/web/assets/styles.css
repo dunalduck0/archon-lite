@@ -1261,6 +1261,111 @@ body.sidebar-collapsed .sidebar {
   border-radius: 8px;
 }
 
+.avatar-img {
+  object-fit: cover;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.device-flow-panel {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.device-flow-panel[hidden] {
+  display: none;
+}
+
+.device-flow-instructions,
+.device-flow-status {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.device-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+
+.device-user-code {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.session-header-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.session-repo-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  margin-left: 6px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.pr-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pr-state-badge,
+.pr-ci-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+}
+
+.pr-ci-badge--passing {
+  background: var(--status-ok-bg);
+  color: var(--status-ok-text);
+  border-color: transparent;
+}
+
+.pr-ci-badge--failing {
+  background: var(--status-err-bg);
+  color: var(--status-err-text);
+  border-color: transparent;
+}
+
+.pr-ci-badge--pending {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: transparent;
+}
+
+.pr-state-badge--merged {
+  background: #ede9fe;
+  color: #5b21b6;
+  border-color: transparent;
+}
+
 @media (max-width: 760px) {
   .sidebar {
     position: fixed;

@@ -73,14 +73,25 @@ test("Edge E2E: Home smoke, sidebar collapse, session creation, and same-tab + n
     assert.equal(await page.evaluate(() => document.body.classList.contains("sidebar-collapsed")), false);
     assert.equal(await page.locator(".topbar [data-sidebar-toggle]").getAttribute("aria-expanded"), "true");
 
-    // Create named session via form
+    // Avatar menu at sidebar bottom shows login, theme selector, and Sign out
+    const avatarMenu = page.locator("[data-avatar-menu]");
+    assert.equal(await avatarMenu.isVisible(), true);
+    assert.match((await avatarMenu.textContent()) ?? "", /alice|1001/i);
+    assert.equal(await avatarMenu.locator("[data-theme-switcher]").isVisible(), true);
+    assert.equal(await avatarMenu.locator('form[action="/logout"] button[type="submit"]').isVisible(), true);
+
+    // Create named session with target repository via form
     await page.fill("#session-title", "Alpha Session");
+    await page.fill("#session-repository", "dunalduck0/archon-lite-arena");
     await Promise.all([
       page.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
       page.click('[data-new-session-form] button[type="submit"]'),
     ]);
     const alphaUrl = page.url();
     assert.equal(await page.locator(".session-title").textContent(), "Alpha Session");
+    await page.reload({ waitUntil: "domcontentloaded" });
+    assert.equal(await page.locator(".session-title").textContent(), "Alpha Session");
+    assert.match((await page.locator("body").textContent()) ?? "", /dunalduck0\/archon-lite-arena/);
 
     // Return home and create blank-title session -> default title
     await page.goto(url, { waitUntil: "domcontentloaded" });

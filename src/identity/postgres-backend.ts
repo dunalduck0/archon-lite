@@ -6,6 +6,7 @@ import {
   NotAdmittedError,
 } from "./errors.ts";
 import {
+  DEFAULT_ADMISSION_CAP,
   MAX_ADMISSION_CAP,
   type BrowserSessionRecord,
   type CredentialKind,
@@ -47,7 +48,10 @@ function mapMemberRow(row: MemberRow): MemberRecord {
   };
 }
 
-export function createPostgresIdentityBackend(databaseUrl: string): IdentityStorageBackend {
+export function createPostgresIdentityBackend(
+  databaseUrl: string,
+  now: () => number = () => Date.now(),
+): IdentityStorageBackend {
   const pool = new Pool({
     connectionString: databaseUrl,
     connectionTimeoutMillis: 5_000,
@@ -113,9 +117,21 @@ export function createPostgresIdentityBackend(databaseUrl: string): IdentityStor
           CREATE TABLE IF NOT EXISTS identity_credentials (
             github_id TEXT PRIMARY KEY REFERENCES identity_members(github_id) ON DELETE CASCADE,
             copilot_token TEXT NULL,
+            copilot_token_expires_at TIMESTAMPTZ NULL,
             github_token TEXT NULL,
+            github_token_expires_at TIMESTAMPTZ NULL,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           );
+        `);
+
+        await client.query(`
+          ALTER TABLE identity_credentials
+            ADD COLUMN IF NOT EXISTS copilot_token_expires_at TIMESTAMPTZ NULL;
+        `);
+
+        await client.query(`
+          ALTER TABLE identity_credentials
+            ADD COLUMN IF NOT EXISTS github_token_expires_at TIMESTAMPTZ NULL;
         `);
 
         // Seed workspace row only on initial bootstrap so owner and expanded cap persist across restarts.
@@ -270,9 +286,9 @@ export function createPostgresIdentityBackend(databaseUrl: string): IdentityStor
         if (ws === undefined || actorGithubId !== ws.owner_github_id) {
           throw new IdentityOwnerError("Only the workspace owner may change the admission cap.");
         }
-        if (!Number.isInteger(newCap) || newCap < 1 || newCap > MAX_ADMISSION_CAP) {
+        if (!Number.isInteger(newCap) || newCap < DEFAULT_ADMISSION_CAP || newCap > MAX_ADMISSION_CAP) {
           throw new InvalidAdmissionCapError(
-            `Admission cap must be an integer between 1 and ${MAX_ADMISSION_CAP}.`,
+            `Admission cap must be an integer between ${DEFAULT_ADMISSION_CAP} and ${MAX_ADMISSION_CAP}.`,
           );
         }
         const countRes = await client.query<{ active_count: number }>(
@@ -345,7 +361,7 @@ export function createPostgresIdentityBackend(databaseUrl: string): IdentityStor
         return null;
       }
       const expiresAtIso = toIso(row.expires_at);
-      if (Date.parse(expiresAtIso) <= Date.now()) {
+      if (Date.parse(expiresAtIso) <= now()) {
         await pool.query("DELETE FROM identity_browser_sessions WHERE id = $1", [sessionId]);
         return null;
       }
@@ -362,26 +378,32 @@ export function createPostgresIdentityBackend(databaseUrl: string): IdentityStor
       await pool.query("DELETE FROM identity_browser_sessions WHERE id = $1", [sessionId]);
     },
 
-    async setCredential(githubId: string, kind: CredentialKind, token: string): Promise<void> {
+    async setCredential(
+      githubId: string,
+      kind: CredentialKind,
+      token: string,
+      expiresAt?: string | null,
+    ): Promise<void> {
+      const normalizedExpiresAt = expiresAt ?? null;
       if (kind === "copilotToken") {
         await pool.query(
           `
-          INSERT INTO identity_credentials (github_id, copilot_token, updated_at)
-          VALUES ($1, $2, NOW())
+          INSERT INTO identity_credentials (github_id, copilot_token, copilot_token_expires_at, updated_at)
+          VALUES ($1, $2, $3, NOW())
           ON CONFLICT (github_id)
-          DO UPDATE SET copilot_token = EXCLUDED.copilot_token, updated_at = NOW()
+          DO UPDATE SET copilot_token = EXCLUDED.copilot_token, copilot_token_expires_at = EXCLUDED.copilot_token_expires_at, updated_at = NOW()
           `,
-          [githubId, token],
+          [githubId, token, normalizedExpiresAt],
         );
       } else {
         await pool.query(
           `
-          INSERT INTO identity_credentials (github_id, github_token, updated_at)
-          VALUES ($1, $2, NOW())
+          INSERT INTO identity_credentials (github_id, github_token, github_token_expires_at, updated_at)
+          VALUES ($1, $2, $3, NOW())
           ON CONFLICT (github_id)
-          DO UPDATE SET github_token = EXCLUDED.github_token, updated_at = NOW()
+          DO UPDATE SET github_token = EXCLUDED.github_token, github_token_expires_at = EXCLUDED.github_token_expires_at, updated_at = NOW()
           `,
-          [githubId, token],
+          [githubId, token, normalizedExpiresAt],
         );
       }
     },
@@ -389,24 +411,41 @@ export function createPostgresIdentityBackend(databaseUrl: string): IdentityStor
     async revokeCredential(githubId: string, kind: CredentialKind): Promise<void> {
       if (kind === "copilotToken") {
         await pool.query(
-          "UPDATE identity_credentials SET copilot_token = NULL, updated_at = NOW() WHERE github_id = $1",
+          "UPDATE identity_credentials SET copilot_token = NULL, copilot_token_expires_at = NULL, updated_at = NOW() WHERE github_id = $1",
           [githubId],
         );
       } else {
         await pool.query(
-          "UPDATE identity_credentials SET github_token = NULL, updated_at = NOW() WHERE github_id = $1",
+          "UPDATE identity_credentials SET github_token = NULL, github_token_expires_at = NULL, updated_at = NOW() WHERE github_id = $1",
           [githubId],
         );
       }
     },
 
     async getCredential(githubId: string, kind: CredentialKind): Promise<string | null> {
-      const column = kind === "copilotToken" ? "copilot_token" : "github_token";
-      const res = await pool.query<Record<string, string | null>>(
-        `SELECT ${column} FROM identity_credentials WHERE github_id = $1`,
+      const tokenCol = kind === "copilotToken" ? "copilot_token" : "github_token";
+      const expCol =
+        kind === "copilotToken" ? "copilot_token_expires_at" : "github_token_expires_at";
+      const res = await pool.query<Record<string, string | Date | null>>(
+        `SELECT ${tokenCol}, ${expCol} FROM identity_credentials WHERE github_id = $1`,
         [githubId],
       );
-      return res.rows[0]?.[column] ?? null;
+      const row = res.rows[0];
+      if (!row) {
+        return null;
+      }
+      const token = row[tokenCol];
+      if (typeof token !== "string" || token.length === 0) {
+        return null;
+      }
+      const exp = row[expCol];
+      if (exp !== null && exp !== undefined) {
+        const expMs = exp instanceof Date ? exp.getTime() : Date.parse(String(exp));
+        if (Number.isFinite(expMs) && expMs <= now()) {
+          return null;
+        }
+      }
+      return token;
     },
   };
 }

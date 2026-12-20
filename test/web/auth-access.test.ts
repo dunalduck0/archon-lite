@@ -358,3 +358,365 @@ test("Loopback revocation: blocks protected routes, delivers zero post-revocatio
     await identity.dispose();
   }
 });
+
+test("HTTP Device Flow login, owner-only POST /api/admin/members, and UI v1.0 polish (repository, avatars, PR dropdown)", async () => {
+  const tokenQueue: Array<{ error?: string; access_token?: string; interval?: number }> = [];
+  let userResponse = {
+    id: 1001,
+    login: "alice-owner",
+    avatar_url: "https://avatars.githubusercontent.com/u/1001?v=4",
+  };
+  let flowCounter = 0;
+
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === "https://github.com/login/device/code") {
+      flowCounter += 1;
+      return new Response(
+        JSON.stringify({
+          device_code: `dev-secret-${flowCounter}`,
+          user_code: `WXYZ-000${flowCounter}`,
+          verification_uri: "https://github.com/login/device",
+          expires_in: 900,
+          interval: 5,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === "https://github.com/login/oauth/access_token") {
+      const next = tokenQueue.shift() ?? { error: "authorization_pending" };
+      return new Response(JSON.stringify(next), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (url === "https://api.github.com/user") {
+      return new Response(JSON.stringify(userResponse), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    throw new Error(`Unexpected external fetch: ${url}`);
+  };
+
+  let currentNowMs = Date.parse("2026-12-20T12:00:00.000Z");
+  const identity = createIdentityStore({
+    authMode: "device",
+    githubClientId: "Iv1.webdeviceclient",
+    cookieSecret: "web-device-test-secret",
+    admittedGithubIds: ["1001", "1002"],
+    ownerGithubId: "1001",
+    fetch: mockFetch,
+    now: () => currentNowMs,
+    onUnadmittedAttempt: () => {},
+  });
+  await identity.migrate();
+
+  const adapter = createCopilotAdapter({ mode: "offline" });
+  const sessions = createSessionStore({ adapter });
+  await sessions.migrate();
+
+  const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
+  const { url } = await server.start();
+
+  try {
+    // 1. GET /login in device mode renders single Sign in with GitHub button + theme toggle, no standin form
+    const loginHtml = await (await fetch(`${url}/login`)).text();
+    assert.match(loginHtml, /data-device-start/);
+    assert.match(loginHtml, /Sign in with GitHub/);
+    assert.match(loginHtml, /data-theme-switcher/);
+    assert.doesNotMatch(loginHtml, /data-standin-login-form/);
+    assert.doesNotMatch(loginHtml, /\/auth\/github/);
+
+    // POST /auth/standin is disabled (404) in device mode
+    const standinRes = await fetch(`${url}/auth/standin`, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ account: "1001" }),
+    });
+    assert.equal(standinRes.status, 404);
+
+    // 2. POST /auth/device/start -> sets HttpOnly device cookie and hides device_code
+    const startRes = await fetch(`${url}/auth/device/start`, {
+      method: "POST",
+      headers: { Accept: "application/json" },
+    });
+    assert.equal(startRes.status, 200);
+    const deviceCookieHeader = startRes.headers.get("set-cookie") ?? "";
+    assert.match(deviceCookieHeader, /archon_device_flow=/);
+    assert.match(deviceCookieHeader, /HttpOnly/i);
+    const deviceCookie = deviceCookieHeader.split(";")[0]!;
+    const startBody = (await startRes.json()) as Record<string, unknown>;
+    assert.equal(startBody.userCode, "WXYZ-0001");
+    assert.equal(startBody.verificationUri, "https://github.com/login/device");
+    assert.equal("deviceCode" in startBody, false);
+
+    // 3. POST /auth/device/poll -> pending -> authorized
+    tokenQueue.push(
+      { error: "authorization_pending" },
+      { access_token: "ghu_owner_live_token" },
+    );
+
+    const pollPending = await fetch(`${url}/auth/device/poll`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Cookie: deviceCookie,
+      },
+      body: JSON.stringify({ flowId: startBody.flowId }),
+    });
+    assert.equal(pollPending.status, 200);
+    assert.equal(((await pollPending.json()) as { status: string }).status, "pending");
+
+    currentNowMs += 5_000;
+    const pollAuth = await fetch(`${url}/auth/device/poll`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Cookie: deviceCookie,
+      },
+      body: JSON.stringify({ flowId: startBody.flowId }),
+    });
+    assert.equal(pollAuth.status, 200);
+    const setCookies = pollAuth.headers.getSetCookie();
+    const sessionCookieRaw = setCookies.find((c) => c.startsWith(`${SESSION_COOKIE_NAME}=`)) ?? "";
+    assert.match(sessionCookieRaw, /HttpOnly/i);
+    const ownerCookie = sessionCookieRaw.split(";")[0]!;
+    const authJson = (await pollAuth.json()) as { status: string; member: { login: string } };
+    assert.equal(authJson.status, "authorized");
+    assert.equal(authJson.member.login, "alice-owner");
+
+    // 4. Unadmitted user polling receives 403 'not admitted' with no session cookie and no token retained
+    const startUnadmitted = await fetch(`${url}/auth/device/start`, { method: "POST" });
+    const unadmittedCookie = (startUnadmitted.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const unadmittedStartBody = (await startUnadmitted.json()) as { flowId: string };
+    userResponse = {
+      id: 88888,
+      login: "stranger",
+      avatar_url: "https://avatars.githubusercontent.com/u/88888?v=4",
+    };
+    tokenQueue.push({ access_token: "ghu_stranger_token" });
+    const pollUnadmitted = await fetch(`${url}/auth/device/poll`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Cookie: unadmittedCookie,
+      },
+      body: JSON.stringify({ flowId: unadmittedStartBody.flowId }),
+    });
+    assert.equal(pollUnadmitted.status, 403);
+    const unadmittedJson = (await pollUnadmitted.json()) as { status: string; error: string };
+    assert.equal(unadmittedJson.status, "not_admitted");
+    assert.equal(unadmittedJson.error, "not admitted");
+    assert.equal(await identity.getCredential("88888", "githubToken"), null);
+
+    // 5. Authenticate Bob (non-owner) via Device Flow
+    const startBob = await fetch(`${url}/auth/device/start`, { method: "POST" });
+    const bobDeviceCookie = (startBob.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const bobStartBody = (await startBob.json()) as { flowId: string };
+    userResponse = {
+      id: 1002,
+      login: "bob-member",
+      avatar_url: "https://avatars.githubusercontent.com/u/1002?v=4",
+    };
+    tokenQueue.push({ access_token: "ghu_bob_token" });
+    const pollBob = await fetch(`${url}/auth/device/poll`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Cookie: bobDeviceCookie,
+      },
+      body: JSON.stringify({ flowId: bobStartBody.flowId }),
+    });
+    assert.equal(pollBob.status, 200);
+    const bobCookie = (
+      pollBob.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE_NAME}=`)) ?? ""
+    ).split(";")[0]!;
+
+    // Extract CSRF tokens from Home HTML for owner & bob
+    const ownerHomeHtml = await (await fetch(`${url}/`, { headers: { Cookie: ownerCookie } })).text();
+    const bobHomeHtml = await (await fetch(`${url}/`, { headers: { Cookie: bobCookie } })).text();
+    const ownerCsrf = /name="csrfToken" value="([^"]+)"/.exec(ownerHomeHtml)?.[1] ?? "";
+    const bobCsrf = /name="csrfToken" value="([^"]+)"/.exec(bobHomeHtml)?.[1] ?? "";
+    assert.ok(ownerCsrf.length > 0);
+    assert.ok(bobCsrf.length > 0);
+
+    // Verify UI v1.0 Home shell polish: sidebar, mobile toggle, GitHub avatar img, repository input, logout
+    assert.match(ownerHomeHtml, /data-sidebar-toggle/);
+    assert.match(ownerHomeHtml, /https:\/\/avatars\.githubusercontent\.com\/u\/1001\?v=4/);
+    assert.match(ownerHomeHtml, /data-session-repository-input/);
+    assert.match(ownerHomeHtml, /data-logout-button/);
+
+    // 6. Owner-only CSRF-protected POST /api/admin/members
+    // Missing CSRF -> 403
+    const noCsrfRes = await fetch(`${url}/api/admin/members`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Cookie: ownerCookie,
+      },
+      body: JSON.stringify({ action: "setCap", cap: 5 }),
+    });
+    assert.equal(noCsrfRes.status, 403);
+
+    // Non-owner with valid CSRF -> 403
+    const nonOwnerRes = await fetch(`${url}/api/admin/members`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Cookie: bobCookie,
+        "X-CSRF-Token": bobCsrf,
+      },
+      body: JSON.stringify({ action: "setCap", cap: 5 }),
+    });
+    assert.equal(nonOwnerRes.status, 403);
+
+    // Invalid cap (<2 or >10) -> 400
+    const badCapLow = await fetch(`${url}/api/admin/members`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Cookie: ownerCookie,
+        "X-CSRF-Token": ownerCsrf,
+      },
+      body: JSON.stringify({ action: "setCap", cap: 1 }),
+    });
+    assert.equal(badCapLow.status, 400);
+
+    const badCapHigh = await fetch(`${url}/api/admin/members`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Cookie: ownerCookie,
+        "X-CSRF-Token": ownerCsrf,
+      },
+      body: JSON.stringify({ action: "setCap", cap: 11 }),
+    });
+    assert.equal(badCapHigh.status, 400);
+
+    // Valid setCap -> 200, admit -> 200, revoke -> 200
+    const setCapRes = await fetch(`${url}/api/admin/members`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Cookie: ownerCookie,
+        "X-CSRF-Token": ownerCsrf,
+      },
+      body: JSON.stringify({ action: "setCap", cap: 4 }),
+    });
+    assert.equal(setCapRes.status, 200);
+    assert.equal(((await setCapRes.json()) as { cap: number }).cap, 4);
+
+    const admitRes = await fetch(`${url}/api/admin/members`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Cookie: ownerCookie,
+        "X-CSRF-Token": ownerCsrf,
+      },
+      body: JSON.stringify({ action: "admit", githubId: "1003", login: "carol-member" }),
+    });
+    assert.equal(admitRes.status, 200);
+    assert.equal(((await admitRes.json()) as { member: { login: string } }).member.login, "carol-member");
+
+    const revokeRes = await fetch(`${url}/api/admin/members`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Cookie: ownerCookie,
+        "X-CSRF-Token": ownerCsrf,
+      },
+      body: JSON.stringify({ action: "revoke", githubId: "1003" }),
+    });
+    assert.equal(revokeRes.status, 200);
+    assert.equal(await identity.isAdmitted("1003"), false);
+
+    // 7. POST /sessions with valid & invalid optional repository + PR dropdown metadata
+    const badRepoRes = await fetch(`${url}/sessions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+        Cookie: ownerCookie,
+      },
+      body: new URLSearchParams({ title: "Bad Repo", repository: "../escape" }),
+    });
+    assert.equal(badRepoRes.status, 400);
+
+    const createSessionRes = await fetch(`${url}/sessions`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Cookie: ownerCookie,
+      },
+      body: new URLSearchParams({ title: "Device Flow Polish", repository: "octocat/hello-world" }),
+    });
+    assert.equal(createSessionRes.status, 303);
+    const sessionLocation = createSessionRes.headers.get("location")!;
+    const sessionId = decodeURIComponent(sessionLocation.replace(/^\/sessions\//, ""));
+
+    // Record a PR on that session to verify PR dropdown displays owner/repo#number, title, state, CI, author, Open
+    const createdRun = await sessions.submitPrompt(
+      sessionId,
+      { githubId: "1001", login: "alice-owner", avatarUrl: "https://avatars.githubusercontent.com/u/1001?v=4" },
+      "[fixture:slow-stream]",
+    );
+    for (let i = 0; i < 40; i += 1) {
+      const snap = await sessions.getSession(sessionId);
+      if (snap.runs[0]?.status === "running") {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const activeRun = (await sessions.getSession(sessionId)).runs[0]!;
+    await sessions.recordPrIntent({
+      sessionId,
+      runId: activeRun.id,
+      attemptId: activeRun.attemptId,
+      intentId: "intent-polish-1",
+      repo: "octocat/hello-world",
+      branch: "feat/polish",
+      title: "Polish UI v1.0",
+      headSha: "abc1234",
+    });
+    await sessions.updatePrIntent({
+      sessionId,
+      runId: activeRun.id,
+      attemptId: activeRun.attemptId,
+      intentId: "intent-polish-1",
+      prNumber: 77,
+      url: "https://github.com/octocat/hello-world/pull/77",
+      status: "approved",
+      prState: "open",
+      ciStatus: "passing",
+    });
+
+    const sessionHtml = await (
+      await fetch(`${url}${sessionLocation}`, { headers: { Cookie: ownerCookie } })
+    ).text();
+    assert.match(sessionHtml, /octocat\/hello-world#77/);
+    assert.match(sessionHtml, /Polish UI v1\.0/);
+    assert.match(sessionHtml, /data-pr-state="intent-polish-1">open</);
+    assert.match(sessionHtml, /data-pr-ci="intent-polish-1">CI: passing</);
+    assert.match(sessionHtml, /data-pr-author="intent-polish-1">by alice-owner</);
+    assert.match(sessionHtml, /href="https:\/\/github\.com\/octocat\/hello-world\/pull\/77" target="_blank" rel="noopener noreferrer"/);
+    assert.match(sessionHtml, /data-session-repo>octocat\/hello-world</);
+  } finally {
+    await server.stop();
+    await sessions.dispose();
+    await adapter.dispose();
+    await identity.dispose();
+  }
+});

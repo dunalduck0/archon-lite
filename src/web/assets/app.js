@@ -529,11 +529,38 @@
       titleDiv.textContent = pr.title || "";
       li.appendChild(titleDiv);
 
+      var prState =
+        pr.prState ||
+        (pr.status === "merged" ? "merged" : pr.status === "closed" ? "closed" : "open");
+      var ciStatus =
+        pr.ciStatus ||
+        (pr.status === "ci_failed"
+          ? "failing"
+          : pr.status === "approved" || pr.status === "merged"
+            ? "passing"
+            : pr.status === "closed"
+              ? "none"
+              : "pending");
+      var metaDiv = document.createElement("div");
+      metaDiv.className = "pr-item-meta";
+      var stateSpan = document.createElement("span");
+      stateSpan.className = "pr-state-badge pr-state-badge--" + prState;
+      stateSpan.setAttribute("data-pr-state", pr.intentId);
+      stateSpan.textContent = prState;
+      metaDiv.appendChild(stateSpan);
+      var ciSpan = document.createElement("span");
+      ciSpan.className = "pr-ci-badge pr-ci-badge--" + ciStatus;
+      ciSpan.setAttribute("data-pr-ci", pr.intentId);
+      ciSpan.textContent = "CI: " + ciStatus;
+      metaDiv.appendChild(ciSpan);
+      li.appendChild(metaDiv);
+
       var footerDiv = document.createElement("div");
       footerDiv.className = "pr-item-footer";
       var authorSpan = document.createElement("span");
       authorSpan.className = "pr-item-author";
-      authorSpan.textContent = "by " + (pr.createdByGithubId || "");
+      authorSpan.setAttribute("data-pr-author", pr.intentId);
+      authorSpan.textContent = "by " + (pr.createdByLogin || pr.createdByGithubId || "");
       footerDiv.appendChild(authorSpan);
 
       if (pr.url && isSafeExternalHttpUrl(pr.url)) {
@@ -852,6 +879,8 @@
       var numPart = hashIdx >= 0 ? Number(refText.slice(hashIdx + 1)) : null;
       var linkEl = node.querySelector("[data-pr-link]");
       var authorText = ((node.querySelector(".pr-item-author") || {}).textContent || "").replace(/^by\s+/, "");
+      var stateText = (node.querySelector("[data-pr-state]") || {}).textContent || "";
+      var ciText = ((node.querySelector("[data-pr-ci]") || {}).textContent || "").replace(/^CI:\s*/i, "");
       if (intentId) {
         var seededPr = {
           intentId: intentId,
@@ -861,7 +890,10 @@
           url: linkEl ? linkEl.getAttribute("href") : null,
           title: (node.querySelector(".pr-item-title") || {}).textContent || "",
           status: node.getAttribute("data-pr-status") || "open",
+          prState: stateText || undefined,
+          ciStatus: ciText || undefined,
           createdByGithubId: authorText,
+          createdByLogin: authorText,
         };
         prByIntent[intentId] = seededPr;
         prList.push(seededPr);
@@ -1167,9 +1199,189 @@
     }
   }
 
+  function initDeviceLogin() {
+    var container = document.querySelector("[data-device-login]");
+    if (!container) {
+      return;
+    }
+    var startBtn = container.querySelector("[data-device-start]");
+    var panel = container.querySelector("[data-device-panel]");
+    var codeEl = container.querySelector("[data-device-user-code]");
+    var copyBtn = container.querySelector("[data-device-copy-code]");
+    var verifyLink = container.querySelector("[data-device-verify-link]");
+    var statusEl = container.querySelector("[data-device-status]");
+    var errorEl = container.querySelector("[data-device-error]");
+    if (!startBtn || !panel) {
+      return;
+    }
+
+    var pollTimer = null;
+    var activeFlowId = null;
+
+    function stopPolling() {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      activeFlowId = null;
+    }
+
+    window.addEventListener("beforeunload", stopPolling);
+    window.addEventListener("pagehide", stopPolling);
+
+    if (copyBtn && codeEl) {
+      copyBtn.addEventListener("click", function () {
+        var code = codeEl.textContent || "";
+        if (!code) {
+          return;
+        }
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          navigator.clipboard
+            .writeText(code)
+            .then(function () {
+              copyBtn.textContent = "Copied";
+              setTimeout(function () {
+                copyBtn.textContent = "Copy code";
+              }, 1500);
+            })
+            .catch(function () {});
+        }
+      });
+    }
+
+    function schedulePoll(flowId, intervalSeconds) {
+      var delayMs = Math.max(1, Number(intervalSeconds) || 5) * 1000;
+      pollTimer = setTimeout(function () {
+        if (activeFlowId !== flowId) {
+          return;
+        }
+        fetch("/auth/device/poll", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({ flowId: flowId }),
+        })
+          .then(function (res) {
+            return res.json().then(function (body) {
+              return { status: res.status, body: body };
+            });
+          })
+          .then(function (result) {
+            if (activeFlowId !== flowId) {
+              return;
+            }
+            var body = result.body || {};
+            if (body.status === "authorized") {
+              stopPolling();
+              if (statusEl) {
+                statusEl.textContent = "Authorized. Redirecting...";
+              }
+              window.location.assign(body.redirectTo || "/");
+              return;
+            }
+            if (body.status === "not_admitted" || result.status === 403) {
+              stopPolling();
+              panel.hidden = true;
+              startBtn.disabled = false;
+              if (errorEl) {
+                errorEl.textContent = "not admitted";
+                errorEl.hidden = false;
+              }
+              return;
+            }
+            if (body.status === "expired") {
+              stopPolling();
+              startBtn.disabled = false;
+              if (statusEl) {
+                statusEl.textContent = "Code expired. Click Sign in with GitHub to try again.";
+              }
+              return;
+            }
+            if (body.status === "denied") {
+              stopPolling();
+              startBtn.disabled = false;
+              if (statusEl) {
+                statusEl.textContent = "Authorization was denied. Click Sign in with GitHub to try again.";
+              }
+              return;
+            }
+            if (body.status === "pending" || body.status === "slow_down") {
+              schedulePoll(flowId, body.interval || intervalSeconds);
+              return;
+            }
+            stopPolling();
+            startBtn.disabled = false;
+            if (errorEl) {
+              errorEl.textContent = body.error || "Sign-in failed. Please try again.";
+              errorEl.hidden = false;
+            }
+          })
+          .catch(function () {
+            if (activeFlowId === flowId) {
+              schedulePoll(flowId, Math.max(5, Number(intervalSeconds) || 5));
+            }
+          });
+      }, delayMs);
+    }
+
+    startBtn.addEventListener("click", function () {
+      stopPolling();
+      startBtn.disabled = true;
+      if (errorEl) {
+        errorEl.textContent = "";
+        errorEl.hidden = true;
+      }
+      fetch("/auth/device/start", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+        },
+      })
+        .then(function (res) {
+          return res.json().then(function (body) {
+            return { status: res.status, body: body };
+          });
+        })
+        .then(function (result) {
+          var body = result.body || {};
+          if (result.status >= 400 || !body.flowId) {
+            startBtn.disabled = false;
+            if (errorEl) {
+              errorEl.textContent = body.error || "Unable to start GitHub sign-in.";
+              errorEl.hidden = false;
+            }
+            return;
+          }
+          activeFlowId = body.flowId;
+          if (codeEl) {
+            codeEl.textContent = body.userCode || "";
+          }
+          if (verifyLink && body.verificationUri && isSafeExternalHttpUrl(body.verificationUri)) {
+            verifyLink.href = body.verificationUri;
+            verifyLink.textContent = "Open " + body.verificationUri;
+          }
+          if (statusEl) {
+            statusEl.textContent = "Waiting for GitHub authorization...";
+          }
+          panel.hidden = false;
+          schedulePoll(body.flowId, body.interval || 5);
+        })
+        .catch(function () {
+          startBtn.disabled = false;
+          if (errorEl) {
+            errorEl.textContent = "Unable to reach the server.";
+            errorEl.hidden = false;
+          }
+        });
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initTheme();
     initSidebar();
+    initDeviceLogin();
     initFilesPanelToggle();
     initArtifactViewer();
     initHomeStream();

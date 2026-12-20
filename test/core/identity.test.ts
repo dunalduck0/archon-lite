@@ -214,3 +214,172 @@ test("unready PostgreSQL DATABASE_URL rejects migrate() and never falls back to 
   await assert.rejects(() => store.migrate());
   await store.dispose();
 });
+
+test("GitHub OAuth Device Flow: startDeviceFlow, pollDeviceFlow states, token persistence & 8h expiry, and unadmitted rejection", async () => {
+  let currentNowMs = Date.parse("2026-12-20T12:00:00.000Z");
+  const unadmittedAttempts: string[] = [];
+  const fetchCalls: Array<{ url: string; method: string; body?: string }> = [];
+
+  type TokenResponse = { error?: string; access_token?: string; interval?: number };
+  const tokenQueue: TokenResponse[] = [];
+  let userResponse: { id: number; login: string; avatar_url: string } = {
+    id: 1001,
+    login: "alice-gh",
+    avatar_url: "https://avatars.githubusercontent.com/u/1001?v=4",
+  };
+  let deviceSeq = 0;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const method = init?.method ?? "GET";
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    fetchCalls.push({ url, method, ...(body !== undefined ? { body } : {}) });
+
+    if (url === "https://github.com/login/device/code") {
+      deviceSeq += 1;
+      return new Response(
+        JSON.stringify({
+          device_code: `secret-device-code-${deviceSeq}`,
+          user_code: `ABCD-123${deviceSeq}`,
+          verification_uri: "https://github.com/login/device",
+          expires_in: 900,
+          interval: 5,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
+    if (url === "https://github.com/login/oauth/access_token") {
+      const next = tokenQueue.shift() ?? { error: "authorization_pending" };
+      return new Response(JSON.stringify(next), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (url === "https://api.github.com/user") {
+      return new Response(JSON.stringify(userResponse), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  };
+
+  // Config defaults to device mode and requires ARCHON_GITHUB_CLIENT_ID + admitted IDs
+  assert.throws(
+    () => resolveIdentityConfigFromEnv({}),
+    IdentityConfigError,
+  );
+  const deviceCfg = resolveIdentityConfigFromEnv({
+    ARCHON_GITHUB_CLIENT_ID: "Iv1.deviceclient123",
+    ARCHON_ADMITTED_GITHUB_IDS: "1001,1002",
+    ARCHON_OWNER_GITHUB_ID: "1001",
+  });
+  assert.equal(deviceCfg.authMode, "device");
+  assert.equal(deviceCfg.githubClientId, "Iv1.deviceclient123");
+
+  const store = createIdentityStore({
+    authMode: "device",
+    githubClientId: "Iv1.deviceclient123",
+    cookieSecret: "device-test-secret",
+    admittedGithubIds: ["1001"],
+    ownerGithubId: "1001",
+    fetch: mockFetch,
+    now: () => currentNowMs,
+    onUnadmittedAttempt: (id) => unadmittedAttempts.push(id),
+  });
+  await store.migrate();
+
+  try {
+    // 1. Start flow — device_code must NEVER be returned to caller
+    const flow1 = await store.startDeviceFlow("browser-1");
+    assert.equal(flow1.verificationUri, "https://github.com/login/device");
+    assert.equal(flow1.userCode, "ABCD-1231");
+    assert.equal(flow1.expiresIn, 900);
+    assert.equal(flow1.interval, 5);
+    assert.equal("deviceCode" in (flow1 as unknown as Record<string, unknown>), false);
+    assert.match(fetchCalls[0]?.body ?? "", /client_id=Iv1\.deviceclient123/);
+    assert.match(fetchCalls[0]?.body ?? "", /scope=repo\+read%3Auser/);
+
+    // Foreign browser binding is rejected
+    await assert.rejects(
+      () => store.pollDeviceFlow(flow1.flowId, "wrong-browser"),
+      UnauthorizedError,
+    );
+
+    // 2. authorization_pending -> slow_down -> authorized
+    tokenQueue.push(
+      { error: "authorization_pending" },
+      { error: "slow_down", interval: 10 },
+      { access_token: "ghu_admitted_token_1001" },
+    );
+
+    const p1 = await store.pollDeviceFlow(flow1.flowId, "browser-1");
+    assert.deepEqual(p1, { status: "pending", interval: 5 });
+
+    // Polling before interval elapses returns pending without hitting GitHub again
+    const pRateLimited = await store.pollDeviceFlow(flow1.flowId, "browser-1");
+    assert.deepEqual(pRateLimited, { status: "pending", interval: 5 });
+
+    currentNowMs += 5_000;
+    const p2 = await store.pollDeviceFlow(flow1.flowId, "browser-1");
+    assert.deepEqual(p2, { status: "slow_down", interval: 10 });
+
+    currentNowMs += 10_000;
+    const p3 = await store.pollDeviceFlow(flow1.flowId, "browser-1");
+    assert.equal(p3.status, "authorized");
+    if (p3.status === "authorized") {
+      assert.equal(p3.session.member.githubId, "1001");
+      assert.equal(p3.session.member.login, "alice-gh");
+      assert.equal(p3.session.member.avatarUrl, "https://avatars.githubusercontent.com/u/1001?v=4");
+      const verified = await store.verifyRequestCookie(`${SESSION_COOKIE_NAME}=${p3.cookieValue}`);
+      assert.equal(verified.member.githubId, "1001");
+    }
+
+    // Replaying completed flowId is rejected
+    await assert.rejects(
+      () => store.pollDeviceFlow(flow1.flowId, "browser-1"),
+      UnauthorizedError,
+    );
+
+    // Both githubToken and copilotToken are persisted and expire after ~8 hours
+    assert.equal(await store.getCredential("1001", "githubToken"), "ghu_admitted_token_1001");
+    assert.equal(await store.getCredential("1001", "copilotToken"), "ghu_admitted_token_1001");
+    currentNowMs += 8 * 60 * 60 * 1000 + 1000;
+    assert.equal(await store.getCredential("1001", "githubToken"), null);
+    assert.equal(await store.getCredential("1001", "copilotToken"), null);
+
+    // 3. expired_token and access_denied
+    const flowExpired = await store.startDeviceFlow();
+    tokenQueue.push({ error: "expired_token" });
+    assert.deepEqual(await store.pollDeviceFlow(flowExpired.flowId), { status: "expired" });
+
+    const flowDenied = await store.startDeviceFlow();
+    tokenQueue.push({ error: "access_denied" });
+    assert.deepEqual(await store.pollDeviceFlow(flowDenied.flowId), { status: "denied" });
+
+    // 4. Unadmitted account: returns not_admitted, retains NO token, logs numeric ID
+    const flowUnadmitted = await store.startDeviceFlow();
+    userResponse = {
+      id: 99999,
+      login: "outsider-gh",
+      avatar_url: "https://avatars.githubusercontent.com/u/99999?v=4",
+    };
+    tokenQueue.push({ access_token: "ghu_outsider_secret_token" });
+    const unadmittedResult = await store.pollDeviceFlow(flowUnadmitted.flowId);
+    assert.deepEqual(unadmittedResult, { status: "not_admitted", githubId: "99999" });
+    assert.equal(await store.getCredential("99999", "githubToken"), null);
+    assert.equal(await store.getCredential("99999", "copilotToken"), null);
+    assert.deepEqual(unadmittedAttempts, ["99999"]);
+
+    // 5. INV-7 admission cap bounds: must be 2..10
+    await assert.rejects(() => store.setAdmissionCap("1001", 1), InvalidAdmissionCapError);
+    await assert.rejects(() => store.setAdmissionCap("1001", 11), InvalidAdmissionCapError);
+    assert.equal(await store.setAdmissionCap("1001", 2), 2);
+    assert.equal(await store.setAdmissionCap("1001", 10), 10);
+  } finally {
+    await store.dispose();
+  }
+});

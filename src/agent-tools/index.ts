@@ -1071,7 +1071,7 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
           headSha: { type: "string" },
           commitMessage: { type: "string" },
         },
-        required: ["branch", "headSha"],
+        required: ["branch"],
         additionalProperties: false,
       },
       handler: async (rawArgs) => {
@@ -1087,7 +1087,7 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
           }
           const requestedRepo = optionalString(args, "repo");
           const branch = requireNonEmptyString(args, "branch");
-          const headSha = requireNonEmptyString(args, "headSha");
+          const headSha = optionalString(args, "headSha");
           const commitMessage = optionalString(args, "commitMessage");
 
           const ghCtx = await sessions.resolveRunGitHubContext(
@@ -1096,11 +1096,13 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
             ctx.attemptId,
           );
           const repo = resolveScopedRepo(requestedRepo, ghCtx.repository);
+          const resolvedWorktreePath = ghCtx.worktreePath ?? ctx.worktreePath;
 
           const pushed = await github.pushBranch({
             repo,
             branch,
-            headSha,
+            ...(headSha !== undefined ? { headSha } : {}),
+            ...(resolvedWorktreePath !== undefined ? { worktreePath: resolvedWorktreePath } : {}),
             authorId: ghCtx.authorId,
             authorLogin: ghCtx.authorLogin,
             githubToken: ghCtx.githubToken,

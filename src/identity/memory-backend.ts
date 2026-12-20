@@ -26,7 +26,9 @@ interface MutableMember {
 
 interface MutableCredentials {
   copilotToken: string | null;
+  copilotTokenExpiresAt: string | null;
   githubToken: string | null;
+  githubTokenExpiresAt: string | null;
 }
 
 function toMemberRecord(m: MutableMember): MemberRecord {
@@ -40,7 +42,7 @@ function toMemberRecord(m: MutableMember): MemberRecord {
   };
 }
 
-export function createMemoryIdentityBackend(): IdentityStorageBackend {
+export function createMemoryIdentityBackend(now: () => number = () => Date.now()): IdentityStorageBackend {
   let ownerGithubId: string | null = null;
   let admissionCap = DEFAULT_ADMISSION_CAP;
   let initialized = false;
@@ -176,9 +178,9 @@ export function createMemoryIdentityBackend(): IdentityStorageBackend {
         if (ownerGithubId === null || actorGithubId !== ownerGithubId) {
           throw new IdentityOwnerError("Only the workspace owner may change the admission cap.");
         }
-        if (!Number.isInteger(newCap) || newCap < 1 || newCap > MAX_ADMISSION_CAP) {
+        if (!Number.isInteger(newCap) || newCap < DEFAULT_ADMISSION_CAP || newCap > MAX_ADMISSION_CAP) {
           throw new InvalidAdmissionCapError(
-            `Admission cap must be an integer between 1 and ${MAX_ADMISSION_CAP}.`,
+            `Admission cap must be an integer between ${DEFAULT_ADMISSION_CAP} and ${MAX_ADMISSION_CAP}.`,
           );
         }
         const activeCount = countActiveMembers();
@@ -220,7 +222,7 @@ export function createMemoryIdentityBackend(): IdentityStorageBackend {
       if (record === undefined) {
         return null;
       }
-      if (Date.parse(record.expiresAt) <= Date.now()) {
+      if (Date.parse(record.expiresAt) <= now()) {
         sessions.delete(sessionId);
         return null;
       }
@@ -231,9 +233,24 @@ export function createMemoryIdentityBackend(): IdentityStorageBackend {
       sessions.delete(sessionId);
     },
 
-    async setCredential(githubId: string, kind: CredentialKind, token: string): Promise<void> {
-      const entry = credentials.get(githubId) ?? { copilotToken: null, githubToken: null };
+    async setCredential(
+      githubId: string,
+      kind: CredentialKind,
+      token: string,
+      expiresAt?: string | null,
+    ): Promise<void> {
+      const entry = credentials.get(githubId) ?? {
+        copilotToken: null,
+        copilotTokenExpiresAt: null,
+        githubToken: null,
+        githubTokenExpiresAt: null,
+      };
       entry[kind] = token;
+      if (kind === "copilotToken") {
+        entry.copilotTokenExpiresAt = expiresAt ?? null;
+      } else {
+        entry.githubTokenExpiresAt = expiresAt ?? null;
+      }
       credentials.set(githubId, entry);
     },
 
@@ -243,10 +260,34 @@ export function createMemoryIdentityBackend(): IdentityStorageBackend {
         return;
       }
       entry[kind] = null;
+      if (kind === "copilotToken") {
+        entry.copilotTokenExpiresAt = null;
+      } else {
+        entry.githubTokenExpiresAt = null;
+      }
     },
 
     async getCredential(githubId: string, kind: CredentialKind): Promise<string | null> {
-      return credentials.get(githubId)?.[kind] ?? null;
+      const entry = credentials.get(githubId);
+      if (entry === undefined) {
+        return null;
+      }
+      const token = entry[kind];
+      if (token === null) {
+        return null;
+      }
+      const expiresAt =
+        kind === "copilotToken" ? entry.copilotTokenExpiresAt : entry.githubTokenExpiresAt;
+      if (expiresAt !== null && Date.parse(expiresAt) <= now()) {
+        entry[kind] = null;
+        if (kind === "copilotToken") {
+          entry.copilotTokenExpiresAt = null;
+        } else {
+          entry.githubTokenExpiresAt = null;
+        }
+        return null;
+      }
+      return token;
     },
   };
 }

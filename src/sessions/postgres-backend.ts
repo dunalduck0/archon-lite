@@ -1,5 +1,9 @@
 import { Pool, type PoolClient } from "pg";
-import type { PullRequestStatus } from "../github/index.ts";
+import type {
+  PullRequestCiStatus,
+  PullRequestDisplayState,
+  PullRequestStatus,
+} from "../github/index.ts";
 import type {
   CommittedSessionEvent,
   PendingQuestion,
@@ -92,8 +96,11 @@ interface PullRequestRow {
   title: string;
   head_sha: string;
   status: PullRequestStatus;
+  pr_state: PullRequestDisplayState | null;
+  ci_status: PullRequestCiStatus | null;
   repair_attempts: number;
   created_by_github_id: string;
+  created_by_login: string | null;
   last_feedback_key: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -288,12 +295,30 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
             title TEXT NOT NULL,
             head_sha TEXT NOT NULL,
             status TEXT NOT NULL CHECK (status IN ('open', 'ci_failed', 'changes_requested', 'approved', 'merged', 'closed')),
+            pr_state TEXT NULL,
+            ci_status TEXT NULL,
             repair_attempts INTEGER NOT NULL DEFAULT 0,
             created_by_github_id TEXT NOT NULL,
+            created_by_login TEXT NULL,
             last_feedback_key TEXT NULL,
             created_at TIMESTAMPTZ NOT NULL,
             updated_at TIMESTAMPTZ NOT NULL
           );
+        `);
+
+        await client.query(`
+          ALTER TABLE sessions_pull_requests
+            ADD COLUMN IF NOT EXISTS pr_state TEXT NULL;
+        `);
+
+        await client.query(`
+          ALTER TABLE sessions_pull_requests
+            ADD COLUMN IF NOT EXISTS ci_status TEXT NULL;
+        `);
+
+        await client.query(`
+          ALTER TABLE sessions_pull_requests
+            ADD COLUMN IF NOT EXISTS created_by_login TEXT NULL;
         `);
 
         await client.query(`
@@ -353,8 +378,8 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
         ),
         pool.query<PullRequestRow>(
           `SELECT intent_id, session_id, run_id, repo, branch, pr_number, url, title,
-                  head_sha, status, repair_attempts, created_by_github_id,
-                  last_feedback_key, created_at, updated_at
+                  head_sha, status, pr_state, ci_status, repair_attempts, created_by_github_id,
+                  created_by_login, last_feedback_key, created_at, updated_at
            FROM sessions_pull_requests
            ORDER BY session_id ASC, created_at ASC, intent_id ASC`,
         ),
@@ -470,8 +495,11 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           title: row.title,
           headSha: row.head_sha,
           status: row.status,
+          ...(row.pr_state !== null ? { prState: row.pr_state } : {}),
+          ...(row.ci_status !== null ? { ciStatus: row.ci_status } : {}),
           repairAttempts: row.repair_attempts,
           createdByGithubId: row.created_by_github_id,
+          ...(row.created_by_login !== null ? { createdByLogin: row.created_by_login } : {}),
           ...(row.last_feedback_key !== null ? { lastFeedbackKey: row.last_feedback_key } : {}),
           createdAt: toIso(row.created_at),
           updatedAt: toIso(row.updated_at),
@@ -665,17 +693,20 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           await client.query(
             `INSERT INTO sessions_pull_requests (
                intent_id, session_id, run_id, repo, branch, pr_number, url, title,
-               head_sha, status, repair_attempts, created_by_github_id,
-               last_feedback_key, created_at, updated_at
+               head_sha, status, pr_state, ci_status, repair_attempts, created_by_github_id,
+               created_by_login, last_feedback_key, created_at, updated_at
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
              ON CONFLICT (intent_id) DO UPDATE SET
                pr_number = EXCLUDED.pr_number,
                url = EXCLUDED.url,
                title = EXCLUDED.title,
                head_sha = EXCLUDED.head_sha,
                status = EXCLUDED.status,
+               pr_state = EXCLUDED.pr_state,
+               ci_status = EXCLUDED.ci_status,
                repair_attempts = EXCLUDED.repair_attempts,
+               created_by_login = COALESCE(EXCLUDED.created_by_login, sessions_pull_requests.created_by_login),
                last_feedback_key = EXCLUDED.last_feedback_key,
                updated_at = EXCLUDED.updated_at`,
             [
@@ -689,8 +720,11 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
               pr.title,
               pr.headSha,
               pr.status,
+              pr.prState ?? null,
+              pr.ciStatus ?? null,
               pr.repairAttempts,
               pr.createdByGithubId,
+              pr.createdByLogin ?? null,
               pr.lastFeedbackKey ?? null,
               pr.createdAt,
               pr.updatedAt,

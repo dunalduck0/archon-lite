@@ -13,7 +13,9 @@ import { createMemoryIdentityBackend } from "./memory-backend.ts";
 import { createPostgresIdentityBackend } from "./postgres-backend.ts";
 import {
   DEFAULT_ADMISSION_CAP,
+  DEFAULT_DEVICE_TOKEN_TTL_MS,
   DEFAULT_STANDIN_PROFILES,
+  DEVICE_FLOW_COOKIE_NAME,
   MAX_ADMISSION_CAP,
   SESSION_COOKIE_NAME,
   type AuthMode,
@@ -22,6 +24,8 @@ import {
   type CredentialChangeEvent,
   type CredentialChangeListener,
   type CredentialKind,
+  type DeviceFlowPollResult,
+  type DeviceFlowStartResult,
   type GitHubProfile,
   type IdentityConfig,
   type IdentitySeedPlan,
@@ -33,7 +37,9 @@ export {
   AdmissionLimitError,
   CsrfError,
   DEFAULT_ADMISSION_CAP,
+  DEFAULT_DEVICE_TOKEN_TTL_MS,
   DEFAULT_STANDIN_PROFILES,
+  DEVICE_FLOW_COOKIE_NAME,
   IdentityConfigError,
   IdentityOwnerError,
   InvalidAdmissionCapError,
@@ -48,6 +54,8 @@ export {
   type CredentialChangeEvent,
   type CredentialChangeListener,
   type CredentialKind,
+  type DeviceFlowPollResult,
+  type DeviceFlowStartResult,
   type GitHubProfile,
   type IdentityConfig,
   type IdentityStore,
@@ -55,6 +63,21 @@ export {
 };
 
 const DEFAULT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DEVICE_FLOW_SCOPE = "repo read:user";
+const MAX_PENDING_DEVICE_FLOWS = 256;
+
+interface PendingDeviceFlow {
+  readonly flowId: string;
+  readonly deviceCode: string;
+  readonly verificationUri: string;
+  readonly userCode: string;
+  readonly expiresAtMs: number;
+  readonly browserBinding?: string;
+  intervalSec: number;
+  lastPollAtMs: number;
+  inFlight: boolean;
+  completed: boolean;
+}
 
 function parseIdList(raw: string | undefined): string[] {
   if (!raw) {
@@ -76,29 +99,24 @@ export function resolveIdentityConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): IdentityConfig {
   const rawAuthMode = env.ARCHON_AUTH_MODE?.trim().toLowerCase();
-  const hasGithubOAuth = Boolean(env.GITHUB_CLIENT_ID?.trim());
 
   let authMode: AuthMode;
   if (rawAuthMode === undefined || rawAuthMode.length === 0) {
-    authMode = hasGithubOAuth ? "github" : "standin";
-  } else if (rawAuthMode === "standin" || rawAuthMode === "github") {
+    authMode = "device";
+  } else if (rawAuthMode === "device" || rawAuthMode === "standin") {
     authMode = rawAuthMode;
   } else {
     throw new IdentityConfigError(
-      `Invalid ARCHON_AUTH_MODE "${rawAuthMode}". Expected "standin" or "github".`,
+      `Invalid ARCHON_AUTH_MODE "${rawAuthMode}". Expected "device" or "standin".`,
     );
   }
 
-  const githubClientId = env.GITHUB_CLIENT_ID?.trim() || undefined;
-  const githubClientSecret = env.GITHUB_CLIENT_SECRET?.trim() || undefined;
-  const githubCallbackUrl = env.GITHUB_CALLBACK_URL?.trim() || undefined;
+  const githubClientId = env.ARCHON_GITHUB_CLIENT_ID?.trim() || undefined;
 
-  if (authMode === "github") {
-    if (!githubClientId || !githubClientSecret || !githubCallbackUrl) {
-      throw new IdentityConfigError(
-        'ARCHON_AUTH_MODE="github" requires GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, and GITHUB_CALLBACK_URL.',
-      );
-    }
+  if (authMode === "device" && !githubClientId) {
+    throw new IdentityConfigError(
+      'ARCHON_AUTH_MODE="device" requires ARCHON_GITHUB_CLIENT_ID (public OAuth app client ID, no client secret).',
+    );
   }
 
   const databaseUrl = env.DATABASE_URL?.trim() || undefined;
@@ -112,7 +130,7 @@ export function resolveIdentityConfigFromEnv(
     if (explicitOwner !== undefined) {
       admittedGithubIds = [explicitOwner];
     } else if (authMode === "standin") {
-      // Default stand-in owner Alice (1001) with 1 spare slot (cap 2) for convenient local startup.
+      // Default stand-in owner Alice (1001) with 1 spare slot (cap 2) for test-only local startup.
       admittedGithubIds = ["1001"];
     } else {
       throw new IdentityConfigError(
@@ -128,8 +146,6 @@ export function resolveIdentityConfigFromEnv(
     admittedGithubIds,
     ...(explicitOwner !== undefined ? { ownerGithubId: explicitOwner } : {}),
     ...(githubClientId !== undefined ? { githubClientId } : {}),
-    ...(githubClientSecret !== undefined ? { githubClientSecret } : {}),
-    ...(githubCallbackUrl !== undefined ? { githubCallbackUrl } : {}),
   };
 }
 
@@ -228,12 +244,32 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
   const standinProfiles = config.standinProfiles ?? DEFAULT_STANDIN_PROFILES;
   const seedPlan = buildSeedPlan(config, standinProfiles);
   const sessionTtlMs = config.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
+  const credentialTtlMs = config.credentialTtlMs ?? DEFAULT_DEVICE_TOKEN_TTL_MS;
+  const fetchFn: typeof globalThis.fetch = config.fetch ?? globalThis.fetch;
+  const nowFn: () => number = config.now ?? (() => Date.now());
+  const onUnadmittedAttempt =
+    config.onUnadmittedAttempt ??
+    ((githubId: string) => {
+      process.stderr.write(
+        `[identity] Unadmitted GitHub sign-in attempt for numeric GitHub ID: ${githubId}\n`,
+      );
+    });
+
   const backend =
     config.databaseUrl !== undefined && config.databaseUrl.trim().length > 0
-      ? createPostgresIdentityBackend(config.databaseUrl)
-      : createMemoryIdentityBackend();
+      ? createPostgresIdentityBackend(config.databaseUrl, nowFn)
+      : createMemoryIdentityBackend(nowFn);
 
   const credentialListeners = new Set<CredentialChangeListener>();
+  const pendingDeviceFlows = new Map<string, PendingDeviceFlow>();
+
+  function pruneExpiredDeviceFlows(currentMs: number): void {
+    for (const [id, flow] of pendingDeviceFlows.entries()) {
+      if (flow.completed || currentMs >= flow.expiresAtMs) {
+        pendingDeviceFlows.delete(id);
+      }
+    }
+  }
 
   function emitCredentialChange(event: CredentialChangeEvent): void {
     for (const listener of credentialListeners) {
@@ -243,6 +279,41 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
         // Isolate listener failures.
       }
     }
+  }
+
+  async function issueBrowserSession(profile: GitHubProfile): Promise<{
+    cookieValue: string;
+    session: AuthenticatedSession;
+  }> {
+    // Never auto-admit on sign-in! Must already be admitted.
+    const member = await backend.upsertAdmittedProfile(profile);
+
+    const sessionId = randomBytes(24).toString("base64url");
+    const csrfToken = randomBytes(24).toString("base64url");
+    const now = nowFn();
+    const record: BrowserSessionRecord = {
+      id: sessionId,
+      githubId: member.githubId,
+      csrfToken,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + sessionTtlMs).toISOString(),
+    };
+    await backend.createBrowserSession(record);
+
+    // Re-check admission after persistence to guard against concurrent revocation.
+    if (!(await backend.isAdmitted(member.githubId))) {
+      await backend.deleteBrowserSession(sessionId);
+      throw new NotAdmittedError("not admitted", member.githubId);
+    }
+
+    return {
+      cookieValue: signSessionId(sessionId, config.cookieSecret),
+      session: {
+        sessionId,
+        csrfToken,
+        member,
+      },
+    };
   }
 
   return {
@@ -255,6 +326,7 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
 
     async dispose(): Promise<void> {
       credentialListeners.clear();
+      pendingDeviceFlows.clear();
       await backend.dispose();
     },
 
@@ -294,17 +366,293 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
       return standinProfiles;
     },
 
-    getGitHubAuthorizeUrl(state: string): string {
-      if (config.authMode !== "github" || !config.githubClientId || !config.githubCallbackUrl) {
-        return "/login";
+    async startDeviceFlow(browserBinding?: string): Promise<DeviceFlowStartResult> {
+      if (config.authMode !== "device" || !config.githubClientId) {
+        throw new IdentityConfigError(
+          "GitHub Device Flow is not enabled or ARCHON_GITHUB_CLIENT_ID is missing.",
+        );
       }
-      const params = new URLSearchParams({
-        client_id: config.githubClientId,
-        redirect_uri: config.githubCallbackUrl,
-        scope: "read:user",
-        state,
+
+      const currentMs = nowFn();
+      pruneExpiredDeviceFlows(currentMs);
+
+      const response = await fetchFn("https://github.com/login/device/code", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent": "archon-lite",
+        },
+        body: new URLSearchParams({
+          client_id: config.githubClientId,
+          scope: DEVICE_FLOW_SCOPE,
+        }).toString(),
       });
-      return `https://github.com/login/oauth/authorize?${params.toString()}`;
+
+      if (!response.ok) {
+        throw new UnauthorizedError("GitHub Device Flow initiation failed.");
+      }
+
+      const body = (await response.json()) as {
+        device_code?: unknown;
+        user_code?: unknown;
+        verification_uri?: unknown;
+        expires_in?: unknown;
+        interval?: unknown;
+        error?: unknown;
+      };
+
+      if (
+        typeof body.device_code !== "string" ||
+        body.device_code.length === 0 ||
+        typeof body.user_code !== "string" ||
+        body.user_code.length === 0 ||
+        typeof body.verification_uri !== "string" ||
+        body.verification_uri.length === 0
+      ) {
+        throw new UnauthorizedError("GitHub Device Flow returned an incomplete response.");
+      }
+
+      const expiresIn =
+        typeof body.expires_in === "number" && Number.isFinite(body.expires_in) && body.expires_in > 0
+          ? Math.floor(body.expires_in)
+          : 900;
+      const interval =
+        typeof body.interval === "number" && Number.isFinite(body.interval) && body.interval >= 1
+          ? Math.floor(body.interval)
+          : 5;
+
+      // Bound map growth under abusive start requests.
+      if (pendingDeviceFlows.size >= MAX_PENDING_DEVICE_FLOWS) {
+        const oldestKey = pendingDeviceFlows.keys().next().value;
+        if (oldestKey !== undefined) {
+          pendingDeviceFlows.delete(oldestKey);
+        }
+      }
+
+      const flowId = randomBytes(24).toString("base64url");
+      const pending: PendingDeviceFlow = {
+        flowId,
+        deviceCode: body.device_code,
+        verificationUri: body.verification_uri,
+        userCode: body.user_code,
+        expiresAtMs: nowFn() + expiresIn * 1000,
+        ...(browserBinding !== undefined ? { browserBinding } : {}),
+        intervalSec: interval,
+        lastPollAtMs: 0,
+        inFlight: false,
+        completed: false,
+      };
+      pendingDeviceFlows.set(flowId, pending);
+
+      // Never return deviceCode to callers/browser.
+      return {
+        flowId,
+        verificationUri: pending.verificationUri,
+        userCode: pending.userCode,
+        expiresIn,
+        interval,
+      };
+    },
+
+    async pollDeviceFlow(flowId: string, browserBinding?: string): Promise<DeviceFlowPollResult> {
+      if (config.authMode !== "device" || !config.githubClientId) {
+        throw new IdentityConfigError(
+          "GitHub Device Flow is not enabled or ARCHON_GITHUB_CLIENT_ID is missing.",
+        );
+      }
+
+      const trimmedFlowId = flowId.trim();
+      const flow = pendingDeviceFlows.get(trimmedFlowId);
+      if (flow === undefined || flow.completed) {
+        throw new UnauthorizedError("Invalid or expired device flow.");
+      }
+
+      if (flow.browserBinding !== undefined) {
+        if (!browserBinding) {
+          throw new UnauthorizedError("Invalid device flow binding.");
+        }
+        const a = Buffer.from(browserBinding, "utf8");
+        const b = Buffer.from(flow.browserBinding, "utf8");
+        if (a.length !== b.length || !timingSafeEqual(a, b)) {
+          throw new UnauthorizedError("Invalid device flow binding.");
+        }
+      }
+
+      const currentMs = nowFn();
+      if (currentMs >= flow.expiresAtMs) {
+        flow.completed = true;
+        pendingDeviceFlows.delete(trimmedFlowId);
+        return { status: "expired" };
+      }
+
+      if (flow.inFlight) {
+        return { status: "pending", interval: flow.intervalSec };
+      }
+
+      if (flow.lastPollAtMs > 0 && currentMs - flow.lastPollAtMs < flow.intervalSec * 1000) {
+        return { status: "pending", interval: flow.intervalSec };
+      }
+
+      flow.inFlight = true;
+      flow.lastPollAtMs = currentMs;
+
+      try {
+        const tokenRes = await fetchFn("https://github.com/login/oauth/access_token", {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "archon-lite",
+          },
+          body: new URLSearchParams({
+            client_id: config.githubClientId,
+            device_code: flow.deviceCode,
+            grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+          }).toString(),
+        });
+
+        if (!tokenRes.ok) {
+          throw new UnauthorizedError("GitHub Device Flow token polling failed.");
+        }
+
+        const tokenBody = (await tokenRes.json()) as {
+          access_token?: unknown;
+          expires_in?: unknown;
+          error?: unknown;
+          interval?: unknown;
+        };
+
+        if (typeof tokenBody.error === "string") {
+          switch (tokenBody.error) {
+            case "authorization_pending":
+              return { status: "pending", interval: flow.intervalSec };
+            case "slow_down": {
+              const returnedInterval =
+                typeof tokenBody.interval === "number" && Number.isFinite(tokenBody.interval)
+                  ? Math.floor(tokenBody.interval)
+                  : undefined;
+              flow.intervalSec =
+                returnedInterval !== undefined && returnedInterval > flow.intervalSec
+                  ? returnedInterval
+                  : flow.intervalSec + 5;
+              return { status: "slow_down", interval: flow.intervalSec };
+            }
+            case "expired_token":
+              flow.completed = true;
+              pendingDeviceFlows.delete(trimmedFlowId);
+              return { status: "expired" };
+            case "access_denied":
+              flow.completed = true;
+              pendingDeviceFlows.delete(trimmedFlowId);
+              return { status: "denied" };
+            default:
+              flow.completed = true;
+              pendingDeviceFlows.delete(trimmedFlowId);
+              throw new UnauthorizedError("GitHub Device Flow authorization failed.");
+          }
+        }
+
+        if (typeof tokenBody.access_token !== "string" || tokenBody.access_token.length === 0) {
+          flow.completed = true;
+          pendingDeviceFlows.delete(trimmedFlowId);
+          throw new UnauthorizedError("GitHub Device Flow did not return an access token.");
+        }
+
+        // Consume flow immediately to guarantee single completion (no replay).
+        flow.completed = true;
+        pendingDeviceFlows.delete(trimmedFlowId);
+
+        const accessToken = tokenBody.access_token;
+        const userRes = await fetchFn("https://api.github.com/user", {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: "application/vnd.github+json",
+            "User-Agent": "archon-lite",
+          },
+        });
+        if (!userRes.ok) {
+          throw new UnauthorizedError("Failed to fetch verified GitHub profile.");
+        }
+
+        const userBody = (await userRes.json()) as {
+          id?: unknown;
+          login?: unknown;
+          avatar_url?: unknown;
+        };
+        if (
+          (typeof userBody.id !== "number" && typeof userBody.id !== "string") ||
+          String(userBody.id).trim().length === 0 ||
+          typeof userBody.login !== "string" ||
+          userBody.login.trim().length === 0
+        ) {
+          throw new UnauthorizedError("Incomplete GitHub user profile.");
+        }
+
+        const profile: GitHubProfile = {
+          githubId: String(userBody.id).trim(),
+          login: userBody.login.trim(),
+          avatarUrl: typeof userBody.avatar_url === "string" ? userBody.avatar_url.trim() : "",
+        };
+
+        // Check admission by verified GitHub account ID before retaining any token.
+        let admittedMember: MemberRecord;
+        try {
+          admittedMember = await backend.upsertAdmittedProfile(profile);
+        } catch (error) {
+          if (error instanceof NotAdmittedError) {
+            try {
+              onUnadmittedAttempt(profile.githubId);
+            } catch {
+              // Ignore logging failures.
+            }
+            return { status: "not_admitted", githubId: profile.githubId };
+          }
+          throw error;
+        }
+
+        const grantTtlMs =
+          typeof tokenBody.expires_in === "number" &&
+          Number.isFinite(tokenBody.expires_in) &&
+          tokenBody.expires_in > 0
+            ? Math.floor(tokenBody.expires_in) * 1000
+            : credentialTtlMs;
+        const expiresAtIso = new Date(nowFn() + grantTtlMs).toISOString();
+
+        // Persist both githubToken and copilotToken in identity_credentials (survives restarts).
+        await backend.setCredential(admittedMember.githubId, "githubToken", accessToken, expiresAtIso);
+        await backend.setCredential(admittedMember.githubId, "copilotToken", accessToken, expiresAtIso);
+
+        // Issue signed browser session only after credentials persist and member is still admitted.
+        let issued: { cookieValue: string; session: AuthenticatedSession };
+        try {
+          issued = await issueBrowserSession(profile);
+        } catch (error) {
+          // If concurrently revoked before session issuance, clear the just-written tokens.
+          if (error instanceof NotAdmittedError) {
+            await backend.revokeCredential(admittedMember.githubId, "githubToken");
+            await backend.revokeCredential(admittedMember.githubId, "copilotToken");
+            try {
+              onUnadmittedAttempt(profile.githubId);
+            } catch {
+              // Ignore logging failures.
+            }
+            return { status: "not_admitted", githubId: profile.githubId };
+          }
+          throw error;
+        }
+
+        emitCredentialChange({ githubId: admittedMember.githubId, kind: "githubToken", action: "set" });
+        emitCredentialChange({ githubId: admittedMember.githubId, kind: "copilotToken", action: "set" });
+
+        return {
+          status: "authorized",
+          cookieValue: issued.cookieValue,
+          session: issued.session,
+        };
+      } finally {
+        flow.inFlight = false;
+      }
     },
 
     async verifyGitHubOAuthCode(code: string): Promise<GitHubProfile> {
@@ -313,105 +661,33 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
         throw new UnauthorizedError("Missing authorization code.");
       }
 
-      if (config.authMode === "standin") {
-        // Match by githubId or login from stand-in profiles, or parse "id:login" for deterministic tests.
-        const matched = standinProfiles.find(
-          (p) => p.githubId === trimmed || p.login.toLowerCase() === trimmed.toLowerCase(),
-        );
-        if (matched !== undefined) {
-          return matched;
+      if (config.authMode !== "standin") {
+        throw new UnauthorizedError("Stand-in code verification is disabled in device mode.");
+      }
+
+      // Match by githubId or login from stand-in profiles, or parse "id:login" for deterministic tests.
+      const matched = standinProfiles.find(
+        (p) => p.githubId === trimmed || p.login.toLowerCase() === trimmed.toLowerCase(),
+      );
+      if (matched !== undefined) {
+        return matched;
+      }
+      const colonIdx = trimmed.indexOf(":");
+      if (colonIdx > 0) {
+        const githubId = trimmed.slice(0, colonIdx).trim();
+        const login = trimmed.slice(colonIdx + 1).trim();
+        if (githubId.length > 0 && login.length > 0) {
+          return { githubId, login, avatarUrl: "" };
         }
-        const colonIdx = trimmed.indexOf(":");
-        if (colonIdx > 0) {
-          const githubId = trimmed.slice(0, colonIdx).trim();
-          const login = trimmed.slice(colonIdx + 1).trim();
-          if (githubId.length > 0 && login.length > 0) {
-            return { githubId, login, avatarUrl: "" };
-          }
-        }
-        throw new UnauthorizedError("Unknown stand-in GitHub identity.");
       }
-
-      // Live GitHub OAuth code exchange
-      if (!config.githubClientId || !config.githubClientSecret || !config.githubCallbackUrl) {
-        throw new IdentityConfigError("GitHub OAuth credentials are not configured.");
-      }
-
-      const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          client_id: config.githubClientId,
-          client_secret: config.githubClientSecret,
-          code: trimmed,
-          redirect_uri: config.githubCallbackUrl,
-        }),
-      });
-
-      if (!tokenRes.ok) {
-        throw new UnauthorizedError("GitHub OAuth token exchange failed.");
-      }
-      const tokenBody = (await tokenRes.json()) as { access_token?: string };
-      if (!tokenBody.access_token) {
-        throw new UnauthorizedError("GitHub OAuth did not return an access token.");
-      }
-
-      const userRes = await fetch("https://api.github.com/user", {
-        headers: {
-          Authorization: `Bearer ${tokenBody.access_token}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "archon-lite",
-        },
-      });
-      if (!userRes.ok) {
-        throw new UnauthorizedError("Failed to fetch verified GitHub profile.");
-      }
-      const userBody = (await userRes.json()) as {
-        id?: number | string;
-        login?: string;
-        avatar_url?: string;
-      };
-      if (userBody.id === undefined || !userBody.login) {
-        throw new UnauthorizedError("Incomplete GitHub user profile.");
-      }
-
-      return {
-        githubId: String(userBody.id),
-        login: userBody.login,
-        avatarUrl: typeof userBody.avatar_url === "string" ? userBody.avatar_url : "",
-      };
+      throw new UnauthorizedError("Unknown stand-in GitHub identity.");
     },
 
     async createBrowserSession(profile: GitHubProfile): Promise<{
       cookieValue: string;
       session: AuthenticatedSession;
     }> {
-      // Never auto-admit on sign-in! Must already be admitted.
-      const member = await backend.upsertAdmittedProfile(profile);
-
-      const sessionId = randomBytes(24).toString("base64url");
-      const csrfToken = randomBytes(24).toString("base64url");
-      const now = Date.now();
-      const record: BrowserSessionRecord = {
-        id: sessionId,
-        githubId: member.githubId,
-        csrfToken,
-        createdAt: new Date(now).toISOString(),
-        expiresAt: new Date(now + sessionTtlMs).toISOString(),
-      };
-      await backend.createBrowserSession(record);
-
-      return {
-        cookieValue: signSessionId(sessionId, config.cookieSecret),
-        session: {
-          sessionId,
-          csrfToken,
-          member,
-        },
-      };
+      return issueBrowserSession(profile);
     },
 
     async verifyRequestCookie(cookieHeader: string | undefined): Promise<AuthenticatedSession> {
@@ -462,8 +738,13 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
       await backend.deleteBrowserSession(sessionId);
     },
 
-    async setCredential(githubId: string, kind: CredentialKind, token: string): Promise<void> {
-      await backend.setCredential(githubId, kind, token);
+    async setCredential(
+      githubId: string,
+      kind: CredentialKind,
+      token: string,
+      expiresAt?: string | null,
+    ): Promise<void> {
+      await backend.setCredential(githubId, kind, token, expiresAt);
       emitCredentialChange({ githubId, kind, action: "set" });
     },
 

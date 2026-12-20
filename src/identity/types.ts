@@ -1,10 +1,35 @@
-export type AuthMode = "standin" | "github";
+export type AuthMode = "standin" | "device";
 
 export type CredentialKind = "copilotToken" | "githubToken";
 
 export const DEFAULT_ADMISSION_CAP = 2;
 export const MAX_ADMISSION_CAP = 10;
 export const SESSION_COOKIE_NAME = "archon_session";
+export const DEVICE_FLOW_COOKIE_NAME = "archon_device_flow";
+export const DEFAULT_DEVICE_TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
+
+export interface DeviceFlowStartResult {
+  readonly flowId: string;
+  readonly verificationUri: string;
+  readonly userCode: string;
+  readonly expiresIn: number;
+  readonly interval: number;
+}
+
+export type DeviceFlowPollResult =
+  | { readonly status: "pending"; readonly interval: number }
+  | { readonly status: "slow_down"; readonly interval: number }
+  | { readonly status: "expired" }
+  | { readonly status: "denied" }
+  | {
+      readonly status: "authorized";
+      readonly cookieValue: string;
+      readonly session: AuthenticatedSession;
+    }
+  | {
+      readonly status: "not_admitted";
+      readonly githubId: string;
+    };
 
 export interface GitHubProfile {
   readonly githubId: string;
@@ -50,10 +75,12 @@ export interface IdentityConfig {
   readonly admittedGithubIds: readonly string[];
   readonly ownerGithubId?: string;
   readonly githubClientId?: string;
-  readonly githubClientSecret?: string;
-  readonly githubCallbackUrl?: string;
   readonly standinProfiles?: readonly GitHubProfile[];
   readonly sessionTtlMs?: number;
+  readonly credentialTtlMs?: number;
+  readonly fetch?: typeof globalThis.fetch;
+  readonly now?: () => number;
+  readonly onUnadmittedAttempt?: (githubId: string) => void;
 }
 
 export interface IdentitySeedPlan {
@@ -78,7 +105,12 @@ export interface IdentityStorageBackend {
   createBrowserSession(record: BrowserSessionRecord): Promise<void>;
   getBrowserSession(sessionId: string): Promise<BrowserSessionRecord | null>;
   deleteBrowserSession(sessionId: string): Promise<void>;
-  setCredential(githubId: string, kind: CredentialKind, token: string): Promise<void>;
+  setCredential(
+    githubId: string,
+    kind: CredentialKind,
+    token: string,
+    expiresAt?: string | null,
+  ): Promise<void>;
   revokeCredential(githubId: string, kind: CredentialKind): Promise<void>;
   getCredential(githubId: string, kind: CredentialKind): Promise<string | null>;
 }
@@ -97,7 +129,8 @@ export interface IdentityStore {
   setAdmissionCap(actorGithubId: string, newCap: number): Promise<number>;
   revokeAdmission(actorGithubId: string, targetGithubId: string): Promise<MemberRecord>;
   getStandinProfiles(): readonly GitHubProfile[];
-  getGitHubAuthorizeUrl(state: string): string;
+  startDeviceFlow(browserBinding?: string): Promise<DeviceFlowStartResult>;
+  pollDeviceFlow(flowId: string, browserBinding?: string): Promise<DeviceFlowPollResult>;
   verifyGitHubOAuthCode(code: string): Promise<GitHubProfile>;
   createBrowserSession(profile: GitHubProfile): Promise<{
     cookieValue: string;
@@ -107,7 +140,12 @@ export interface IdentityStore {
   isSessionActive(sessionId: string, githubId: string): Promise<boolean>;
   verifyCsrfToken(session: AuthenticatedSession, token: string | undefined): void;
   destroyBrowserSession(sessionId: string): Promise<void>;
-  setCredential(githubId: string, kind: CredentialKind, token: string): Promise<void>;
+  setCredential(
+    githubId: string,
+    kind: CredentialKind,
+    token: string,
+    expiresAt?: string | null,
+  ): Promise<void>;
   revokeCredential(githubId: string, kind: CredentialKind): Promise<void>;
   getCredential(githubId: string, kind: CredentialKind): Promise<string | null>;
   requireCredential(githubId: string, kind: CredentialKind): Promise<string>;

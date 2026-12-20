@@ -43,8 +43,16 @@ test("resolveServerConfigFromEnv defaults to 127.0.0.1:4301, validates HOST/PORT
 });
 
 test("createApp selects offline adapter and memory storage by default and allows live mode with per-user credentials", async () => {
-  const app = createApp({ env: { HOST: "127.0.0.1", PORT: "0", ARCHON_COPILOT_TOKEN: "ghp_ignored_shared" } });
+  const app = createApp({
+    env: {
+      HOST: "127.0.0.1",
+      PORT: "0",
+      ARCHON_AUTH_MODE: "standin",
+      ARCHON_COPILOT_TOKEN: "ghp_ignored_shared",
+    },
+  });
   assert.equal(app.adapter.mode, "offline");
+  assert.equal(app.github.mode, "live");
   assert.equal(app.identity.storageMode, "memory");
   assert.equal(app.sessions.storageMode, "memory");
   assert.equal(app.memory.storageMode, "memory");
@@ -59,7 +67,9 @@ test("createApp selects offline adapter and memory storage by default and allows
     await app.stop();
   }
 
-  const liveApp = createApp({ env: { HOST: "127.0.0.1", PORT: "0", ARCHON_COPILOT_MODE: "live" } });
+  const liveApp = createApp({
+    env: { HOST: "127.0.0.1", PORT: "0", ARCHON_AUTH_MODE: "standin", ARCHON_COPILOT_MODE: "live" },
+  });
   assert.equal(liveApp.adapter.mode, "live");
   await liveApp.stop();
 });
@@ -69,6 +79,7 @@ test("createApp wires DATABASE_URL to identity, sessions, and memory and fails s
     env: {
       HOST: "127.0.0.1",
       PORT: "0",
+      ARCHON_AUTH_MODE: "standin",
       DATABASE_URL: "postgres://postgres:postgres@127.0.0.1:1/unready_db",
     },
   });
@@ -96,7 +107,7 @@ test("resolveDevContainerRunnerFromEnv selects docker by default regardless of o
 
   let cleanupCalled = 0;
   const app = createApp({
-    env: { HOST: "127.0.0.1", PORT: "0" },
+    env: { HOST: "127.0.0.1", PORT: "0", ARCHON_AUTH_MODE: "standin" },
     devContainerRunner: {
       kind: "standin",
       async runCommand() {

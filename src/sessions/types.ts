@@ -1,5 +1,10 @@
 import type { CopilotAdapter } from "../copilot-adapter/index.ts";
-import type { GitHubObservationClient, PullRequestStatus } from "../github/index.ts";
+import type {
+  GitHubObservationClient,
+  PullRequestCiStatus,
+  PullRequestDisplayState,
+  PullRequestStatus,
+} from "../github/index.ts";
 import type { IdentityStore } from "../identity/index.ts";
 import type { Redactor } from "../redaction/index.ts";
 
@@ -71,8 +76,11 @@ export interface PullRequestRecord {
   title: string;
   headSha: string;
   status: PullRequestStatus;
+  prState?: PullRequestDisplayState;
+  ciStatus?: PullRequestCiStatus;
   repairAttempts: number;
   createdByGithubId: string;
+  createdByLogin?: string;
   lastFeedbackKey?: string;
   createdAt: string;
   updatedAt: string;
@@ -99,6 +107,8 @@ export interface UpdatePrIntentInput {
   readonly title?: string;
   readonly headSha?: string;
   readonly status?: PullRequestStatus;
+  readonly prState?: PullRequestDisplayState;
+  readonly ciStatus?: PullRequestCiStatus;
 }
 
 export interface RunGitHubContext {
@@ -106,6 +116,7 @@ export interface RunGitHubContext {
   readonly authorLogin: string;
   readonly githubToken: string;
   readonly repository: string | null;
+  readonly worktreePath?: string;
 }
 
 export interface RunSnapshot {
@@ -381,6 +392,7 @@ export interface SessionStoreOptions {
   readonly worktreesDir?: string;
   readonly artifactsDir?: string;
   readonly repoPath?: string;
+  readonly gitBaseUrl?: string;
 }
 
 export interface SessionStore {

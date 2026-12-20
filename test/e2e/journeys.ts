@@ -857,9 +857,18 @@ export async function runPrLifecycleAndDropdownJourney(params: {
         { timeout: 15_000 },
       );
       await p.locator("[data-pr-dropdown-trigger]").click();
+      const items = p.locator("[data-pr-list] [data-pr-item]");
+      assert.equal(await items.count(), 3);
+      const listText = (await p.locator("[data-pr-list]").textContent()) ?? "";
+      assert.match(listText, /acme\/e2e#1/);
+      assert.match(listText, /acme\/e2e#2/);
+      assert.match(listText, /acme\/e2e#3/);
+      assert.match(listText, /CI:\s*(pending|passing|failing|none)/i);
+      assert.match(listText, /by\s+\S+/i);
       const links = p.locator("[data-pr-list] a[data-pr-link]");
       assert.equal(await links.count(), 3);
       for (let i = 0; i < 3; i += 1) {
+        assert.equal((await links.nth(i).textContent())?.trim(), "Open");
         assert.equal(await links.nth(i).getAttribute("target"), "_blank");
         assert.equal(await links.nth(i).getAttribute("rel"), "noopener noreferrer");
       }

@@ -386,6 +386,7 @@ test("C-06 safe error redaction and createApp [fixture:tool-workflow] Alice §6 
       HOST: "127.0.0.1",
       PORT: "0",
       ARCHON_AUTH_MODE: "standin",
+      ARCHON_GITHUB_MODE: "standin",
       ARCHON_ADMITTED_GITHUB_IDS: "1001,1002",
       ARCHON_OWNER_GITHUB_ID: "1001",
       ARCHON_COPILOT_MODE: "offline",

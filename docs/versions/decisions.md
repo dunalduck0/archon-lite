@@ -77,3 +77,13 @@ Every question, proposal, and approval gate from `talk-feature` and `plan-featur
 ### `plan-feature` Approval
 - **Question / Gate:** Approve updated `docs/exec-plans/active/plan.md` with `M-12` (GitHub stand-in `C-08`, PR intent/reconciliation, polling, 3-attempt repair budget, head-SHA pinned merge), `M-13` (PRs dropdown, Home PR marks, SDK-only Files tree, safe new-tab viewer + Windows Edge E2E), and `M-14` (optional self-signed HTTPS, `Secure` cookies, and integrated Ubuntu LAN HTTPS + PostgreSQL + rootless Docker E2E).
 - **Proxy Answer:** Approved. The three-milestone sequence cleanly separates PR backend/durability (`M-12`), UI & safe artifact viewer (`M-13`), and TLS + integrated Ubuntu E2E (`M-14`).
+
+## v1.1 — Real GitHub OAuth Device Flow, Live GitHub REST/Git Adapter, and UI v1.0 Polish
+
+### `talk-feature` Approval
+- **Question / Gate:** Approve evolved `docs/design-docs/design.md` (v1.1, 2,867 words) and `AGENTS.md` for real GitHub OAuth Device Flow (`ARCHON_AUTH_MODE=device`, `ARCHON_GITHUB_CLIENT_ID`, no client secret, persistent PostgreSQL credentials in `identity_credentials`, owner-only `POST /api/admin/members`), real live GitHub REST + Git adapter (`ARCHON_GITHUB_MODE=live`, ephemeral author-token git clone/fetch/rebase/push, live PR creation/intent-marker reconciliation/CI & review status polling/head-SHA pinned merge), and UI v1.0 completeness polish (collapsible left sidebar + avatar menu, New session repository input, PR dropdown `owner/repo#number` + state + CI status + author + Open link).
+- **Proxy Answer:** Approved as written with zero unconfirmed proposals. Updated Bob's live scratch repository reference to `dunalduck2/archon-lite-arena-bob` (`dunalduck2`, ID `371530974`) per coordinator update. Proceed to `plan-feature`.
+
+### `plan-feature` Approval
+- **Question / Gate:** Approve updated `docs/exec-plans/active/plan.md` with `M-15` (real GitHub OAuth Device Flow, persistent PG credentials, owner admission API, UI v1.0 polish) and `M-16` (live GitHub REST & Git adapter, remote worktree clone/push, PR reconciliation/polling/SHA-pinned merge, Windows Edge E2E).
+- **Proxy Answer:** Approved. Proceed to `code-feature` for `M-15` and `M-16`.

@@ -31,15 +31,46 @@ function renderThemeSwitcher(): string {
         </div>`;
 }
 
+function sanitizeAvatarUrl(url: string | undefined): string | null {
+  if (!url) {
+    return null;
+  }
+  const safe = sanitizeLinkUrl(url);
+  if (safe === null) {
+    return null;
+  }
+  try {
+    const parsed = new URL(safe);
+    if (parsed.protocol === "https:" && parsed.hostname === "avatars.githubusercontent.com") {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function renderAvatarElement(
+  login: string,
+  avatarUrl: string | undefined,
+  className: string,
+): string {
+  const safeUrl = sanitizeAvatarUrl(avatarUrl);
+  if (safeUrl !== null) {
+    return `<img class="${className} avatar-img" src="${escapeHtml(safeUrl)}" alt="" width="24" height="24" loading="lazy" aria-hidden="true">`;
+  }
+  const initial = (login.trim()[0] ?? "?").toUpperCase();
+  return `<span class="${className}" aria-hidden="true">${escapeHtml(initial)}</span>`;
+}
+
 function renderSidebarFooter(auth?: AuthenticatedSession): string {
   if (!auth) {
     return `<div class="sidebar-footer">${renderThemeSwitcher()}</div>`;
   }
-  const initial = (auth.member.login.trim()[0] ?? "?").toUpperCase();
   return `<div class="sidebar-footer">
         <details class="avatar-menu" data-avatar-menu open>
           <summary class="avatar-menu-trigger">
-            <span class="avatar-badge" aria-hidden="true">${escapeHtml(initial)}</span>
+            ${renderAvatarElement(auth.member.login, auth.member.avatarUrl, "avatar-badge")}
             <span class="avatar-login" data-current-login>${escapeHtml(auth.member.login)}</span>
           </summary>
           <div class="avatar-menu-body">
@@ -144,9 +175,19 @@ export function renderLoginPage(options: {
           </form>
           <div class="login-theme-wrap">${renderThemeSwitcher()}</div>
         </div>`
-      : `<div class="login-card card" data-login-view>
+      : `<div class="login-card card" data-login-view data-device-login>
           <h1 class="page-title">Archon-Lite</h1>
-          <a class="btn btn-primary btn-block" href="/auth/github" data-github-signin>Sign in with GitHub</a>
+          <button type="button" class="btn btn-primary btn-block" data-github-signin data-device-start>Sign in with GitHub</button>
+          <div class="device-flow-panel" data-device-panel hidden>
+            <p class="device-flow-instructions">Open GitHub and enter this code to authorize:</p>
+            <div class="device-code-row">
+              <code class="device-user-code" data-device-user-code></code>
+              <button type="button" class="btn btn-secondary btn-sm" data-device-copy-code>Copy code</button>
+            </div>
+            <a class="btn btn-secondary btn-block" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer" data-device-verify-link>Open GitHub verification</a>
+            <p class="device-flow-status" role="status" data-device-status>Waiting for authorization...</p>
+          </div>
+          <p class="not-admitted-message" role="alert" data-device-error hidden></p>
           <div class="login-theme-wrap">${renderThemeSwitcher()}</div>
         </div>`;
 
@@ -238,12 +279,44 @@ function renderHomePrMarks(prs: readonly PullRequestRecord[] | undefined): strin
   return `<span class="session-pr-marks" data-session-pr-marks>${marks}</span>`;
 }
 
+function derivePrDisplayState(pr: PullRequestRecord): "draft" | "open" | "merged" | "closed" {
+  if (pr.prState) {
+    return pr.prState;
+  }
+  if (pr.status === "merged") {
+    return "merged";
+  }
+  if (pr.status === "closed") {
+    return "closed";
+  }
+  return "open";
+}
+
+function derivePrDisplayCi(pr: PullRequestRecord): "pending" | "passing" | "failing" | "none" {
+  if (pr.ciStatus) {
+    return pr.ciStatus;
+  }
+  if (pr.status === "ci_failed") {
+    return "failing";
+  }
+  if (pr.status === "approved" || pr.status === "merged") {
+    return "passing";
+  }
+  if (pr.status === "closed") {
+    return "none";
+  }
+  return "pending";
+}
+
 function renderPrDropdown(prs: readonly PullRequestRecord[]): string {
   const count = prs.length;
   const worst = computeWorstPrState(prs);
   const itemsHtml = prs
     .map((pr) => {
       const refLabel = pr.prNumber !== null ? `${pr.repo}#${pr.prNumber}` : `${pr.repo} (${pr.branch})`;
+      const prState = derivePrDisplayState(pr);
+      const ciStatus = derivePrDisplayCi(pr);
+      const authorLabel = pr.createdByLogin ?? pr.createdByGithubId;
       const safeHref = pr.url !== null ? sanitizeLinkUrl(pr.url) : null;
       const openLink =
         safeHref !== null
@@ -255,8 +328,12 @@ function renderPrDropdown(prs: readonly PullRequestRecord[]): string {
           <span class="pr-badge pr-badge--${escapeHtml(pr.status)}" data-pr-badge="${escapeHtml(pr.intentId)}">${escapeHtml(pr.status)}</span>
         </div>
         <div class="pr-item-title">${escapeHtml(pr.title)}</div>
+        <div class="pr-item-meta">
+          <span class="pr-state-badge pr-state-badge--${escapeHtml(prState)}" data-pr-state="${escapeHtml(pr.intentId)}">${escapeHtml(prState)}</span>
+          <span class="pr-ci-badge pr-ci-badge--${escapeHtml(ciStatus)}" data-pr-ci="${escapeHtml(pr.intentId)}">CI: ${escapeHtml(ciStatus)}</span>
+        </div>
         <div class="pr-item-footer">
-          <span class="pr-item-author">by ${escapeHtml(pr.createdByGithubId)}</span>
+          <span class="pr-item-author" data-pr-author="${escapeHtml(pr.intentId)}">by ${escapeHtml(authorLabel)}</span>
           ${openLink}
         </div>
       </li>`;
@@ -442,14 +519,17 @@ export function renderHomePage(options: {
             const statusPill = `<span class="status-pill status-pill--${escapeHtml(state)}" data-session-row-status>${escapeHtml(state)}</span>`;
             const participantBadges = session.participants
               .map((p) => {
-                const initial = (p.login.trim()[0] ?? "?").toUpperCase();
-                return `<span class="participant-chip" data-participant-id="${escapeHtml(p.githubId)}" title="${escapeHtml(p.login)}"><span class="participant-avatar" aria-hidden="true">${escapeHtml(initial)}</span><span class="participant-login">${escapeHtml(p.login)}</span></span>`;
+                return `<span class="participant-chip" data-participant-id="${escapeHtml(p.githubId)}" title="${escapeHtml(p.login)}">${renderAvatarElement(p.login, p.avatarUrl, "participant-avatar")}<span class="participant-login">${escapeHtml(p.login)}</span></span>`;
               })
               .join("");
+            const repoBadge =
+              session.repository !== null
+                ? `<span class="session-repo-badge" data-session-repo>${escapeHtml(session.repository)}</span>`
+                : "";
             return `<li class="session-row" data-session-row="${escapeHtml(session.id)}">
               <a class="session-link" href="/sessions/${encodeURIComponent(session.id)}">
                 <div class="session-row-main">
-                  <span class="session-row-title">${escapeHtml(session.title)}</span>
+                  <span class="session-row-title">${escapeHtml(session.title)}${repoBadge}</span>
                   <div class="session-row-badges">
                     ${renderHomePrMarks(session.pullRequests)}
                     ${statusPill}
@@ -472,6 +552,8 @@ export function renderHomePage(options: {
         <form class="new-session-form" method="POST" action="/sessions" data-new-session-form>
           <label class="sr-only" for="session-title">Session title</label>
           <input id="session-title" class="text-input" type="text" name="title" placeholder="Session title (optional)" autocomplete="off">
+          <label class="sr-only" for="session-repository">Target repository (owner/repo)</label>
+          <input id="session-repository" class="text-input" type="text" name="repository" placeholder="Target repo owner/repo (optional)" autocomplete="off" data-session-repository-input>
           <button type="submit" class="btn btn-primary">New session</button>
         </form>
       </section>
@@ -663,7 +745,10 @@ export function renderSessionPage(options: {
         <header class="session-header">
           <div class="session-header-info">
             <h1 class="session-title">${escapeHtml(session.title)}</h1>
-            <code class="session-id">${escapeHtml(session.id)}</code>
+            <div class="session-header-sub">
+              <code class="session-id">${escapeHtml(session.id)}</code>
+              ${session.repository !== null ? `<span class="session-repo-badge" data-session-repo>${escapeHtml(session.repository)}</span>` : ""}
+            </div>
           </div>
           <div class="session-header-status">
             ${renderPrDropdown(pullRequests)}

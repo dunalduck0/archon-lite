@@ -192,6 +192,7 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
     worktreesDir,
     ...(artifactsDir !== undefined ? { artifactsDir } : {}),
     ...(repoPath !== undefined ? { repoPath } : {}),
+    ...(githubConfig.gitBaseUrl !== undefined ? { gitBaseUrl: githubConfig.gitBaseUrl } : {}),
     ...(identityConfig.databaseUrl !== undefined
       ? { databaseUrl: identityConfig.databaseUrl }
       : {}),

@@ -111,3 +111,16 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - Live GitHub PR/push/merge writes (`ARCHON_GITHUB_MODE=standin` used).
   - Real CA-signed HTTPS certificate and public/private DNS domain (ephemeral self-signed SAN `IP:192.168.1.55` cert used on Ubuntu `https://192.168.1.55:4343`).
 - **Blockers:** None — reached full **v1.0**.
+
+## v1.1 — Real GitHub OAuth Device Flow, Live GitHub REST/Git Adapter, and UI v1.0 Polish
+
+- **What it adds:** Real GitHub OAuth Device Flow (`ARCHON_AUTH_MODE=device` default, `ARCHON_GITHUB_CLIENT_ID`, scope `repo read:user`, no client secret, `POST /auth/device/start` + `POST /auth/device/poll`, browser-binding cookie, persistent PostgreSQL per-user `github_token`/`copilot_token` with ~8h expiry in `identity_credentials`, unadmitted rejection with no token retained + server-side numeric ID log, owner-only CSRF-protected `POST /api/admin/members` enforcing `2..10` `INV-7` cap); real live GitHub REST & Git adapter (`src/github/live-backend.ts`, `ARCHON_GITHUB_MODE=live` default, ephemeral command-scoped `http.extraheader` remote clone/fetch/rebase/push with zero `.git/config` token leakage, `<!-- archon-intent:<intentId> -->` PR creation & paginated reconciliation, current-`head.sha` check-runs/statuses + latest reviews across both CI+review and no-CI/no-review repos, SHA-pinned merge with uncertain-error remote check, redacted `401`/`403` `GitHubAuthError`); UI v1.0 completeness polish (collapsible left sidebar + mobile toggle + bottom-rail GitHub avatar menu with login/Theme/CSRF Sign out, Home **New session** target `repository` input, participant avatars, **PRs (n)** dropdown showing `owner/repo#number`, state, CI status, author, and **Open** link).
+- **Start / end time:** `2026-12-20T09:35:47-08:00` → `2026-12-20T10:23:00-08:00`
+- **Word counts:** Design: 2,867 words (`docs/versions/design-v1.1.md`); Plan: 8,898 words (`docs/versions/plan-v1.1.md`).
+- **Verification evidence:**
+  - `git diff --check` — pass (exit 0)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (105/105 offline architecture, core, live-GitHub/Device-Flow injectable-fetch + bare-Git-remote, and web/TLS tests)
+  - `npm run test:e2e` — pass (12/12 Windows Playwright headless Edge tests covering updated sidebar/avatar menu, New session repository input, and PR entry format)
+- **Next (v1.2):** Real live `@github/copilot-sdk` per-user clients (`COPILOT_HOME` per user, custom tool enforcement for `INV-6`, live `onUserInputRequest` questions), followed by full live Ubuntu deployment (`https://192.168.1.55:4343`) and live Device Flow sign-in for Alice (`@dunalduck0`) and Bob (`@dunalduck2`) to prove all 9 §6 scenarios and `ui-v1.0.md` live.
+- **Blockers:** None.

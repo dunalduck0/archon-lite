@@ -6,9 +6,17 @@ import {
   GitHubNotFoundError,
   RedactionError,
 } from "./errors.ts";
+import {
+  buildEphemeralGitEnv,
+  buildGitRemoteUrl,
+  buildIntentMarker,
+  createLiveGitHubAdapter,
+  runGitCommand,
+} from "./live-backend.ts";
 import { createMemoryGitHubBackend } from "./memory-backend.ts";
 import { createPostgresGitHubBackend } from "./postgres-backend.ts";
 import type {
+  FindPullRequestByIntentContext,
   GetPullRequestStatusInput,
   GitHubAdapter,
   GitHubBranchRecord,
@@ -22,6 +30,8 @@ import type {
   MergeMethod,
   MergePullRequestInput,
   OpenPullRequestInput,
+  PullRequestCiStatus,
+  PullRequestDisplayState,
   PullRequestStatus,
   PullRequestStatusObservation,
   PushBranchInput,
@@ -35,8 +45,14 @@ export {
   GitHubConflictError,
   GitHubNotFoundError,
   RedactionError,
+  buildEphemeralGitEnv,
+  buildGitRemoteUrl,
+  buildIntentMarker,
+  createLiveGitHubAdapter,
+  runGitCommand,
 };
 export type {
+  FindPullRequestByIntentContext,
   GetPullRequestStatusInput,
   GitHubAdapter,
   GitHubBranchRecord,
@@ -50,6 +66,8 @@ export type {
   MergeMethod,
   MergePullRequestInput,
   OpenPullRequestInput,
+  PullRequestCiStatus,
+  PullRequestDisplayState,
   PullRequestStatus,
   PullRequestStatusObservation,
   PushBranchInput,
@@ -65,16 +83,25 @@ export function resolveGitHubConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): GitHubConfig {
   const rawMode = env.ARCHON_GITHUB_MODE?.trim().toLowerCase();
-  if (rawMode !== undefined && rawMode !== "" && rawMode !== "standin") {
-    throw new GitHubAdapterError(
-      `Unsupported ARCHON_GITHUB_MODE "${rawMode}". Only "standin" is supported.`,
-      { statusCode: 400 },
-    );
-  }
+  const mode: GitHubMode =
+    rawMode === undefined || rawMode === ""
+      ? "live"
+      : rawMode === "live" || rawMode === "standin"
+        ? rawMode
+        : (() => {
+            throw new GitHubAdapterError(
+              `Unsupported ARCHON_GITHUB_MODE "${rawMode}". Expected "live" or "standin".`,
+              { statusCode: 400 },
+            );
+          })();
   const databaseUrl = env.DATABASE_URL?.trim();
+  const apiBaseUrl = env.ARCHON_GITHUB_API_URL?.trim();
+  const gitBaseUrl = env.ARCHON_GITHUB_GIT_URL?.trim();
   return {
-    mode: "standin",
+    mode,
     ...(databaseUrl !== undefined && databaseUrl.length > 0 ? { databaseUrl } : {}),
+    ...(apiBaseUrl !== undefined && apiBaseUrl.length > 0 ? { apiBaseUrl } : {}),
+    ...(gitBaseUrl !== undefined && gitBaseUrl.length > 0 ? { gitBaseUrl } : {}),
   };
 }
 
@@ -115,10 +142,21 @@ function assertValidSha(sha: string, fieldName: string): string {
 }
 
 export function createGitHubAdapter(config: GitHubConfig = {}): GitHubAdapter {
-  const mode: GitHubMode = config.mode ?? "standin";
+  const mode: GitHubMode = config.mode ?? "live";
+  if (mode === "live") {
+    return createLiveGitHubAdapter({
+      ...(config.fetchImpl !== undefined ? { fetchImpl: config.fetchImpl } : {}),
+      ...(config.apiBaseUrl !== undefined ? { apiBaseUrl: config.apiBaseUrl } : {}),
+      ...(config.gitBaseUrl !== undefined ? { gitBaseUrl: config.gitBaseUrl } : {}),
+      ...(config.defaultBaseBranch !== undefined
+        ? { defaultBaseBranch: config.defaultBaseBranch }
+        : {}),
+      ...(config.redactor !== undefined ? { redactor: config.redactor } : {}),
+    });
+  }
   if (mode !== "standin") {
     throw new GitHubAdapterError(
-      `Unsupported GitHub adapter mode "${String(mode)}". Only "standin" is supported.`,
+      `Unsupported GitHub adapter mode "${String(mode)}". Expected "live" or "standin".`,
       { statusCode: 400 },
     );
   }
@@ -161,7 +199,7 @@ export function createGitHubAdapter(config: GitHubConfig = {}): GitHubAdapter {
       }
       const repo = assertValidRepo(input.repo);
       const branch = assertValidBranch(input.branch);
-      const headSha = assertValidSha(input.headSha, "headSha");
+      const headSha = assertValidSha(input.headSha ?? "", "headSha");
       const now = new Date().toISOString();
 
       await backend.upsertBranch({
@@ -293,6 +331,20 @@ export function createGitHubAdapter(config: GitHubConfig = {}): GitHubAdapter {
           `Pull request #${input.prNumber} in "${repo}" was not found.`,
         );
       }
+      const prState =
+        found.status === "merged"
+          ? "merged"
+          : found.status === "closed"
+            ? "closed"
+            : "open";
+      const ciStatus =
+        found.status === "ci_failed"
+          ? "failing"
+          : found.checksPassed || found.status === "approved" || found.status === "merged"
+            ? "passing"
+            : found.status === "closed"
+              ? "none"
+              : "pending";
       return {
         intentId: found.intentId,
         repo: found.repo,
@@ -302,6 +354,9 @@ export function createGitHubAdapter(config: GitHubConfig = {}): GitHubAdapter {
         title: found.title,
         headSha: found.headSha,
         status: found.status,
+        prState,
+        ciStatus,
+        createdByLogin: found.createdByLogin,
         checksPassed: found.checksPassed,
         reviewsApproved: found.reviewsApproved,
         unresolvedReviewThreads: found.unresolvedReviewThreads,

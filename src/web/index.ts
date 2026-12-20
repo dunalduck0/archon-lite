@@ -7,7 +7,11 @@ import path from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 import {
+  AdmissionLimitError,
   CsrfError,
+  DEVICE_FLOW_COOKIE_NAME,
+  IdentityOwnerError,
+  InvalidAdmissionCapError,
   NotAdmittedError,
   SESSION_COOKIE_NAME,
   UnauthorizedError,
@@ -20,6 +24,7 @@ import {
   DuplicateRequestConflictError,
   InvalidPromptError,
   InvalidRunTransitionError,
+  InvalidSessionQueryError,
   RunNotFoundError,
   RunOwnershipError,
   SessionNotFoundError,
@@ -143,7 +148,6 @@ const DEFAULT_PORT = 4301;
 const MAX_BODY_BYTES = 64 * 1024;
 const SSE_HEARTBEAT_MS = 15_000;
 const DEFAULT_SSE_AUTH_CHECK_MS = 1_000;
-const OAUTH_STATE_COOKIE_NAME = "archon_oauth_state";
 
 function buildSessionCookie(cookieValue: string, secure: boolean): string {
   return `${SESSION_COOKIE_NAME}=${cookieValue}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secure ? "; Secure" : ""}`;
@@ -153,12 +157,12 @@ function buildClearSessionCookie(secure: boolean): string {
   return `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure ? "; Secure" : ""}`;
 }
 
-function buildOAuthStateCookie(state: string, secure: boolean): string {
-  return `${OAUTH_STATE_COOKIE_NAME}=${state}; HttpOnly; SameSite=Lax; Path=/auth/callback; Max-Age=300${secure ? "; Secure" : ""}`;
+function buildDeviceFlowCookie(binding: string, secure: boolean): string {
+  return `${DEVICE_FLOW_COOKIE_NAME}=${binding}; HttpOnly; SameSite=Lax; Path=/auth/device; Max-Age=900${secure ? "; Secure" : ""}`;
 }
 
-function buildClearOAuthStateCookie(secure: boolean): string {
-  return `${OAUTH_STATE_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/auth/callback; Max-Age=0${secure ? "; Secure" : ""}`;
+function buildClearDeviceFlowCookie(secure: boolean): string {
+  return `${DEVICE_FLOW_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/auth/device; Max-Age=0${secure ? "; Secure" : ""}`;
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -205,7 +209,7 @@ function applySecurityHeaders(
     const frameDirective = options?.allowSrcdocFrame ? "; frame-src 'self'" : "";
     res.setHeader(
       "Content-Security-Policy",
-      `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'self'; connect-src 'self'; img-src 'self'${frameDirective}; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
+      `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'self'; connect-src 'self'; img-src 'self' https://avatars.githubusercontent.com${frameDirective}; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
     );
   }
 }
@@ -531,53 +535,63 @@ export function createWebServer(options: WebServerOptions): WebServer {
       return;
     }
 
-    // GET /auth/github — Begin GitHub OAuth flow
-    if (method === "GET" && pathname === "/auth/github") {
-      applySecurityHeaders(res);
-      if (identity.authMode !== "github") {
-        res.statusCode = 302;
-        res.setHeader("Location", "/login");
-        res.end();
+    // POST /auth/device/start — Begin GitHub OAuth Device Flow (device mode only)
+    if (method === "POST" && pathname === "/auth/device/start") {
+      if (identity.authMode !== "device") {
+        sendJson(res, 404, { error: "Not found." });
         return;
       }
-      const state = randomBytes(16).toString("base64url");
-      res.setHeader("Set-Cookie", buildOAuthStateCookie(state, isTls));
-      res.statusCode = 302;
-      res.setHeader("Location", identity.getGitHubAuthorizeUrl(state));
-      res.end();
+      const browserBinding = randomBytes(16).toString("base64url");
+      const started = await identity.startDeviceFlow(browserBinding);
+      res.setHeader("Set-Cookie", buildDeviceFlowCookie(browserBinding, isTls));
+      sendJson(res, 200, {
+        flowId: started.flowId,
+        verificationUri: started.verificationUri,
+        userCode: started.userCode,
+        expiresIn: started.expiresIn,
+        interval: started.interval,
+      });
       return;
     }
 
-    // GET /auth/callback — Complete GitHub OAuth (or stand-in code callback)
-    if (method === "GET" && pathname === "/auth/callback") {
-      const code = requestUrl.searchParams.get("code") ?? "";
-      if (identity.authMode === "github") {
-        const state = requestUrl.searchParams.get("state") ?? "";
-        const cookies = parseCookieHeader(req.headers.cookie);
-        const expectedState = cookies.get(OAUTH_STATE_COOKIE_NAME);
-        if (!state || !expectedState || state !== expectedState) {
-          throw new UnauthorizedError("Invalid OAuth state.");
-        }
-      }
-      try {
-        const profile = await identity.verifyGitHubOAuthCode(code);
-        const { cookieValue } = await identity.createBrowserSession(profile);
-        applySecurityHeaders(res);
-        res.setHeader("Set-Cookie", [
-          buildSessionCookie(cookieValue, isTls),
-          buildClearOAuthStateCookie(isTls),
-        ]);
-        res.statusCode = 303;
-        res.setHeader("Location", "/");
-        res.end();
+    // POST /auth/device/poll — Poll GitHub OAuth Device Flow completion (device mode only)
+    if (method === "POST" && pathname === "/auth/device/poll") {
+      if (identity.authMode !== "device") {
+        sendJson(res, 404, { error: "Not found." });
         return;
-      } catch (error) {
-        if (error instanceof NotAdmittedError) {
-          sendNotAdmitted(req, res);
-          return;
-        }
-        throw error;
       }
+      const body = await parseFormOrJson(req);
+      const flowId = (body.flowId ?? "").trim();
+      if (flowId.length === 0) {
+        throw new BadRequestError("flowId is required.");
+      }
+      const cookies = parseCookieHeader(req.headers.cookie);
+      const browserBinding = cookies.get(DEVICE_FLOW_COOKIE_NAME);
+      const result = await identity.pollDeviceFlow(flowId, browserBinding);
+      if (result.status === "authorized") {
+        res.setHeader("Set-Cookie", [
+          buildSessionCookie(result.cookieValue, isTls),
+          buildClearDeviceFlowCookie(isTls),
+        ]);
+        sendJson(res, 200, {
+          status: "authorized",
+          member: result.session.member,
+          redirectTo: "/",
+        });
+        return;
+      }
+      if (result.status === "not_admitted") {
+        res.setHeader("Set-Cookie", buildClearDeviceFlowCookie(isTls));
+        sendJson(res, 403, { status: "not_admitted", error: "not admitted" });
+        return;
+      }
+      if (result.status === "expired" || result.status === "denied") {
+        res.setHeader("Set-Cookie", buildClearDeviceFlowCookie(isTls));
+        sendJson(res, 200, { status: result.status });
+        return;
+      }
+      sendJson(res, 200, { status: result.status, interval: result.interval });
+      return;
     }
 
     // POST /auth/standin — Stand-in sign-in (disabled in live GitHub OAuth mode)
@@ -922,12 +936,146 @@ export function createWebServer(options: WebServerOptions): WebServer {
       return;
     }
 
+    // POST /api/admin/members — Owner-only CSRF-protected admission & cap management
+    if (method === "POST" && pathname === "/api/admin/members") {
+      const rawBody = await readBody(req);
+      let parsed: Record<string, unknown>;
+      const contentType =
+        (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+      if (contentType === "application/json") {
+        try {
+          const val = rawBody.trim().length === 0 ? {} : JSON.parse(rawBody);
+          if (val === null || typeof val !== "object" || Array.isArray(val)) {
+            throw new BadRequestError("Request body must be a JSON object.");
+          }
+          parsed = val as Record<string, unknown>;
+        } catch (err) {
+          if (err instanceof BadRequestError) {
+            throw err;
+          }
+          throw new BadRequestError("Request body must be valid JSON.");
+        }
+      } else {
+        const params = new URLSearchParams(rawBody);
+        parsed = Object.fromEntries(params.entries());
+      }
+
+      const csrfToken =
+        typeof parsed.csrfToken === "string"
+          ? parsed.csrfToken
+          : getHeaderString(req.headers["x-csrf-token"]);
+      try {
+        identity.verifyCsrfToken(auth, csrfToken);
+      } catch (error) {
+        if (error instanceof CsrfError) {
+          sendJson(res, 403, { error: error.message });
+          return;
+        }
+        throw error;
+      }
+
+      if (auth.member.role !== "owner") {
+        sendJson(res, 403, { error: "Only the owner can manage members." });
+        return;
+      }
+
+      const action = typeof parsed.action === "string" ? parsed.action.trim() : "";
+      if (action === "admit") {
+        const githubId =
+          typeof parsed.githubId === "string"
+            ? parsed.githubId.trim()
+            : typeof parsed.githubId === "number" && Number.isInteger(parsed.githubId)
+              ? String(parsed.githubId)
+              : "";
+        const login = typeof parsed.login === "string" ? parsed.login.trim() : "";
+        const avatarUrl =
+          typeof parsed.avatarUrl === "string" ? parsed.avatarUrl.trim() : "";
+        if (!/^\d+$/.test(githubId) || login.length === 0) {
+          throw new BadRequestError("admit requires a numeric githubId and non-empty login.");
+        }
+        const member = await identity.admitMember(auth.member.githubId, {
+          githubId,
+          login,
+          avatarUrl,
+        });
+        const [cap, members] = await Promise.all([
+          identity.getAdmissionCap(),
+          identity.listMembers({ includeRevoked: true }),
+        ]);
+        sendJson(res, 200, { member, cap, members });
+        return;
+      }
+
+      if (action === "revoke") {
+        const githubId =
+          typeof parsed.githubId === "string"
+            ? parsed.githubId.trim()
+            : typeof parsed.githubId === "number" && Number.isInteger(parsed.githubId)
+              ? String(parsed.githubId)
+              : "";
+        if (githubId.length === 0) {
+          throw new BadRequestError("revoke requires githubId.");
+        }
+        const member = await identity.revokeAdmission(auth.member.githubId, githubId);
+        const [cap, members] = await Promise.all([
+          identity.getAdmissionCap(),
+          identity.listMembers({ includeRevoked: true }),
+        ]);
+        sendJson(res, 200, { member, cap, members });
+        return;
+      }
+
+      if (action === "setCap") {
+        const rawCap = parsed.cap;
+        const cap =
+          typeof rawCap === "number"
+            ? rawCap
+            : typeof rawCap === "string" && rawCap.trim().length > 0
+              ? Number(rawCap.trim())
+              : NaN;
+        if (!Number.isInteger(cap)) {
+          throw new BadRequestError("setCap requires an integer cap between 2 and 10.");
+        }
+        await identity.setAdmissionCap(auth.member.githubId, cap);
+        const [updatedCap, members] = await Promise.all([
+          identity.getAdmissionCap(),
+          identity.listMembers({ includeRevoked: true }),
+        ]);
+        sendJson(res, 200, { cap: updatedCap, members });
+        return;
+      }
+
+      throw new BadRequestError("Invalid action. Expected admit, revoke, or setCap.");
+    }
+
     // POST /sessions — Create session with authenticated creator as initial turn holder (303)
     if (method === "POST" && pathname === "/sessions") {
       const body = await parseFormOrJson(req);
+      const createInput: { title?: string; repository?: string } = {};
+      if (body.title !== undefined) {
+        createInput.title = body.title;
+      }
+      if (body.repository !== undefined && body.repository.trim().length > 0) {
+        const trimmedRepo = body.repository.trim();
+        const [ownerSeg, repoSeg] = trimmedRepo.split("/");
+        if (
+          !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmedRepo) ||
+          !ownerSeg ||
+          !repoSeg ||
+          ownerSeg === "." ||
+          ownerSeg === ".." ||
+          repoSeg === "." ||
+          repoSeg === ".."
+        ) {
+          throw new BadRequestError(
+            'Invalid repository format. Expected "owner/repo" (for example, "octocat/hello-world").',
+          );
+        }
+        createInput.repository = trimmedRepo;
+      }
       const created = await sessions.createSession(
         auth.member,
-        body.title !== undefined ? { title: body.title } : undefined,
+        Object.keys(createInput).length > 0 ? createInput : undefined,
       );
       applySecurityHeaders(res);
       res.statusCode = 303;
@@ -1462,7 +1610,11 @@ export function createWebServer(options: WebServerOptions): WebServer {
             return;
           }
 
-          if (error instanceof TurnOwnershipError || error instanceof RunOwnershipError) {
+          if (
+            error instanceof TurnOwnershipError ||
+            error instanceof RunOwnershipError ||
+            error instanceof IdentityOwnerError
+          ) {
             if (acceptsJson(req)) {
               sendJson(res, 403, { error: error.message });
               return;
@@ -1474,6 +1626,30 @@ export function createWebServer(options: WebServerOptions): WebServer {
               renderErrorPage({
                 status: 403,
                 title: "Forbidden",
+                message: error.message,
+                nonce,
+              }),
+              nonce,
+            );
+            return;
+          }
+
+          if (
+            error instanceof InvalidAdmissionCapError ||
+            error instanceof AdmissionLimitError
+          ) {
+            const status = error instanceof InvalidAdmissionCapError ? 400 : 409;
+            if (acceptsJson(req)) {
+              sendJson(res, status, { error: error.message });
+              return;
+            }
+            const nonce = createNonce();
+            sendHtml(
+              res,
+              status,
+              renderErrorPage({
+                status,
+                title: status === 400 ? "Bad Request" : "Conflict",
                 message: error.message,
                 nonce,
               }),
@@ -1565,7 +1741,11 @@ export function createWebServer(options: WebServerOptions): WebServer {
             return;
           }
 
-          if (error instanceof BadRequestError) {
+          if (
+            error instanceof BadRequestError ||
+            error instanceof InvalidSessionQueryError ||
+            error instanceof InvalidPromptError
+          ) {
             if (acceptsJson(req)) {
               sendJson(res, 400, { error: error.message });
               return;

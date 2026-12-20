@@ -2,6 +2,13 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import {
+  GitHubAuthError,
+  buildEphemeralGitEnv,
+  buildGitRemoteUrl,
+  runGitCommand,
+} from "../github/index.ts";
+import { defaultRedactor } from "../redaction/index.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -11,6 +18,10 @@ export interface ProvisionRunWorktreeOptions {
   readonly worktreesDir: string;
   readonly runId: string;
   readonly repoPath?: string;
+  readonly repository?: string | null;
+  readonly githubToken?: string;
+  readonly gitBaseUrl?: string;
+  readonly authorLogin?: string;
   readonly existingWorktreePath?: string;
 }
 
@@ -107,8 +118,58 @@ export async function provisionRunWorktree(
 
   const disabledHooks = "__archon_disabled_hooks__";
   try {
+    const repository = options.repository?.trim();
+    const githubToken = options.githubToken?.trim();
     const repoPath = options.repoPath?.trim();
-    if (repoPath !== undefined && repoPath.length > 0) {
+
+    if (
+      repository !== undefined &&
+      repository.length > 0 &&
+      githubToken !== undefined &&
+      githubToken.length > 0
+    ) {
+      const remoteUrl = buildGitRemoteUrl(repository, options.gitBaseUrl);
+      const remoteEnv = buildEphemeralGitEnv(remoteUrl, githubToken);
+      try {
+        await runGitCommand(
+          ["clone", "--no-hardlinks", "--", remoteUrl, targetPath],
+          { env: remoteEnv, timeoutMs: 60_000 },
+        );
+      } catch (error) {
+        const rawMsg =
+          (error instanceof Error ? error.message : String(error)) +
+          (typeof (error as { stderr?: unknown })?.stderr === "string"
+            ? ` ${(error as { stderr: string }).stderr}`
+            : "");
+        const safeMsg = defaultRedactor.redactForLog(rawMsg);
+        if (
+          /authentication failed|401|403|invalid username or token|could not read username|terminal prompts disabled|permission to .* denied|bad credentials/i.test(
+            safeMsg,
+          )
+        ) {
+          const who = options.authorLogin ? ` for "${options.authorLogin}"` : "";
+          throw new GitHubAuthError(
+            `GitHub clone authorization failed${who}. Please sign in with GitHub again.`,
+          );
+        }
+        throw new Error(`Failed to clone repository "${repository}": ${safeMsg}`);
+      }
+      await runGitCommand(["-C", targetPath, "config", "core.hooksPath", disabledHooks], {
+        env: remoteEnv,
+      });
+      await runGitCommand(["-C", targetPath, "config", "core.fsmonitor", "false"], {
+        env: remoteEnv,
+      });
+      await runGitCommand(["-C", targetPath, "config", "core.symlinks", "false"], {
+        env: remoteEnv,
+      });
+      await runGitCommand(["-C", targetPath, "config", "credential.helper", ""], {
+        env: remoteEnv,
+      });
+      await runGitCommand(["-C", targetPath, "config", "http.followRedirects", "false"], {
+        env: remoteEnv,
+      });
+    } else if (repoPath !== undefined && repoPath.length > 0) {
       const realRepoPath = await fs.promises.realpath(repoPath);
       await runGit([
         "-c",

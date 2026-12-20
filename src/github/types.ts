@@ -1,7 +1,7 @@
 import type { Redactor } from "../redaction/index.ts";
 
-export type GitHubMode = "standin";
-export type GitHubStorageMode = "memory" | "postgres";
+export type GitHubMode = "live" | "standin";
+export type GitHubStorageMode = "memory" | "postgres" | "live";
 
 export type PullRequestStatus =
   | "open"
@@ -10,6 +10,9 @@ export type PullRequestStatus =
   | "approved"
   | "merged"
   | "closed";
+
+export type PullRequestDisplayState = "draft" | "open" | "merged" | "closed";
+export type PullRequestCiStatus = "pending" | "passing" | "failing" | "none";
 
 export interface GitHubBranchRecord {
   readonly repo: string;
@@ -54,6 +57,9 @@ export interface PullRequestStatusObservation {
   readonly title: string;
   readonly headSha: string;
   readonly status: PullRequestStatus;
+  readonly prState?: PullRequestDisplayState;
+  readonly ciStatus?: PullRequestCiStatus;
+  readonly createdByLogin?: string;
   readonly checksPassed: boolean;
   readonly reviewsApproved: boolean;
   readonly unresolvedReviewThreads: number;
@@ -65,9 +71,12 @@ export interface PullRequestStatusObservation {
 export interface PushBranchInput {
   readonly repo: string;
   readonly branch: string;
-  readonly headSha: string;
+  readonly headSha?: string;
+  readonly worktreePath?: string;
+  readonly baseBranch?: string;
   readonly authorId: string;
   readonly authorLogin: string;
+  readonly authorEmail?: string;
   readonly githubToken: string;
   readonly commitMessage?: string;
 }
@@ -110,6 +119,19 @@ export interface MergePullRequestInput {
 export interface GetPullRequestStatusInput {
   readonly repo: string;
   readonly prNumber: number;
+  readonly githubToken?: string;
+  readonly intentId?: string;
+  readonly authorLogin?: string;
+}
+
+export interface FindPullRequestByIntentContext {
+  readonly repo: string;
+  readonly branch: string;
+  readonly githubToken?: string;
+  readonly sessionId?: string;
+  readonly runId?: string;
+  readonly authorId?: string;
+  readonly authorLogin?: string;
 }
 
 export interface SetStandinPullRequestStateInput {
@@ -131,8 +153,12 @@ export interface GitHubWriteClient {
 }
 
 export interface GitHubObservationClient {
+  readonly mode?: GitHubMode;
   getPullRequestStatus(input: GetPullRequestStatusInput): Promise<PullRequestStatusObservation>;
-  findPullRequestByIntent(intentId: string): Promise<GitHubPullRequest | null>;
+  findPullRequestByIntent(
+    intentId: string,
+    context?: FindPullRequestByIntentContext,
+  ): Promise<GitHubPullRequest | null>;
   listSessionPullRequests(sessionId: string): Promise<GitHubPullRequest[]>;
 }
 
@@ -202,6 +228,10 @@ export interface GitHubConfig {
   readonly databaseUrl?: string;
   readonly redactor?: Redactor;
   readonly backend?: GitHubStorageBackend;
+  readonly fetchImpl?: typeof fetch;
+  readonly apiBaseUrl?: string;
+  readonly gitBaseUrl?: string;
+  readonly defaultBaseBranch?: string;
 }
 
 export interface GitHubAdapter extends GitHubWriteClient, GitHubObservationClient {

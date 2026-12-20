@@ -7,6 +7,7 @@ import {
 } from "../copilot-adapter/index.ts";
 import {
   GitHubAuthError,
+  GitHubConflictError,
   type GitHubObservationClient,
   type PullRequestStatus,
 } from "../github/index.ts";
@@ -275,8 +276,53 @@ function clonePendingQuestion(question: PendingQuestion): PendingQuestion {
   return { ...question };
 }
 
+function derivePrState(
+  status: PullRequestRecord["status"],
+  explicit?: PullRequestRecord["prState"],
+): NonNullable<PullRequestRecord["prState"]> {
+  if (explicit === "draft" || explicit === "open" || explicit === "merged" || explicit === "closed") {
+    return explicit;
+  }
+  if (status === "merged") {
+    return "merged";
+  }
+  if (status === "closed") {
+    return "closed";
+  }
+  return "open";
+}
+
+function derivePrCiStatus(
+  status: PullRequestRecord["status"],
+  explicit?: PullRequestRecord["ciStatus"],
+): NonNullable<PullRequestRecord["ciStatus"]> {
+  if (
+    explicit === "pending" ||
+    explicit === "passing" ||
+    explicit === "failing" ||
+    explicit === "none"
+  ) {
+    return explicit;
+  }
+  if (status === "ci_failed") {
+    return "failing";
+  }
+  if (status === "approved" || status === "merged") {
+    return "passing";
+  }
+  if (status === "closed") {
+    return "none";
+  }
+  return "pending";
+}
+
 function clonePullRequest(pr: PullRequestRecord): PullRequestRecord {
-  return { ...pr };
+  return {
+    ...pr,
+    prState: derivePrState(pr.status, pr.prState),
+    ciStatus: derivePrCiStatus(pr.status, pr.ciStatus),
+    ...(pr.createdByLogin !== undefined ? { createdByLogin: pr.createdByLogin } : {}),
+  };
 }
 
 function cloneRun(run: InternalRun): RunSnapshot {
@@ -472,6 +518,10 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
   const repoPath =
     options.repoPath !== undefined && options.repoPath.trim().length > 0
       ? options.repoPath.trim()
+      : undefined;
+  const gitBaseUrl =
+    options.gitBaseUrl !== undefined && options.gitBaseUrl.trim().length > 0
+      ? options.gitBaseUrl.trim()
       : undefined;
   const databaseUrl = options.databaseUrl?.trim();
   const persistence: SessionPersistence | undefined =
@@ -684,10 +734,35 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         let provisionedWorktreePath = next.worktreePath;
         if (worktreesDir !== undefined) {
           try {
+            let remoteRepo: string | undefined;
+            let remoteToken: string | undefined;
+            if (
+              session.repository !== null &&
+              session.repository.trim().length > 0 &&
+              github?.mode === "live"
+            ) {
+              if (identity === undefined) {
+                throw new GitHubAuthError(
+                  "GitHub authorization failed: identity store unavailable.",
+                );
+              }
+              const token = await identity.getCredential(next.authorId, "githubToken");
+              if (token === null || token.trim().length === 0) {
+                throw new GitHubAuthError(
+                  `GitHub authorization failed: author "${next.authorLogin}" has no active GitHub token. Please sign in with GitHub again.`,
+                );
+              }
+              remoteRepo = session.repository.trim();
+              remoteToken = token.trim();
+            }
             provisionedWorktreePath = await provisionRunWorktree({
               worktreesDir,
               runId: next.id,
               ...(repoPath !== undefined ? { repoPath } : {}),
+              ...(remoteRepo !== undefined ? { repository: remoteRepo } : {}),
+              ...(remoteToken !== undefined ? { githubToken: remoteToken } : {}),
+              ...(gitBaseUrl !== undefined ? { gitBaseUrl } : {}),
+              authorLogin: next.authorLogin,
               ...(next.worktreePath !== undefined
                 ? { existingWorktreePath: next.worktreePath }
                 : {}),
@@ -1282,10 +1357,73 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     const expectedAttemptId = initialRun.attemptId;
     const repo = initialPr.repo;
     const prNumber = initialPr.prNumber;
+    const authorId = initialRun.authorId;
+    const authorLogin = initialRun.authorLogin;
     inFlightPrPolls.add(key);
 
     try {
-      const obs = await github.getPullRequestStatus({ repo, prNumber });
+      let pollGithubToken: string | undefined;
+      if (identity !== undefined) {
+        const token = await identity.getCredential(authorId, "githubToken");
+        if (token !== null && token.trim().length > 0) {
+          pollGithubToken = token.trim();
+        }
+      }
+
+      let obs;
+      try {
+        obs = await github.getPullRequestStatus({
+          repo,
+          prNumber,
+          intentId,
+          authorLogin,
+          ...(pollGithubToken !== undefined ? { githubToken: pollGithubToken } : {}),
+        });
+      } catch (error) {
+        if (error instanceof GitHubAuthError) {
+          stopPrPoller(sessionId, intentId);
+          const safeAuthMsg = toSafeErrorMessage(error, redactor);
+          await withSessionLock(session, async () => {
+            const pr = session.pullRequests.find((p) => p.intentId === intentId);
+            const run = pr !== undefined ? session.runs.find((r) => r.id === pr.runId) : undefined;
+            if (
+              disposed ||
+              run === undefined ||
+              run.status !== "waiting" ||
+              run.waitingReason !== "pr" ||
+              run.waitingPrIntentId !== intentId ||
+              run.attemptId !== expectedAttemptId
+            ) {
+              return;
+            }
+            const now = new Date().toISOString();
+            await commitMutation(session, () => {
+              run.status = "blocked";
+              delete run.waitingReason;
+              delete run.waitingPrIntentId;
+              run.errorMessage = safeAuthMsg;
+              session.updatedAt = now;
+              const seq = (session.lastEventSeq += 1);
+              return {
+                changedRuns: [run],
+                event: {
+                  seq,
+                  type: "run.status",
+                  sessionId: session.id,
+                  runId: run.id,
+                  status: "blocked",
+                  errorMessage: safeAuthMsg,
+                  run: cloneRun(run),
+                },
+                result: undefined,
+              };
+            });
+            scheduleDispatch(session);
+          });
+          return null;
+        }
+        throw error;
+      }
       if (disposed) {
         stopPrPoller(sessionId, intentId);
         return null;
@@ -1309,12 +1447,27 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         }
 
         const now = new Date().toISOString();
+        const applyObsDisplay = (): void => {
+          pr.prState = derivePrState(obs.status, obs.prState);
+          pr.ciStatus = derivePrCiStatus(obs.status, obs.ciStatus);
+          if (obs.createdByLogin && !pr.createdByLogin) {
+            pr.createdByLogin = obs.createdByLogin;
+          }
+        };
 
         if (obs.status === "open") {
-          if (pr.status !== obs.status || pr.headSha !== obs.headSha) {
+          const nextPrState = derivePrState(obs.status, obs.prState);
+          const nextCiStatus = derivePrCiStatus(obs.status, obs.ciStatus);
+          if (
+            pr.status !== obs.status ||
+            pr.headSha !== obs.headSha ||
+            pr.prState !== nextPrState ||
+            pr.ciStatus !== nextCiStatus
+          ) {
             await commitMutation(session, () => {
               pr.status = obs.status;
               pr.headSha = obs.headSha;
+              applyObsDisplay();
               pr.updatedAt = now;
               session.updatedAt = now;
               const seq = (session.lastEventSeq += 1);
@@ -1339,6 +1492,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           await commitMutation(session, () => {
             pr.status = "merged";
             pr.headSha = obs.headSha;
+            applyObsDisplay();
             pr.updatedAt = now;
             session.updatedAt = now;
             const seq = (session.lastEventSeq += 1);
@@ -1386,6 +1540,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           await commitMutation(session, () => {
             pr.status = "closed";
             pr.headSha = obs.headSha;
+            applyObsDisplay();
             pr.updatedAt = now;
             session.updatedAt = now;
             const seq = (session.lastEventSeq += 1);
@@ -1437,6 +1592,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
               await commitMutation(session, () => {
                 pr.status = obs.status;
                 pr.headSha = obs.headSha;
+                applyObsDisplay();
                 pr.updatedAt = now;
                 session.updatedAt = now;
                 const seq = (session.lastEventSeq += 1);
@@ -1464,6 +1620,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           await commitMutation(session, () => {
             pr.status = "approved";
             pr.headSha = obs.headSha;
+            applyObsDisplay();
             pr.lastFeedbackKey = approvedKey;
             pr.updatedAt = now;
             session.updatedAt = now;
@@ -1533,6 +1690,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           await commitMutation(session, () => {
             pr.status = obs.status;
             pr.headSha = obs.headSha;
+            applyObsDisplay();
             pr.repairAttempts += 1;
             pr.lastFeedbackKey = feedbackKey;
             pr.updatedAt = now;
@@ -1600,6 +1758,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         await commitMutation(session, () => {
           pr.status = obs.status;
           pr.headSha = obs.headSha;
+          applyObsDisplay();
           pr.lastFeedbackKey = feedbackKey;
           pr.updatedAt = now;
           session.updatedAt = now;
@@ -2179,8 +2338,11 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           title: safeTitle,
           headSha: input.headSha.trim().toLowerCase(),
           status: "open",
+          prState: "open",
+          ciStatus: "pending",
           repairAttempts: 0,
           createdByGithubId: run.authorId,
+          createdByLogin: run.authorLogin,
           createdAt: now,
           updatedAt: now,
         };
@@ -2234,6 +2396,8 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           if (input.status !== undefined) {
             pr.status = input.status;
           }
+          pr.prState = derivePrState(pr.status, input.prState ?? (input.status !== undefined ? undefined : pr.prState));
+          pr.ciStatus = derivePrCiStatus(pr.status, input.ciStatus ?? (input.status !== undefined ? undefined : pr.ciStatus));
           pr.updatedAt = now;
           session.updatedAt = now;
           const seq = (session.lastEventSeq += 1);
@@ -2311,6 +2475,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         authorLogin: run.authorLogin,
         githubToken: token,
         repository: session.repository,
+        ...(run.worktreePath !== undefined ? { worktreePath: run.worktreePath } : {}),
       };
     },
 
@@ -2714,7 +2879,56 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
               if (pr.prNumber !== null) {
                 continue;
               }
-              const found = await github.findPullRequestByIntent(pr.intentId);
+              const run = session.runs.find((r) => r.id === pr.runId);
+              let authorToken: string | undefined;
+              if (identity !== undefined && run !== undefined) {
+                const token = await identity.getCredential(run.authorId, "githubToken");
+                if (token !== null && token.trim().length > 0) {
+                  authorToken = token.trim();
+                }
+              }
+              let found;
+              try {
+                found = await github.findPullRequestByIntent(pr.intentId, {
+                  repo: pr.repo,
+                  branch: pr.branch,
+                  sessionId: session.id,
+                  runId: pr.runId,
+                  ...(run !== undefined ? { authorId: run.authorId, authorLogin: run.authorLogin } : {}),
+                  ...(authorToken !== undefined ? { githubToken: authorToken } : {}),
+                });
+              } catch (error) {
+                if (
+                  run !== undefined &&
+                  (error instanceof GitHubConflictError || error instanceof GitHubAuthError)
+                ) {
+                  const safeReason = toSafeErrorMessage(error, redactor);
+                  const now = new Date().toISOString();
+                  await commitMutation(session, () => {
+                    run.status = "blocked";
+                    delete run.waitingReason;
+                    delete run.waitingPrIntentId;
+                    run.errorMessage = safeReason;
+                    session.updatedAt = now;
+                    const seq = (session.lastEventSeq += 1);
+                    return {
+                      changedRuns: [run],
+                      event: {
+                        seq,
+                        type: "run.status",
+                        sessionId: session.id,
+                        runId: run.id,
+                        status: "blocked",
+                        errorMessage: safeReason,
+                        run: cloneRun(run),
+                      },
+                      result: undefined,
+                    };
+                  });
+                  continue;
+                }
+                throw error;
+              }
               if (found === null) {
                 continue;
               }
@@ -2779,7 +2993,40 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
             if (pr.prNumber !== null) {
               continue;
             }
-            const found = await github.findPullRequestByIntent(pr.intentId);
+            const run = runs.find((r) => r.id === pr.runId);
+            let authorToken: string | undefined;
+            if (identity !== undefined && run !== undefined) {
+              const token = await identity.getCredential(run.authorId, "githubToken");
+              if (token !== null && token.trim().length > 0) {
+                authorToken = token.trim();
+              }
+            }
+            let found;
+            try {
+              found = await github.findPullRequestByIntent(pr.intentId, {
+                repo: pr.repo,
+                branch: pr.branch,
+                sessionId: record.id,
+                runId: pr.runId,
+                ...(run !== undefined ? { authorId: run.authorId, authorLogin: run.authorLogin } : {}),
+                ...(authorToken !== undefined ? { githubToken: authorToken } : {}),
+              });
+            } catch (error) {
+              if (
+                run !== undefined &&
+                (error instanceof GitHubConflictError || error instanceof GitHubAuthError)
+              ) {
+                reconciledRunIds.add(run.id);
+                run.attemptId += 1;
+                run.status = "blocked";
+                run.errorMessage = toSafeErrorMessage(error, redactor);
+                delete run.waitingReason;
+                delete run.waitingPrIntentId;
+                modifiedRuns.push(run);
+                continue;
+              }
+              throw error;
+            }
             if (found === null) {
               continue;
             }
@@ -2791,7 +3038,6 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
             pr.updatedAt = now;
             modifiedPrs.push(pr);
 
-            const run = runs.find((r) => r.id === pr.runId);
             if (run !== undefined && run.status === "running") {
               reconciledRunIds.add(run.id);
               run.attemptId += 1;

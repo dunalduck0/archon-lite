@@ -274,6 +274,7 @@ test("TLS config: fail-fast on partial, unreadable, corrupt, or mismatched cert/
           env: {
             HOST: "127.0.0.1",
             PORT: "0",
+            ARCHON_AUTH_MODE: "standin",
             ARCHON_TLS_CERT: path.join(corruptDir, "does-not-exist.crt"),
             ARCHON_TLS_KEY: cert1.keyPath,
           },
@@ -287,6 +288,7 @@ test("TLS config: fail-fast on partial, unreadable, corrupt, or mismatched cert/
           env: {
             HOST: "127.0.0.1",
             PORT: "0",
+            ARCHON_AUTH_MODE: "standin",
             ARCHON_TLS_CERT: cert1.certPath,
             ARCHON_TLS_KEY: path.join(corruptDir, "does-not-exist.key"),
           },
@@ -301,6 +303,7 @@ test("TLS config: fail-fast on partial, unreadable, corrupt, or mismatched cert/
         env: {
           HOST: "127.0.0.1",
           PORT: "0",
+          ARCHON_AUTH_MODE: "standin",
           ARCHON_TLS_CERT: cert1.certPath,
           ARCHON_TLS_KEY: corruptKeyPath,
         },
@@ -327,6 +330,7 @@ test("TLS config: fail-fast on partial, unreadable, corrupt, or mismatched cert/
         env: {
           HOST: "127.0.0.1",
           PORT: "0",
+          ARCHON_AUTH_MODE: "standin",
           ARCHON_TLS_CERT: cert1.certPath,
           ARCHON_TLS_KEY: cert2.keyPath,
         },

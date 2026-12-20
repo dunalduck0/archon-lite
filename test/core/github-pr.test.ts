@@ -79,14 +79,15 @@ async function createTestIdentity() {
 }
 
 test("C-08 stand-in GitHub adapter: config, write/observation methods, 409 stale SHA, 401 auth, 404 not found, and C-07 redaction", async () => {
-  assert.equal(resolveGitHubConfigFromEnv({}).mode, "standin");
+  assert.equal(resolveGitHubConfigFromEnv({}).mode, "live");
+  assert.equal(resolveGitHubConfigFromEnv({ ARCHON_GITHUB_MODE: "live" }).mode, "live");
   assert.equal(resolveGitHubConfigFromEnv({ ARCHON_GITHUB_MODE: "standin" }).mode, "standin");
   assert.throws(
     () => resolveGitHubConfigFromEnv({ ARCHON_GITHUB_MODE: "invalid" }),
     /Unsupported ARCHON_GITHUB_MODE/,
   );
   assert.throws(
-    () => createGitHubAdapter({ mode: "live" as "standin" }),
+    () => createGitHubAdapter({ mode: "invalid" as "standin" }),
     GitHubAdapterError,
   );
 

@@ -461,6 +461,7 @@ test("Bob §6 offline workflow (Stop -> container disposal -> Resume without rew
       env: {
         HOST: "127.0.0.1",
         PORT: "0",
+        ARCHON_AUTH_MODE: "standin",
         ARCHON_ADMITTED_GITHUB_IDS: "1001,1002",
         ARCHON_OWNER_GITHUB_ID: "1001",
         ARCHON_WORKTREES_DIR: worktreesDir,
@@ -518,6 +519,7 @@ test("Bob §6 offline workflow (Stop -> container disposal -> Resume without rew
       env: {
         HOST: "127.0.0.1",
         PORT: "0",
+        ARCHON_AUTH_MODE: "standin",
         ARCHON_ADMITTED_GITHUB_IDS: "1001,1002",
         ARCHON_OWNER_GITHUB_ID: "1001",
         ARCHON_WORKTREES_DIR: worktreesDir,

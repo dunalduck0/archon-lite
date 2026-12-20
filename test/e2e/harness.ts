@@ -180,6 +180,7 @@ export async function runWithE2eHarness<T>(
     HOST: E2E_HOST,
     PORT: String(port),
     ARCHON_AUTH_MODE: "standin",
+    ARCHON_GITHUB_MODE: "standin",
     ARCHON_ADMITTED_GITHUB_IDS: options.admittedGithubIds ?? "1001",
     ARCHON_OWNER_GITHUB_ID: "1001",
     ARCHON_COPILOT_MODE: "offline",

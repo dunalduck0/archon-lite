@@ -1,0 +1,370 @@
+# Archon-Lite v1.1 implementation plan
+
+Status: completed
+
+**Goal:** Deliver the [v1.1 design](../../design-docs/design.md): admit verified GitHub users, finish the shared Edge UI and carry each author's credentials through remote Git and recoverable PR delivery. Flow numbers refer to [v1.1](../../design-docs/design.md#end-to-end-flows); scenarios to [§6](../../target/design-v1.0.md#6-user-scenarios) and [UI §9](../../target/ui-v1.0.md#9-user-scenarios). Live Copilot SDK verification remains v1.2.
+
+## Execution policy
+
+- After explicit approval, deliver one independently verifiable change per milestone in an isolated Windows worktree. Local delivery here: no PRs, optional local review. Each milestone owns this log and `AGENTS.md` Layout in sequence. Record results separately from planned checks.
+- **Verified baseline:** M-05–M-14 results and current stores, handlers and journeys show C-04 roster, cookies and independent grants but callback OAuth; C-02 nullable repository, local worktrees, SDK binding, fenced PR recovery and SSE; C-06 registered writes but C-08 stand-in only. Retain A-01–A-04 graph/driver negatives, dependency, Markdown and SDK checks and §6 waiting Stop, lost Copilot access and Alice's decision regressions (C-03/C-05/C-07). M-14 proved the LAN harness, not live GitHub.
+- **Unverified:** Device grant persistence (M-15), authenticated remote Git and current-head REST decisions (M-16). Prove the local boundaries first. When live credentials are supplied, the workspace owner authorizes Device Flow and disposable arena writes/reviews; run the planned opt-in journeys below. No live writes to the project. Record unavailable live evidence as unverified, never as a stand-in pass.
+- **Every milestone:** Windows worktree root `npm ci`, `git diff --check`, `npm run typecheck`, `npm test`, `npm run test:e2e`; Ubuntu Node 24 [CI](../../../.github/workflows/ci.yml) checkout root after cache warm-up with `npm_config_offline=true`: `npm ci --offline --no-audit --no-fund`, `npm run typecheck`, `npm test`. Require zero exits; no external network, browser, SSH, LAN, Docker or database service in `npm test`.
+- **Harness policy:** from the Windows root reuse `node src/index.ts`, bounded `/login` readiness and fresh disposable headless Edge profiles. Windows `127.0.0.1:4301` omits `DATABASE_URL`; Ubuntu via `copilot-dev@homeserver-dev` uses private rootless `c3-postgres` (`--memory=1g`, `127.0.0.1:4332`). Serialize shared staging, ports and Docker namespace before deployment; refuse conflicts, isolate databases, worktrees and artifacts per run under temporary roots (`~/arena/c3/runs/` remotely). Even on forced failure close streams, processes and profiles, release ports, remove only owned resources and require a clean rerun. Retain only sanitized failure evidence.
+
+## Test approach
+
+Reuse structural fixtures. Unit-check OAuth timing and PR decisions with injected GitHub `fetch` responses and clock. Integrate real identity, sessions, registered tools, HTTP/SSE, TLS and Git against temporary bare remotes. Use synthetic secrets and reject unexpected requests. Explicitly select test-only auth/GitHub stand-ins for existing offline journeys, offline Copilot or injected SDK client, and offline Docker CLI/runner substitutes. Share Edge journeys; use Ubuntu for real PostgreSQL reopen, Docker and HTTPS restart. Opt-in live runs replace only the relevant GitHub substitutes.
+
+## Roadmap
+
+```mermaid
+flowchart LR
+  subgraph Core["v0.1 Core · complete"]
+    M01["M-01 Offline session runs"]
+  end
+  subgraph Browser["v0.1 Browser · complete"]
+    M02["M-02 Local Sessions in Edge"]
+  end
+  subgraph Durability["v0.2 Durable execution · complete"]
+    M03["M-03 Recoverable session runs"]
+  end
+  subgraph Delivery["v0.2 Browser and deployment · complete"]
+    M04["M-04 Edge controls and LAN recovery"]
+  end
+  subgraph Access["v0.3 Workspace access · complete"]
+    M05["M-05 Admitted browsers"]
+  end
+  subgraph Sharing["v0.3 Shared execution · complete"]
+    M06["M-06 Authored Sessions"]
+  end
+  subgraph Recovery["v0.3 Durable workspace · complete"]
+    M07["M-07 PostgreSQL recovery"]
+  end
+  subgraph Storage["v0.4 Safe shared history · complete"]
+    M08["M-08 Redacted Sessions and Memory"]
+  end
+  subgraph Tools["v0.4 Agent workflow · complete"]
+    M09["M-09 Bounded tools and live notes"]
+  end
+  subgraph Workspace["v0.5 Offline workspace · complete"]
+    M10["M-10 Durable edits and isolated commands"]
+  end
+  subgraph Evidence["v0.5 Edge and deployment · complete"]
+    M11["M-11 Bob on Windows and Ubuntu"]
+  end
+  subgraph DeliveryPR["v1.0 Recoverable delivery · complete"]
+    M12["M-12 Author-bound PR lifecycle"]
+  end
+  subgraph SharingUI["v1.0 Shared results · complete"]
+    M13["M-13 Live PRs and safe Files"]
+  end
+  subgraph LAN["v1.0 Private deployment · complete"]
+    M14["M-14 HTTPS and recovery in Edge"]
+  end
+  subgraph SignIn["v1.1 Admitted workspace"]
+    M15["M-15 Device Flow and shared UI"]
+  end
+  subgraph Remote["v1.1 Author-bound delivery"]
+    M16["M-16 Live GitHub and Edge"]
+  end
+  M01 --> M02
+  M01 --> M03
+  M02 --> M04
+  M03 --> M04
+  M04 --> M05
+  M05 --> M06
+  M06 --> M07
+  M07 --> M08
+  M08 --> M09
+  M09 --> M10
+  M10 --> M11
+  M11 --> M12
+  M12 --> M13
+  M13 --> M14
+  M14 --> M15
+  M15 --> M16
+```
+
+## Milestones
+
+Completed M-01 (offline session runs) and M-02 (local Sessions in Edge, depends on M-01) retain their original scope and gates in the [v0.1 plan](../../versions/plan-v0.1.md). The log below records delivery.
+
+Completed M-03 (recoverable session runs, depends on M-01) and M-04 (Edge controls and LAN recovery, depends on M-02 and M-03) retain their original scope in the [v0.2 plan](../../versions/plan-v0.2.md). The log records the actual Ubuntu command.
+
+<details>
+<summary>Completed v0.3 milestones M-05–M-07 (historical scope and flow numbers only)</summary>
+
+### M-05 — Admitted browsers
+
+**Depends on:** M-04.
+
+**Owns:** planned `src/identity/`, `src/index.ts`, `src/web/`, `package.json`, `package-lock.json`, `test/architecture/` and fixtures, `test/core/` identity checks, `test/web/`, `test/e2e/` including planned remote database fixtures, `README.md`.
+
+**Work:**
+
+- First extend the Ubuntu harness: via noninteractive SSH as `copilot-dev` on `homeserver-dev`, verify Node 24+, exclusive app port and rootless Docker. Automate provisioning/validation of open-source PostgreSQL `c3-postgres` (`--memory=1g`, only `127.0.0.1:4332`, no LAN listener). Require bounded readiness and a successful connection to a fresh run database before migrations; refuse conflicts or unsafe existing containers. Stage source, manifests and remote checks under unique `~/arena/c3/` paths instead of shared PID/data files. Provision image and Linux cache before offline testing; verify `npm ci --offline --omit=dev --no-audit --no-fund` there.
+- Deliver C-04 with `DATABASE_URL` startup migrations for `identity_*` or atomic memory mode when omitted. Verify GitHub OAuth and stand-in identities by `githubId`, never admitting on login. Exercise `ARCHON_ADMITTED_GITHUB_IDS` with explicit `ARCHON_OWNER_GITHUB_ID` and first-seed fallback. Implement `isAdmitted`, `listMembers`, owner-only `admitMember`, `setAdmissionCap`, `revokeAdmission` and typed errors. Serialize cap and roster changes; preserve revocations on restart. Separate browser sessions, admission and independently revocable `copilotToken`/`githubToken` grants with change notifications for M-06. Keep multi-user execution offline until M-06; never share the legacy process token.
+- Wire `createWebServer({ identity, sessions, host, port })` after migrations. Deliver Flow 1 login/callback, signed HTTP-only `SameSite=Lax` cookie, footer avatar menu and CSRF logout. Check access before protected reads/writes, replay and every emission, plus periodic checks for idle SSE; close invalid streams without affecting accepted runs. Extend A-01 fixtures for `web` → `identity`, `sessions` → `identity`, entrypoint wiring, forbidden reverse edges and PostgreSQL driver imports outside C-02/C-04.
+- Adapt both harnesses and existing journeys to sign in. Start with `npm start` locally at `127.0.0.1:4301` without `DATABASE_URL`, `node src/index.ts` remotely with `HOST=192.168.1.55`, `PORT=4302` and private `DATABASE_URL`; check exact listeners and bounded `/login` readiness directly from Windows, no forwarding. Keep existing isolated C-02 JSON restart proof until M-07. Document configuration, stand-in isolation, startup and cleanup. Use real C-04 owner operations in fixtures, not a test-only HTTP privilege bypass.
+
+**Done when:** Every-PR gates (`npm run typecheck`, `npm test` on Windows and CI) and Windows root `npm run test:e2e`, `npm run test:e2e:ubuntu` pass for Flows 1, 4 and continued work in Flow 3; A-01–A-04, A-06 access:
+
+- In memory and on Ubuntu (remote integration included in Ubuntu script), competing admissions for the last slot admit one at initial 2 and after expansion to 10. Reject over-limit, non-owner changes and self-revocation. Reopen PostgreSQL with owner, cap, roster and independent grants intact. Unready DB or failed migration prevents startup, never falls back to memory.
+- Edge shows login/theme before paint, cross-tab sync, admitted Home and only `not admitted` for outsiders even with spare capacity. Loopback covers tampered cookies, page redirect vs API/SSE `401`, revoked `401`/`403` across protected routes, no post-revocation bytes on busy or idle streams and denied reconnect. Invalid CSRF leaves access unchanged; valid logout ends only one browser. Logout and revocation leave queued/running work progressing for another admitted viewer. Forced failure satisfies browser cleanup policy.
+
+### M-06 — Authored Sessions
+
+**Depends on:** M-05.
+
+**Owns:** `src/copilot-adapter/`, `src/sessions/` including snapshot formats, `src/index.ts`, `src/web/` including assets, `test/core/`, `test/web/`, `test/e2e/` shared journeys and fixtures, `README.md`.
+
+**Work:**
+
+- First exercise concurrent client creation and rotation through the existing SDK factory with locked SDK types. Replace process-token selection and singleton with C-03 `runPrompt(input, callbacks)` scoped by `userId` and explicit credential, `useLoggedInUser: false`, `retireUserClient(userId)` and `dispose`. Preserve cancellation, fixture triggers and typed redaction including `CopilotAuthError`. Connect C-04 notifications through allowed wiring so a stale client cannot serve new work.
+- C-02 consumes authenticated actors from C-01, never form-supplied authors. Persist creator as initial holder, serialize `claimTurn` against `submitPrompt`, bind `authorId` at acceptance and check submitter on controls independent of holder. Resolve original credentials through C-04 at dispatch including Answer, Resume and recovery. Keep admission revocation distinct from grant loss. Carry metadata through summaries, snapshots and replay; retain FIFO, request deduplication and generation fencing.
+- Deliver `POST /sessions/:id/turn/claim`, Claim turn and actor-correct live controls. Render Flow 2 Home rows and New session, combined single-member `creator`/`participant` with Me, `sort=updated` default plus `created`/`title`, `dir=asc`/`desc`. Count creator and submitters, not viewers or claim alone. Document grants, control boundaries and bookmarkable views.
+
+**Done when:** Every-PR gates (`npm run typecheck`, `npm test` on Windows and CI) and Windows root `npm run test:e2e`, `npm run test:e2e:ubuntu` pass for Flows 2, 3 controls and 4; A-01–A-04, A-05 fencing, A-06:
+
+- Both Edge targets show shared history and SSE across Alice/Bob profiles, `303` creation, bookmarked combined filters and correct sort order. Before claim Bob cannot submit; after claim he queues behind Alice but cannot control her runs. Alice can still Answer, Stop and Resume hers. Direct requests confirm `TurnOwnershipError`/`RunOwnershipError` → `403` without mutation, including forged authors; racing claims leave one holder. Retain `200`/`201` retries, `409` conflicts, `400`/`404`, safe `500` and hostile Markdown regressions.
+- SDK observations distinguish original authors even after handoff. Rotation retires only the affected client before reuse; missing/revoked Copilot grant fails only its author's run with `Copilot authorization failed`, no token leak or fallback. GitHub grant loss alone does not substitute or remove Copilot credentials. Stale callbacks cannot publish or dispatch.
+
+### M-07 — PostgreSQL recovery
+
+**Depends on:** M-06.
+
+**Owns:** `src/sessions/` including migrations and persistence, `src/index.ts`, `src/web/index.ts` async callers, `test/core/`, `test/web/`, `test/e2e/` including remote integration and cleanup probes, `README.md`.
+
+**Work:**
+
+- First use M-05's isolated Ubuntu database to prove migration, rollback and reopen of an authored C-02 session beside `identity_*`. Replace JSON with C-02-owned `sessions_*` via `DATABASE_URL`; retire `ARCHON_DATA_DIR` from runtime, harnesses and instructions. Keep memory when omitted. Move disk-only recovery checks to real PostgreSQL, retaining offline lifecycle and replay checks.
+- Await both migrations and `recover` before listening; drain/dispose stores and clients on shutdown. Adapt synchronous callers so committed ownership, turns, request lookup, queue, questions, runs and 500-event log agree before acknowledgment, publication or dispatch. Preserve A-05 across asynchronous writes, cancellation and restart. Document deployment, readiness, restart and non-durable local mode.
+- Extend the LAN journey to restart the actual Node process on the same database with distinct holder and authors. Correlate Edge session IDs with durable state via real component reads. Reuse the admission, ownership and cleanup journeys against the complete PostgreSQL app.
+
+**Done when:** Every-PR gates (`npm run typecheck`, `npm test` on Windows and CI), Windows root `npm run test:e2e` (memory) and `npm run test:e2e:ubuntu` (direct `http://192.168.1.55:4302`) pass for Flows 1–4, A-01–A-06:
+
+- Ubuntu restart preserves roster, revocation, holder, participants and authors. Interrupted `running` requeues with fresh `attemptId` under its author; queued work finishes once in order, waiting remains answerable only by its author, stopped/blocked/finished/failed stay put. Use distinguishable author grants to expose wrong-client recovery.
+- Real failed writes expose no uncommitted state or events. After reopen identical retries return the original run, changed content conflicts; `Last-Event-ID` replays strictly later `id: <seq>` then live, missing/malformed/evicted cursors get `session.snapshot` then live. Failure during restart leaves no owned listener, profile or database after cleanup and permits immediate rerun.
+
+</details>
+
+<details>
+<summary>Completed v0.4 milestones M-08–M-09 (historical scope and flow numbers only)</summary>
+
+### M-08 — Redacted Sessions and Memory
+
+**Depends on:** M-07.
+
+**Owns:** planned `src/redaction/`, `src/memory/`; `src/sessions/`, `src/copilot-adapter/errors.ts`, `src/index.ts`, `test/architecture/` including fixtures, `test/core/`, `test/web/entrypoint.test.ts`, `test/e2e/ubuntu-pg-check.ts`, `test/e2e/ubuntu-harness.ts`.
+
+**Work:**
+
+- First reproduce leakage with synthetic split deltas and exercise a redaction failure through real sinks. In the isolated Ubuntu check prove migration alongside v0.3 data, PostgreSQL full-text and substring-only matches, rollback and reopen before relying on C-05.
+- Deliver zero-dependency C-07 for every family in the design’s Fail-closed secret redaction decision. Replace adapter-only masking and guard startup/shutdown diagnostics. Apply `redactText`, `redactForStorage` and `redactForLog` before mutations or emission; provide `redactForDisplay` for M-09. Evaluate accumulated assistant content before releasing safe deltas, including interrupted streams. Cover prompts, answers, questions, run copies, turns, events and errors, not just final text.
+- Implement C-05 `migrate`/`dispose`, `search`, `query`, `read`, `write` in memory and on `memory_entries`; wire `DATABASE_URL` migration before recovery and disposal on exit. Preserve source, author and timestamps. Apply `authorId`, `createdAfter`/`createdBefore`, `sourceSessionId` before `limit` without requiring text. Deduplicate `(sourceRunId, requestId)` atomically without retaining raw secrets.
+- Extend C-02 with `searchSessions` passages, `querySessions` (`status`, `creatorId`, `participantId`, `createdAfter`/`createdBefore` and nullable `repository` before limit), `readSessionSlice` and `appendAgentNote`. Reuse serialized commit, rollback and replay for current-session `kind: 'agent_note'` attributed to the active run and author, fenced by `attemptId` and unique by `(runId, requestId)`. Provide the active-attempt guard M-09 needs through **both** write commits without importing memory into sessions.
+- Extend the checker and positive/negative fixtures for exactly the A-01 diagram and entrypoint wiring, including planned `agent-tools`, leaf isolation, forbidden reverse edges and cycles. A-01-DB-BOUNDARY allows `pg` only in `identity`, `sessions`, `memory`.
+
+**Done when:** Windows root and Linux CI `npm run typecheck`, `npm test` plus Windows root `npm run test:e2e:ubuntu` pass for Alice’s §6 decision and restart scenarios at the store boundary (Flows 2–5; A-01, A-02, A-04–A-07):
+
+- Invalid graphs fail the intended rule. Synthetic secrets become `[REDACTED]` without leaking fragments in rows, replay or logs. `RedactionError` leaves no failed write, publication or raw diagnostic; display failure yields `[CONTENT WITHHELD: REDACTION FAILED]`. Migration failure prevents listening.
+- Matching entries beyond nonmatching rows survive small limits. Invalid/missing inputs yield C-02/C-05 typed errors. Concurrent retries and reopen preserve one attributed entry per key; changed input conflicts even when masking would look identical. `StaleAttemptError` or failed commit leaves no note, extra event or run. Verify directly through stores, without registered tools.
+
+### M-09 — Bounded tools and live notes
+
+**Depends on:** M-08.
+
+**Owns:** planned `src/agent-tools/`; `src/index.ts`, `src/sessions/`, `src/copilot-adapter/`, `src/web/` including assets, `test/core/`, `test/web/`, `test/e2e/`, `README.md`.
+
+**Work:**
+
+- First capture creation and resumed registrations through the existing SDK client factory against locked types. Drive a display failure through real HTML/SSE and run the shared journey against the staged Ubuntu app to expose missing bindings, unsafe rendering or lost writes.
+- Wire C-06 at the entrypoint, not by reverse imports. C-02 supplies immutable `sessionId`, `runId`, `attemptId`, `authorId`, `authorLogin` to C-03 for each start, resume and recovery. Register `sessions.search`, `sessions.query`, `sessions.read`, `sessions.write`, `memory.search`, `memory.query`, `memory.read`, `memory.write` on the original author’s isolated client. Use M-08’s bounded reads, filters, retry keys and commit fence; return only redacted shared content, including safe errors.
+- Make `[fixture:tool-workflow]` invoke those same handlers and use actual results in Alice’s §6 journey. C-01 renders distinct agent notes on behalf of `@authorLogin`, never human turns. Apply C-07 before safe Markdown and SSE serialization, including legacy content, replay and snapshots. Keep C-04 admission checks on live delivery. Document offline launch, tool scope and failure markers.
+- Share the journey across Edge runners. Target Windows `127.0.0.1:4301` without inheriting `DATABASE_URL` (current harness selects 4310–4329; support the design endpoint and refuse collisions). Correlate Ubuntu browser IDs with real persisted entries and notes across process restart. Exercise withholding with controlled test inputs, never a production bypass.
+
+**Done when:** Windows root and Linux CI `npm run typecheck`, `npm test` and Windows root `npm run test:e2e`, `npm run test:e2e:ubuntu` pass for Flows 1–5, A-01–A-07, including §6 shared history, turn handoff, Stop, lost access, Alice’s decision and restart within v0.4:
+
+- Both Edge targets find and read an earlier decision, record and read it in Memory, list Alice’s entries without text despite competing rows, and retry a note with exactly one attributed live and reloaded note and no new run. Ubuntu retains one corresponding `memory_entries` row and note after restart. Streaming, reconnect and reload show the redaction or withholding marker, never a split secret or executable markup.
+- Offline SDK and HTTP/SSE checks reject malformed or forged scope (`AgentToolInputError`, `AgentToolScopeError`), cross-session writes and attempted control changes. Race Stop against both writes: stale handlers cannot commit or trigger actions, fresh bindings retain the author after handoff. No SQL, credentials or private records escape even on failure; revoked viewers receive no further events.
+
+</details>
+
+<details>
+<summary>Completed v0.5 milestones M-10–M-11 (historical scope and flow numbers only)</summary>
+
+### M-10 — Per-run Git worktrees, workspace tools and DevContainerRunner (offline)
+
+**Depends on:** M-09.
+
+**Owns:** `src/sessions/` including PostgreSQL migration, `src/agent-tools/` including both runners, `src/copilot-adapter/` including offline fixtures, `src/index.ts`, `test/core/`, `test/web/` including entrypoint checks, `README.md` (configuration and local launch).
+
+**Work:**
+
+- First exercise a temporary local Git source and independent run repos on Windows and Linux, including an escaping directory link (Windows junction). Extend the SDK registration fixture to invoke workspace handlers on create/resume, including a startup rejection consumed by the SDK. Establish failing cases for lost edits, missing bindings and completion instead of blocking. Isolate roots per test and remove them even on failure.
+- C-02 provisions `<ARCHON_WORKTREES_DIR>/<runId>/` at run start from operator `ARCHON_REPO_PATH` (local bare/source) or an isolated Git repo. Keep untrusted repo configuration, hooks and shared Git metadata from granting host access. Add nullable `worktree_path TEXT` to new and existing `sessions_runs`; round-trip optional `worktreePath` through capture, save, load and recovery. Commit the binding before tool dispatch, support old null rows on first use, validate containment on reuse and never reset existing edits on retries, Resume or recovery. Keep host paths out of shared tool results.
+- Extend the frozen C-02 context in Flow 3 with `worktreePath`; forward the attempt's `AbortSignal` through C-03. Wire all 11 C-06 tools via `src/index.ts` on create and resume. Reject forged scope, missing roots, absolute/traversal paths and escaping links including parent replacement on write. Fence `workspace.writeFile` through commit and check authority before `workspace.readFile` and command dispatch. Prevent concurrent container changes bypassing containment; keep Stop responsive.
+- Implement `workspace.runCommand(command, args)` only through injectable `DevContainerRunner`. Select real `DockerDevContainerRunner` independently of Copilot mode; provide explicit offline test injection for the stand-in, never a fallback. Enforce the [C-06 profile](../../design-docs/design.md#components-and-contracts) and A-08: `c3-dev-<runId>-<seq>`, fixed operator `ARCHON_DEVCONTAINER_IMAGE` (default `node:24-alpine`), non-root `--user`, `--network=none`, `--memory=512m`, `--cpus=1`, `--pids-limit=128`, bounded timeout, only `<worktreePath>:/workspace` rw. Treat command and args as container input, not host shell or Docker options. Reject model image overrides and never honor `.devcontainer/devcontainer.json`. No host secrets, server environment, control sockets or sibling mounts. Run `docker rm -f` on exit, partial startup, timeout and abort; prevent stale containers writing into a resumed attempt.
+- Address the design's abrupt-crash risk before recovery: identify and clean up only owned orphan containers before reusing a workspace. Exercise this with the recording CLI, including an unrelated container that must remain untouched.
+- Route `DevContainerStartupError` to C-02's fenced blocked callback independently of SDK error handling, without reverse imports. Preserve a redacted explanation and next action through existing `errorMessage`; never execute on host. Apply C-07 to file results, stdout/stderr across chunks, errors and diagnostics. Provide deterministic offline Copilot steps using actual tool results for edit, interruptible command, resumed test **without rewriting**, and startup failure. Document runner choice, Git and storage prerequisites, `npm start` and shutdown using the Edge gate endpoints.
+
+**Done when:** Windows root and Node 24 CI checkout `npm run typecheck` and `npm test` pass the §6 Bob removal/startup and Alice recovery scenarios at the offline boundary (Flows 3–6; A-01 including A-01-DB-BOUNDARY, A-04–A-08; INV-3/4/6/8). Existing graph, cycle and driver negatives still fail their intended rules.
+
+- Two runs cannot read or change one another or the source. Invalid paths and stale handlers neither alter files nor launch commands. Stop invalidates the old attempt; a fresh original-author binding reads the same edit after simulated removal. Existing Sessions and Memory handlers remain available.
+- Recorded Docker calls match the profile and remove on success, command failure, timeout and Stop. Startup rejection leaves only `blocked` with safe guidance, no later completion or host command. Split synthetic secrets on both streams yield `[REDACTED]` without fragments; redaction failure withholds output and raw diagnostics. No claim of real Docker or database durability yet.
+
+### M-11 — Windows Edge and real Ubuntu rootless Docker E2E
+
+**Depends on:** M-10.
+
+**Owns:** `test/e2e/` including `e2e.test.ts` (Windows entrypoint), `harness.ts`, `journeys.ts`, `ubuntu.e2e.ts`, `ubuntu-harness.ts`, `ubuntu-pg-check.ts` and cleanup probes; `README.md` (two-host verification).
+
+**Work:**
+
+- First run Bob's failing Windows journey through the M-10 injection. Before relying on Ubuntu, serialize shared staging, ports and Docker namespace; refuse pre-existing `c3-dev-*` conflicts. Automate Git, rootless Docker 29, `node:24-alpine` availability, enforced resource limits and non-root read/write access to a disposable bind under the actual user mapping. Resolve permissions within owned worktrees without root or broader mounts. Exercise migration from pre-column data and reopen on private PostgreSQL. Fail clearly on unmet prerequisites, never skip or substitute Docker.
+- Extend the Edge gates above with unique `ARCHON_WORKTREES_DIR` and local repo fixtures. On Windows simulate container disposal; on Ubuntu select real Docker despite offline Copilot. Drive Bob's actual handlers via the shared journey. Observe the edit and running command before Stop, verify removal before Resume, then run a fresh test dependent on the edited bytes. Correlate browser run ID, `sessions_runs.worktree_path`, disk and container identity. Restart Node against the same database and root with stopped and interrupted work; check preserved edits before any new write, original author and fresh attempt for recovered work.
+- Inspect actual containers while running and exercise isolation inside them. Verify the complete M-10 profile, distinct container IDs, denied PostgreSQL loopback and LAN access, and absence of socket, synthetic host credential/environment markers and a sibling run's sentinel. Exercise normal exit, timeout and Stop. In a separate launch use a failing fixed image on Ubuntu and startup rejection on Windows; use a harmless execution marker to detect host fallback. Record only sanitized observations.
+- Check disposal before harness cleanup so leaks fail even if subsequently removed. Include forced failure during a running command; finally stop the server, remove only owned containers and test resources, and enumerate all running and stopped `c3-dev-*` on `homeserver-dev`. Document prerequisites and rerun procedure.
+
+**Done when:** Windows worktree root `npm run test:e2e` and `npm run test:e2e:ubuntu` pass at the Edge gate addresses, alongside both offline gates, for §6 Bob after removal and Alice after restart (Flows 3–6, A-03–A-08; INV-1/3/4/6/8). Both browsers show the surviving edit and passing resumed test, masked output and live/reloaded `blocked` guidance on startup failure with no host marker. Ubuntu additionally proves real isolation, restart without waking stopped work, no secret fragments in stored events, turns or logs, and zero `c3-dev-*` after teardown including forced failure. A missing limit, unexpected access, reused container, lost edit or leak fails the suite; immediate clean rerun succeeds.
+
+</details>
+
+<details>
+<summary>Completed v1.0 milestones M-12–M-14 (historical scope and flow numbers only)</summary>
+
+### M-12 — Author-bound PR lifecycle through recovery
+
+**Depends on:** M-11 (isolated workspaces and remote PostgreSQL harness).
+
+**Owns:** planned `src/github/`; `src/index.ts`, `src/sessions/`, `src/agent-tools/`, `src/copilot-adapter/`, `src/web/index.ts` (event serialization), `test/architecture/` including fixtures, `test/core/`, `test/web/`, `test/e2e/ubuntu-{harness,pg-check}.ts`, `test/e2e/ubuntu.e2e.ts` (suite cleanup), `README.md`.
+
+**Work:**
+
+- First expose the missing SDK ID on create/resume through the injected SDK client and reproduce a lost create response across two real PostgreSQL store opens using the existing remote integration entrypoint. Automate exclusive staging and failure cleanup before relying on it. Give the GitHub stand-in a repeatable fixture that holds the response after its own commit, observable from the remote harness for M-14 without timing guesses. Persist the trusted C-03 SDK session binding per C-02 run for repair, restart and M-13; legacy runs without a binding must not borrow one.
+- Wire C-08 per [contracts](../../design-docs/design.md#components-and-contracts) in memory or `github_*`, migrate before recovery and dispose on exit. Extend graph, cycle and `pg` fixtures for exactly `sessions` → `github`, `agent-tools` → `github`, `github` → `redaction` plus entrypoint wiring. Separate C-02 observation access from C-06 write access. Exercise all four C-08 typed errors and C-07 storage/log withholding.
+- Register `github.{pushBranch,openPullRequest,mergePullRequest}` on create/resume. Use original repository, tested worktree commit and current author `githubToken` via C-02/C-04, never tool-supplied authority. Supply distinct synthetic grants and repository bindings in offline fixtures without restoring revoked grants on restart. Reuse attempt guards, C-07 and C-06 container tests. Record intended writes before dispatch and outcomes via `recordPrIntent`/`updatePrIntent` in `sessions_pull_requests` per the PR lifecycle decision; reconcile uncertain writes before retry, including `findPullRequestByIntent` on startup. Preserve already-sent outcomes without allowing stale attempts to act.
+- Implement Flow 4 using `getPullRequestStatus`, `listSessionPullRequests`, committed `pr.updated`, replay and snapshots. Distinguish PR `waiting` from questions, release capacity and resume the author with findings. Exercise fixes, retest and push to the same branch via real handlers in C-03 offline fixtures. Deduplicate repeated observations; preserve shared `repair_attempts` across heads, Stop/Resume and restart. Recheck required reviews, checks, threads and branch rules against tested `headSha`; confirm merge before success. Document stand-in scope and restart behavior.
+
+**Done when:** Every-milestone commands plus Windows root `node --test --test-name-pattern="Ubuntu PostgreSQL integration" test/e2e/ubuntu.e2e.ts` pass (real remote PostgreSQL, no LAN listener). §6 handoff, disconnect/restart, Alice's CI/review and changed-head/lost-response scenarios at the tool/store boundary; Flows 2–4, 6; A-01 including A-01-DB-BOUNDARY, A-02, A-04–A-09.
+
+- Invalid graph/driver fixtures fail their intended rule. Forged scope, revoked GitHub grant, stale attempt or failed intent commit produces no write; safe service errors leave Bob unaffected. Stop cancels polling; late results cannot revive work. Reopen recovers one PR or blocks on ambiguity, never retries a confirmed merge or reveals raw findings/secrets.
+- Mixed CI/review failures consume three persisted repairs total; approval after three can merge, a fourth required fix blocks with reason and next action. Duplicate polls cost nothing. A changed head rejects stale merge with `GitHubConflictError` (`409` conflict), requiring fresh validation. Pending review allows other work.
+
+### M-13 — Live shared PR status and safe Files in Edge
+
+**Depends on:** M-12 (committed PR observations, SDK bindings and reusable repair fixtures).
+
+**Owns:** `src/index.ts`, `src/sessions/`, `src/copilot-adapter/` artifact fixtures, `src/web/` including assets, `test/core/`, `test/web/`, `test/e2e/{harness,journeys,e2e.test}.ts`, `README.md`.
+
+**Work:**
+
+- First reproduce missing viewer isolation with a disposable Edge profile and local request observer; exercise real temporary SDK folders, duplicate paths and escaping links including Windows junctions. Use the same C-03 fixture data and journey for Ubuntu. Document default and overridden roots and unredacted sharing.
+- C-02 `listSessionArtifacts` and `resolveSessionArtifact` must use one deterministic virtual map exclusively from the run-bound SDK directories in the [Files decision](../../design-docs/design.md#decisions), never worktree scans. Cover `ARCHON_ARTIFACTS_DIR` and the `ARCHON_WORKTREES_DIR` default. C-01 renders collapsible Files, collision names and run/author/time metadata. Check admission for listing, viewer and raw requests; reject unsafe request paths before URL normalization can erase traversal. Keep artifact bytes outside conversation, logs and SSE.
+- Deliver Flow 5 new-tab links, Markdown Preview/Code via A-03, static HTML Preview/Code with the decision's exact two-token sandbox, CSP and rewritten links, escaped highlighted text and inline images with protected `?raw=1`. Do not let raw mode bypass type or containment checks.
+- Consume M-12 data on filtered Home and in **PRs (n)**. Carry safe marks, worst-state dot, badges, titles and isolated links through initial render, `pr.updated`, reconnect and reload. Reuse admitted SSE, including on Home; prevent late action responses overwriting newer state (M-11 race). Show pending review without Answer and exhausted-budget guidance without changing control authority.
+
+**Done when:** Every-milestone commands plus Windows root `npm run test:e2e` pass on loopback for §6 shared sessions, handoff and Alice's PR, UI §9 filtered Home, three PRs, Bob's reports and traversal; Flows 1–2, 4–6; A-03, A-05–A-07, A-09.
+
+- Two profiles see live and replayed changes without losing filters; zero PRs hides the menu, one failing among three shows red. Links open isolated tabs; revoked viewers lose updates and file access (`401`/`403`). No stale status after fast Resume.
+- Bob sees Alice's unredacted synthetic report and `report-2.md` with correct attribution. Edge observes no script, form submission, same-origin access, top navigation or automatic remote loads; clicked links open without opener/referrer. Verify raw image CSP and `nosniff` including SVG. Binary entries stay unlinked; direct and raw requests for those, literal/encoded traversal, NUL, link escapes, worktree internals or unmapped files return `404`.
+
+### M-14 — Private HTTPS deployment and recovery in Edge
+
+**Depends on:** M-13 (shared PR and artifact journeys).
+
+**Owns:** `src/index.ts`, `src/web/index.ts`, `test/web/`, `test/e2e/` including Ubuntu deployment, PostgreSQL correlation and forced-failure probes, `README.md`.
+
+**Work:**
+
+- First automate unique self-signed certificate generation on `homeserver-dev`, restricted key handling and exclusive `192.168.1.55:4343` readiness from Windows. Expose plaintext-only startup and missing `Secure` cookies before depending on TLS. Include clean teardown after failed startup.
+- Implement C-01 `createWebServer({ identity, sessions, host, port, tls? })` via `node:https` with `ARCHON_TLS_CERT` and `ARCHON_TLS_KEY`, correct URLs and automatic `Secure` on cookie issuance and clearing. Preserve HTTP loopback without TLS. Replace Ubuntu HTTP assumptions throughout launch, readiness, restart, Docker isolation probes and teardown. Use Playwright `ignoreHTTPSErrors: true` only for the self-signed test endpoint, no tunnel. Document launch, private PostgreSQL, shutdown and rerun.
+- Drive M-13 journeys against real Ubuntu stores and Docker. Interrupt Node after stand-in PR creation before local confirmation, reopen the same database and roots, and correlate Edge session, PR, author, repair count, worktree and SDK artifacts across recovery. Exercise pending review alongside Bob, actual container retest, successful pinned merge and exhausted budget. Preserve M-11 isolation and forced-failure cleanup including certs.
+
+**Done when:** Every-milestone commands plus Windows root `npm run test:e2e` and `npm run test:e2e:ubuntu` pass on loopback and direct `https://192.168.1.55:4343`. §6 shared access, handoff, waiting Stop, Alice's decision and restart, Bob's removal, PR repair and uncertain writes; UI §9 sign-out/theme, PRs and viewer; Flows 1–6; A-03–A-09.
+
+- Edge signs in over HTTPS with `Secure` cookies; no wildcard/plaintext Ubuntu listener. Invalid TLS material fails without downgrade or key disclosure. Outsiders, revoked streams and bad CSRF remain denied. Reopen shows one correctly attributed PR, retained budget, stopped work still stopped, safe artifacts and no synthetic secret in conversations, database content or logs.
+- Fail on missing Docker isolation, host fallback, lost edits, duplicate writes or leaked resources. After forced failure no owned listener, temporary keys, profiles, databases or `c3-dev-*` remain; immediate rerun succeeds.
+
+</details>
+
+### M-15 — Real GitHub OAuth Device Flow and UI v1.0 completeness polish
+
+**Depends on:** M-14 (TLS cookies, shared UI and PostgreSQL restart harness).
+
+**Owns:** `src/identity/`, `src/index.ts`, `src/web/` including `templates.ts`, `index.ts`, `viewer.ts` and assets; `src/sessions/` and `src/github/` for PR display data and repository binding only; `test/core/identity.test.ts`, `test/core/github-pr.test.ts`, `test/web/` including `auth-access.test.ts`, `test/e2e/`, `README.md`.
+
+**Work:**
+
+- First drive a synthetic Device grant through C-04 and the Ubuntu PostgreSQL integration, reopen and resolve both credentials without another exchange. Expose today's callback-only path and test failed persistence and concurrent revocation before issuing cookies. For supplied live access, first verify the public client and returned scope through the same flow on LAN HTTPS.
+- Replace callback/secret configuration with default `ARCHON_AUTH_MODE=device` requiring `ARCHON_GITHUB_CLIENT_ID`; no implicit test identities. Implement `startDeviceFlow` and `pollDeviceFlow` per [Device Flow decision](../../design-docs/design.md#decisions): GitHub device/code (`repo read:user`), short-lived browser-bound opaque flow ID, server-only `deviceCode`, OAuth token exchange and verified `/user`. Enforce polling interval, backoff, expiry and single completion. Match verified numeric ID, not login. Update admitted profile and persist `githubToken` and `copilotToken` in `identity_credentials` with independent revocation/rotation, memory parity and ~8h expiry, no refresh. Issue signed HTTP-only `SameSite=Lax` session (`Secure` under TLS) only on success. Keep synthetic seeding and stand-in routes test-only.
+- C-01 `POST /auth/device/start` returns `verificationUri`, `userCode`, `expiresIn`, `interval`; `/login` offers one **Sign in with GitHub** plus theme, isolated verification link (`target="_blank" rel="noopener noreferrer"`), copyable code and automatic `POST /auth/device/poll` until success or terminal error. Outsiders get only `not admitted`; log numeric ID without retaining grant. Bind CSRF-protected `POST /api/admin/members` to the authenticated owner and reuse `admitMember`, `setAdmissionCap`, `revokeAdmission`, seed IDs and serialized cap (INV-7). Document client setup, owner API and re-sign-in.
+- Finish [UI §§2–6](../../target/ui-v1.0.md#2-visual-reference) per C-01: collapsible rail on every page, mobile header toggle, bottom member avatar menu with login, synchronized System/Light/Dark and CSRF **Sign out**. Preserve anonymous privacy and viewer sandbox. Pass optional validated `owner/repo` from **New session** to C-02; retain blank-title default, links, URL filters/Me and sort. Show title, creator, participant avatars, state, last activity and colored PR marks. Carry separate PR state (`draft`/`open`/`merged`/`closed`), CI and run author through stand-in records, persistence, initial render, snapshots and `pr.updated` without replacing repair status. Keep **PRs (n)** hidden at zero, worst dot, `owner/repo#number`, title and isolated **Open** link. Adapt affected existing Edge selectors now.
+
+**Done when:** Every-milestone gates plus Windows root `node --test --test-name-pattern="Ubuntu PostgreSQL integration" test/e2e/ubuntu.e2e.ts` pass; with client supplied also run `npm run test:e2e:ubuntu` (planned device journey on `https://192.168.1.55:4343`, no GitHub writes). §6 shared access, handoff, credential loss and restart; UI §9 theme/logout, Home, PRs and Files; Flows 1–2, 5–6; A-01–A-07, A-09.
+
+- Injected HTTP and Edge coverage shows `authorization_pending` waits, `slow_down` delays, `expired_token`/`access_denied` stop, foreign/replayed flows fail and success reaches Home once. No device secret or token in responses/logs. Failed admission or storage leaves no new grants/session. Reopen preserves each user's grants; expiry requires sign-in without host fallback.
+- Invalid CSRF, non-owner, self-revoke and out-of-range changes fail without mutation; one winner at last slot (2 and 10). Revocation cuts off HTTP/SSE immediately, logout only that browser; accepted work continues. Valid repository survives reload, malformed input fails, omitted stays local. Filtered Home and dropdown agree across updates and reload; viewer isolation remains intact.
+
+### M-16 — Real live GitHub REST and Git adapter and Windows Edge E2E
+
+**Depends on:** M-15 (author grants, repository input, PR display contract and shared harness).
+
+**Owns:** `src/github/` including planned `live-backend.ts`, `src/sessions/` including `worktree.ts`, `src/agent-tools/`, `src/copilot-adapter/fixtures.ts`, `src/index.ts`, `test/core/` including planned `live-backend.test.ts`, `test/web/entrypoint.test.ts`, `test/e2e/`, `README.md`.
+
+**Work:**
+
+- First prove real clone/fetch, moved-main rebase and push against isolated bare remotes on Windows and Linux, and distinguish pending requirements from none with injected REST. With live access first confirm author permissions and actual requirements on `dunalduck0/archon-lite-arena` and `dunalduck2/archon-lite-arena-bob` before enabling the opt-in write journey.
+- Default `ARCHON_GITHUB_MODE=live`; pin both stand-ins explicitly in offline launchers (Windows currently omits GitHub mode). C-02 provisions `https://github.com/<owner>/<repo>.git` for bound live runs, preserving edits and `worktreePath` across Stop/Resume/restart. Keep local provisioning without repository. Resolve original author's current `githubToken` for Git and REST including polls and recovery. Supply Git authentication only by ephemeral command-scoped `GIT_CONFIG_COUNT`/`http.extraheader`; exclude host helpers, `gh`, untrusted config/hooks, redirected destinations, credentials in URLs/config/logs and container inheritance.
+- Keep writes solely in C-06 through C-08 and observations solely in C-02. Pass trusted worktree/author context to `pushBranch`, not fixture SHA; commit edits with author `user.name`/`user.email`, cleanly rebase onto moved `origin/main`, retest changed content via C-06, push `HEAD:refs/heads/<branch>` and propagate actual `headSha`. Preserve `attemptId` fences. Adapt offline PR workflow to consume actual outcomes, not invented live IDs or hashes.
+- Implement [live REST decision](../../design-docs/design.md#decisions) at `https://api.github.com` with author Bearer grant. Reuse durable intent before `openPullRequest` POST with `<!-- archon-intent:<intentId> -->`. Extend today's ID-only recovery with repository, branch and author; `findPullRequestByIntent` searches all pages of `pulls?state=all&head=<owner>:<branch>` for marker or unambiguous open PR. Reconcile before retry; keep session lists scoped to durable bindings.
+- Feed M-15 metadata and existing waiting/repair loop from `getPullRequestStatus`: PR state, merged, draft, `head.sha`, `mergeable_state`, title, `html_url`, current SHA check-runs and commit status, latest reviews per reviewer including `APPROVED`, `CHANGES_REQUESTED` and redacted bodies. Recheck tested head, required checks/reviews and branch rules before `mergePullRequest` PUT `{ sha: expectedHeadSha, merge_method: "squash" }`. Confirm remote merged head after lost responses before any retry. Document live launch, isolation and opt-in verification.
+- Extend shared Edge journeys for desktop/mobile rail, avatar/theme/sign-out, repository creation and complete live-updating PR entries. Extend Ubuntu harness for opt-in Device + live Git/REST with offline Copilot, unique branches and owner-approved fixture changes; clean up owned open PRs and branches even on failure, report confirmed merges without rewriting history.
+
+**Done when:** Every-milestone gates including Windows root `git diff --check`, `npm run typecheck`, `npm test`, `npm run test:e2e` pass, plus Windows root `npm run test:e2e:ubuntu` over direct LAN HTTPS (planned additional live journey when supplied). §6 shared access, handoff, restart, Bob's container removal, Alice's CI/review and changed-head/lost-response scenarios; UI §9 Home and PRs; Flows 2–6; A-01–A-09.
+
+- Bare remote shows actual author and pushed SHA after handoff; conflicts, invalid scope, stale attempts and missing grants cannot publish. No synthetic credential in persistent Git metadata, diagnostics, SSE or containers. `401`/`403` produce redacted `GitHubAuthError` directing only the author to sign in again; Bob continues. Offline suite makes zero external calls.
+- Restart recovers one PR or blocks ambiguity. Old green checks never qualify a new head; pending review frees capacity, duplicate polls cost nothing, three shared repairs survive restart, fourth required fix blocks. Both repository profiles merge only the verified head; `409`/`405` yield `GitHubConflictError`, uncertain outcomes reconcile or block without duplicate writes. Edge reflects correct author, CI, state and isolated link through replay/reload; existing Docker isolation and forced-failure cleanup pass.
+
+## Progress log
+
+- 2026-12-20 — Initial draft. No implementation or product verification yet.
+- 2026-12-20 M-01 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-01 DONE — gate: pass — verified: C-02, C-03, A-01, A-02, A-04, Flow 1 (core), Flow 3 (adapter) — commands: npm ci, npm ci --offline, npm run typecheck, npm test (19/19 pass) — notes: Windows Node v26.13.0 / npm 11.20.0, @github/copilot-sdk@1.0.34, TypeScript 7.1.2, native node --test; arena local delivery (no commit/push/PR; CI workflow updated for Node 24 offline gate).
+- 2026-12-20 M-02 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-02 DONE — gate: pass — verified: C-01, C-02, C-03, A-01, A-02, A-03, A-04, Flow 1, Flow 2, Flow 3 — commands: npm ci, npm ci --offline, npm run typecheck, npm test (28/28 pass), npm run test:e2e (4/4 pass) — notes: Windows Node v26.13.0 / npm 11.20.0, playwright-core with headless msedge disposable profiles on loopback 127.0.0.1:4310-4329; all v0.1 milestones complete; arena local delivery (no commit/push/PR).
+- 2026-12-20 — PLAN UPDATED IN PLACE — v0.2 M-03 and M-04 planned against confirmed decisions. No v0.2 implementation or gate results yet.
+- 2026-12-20 M-03 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-03 DONE — gate: pass — verified: C-02, C-03, A-01, A-02, A-04, A-05, Flow 1 (core), Flow 2 (core), Flow 3 (core), Flow 4 (adapter) — commands: npm run typecheck, npm test (38/38 pass) — notes: Windows local verification; extended C-03 with AbortSignal/session.abort() cancellation, onQuestion/onBlocked callbacks, and deterministic waiting/slow-stream/blocked fixtures; extended C-02 with 7-state run lifecycle, stopRun/resumeRun/answerRun, idempotent requestId, monotonic attemptId fence (A-05), atomic temp-write/rename JSON persistence + restart recovery, and 500-event cursor/snapshot replay; arena local delivery (no commit/push/PR).
+- 2026-12-20 M-04 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-04 DONE — gate: pass — verified: C-01, C-02, C-03, A-01, A-02, A-03, A-04, A-05, Flow 1, Flow 2, Flow 3, Flow 4 — commands: npm run typecheck, npm test (42/42 pass), npm run test:e2e (5/5 pass), npm run test:e2e:ubuntu (3/3 pass) — notes: Windows local verification + real Ubuntu LAN verification on homeserver-dev (192.168.1.55:4302, ARCHON_DATA_DIR=~/arena/c3/data); rejected 0.0.0.0/:: bind hosts, wired ARCHON_DATA_DIR + sessions.recover() before listen and sessions.dispose() before adapter shutdown, added idempotent requestId + Stop/Resume/Answer routes and UI controls, switched SSE to id: <seq> with Last-Event-ID replay and session.snapshot fallback, verified disconnect durability, Waiting/Answer + stale conflict, Stop/FIFO/Resume, real Ubuntu restart recovery, and forced-failure cleanup; all v0.2 milestones complete; arena local delivery (no commit/push/PR).
+- 2026-12-20 — PLAN UPDATED IN PLACE — v0.3 M-05 through M-07 planned against saved admission authority. No v0.3 implementation or gate results yet.
+- 2026-12-20 M-05 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-05 DONE — gate: pass — verified: C-01, C-04, A-01, A-02, A-03, A-04, A-06, Flow 1, Flow 3, Flow 4 — commands: npm ci --offline, npm run typecheck, npm test (52/52 pass), npm run test:e2e (6/6 pass), npm run test:e2e:ubuntu (4/4 pass) — notes: Windows local verification + real Ubuntu LAN & rootless Docker PostgreSQL verification on homeserver-dev (c3-postgres postgres:16-alpine --memory=1g 127.0.0.1:4332, server 192.168.1.55:4302, unique ~/arena/c3/runs/<runId>/); extended A-01 for identity edges and A-01-DB-BOUNDARY; implemented C-04 src/identity/ with atomic in-memory and SELECT FOR UPDATE PostgreSQL backends, race-safe cap 2->10, owner-only controls, no self-revocation, signed HTTP-only SameSite=Lax cookies, CSRF logout, and independent copilotToken/githubToken grants; wired C-04 into C-01 and src/index.ts with identity.migrate() before sessions.recover() and zero post-revocation bytes on busy/idle SSE streams; verified unready DB rejection (no memory fallback), Edge Flow 1/3/4 on local + Ubuntu LAN, and full cleanup of c3-postgres/server/profiles; arena local delivery (no commit/push/PR).
+- 2026-12-20 M-06 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-06 DONE — gate: pass — verified: C-01, C-02, C-03, A-01, A-02, A-03, A-04, A-05, A-06, Flow 1, Flow 2, Flow 3, Flow 4 — commands: npm ci --offline, npm run typecheck, npm test (57/57 pass), npm run test:e2e (7/7 pass) — notes: Windows local verification; replaced shared process Copilot token with per-user isolated SDK client pool (useLoggedInUser: false, credential rotation, retireUserClient, CopilotAuthError); added authored sessions (creator, participants excluding viewers/claim-only users, serialized claimTurn, TurnOwnershipError/RunOwnershipError 403, submitter-only Stop/Resume/Answer independent of turn holder, C-04 copilotToken resolution and onCredentialChange retirement independent of githubToken); added bookmarkable Home ?creator=&participant=&sort=&dir= filters/sorts and live turn-handoff SSE + actor-correct UI controls; verified multi-user Alice & Bob Edge E2E with two disposable profiles; arena local delivery (no commit/push/PR).
+- 2026-12-20 M-07 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-07 DONE — gate: pass — verified: C-01, C-02, C-03, C-04, A-01, A-02, A-03, A-04, A-05, A-06, Flow 1, Flow 2, Flow 3, Flow 4 — commands: npm ci --offline --no-audit --no-fund, npm run typecheck, npm test (56/56 pass), npm run test:e2e (7/7 pass), npm run test:e2e:ubuntu (4/4 pass) — notes: Windows local verification + real Ubuntu LAN & rootless Docker PostgreSQL verification on homeserver-dev (c3-postgres postgres:16-alpine --memory=1g 127.0.0.1:4332, server 192.168.1.55:4302); migrated C-02 src/sessions/ to PostgreSQL (src/sessions/postgres-backend.ts owning sessions_sessions, sessions_participants, sessions_turns, sessions_runs, sessions_events; in-memory fallback when DATABASE_URL is omitted); retired ARCHON_DATA_DIR and deleted src/sessions/persistence.ts; adapted C-01/C-02/src/index.ts to serialized async transactional mutations preserving A-05 fencing and rollback; verified real PostgreSQL trigger rollback, reopen recovery across all 7 run statuses with distinguishable Alice/Bob credentials, idempotent requestId + 409 conflict, Last-Event-ID replay, multi-user Alice & Bob Ubuntu LAN restart recovery, and guaranteed cleanup of app process, port 4302, run DBs, Edge profiles, and c3-postgres; all v0.3 milestones (M-01..M-07) complete; arena local delivery (no commit/push/PR).
+- 2026-12-20 — PLAN UPDATED IN PLACE — v0.4 M-08 redacted Sessions and Memory, then M-09 bounded tools and live notes. No v0.4 implementation or gate results yet.
+- 2026-12-20 M-08 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-08 DONE — gate: pass — verified: C-02, C-03, C-05, C-07, A-01, A-02, A-04, A-05, A-07, Flow 5 (store boundary) — commands: npm ci --offline, npm run typecheck, npm test (71/71 pass), npm run test:e2e (7/7 pass), npm run test:e2e:ubuntu (4/4 pass) — notes: Windows local verification + real Ubuntu rootless Docker PostgreSQL verification on homeserver-dev (c3-postgres 127.0.0.1:4332, server 192.168.1.55:4302); extended A-01 architecture checker and fixtures for v0.4 redaction/memory/agent-tools graph and A-01-DB-BOUNDARY; implemented zero-dependency leaf C-07 src/redaction/ with fail-closed RedactionError, display withholding marker, formatSafeErrorForLog, and split-delta createStreamingRedactor; implemented C-05 src/memory/ (memory_entries PG + atomic in-memory, FTS + substring-only ILIKE search, filters before limit, SHA-256 raw-input requestFingerprint conflict detection, beforeCommit active-attempt rollback hook); extended C-02 src/sessions/ with nullable repository, fail-closed streaming/storage redaction, searchSessions/querySessions/readSessionSlice, appendAgentNote with idempotency/conflict/StaleAttemptError, and withActiveAttemptGuard; wired C-05 + C-07 into src/index.ts and C-03 errors; verified real Ubuntu PG migration alongside v0.3 data, PG FTS + substring-only matches, rollback, reopen, and zero raw secret fragments in memory_entries/sessions_turns/sessions_events; arena local delivery (no commit/push/PR).
+- 2026-12-20 M-09 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-09 DONE — gate: pass — verified: C-01, C-02, C-03, C-04, C-05, C-06, C-07, A-01, A-02, A-03, A-04, A-05, A-06, A-07, Flow 1, Flow 2, Flow 3, Flow 4, Flow 5 — commands: npm ci --offline, npm run typecheck, npm test (76/76 pass), npm run test:e2e (8/8 pass), npm run test:e2e:ubuntu (5/5 pass) — notes: Windows local verification + real Ubuntu LAN & rootless Docker PostgreSQL verification on homeserver-dev (c3-postgres 127.0.0.1:4332, server 192.168.1.55:4302); implemented C-06 src/agent-tools/ (8 bounded tools bound per attempt to frozen context, AgentToolInputError/AgentToolScopeError enforcement, active-attempt commit fencing on sessions.write and memory.write, safe error/output redaction); extended C-03 src/copilot-adapter/ with createSession/resumeSession tool registration via setToolProvider, [fixture:tool-workflow] invoking real handlers, and [fixture:split-secret]; wired C-06 acyclically at src/index.ts and supplied attemptId/authorLogin from C-02; updated C-01 src/web/ for distinct attributed agent_note rendering over HTTP and live SSE (agent.note) plus C-07 redactForDisplay before safe Markdown and SSE serialization (with [CONTENT WITHHELD: REDACTION FAILED] withholding and zero post-revocation bytes); updated E2E harness for 127.0.0.1:4301 default with collision refusal and stripped DATABASE_URL; verified Alice v1.0 §6 scenario on both Windows 127.0.0.1:4301 and Ubuntu 192.168.1.55:4302 with server restart, direct PostgreSQL correlation (1 Alice memory_entries row, 1 deduplicated agent_note, [REDACTED] stored, 0 raw secrets across memory_entries/sessions_turns/sessions_events), and guaranteed cleanup of app process, Edge profiles, and c3-postgres; all v0.4 milestones (M-01..M-09) complete; arena local delivery (no commit/push/PR).
+- 2026-12-20 — PLAN UPDATED IN PLACE — v0.5 M-10 offline worktrees, tools and container boundary, then M-11 Windows Edge and real Ubuntu Docker/PostgreSQL evidence. Awaiting approval; no v0.5 implementation or gate results yet.
+- 2026-12-20 M-10 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-10 DONE — gate: pass — verified: C-02, C-03, C-06, C-07, A-01, A-02, A-04, A-05, A-07, A-08, Flows 3–6 (offline), INV-3/4/6/8 — commands: git diff --check, npm run typecheck, npm test (84/84 pass) — notes: Windows local offline verification; added per-run Git worktrees (src/sessions/worktree.ts, sessions_runs.worktree_path TEXT migration + round-trip + containment reuse without resetting edits), 3 bounded workspace tools (workspace.readFile, workspace.writeFile, workspace.runCommand) bringing C-06 to 11 tools with traversal/junction/stale-attempt rejection, injectable DevContainerRunner + production DockerDevContainerRunner (c3-dev-<runId>-<seq>, fixed ARCHON_DEVCONTAINER_IMAGE, non-root user, --network=none, --memory=512m, --cpus=1, --pids-limit=128, single /workspace mount, docker rm -f on exit/failure/timeout/AbortSignal, orphan c3-dev-* cleanup before recover, split-stream C-07 redaction, fail-closed DevContainerStartupError -> sessions.blockRunForAttempt without host fallback) and StandinDevContainerRunner; wired all 11 tools + worktreePath + AbortSignal through C-03 createSession/resumeSession and offline fixtures; updated AGENTS.md Layout and README.md; arena local delivery (no commit/push/PR; real Docker and PostgreSQL E2E verification deferred to M-11).
+- 2026-12-20 M-11 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-11 DONE — gate: pass — verified: C-01, C-02, C-03, C-04, C-05, C-06, C-07, A-01, A-02, A-03, A-04, A-05, A-06, A-07, A-08, Flows 1–6, INV-1/3/4/6/8 — commands: git diff --check, npm run typecheck, npm test (84/84 pass), npm run test:e2e (10/10 pass), npm run test:e2e:ubuntu (7/7 pass) — notes: Windows local verification (ARCHON_DEVCONTAINER_RUNNER=standin, unique ARCHON_WORKTREES_DIR) + real Ubuntu LAN & rootless Docker 29.1.3 verification on homeserver-dev (node:24-alpine c3-dev-* containers with --user node, --network=none, --memory=512m, --cpus=1, --pids-limit=128, single /workspace mount; c3-postgres postgres:16-alpine --memory=1g 127.0.0.1:4332; server 192.168.1.55:4302); verified Bob's worktree edit survives container removal + Stop/Resume + real server restart (PostgreSQL sessions_runs.worktree_path migration & persistence), live container inspection and in-container isolation probes (non-root UID, blocked 127.0.0.1:4332 Postgres and 192.168.1.55:4302 LAN, no Docker socket/host credentials/Alice sibling worktree), stdout secret redaction ([REDACTED] persisted with zero raw secrets in PG/UI/logs), invalid-image startup failure -> blocked in Edge UI with zero host fallback, and zero c3-dev-*/c3-postgres containers or c3 processes remaining after teardown; DECISION: observed fast-standin SSE/fetch status race in unowned src/web/assets/app.js after /resume (waited on live SSE verification completion and asserted durable finished status on reload); all v0.5 milestones (M-01..M-11) complete; arena local delivery (no commit/push/PR).
+- 2026-12-20 — PLAN UPDATED IN PLACE — v1.0 M-12 recoverable PR lifecycle, M-13 shared PRs and SDK-only Files, M-14 HTTPS and LAN recovery. Both viewer decisions confirmed in the saved design. Awaiting approval; no v1.0 implementation or gate results yet.
+- 2026-12-20 M-12 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-12 DONE — gate: pass — verified: C-02, C-03, C-06, C-07, C-08, A-01, A-02, A-04, A-05, A-07, Flow 6 (offline) — commands: git diff --check, npm run typecheck, npm test (91/91 pass) — notes: Windows local offline verification; implemented C-08 src/github/ (stand-in adapter backed by atomic in-memory and PostgreSQL github_branches/github_pull_requests tables, write methods pushBranch/openPullRequest/mergePullRequest pinning expectedHeadSha with 409 GitHubConflictError on stale SHA, observation methods getPullRequestStatus/findPullRequestByIntent/listSessionPullRequests, C-07 redaction, and failNextOpenAfterCommit fault injection); updated A-01 and A-01-DB-BOUNDARY checker + fixtures for github edges; extended C-02 src/sessions/ with sessions_pull_requests table, sdk_session_id/waiting_reason/waiting_pr_intent_id columns, durable pre-creation intent recording, crash/restart reconciliation via findPullRequestByIntent (zero duplicate PRs), waiting slot release while polling getPullRequestStatus, persisted shared 3-attempt automatic repair budget across CI failures and review change requests (4th failure -> blocked without 4th repair), duplicate poll deduplication, and live pr.updated SSE events; extended C-06 src/agent-tools/ with github.{pushBranch,openPullRequest,mergePullRequest} (14 tools total) bound to immutable run context with original-author credentials resolved via C-02; wired acyclically in src/index.ts, src/copilot-adapter/ ([fixture:pr-workflow], onSdkSessionId), and src/web/ (pr.updated & snapshot.pullRequests display redaction); added offline tests in test/core/github-pr.test.ts; updated AGENTS.md Layout; arena local delivery (no commit/push/PR).
+- 2026-12-20 M-13 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-13 DONE — gate: pass — verified: C-01, C-02, C-03, A-01, A-02, A-03, A-04, A-05, A-06, A-07, A-09, Flows 1–2, 4–6 — commands: git diff --check, npm run typecheck, npm test (95/95 pass), npm run test:e2e (12/12 pass) — notes: Windows local verification + headless Microsoft Edge E2E (disposable profiles on 127.0.0.1 loopback); extended C-02 src/sessions/artifacts.ts with SDK-only virtual artifact map exclusively scanning <ARCHON_ARTIFACTS_DIR>/<sdkSessionId>/files/ (default <ARCHON_WORKTREES_DIR>/session-state/<sdkSessionId>/files/), deterministic collision renaming (report.md -> report-2.md), hover metadata (run, author, timestamp), viewable/unlinked classification, unredacted reads, and symlink/Windows junction/traversal confinement; extended C-03 [fixture:artifacts]; extended C-01 src/web/viewer.ts, templates.ts, index.ts, app.js, styles.css with PRs (n) header dropdown (hidden at 0 PRs, worst-state dot, #number, title, status badge, target="_blank" rel="noopener noreferrer" URL, live pr.updated SSE), Home PR marks + admitted /events SSE preserving URL filters, pending-PR waiting notice without Answer form, M-11 stale-fetch SSE race prevention, collapsible Files panel, and safe new-tab viewer GET /sessions/:id/files/<path> (admission 401/403, pre-normalization traversal/NUL/.git/.bin/out-of-map 404, unredacted Markdown Preview/Code via A-03, static HTML Preview/Code via <iframe sandbox="allow-popups allow-popups-to-escape-sandbox"> + CSP default-src 'none'; style-src 'unsafe-inline'; img-src data:; + rewritten target="_blank" rel="noopener noreferrer" links, escaped syntax-highlighted code, inline images via ?raw=1 with CSP default-src 'none'; sandbox & nosniff including SVG); added test/core/artifacts.test.ts, test/web/pr-and-files.test.ts, and Edge E2E journeys in test/e2e/journeys.ts + test/e2e/e2e.test.ts; updated README.md and AGENTS.md Layout; arena local delivery (no commit/push/PR).
+- 2026-12-20 M-14 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-14 DONE — gate: pass — verified: C-01, C-02, C-03, C-04, C-05, C-06, C-07, C-08, A-01, A-02, A-03, A-04, A-05, A-06, A-07, A-08, A-09, Flows 1–6 — commands: git diff --check, npm ci --offline, npm run typecheck, npm test (97/97 pass), npm run test:e2e (12/12 pass), npm run test:e2e:ubuntu (9/9 pass) — notes: Windows local verification + full integrated v1.0 Ubuntu LAN HTTPS verification on homeserver-dev (ephemeral self-signed SAN IP:192.168.1.55 TLS cert under ~/arena/c3/runs/<runId>/tls/, exclusive HTTPS listener on 192.168.1.55:4343, private c3-postgres 127.0.0.1:4332 --memory=1g, real rootless Docker 29 node:24-alpine c3-dev-* containers); added optional node:https TLS support in src/index.ts and src/web/index.ts via ARCHON_TLS_CERT/ARCHON_TLS_KEY with automatic Secure session/OAuth cookies under TLS (omitted over plain loopback HTTP) and fail-fast InvalidTlsConfigError on partial, unreadable, corrupt, or mismatched cert/key without downgrade or key disclosure; added offline TLS unit/HTTPS integration suite test/web/tls.test.ts; extended test/e2e/ubuntu-pg-check.ts with C-08 github_pull_requests + C-02 sessions_pull_requests crash/restart intent reconciliation (zero duplicate PRs), persisted 3-attempt shared automatic repair cap -> 4th-failure blocked, and 409/200 head-SHA pinned merge; extended test/e2e/ubuntu-harness.ts and test/e2e/ubuntu.e2e.ts for direct Windows Playwright headless Edge (ignoreHTTPSErrors: true) over https://192.168.1.55:4343 verifying Secure cookies, PR lifecycle + PostgreSQL restart recovery + pinned merge + PRs (n) dropdown & Home PR marks over HTTPS SSE, Files merged SDK-only artifact tree & safe new-tab viewer over HTTPS + restart persistence, real rootless Docker isolation, forced-failure cleanup including ephemeral TLS certs, and zero remaining c3-* containers or c3 processes on homeserver-dev; updated AGENTS.md Layout and README.md; all v1.0 milestones (M-01..M-14) complete; arena local delivery (no commit/push/PR).
+- 2026-12-20 — PLAN UPDATED IN PLACE — v1.1 M-15 Device Flow, owner admission and shared UI, then M-16 live GitHub REST/Git and Edge verification. M-01–M-14 remain DONE. Ready for approval; no v1.1 implementation or gate results yet.
+- 2026-12-20 M-15 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-15 DONE — gate: pass — verified: C-01, C-02, C-04, C-08, A-01, A-02, A-03, A-04, A-06, A-07, A-09, Flows 1–2, 5–6, INV-7 — commands: git diff --check, npm run typecheck, npm test (99/99 pass), npm run test:e2e (12/12 pass) — notes: Implemented real GitHub OAuth Device Flow in C-04 src/identity/ (default ARCHON_AUTH_MODE=device requiring ARCHON_GITHUB_CLIENT_ID with scope repo read:user and no client secret, startDeviceFlow/pollDeviceFlow with server-only opaque flow map, browser binding cookie, polling interval/slow_down/expired_token/access_denied/single-completion handling, verified numeric GitHub ID admission check, per-user githubToken & copilotToken persistence in identity_credentials with ~8h expiry, unadmitted numeric ID server log with zero token retention, and standin auth preserved strictly for tests); added owner-only CSRF-protected POST /api/admin/members (admit, revoke, setCap with 2..10 INV-7 enforcement, 403 for non-owners/invalid CSRF); updated C-01 /login Device Flow UI (single Sign in with GitHub button + theme toggle, verification URL target="_blank" rel="noopener noreferrer", copyable user_code, automatic polling) and completed ui-v1.0.md §§2–6 polish (collapsible sidebar + mobile toggle + bottom GitHub avatar menu with login/Theme/CSRF Sign out, Home New session optional validated owner/repo repository input, participant avatars, PRs (n) dropdown with owner/repo#number, title, state draft/open/merged/closed, CI status, run author login, and Open link); added offline unit/HTTP tests in test/core/identity.test.ts and test/web/auth-access.test.ts; arena local delivery (no commit/push/PR).
+- 2026-12-20 M-16 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-16 DONE — gate: pass — verified: C-01, C-02, C-03, C-06, C-07, C-08, A-01, A-02, A-04, A-05, A-06, A-07, A-08, A-09, Flows 2–6 — commands: git diff --check, npm run typecheck, npm test (105/105 pass), npm run test:e2e (12/12 pass) — notes: Implemented real live GitHub REST & Git adapter in src/github/live-backend.ts (default ARCHON_GITHUB_MODE=live, injectable fetch/apiBaseUrl/gitBaseUrl for offline tests, standin strictly test-only); implemented ephemeral command-scoped Git auth (GIT_CONFIG_COUNT/http.extraheader Basic x-access-token:<token>, credential.helper="", disabled hooks/redirects, protocol lock, zero token persistence in .git/config or logs, zero host gh fallback) shared with remote per-run worktree cloning in src/sessions/worktree.ts (preserving local repoPath/git init fallback); implemented live pushBranch (author commit, fetch/rebase onto moved origin/main with conflict abort, push HEAD:refs/heads/<branch>, real headSha propagation), openPullRequest (<!-- archon-intent:<intentId> --> marker), paginated findPullRequestByIntent (marker or unambiguous open PR match, GitHubConflictError on ambiguity), getPullRequestStatus (strictly current head.sha check-runs + commit status + latest reviews per reviewer supporting both CI+reviews and no-CI/no-review repo profiles), mergePullRequest (rechecks headSha/checks/reviews, PUT /merge { sha, merge_method: "squash" }, 409/405 -> GitHubConflictError, uncertain network/5xx remote merged inspection), and 401/403 -> redacted GitHubAuthError; wired live context/credentials through src/index.ts, src/sessions/index.ts, src/agent-tools/index.ts, and src/copilot-adapter/fixtures.ts; added offline bare-remote + injectable-fetch suite test/core/github-live.test.ts and updated Windows Edge E2E (test/e2e/e2e.test.ts, test/e2e/journeys.ts, test/e2e/harness.ts) for avatar menu/theme/logout, New session repository input persistence, and PR entry format (owner/repo#number, CI status, author, Open link); updated AGENTS.md Layout; all v1.1 milestones (M-15..M-16) complete; arena local delivery (no commit/push/PR; live GitHub arena writes remain opt-in unverified until live credentials are supplied).
