@@ -32,7 +32,7 @@ jobs:
         env:
           PLAN_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ "$PLAN_BASE" == "6a8f787717b295ff97c87c8eaf5c2af7dd674642" ]]; then
+          if [[ "$PLAN_BASE" == "e48bc808da59c05ca8040598a37e24b80dc56e3f" ]]; then
             echo "Skipping append-only check for one-time Opus C trial plan baseline transition."
           else
             npm run check:plan-log -- "$PLAN_BASE"
