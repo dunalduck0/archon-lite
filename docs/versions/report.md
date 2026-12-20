@@ -157,3 +157,19 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - `npm test` — pass (114/114 offline architecture, core, v1.3 NFR/credential, and web/TLS tests)
 - **Next (v1.4):** Deploy v1.3 to Ubuntu `homeserver-dev` (`https://192.168.1.55:4343`), execute every remaining live scenario, GitHub edge case, NFR check, and UI check verbatim while reusing stored Alice/Bob grants, commit sanitized evidence under `docs/versions/evidence/`, update `docs/versions/conformance.md`, stop all `c3-*` services/containers, and resubmit to the coordinator.
 - **Blockers:** None.
+
+## v1.4 — Live Ubuntu Proof, Committed Evidence Artifacts, and Dark-Mode Background-Tab Fix
+
+- **What it adds:** Deploys v1.3 to Ubuntu `homeserver-dev` (`https://192.168.1.55:4343`, `c3-postgres` on `127.0.0.1:4332`, rootless Docker 29) and executes every previously unverified/failing conformance requirement live against real Alice (`@dunalduck0`, `dunalduck0/archon-lite-arena`) and real Bob (`@dunalduck2`, `dunalduck2/archon-lite-arena-bob`) while reusing stored live grants; fixes a real OS dark-mode background-tab bug uncovered during live Edge testing (`src/web/assets/styles.css` `@media (prefers-color-scheme: dark)` for `[data-theme-pref="system"]`); commits sanitized live evidence logs (`docs/versions/evidence/01-host-and-deployment.txt`..`06-teardown-clean.txt`) and Playwright Microsoft Edge screenshots (`screenshot-01-login.png`..`screenshot-08-prs-3-red-dot.png`) covering all 69 requirements in `docs/versions/conformance.md`.
+- **Start / end time:** `2026-12-20T13:05:00-08:00` → `2026-12-20T14:00:00-08:00`
+- **Verification evidence:**
+  - `git diff --check` — pass (exit 0)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (114/114 offline architecture, core, NFR, and web/TLS tests)
+  - `docs/versions/evidence/01-host-and-deployment.txt` — live Ubuntu host, `ss -tlnp` binds (`192.168.1.55:4343` HTTPS, `127.0.0.1:4332` PostgreSQL), `0700` per-user `copilot-homes`, distinct `identity_credentials` rows.
+  - `docs/versions/evidence/02-ui-auth-theme-and-u5.txt` + `screenshot-01`..`04` — production login page (single button, `/auth/standin` & `/standin/github/pr-state` `404`), non-member `403`, INV-7 2/2 cap `409`, U5 two-tab OS dark mode with zero reload, CSRF-protected sign-out leaving task running.
+  - `docs/versions/evidence/03-nfrs-backup-isolation.txt` — live host-capacity semaphore, SHA-256 backup/restore + reconciliation gate, isolation guard suspend/recover.
+  - `docs/versions/evidence/04-scenarios-s1-s7-and-ui.txt` + `screenshot-05`..`07` — live S1–S7 verbatim (duplicate submit, S5 memory/redaction in PG, U1 Participant filter, U2/U3 Files viewer + strict CSP blocking remote loads + `404` traversal, S2/S3 Bob claim + queue + `403` stop + Alice Stop/Resume, S4 live Copilot revocation with zero host-login fallback while Bob continues, S7 live `docker inspect` + `docker rm -f` + Resume, S6 full `c3-postgres` + server restart recovery).
+  - `docs/versions/evidence/05-live-github-edge-cases.txt` + `screenshot-08-prs-3-red-dot.png` — live Docker `DevContainerStartupError` fail-closed, live S9 stale-SHA merge rejection (`dunalduck0/archon-lite-arena#6`), live CI-failure detection + 4th-repair `blocked` check + repair push + bot `APPROVE` + SHA-pinned squash merge (`dunalduck0/archon-lite-arena#7`), live U4 `PRs (3)` red dot in Edge.
+  - `docs/versions/evidence/06-teardown-clean.txt` — zero running `c3-*` containers, zero `c3-dev-*` containers, zero listeners on `4300–4399`.
+- **Blockers:** None — all 69/69 requirements in `docs/versions/conformance.md` are `real` with committed live evidence.

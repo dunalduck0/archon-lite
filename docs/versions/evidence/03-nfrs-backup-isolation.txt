@@ -1,0 +1,5 @@
+=== LIVE BACKUP & RESTORE + RECONCILIATION PROOF ===
+BACKUP_MANIFEST_SUMMARY: {"version":1,"databaseIncluded":true,"worktreesIncluded":true,"keysIncluded":true,"artifactCount":188,"dbBytes":256623}
+RESTORE_RESULT: {"verifiedFiles":188,"databaseRestored":true,"worktreesRestored":true,"keysRestored":true,"reconciledBeforeWrites":true,"reconciledSessionCount":5}
+TAMPER_REJECTION: Error: Backup checksum mismatch for database.sql.
+ISOLATION_SUSPENSION_PROOF: {"ok":false,"suspended":true,"reason":"Expected Docker dev container runner in production, got \"standin\".","writeBlocked503":true,"admissionBlocked503":true}
