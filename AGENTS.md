@@ -2,13 +2,17 @@
 
 ## Documents
 
-- [Design](docs/design-docs/design.md): what the product must do and why, its components, contracts and flows. Written by `talk-feature`.
+- [Active v1.1 design](docs/design-docs/design.md): Sessions home, Round 2 from `bd9fa59`. Retain the immutable targets and all earlier tests.
 - [v0.9 baseline](docs/versions/design-v0.9.md): retain flows 1–10, C-01–C-05, A-01–A-07 and prior modes subject to the measured capacity change below.
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress.
 - [PR workflow](docs/pr-workflow.md): local-only rules for this arena task.
 - [README](README.md): starting point and longer-term deployment goal.
 - [Target index](docs/target/README.md), [design](docs/target/design-v1.0.md) and [UI](docs/target/ui-v1.0.md): immutable v1.0 destination. [Sibling UI](docs/design-docs/ui-v1.0.md) accompanies the active design; use the immutable UI for its relative design and screenshot references.
 - [Edge probe](docs/design-docs/edge-ssh-probe.md): browser evidence and limits.
+
+## v1.1 scope
+
+C-01 adds the main Sessions list below New session, URL sort and filters, compact responsive navigation, member-menu theme, accessible status styles, native links and accurate UTC times. Keep the v1.0 map below as regression context only. No new stand-ins or credential handling; no OAuth, GitHub or real Git operations. Never count simulations as live or claim conformance.
 
 ## v1.0 arena contract map
 
@@ -26,14 +30,16 @@ The destination describes the product, not permission to use live services. Expl
 
 <!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
 
-- `src/web/` — loopback HTTP, protected LAN HTTPS, operator startup and private fixture socket, Sessions UI, simulated PR dropdown, checked Markdown and isolated file views.
+- `src/web/` — loopback HTTP, protected LAN HTTPS, operator startup and private fixture socket, bookmarkable Sessions home, shared responsive sidebar, simulated PR dropdown, checked Markdown and isolated file views.
 - `src/identity/` — simulated OAuth candidates, browser access, scoped synthetic grants and attribution checks.
 - `src/sessions/` — submission validation, queue, conversation context, confined files, private revisions, isolated checks and synthetic delivery policy.
 - `src/store/` — PostgreSQL ownership, membership, browser revocation, isolation suspension, SDK and repository bindings, fenced receipts, checkpoints, independent operator simulator, reserved paths and recovery.
 - `src/model/` — text-only Copilot SDK boundary, interactive synthetic clients, shared fixture session identity and callbacks.
-- `test/` — offline checks, SDK fixture, disposable PostgreSQL and container integration, SSH deployment, protected backup and restore commands, rollback and capacity measurements, and remote Edge launchers.
+- `test/` — offline checks, SDK fixture, disposable PostgreSQL and container integration, SSH deployment, protected backup and restore commands, rollback and capacity measurements, remote Edge launchers and isolated native-tab history proof.
 
 ## Environments
+
+**v1.1 overrides earlier permissions below.** Windows Node 24 development and Edge at wide and compact widths: show the actual composer, list, navigation, URL state, links and themes. Only live proof: Edge over the existing pinned, header-protected HTTPS endpoint to `homeserver-dev` (Ubuntu 26, Node 24), private PostgreSQL and the isolated single-user text-only SDK without tools. Correlate accepted text, history and UTC activity after reopening with PostgreSQL. Keep Ubuntu CI offline and earlier tests separate; prior simulations prove no live integration.
 
 - Deployment and proof: only `homeserver-dev`, Ubuntu 26, Node.js 24. Stage `src`, `test` and package manifests via trusted SSH under fresh `~/arena/c2/c2-UUID/`. Ports 4200–4299, `c2-` names. Rootless Docker PostgreSQL on loopback 4202, ≤1 GB memory, fresh synthetic data. Web on loopback for backend tests or direct LAN HTTPS only at `192.168.1.55:4201`. Pin the temporary certificate and require a random per-run `X-C2-Key` header delivered via SSH on every LAN request. No tunnels or live GitHub writes.
 - Ubuntu proof: retain both explicit shared stand-ins, admission, claims, author-bound retries, missing credentials without fallback and second-worker refusal. Explicitly enable the shared SDK test fixture for questions. Show per-session FIFO, two concurrent Sessions, freed slots, fenced stale callbacks and durable waits, stops and blockers across app and database restarts. Confirm browser submissions and controls independently in PostgreSQL. Keep the v0.2 single-user real SDK smoke separate.

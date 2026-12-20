@@ -60,3 +60,9 @@
 - Intermittent overlap failure? Hold fake calls until both slots are observed, not for a fixed 10 ms. No scheduler change to satisfy that assertion.
 - Restore boundary? Require current ownership and independent simulator evidence, block rather than invent missing state. No total-host-loss claim.
 - Capacity? Use four for the measured Ubuntu deployment. Keep two as the compatibility setting. Open simulated PRs in protected local tabs, never on GitHub.
+
+## v1.1
+
+- Approve the evolved home design and map? Yes, keeping all target requirements by reference. Only isolated live text counts as SDK evidence here.
+- Approve M-13 with native new-tab navigation and independent PostgreSQL correlation first? Yes. Keep authoring hook recognition separate? Yes; do not modify the hook.
+- Bob? The second personal account supersedes the proposed mock. No shared sign-in or shared credential proof is claimed for either member.

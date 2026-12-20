@@ -27,7 +27,8 @@ async function route(req, res, app, host, lan) {
   try {
     if (req.method === 'GET') {
       const asset = new Map([['/', 'index.html'], ['/app.js', 'app.js'], ['/theme.js', 'theme.js'],
-        ['/file.js', 'file.js'], ['/style.css', 'style.css']]).get(req.url.split('?')[0]);
+        ['/sidebar.js', 'sidebar.js'],
+        ['/home.js', 'home.js'], ['/file.js', 'file.js'], ['/style.css', 'style.css']]).get(req.url.split('?')[0]);
       if (asset) {
         const data = readFileSync(new URL(asset, import.meta.url));
         const mime = asset.endsWith('.js') ? 'javascript' : asset.split('.')[1];

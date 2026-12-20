@@ -50,5 +50,21 @@ export function view(path, url, { image, data, text, extension }, author) {
     <pre ${preview === undefined ? '' : 'hidden'}><code>${code(text, extension)}</code></pre>`;
   return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${heading}</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><script type="module" src="/file.js"></script>
-    <body class="file" data-author="${author}"><main><h1>${heading}</h1>${content}</main>`;
+    <body class="file" data-author="${escape(author)}">
+    <aside>
+      <button id="toggle" aria-controls="home" aria-expanded="true" aria-label="Toggle sidebar">☰</button>
+      <h1><a href="/">Sessions</a></h1>
+      <div id="home">
+        <a class="new" href="/#${escape(url.split('/')[2])}">Back to session</a>
+        <details id="profile">
+          <summary><span class="avatar"></span> <span id="identity"></span></summary>
+          <label id="appearance">Theme
+            <select id="theme">
+              <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+            </select>
+          </label>
+          <button id="logout" hidden>Sign out</button>
+        </details>
+      </div>
+    </aside><main><h1>${heading}</h1>${content}</main>`;
 }

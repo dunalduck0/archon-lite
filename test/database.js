@@ -126,6 +126,13 @@ async function controller(run) {
   }
   async function command(line) {
     stage = 'control';
+    if (mode === 'live') {
+      assert.match(line, /^history [a-f0-9-]{36}$/);
+      const { rows } = await db.query(`SELECT request_id AS "requestId", session_id AS "sessionId",
+        text, reply, status, author, activity FROM runs WHERE session_id=$1 ORDER BY seq`, [line.slice(8)]);
+      assert.ok(rows.length && rows.every(row => row.author === 'live' && row.status === 'finished' && row.reply));
+      return JSON.stringify(rows);
+    }
     if (line === 'mismatch' || line === 'lose-open') {
       await send(line);
       return 'ready';
@@ -647,6 +654,13 @@ async function recovery(command) {
 try {
   assert.equal(process.platform, 'linux');
   assert.ok(['test', 'edge', 'live'].includes(mode));
+  if (mode === 'live') {
+    assert.match(process.version, /^v24\./);
+    const release = readFileSync('/etc/os-release', 'utf8');
+    assert.match(release, /^ID=ubuntu$/m);
+    assert.match(release, /^VERSION_ID="26\./m);
+    console.error(`Ubuntu 26, Node ${process.version}, isolated single-user text`);
+  }
   assert.match(docker('info', '--format', '{{json .SecurityOptions}}'), /name=rootless/);
   stage = 'free ports';
   checkPorts();

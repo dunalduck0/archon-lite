@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { remote } from './remote.js';
-import { routedTabs, withEdge } from './profile.js';
+import { protectNative, routedTabs, withEdge } from './profile.js';
 import { deploy, manage, probe, restart, review, teardown } from './deploy.js';
 
 const url = 'https://192.168.1.55:4201';
@@ -25,7 +25,12 @@ async function submit(page, text, displayed = text) {
   const accepted = await response;
   assert.equal(accepted.status(), 202);
   await page.locator('article .prompt').filter({ hasText: displayed }).last().waitFor();
-  return accepted.json();
+  const row = await accepted.json();
+  if (live) {
+    assert.equal(row.text, text);
+    assert.equal(row.requestId, accepted.request().postDataJSON().requestId);
+  }
+  return row;
 }
 
 async function answer(page, count) {
@@ -42,14 +47,15 @@ async function answer(page, count) {
 
 async function protect(context, page, key) {
   assert.equal((await page.goto(url)).status(), 403);
-  await routedTabs(context);
+  if (!live) await routedTabs(context);
   await context.addInitScript(() => {
     requestAnimationFrame(function beforePaint() {
       if (!document.body) return requestAnimationFrame(beforePaint);
       window.firstTheme = document.documentElement.dataset.theme;
     });
   });
-  await context.route('**/*', route => {
+  if (live) await protectNative(context, url, key);
+  else await context.route('**/*', route => {
     const request = route.request();
     if (watching && request.method() !== 'GET') writes++;
     if (new URL(request.url()).origin !== url) {
@@ -59,6 +65,7 @@ async function protect(context, page, key) {
     return route.continue({ headers: { ...request.headers(), 'x-c2-key': key } });
   });
   await open(page);
+  if (live) console.log('Unkeyed 403 and pinned protected Sessions 200: pass');
 }
 
 async function login(page, number) {
@@ -224,12 +231,110 @@ async function home(page, title) {
   for (const width of [360, 1280]) {
     await page.setViewportSize({ width, height: 760 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (width === 360) {
+      await page.locator('nav').waitFor({ state: 'hidden' });
+      await page.locator('#toggle').click();
+    }
+    await page.locator('nav').waitFor();
     await page.locator('#toggle').click();
     assert.equal(await page.locator('nav').isVisible(), false);
     await page.locator('#toggle').click();
     await page.locator('nav a').first().click();
     await page.locator('#claim').click({ trial: true });
   }
+}
+
+async function bookmarkedHome(context, page, first, rows, command) {
+  stage = 'wide New session and committed list';
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.locator('.new').click();
+  await page.locator('#directory').waitFor();
+  await page.getByRole('heading', { name: 'New session' }).waitFor();
+  assert.equal(await page.locator('#heading').innerText(), 'New session');
+  stage = 'second committed session';
+  const other = await submit(page, 'Answer with only OK.');
+  assert.ok((await answer(page, 1)).trim());
+  const savedRows = JSON.parse(await command(`history ${other.sessionId}`));
+  assert.equal(savedRows.length, 1);
+  const [saved] = savedRows;
+  assert.deepEqual([saved.requestId, saved.text], [other.requestId, other.text]);
+  assert.notEqual(first.sessionId, other.sessionId);
+  await page.locator('.new').click();
+  stage = 'wide home ordering';
+  const titles = () => page.locator('#sessions .title').allTextContents();
+  await page.locator('#sessions a').nth(1).waitFor();
+  assert.deepEqual(await titles(), [other.text, first.text]);
+  assert.ok(await page.evaluate(() => document.querySelector('form').getBoundingClientRect().bottom <=
+    document.querySelector('#sessions').getBoundingClientRect().top));
+  await page.locator('#toggle').click();
+  stage = 'sidebar-independent filters';
+  assert.equal(await page.locator('nav').isVisible(), false);
+  assert.equal(await page.locator('#sessions').isVisible(), true);
+  await page.locator('#sort').selectOption('created-asc');
+  await page.locator('#creator').selectOption('me');
+  await page.locator('#participant').selectOption('me');
+  const bookmark = page.url();
+  assert.deepEqual(Object.fromEntries(new URL(bookmark).searchParams),
+    { sort: 'created-asc', creator: 'me', participant: 'me' });
+  assert.deepEqual(await titles(), [first.text, other.text]);
+  stage = 'compact bookmark';
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.goto('about:blank');
+  await page.goto(bookmark);
+  await page.locator('#sessions a').nth(1).waitFor();
+  assert.deepEqual(await titles(), [first.text, other.text]);
+  assert.equal(await page.locator('nav').isVisible(), false);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+    document.querySelector('aside').offsetHeight < 100 && document.querySelector('main').offsetWidth === innerWidth));
+  await page.locator('#toggle').click();
+  await page.locator('#profile summary').click();
+  assert.equal(await page.locator('#identity').innerText(), 'Signed in as live');
+  assert.equal(await page.locator('#theme').inputValue(), 'system');
+  assert.equal(await page.locator('#logout').isVisible(), false);
+  for (const colorScheme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme });
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), colorScheme);
+  }
+  await page.locator('#toggle').click();
+  console.log('Wide composer, two sessions, combined Me bookmark, compact column and System: pass');
+  stage = 'native protected history';
+  const link = page.locator(`#sessions a[href="#${first.sessionId}"]`);
+  assert.match(await link.innerText(), /Creator live/);
+  assert.equal(await link.locator('.avatar').innerText(), 'live');
+  assert.equal(await link.locator('.mark').innerText(), 'finished');
+  const latest = rows.at(-1).activity;
+  assert.ok(Date.parse(latest) >= Date.parse(rows[0].activity));
+  assert.equal(await link.locator('time').innerText(), latest.replace('T',' ').replace('Z',' UTC'));
+  await page.evaluate(() => {
+    for (const type of ['contextmenu', 'auxclick']) {
+      window.addEventListener(type, event => { window[type] = event.defaultPrevented; }, { once: true });
+    }
+  });
+  await link.click({ button: 'right' });
+  assert.equal(await page.evaluate(() => window.contextmenu), false);
+  await page.keyboard.press('Escape');
+  const [tab] = await Promise.all([context.waitForEvent('page'), link.click({ button: 'middle' })]);
+  assert.equal(await page.evaluate(() => window.auxclick), false);
+  await tab.locator('article .reply').nth(1).waitFor({ timeout: 10000 });
+  assert.equal(tab.url(), new URL('#' + first.sessionId, bookmark).href);
+  const history = await tab.locator('article .prompt, article .reply').allTextContents();
+  assert.deepEqual(history.map(text => text.trim()), rows.flatMap(row => [row.text, row.reply.trim()]));
+  assert.equal(await tab.locator('nav a[aria-current] time').getAttribute('datetime'), latest);
+  console.log('Native middle-click reopened ordered PostgreSQL history and UTC activity');
+  stage = 'cross-tab palette and first paint';
+  await page.locator('#toggle').click();
+  for (const theme of ['dark','light']) {
+    await page.emulateMedia({ colorScheme: theme === 'dark' ? 'light' : 'dark' });
+    await page.locator('#theme').selectOption(theme);
+    await tab.waitForFunction(value => document.documentElement.dataset.theme === value, theme);
+    await tab.reload();
+    await tab.waitForFunction(value => window.firstTheme === value, theme);
+    await tab.locator('article .reply').nth(1).waitFor();
+    assert.equal(await tab.evaluate(() => getComputedStyle(document.documentElement).colorScheme), theme);
+    for (const selector of ['.title','small','time','.avatar','.mark']) await contrast(page, '#sessions ' + selector);
+    for (const selector of ['.prompt','.reply','button']) await contrast(tab, selector);
+  }
+  console.log('Persistent Light/Dark first paint, tab sync and AA samples: pass');
 }
 
 async function demonstrate(context, page, command, peer) {
@@ -265,13 +370,18 @@ async function demonstrate(context, page, command, peer) {
   if (live) {
     const token = 'mint-' + randomUUID().slice(0, 8);
     stage = 'SDK first reply';
-    await submit(page, `Remember the synthetic label ${token}. Reply with only OK.`);
+    const first = await submit(page, `Remember the synthetic label ${token}. Reply with only OK.`);
     assert.ok((await answer(page, 1)).trim());
     console.log('SDK first reply: pass');
     stage = 'SDK recall';
-    await submit(page, 'What synthetic label did I give you? Reply with the label alone.');
+    const second = await submit(page, 'What synthetic label did I give you? Reply with the label alone.');
     assert.ok((await answer(page, 2)).includes(token));
-    return;
+    stage = 'PostgreSQL committed history';
+    const rows = JSON.parse(await command(`history ${first.sessionId}`));
+    assert.deepEqual(rows.map(({ requestId, sessionId, text }) => [requestId, sessionId, text]),
+      [first, second].map(row => [row.requestId, row.sessionId, row.text]));
+    console.log('Two accepted requests, session and text matched PostgreSQL');
+    return bookmarkedHome(context, page, first, rows, command);
   }
   stage = 'literal task and status';
   const nonce = randomUUID();
@@ -282,7 +392,7 @@ async function demonstrate(context, page, command, peer) {
   await page.locator('nav time').waitFor();
   assert.equal(await page.locator('article i').count(), 0);
   stage = 'peer reads literal title';
-  await peer.getByRole('link', { name: title }).click();
+  await peer.locator('nav').getByRole('link', { name: title }).click();
   await peer.getByText('Author 101', { exact: true }).waitFor();
   stage = 'live tree while running';
   for (const profile of [page, peer]) await profile.locator('#files').click();
@@ -299,7 +409,7 @@ async function demonstrate(context, page, command, peer) {
   if (await page.locator('#account').or(page.locator('#identity')).filter({ visible: true }).first()
     .evaluate(node => node.id) === 'account') await login(page, 1);
   stage = 'return to saved reply';
-  await page.getByRole('link', { name: title }).click();
+  await page.locator('nav').getByRole('link', { name: title }).click();
   stage = 'literal saved reply';
   assert.equal(await answer(page, 1), '<b>saved</b>');
   assert.equal(await page.locator('article b').count(), 0);
@@ -319,8 +429,8 @@ async function demonstrate(context, page, command, peer) {
   await peer.getByRole('link', { name: 'Mike' }).click();
   await peer.locator('#claim').click();
   await peer.getByText('Holder 102', { exact: true }).first().waitFor();
-  await page.getByRole('link', { name: title }).click();
-  await peer.getByRole('link', { name: title }).click();
+  await page.locator('nav').getByRole('link', { name: title }).click();
+  await peer.locator('nav').getByRole('link', { name: title }).click();
   stage = 'running and queued';
   await submit(page, 'pause');
   await page.locator('article').nth(1).getByText('running').waitFor();
@@ -345,7 +455,7 @@ async function demonstrate(context, page, command, peer) {
   assert.equal((await logout).status(), 200);
   await peer.locator('#account').waitFor();
   await peer.waitForTimeout(900);
-  assert.equal(await peer.locator('article, nav a, #tree *').count(), 0);
+  assert.equal(await peer.locator('article, nav a, #sessions *, #tree *').count(), 0);
   await openReport.locator('main').waitFor({ state: 'detached', timeout: 5000 });
   await openReport.close();
   assert.equal(await peer.evaluate(async () => (await fetch('/runs')).status), 401);
@@ -357,8 +467,8 @@ async function demonstrate(context, page, command, peer) {
   await login(page, 1);
   await login(peer, 2);
   stage = 'blocker and author-only stop';
-  await page.getByRole('link', { name: title }).click();
-  await peer.getByRole('link', { name: title }).click();
+  await page.locator('nav').getByRole('link', { name: title }).click();
+  await peer.locator('nav').getByRole('link', { name: title }).click();
   for (const profile of [page, peer]) {
     await profile.getByText(/Last confirmed step: task accepted/).waitFor();
     await profile.getByText(/result unknown. Stop to release/).waitFor();
@@ -421,7 +531,7 @@ async function demonstrate(context, page, command, peer) {
   await submit(page, 'Save decision');
   assert.equal(await answer(page, 1), 'Saved');
   const source = new URL(page.url()).hash.slice(1);
-  await peer.getByRole('link', { name: 'Save decision' }).click();
+  await peer.locator('nav').getByRole('link', { name: 'Save decision' }).click();
   await peer.locator('#claim').click();
   await page.locator('#holder').filter({ hasText: 'Holder 102' }).waitFor();
   for (const profile of [page, peer]) {
@@ -552,7 +662,7 @@ async function demonstrate(context, page, command, peer) {
   stage = 'sibling clears all protected views';
   await sibling.locator('#account').waitFor();
   await sibling.evaluate(() => window.releaseHistory());
-  assert.equal(await sibling.locator('nav a, article, #prs *').count(), 0);
+  assert.equal(await sibling.locator('nav a, #sessions *, article, #prs *').count(), 0);
   assert.equal(await sibling.evaluate(async () => (await fetch('/runs')).status), 401);
   await sibling.close();
   stage = 'independent claim and approval';
@@ -932,6 +1042,7 @@ try {
     error.message.includes('strict mode violation') ? 'ambiguous locator' :
     error.message.includes('closed') ? 'closed' :
     error.message.includes('not defined') ? 'undefined name' : 'failed';
-  console.error(`${stage}: ${reason}`);
+  const line = error.stack?.match(/browser\.js:(\d+):/)?.[1];
+  console.error(`${stage}: ${reason}${line ? ` (browser.js:${line})` : ''}`);
   process.exitCode = 1;
 }

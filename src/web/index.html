@@ -9,7 +9,7 @@
 <aside>
   <button id="toggle" hidden aria-controls="home" aria-expanded="true" aria-label="Toggle sidebar">☰</button>
   <small>ARCHON LITE</small>
-  <h1>Sessions</h1>
+  <h1><a href="#">Sessions</a></h1>
   <label id="appearance">Theme
     <select id="theme">
       <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
@@ -20,8 +20,9 @@
     <button id="signin">Sign in</button>
   </div>
   <div id="home" hidden>
-  <a class="new" href="#">＋ New task</a>
+  <a class="new" href="#">＋ New session</a>
   <h2>Recent</h2>
+  <div id="filters">
   <label>Sort
     <select id="sort">
       <option value="activity-desc">Latest activity</option>
@@ -34,7 +35,8 @@
   </label>
   <label>Creator <select id="creator"></select></label>
   <label>Participant <select id="participant"></select></label>
-  <nav></nav>
+  </div>
+  <nav aria-label="Recent sessions"></nav>
   <details id="profile">
     <summary><span class="avatar"></span> <span id="identity"></span></summary>
     <button id="logout">Sign out</button>
@@ -45,7 +47,7 @@
 <main hidden>
   <button id="files" hidden aria-expanded="false" aria-controls="tree">Files</button>
   <div id="tree" hidden></div>
-  <h2 id="heading">New task</h2>
+  <h2 id="heading">New session</h2>
   <details id="prs" hidden></details>
   <p id="holder"></p>
   <button id="claim" hidden>Claim turn</button>
@@ -57,5 +59,9 @@
     <footer><small id="notice"></small><button>Send</button></footer>
   </form>
   <p role="alert"></p>
+  <div id="directory">
+    <h2>All sessions</h2>
+    <div id="sessions"></div>
+  </div>
 </main>
 </html>

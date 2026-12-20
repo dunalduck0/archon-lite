@@ -1,6 +1,6 @@
 # Arena c2 release evidence
 
-**Result: v1.0 under arena stand-ins, not a production GitHub deployment.** Ten incremental releases on `arena/c2-astra`. The [final design](design-v1.0.md) matches the immutable target. See [operator commands](../../README.md#interactive-synthetic-deployment), [decisions](decisions.md) and the [final proof log](plan-v1.0.md#progress-log).
+**Round 1: v1.0 under arena stand-ins, not a production GitHub deployment.** Ten incremental releases on `arena/c2-astra`. The [round 1 design](design-v1.0.md) matches the immutable target. See [operator commands](../../README.md#interactive-synthetic-deployment), [decisions](decisions.md) and the [round 1 proof log](plan-v1.0.md#progress-log). Round 2 requires live verification and independent review; earlier simulations do not qualify.
 
 Times are Pacific, 2026-12-20. Counts use PowerShell Measure-Object -Word on the snapshots.
 
@@ -57,3 +57,9 @@ Windows and Ubuntu offline 19/19, PostgreSQL and Docker 31/31. `npm run edge`, `
 `npm run remote -- capacity` measured 1.27, 1.73 and 2.56 verified synthetic tasks/s at two, three and four slots; host CPU 26%, 35%, 48%. Selected four for this host. Maximum observed queue delay fell from 4,548 to 1,511 ms. No measured batch failures. These are not live Copilot throughput estimates.
 
 **Outstanding live proof:** GitHub OAuth registration and provider identity, separate real per-user SDK grants and model-selected tool calls, real repository checkouts and edits, GitHub pushes, PRs, checks, reviews, branch rules and merges, and public certificate provisioning. The shared client uses explicit synthetic commands; the isolated live SDK smoke proves text only. No production data, repository creation or live product GitHub writes. No remaining arena blocker.
+
+## v1.1 | 09:35:45–09:48:30 | Live Sessions home | 462 design / 2603 plan words
+
+New session composer above the main list, URL filters and sorting, compact navigation, native tabs, UTC timestamps and synchronized themes. Windows and Ubuntu offline 23/23. `npm run live` passed after intentional failure cleanup. Two real single-user text sessions in headless Edge matched PostgreSQL IDs, ordered history and activity over pinned LAN HTTPS. Native middle-click initially lost the required header; exact-origin interception in the disposable live profile resolved it.
+
+Round 2 remains incomplete. This does not establish OAuth, per-user SDK clients, tool use, real repository changes or GitHub delivery. The execution boundary for these live integrations remains unresolved.

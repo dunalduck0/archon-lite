@@ -4,6 +4,21 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 
+// Native background navigation starts before Playwright attaches to the tab.
+// Intercept at the browser, not in the document or on a particular page.
+export async function protectNative(context, origin, key) {
+  const session = await context.browser().newBrowserCDPSession();
+  session.on('Fetch.requestPaused', ({ requestId, request }) => {
+    if (new URL(request.url).origin !== origin) {
+      return session.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+    }
+    const headers = Object.entries(request.headers).map(([name, value]) => ({ name, value }));
+    headers.push({ name: 'X-C2-Key', value: key });
+    return session.send('Fetch.continueRequest', { requestId, headers });
+  });
+  await session.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+}
+
 // Edge's browser-managed background tabs bypass Playwright routing on the
 // first request. Keep modified link clicks in the routed page context.
 export function routedTabs(context) {

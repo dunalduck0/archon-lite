@@ -1,3 +1,6 @@
+import { sessions, utc, marks } from './home.js';
+import { sidebar, signOut } from './sidebar.js';
+
 const $ = selector => document.querySelector(selector);
 const selected = () => location.hash.slice(1);
 const filters = ['sort', 'creator', 'participant'];
@@ -11,19 +14,20 @@ function element(tag, text, className = '') {
   return node;
 }
 
-function recent(row) {
+function sessionLink(row) {
   const link = element('a', '');
   link.href = '#' + row.sessionId;
   if (row.sessionId === selected()) link.setAttribute('aria-current', 'page');
+  const time = element('time', utc(row.activity));
+  time.dateTime = row.activity;
   link.append(element('span', row.title, 'title'),
-    element('small', `Creator ${row.creator} · Holder ${row.holder}`),
-    element('time', `${row.status} · ${row.activity} UTC`));
+    element('small', `Creator ${row.creator} · Holder ${row.holder}`), time);
   for (const author of row.participants) {
     const avatar = element('span', author, 'avatar');
     avatar.title = `Participant ${author}`;
     link.append(avatar);
   }
-  for (const state of row.prs) link.append(element('span', `PR · ${state}`, `mark ${state}`));
+  for (const { text, className } of marks(row)) link.append(element('span', text, className));
   return link;
 }
 
@@ -145,13 +149,15 @@ function renderList() {
     control.value = value ?? '';
     if (control.selectedIndex < 0) control.selectedIndex = 0;
   }
-  const [field, direction] = $('#sort').value.split('-');
-  const resolve = value => value === 'me' ? user : value;
-  const creator = resolve($('#creator').value), participant = resolve($('#participant').value);
-  const rows = list.filter(row => (!creator || creator === row.creator) &&
-    (!participant || row.participants.includes(participant)));
-  rows.sort((a, b) => a[field].localeCompare(b[field]) * (direction === 'asc' ? 1 : -1));
-  $('nav').replaceChildren(...rows.map(recent));
+  const rows = sessions(list, user, $('#sort').value, $('#creator').value, $('#participant').value);
+  const home = !selected();
+  $('#heading').textContent = home ? 'New session' : 'Conversation';
+  $('#directory').hidden = !home;
+  const target = home ? $('#sessions') : $('nav');
+  if (target.previousElementSibling !== $('#filters')) target.before($('#filters'));
+  $('nav').replaceChildren(...rows.map(sessionLink));
+  $('#sessions').replaceChildren(...(home ? rows.map(sessionLink) : []));
+  if (home && !rows.length) $('#sessions').append(element('p', list.length ? 'No matching sessions.' : 'No sessions yet.'));
 }
 
 for (const name of filters) {
@@ -164,14 +170,7 @@ for (const name of filters) {
     renderList();
   };
 }
-$('#theme').value = document.documentElement.dataset.theme;
-$('#theme').onchange = () => {
-  document.documentElement.dataset.theme = localStorage.theme = $('#theme').value;
-};
-$('#toggle').onclick = () => {
-  const closed = document.body.classList.toggle('collapsed');
-  $('#toggle').setAttribute('aria-expanded', String(!closed));
-};
+sidebar();
 
 function controls() {
   const id = selected();
@@ -240,12 +239,7 @@ function clear() {
   user = previous = pending = undefined;
   busy = false;
   list = [];
-  document.body.classList.remove('collapsed');
-  $('#toggle').setAttribute('aria-expanded', 'true');
-  $('#toggle').hidden = true;
-  $('#profile').open = false;
-  $('#profile .avatar').replaceChildren();
-  $('#login').before($('#appearance'));
+  sidebar();
   $('#home').hidden = $('main').hidden = true;
   $('#login').hidden = false;
   $('#repository').length = 1;
@@ -254,7 +248,7 @@ function clear() {
   $('#delivery').parentElement.hidden = true;
   $('#repository').parentElement.hidden = true;
   $('textarea').value = '';
-  for (const selector of ['nav', 'section', '#identity', '#holder', '#connection', '[role=alert]', '#creator', '#participant']) {
+  for (const selector of ['nav', '#sessions', 'section', '#holder', '#connection', '[role=alert]', '#creator', '#participant']) {
     $(selector).replaceChildren();
   }
 }
@@ -281,6 +275,7 @@ async function refresh() {
       user ? null : request('/repositories'), user ? null : request('/delivery')
     ]);
     if (current !== revision || id !== selected()) return;
+    if (!user) sidebar(me);
     user = me;
     if (repositories) {
       for (const repo of repositories) $('#repository').add(new Option(repo, repo));
@@ -298,21 +293,15 @@ async function refresh() {
     list = rows;
     $('#login').hidden = true;
     $('#home').hidden = $('main').hidden = false;
-    $('#identity').textContent = `Signed in as ${user}`;
-    $('#profile .avatar').textContent = user;
-    $('#toggle').hidden = false;
-    $('#logout').before($('#appearance'));
-    $('#logout').hidden = user === 'live';
     $('#notice').textContent = user === 'live' ? 'Text sent to Copilot' : 'Shared · Stand-in replies';
     renderList();
     if (changed) conversation(turns);
-    $('#heading').textContent = id ? 'Conversation' : 'New task';
     $('textarea').placeholder = id ? 'Add a follow-up…' : 'Write a message…';
     controls();
   } catch (error) {
     if (current !== revision) return;
     if (error.cause === 401) return clear();
-    $('#connection').textContent = 'Cannot load history. Check Sessions or choose New task.';
+    $('#connection').textContent = 'Cannot load history. Check Sessions or choose New session.';
     if (error.cause === 404) location.hash = '';
   }
 }
@@ -340,8 +329,7 @@ $('#logout').onclick = async () => {
   history.replaceState(null, '', '/');
   $('#signin').disabled = true;
   try {
-    await request('/logout', {});
-    localStorage.signedOut = crypto.randomUUID();
+    await signOut();
     $('#profile').append($('#logout'));
     $('#signin').disabled = false;
   } catch {
