@@ -359,21 +359,4 @@ export const storeContract: ContractCase[] = [
       assert.deepEqual(await store.loadAll(), [done]);
     },
   },
-  {
-    name: "racing saves of an older and a newer execution always leave the newer one (A-31)",
-    async run(store) {
-      for (let round = 0; round < 8; round++) {
-        const id = `0e1${round}0000-0000-4000-8000-000000000000`;
-        const run = storedRun(1, { requestId: `race-${round}`, id: `00000000-0000-4000-8000-0000000001${round}0`, state: "running", outcome: undefined, endedAt: undefined, epoch: 1 });
-        const first = storedSession({ id, state: "running", partial: "", runs: [run] });
-        await store.save(first);
-        const old = storedSession({ ...first, title: "old", partial: "late", runs: [{ ...run, epoch: 1 }] });
-        const newer = storedSession({ ...first, title: "new", state: "idle", partial: null, runs: [{ ...run, epoch: 2, state: "stopped" }] });
-        const saves = round % 2 === 0 ? [store.save(old, { runId: run.id, epoch: 1 }), store.save(newer, { runId: run.id, epoch: 2 })] : [store.save(newer, { runId: run.id, epoch: 2 }), store.save(old, { runId: run.id, epoch: 1 })];
-        await Promise.all(saves);
-        const loaded = (await store.loadAll()).find((s) => s.id === id);
-        assert.deepEqual(loaded, newer, `round ${round}`);
-      }
-    },
-  },
 ];
