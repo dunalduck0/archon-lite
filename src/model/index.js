@@ -34,11 +34,12 @@ export function standin(author, questions = false) {
   });
 }
 
-export async function generate(history, text, clients, author, { signal, questions, answers = [] } = {}) {
+export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture, invoke } = {}) {
   const createClient = clients.get(author);
   if (!createClient) return { error: 'Missing author credentials. Restore access for this author and retry.' };
   const prompt = JSON.stringify({ history, text, answers: answers.length ? answers : undefined });
-  if (Buffer.byteLength(prompt) > 16384) return { error: overflow };
+  let inputBytes = Buffer.byteLength(prompt);
+  if (inputBytes > 16384) return { error: overflow };
   let client, session, directory, failure;
   let validating = false;
   const cancel = () => {
@@ -77,7 +78,27 @@ export async function generate(history, text, clients, author, { signal, questio
     validating = false;
     if (failure) return { error: failure };
     signal?.throwIfAborted();
-    const response = await session.sendAndWait({ prompt }, 90000);
+    const request = { prompt };
+    let active = true;
+    if (toolsFixture && createClient !== liveClient && invoke) {
+      request.invoke = async (...args) => {
+        if (!active || failure) throw Error('Unavailable');
+        signal?.throwIfAborted();
+        const result = await invoke(...args);
+        signal?.throwIfAborted();
+        if (!active || failure) throw Error('Unavailable');
+        inputBytes += Buffer.byteLength(JSON.stringify(result));
+        if (inputBytes > 16384) {
+          failure = overflow;
+          throw Error(overflow);
+        }
+        return result;
+      };
+    }
+    let response;
+    try { response = await session.sendAndWait(request, 90000); }
+    finally { active = false; }
+    signal?.throwIfAborted();
     if (!failure && questions && usable(response?.question)) {
       return { question: response.question };
     }

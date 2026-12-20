@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
+import { act, schema } from './actions.js';
 
 const fields = `request_id AS "requestId", session_id AS "sessionId", author, text, status,
   reply, error, activity, version, questions, detached`;
@@ -37,6 +38,7 @@ export async function openStore(onLoss = () => {}) {
       ALTER TABLE runs ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 0,
         ADD COLUMN IF NOT EXISTS questions JSONB NOT NULL DEFAULT '[]',
         ADD COLUMN IF NOT EXISTS detached BOOLEAN NOT NULL DEFAULT false;
+      ${schema}
       UPDATE runs SET status='blocked', detached=(status='interrupted'), ${advance},
         error='Execution interrupted; result unknown. Stop to release, then Resume when free.'
         WHERE status IN ('running','interrupted');
@@ -70,6 +72,15 @@ export async function openStore(onLoss = () => {}) {
       }
     });
   }
+  async function authorize(run, admit) {
+    admit(run.author);
+    const current = await one(`SELECT 1 FROM runs WHERE request_id=$1 AND session_id=$2 AND author=$3
+      AND version=$4 AND status='running' AND EXISTS (
+        SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'
+          AND classid=0 AND objid=4201 AND objsubid=1 AND granted AND mode='ExclusiveLock'
+      ) FOR UPDATE`, [run.requestId, run.sessionId, run.author, run.version]);
+    if (!current || closed) throw Error('Unavailable');
+  }
   async function context(id) {
     const turns = await rows(`SELECT text, reply, questions FROM runs
       WHERE session_id=$1 AND status='finished' ORDER BY seq`, [id]);
@@ -90,18 +101,26 @@ export async function openStore(onLoss = () => {}) {
         (SELECT max(activity) FROM runs WHERE session_id=r.session_id) AS activity
       FROM runs r JOIN sessions USING(session_id) WHERE seq IN (SELECT max(seq) FROM runs GROUP BY session_id)
       ORDER BY activity DESC, seq DESC`)),
-    history: id => serial(() => rows(`SELECT ${fields} FROM runs WHERE session_id=$1 ORDER BY seq`, [id])),
+    history: id => serial(() => rows(`SELECT ${fields}, ARRAY(
+      SELECT text FROM notes n WHERE n.request_id=r.request_id ORDER BY n.seq
+    ) AS notes FROM runs r WHERE session_id=$1 ORDER BY seq`, [id])),
+    action: (run, admit, call, bound) => transaction(async () => {
+      await authorize(run, admit);
+      return act(rows, run, call, bound);
+    }),
+    confirm: (run, admit) => serial(() => authorize(run, admit)),
     context: id => serial(() => context(id)),
     transfer: (id, author) => transaction(async () => {
       const row = await one('UPDATE sessions SET holder=$2 WHERE session_id=$1 RETURNING holder', [id, author]);
       if (!row) throw Error('Missing');
       return row;
     }),
-    accept: ({ requestId, sessionId = null, text, author }) => transaction(async () => {
-      const prior = await one(`SELECT ${fields}, requested_session FROM runs WHERE request_id=$1`, [requestId]);
+    accept: ({ requestId, sessionId = null, text, author, fingerprint = null }) => transaction(async () => {
+      const prior = await one(`SELECT ${fields}, requested_session, fingerprint FROM runs WHERE request_id=$1`, [requestId]);
       if (prior) {
-        const { requested_session, ...saved } = prior;
-        if (requested_session !== sessionId || prior.text !== text || prior.author !== author) throw Error('Conflict');
+        const { requested_session, fingerprint: original, ...saved } = prior;
+        if (requested_session !== sessionId || prior.author !== author || original !== fingerprint ||
+            (original === null && prior.text !== text)) throw Error('Conflict');
         return saved;
       }
       const id = sessionId ?? randomUUID();
@@ -112,8 +131,8 @@ export async function openStore(onLoss = () => {}) {
         if (!row) throw Error('Missing');
         if (row.holder !== author) throw Error('Not holder');
       }
-      return one(`INSERT INTO runs(request_id,session_id,requested_session,text,author)
-        VALUES($1,$2,$3,$4,$5) RETURNING ${fields}`, [requestId, id, sessionId, text, author]);
+      return one(`INSERT INTO runs(request_id,session_id,requested_session,text,author,fingerprint)
+        VALUES($1,$2,$3,$4,$5,$6) RETURNING ${fields}`, [requestId, id, sessionId, text, author, fingerprint]);
     }),
     claim: () => serial(() => one(`WITH heads AS (
         SELECT DISTINCT ON (session_id) seq, status, version, questions FROM runs
@@ -135,7 +154,7 @@ export async function openStore(onLoss = () => {}) {
         ${advance} WHERE request_id=$4 AND version=$5 AND status='running'`,
       [question ? 'waiting' : error ? 'failed' : 'finished', reply, error, requestId, version,
         JSON.stringify(question ? [{ id: randomUUID(), question }] : [])])).rowCount === 1),
-    control: (author, { requestId, version, action, questionId, answer }) => transaction(async () => {
+    control: (author, { requestId, version, action, questionId, answer }, safe = value => value) => transaction(async () => {
       const run = await one(`SELECT ${fields} FROM runs WHERE request_id=$1 FOR UPDATE`, [requestId]);
       if (!run) throw Error('Missing');
       if (run.author !== author) throw Error('Not author');
@@ -157,7 +176,7 @@ export async function openStore(onLoss = () => {}) {
       } else throw Error('Conflict');
       const saved = await one(`UPDATE runs SET status=$1, questions=$2, detached=false, error=NULL, ${advance}
         WHERE request_id=$3 AND version=$4 AND status=$5 AND author=$6 RETURNING ${fields}`,
-      [next, JSON.stringify(run.questions), requestId, version, run.status, author]);
+      [next, JSON.stringify(safe(run.questions)), requestId, version, run.status, author]);
       if (!saved) throw Error('Conflict');
       return saved;
     })

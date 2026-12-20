@@ -215,6 +215,28 @@ async function demonstrate(context, page, command, peer) {
   assert.equal(await answer(page, 4), '102 fresh: 3 after 102 queued turn: 1 after <b>saved</b>');
   assert.equal(await page.locator('article').count(), 4);
   await home(page, title);
+  stage = 'shared decision and literal note';
+  assert.equal(await command('decisions'), 'ready');
+  await page.locator('.new').click();
+  await submit(page, 'Save decision');
+  assert.equal(await answer(page, 1), 'Saved');
+  const source = new URL(page.url()).hash.slice(1);
+  await peer.getByRole('link', { name: 'Save decision' }).click();
+  await peer.locator('#claim').click();
+  await page.locator('#holder').filter({ hasText: 'Holder 102' }).waitFor();
+  for (const profile of [page, peer]) {
+    await profile.reload();
+    await profile.locator('.note').waitFor();
+    assert.equal(await profile.locator('.note').textContent(), 'Agent note · 101: <b>Blue</b> token=[redacted]');
+    assert.equal(await profile.locator('.note b').count(), 0);
+    assert.doesNotMatch(await profile.locator('body').innerText(), /canaryFirst/);
+  }
+  await peer.locator('.new').click();
+  await submit(peer, 'Recall decision');
+  await answer(peer, 1);
+  await peer.reload();
+  assert.equal(await answer(peer, 1), `<b>Blue</b> token=[redacted] by 101 from ${source}`);
+  assert.equal(await command('sourced'), 'verified');
 }
 
 try {

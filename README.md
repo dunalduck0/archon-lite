@@ -1,5 +1,5 @@
 # archon-lite
-Shared Sessions saves text conversations in PostgreSQL. Ten synthetic members share history. Sign-in and per-author replies are deterministic stand-ins, **not real authentication or Copilot access**. Anyone with access to the fixture can choose a member. Use only synthetic data. Tools are disabled. Serialized input (current text and all prior successful turns) over 16 KiB is rejected rather than shortened.
+Shared Sessions saves text conversations in PostgreSQL. Ten synthetic members share history. Sign-in and per-author replies are deterministic stand-ins, **not real authentication or Copilot access**. Anyone with access to the fixture can choose a member. Use only synthetic data. SDK tools remain disabled. Serialized input including successful history, answers and tool results over 16 KiB is rejected rather than shortened.
 
 ## Persistent loopback service
 
@@ -25,6 +25,8 @@ Wait for PostgreSQL to accept connections. Use a fresh database: older anonymous
 ```sh
 export C2_OAUTH=standin C2_SDK=standin
 export C2_IDS=101,102,103,104,105,106,107,108,109,110
+read -rsp 'Stable fingerprint key (64 hex digits): ' C2_FINGERPRINT_KEY
+export C2_FINGERPRINT_KEY
 npm start
 ```
 
@@ -38,13 +40,19 @@ For a synthetic question on each new task, set `C2_QUESTIONS=fixture` before `np
 
 Stop the app with Ctrl+C, then `docker stop "$PGDATABASE"`. To restart, restore `PGDATABASE`, `PGUSER` and `PGPASSWORD` in the same directory, run `docker start "$PGDATABASE"`, check readiness and run `npm start`. Only one worker can own the database. Losing its connection stops serving and cancels local calls; restart explicitly. Queues and waits survive. A previously dispatched SDK request may still have run. Uncertain work is blocked, not replayed: inspect it, Stop to release followers, then Resume deliberately when free. Older interrupted records are shown as historical blockers without displacing newer work.
 
+## Shared decisions and content checks
+
+Provision a separate random 32-byte key as 64 hex digits in an operator secret store. Restore the **same** `C2_FINGERPRINT_KEY` on every restart. Changing it breaks retry comparisons. Never put it in source, logs or browser data. Optional `C2_LITERALS` is a JSON array of nonempty strings supplied privately on every start. Complete values are checked for those literals, GitHub tokens, password/token/key labels, authorization headers and PEM private keys. Matches become `[redacted]`; failed checks withhold content. This is not detection of arbitrary unlabeled secrets or a cleanup of old records. Start with fresh synthetic storage.
+
+Only the scripted per-author clients in the shared checks select `C2_TOOLS=fixture` and make explicit calls. Ordinary `npm start` replies, prompts, browser requests and the live smoke cannot select actions. The fixture searches Session titles by text/status, searches passages, reads Session history, appends literal agent notes to the current Session, and searches, reads, creates or version-updates shared memory. Results identify the source. A run has 16 distinct admitted calls across continuations, 4 KiB per request and 20 items/8 KiB per result (`incomplete` signals truncation). Identical call IDs and arguments reuse committed results, including after Stop/Resume; changed inputs conflict. Stop does not undo a saved note.
+
 ## Checks
 
 Stop the persistent app and database first. Use synthetic data only. The remote launchers require trusted batch SSH to `homeserver-dev`, rootless Docker and free ports 4201 and 4202. They stage fresh sources under `~/arena/c2/`, explicitly select scripted shared questions for recovery checks and clean up their own app, container, volume, certificates, staging directory and temporary browser profiles on exit, including forced failure.
 
-- `npm test` — offline architecture and SDK boundary checks.
+- `npm test` — offline architecture, content, bounds and SDK boundary checks.
 - `npm run remote -- postgres` — stage from Windows and run `npm ci`, offline checks and `npm run test:postgres` on Ubuntu. Exercises real PostgreSQL, loopback HTTP, competing workers, ownership loss and restart recovery with deterministic replies.
-- `npm run edge` — two disposable Windows Edge profiles and a disposable database, shared turn handoff, recovery, filters, sorting, themes and layouts.
+- `npm run edge` — two disposable Windows Edge profiles and a disposable database, shared turn handoff, recovery, filters, sorting, themes, layouts, a literal note and a sourced decision in another Session. The controller generates a disposable fingerprint key and retains it through app/database restarts, as in the PostgreSQL checks.
 - `npm run live` — separate single-user smoke only, not shared verification. Windows Edge with the real SDK on Ubuntu using existing operator authentication. Sends only a generated synthetic label and a recall question. No simulated fallback.
 
 Both browser commands use direct HTTPS only on `192.168.1.55:4201`. OpenSSL generates a temporary certificate with an IP SAN. The launcher passes the public-key pin and a per-run `x-c2-key` over SSH; every LAN request, including static assets, requires the header. Do not log the control stream. PostgreSQL stays on loopback. No SSH forwarding is used. Both commands accept `-- --force-failure` to exercise cleanup before sending messages. Rerun without that flag to verify recovery.

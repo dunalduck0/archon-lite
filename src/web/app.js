@@ -33,6 +33,7 @@ function turn(row, occupied) {
     card.append(element('p', `Last confirmed step: ${last?.answer ? 'answer saved' : 'task accepted'}`));
   }
   if (row.status === 'waiting' && last.answer) card.append(element('p', 'Answer saved; awaiting capacity'));
+  for (const note of row.notes) card.append(element('p', `Agent note · ${row.author}: ${note}`, 'note'));
   if (row.reply) card.append(element('p', row.reply, 'reply'));
   if (row.error) card.append(element('p', row.error, 'error'));
   if (row.author !== user) return card;

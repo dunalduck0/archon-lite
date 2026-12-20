@@ -68,7 +68,7 @@ async function route(req, res, app, host, lan, logins) {
     return json(404, 'Missing');
   } catch (error) {
     const status = new Map([['Unauthorized', 401], ['Not holder', 403], ['Not author', 403],
-      ['Invalid', 400], ['Missing', 404], ['Conflict', 409]]).get(error.message);
+      ['Invalid', 400], ['Content withheld', 422], ['Missing', 404], ['Conflict', 409]]).get(error.message);
     return status ? json(status, error.message) : json(503, 'Check storage and restart Sessions.');
   }
 }

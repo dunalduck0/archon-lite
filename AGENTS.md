@@ -1,7 +1,5 @@
 # Repository map
 
-Archon-Lite v0.4 design: ten GitHub accounts share durable PostgreSQL Sessions. Authors control accepted runs across handoffs. Shared mode uses deterministic OAuth and per-author SDK stand-ins only.
-
 ## Documents
 
 - [Design](docs/design-docs/design.md): what the product must do and why, its components, contracts and flows. Written by `talk-feature`.
@@ -27,3 +25,4 @@ Archon-Lite v0.4 design: ten GitHub accounts share durable PostgreSQL Sessions. 
 - Ubuntu proof: retain both explicit shared stand-ins, admission, claims, author-bound retries, missing credentials without fallback and second-worker refusal. Explicitly enable the shared SDK test fixture for questions. Show per-session FIFO, two concurrent Sessions, freed slots, fenced stale callbacks and durable waits, stops and blockers across app and database restarts. Confirm browser submissions and controls independently in PostgreSQL. Keep the v0.2 single-user real SDK smoke separate.
 - Windows development: Node.js 24 and headless Edge directly against protected Ubuntu HTTPS. Use separate profiles to show sign-in/out, shared history and handoff, author-only Stop/Resume and answers after reconnect, visible queues and blockers, URL filters, sorting, themes and narrow/wide layouts. Stop all owned services after proof.
 - Existing Ubuntu CI: Node.js 24, `npm ci` and `npm test --if-present`, deterministic database-independent checks without live credentials. CI alone does not prove deployment or SDK access.
+- [Shared tools and redaction proof](docs/exec-plans/active/plan.md#milestones): Ubuntu integration and Windows Edge commands and expected outcomes.

@@ -27,12 +27,166 @@ async function login(account = 'member-1') {
   return response.headers.get('set-cookie').split(';')[0];
 }
 
-async function launch(factory) {
-  const stop = await start(shared(process.env, () => factory));
+async function launch(factory, options = {}) {
+  const stop = await start(shared({ ...process.env, ...options }, () => factory));
   try { current = await login(); }
   catch (error) { await stop(); throw error; }
   return stop;
 }
+
+test('checked tools across handoff, continuations and Stop', async t => {
+  const db = new pg.Client();
+  await db.connect();
+  t.after(() => db.end());
+  const outputs = [];
+  const clean = value => assert.ok(!/canaryFirst|canaryOther|canaryLiteral/.test(JSON.stringify(value)), 'Leak');
+  assert.throws(() => clean('canaryFirst'), /Leak/);
+  for (const method of ['error', 'warn', 'log']) t.mock.method(console, method, (...args) => outputs.push(args));
+  const calls = [];
+  const stop = await launch(fake((input, emit, invoke) => {
+    const gate = Promise.withResolvers();
+    calls.push({ input, invoke, ...gate });
+    return gate.promise;
+  }), { C2_TOOLS: 'fixture', C2_QUESTIONS: 'fixture', C2_LITERALS: '["canaryLiteral"]' });
+  t.after(async () => { await stop(); for (const call of calls) call.resolve('cleanup'); });
+  current = await login();
+  const peer = await login('member-2');
+  const request = { requestId: 'tools', text: 'Topic token=canaryFirst' };
+  const rejected = await post({ requestId: 'withheld', text: 'canaryFirst\ud800' });
+  assert.equal(rejected.status, 422);
+  assert.equal(await rejected.json(), 'Content withheld');
+  assert.equal((await db.query("SELECT 1 FROM runs WHERE request_id='withheld'")).rowCount, 0);
+  const { sessionId } = await (await post(request)).json();
+  const history = () => read('/' + sessionId);
+  const state = async status => {
+    await t.waitFor(async () => assert.equal((await history())[0].status, status));
+    return (await history())[0];
+  };
+  const control = async (action, run, extra = {}) => {
+    const res = await post({ requestId: request.requestId, action, version: run.version, ...extra }, origin, current, '/control');
+    assert.equal(res.status, 200);
+    const saved = await res.json();
+    clean(saved);
+    return saved;
+  };
+  await t.waitFor(() => assert.equal(calls.length, 1));
+  assert.equal((await post({ sessionId }, origin, peer, '/claim')).status, 200);
+  clean(await (await post(request)).json());
+  assert.equal((await post({ ...request, text: 'Topic token=canaryOther' })).status, 409);
+  assert.equal((await post({ ...request, operation: 'note.append' })).status, 400);
+  assert.equal((await post({}, origin, current, '/tools')).status, 404);
+  const { invoke } = calls[0];
+  const note = { text: 'Topic token=canaryFirst' };
+  const first = await invoke('n', 'note.append', note);
+  assert.equal(first.items[0].author, '101');
+  assert.equal(first.items[0].sessionId, sessionId);
+  assert.deepEqual(await invoke('n', 'note.append', note), first);
+  assert.equal((await invoke('n', 'note.append', { text: 'Topic token=canaryOther' })).error, 'Conflict');
+  assert.equal((await invoke('n', 'memory.create', note)).error, 'Conflict');
+  for (const [operation, args] of [['sql', {}], ['note.append', { ...note, sessionId }],
+    ['memory.create', { ...note, author: '102' }], ['memory.read', {}], ['note.append', { text: 'x'.repeat(4096) }]]) {
+    assert.equal((await invoke('invalid', operation, args)).error, 'Invalid');
+  }
+  assert.equal((await invoke('bad', 'note.append', { text: '\ud800' })).error, 'Content withheld');
+  const [entry] = (await invoke('c', 'memory.create', note)).items;
+  const update = { id: entry.id, version: 1, text: 'Blue canaryLiteral' };
+  assert.equal((await invoke('u', 'memory.update', update)).items[0].version, 2);
+  assert.equal((await invoke('stale', 'memory.update', update)).error, 'Conflict');
+  const [saved] = (await invoke('r', 'memory.read', { id: entry.id })).items;
+  assert.equal(saved.text, 'Blue [redacted]');
+  assert.equal(saved.author, '101');
+  assert.equal(saved.runId, 'tools');
+  assert.deepEqual((await invoke('m', 'memory.search', { text: 'Blue' })).items, [saved]);
+  assert.ok((await invoke('sessions', 'sessions.search', { text: 'Topic' })).items.some(row => row.id === sessionId));
+  const passages = await invoke('p', 'passages.search', { text: 'Topic' });
+  assert.ok(passages.items.some(row => row.kind === 'note'));
+  assert.equal((await invoke('h', 'sessions.read', { id: sessionId })).items.length, 2);
+  const stopped = await control('stop', await state('running'));
+  await control('resume', stopped);
+  await t.waitFor(() => assert.equal(calls.length, 2));
+  for (const args of [['n', 'note.append', note], ['late', 'memory.search', {}], ['w', 'memory.create', note]]) {
+    await assert.rejects(invoke(...args));
+  }
+  calls[0].resolve('late');
+  assert.deepEqual(await calls[1].invoke('n', 'note.append', note), first);
+  calls[1].resolve({ question: 'Which password=canaryOther' });
+  const waiting = await state('waiting');
+  await control('answer', waiting, { questionId: waiting.questions[0].id, answer: 'canaryLiteral' });
+  await t.waitFor(() => assert.equal(calls.length, 3));
+  const next = calls[2].invoke;
+  await db.query(`INSERT INTO memory(id, author, request_id, text)
+    SELECT '000-'||n, '102', 'tools', repeat('x', 600) FROM generate_series(1,25) n`);
+  assert.ok((await next('filter', 'memory.search', { author: '101' })).items.some(row => row.id === saved.id));
+  const big = await next('big', 'memory.search', {});
+  assert.ok(big.incomplete && Buffer.byteLength(JSON.stringify(big)) <= 8192);
+  assert.deepEqual(big.items.map(x => x.id), big.items.map(x => x.id).sort());
+  await db.query(`WITH extra AS (
+    INSERT INTO sessions(session_id,creator,holder) SELECT '000-'||n,'102','102' FROM generate_series(1,25) n
+    RETURNING session_id)
+    INSERT INTO runs(request_id,session_id,text,author,status)
+      SELECT session_id,session_id,'old','102','finished' FROM extra`);
+  const query = await next('running', 'sessions.search', { status: 'running' });
+  assert.deepEqual(query.items.map(x => x.id), [sessionId]);
+  const many = await next('many', 'sessions.search', {});
+  assert.ok(many.incomplete);
+  assert.equal(many.items.length, 20);
+  assert.deepEqual(many.items.map(x => x.id), many.items.map(x => x.id).sort());
+  for (let i = 0; i < 3; i++) assert.ok((await next(`q${i}`, 'memory.read', { id: saved.id })).items);
+  assert.equal((await next('over', 'memory.search', {})).error, 'Limit');
+  calls[2].resolve('Authorization: Bearer canaryOther');
+  assert.equal((await state('finished')).notes.length, 1);
+  const { rows } = await db.query(`SELECT m.author, m.version, m.text, s.holder, n.author AS writer
+    FROM memory m JOIN runs r USING(request_id) JOIN sessions s USING(session_id)
+    JOIN notes n ON n.request_id=r.request_id WHERE m.id=$1`, [entry.id]);
+  assert.deepEqual(rows, [{ author: '101', version: 2, text: 'Blue [redacted]', holder: '102', writer: '101' }]);
+  assert.equal((await db.query("SELECT 1 FROM receipts WHERE request_id='tools'")).rowCount, 16);
+  assert.equal((await db.query("SELECT 1 FROM receipts WHERE request_id='tools' AND call_id='bad'")).rowCount, 0);
+  clean([await read(), await history(), calls.map(c => c.input), outputs, first, entry, passages]);
+  for (const table of ['sessions', 'runs', 'notes', 'memory', 'receipts']) {
+    clean((await db.query(`SELECT * FROM ${table}`)).rows);
+  }
+});
+
+test('uncertain action commit blocks without acknowledgment or automatic replay', async t => {
+  const gates = [];
+  const client = fake((input, emit, invoke) => {
+    const gate = Promise.withResolvers();
+    gates.push({ invoke, ...gate });
+    return gate.promise;
+  });
+  const options = { C2_TOOLS: 'fixture' };
+  const stop = await launch(client, options);
+  t.after(async () => { await stop(); for (const gate of gates) gate.resolve('cleanup'); });
+  const requestId = 'uncertain-action';
+  const { sessionId } = await (await post({ requestId, text: 'receipt' })).json();
+  await t.waitFor(() => assert.equal(gates.length, 1));
+  const query = pg.Client.prototype.query;
+  const intercept = t.mock.method(pg.Client.prototype, 'query', async function (...args) {
+    const result = await query.apply(this, args);
+    if (args[0] === 'COMMIT') {
+      intercept.mock.restore();
+      throw Error('canaryFirst');
+    }
+    return result;
+  });
+  const write = gate => gate.invoke('once', 'note.append', { text: 'confirmed' });
+  await assert.rejects(write(gates[0]), /Unavailable/);
+  await stop();
+  const restart = await launch(client, options);
+  t.after(restart);
+  const history = async () => (await read('/' + sessionId))[0];
+  const blocked = await history();
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(gates.length, 1);
+  const control = async (action, version) =>
+    (await post({ requestId, action, version }, origin, current, '/control')).json();
+  await control('resume', (await control('stop', blocked.version)).version);
+  await t.waitFor(() => assert.equal(gates.length, 2));
+  assert.equal((await write(gates[1])).items[0].text, 'confirmed');
+  gates[1].resolve('done');
+  await t.waitFor(async () => assert.equal((await history()).status, 'finished'));
+  assert.deepEqual((await history()).notes, ['confirmed']);
+});
 
 test('npm start rejects missing selections and serves only stand-in replies', async t => {
   for (const key of ['C2_OAUTH', 'C2_SDK']) {
@@ -261,16 +415,19 @@ test('connection loss stops Web; late generation cannot replace recovery', async
   await db.connect();
   t.after(() => db.end());
   const hold = Promise.withResolvers();
-  let started = 0, canceled = 0;
-  const stop = await launch(fake(async () => {
+  let started = 0, canceled = 0, late;
+  const stop = await launch(fake(async (_, emit, invoke) => {
+    late ??= invoke;
     started++;
     return hold.promise;
-  }, [], () => canceled++));
+  }, [], () => canceled++), { C2_TOOLS: 'fixture' });
   t.after(async () => { hold.resolve('late'); await stop(); });
   const { sessionId } = await (await post({ requestId: 'lost', text: 'lose' })).json();
   await post({ requestId: 'lost-two', text: 'also running' });
   const queued = await (await post({ requestId: 'lost-three', text: 'queued' })).json();
   await t.waitFor(() => assert.equal(started, 2));
+  const note = ['once', 'note.append', { text: 'before loss' }];
+  assert.equal((await late(...note)).items[0].text, 'before loss');
   const killed = await db.query(`SELECT pg_terminate_backend(pid) FROM pg_locks
     WHERE locktype='advisory' AND objid=4201 AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`);
   assert.equal(killed.rowCount, 1);
@@ -279,6 +436,9 @@ test('connection loss stops Web; late generation cannot replace recovery', async
   assert.equal((await db.query("SELECT status FROM runs WHERE request_id='lost-three'")).rows[0].status, 'queued');
   const restart = await launch(fake(() => 'fresh startup'));
   t.after(restart);
+  await assert.rejects(late(...note));
+  await assert.rejects(late('read', 'memory.search', {}));
+  await assert.rejects(late('write', 'memory.create', { text: 'late' }));
   hold.resolve('late');
   await stop();
   const [run] = await read('/' + sessionId);

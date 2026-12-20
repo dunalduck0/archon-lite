@@ -26,3 +26,9 @@
 
 - Approve design and map? Yes. Which fences and scheduling? Monotonic versions, oldest eligible work, two distinct sessions, author-only controls. Keep saved answers waiting for capacity. Resume with fresh question IDs; preserve historical interruptions as detached blockers.
 - Approve single M-04 and existing proofs? Yes, direct Ubuntu and Edge, contestant publication and optional review.
+
+## v0.5
+
+- Which secrets? Configured literals, GitHub tokens, labeled passwords/tokens/keys, authorization headers and PEM private keys. No promise to recognize arbitrary unlabeled secrets. Save scope before planning? Yes, flow 6 updated.
+- Approve design, map and limits? Yes: 16 distinct calls per run, 4 KiB requests, 20 items and 8 KiB results, stable keyed fingerprints, version-checked updates and explicit fixture calls.
+- Approve M-05? Yes. Who checks delivery? Contestant performs direct Ubuntu and Edge checks after source handoff, not a nonexistent hosted gate.

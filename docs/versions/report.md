@@ -23,3 +23,7 @@ No release blocker. Fresh shared data; anonymous history not migrated. OAuth and
 ## v0.4 | 01:10:27–01:21:11 | Author controls | 1261 design / 1020 plan words
 
 Two concurrent sessions, FIFO per session, fenced Stop/Resume, durable questions and blocked recovery. Offline 9/9 on both machines, PostgreSQL 12/12 plus two restarts, forced cleanup and two-profile headless Edge control proof against Ubuntu with database checks passed. Separate real SDK recall passed. No release blocker. Questions use explicit fixtures; live multi-user credentials, memory, artifacts and repository actions remain outstanding.
+
+## v0.5 | 01:21:29–01:31:04 | Shared memory | 1813 design / 1579 plan words
+
+Bounded session and memory tools, attributed notes, transactional receipts, versioned updates and fail-closed content checking. Offline 13/13 on both machines. PostgreSQL 14/14 including uncertain tool commit and handoff plus restart checks. Ubuntu HTTPS two-profile Edge proof passed after forced cleanup; separate live text recall passed. No release blocker. Tool invocations remain deterministic SDK fixtures; arbitrary unlabeled secrets, artifacts and repository delivery are not proven.

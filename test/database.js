@@ -72,11 +72,11 @@ async function controller(run) {
     const [value] = await Promise.race([response, exited]);
     assert.equal(value, message === 'release' ? 'released' : 'ready');
   }
-  async function launch() {
+  async function launch(restarted = false) {
     db = await connect();
     child = fork('test/fixture.js', [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     exited = once(child, 'exit');
-    await send({ mode, token, key, cert });
+    await send({ mode, token, key, cert, restarted });
   }
   async function stop() {
     if (child?.connected) child.disconnect();
@@ -85,6 +85,25 @@ async function controller(run) {
   }
   async function command(line) {
     stage = 'control';
+    if (line === 'decisions') {
+      await send(line);
+      return 'ready';
+    }
+    if (line === 'sourced') {
+      const { rows } = await db.query(`SELECT n.author, s.holder, m.text, b.author AS reader
+        FROM notes n JOIN runs a USING(request_id) JOIN sessions s ON s.session_id=a.session_id
+        JOIN memory m ON m.request_id=a.request_id AND m.author=n.author AND m.text=n.text
+        JOIN runs b ON b.session_id<>a.session_id AND b.reply=m.text || ' by 101 from ' || a.session_id
+        WHERE a.author=n.author AND a.text='Save decision' AND b.text='Recall decision'`);
+      assert.deepEqual(rows, [{ author: '101', holder: '102', text: '<b>Blue</b> token=[redacted]', reader: '102' }]);
+      return 'verified';
+    }
+    if (line === 'receipt') {
+      const { rows } = await db.query(`SELECT n.id, n.author FROM notes n JOIN receipts r USING(request_id)
+        WHERE n.author='107' AND r.result->'items'->0->>'id'=n.id AND r.author=n.author`);
+      assert.equal(rows.length, 1);
+      return rows[0].id;
+    }
     if (['blocked', 'stopped', 'waiting', 'answered'].includes(line)) {
       const { rows: [run] } = await db.query(`SELECT status, version, questions, author, holder, reply
         FROM runs JOIN sessions USING(session_id) WHERE text='pause'`);
@@ -114,7 +133,7 @@ async function controller(run) {
       stage = 'restart';
       await stop();
       docker('restart', id);
-      await launch();
+      await launch(true);
       return 'restarted';
     }
     if (line === 'finished') {
@@ -208,6 +227,15 @@ async function recovery(command) {
     return until(0, 'waiting', run.sessionId);
   };
   const pending = await ask(6);
+  cookie = await login('member-7');
+  const action = await submit({ requestId: randomUUID(), text: 'durable' });
+  for (let i = 0; i < 100 && !(await history(action.sessionId))[0].notes?.length; i++) await wait(50);
+  const effect = await command('receipt');
+  await control(await until(0, 'running', action.sessionId), 'stop');
+  await control(await until(0, 'stopped', action.sessionId), 'resume');
+  await until(0, 'running', action.sessionId);
+  // Leave both slots available for the original recovery scenario.
+  await control(await until(0, 'running', action.sessionId), 'stop');
   const ready = await ask(4);
   cookie = await login('member-1');
   const other = await submit({ text: 'pause', requestId: randomUUID() });
@@ -227,6 +255,11 @@ async function recovery(command) {
   assert.equal(continued.version, answered.version + 2);
   assert.deepEqual(continued.questions, answered.questions);
   assert.deepEqual((await history(pending.sessionId))[0], pending);
+  cookie = await login('member-7');
+  await control(await until(0, 'stopped', action.sessionId), 'resume');
+  assert.equal((await until(0, 'finished', action.sessionId)).reply, `Recovered ${effect}`);
+  assert.equal(await command('receipt'), effect);
+  cookie = await login('member-1');
   await control(blocked, 'stop');
   await until(3, 'finished');
   const saved = await history();
@@ -260,6 +293,7 @@ try {
   checkPorts();
   Object.assign(process.env, {
     C2_IDS: '101,102,103,104,105,106,107,108,109,110', C2_OAUTH: 'standin', C2_SDK: 'standin',
+    C2_FINGERPRINT_KEY: randomBytes(32).toString('hex'),
     PGHOST: '127.0.0.1', PGPORT: '4202', PGDATABASE: name, PGUSER: name,
     PGPASSWORD: randomUUID(), PGSSLMODE: 'disable'
   });

@@ -5,7 +5,26 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 
 const release = Promise.withResolvers();
-const fixture = author => fake(async ({ text, history, answers }) => {
+let decisions = false;
+const fixture = author => fake(async ({ text, history, answers }, emit, invoke) => {
+  if (mode === 'test' && author === '107') {
+    const saved = await invoke('stable', 'note.append', { text: 'decision token=canaryFirst' });
+    const changed = await invoke('stable', 'note.append', { text: 'decision token=canaryOther' });
+    if (changed.error !== 'Conflict' || !saved.items?.length) throw Error('Unexpected receipt');
+    if (!restarted) await new Promise(() => {});
+    return `Recovered ${saved.items[0].id}`;
+  }
+  if (decisions && author === '101') {
+    const text = '<b>Blue</b> token=canaryFirst';
+    await invoke('note', 'note.append', { text });
+    await invoke('save', 'memory.create', { text });
+    return 'Saved';
+  }
+  if (decisions && author === '102') {
+    const { items } = await invoke('find', 'memory.search', { author: '101' });
+    const [entry] = items;
+    return `${entry.text} by ${entry.author} from ${entry.sessionId}`;
+  }
   if (author === '104' || author === '106' || (mode === 'edge' && author === '101' && history.length === 2)) {
     if (!answers) return { question: 'Which detail?' };
     return `${author}: ${answers[0].answer}`;
@@ -18,13 +37,17 @@ const fixture = author => fake(async ({ text, history, answers }) => {
   if (history.some(turn => turn.text === 'pause' && !turn.questions?.[0]?.answer)) throw Error('Unexpected replay');
   return `${author} ${text}: ${history.length} after ${history.at(-1).reply}`;
 });
-const [{ mode, token, key, cert }] = await once(process, 'message');
+const [{ mode, token, key, cert, restarted }] = await once(process, 'message');
 const lan = mode === 'test' ? undefined : {
   token: Buffer.from(token), tls: { key: readFileSync(key), cert: readFileSync(cert) }
 };
 const close = await start(mode === 'live' ? singleUserSmoke() :
-  shared({ ...process.env, C2_QUESTIONS: 'fixture' }, fixture), lan);
+  shared({ ...process.env, C2_QUESTIONS: 'fixture', C2_TOOLS: 'fixture' }, fixture), lan);
 process.on('message', message => {
+  if (message === 'decisions') {
+    decisions = true;
+    process.send('ready');
+  }
   if (message === 'release') {
     release.resolve();
     process.send('released');

@@ -1,0 +1,95 @@
+import { randomUUID } from 'node:crypto';
+
+export const schema = `
+  ALTER TABLE runs ADD COLUMN IF NOT EXISTS fingerprint TEXT;
+  CREATE TABLE IF NOT EXISTS notes (
+    seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, id TEXT UNIQUE NOT NULL,
+    author TEXT NOT NULL, request_id TEXT NOT NULL REFERENCES runs(request_id), text TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS memory (
+    id TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 1,
+    author TEXT NOT NULL, request_id TEXT NOT NULL REFERENCES runs(request_id), text TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS receipts (
+    request_id TEXT NOT NULL REFERENCES runs(request_id), call_id TEXT NOT NULL,
+    author TEXT NOT NULL, operation TEXT NOT NULL, fingerprint TEXT NOT NULL, result JSONB NOT NULL,
+    PRIMARY KEY(request_id, call_id)
+  );`;
+
+const memory = `SELECT m.id, m.text, m.author, m.version, m.request_id AS "runId", r.session_id AS "sessionId"
+  FROM memory m JOIN runs r USING(request_id)`;
+
+// One passage per public message; internal transitions and receipts are never projected.
+const passages = `SELECT r.session_id AS "sessionId", r.request_id AS "runId", r.author,
+    r.seq, p.kind, p.text, p.ordinal
+  FROM runs r CROSS JOIN LATERAL (
+    SELECT 'prompt' AS kind, r.text, 0 AS ordinal
+    UNION ALL SELECT 'question', q->>'question', i*2-1 FROM jsonb_array_elements(r.questions) WITH ORDINALITY AS t(q,i)
+    UNION ALL SELECT 'answer', q->>'answer', i*2 FROM jsonb_array_elements(r.questions) WITH ORDINALITY AS t(q,i)
+    UNION ALL SELECT 'note', text, 1000000+seq FROM notes WHERE request_id=r.request_id
+    UNION ALL SELECT 'reply', r.reply, 9223372036854775807
+  ) p WHERE p.text IS NOT NULL`;
+
+async function perform(rows, run, { operation, args }) {
+  const { id, text, status, author, version } = args;
+  switch (operation) {
+    case 'sessions.search':
+      return rows(`SELECT * FROM (
+        SELECT DISTINCT ON (session_id) session_id AS id, status, creator,
+          first_value(text) OVER (PARTITION BY session_id ORDER BY seq) AS text
+        FROM runs JOIN sessions USING(session_id)
+        ORDER BY session_id, (NOT detached AND status IN ('queued','running','waiting','blocked')) DESC,
+          CASE WHEN NOT detached AND status IN ('queued','running','waiting','blocked') THEN seq END, activity DESC
+      ) s WHERE ($1::text IS NULL OR status=$1) AND strpos(lower(text), lower($2))>0
+      ORDER BY id COLLATE "C" LIMIT 21`, [status, text ?? '']);
+    case 'passages.search':
+    case 'sessions.read':
+      return rows(`SELECT "sessionId", "runId", author, kind, text FROM (${passages}) p
+        WHERE ($1::text IS NULL OR "sessionId"=$1) AND strpos(lower(text), lower($2))>0
+        ORDER BY "sessionId" COLLATE "C", seq, ordinal LIMIT 21`, [id, text ?? '']);
+    case 'note.append':
+      return rows(`INSERT INTO notes(id, text, author, request_id) VALUES($1,$2,$3,$4)
+        RETURNING id, text, author, request_id AS "runId", $5::text AS "sessionId"`,
+      [randomUUID(), text, run.author, run.requestId, run.sessionId]);
+    case 'memory.search':
+      return rows(`${memory} WHERE ($1::text IS NULL OR m.author=$1) AND strpos(lower(m.text),lower($2))>0
+        ORDER BY m.id COLLATE "C" LIMIT 21`, [author, text ?? '']);
+    case 'memory.read':
+      return rows(`${memory} WHERE m.id=$1`, [id]);
+    case 'memory.create':
+    case 'memory.update': {
+      const target = id ?? randomUUID();
+      const params = [target, text, run.author, run.requestId];
+      if (operation === 'memory.create') {
+        await rows('INSERT INTO memory(id,text,author,request_id) VALUES($1,$2,$3,$4)', params);
+      } else {
+        const changed = await rows(`UPDATE memory SET text=$2, author=$3, request_id=$4, version=version+1
+          WHERE id=$1 AND version=$5 RETURNING id`, [...params, version]);
+        if (!changed.length) return null;
+      }
+      return rows(`${memory} WHERE m.id=$1`, [target]);
+    }
+    default: throw Error('Invalid');
+  }
+}
+
+export async function act(rows, run, call, bound) {
+  const { callId, operation, fingerprint } = call;
+  const params = [run.requestId, callId];
+  const [saved] = await rows('SELECT fingerprint,result FROM receipts WHERE request_id=$1 AND call_id=$2', params);
+  if (saved) {
+    if (saved.fingerprint !== fingerprint) return { error: 'Conflict' };
+    if (saved.result.error) return { error: 'Conflict' };
+    const result = bound(saved.result.items);
+    result.incomplete ||= saved.result.incomplete;
+    return result;
+  }
+  if ((await rows('SELECT 1 FROM receipts WHERE request_id=$1 OFFSET 15 LIMIT 1', [run.requestId])).length) {
+    return { error: 'Limit' };
+  }
+  const items = await perform(rows, run, call);
+  const result = items ? bound(items) : { error: 'Conflict' };
+  await rows(`INSERT INTO receipts(request_id,call_id,author,operation,fingerprint,result)
+    VALUES($1,$2,$3,$4,$5,$6)`, [...params, run.author, operation, fingerprint, result]);
+  return result;
+}

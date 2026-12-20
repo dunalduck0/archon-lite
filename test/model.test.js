@@ -3,8 +3,90 @@ import assert from 'node:assert/strict';
 import { generate as run } from '../src/model/index.js';
 import { fake } from './fake.js';
 import * as service from '../src/sessions/index.js';
+import * as tools from '../src/sessions/content.js';
+
+test('strict calls, canonical equality, byte caps and complete checks before snippets', () => {
+  const policy = service.contentPolicy({ C2_FINGERPRINT_KEY: 'a'.repeat(64) });
+  const parse = (...args) => tools.parseCall(policy, ...args);
+  const query = parse('find', 'memory.search', { author: '101', text: 'token=secret' });
+  assert.deepEqual(query, parse('find', 'memory.search', { text: 'token=secret', author: '101' }));
+  assert.equal(query.args.text, 'token=[redacted]');
+  for (const args of [{ author: '101', text: 'no' }, { text: 'x', sessionId: 'other' },
+    { text: ' ' }, { text: '🚀'.repeat(1024) }, null, []]) {
+    assert.throws(() => parse('x', 'note.append', args), /Invalid/);
+  }
+  assert.throws(() => parse('x', 'memory.update', { id: 'x', text: 'x' }), /Invalid/);
+  const rows = Array.from({ length: 21 }, (_, i) => ({ id: `${i}`, text: 'ok' }));
+  const result = tools.bounded(policy.check, rows);
+  assert.equal(result.items.length, 20);
+  assert.equal(result.incomplete, true);
+  const large = tools.bounded(policy.check, [{ text: 'x'.repeat(8100) + 'token=' + 'secret'.repeat(1000) },
+    { text: '🚀'.repeat(5000) }]);
+  assert.ok(Buffer.byteLength(JSON.stringify(large)) <= 8192);
+  assert.equal(large.incomplete, true);
+  assert.doesNotMatch(JSON.stringify(large), /secret/);
+});
 
 const generate = (history, text, client) => run(history, text, new Map([['101', client]]), '101');
+
+test('only selected shared fixture receives the checked call channel', async () => {
+  const clients = new Map([['101', fake(async (_, emit, invoke) =>
+    invoke ? (await invoke('one', 'memory.search', {})).items[0] : 'ordinary')]]);
+  let calls = 0;
+  const invoke = async () => { calls++; return { items: ['safe'] }; };
+  const task = '{"operation":"note.append"}';
+  assert.equal((await run([], task, clients, '101', { invoke })).reply, 'ordinary');
+  assert.equal(calls, 0);
+  assert.equal((await run([], task, clients, '101', { invoke, toolsFixture: true })).reply, 'safe');
+  assert.equal(calls, 1);
+});
+
+test('tool continuations cannot exceed serialized budget or survive cancellation', async () => {
+  const client = fake(async (_, emit, invoke) => {
+    await invoke('find', 'memory.search', {});
+    return 'continued';
+  });
+  const clients = new Map([['101', client]]);
+  const result = await run([], 'x'.repeat(15000), clients, '101', {
+    toolsFixture: true, invoke: async () => ({ items: ['y'.repeat(2000)] })
+  });
+  assert.match(result.error, /shorter/);
+  const controller = new AbortController();
+  let continued = false;
+  const paused = fake(async (_, emit, invoke) => {
+    await invoke('read', 'memory.search', {});
+    continued = true;
+    return 'late';
+  });
+  await run([], 'task', new Map([['101', paused]]), '101', {
+    signal: controller.signal, toolsFixture: true, invoke: async () => { controller.abort(); return {}; }
+  });
+  assert.equal(continued, false);
+});
+
+test('complete content and original equality, including failed checks', () => {
+  const { check, fingerprint } = service.contentPolicy({
+    C2_FINGERPRINT_KEY: 'a'.repeat(64), C2_LITERALS: '["synthetic-only"]'
+  });
+  const capture = value => { if (value.includes('synthetic-only')) throw Error('Leak'); };
+  assert.throws(() => capture('control: synthetic-only'), /Leak/);
+  for (const value of ['synthetic-only', 'ghp_synthetic123', 'github_pat_synthetic_123',
+    'password: "private phrase"', 'token=private', 'api-key: private', 'Authorization: Bearer private',
+    'key: -----BEGIN PRIVATE KEY-----\nprivate\n-----END PRIVATE KEY-----',
+    'password: Bearer private', 'token=ghp_synthetic-onlyprivate',
+    '-----BEGIN RSA PRIVATE KEY-----\nprivate\n-----END RSA PRIVATE KEY-----']) {
+    const safe = check('x'.repeat(1020) + value);
+    capture(safe);
+    assert.doesNotMatch(safe, /synthetic|private/);
+    assert.match(safe, /\[redacted\]/);
+  }
+  assert.equal(check('token=first'), check('token=second'));
+  assert.notEqual(fingerprint('first'), fingerprint('second'));
+  assert.throws(() => check('\ud800'), /Content withheld/);
+  const snippet = tools.bounded(check, [{ text: 'x'.repeat(1020) + 'synthetic-only' + 'x'.repeat(9000) }]);
+  assert.ok(snippet.incomplete);
+  assert.doesNotMatch(snippet.items[0].text, /synt/);
+});
 
 test('independent SDK calls overlap, abort one and deliver its delayed callback last', async t => {
   const gates = [Promise.withResolvers(), Promise.withResolvers()];
@@ -32,7 +114,9 @@ test('only explicit fixture questions, saved answers count toward serialized lim
 });
 
 test('shared startup requires explicit stand-ins and ten distinct numeric IDs', async () => {
-  const env = { C2_OAUTH: 'standin', C2_SDK: 'standin', C2_IDS: '1,2,3,4,5,6,7,8,9,10' };
+  const env = { C2_OAUTH: 'standin', C2_SDK: 'standin', C2_IDS: '1,2,3,4,5,6,7,8,9,10',
+    C2_FINGERPRINT_KEY: 'a'.repeat(64) };
+  assert.throws(() => service.shared({ ...env, C2_FINGERPRINT_KEY: '' }));
   for (const change of [{ C2_OAUTH: '' }, { C2_SDK: 'live' }, { C2_IDS: '1,2,3,4,5,6,7,8,9,1' },
     { C2_IDS: '1,2,3,4,5,6,7,8,9,name' }, { C2_IDS: '1' }]) {
     assert.throws(() => service.shared({ ...env, ...change }), /stand-ins/);
