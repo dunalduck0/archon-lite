@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import pg from 'pg';
 import * as journal from '../src/store/actions.js';
 import { issueDeviceCode } from '../src/identity/index.js';
+import { probeProtocol } from './device.js';
 import { digest, samples } from './remote.js';
 
 const name = `c2-${randomUUID()}`;
@@ -19,9 +20,18 @@ const docker = (...args) => execFileSync('docker', args, {
 let stage = 'rootless Docker', id, volume;
 const owned = () => docker('ps', '-aq', '--filter', `label=c2.stage=${basename(process.cwd())}`);
 
+function listening(port) {
+  return execFileSync('ss', ['-Hlt', `sport = :${port}`], { encoding: 'utf8' }).trim();
+}
+let dbPort = '4202';
+let grantsHeld = false;
 function checkPorts() {
-  const listeners = execFileSync('ss', ['-Hlt', 'sport = :4201 or sport = :4202'], { encoding: 'utf8' });
-  assert.ok(!listeners.trim());
+  assert.equal(listening(4201), '');
+  assert.equal(listening(4202), '');
+}
+function released() {
+  assert.equal(listening(4201), '');
+  assert.equal(listening(dbPort), '');
 }
 
 async function connect() {
@@ -759,8 +769,9 @@ async function recovery(command) {
 
 async function correlateDevice() {
   const { openStore } = await import('../src/store/index.js');
-  const { githubPolicy, githubSignIn, grantFailure, scratchRepositories } = await import('../src/identity/index.js');
+  const { githubPolicy, githubSignIn, grantFailure, probeVerifiedAuthor, scratchRepositories } = await import('../src/identity/index.js');
   const { deviceDouble } = await import('./device.js');
+  const probeState = { tip: 'tip', sha: 'probe-sha' };
   const digest = value => createHash('sha256').update(value).digest('hex');
   const users = [
     { login: 'dunalduck0', id: '5150', code: 'dc-alice', userCode: 'ALIC-0001', token: `gho_${randomUUID()}` },
@@ -769,7 +780,8 @@ async function correlateDevice() {
     { login: 'dunalduck0', id: '5150', code: 'dc-alice-2', userCode: 'ALIC-0003', token: `gho_${randomUUID()}` }
   ];
   let issued = 0;
-  const doubled = deviceDouble(({ method, url, body, headers }) => {
+  const protocol = probeProtocol(probeState);
+  const doubled = deviceDouble(request => protocol(request) ?? (({ method, url, body, headers }) => {
     if (method === 'POST' && url === '/login/device/code') {
       const user = users[issued++];
       return { body: JSON.stringify({ device_code: user.code, user_code: user.userCode, expires_in: 900, interval: 1 }) };
@@ -786,7 +798,7 @@ async function correlateDevice() {
       return { body: JSON.stringify({ login: user.login, id: Number(user.id) }) };
     }
     return { status: 404, body: '{}' };
-  });
+  })(request));
   stage = 'correlation store';
   const baseUrl = await doubled.listen();
   let store;
@@ -837,6 +849,45 @@ async function correlateDevice() {
     const aliceGrant = (await counts('SELECT login, revoked, expires_at AS "expiresAt" FROM github_grants WHERE author=$1', [alice.author]))[0];
     assert.equal(grantFailure(aliceGrant, 'repository', scratchRepositories.dunalduck2), 'Repository denied');
     assert.equal(grantFailure(aliceGrant, 'repository', scratchRepositories.dunalduck0), null);
+    stage = 'stored probe';
+    time += 9 * 60 * 60 * 1000;
+    assert.ok(time > Date.parse(aliceGrant.expiresAt));
+    function ownCalls(authorToken, repository, count) {
+      const calls = probeState.calls.splice(0, count);
+      assert.equal(calls.length, count);
+      assert.equal(calls.every(call => call.authorization === `Bearer ${authorToken}` && call.path.startsWith(`/repos/${repository}`)), true);
+    }
+    const aliceWrite = await store.probeAuthor(alice.author, scratchRepositories.dunalduck0, { api: baseUrl }, probeVerifiedAuthor);
+    assert.equal(aliceWrite.ok, true);
+    assert.equal(aliceWrite.calls, 6);
+    assert.equal(aliceWrite.signIn, false);
+    ownCalls(users[0].token, scratchRepositories.dunalduck0, 6);
+    assert.equal(JSON.stringify(aliceWrite).includes(users[0].token), false);
+    const repeat = await store.probeAuthor(alice.author, scratchRepositories.dunalduck0, { api: baseUrl }, probeVerifiedAuthor);
+    assert.equal(repeat.stopped, 'branch-exists');
+    assert.equal(repeat.calls, 3);
+    ownCalls(users[0].token, scratchRepositories.dunalduck0, 3);
+    const bobWrite = await store.probeAuthor(bob.author, scratchRepositories.dunalduck2, { api: baseUrl }, probeVerifiedAuthor);
+    assert.equal(bobWrite.ok, true);
+    assert.equal(bobWrite.calls, 6);
+    ownCalls(users[1].token, scratchRepositories.dunalduck2, 6);
+    const quiet = doubled.requests.length;
+    const cross = await store.probeAuthor(alice.author, scratchRepositories.dunalduck2, { api: baseUrl }, probeVerifiedAuthor);
+    assert.equal(cross.denial, 'Repository denied');
+    assert.equal(cross.calls, 0);
+    const missing = await store.probeAuthor('404404', scratchRepositories.dunalduck0, { api: baseUrl }, probeVerifiedAuthor);
+    assert.equal(missing.denial, 'Repository denied');
+    assert.equal(missing.calls, 0);
+    const stranger = await store.probeAuthor('9', scratchRepositories.dunalduck0, { api: baseUrl }, probeVerifiedAuthor);
+    assert.equal(stranger.calls, 0);
+    assert.equal(doubled.requests.length, quiet);
+    probeState.refs.delete(scratchRepositories.dunalduck0);
+    probeState.drop = { method: 'POST', rest: '/git/refs' };
+    const dropped = await store.probeAuthor(alice.author, scratchRepositories.dunalduck0, { api: baseUrl }, probeVerifiedAuthor);
+    assert.equal(dropped.stopped, 'response-lost');
+    assert.equal(dropped.signIn, false);
+    assert.equal(dropped.calls, 4);
+    assert.equal((await store.access(digest(alice.sessionToken))).author, alice.author);
     stage = 'failed revoke';
     await assert.rejects(() => store.membership(aliceActor, 'revoke', alice.author), /Not owner/);
     assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants WHERE author=$1', [alice.author]))[0].n, 1);
@@ -844,6 +895,12 @@ async function correlateDevice() {
     assert.deepEqual(await store.membership(aliceActor, 'revoke', bob.author), { id: bob.author, action: 'revoke' });
     assert.equal((await counts('SELECT count(*)::int AS n FROM github_denials WHERE id=$1', [bob.author]))[0].n, 1);
     assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants WHERE author=$1', [bob.author]))[0].n, 0);
+    const afterRevoke = doubled.requests.length;
+    const revokedProbe = await store.probeAuthor(bob.author, scratchRepositories.dunalduck2, { api: baseUrl }, probeVerifiedAuthor);
+    assert.equal(revokedProbe.denial, 'Repository denied');
+    assert.equal(revokedProbe.calls, 0);
+    assert.equal(doubled.requests.length, afterRevoke);
+    assert.equal((await store.access(digest(alice.sessionToken))).author, alice.author);
     assert.equal((await counts('SELECT count(*)::int AS n FROM members WHERE id=$1', [bob.author]))[0].n, 0);
     await assert.rejects(() => store.access(digest(bob.sessionToken)), /Unauthorized/);
     assert.equal(await store.admitGithub({
@@ -906,13 +963,21 @@ try {
   }
   assert.match(docker('info', '--format', '{{json .SecurityOptions}}'), /name=rootless/);
   stage = 'free ports';
-  checkPorts();
+  assert.equal(listening(4201), '');
+  if (mode === 'device' && listening(4202)) {
+    grantsHeld = true;
+    dbPort = '';
+    for (let port = 4203; port <= 4299; port++) {
+      if (!listening(port)) { dbPort = String(port); break; }
+    }
+    if (!dbPort) throw Error('No free arena port');
+  } else checkPorts();
   Object.assign(process.env, {
     C2_CAPACITY: '4',
     C2_IDS: '101,102,103,104,105,106,107,108,109,110,111', C2_OAUTH: 'standin', C2_SDK: 'standin',
     C2_COPILOT_GRANTS: 'standin', C2_REPOSITORY_GRANTS: 'standin',
     C2_FINGERPRINT_KEY: randomBytes(32).toString('hex'),
-    PGHOST: '127.0.0.1', PGPORT: '4202', PGDATABASE: name, PGUSER: name,
+    PGHOST: '127.0.0.1', PGPORT: dbPort, PGDATABASE: name, PGUSER: name,
     PGPASSWORD: randomUUID(), PGSSLMODE: 'disable'
   });
   process.env.POSTGRES_PASSWORD = process.env.PGPASSWORD;
@@ -920,7 +985,7 @@ try {
   volume = docker('volume', 'create', `${name}-data`);
   id = docker('create', '--pull=never', '--name', name, '--memory=512m', '--memory-swap=512m',
     '-v', `${volume}:/var/lib/postgresql/data`,
-    '-p', '127.0.0.1:4202:5432', '-e', `POSTGRES_USER=${name}`, '-e', `POSTGRES_DB=${name}`,
+    '-p', `127.0.0.1:${dbPort}:5432`, '-e', `POSTGRES_USER=${name}`, '-e', `POSTGRES_DB=${name}`,
     '-e', 'POSTGRES_PASSWORD', 'postgres:17-alpine');
   docker('start', id);
   stage = 'memory enforcement';
@@ -971,7 +1036,8 @@ try {
       assert.equal(owned(), '');
       assert.equal(docker('ps', '-aq', '--filter', `id=${id}`), '');
       assert.ok(!docker('volume', 'ls', '-q').split('\n').includes(volume));
-      checkPorts();
+      released();
+      if (grantsHeld) assert.match(docker('ps', '-a', '--format', '{{.Names}}'), /(^|\n)c2-grants-db(\n|$)/);
       console.error('Owned containers and volume removed, ports released: pass');
     }
   } catch {

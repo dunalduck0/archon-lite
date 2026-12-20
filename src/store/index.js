@@ -3,7 +3,7 @@ import { simulator } from './service.js';
 import { randomUUID } from 'node:crypto';
 import { act, schema } from './actions.js';
 import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
-import { accessStore, bootstrap, schema as accessSchema } from './access.js';
+import { accessStore, bootstrap, loadGithubGrant, schema as accessSchema } from './access.js';
 
 const fields = `request_id AS "requestId", session_id AS "sessionId", author, text, status,
   reply, error, activity, version, questions, detached, target`;
@@ -37,7 +37,12 @@ export function successes(turns) {
 }
 
 export async function openStore(onLoss = () => {}, policy, onSuspend = () => {}) {
-  const db = new pg.Client({ host: '127.0.0.1', port: 4202, connectionTimeoutMillis: 5000 });
+  const configured = Number(process.env.PGPORT);
+  const db = new pg.Client({
+    host: '127.0.0.1',
+    port: Number.isInteger(configured) && configured > 0 ? configured : 4202,
+    connectionTimeoutMillis: 5000
+  });
   const service = policy?.recovery && simulator(policy.recovery.fingerprint);
   let closed = false, suspended = false;
   function lost() {
@@ -210,6 +215,9 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     ...deliveryStore(db, transaction, authorize, publish, one, scope, service),
     get suspended() { return suspended; },
     check: actor => serial(() => member(actor)),
+    probeAuthor: (author, repository, options, resolve) => typeof resolve === 'function'
+      ? resolve(id => loadGithubGrant(one, id), author, repository, options)
+      : { ok: false, denial: 'Repository denied', calls: 0, signIn: false },
     generation: (run, admit) => transaction(async () => {
       await authorize(run, admit);
       return authorGrant(run.author, 'copilot', null, 'generate');

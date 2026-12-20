@@ -2,13 +2,17 @@
 
 ## Documents
 
-- [Active v1.4 design](docs/design-docs/design.md): GitHub device-flow sign-in and one durable grant per admitted user. Retain [v1.3 live text checks](docs/versions/design-v1.3.md), [v1.2 continuity](docs/versions/design-v1.2.md), [v1.1](docs/versions/design-v1.1.md), immutable targets and all earlier tests.
+- [Active v1.5 design](docs/design-docs/design.md): author-bound scratch probe using the stored grant. Retain [v1.4 device-flow sign-in](docs/versions/design-v1.4.md), [v1.3 live text checks](docs/versions/design-v1.3.md), [v1.2 continuity](docs/versions/design-v1.2.md), [v1.1](docs/versions/design-v1.1.md), immutable targets and all earlier tests.
 - [v0.9 baseline](docs/versions/design-v0.9.md): retain flows 1–10, C-01–C-05, A-01–A-07 and prior modes subject to the measured capacity change below.
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress.
 - [PR workflow](docs/pr-workflow.md): local-only rules for this arena task.
 - [README](README.md): starting point and longer-term deployment goal.
 - [Target index](docs/target/README.md), [design](docs/target/design-v1.0.md) and [UI](docs/target/ui-v1.0.md): immutable v1.0 destination. [Sibling UI](docs/design-docs/ui-v1.0.md) accompanies the active design; use the immutable UI for its relative design and screenshot references.
 - [Edge probe](docs/design-docs/edge-ssh-probe.md): browser evidence and limits.
+
+## v1.5 scope
+
+One author-bound GitHub client. It uses only that author's stored grant. Alice writes only `dunalduck0/archon-lite-arena`. Bob writes only `dunalduck2/archon-lite-arena-bob`. Alice cannot write Bob's repository. Do not use `meiyang_microsoft/archon-lite-arena-bob`. The operation reads the default branch, creates `c2/v15-probe`, and commits one file. No pull request, review, CI, merge, live SDK tool call, `ask_user`, or secret commit. Do not issue a device code. Reuse a stored grant. Ask again only on GitHub HTTP 401 or a named scenario. None is named here. Tests may inject a base URL and use a loopback double inside tests. That double must prove both bindings and Alice's denial now. It is not a product stand-in and not a product option. Do not copy tokens between machines. Do not use `COPILOT_GH_ACCOUNT_*` or `useLoggedInUser`. That single attempt already ran and must not be repeated. It is not full conformance.
 
 ## v1.4 scope
 
@@ -50,6 +54,8 @@ The destination describes the product, not permission to use live services. Expl
 - `test/` — offline checks, device-flow protocol double, SDK fixture, disposable PostgreSQL and container integration, SSH deployment, protected backup and restore commands, rollback and capacity measurements, remote Edge launchers, native-tab history and isolated live restart proof with in-memory SDK request and reply comparisons.
 
 ## Environments
+
+**v1.5 retains v1.4 and adds no new Edge proof.** Windows Node 24 and Ubuntu CI may inject a base URL for the same GitHub API paths against a test-only loopback double. That double must prove both author bindings and Alice's denial of Bob's repository. Product startup calls `https://api.github.com` and has no fake-GitHub option. Do not issue a device code. That single attempt already ran and must not be repeated. It is not full conformance. PostgreSQL stays on `127.0.0.1:4202`. Ports 4200–4299 and `c2-` names. No SSH tunnels.
 
 **v1.4 retains v1.3 and overrides the earlier ban on external GitHub sign-in only as follows.** Windows Node 24 development and Ubuntu CI run offline device-flow protocol tests. Those tests may inject a base URL and speak the same protocol to a test double. That double is test-only: not a product stand-in and not an authorized live fake. Do not start a real device flow or issue a real user code until the coordinator says the user is present. Do not claim live grants for Alice (`dunalduck0`) or Bob (`dunalduck2`). This version does not perform scratch-repo writes, live SDK tool calls, PRs, reviews, `ask_user` or secret commits. No SSH tunnels.
 

@@ -87,3 +87,11 @@
 - Live codes? Do not start a real device flow until the coordinator says the user is present. Offline and Edge proof may use an injected test double. No live Alice/Bob grant claim in this version.
 - Approve M-16 implementation? Yes. One local handoff. Contestant publishes the version commit. No PR.
 - Shared OAuth quota? Reuse the stored grant. Ask for a new device sign-in only when GitHub returns 401, or a target scenario explicitly needs a fresh sign-in. Name that scenario. Keep the browser session at least one day and across worker replacement so a restart does not spend another code.
+
+## v1.5
+
+- Approve the author-bound scratch probe, map, and all five proposals? Yes. No new screen. One attempt, not a session run or agent tool. Identity alone presents the stored grant. Product code calls `https://api.github.com`. The loopback double stays inside tests and is not a product option.
+- If `c2/v15-probe` already exists, or the create or commit response is lost? Stop. No second write, force update, or other branch. A later read may report the same file as already there and must not replace it. If that read does not match, it is a blocker, not another write.
+- Live calls once grants exist? Both authors, each on their own scratch repository. Also prove Alice cannot write Bob's repository, on the double now and live when Alice's grant exists. Do not issue a device code for this. Do not claim the live call passed before it runs.
+- Fixed file? Yes. Path `c2/v15-probe.txt`, body `archon-lite c2 v1.5 probe` plus a newline, message `c2 v1.5 probe`. No secret and no other file.
+- Approve M-17 as written? Yes. Verify the single attempt. Do not issue another device code and do not repeat the live write.

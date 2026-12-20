@@ -83,3 +83,11 @@ Continued from v1.3 at `5523d05`. The start is that release's end; verification 
 Windows Node 24.24.0 `npm test` passed 29/29. Ubuntu `node test/browser.js device --force-failure` exited 1 after `Admission, replacement, sign-out, restart and revoke: pass` and owned cleanup. `node test/browser.js device` passed that same correlation, missing-key 403, anonymous `/runs` 401, the device-code screen, no browser call to GitHub token or user endpoints, leak check `absent`, and owned cleanup. No `c2-` container left.
 
 No real device code was issued. Alice and Bob grants, per-author SDK tools, scratch-repository writes, checks, reviews and merges remain outstanding. Simplification review stayed with the contestant.
+
+## v1.5 | 11:57:00–12:33:49 | Author-bound scratch probe | 2991 design / 2286 plan words
+
+Continued from v1.4 at `52e228c`. Identity resolves the stored grant by verified author and runs one scratch probe. The token stays out of Web, Sessions, Memory, tools, logs and git. Product calls `https://api.github.com`. Tests inject a loopback base only.
+
+The single live attempt used the stored grants and was not repeated. Alice targeting Bob's repository was denied with zero HTTP calls. Alice committed `fd15aeb796cd86d3d15f318c400e66f5e8c3f569` on `dunalduck0/archon-lite-arena` branch `c2/v15-probe`. Bob committed `18e519341cb1112a6d04952fffea2eff8637cf3d` on `dunalduck2/archon-lite-arena-bob`. Both commits are message `c2 v1.5 probe`, authored by that account, and change only `c2/v15-probe.txt`. A second run stopped at `branch-exists`. Independent unauthenticated reads match those heads and the 26-byte blob `e54175c4c18fe8d7ebb9375eb1bd5669d27c338a`. The public read alone does not prove grant use.
+
+Windows Node 24.24.0 `npm ci`, policy tests 16/16, and `npm test` 33/33 passed. Ubuntu `node test/probe-evidence.js` and `node test/browser.js device` passed. `c2-grants-db` stayed up. No new device code. No pull request, review, CI observation, merge, or live SDK tool call. This is not full conformance.

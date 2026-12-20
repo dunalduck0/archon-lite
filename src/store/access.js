@@ -18,6 +18,11 @@ export const schema = `
     id text PRIMARY KEY, denied_at timestamptz NOT NULL DEFAULT clock_timestamp()
   );`;
 
+export async function loadGithubGrant(one, author) {
+  if (!/^[1-9]\d{0,19}$/.test(String(author ?? ''))) return null;
+  return await one(`SELECT author, login, token, revoked FROM github_grants WHERE author=$1`, [String(author)]) ?? null;
+}
+
 export async function bootstrap(db, policy) {
   if (!policy) return false;
   await db.query('BEGIN');

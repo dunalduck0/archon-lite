@@ -186,6 +186,100 @@ export function grantFailure(row, kind, repository) {
   return null;
 }
 
+export const probeBranch = 'c2/v15-probe';
+export const probePath = 'c2/v15-probe.txt';
+export const probeBody = 'archon-lite c2 v1.5 probe\n';
+export const probeMessage = 'c2 v1.5 probe';
+
+export async function authorProbe(row, repository, options = {}) {
+  const denial = grantFailure(row, 'repository', repository);
+  if (denial) return { ok: false, denial, calls: 0, signIn: false };
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const api = (options.api ?? 'https://api.github.com').replace(/\/$/, '');
+  let calls = 0;
+  const stop = (stopped, status = null) => ({
+    ok: false, stopped, status, calls, signIn: status === 401
+  });
+  const request = async (path, init = {}) => {
+    calls += 1;
+    let response;
+    try {
+      response = await fetchImpl(`${api}${path}`, {
+        ...init,
+        redirect: 'manual',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${row.token}`,
+          'User-Agent': 'archon-lite',
+          ...(init.headers ?? {})
+        }
+      });
+    } catch {
+      return { lost: true };
+    }
+    if (!response || typeof response.status !== 'number') return { lost: true };
+    if (response.status >= 300 && response.status < 400) return { status: response.status, body: null };
+    if (response.status === 204) return { status: 204, body: null };
+    let text = '';
+    try { text = await response.text(); }
+    catch { return response.status >= 200 && response.status < 300 ? { lost: true, status: response.status } : { status: response.status, body: null }; }
+    if (!text) return { status: response.status, body: null };
+    try { return { status: response.status, body: JSON.parse(text) }; }
+    catch {
+      return response.status >= 200 && response.status < 300
+        ? { lost: true, status: response.status }
+        : { status: response.status, body: null };
+    }
+  };
+  const failed = result => result?.lost ? stop('response-lost', result.status ?? null) : stop('http', result?.status ?? null);
+  const repo = await request(`/repos/${repository}`);
+  if (repo.lost || repo.status !== 200 || !repo.body?.default_branch) {
+    return repo.lost || repo.status !== 200 ? failed(repo) : stop('read-failed', repo.status);
+  }
+  const tip = await request(`/repos/${repository}/git/ref/heads/${repo.body.default_branch}`);
+  if (tip.lost || tip.status !== 200 || !tip.body?.object?.sha) {
+    return tip.lost || tip.status !== 200 ? failed(tip) : stop('read-failed', tip.status);
+  }
+  const existing = await request(`/repos/${repository}/git/ref/heads/${probeBranch}`);
+  if (existing.lost) return stop('response-lost', existing.status ?? null);
+  if (existing.status === 200) return stop('branch-exists', 200);
+  if (existing.status !== 404) return stop('http', existing.status ?? null);
+  const created = await request(`/repos/${repository}/git/refs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ref: `refs/heads/${probeBranch}`, sha: tip.body.object.sha })
+  });
+  if (created.lost || created.status !== 201) return failed(created);
+  const content = await request(`/repos/${repository}/contents/${probePath}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: probeMessage,
+      content: Buffer.from(probeBody).toString('base64'),
+      branch: probeBranch
+    })
+  });
+  if (content.lost || content.status !== 201) return failed(content);
+  const readBack = await request(`/repos/${repository}/contents/${probePath}?ref=${encodeURIComponent(probeBranch)}`);
+  if (readBack.lost || readBack.status !== 200) return failed(readBack);
+  const decoded = Buffer.from(String(readBack.body?.content ?? '').replace(/\s/g, ''), 'base64').toString();
+  if (decoded !== probeBody) return stop('mismatch', 200);
+  return { ok: true, repository, branch: probeBranch, sha: content.body?.commit?.sha ?? null, calls, signIn: false };
+}
+
+export async function probeVerifiedAuthor(loadGrant, author, repository, options = {}) {
+  const denied = { ok: false, denial: 'Repository denied', calls: 0, signIn: false };
+  if (typeof loadGrant !== 'function' || !/^[1-9]\d{0,19}$/.test(String(author ?? ''))) return denied;
+  if (options.token || options.row || options.login) return denied;
+  let row;
+  try { row = await loadGrant(String(author)); }
+  catch { return denied; }
+  if (row && row.author !== undefined && String(row.author) !== String(author)) return denied;
+  return authorProbe(row ? { login: row.login, token: row.token, revoked: row.revoked === true } : null, repository, {
+    api: options.api
+  });
+}
+
 export function decideAdmission({ login, id, members, denials, bindings, count }) {
   const byLogin = bindings.find(binding => binding.login === login);
   const byId = bindings.find(binding => binding.id === id);

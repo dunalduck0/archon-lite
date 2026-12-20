@@ -291,6 +291,195 @@ test('delivery feedback is bounded checked data and every merge prerequisite is 
     else process.env.C2_FINGERPRINT_KEY = previous;
     delete process.env.C2_DEVICE_BASE;
   });
+test('author probe treats an HTTP denial as a stop, not a lost response or a new sign-in', async () => {
+  const { authorProbe } = await import('../src/identity/index.js');
+  const { deviceDouble } = await import('./device.js');
+  const doubled = deviceDouble(({ url }) => {
+    if (url === '/repos/dunalduck0/archon-lite-arena/git/ref/heads/c2/v15-probe') {
+      return { status: 403, body: JSON.stringify({ message: 'forbidden' }) };
+    }
+    if (url === '/repos/dunalduck0/archon-lite-arena') return { body: JSON.stringify({ default_branch: 'main' }) };
+    if (url === '/repos/dunalduck0/archon-lite-arena/git/ref/heads/main') {
+      return { body: JSON.stringify({ object: { sha: 'abc' } }) };
+    }
+    return { status: 500, body: '{}' };
+  });
+  const base = await doubled.listen();
+  try {
+    const stopped = await authorProbe(
+      { login: 'dunalduck0', token: 'alice-token', revoked: false },
+      'dunalduck0/archon-lite-arena',
+      { api: base }
+    );
+    assert.equal(stopped.stopped, 'http');
+    assert.equal(stopped.status, 403);
+    assert.equal(stopped.signIn, false);
+    assert.equal(doubled.requests.length, 3);
+    assert.equal(JSON.stringify(stopped).includes('alice-token'), false);
+  } finally {
+    await doubled.close();
+  }
+});
+
+test('author probe binds each grant on the loopback double and stops without retry', async () => {
+  const identity = await import('../src/identity/index.js');
+  const { deviceDouble, probeProtocol } = await import('./device.js');
+  const storeSource = readFileSync(new URL('../src/store/index.js', import.meta.url), 'utf8');
+  const authorGrant = storeSource.slice(storeSource.indexOf('async function authorGrant'), storeSource.indexOf('async function scope'));
+  assert.equal(authorGrant.includes('token'), false);
+  assert.equal(storeSource.includes('../identity/'), false);
+  assert.equal(readFileSync(new URL('../src/sessions/index.js', import.meta.url), 'utf8').includes('probeVerifiedAuthor'), false);
+  assert.equal(readFileSync(new URL('../src/web/index.js', import.meta.url), 'utf8').includes('authorProbe'), false);
+  assert.equal(identity.probeBranch, 'c2/v15-probe');
+  assert.equal(identity.probePath, 'c2/v15-probe.txt');
+  assert.equal(identity.probeBody, 'archon-lite c2 v1.5 probe\n');
+  assert.equal(identity.probeMessage, 'c2 v1.5 probe');
+  assert.match(readFileSync(new URL('../src/identity/index.js', import.meta.url), 'utf8'), /options\.api \?\? 'https:\/\/api\.github\.com'/);
+  const alice = { login: 'dunalduck0', token: 'alice-token', revoked: false, expiresAt: '2000-01-01T00:00:00Z' };
+  const bob = { login: 'dunalduck2', token: 'bob-token', revoked: false, expiresAt: '2000-01-01T00:00:00Z' };
+  async function run(row, repository, script) {
+    const doubled = deviceDouble(script);
+    const base = await doubled.listen();
+    try { return { doubled, result: await identity.authorProbe(row, repository, { api: base }) }; }
+    finally { await doubled.close(); }
+  }
+  const denied = await run(alice, 'dunalduck2/archon-lite-arena-bob', () => { throw Error('must not be called'); });
+  assert.equal(denied.result.denial, 'Repository denied');
+  assert.equal(denied.result.calls, 0);
+  assert.equal(denied.result.signIn, false);
+  assert.equal(denied.doubled.requests.length, 0);
+  const stopped = await run(alice, 'dunalduck0/archon-lite-arena', probeProtocol({ refs: new Set(['dunalduck0/archon-lite-arena']), tip: 'abc' }));
+  assert.equal(stopped.result.stopped, 'branch-exists');
+  assert.equal(stopped.result.calls, 3);
+  assert.equal(stopped.doubled.requests.some(request => request.method !== 'GET'), false);
+  const state = { tip: 'tip', sha: 'written' };
+  const written = await run(bob, 'dunalduck2/archon-lite-arena-bob', probeProtocol(state));
+  assert.equal(written.result.ok, true);
+  assert.equal(written.result.sha, 'written');
+  assert.equal(written.result.calls, 6);
+  assert.equal(written.result.signIn, false);
+  assert.equal(state.created.ref, 'refs/heads/c2/v15-probe');
+  assert.equal(state.created.sha, 'tip');
+  assert.equal(state.created.author, undefined);
+  assert.equal(state.put.message, 'c2 v1.5 probe');
+  assert.equal(state.put.branch, 'c2/v15-probe');
+  assert.equal(state.put.author, undefined);
+  assert.equal(state.put.committer, undefined);
+  assert.equal(state.put.sha, undefined);
+  assert.equal(Buffer.from(state.put.content, 'base64').toString(), 'archon-lite c2 v1.5 probe\n');
+  assert.equal(state.calls.filter(call => call.method === 'PUT').length, 1);
+  assert.equal(state.calls.every(call => call.authorization === 'Bearer bob-token' && call.path.startsWith('/repos/dunalduck2/archon-lite-arena-bob')), true);
+  assert.equal(JSON.stringify(written.result).includes('bob-token'), false);
+  const repeat = await run(bob, 'dunalduck2/archon-lite-arena-bob', probeProtocol({ refs: new Set(['dunalduck2/archon-lite-arena-bob']) }));
+  assert.equal(repeat.result.stopped, 'branch-exists');
+  assert.equal(repeat.result.calls, 3);
+  const mismatch = { tip: 'tip', readback: { content: Buffer.from('other\n').toString('base64') } };
+  const blocked = await run(bob, 'dunalduck2/archon-lite-arena-bob', probeProtocol(mismatch));
+  assert.equal(blocked.result.stopped, 'mismatch');
+  assert.equal(blocked.result.signIn, false);
+  assert.equal(mismatch.calls.filter(call => call.method === 'PUT').length, 1);
+  for (const method of ['POST', 'PUT']) {
+    const dropped = { tip: 'tip', drop: { method, rest: method === 'POST' ? '/git/refs' : '/contents/c2/v15-probe.txt' } };
+    const lost = await run(alice, 'dunalduck0/archon-lite-arena', probeProtocol(dropped));
+    assert.equal(lost.result.stopped, 'response-lost');
+    assert.equal(lost.result.signIn, false);
+    assert.equal(lost.result.calls, method === 'POST' ? 4 : 5);
+    assert.equal(dropped.calls.filter(call => call.method === 'PUT').length, method === 'PUT' ? 1 : 0);
+    assert.equal(dropped.calls.some(call => call.method === 'GET' && call.path.includes('/contents/')), false);
+  }
+});
+
+test('verified author lookup denies missing, revoked and unadmitted grants before HTTP', async () => {
+  const { probeVerifiedAuthor } = await import('../src/identity/index.js');
+  const { deviceDouble, probeProtocol } = await import('./device.js');
+  const state = { tip: 'tip', sha: 'written' };
+  const doubled = deviceDouble(probeProtocol(state));
+  const base = await doubled.listen();
+  try {
+    const grants = new Map([
+      ['51274745', { author: '51274745', login: 'dunalduck0', token: 'stored-alice', revoked: false }],
+      ['371530974', { author: '371530974', login: 'dunalduck2', token: 'stored-bob', revoked: true }]
+    ]);
+    const load = author => grants.get(author) ?? null;
+    const injected = await probeVerifiedAuthor(load, '51274745', 'dunalduck0/archon-lite-arena', { token: 'caller', api: base });
+    assert.equal(injected.denial, 'Repository denied');
+    assert.equal(injected.calls, 0);
+    assert.equal(doubled.requests.length, 0);
+    for (const [author, repository] of [['9', 'dunalduck0/archon-lite-arena'], ['404', 'dunalduck0/archon-lite-arena'],
+      ['371530974', 'dunalduck2/archon-lite-arena-bob'], ['dunalduck0', 'dunalduck0/archon-lite-arena']]) {
+      const before = doubled.requests.length;
+      const denied = await probeVerifiedAuthor(load, author, repository, { api: base });
+      assert.equal(denied.denial, 'Repository denied');
+      assert.equal(denied.calls, 0);
+      assert.equal(denied.signIn, false);
+      assert.equal(doubled.requests.length, before);
+    }
+    const cross = await probeVerifiedAuthor(load, '51274745', 'dunalduck2/archon-lite-arena-bob', { api: base });
+    assert.equal(cross.denial, 'Repository denied');
+    assert.equal(cross.calls, 0);
+    grants.get('371530974').revoked = false;
+    const bob = await probeVerifiedAuthor(load, '371530974', 'dunalduck2/archon-lite-arena-bob', { api: base });
+    assert.equal(bob.ok, true);
+    assert.equal(bob.calls, 6);
+    assert.equal(state.calls.every(call => call.authorization === 'Bearer stored-bob' && call.path.startsWith('/repos/dunalduck2/archon-lite-arena-bob')), true);
+    assert.equal(JSON.stringify(bob).includes('stored-bob'), false);
+  } finally {
+    await doubled.close();
+  }
+});
+
+test('author probe distinguishes a lost reply from HTTP denial at every stage', async () => {
+  const { authorProbe } = await import('../src/identity/index.js');
+  const { deviceDouble } = await import('./device.js');
+  const row = { login: 'dunalduck0', token: 'alice-token', revoked: false };
+  const repository = 'dunalduck0/archon-lite-arena';
+  const stages = [
+    ['repo', 1], ['tip', 2], ['ref', 3], ['create', 4], ['commit', 5], ['read', 6]
+  ];
+  function step(kind, request, failure) {
+    const path = request.url.split('?')[0];
+    const hit = kind === 'repo' && request.method === 'GET' && path === `/repos/${repository}`
+      || kind === 'tip' && path.endsWith('/git/ref/heads/main')
+      || kind === 'ref' && path.endsWith('/git/ref/heads/c2/v15-probe')
+      || kind === 'create' && request.method === 'POST'
+      || kind === 'commit' && request.method === 'PUT'
+      || kind === 'read' && request.method === 'GET' && path.includes('/contents/');
+    if (hit) return failure;
+    if (request.method === 'GET' && path === `/repos/${repository}`) return { body: JSON.stringify({ default_branch: 'main' }) };
+    if (path.endsWith('/heads/main')) return { body: JSON.stringify({ object: { sha: 'tip' } }) };
+    if (path.endsWith('/c2/v15-probe')) return { status: 404, body: JSON.stringify({ message: 'Not Found' }) };
+    if (request.method === 'POST') return { status: 201, body: JSON.stringify({ ref: 'refs/heads/c2/v15-probe' }) };
+    if (request.method === 'PUT') return { status: 201, body: JSON.stringify({ commit: { sha: 'written' } }) };
+    if (path.includes('/contents/')) return { body: JSON.stringify({ content: Buffer.from('archon-lite c2 v1.5 probe\n').toString('base64') }) };
+    return { status: 500, body: '{}' };
+  }
+  for (const [kind, count] of stages) {
+    for (const status of [401, 403, 404]) {
+      if (kind === 'ref' && status === 404) continue;
+      const doubled = deviceDouble(request => step(kind, request, { status, body: JSON.stringify({ message: 'denied' }) }));
+      const base = await doubled.listen();
+      try {
+        const stopped = await authorProbe(row, repository, { api: base });
+        assert.equal(stopped.stopped, 'http');
+        assert.equal(stopped.status, status);
+        assert.equal(stopped.signIn, status === 401);
+        assert.equal(stopped.calls, count);
+        assert.equal(doubled.requests.length, count);
+        assert.equal(JSON.stringify(stopped).includes('alice-token'), false);
+      } finally { await doubled.close(); }
+    }
+    const dropped = deviceDouble(request => step(kind, request, { drop: true }));
+    const base = await dropped.listen();
+    try {
+      const lost = await authorProbe(row, repository, { api: base });
+      assert.equal(lost.stopped, 'response-lost');
+      assert.equal(lost.signIn, false);
+      assert.equal(lost.calls, count);
+      assert.equal(dropped.requests.length, count);
+    } finally { await dropped.close(); }
+  }
+});
+
 test('repository input rejected before storage', () => {
   assert.equal(content.validRepository('sample', policy.check), true);
   for (const repositoryId of [null, {}, '', '../bad', 'ghp_hidden']) {
