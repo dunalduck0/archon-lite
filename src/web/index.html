@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Archon-Lite</title>
+    <script src="/chat.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>Archon-Lite</h1>
+      <ol id="messages" aria-label="Conversation"></ol>
+      <p id="status" role="status">Loading conversation…</p>
+      <form id="chat">
+        <label for="prompt">Message</label>
+        <textarea id="prompt" rows="4" cols="45" maxlength="16000" required></textarea>
+        <button id="send" type="submit" disabled>Send</button>
+      </form>
+    </main>
+  </body>
+</html>

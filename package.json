@@ -1,0 +1,26 @@
+{
+  "name": "c4-archon-lite",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server/start.ts",
+    "gate": "npm test && node --check src/web/chat.js",
+    "test": "npm run typecheck && node --test tests/c4-conversation.test.ts tests/c4-http.test.ts",
+    "test:edge": "node tests/c4-edge.ts",
+    "typecheck": "tsc --noEmit",
+    "verify:restrictions": "node tests/c4-restrictions.ts",
+    "verify:live": "node tests/c4-live.ts"
+  },
+  "dependencies": {
+    "@microsoft/copilot-sdk": "2.0.13-preview.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "playwright": "1.61.1",
+    "typescript": "6.0.3"
+  }
+}
