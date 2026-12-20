@@ -20,6 +20,7 @@ export async function pullRequestsIntegration(url) {
   const github = createPRSimulator();
   const a = new Sessions(first, adapter, { shared: true, identity: new Identity(first), githubPR: github });
   const b = new Sessions(second, adapter, { shared: true, identity: new Identity(second), githubPR: github });
+  let server; const browserTokens = []; const tokens = new Map();
   try {
     await first.init(); await second.init(); await sql.connect(); await first.admit(alice); await first.admit(bob);
     const id = (await a.create(alice)).id;
@@ -114,7 +115,150 @@ export async function pullRequestsIntegration(url) {
     assert.equal(rows.filter(item => item.data.failure === 'attempt_limit').length, 1);
     assert.deepEqual(await a.pullRequests.repair(repairInput('m11-one'), repairScope), repairs[0]);
     assert.equal((await sql.query("SELECT count(*)::int AS count FROM c5_pull_requests WHERE operation='pr_repair' AND session_id=$1", [repairId])).rows[0].count, 4);
-  } finally { await first.revoke(alice.id); await first.revoke(bob.id); await sql.end(); await first.close(); await second.close(); }
+    const followCalls = [];
+    const followAdapter = { select: () => ({ mode: 'fixture' }), start(task, cb, actor) { const call = { task, cb, actor }; followCalls.push(call); return { cancel() { call.cancelled = true; } }; } };
+    const fa = new Sessions(first, followAdapter, { shared: true, identity: new Identity(first), githubPR: github });
+    const fb = new Sessions(second, followAdapter, { shared: true, identity: new Identity(second), githubPR: github });
+    const followId = (await fa.create(alice)).id;
+    const followRun = await fa.submit(followId, 'M-16 SQL follow', 'm16-follow', alice);
+    const followScope = await fa.prReviewScope(followId, followRun.id, 0, alice);
+    const followParent = await fa.pullRequests.open({ ...args, requestId: 'm16-open', head: `c5/follow-${randomUUID()}` }, followScope);
+    for (let index = 0; index < 2; index++) {
+      const reopen = createStore({ backend: 'postgres', url });
+      try { await reopen.init(); const reader = { sessionId: followId, actor: bob, checkAdmission: true }; assert.equal((await new PullRequests(reopen, github).list({}, reader))[0].state, 'linked'); assert.equal((await sql.query('SELECT state FROM c5_pull_requests WHERE id=$1', [followParent.id])).rows[0].state, 'linked'); }
+      finally { await reopen.close(); }
+    }
+    const follow = { intentId: followParent.id, requestId: 'm16-enroll' };
+    const competingFollow = await Promise.all([fa.prFollow(followId, followRun.id, 0, alice, follow), fb.pullRequests.follow(follow, { ...followScope, active: () => true })]);
+    assert.deepEqual(competingFollow[0], competingFollow[1]);
+    assert.equal(competingFollow[0].state, 'waiting');
+    assert.equal((await sql.query('SELECT state,generation,data FROM c5_pr_follows WHERE id=$1', [competingFollow[0].id])).rows[0].generation, 0);
+    assert.equal((await sql.query('SELECT state,follow_id FROM c5_runs WHERE id=$1', [followRun.id])).rows[0].follow_id, competingFollow[0].id);
+    await assert.rejects(fa.prFollow(followId, followRun.id, 0, alice, { ...follow, requestId: 'm16-changed' }), error => error.status === 409);
+    await fa.claim(followId, bob);
+    const bobFollow = await fb.submit(followId, 'M-16 Bob', 'm16-bob', bob);
+    assert.equal(bobFollow.state, 'active');
+    await followCalls[0].cb({ type: 'result', text: 'stale' });
+    assert.equal((await fa.load(followId)).runs[0].state, 'waiting');
+    await fa.stop(followId, followRun.id, alice);
+    assert.equal((await sql.query('SELECT state FROM c5_pr_follows WHERE id=$1', [competingFollow[0].id])).rows[0].state, 'cancelled');
+    const restoredFollow = new Sessions(second, followAdapter, { shared: true, identity: new Identity(second), githubPR: github });
+    await restoredFollow.init();
+    assert.equal((await fa.load(followId)).runs[0].state, 'stopped');
+    await assert.rejects(restoredFollow.resume(followId, followRun.id, bob), error => error.status === 403);
+    const resumedFollow = await restoredFollow.resume(followId, followRun.id, alice);
+    assert.equal(resumedFollow.state, 'waiting'); assert.equal(resumedFollow.generation, 1);
+    assert.equal(followCalls.length, 2);
+    assert.equal((await sql.query('SELECT state,generation FROM c5_pr_follows WHERE id=$1', [competingFollow[0].id])).rows[0].generation, 1);
+    await assert.rejects(restoredFollow.prFollow(followId, followRun.id, 0, alice, follow), error => error.status === 409);
+    const legacyId = (await fa.create(alice)).id;
+    const legacyRun = await fa.submit(legacyId, 'M-16 legacy wait', 'm16-legacy', alice);
+    await first.change(legacyId, session => { session.runs.find(run => run.id === legacyRun.id).state = 'waiting'; });
+    await restoredFollow.init();
+    assert.equal((await fa.load(followId)).runs[0].state, 'waiting');
+    assert.equal((await fa.load(legacyId)).runs[0].state, 'interrupted');
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_pr_follows WHERE id=$1', [competingFollow[0].id])).rows[0].count, 1);
+    const rollbackId = (await fa.create(alice)).id;
+    const rollbackRun = await fa.submit(rollbackId, 'M-16 rollback', 'm16-rollback', alice);
+    const rollbackScope = await fa.prReviewScope(rollbackId, rollbackRun.id, 0, alice);
+    const rollbackParent = await fa.pullRequests.open({ ...args, requestId: 'm16-rollback-open', head: `c5/rollback-${randomUUID()}` }, rollbackScope);
+    await sql.query(`CREATE FUNCTION c5_follow_rollback() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.request_id = 'm16-rollback' THEN RAISE EXCEPTION 'private rollback'; END IF; RETURN NEW; END; $$;
+CREATE TRIGGER c5_follow_rollback AFTER INSERT ON c5_pr_follows FOR EACH ROW EXECUTE FUNCTION c5_follow_rollback()`);
+    try {
+      await assert.rejects(fa.prFollow(rollbackId, rollbackRun.id, 0, alice, { intentId: rollbackParent.id, requestId: 'm16-rollback' }), error => error.status === 503 && !error.message.includes('private'));
+      assert.equal((await fa.load(rollbackId)).runs[0].state, 'active');
+      assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_pr_follows WHERE session_id=$1', [rollbackId])).rows[0].count, 0);
+    } finally { await sql.query('DROP TRIGGER c5_follow_rollback ON c5_pr_follows; DROP FUNCTION c5_follow_rollback()'); }
+    await sql.query(`UPDATE c5_pr_follows SET data=jsonb_set(data,'{dueAt}',to_jsonb('2099-01-01T00:00:00.000Z'::text)) WHERE id=$1`, [competingFollow[0].id]);
+    const pollId = (await fa.create(alice)).id;
+    const pollRun = await fa.submit(pollId, 'M-17 SQL polling', 'm17-poll', alice);
+    const pollScope = await fa.prReviewScope(pollId, pollRun.id, 0, alice);
+    const pollParent = await fa.pullRequests.open({ ...args, requestId: 'm17-open', head: `c5/poll-${randomUUID()}` }, pollScope);
+    let time = Date.now();
+    fa.pullRequests.options.now = () => time; fb.pullRequests.options.now = () => time;
+    fa.identity.credential = async id => { assert.equal(id, alice.id); return { token: 'test' }; };
+    fb.identity.credential = fa.identity.credential;
+    const pollFollow = await fa.prFollow(pollId, pollRun.id, 0, alice, { intentId: pollParent.id, requestId: 'm17-follow' });
+    const row = async () => (await sql.query('SELECT state,data,claim_id,failures FROM c5_pr_follows WHERE id=$1', [pollFollow.id])).rows[0];
+    assert.equal((await row()).state, 'waiting');
+    const pollReader = { sessionId: pollId, actor: bob, checkAdmission: true };
+    assert.equal((await fb.pullRequests.list({}, pollReader))[0].follow.state, 'waiting');
+    const webIdentity = new Identity(second);
+    const webSessions = new Sessions(second, adapter, { shared: true, identity: webIdentity, githubPR: github });
+    server = await listen({ sessions: webSessions, identity: webIdentity, host: '127.0.0.1', port: 0, ephemeral: true });
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    for (const actor of [alice, bob]) {
+      const token = `${randomUUID().replaceAll('-', '')}abcdefghijk`;
+      const digest = createHash('sha256').update(token).digest('hex');
+      browserTokens.push(digest);
+      await second.createBrowser({ hash: digest, account: actor.id, expires: new Date(Date.now() + 60000).toISOString() });
+      tokens.set(actor.id, token);
+    }
+    const http = (path, actor, method = 'GET') => fetch(`${origin}${path}`, { method, headers: { ...(actor ? { cookie: `c5_session=${tokens.get(actor.id)}` } : {}), ...(method === 'POST' ? { origin } : {}) } });
+    const menu = async actor => { const response = await http(`/api/sessions/${pollId}/pull-requests`, actor); assert.equal(response.status, 200); return (await response.json()).pullRequests[0]; };
+    assert.deepEqual(await menu(alice), await menu(bob));
+    assert.equal((await menu(bob)).follow.state, 'waiting');
+    assert.equal((await http(`/api/sessions/${pollId}/pull-requests`)).status, 401);
+    assert.equal((await http(`/api/sessions/${pollId}/pull-requests`, bob, 'POST')).status, 404);
+    assert.deepEqual((await fa.pollFollows()).filter(item => item.id === pollFollow.id), []);
+    time += 30000;
+    const [claimA, claimB] = await Promise.all([first.prFollowClaim({ now: time, lease: 30000 }), second.prFollowClaim({ now: time, lease: 30000 })]);
+    const ownClaims = [claimA, claimB].filter(item => item?.follow?.id === pollFollow.id);
+    assert.equal(ownClaims.length, 1);
+    const abandoned = ownClaims[0];
+    assert.ok(abandoned.token);
+    const reopen = createStore({ backend: 'postgres', url });
+    try {
+      await reopen.init();
+      assert.notEqual((await reopen.prFollowClaim({ now: time + 1, lease: 30000 }))?.follow?.id, pollFollow.id);
+      time += 30000;
+      github.status = async value => { assert.equal(value.actor.id, alice.id); return { state: 'open', headSha: args.headSha, ci: 'passing', checks: [], reviews: [], reviewRequests: [], gateBlockers: [] }; };
+      const observed = await fb.pollFollows();
+      assert.equal(observed.filter(item => item.id === pollFollow.id).length, 1);
+      assert.equal((await row()).data.observedHeadSha, args.headSha);
+      assert.equal((await fb.pullRequests.list({}, pollReader))[0].follow.observedHeadSha, args.headSha);
+      assert.equal((await menu(bob)).follow.observedHeadSha, args.headSha);
+      assert.equal((await row()).claim_id, null);
+      assert.equal(await first.prFollowSave(abandoned, { follow: abandoned.follow, failures: 0 }), false);
+      assert.equal((await sql.query('SELECT data FROM c5_pull_requests WHERE id=$1', [pollParent.id])).rows[0].data.lifecycle.ci, 'passing');
+      github.status = async () => { throw new Error('private outage'); };
+      time += 30000;
+      await fb.pollFollows();
+      assert.equal((await row()).data.blocker, 'unavailable');
+      assert.equal((await fb.pullRequests.list({}, pollReader))[0].follow.nextAction, 'retry');
+      assert.equal((await menu(bob)).follow.nextAction, 'retry');
+      assert.equal((await row()).failures, 1);
+      assert.equal((await row()).data.dueAt, new Date(time + 60000).toISOString());
+      github.status = async () => ({ state: 'head_changed', headSha: 'b'.repeat(40) });
+      time += 60000;
+      await fb.pollFollows();
+      assert.equal((await row()).data.blocker, 'head_changed');
+      assert.equal((await row()).data.observedHeadSha, 'b'.repeat(40));
+      assert.equal((await fb.pullRequests.list({}, pollReader))[0].follow.blocker, 'head_changed');
+      assert.deepEqual(await menu(alice), await menu(bob));
+      assert.equal((await menu(bob)).follow.blocker, 'head_changed');
+      assert.equal((await sql.query('SELECT data FROM c5_pull_requests WHERE id=$1', [pollParent.id])).rows[0].data.observation.ci, 'unknown');
+      const mergedSha = 'c'.repeat(40);
+      const merge = { id: randomUUID(), sessionId: pollId, runId: pollRun.id, operation: 'pr_merge', requestId: 'm18-confirmed', intentId: pollParent.id, actor: alice, headSha: args.headSha, state: 'confirmed', mergedSha, fieldsHash: 'm18', createdAt: new Date().toISOString() };
+      await sql.query('INSERT INTO c5_pull_requests (id,session_id,run_id,operation,request_id,state,fields_hash,data,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [merge.id, pollId, pollRun.id, 'pr_merge', merge.requestId, 'confirmed', merge.fieldsHash, merge, merge.createdAt]);
+      assert.equal((await menu(bob)).mergedSha, mergedSha);
+      assert.equal((await menu(alice)).mergeHeadSha, args.headSha);
+      assert.equal((await menu(bob)).prState, 'merged');
+      assert.equal((await http(`/api/sessions/${pollId}/runs/${pollRun.id}/stop`, bob, 'POST')).status, 403);
+      assert.equal((await http(`/api/sessions/${pollId}/runs/${pollRun.id}/stop`, alice, 'POST')).status, 200);
+      assert.equal((await row()).state, 'cancelled');
+      assert.equal((await fb.pullRequests.list({}, pollReader))[0].follow.state, 'cancelled');
+      assert.equal((await menu(bob)).follow.state, 'cancelled');
+      assert.equal((await http(`/api/sessions/${pollId}/runs/${pollRun.id}/resume`, bob, 'POST')).status, 403);
+      assert.equal((await http(`/api/sessions/${pollId}/runs/${pollRun.id}/resume`, alice, 'POST')).status, 200);
+      assert.equal((await menu(bob)).follow.state, 'waiting');
+      time = Date.parse((await row()).data.dueAt) - 1;
+      await second.revoke(bob.id);
+      assert.equal((await http(`/api/sessions/${pollId}/pull-requests`, bob)).status, 403);
+      await second.admit(bob);
+      assert.deepEqual((await fb.pollFollows()).filter(item => item.id === pollFollow.id), []);
+    } finally { await reopen.close(); }
+  } finally { if (server) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); } if (browserTokens.length) await sql.query('DELETE FROM c5_identity_browsers WHERE hash = ANY($1)', [browserTokens]); await sql.query("DELETE FROM c5_pr_follows WHERE data->'actor'->>'id' = ANY($1)", [[alice.id, bob.id]]); await first.revoke(alice.id); await first.revoke(bob.id); await sql.end(); await first.close(); await second.close(); }
 }
 
 export async function artifactsIntegration(url) {

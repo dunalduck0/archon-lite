@@ -25,12 +25,13 @@ const cancel = handle => { try { handle?.cancel?.(); } catch {} };
 const standalone = { id: 'operator', login: 'Standalone operator' };
 
 export class Sessions {
-  constructor(store, adapter, { shared = false, identity, redactor, githubPR } = {}) {
+  constructor(store, adapter, { shared = false, identity, redactor, githubPR, now } = {}) {
     this.store = store; this.adapter = adapter; this.shared = shared || !!identity; this.identity = identity;
     this.redactor = redactor || store?.redactor || redact;
     if (store) store.redactor = this.redactor;
     this.artifacts = new Artifacts(store, { get: () => this.redactor });
-    this.pullRequests = new PullRequests(store, githubPR, { get: () => this.redactor }, { admission: () => this.shared ? actor => this.actor(actor) : undefined });
+    this.pullRequests = new PullRequests(store, githubPR, { get: () => this.redactor }, { admission: () => this.shared ? actor => this.actor(actor) : undefined, credential: actor => this.identity?.credential?.(actor.id), now });
+    if (now && store) store.now = now;
     if (identity && adapter) adapter.identity = identity;
     this.active = new Map(); this.draining = new Map();
   }
@@ -39,6 +40,24 @@ export class Sessions {
     await this.store.recover();
     await this.pullRequests.recover();
     if (this.shared && this.store.queued) for (const id of await this.store.queued()) await this.drain(id);
+  }
+  startPolling() {
+    if (!this.shared || !this.identity || !this.store.prFollowClaim || this.pollTimer || this.pollClosed) return;
+    const schedule = () => { this.pollTimer = setTimeout(() => { this.pollTimer = undefined; this.pollFollows().catch(() => {}).finally(() => { if (!this.pollClosed) schedule(); }); }, 30000); this.pollTimer.unref?.(); };
+    schedule();
+  }
+  async pollFollows() {
+    if (!this.shared || !this.store.prFollowClaim || this.pollClosed) return [];
+    const previous = this.polling || Promise.resolve([]);
+    const next = previous.catch(() => []).then(() => this.pullRequests.poll());
+    this.polling = next;
+    try { return await next; } finally { if (this.polling === next) this.polling = undefined; }
+  }
+  async stopPolling() {
+    this.pollClosed = true;
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    this.pollTimer = undefined;
+    await this.polling?.catch(() => {});
   }
   async health() { if (this.store.health) await this.store.health(); }
   async create(actor) {
@@ -123,6 +142,22 @@ export class Sessions {
   async prScope(id, runId, generation, actor) {
     return this.artifactScope(id, runId, generation, actor);
   }
+  async prFollow(id, runId, generation, actor, input) {
+    if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
+    if (!this.shared) throw new ServiceError(503, 'Pull request follow requires shared PostgreSQL.');
+    actor = await this.actor(actor);
+    const key = `${id}:${runId}`;
+    const scope = { sessionId: id, runId, generation, actor, shared: true, active: () => this.active.get(key)?.generation === generation, checkAdmission: this.identity?.store === this.store ? true : () => this.actor(actor), releaseModel: () => this.releaseFollowModel(id, runId, generation) };
+    return this.pullRequests.follow(input, scope);
+  }
+  async releaseFollowModel(id, runId, generation) {
+    const key = `${id}:${runId}`; const handle = this.active.get(key);
+    if (handle?.generation === generation) {
+      handle.cancelled = true; this.active.delete(key);
+      setImmediate(() => cancel(handle));
+    }
+    await this.drain(id);
+  }
   async prReviewScope(id, runId, generation, actor) {
     if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
     if (this.shared) await this.actor(actor);
@@ -131,13 +166,22 @@ export class Sessions {
     const run = runFor(value, runId);
     if (this.shared && run.author?.id !== actor?.id) throw new ServiceError(403, 'Only the original pull request run author may request a reviewer.');
     if ((run.generation || 0) !== generation || ['active', 'waiting'].includes(run.state) && this.active.get(`${id}:${runId}`)?.generation !== generation) throw new ServiceError(409, 'Agent tool scope is stale.');
-    return { sessionId: id, runId, generation, actor, shared: this.shared, allowWaiting: true, active: () => this.active.get(`${id}:${runId}`)?.generation === generation, ...(this.shared ? { checkAdmission: this.identity?.store === this.store ? true : () => this.actor(actor) } : {}), wait: () => this.prWait(id, runId, generation, actor), release: () => this.prRelease(id, runId, generation, actor) };
+    const active = () => this.active.get(`${id}:${runId}`)?.generation === generation;
+    const checkAdmission = this.shared ? this.identity?.store === this.store ? true : () => this.actor(actor) : undefined;
+    return { sessionId: id, runId, generation, actor, shared: this.shared, allowWaiting: true, active, ...(checkAdmission ? { checkAdmission } : {}), validate: async () => {
+      if (!this.shared || !this.identity?.credential) return;
+      await this.actor(actor);
+      let grant;
+      try { grant = await this.identity.credential(actor.id); } catch { throw new ServiceError(503, 'GitHub pull request authorization is unavailable.'); }
+      if (!grant?.token || grant.scopes && !grant.scopes.includes('repo') && !grant.scopes.includes('public_repo')) throw new ServiceError(503, 'GitHub pull request authorization is unavailable.');
+      await this.store.prAccess({ sessionId: id, runId, generation, actor, shared: this.shared, allowWaiting: true, active, checkAdmission }, data => { if (!data.active) throw new ServiceError(409, 'Agent tool scope is stale.'); });
+    }, wait: () => this.prWait(id, runId, generation, actor), release: () => this.prRelease(id, runId, generation, actor) };
   }
   async prWait(id, runId, generation, actor) {
     let changed = false;
     await this.store.change(id, async (session, context) => {
       const run = runFor(session, runId);
-      if ((run.generation || 0) !== generation || this.shared && run.author?.id !== actor?.id || !['active', 'waiting'].includes(run.state) || this.active.get(`${id}:${runId}`)?.generation !== generation) throw new ServiceError(409, 'Agent tool scope is stale.');
+      if ((run.generation || 0) !== generation || this.shared && run.author?.id !== actor?.id || !['active', 'waiting'].includes(run.state) || !(run.state === 'waiting' && run.followId) && this.active.get(`${id}:${runId}`)?.generation !== generation) throw new ServiceError(409, 'Agent tool scope is stale.');
       if (this.shared) {
         if (context?.admitted && this.identity?.store === this.store) { if (!await context.admitted(actor?.id)) throw new ServiceError(403, 'Not admitted.'); }
         else await this.actor(actor);
@@ -150,6 +194,7 @@ export class Sessions {
     await this.store.change(id, async (session, context) => {
       const run = runFor(session, runId);
       if ((run.generation || 0) !== generation || this.shared && run.author?.id !== actor?.id || run.state !== 'waiting' || this.active.get(`${id}:${runId}`)?.generation !== generation) return;
+      if (run.followId) return;
       if (this.shared && this.identity?.admitted) {
         if (context?.admitted && this.identity.store === this.store) { if (!await context.admitted(actor?.id)) return; }
         else if (!await this.identity.admitted(actor?.id)) return;
@@ -246,6 +291,7 @@ export class Sessions {
               placeholder.cancelled = true; cancel(placeholder); this.active.delete(key); return;
             }
             if (event.type === 'progress') {
+              if (current.followId && current.state === 'waiting') return;
               if (typeof event.text !== 'string' || !event.text.trim()) return;
               current.events.push({ seq: current.events.length + 1, type: 'progress', text: event.text });
             } else if (event.type === 'result') {
@@ -350,7 +396,8 @@ export class Sessions {
       changed = true;
       run.generation = (run.generation || 0) + 1;
       run.reason = undefined;
-      if (session.runs.some(item => item.state === 'active') || queue(session).length) {
+      if (run.followId) { run.state = 'waiting'; run.queueOrder = undefined; }
+      else if (session.runs.some(item => item.state === 'active') || queue(session).length) {
         run.state = 'queued'; run.queueOrder = queueOrder(session);
       } else { run.state = 'active'; run.queueOrder = undefined; dispatch = run; }
     });
@@ -359,6 +406,7 @@ export class Sessions {
     return publicRun(runFor(value, runId));
   }
   async close() {
+    await this.stopPolling();
     for (const handle of this.active.values()) cancel(handle);
     this.active.clear();
     await this.adapter.close?.();

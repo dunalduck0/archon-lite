@@ -1,0 +1,283 @@
+# Archon-Lite v0.9
+
+**Goal:** Deliver [Flow 4](../../design-docs/design.md#end-to-end-flows): opt in once from the original run, wait without a model or browser, and automatically merge only eligible Alice PRs. Bob follows read-only. Preserve Flows 1–3.
+
+## Execution policy
+
+One review unit per milestone after explicit implementation approval. Parent alone owns snapshots, report, commits, push and CI; no agent publication PRs. Follow [Environments](../../../AGENTS.md#environments) and [scratch boundaries](../../design-docs/design.md#decisions): product DEVICE grants only, Alice and personal Bob only, existing `c5/...` → `main`. Only the human Alice operator runs the review workflow, never the agent. No managed account, host credentials, copied tokens, reviews/comments by product, code repair, branch pushes, host builds, CI triggers or dev containers.
+
+Commands start at the isolated Windows worktree root, Node 24 after `npm ci`. **Local** = `npm test` and `npm run typecheck` (syntax). **SQL** = `npm run test:ubuntu -- --store-only` via strict SSH/scp to `homeserver-dev` with real PostgreSQL 17. **Edge** = `npm run test:browser` on Windows loopback with disposable profiles and temporary disk. Serialize overlapping files and fixed ports; start with a failing case. Reuse `c5-` ownership checks, refuse collisions, await SQL readiness and Web `/health` before interaction. In finally verify removal of owned processes, listeners, staging, data, grants, profiles, container and volume even on failure; unknown cleanup fails. Record only sanitized IDs, SHA, statuses, counts and timings.
+
+## Test approach
+
+Offline Node for adapter responses, tool scope, structural boundaries and disk replay; real PostgreSQL for contention, admission, rollback and restart; HTTP and Edge for protected navigation and rendering. Only external GitHub API, OAuth, clock and CopilotSDK client stand-ins; labeled Fixture only in deterministic tests. [CI](../../../.github/workflows/ci.yml) runs `npm ci` and `npm test --if-present`, not live proof.
+
+Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair each requirement with live evidence on its actual surface, including independent SSH SQL, HTTP, Edge and GitHub observations. Missing conditions stay pending; doubles, historical results and local HTTP cannot prove live behavior or HTTPS.
+
+**Verified by inspection:** [v0.8 history](../../versions/plan-v0.8.md#progress-log) and the log below establish M-08–M-13 delivery, not every live condition. `test/postgres.js` calls `pullRequestsIntegration` under SQL; the remote command has an 85-second budget. `prWait` retains an active handle, Resume redispatches, and PostgreSQL recovery interrupts all waiting runs. M-13 `liveTask` waits past waiting; its open and status tasks have different runs. Neither path proves durable follow. **Unverified:** each first proof below is a prerequisite within its unit. Missing scratch inputs block live results, not deterministic work.
+
+## Roadmap
+
+Keep the [completed M-08–M-13 scope](../../versions/plan-v0.8.md#milestones) below as baseline. M-14/M-15 remain conditional v0.8 evidence, not prerequisites for follow. Separate durable waiting from timed reads, then verify the reader and merge independently. Rehearse live selection without writes before either author consumes a head.
+
+```mermaid
+flowchart TD
+  subgraph Delivery["Saved delivery"]
+    M07["M-07 · v0.7 baseline"]
+  end
+  subgraph Lifecycle["Scoped lifecycle"]
+    M08["M-08 · Exact status"]
+    M09["M-09 · Durable review request"]
+    M10["M-10 · Confirmed merge"]
+    M11["M-11 · Bounded repair"]
+  end
+  subgraph Readers["Session readers"]
+    M12["M-12 · Safe menu"]
+  end
+  subgraph Scratch["v0.8 scratch evidence"]
+    M13["M-13 · Independent readers"]
+    M14["M-14 · Recover open and request"]
+    M15["M-15 · Recover merge at the limit"]
+  end
+  subgraph Follow["Durable follow"]
+    M16["M-16 · Original-run wait"]
+    M17["M-17 · Opt-in polling"]
+    M18["M-18 · Stored menu and controls"]
+    M19["M-19 · Alice automatic merge"]
+  end
+  subgraph Proof["v0.9 scratch proof"]
+    M20["M-20 · Read-only live preflight"]
+    M21["M-21 · Bob read-only follow"]
+    M22["M-22 · Alice durable merge"]
+  end
+  M07 --> M08
+  M08 --> M09
+  M09 --> M10
+  M10 --> M11
+  M08 --> M12
+  M12 --> M13
+  M13 --> M14
+  M09 --> M14
+  M14 --> M15
+  M11 --> M15
+  M11 --> M16
+  M16 --> M17
+  M12 --> M18
+  M17 --> M18
+  M17 --> M19
+  M13 --> M20
+  M20 --> M21
+  M18 --> M21
+  M19 --> M21
+  M20 --> M22
+  M18 --> M22
+  M19 --> M22
+```
+
+## Milestones
+
+References: [contracts and replay rules](../../design-docs/design.md#components-and-contracts), [Flows 1–4](../../design-docs/design.md#end-to-end-flows), [invariants](../../design-docs/design.md#architecture-invariants). **Lifecycle files** = `src/{pull-requests,sessions,store}/`, `src/agent/tools/`, `test/{pull-requests.test,pr-observation.test,pr-simulator,identity-postgres}.js`. **Live files** = `scripts/{live-signin,ubuntu,ubuntu-remote}.js`, `test/{ubuntu,harness.test}.js`, `README.md`. **Follow core** = `src/{pull-requests,sessions,store/postgres}/index.js`, `src/store/common.js`, `test/{pr-simulator,identity-postgres}.js` and planned `test/pr-follow.test.js`. Serialize Live files in ID order among available units; never wait for an unavailable head to review another unit. Only `--live-status` exists among live modes; M-13's successful invocation is in the log. New live commands below are planned Windows root commands; resolve owned deployment and parent-selected heads from validated non-secret inputs, never implicit branch selection.
+
+### M-08 · Read exact-SHA lifecycle status
+
+**Depends on:** [M-07 delivered baseline](../../versions/plan-v0.7.md#milestones).
+
+**Owns:** Lifecycle files, `test/tools.test.js`.
+
+**Work:** First reopen v0.7 disk and SQL entries through existing readers. C-03/C-04/C-09/C-10/C-12/C-15/C-17/C-18: extend real GitHubPR and its injected HTTP fixtures before the simulator. Bind `pr_status {intentId}` and correct `pr_observe` to check the active reader separately from the linked author's grant. Persist bounded safe state, exact checks, decisions, pending requests and gate blockers without changing association. Remove reverse Store imports while preserving redaction on legacy reads.
+
+**Done when:** Local + SQL (Flows 1–2; A-01–A-04/A-07–A-10/A-12/A-14) show Bob reading Alice's status without using Bob's grant; no write or polling. Changed head invalidates green across reopen; incomplete evidence and Bob's no-CI stay unknown. Invalid 400, unsafe target 403, foreign intent 404, stale generation 409, grant/API/redaction failure 503; no raw payloads, redirects or production fake.
+
+### M-09 · Request one configured review durably
+
+**Depends on:** M-08.
+
+**Owns:** Lifecycle files, `src/agent/{index.js,fixture/}`, `test/shared.test.js`.
+
+**Work:** First prove two real Sessions can contend across SQL re-init and release waiting capacity without losing the originating run's Stop/Resume authority. C-03–C-07/C-09/C-10/C-12/C-15/C-17/C-18: extend `prLock`/`prAccess` for `pr_review_request {intentId,requestId}`. Commit operation before dispatch, reconcile remotely before retry and persist confirmation before acknowledgment. Enforce admission, original author/run and active generation at dispatch and commit, including standalone stale calls. Only configured scratch reviewers; no review submission.
+
+**Done when:** Local + SQL (Flows 1–3; A-01–A-04/A-07–A-10/A-12/A-14) show one request under contention, replay, loss and restart, never an approval. Changed fields 409, forged author/turn or reviewer override denied, ambiguous outcome blocked, rollback/outage 503 without partial success. FIFO advances while waiting; Stop, revocation and client retirement fence late actions; only author Resume retains the ledger.
+
+### M-10 · Merge only a freshly verified head
+
+**Depends on:** M-09.
+
+**Owns:** Lifecycle files.
+
+**Work:** C-03/C-04/C-09/C-10/C-12/C-15/C-17/C-18: use the operation ledger for `pr_merge {intentId,requestId,headSha}`. Re-read all configured gates immediately before sending the tested SHA. Distinguish the tested head from GitHub's merge result; reconcile lost replies read-only against remote identity and merged SHA, including startup without run execution.
+
+**Done when:** Local + SQL (Flows 1–2; A-01–A-04/A-07/A-09/A-10/A-12/A-14) confirm one merge across competing calls and restart. Draft/closed, changed or behind head, failed or unknown required evidence, unresolved blocking threads and outstanding review prevent dispatch. Neither comments nor cached approvals authorize it; an uncertain result stays pending/blocked, never successful or blindly retried.
+
+### M-11 · Bound explicit repair across failures
+
+**Depends on:** M-10.
+
+**Owns:** Lifecycle files.
+
+**Work:** C-03/C-04/C-09/C-10/C-15/C-17/C-18: bind `pr_repair {intentId,requestId}` to known lifecycle failures. Reuse remote reconciliation for lost merge and review requests. Serialize distinct recovery attempts per PR across CI and review failures, independent of operation IDs and run lifetimes; preserve original-run authority. Block code-changing feedback and instructions embedded in comments.
+
+**Done when:** Local + SQL (Flows 1–3; A-01/A-02/A-04/A-07/A-09/A-10/A-12/A-14) retain three attempts across races, handoff, Stop/Resume and restarts; a fourth cannot dispatch. Replays, reads, waits and restart spend none. After attempt three, waiting then approval still permits explicit gated merge. No automatic loop, code edits, pushes or implicit Memory/artifact writes.
+
+### M-12 · Inspect the session menu safely
+
+**Depends on:** M-08.
+
+**Owns:** `web/{app.js,index.html,assets/style.css}`, `src/web/index.js`, `test/{browser.js,http.test.js}`.
+
+**Work:** C-01–C-03/C-12/C-17: extend `renderPRs` and protected `GET /api/sessions/:id/pull-requests` using stored metadata only (20 default/100 max). Show `PRs (n)`, worst-status dot, linked details, required versus optional evidence, requests and blockers; retain pending and unknown states. Reuse existing Edge two-reader exercise.
+
+**Done when:** Local + Edge (Flows 1–3; A-05/A-08–A-12/A-14) show matching actor/SHA after refresh, inert hostile text and canonical GitHub new-tab navigation only. No browser mutation, remote refresh or resubmission. Invalid/anonymous/denied/missing/unavailable give 400/401/403/404/503, and sign-out or revocation clears protected data.
+
+### M-13 · Correlate both real readers before lifecycle writes
+
+**Depends on:** M-12.
+
+**Owns:** Live files.
+
+**Work:** First prove owned staging, real DEVICE in separate Edge profiles, independent authenticated HTTP and session-ID-only SSH SQL, plus grant-key reuse after Web-down same-volume restart. Verify both SDK identities, scratch targets and existing heads read-only before opening anything. C-01–C-18: extend the Ubuntu runner, exclude legacy branch creation and hard-coded PR checks. Drive actual SDK open/status for both authors and compare with independent GitHub reads; never transfer cookies.
+
+**Done when:** Local, `npm run test:ubuntu` and planned `npm run test:ubuntu -- --live-status` (Flows 1–3; A-03–A-14) match fresh Edge nonce, session/run/actor/request/intent/PR and SHA at `192.168.1.55:4501`, HTTP and SQL without expected values sent to SQL. Verify Alice's gates, Bob's unknown CI, shared menu/new tab and denied access without fallback. Preserve FIFO, Memory/notes and inert artifacts. `npm run test:ubuntu -- --force-failure` exercises post-submit failure and `npm run test:ubuntu -- --database-only` exercises timeout; verify owned cleanup for both.
+
+### M-14 · Recover live creation and reviewer request
+
+**Depends on:** M-09, M-13.
+
+**Owns:** Live files.
+
+**Work:** First confirm unused existing scratch heads, eligible configured reviewer and ability to interrupt delivery of a real reply without substituting GitHub data. Blocked: neither #3 nor #5 is disposable, and neither reviewer observation in the log proves eligibility. C-03/C-04/C-08/C-09/C-11–C-13/C-15/C-17/C-18: extend the live driver with controlled response loss after creation and request, Stop, concurrent explicit replay, Web/SQL restart and independent remote counts. Exercise unavailable lookup, ambiguity and definitive absence without manufacturing evidence.
+
+**Done when:** Local + planned `npm run test:ubuntu -- --live-request` (Flows 1–3; A-01–A-10/A-12–A-14) correlate pending then one exact link and one configured request through M-13 observations. Uncertain absence prevents retry; stopped stays stopped, handoff and revoked authority cannot write, and pending request is not approval.
+
+### M-15 · Confirm a live merge after bounded recovery
+
+**Depends on:** M-11, M-14.
+
+**Owns:** Live files.
+
+**Work:** First verify suitable real CI/review failure states, changed-head evidence, merge permissions and operator availability before consuming a mergeable head. C-01–C-06/C-08/C-09/C-11–C-13/C-15/C-17/C-18: reuse live interruption and correlation for distinct recoverable failures, third-attempt wait, operator-only review and lost merge response. Use separate existing scratch cases where outcomes are mutually exclusive. Recheck gates, never rely on historical PR #3 approval.
+
+**Done when:** Local + planned `npm run test:ubuntu -- --live-merge` (Flows 1–3; A-01–A-10/A-12–A-14) show durable counts across restart, no fourth repair, no merge on stale/failing/unknown required gates or requested changes. Alice's passing test, one approval and up-to-date head permit explicit merge; GitHub confirms one merged result matching the tested head and recovered Edge/HTTP/SQL state. Missing real negatives or cleanup evidence leave the run incomplete.
+
+### M-16 · Persist a cancellable original-run wait
+
+**Depends on:** M-11.
+
+**Owns:** Follow core, `src/agent/index.js`, `test/shared.test.js`.
+
+**Work:** First prove an existing v0.8 SQL ledger reopens twice and a follow wait can survive `recover` without preserving transient tool waits. C-03–C-06/C-09/C-12/C-17: exercise internal enrollment through Sessions and PullRequests before exposing the tool. Bind the linked PR and immutable author to the active generation; commit one opt-in, observed SHA, due time and state/blocker with the wait before acknowledgment. Reuse `protectPR`, `prAccess`, cancellation and `drain`; release the model, not just the FIFO slot. Distinguish follow Stop/Resume from ordinary redispatch. Keep legacy disk and SQL entries inert.
+
+**Done when:** Local + SQL (Flows 2–4; A-01–A-03/A-07–A-10/A-12) show one enrollment under competing Stores, identical replay, changed input 409, foreign or stale denial, rollback 503 without lost work. Bob advances; late callbacks cannot complete or revive Alice. Stop survives restart; only author Resume renews the generation without replacing queued work or calling the SDK. No browser or remote write required.
+
+### M-17 · Poll opted-in PRs without a model
+
+**Depends on:** M-16.
+
+**Owns:** Follow core, `src/{agent/tools/index,web/server}.js`, `test/{tools.test,memory.test,pr-observation.test}.js`.
+
+**Work:** First prove two workers conditionally claim one due follow and recover an abandoned claim across SQL reconnect. C-03/C-04/C-08–C-10/C-12/C-15/C-17/C-18: register `pr_follow {intentId,requestId}` for shared PostgreSQL, not standalone. Start polling only with ready Identity and reconciled Store; stop cleanly with Sessions. Revalidate admission, linked grant and generation at claim, remote access and save. Reuse exact-SHA status and bounded list projection; persist due/state/blocker and safe next action, including known reviewer ineligibility. This slice observes both authors only.
+
+**Done when:** Local + SQL (Flows 1–4; A-01–A-04/A-07–A-10/A-12/A-14) use controlled time to show no early call, 30-second polling, failure backoff capped at five minutes and return to cadence. One observation per due claim without browser/model; no writes to GitHub, retries of repair or implicit Memory/artifacts. Changed head loses green, Bob stays unknown, closed/draft/failing block. Revocation, outage, Stop mid-read, stale callbacks and shutdown yield no false success, leaked payload or fallback. Restart skips #3-like links and stopped runs.
+
+### M-18 · Read waiting and blocked status and control the run
+
+**Depends on:** M-12, M-17.
+
+**Owns:** `web/{app.js,assets/style.css}`, `src/web/index.js`, `test/{browser,identity-postgres,http.test}.js` (serialize SQL fixture edits before M-19).
+
+**Work:** First verify protected HTTP over actual SQL follow data using the integration listener; the Windows shared browser fixture uses disk. C-01–C-03/C-08/C-12/C-17: reuse protected list, `renderPRs`, refresh and existing run controls. Show stored wait/blocker/next action and confirmed merge with distinct SHAs. Allow author Stop while following and Resume after Stop, never PR actions. Exercise rendering with stored metadata on Edge; reserve end-to-end shared follow controls for SQL HTTP and live LAN runs.
+
+**Done when:** Local + Edge + SQL + `npm run test:ubuntu` (Flows 1–4; A-02/A-05/A-06/A-08–A-12/A-14) show both readers the same bounded redacted menu and worst dot across reload, safe new tab, author-only controls and no PR POST or refresh-triggered GitHub access. Denied readers lose data, foreign control fails, hostile content stays inert; legacy and standalone navigation still work.
+
+### M-19 · Share one merge outcome between Alice and the worker
+
+**Depends on:** M-17.
+
+**Owns:** Follow core, `test/{pr-merge.test,pr-repair.test}.js`.
+
+**Work:** First race explicit and automatic callers with different request IDs on the same SQL association, including loss after dispatch. C-03/C-04/C-09/C-12/C-17/C-18: route eligible Alice follows through the existing `pr_merge` ledger, `mergeStatus`, `mergeGates` and `mergeFind`. Check original scope and grant again immediately before dispatch and fence completion. Reconcile uncertain operations before new writes, including startup; never turn a blocked observation into a repair or request. Preserve explicit v0.8 policy.
+
+**Done when:** Local + SQL (Flows 1–4; A-01–A-04/A-07–A-10/A-12/A-14) prove one tested-head dispatch only after fresh passing test, exact approval, up-to-date open branch and clear threads/requests. Reject stale approvals, requests as approval, changed head, unknown/failed gates, stopped/revoked generation and every automatic Bob write. Loss, concurrent poll, rollback and restart converge on one remotely confirmed merge SHA distinct from tested SHA or remain visibly uncertain; no repeated dispatch or repair budget change.
+
+### M-20 · Reject unusable live inputs before any PR write
+
+**Depends on:** M-13.
+
+**Owns:** Live files.
+
+**Work:** First revalidate an owned ready deployment, DEVICE grants, source refresh with Web down, and same-volume restart without losing account bindings. C-08/C-09/C-11–C-13/C-18: extend M-13 selection and independent GETs with separate author readiness, exact existing head, comparison to `main`, PR history and policy. Require explicit disposable candidate and fresh pre-write validation; exclude #3/#5 and any already consumed head. Never invoke legacy ref creation. Retain pre-existing grants/volume, clean only run-created resources; test failure cleanup.
+
+**Done when:** Local + planned `npm run test:ubuntu -- --follow-preflight` (Flows 2–4; A-03/A-04/A-06–A-09/A-12–A-14) independently identify the accounts and return sanitized eligibility or an explicit nonzero no-candidate result without mutations. Wrong owner, stale SHA, missing grant, occupied listener or unknown cleanup fails closed. A verified refusal with today's inventory proves the check, not either live follow.
+
+### M-21 · Prove Bob follows without merging
+
+**Depends on:** M-18, M-19, M-20.
+
+**Owns:** Live files (Bob mode).
+
+**Work:** First establish an unused personal Bob head via M-20; availability unverified. C-01–C-06/C-08/C-09/C-11–C-13/C-15/C-17/C-18: parent runs real DEVICE/SDK `pr_open` and `pr_follow` in one Bob run. Observe waiting rather than waiting for SDK completion. Close Edge, observe successive due reads by SSH, reopen both profiles, compare protected HTTP and SQL with independent GitHub GETs; Stop through Bob's run control.
+
+**Done when:** Local + planned `npm run test:ubuntu -- --live-follow-bob` (Flows 1–4; A-01–A-10/A-12–A-14) correlate nonce, immutable actor/run, intent, PR and head across all surfaces, unknown CI and no remote mutation after open. Alice cannot control Bob. No candidate, missing observation, substitution, extra action or failed cleanup leaves proof incomplete.
+
+### M-22 · Prove one unattended Alice merge end to end
+
+**Depends on:** M-18, M-19, M-20.
+
+**Owns:** Live files (Alice mode).
+
+**Work:** First establish disposable Alice head, pending review window, real test, operator availability and merge permission. Blocked by current inventory. C-01–C-06/C-08/C-09/C-11–C-13/C-15/C-17/C-18: parent drives one real SDK run from open through opt-in, watches waiting separately from completion and verifies Bob's queued work and read-only access. Stop, restart stopped, Resume as Alice, close all browsers and restart Web/PostgreSQL on the same volume. Verify polling before human-only approval. Correlate reconnected Edge and protected HTTP with session-ID-only SSH SQL and independent GitHub gates and merge event. Never send a second SDK merge task.
+
+**Done when:** Local + planned `npm run test:ubuntu -- --live-follow-alice` (Flows 1–4; A-01–A-10/A-12–A-14) correlate fresh nonce, author, generation, request, intent and PR; no progress while stopped, no merge before gates, then one durable operation and one remote merge on the tested head with matching result SHA after restart. No model/browser polling, automatic request/repair or duplicate write. Missing evidence or failed cleanup fails the gate; never rerun an uncertain write to obtain proof.
+
+## Progress log
+
+Immutable [v0.6 history including links to v0.1–v0.5](../../versions/plan-v0.6.md#progress-log).
+
+- 2026-12-20 PLAN UPDATED IN PLACE — parent confirms M-06 at `8507d3bd1888bf254c7a83b0303154a80a654019`, CI `50650326361` succeeded. Saved design and map approved. M-07 / T-16–T-20 designed, not enforced.
+- 2026-12-20 T-16 STARTED — arena/c5-mai; pre-change HEAD `8507d3bd1888bf254c7a83b0303154a80a654019`; parent approves T-16 only, owns final commit/push/CI, no commit/PR/live GitHub writes. Baseline offline suite 47/47, typecheck and git diff --check passed; cached Node 24.24.0 available. Existing saved design/plan/map/report edits were already present.
+- 2026-12-20 T-16 PROGRESS — failing-first tests exposed missing `pr_open`; implemented a standalone atomic disk PR ledger separate from ordinary session projections, per-run original actor/generation fencing, pending-before-dispatch, find-before-retry, exact private replay digest, exclusive pending/linked ownership and safe redacted external inputs. Added independent test-only simulator and 10 focused cases; registered Fixture/SDK tools without a live default. Simplifier `claude-sonnet-5` (Claude family) found duplicated artifact/PR scope; `prScope` now delegates it. Local quality `gpt-5.3-codex` (GPT-5 family) and security `gemini-4-neon` (Google Gemini family) approved after fixes and final recheck. Cached Node 24.24.0 full offline suite 57/57, syntax and `git diff --check` passed. No commit/PR/live GitHub writes; T-17 not started.
+- DECISION: reject dot-prefixed repository names except the canonical GitHub special `.github` name; exact dot segments and deceptive dot-prefixed paths must not become PR links.
+- BLOCKER: final reviewed implementation SHA, Linux CI and publication remain parent-owned; this assignment explicitly forbids commit/push/PR and assigns final real remote gates to the parent.
+- 2026-12-20 PLANNER RESOLVED — parent explicitly reviewed T-16 and waived the intermediate reviewed-SHA/Linux-CI blocker for the single final version commit; parent owns final gates.
+- 2026-12-20 T-16 DONE — parent accepted prerequisite and explicitly waived intermediate publication/CI; T-17 ready.
+- 2026-12-20 T-17 STARTED — arena/c5-mai; pre-change HEAD `8507d3bd1888bf254c7a83b0303154a80a654019` (T-16 working tree present); parent assigns T-17 only and owns single final commit/CI. Baseline cached Node 24 offline suite 57/57, typecheck and `git diff --check` passed.
+- DECISION: explicit observation exposes top-level `ci` and `state: head_changed` when applicable; metadata retains the immutable linked state plus nested safe observation and never calls the adapter.
+- 2026-12-20 T-17 DONE — gate: pass — verified: C-03/C-04/C-07/C-10/C-15/C-17/C-18, A-01–A-03/A-07/A-09/A-10/A-12 — commands: focused 5/5, cached Node 24 offline 62/62, typecheck, `git diff --check` — notes: base `8507d3bd1888bf254c7a83b0303154a80a654019`; parent explicitly waived intermediate SHA/CI for the single final commit and owns final gates; independent simplifier `claude-sonnet-5` (Claude) found no cuts, quality `gpt-5.3-codex` (GPT-5) and security `gemini-4-neon` (Google Gemini) approved. No commit/PR/live writes; T-18 not started.
+- 2026-12-20 T-18 STARTED — arena/c5-mai; pre-change HEAD `8507d3bd1888bf254c7a83b0303154a80a654019` (T-16/T-17 working tree present); parent accepts T-17, assigns T-18 only and owns final commit/real gates. Baseline cached Node 24 offline suite 62/62, typecheck and `git diff --check` passed.
+- 2026-12-20 PLAN UPDATED IN PLACE — Round 2 parent-approved design. T-16/T-17 retained offline; parent adapter, DEVICE grants, SQL ledger and protected UI present, not verified. T-18 integration underway. Alice readiness pending coordinator; personal Bob forthcoming. No live or publication gate claimed.
+- 2026-12-20 ROUND 2 LIVE — Alice `dunalduck0` and Bob `dunalduck2` DEVICE grants persisted in PostgreSQL, independent `GET /user` returned each matching login, Bob's real SDK returned `LIVE`. Alice's real SDK called scoped `pr_open` after permission fix; GitHub PR #3 open at exact SHA `d95a8b0abfcdd45d1154de1ee00b5a71e7d7b375`, session `7eb25228-dc78-42c7-92b1-19ba98f51045`. Independent GitHub GET and protected HTTP for Alice/Bob confirmed URL/SHA. Real PostgreSQL focused reconciliation passed. Offline Edge pending/link verified; no live browser-cookie transfer.
+- 2026-12-20 PLAN UPDATED IN PLACE — parent reports [v0.7](../../versions/plan-v0.7.md) pushed at `1b589abe9cefc066102c654d9a59980347fedc84`, CI [50661013288](https://github.com/dunalduck0/archon-lite/actions/runs/50661013288) green; Alice PR #3 operator `github-actions` bot approval and passing test. Not v0.8 proof. M-08–M-15 designed, not enforced.
+- 2026-12-20 M-08 STARTED — arena/c5-mai; pre-change HEAD `1b589abe9cefc066102c654d9a59980347fedc84`; parent explicitly approves M-08 only and owns commits/push/PR/live scratch work. Existing documentation edits were already present. Baseline offline suite 68/68, typecheck and `git diff --check` passed on Node 26.13.0.
+- 2026-12-20 M-08 PROGRESS — implemented real exact-SHA lifecycle status and registered `pr_status`; `pr_observe` and `pr_status` resolve the linked author's grant while fencing the active reader separately. Added disk/SQL reopening and real-adapter HTTP fixture cases; no GitHub writes or polling. Focused tests 4/4, final offline suite 72/72, typecheck and `git diff --check` passed. Two distinct earlier fixture timing failures each passed isolated reruns; final full suite passed. Optional simplification returned suggestions but runtime did not expose reviewer identity; parent owns final version reviews/CI. No live proof or publication claimed.
+- BLOCKER: final reviewed implementation SHA/Linux CI and publication remain parent-owned; this assignment explicitly forbids commit/push/PR and assigns live tests to the parent.
+- 2026-12-20 M-08 PARENT ACCEPTED — parent accepts local implementation, focused 4/4, full 72/72 and syntax/whitespace; live SQL/scratch and final version review/CI remain parent-owned, not per-milestone publication blockers. M-09 explicitly approved and may proceed.
+- 2026-12-20 M-08 LIVE SQL — parent ran owned real Ubuntu PostgreSQL `scripts/live-signin.js ... --pr-sql` after refreshing M-08 source/test simulator: `PR_SQL verified: lost response, one association, independent reader and revocation`; M-08 SQL independently verifies Bob reading Alice-linked status, persisted state and changed-head reopening. M-12 explicitly approved independently of M-09.
+- 2026-12-20 M-08 LIVE SDK — Bob `dunalduck2` called real per-author `pr_status` in Alice's linked session `7eb25228-dc78-42c7-92b1-19ba98f51045`: PR #3 `open`, `ci=passing`, `reviews=COMMENTED,APPROVED`, requests 0, blockers none, SHA `d95a8b0abfcdd45d1154de1ee00b5a71e7d7b375`. Alice's prior stale owned process was recovered without losing the PR; Bob's queued task resumed and completed.
+- 2026-12-20 M-12 PARENT ACCEPTED — safe stored PR menu, protected list, HTTP 1/1 and combined 14/14, disposable Edge, syntax/whitespace passed; concurrent M-09 tool registration caused a legacy exact tool-list failure in full suite, assigned back to M-09. Parent owns final CI and live browser correlation.
+- 2026-12-20 M-09 PARENT ACCEPTED — focused durable review request 5/5 passed independently, including replay, loss/restart, FIFO waiting/Stop/Resume, real adapter configured reviewer and admission/rollback; legacy tool-list expectation fixed. Parent owns full final suite, SQL, live reviewer eligibility and version CI. M-10 explicitly approved.
+- 2026-12-20 M-13 LIVE EDGE DEVICE — separate Windows disposable Edge profiles used the real live Ubuntu sign-in UI and independent `/api/identity`: Alice `dunalduck0` ID `51274745`, Bob `dunalduck2` ID `371530974`. The existing real PostgreSQL grants were separately verified via GitHub `GET /user`. M-13 runner is assigned independently; M-10 merge is assigned independently after M-09 local acceptance.
+- 2026-12-20 M-09 LIVE SQL — parent ran owned real PostgreSQL `--pr-sql`: one confirmed configured request across competing Stores, lost response reconciled after restart, no duplicate POST and original author retained; independent SQL assertions passed. The SQL fixture's second PR now uses a distinct branch to avoid the intentional same-fields exclusive association rule.
+- 2026-12-20 M-10 PARENT ACCEPTED — gated merge focused 6/6 plus M-09 5/5 passed together; exact SHA, gates, lost result recovery, contention/Stop and production adapter covered. M-11 explicitly approved independently; parent owns final CI/live merge and cleanup.
+- 2026-12-20 M-13 STARTED — arena/c5-mai; pre-change HEAD `1b589abe9cefc066102c654d9a59980347fedc84`; parent explicitly assigns M-13, owns commits/push/PR/live and final CI. Existing working-tree edits were already present.
+- 2026-12-20 M-10 LIVE SQL — owned real PostgreSQL independently proved lost merge pending then confirmed once across restart; exact PR identity/URL and merged SHA `cccc...` persisted, with one simulated external POST. This is SQL proof, not a live GitHub merge.
+- 2026-12-20 M-11 PARENT ACCEPTED — repair focused 4/4 plus M-10 6/6 passed together; distinct attempts across failures, replay without spending, lost reviewer/merge reconciliation and fourth dispatch blocking are covered. M-13 flags/SQL/HTTP focused 2/2 passed; runner implementation remains in progress.
+- 2026-12-20 M-11 LIVE SQL — parent ran `node scripts/live-signin.js /home/copilot-dev/arena/c5/c5-78dc4bdcc6094e38b08bc9308f4ac5b0 Ov23lir7EqEd0valI9UY --pr-sql` on owned Ubuntu: competing Stores yielded attempts 1/2/3 plus blocked fourth, replay unchanged, independent SQL confirmed exactly three attempted and four total rows. This is real PostgreSQL with controlled external fixture responses, not live GitHub writes.
+- 2026-12-20 M-13 PARENT ACCEPTED — live runner and independent SSH SQL/HTTP/GitHub observers implemented; focused harness 4/4, offline selection, syntax/whitespace passed. Parent independently ran final offline 91/91 and disposable Edge. Real `npm run test:ubuntu -- --live-status --id c5-78dc4bdcc6094e38b08bc9308f4ac5b0 --session 7eb25228-dc78-42c7-92b1-19ba98f51045 --number 3 --refresh --browser-timeout 900000` passed: nonce `c5-03c350175f2f40cc9fa4acb18137ed72`; real SDK runs `6b6f4af8-0cc7-4bec-9291-9842d9f73036,1add337f-9f50-4d36-a50c-5d12727ab754`; intent `dec40201-4932-4cad-b9e6-bdfcf90729c3`; linked PR #3 exact SHA `d95a8b0abfcdd45d1154de1ee00b5a71e7d7b375`. Separate Edge DEVICE identities, HTTP, SQL and GitHub matched; owned Web stopped, PostgreSQL/grants preserved. M-14/M-15 live writes remain separate.
+- 2026-12-20 v0.8 PARENT EVIDENCE — `98fb2e2724552d59b0daa201bc1413c64c1021c4`, CI `50670524962` green. Real Alice adapter merged #5 at tested head `ad9e4da647b53b043d0da3a315a10863dc025f5d`, result `74027ddcca88f44d0f3179334e17dbb91ff10bdd`; durable SQL proof separate, not SDK-to-merge. Bob reviewer 422; bot request pending but absent on independent GET. Neither M-14 nor M-15 fully demonstrated.
+- 2026-12-20 PLAN UPDATED IN PLACE — parent approves v0.9 design including Bob read-only follow. M-16–M-22 designed, not enforced; implementation approval separate. Parent reports only #3 open and #5 merged on existing Alice heads; preserve both, no enrollment or branch creation. Parent owns publication and live gates.
+- 2026-12-20 M-17 STARTED — arena/c5-mai; pre-change HEAD `98fb2e2724552d59b0daa201bc1413c64c1021c4`; parent explicitly approves M-17 only and reports M-16 real PostgreSQL integration passed; existing working-tree changes were present. Parent owns publication and live gates; no commit, push, PR or live GitHub calls.
+- DECISION: M-17 legacy T-17 Fixture timing failed once (active instead of completed); the identical isolated check passed (2.8s). No fixture change.
+- DECISION: M-17 legacy T-10 Memory Fixture timing also failed once (progress instead of the final result); the identical isolated check passed (0.14s), and the serial targeted suite passed 24/24. No fixture change. Simplifier runtime: `claude-sonnet-5` (Claude family); applied two local duplication reductions, retained distinct scope fencing and test evidence.
+- DECISION: M-17 safe next actions are `wait`, `retry`, `signin`, `review` and `stop`; they are observations only, never automatic repair or merge. Local quality `gpt-5.3-codex` (GPT family) and security `gemini-4-neon` (Gemini family) approved with no blocking findings; runtime model IDs verified.
+- BLOCKER: M-17 reviewed implementation SHA, Linux CI and final publication remain parent-owned; this assignment explicitly forbids commit/push/PR and assigns real gates to the parent. The M-17 PostgreSQL assertions were added but not run locally; parent previously ran M-16 real PostgreSQL integration successfully.
+- 2026-12-20 M-18 STARTED — arena/c5-mai; pre-change HEAD `98fb2e2724552d59b0daa201bc1413c64c1021c4`; parent explicitly approves M-18 only and reports M-16/M-17 implemented. No implementation edits, commit, push, PR or live GitHub calls.
+- BLOCKER: M-18 stored follow data is not exposed by its owned Web/Sessions interface. `PullRequests.list` returns only `pr_open` entries; `publicRun` strips `followId`, `publicSession` strips `prFollows`, and confirmed `mergedSha` is stored only on `pr_merge`, which is excluded from the list. `prReaderAccess` returns entries but no follows. M-18 owns `web/{app.js,assets/style.css}`, `src/web/index.js`, and named tests, not Follow core; Web cannot call Store directly under C-01–C-04/C-17. Needs an approved ownership handoff for the read-only Sessions/PullRequests/Store projection, or an explicit M-18 ownership extension. Baseline offline 99/99, focused 14/14, typecheck and whitespace passed; Edge first failed at shared turn-holder wait, identical rerun passed.
+- 2026-12-20 PLANNER RESOLVED — parent explicitly extends M-18 ownership to the Sessions/PullRequests/Store read-only projection needed for stored follow state/blocker/next action and confirmed merged SHA through protected PR list, plus Web/UI rendering and author-only controls. This resolves the preceding M-18 ownership blocker; Web remains unable to call Store directly. Parent owns publication and live gates; no commit, push, PR or live GitHub.
+- 2026-12-20 M-18 PROGRESS — arena/c5-mai; pre-change HEAD `98fb2e2724552d59b0daa201bc1413c64c1021c4`; resumed explicit M-18 assignment. Baseline offline 99/99, syntax and whitespace green. Failing-first focused HTTP exposed missing `following`; implemented safe public follow projection through disk/PostgreSQL reader access and PullRequests, confirmed merge/tested-head projection, waiting author Stop, stored menu and worst dot. Final focused 9/9, offline 100/100, disposable Edge (standalone and shared), typecheck and `git diff --check` passed. Real PostgreSQL HTTP/SQL assertions were added but not run locally (no Docker); parent owns live gates. No commit, push, PR or live GitHub.
+- DECISION: M-18 public `following: true` is the only run marker; raw `followId` remains internal. The PR list exposes allowlisted `follow` plus top-level `mergedSha`/`mergeHeadSha` only for a confirmed merge matching intent, original run/actor and tested head. Legacy standalone navigation remains inert; the protected list never refreshes GitHub.
+- BLOCKER: simplification review blocked — `claude-sonnet-5` was explicitly requested, and the fresh simplifier completed static review with no worthwhile cuts, but its runtime explicitly reported model identity not exposed. The actual reviewer family therefore cannot be verified; stopped before independent review or DONE. Parent-owned real SQL/Linux CI/publication remain unverified here.
+- 2026-12-20 M-18 PARENT ACCEPTED — parent corrected the integration timing after Resume to respect its persisted wall-clock due time. Owned Ubuntu real PostgreSQL `--pr-sql` passed, including protected HTTP follow state, confirmed merge SHA and original-author controls. Parent independently ran offline 104/104, typecheck, disposable Edge and whitespace after M-19.
+- 2026-12-20 M-19 PARENT ACCEPTED — Alice auto-merge shares explicit/automatic request ledger, fences original grant/generation and confirms once; Bob remains read-only. Focused M-19 4/4 and offline 104/104 passed; real owned Ubuntu PostgreSQL race/explicit/automatic dedupe and lost-response restart passed (1/1). Independent quality `gpt-5.3-codex` and security `gemini-4-neon` approved; a concurrent reviewer rerun reported a legacy fixture timing failure, while parent and quality runs passed 104/104. Final version publication/CI remains parent-owned. M-20–M-22 are not started; user requested a checkpoint commit/push before Windows restart.
+- 2026-12-20 M-19 STARTED — arena/c5-mai; pre-change HEAD `98fb2e2724552d59b0daa201bc1413c64c1021c4`; parent explicitly approves M-19 and reports M-16/M-17/M-18 implemented, owns real SQL and live/publication, and forbids commit/push/PR/live GitHub. Existing working-tree changes were present. Baseline typecheck/whitespace passed; offline 99/100 with legacy T-17 Fixture timing failure (active instead of completed), identical isolated rerun passed 1/1.
+- 2026-12-20 M-19 PROGRESS — failing-first 0/3 exposed absent automatic merge and stale in-flight explicit scope. Implemented eligible Alice follow merge through the existing ledger, fresh exact gates, original grant/generation fencing and uncertain startup reconciliation; explicit/automatic requests dedupe and Bob remains read-only. Added four offline focused cases and an optional real SQL race/restart test in `test/pr-follow.test.js` (`M19_POSTGRES_URL`). Final offline 104/104; typecheck, `git diff --check` and focused syntax passed. Parent owns real SQL and final Linux CI/publication; no commit, push, PR or live GitHub.
+- DECISION: M-19 automatic requests reuse the existing explicit operation when present and mark it shared; explicit-only v0.8 distinct requests retain their prior policy. Ambiguous dispatched lookups stay pending for startup reconciliation; only a GitHub-confirmed merge SHA can mark a follow merged. No automatic reviewer request or repair.
+- BLOCKER: simplification review blocked — explicitly selected `gpt-5.3-codex`, but the fresh simplifier reported actual runtime model ID/family not exposed; it found no worthwhile cuts and also reported the full base-vs-working unified diff was not available to it. Stopped before independent review or DONE; parent can independently review once. Real SQL was not run locally (parent independently owns it); reviewed SHA/Linux CI/publication remain parent-owned.

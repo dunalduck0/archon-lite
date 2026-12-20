@@ -52,12 +52,57 @@ export async function protect(value, redactor = redact) {
 }
 export function publicRun(run) {
   if (!run) return run;
-  const { taskHash: ignored, ...value } = run;
-  return value;
+  const { taskHash: ignored, followId, ...value } = run;
+  return { ...value, ...(followId ? { following: true } : {}) };
 }
 export function publicSession(value) {
-  const { artifacts, pullRequests, ...session } = value;
+  const { artifacts, pullRequests, prFollows, ...session } = value;
   return { ...session, runs: value.runs?.map(publicRun), ...(value.notes ? { notes: value.notes.map(note => { const { contentHash, ...publicNote } = note; return publicNote; }) } : {}) };
+}
+export const followDue = now => new Date((typeof now === 'function' ? now() : now ?? Date.now()) + 30000).toISOString();
+export function followTransition(run, previous, follow, now) {
+  if (!follow || !run.followId) return;
+  if (run.state === 'stopped' && previous?.state !== 'stopped' && follow.state !== 'cancelled') {
+    follow.state = 'cancelled'; follow.cancelledAt = new Date(typeof now === 'function' ? now() : now ?? Date.now()).toISOString(); follow.dueAt = null;
+  } else if (run.state === 'waiting' && (run.generation || 0) !== (previous?.generation || 0) && previous?.state === 'stopped') {
+    follow.state = 'waiting'; follow.generation = run.generation || 0; follow.dueAt = followDue(now); follow.blocker = null; follow.nextAction = 'wait'; delete follow.cancelledAt;
+  }
+}
+export const followTime = now => typeof now === 'function' ? now() : now ?? Date.now();
+export const followBackoff = failures => Math.min(300000, 30000 * 2 ** Math.min(failures, 4));
+export function followOutcome(follow, lifecycle, failures, now) {
+  const timestamp = new Date(followTime(now)).toISOString();
+  const state = lifecycle?.state;
+  const blockers = lifecycle?.gateBlockers || [];
+  const blocker = state === 'merged' ? null : state === 'head_changed' ? 'head_changed' : state === 'draft' || state === 'closed' ? 'pr_not_open' : blockers.includes('reviewer_ineligible') ? 'reviewer_ineligible' : blockers.includes('changes_requested') ? 'changes_requested' : blockers.includes('blocking_threads') ? 'blocking_threads' : blockers.find(item => item === 'checks_failing') || blockers.find(item => item === 'checks_pending') || blockers[0] || (state === 'unknown' ? 'unavailable' : null);
+  const unavailable = state === 'unknown' || blocker === 'unavailable';
+  const attempts = unavailable ? failures + 1 : 0;
+  const dueAt = new Date(followTime(now) + (unavailable ? followBackoff(attempts) : 30000)).toISOString();
+  const nextAction = blocker === 'revoked' ? 'signin' : blocker === 'reviewer_ineligible' || blocker === 'review_unknown' || blocker === 'review_requested' || blocker === 'review_pending' ? 'review' : blocker === 'unavailable' ? 'retry' : blocker === 'pr_not_open' ? 'stop' : 'wait';
+  return { follow: { ...follow, observedHeadSha: lifecycle?.observedHeadSha || (state !== 'unknown' && lifecycle?.headSha) || follow.observedHeadSha || follow.headSha, dueAt: state === 'merged' ? null : dueAt, state: state === 'merged' ? 'merged' : blocker && !['checks_pending', 'review_pending', 'review_requested', 'review_unknown', 'branch_unknown'].includes(blocker) ? 'blocked' : 'waiting', blocker, nextAction, observedAt: timestamp }, failures: attempts };
+}
+export function protectFollow(value) {
+  if (!value) return value;
+  const safe = Object.fromEntries(['id', 'sessionId', 'runId', 'intentId', 'requestId', 'pr', 'actor', 'generation', 'headSha', 'observedHeadSha', 'dueAt', 'state', 'blocker', 'nextAction', 'observedAt', 'createdAt', 'cancelledAt'].filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]));
+  if (safe.actor) safe.actor = { id: safe.actor.id, ...(safe.actor.login ? { login: safe.actor.login } : {}) };
+  if (safe.pr) safe.pr = { number: safe.pr.number, url: safe.pr.url };
+  if (safe.blocker !== undefined && !['head_changed', 'pr_not_open', 'checks_pending', 'checks_failing', 'checks_unknown', 'review_pending', 'review_unknown', 'review_requested', 'reviewer_ineligible', 'changes_requested', 'branch_behind', 'branch_unknown', 'branch_blocked', 'blocking_threads', 'unavailable', 'revoked'].includes(safe.blocker)) safe.blocker = null;
+  if (safe.nextAction !== undefined && !['wait', 'retry', 'signin', 'review', 'stop'].includes(safe.nextAction)) delete safe.nextAction;
+  return safe;
+}
+export function publicFollow(value) {
+  if (!value) return;
+  const safe = protectFollow(value);
+  const keys = ['id', 'generation', 'headSha', 'observedHeadSha', 'dueAt', 'state', 'blocker', 'nextAction', 'observedAt', 'cancelledAt'];
+  return Object.fromEntries(keys.filter(key => {
+    if (!Object.hasOwn(safe, key)) return false;
+    if (key === 'id') return validId(safe[key]);
+    if (key === 'generation') return Number.isSafeInteger(safe[key]) && safe[key] >= 0;
+    if (key === 'headSha' || key === 'observedHeadSha') return prSHA(safe[key]);
+    if (key === 'state') return ['waiting', 'blocked', 'cancelled', 'merged'].includes(safe[key]);
+    if (['dueAt', 'observedAt', 'cancelledAt'].includes(key)) return safe[key] === null && key === 'dueAt' || prTime(safe[key]);
+    return true;
+  }).map(key => [key, safe[key]]));
 }
 export function publicMemory(value) {
   if (!value) return value;
@@ -82,7 +127,7 @@ const prTime = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d
 const prCI = ['pending', 'passing', 'failing', 'unknown'];
 const prStates = ['draft', 'open', 'merged', 'closed', 'unknown', 'head_changed'];
 const prDecisions = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING', 'unknown'];
-const prBlockers = ['pr_not_open', 'head_changed', 'checks_pending', 'checks_failing', 'checks_unknown', 'review_pending', 'review_unknown', 'review_requested', 'changes_requested', 'branch_behind', 'branch_unknown', 'branch_blocked', 'blocking_threads'];
+const prBlockers = ['pr_not_open', 'head_changed', 'checks_pending', 'checks_failing', 'checks_unknown', 'review_pending', 'review_unknown', 'review_requested', 'reviewer_ineligible', 'changes_requested', 'branch_behind', 'branch_unknown', 'branch_blocked', 'blocking_threads'];
 const prCheckStatus = ['queued', 'requested', 'waiting', 'pending', 'in_progress', 'completed', 'unknown'];
 const prConclusion = ['success', 'neutral', 'skipped', 'failure', 'timed_out', 'cancelled', 'action_required', 'stale', 'startup_failure', 'unknown'];
 const prList = value => Array.isArray(value) ? value.slice(0, 100) : [];

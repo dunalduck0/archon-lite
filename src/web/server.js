@@ -19,6 +19,7 @@ const identity = selection.mode === 'shared' ? new Identity(sessions.store, { oa
 if (identity) sessions.attachIdentity(identity);
 if (selection.mode === 'shared' && seed.length === 0 && oauthMode === 'standin' && process.env.IDENTITY_SEED === 'synthetic') identity.seed = (await import('../identity/index.js')).syntheticRoster;
 try { await sessions.init(); await identity?.init(); } catch (error) { await sessions.close(); throw error; }
+if (identity) sessions.startPolling();
 let server;
 try { server = await listen({ sessions, identity, ...config }); } catch (error) { await sessions.close(); throw error; }
 console.log(`Archon-Lite listening on http://${config.host}:${server.address().port}/ pid=${process.pid}`);

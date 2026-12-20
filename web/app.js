@@ -33,7 +33,7 @@ function renderRun(run, id) {
   if (shared) article.append(node('p', run.author ? `Author: ${run.author.login || run.author.id}` : 'Author: legacy/unattributed', 'muted'));
   if (run.reason && run.state !== 'active' && run.state !== 'completed') article.append(node('p', run.reason));
   for (const event of run.events) article.append(node(event.type === 'result' ? 'pre' : 'p', event.text));
-  if (run.state === 'active' && (!shared || run.author?.id === identity.actor.id)) article.append(button('Stop', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/stop`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'stop'));
+  if ((run.state === 'active' || run.state === 'waiting' && run.following) && (!shared || run.author?.id === identity.actor.id)) article.append(button('Stop', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/stop`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'stop'));
   if (run.state === 'stopped' && (!shared || run.author?.id === identity.actor.id)) article.append(button('Resume', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/resume`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'resume'));
   return article;
 }
@@ -42,9 +42,11 @@ function prStatus(item) {
   const lifecycle = item.lifecycle || {}; const blockers = lifecycle.gateBlockers || [];
   const state = lifecycle.state || item.prState;
   if (item.state === 'blocked') return 'blocked';
+  if (item.mergedSha || item.follow?.state === 'merged') return 'passing';
+  if (item.follow?.state === 'blocked') return 'blocked';
   if (item.ci === 'failing' || blockers.some(value => ['checks_failing', 'changes_requested', 'branch_behind', 'branch_blocked', 'blocking_threads'].includes(value))) return 'failing';
   if (state === 'merged') return 'passing';
-  if (item.state === 'pending' || item.ci === 'pending' || blockers.some(value => ['checks_pending', 'review_pending', 'review_requested'].includes(value))) return 'pending';
+  if (item.follow?.state === 'waiting' || item.state === 'pending' || item.ci === 'pending' || blockers.some(value => ['checks_pending', 'review_pending', 'review_requested'].includes(value))) return 'pending';
   if (item.state === 'head_changed' || state === 'head_changed' || !item.ci || item.ci === 'unknown' || blockers.length || state === 'closed' || state === 'unknown') return 'unknown';
   return item.ci === 'passing' ? 'passing' : 'unknown';
 }
@@ -84,7 +86,19 @@ function prEntry(item) {
   prText(summary, 'Actor', item.actor?.login || item.actor?.id);
   prText(summary, 'Head', item.headSha, 'pr-reference');
   if (item.observedHeadSha || item.lifecycle?.observedHeadSha) prText(summary, 'Observed head', item.observedHeadSha || item.lifecycle.observedHeadSha, 'pr-reference');
+  if (item.mergedSha) {
+    prText(summary, 'Merged SHA', item.mergedSha, 'pr-reference');
+    if (item.mergeHeadSha) prText(summary, 'Tested head', item.mergeHeadSha, 'pr-reference');
+  }
   row.append(summary);
+  if (item.follow) {
+    const follow = node('p', undefined, 'pr-follow');
+    prText(follow, 'Follow', item.follow.state);
+    if (item.follow.blocker) prText(follow, 'Blocker', item.follow.blocker);
+    if (item.follow.nextAction) prText(follow, 'Next action', item.follow.nextAction);
+    if (item.follow.observedHeadSha) prText(follow, 'Follow observed head', item.follow.observedHeadSha, 'pr-reference');
+    row.append(follow);
+  }
   if (item.lifecycle) {
     const lifecycle = item.lifecycle;
     prGroup(row, 'Checks', lifecycle.checks || [], (line, check) => {

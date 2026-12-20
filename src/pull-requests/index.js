@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ServiceError, protectPR, sanitized, taskHash, validId } from '../store/common.js';
+import { ServiceError, protectPR, protectFollow, publicFollow, followDue, followTime, followOutcome, sanitized, taskHash, validId } from '../store/common.js';
 
 const failure = (status, message) => new ServiceError(status, message);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -30,6 +30,17 @@ const publicPR = (entry, observed = false) => {
   return { ...value, ci: current?.ci || lifecycle?.ci || 'unknown', ...(current?.observedHeadSha ? { observedHeadSha: current.observedHeadSha } : {}), ...(lifecycle ? { prState: lifecycle.state } : {}), ...(observed && current?.state === 'head_changed' ? { state: 'head_changed' } : {}) };
 };
 const metadata = entry => { const { body, ...value } = publicPR(entry); return value; };
+const menuMetadata = (entry, follows, entries) => {
+  const value = metadata(entry);
+  const follow = entry.pr && follows.find(item => item.intentId === entry.id && item.sessionId === entry.sessionId && item.runId === entry.runId && item.actor?.id === entry.actor?.id && item.pr?.number === entry.pr.number && item.pr?.url === entry.pr.url);
+  if (follow) value.follow = publicFollow(follow);
+  const merge = entry.pr && entries.find(item => item.operation === 'pr_merge' && item.intentId === entry.id && item.sessionId === entry.sessionId && item.runId === entry.runId && item.actor?.id === entry.actor?.id && item.state === 'confirmed' && sameSha(item.headSha, entry.headSha) && sha(item.mergedSha));
+  if (merge) {
+    value.mergedSha = merge.mergedSha; value.mergeHeadSha = merge.headSha; value.prState = 'merged';
+    if (value.lifecycle) value.lifecycle = { ...value.lifecycle, state: 'merged' };
+  }
+  return value;
+};
 const options = input => {
   if (!object(input) || Object.keys(input).some(key => !['limit', 'offset'].includes(key))) throw failure(400, 'Invalid pull request limit or offset.');
   const number = (key, fallback, maximum, minimum) => {
@@ -126,6 +137,12 @@ const reviewArguments = input => {
   if (Object.keys(input).some(key => !['intentId', 'requestId'].includes(key)) || !validId(input.intentId) || !validId(input.requestId)) throw failure(400, 'Invalid pull request intent or request ID.');
   return { intentId: input.intentId, requestId: input.requestId };
 };
+const followArguments = input => {
+  if (!object(input)) throw failure(400, 'Invalid pull request arguments.');
+  if (Object.keys(input).some(key => /sql|history|control|impersonat/i.test(key) || ['sessionId', 'runId', 'generation', 'actor', 'author', 'actorId', 'authorId', 'operation'].includes(key))) throw failure(403, 'Pull request runtime scope cannot be changed.');
+  if (Object.keys(input).some(key => !['intentId', 'requestId'].includes(key)) || !validId(input.intentId) || !validId(input.requestId)) throw failure(400, 'Invalid pull request intent or request ID.');
+  return { intentId: input.intentId, requestId: input.requestId };
+};
 const reviewOperation = entry => entry.operation === 'pr_review_request';
 const mergeOperation = entry => entry.operation === 'pr_merge';
 const repairOperation = entry => entry.operation === 'pr_repair';
@@ -155,7 +172,7 @@ const mergeRemote = (value, parent, lookup = false) => {
   if (!sha(mergedSha)) { if (lookup) throw conflict(); return { found: undefined }; }
   return { found: true, mergedSha };
 };
-const mergeGates = (value, parent) => {
+const mergeGates = (value, parent, exact = false) => {
   if (!object(value) || value.state === 'head_changed' || sha(value.headSha) && !sameSha(value.headSha, parent.headSha)) return ['head_changed'];
   if (!sha(value.headSha)) return ['head_changed'];
   const blockers = new Set();
@@ -173,7 +190,7 @@ const mergeGates = (value, parent) => {
     else if (states.includes('failing')) blockers.add('checks_failing');
     else if (states.includes('pending')) blockers.add('checks_pending');
     else if (states.some(state => state !== 'passing')) blockers.add('checks_unknown');
-    if (!blockers.has('changes_requested') && !reviews.some(review => review?.state === 'APPROVED' && (!Object.hasOwn(review, 'headSha') || sameSha(review.headSha, parent.headSha)))) blockers.add('review_unknown');
+    if (!blockers.has('changes_requested') && !reviews.some(review => review?.state === 'APPROVED' && (exact ? sameSha(review.headSha, parent.headSha) : !Object.hasOwn(review, 'headSha') || sameSha(review.headSha, parent.headSha)))) blockers.add('review_unknown');
     if (value.mergeable !== true || value.mergeableState !== 'clean') {
       if (value.mergeableState === 'behind') blockers.add('branch_behind');
       else if (['blocked', 'dirty', 'unstable'].includes(value.mergeableState)) blockers.add('branch_blocked');
@@ -340,7 +357,7 @@ export class GitHubPR {
       if (!object(review) || typeof review.user?.login !== 'string' || !reviewState(review.state) || Object.hasOwn(review, 'commit_id') && review.commit_id !== null && !sha(review.commit_id)) throw unavailable();
       if (review.state === 'APPROVED' && (exactReview && !sha(review.commit_id) || sha(review.commit_id) && !sameSha(review.commit_id, value.headSha))) continue;
       if (review.state === 'COMMENTED' && latest.has(review.user.login)) continue;
-      latest.set(review.user.login, { author: review.user.login, state: review.state });
+      latest.set(review.user.login, { author: review.user.login, state: review.state, ...(exactReview && sha(review.commit_id) ? { headSha: review.commit_id } : {}) });
     }
     const reviews = [...latest.values()];
     const requests = page(rawRequests);
@@ -440,12 +457,146 @@ export class GitHubPR {
 export class PullRequests {
   constructor(store, githubPR, redactor, options = {}) { this.store = store; this.githubPR = githubPR; this.redactor = redactor || store?.redactor; this.options = options; }
   currentRedactor() { return this.redactor?.get ? this.redactor.get() || this.store?.redactor : this.redactor || this.store?.redactor; }
+  async follow(input, scope) {
+    const args = followArguments(input);
+    if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw failure(403, 'Pull request runtime scope is required.');
+    if (!scope.shared || !this.store?.prFollowAccess) throw failure(503, 'Pull request follow requires shared PostgreSQL.');
+    const key = `pr-follow:${scope.sessionId}:${args.intentId}`;
+    const lock = this.store.prOperationLock ? operation => this.store.prOperationLock(key, operation) : operation => operation();
+    return this.store.prLock(() => lock(async () => {
+      let result; let changed = false;
+      await this.store.prFollowAccess(scope, async data => {
+        const prior = data.follows.find(item => item.requestId === args.requestId);
+        if (prior) {
+          if (prior.intentId !== args.intentId || prior.actor?.id !== scope.actor.id) throw conflict();
+          if (prior.generation !== (scope.generation || 0) || prior.state === 'cancelled' || data.run.followId !== prior.id) throw stale();
+          result = prior; return;
+        }
+        const parent = data.entries.find(item => item.id === args.intentId && item.sessionId === scope.sessionId && item.operation === 'pr_open');
+        if (!parent) throw failure(404, 'Pull request intent not found.');
+        if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may follow.');
+        if (data.follows.some(item => item.intentId === args.intentId) || data.follows.length && data.run.followId) throw conflict();
+        if (!parent.pr) throw failure(409, 'Pull request is not linked.');
+        if (!data.active || data.run.followId) throw stale();
+        const headSha = parent.headSha;
+        const observedHeadSha = parent.lifecycle?.observedHeadSha || parent.observation?.observedHeadSha || parent.lifecycle?.headSha || parent.observation?.headSha || headSha;
+        result = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, intentId: parent.id, requestId: args.requestId, actor: actor(parent.actor), pr: { number: parent.pr.number, url: parent.pr.url }, generation: scope.generation || 0, headSha, observedHeadSha, dueAt: followDue(this.options.now), state: 'waiting', blocker: null, createdAt: new Date(typeof this.options.now === 'function' ? this.options.now() : this.options.now ?? Date.now()).toISOString() };
+        data.follows.push(result); data.run.followId = result.id; data.run.state = 'waiting';
+        await data.save(); changed = true;
+      });
+      if (changed && scope.releaseModel) await scope.releaseModel();
+      return protectFollow(result);
+    }));
+  }
+  async poll() {
+    if (!this.store?.prFollowClaim) return [];
+    const results = [];
+    for (let index = 0; index < 100; index++) {
+      const claim = await this.store.prFollowClaim({ now: followTime(this.options.now), lease: 30000 });
+      if (!claim) break;
+      if (claim.skipped) continue;
+      const { follow, parent } = claim;
+      const scope = { sessionId: follow.sessionId, runId: follow.runId, generation: follow.generation, actor: follow.actor, shared: true, checkAdmission: () => this.options.admission?.()?.(follow.actor) };
+      const validate = async () => {
+        if (this.options.admission) await this.options.admission()?.(follow.actor);
+        const grant = this.options.credential ? await this.options.credential(follow.actor) : undefined;
+        if (this.options.credential && !grant?.token) throw failure(503, 'GitHub pull request authorization is unavailable.');
+        if (grant?.scopes && !grant.scopes.includes('repo') && !grant.scopes.includes('public_repo')) throw failure(503, 'GitHub pull request authorization is unavailable.');
+        await this.store.prFollowAccess(scope, data => {
+          const current = data.follows.find(item => item.id === follow.id);
+          if (data.run.state !== 'waiting' || data.run.followId !== follow.id || current?.generation !== follow.generation || !['waiting', 'blocked'].includes(current?.state)) throw stale();
+        });
+      };
+      const automatic = parent?.repository === 'dunalduck0/archon-lite-arena' && parent.actor?.login?.toLowerCase() === 'dunalduck0' && parent.actor?.id === follow.actor?.id;
+      const mergeScope = () => ({ ...scope, followId: follow.id, automatic: true, allowWaiting: true, validate });
+      const uncertain = async () => {
+        if (!automatic) return false;
+        let pending = false;
+        await this.store.prAccess(mergeScope(), data => {
+          pending = data.entries.some(item => item.intentId === follow.intentId && item.runId === follow.runId && item.actor?.id === follow.actor.id && mergeOperation(item) && item.state === 'pending' && (item.dispatched || item.automatic));
+        });
+        return pending;
+      };
+      const save = async outcome => {
+        try { return await this.store.prFollowSave(claim, outcome); }
+        catch (error) { if (error instanceof ServiceError && error.status === 503) throw error; throw unavailable(); }
+      };
+      let outcome;
+      try {
+        await validate();
+        if (!parent?.pr || parent.id !== follow.intentId || parent.sessionId !== follow.sessionId || parent.runId !== follow.runId || parent.actor?.id !== follow.actor?.id || parent.pr.number !== follow.pr.number || parent.pr.url !== follow.pr.url || parent.headSha !== follow.headSha) throw conflict();
+        if (typeof this.githubPR?.status !== 'function') throw unavailable();
+        const value = { intentId: parent.id, repository: parent.repository, base: parent.base, head: parent.head, number: parent.pr.number, url: parent.pr.url, headSha: parent.headSha, actor: parent.actor };
+        let remote;
+        try { remote = await this.githubPR.status(value); }
+        catch (error) {
+          if (await uncertain()) remote = undefined;
+          else throw error;
+        }
+        const safe = (await protectPR({ lifecycle: lifecycle(remote, parent.headSha) }, this.currentRedactor())).lifecycle;
+        if (parent.repository === (this.githubPR.bobRepository || 'dunalduck2/archon-lite-arena-bob')) {
+          safe.ci = 'unknown'; safe.checks = []; safe.gateBlockers = safe.gateBlockers.filter(item => !item.startsWith('checks_'));
+        }
+        if (remote?.reviewerIneligible === true || remote?.reviewerEligible === false || safe.gateBlockers.includes('reviewer_ineligible') || parent.repository === 'dunalduck0/archon-lite-arena' && this.githubPR.reviewer?.toLowerCase() === 'dunalduck2') {
+          if (!safe.gateBlockers.includes('reviewer_ineligible')) safe.gateBlockers.push('reviewer_ineligible');
+        }
+        if (safe.state === 'draft' || safe.state === 'closed') {
+          if (!safe.gateBlockers.includes('pr_not_open')) safe.gateBlockers.push('pr_not_open');
+        }
+        if (safe.state === 'open' && parent.repository === 'dunalduck0/archon-lite-arena' && safe.ci === 'failing' && !safe.gateBlockers.includes('checks_failing')) safe.gateBlockers.push('checks_failing');
+        if (safe.state === 'open' && parent.repository === 'dunalduck0/archon-lite-arena' && safe.ci === 'pending' && !safe.gateBlockers.includes('checks_pending')) safe.gateBlockers.push('checks_pending');
+        await validate();
+        const timestamp = new Date(followTime(this.options.now)).toISOString();
+        outcome = followOutcome(follow, safe, claim.failures || 0, this.options.now);
+        outcome.parent = { ...parent, lifecycle: { ...safe, observedAt: timestamp }, observation: { state: safe.state === 'head_changed' ? 'head_changed' : safe.ci, ci: safe.ci, headSha: parent.headSha, ...(safe.observedHeadSha ? { observedHeadSha: safe.observedHeadSha } : {}), observedAt: timestamp } };
+        const canMerge = automatic && typeof this.githubPR.merge === 'function' && typeof (this.githubPR.mergeFind || this.githubPR.findMerge) === 'function' && typeof (this.githubPR.mergeStatus || this.githubPR.status) === 'function';
+        if (canMerge && (safe.state === 'open' || safe.state === 'merged' || await uncertain())) {
+          try {
+            const merged = await this.merge({ intentId: parent.id, requestId: `follow-${follow.id}`, headSha: parent.headSha }, mergeScope());
+            if (merged.state === 'confirmed') {
+              outcome = followOutcome(follow, { ...safe, state: 'merged', headSha: parent.headSha }, 0, this.options.now);
+              outcome.parent = { ...parent, lifecycle: { ...safe, state: 'merged', observedAt: timestamp }, observation: { state: safe.ci, ci: safe.ci, headSha: parent.headSha, observedAt: timestamp } };
+            } else if (merged.state === 'blocked') {
+              const blockers = [...new Set([...(safe.gateBlockers || []), ...(merged.gateBlockers || [])])];
+              if (safe.state === 'merged') {
+                outcome = followOutcome(follow, { state: 'unknown', ci: 'unknown' }, claim.failures || 0, this.options.now);
+                outcome.parent = { ...parent, lifecycle: { ...safe, state: 'unknown', ci: 'unknown', observedAt: timestamp }, observation: { state: 'unknown', ci: 'unknown', headSha: parent.headSha, observedAt: timestamp } };
+              } else {
+                outcome = followOutcome(follow, { ...safe, ...(blockers.includes('head_changed') ? { state: 'head_changed' } : {}), gateBlockers: blockers }, 0, this.options.now);
+                if (outcome.parent) outcome.parent.lifecycle.gateBlockers = blockers;
+              }
+            } else {
+              outcome = followOutcome(follow, { state: 'unknown', ci: 'unknown' }, claim.failures || 0, this.options.now);
+              outcome.parent = parent;
+            }
+          } catch (error) {
+            if (error instanceof ServiceError && error.status === 403 && /not admitted|authorization expired/i.test(error.message)) throw error;
+            const changed = error instanceof ServiceError && error.status === 409 && /head changed/i.test(error.message);
+            outcome = followOutcome(follow, changed ? { state: 'head_changed', headSha: parent.headSha } : { state: 'unknown', ci: 'unknown' }, claim.failures || 0, this.options.now);
+            outcome.parent = parent;
+          }
+        }
+      } catch (error) {
+        if (error instanceof ServiceError && error.status === 409 && error.message === conflict().message) throw error;
+        const revoked = error instanceof ServiceError && error.status === 403 && (error.message === 'Not admitted.' || /authorization expired/i.test(error.message));
+        const timestamp = new Date(followTime(this.options.now)).toISOString();
+        outcome = revoked ? { follow: { ...follow, state: 'blocked', blocker: 'revoked', nextAction: 'signin', dueAt: new Date(followTime(this.options.now) + 30000).toISOString(), observedAt: timestamp }, failures: 0 } : followOutcome(follow, { state: 'unknown', ci: 'unknown' }, claim.failures || 0, this.options.now);
+        if (revoked) {
+          try { await validate(); } catch { /* revalidation is fenced again by Store */ }
+        }
+      }
+      if (await save(outcome)) results.push(protectFollow(outcome.follow));
+    }
+    return results;
+  }
   async list(input, scope) {
     const bounds = options(input);
     if (!scope?.sessionId) throw failure(403, 'Pull request reader scope is required.');
     if (!this.store?.pullRequestsSupported) throw failure(503, 'Pull requests are unavailable for this Store.');
-    const values = await this.store.prReaderAccess(scope, async data => data.entries.filter(entry => entry.sessionId === scope.sessionId && entry.operation === 'pr_open'));
-    return Promise.all(values.slice(bounds.offset, bounds.offset + bounds.limit).map(async entry => metadata(await protectPR(entry, this.currentRedactor()))));
+    return this.store.prReaderAccess(scope, async data => {
+      const values = data.entries.filter(entry => entry.sessionId === scope.sessionId && entry.operation === 'pr_open');
+      return Promise.all(values.slice(bounds.offset, bounds.offset + bounds.limit).map(async entry => menuMetadata(await protectPR(entry, this.currentRedactor()), data.follows || [], data.entries)));
+    });
   }
   async observe(input, scope) {
     return this.refresh(input, scope, 'observe');
@@ -465,24 +616,32 @@ export class PullRequests {
     if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw failure(403, 'Pull request runtime scope is required.');
     if (!this.store?.pullRequestsSupported) throw failure(503, 'Pull requests are unavailable for this Store.');
     scope = { ...scope, allowWaiting: true };
+    if (scope.automatic && !scope.followId) throw failure(403, 'Automatic pull request merge requires a follow.');
     const key = `pr-lifecycle:${scope.sessionId}:${args.intentId}`;
     const lock = this.store.prOperationLock ? operation => this.store.prOperationLock(key, operation) : operation => operation();
     return this.store.prLock(() => lock(async () => {
-      let parent; let entry; let action; let waiting = false;
+      let parent; let entry; let action; let waiting = false; let remote;
       await this.store.prAccess(scope, async data => {
         entry = data.entries.find(item => item.sessionId === scope.sessionId && item.runId === scope.runId && mergeOperation(item) && item.requestId === args.requestId);
+        const shared = data.entries.filter(item => item.sessionId === scope.sessionId && item.runId === scope.runId && item.intentId === args.intentId && mergeOperation(item) && item.actor?.id === scope.actor.id && sameSha(item.headSha, args.headSha));
+        const sharedEntry = () => shared.find(item => item.state === 'confirmed') || shared.find(item => item.state === 'pending' && item.dispatched) || shared.find(item => item.state === 'pending') || shared.find(item => item.automatic) || shared[0];
+        if (scope.automatic || shared.some(item => item.automatic)) {
+          if (!entry || !entry.automatic && shared.some(item => item.automatic)) entry = sharedEntry() || entry;
+        }
         if (entry) {
           if (entry.actor?.id !== scope.actor.id || entry.intentId !== args.intentId || !sameSha(entry.headSha, args.headSha)) throw conflict();
           parent = data.entries.find(item => item.sessionId === scope.sessionId && item.id === entry.intentId && item.operation === 'pr_open');
+          if (scope.automatic && !entry.automatic) { entry.automatic = true; await data.save(); }
           if (entry.state === 'confirmed') { action = 'done'; return; }
         } else parent = data.entries.find(item => item.sessionId === scope.sessionId && item.id === args.intentId && item.operation === 'pr_open');
         if (!parent) throw failure(404, 'Pull request intent not found.');
         if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may merge.');
+        if (scope.automatic && (parent.repository !== 'dunalduck0/archon-lite-arena' || parent.actor?.login?.toLowerCase() !== 'dunalduck0')) throw failure(403, 'Automatic pull request merge is Alice-only.');
         if (!parent.pr) throw failure(409, 'Pull request is not linked.');
         if (!sameSha(parent.headSha, args.headSha)) throw conflict();
         if (!data.active) throw stale();
         if (!entry) {
-          entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_merge', requestId: args.requestId, intentId: parent.id, actor: actor(scope.actor), headSha: args.headSha, fieldsHash: taskHash(JSON.stringify([parent.id, args.headSha.toLowerCase()])), state: 'pending', createdAt: new Date().toISOString() };
+          entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_merge', requestId: args.requestId, intentId: parent.id, actor: actor(scope.actor), headSha: args.headSha, fieldsHash: taskHash(JSON.stringify([parent.id, args.headSha.toLowerCase()])), state: 'pending', ...(scope.automatic ? { automatic: true } : {}), createdAt: new Date().toISOString() };
           data.entries.push(entry); await data.save();
         }
       });
@@ -495,17 +654,18 @@ export class PullRequests {
       const value = { intentId: parent.id, requestId: entry.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor };
       try {
         if (scope.wait) { await scope.wait(); waiting = true; }
-        let remote;
         try { remote = await find.call(adapter, value); }
-        catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.mergeBlock(entry, scope); throw error; } throw unavailable(); }
+        catch (error) { if (error instanceof ServiceError && error.status === 409) { if (!entry.dispatched || /head changed/i.test(error.message)) await this.mergeBlock(entry, scope); throw error; } throw unavailable(); }
         const found = mergeRemote(remote, parent, true);
         if (found.found) return await this.mergeConfirm(entry, scope, found.mergedSha);
         if (found.found === undefined) return publicMerge(await protectPR(entry, this.currentRedactor()));
+        if (scope.automatic && parent.repository !== 'dunalduck0/archon-lite-arena') throw failure(403, 'Automatic pull request merge is Alice-only.');
         let gates;
         try { gates = await status.call(adapter, value); }
         catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.mergeBlock(entry, scope); throw error; } throw unavailable(); }
-        const blockers = mergeGates(gates, parent);
+        const blockers = mergeGates(gates, parent, !!scope.automatic);
         if (blockers.length) return this.mergeBlock(entry, scope, blockers);
+        if (scope.validate) await scope.validate();
         await this.store.prAccess(scope, async data => {
           if (!data.active) throw stale();
           const current = data.entries.find(item => item.id === entry.id);
@@ -513,11 +673,12 @@ export class PullRequests {
           current.dispatched = true; current.state = 'pending'; delete current.gateBlockers; await data.save(); entry = current;
         });
         if (entry.state === 'confirmed') return publicMerge(await protectPR(entry, this.currentRedactor()));
+        if (scope.validate) await scope.validate();
         let response;
         try { response = await send.call(adapter, value); }
         catch (error) {
           if (error instanceof ServiceError && [403, 409, 503].includes(error.status)) {
-            if (error.status === 409) await this.mergeBlock(entry, scope);
+            if (error.status === 409 && (!entry.dispatched || /head changed/i.test(error.message))) await this.mergeBlock(entry, scope);
             throw error;
           }
           return publicMerge(await protectPR(entry, this.currentRedactor()));
@@ -526,7 +687,7 @@ export class PullRequests {
         if (result.found) return await this.mergeConfirm(entry, scope, result.mergedSha);
         return publicMerge(await protectPR(entry, this.currentRedactor()));
       } catch (error) {
-        if (error instanceof ServiceError && error.status === 409 && error.message === conflict().message) await this.mergeBlock(entry, scope);
+        if (error instanceof ServiceError && error.status === 409 && error.message === conflict().message && !entry.dispatched && !remote?.ambiguous && remote?.state !== 'ambiguous') await this.mergeBlock(entry, scope);
         throw error;
       } finally { if (waiting) await scope.release?.(); }
     }));
@@ -938,7 +1099,7 @@ export class PullRequests {
         const key = `pr-lifecycle:${entry.sessionId}:${entry.intentId}`;
         const run = async () => {
           const admission = this.options.admission?.();
-          const scope = { sessionId: entry.sessionId, runId: entry.runId, actor: entry.actor, recovery: true, ...(admission ? { checkAdmission: () => admission(entry.actor) } : {}) };
+          const scope = { sessionId: entry.sessionId, runId: entry.runId, actor: entry.actor, recovery: true, ...(mergeOperation(entry) ? { recoverFollow: true } : {}), ...(admission ? { checkAdmission: () => admission(entry.actor) } : {}) };
           let current;
           await this.store.prAccess(scope, async data => {
             current = data.entries.find(item => item.id === entry.id);

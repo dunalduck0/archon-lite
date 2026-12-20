@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { ServiceError, validId, protect, publicSession, protectMemory, publicMemory, sanitized, taskHash, protectPR } from '../common.js';
+import { ServiceError, validId, protect, publicSession, protectMemory, publicMemory, sanitized, taskHash, protectPR, protectFollow, followTransition } from '../common.js';
 import { discover, discoveryOptions } from '../discovery.js';
 import { protectArtifact } from '../../artifacts/index.js';
 
@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS c5_sessions (id text PRIMARY KEY, created_at timestam
 CREATE TABLE IF NOT EXISTS c5_runs (
   id text PRIMARY KEY, session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE,
   ordinal integer NOT NULL, request_id text, task text NOT NULL, state text NOT NULL,
-  mode text NOT NULL, reason text, created_at timestamptz NOT NULL, author_id text, author_login text, queue_order bigint, generation integer NOT NULL DEFAULT 0, task_hash text,
+  mode text NOT NULL, reason text, created_at timestamptz NOT NULL, author_id text, author_login text, queue_order bigint, generation integer NOT NULL DEFAULT 0, task_hash text, follow_id text,
   UNIQUE (session_id, ordinal), UNIQUE (session_id, request_id)
 );
 ALTER TABLE c5_sessions ADD COLUMN IF NOT EXISTS turn_id text;
@@ -32,6 +32,7 @@ ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS author_login text;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS queue_order bigint;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS generation integer NOT NULL DEFAULT 0;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS task_hash text;
+ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS follow_id text;
 CREATE UNIQUE INDEX IF NOT EXISTS c5_runs_session_id_idx ON c5_runs(session_id,id);
 CREATE TABLE IF NOT EXISTS c5_events (
   run_id text NOT NULL REFERENCES c5_runs(id) ON DELETE CASCADE, seq integer NOT NULL CHECK (seq > 0),
@@ -81,6 +82,16 @@ CREATE TABLE IF NOT EXISTS c5_pull_requests (
   UNIQUE (session_id,run_id,operation,request_id),
   FOREIGN KEY (session_id,run_id) REFERENCES c5_runs(session_id,id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS c5_pr_follows (
+  id text PRIMARY KEY, session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE,
+  run_id text NOT NULL, intent_id text NOT NULL UNIQUE, request_id text NOT NULL, pr_url text NOT NULL UNIQUE,
+  generation integer NOT NULL, state text NOT NULL, data jsonb NOT NULL,
+  UNIQUE (session_id,run_id,request_id),
+  FOREIGN KEY (session_id,run_id) REFERENCES c5_runs(session_id,id) ON DELETE CASCADE
+);
+ALTER TABLE c5_pr_follows ADD COLUMN IF NOT EXISTS claim_id text;
+ALTER TABLE c5_pr_follows ADD COLUMN IF NOT EXISTS claim_until timestamptz;
+ALTER TABLE c5_pr_follows ADD COLUMN IF NOT EXISTS failures integer NOT NULL DEFAULT 0;
 CREATE OR REPLACE FUNCTION c5_identity_cap() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NEW.admitted THEN
@@ -110,6 +121,7 @@ function runFrom(row) {
   if (row.queue_order !== null) run.queueOrder = Number(row.queue_order);
   if (row.generation) run.generation = row.generation;
   if (row.task_hash) run.taskHash = row.task_hash;
+  if (row.follow_id) run.followId = row.follow_id;
   return run;
 }
 function sessionFrom(row) { return { id: row.id, createdAt: row.created_at.toISOString(), runs: [], ...(row.turn_id !== null && row.turn_id !== undefined ? { turnHolder: { id: row.turn_id, ...(row.turn_login !== null ? { login: row.turn_login } : {}) } } : {}), ...(row.creator_id ? { creator: { id: row.creator_id, ...(row.creator_login ? { login: row.creator_login } : {}) } } : {}), ...(row.updated_at ? { updatedAt: row.updated_at.toISOString() } : {}) }; }
@@ -121,9 +133,10 @@ export class PostgresStore {
   memorySupported = true;
   artifactsSupported = true;
   pullRequestsSupported = true;
-  constructor(url, { timeout = 5000, redactor } = {}) {
+  constructor(url, { timeout = 5000, redactor, now } = {}) {
     if (typeof url !== 'string' || !url) throw new Error('DATABASE_URL is required for STORE_BACKEND=postgres.');
     this.redactor = redactor;
+    this.now = now;
     try { const parsed = new URL(url); if (!['postgres:', 'postgresql:'].includes(parsed.protocol) || !parsed.hostname) throw new Error(); }
     catch { throw new Error('DATABASE_URL must be a PostgreSQL URL.'); }
     const { Pool } = createRequire(import.meta.url)('pg');
@@ -179,16 +192,19 @@ export class PostgresStore {
     const result = await this.query("SELECT data FROM c5_pull_requests WHERE state='pending' ORDER BY created_at,id");
     return Promise.all(result.rows.map(row => protectPR(row.data, this.redactor)));
   }
+  async prAdmission(client, scope) {
+    if (scope.checkAdmission === true) {
+      const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
+      if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
+    }
+    if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+  }
   async prReaderAccess(scope, operation) {
     if (!scope?.sessionId || !scope?.actor?.id) throw new ServiceError(403, 'Pull request reader scope is required.');
     return this.transaction(async client => {
       const session = await client.query('SELECT id FROM c5_sessions WHERE id=$1', [scope.sessionId]);
       if (!session.rowCount) throw missing();
-      if (scope.checkAdmission === true) {
-        const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
-        if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
-      }
-      if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+      await this.prAdmission(client, scope);
       let active = false;
       if (scope.runId) {
         const run = await client.query('SELECT state,generation,author_id FROM c5_runs WHERE id=$1 AND session_id=$2', [scope.runId, scope.sessionId]);
@@ -198,34 +214,121 @@ export class PostgresStore {
       }
       const result = await client.query('SELECT data FROM c5_pull_requests WHERE session_id=$1 ORDER BY created_at,id FOR UPDATE', [scope.sessionId]);
       const entries = await Promise.all(result.rows.map(row => protectPR(row.data, this.redactor)));
-      return operation({ entries, active, save: () => this.prSave(client, entries) });
+      const follows = await client.query('SELECT data FROM c5_pr_follows WHERE session_id=$1 ORDER BY id', [scope.sessionId]);
+      return operation({ entries, follows: follows.rows.map(row => protectFollow(row.data)), active, save: () => this.prSave(client, entries) });
     });
   }
   async prAccess(scope, operation) {
     if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw new ServiceError(403, 'Pull request runtime scope is required.');
     return this.transaction(async client => {
-      const run = await client.query('SELECT state,generation,author_id FROM c5_runs WHERE id=$1 AND session_id=$2', [scope.runId, scope.sessionId]);
+      const run = await client.query('SELECT state,generation,author_id,follow_id FROM c5_runs WHERE id=$1 AND session_id=$2', [scope.runId, scope.sessionId]);
       if (!run.rowCount) throw missing();
       const current = run.rows[0];
       if (scope.recovery) {
-        if (!['interrupted', 'stopped'].includes(current.state) || scope.actor.id !== (current.author_id || 'operator')) return operation({ entries: [], recoverable: false });
+        if ((!['interrupted', 'stopped'].includes(current.state) && !(scope.recoverFollow && current.state === 'waiting' && current.follow_id)) || scope.actor.id !== (current.author_id || 'operator')) return operation({ entries: [], recoverable: false });
       } else if ((current.generation || 0) !== (scope.generation || 0)) throw new ServiceError(409, 'Agent tool scope is stale.');
       else if (scope.shared && current.author_id !== scope.actor.id) throw new ServiceError(scope.allowWaiting ? 403 : 409, scope.allowWaiting ? 'Only the original pull request run author may request a reviewer.' : 'Agent tool scope is stale.');
-      if (scope.checkAdmission === true) {
-        const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
-        if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
-      }
-      if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+      if (scope.automatic && (!current.follow_id || current.follow_id !== scope.followId || current.state !== 'waiting')) throw new ServiceError(409, 'Agent tool scope is stale.');
+      await this.prAdmission(client, scope);
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`pr-session:${scope.sessionId}`]);
       const result = await client.query('SELECT data FROM c5_pull_requests ORDER BY created_at,id FOR UPDATE');
       const entries = await Promise.all(result.rows.map(row => protectPR(row.data, this.redactor)));
-      return operation({ entries, active: (current.state === 'active' || scope.allowWaiting && current.state === 'waiting') && (!scope.active || scope.active()), recoverable: !!scope.recovery, save: () => this.prSave(client, entries) });
+      return operation({ entries, active: (current.state === 'active' || scope.allowWaiting && current.state === 'waiting') && (!scope.active || scope.allowWaiting && current.state === 'waiting' && current.follow_id || scope.active()), recoverable: !!scope.recovery, save: () => this.prSave(client, entries) });
     });
   }
   async prSave(client, entries) {
     for (const entry of entries) {
       const safe = await protectPR(entry, this.redactor);
       await client.query('INSERT INTO c5_pull_requests (id,session_id,run_id,operation,request_id,state,fields_hash,pr_url,data,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO UPDATE SET state=EXCLUDED.state,pr_url=EXCLUDED.pr_url,data=EXCLUDED.data WHERE c5_pull_requests.pr_url IS NULL OR c5_pull_requests.pr_url=EXCLUDED.pr_url', [safe.id, safe.sessionId, safe.runId, safe.operation, safe.requestId, safe.state, safe.fieldsHash, safe.operation === 'pr_open' ? safe.pr?.url || null : null, safe, safe.createdAt]);
+    }
+  }
+  async prFollowAccess(scope, operation) {
+    if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw new ServiceError(403, 'Pull request runtime scope is required.');
+    return this.transaction(async client => {
+      await client.query('SELECT id FROM c5_sessions WHERE id=$1 FOR UPDATE', [scope.sessionId]);
+      const result = await client.query('SELECT * FROM c5_runs WHERE id=$1 AND session_id=$2', [scope.runId, scope.sessionId]);
+      if (!result.rowCount) throw missing();
+      const run = runFrom(result.rows[0]);
+      if (scope.shared && run.author?.id !== scope.actor.id) throw new ServiceError(403, 'Only the original pull request run author may follow.');
+      if ((run.generation || 0) !== (scope.generation || 0) || !['active', 'waiting'].includes(run.state) || run.state === 'active' && scope.active && !scope.active()) throw new ServiceError(409, 'Agent tool scope is stale.');
+      await this.prAdmission(client, scope);
+      const entries = await client.query("SELECT data FROM c5_pull_requests WHERE session_id=$1 AND operation='pr_open' ORDER BY created_at,id", [scope.sessionId]);
+      const follows = await client.query('SELECT data FROM c5_pr_follows WHERE session_id=$1 AND run_id=$2', [scope.sessionId, scope.runId]);
+      const data = { entries: await Promise.all(entries.rows.map(row => protectPR(row.data, this.redactor))), follows: follows.rows.map(row => protectFollow(row.data)), run, active: run.state === 'active' && (!scope.active || scope.active()), save: async () => {
+        for (const entry of data.follows) {
+          const safe = protectFollow(entry);
+          await client.query('INSERT INTO c5_pr_follows (id,session_id,run_id,intent_id,request_id,pr_url,generation,state,data) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO UPDATE SET generation=EXCLUDED.generation,state=EXCLUDED.state,data=EXCLUDED.data', [safe.id, scope.sessionId, scope.runId, safe.intentId, safe.requestId, safe.pr.url, safe.generation, safe.state, safe]);
+        }
+        await client.query('UPDATE c5_runs SET state=$2,follow_id=$3 WHERE id=$1', [scope.runId, run.state, run.followId || null]);
+        await client.query('UPDATE c5_sessions SET updated_at=now() WHERE id=$1', [scope.sessionId]);
+      } };
+      return operation(data);
+    });
+  }
+  async prFollowClaim({ now, lease }) {
+    return this.transaction(async client => {
+      const result = await client.query(`SELECT f.id,f.data,f.failures FROM c5_pr_follows f JOIN c5_runs r ON r.id=f.run_id AND r.session_id=f.session_id
+        WHERE f.state IN ('waiting','blocked') AND r.state='waiting' AND r.follow_id=f.id AND r.generation=f.generation
+        AND NULLIF(f.data->>'dueAt','')::timestamptz <= $1::timestamptz
+        AND (f.claim_until IS NULL OR f.claim_until <= $1::timestamptz)
+        ORDER BY NULLIF(f.data->>'dueAt','')::timestamptz,f.id LIMIT 1 FOR UPDATE OF f SKIP LOCKED`, [new Date(now).toISOString()]);
+      const row = result.rows[0];
+      if (!row) return;
+      const follow = protectFollow(row.data);
+      const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [follow.actor.id]);
+      const stamp = new Date(now).toISOString();
+      const skip = async (blocker, nextAction, reset) => {
+        follow.state = 'blocked'; follow.blocker = blocker; follow.nextAction = nextAction; follow.dueAt = new Date(now + 30000).toISOString(); follow.observedAt = stamp;
+        await client.query('UPDATE c5_pr_follows SET state=$2,data=$3,claim_id=NULL,claim_until=NULL,failures=CASE WHEN $4 THEN 0 ELSE failures END WHERE id=$1', [follow.id, follow.state, follow, reset]);
+        return { skipped: true };
+      };
+      if (!admitted.rows[0]?.admitted) {
+        return skip('revoked', 'signin', true);
+      }
+      const parent = await client.query("SELECT data FROM c5_pull_requests WHERE id=$1 AND session_id=$2 AND run_id=$3 AND operation='pr_open'", [follow.intentId, follow.sessionId, follow.runId]);
+      if (!parent.rowCount || !parent.rows[0].data.pr || parent.rows[0].data.actor?.id !== follow.actor.id || parent.rows[0].data.headSha !== follow.headSha) {
+        return skip('unavailable', 'retry', false);
+      }
+      const token = randomUUID();
+      await client.query('UPDATE c5_pr_follows SET claim_id=$2,claim_until=$3 WHERE id=$1', [follow.id, token, new Date(now + lease).toISOString()]);
+      return { follow, parent: await protectPR(parent.rows[0].data, this.redactor), token, failures: row.failures };
+    });
+  }
+  async prFollowSave(claim, outcome) {
+    return this.transaction(async client => {
+      await client.query('SELECT id FROM c5_sessions WHERE id=$1 FOR UPDATE', [claim.follow.sessionId]);
+      const row = await client.query('SELECT data,claim_id FROM c5_pr_follows WHERE id=$1 AND session_id=$2 FOR UPDATE', [claim.follow.id, claim.follow.sessionId]);
+      const current = row.rows[0];
+      if (!current || current.claim_id !== claim.token) return false;
+      const run = await client.query('SELECT state,generation,follow_id,author_id FROM c5_runs WHERE id=$1 AND session_id=$2', [claim.follow.runId, claim.follow.sessionId]);
+      const value = run.rows[0];
+      if (!value || value.state !== 'waiting' || value.follow_id !== claim.follow.id || value.generation !== claim.follow.generation || value.author_id !== claim.follow.actor.id) return false;
+      const follow = protectFollow(current.data);
+      const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [follow.actor.id]);
+      let saved = outcome.follow; let failures = outcome.failures || 0;
+      if (!admitted.rows[0]?.admitted) {
+        saved = { ...follow, state: 'blocked', blocker: 'revoked', nextAction: 'signin', dueAt: new Date(new Date(outcome.follow.observedAt).getTime() + 30000).toISOString(), observedAt: outcome.follow.observedAt }; failures = 0;
+      } else if (outcome.parent) {
+        const parent = await client.query("SELECT data FROM c5_pull_requests WHERE id=$1 AND session_id=$2 AND operation='pr_open' FOR UPDATE", [follow.intentId, follow.sessionId]);
+        const original = parent.rows[0]?.data;
+        if (!original?.pr || original.runId !== follow.runId || original.actor?.id !== follow.actor.id || original.headSha !== follow.headSha || original.pr.number !== follow.pr.number || original.pr.url !== follow.pr.url) return false;
+        await this.prSave(client, [outcome.parent]);
+      }
+      const safe = protectFollow(saved);
+      await client.query('UPDATE c5_pr_follows SET state=$2,data=$3,claim_id=NULL,claim_until=NULL,failures=$4 WHERE id=$1', [follow.id, safe.state, safe, failures]);
+      return true;
+    });
+  }
+  async prFollowTransition(client, run, previous) {
+    if (!run.followId) return;
+    const found = await client.query('SELECT data FROM c5_pr_follows WHERE id=$1 AND session_id=$2', [run.followId, run.sessionId]);
+    const follow = found.rows[0]?.data;
+    if (!follow) return;
+    const before = JSON.stringify(follow);
+    followTransition(run, previous, follow, this.now);
+    if (JSON.stringify(follow) !== before) {
+      const safe = protectFollow(follow);
+      await client.query('UPDATE c5_pr_follows SET generation=$2,state=$3,data=$4,claim_id=NULL,claim_until=NULL,failures=CASE WHEN $5 THEN 0 ELSE failures END WHERE id=$1', [safe.id, safe.generation, safe.state, safe, previous?.state === 'stopped' && run.state === 'waiting']);
     }
   }
   async roster() {
@@ -400,7 +503,7 @@ export class PostgresStore {
     validate(id);
     return this.transaction(async client => {
       const value = await this.read(client, id, true);
-      for (const run of value.runs) if (['active', 'waiting'].includes(run.state)) {
+      for (const run of value.runs) if (['active', 'waiting'].includes(run.state) && !run.followId) {
         run.state = 'interrupted'; run.reason = interrupted;
         await client.query('UPDATE c5_runs SET state=$2, reason=$3 WHERE id=$1', [run.id, run.state, run.reason]);
       }
@@ -453,14 +556,15 @@ export class PostgresStore {
         current.add(run.id);
         if (run.requestId !== undefined && (run.requestId !== null && !validId(run.requestId))) throw invalid();
         const old = previous.get(run.id);
+        await this.prFollowTransition(client, { ...run, sessionId: id }, old);
         if (!old) {
           await client.query('INSERT INTO c5_runs (id,session_id,ordinal,request_id,task,state,mode,reason,created_at,author_id,author_login,queue_order,generation,task_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)',
             [run.id, id, ordinal, run.requestId ?? null, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, run.author?.id ?? null, run.author?.login ?? null, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null]);
-        } else if (['requestId', 'task', 'state', 'mode', 'reason', 'createdAt', 'author', 'queueOrder', 'generation', 'taskHash'].some(key => JSON.stringify(run[key]) !== JSON.stringify(old[key]))) {
+        } else if (['requestId', 'task', 'state', 'mode', 'reason', 'createdAt', 'author', 'queueOrder', 'generation', 'taskHash', 'followId'].some(key => JSON.stringify(run[key]) !== JSON.stringify(old[key]))) {
           if (run.requestId !== old.requestId) throw conflict();
           if (JSON.stringify(run.author) !== JSON.stringify(old.author)) throw conflict();
-          await client.query('UPDATE c5_runs SET task=$2,state=$3,mode=$4,reason=$5,created_at=$6,ordinal=$7,queue_order=$8,generation=$9,task_hash=$10 WHERE id=$1',
-            [run.id, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, ordinal, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null]);
+          await client.query('UPDATE c5_runs SET task=$2,state=$3,mode=$4,reason=$5,created_at=$6,ordinal=$7,queue_order=$8,generation=$9,task_hash=$10,follow_id=$11 WHERE id=$1',
+            [run.id, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, ordinal, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null, run.followId ?? null]);
         } else if (ordinal !== before.runs.indexOf(old)) {
           await client.query('UPDATE c5_runs SET ordinal=$2 WHERE id=$1', [run.id, ordinal]);
         }
@@ -487,7 +591,7 @@ export class PostgresStore {
   }
   async recover() {
     await this.init();
-    await this.query('UPDATE c5_runs SET state=$1, reason=$2 WHERE state IN ($3,$4)', ['interrupted', interrupted, 'active', 'waiting']);
+    await this.query('UPDATE c5_runs SET state=$1, reason=$2 WHERE state IN ($3,$4) AND follow_id IS NULL', ['interrupted', interrupted, 'active', 'waiting']);
   }
   async queued() {
     const result = await this.query("SELECT DISTINCT session_id FROM c5_runs WHERE state='queued'");

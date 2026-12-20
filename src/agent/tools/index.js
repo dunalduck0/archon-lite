@@ -87,6 +87,10 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
       { name: 'pr_merge', description: 'Merge this original run’s linked pull request only when all gates pass for the tested SHA; identical requests reconcile one durable operation.', parameters: { type: 'object', properties: { intentId: string, requestId: string, headSha: string }, required: ['intentId', 'requestId', 'headSha'], additionalProperties: false }, handler: args => operation('pr_merge', async () => sessions.pullRequests.merge(args, await sessions.prReviewScope(sessionId, runId, generation, actor))) }
     );
   }
+  if (sessions.shared && sessions.store?.prFollowClaim) {
+    const string = { type: 'string' };
+    tools.push({ name: 'pr_follow', description: 'Opt this original run into durable background observation of its linked pull request; identical requests replay. No model or browser polling.', parameters: { type: 'object', properties: { intentId: string, requestId: string }, required: ['intentId', 'requestId'], additionalProperties: false }, handler: args => operation('pr_follow', () => sessions.prFollow(sessionId, runId, generation, actor, args)) });
+  }
   if (sessions.shared && sessions.store?.memorySupported) {
     const initial = sessions.redactor;
     const memory = new Memory(sessions.store, text => (sessions.redactor !== initial ? sessions.redactor : sessions.store.redactor || initial || redact)(text));

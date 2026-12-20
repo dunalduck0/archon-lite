@@ -1,7 +1,7 @@
 import { mkdir, readdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { PostgresStore } from './postgres/index.js';
-import { ServiceError, validId, protect, publicSession, protectPR } from './common.js';
+import { ServiceError, validId, protect, publicSession, protectPR, protectFollow, followTransition } from './common.js';
 import { discover, discoveryOptions } from './discovery.js';
 import { protectArtifact } from '../artifacts/index.js';
 
@@ -98,7 +98,8 @@ export class Store {
         active = run.state === 'active' && (!scope.active || scope.active());
       }
       const entries = await this.prEntries();
-      return operation({ entries, active, save: () => this.prWrite(entries) });
+      const follows = (value.prFollows || []).map(protectFollow);
+      return operation({ entries, follows, active, save: () => this.prWrite(entries) });
     });
   }
   async prAccess(scope, operation) {
@@ -108,12 +109,32 @@ export class Store {
       const run = value.runs.find(item => item.id === scope.runId);
       if (!run) throw missing();
       if (scope.recovery) {
-        if (!['interrupted', 'stopped'].includes(run.state) || scope.actor.id !== (run.author?.id || 'operator')) return operation({ entries: [], recoverable: false });
+        if ((!['interrupted', 'stopped'].includes(run.state) && !(scope.recoverFollow && run.state === 'waiting' && run.followId)) || scope.actor.id !== (run.author?.id || 'operator')) return operation({ entries: [], recoverable: false });
       } else if ((run.generation || 0) !== (scope.generation || 0)) throw new ServiceError(409, 'Agent tool scope is stale.');
       else if (scope.shared && run.author?.id !== scope.actor.id) throw new ServiceError(scope.allowWaiting ? 403 : 409, scope.allowWaiting ? 'Only the original pull request run author may request a reviewer.' : 'Agent tool scope is stale.');
+      if (scope.automatic && (!run.followId || run.followId !== scope.followId || run.state !== 'waiting')) throw new ServiceError(409, 'Agent tool scope is stale.');
       if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
       const entries = await this.prEntries();
-      const data = { entries, active: (run.state === 'active' || scope.allowWaiting && run.state === 'waiting') && (!scope.active || scope.active()), recoverable: !!scope.recovery, save: () => this.prWrite(entries) };
+      const data = { entries, active: (run.state === 'active' || scope.allowWaiting && run.state === 'waiting') && (!scope.active || scope.allowWaiting && run.state === 'waiting' && run.followId || scope.active()), recoverable: !!scope.recovery, save: () => this.prWrite(entries) };
+      return operation(data);
+    });
+  }
+  async prFollowAccess(scope, operation) {
+    if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw new ServiceError(403, 'Pull request runtime scope is required.');
+    return this.lock(scope.sessionId, async () => {
+      const value = await this.raw(scope.sessionId, true);
+      const run = value.runs.find(item => item.id === scope.runId);
+      if (!run) throw missing();
+      if (scope.shared && run.author?.id !== scope.actor.id) throw new ServiceError(403, 'Only the original pull request run author may follow.');
+      if ((run.generation || 0) !== (scope.generation || 0) || !['active', 'waiting'].includes(run.state) || run.state === 'active' && scope.active && !scope.active()) throw new ServiceError(409, 'Agent tool scope is stale.');
+      if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+      const entries = await this.prEntries();
+      const follows = value.prFollows || (value.prFollows = []);
+      const data = { entries, follows, run, active: run.state === 'active' && (!scope.active || scope.active()), save: async () => {
+        value.prFollows = follows.map(protectFollow);
+        try { await this.commit(scope.sessionId, value); }
+        catch (error) { if (error instanceof ServiceError) throw error; throw new ServiceError(503, 'Storage unavailable.'); }
+      } };
       return operation(data);
     });
   }
@@ -203,7 +224,7 @@ export class Store {
     return this.lock(id, async () => {
       const { pullRequests, ...value } = await this.raw(id, true);
       let changed = false;
-      for (const run of value.runs) if (['active', 'waiting'].includes(run.state)) {
+      for (const run of value.runs) if (['active', 'waiting'].includes(run.state) && !run.followId) {
         run.state = 'interrupted';
         run.reason = 'Service restarted while this run was active; it was not retried.';
         changed = true;
@@ -218,6 +239,7 @@ export class Store {
       const before = JSON.stringify(value);
       const previous = JSON.parse(before);
       await fn(value);
+      for (const run of value.runs) if (run.followId) followTransition(run, previous.runs.find(item => item.id === run.id), value.prFollows?.find(item => item.id === run.followId), this.now ?? this.io.now);
       if (JSON.stringify(value) !== before) {
         if (value.updatedAt === previous.updatedAt && (JSON.stringify(value.runs) !== JSON.stringify(previous.runs) || JSON.stringify(value.turnHolder) !== JSON.stringify(previous.turnHolder) || JSON.stringify(value.notes) !== JSON.stringify(previous.notes))) value.updatedAt = new Date().toISOString();
         const safe = await protectedValue(value, this.redactor);
