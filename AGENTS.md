@@ -21,7 +21,7 @@ The `DESIGN` and `LIFECYCLE` paths are fixed on purpose: custom agents and hooks
 
 ## Agents
 
-- [talk-feature](.github/agents/talk-feature.agent.md) records design decisions; [simplify-design](.github/agents/simplify-design.agent.md) advises.
-- [plan-feature](.github/agents/plan-feature.agent.md) updates `PLAN`, acceptance evidence and the test approach; [simplify-plan](.github/agents/simplify-plan.agent.md) checks delivery cost and sequencing.
+- [talk-feature](.github/agents/talk-feature.agent.md) records design decisions.
+- [plan-feature](.github/agents/plan-feature.agent.md) updates `PLAN`, acceptance evidence and the test approach.
 - [code-feature](.github/agents/code-feature.agent.md) implements approved assignments; [simplify-code](.github/agents/simplify-code.agent.md) checks the change for unnecessary complexity.
 - [review-design-docs](.github/agents/review-design-docs.agent.md), [review-code-quality](.github/agents/review-code-quality.agent.md) and [review-code-security](.github/agents/review-code-security.agent.md) review written changes.

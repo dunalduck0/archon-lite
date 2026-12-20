@@ -86,13 +86,7 @@ Write a short **Test approach** section in the plan. List the selected level for
 - Each Work and Done when entry must state something the coding agent couldn't decide alone. Replace vague lines such as 'handle errors', 'add tests' or 'update docs as needed' with the specific outcome, or delete them.
 - If the plan is longer than the design, remove detail the coding agent can decide: table columns, function bodies, step-by-step code instructions.
 
-### 5. Simplify once, then run the required planning reviews
-
-Only after saving and checking a new `PLAN` or a material change to scope, sequencing, ownership or verification, request **one** independent `simplify-plan` pass over the whole proposal. Skip this pass for unchanged plans and wording-only edits.
-
-1. Identify the actual model IDs of all material plan authors from runtime evidence. If authorship is ambiguous (including unresolved Auto) or you cannot explicitly select a live reviewer from a **different family** than every author, do not dispatch. A different version or variant is not a different family.
-2. Invoke `simplify-plan` in fresh context with that model, saved artifact paths, a base-branch copy of `LIFECYCLE` when the change edits it, and a neutral brief of confirmed requirements, exclusions, constraints and baseline evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, including the owning session's dispatch records, not the requested ID. If selection, dispatch, review or verification fails, keep the draft and report **review blocked** with the reason. Never substitute default routing, same-family review or self-review.
-3. You own all edits. Apply the sizing criteria above. Accept only evidence-backed improvements that preserve scope, real dependencies and safeguards. Otherwise keep `PLAN` unchanged. Recheck affected documents and unit sizes. Never repeat simplification for edits, review fixes or a Stop retry.
+### 5. Run the required planning reviews
 
 Written plans require independent review. You own planning fixes and verification. Report unresolved blockers; never infer approval to implement or merge.
 
