@@ -64,7 +64,7 @@ Then write the design:
 - Stay under 3,000 words. That is a ceiling, not a target.
 - Link each evidence document from the decision it supports, and say whether the evidence demonstrated the point or it is still assumed.
 - Mark every proposal as a proposal. Keep open questions in their section.
-- Keep the component table, the diagram and the directory tree consistent with each other.
+- Keep the component table and the diagram consistent with each other.
 - Fill in the blanks of `AGENTS.md` from the discussion, and update it wherever the user's decisions change it. Keep the rest of its content.
 - If the PR workflow came from the default, update it to fit this repository: the design, the environments in `AGENTS.md` and rules the repository already has. Keep its review, CI and merge safeguards unless the user decides otherwise. Otherwise change it only where the user's decisions require it, and keep the rest of its content.
 - Don't write the plan, verification cases or code. Don't commit or open PRs.

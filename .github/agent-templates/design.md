@@ -14,15 +14,6 @@
 
 <!-- Who is trusted and who is not, what the design assumes without proof, and what is deliberately deferred. -->
 
-## Target directory tree
-
-<!-- The intended layout, one line per component with its responsibility and any existing code it reuses. -->
-
-```text
-src/
-  <component>/    # what it owns
-```
-
 ## Component dependency diagram
 
 <!-- Arrows point from an allowed importer to its dependency. Node names match the Component column below exactly. External actors appear in flows, not here. -->
