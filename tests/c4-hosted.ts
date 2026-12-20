@@ -9,12 +9,114 @@ import test from 'node:test';
 import { createHostedWorkspace } from '../src/conversation/index.ts';
 import { createRestrictedProvider } from '../src/model/copilot.ts';
 import { hostedAddress, hostedPort, listenHosted } from '../src/server/http.ts';
-import { provisionBrowserIdentity } from '../src/server/identity-gate.ts';
+import { fixtureCallback, provisionBrowserIdentity, provisionFixtureIdentity } from '../src/server/identity-gate.ts';
 import { offlineBrowserSecrets, offlinePrompt, offlineTitle } from './c4-hosted-inputs.ts';
 import { syntheticProvider } from './c4-hosted-model.ts';
 import { authority, generateCert, http, launchHosted, origin, token } from './c4-hosted-support.ts';
 import { arenaScratch, assertFree, disposablePostgres, inspectWorkspace, sql } from './c4-postgres.ts';
 import { fixtureText, nativeId, seedReleased } from './c4-upgrade-v04.ts';
+import { scriptedProvider, type FixtureResult } from './c4-identity-provider.ts';
+
+test('Linux fixture HTTPS checks navigation, ambiguity and actual membership before issuing', { timeout: 60_000 }, async t => {
+  const root = await arenaScratch('identity-test');
+  const tls = await generateCert(root);
+  const db = await disposablePostgres();
+  try {
+    await sql(db.settings, client => seedReleased(client, true));
+    const migration = spawnSync(process.execPath, ['src/conversation/transcript-import.ts'], {
+      env: { ...process.env, C4_DATABASE_FILE: db.settingsFile, C4_IMPORT_SOURCE_FILE: undefined,
+        C4_IMPORT_OWNER_FILE: undefined }, encoding: 'utf8', timeout: 12_000,
+    });
+    assert.equal(migration.status, 0, 'initialize the released schema');
+    const workspace = await createHostedWorkspace(db.settings);
+    let server;
+    try {
+      let next: FixtureResult | undefined;
+      const { provider } = scriptedProvider(() => next);
+      server = await listenHosted(workspace, { cert: tls, key: await readFile(join(root, 'key.pem')),
+        identity: provisionFixtureIdentity(provider) });
+      const call = http(tls, t.signal);
+      const startPath = '/auth/fixture/start';
+      const sessions = `/api/sessions/${nativeId}`;
+      const form = { method: 'POST' };
+      const navigation = ['Host', authority, 'Sec-Fetch-Mode', 'navigate', 'Sec-Fetch-Dest', 'document'];
+      const getReturn = (path: string, cookie?: string, headers = navigation) => call(path, { cookie, headers });
+      const cookieFrom = (response: Awaited<ReturnType<typeof call>>) => response.headers['set-cookie']?.[0]?.split(';')[0];
+      const start = async (result: FixtureResult, cookie?: string) => {
+        next = result;
+        const response = await call(startPath, { ...form, cookie });
+        assert.equal(response.code, 303);
+        const location = response.headers.location;
+        assert.ok(location && location.startsWith(`${fixtureCallback}?`), 'uses fixed callback');
+        assert.ok(/^__Host-c4-flow=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Lax$/.test(
+          response.headers['set-cookie']?.[0] ?? ''), 'host-only Lax correlation');
+        const correlation = cookieFrom(response);
+        assert.ok(correlation);
+        return { path: location.slice(origin.length), correlation };
+      };
+      const refused = (response: Awaited<ReturnType<typeof call>>) => {
+        assert.equal(response.code, 303);
+        assert.equal(response.headers.location, '/login?failed');
+        assert.equal(response.text, '');
+        assert.equal(response.headers['set-cookie'], undefined);
+      };
+      assert.equal((await call('/api/login', { ...form, body: '{}' })).code, 404);
+      assert.equal((await call(startPath)).code, 404);
+      assert.equal((await call(startPath, { ...form, body: '{"actor":"bob","return":"/other"}' })).code, 400);
+      for (const headers of [
+        ['Host', authority],
+        ['Host', authority, 'Host', authority, 'Origin', origin],
+        ['Host', authority, 'Origin', origin, 'Origin', origin],
+        ['Host', authority, 'Origin', 'https://example.invalid'],
+        ['Host', authority, 'Origin', origin, 'Forwarded', `host=${authority}`],
+      ]) assert.equal((await call(startPath, { ...form, headers })).code, 403);
+      const a = await start({ subject: 'fixture-alice' });
+      for (const path of [`${a.path}&state=${'x'.repeat(43)}`, `${a.path}&x=y`, `${a.path}${'x'.repeat(500)}`]) {
+        refused(await getReturn(path, a.correlation));
+      }
+      refused(await getReturn(a.path));
+      refused(await getReturn(a.path, `${a.correlation}; ${a.correlation}`));
+      refused(await call(a.path, { cookie: a.correlation }));
+      assert.equal((await call(a.path, form)).code, 404);
+      const good = await getReturn(a.path, a.correlation);
+      assert.equal(good.code, 303);
+      assert.equal(good.headers.location, '/');
+      assert.equal(good.headers['cache-control'], 'no-store');
+      assert.equal(good.headers['referrer-policy'], 'no-referrer');
+      assert.equal(good.headers['x-frame-options'], 'DENY');
+      assert.match(good.headers['set-cookie']?.[0] ?? '', /^__Host-c4=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+      const auth = cookieFrom(good);
+      assert.ok(auth);
+      assert.equal((await call(sessions, { cookie: auth })).code, 200);
+      assert.equal((await call('/api/logout', { ...form, cookie: `${auth}; ${auth}`, body: '{}' })).code, 401);
+      const logout = await call('/api/logout', { ...form, cookie: auth, body: '{}' });
+      assert.equal(logout.code, 200);
+      assert.deepEqual(logout.headers['set-cookie']?.map(value => value.split(';')[0]), ['__Host-c4=', '__Host-c4-flow=']);
+      assert.equal((await call(sessions, { cookie: auth })).code, 401);
+      refused(await getReturn(a.path, a.correlation));
+      const unknown = await start({ subject: 'not-rostered' });
+      refused(await getReturn(unknown.path, unknown.correlation));
+
+      // Preserve foreign keys, but remove the real Bob row from this disposable DB.
+      await sql(db.settings, client => client.query(`
+        INSERT INTO public.c4_membership VALUES (1, 'c4-placeholder');
+        UPDATE public.c4_session SET claimant = 'c4-placeholder' WHERE claimant = 'bob';
+        UPDATE public.c4_turn SET author = 'c4-placeholder' WHERE author = 'bob';
+        UPDATE public.c4_cutover SET owner = 'c4-placeholder' WHERE owner = 'bob';
+        DELETE FROM public.c4_membership WHERE actor = 'bob'`));
+      const b = await start({ subject: 'fixture-bob' });
+      refused(await getReturn(b.path, b.correlation));
+    } finally {
+      if (server) await server.close();
+      else await workspace.close();
+    }
+  } finally {
+    await db.close();
+    await rm(root, { recursive: true, force: true });
+    await assertFree(hostedAddress, hostedPort);
+    await assertFree('127.0.0.1', 4435);
+  }
+});
 
 test('Linux LAN HTTPS: private provisioning, preserved history, delayed authorization and writer loss', { timeout: 120_000 }, async t => {
   await assertFree(hostedAddress, hostedPort);
@@ -35,7 +137,7 @@ test('Linux LAN HTTPS: private provisioning, preserved history, delayed authoriz
     const call = http(await generateCert(root), signal);
     const env = { ...process.env, C4_DATABASE_FILE: settingsFile,
       C4_TLS_CERT_FILE: join(root, 'cert.pem'), C4_TLS_KEY_FILE: join(root, 'key.pem'),
-      C4_RUNTIME_DIR: runtime, C4_COPILOT_LOGIN_DIR: undefined, C4_COPILOT_AUTH_SOURCE: undefined,
+      C4_RUNTIME_DIR: runtime, C4_HOSTED_MODE: 'arena', C4_COPILOT_LOGIN_DIR: undefined, C4_COPILOT_AUTH_SOURCE: undefined,
       C4_BROWSER_IDENTITIES_FILE: browserFile, C4_RETIREMENT_CONFIRMATION_FILE: undefined };
     const launch = (expect = true, override?: NodeJS.ProcessEnv) =>
       launchHosted(['src/server/start-hosted.ts'], { ...env, ...override }, signal, expect);

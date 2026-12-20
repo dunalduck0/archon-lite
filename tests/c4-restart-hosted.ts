@@ -36,7 +36,14 @@ const confidential = [...Object.values(offlineBrowserSecrets), ...fixtureText, o
   noteTitle, noteOriginal, noteCurrent, noteRefused,
   artifactTitle, artifactBody, artifactOtherTitle, artifactOtherBody, artifactRefused];
 
-try {
+if (process.argv[2] === '--fixture') {
+  process.removeListener('SIGINT', stop);
+  process.removeListener('SIGTERM', stop);
+  process.removeListener('SIGUSR1', checkpoint);
+  process.removeListener('SIGUSR2', membershipCheckpoint);
+  const { superviseFixture } = await import('./c4-identity-supervisor.ts');
+  await superviseFixture(process.argv[3]);
+} else try {
   const [mode, tls] = process.argv.slice(2);
   const offline = mode === '--offline';
   assert.ok((offline || mode === '--live') && tls && isAbsolute(tls), 'specify a mode and private TLS directory');
@@ -46,7 +53,7 @@ try {
   process.env.C4_TLS_CERT_FILE = join(tls, 'cert.pem');
   process.env.C4_TLS_KEY_FILE = join(tls, 'key.pem');
   process.env.C4_BROWSER_IDENTITIES_FILE = join(tls, 'identities.json');
-  const env: NodeJS.ProcessEnv = { ...process.env, C4_RETIREMENT_CONFIRMATION_FILE: undefined,
+  const env: NodeJS.ProcessEnv = { ...process.env, C4_HOSTED_MODE: 'arena', C4_RETIREMENT_CONFIRMATION_FILE: undefined,
     C4_IMPORT_OWNER_FILE: undefined, C4_IMPORT_SOURCE_FILE: undefined };
   const cert = await privateFile('C4_TLS_CERT_FILE');
   await privateFile('C4_TLS_KEY_FILE');

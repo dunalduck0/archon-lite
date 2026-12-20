@@ -28,7 +28,8 @@ export function http(ca: Buffer, signal: AbortSignal) {
     const headers = [
       ...(options.headers ?? ['Host', authority, ...(method === 'POST' ? ['Origin', origin] : [])]),
       ...(cookie ? ['Cookie', cookie] : []),
-      ...(body === undefined ? [] : ['Content-Type', 'application/json', 'Content-Length', String(Buffer.byteLength(body))]),
+      ...(body === undefined ? (method === 'POST' ? ['Content-Length', '0'] : []) :
+        ['Content-Type', 'application/json', 'Content-Length', String(Buffer.byteLength(body))]),
     ];
     const req = request(`${origin}${path}`, { ca, headers, method,
       signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]), agent: false }, res => {
@@ -91,6 +92,7 @@ export async function launchHosted(
     if (!expectBind) assert.equal(await exit, 1);
     return {
       async close(expected = expectBind ? 0 : 1) { assert.equal(await stopped(), expected); },
+      observed(line: string) { return diagnostics.split(/\r?\n/).slice(0, -1).includes(line); },
       async killFixture() {
         assert.equal(argv[0], 'tests/c4-hosted-fixture.ts');
         assert.ok(child.kill('SIGKILL'));

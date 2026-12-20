@@ -1,18 +1,29 @@
 import { decode, privateDir, privateFile, readDatabaseSettings } from '../conversation/private-input.ts';
-import { parseBrowserSecrets, provisionBrowserIdentity } from './identity-gate.ts';
+import { parseBrowserSecrets, provisionBrowserIdentity, provisionFixtureIdentity, type ProviderFixture } from './identity-gate.ts';
 
-export async function hostedConfig() {
-  if (process.platform !== 'linux') throw new Error('Hosted mode requires Linux');
-  const authSource = process.env.C4_COPILOT_AUTH_SOURCE;
-  if ((authSource !== undefined && authSource !== 'arena-existing') || process.env.C4_COPILOT_LOGIN_DIR !== undefined) {
-    throw new Error('Invalid hosted authentication selection');
+export function selectHostedMode(env: NodeJS.ProcessEnv, hasFixture: boolean) {
+  const auth = env.C4_COPILOT_AUTH_SOURCE;
+  if (env.C4_COPILOT_LOGIN_DIR === undefined) {
+    if (env.C4_HOSTED_MODE === 'fixture' && hasFixture && env.C4_BROWSER_IDENTITIES_FILE === undefined && auth === undefined) {
+      return 'fixture';
+    }
+    if (env.C4_HOSTED_MODE === 'arena' && !hasFixture && env.C4_BROWSER_IDENTITIES_FILE &&
+        (auth === undefined || auth === 'arena-existing')) return 'arena';
   }
+  throw new Error('Invalid hosted authentication selection');
+}
+
+export async function hostedConfig(provider?: ProviderFixture) {
+  if (process.platform !== 'linux') throw new Error('Hosted mode requires Linux');
+  const mode = selectHostedMode(process.env, provider !== undefined);
+  const authSource = mode === 'arena' && process.env.C4_COPILOT_AUTH_SOURCE === 'arena-existing' ? 'arena-existing' : undefined;
   const runtime = await privateDir('C4_RUNTIME_DIR');
   const dirs = [runtime];
-  const [database, cert, key, operator] = await Promise.all([
+  const [database, cert, key] = await Promise.all([
     readDatabaseSettings(dirs), privateFile('C4_TLS_CERT_FILE', undefined, dirs),
-    privateFile('C4_TLS_KEY_FILE', undefined, dirs), privateFile('C4_BROWSER_IDENTITIES_FILE', undefined, dirs),
+    privateFile('C4_TLS_KEY_FILE', undefined, dirs),
   ]);
-  const identity = provisionBrowserIdentity(parseBrowserSecrets(decode(operator)));
+  const identity = provider ? provisionFixtureIdentity(provider) : provisionBrowserIdentity(parseBrowserSecrets(
+    decode(await privateFile('C4_BROWSER_IDENTITIES_FILE', undefined, dirs))));
   return { database, authSource, cert, key, identity } as const;
 }

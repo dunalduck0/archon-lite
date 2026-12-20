@@ -115,7 +115,20 @@ async function checkPolling(page: Page, reader: Page, id: string, link: string) 
   assert.equal((await probe()).max, 1);
 }
 
-try {
+if (process.argv[2] === '--fixture') {
+  try {
+    const pin = process.env.C4_TLS_SPKI;
+    assert.ok(pin && /^[A-Za-z0-9+/]{43}=$/.test(pin), 'require a disposable SHA-256 SPKI pin');
+    const { verifyFixture } = await import('./c4-identity-browser.ts');
+    await verifyFixture(origin, pin, signal);
+  } catch (error) {
+    console.error(error instanceof Error && error.message.startsWith('Fixture Edge failed at ') ?
+      error.message : 'Fixture Edge setup failed.');
+    process.exitCode = 1;
+  } finally {
+    run.dispose();
+  }
+} else try {
   const pin = process.env.C4_TLS_SPKI;
   assert.ok(pin && /^[A-Za-z0-9+/]{43}=$/.test(pin));
   if (!offline) {

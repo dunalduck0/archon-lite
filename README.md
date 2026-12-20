@@ -38,13 +38,14 @@ On `homeserver-dev`, deploy under `~/arena/c4` without sudo. Use Node 24+, the i
 | `C4_TLS_CERT_FILE`, `C4_TLS_KEY_FILE` | Owner-only TLS files; the certificate must identify `192.168.1.55`. |
 | `C4_BROWSER_IDENTITIES_FILE` | Owner-only `0600` JSON file with exactly `alice` and `bob`, each a different independently generated, random, 32–512 character printable non-space ASCII secret. Keep it outside the checkout and runtime. |
 
-With no auth-source setting, neither identity can send. For the authorized arena only, run as `copilot-dev`, leave `C4_COPILOT_LOGIN_DIR` unset and set `C4_COPILOT_AUTH_SOURCE=arena-existing`. This explicitly binds **Alice only** to the existing `gh` login through the official CLI, in place, without importing a token. Any other source or simultaneous login directory is rejected; no default or fallback provider is used. The account's existing user D-Bus session must be available:
+Select `C4_HOSTED_MODE=arena` explicitly for the released browser-secret path. With no auth-source setting, neither identity can send. For the authorized arena only, run as `copilot-dev`, leave `C4_COPILOT_LOGIN_DIR` unset and set `C4_COPILOT_AUTH_SOURCE=arena-existing`. This explicitly binds **Alice only** to the existing `gh` login through the official CLI, in place, without importing a token. Any other source or simultaneous login directory is rejected; no default or fallback provider is used. The account's existing user D-Bus session must be available:
 
 ```sh
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 test -S "$XDG_RUNTIME_DIR/bus"
 unset C4_COPILOT_LOGIN_DIR
+export C4_HOSTED_MODE=arena
 export C4_COPILOT_AUTH_SOURCE=arena-existing
 node tests/c4-restrictions.ts --authenticated  # qualification only; no prompt
 node src/server/start-hosted.ts                # direct supervised child; no npm startup writes
@@ -136,3 +137,20 @@ try {
 Require both runner exits to be zero and both ports to be released. Offline uses distinct synthetic providers and tests held execution, lost acknowledgement, same-key resend, author controls and fresh Resume. It also withholds real committed note responses, checks explicit create reconciliation and edit refresh, exercises both caps and Bob's read-only access, and compares attributed history after restart. After the restart it injects a missing retirement proof: the child must refuse clean retirement, the browser must show a blocked queue, and the supervisor must verify the durable block and clean up the disposable resources. Live requires two complete contextual Alice turns; Bob reads and claims but cannot submit without a binding. Both pairs verify stale-cookie rejection and restored history without replay. Delete only the disposable run roots/credentials after verification; preserve intended data, login, and existing volumes.
 
 The offline pair also checks committed artifact receipt loss, explicit resend and discard, both artifact caps, original attribution after claim, inert preview and same-volume persistence. The supervisor compares the stored artifact rows and keys independently of Edge. Run the Windows localhost `npm run test:edge` separately. Controlled evidence does not replace a live regression on the matching candidate.
+
+### Verify fixture sign-in
+
+The **GitHub sign-in fixture — no GitHub connection.** exercises browser-bound state and a private synthetic exchange, not GitHub authentication. It has no provider site, app registration, credentials, browser provider tokens, or live model binding. The controlled launcher injects the fixture in process; `start-hosted.ts` by itself refuses fixture mode. Start again after a failed or abandoned return. In fixture mode, `/login` can start a new sign-in while already signed in; success rotates the current session. Logout cancels any unfinished fixture sign-in for that browser.
+
+Use a fresh private `c4-` run root and cert as above, after releasing both fixed ports. Stage the exact released `f633937` allowlist (`src`, `tests`, `package.json`, `package-lock.json`, `tsconfig.json`) separately, verify its 58-input digest against the M-07 log, and install it with its own run-private npm cache. The supervisor uses that checkout to prepare released v4 storage, not a v0.8 migration.
+
+```sh
+export C4_HOSTED_MODE=fixture
+unset C4_BROWSER_IDENTITIES_FILE C4_COPILOT_AUTH_SOURCE C4_COPILOT_LOGIN_DIR
+export C4_FIXTURE_CONTROL_DIR="$C4_RUN/control"
+mkdir -m 700 "$C4_FIXTURE_CONTROL_DIR"
+# C4_RELEASED_CHECKOUT is the absolute path of the private released checkout.
+node tests/c4-restart-hosted.ts --fixture "$C4_TLS_DIR"
+```
+
+Wait for **Fixture direct HTTPS ready**; that line follows an authenticated Sessions read. On Windows, set `C4_FIXTURE_RUN_ID` to the basename of `C4_RUN` and `C4_TLS_SPKI` to the reported pin. Use the polling and signaling wrapper above with `$mode = @('--fixture')`, adding `-o ClearAllForwardings=yes` to SSH. The browser runner uses the same strict SSH alias to wait for a private, empty exchange checkpoint file. It never transfers a session, a callback URL or credentials. The wrapper signals only this run's reported supervisor, with `SIGUSR1` for restart and `SIGTERM` when the browser runner exits. Check both exits, profiles, and listener cleanup before removing the disposable roots. This is separate from the controlled and live previous-mode pairs.

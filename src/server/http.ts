@@ -5,11 +5,15 @@ import { createServer as createHttpsServer } from 'node:https';
 import { createConversation, sessionIdPattern, validSessionTitle, type createHostedWorkspace } from '../conversation/index.ts';
 import { noteActions, type NoteFailure } from '../conversation/note-store.ts';
 import { artifactActions, type ArtifactFailure } from '../conversation/artifact-store.ts';
-import { browserCookie, type provisionBrowserIdentity } from './identity-gate.ts';
+import {
+  browserCookie, correlationCookie, fixtureCallback, fixtureField, unambiguousBrowserCookies,
+  type provisionBrowserIdentity, type provisionFixtureIdentity,
+} from './identity-gate.ts';
 
 type Conversation = ReturnType<typeof createConversation>;
 type Workspace = Awaited<ReturnType<typeof createHostedWorkspace>>;
-type Hosted = { cert: Buffer; key: Buffer; identity: ReturnType<typeof provisionBrowserIdentity> };
+type Hosted = { cert: Buffer; key: Buffer; identity: ReturnType<typeof provisionBrowserIdentity> |
+  ReturnType<typeof provisionFixtureIdentity> };
 export const hostedAddress = '192.168.1.55';
 export const hostedPort = 4434;
 const ports = [...Array.from({ length: 99 }, (_, index) => 4401 + index), 4400];
@@ -35,12 +39,33 @@ const assets = [
   ['/', 'index.html', 'text/html'],
   ['/chat.js', 'chat.js', 'text/javascript'],
 ] as const;
+const csp = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+const fixturePath = new URL(fixtureCallback).pathname;
+const fixtureStart = '/auth/fixture/start';
+const fixtureFailed = '/login?failed';
+const cleared = (cookie: string) => `${cookie}; Max-Age=0`;
 
 function protect(res: ServerResponse) {
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  res.setHeader('Content-Security-Policy', `${csp}; form-action 'none'`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'no-store');
+}
+
+function redirect(res: ServerResponse, location: string) {
+  res.writeHead(303, { Location: location });
+  res.end();
+}
+
+function fixtureReturn(path: string) {
+  const query = path.slice(fixturePath.length + 1);
+  // Do not allow encodings, duplicate fields, extra fields or unbounded input.
+  if (!path.startsWith(`${fixturePath}?`) || query.length !== 98) return undefined;
+  const fields = new URLSearchParams(query);
+  const state = fields.get('state');
+  const code = fields.get('code');
+  if (fields.size === 2 && state && code && fixtureField.test(state) && fixtureField.test(code) &&
+      (query === `state=${state}&code=${code}` || query === `code=${code}&state=${state}`)) return { state, code };
 }
 
 function json(res: ServerResponse, status: number, body: object) {
@@ -108,8 +133,13 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
   const routes = hosted ? [
     ['/', 'sessions.html', 'text/html'],
     ['/sessions.js', 'sessions.js', 'text/javascript'],
-    ['/login', 'login.html', 'text/html'],
-    ['/login.js', 'login.js', 'text/javascript'],
+    ...(hosted.identity.mode === 'fixture' ? [
+      ['/login', 'login-fixture.html', 'text/html'],
+      ['/login-fixture.js', 'login-fixture.js', 'text/javascript'],
+    ] as const : [
+      ['/login', 'login.html', 'text/html'],
+      ['/login.js', 'login.js', 'text/javascript'],
+    ] as const),
   ] as const : assets;
   const staticFiles = new Map<string, { type: string; body: Buffer }>(await Promise.all(routes.map(async ([route, filename, type]) =>
     [route, { type, body: await readFile(new URL(`../web/${filename}`, import.meta.url)) }] as const)));
@@ -125,7 +155,39 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
   async function routeHosted(req: IncomingMessage, res: ServerResponse, { workspace, hosted }: Extract<typeof mode, { hosted: Hosted }>) {
     const { identity } = hosted;
     const cookies = req.headersDistinct.cookie ?? [];
-    if (req.method === 'POST' && req.url === '/api/login') {
+    const pathOnly = req.url?.split('?', 1)[0];
+    if (pathOnly === fixtureStart || pathOnly === fixturePath) {
+      if (identity.mode !== 'fixture') return failure(res, 404, 'invalid_request');
+      if (pathOnly === fixtureStart) {
+        if (req.method !== 'POST' || req.url !== fixtureStart) return failure(res, 404, 'invalid_request');
+        const lengths = req.headersDistinct['content-length'] ?? [];
+        if (lengths.length > 1 || (lengths.length && lengths[0] !== '0') ||
+            req.headersDistinct['transfer-encoding'] || req.headersDistinct['content-encoding']) {
+          return failure(res, 400, 'invalid_request');
+        }
+        const challenge = identity.begin(cookies);
+        if (!challenge) return redirect(res, fixtureFailed);
+        res.setHeader('Set-Cookie', correlationCookie(challenge.correlation));
+        return redirect(res, `${fixtureCallback}?state=${challenge.state}&code=${challenge.code}`);
+      }
+      if (req.method !== 'GET') return failure(res, 404, 'invalid_request');
+      const fields = fixtureReturn(req.url ?? '');
+      if (!fields || req.headersDistinct['sec-fetch-mode']?.join() !== 'navigate' ||
+          req.headersDistinct['sec-fetch-dest']?.join() !== 'document') return redirect(res, fixtureFailed);
+      const response = new AbortController();
+      res.once('close', () => response.abort());
+      const token = await identity.finish(cookies, fields.state, fields.code, response.signal,
+        (actor, allowed) => workspace.isMember(actor, () => !storageBlocked && allowed()));
+      if (res.destroyed) return;
+      if (!token) return redirect(res, fixtureFailed);
+      res.setHeader('Set-Cookie', [browserCookie(token), cleared(correlationCookie(''))]);
+      return redirect(res, '/');
+    }
+    if (pathOnly === '/api/login') {
+      if (identity.mode !== 'arena' || req.method !== 'POST' || req.url !== '/api/login') {
+        return failure(res, 404, 'invalid_request');
+      }
+      if (!unambiguousBrowserCookies(cookies)) return failure(res, 401, 'unauthorized');
       if (!isJson(req)) return failure(res, 415, 'invalid_request');
       const provided = input(await readObject(req), 'secret');
       if (!provided) return failure(res, 400, 'invalid_request');
@@ -138,22 +200,33 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
     const actor = identity.actor(cookies);
     const page = req.url?.split('/');
     if (req.method === 'GET') {
-      if (req.url === '/login.js') return serve(res, '/login.js');
-      if (req.url === '/' || (page?.length === 3 && page[1] === 'sessions' && sessionIdPattern.test(page[2]))) {
-        return serve(res, actor ? '/' : '/login');
+      if (req.url === '/login.js' || req.url === '/login-fixture.js') return serve(res, req.url);
+      const workspacePage = req.url === '/' || (page?.length === 3 && page[1] === 'sessions' && sessionIdPattern.test(page[2]));
+      if (workspacePage && actor) return serve(res, '/');
+      if (workspacePage || (identity.mode === 'fixture' && (req.url === '/login' || req.url === fixtureFailed))) {
+        if (identity.mode === 'fixture') {
+          res.setHeader('Content-Security-Policy', `${csp}; form-action ${origin}`);
+          // Chromium serializes Origin as null for a navigation POST from a
+          // no-referrer document. Only this clean form page uses same-origin.
+          res.setHeader('Referrer-Policy', 'same-origin');
+        }
+        return serve(res, '/login');
       }
       if (actor && req.url === '/sessions.js') return serve(res, '/sessions.js');
     }
-    if (!actor) return failure(res, 401, 'unauthorized');
     if (req.method === 'POST' && req.url === '/api/logout') {
+      if (!unambiguousBrowserCookies(cookies)) return failure(res, 401, 'unauthorized');
+      if (identity.mode === 'arena' && !actor) return failure(res, 401, 'unauthorized');
       if (!isJson(req)) return failure(res, 415, 'invalid_request');
       const body = await readObject(req);
-      if (identity.actor(cookies) !== actor) return failure(res, 401, 'unauthorized');
+      if (identity.mode === 'arena' && identity.actor(cookies) !== actor) return failure(res, 401, 'unauthorized');
       if (!body || Object.keys(body).length !== 0) return failure(res, 400, 'invalid_request');
       identity.signOut(cookies);
-      res.setHeader('Set-Cookie', `${browserCookie('')}; Max-Age=0`);
+      res.setHeader('Set-Cookie', identity.mode === 'fixture' ?
+        [cleared(browserCookie('')), cleared(correlationCookie(''))] : cleared(browserCookie('')));
       return json(res, 200, { ok: true });
     }
+    if (!actor) return failure(res, 401, 'unauthorized');
     const note = noteActions.find(action => req.url === `/api/notes/${action}`);
     const artifact = artifactActions.find(action => req.url === `/api/artifacts/${action}`);
     const execute = note ? workspace.notes.execute.bind(undefined, actor, note) :
@@ -255,6 +328,7 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
   }
   const handler = (req: IncomingMessage, res: ServerResponse) => {
     protect(res);
+    if (hosted) res.setHeader('Referrer-Policy', 'no-referrer');
     void route(req, res).catch(() => {
       if (!res.headersSent && !res.destroyed) json(res, 500, { error: { code: 'invalid_request' } });
     });

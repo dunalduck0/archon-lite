@@ -6,7 +6,8 @@ import { hostedConfig } from './hosted-config.ts';
 try {
   const { database, authSource, ...access } = await hostedConfig();
   const confirmation = await readRetirementConfirmation(await privateDir('C4_RUNTIME_DIR'));
-  const workspace = await createHostedWorkspace(database, bindHostedModel(authSource), undefined, confirmation);
+  const bindings = access.identity.mode === 'arena' ? bindHostedModel(authSource) : undefined;
+  const workspace = await createHostedWorkspace(database, bindings, undefined, confirmation);
   try {
     const server = await listenHosted(workspace, access);
     if (!await workspace.ready) console.error('Hosted execution is blocked pending verified operator retirement.');

@@ -68,3 +68,11 @@
 | Can the active design shorten unchanged flows to stay within its word limit? | Yes. Link to immutable released submit/dispatch and historical upgrade contracts without changing their behavior or removing cross-cutting invariants. |
 | Approve the design and safe defaults? | Yes. Share immutable member-authored plain text within its session. Render literal text, reconcile saves explicitly by key, and do not add file handling, repository access, downloads, model context or tools. |
 | Approve M-07 and the staging plan? | Yes. One milestone; independently stage the released baseline and candidate under private c4 roots, prove the additive migration and controlled two-profile behavior, then run the parent-owned exact-candidate live regression before publishing. |
+
+## v0.8
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| Approve the design and map as written? | Yes. Add an explicitly selected, labelled local OAuth-shaped fixture. Fixed callback, browser-bound one-use challenges, fixed roster mapping, bounded state and exchange, rotation, logout and no fallback. Do not call GitHub, expose provider tokens or use the arena model login in fixture mode. |
+| Does v0.8 need a data migration or a second live provider credential? | No. Reuse released v0.7 PostgreSQL and actor IDs. The arena password and Alice’s authorized provider remain in a separate explicitly selected mode for regression only. |
+| Approve M-08 implementation and release gates? | Yes. Prove callback races and authority, run controlled paired Edge against actual Ubuntu PostgreSQL, and prove the prior live arena mode separately on the same candidate. |

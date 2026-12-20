@@ -360,6 +360,8 @@ export async function openWorkspaceStore(settings: DatabaseSettings) {
   }, 1_000).unref();
   writer.onLoss(() => clearInterval(heartbeat));
   const member = `EXISTS (SELECT 1 FROM public.c4_membership WHERE workspace_id = 1 AND actor = $1)`;
+  const isMember = async (actor: string) =>
+    (await writer.query<{ admitted: boolean }>(`SELECT ${member} AS admitted`, [actor])).rows[0]?.admitted === true;
   const run = <T>(action: () => Promise<T>, guard?: { allowed: () => boolean; denied: T }) =>
     enqueue(() => transaction(action, guard));
   const session = async (actor: string, id: string) => (await writer.query<SessionSummary>(`SELECT id, title, claimant
@@ -383,9 +385,12 @@ export async function openWorkspaceStore(settings: DatabaseSettings) {
     queue,
     notes: workspaceNotes(writer, run),
     artifacts: workspaceArtifacts(writer, run, sessionIdPattern),
+    isMember(actor: string, allowed: () => boolean) {
+      return run(() => isMember(actor), { allowed, denied: false });
+    },
     list(actor: string) {
       return run(async () => {
-        if (!(await writer.query<{ admitted: boolean }>(`SELECT ${member} AS admitted`, [actor])).rows[0]?.admitted) {
+        if (!await isMember(actor)) {
           return undefined;
         }
         return (await writer.query<SummaryRow>(`${summaries} ORDER BY s.id`)).rows.map(summary);
