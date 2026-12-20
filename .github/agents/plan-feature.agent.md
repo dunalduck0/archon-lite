@@ -17,7 +17,7 @@ model: gpt-6.3-astra
 | Name | Path | What it holds |
 |---|---|---|
 | Design | `docs/design-docs/design.md` | Product decisions, component contracts, flows and invariants. |
-| Plan | `docs/exec-plans/active/plan.md`, plus any `plan-<slug>.md` files in that folder it links | Work state, not rules: assignments, approval, ownership and the progress log. |
+| Plan | `docs/exec-plans/active/plan.md`, plus any `plan-<slug>.md` files in that folder it links | Work state, not rules: assignments, ownership and the progress log. |
 | PR workflow | `docs/pr-workflow.md` | The whole review and PR sequence. |
 
 For anything the design or the PR workflow covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example the PR workflow before the first review round. Reading it once at the start is not enough.
@@ -69,7 +69,7 @@ Write a short **Test approach** section in the plan. List the selected level for
 
 - Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines). Maintain its links to the design, the plan and the PR workflow. Treat the PR workflow and the design as read-only inputs. Never edit the design, even for stale links; report each design defect, with its location and correction, for the design owner.
 - Create the plan's entry point for the initial plan. Update small changes in place in the owning plan file; for a new feature or larger addition, link a focused new plan file from the entry point. Keep the goal, design link, `Execution policy`, `Test approach`, `Roadmap`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
-- Only the plan tracks execution IDs, approval, enforcement and `Status: draft`, `approved` or `completed`. Preserve append-only history, prior approvals and unaffected status. Append `PLAN UPDATED IN PLACE` for revisions. New or materially revised plan content is draft pending explicit user approval; never carry old approval over to changed work.
+- Only the plan tracks execution IDs. Preserve append-only history. Append `PLAN UPDATED IN PLACE` for revisions.
 - Give each fact one owner: the design's §6 for acceptance scenarios, the plan for work state, dependencies and the test approach, the PR workflow for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back all three documents and every linked plan file together. Trace every scenario and invariant to owned work or existing evidence. Check the contract table or component responsibilities and interactions against exact Mermaid names and arrows.
 - Check interfaces, acyclic prerequisites, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
 
