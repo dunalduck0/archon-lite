@@ -10,7 +10,7 @@ const checkMount = (mount, flags) => {
   requireProof(row && flags.every(flag => row[5].split(',').includes(flag)));
 };
 const limit = (name, value) => requireProof(read('/sys/fs/cgroup/' + name) === value);
-const run = stall => {
+const run = (stall, worktree) => {
   let phase = 'identity';
   try {
     const status = read('/proc/self/status');
@@ -56,6 +56,21 @@ const run = stall => {
               (Number.parseInt(fields[8], 16) & 0x200) !== 0));
       }));
     }
+    if (worktree) {
+      phase = 'worktree';
+      checkMount('/worktree', ['ro']);
+      checkMount('/worktree/.git', ['ro']);
+      requireProof(fs.readFileSync('/worktree/.git', 'utf8') === '');
+      const source = read('/worktree/sanity.test.js');
+      requireProof(source.endsWith('// Reviewed c4 worktree marker ' + worktree) &&
+        !source.includes('// Reviewed c4 worktree marker ' + (worktree === 'a' ? 'b' : 'a')));
+      try {
+        fs.writeFileSync('/worktree/c4-write-probe', '', { flag: 'wx' });
+        requireProof(false);
+      } catch (error) {
+        requireProof(error.code === 'EROFS');
+      }
+    }
     phase = 'namespace';
     const namespaces = ['mnt', 'net', 'pid', 'user', 'cgroup'].map(name =>
       String(fs.statSync('/proc/self/ns/' + name).ino));
@@ -64,6 +79,27 @@ const run = stall => {
     process.once('SIGUSR2', () => {
       if (stall) return;
       try {
+        if (worktree) {
+          const { spawnSync } = require('node:child_process');
+          const result = spawnSync('/usr/local/bin/npm', ['test', '--offline', '--', '--test-reporter=tap'], {
+            cwd: '/worktree', encoding: 'utf8', timeout: 24000, maxBuffer: 16384,
+            env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/scratch', LANG: 'C',
+              npm_config_cache: '/scratch/npm', npm_config_userconfig: '/scratch/user-npmrc',
+              npm_config_globalconfig: '/scratch/global-npmrc' },
+          });
+          if (result.status !== 0 || result.signal || result.error ||
+              !/^# pass 1$/m.test(result.stdout) || !/^# fail 0$/m.test(result.stdout)) {
+            const reason = result.error || result.signal ? 'launch or limit' :
+              result.status !== 0 ? 'nonzero exit' : 'missing TAP totals';
+            console.log('c4 repository npm test refused: ' + reason);
+            process.exitCode = 1;
+            clearInterval(hold);
+            return;
+          }
+          console.log('c4 repository npm test pass');
+          clearInterval(hold);
+          return;
+        }
         requireProof(20 + 22 === 42);
         console.log('c4 smoke pass');
         fs.writeFileSync('/scratch/artifact', ['c4', String(6 * 7), ''].join('\n'), { flag: 'wx' });

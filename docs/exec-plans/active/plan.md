@@ -1,18 +1,16 @@
 # Archon-Lite arena c4
 
-**Goal:** From verified v0.10 `1a1289d`, run only the [v0.11 fixed first-party Node smoke/build/test](../../design-docs/design.md#10-validate-fixed-node-work-in-a-rootless-container). This is not qualification for hostile code.
+**Goal:** From published v0.11 `3e3ac18`, prove [flow 11](../../design-docs/design.md#11-prepare-and-test-a-real-worktree) on the public scratch repository. This qualifies neither hostile workloads nor per-user access.
 
 ## Execution policy
 
-Proxy approved the saved design, map and defaults. Await explicit implementation dispatch. One isolated worktree and one turn for [Node validation](node-validation.md): the agent owns staging, controlled regression, actual container proof and fixes; parent contestant only reruns prior authenticated regressions last. Record results in that order. No commits, pushes, PRs or required independent review. Released assignments below are historical. Scenario and invariant references mean End-to-end flows and Architecture invariants.
+Proxy approved the saved Round 2 design. Await explicit implementation dispatch. One isolated worktree and one agent turn for [worktree validation](worktree-validation.md), including staging, actual execution, controlled regression, cleanup and fixes. No commits, pushes, PRs or remote repository writes in this slice. No milestone review gate; independent review only at final v1.0. No product branch policy changes. Released assignments are historical. Scenario and invariant references mean End-to-end flows and Architecture invariants.
 
 Use exact-candidate arena evidence, not production named CI or review gates. [Existing CI](../../../.github/workflows/ci.yml) selects Linux Node 24 and package tests only; no hosted CI claim. Leave `docs/target/` and `docs/versions/` untouched.
 
-For the release owner's future `docs/versions/plan-v0.11.md` copy of the feature plan only, rebase flow 10 to `design-v0.11.md`, policy to `../exec-plans/active/plan.md`, M-10 to `plan-v0.10.md`, version references to siblings and root documents to `../../`. Preserve fragments; do not copy active relative paths verbatim.
-
 ## Test approach
 
-Offline: types, package checks, structural inspection and fixed metadata/error fixtures. Integration: actual Ubuntu rootless Docker for execution and cleanup; real Ubuntu HTTPS/PostgreSQL and pinned Windows Edge for the released controlled pair. Reuse synthetic delivery evidence and outside stand-ins only for identity provider, clock, transport loss/timing and distinct Alice/Bob SDK clients. Live: parent contestant runs separate authenticated Windows and Ubuntu arena Edge regressions under [Environments](../../../AGENTS.md#environments).
+Offline: package gates, import and input inspection, fixed policy negatives and Windows disposable Edge. Live integration: the implementing arena operator uses actual public Git, Ubuntu rootless Docker and strict SSH for replacement, isolation and failure recovery. Separately rerun the released controlled PostgreSQL and pinned Edge pair under [Environments](../../../AGENTS.md#environments). Reuse synthetic delivery data and existing external stand-ins for identity provider, Alice/Bob SDK clients, clock and transport loss only. No new doubles. Report unavailable authenticated gates separately; never use `copilot-dev` for Round 2 chat or count controlled evidence as live chat.
 
 ## Roadmap
 
@@ -48,8 +46,11 @@ flowchart TD
   subgraph Simulation["Fixture confirmation · released"]
     M10["M-10 Confirm and reconcile simulated delivery"]
   end
-  subgraph Validation["Operator validation"]
+  subgraph Validation["Operator validation · released"]
     M11["M-11 Fixed Node smoke/build/test"]
+  end
+  subgraph Worktree["Round 2 · public scratch"]
+    M12["M-12 Test a retained edit across isolated containers"]
   end
   M01 --> M02
   M02 --> M03
@@ -61,6 +62,7 @@ flowchart TD
   M08 --> M09
   M09 --> M10
   M10 --> M11
+  M11 --> M12
 ```
 
 ## Milestones
@@ -76,6 +78,7 @@ flowchart TD
 - M-09 — [Read synthetic Session status](delivery.md#milestones), complete; depends only on [M-08](identity.md#milestones).
 - M-10 — [Confirm and reconcile simulated delivery](simulation.md#milestones), complete; depends only on [M-09](delivery.md#milestones).
 - M-11 — [Fixed Node smoke/build/test](node-validation.md#milestones), complete; depends only on [M-10](simulation.md#milestones).
+- M-12 — [Test a retained edit across isolated containers](worktree-validation.md#milestones), done for the arena; depends only on [M-11](node-validation.md#milestones).
 
 ## Progress log
 
@@ -106,3 +109,5 @@ flowchart TD
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-08 DONE at `6930220` ([release evidence](../../versions/report.md#v08--browser-bound-fixture-sign-in)). Added M-09; v0.9 not implemented or verified.
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-09 DONE at `c2684ec` ([release evidence](../../versions/report.md#v09--read-only-delivery-status-fixture)). Added M-10; v0.10 not implemented or verified.
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-10 DONE at `1a1289d` ([release evidence](../../versions/report.md#v010--explicit-delivery-simulation)). M-11 planned; Ubuntu limits, image and candidate proof pending.
+- 2026-12-20 — PLAN UPDATED IN PLACE. M-11 DONE at `3e3ac18` ([release evidence](../../versions/report.md#v011--fixed-rootless-node-validation)). Added M-12; no v0.12 runtime evidence yet.
+- 2026-12-20 — M-12 DONE for the arena ([release evidence](../../versions/report.md#v012--retained-worktree-validation)). The operator run proves real worktree retention and scoped execution, not per-user production execution.

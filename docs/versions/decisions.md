@@ -99,3 +99,10 @@
 | Approve M-11 and its proofs? | Yes. Check daemon and image first. If any fixed boundary cannot be verified, report it rather than weakening the check. Otherwise run the exact-candidate container proof and controlled Edge pair, then separate live browser regressions. |
 | Can creation use the exact official OCI index rather than the daemon's unresolved direct child reference? | Yes. Pin the independently verified index and explicit Linux AMD64 platform, disable pulling, and require the same verified platform image ID before creation and again on the exact owned container before startup. Do not use a tag or weaken runtime controls. |
 | How should the exact owned container prove its selected platform before startup? | Require Docker's reported index in `.Image` and the independently verified child digest, Linux OS and AMD64 architecture in `.ImageManifestDescriptor`. An unstarted probe confirmed those fields; refuse missing or mismatched values without starting. |
+
+## v0.12
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| Which real capability can be proved independently of per-user grants? | Run the designated public scratch repository's tests in a disposable, isolated container on an actual Git worktree. Prove a benign edit survives container replacement without exposing another run's files or Git metadata. This does not prove Sessions integration or per-user authorization. |
+| Approve the saved design and M-12 plan? | Yes. Use credential-free remote reads only, a reviewed pinned commit and fixed test entry, and actual Ubuntu isolation and cleanup. The OAuth app is registered for a later version; do not use the historical operator login for product chat. |

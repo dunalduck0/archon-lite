@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { arch, homedir, platform } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -10,6 +10,7 @@ import {
   matchOwnedImage, matchOwnership, record, runtimeLine, workStages,
 } from './c4-node-validation-policy.ts';
 import { runtime } from './c4-node-validation-workload.ts';
+import { pin, prepare, type ReviewedWorktree } from './c4-worktree-validation-source.ts';
 
 const execute = promisify(execFile);
 const uid = process.getuid?.();
@@ -131,7 +132,23 @@ async function inspect(dir: string, id: string) {
 function ownership(value: Record<string, unknown>, id: string, name: string) {
   check(matchOwnership(value, id, name), 'ownership proof');
 }
-export function configuration(value: Record<string, unknown>, source: string) {
+const worktreeMounts = (tree: ReviewedWorktree) => [
+  [tree.source, '/worktree'], [tree.mask, '/worktree/.git'],
+] as const;
+
+export function matchWorktreeMounts(hostMounts: unknown, effectiveMounts: unknown, tree: ReviewedWorktree): boolean {
+  const expected = worktreeMounts(tree);
+  return Array.isArray(hostMounts) && Array.isArray(effectiveMounts) &&
+    [hostMounts, effectiveMounts].every(mounts => mounts.length === expected.length) &&
+    expected.every(([src, dst]) =>
+      hostMounts.some((item: unknown) => record(item) && item.Type === 'bind' && item.Source === src &&
+        item.Target === dst && item.ReadOnly === true && record(item.BindOptions) &&
+        item.BindOptions.Propagation === 'rprivate' && item.BindOptions.NonRecursive === true) &&
+      effectiveMounts.some((item: unknown) => record(item) && item.Type === 'bind' && item.Source === src &&
+        item.Destination === dst && item.RW === false && item.Propagation === 'rprivate'));
+}
+
+export function configuration(value: Record<string, unknown>, source: string, tree?: ReviewedWorktree) {
   const host = asRecord(value.HostConfig, 'host config');
   const config = asRecord(value.Config, 'container config');
   const state = asRecord(value.State, 'pre-start state');
@@ -154,9 +171,11 @@ export function configuration(value: Record<string, unknown>, source: string) {
     equal(host.Tmpfs, { '/scratch': scratch }) &&
     equal(host.LogConfig, { Type: 'json-file', Config: { 'max-file': '1', 'max-size': '16k' } }) &&
     asRecord(host.RestartPolicy, 'restart policy').Name === 'no', 'isolation and limit configuration');
-  check(['Binds', 'Mounts', 'VolumesFrom', 'Devices', 'DeviceRequests', 'DeviceCgroupRules', 'GroupAdd', 'CapAdd', 'PidMode',
+  check(tree ? matchWorktreeMounts(host.Mounts, value.Mounts, tree) : empty(host.Mounts) && empty(value.Mounts),
+    'worktree mount scope or Git mask');
+  check(['Binds', 'VolumesFrom', 'Devices', 'DeviceRequests', 'DeviceCgroupRules', 'GroupAdd', 'CapAdd', 'PidMode',
     'UTSMode', 'UsernsMode', 'PortBindings', 'ExtraHosts', 'Links'].every(key => empty(host[key])) &&
-    empty(network.Ports) && empty(value.Mounts) && record(network.Networks) &&
+    empty(network.Ports) && record(network.Networks) &&
     Object.keys(network.Networks).every(key => key === 'none'), 'unexpected mounts, joins or ports');
 }
 async function remove(dir: string, id: string, name: string) {
@@ -170,35 +189,25 @@ async function remove(dir: string, id: string, name: string) {
   show(dir, `removed ${id}`);
 }
 
-export async function supervise(name: string, stall: boolean) {
-  if (!runName.test(name)) return 1;
-  const dir = join(privateRoot, name);
-  const folder = lstatSync(dir);
-  if (!uid || !folder.isDirectory() || folder.uid !== uid || (folder.mode & 0o777) !== 0o700) return 1;
-  const live = () => check(Date.now() - statSync(join(dir, 'lease')).mtimeMs < 2500, 'operator disconnected');
+async function validateContainer(dir: string, name: string, live: () => void, stall: boolean, tree?: ReviewedWorktree) {
   let id: string | undefined;
-  let failure: string | undefined;
+  const source = `${runtime}\nrun(${stall}${tree ? `, '${tree.label}'` : ''});`;
   try {
-    const candidate = await command(process.execPath, ['tests/c4-candidate-id.ts'], process.cwd());
-    check(/^[1-9]\d{0,3} files: [a-f0-9]{64}$/.test(candidate), 'candidate identity');
-    show(dir, `candidate ${candidate}`);
-    await preflight(dir);
-    show(dir, `local child ${CHILD} linux/amd64`);
-    live();
-    const source = `${runtime}\nrun(${stall});`;
     const raw = await docker(dir, 'container', 'create', '--name', name,
       '--label', `c4.validation.run=${name}`, '--platform=linux/amd64', '--pull=never',
       '--user=10001:10001', '--read-only', '--network=none', '--cap-drop=ALL',
       '--security-opt=no-new-privileges', '--cgroupns=private', '--ipc=private', '--restart=no',
       '--cpus=1', '--memory=256m', '--memory-swap=256m', '--pids-limit=64', '--shm-size=16m',
       '--tmpfs', `/scratch:${scratch}`, '--log-driver=json-file', '--log-opt=max-size=16k', '--log-opt=max-file=1',
-      '--env=HOME=/scratch', '--entrypoint', executable, IMAGE, '-e', source);
+      '--env=HOME=/scratch', ...(tree ? worktreeMounts(tree).flatMap(([src, dst]) =>
+        ['--mount', `type=bind,src=${src},dst=${dst},readonly,bind-propagation=rprivate,bind-recursive=disabled`]) : []),
+      '--entrypoint', executable, IMAGE, '-e', source);
     check(fullId.test(raw), 'create response; ownership unknown');
     id = raw;
     const value = await inspect(dir, id);
     ownership(value, id, name);
     show(dir, `owned ${id} ${IMAGE} --platform=linux/amd64 --pull=never`);
-    configuration(value, source);
+    configuration(value, source, tree);
     show(dir, `pre-start ${INDEX} ${CHILD} linux/amd64 config pass`);
     live();
     const deadline = performance.now() + 30_000;
@@ -217,7 +226,7 @@ export async function supervise(name: string, stall: boolean) {
     let signaled = false;
     while (true) {
       window();
-        const evidence = await docker(dir, 'container', 'logs', id);
+      const evidence = await docker(dir, 'container', 'logs', id);
       const inspected = await inspect(dir, id);
       ownership(inspected, id, name);
       const state = asRecord(inspected.State, 'runtime state');
@@ -225,11 +234,19 @@ export async function supervise(name: string, stall: boolean) {
       const [runtimeEvidence, ...workloadEvidence] = evidence.split('\n');
       const reportedNamespaces = runtimeLine.exec(runtimeEvidence ?? '');
       if (signaled && state.Running === false) {
-        check(matchCompletion(state.ExitCode, evidence), 'incomplete workload stages');
-        for (const line of workStages) show(dir, line);
-        break;
+        if (tree) {
+          const refusal = /^c4 repository npm test refused: (launch or limit|nonzero exit|missing TAP totals)$/.exec(workloadEvidence[0] ?? '');
+          check(!refusal, `repository npm test refused: ${refusal?.[1]}`);
+          check(state.ExitCode === 0 && reportedNamespaces && equal(workloadEvidence, ['c4 repository npm test pass']),
+            'repository npm test failed or incomplete');
+          show(dir, `worktree ${tree.label}: repository npm test pass`);
+        } else {
+          check(matchCompletion(state.ExitCode, evidence), 'incomplete workload stages');
+          for (const line of workStages) show(dir, line);
+        }
+        return id;
       }
-      const refusal = /^c4 runtime refused: (identity|cgroup|root|scratch|network|namespace)$/.exec(runtimeEvidence ?? '');
+      const refusal = /^c4 runtime refused: (identity|cgroup|root|scratch|network|namespace|worktree)$/.exec(runtimeEvidence ?? '');
       check(!refusal, `runtime ${refusal?.[1] ?? 'readback'} refused`);
       check(state.Running === true, 'runtime isolation refused');
       if (!signaled && reportedNamespaces?.[1] && workloadEvidence.length === 0) {
@@ -249,13 +266,64 @@ export async function supervise(name: string, stall: boolean) {
       await sleep(100);
     }
   } catch (error) {
-    failure = error instanceof Refusal ? error.message : id ? 'runtime or readback error' : 'preflight or create error; no proven ID';
+    if (!id && !(error instanceof Refusal)) throw new Refusal('container create failed; no proven ID');
+    throw error;
   } finally {
     if (id) {
       try {
-        await remove(dir, id, basename(dir));
+        await remove(dir, id, name);
       } catch {
-        failure = 'exact cleanup unverified';
+        throw new Refusal('exact cleanup unverified');
+      }
+    }
+  }
+}
+
+export async function supervise(name: string, stall: boolean, repository = false) {
+  if (!runName.test(name)) return 1;
+  const dir = join(privateRoot, name);
+  const folder = lstatSync(dir);
+  if (!uid || !folder.isDirectory() || folder.uid !== uid || (folder.mode & 0o777) !== 0o700) return 1;
+  const live = () => check(Date.now() - statSync(join(dir, 'lease')).mtimeMs < 2500, 'operator disconnected');
+  let failure: string | undefined;
+  try {
+    const candidate = await command(process.execPath, ['tests/c4-candidate-id.ts'], process.cwd());
+    check(/^[1-9]\d{0,3} files: [a-f0-9]{64}$/.test(candidate), 'candidate identity');
+    show(dir, `candidate ${candidate}`);
+    await preflight(dir);
+    show(dir, `local child ${CHILD} linux/amd64`);
+    live();
+    if (!repository) {
+      await validateContainer(dir, name, live, stall);
+    } else {
+      const a = await prepare(dir, 'a');
+      live();
+      const b = await prepare(dir, 'b');
+      live();
+      show(dir, `reviewed main ${pin}; two independent Git worktrees`);
+      const first = await validateContainer(dir, `${name}-a`, live, stall, a);
+      await validateContainer(dir, `${name}-b`, live, false, b);
+      await a.verify();
+      const replacement = await validateContainer(dir, `${name}-replacement`, live, false, a);
+      check(first !== replacement, 'container identity reused');
+      await a.verify();
+      rmSync(join(dir, 'a'), { recursive: true });
+      await b.verify();
+      show(dir, 'same edited worktree survived replacement; peer remained intact after run removal');
+    }
+  } catch (error) {
+    failure = error instanceof Refusal ? error.message : 'source, host preflight, or runtime readback failed';
+  } finally {
+    if (repository && !failure?.match(/unverified|unknown|no proven ID/)) {
+      try {
+        for (const label of ['a', 'b']) {
+          const owned = join(dir, label);
+          rmSync(owned, { recursive: true, force: true });
+          check(!existsSync(owned), 'worktree cleanup unverified');
+        }
+        show(dir, 'owned worktrees removed');
+      } catch {
+        failure = 'worktree cleanup unverified';
       }
     }
     show(dir, failure ? `fail: ${failure}` : 'pass');

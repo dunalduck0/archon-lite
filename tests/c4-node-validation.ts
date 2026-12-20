@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(homedir(), 'arena/c4');
 const worker = fileURLToPath(new URL('./c4-node-validation-worker.ts', import.meta.url));
 
-export async function monitor(entry = worker) {
+export async function monitor(entry = worker, budget = 65_000) {
   if (platform() !== 'linux' || arch() !== 'x64' || !process.getuid?.() ||
       !process.versions.node.startsWith('24.') ||
       !readFileSync('/etc/os-release', 'utf8').split('\n').includes('ID=ubuntu')) {
@@ -37,7 +37,7 @@ export async function monitor(entry = worker) {
   child.unref();
   try {
     console.log(`validation ${name}`);
-    const deadline = performance.now() + 65_000;
+    const deadline = performance.now() + budget;
     let last = '';
     let heartbeat = performance.now();
     while (attached && !spawnFailed && performance.now() < deadline) {

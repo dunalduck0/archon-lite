@@ -146,6 +146,12 @@ The runner verifies that the index selects the known Linux amd64 child, creates 
 
 Passing requires three distinct passing stages and confirmed removal. Missing proof, a refusal, a disconnect, the 30-second workload deadline or unconfirmed cleanup fails the check. Supervision and cleanup run on Ubuntu independently of the SSH client. If cleanup is reported unverified, retain the private run evidence and use the recorded full ID to verify the exact container's name and `c4.validation.run` ownership label before considering recovery. Never adopt a name collision, remove by prefix or prune the daemon. The stall and disconnect scripts are verification fixtures, not operator workload selectors.
 
+### Verify real scratch worktrees
+
+On the same Ubuntu setup as fixed Node validation, run `node tests/c4-worktree-validation.ts` with no arguments. This is an operator check, not a Sessions execution feature. It reads only `main` from the designated public `dunalduck0/archon-lite-arena`, requires reviewed commit `0023d7347ec1ada83502a4da4ac4fd184689c3a6`, and refuses a changed tip. It uses no GitHub credentials and performs no remote writes.
+
+The check prepares two private detached worktrees with distinct harmless tracked markers. It tests each with the repository's real `npm test` command in a nonroot container with networking disabled. Only that run's read-only worktree is mounted, with its Git pointer masked. It removes the first container, verifies the same edited worktree and tests it in a fresh container. A pass requires successful repository tests and exact teardown; there is no host fallback. On uncertain cleanup, use the exact recorded ID and ownership label to investigate, never delete by prefix. This does not qualify arbitrary code, per-user authorization or GitHub delivery.
+
 ### Verify fixture sign-in
 
 The **GitHub sign-in fixture — no GitHub connection.** exercises browser-bound state and a private synthetic exchange, not GitHub authentication. It has no provider site, app registration, credentials, browser provider tokens, or live model binding. The controlled launcher injects the fixture in process; `start-hosted.ts` by itself refuses fixture mode. Start again after a failed or abandoned return. In fixture mode, `/login` can start a new sign-in while already signed in; success rotates the current session. Logout cancels any unfinished fixture sign-in for that browser.
