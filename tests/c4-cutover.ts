@@ -73,7 +73,7 @@ test('explicit workspace initialization and upgrade on actual PostgreSQL', { tim
         WHERE status = 'pending'`);
       const before = await history();
       await expect('upgraded');
-      assert.equal(await version(), 3);
+      assert.equal(await version(), 4);
       equalPrivate(await history(), before, 'previously recovered history remains unchanged');
       assert.deepEqual((await query('SELECT pending_session, pending_position FROM public.c4_queue_upgrade')).rows,
         [{ pending_session: null, pending_position: null }]);
@@ -92,10 +92,10 @@ test('explicit workspace initialization and upgrade on actual PostgreSQL', { tim
       assert.deepEqual(await shape(), []);
       await query('DROP TABLE public.unrelated');
       await expect('initialized', ['--init']);
-      assert.equal(await version(), 3);
+      assert.equal(await version(), 4);
       const before = await history();
       await expect(null, ['--init']);
-      await expect('already at version 3');
+      await expect('already at version 4');
       equalPrivate(await history(), before, 'no repeat changes');
       const store = await openWorkspaceStore(settings);
       try {
@@ -161,7 +161,7 @@ test('explicit workspace initialization and upgrade on actual PostgreSQL', { tim
       equalPrivate(await history(), before, 'abort left history unchanged');
       await query('DROP EVENT TRIGGER add_abort; DROP TABLE public.upgrade_probe; DROP FUNCTION public.add_abort(), public.deny_upgrade()');
       await expect('upgraded');
-      assert.equal(await version(), 3);
+      assert.equal(await version(), 4);
       equalPrivate(await history(), before, 'native history is unchanged');
       assert.deepEqual((await query(`SELECT origin, cutover_digest, pending_session, pending_position FROM public.c4_queue_upgrade`)).rows,
         [{ origin: 'upgrade', cutover_digest: null, pending_session: nativeId, pending_position: 3 }]);
@@ -184,7 +184,7 @@ test('explicit workspace initialization and upgrade on actual PostgreSQL', { tim
         VALUES (1, $1, 4, 'alice', $2, 'new reply c4', 'complete')`, [nativeId, lateText]);
       const advanced = await history();
       const marker = (await query('SELECT * FROM public.c4_queue_upgrade')).rows;
-      await expect('already at version 3');
+      await expect('already at version 4');
       equalPrivate(await history(), advanced, 'repeat left added history unchanged');
       equalPrivate((await query('SELECT * FROM public.c4_queue_upgrade')).rows, marker, 'repeat left original marker unchanged');
       const restored = fixture.restoreBackup();
@@ -227,7 +227,7 @@ test('explicit workspace initialization and upgrade on actual PostgreSQL', { tim
       });
       const savedQueue = await queue();
       await expect('change confirmed', [], true);
-      assert.equal(await version(), 3);
+      assert.equal(await version(), 4);
       equalPrivate(await history(), before, 'imported attribution, changed claim, legacy content and source preserved');
       equalPrivate(await queue(), savedQueue, 'FIFO, fences and retirement epoch preserved');
       const markers = (await query(`SELECT cutover_digest = (SELECT source_digest FROM public.c4_cutover) AS anchored,
@@ -238,7 +238,7 @@ test('explicit workspace initialization and upgrade on actual PostgreSQL', { tim
         assert.equal(typeof await store.notes.execute('alice', 'create',
           { requestId: randomUUID(), title: 'Synthetic migration note', body: 'Synthetic content' }, () => true), 'object');
       } finally { await store.close(); }
-      await expect('already at version 3');
+      await expect('already at version 4');
       equalPrivate(await queue(), savedQueue, 'repeat left queue and retirement epoch unchanged');
       assert.equal((await query('SELECT count(*)::int AS count FROM public.c4_note')).rows[0].count, 1);
       await query('DELETE FROM public.c4_notes_upgrade');
@@ -250,7 +250,7 @@ test('explicit workspace initialization and upgrade on actual PostgreSQL', { tim
       const partial = await shape();
       await expect(null);
       await refuseStartup();
-      assert.deepEqual(await shape(), partial, 'v3 refuses partial schema without repairing it');
+      assert.deepEqual(await shape(), partial, 'v4 refuses partial schema without repairing it');
       await query(`CREATE INDEX c4_fifo ON public.c4_attempt (id) WHERE state = 'queued'`);
       await query(`UPDATE public.c4_queue_upgrade SET cutover_digest = repeat('b', 64)`);
       await expect(null);

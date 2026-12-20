@@ -1,6 +1,6 @@
 import { validTranscriptText, type Writer } from './snapshot-store.ts';
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const secret = /(?:github_pat_[a-z0-9_]{20,}|gh[pousr]_[a-z0-9]{20,}|sk-(?:[a-z0-9_-]{20,})|AKIA[A-Z0-9]{16}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|[a-z][a-z0-9+.-]*:\/\/[^/\s@]+:[^/\s@]+@)/i;
 const pageSize = 20;
 const noteLimit = 1_000;
@@ -22,7 +22,7 @@ type Operation =
   | { action: 'history'; id: number; before: number | null }
   | { action: 'list'; before: number | null; creator: string | null; query: string | null };
 
-const hasSecret = ({ title, body }: Text) => secret.test(title) || secret.test(body);
+export const hasSecret = ({ title, body }: Text) => secret.test(title) || secret.test(body);
 const bounded = (value: string, min: number, max: number) =>
   validTranscriptText(value) && Array.from(value).length >= min && Array.from(value).length <= max;
 const integer = (value: unknown): value is number =>

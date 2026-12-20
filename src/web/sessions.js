@@ -21,11 +21,12 @@ const runLabels = {
 };
 class SessionFailure extends Error {
   constructor(code, path) {
+    const artifact = path.startsWith('/api/artifacts/');
     super({
       wrong_claimant: 'Claim this session before sending.',
       model_unavailable: 'No model is available for this author. Nothing was sent.',
       forbidden: 'This session or workspace is not accessible.',
-      not_found: 'This run is not available to you.',
+      not_found: artifact ? 'This session artifact is not available.' : 'This run is not available to you.',
       not_stoppable: 'This run can no longer be stopped.',
       not_resumable: 'This run cannot be resumed.',
       queue_full: 'The queue is full. Nothing was sent.',
@@ -35,10 +36,14 @@ class SessionFailure extends Error {
       note_limit: 'This workspace already has 1,000 notes.',
       revision_limit: 'This note already has 50 revisions.',
       note_conflict: 'This note submission conflicts with saved text.',
+      artifact_text_refused: 'Artifact text refused.',
+      artifact_limit: 'The session or workspace artifact limit has been reached.',
+      artifact_conflict: 'This artifact key was already used with a different submission.',
       invalid_request: path.endsWith('/turn') ? 'Use a nonblank message within the request limit.' :
         path.startsWith('/api/notes/') ? 'Use a title of 5–120, a body of 1–4,096 and a search term of 1–120 characters.' :
-          'The requested change was not valid.',
-    }[code] ?? (path.startsWith('/api/notes/') ? 'Notes are unavailable.' : 'Sessions are unavailable.'));
+          artifact && path.endsWith('/create') ? 'Use nonblank plain text: up to 120 UTF-8 bytes for the title and 8,192 for the body.' :
+            'The requested change was not valid.',
+    }[code] ?? (artifact ? 'Artifacts are unavailable.' : path.startsWith('/api/notes/') ? 'Notes are unavailable.' : 'Sessions are unavailable.'));
     this.code = code;
   }
 }
@@ -83,6 +88,7 @@ function renderList() {
 }
 
 function renderSession(session) {
+  if (!detail) sessionArtifacts(session.viewer);
   if (session.title !== detail?.title) field('name').value = session.title;
   field('title').textContent = session.title;
   field('claimant').textContent = session.claimant;
@@ -420,3 +426,94 @@ function workspaceNotes() {
 }
 
 if (location.pathname === '/') workspaceNotes();
+
+function sessionArtifacts(viewer) {
+  const request = (action, fields = {}) => call(`/api/artifacts/${action}`, { sessionId: id, ...fields });
+  const controls = field('artifact-controls');
+  const notice = field('artifact-status');
+  const title = field('new-artifact-title');
+  const body = field('new-artifact-body');
+  const rows = field('artifact-list');
+  const preview = field('artifact-detail');
+  let pending;
+  let next;
+
+  async function run(action) {
+    if (controls.disabled) return;
+    controls.disabled = true;
+    notice.textContent = '';
+    try {
+      await action();
+    } catch (error) {
+      notice.textContent = error instanceof SessionFailure ? error.message : 'Artifacts are unavailable.';
+    } finally {
+      controls.disabled = false;
+    }
+  }
+  const click = (name, action) => field(name).addEventListener('click', () => void run(action));
+
+  async function read(artifactId) {
+    preview.hidden = true;
+    const result = await request('detail', { id: artifactId });
+    field('artifact-title').textContent = result.title;
+    field('artifact-attribution').textContent = `Saved by ${result.author}`;
+    field('artifact-body').textContent = result.body;
+    preview.hidden = false;
+  }
+
+  async function list(before) {
+    const page = await request('list', before ? { before } : {});
+    if (!before) rows.replaceChildren();
+    for (const item of page.items) {
+      const row = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = item.title;
+      button.addEventListener('click', () => void run(() => read(item.id)));
+      row.append(button, ` — ${item.author}`);
+      rows.append(row);
+    }
+    next = page.next;
+    field('artifact-more').hidden = !next;
+  }
+
+  function retain(submission) {
+    pending = submission;
+    title.value = submission?.title ?? '';
+    body.value = submission?.body ?? '';
+    title.readOnly = body.readOnly = field('artifact-save').disabled = !!submission;
+    field('artifact-resend').hidden = field('artifact-discard').hidden = !submission;
+  }
+
+  async function save(submission) {
+    try {
+      const receipt = await request('create', submission);
+      if (typeof receipt.id !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(receipt.id) ||
+          receipt.sessionId !== id || receipt.author !== viewer || receipt.title !== submission.title) {
+        throw new Error('Unconfirmed artifact');
+      }
+    } catch (error) {
+      if (error instanceof SessionFailure && error.code && error.code !== 'storage_unavailable') {
+        if (pending) retain(undefined);
+        throw error;
+      }
+      retain(submission);
+      notice.textContent = 'Artifact save not confirmed. Check saved artifacts, resend the same submission, or discard the resend option.';
+      return;
+    }
+    retain(undefined);
+    await list().catch(() => {});
+    notice.textContent = 'Artifact saved.';
+  }
+
+  field('artifact-create').addEventListener('submit', event => {
+    event.preventDefault();
+    if (!pending) void run(() => save({ requestId: crypto.randomUUID(), title: title.value, body: body.value }));
+  });
+  click('artifact-refresh', () => list());
+  click('artifact-more', () => next && list(next));
+  click('artifact-resend', () => pending && save(pending));
+  click('artifact-discard', () => retain(undefined));
+  void run(() => list());
+}

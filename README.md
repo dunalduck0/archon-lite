@@ -79,15 +79,23 @@ Keep SQL and parameter logging disabled: use `-c log_statement=none -c log_min_e
 ### Initialize or upgrade private Sessions storage
 
 - **New, empty database:** Explicitly select it with `C4_DATABASE_FILE` and run `npm run import:hosted -- --init` with a private `npm_config_cache`. Startup does not initialize storage, and `--init` refuses a nonpristine database, including one already initialized.
-- **Released v0.5 database:** Stop the app and CLI and keep both writers stopped. Take an authenticated `pg_dump` into a protected location under `~/arena/c4`, outside the checkout. Verify restoration into a separate private database. Point `C4_DATABASE_FILE` explicitly at the intended original database, leave `C4_IMPORT_OWNER_FILE` and `C4_IMPORT_SOURCE_FILE` unset, and run `npm run import:hosted` with a private `npm_config_cache`. This validates v2, then atomically adds notes and the v3 marker without changing queue or retirement state. It does not start dispatch or establish retirement proof. If acknowledgment is lost, the command checks the marker under reacquired ownership; if it cannot confirm, keep writers stopped and investigate. Explicitly repeating the command validates complete v3 state without rewriting it; incompatible or partial state is refused.
-- **Released v0.4 database:** Use the same backup, writer and database-selection procedure. The same command validates v1 and installs the released queue schema and notes together. The queue marker's `pending_session`/`pending_position`, if present, identifies unchanged v0.4 pending history displayed as interrupted with an unknown send outcome. It has no key, execution attempt or Resume.
+- **Released v0.6 database:** Stop the app and CLI and keep both writers stopped. Take an authenticated `pg_dump` into a protected location under `~/arena/c4`, outside the checkout. Verify restoration into a separate private database. Point `C4_DATABASE_FILE` explicitly at the intended database, leave `C4_IMPORT_OWNER_FILE` and `C4_IMPORT_SOURCE_FILE` unset, and run `npm run import:hosted` with a private `npm_config_cache`. Under the writer lock the command validates v3 and atomically adds artifact storage and the v4 marker. It does not change notes, queue or retirement state, start dispatch or establish retirement proof. If acknowledgment is lost, the command checks its exact marker, schema and state under reacquired ownership. If it cannot confirm, keep writers stopped and investigate. An explicit repeat validates complete v4 state without rewriting it; incompatible or partial state is refused.
+- **Released v0.5 or v0.4 database:** Use the same backup, writer and database-selection procedure. The same command validates v2 or v1 and installs any missing released layers before adding artifacts, in one transaction. The queue marker's `pending_session`/`pending_position`, if present, identifies unchanged v0.4 pending history displayed as interrupted with an unknown send outcome. It has no key, execution attempt or Resume.
 - **Earlier history:** Use the [released v0.3 disk import](docs/versions/design-v0.3.md#5-one-time-import-and-rollback) for a v0.2 transcript, then the [released v0.4 singleton cutover](docs/versions/design-v0.4.md#4-cut-over-the-v03-singleton) with the released v0.4 runtime and an explicit owner. This command does not assign an owner or read older sources directly.
 
-Before starting the hosted writer, validate through a separate private SQL connection: require `c4_workspace.version = 3`, exactly one `c4_notes_upgrade` marker, and empty `c4_note` and `c4_note_revision` tables on the first upgrade. Compare `c4_turn`, `c4_session`, `c4_membership`, and any `c4_cutover`/`c4_transcript` rows with the verified backup. For a v0.5 source also compare `c4_queue_upgrade`, ordered `c4_attempt` rows and `c4_execution` including its retirement journal. Do not print private row data or digests.
+Before starting the hosted writer, validate through a separate private SQL connection: require `c4_workspace.version = 4`, exactly one `c4_artifact_upgrade` marker, and an empty `c4_artifact` table on first upgrade. Compare `c4_turn`, `c4_session`, `c4_membership`, and any `c4_cutover`/`c4_transcript` rows with the verified backup. For v0.5 and newer also compare `c4_queue_upgrade`, ordered `c4_attempt` rows and `c4_execution` including its retirement journal. For v0.6 compare `c4_notes_upgrade`, `c4_note` and `c4_note_revision`, including exact revision bytes, keys and attribution. Do not print private row data or digests.
 
-Never start an older runtime against upgraded storage. To roll back, stop the app/CLI, preserve the upgraded database, and restore the verified pre-upgrade backup into a separate private database for the matching earlier runtime. This loses later changes, including notes; there is no downgrade command. `npm run test:cutover` uses disposable Ubuntu PostgreSQL. `node --test tests/c4-notes.ts` exercises note races, caps, filtering and history using the same writer as the app.
+Never start an older runtime against upgraded storage. To roll back, stop the app/CLI, preserve the upgraded database, and restore the verified pre-upgrade backup into a separate private database for the matching earlier runtime. That older database lacks changes made since the backup; there is no downgrade command. `npm run test:cutover`, `node --test tests/c4-notes.ts` and `node --test tests/c4-artifacts.ts` use disposable Ubuntu PostgreSQL.
 
-### Verify v0.5 with two disposable Edge profiles
+### Share session artifacts
+
+Open a session, enter a synthetic plain-text title and body, then select **Save artifact**. Members can read artifacts in that session, independently of claimant or model binding. The title (120 UTF-8 bytes) and body (8,192 bytes) are stored exactly; only body tab and newline controls are allowed. Artifacts are immutable, limited to 50 per session and 1,000 per workspace, and never enter chat context. There is no file upload, fetch, deletion or retention/erasure guarantee. Never enter secrets; shape-based refusal does not detect every credential.
+
+If a save is unconfirmed, refresh the saved list or explicitly resend the same submission while it remains in page memory. Discard clears the resend option, not a committed artifact. Reload does not send an artifact write.
+
+<a id="verify-v05-with-two-disposable-edge-profiles"></a>
+
+### Verify with two disposable Edge profiles
 
 Use the same `npm run candidate:id` file count and digest on Windows and actual Ubuntu. Run `npm run gate` in each and `npm run test:hosted` on Ubuntu before using the fixed ports for the browser pair. Use `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes homeserver-dev`, no forwarding or sudo. Install Ubuntu dependencies in the isolated checkout with `npm ci --cache "$C4_RUN/npm-cache"`; `C4_RUN` is a private, fresh directory under `~/arena/c4`, containing separate checkout, `tls`, `runtime`, cache, and optional trace directories. The disposable rootless database owns only the new c4-prefixed container and volume; ports 4434 (LAN HTTPS) and 4435 (loopback PostgreSQL) must be free. From the candidate checkout on Ubuntu:
 
@@ -111,7 +119,10 @@ $mode = @('--offline') # Use @() for live.
 try {
   node tests/c4-verify-hosted.ts @mode | ForEach-Object {
     $_
-    if ($_ -match 'Restart checkpoint now\.$') {
+    if ($_ -match 'Membership checkpoint now\.$') {
+      ssh -o BatchMode=yes -o StrictHostKeyChecking=yes homeserver-dev "kill -USR2 $supervisor"
+      if ($LASTEXITCODE -ne 0) { throw 'Could not signal the paired membership checkpoint' }
+    } elseif ($_ -match 'Restart checkpoint now\.$') {
       ssh -o BatchMode=yes -o StrictHostKeyChecking=yes homeserver-dev "kill -USR1 $supervisor"
       if ($LASTEXITCODE -ne 0) { throw 'Could not signal the paired restart checkpoint' }
     }
@@ -123,3 +134,5 @@ try {
 ```
 
 Require both runner exits to be zero and both ports to be released. Offline uses distinct synthetic providers and tests held execution, lost acknowledgement, same-key resend, author controls and fresh Resume. It also withholds real committed note responses, checks explicit create reconciliation and edit refresh, exercises both caps and Bob's read-only access, and compares attributed history after restart. After the restart it injects a missing retirement proof: the child must refuse clean retirement, the browser must show a blocked queue, and the supervisor must verify the durable block and clean up the disposable resources. Live requires two complete contextual Alice turns; Bob reads and claims but cannot submit without a binding. Both pairs verify stale-cookie rejection and restored history without replay. Delete only the disposable run roots/credentials after verification; preserve intended data, login, and existing volumes.
+
+The offline pair also checks committed artifact receipt loss, explicit resend and discard, both artifact caps, original attribution after claim, inert preview and same-volume persistence. The supervisor compares the stored artifact rows and keys independently of Edge. Run the Windows localhost `npm run test:edge` separately. Controlled evidence does not replace a live regression on the matching candidate.

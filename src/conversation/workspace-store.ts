@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { runProjection, workspaceQueue, type QueueSummary, type RunStatus } from './queue-store.ts';
 import { notesMarker, workspaceNotes } from './note-store.ts';
+import { artifactMarker, workspaceArtifacts } from './artifact-store.ts';
 import { acquireWriter, readLegacySnapshot, validTranscriptText, type DatabaseSettings, type Writer } from './snapshot-store.ts';
 
 export const admittedActors = ['alice', 'bob'] as const;
@@ -35,6 +36,7 @@ const signatures = {
   1: '10de1941afea885326e68deab27bc5504435b506cd50df864d78b5b2a22e3f49',
   2: 'c4060036dbb6dedd938d4c26e99305ae4bacdbf9914e0b30e0a09333040fffe1',
   3: '51fedf4712fb3634e49907f6348fa1f2be5cafb541adb882eb75fa80f262c1ef',
+  4: 'e9f4ec05805ce97902321cf3c42a6fa296620ebbe88b383a0686688816f68fd8',
 };
 
 async function workspaceSignature(writer: Writer) {
@@ -85,13 +87,15 @@ export async function workspaceState(writer: Writer, offline = false) {
   if (!present.present) throw workspaceUnavailable();
   const versions = (await writer.query<{ id: number; version: number }>('SELECT id, version FROM public.c4_workspace LIMIT 2')).rows;
   const version = versions[0]?.version;
-  if (versions.length !== 1 || versions[0].id !== 1 || !(version === 3 || (offline && (version === 1 || version === 2)))) {
+  if (versions.length !== 1 || versions[0].id !== 1 ||
+      !(version === 4 || (offline && (version === 1 || version === 2 || version === 3)))) {
     throw workspaceUnavailable();
   }
   if (offline) {
     const names = ['c4_workspace', 'c4_membership', 'c4_session', 'c4_turn', 'c4_cutover',
       ...(version >= 2 ? ['c4_queue_upgrade', 'c4_attempt', 'c4_execution'] : []),
-      ...(version === 3 ? ['c4_notes_upgrade', 'c4_note', 'c4_note_revision'] : []),
+      ...(version >= 3 ? ['c4_notes_upgrade', 'c4_note', 'c4_note_revision'] : []),
+      ...(version === 4 ? ['c4_artifact_upgrade', 'c4_artifact'] : []),
       ...(present.legacy ? ['c4_transcript'] : [])];
     await writer.query(`LOCK TABLE ${names.map(name => `public.${name}`).join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
   }
@@ -183,12 +187,15 @@ export async function workspaceState(writer: Writer, offline = false) {
       AND t.status = 'pending' AND NOT EXISTS (SELECT FROM public.c4_attempt a WHERE (a.session_id, a.position) = ($1, $2))))
     AS valid`, [marker.pending_session, marker.pending_position]);
   if (queue?.valid !== true) throw workspaceUnavailable();
-  if (version === 3) {
+  if (version >= 3) {
     const notes = await notesMarker(writer);
     if (!notes || (notes.origin === 'init' && marker.origin !== 'init')) throw workspaceUnavailable();
-    return { version, marker, notes } as const;
+    if (version === 3) return { version, marker, notes } as const;
+    const artifacts = await artifactMarker(writer);
+    if (!artifacts || (artifacts.origin === 'init' && notes.origin !== 'init')) throw workspaceUnavailable();
+    return { version: 4, marker, notes, artifacts } as const;
   }
-  return { version, marker } as const;
+  return { version: 2, marker } as const;
 }
 
 // Caller owns the writer and the transaction; this must not commit on its own.
@@ -375,6 +382,7 @@ export async function openWorkspaceStore(settings: DatabaseSettings) {
     },
     queue,
     notes: workspaceNotes(writer, run),
+    artifacts: workspaceArtifacts(writer, run, sessionIdPattern),
     list(actor: string) {
       return run(async () => {
         if (!(await writer.query<{ admitted: boolean }>(`SELECT ${member} AS admitted`, [actor])).rows[0]?.admitted) {

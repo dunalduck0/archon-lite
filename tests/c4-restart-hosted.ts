@@ -11,17 +11,21 @@ import { parseBrowserSecrets } from '../src/server/identity-gate.ts';
 import { fixtureBlock, fixtureFirst, fixtureFollowUp, fixtureHold, fixtureQueued, offlineBrowserSecrets, offlineTitle } from './c4-hosted-inputs.ts';
 import { http, launchHosted, origin, token } from './c4-hosted-support.ts';
 import { assertFree, disposablePostgres, inspectWorkspace, sql } from './c4-postgres.ts';
-import { fixtureText, seedReleased } from './c4-upgrade-v04.ts';
+import { fixtureText, nativeId, seedReleased } from './c4-upgrade-v04.ts';
 import { noteCurrent, noteOriginal, noteRefused, noteTitle } from './c4-note-browser.ts';
+import { artifactBody, artifactCapacityId, artifactOtherBody, artifactOtherTitle, artifactRefused, artifactTitle } from './c4-artifact-browser.ts';
 
 const abort = new AbortController();
 const execute = promisify(execFile);
 const restart = Promise.withResolvers<void>();
+const membership = Promise.withResolvers<void>();
 const stop = () => abort.abort();
 const checkpoint = () => restart.resolve();
+const membershipCheckpoint = () => membership.resolve();
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
 process.on('SIGUSR1', checkpoint);
+process.on('SIGUSR2', membershipCheckpoint);
 const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(300_000)]);
 let owned: Awaited<ReturnType<typeof launchHosted>> | undefined;
 let db: Awaited<ReturnType<typeof disposablePostgres>> | undefined;
@@ -29,7 +33,8 @@ let stage = 'private fixtures';
 const confidential = [...Object.values(offlineBrowserSecrets), ...fixtureText, offlineTitle,
   fixtureFirst, fixtureFollowUp, fixtureHold, fixtureQueued, fixtureBlock,
   'Late reply must not be published', 'Late Bob reply must not be published',
-  noteTitle, noteOriginal, noteCurrent, noteRefused];
+  noteTitle, noteOriginal, noteCurrent, noteRefused,
+  artifactTitle, artifactBody, artifactOtherTitle, artifactOtherBody, artifactRefused];
 
 try {
   const [mode, tls] = process.argv.slice(2);
@@ -67,7 +72,7 @@ try {
   const settings = fixture.settings;
   const launch = () => launchHosted(offline ? ['tests/c4-hosted-fixture.ts', tls] : ['src/server/start-hosted.ts'],
     { ...env, C4_DATABASE_FILE: fixture.settingsFile }, signal);
-  stage = 'released schema, backup and explicit queue upgrade';
+  stage = 'released schema, backup and explicit additive upgrade';
   await sql(settings, client => seedReleased(client, true));
   const initial = await inspectWorkspace(settings);
   fixture.backup();
@@ -78,12 +83,31 @@ try {
   assert.equal(upgrade.stderr, '');
   assert.deepEqual(await inspectWorkspace(settings), initial);
   if (offline) {
-    await sql(settings, client => client.query(`WITH added AS (
-      INSERT INTO public.c4_note (workspace_id, creator, request_id, revision)
-      SELECT 1, 'bob', gen_random_uuid(), 1 FROM generate_series(1, 999) RETURNING id
-    ) INSERT INTO public.c4_note_revision (note_id, revision, actor, title, body)
-      SELECT id, 1, 'bob', 'Synthetic capacity note', 'Synthetic capacity body' FROM added`));
+    await sql(settings, async client => {
+      await client.query(`INSERT INTO public.c4_session (id, workspace_id, title, claimant)
+        SELECT 'c4Capacity' || lpad(n::text, 14, '0'), 1, 'Synthetic artifact capacity ' || n, 'alice'
+        FROM generate_series(1, 19) AS n`);
+      await client.query(`INSERT INTO public.c4_artifact (id, workspace_id, session_id, author, request_id, title, body)
+        SELECT gen_random_uuid(), 1, s.id, 'alice', gen_random_uuid(), 'Capacity artifact', 'Synthetic capacity text'
+        FROM public.c4_session s CROSS JOIN LATERAL generate_series(1,
+          CASE WHEN s.title = 'Synthetic artifact capacity 19' THEN 48 ELSE 50 END)
+        WHERE s.id = $1 OR left(s.id, 10) = 'c4Capacity'`, [nativeId]);
+      await client.query(`UPDATE public.c4_artifact SET id = $1
+        WHERE ordinal = (SELECT min(ordinal) FROM public.c4_artifact WHERE session_id = $2)`, [artifactCapacityId, nativeId]);
+    });
   }
+  const starting = await inspectWorkspace(settings);
+  assert.equal(starting.sessions.length, initial.sessions.length + (offline ? 19 : 0));
+  assert.deepEqual(starting.turns, initial.turns);
+  assert.deepEqual(starting.sessions.filter(row => !row.id.startsWith('c4Capacity')), initial.sessions);
+  const artifactState = () => sql(settings, async client => (await client.query<{ count: number; anchored: number; digest: string }>(
+    `SELECT count(*)::int AS count,
+      count(*) FILTER (WHERE session_id = $1 AND ((author, title, body) = ('alice', $2, $3)
+        OR (author, title, body) = ('bob', $4, $5)))::int AS anchored,
+      md5(coalesce(jsonb_agg(to_jsonb(a) ORDER BY ordinal)::text, '')) AS digest FROM public.c4_artifact a`,
+    [sharedSession ?? null, artifactTitle, artifactBody, artifactOtherTitle, artifactOtherBody])).rows[0]);
+  let sharedSession: string | undefined;
+  assert.equal((await artifactState()).count, offline ? 998 : 0);
   const noteState = () => sql(settings, async client => (await client.query<{ count: number; revisions: number; anchored: boolean; digest: string }>(
     `SELECT (SELECT count(*)::int FROM public.c4_note) AS count,
       count(*) FILTER (WHERE r.actor = 'alice')::int AS revisions,
@@ -102,6 +126,7 @@ try {
   const write = (path: string, body: object, cookie?: string) =>
     call(path, { method: 'POST', body: JSON.stringify(body), cookie });
   const sessions = '/api/sessions';
+  const waitForStop = (label: string) => delay(300_000, undefined, { signal, ref: false }).then(() => { throw new Error(label); });
   async function authenticatedRead() {
     assert.equal((await call(sessions)).code, 401);
     const cookie = token(await write('/api/login', { secret: identities.alice }));
@@ -120,21 +145,48 @@ try {
   stage = 'own initial bind and authenticated readiness';
   owned = await launch();
   assert.equal(initial.sessions.length, 2);
-  assert.deepEqual(await authenticatedRead(), initial.sessions);
+  assert.deepEqual(await authenticatedRead(), starting.sessions);
+  // A disposable placeholder holds existing synthetic Bob foreign keys while
+  // Bob's real membership row is absent. No schema, runtime or auth mock.
+  const setBob = (present: boolean) => sql(settings, async client => {
+    const [from, to] = present ? ['c4-fixture-bob', 'bob'] : ['bob', 'c4-fixture-bob'];
+    await client.query('BEGIN');
+    await client.query('INSERT INTO public.c4_membership VALUES (1, $1)', [to]);
+    await client.query('UPDATE public.c4_session SET claimant = $2 WHERE claimant = $1', [from, to]);
+    await client.query('UPDATE public.c4_turn SET author = $2 WHERE author = $1', [from, to]);
+    await client.query('UPDATE public.c4_cutover SET owner = $2 WHERE owner = $1', [from, to]);
+    assert.equal((await client.query('DELETE FROM public.c4_membership WHERE actor = $1', [from])).rowCount, 1);
+    if (present) await client.query(`WITH added AS (
+      INSERT INTO public.c4_note (workspace_id, creator, request_id, revision)
+      SELECT 1, 'bob', gen_random_uuid(), 1 FROM generate_series(1, 999) RETURNING id
+    ) INSERT INTO public.c4_note_revision (note_id, revision, actor, title, body)
+      SELECT id, 1, 'bob', 'Synthetic capacity note', 'Synthetic capacity body' FROM added`);
+    await client.query('COMMIT');
+  });
+  if (offline) await setBob(false);
   console.log(`${offline ? 'Offline' : 'Live'} direct HTTPS ready on ${origin}; SPKI ${spki}; supervisor PID ${process.pid}.`);
+  if (offline) {
+    stage = 'await real nonmember Edge checkpoint';
+    await Promise.race([membership.promise, waitForStop('Membership checkpoint timeout')]);
+    await setBob(true);
+    assert.deepEqual(await inspectWorkspace(settings), starting);
+  }
   stage = 'await browser checkpoint';
-  const waitForStop = (label: string) => delay(300_000, undefined, { signal, ref: false }).then(() => { throw new Error(label); });
   await Promise.race([restart.promise, waitForStop('Checkpoint timeout')]);
   stage = 'independent relational checkpoint';
   const saved = await inspectWorkspace(fixture.settings);
-  assert.equal(saved.sessions.length, 3);
-  const added = saved.sessions.find(row => !initial.sessions.some(earlier => row.id === earlier.id));
+  assert.equal(saved.sessions.length, 3 + (offline ? 19 : 0));
+  const added = saved.sessions.find(row => !starting.sessions.some(earlier => row.id === earlier.id));
   assert.ok(added?.title === offlineTitle && added.claimant === 'bob');
-  assert.deepEqual(saved.sessions.filter(row => row.id !== added.id), initial.sessions);
+  assert.deepEqual(saved.sessions.filter(row => row.id !== added.id), starting.sessions);
   assert.deepEqual(saved.turns.filter(turn => turn.session_id !== added.id), initial.turns);
   const turns = saved.turns.filter(turn => turn.session_id === added.id);
   const runs = await attempts();
   const notes = await noteState();
+  sharedSession = added.id;
+  const artifacts = await artifactState();
+  assert.equal(artifacts.count, offline ? 1000 : 0);
+  assert.equal(artifacts.anchored, offline ? 2 : 0);
   assert.equal(notes.count, offline ? 1000 : 0);
   assert.equal(notes.revisions, offline ? 50 : 0);
   assert.equal(notes.anchored, offline);
@@ -176,12 +228,14 @@ try {
   assert.deepEqual(await inspectWorkspace(fixture.settings), saved);
   assert.deepEqual(await attempts(), runs);
   assert.deepEqual(await noteState(), notes);
+  assert.deepEqual(await artifactState(), artifacts);
   if (runtime) assert.deepEqual(await readdir(runtime), []);
   owned = await launch();
   assert.deepEqual(await authenticatedRead(), saved.sessions);
   assert.deepEqual(await inspectWorkspace(fixture.settings), saved);
   assert.deepEqual(await attempts(), runs);
   assert.deepEqual(await noteState(), notes);
+  assert.deepEqual(await artifactState(), artifacts);
   if (runtime) assert.deepEqual(await readdir(runtime), []);
   console.log('Restart bound; upgraded history, run keys, authors and claimant survived without replay. Stop after browser acceptance.');
   await waitForStop('Supervisor timeout').catch(error => {
@@ -189,6 +243,7 @@ try {
   });
   stage = 'final retirement and relational checkpoint';
   assert.deepEqual(await noteState(), notes);
+  assert.deepEqual(await artifactState(), artifacts);
   if (offline) {
     const finalRuns = await attempts();
     const last = finalRuns.at(-1);
@@ -245,4 +300,5 @@ try {
   process.removeListener('SIGINT', stop);
   process.removeListener('SIGTERM', stop);
   process.removeListener('SIGUSR1', checkpoint);
+  process.removeListener('SIGUSR2', membershipCheckpoint);
 }

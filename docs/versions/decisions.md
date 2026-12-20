@@ -60,3 +60,11 @@
 | Which search and size limits apply? | Use bounded case-sensitive literal search, with the drafted 20-row pages and 4,096-character body maximum. |
 | Which secret-pattern assurance can the release claim? | Generically reject recognizable provider key shapes, PEM private key headers and URI credentials. Use synthetic fixtures only; do not claim comprehensive detection or erasure. |
 | Approve M-06 implementation? | Yes. Use staged real PostgreSQL and controlled dual-profile Edge acceptance, then run the live queue regression on the same candidate before publishing. |
+
+## v0.7
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| Can the active design shorten unchanged flows to stay within its word limit? | Yes. Link to immutable released submit/dispatch and historical upgrade contracts without changing their behavior or removing cross-cutting invariants. |
+| Approve the design and safe defaults? | Yes. Share immutable member-authored plain text within its session. Render literal text, reconcile saves explicitly by key, and do not add file handling, repository access, downloads, model context or tools. |
+| Approve M-07 and the staging plan? | Yes. One milestone; independently stage the released baseline and candidate under private c4 roots, prove the additive migration and controlled two-profile behavior, then run the parent-owned exact-candidate live regression before publishing. |

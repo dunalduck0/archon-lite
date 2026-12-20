@@ -237,6 +237,7 @@ export function createWorkspaceConversation(
     ready,
     onLoss: store.onLoss,
     notes: store.notes,
+    artifacts: store.artifacts,
     async list(actor: string) {
       return (await protectedResult(() => store.list(actor)))?.map(showBlock);
     },

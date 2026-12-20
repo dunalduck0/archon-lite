@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readDatabaseSettings } from './private-input.ts';
 import { acquireWriter, type DatabaseSettings } from './snapshot-store.ts';
 import { installNotes } from './note-store.ts';
+import { installArtifacts } from './artifact-store.ts';
 import { createWorkspaceBase, installQueueSchema, requirePristineDatabase, workspaceState,
   workspaceUnavailable } from './workspace-store.ts';
 
@@ -15,12 +16,14 @@ async function migrate(settings: DatabaseSettings, init: boolean) {
       await requirePristineDatabase(writer);
       await createWorkspaceBase(writer);
       await installQueueSchema(writer, origin, token, null);
+      await installNotes(writer, origin, token);
     } else {
       const current = await workspaceState(writer, true);
-      if (current.version === 3) return 'already at version 3';
+      if (current.version === 4) return 'already at version 4';
       if (current.version === 1) await installQueueSchema(writer, origin, token, current.cutoverDigest);
+      if (current.version < 3) await installNotes(writer, origin, token);
     }
-    await installNotes(writer, origin, token);
+    await installArtifacts(writer, origin, token);
     await workspaceState(writer, true);
     try {
       if ((await writer.query('COMMIT')).command !== 'COMMIT') throw workspaceUnavailable();
@@ -33,7 +36,7 @@ async function migrate(settings: DatabaseSettings, init: boolean) {
       try {
         await verifier.query('BEGIN');
         const current = await workspaceState(verifier, true);
-        if (current.version !== 3 || current.notes.token !== token || current.notes.origin !== origin) {
+        if (current.version !== 4 || current.artifacts.token !== token || current.artifacts.origin !== origin) {
           throw workspaceUnavailable();
         }
         return 'change confirmed';

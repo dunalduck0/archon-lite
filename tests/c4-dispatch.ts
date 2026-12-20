@@ -6,6 +6,7 @@ import { createWorkspaceConversation } from '../src/conversation/index.ts';
 import { acquireWriter, type DatabaseSettings } from '../src/conversation/snapshot-store.ts';
 import { installQueueSchema, openWorkspaceStore, workspaceState } from '../src/conversation/workspace-store.ts';
 import { installNotes } from '../src/conversation/note-store.ts';
+import { installArtifacts } from '../src/conversation/artifact-store.ts';
 import { ModelCleanupFailed } from '../src/model/contract.ts';
 import { createRestrictedProvider } from '../src/model/copilot.ts';
 import { browserCookie, provisionBrowserIdentity } from '../src/server/identity-gate.ts';
@@ -46,6 +47,7 @@ function fixture(name: string, run: (settings: DatabaseSettings, keep: (resource
         await workspaceState(migration, true);
         await installQueueSchema(migration, 'upgrade', randomUUID(), null);
         await installNotes(migration, 'upgrade', randomUUID());
+        await installArtifacts(migration, 'upgrade', randomUUID());
         await migration.query('COMMIT');
       } finally {
         await migration.close();

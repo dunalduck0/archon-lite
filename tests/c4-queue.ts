@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { acquireWriter } from '../src/conversation/snapshot-store.ts';
 import { installNotes } from '../src/conversation/note-store.ts';
+import { installArtifacts } from '../src/conversation/artifact-store.ts';
 import { installQueueSchema, openWorkspaceStore, workspaceState } from '../src/conversation/workspace-store.ts';
 import { assertFree, disposablePostgres, sql } from './c4-postgres.ts';
 import { fixtureText, nativeId, seedReleased } from './c4-upgrade-v04.ts';
@@ -25,6 +26,7 @@ test('durable keyed queue on actual PostgreSQL', { timeout: 90_000 }, async t =>
       await workspaceState(migration, true);
       await installQueueSchema(migration, 'upgrade', migrationToken, null);
       await installNotes(migration, 'upgrade', migrationToken);
+      await installArtifacts(migration, 'upgrade', migrationToken);
       await migration.query('COMMIT');
     } finally {
       await migration.close();

@@ -285,6 +285,107 @@ test('Linux LAN HTTPS: private provisioning, preserved history, delayed authoriz
       assert.deepEqual((await inspectWorkspace(settings)).turns, before.turns);
     });
 
+    await t.test('artifact POSTs authorize the linked session and refuse unsafe or revoked requests', async () => {
+      const route = (action: string) => `/api/artifacts/${action}`;
+      const send = (action: string, cookie: string | undefined, fields: object) =>
+        post(route(action), cookie, { sessionId: nativeId, ...fields });
+      const payload = { requestId: randomUUID(), title: '🦔'.repeat(30), body: '\t' + '🦔'.repeat(2047) + '  \n' };
+      const saved = await send('create', alice, payload);
+      assert.equal(saved.code, 201);
+      assert.equal(saved.headers['cache-control'], 'no-store');
+      assert.equal(saved.headers['x-frame-options'], 'DENY');
+      const receipt = JSON.parse(saved.text);
+      const { id } = receipt;
+      assert.equal(receipt.author, 'alice');
+      assert.ok(!Object.hasOwn(receipt, 'body'));
+      const readArtifact = (cookie?: string, fields: object = {}) => send('detail', cookie, { id, ...fields });
+      const result = await readArtifact(bob);
+      assert.equal(result.code, 200);
+      assert.ok(JSON.parse(result.text).body === payload.body, 'exact UTF-8 edge body is preserved');
+      noLeak.push(payload.body);
+      for (const headers of [
+        ['Host', authority], ['Host', authority, 'Origin', 'https://example.invalid'],
+        ['Host', authority, 'Origin', origin, 'Origin', origin], ['Host', authority, 'Host', authority, 'Origin', origin],
+        ['Host', authority, 'Origin', origin, 'X-Forwarded-Host', authority],
+      ]) {
+        assert.equal((await call(route('list'), { method: 'POST', cookie: alice, headers, body: '{}' })).code, 403);
+      }
+      const other = JSON.parse((await post(path, alice, {})).text).id;
+      assert.equal((await readArtifact(bob, { sessionId: other })).code, 404);
+      assert.equal((await send('list', bob, { sessionId: other, before: id })).code, 400);
+      const noncanonical = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA';
+      assert.equal((await send('list', bob, { before: noncanonical })).code, 400);
+      assert.equal((await readArtifact(bob, { id: noncanonical })).code, 400);
+      assert.equal((await readArtifact()).code, 401);
+      assert.equal((await get(route('detail'), bob)).code, 404);
+      for (const action of ['edit', 'delete', 'import']) assert.equal((await send(action, alice, { id })).code, 404);
+      const minimal = JSON.stringify({ sessionId: nativeId });
+      const padded = minimal.padEnd(65_536);
+      assert.equal((await call(route('list'), { method: 'POST', cookie: bob, body: padded })).code, 200);
+      assert.equal((await call(route('list'), { method: 'POST', cookie: bob, body: padded + ' ' })).code, 400);
+      const fields = JSON.stringify({ sessionId: nativeId, requestId: randomUUID(), title: 'Synthetic boundary' }).slice(0, -1);
+      const invalidUtf8 = Buffer.concat([Buffer.from(`${fields},"body":"`), Buffer.from([0xff]), Buffer.from('"}')]);
+      assert.equal((await call(route('create'), { method: 'POST', cookie: alice, body: invalidUtf8 })).code, 400);
+      for (const fields of [
+        { author: 'bob' }, { sessionId: 'N'.repeat(23) }, { sessionId: '.'.repeat(24) },
+        { requestId: noncanonical }, { requestId: '00000000-0000-0000-0000-000000000000' },
+        { title: payload.title + 'x' }, { title: 'a\tb' }, { body: payload.body + 'x' },
+        { body: ' \t\n' }, { body: 'x\r' }, { body: '\uD800' }, { body: '\u0085' }, { body: '\0' },
+        { body: 'x'.repeat(65_536) },
+      ]) assert.equal((await send('create', alice, { ...payload, ...fields })).code, 400);
+      for (const synthetic of ['ghp_' + 'S'.repeat(36), '-----BEGIN OPENSSH PRIVATE KEY-----', 'https://synthetic:placeholder@example.invalid']) {
+        noLeak.push(synthetic);
+        const refused = await send('create', alice, { ...payload, body: synthetic });
+        assert.equal(refused.code, 400);
+        assert.deepEqual(JSON.parse(refused.text), { error: { code: 'artifact_text_refused' } });
+      }
+      const before = await inspectWorkspace(settings);
+      await query(`UPDATE public.c4_session SET claimant = 'alice' WHERE claimant = 'bob';
+        DELETE FROM public.c4_membership WHERE actor = 'bob'`);
+      try {
+        for (const [action, fields] of [['detail', { id }], ['list', {}], ['create', payload]] as const) {
+          assert.equal((await send(action, bob, fields)).code, 403);
+          assert.equal((await send(action, undefined, fields)).code, 401);
+        }
+      } finally {
+        await sql(settings, async client => {
+          await client.query("INSERT INTO public.c4_membership VALUES (1, 'bob')");
+          for (const session of before.sessions.filter(row => row.claimant === 'bob')) {
+            await client.query("UPDATE public.c4_session SET claimant = 'bob' WHERE id = $1", [session.id]);
+          }
+        });
+      }
+      const revoked = token(await login(offlineBrowserSecrets.alice));
+      const delayedBody = await call(route('create'), { cookie: revoked, method: 'POST',
+        body: JSON.stringify({ ...payload, sessionId: nativeId, requestId: randomUUID() }),
+        beforeEnd: async () => { assert.equal((await post('/api/logout', revoked, {})).code, 200); } });
+      assert.equal(delayedBody.code, 401);
+      const blockedRead = token(await login(offlineBrowserSecrets.bob));
+      const blockedSave = token(await login(offlineBrowserSecrets.alice));
+      await sql(settings, async lock => {
+        await lock.query('BEGIN');
+        await lock.query('LOCK TABLE public.c4_artifact IN ACCESS EXCLUSIVE MODE');
+        const pendingRead = readArtifact(blockedRead);
+        let pendingSave: ReturnType<typeof send> | undefined;
+        try {
+          let waiting = false;
+          for (let i = 0; i < 30 && !waiting; ++i) {
+            waiting = (await query(`SELECT 1 FROM pg_stat_activity WHERE application_name = 'c4-transcript-writer'
+              AND wait_event_type = 'Lock' AND query LIKE '%c4_artifact%'`)).rowCount === 1;
+            if (!waiting) await delay(25, undefined, { signal });
+          }
+          assert.ok(waiting, 'protected read is delayed inside its transaction');
+          pendingSave = send('create', blockedSave, { ...payload, requestId: randomUUID() });
+          await delay(100, undefined, { signal });
+          for (const cookie of [blockedRead, blockedSave]) assert.equal((await post('/api/logout', cookie, {})).code, 200);
+        } finally { await lock.query('ROLLBACK'); }
+        assert.equal((await pendingRead).code, 401);
+        assert.equal((await pendingSave)?.code, 401);
+      });
+      assert.equal((await query('SELECT 1 FROM public.c4_artifact')).rowCount, 1);
+      assert.deepEqual(await inspectWorkspace(settings), before);
+    });
+
     await t.test('logout during body read and delayed PostgreSQL read prevents stale access', async () => {
       const mutation = await call(`${read}/rename`, { cookie: alice, method: 'POST',
         body: JSON.stringify({ title: 'synthetic revoked edit' }), beforeEnd: async () => {

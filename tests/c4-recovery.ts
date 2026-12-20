@@ -12,6 +12,7 @@ import { readDatabaseSettings, readRetirementConfirmation } from '../src/convers
 import { acquireWriter, type DatabaseSettings } from '../src/conversation/snapshot-store.ts';
 import { installQueueSchema } from '../src/conversation/workspace-store.ts';
 import { installNotes } from '../src/conversation/note-store.ts';
+import { installArtifacts } from '../src/conversation/artifact-store.ts';
 import { createRestrictedProvider } from '../src/model/copilot.ts';
 import { linuxCliSupervisor } from '../src/model/linux-cli.ts';
 import { arenaScratch, assertFree, disposablePostgres, sql } from './c4-postgres.ts';
@@ -180,6 +181,7 @@ if (process.argv[2] === '--child') {
         await migration.query('BEGIN');
         await installQueueSchema(migration, 'upgrade', randomUUID(), null);
         await installNotes(migration, 'upgrade', randomUUID());
+        await installArtifacts(migration, 'upgrade', randomUUID());
         await migration.query('COMMIT');
       } finally { await migration.close(); }
       app = await launch('prior', phase);

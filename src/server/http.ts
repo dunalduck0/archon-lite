@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createServer as createHttpsServer } from 'node:https';
 import { createConversation, sessionIdPattern, validSessionTitle, type createHostedWorkspace } from '../conversation/index.ts';
 import { noteActions, type NoteFailure } from '../conversation/note-store.ts';
+import { artifactActions, type ArtifactFailure } from '../conversation/artifact-store.ts';
 import { browserCookie, type provisionBrowserIdentity } from './identity-gate.ts';
 
 type Conversation = ReturnType<typeof createConversation>;
@@ -25,10 +26,11 @@ const runErrors = {
   model_unavailable: [503, 'model_unavailable'],
   execution_blocked: [503, 'execution_blocked'],
 } as const;
-const noteErrors = {
+const textErrors = {
   invalid_request: 400, note_text_refused: 400, unauthorized: 401, forbidden: 403,
   not_found: 404, note_conflict: 409, note_limit: 409, revision_limit: 409,
-} satisfies Record<NoteFailure, number>;
+  artifact_text_refused: 400, artifact_conflict: 409, artifact_limit: 409,
+} satisfies Record<NoteFailure | ArtifactFailure, number>;
 const assets = [
   ['/', 'index.html', 'text/html'],
   ['/chat.js', 'chat.js', 'text/javascript'],
@@ -153,7 +155,10 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
       return json(res, 200, { ok: true });
     }
     const note = noteActions.find(action => req.url === `/api/notes/${action}`);
-    if (note && req.method === 'POST') {
+    const artifact = artifactActions.find(action => req.url === `/api/artifacts/${action}`);
+    const execute = note ? workspace.notes.execute.bind(undefined, actor, note) :
+      artifact ? workspace.artifacts.execute.bind(undefined, actor, artifact) : undefined;
+    if (execute && req.method === 'POST') {
       const allowed = () => identity.actor(cookies) === actor;
       if (storageBlocked) return failure(res, 503, 'storage_unavailable');
       if (!isJson(req)) return failure(res, 415, 'invalid_request');
@@ -161,11 +166,11 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
       if (!allowed()) return failure(res, 401, 'unauthorized');
       if (!body) return failure(res, 400, 'invalid_request');
       try {
-        const result = await workspace.notes.execute(actor, note, body, allowed);
+        const result = await execute(body, allowed);
         if (!allowed()) return failure(res, 401, 'unauthorized');
         if (storageBlocked) return failure(res, 503, 'storage_unavailable');
-        if (typeof result === 'string') return failure(res, noteErrors[result], result);
-        return json(res, note === 'create' ? 201 : 200, result);
+        if (typeof result === 'string') return failure(res, textErrors[result], result);
+        return json(res, note === 'create' || artifact === 'create' ? 201 : 200, result);
       } catch {
         return allowed() ? failure(res, 503, 'storage_unavailable') : failure(res, 401, 'unauthorized');
       }

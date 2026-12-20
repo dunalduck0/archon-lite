@@ -22,7 +22,7 @@ export async function generateCert(root: string) {
 
 export function http(ca: Buffer, signal: AbortSignal) {
   return (path: string, options: {
-    method?: string; headers?: string[]; cookie?: string; body?: string; beforeEnd?: () => Promise<void>;
+    method?: string; headers?: string[]; cookie?: string; body?: string | Buffer; beforeEnd?: () => Promise<void>;
   } = {}) => new Promise<{ code: number; text: string; headers: import('node:http').IncomingHttpHeaders }>((resolve, reject) => {
     const { method = 'GET', body, cookie, beforeEnd } = options;
     const headers = [

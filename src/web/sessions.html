@@ -37,6 +37,31 @@
         </form>
         <p id="unconfirmed" hidden>Send outcome not confirmed. Check saved history. You may explicitly resend the same message and request ID.</p>
         <button id="resend" type="button" hidden>Resend same request</button>
+        <section id="artifacts">
+          <h3>Session artifacts</h3>
+          <p>Save synthetic plain text only. Members can read it; saves cannot be edited or deleted. No retention or erasure guarantee.</p>
+          <p id="artifact-status" role="status"></p>
+          <fieldset id="artifact-controls">
+            <legend>Shared artifacts in this session</legend>
+            <button id="artifact-refresh" type="button">Refresh artifacts</button>
+            <ul id="artifact-list" aria-label="Session artifacts"></ul>
+            <button id="artifact-more" type="button" hidden>More artifacts</button>
+            <section id="artifact-detail" hidden>
+              <h4 id="artifact-title"></h4>
+              <p id="artifact-attribution"></p>
+              <pre id="artifact-body"></pre>
+            </section>
+            <form id="artifact-create" autocomplete="off">
+              <label for="new-artifact-title">Artifact title</label>
+              <input id="new-artifact-title" required>
+              <label for="new-artifact-body">Artifact text</label>
+              <textarea id="new-artifact-body" required></textarea>
+              <button id="artifact-save" type="submit">Save artifact</button>
+              <button id="artifact-resend" type="button" hidden>Resend same artifact</button>
+              <button id="artifact-discard" type="button" hidden>Discard artifact resend</button>
+            </form>
+          </fieldset>
+        </section>
       </section>
       <p id="status" role="status">Loading sessions…</p>
       <section id="notes" hidden>

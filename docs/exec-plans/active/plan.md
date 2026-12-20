@@ -1,16 +1,16 @@
 # Archon-Lite arena c4
 
-**Goal:** Extend released v0.5 `edd16a4` to [v0.6](../../design-docs/design.md): shared member notes with attributed revisions in Sessions, preserving queued chat and Windows localhost behavior.
+**Goal:** Extend released v0.6 `fe899a7` to [v0.7](../../design-docs/design.md): immutable member-authored session artifacts without changing notes, queued chat or Windows localhost behavior.
 
 ## Execution policy
 
-After explicit implementation approval use one isolated worktree and one implementation turn for [Notes](notes.md). Stage tests within the milestone; record matching candidate IDs in its log. No commits, pushes, PRs or mandatory independent reviews. Parent contestant owns staging and exact-candidate live acceptance; implementation owns runnable fixtures and fixes. Scenario and invariant references mean End-to-end flows and Architecture invariants. Proxy approved all saved defaults for this arena, including flow 5 UUIDv4 reconciliation and the history/retention boundary.
+Proxy approved safe saved defaults and implementation scope. On explicit implementation dispatch use one isolated worktree and one turn for [Artifacts](artifacts.md). Implementation owns private staging, fixtures, controlled proofs and fixes; parent contestant owns exact-candidate live acceptance. Record digests and results in the milestone log. No commits, pushes, PRs or mandatory independent reviews. Scenario and invariant references mean End-to-end flows and Architecture invariants.
 
 Use exact-candidate arena evidence, not production named CI or review gates. [Existing CI](../../../.github/workflows/ci.yml) selects Linux Node 24 and package tests only; no hosted CI claim. Leave `docs/target/` and `docs/versions/` untouched.
 
 ## Test approach
 
-Use offline type, syntax, loopback and identity checks; inspect dependencies against the diagram. Use actual Ubuntu Docker PostgreSQL for migration, atomic transitions, process faults and recovery; direct HTTPS for authority. Keep app components real; control only distinct Alice/Bob external SDK clients, clock, network delivery and the existing browser identity stand-in. Separate controlled two-profile Edge from the parent contestant's live two-profile run under the [arena exception](../../design-docs/design.md#decisions). Keep independent restriction qualification and Windows Edge regression.
+Use offline type, syntax, loopback and identity checks; inspect dependencies against the diagram. Use actual Ubuntu Docker PostgreSQL for migration, immutable inserts, process faults and recovery; direct HTTPS for authority. Keep app components real; control only distinct Alice/Bob external SDK clients, clock, network delivery and the existing browser identity stand-in. Exercise artifact reconciliation and literal previews in controlled two-profile Edge separately from the parent contestant's live two-profile run under the [arena exception](../../design-docs/design.md#decisions). Keep independent restriction qualification and Windows Edge regression.
 
 ## Roadmap
 
@@ -31,14 +31,18 @@ flowchart TD
   subgraph Queue["Durable hosted work · released"]
     M05["M-05 Queued prose and author controls"]
   end
-  subgraph Notes["Shared workspace notes"]
+  subgraph Notes["Shared workspace notes · released"]
     M06["M-06 Attributed notes in Sessions"]
+  end
+  subgraph Artifacts["Session artifacts"]
+    M07["M-07 Immutable session text"]
   end
   M01 --> M02
   M02 --> M03
   M03 --> M04
   M04 --> M05
   M05 --> M06
+  M06 --> M07
 ```
 
 ## Milestones
@@ -49,6 +53,7 @@ flowchart TD
 - M-04 — [Sessions and author-bound chat](sessions.md#milestones), complete for the arena as one jointly verified candidate.
 - M-05 — [Queued prose and author controls](queue.md#milestones), complete for the arena; integrated controlled and live Edge checkpoints passed.
 - M-06 — [Attributed notes in Sessions](notes.md#milestones), complete; depends only on [M-05](queue.md#milestones).
+- M-07 — [Immutable session text](artifacts.md#milestones), complete; depends only on [M-06](notes.md#milestones).
 
 ## Progress log
 
@@ -74,3 +79,4 @@ flowchart TD
 - 2026-12-20 — PLAN UPDATED IN PLACE. [M-04 released](../../versions/report.md#v04--shared-sessions-and-author-bound-chat) at `9499bfa`. Added M-05; implementation and verification not started.
 - 2026-12-20 — PLAN UPDATED IN PLACE. [M-05 released](../../versions/report.md#v05--durable-queue-and-author-controls) at `edd16a4`. Added M-06; no v0.6 implementation or acceptance claimed.
 - 2026-12-20 — M-06 passed controlled notes and live chat acceptance on the same Windows and Ubuntu candidate.
+- 2026-12-20 — PLAN UPDATED IN PLACE. M-06 DONE at `fe899a7` ([release evidence](../../versions/report.md#v06--shared-attributed-notes)). Added M-07; no v0.7 implementation or acceptance claimed.

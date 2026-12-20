@@ -7,8 +7,9 @@ import { hostedAddress, hostedPort } from '../src/server/http.ts';
 import { parseBrowserSecrets } from '../src/server/identity-gate.ts';
 import { BrowserSetupFailure, interruption, withBrowser } from './c4-browser-fixture.ts';
 import { fixtureBlock, fixtureFirst, fixtureFollowUp, fixtureHold, fixtureQueued, offlineBrowserSecrets, offlineTitle } from './c4-hosted-inputs.ts';
-import { fixtureText } from './c4-upgrade-v04.ts';
+import { fixtureText, nativeId } from './c4-upgrade-v04.ts';
 import { exerciseNotes, noteRequest, showNote } from './c4-note-browser.ts';
+import { artifactCapacityId, artifactRequest, exerciseArtifacts, showArtifact } from './c4-artifact-browser.ts';
 
 declare global {
   interface Window {
@@ -56,9 +57,10 @@ async function checkPolling(page: Page, reader: Page, id: string, link: string) 
     window.c4ReadProbe = probe;
     // Isolate the UI scheduler from the real worker's independent 60 s limit.
     // Deliver synthetic read latency and timeout in the same virtual clock.
+    const timeoutBySignal = new WeakMap<AbortSignal, number>();
     AbortSignal.timeout = milliseconds => {
-      probe.timeouts.push(milliseconds);
       const abort = new AbortController();
+      timeoutBySignal.set(abort.signal, milliseconds);
       setTimeout(() => abort.abort(), milliseconds);
       return abort.signal;
     };
@@ -66,6 +68,7 @@ async function checkPolling(page: Page, reader: Page, id: string, link: string) 
     window.fetch = async (url, options) => {
       if (options?.method || (url !== api && url !== `${api}/${detail.id}`)) return original(url, options);
       probe.starts.push(performance.now());
+      probe.timeouts.push((options?.signal && timeoutBySignal.get(options.signal)) ?? 0);
       probe.max = Math.max(probe.max, ++probe.inflight);
       try {
         if (probe.hold) await new Promise<never>((_, reject) => {
@@ -96,7 +99,7 @@ async function checkPolling(page: Page, reader: Page, id: string, link: string) 
   await page.clock.runFor(5_000);
   assert.equal((await probe()).starts.length, starts.length);
 
-  const refresh = page.getByRole('button', { name: 'Refresh' });
+  const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
   stage = 'manual refresh while a timed read is held';
   await page.evaluate(() => { window.c4ReadProbe.hold = true; });
   await refresh.click();
@@ -134,6 +137,25 @@ try {
       assert.notEqual(root, other);
       const a = alice.pages()[0];
       const b = bob.pages()[0];
+      if (offline) {
+        stage = 'authenticated nonmember Edge refusal against real membership';
+        await b.goto(origin, { timeout: 7_000 });
+        await clickLogin(b, browserSecrets.bob);
+        await b.getByRole('heading', { name: 'Sessions', exact: true }).waitFor({ timeout: 7_000 });
+        const listArtifacts = () => artifactRequest(b, 'list', { sessionId: nativeId });
+        assert.equal((await listArtifacts()).code, 403);
+        assert.equal((await artifactRequest(b, 'detail', { sessionId: nativeId, id: artifactCapacityId })).code, 403);
+        assert.equal((await artifactRequest(b, 'create', { sessionId: nativeId })).code, 403);
+        console.log('Nonmember artifact checks passed. Membership checkpoint now.');
+        const deadline = Date.now() + 12_000;
+        while ((await listArtifacts()).code === 403) {
+          assert.ok(Date.now() < deadline, 'fixture membership was not restored');
+          await delay(250, undefined, { signal });
+        }
+        assert.equal((await listArtifacts()).code, 200);
+        await b.getByRole('button', { name: 'Sign out' }).click();
+        await heading(b).waitFor({ timeout: 7_000 });
+      }
       stage = 'direct pinned login and creation';
       const home = await a.goto(origin, { timeout: 7_000 });
       assert.equal(home?.headers()['cache-control'], 'no-store');
@@ -193,6 +215,7 @@ try {
       stage = 'share, independent logout, claim and imported transcript';
       await b.goto(link, { timeout: 7_000 });
       assert.equal(await cookieStatus(b, id), 401);
+      if (offline) assert.equal((await artifactRequest(b, 'list', { sessionId: id })).code, 401);
       assert.deepEqual(await bob.cookies(origin), []);
       await login(b, 'bob');
       await b.getByRole('heading', { name: offlineTitle }).waitFor({ timeout: 7_000 });
@@ -205,6 +228,13 @@ try {
         await b.getByRole('button', { name: 'Claim session' }).click();
         await b.locator('#claimant').getByText('bob', { exact: true }).waitFor({ timeout: 7_000 });
       };
+      let artifact: string | undefined;
+      if (offline) {
+        stage = 'controlled session artifacts, receipt reconciliation and literal preview';
+        artifact = await exerciseArtifacts(a, b, id, claimBob);
+        await a.getByRole('button', { name: 'Claim session' }).click();
+        await a.locator('#claimant').getByText('alice', { exact: true }).waitFor({ timeout: 7_000 });
+      }
       if (offline) {
         stage = 'controlled held send, lost acknowledgement and explicit same-key resend';
         const row = (prompt: string) => a.locator('#messages li').filter({ has: a.getByText(prompt, { exact: true }) });
@@ -271,7 +301,7 @@ try {
         assert.equal(resumes, 1);
         assert.equal(await a.locator('#messages li pre').last().textContent(), 'alice accepted');
         assert.equal(await queued.count(), 1);
-        await b.getByRole('button', { name: 'Refresh' }).click();
+        await b.getByRole('button', { name: 'Refresh', exact: true }).click();
         await b.getByText('Stopped. Outcome unknown.', { exact: true }).waitFor({ timeout: 7_000 });
         assert.equal(await b.getByRole('button', { name: 'Resume' }).count(), 0);
       } else {
@@ -288,6 +318,7 @@ try {
       await b.getByRole('button', { name: 'Sign out' }).click();
       await heading(b).waitFor({ timeout: 7_000 });
       assert.equal(await cookieStatus(b, id), 401);
+      if (artifact) assert.equal((await artifactRequest(b, 'detail', { sessionId: id, id: artifact })).code, 401);
       assert.equal(await cookieStatus(a, id), 200);
       await login(b, 'bob');
       const showImported = async (page: Page) => {
@@ -321,6 +352,9 @@ try {
       if (notes) {
         for (const page of [a, b]) assert.equal((await noteRequest(page, 'history', { id: notes.id })).code, 401);
       }
+      if (artifact) {
+        for (const page of [a, b]) assert.equal((await artifactRequest(page, 'detail', { sessionId: id, id: artifact })).code, 401);
+      }
       await Promise.all([a.goto(link, { timeout: 7_000 }), b.goto(link, { timeout: 7_000 })]);
       await Promise.all([login(a, 'alice'), login(b, 'bob')]);
       for (const page of [a, b]) {
@@ -329,6 +363,7 @@ try {
         assert.equal(await page.getByRole('heading', { name: offlineTitle }).count(), 1);
         assert.deepEqual(await page.locator('#messages li pre').allTextContents(), rowsBefore);
         assert.ok(await page.locator('#history-only').isVisible());
+        if (artifact) await showArtifact(page);
       }
       await Promise.all([showImported(a), showImported(b)]);
       if (offline) {
@@ -365,7 +400,7 @@ try {
 } catch (error) {
   const category = error instanceof BrowserSetupFailure ? error.message :
     error instanceof assert.AssertionError ? 'unexpected result' : 'runner unavailable';
-  const location = error instanceof Error ? /(c4-(?:verify-hosted|note-browser)\.ts:\d+):\d+/.exec(error.stack ?? '')?.[1] : undefined;
+  const location = error instanceof Error ? /(c4-(?:verify-hosted|note-browser|artifact-browser)\.ts:\d+):\d+/.exec(error.stack ?? '')?.[1] : undefined;
   console.error(`Hosted browser acceptance failed at ${stage} (${category}${location ? `, runner line ${location}` : ''}).`);
   process.exitCode = 1;
 } finally {
