@@ -30,13 +30,13 @@ const PG_STORE = "src/store/postgres-store.ts";
 const IMPORT = "src/store/import.ts";
 const DRIVER = "pg";
 
-type Component = "main" | "web" | "access" | "sessions" | "agent-interface" | "adapter" | "store-interface" | "store" | "pg-store" | "import";
+type Component = "main" | "web" | "identity" | "sessions" | "agent-interface" | "adapter" | "store-interface" | "store" | "pg-store" | "import";
 
-/** C-01..C-09 of the design's component diagram; each interface file is its own node. */
+/** C-01..C-10 of the design's component diagram; each interface file is its own node. */
 function componentOf(path: string): Component | undefined {
   if (path === "src/main.ts") return "main";
   if (path.startsWith("src/web/")) return "web";
-  if (path.startsWith("src/access/")) return "access";
+  if (path.startsWith("src/identity/")) return "identity";
   if (path.startsWith("src/sessions/")) return "sessions";
   if (path === "src/agent/agent.ts") return "agent-interface";
   if (path === ADAPTER) return "adapter";
@@ -48,10 +48,10 @@ function componentOf(path: string): Component | undefined {
 }
 
 const ALLOWED: Record<Component, readonly Component[]> = {
-  main: ["web", "access", "sessions", "agent-interface", "adapter", "store-interface", "store", "pg-store", "import"],
-  web: ["access", "sessions"],
-  access: ["store-interface"],
-  sessions: ["agent-interface", "store-interface"],
+  main: ["web", "identity", "sessions", "agent-interface", "adapter", "store-interface", "store", "pg-store", "import"],
+  web: ["identity", "sessions"],
+  identity: ["store-interface"],
+  sessions: ["agent-interface", "store-interface", "identity"],
   adapter: ["agent-interface"],
   "agent-interface": [],
   store: ["store-interface"],
@@ -109,7 +109,7 @@ export function checkImports(files: SourceFile[]): Finding[] {
         file: file.path,
         line: 1,
         message: "source file is outside the component diagram.",
-        fix: "place it under src/web/, src/access/, src/sessions/ or src/store/, or in the Main or SDK adapter files the design names.",
+        fix: "place it under src/web/, src/identity/, src/sessions/ or src/store/, or in the Main or SDK adapter files the design names.",
       });
     }
     for (const { specifier, line } of importsOf(file.text)) {
@@ -264,20 +264,23 @@ const FILE_MODULE = /^(?:node:)?(?:fs|fs\/promises|path)$/;
 
 /**
  * A-09: outside src/store/, production code writes no files (folders and static reads are
- * fine), except that Access (src/access/) keeps its own key file (C-06); its tokens go through
- * the store. Sessions does not reach the file system at all, only the SessionStore interface.
+ * fine), except that Identity (src/identity/) keeps its own secret-key file (C-10), and Main
+ * may rename, for the one-time move of the old SDK home into the owner's folder (C-01); users
+ * and browser sessions go through the store. Sessions does not reach the file system at all,
+ * only the store and Identity interfaces.
  */
 export function checkStorageOwnership(files: SourceFile[]): Finding[] {
   const findings: Finding[] = [];
   for (const file of files) {
-    if (!file.path.startsWith("src/") || file.path.startsWith("src/store/") || file.path.startsWith("src/access/")) continue;
+    if (!file.path.startsWith("src/") || file.path.startsWith("src/store/") || file.path.startsWith("src/identity/")) continue;
     for (const match of file.text.matchAll(FILE_WRITE)) {
+      if (file.path === "src/main.ts" && match[1] === "rename") continue;
       findings.push({
         rule: "ARCH-11",
         file: file.path,
         line: file.text.slice(0, match.index).split("\n").length,
-        message: `${match[1] ?? "a file"} call outside src/store/ and src/access/ (A-09); only the stores and Access's key file write files.`,
-        fix: "save through the store interfaces (src/store/store.ts); Main may create folders only; only src/access/ keeps its key file.",
+        message: `${match[1] ?? "a file"} call outside src/store/ and src/identity/ (A-09); only the stores and Identity's secret-key file write files.`,
+        fix: "save through the store interfaces (src/store/store.ts); Main may create folders only; only src/identity/ keeps its secret-key file.",
       });
     }
     if (!file.path.startsWith("src/sessions/")) continue;

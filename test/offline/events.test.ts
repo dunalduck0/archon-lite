@@ -6,13 +6,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { after, test } from "node:test";
 import { NOTICES, createSessions } from "../../src/sessions/sessions.ts";
 import type { Sessions } from "../../src/sessions/sessions.ts";
-import { createWebHandler } from "../../src/web/web.ts";
+import { CONTENT_SECURITY_POLICY, createWebHandler } from "../../src/web/web.ts";
 import { leaks } from "../support/hostile.ts";
 import { createMemoryStore } from "../support/memory-store.ts";
-import { createGate, createScriptedAgent } from "../support/scripted-agent.ts";
+import { createGate, createScriptedAgent, tokenStub } from "../support/scripted-agent.ts";
 import type { ScriptedAgentOptions } from "../support/scripted-agent.ts";
 import { request, serveHandler, startFixture } from "../support/server-fixture.ts";
 import type { Fixture } from "../support/server-fixture.ts";
+import { sessionCookieHeader, stubIdentity } from "../support/sign-in.ts";
 import { openEvents } from "../support/sse.ts";
 import type { EventStream, StreamEvent } from "../support/sse.ts";
 import { waitFor } from "../support/wait.ts";
@@ -33,8 +34,19 @@ async function done(f: Fixture): Promise<void> {
   await Promise.all(open.splice(open.indexOf(f), 1).map((x) => x.close()));
 }
 
-async function create(port: number, prompt: string): Promise<string> {
-  const res = await request(port, { path: "/sessions", form: { prompt } });
+/** A server and the browser session to use on it. */
+interface Target {
+  port: number;
+  cookie?: string;
+}
+
+const signedIn = (target: Target) => ({ Cookie: sessionCookieHeader(target.cookie ?? "") });
+
+/** Opens an event stream with the target's session cookie (headers may override it). */
+const events = (target: Target, path: string, headers: Record<string, string> = {}) => openEvents(target.port, path, { ...signedIn(target), ...headers });
+
+async function create(target: Target, prompt: string): Promise<string> {
+  const res = await request(target.port, { path: "/sessions", form: { prompt }, headers: signedIn(target) });
   assert.equal(res.status, 303);
   return String(res.headers.location).slice("/sessions/".length);
 }
@@ -50,7 +62,7 @@ async function settled(f: Fixture, id: string): Promise<void> {
 function assertStreamHeaders(stream: EventStream): void {
   assert.equal(stream.status, 200);
   assert.equal(stream.headers["content-type"], "text/event-stream; charset=utf-8");
-  assert.equal(stream.headers["content-security-policy"], "default-src 'self'");
+  assert.equal(stream.headers["content-security-policy"], CONTENT_SECURITY_POLICY);
   assert.equal(stream.headers["x-content-type-options"], "nosniff");
   assert.equal(stream.headers["cache-control"], "no-store");
 }
@@ -72,16 +84,16 @@ async function within<T>(promise: Promise<T>, what: string, ms = 5000): Promise<
 
 test("the list stream starts with the current list, then sends summaries only (Flow 1)", async () => {
   const f = await fixture({ reply: (prompt) => ({ deltas: [`SECRET-REPLY to ${prompt.length}`] }) });
-  const first = await create(f.port, "first");
+  const first = await create(f, "first");
   await settled(f, first);
-  const stream = await openEvents(f.port, "/events");
+  const stream = await events(f, "/events");
   assertStreamHeaders(stream);
   const snapshot = await stream.next(is("snapshot"), "snapshot");
   assert.equal(stream.events.indexOf(snapshot), 0, "the snapshot comes first");
   assert.partialDeepStrictEqual(snapshot.data, { sessions: [{ id: first, title: "first", state: "idle" }] });
   assert.ok(!/"session":/.test(JSON.stringify(snapshot.data)), "the list snapshot has no conversation");
 
-  const second = await create(f.port, "second  prompt");
+  const second = await create(f, "second  prompt");
   await stream.next(is("session-changed", second, '"running"'), "running summary");
   const idle = await stream.next(is("session-changed", second, '"idle"'), "idle summary");
   assert.partialDeepStrictEqual(idle.data, { type: "session-changed", session: { id: second, title: "second prompt", state: "idle" } });
@@ -101,10 +113,10 @@ test("a session stream starts with the current state and delivers only that sess
         : { deltas: [`OTHER-REPLY ${prompt}`] },
   });
   try {
-    const id = await create(f.port, "slow");
+    const id = await create(f, "slow");
     await waitFor(() => f.agent.sent.length === 1, "the slow turn");
     await sleep(20);
-    const stream = await openEvents(f.port, `/sessions/${id}/events`);
+    const stream = await events(f, `/sessions/${id}/events`);
     assertStreamHeaders(stream);
     const snapshot = await stream.next(is("snapshot"), "snapshot");
     assert.equal(stream.events.indexOf(snapshot), 0);
@@ -113,7 +125,7 @@ test("a session stream starts with the current state and delivers only that sess
       session: { id, title: "slow", state: "running", messages: [{ role: "user", text: "slow" }], partial: "Part <b>one</b>", notice: null },
     });
 
-    const other = await create(f.port, "other");
+    const other = await create(f, "other");
     await settled(f, other);
     await stream.next(is("session-changed", other, '"idle"'), "the other session's summary");
     assert.ok(!stream.raw.includes("OTHER-REPLY"), "another session's messages never reach this stream");
@@ -148,15 +160,15 @@ test("reconnecting gets a fresh snapshot of the current state (Flow 4)", async (
   const gate = createGate();
   const f = await fixture({ reply: () => ({ deltas: ["half"], hold: gate.promise, final: "whole reply" }) });
   try {
-    const id = await create(f.port, "go");
+    const id = await create(f, "go");
     await waitFor(() => f.agent.sent.length === 1, "the turn");
     await sleep(20);
-    const first = await openEvents(f.port, `/sessions/${id}/events`);
+    const first = await events(f, `/sessions/${id}/events`);
     assert.partialDeepStrictEqual((await first.next(is("snapshot"), "snapshot")).data, { session: { state: "running", partial: "half" } });
     first.close();
     gate.release();
     await settled(f, id);
-    const again = await openEvents(f.port, `/sessions/${id}/events`);
+    const again = await events(f, `/sessions/${id}/events`);
     const snapshot = await again.next(is("snapshot"), "second snapshot");
     assert.partialDeepStrictEqual(snapshot.data, {
       session: {
@@ -169,7 +181,7 @@ test("reconnecting gets a fresh snapshot of the current state (Flow 4)", async (
       },
     });
     assert.equal(JSON.stringify(snapshot.data).split("whole reply").length, 2, "the reply appears once");
-    const list = await openEvents(f.port, "/events");
+    const list = await events(f, "/events");
     assert.partialDeepStrictEqual((await list.next(is("snapshot"), "list snapshot")).data, { sessions: [{ id, state: "idle" }] });
     again.close();
     list.close();
@@ -183,9 +195,9 @@ test("a failed turn reaches the stream as the kept partial and fixed notice only
   const gate = createGate();
   const f = await fixture({ reply: () => ({ deltas: ["kept <i>partial</i>"], hold: gate.promise, error: "model" }) });
   try {
-    const id = await create(f.port, "fail please");
+    const id = await create(f, "fail please");
     await waitFor(() => f.agent.sent.length === 1, "the turn");
-    const stream = await openEvents(f.port, `/sessions/${id}/events`);
+    const stream = await events(f, `/sessions/${id}/events`);
     await stream.next(is("snapshot"), "snapshot");
     gate.release();
     const failed = await stream.next(is("turn-failed"), "turn-failed");
@@ -201,27 +213,27 @@ test("a failed turn reaches the stream as the kept partial and fixed notice only
 
 test("both streams enforce the Host and Origin checks; unknown sessions are 404 (A-01)", async () => {
   const f = await fixture();
-  const id = await create(f.port, "mine");
+  const id = await create(f, "mine");
   await settled(f, id);
   const port = f.port;
   const refused: Record<string, string>[] = [{ Origin: "https://evil.example" }, { Origin: "null" }, { "Sec-Fetch-Site": "cross-site" }];
   const allowed: Record<string, string>[] = [{ Origin: `http://127.0.0.1:${port}` }, { "Sec-Fetch-Site": "same-origin" }];
   for (const path of ["/events", `/sessions/${id}/events`]) {
-    const foreignHost = await openEvents(port, path, { Host: `evil.example:${port}` });
+    const foreignHost = await events(f, path, { Host: `evil.example:${port}` });
     assert.equal(foreignHost.status, 400, path);
     for (const headers of refused) {
-      const crossSite = await openEvents(port, path, headers);
+      const crossSite = await events(f, path, headers);
       assert.equal(crossSite.status, 403, `${path} ${JSON.stringify(headers)}`);
       assert.notEqual(crossSite.headers["content-type"], "text/event-stream; charset=utf-8");
     }
     for (const headers of allowed) {
-      const ok = await openEvents(port, path, headers);
+      const ok = await events(f, path, headers);
       assert.equal(ok.status, 200, `${path} ${JSON.stringify(headers)}`);
       ok.close();
     }
   }
   for (const path of ["/sessions/00000000-0000-4000-8000-000000000000/events", "/sessions/not-a-uuid/events"]) {
-    const missing = await openEvents(port, path);
+    const missing = await events(f, path);
     assert.equal(missing.status, 404, path);
     await within(missing.ended, "the 404 body");
     assert.ok(missing.raw.includes(LOST), path);
@@ -233,10 +245,10 @@ test("shutdown ends open streams even during a delayed reply (C-01)", async () =
   const gate = createGate();
   const f = await fixture({ reply: () => ({ deltas: ["slow"], hold: gate.promise }) });
   try {
-    const id = await create(f.port, "never finishes");
+    const id = await create(f, "never finishes");
     await waitFor(() => f.agent.sent.length === 1, "the turn");
-    const list = await openEvents(f.port, "/events");
-    const one = await openEvents(f.port, `/sessions/${id}/events`);
+    const list = await events(f, "/events");
+    const one = await events(f, `/sessions/${id}/events`);
     await one.next(is("snapshot"), "snapshot");
     await within(done(f), "server close");
     await within(Promise.all([list.ended, one.ended]), "streams to end");
@@ -249,7 +261,7 @@ test("shutdown ends open streams even during a delayed reply (C-01)", async () =
 test("a dropped subscriber releases its listeners and does not cancel the turn", async () => {
   const gate = createGate();
   const agent = createScriptedAgent({ reply: () => ({ deltas: ["a"], hold: gate.promise, final: "finished anyway" }) });
-  const real = createSessions(agent, createMemoryStore(), { log: () => {} });
+  const real = createSessions(agent, createMemoryStore(), tokenStub(), { log: () => {} });
   let active = 0;
   const counting: Sessions = {
     ...real,
@@ -264,11 +276,13 @@ test("a dropped subscriber releases its listeners and does not cancel the turn",
       };
     },
   };
-  const server = await serveHandler(createWebHandler(counting));
+  const stub = stubIdentity();
+  const server = await serveHandler(createWebHandler(counting, { identity: stub.identity }));
+  const target = { port: server.port, cookie: stub.cookie };
   try {
-    const id = await create(server.port, "keep going");
-    const one = await openEvents(server.port, `/sessions/${id}/events`);
-    const list = await openEvents(server.port, "/events");
+    const id = await create(target, "keep going");
+    const one = await events(target, `/sessions/${id}/events`);
+    const list = await events(target, "/events");
     await one.next(is("snapshot"), "snapshot");
     await list.next(is("snapshot"), "list snapshot");
     assert.ok(active >= 2, "the streams subscribed");

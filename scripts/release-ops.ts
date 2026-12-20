@@ -1,5 +1,5 @@
 // The real C-07 steps: Git on this machine, bash over SSH on the host, systemd's user manager
-// and HTTP/TCP probes from this machine. Every remote step writes only under ~/arena/c1 (A-13);
+// and HTTPS/HTTP/TCP probes from this machine. Every remote step writes only under ~/arena/c1 (A-13);
 // values reach the scripts only after validation, as single-quoted assignments.
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -7,25 +7,42 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { RELEASE_NAME, sanitizeLines, utcStamp } from "./release.ts";
 import type { AppTarget, Commit, DbState, ReleaseOps, RemoteState, UnitState } from "./release.ts";
-import type { ImportedArchive } from "./remote-check.ts";
+import { CODE_WORD_PROMPT } from "./remote-check.ts";
+import type { Authors, PreDeploySession } from "./remote-check.ts";
 import {
   ARENA,
   bashCommand,
+  CALLBACK_URL,
+  CLIENT_SECRET_FILE,
   DB_IMAGE,
   DB_PASSWORD_FILE,
   DB_SERVICE_URL,
   DB_TEST_URL,
   Failure,
+  GITHUB_API_URL,
+  GITHUB_CLIENT_ID,
+  OWNER_GITHUB_ID,
+  PEM_CERTIFICATE,
+  portClosed,
   QUICK_TIMEOUT_MS,
   remoteNode,
   SERVICE_HOST,
   SERVICE_PORT,
   serviceHealthy,
-  servicePortClosed,
   ssh,
   SSH_HOST,
+  STANDIN_PORT,
+  STANDIN_TOKEN_FILE,
+  STANDIN_UNIT,
+  STANDIN_URL,
+  standinAnswers,
+  TLS_CERT_FILE,
+  TLS_DAYS,
+  TLS_KEY_FILE,
   UNIT,
+  UNITS,
 } from "./ubuntu.ts";
+import type { UnitName } from "./ubuntu.ts";
 
 const run = promisify(execFile);
 const repoRoot = resolve(import.meta.dirname, "..");
@@ -36,13 +53,15 @@ const DB_TEST_TIMEOUT_MS = 15 * 60 * 1000;
 const SAFE_VALUE = /^[A-Za-z0-9._/:@ -]*$/;
 const NODE_PATH = /^\/[A-Za-z0-9._/-]+$/;
 
-/** Prelude plus body; `$A` is the arena, `$UNIT` the unit, `vars` validated assignments. */
+/** Prelude plus body; `$A` is the arena, `$UNIT` the unit (`vars.UNIT`, default c1-archon), `vars` validated assignments. */
 function script(body: string, vars: Record<string, string> = {}): string {
-  const assignments = Object.entries(vars).map(([key, value]) => {
+  const { UNIT: unit = UNIT, ...rest } = vars;
+  if (!(UNITS as readonly string[]).includes(unit)) throw new Failure(`unknown unit ${JSON.stringify(unit)}`);
+  const assignments = Object.entries(rest).map(([key, value]) => {
     if (!SAFE_VALUE.test(value)) throw new Failure(`unsafe value for ${key}`);
     return `${key}='${value}'`;
   });
-  return ["set -eu", "umask 077", `A="$HOME/${ARENA}"`, `UNIT='${UNIT}'`, ...assignments, body.trim(), ""].join("\n");
+  return ["set -eu", "umask 077", `A="$HOME/${ARENA}"`, `UNIT='${unit}'`, ...assignments, body.trim(), ""].join("\n");
 }
 
 const INSPECT = `
@@ -91,6 +110,69 @@ systemctl --user stop "$UNIT" 2>/dev/null || true
 systemctl --user reset-failed "$UNIT" 2>/dev/null || true
 echo "state=$(systemctl --user show "$UNIT" -p ActiveState --value 2>/dev/null || true)"`;
 
+/**
+ * Flow 3's host preparation (C-07, C-11, A-19, A-20), under umask 077 and before any unit stops.
+ * The self-signed certificate (P-256, SAN IP, 825 days, key 0600) and the client secret are made
+ * once and then only checked; the stand-in token is rewritten from \`gh auth token\` every time and
+ * kept only if that very token belongs to the owner. Prints key=value facts, never a secret;
+ * a refusal prints \`error: <reason>\` and exits 3.
+ */
+const PREPARE = `
+fail() { echo "error: $1"; exit 3; }
+export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 NO_COLOR=1
+command -v openssl >/dev/null 2>&1 || fail "openssl is not installed on the host"
+command -v gh >/dev/null 2>&1 || fail "gh is not installed on the host"
+mkdir -p "$A/data/tls"
+chmod 700 "$A/data/tls"
+T="$A/data/tls"
+CERT="$A/${TLS_CERT_FILE}"
+KEY="$A/${TLS_KEY_FILE}"
+if [ ! -e "$CERT" ] && [ ! -e "$KEY" ]; then
+  rm -f "$T/.new-cert" "$T/.new-key"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days ${TLS_DAYS} \\
+    -subj "/CN=$HOST" -addext "subjectAltName=IP:$HOST" \\
+    -keyout "$T/.new-key" -out "$T/.new-cert" >/dev/null 2>&1 || fail "openssl could not create the certificate"
+  chmod 600 "$T/.new-key"
+  chmod 644 "$T/.new-cert"
+  mv "$T/.new-key" "$KEY"
+  mv "$T/.new-cert" "$CERT"
+  echo "certificate=created"
+elif [ -f "$CERT" ] && [ -f "$KEY" ]; then
+  echo "certificate=kept"
+else
+  fail "only one of ${TLS_CERT_FILE} and ${TLS_KEY_FILE} exists; remove ~/${ARENA}/data/tls and deploy again"
+fi
+[ -L "$KEY" ] && fail "${TLS_KEY_FILE} must be a regular file"
+[ "$(stat -c %a "$KEY")" = 600 ] || fail "${TLS_KEY_FILE} must have mode 600"
+openssl x509 -in "$CERT" -noout -checkend 0 >/dev/null 2>&1 || fail "the certificate has expired; remove ~/${ARENA}/data/tls and deploy again"
+openssl x509 -in "$CERT" -noout -ext subjectAltName 2>/dev/null | grep -q "IP Address:$HOST\\$" || fail "the certificate does not name IP $HOST"
+[ "$(openssl x509 -in "$CERT" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$KEY" -pubout 2>/dev/null)" ] || fail "the certificate does not match its key"
+echo "certificate_expires=$(openssl x509 -in "$CERT" -noout -enddate | sed 's/^notAfter=//')"
+SECRET="$A/${CLIENT_SECRET_FILE}"
+if [ ! -e "$SECRET" ] && [ ! -L "$SECRET" ]; then
+  rm -f "$SECRET.new"
+  openssl rand 32 | base64 -w0 | tr '+/' '-_' | tr -d '=' > "$SECRET.new"
+  echo >> "$SECRET.new"
+  chmod 600 "$SECRET.new"
+  mv "$SECRET.new" "$SECRET"
+  echo "client_secret=created"
+else
+  echo "client_secret=kept"
+fi
+if [ -L "$SECRET" ] || [ ! -s "$SECRET" ]; then fail "${CLIENT_SECRET_FILE} must be a non-empty regular file"; fi
+[ "$(stat -c %a "$SECRET")" = 600 ] || fail "${CLIENT_SECRET_FILE} must have mode 600"
+TOKEN="$A/${STANDIN_TOKEN_FILE}"
+rm -f "$TOKEN.new"
+gh auth token > "$TOKEN.new" 2>/dev/null || { rm -f "$TOKEN.new"; fail "gh auth token gave no token on the host; run gh auth login there"; }
+chmod 600 "$TOKEN.new"
+if [ "$(wc -l < "$TOKEN.new")" != 1 ] || [ ! -s "$TOKEN.new" ]; then rm -f "$TOKEN.new"; fail "gh auth token did not print one line"; fi
+id=$(GH_TOKEN="$(cat "$TOKEN.new")" gh api user --jq .id 2>/dev/null || true)
+case "$id" in ''|*[!0-9]*) rm -f "$TOKEN.new"; fail "the host's gh token could not read its GitHub user";; esac
+if [ "$id" != "$OWNER" ]; then rm -f "$TOKEN.new"; fail "the host's gh login is GitHub ID $id, not the owner $OWNER"; fi
+mv "$TOKEN.new" "$TOKEN"
+echo "owner=$id"
+echo "standin_token=refreshed"`;
+
 const MOVE_ASIDE = `
 if [ -L "$A/app" ] || [ ! -d "$A/app/.git" ]; then exit 3; fi
 if [ -e "$A/$ASIDE" ]; then exit 4; fi
@@ -102,6 +184,7 @@ if [ -e "$A/app" ] && [ ! -L "$A/app" ]; then exit 4; fi
 ln -sfn "releases/$RELEASE" "$A/.app.new"
 mv -T "$A/.app.new" "$A/app"`;
 
+/** Archon-Lite over HTTPS on the LAN address (A-20), signing in through the stand-in (C-10, C-11). */
 const START = `
 mkdir -p "$A/data" "$A/tmp" "$A/cache"
 systemd-run --user --unit=${UNIT} --description="Archon-Lite (c1)" \\
@@ -113,9 +196,32 @@ systemd-run --user --unit=${UNIT} --description="Archon-Lite (c1)" \\
   -E ARCHON_STORE=postgres \\
   -E ARCHON_DATABASE_URL='${DB_SERVICE_URL}' \\
   -E ARCHON_DATABASE_PASSWORD_FILE="$A/${DB_PASSWORD_FILE}" \\
+  -E ARCHON_TLS_CERT_FILE="$A/${TLS_CERT_FILE}" \\
+  -E ARCHON_TLS_KEY_FILE="$A/${TLS_KEY_FILE}" \\
+  -E ARCHON_OWNER_GITHUB_ID=${OWNER_GITHUB_ID} \\
+  -E ARCHON_GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID} \\
+  -E ARCHON_GITHUB_CLIENT_SECRET_FILE="$A/${CLIENT_SECRET_FILE}" \\
+  -E ARCHON_GITHUB_OAUTH_URL=${STANDIN_URL} \\
+  -E ARCHON_GITHUB_API_URL=${GITHUB_API_URL} \\
   -E TMPDIR="$A/tmp" \\
   -E XDG_CACHE_HOME="$A/cache" \\
   "$NODE" src/main.ts`;
+
+/** The OAuth stand-in (C-11) from the same release; it re-reads the token file on every exchange. */
+const START_STANDIN = `
+systemd-run --user --unit=${STANDIN_UNIT} --description="Archon-Lite OAuth stand-in (c1)" \\
+  -p Restart=on-failure -p RestartSec=2 \\
+  -p WorkingDirectory="$A/app" \\
+  -E STANDIN_HOST=${SERVICE_HOST} \\
+  -E STANDIN_PORT=${STANDIN_PORT} \\
+  -E STANDIN_CLIENT_ID=${GITHUB_CLIENT_ID} \\
+  -E STANDIN_CLIENT_SECRET_FILE="$A/${CLIENT_SECRET_FILE}" \\
+  -E STANDIN_REDIRECT_URI=${CALLBACK_URL} \\
+  -E STANDIN_TOKEN_FILE="$A/${STANDIN_TOKEN_FILE}" \\
+  "$NODE" test/standin/oauth-standin.ts`;
+
+/** The deployed certificate (public), so this machine trusts only it (A-20). */
+const CERTIFICATE = `cat "$A/${TLS_CERT_FILE}"`;
 
 const JOURNAL = `journalctl --user -u "$UNIT" -n "$LINES" --no-pager -o short-iso 2>&1 || true`;
 
@@ -264,22 +370,6 @@ mkdir "$S/tmp" "$S/cache"
 echo "db test: release $(readlink "$A/app") with Node $("$NODE" --version)"
 ${TEST_PG_RUN}`;
 
-/**
- * Flow 4's import evidence: the newest \`data/sessions.imported-*\` folder read through the deployed
- * file store (same skip rules as the import), printed as \`session=<id> <settled 0|1> <messages>\`.
- * Read-only: nothing is written, moved or imported.
- */
-const IMPORTED = `
-cd "$A/app" || { echo "error: no deployed app; run npm run deploy"; exit 3; }
-for D in "$A/data"/sessions.imported-*; do :; done
-if [ ! -d "$D" ]; then echo "error: no sessions.imported-* folder in the data folder"; exit 3; fi
-echo "folder=\${D##*/}"
-"$NODE" --input-type=module -e '
-import { createFileStore } from "./src/store/file-store.ts";
-const sessions = await createFileStore(process.argv[1], { log: function () {} }).loadAll();
-for (const s of sessions) console.log("session=" + s.id + " " + (s.state !== "running" && s.partial === null ? 1 : 0) + " " + s.messages.length);
-' "$D"`;
-
 /** The host test:pg run for a Node path (exported for the arena checks). */
 export function testPgScript(node: string): string {
   if (!NODE_PATH.test(node)) throw new Failure("unsafe Node path");
@@ -291,32 +381,75 @@ function dbTestScript(node: string): string {
   return script(DB_TEST, { NODE: node });
 }
 
-function importedScript(node: string): string {
-  if (!NODE_PATH.test(node)) throw new Failure("unsafe Node path");
-  return script(IMPORTED, { NODE: node });
+/** psql inside c1-pg as the service's role, unaligned, quiet, stopping at the first error; SQL on stdin. */
+const PSQL = `docker exec -i c1-pg psql -U archon -d archon -X -q -At -v ON_ERROR_STOP=1`;
+
+/** Flow 4's author evidence (A-19), read-only: every session's author and the owner's stored login. */
+export const AUTHORS_SQL = `BEGIN READ ONLY;
+SELECT 'session=' || id || ' ' || author_github_id FROM sessions ORDER BY created_at, id;
+SELECT 'owner_login=' || login FROM users WHERE github_id = ${OWNER_GITHUB_ID};
+COMMIT;`;
+
+/**
+ * Flow 4's pre-deploy session, read-only: the newest session this check started before migration
+ * 002 was applied (so reruns pick the same one), its code word and its saved message count.
+ */
+export const PREDEPLOY_SQL = `BEGIN READ ONLY;
+SELECT 'predeploy=' || s.id || ' ' || substring(m.text from '${CODE_WORD_PROMPT.source}') || ' ' || (SELECT count(*) FROM messages c WHERE c.session_id = s.id)
+FROM sessions s JOIN messages m ON m.session_id = s.id AND m.seq = 0 AND m.role = 'user'
+WHERE m.text ~ '${CODE_WORD_PROMPT.source}' AND s.sdk_session_id IS NOT NULL
+  AND s.created_at < coalesce((SELECT applied_at FROM schema_migrations WHERE version = 2), 'infinity')
+ORDER BY s.created_at DESC, s.id LIMIT 1;
+COMMIT;`;
+
+/** Runs read-only SQL in c1-pg; the text is a quoted here-document, so the shell expands nothing. */
+function sqlScript(sql: string): string {
+  if (sql.includes("\nSQL\n") || !sql.startsWith("BEGIN READ ONLY;")) throw new Failure("refusing SQL that is not a read-only transaction");
+  return script(`${PSQL} <<'SQL'\n${sql}\nSQL`);
 }
 
-const SESSION_LINE = /^session=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) ([01]) (\d{1,6})$/;
-const ARCHIVE_NAME = /^sessions\.imported-\d{8}T\d{6}Z$/;
-
-/** The v0.2 sessions the import archived (Flow 4): the newest folder's IDs and message counts. */
-export async function readImportedSessions(node: string): Promise<ImportedArchive> {
-  const result = await step("read the imported sessions", importedScript(node), { allow: [3] });
-  const lines = result.stdout.split("\n").map((l) => l.trim());
-  if (result.code === 3) throw new Failure(lines.find((l) => l.startsWith("error: "))?.slice("error: ".length) ?? "no imported sessions");
-  const folder = lines.find((l) => l.startsWith("folder="))?.slice("folder=".length) ?? "";
-  if (!ARCHIVE_NAME.test(folder)) throw new Failure("unexpected name of the imported sessions folder");
-  const sessions = lines.flatMap((line) => {
-    const match = SESSION_LINE.exec(line);
-    return match ? [{ id: match[1] ?? "", settled: match[2] === "1", messages: Number(match[3]) }] : [];
-  });
-  return { folder, sessions };
+async function readSql(name: string, sql: string): Promise<string[]> {
+  const result = await step(name, sqlScript(sql));
+  return result.stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "");
 }
 
-/** The unit creation step for a Node path (exported for the arena checks). */
-export function startScript(node: string): string {
+const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const AUTHOR_LINE = new RegExp(`^session=(${UUID_TEXT}) (\\d{1,20})$`);
+const PREDEPLOY_LINE = new RegExp(`^predeploy=(${UUID_TEXT}) ([a-z]+-[0-9]{4}) (\\d{1,6})$`);
+const LOGIN_LINE = /^owner_login=([A-Za-z0-9-]{1,39})$/;
+
+/** Every session's author and the owner's login (Flow 4, A-19); throws on anything unexpected. */
+export async function readAuthors(): Promise<Authors> {
+  const lines = await readSql("read the session authors", AUTHORS_SQL);
+  const sessions: Authors["sessions"] = [];
+  let ownerLogin = "";
+  for (const line of lines) {
+    const author = AUTHOR_LINE.exec(line);
+    const login = LOGIN_LINE.exec(line);
+    if (author) sessions.push({ id: author[1] ?? "", author: author[2] ?? "" });
+    else if (login) ownerLogin = login[1] ?? "";
+    else throw new Failure("unexpected output from the session authors query");
+  }
+  return { sessions, ownerLogin };
+}
+
+/** The newest pre-v0.4 code-word session (Flow 4); throws when there is none. */
+export async function readPreDeploySession(): Promise<PreDeploySession> {
+  const lines = await readSql("read the pre-deploy session", PREDEPLOY_SQL);
+  const match = lines.length === 1 ? PREDEPLOY_LINE.exec(lines[0] ?? "") : null;
+  if (!match) throw new Failure("no code-word session from before v0.4 in the database");
+  return { id: match[1] ?? "", word: match[2] ?? "", messages: Number(match[3]) };
+}
+
+/** The unit creation step for a unit and a Node path (exported for the arena checks). */
+export function startScript(node: string, unit: UnitName = UNIT): string {
   if (!NODE_PATH.test(node)) throw new Failure("unsafe Node path");
-  return script(START, { NODE: node });
+  return script(unit === UNIT ? START : START_STANDIN, { NODE: node, UNIT: unit });
+}
+
+/** Flow 3's host preparation (exported for the arena checks). */
+export function prepareScript(): string {
+  return script(PREPARE, { HOST: SERVICE_HOST, OWNER: OWNER_GITHUB_ID });
 }
 
 /** Every remote step with sample values, for the offline arena checks (A-13). */
@@ -330,19 +463,33 @@ export function remoteScripts(): Record<string, string> {
     install: script(INSTALL, { ...release, NODE: "/usr/local/bin/node" }),
     discard: script(DISCARD, release),
     stop: script(STOP),
+    stopStandin: script(STOP, { UNIT: STANDIN_UNIT }),
+    prepare: prepareScript(),
     moveAside: script(MOVE_ASIDE, { ASIDE: "legacy-v0.1-20261220T000000Z" }),
     switch: script(SWITCH, release),
     start: startScript("/usr/local/bin/node"),
+    startStandin: startScript("/usr/local/bin/node", STANDIN_UNIT),
+    certificate: script(CERTIFICATE),
     journal: script(JOURNAL, { LINES: "20" }),
+    journalStandin: script(JOURNAL, { LINES: "20", UNIT: STANDIN_UNIT }),
     prune: script(PRUNE, { NAMES: "a b" }),
     status: script(STATUS),
+    statusStandin: script(STATUS, { UNIT: STANDIN_UNIT }),
     dbUp: script(DB_UP, { IMAGE: DB_IMAGE }),
     dbStatus: script(DB_STATUS),
     dbStop: script(DB_STOP),
     testPg: testPgScript("/usr/local/bin/node"),
     dbTest: dbTestScript("/usr/local/bin/node"),
-    imported: importedScript("/usr/local/bin/node"),
+    authors: sqlScript(AUTHORS_SQL),
+    preDeploy: sqlScript(PREDEPLOY_SQL),
   };
+}
+
+/** The deployed certificate, read over SSH; it is public, and checked to be one PEM certificate. */
+export async function readCertificate(): Promise<string> {
+  const pem = (await step("read the certificate", script(CERTIFICATE))).stdout;
+  if (!PEM_CERTIFICATE.test(pem)) throw new Failure(`~/${ARENA}/${TLS_CERT_FILE} on ${SSH_HOST} is not one PEM certificate; run npm run deploy`);
+  return pem;
 }
 
 async function step(
@@ -424,9 +571,18 @@ export function createReleaseOps(label: "deploy" | "remote", print: (line: strin
     async discard(release) {
       await step("discard", script(DISCARD, { RELEASE: release }));
     },
-    async stop() {
-      const state = (await step("stop", script(STOP))).stdout.trim();
-      if (/^state=(active|activating|deactivating|reloading)/.test(state)) throw new Failure(`${UNIT} did not stop (${state})`);
+    async stop(unit) {
+      const state = (await step(`stop ${unit}`, script(STOP, { UNIT: unit }))).stdout.trim();
+      if (/^state=(active|activating|deactivating|reloading)/.test(state)) throw new Failure(`${unit} did not stop (${state})`);
+    },
+    async prepare() {
+      const result = await step("prepare the host", prepareScript(), { allow: [3] });
+      const lines = result.stdout.split("\n").map((l) => l.trim());
+      if (result.code === 3) {
+        const reason = lines.find((l) => l.startsWith("error: "))?.slice("error: ".length) ?? "refused";
+        throw new Failure(sanitizeLines(reason, 1)[0] ?? "the host preparation was refused");
+      }
+      return lines.filter((l) => /^[a-z_]+=/.test(l));
     },
     async moveLegacyAside(name) {
       await step("move the v0.1 checkout aside", script(MOVE_ASIDE, { ASIDE: name }));
@@ -434,23 +590,26 @@ export function createReleaseOps(label: "deploy" | "remote", print: (line: strin
     async switchTo(release) {
       await step("switch app", script(SWITCH, { RELEASE: release }));
     },
-    async start(node) {
-      const result = await ssh(bashCommand(startScript(node)), { timeoutMs: QUICK_TIMEOUT_MS });
-      if (result.code === 255) throw new Failure(`could not reach ${SSH_HOST} over SSH while starting ${UNIT}`);
+    async start(unit, node) {
+      const result = await ssh(bashCommand(startScript(node, unit)), { timeoutMs: QUICK_TIMEOUT_MS });
+      if (result.code === 255) throw new Failure(`could not reach ${SSH_HOST} over SSH while starting ${unit}`);
       return result.code === 0;
     },
-    healthy: serviceHealthy,
-    portClosed: servicePortClosed,
-    async journal(lines) {
-      return (await step("journal", script(JOURNAL, { LINES: String(lines) }))).stdout;
+    async healthy(timeoutMs) {
+      return serviceHealthy(await readCertificate(), timeoutMs);
+    },
+    standinUp: standinAnswers,
+    portClosed: (port, timeoutMs) => portClosed(port, timeoutMs),
+    async journal(lines, unit) {
+      return (await step("journal", script(JOURNAL, { LINES: String(lines), UNIT: unit }))).stdout;
     },
     async prune(names) {
       if (!names.every((n) => RELEASE_NAME.test(n))) throw new Failure("refusing to prune an unexpected name");
       await step("prune", script(PRUNE, { NAMES: names.join(" ") }));
     },
-    async unitState(): Promise<UnitState> {
+    async unitState(unit): Promise<UnitState> {
       const values = new Map<string, string>();
-      for (const line of (await step("status", script(STATUS))).stdout.split("\n")) {
+      for (const line of (await step("status", script(STATUS, { UNIT: unit }))).stdout.split("\n")) {
         const at = line.indexOf("=");
         if (at > 0) values.set(line.slice(0, at), line.slice(at + 1).trim());
       }

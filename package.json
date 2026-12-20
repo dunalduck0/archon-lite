@@ -14,6 +14,7 @@
     "test:e2e": "node --test --test-concurrency=1 \"test/e2e/**/*.test.ts\"",
     "test:pg": "node --test --test-concurrency=1 \"test/pg/**/*.test.ts\"",
     "smoke:live": "node test/live/smoke.ts",
+    "standin": "node test/standin/oauth-standin.ts --setup",
     "deploy": "node scripts/deploy.ts",
     "remote": "node scripts/remote.ts",
     "test:remote": "node scripts/test-remote.ts"

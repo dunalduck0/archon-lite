@@ -1,8 +1,10 @@
 // C-04 real SDK adapter. The only module that imports @github/copilot-sdk (A-06).
+import { createHash } from "node:crypto";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { CopilotClient } from "@github/copilot-sdk";
 import { AgentError, errorTypeName } from "./agent.ts";
-import type { Agent, AgentErrorCategory, Conversation, OpenOptions } from "./agent.ts";
+import type { Agent, AgentErrorCategory, AgentUser, Conversation, OpenOptions } from "./agent.ts";
 
 /** Settings for every SDK session, new or resumed: chat only (A-02). */
 export interface SdkSessionSettings {
@@ -36,17 +38,29 @@ export interface SdkClient {
   stop(): Promise<unknown>;
 }
 
-/** Where the SDK keeps its state and where its sessions run. Main passes `<dataDir>/copilot` and `<dataDir>/workspace`. */
+/**
+ * Where the SDK keeps its state and where its sessions run. Main passes `<dataDir>/copilot` and
+ * `<dataDir>/workspace`; each user's client gets its own home `<copilotHome>/users/<githubId>`.
+ */
 export interface SdkClientFolders {
-  /** The SDK's own home (COPILOT_HOME): sign-in state, saved sessions, logs and cache. */
+  /** The root of the SDK homes; one COPILOT_HOME per user lives under `users/`. */
   copilotHome: string;
   /** An existing empty folder for the SDK sessions; never holds repository files. */
   workingDirectory: string;
 }
 
+/** What one user's client is made from: that user's own home and token, never the host login (A-21). */
+export interface SdkClientSettings {
+  /** The user's SDK home (COPILOT_HOME): saved sessions, logs and cache. */
+  copilotHome: string;
+  workingDirectory: string;
+  /** The user's GitHub token. Never logged, stored or returned. */
+  gitHubToken: string;
+}
+
 export interface CopilotAgentOptions extends SdkClientFolders {
-  /** Creates the SDK client. Default: the logged-in user's CopilotClient. Tests pass a scripted client. */
-  createClient?: (folders: SdkClientFolders) => SdkClient;
+  /** Creates one user's SDK client. Default: a CopilotClient on that user's token. Tests pass a scripted client. */
+  createClient?: (settings: SdkClientSettings) => SdkClient;
   /** How long one reply may take. */
   turnTimeoutMs?: number;
   /** How long a reply may go without new text before it fails as `unavailable`. */
@@ -91,20 +105,34 @@ export function sessionSettings(workingDirectory: string): SdkSessionSettings {
   };
 }
 
+/** Token variables the runtime could otherwise pick up from the host's environment. */
+const HOST_TOKEN_VARIABLES = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+
+/** One user's SDK home under the root: `<copilotHome>/users/<githubId>`. */
+export function userHome(copilotHome: string, githubId: number): string {
+  return join(copilotHome, "users", String(githubId));
+}
+
 /**
- * CopilotClient options: the runtime runs in the workspace with `copilotHome` as its home,
- * and keeps its cache there too (by default it uses the user's cache folder). Sign-in is the
- * logged-in user's; no token is ever passed.
+ * CopilotClient options: the runtime runs in the workspace with the user's home as its home,
+ * and keeps its cache there too (by default it uses the user's cache folder). It signs in with
+ * the user's token only: the host login and the host's token variables are never used (A-21).
  */
-export function clientOptions(folders: SdkClientFolders): {
+export function clientOptions(settings: SdkClientSettings): {
   workingDirectory: string;
   baseDirectory: string;
   env: Record<string, string | undefined>;
+  gitHubToken: string;
+  useLoggedInUser: false;
 } {
+  const env: Record<string, string | undefined> = { ...process.env, COPILOT_CACHE_HOME: join(settings.copilotHome, "cache") };
+  for (const name of HOST_TOKEN_VARIABLES) delete env[name];
   return {
-    workingDirectory: folders.workingDirectory,
-    baseDirectory: folders.copilotHome,
-    env: { ...process.env, COPILOT_CACHE_HOME: join(folders.copilotHome, "cache") },
+    workingDirectory: settings.workingDirectory,
+    baseDirectory: settings.copilotHome,
+    env,
+    gitHubToken: settings.gitHubToken,
+    useLoggedInUser: false,
   };
 }
 
@@ -139,90 +167,159 @@ function toAgentError(error: unknown): AgentError {
   return new AgentError(classifyError(error), errorTypeName(error));
 }
 
-function defaultClient(folders: SdkClientFolders): SdkClient {
-  return new CopilotClient(clientOptions(folders));
+function defaultClient(settings: SdkClientSettings): SdkClient {
+  return new CopilotClient(clientOptions(settings));
 }
 
 function ignore(): void {}
 
+const fingerprint = (token: string): string => createHash("sha256").update(token, "utf8").digest("hex");
+
+/** A token as the runtime would take it: one printable line. */
+const TOKEN = /^[\x21-\x7e]{1,4096}$/;
+
+/** One user's client: made from one token, current until the token changes or the client fails. */
+interface UserClient {
+  readonly githubId: number;
+  /** SHA-256 of the token it was made from, to notice a changed token. */
+  readonly fingerprint: string;
+  readonly started: Promise<SdkClient>;
+  /** Opens and turns that hold this client now; a retired client stops when this reaches 0. */
+  busy: number;
+  retired: boolean;
+  /** Live SDK sessions on this client by ID, reused by later opens instead of a resume. */
+  readonly sessions: Map<string, SdkSession>;
+}
+
 export function createCopilotAgent(options: CopilotAgentOptions): Agent {
   const createClient = options.createClient ?? defaultClient;
-  const folders: SdkClientFolders = { copilotHome: options.copilotHome, workingDirectory: options.workingDirectory };
+  const { copilotHome, workingDirectory } = options;
   const turnTimeoutMs = options.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const onEvent = options.onEvent;
-  let client: Promise<SdkClient> | undefined;
+  /** The current client of each GitHub ID; two IDs never share one (A-21). */
+  const current = new Map<number, UserClient>();
+  /** Retired clients still holding work. */
+  const retiring = new Set<UserClient>();
   let closed = false;
 
-  function dropClient(failed: Promise<SdkClient>): void {
-    if (client !== failed) return;
-    client = undefined;
-    failed.then((c) => c.stop()).catch(ignore);
+  function stopIfIdle(entry: UserClient): void {
+    if (!entry.retired || entry.busy > 0 || closed || !retiring.delete(entry)) return;
+    // A client whose start failed was stopped by the failed start.
+    entry.started.then((sdk) => sdk.stop()).catch(ignore);
   }
 
-  function startedClient(): Promise<SdkClient> {
-    if (!client) {
-      const attempt = (async () => {
-        const sdk = createClient(folders);
-        try {
-          await sdk.start();
-          if (field(await sdk.getAuthStatus(), "isAuthenticated") === false) {
-            throw new AgentError("not-signed-in", "AuthStatus");
-          }
-          return sdk;
-        } catch (error) {
-          sdk.stop().catch(ignore);
-          throw error;
-        }
-      })();
-      client = attempt;
-      // A failed start is forgotten so the next conversation starts the client again.
-      attempt.catch(() => {
-        if (client === attempt) client = undefined;
-      });
-    }
-    return client;
+  /** Takes the client out of use: new work gets a new client, and it stops once nothing holds it. */
+  function retire(entry: UserClient): void {
+    if (current.get(entry.githubId) === entry) current.delete(entry.githubId);
+    if (entry.retired) return;
+    entry.retired = true;
+    retiring.add(entry);
+    stopIfIdle(entry);
   }
 
-  async function openSession(resumeId: string | undefined): Promise<{ session: SdkSession; resumed: boolean }> {
-    const current = startedClient();
-    const sdk = await current;
-    const settings = sessionSettings(folders.workingDirectory);
-    if (resumeId !== undefined && RESUME_ID.test(resumeId)) {
+  function startClient(githubId: number, token: string): Promise<SdkClient> {
+    return (async () => {
+      const home = userHome(copilotHome, githubId);
+      await mkdir(home, { recursive: true, mode: 0o700 });
+      const sdk = createClient({ copilotHome: home, workingDirectory, gitHubToken: token });
       try {
-        return { session: await sdk.resumeSession(resumeId, settings), resumed: true };
+        await sdk.start();
+        if (field(await sdk.getAuthStatus(), "isAuthenticated") === false) {
+          throw new AgentError("not-signed-in", "AuthStatus");
+        }
+        return sdk;
+      } catch (error) {
+        sdk.stop().catch(ignore);
+        throw error;
+      }
+    })();
+  }
+
+  /** The user's current client; a changed token retires the old one and makes a new one. */
+  function clientFor(user: AgentUser): UserClient {
+    const print = fingerprint(user.token);
+    const existing = current.get(user.githubId);
+    if (existing && existing.fingerprint === print) return existing;
+    if (existing) retire(existing);
+    const entry: UserClient = {
+      githubId: user.githubId,
+      fingerprint: print,
+      started: startClient(user.githubId, user.token),
+      busy: 0,
+      retired: false,
+      sessions: new Map(),
+    };
+    // A failed start is forgotten so the next conversation starts a client again.
+    entry.started.catch(() => retire(entry));
+    current.set(user.githubId, entry);
+    return entry;
+  }
+
+  function remember(entry: UserClient, session: SdkSession): SdkSession {
+    if (!entry.sessions.has(session.sessionId) && onEvent) session.on((event) => onEvent(event.type));
+    entry.sessions.set(session.sessionId, session);
+    return session;
+  }
+
+  async function openSession(entry: UserClient, resumeId: string | undefined): Promise<{ session: SdkSession; resumed: boolean }> {
+    const sdk = await entry.started;
+    const settings = sessionSettings(workingDirectory);
+    if (resumeId !== undefined && RESUME_ID.test(resumeId)) {
+      const live = entry.sessions.get(resumeId);
+      if (live) return { session: live, resumed: true };
+      try {
+        return { session: remember(entry, await sdk.resumeSession(resumeId, settings)), resumed: true };
       } catch (error) {
         const category = classifyError(error);
-        if (category === "network") dropClient(current);
+        if (category === "network") retire(entry);
         // Sign-in and network failures may pass; the caller keeps the ID and retries the resume.
         if (category === "not-signed-in" || category === "network") throw error;
         // Any other failure means the earlier conversation cannot continue: open a fresh one.
       }
     }
     try {
-      return { session: await sdk.createSession(settings), resumed: false };
+      return { session: remember(entry, await sdk.createSession(settings)), resumed: false };
     } catch (error) {
       const category = classifyError(error);
-      if (category === "unavailable" || category === "network") dropClient(current);
+      if (category === "unavailable" || category === "network") retire(entry);
       throw error;
     }
   }
 
   return {
-    async openConversation(open: OpenOptions = {}): Promise<Conversation> {
+    async openConversation(open: OpenOptions): Promise<Conversation> {
       if (closed) throw new AgentError("unavailable");
+      const user = open?.user;
+      if (!user || !Number.isSafeInteger(user.githubId) || user.githubId <= 0) throw new AgentError("unavailable", "User");
+      if (typeof user.token !== "string" || !TOKEN.test(user.token)) throw new AgentError("not-signed-in", "Credentials");
+      const entry = clientFor(user);
+      // The conversation holds its client from the open until its first turn settles, then during each turn.
+      entry.busy++;
+      let held = true;
+      const release = () => {
+        if (!held) return;
+        held = false;
+        entry.busy--;
+        stopIfIdle(entry);
+      };
       let opened: { session: SdkSession; resumed: boolean };
       try {
-        opened = await openSession(open.resumeId);
+        opened = await openSession(entry, open.resumeId);
       } catch (error) {
+        release();
         throw toAgentError(error);
       }
       const { session, resumed } = opened;
-      if (onEvent) session.on((event) => onEvent(event.type));
       return {
         id: session.sessionId,
         resumed,
         async send(prompt, onDelta) {
+          if (!held) {
+            if (closed) throw new AgentError("unavailable");
+            entry.busy++;
+            held = true;
+          }
           let streamed = "";
           let idleTimer: ReturnType<typeof setTimeout> | undefined;
           let failIdle: (error: AgentError) => void = ignore;
@@ -256,6 +353,7 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
           } finally {
             clearTimeout(idleTimer);
             off();
+            release();
           }
         },
       };
@@ -263,15 +361,18 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
 
     async close(): Promise<void> {
       closed = true;
-      const current = client;
-      client = undefined;
-      if (current) {
-        try {
-          await (await current).stop();
-        } catch {
-          // A client that never started has nothing to stop.
-        }
-      }
+      const all = [...current.values(), ...retiring];
+      current.clear();
+      retiring.clear();
+      await Promise.all(
+        all.map(async (entry) => {
+          try {
+            await (await entry.started).stop();
+          } catch {
+            // A client that never started has nothing to stop.
+          }
+        }),
+      );
     },
   };
 }

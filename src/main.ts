@@ -1,46 +1,63 @@
 // C-01 Main: configuration and wiring. `npm start` runs this file directly.
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 import { isIPv4 } from "node:net";
 import { join, resolve } from "node:path";
-import { AccessProblem, LOOPBACK_HOST, needsAccess, openAccess } from "./access/access.ts";
-import type { Access } from "./access/access.ts";
-import { createCopilotAgent } from "./agent/copilot.ts";
+import { createSecureContext } from "node:tls";
+import { createCopilotAgent, userHome } from "./agent/copilot.ts";
 import type { SdkClientFolders } from "./agent/copilot.ts";
 import type { Agent } from "./agent/agent.ts";
+import { IdentityProblem, openIdentity } from "./identity/identity.ts";
+import type { GitHubSettings, Identity } from "./identity/identity.ts";
 import { createSessions } from "./sessions/sessions.ts";
 import { createFileStore } from "./store/file-store.ts";
 import { importFiles } from "./store/import.ts";
 import { DatabaseOpenError, openPostgresStore } from "./store/postgres-store.ts";
 import type { PostgresStore } from "./store/postgres-store.ts";
 import type { AppStore } from "./store/store.ts";
-import { createWebHandler } from "./web/web.ts";
+import { LOOPBACK_HOST, createWebHandler } from "./web/web.ts";
 
 export const DEFAULT_PORT = 4100;
-/** ARCHON_HOST's default: loopback, where no access key is needed. */
+/** ARCHON_HOST's default: loopback. */
 export const DEFAULT_HOST = LOOPBACK_HOST;
+export const DEFAULT_GITHUB_OAUTH_URL = "https://github.com";
+export const DEFAULT_GITHUB_API_URL = "https://api.github.com";
 /** ARCHON_DATA_DIR's default, relative to the working folder (git-ignored). */
 export const DEFAULT_DATA_DIR = "data";
 
+export interface TlsPair {
+  /** The PEM certificate (chain). */
+  cert: Buffer;
+  /** The PEM private key. Never logged. */
+  key: Buffer;
+}
+
 export interface ServerOptions {
-  /** The IPv4 address to listen on (never 0.0.0.0). Default 127.0.0.1; any other address turns on Access (C-06). */
+  /** The IPv4 address to listen on (never 0.0.0.0). Default 127.0.0.1. */
   host?: string;
   port: number;
+  /** Serve HTTPS with this pair; required on any host but 127.0.0.1 (A-20). */
+  tls?: TlsPair;
   agent: Agent;
-  /** The prepared data folder: the access key, and the file store's sessions and tokens. */
+  /** The prepared data folder. */
   dataDir: string;
-  /** The opened store (C-05), closed with the server. Default: the file store in `dataDir`. */
-  store?: AppStore;
+  /** The opened store (C-05), closed with the server. */
+  store: AppStore;
+  /** The opened Identity (C-10), over the same store. */
+  identity: Identity;
   /** Receives console lines (IDs, categories, codes and type names only). Default: stderr. */
   log?: (line: string) => void;
   /** Least time between saves of a running reply's partial text. Default 5000. */
   checkpointMs?: number;
+  /** How often open streams recheck their browser session (tests shorten it). Default 60 seconds. */
+  streamRecheckMs?: number;
+  /** For the file store: its sessions folder, named if the saved sessions cannot be read. */
+  sessionsFolder?: string;
 }
 
 export interface RunningServer {
   url: string;
-  /** Off loopback: the file holding the access key (never the key itself). */
-  accessKeyFile?: string;
   /** Stops accepting connections, saves running sessions, then closes connections, the adapter and the store. */
   close(): Promise<void>;
 }
@@ -59,34 +76,36 @@ export function sessionsFolder(dataDir: string): string {
 }
 
 /**
- * Opens Access off loopback, loads saved sessions, then listens on `host` only (A-01, A-12).
- * Rejects with a StartupProblem for a bad host, an unusable key file, unloadable tokens or
- * unreadable saved sessions, else with the listen error, e.g. EADDRINUSE or EADDRNOTAVAIL.
- * The caller closes the store and the adapter when this rejects.
+ * Loads saved sessions, then listens on `host` only (A-01), every page behind Identity (A-19):
+ * HTTPS with `tls`, plain HTTP only on 127.0.0.1 (A-20). Rejects with a StartupProblem for a bad
+ * host, a missing or invalid TLS pair or unreadable saved sessions, else with the listen error,
+ * e.g. EADDRINUSE or EADDRNOTAVAIL. The caller closes the store and the adapter when this rejects.
  */
-export async function startServer({ host = DEFAULT_HOST, port, agent, dataDir, store, log, checkpointMs }: ServerOptions): Promise<RunningServer> {
+export async function startServer(options: ServerOptions): Promise<RunningServer> {
+  const { host = DEFAULT_HOST, port, tls, agent, store, identity, log, checkpointMs, streamRecheckMs } = options;
   if (!validHost(host)) throw new StartupProblem(HOST_PROBLEM);
-  const folder = sessionsFolder(dataDir);
-  const saved = store ?? createFileStore(folder, { log });
-  let access: Access | undefined;
-  if (needsAccess(host)) {
-    try {
-      access = await openAccess({ dataDir, tokens: saved, ...(log ? { log } : {}) });
-    } catch (error) {
-      throw error instanceof AccessProblem ? new StartupProblem(error.message) : error;
-    }
-  }
-  const sessions = createSessions(agent, saved, { log, checkpointMs });
+  if (!tls && host !== LOOPBACK_HOST) throw new StartupProblem(tlsRequired(host));
+  const sessions = createSessions(agent, store, identity, { log, checkpointMs });
   try {
     await sessions.load();
   } catch (error) {
     throw new StartupProblem(
-      store
+      options.sessionsFolder === undefined
         ? `archon-lite: could not read the saved sessions (${safeCode(error)}).`
-        : `archon-lite: could not read the saved sessions in ${folder} (${safeCode(error)}). Check that folder or set ARCHON_DATA_DIR.`,
+        : `archon-lite: could not read the saved sessions in ${options.sessionsFolder} (${safeCode(error)}). Check that folder or set ARCHON_DATA_DIR.`,
     );
   }
-  const server = createServer(createWebHandler(sessions, { log, host, access }));
+  const handler = createWebHandler(sessions, { identity, log, host, streamRecheckMs });
+  let server: ReturnType<typeof createServer> | ReturnType<typeof createSecureServer>;
+  if (tls) {
+    try {
+      server = createSecureServer({ cert: tls.cert, key: tls.key }, handler);
+    } catch {
+      throw new StartupProblem(TLS_INVALID);
+    }
+  } else {
+    server = createServer(handler);
+  }
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen({ port, host, exclusive: true }, () => {
@@ -98,8 +117,7 @@ export async function startServer({ host = DEFAULT_HOST, port, agent, dataDir, s
   const bound = typeof address === "object" && address !== null ? address.port : port;
   let closing: Promise<void> | undefined;
   return {
-    url: `http://${host}:${bound}`,
-    accessKeyFile: access?.keyFile,
+    url: `${tls ? "https" : "http"}://${host}:${bound}`,
     close() {
       closing ??= (async () => {
         const closed = new Promise<void>((resolve) => server.close(() => resolve()));
@@ -107,7 +125,7 @@ export async function startServer({ host = DEFAULT_HOST, port, agent, dataDir, s
         server.closeAllConnections();
         await closed;
         await agent.close();
-        await saved.close();
+        await store.close();
       })();
       return closing;
     },
@@ -115,6 +133,42 @@ export async function startServer({ host = DEFAULT_HOST, port, agent, dataDir, s
 }
 
 const HOST_PROBLEM = "archon-lite: ARCHON_HOST must be an IPv4 address of this machine other than 0.0.0.0, such as 127.0.0.1.";
+const TLS_INVALID = "archon-lite: the TLS certificate and key are not a valid PEM pair. Check ARCHON_TLS_CERT_FILE and ARCHON_TLS_KEY_FILE.";
+const TLS_HALF = "archon-lite: set both ARCHON_TLS_CERT_FILE and ARCHON_TLS_KEY_FILE, or neither for plain HTTP on 127.0.0.1.";
+
+function tlsRequired(host: string): string {
+  return `archon-lite: serving on ${host} needs HTTPS. Set ARCHON_TLS_CERT_FILE and ARCHON_TLS_KEY_FILE; plain HTTP is allowed only on 127.0.0.1.`;
+}
+
+/**
+ * The TLS pair named by ARCHON_TLS_CERT_FILE and ARCHON_TLS_KEY_FILE, or undefined when neither is
+ * set, which only 127.0.0.1 allows (A-20). Rejects with a StartupProblem naming the setting or
+ * file, never its content.
+ */
+async function tlsSettings(env: CliIo["env"], host: string): Promise<TlsPair | undefined> {
+  const certFile = env.ARCHON_TLS_CERT_FILE || undefined;
+  const keyFile = env.ARCHON_TLS_KEY_FILE || undefined;
+  if (certFile === undefined && keyFile === undefined) {
+    if (host !== LOOPBACK_HOST) throw new StartupProblem(tlsRequired(host));
+    return undefined;
+  }
+  if (certFile === undefined || keyFile === undefined) throw new StartupProblem(TLS_HALF);
+  const read = async (file: string, what: string): Promise<Buffer> => {
+    const path = resolve(file);
+    try {
+      return await readFile(path);
+    } catch (error) {
+      throw new StartupProblem(`archon-lite: could not read the TLS ${what} file ${path} (${safeCode(error)}).`);
+    }
+  };
+  const pair = { cert: await read(certFile, "certificate"), key: await read(keyFile, "key") };
+  try {
+    createSecureContext(pair);
+  } catch {
+    throw new StartupProblem(TLS_INVALID);
+  }
+  return pair;
+}
 
 /** A dotted IPv4 address other than the 0.0.0.0 wildcard. */
 function validHost(host: string): boolean {
@@ -146,6 +200,33 @@ export function agentFolders(dataDir: string): SdkClientFolders {
 }
 
 class DataDirProblem extends Error {}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    if (safeCode(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/**
+ * The one-time move of a pre-v0.4 SDK home (C-01): when `<dataDir>/copilot` holds entries besides
+ * `users/` and the owner's folder is missing, they move into `users/<ownerId>/` (0700) through
+ * `users/.moving-<ownerId>`, so a rerun after a failed move finishes it. Returns whether it moved.
+ */
+export async function moveCopilotHome(copilotHome: string, ownerId: number): Promise<boolean> {
+  const owner = userHome(copilotHome, ownerId);
+  if (await exists(owner)) return false;
+  const staging = join(copilotHome, "users", `.moving-${ownerId}`);
+  const legacy = (await readdir(copilotHome)).filter((name) => name !== "users");
+  if (legacy.length === 0 && !(await exists(staging))) return false;
+  await mkdir(staging, { recursive: true, mode: 0o700 });
+  for (const name of legacy) await rename(join(copilotHome, name), join(staging, name));
+  await rename(staging, owner);
+  return true;
+}
 
 /** Creates the data folder, the SDK home (owner only) and the workspace, which must be empty (A-02). */
 export async function prepareDataDir(dataDir: string): Promise<SdkClientFolders> {
@@ -191,22 +272,83 @@ export function parseStore(value: string | undefined): "file" | "postgres" | und
   return value === "file" || value === "postgres" ? value : undefined;
 }
 
+const OWNER_PROBLEM = "archon-lite: ARCHON_OWNER_GITHUB_ID must be the owner's numeric GitHub ID.";
+const CLIENT_ID_PROBLEM = "archon-lite: ARCHON_GITHUB_CLIENT_ID must be set to the GitHub app's client ID.";
+const SECRET_FILE_PROBLEM = "archon-lite: ARCHON_GITHUB_CLIENT_SECRET_FILE must name the file holding the GitHub client secret.";
+
+/** ARCHON_OWNER_GITHUB_ID: a positive whole number (GitHub IDs are numeric; logins never count, A-19). */
+export function parseOwnerId(value: string | undefined): number | undefined {
+  if (value === undefined || !/^[1-9]\d{0,15}$/.test(value)) return undefined;
+  const id = Number(value);
+  return Number.isSafeInteger(id) ? id : undefined;
+}
+
+/**
+ * A GitHub base URL, or `fallback` when unset: https, or http only on 127.0.0.1 or the configured
+ * host (stand-ins, C-01); never with credentials, a query or a fragment. Undefined otherwise.
+ */
+export function parseGitHubUrl(value: string | undefined, fallback: string, host: string): string | undefined {
+  if (value === undefined || value === "") return fallback;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  const local = url.hostname === LOOPBACK_HOST || url.hostname === host;
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return undefined;
+  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" || value.includes("?") || value.includes("#")) return undefined;
+  return value.replace(/\/+$/, "");
+}
+
+/** The owner and GitHub settings, reading the client secret from its file. Rejects with a StartupProblem naming the setting. */
+async function gitHubSettings(env: CliIo["env"], host: string, port: number, scheme: "http" | "https"): Promise<{ ownerId: number; github: GitHubSettings }> {
+  const ownerId = parseOwnerId(env.ARCHON_OWNER_GITHUB_ID);
+  if (ownerId === undefined) throw new StartupProblem(OWNER_PROBLEM);
+  const clientId = env.ARCHON_GITHUB_CLIENT_ID;
+  if (clientId === undefined || !/^[\x21-\x7e]{1,256}$/.test(clientId)) throw new StartupProblem(CLIENT_ID_PROBLEM);
+  const urls: Array<[string, string]> = [
+    ["ARCHON_GITHUB_OAUTH_URL", DEFAULT_GITHUB_OAUTH_URL],
+    ["ARCHON_GITHUB_API_URL", DEFAULT_GITHUB_API_URL],
+  ];
+  const [oauthUrl, apiUrl] = urls.map(([name, fallback]) => {
+    const url = parseGitHubUrl(env[name], fallback, host);
+    if (url === undefined) {
+      throw new StartupProblem(`archon-lite: ${name} must be an https URL (http only on 127.0.0.1 or ARCHON_HOST) without credentials, query or fragment.`);
+    }
+    return url;
+  });
+  const secretFile = env.ARCHON_GITHUB_CLIENT_SECRET_FILE;
+  if (!secretFile) throw new StartupProblem(SECRET_FILE_PROBLEM);
+  const path = resolve(secretFile);
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    throw new StartupProblem(`archon-lite: could not read the GitHub client secret file ${path} (${safeCode(error)}).`);
+  }
+  const clientSecret = text.replace(/\r?\n$/, "");
+  if (clientSecret === "" || /[\r\n]/.test(clientSecret)) throw new StartupProblem(`archon-lite: the GitHub client secret file ${path} must hold one line.`);
+  const redirectUri = `${scheme}://${host}:${port}/auth/github/callback`;
+  return { ownerId, github: { clientId, clientSecret, oauthUrl: oauthUrl ?? DEFAULT_GITHUB_OAUTH_URL, apiUrl: apiUrl ?? DEFAULT_GITHUB_API_URL, redirectUri } };
+}
+
 /**
  * Opens the Postgres store from the database settings and runs the one-time import of the v0.2
  * files (C-09). Rejects with a StartupProblem.
  */
-async function openDatabase(env: CliIo["env"], dataDir: string, log: (line: string) => void): Promise<AppStore> {
+async function openDatabase(env: CliIo["env"], dataDir: string, ownerId: number, log: (line: string) => void): Promise<AppStore> {
   const url = env.ARCHON_DATABASE_URL;
   const passwordFile = env.ARCHON_DATABASE_PASSWORD_FILE;
   if (!url || !passwordFile) throw new StartupProblem("archon-lite: ARCHON_STORE=postgres needs ARCHON_DATABASE_URL and ARCHON_DATABASE_PASSWORD_FILE.");
   let database: PostgresStore;
   try {
-    database = await openPostgresStore({ url, passwordFile: resolve(passwordFile), log });
+    database = await openPostgresStore({ url, passwordFile: resolve(passwordFile), ownerId, log });
   } catch (error) {
     throw new StartupProblem(error instanceof DatabaseOpenError ? `archon-lite: ${error.message}` : `archon-lite: could not open the database (${safeCode(error)}).`);
   }
   try {
-    await importFiles({ dataDir, database, log });
+    await importFiles({ dataDir, ownerId, database, log });
   } catch (error) {
     await database.close();
     throw new StartupProblem(`archon-lite: the import of the v0.2 files in ${dataDir} failed (${safeCode(error)}); they were left as they were.`);
@@ -231,6 +373,16 @@ export async function runCli(io: CliIo): Promise<void> {
     io.fail("archon-lite: ARCHON_STORE must be file or postgres.");
     return io.exit(1);
   }
+  let tls: TlsPair | undefined;
+  let settings: { ownerId: number; github: GitHubSettings };
+  try {
+    tls = await tlsSettings(io.env, host);
+    settings = await gitHubSettings(io.env, host, port, tls ? "https" : "http");
+  } catch (error) {
+    io.fail(error instanceof StartupProblem ? error.message : "archon-lite: could not read the TLS or GitHub settings.");
+    return io.exit(1);
+  }
+  const { ownerId, github } = settings;
   const dataDir = dataDirOf(io.env.ARCHON_DATA_DIR);
   let folders: SdkClientFolders;
   try {
@@ -239,26 +391,40 @@ export async function runCli(io: CliIo): Promise<void> {
     io.fail(error instanceof DataDirProblem ? error.message : "archon-lite: could not prepare the data folder.");
     return io.exit(1);
   }
-  // The file store is startServer's default; the database opens (and imports) before the adapter.
-  let store: AppStore | undefined;
   try {
-    if (storeKind === "postgres") store = await openDatabase(io.env, dataDir, io.fail);
+    if (await moveCopilotHome(folders.copilotHome, ownerId)) io.fail(`copilot home: moved ${folders.copilotHome} into users/${ownerId}`);
+  } catch (error) {
+    io.fail(`archon-lite: could not move the Copilot home ${folders.copilotHome} into users/${ownerId} (${safeCode(error)}). Start again to finish the move.`);
+    return io.exit(1);
+  }
+  // The store and Identity are ready (the database has also imported) before the adapter starts.
+  const folder = sessionsFolder(dataDir);
+  let store: AppStore;
+  try {
+    store = storeKind === "postgres" ? await openDatabase(io.env, dataDir, ownerId, io.fail) : createFileStore(folder, { ownerId, log: io.fail });
   } catch (error) {
     io.fail(error instanceof StartupProblem ? error.message : "archon-lite: could not open the store.");
+    return io.exit(1);
+  }
+  let identity: Identity;
+  try {
+    identity = await openIdentity({ dataDir, store, github, ownerId, log: io.fail });
+  } catch (error) {
+    await store.close().catch(() => {});
+    io.fail(error instanceof IdentityProblem ? error.message : "archon-lite: could not open the sign-in state.");
     return io.exit(1);
   }
   const agent = io.createAgent(folders);
   let server: RunningServer;
   try {
-    server = await startServer({ host, port, agent, dataDir, store, log: io.fail });
+    server = await startServer({ host, port, tls, agent, dataDir, store, identity, log: io.fail, sessionsFolder: storeKind === "file" ? folder : undefined });
   } catch (error) {
     await agent.close().catch(() => {});
-    await store?.close().catch(() => {});
+    await store.close().catch(() => {});
     io.fail(error instanceof StartupProblem ? error.message : listenFailure(error, host, port));
     return io.exit(1);
   }
   io.print(`Archon-Lite is running at ${server.url} (Ctrl+C to stop)`);
-  if (server.accessKeyFile) io.print(`Access key required; it is in ${server.accessKeyFile}`);
   io.onStop(() => {
     server.close().then(
       () => io.exit(0),

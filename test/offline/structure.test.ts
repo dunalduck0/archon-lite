@@ -110,25 +110,30 @@ test("ARCH-01 keeps Sessions on the store interface and the store below everythi
   only(checkImports([file("src/agent/copilot.ts", "../store/store.ts")]), "ARCH-01", "src/agent/copilot.ts", 2);
 });
 
-test("ARCH-01 lets only Main and Web reach Access, and Access only the store interface (C-06)", () => {
+test("ARCH-01 lets Main, Web and Sessions reach Identity, and Identity only the store interface (C-10)", () => {
   assert.deepEqual(
     checkImports([
-      file("src/main.ts", "./access/access.ts"),
-      file("src/web/web.ts", "../access/access.ts", "../sessions/sessions.ts"),
-      file("src/access/access.ts", "node:crypto", "node:fs/promises", "node:path", "../store/store.ts"),
+      file("src/main.ts", "./identity/identity.ts"),
+      file("src/web/web.ts", "../identity/identity.ts", "../sessions/sessions.ts"),
+      file("src/sessions/sessions.ts", "../identity/identity.ts", "../store/store.ts"),
+      file("src/identity/identity.ts", "node:crypto", "node:fs/promises", "node:path", "../store/store.ts"),
     ]),
     [],
   );
-  const sessions = only(checkImports([file("src/sessions/sessions.ts", "../access/access.ts")]), "ARCH-01", "src/sessions/sessions.ts", 2);
-  assert.match(sessions.message, /sessions must not import access/);
-  only(checkImports([file("src/store/file-store.ts", "../access/access.ts")]), "ARCH-01", "src/store/file-store.ts", 2);
-  only(checkImports([file("src/agent/copilot.ts", "../access/access.ts")]), "ARCH-01", "src/agent/copilot.ts", 2);
-  only(checkImports([file("src/access/access.ts", "../web/web.ts")]), "ARCH-01", "src/access/access.ts", 2);
-  only(checkImports([file("src/access/access.ts", "../sessions/sessions.ts")]), "ARCH-01", "src/access/access.ts", 2);
-  only(checkImports([file("src/access/access.ts", "../store/file-store.ts")]), "ARCH-01", "src/access/access.ts", 2);
-  only(checkImports([file("src/access/access.ts", "../store/postgres-store.ts")]), "ARCH-01", "src/access/access.ts", 2);
-  only(checkImports([file("src/access/access.ts", "../store/import.ts")]), "ARCH-01", "src/access/access.ts", 2);
-  only(checkImports([file("src/access/access.ts", "../main.ts")]), "ARCH-01", "src/access/access.ts", 2);
+  only(checkImports([file("src/store/file-store.ts", "../identity/identity.ts")]), "ARCH-01", "src/store/file-store.ts", 2);
+  only(checkImports([file("src/agent/copilot.ts", "../identity/identity.ts")]), "ARCH-01", "src/agent/copilot.ts", 2);
+  for (const target of ["../web/web.ts", "../sessions/sessions.ts", "../store/file-store.ts", "../store/postgres-store.ts", "../store/import.ts", "../main.ts", "../agent/agent.ts"]) {
+    const finding = only(checkImports([file("src/identity/identity.ts", target)]), "ARCH-01", "src/identity/identity.ts", 2);
+    assert.match(finding.message, /^identity must not import/);
+  }
+});
+
+test("ARCH-01 keeps the GitHub stand-ins out of the product (A-24)", () => {
+  for (const path of ["src/main.ts", "src/identity/identity.ts", "src/web/web.ts"]) {
+    const depth = path.split("/").length - 1;
+    const finding = only(checkImports([file(path, `${"../".repeat(depth)}test/support/fake-github.ts`)]), "ARCH-01", path, 2);
+    assert.match(finding.message, /test\/support\/fake-github\.ts, outside src\//);
+  }
 });
 
 test("ARCH-01 lets only Main run the store import, which reaches only the stores (C-09)", () => {
@@ -143,7 +148,7 @@ test("ARCH-01 lets only Main run the store import, which reaches only the stores
     only(checkImports([file(path, "../store/import.ts")]), "ARCH-01", path, 2);
   }
   only(checkImports([file("src/store/import.ts", "../sessions/sessions.ts")]), "ARCH-01", "src/store/import.ts", 2);
-  only(checkImports([file("src/store/import.ts", "../access/access.ts")]), "ARCH-01", "src/store/import.ts", 2);
+  only(checkImports([file("src/store/import.ts", "../identity/identity.ts")]), "ARCH-01", "src/store/import.ts", 2);
   only(checkImports([file("src/store/import.ts", "pg")]), "ARCH-12", "src/store/import.ts", 2);
 });
 
@@ -156,16 +161,19 @@ test("ARCH-11 leaves session files to src/store/ and keeps Sessions off the file
       code("src/store/file-store.ts", call("rename", "temp, target"), call("writeFile", "x, y"), importLine("node:fs/promises")),
       code("src/main.ts", call("mkdir", "dataDir, { recursive: true }"), call("readdir", "folder")),
       code("src/web/web.ts", call("readFile", "new URL(path, import.meta.url)"), importLine("node:fs/promises")),
-      // Access owns its key file (C-06).
-      code("src/access/access.ts", call("open", "keyFile, \"wx\", 0o600")),
+      // Identity owns its secret-key file (C-10).
+      code("src/identity/identity.ts", call("open", "keyFile, \"wx\", 0o600")),
       code("test/support/x.ts", call("writeFile", "a, b")),
     ]),
     [],
   );
-  for (const name of ["writeFile", "rename", "appendFile", "unlink", "rm", "copyFile", "truncate", "open", "createWriteStream", "writeFileSync"]) {
+  for (const name of ["writeFile", "appendFile", "unlink", "rm", "copyFile", "truncate", "open", "createWriteStream", "writeFileSync"]) {
     const finding = only(checkStorageOwnership([code("src/main.ts", "", call(name, "file, data"))]), "ARCH-11", "src/main.ts", 3);
     assert.match(finding.message, new RegExp(name));
   }
+  // Main may rename (the one-time SDK home move, C-01); nothing else outside the stores may.
+  assert.deepEqual(checkStorageOwnership([code("src/main.ts", call("rename", "legacy, owner"))]), []);
+  only(checkStorageOwnership([code("src/agent/copilot.ts", call("rename", "a, b"))]), "ARCH-11", "src/agent/copilot.ts", 2);
   only(checkStorageOwnership([code("src/web/web.ts", `res.on("x", () => fs.${call("writeFile", "a, b")})`)]), "ARCH-11", "src/web/web.ts", 2);
   for (const specifier of ["node:fs", "node:fs/promises", "node:path", "fs"]) {
     only(checkStorageOwnership([code("src/sessions/sessions.ts", importLine(specifier))]), "ARCH-11", "src/sessions/sessions.ts", 2);
@@ -248,7 +256,8 @@ test("ARCH-04 requires .ts extensions on relative imports (A-07)", () => {
 test("ARCH-05 flags source files outside the diagram", () => {
   only(checkImports([file("src/agent/helpers.ts")]), "ARCH-05", "src/agent/helpers.ts", 1);
   only(checkImports([file("src/storage/db.ts")]), "ARCH-05", "src/storage/db.ts", 1);
-  assert.deepEqual(checkImports([file("src/access/access.ts")]), [], "Access is in the diagram (C-06)");
+  assert.deepEqual(checkImports([file("src/identity/identity.ts")]), [], "Identity is in the diagram (C-10)");
+  only(checkImports([file("src/access/access.ts")]), "ARCH-05", "src/access/access.ts", 1);
   assert.deepEqual(checkImports([file("src/store/file-store.ts"), file("src/store/store.ts")]), []);
 });
 

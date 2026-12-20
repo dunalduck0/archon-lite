@@ -13,12 +13,18 @@ import {
   DB_VOLUME,
   Failure,
   HEALTH_TIMEOUT_MS,
+  LEGACY_PORT,
   SERVICE_HOST,
   SERVICE_PORT,
   SERVICE_URL,
   SSH_HOST,
+  STANDIN_PORT,
+  STANDIN_UNIT,
+  STANDIN_URL,
   UNIT,
+  UNITS,
 } from "./ubuntu.ts";
+import type { UnitName } from "./ubuntu.ts";
 
 /** `<UTC time>-<short commit>`; names sort by time. */
 export const RELEASE_NAME = /^\d{8}T\d{6}Z-[0-9a-f]{7,40}$/;
@@ -74,18 +80,28 @@ export interface ReleaseOps {
   install(release: string, node: string): Promise<{ ok: boolean; output: string }>;
   /** Removes the release's scratch folder if it is still there. */
   discard(release: string): Promise<void>;
-  stop(): Promise<void>;
+  /** Stops one transient unit (it then disappears). */
+  stop(unit: UnitName): Promise<void>;
+  /**
+   * Flow 3's host preparation, before the running units are touched: the certificate and the
+   * client secret once, the stand-in token from `gh auth token` every time, and the owner guard.
+   * key=value report lines; a refusal throws a Failure with one line.
+   */
+  prepare(): Promise<string[]>;
   /** Moves the legacy checkout to `~/arena/c1/<name>`, outside releases/. */
   moveLegacyAside(name: string): Promise<void>;
   /** Atomically points `app` at `releases/<release>`. */
   switchTo(release: string): Promise<void>;
   /** Creates the transient unit; false when systemd refuses it. */
-  start(node: string): Promise<boolean>;
+  start(unit: UnitName, node: string): Promise<boolean>;
+  /** GET /healthz over HTTPS, trusting only the deployed certificate (read over SSH). */
   healthy(timeoutMs: number): Promise<boolean>;
-  portClosed(timeoutMs: number): Promise<boolean>;
-  journal(lines: number): Promise<string>;
+  /** The stand-in answers HTTP on its port. */
+  standinUp(timeoutMs: number): Promise<boolean>;
+  portClosed(port: number, timeoutMs: number): Promise<boolean>;
+  journal(lines: number, unit: UnitName): Promise<string>;
   prune(releases: string[]): Promise<void>;
-  unitState(): Promise<UnitState>;
+  unitState(unit: UnitName): Promise<UnitState>;
   /** Creates or reuses c1-pg (password file, volume, container, readiness, c1_test); key=value report lines. */
   dbUp(): Promise<string[]>;
   dbStatus(): Promise<DbState>;
@@ -199,16 +215,36 @@ async function withLock<T>(ops: ReleaseOps, body: () => Promise<T>): Promise<T> 
   }
 }
 
-async function unhealthy(ops: ReleaseOps, what: string, extra: string[] = []): Promise<Failure> {
-  const journal = sanitizeLines(await ops.journal(JOURNAL_LINES), JOURNAL_LINES);
-  return new Failure(`${what}, but ${SERVICE_URL}/healthz did not return 200 within ${HEALTH_TIMEOUT_MS / 1000} s`, [
-    `last ${JOURNAL_LINES} journal lines of ${UNIT}:`,
-    ...journal,
-    ...extra,
-  ]);
+/** A Failure's fixed text, or only the type of anything else; never raw error text (A-05). */
+function reasonOf(error: unknown): string {
+  return error instanceof Failure ? error.message : `unexpected ${error instanceof Error ? error.name : typeof error}`;
 }
 
-/** `npm run deploy`: ship HEAD as a new release and make it the running service (Flow 2). */
+/** A unit that did not come up: one line, then its last journal lines. */
+async function notUp(ops: ReleaseOps, unit: UnitName, what: string, extra: string[] = []): Promise<Failure> {
+  const journal = sanitizeLines(await ops.journal(JOURNAL_LINES, unit), JOURNAL_LINES);
+  const probe =
+    unit === UNIT
+      ? `${SERVICE_URL}/healthz did not return 200 within ${HEALTH_TIMEOUT_MS / 1000} s (trusting only the deployed certificate)`
+      : `${STANDIN_URL} did not answer within ${HEALTH_TIMEOUT_MS / 1000} s`;
+  return new Failure(`${what}, but ${probe}`, [`last ${JOURNAL_LINES} journal lines of ${unit}:`, ...journal, ...extra]);
+}
+
+/** Starts the stand-in, then Archon-Lite (Flow 3), each checked before the next. */
+async function startUnits(ops: ReleaseOps, node: string, what: string, extra: string[] = []): Promise<void> {
+  if (!(await ops.start(STANDIN_UNIT, node)) || !(await ops.standinUp(HEALTH_TIMEOUT_MS))) throw await notUp(ops, STANDIN_UNIT, what, extra);
+  if (!(await ops.start(UNIT, node)) || !(await ops.healthy(HEALTH_TIMEOUT_MS))) throw await notUp(ops, UNIT, what, extra);
+}
+
+/** Stops Archon-Lite first, then the stand-in. */
+async function stopUnits(ops: ReleaseOps): Promise<void> {
+  await ops.stop(UNIT);
+  await ops.stop(STANDIN_UNIT);
+}
+
+const BOTH = `${UNIT} and ${STANDIN_UNIT}`;
+
+/** `npm run deploy`: ship HEAD as a new release and make it the running services (Flow 3). */
 export async function deploy(ops: ReleaseOps): Promise<void> {
   const commit = await ops.head();
   ops.print(`deploy: shipping commit ${commit.short} ${sanitizeLine(commit.subject).slice(0, 72)}`);
@@ -235,34 +271,41 @@ export async function deploy(ops: ReleaseOps): Promise<void> {
       await ops.discard(release);
     }
     ops.print(`deploy: installed release ${release}`);
-    // Flow 2: the database must be up before the running unit is touched.
+    // The database must be up before the running unit is touched.
     try {
       await dbUpChecked(ops);
     } catch (error) {
-      const reason = error instanceof Failure ? error.message : `unexpected ${error instanceof Error ? error.name : typeof error}`;
-      throw new Failure(`the database is not ready (${reason}); app and the running service are unchanged; run npm run remote -- db status`);
+      throw new Failure(`the database is not ready (${reasonOf(error)}); app and the running service are unchanged; run npm run remote -- db status`);
     }
-    await ops.stop();
+    // Flow 3: certificate, client secret, stand-in token and the owner guard, still before any unit stops.
+    try {
+      for (const line of await ops.prepare()) ops.print(`deploy: host ${line.replace(CONTROL, "").slice(0, 200)}`);
+    } catch (error) {
+      throw new Failure(`${reasonOf(error)}; app and the running service are unchanged`);
+    }
+    await stopUnits(ops);
     if (state.app.kind === "legacy") {
       const aside = `legacy-v0.1-${utcStamp(ops.now())}`;
       await ops.moveLegacyAside(aside);
       ops.print(`deploy: moved the v0.1 checkout to ~/${ARENA}/${aside}`);
     }
     await ops.switchTo(release);
-    if (!(await ops.start(node)) || !(await ops.healthy(HEALTH_TIMEOUT_MS))) {
-      const earlier = state.releases.filter((n) => RELEASE_NAME.test(n)).sort();
-      const back = earlier.at(-1);
-      throw await unhealthy(ops, `release ${release} is now app and ${UNIT} was started; no release was removed`, [
-        `releases kept: ${[...earlier, release].join(", ")}`,
-        back === undefined
-          ? "no earlier release to switch back to"
-          : `switch back by hand: ssh ${SSH_HOST} 'cd ~/${ARENA} && ln -sfn releases/${back} app.new && mv -T app.new app' then npm run remote -- restart`,
-      ]);
+    const earlier = state.releases.filter((n) => RELEASE_NAME.test(n)).sort();
+    const back = earlier.at(-1);
+    await startUnits(ops, node, `release ${release} is now app and ${BOTH} were started; no release was removed`, [
+      `releases kept: ${[...earlier, release].join(", ")}`,
+      back === undefined
+        ? "no earlier release to switch back to"
+        : `switch back by hand (a release before v0.4 refuses the newer database schema): ssh ${SSH_HOST} 'cd ~/${ARENA} && ln -sfn releases/${back} app.new && mv -T app.new app' then npm run remote -- restart`,
+    ]);
+    // A-20: v0.3's plain-HTTP port is retired.
+    if (!(await ops.portClosed(LEGACY_PORT, STOP_TIMEOUT_MS))) {
+      throw new Failure(`release ${release} is live, but ${SERVICE_HOST}:${LEGACY_PORT} still accepts connections; nothing of ours may listen there`);
     }
     const prune = releasesToPrune([...state.releases, release], release);
     if (prune.length > 0) await ops.prune(prune);
     ops.print(
-      `deploy: commit ${commit.short} is live at ${SERVICE_URL} (release ${release}${prune.length > 0 ? `; pruned ${prune.length} old release(s)` : ""})`,
+      `deploy: commit ${commit.short} is live at ${SERVICE_URL} with the OAuth stand-in at ${STANDIN_URL}; ${SERVICE_HOST}:${LEGACY_PORT} is closed (release ${release}${prune.length > 0 ? `; pruned ${prune.length} old release(s)` : ""})`,
     );
   });
 }
@@ -314,49 +357,60 @@ async function db(sub: string | undefined, ops: ReleaseOps): Promise<void> {
   }
 }
 
-/** `npm run remote -- status|stop|logs [lines]|restart`. */
+/** `npm run remote -- status|stop|logs [lines]|restart`: both units (C-07). */
 export async function remote(args: readonly string[], ops: ReleaseOps): Promise<void> {
   const [command, extra] = args;
   switch (command) {
     case "status": {
-      const unit = await ops.unitState();
+      const active = new Map<UnitName, boolean>();
+      for (const name of UNITS) {
+        const unit = await ops.unitState(name);
+        active.set(name, unit.active === "active");
+        ops.print(`remote: ${name} ${unit.active}/${unit.sub} (load ${unit.load}) pid ${unit.pid} invocation ${unit.invocation} since ${unit.since} restarts ${unit.restarts}`);
+      }
       const state = await ops.inspect();
-      const ok = unit.active === "active" && (await ops.healthy(3000));
+      const healthy = active.get(UNIT) === true && (await ops.healthy(3000));
+      const standin = active.get(STANDIN_UNIT) === true && (await ops.standinUp(3000));
+      const legacyClosed = await ops.portClosed(LEGACY_PORT, 0);
       const release = state.app.kind === "release" ? state.app.release : state.app.kind;
-      ops.print(`remote: ${UNIT} ${unit.active}/${unit.sub} (load ${unit.load}) pid ${unit.pid} invocation ${unit.invocation} since ${unit.since} restarts ${unit.restarts}`);
       ops.print(`remote: app -> release ${release}`);
       ops.print(`remote: releases ${state.releases.filter((n) => RELEASE_NAME.test(n)).sort().join(", ") || "none"}`);
-      ops.print(`remote: ${SERVICE_URL}/healthz ${ok ? "200 ok" : "not answering"}`);
-      if (!ok) throw new Failure(`${UNIT} is not running healthy; run npm run remote -- restart or npm run deploy`);
+      ops.print(`remote: ${SERVICE_URL}/healthz ${healthy ? "200 ok (deployed certificate)" : "not answering"}`);
+      ops.print(`remote: ${STANDIN_URL} ${standin ? "answering" : "not answering"}`);
+      ops.print(`remote: ${SERVICE_HOST}:${LEGACY_PORT} ${legacyClosed ? "closed" : "still accepts connections"}`);
+      const sick = [...(healthy ? [] : [UNIT]), ...(standin ? [] : [STANDIN_UNIT])];
+      if (sick.length > 0) throw new Failure(`${sick.join(" and ")} ${sick.length > 1 ? "are" : "is"} not running healthy; run npm run remote -- restart or npm run deploy`);
+      if (!legacyClosed) throw new Failure(`${SERVICE_HOST}:${LEGACY_PORT} still accepts connections; nothing of ours may listen there`);
       return;
     }
     case "logs": {
       const lines = extra === undefined ? 50 : Number(extra);
       if (!Number.isInteger(lines) || lines < 1 || lines > 1000) throw new Failure("logs takes a line count from 1 to 1000");
-      for (const line of sanitizeLines(await ops.journal(lines), lines)) ops.print(line);
+      for (const unit of [UNIT, STANDIN_UNIT] as const) {
+        ops.print(`remote: last ${lines} journal lines of ${unit}:`);
+        for (const line of sanitizeLines(await ops.journal(lines, unit), lines)) ops.print(line);
+      }
       return;
     }
     case "stop":
       await withLock(ops, async () => {
-        await ops.stop();
-        if (!(await ops.portClosed(STOP_TIMEOUT_MS))) {
-          throw new Failure(`${UNIT} was stopped but ${SERVICE_HOST}:${SERVICE_PORT} still accepts connections`);
+        await stopUnits(ops);
+        for (const port of [SERVICE_PORT, STANDIN_PORT]) {
+          if (!(await ops.portClosed(port, STOP_TIMEOUT_MS))) throw new Failure(`${BOTH} were stopped but ${SERVICE_HOST}:${port} still accepts connections`);
         }
       });
-      ops.print(`remote: ${UNIT} stopped; ${SERVICE_HOST}:${SERVICE_PORT} is closed`);
+      ops.print(`remote: ${BOTH} stopped; ${SERVICE_HOST}:${SERVICE_PORT} and ${SERVICE_HOST}:${STANDIN_PORT} are closed`);
       return;
     case "restart": {
       const node = await ops.remoteNode();
       const release = await withLock(ops, async () => {
         const state = await ops.inspect();
         if (state.app.kind !== "release") throw new Failure(`no deployed release at ${APP}; run npm run deploy`);
-        await ops.stop();
-        if (!(await ops.start(node)) || !(await ops.healthy(HEALTH_TIMEOUT_MS))) {
-          throw await unhealthy(ops, `${UNIT} was restarted on release ${state.app.release}`);
-        }
+        await stopUnits(ops);
+        await startUnits(ops, node, `${BOTH} were restarted on release ${state.app.release}`);
         return state.app.release;
       });
-      ops.print(`remote: ${UNIT} restarted on release ${release}; healthy at ${SERVICE_URL}`);
+      ops.print(`remote: ${BOTH} restarted on release ${release}; healthy at ${SERVICE_URL}`);
       return;
     }
     case "db":

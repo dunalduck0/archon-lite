@@ -1,36 +1,41 @@
-// `npm run test:pg`: Main over the Postgres store (C-01, C-05, C-06, C-09) against the throwaway
+// `npm run test:pg`: Main over the Postgres store (C-01, C-05, C-09, C-10) against the throwaway
 // database: two servers migrating at once (A-15), startup refusals, the one-time import of v0.2
 // files (A-17), a failed import transaction and a failed rename after it, and a database outage
-// with recovery (A-18). The adapter is the real one over a scripted SDK; ports are in 4100-4199.
+// with recovery (A-18), signed in through the fake GitHub (C-11). The adapter is the real one
+// over a scripted SDK; ports are in 4100-4199.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { subscribe } from "node:diagnostics_channel";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { KEY_FILE } from "../../src/access/access.ts";
+import { SECRET_KEY_FILE } from "../../src/identity/identity.ts";
 import { runCli } from "../../src/main.ts";
 import { RESTART_NOTICE, RESUME_NOTICE } from "../../src/sessions/sessions.ts";
-import { TOKENS_FILE } from "../../src/store/file-store.ts";
 import { importFiles } from "../../src/store/import.ts";
 import { openPostgresStore } from "../../src/store/postgres-store.ts";
 import type { StoredSession } from "../../src/store/store.ts";
 import { fakeIo, freePort, stopCli } from "../support/cli.ts";
 import type { FakeIo } from "../support/cli.ts";
 import { testDataDir } from "../support/isolation.ts";
+import { writeTestCertificate } from "../support/tls.ts";
 import { assertPortReleased, request } from "../support/server-fixture.ts";
 import type { RequestOptions } from "../support/server-fixture.ts";
-import { storedSession } from "../support/store-records.ts";
+import { OWNER, STRANGER, sessionCookieHeader, signInFlow, startGitHub } from "../support/sign-in.ts";
+import type { FakeGitHub } from "../support/fake-github.ts";
+import { OWNER_ID, storedSession } from "../support/store-records.ts";
 import { waitFor } from "../support/wait.ts";
 import { openTestDatabase } from "./database.ts";
 import type { TestDatabase } from "./database.ts";
 
-/** Off loopback for Archon-Lite (Access on), yet on this machine only. */
+/** Off loopback for Archon-Lite, yet on this machine only. */
 const OFF_LOOPBACK = "127.0.0.2";
 const ID_A = "aaaaaaaa-0000-4000-8000-000000000001";
 const ID_B = "bbbbbbbb-0000-4000-8000-000000000002";
 
 let db: TestDatabase;
 const removals: Array<() => Promise<void>> = [];
+/** v0.3's tokens file; v0.4 neither imports nor renames it. */
+const V03_TOKENS_FILE = "access-tokens.json";
 const running: FakeIo[] = [];
 
 before(async () => {
@@ -65,6 +70,36 @@ async function start(dataDir: string, port: number, extra: Record<string, string
   return io;
 }
 
+/** A fake GitHub for a server on host:port, and the settings that point Main at it over HTTPS (A-20: off loopback needs TLS). */
+async function gitHubFor(port: number, host = OFF_LOOPBACK): Promise<{ github: FakeGitHub; env: Record<string, string>; ca: Buffer }> {
+  const github = await startGitHub([OWNER, STRANGER]);
+  removals.push(() => github.close());
+  github.redirectUri = `https://${host}:${port}/auth/github/callback`;
+  const tls = await writeTestCertificate(await tempDir(), [host]);
+  return {
+    github,
+    env: { ARCHON_HOST: host, ARCHON_GITHUB_OAUTH_URL: github.url, ARCHON_GITHUB_API_URL: github.url, ARCHON_TLS_CERT_FILE: tls.certFile, ARCHON_TLS_KEY_FILE: tls.keyFile },
+    ca: tls.pair.cert,
+  };
+}
+
+/** Why Identity's GitHub calls failed, from undici's diagnostics channel (it logs only a code). */
+const fetchErrors: string[] = [];
+subscribe("undici:request:error", (message) => {
+  const error: unknown = Reflect.get(Object(message), "error");
+  const cause: unknown = error instanceof Error ? (error.cause ?? error) : error;
+  fetchErrors.push(cause instanceof Error ? `${cause.name} ${Reflect.get(cause, "code") ?? ""} ${cause.message}` : String(cause));
+});
+
+/** Signs the owner in off loopback; the Cookie header for that browser session. */
+async function signIn(port: number, github: FakeGitHub, io: FakeIo, ca: Buffer): Promise<{ Cookie: string }> {
+  fetchErrors.length = 0;
+  const result = await signInFlow(port, github, {}, { address: OFF_LOOPBACK, ca });
+  const calls = github.requests.map((r) => `${r.method} ${r.path}`).join(", ");
+  assert.ok(result.cookie, `signed in: ${result.callback.status}; server log: ${io.failed.join(" | ")}; GitHub saw: ${calls}; fetch errors: ${fetchErrors.join(" | ")}`);
+  return { Cookie: sessionCookieHeader(result.cookie) };
+}
+
 /** Polls an asynchronous condition for up to ten seconds. */
 async function until(condition: () => Promise<boolean>, what: string): Promise<void> {
   const deadline = Date.now() + 10_000;
@@ -74,16 +109,14 @@ async function until(condition: () => Promise<boolean>, what: string): Promise<v
   }
 }
 
-const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
-const token = (n: number) => `${"T".repeat(42)}${n}`;
 const count = (text: string, part: string) => text.split(part).length - 1;
 
 function v02Session(overrides: Partial<StoredSession>): StoredSession {
   return storedSession({ lastActivity: "2026-12-19T08:30:00.000Z", ...overrides });
 }
 
-/** A v0.2 data folder: sessions A (idle, an old notice) and B (cut off mid-reply), one bad file, and the tokens file. */
-async function v02Files(dataDir: string, now = Date.now()): Promise<{ bad: string }> {
+/** A v0.2 data folder: sessions A (idle, an old notice) and B (cut off mid-reply), one bad file, and a v0.3 tokens file. */
+async function v02Files(dataDir: string): Promise<{ bad: string }> {
   await mkdir(join(dataDir, "sessions"));
   const a = v02Session({
     id: ID_A,
@@ -107,10 +140,7 @@ async function v02Files(dataDir: string, now = Date.now()): Promise<{ bad: strin
   for (const s of [a, b]) await writeFile(join(dataDir, "sessions", `${s.id}.json`), JSON.stringify(s));
   const bad = "cccccccc-0000-4000-8000-000000000003.json";
   await writeFile(join(dataDir, "sessions", bad), "{ not json");
-  await writeFile(
-    join(dataDir, TOKENS_FILE),
-    JSON.stringify({ version: 1, tokens: [{ hash: sha256(token(1)), expires: now + 86_400_000 }, { hash: sha256(token(2)), expires: now - 1 }] }),
-  );
+  await writeFile(join(dataDir, V03_TOKENS_FILE), JSON.stringify({ version: 1, tokens: [{ hash: "0".repeat(64), expires: Date.now() + 86_400_000 }] }));
   return { bad };
 }
 
@@ -124,9 +154,9 @@ test("two servers starting at once on an empty database both serve; the schema i
       assert.equal((await request(port, { path: "/healthz" })).body, "ok");
     }
     const migrations = await db.query<{ version: number }>("SELECT version FROM schema_migrations");
-    assert.deepEqual(migrations, [{ version: 1 }]);
+    assert.deepEqual(migrations, [{ version: 1 }, { version: 2 }]);
     const failed = [...(ios[0]?.failed ?? []), ...(ios[1]?.failed ?? [])];
-    assert.deepEqual(failed, ["database schema migrated to version 1 (applied 001)"], "one server applied it");
+    assert.deepEqual(failed, ["database schema migrated to version 2 (applied 001, 002)"], "one server applied it");
   } finally {
     for (const io of ios) await stopCli(io);
   }
@@ -142,9 +172,9 @@ test("a newer schema or a wrong password stops startup with one line, before the
   const port = await freePort();
   const first = await start(dataDir, port);
   await stopCli(first);
-  await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES (2, '002-future.sql', 'x')");
+  await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES (3, '003-future.sql', 'x')");
   const newer = await start(dataDir, port);
-  assert.deepEqual(newer.failed, ["archon-lite: the database schema is at version 2, newer than this release knows (1). Deploy a newer release."]);
+  assert.deepEqual(newer.failed, ["archon-lite: the database schema is at version 3, newer than this release knows (2). Deploy a newer release."]);
   assert.deepEqual(newer.exits, [1]);
   assert.equal(newer.agents.length, 0);
 
@@ -158,33 +188,35 @@ test("a newer schema or a wrong password stops startup with one line, before the
   await assertPortReleased(port);
 });
 
-test("the first start imports the v0.2 files once: same links, one restart notice, the SDK ID resumed, cookies kept; files renamed, never deleted (A-17)", async () => {
+test("the first start imports the v0.2 files once, authored by the owner: same links, one restart notice, the SDK ID resumed; files renamed, never deleted (A-17)", async () => {
   await db.reset();
   const dataDir = await tempDir();
   const { bad } = await v02Files(dataDir);
   const badBefore = await readFile(join(dataDir, "sessions", bad), "utf8");
   const port = await freePort();
-  const at: RequestOptions = { address: OFF_LOOPBACK };
-  const cookie = { Cookie: `archon_access=${token(1)}` };
+  const { github, env, ca } = await gitHubFor(port);
+  const at: RequestOptions = { address: OFF_LOOPBACK, ca };
 
-  const first = await start(dataDir, port, { ARCHON_HOST: OFF_LOOPBACK });
+  const first = await start(dataDir, port, env);
+  let cookie = { Cookie: "" };
   try {
     assert.deepEqual(first.failed.filter((l) => !l.startsWith("database schema")), [
       `session file skipped: ${bad} (invalid JSON)`,
-      "store import: 2 sessions, 3 messages, 1 tokens",
+      "store import: 2 sessions, 3 messages",
     ]);
-    assert.equal(first.printed[0], `Archon-Lite is running at http://${OFF_LOOPBACK}:${port} (Ctrl+C to stop)`);
+    assert.equal(first.printed[0], `Archon-Lite is running at https://${OFF_LOOPBACK}:${port} (Ctrl+C to stop)`);
     const names = (await readdir(dataDir)).sort();
     const moved = names.find((n) => /^sessions\.imported-\d{8}T\d{6}Z$/.test(n));
     assert.ok(moved, `renamed folder in ${names.join(", ")}`);
-    assert.ok(names.includes(`access-tokens.imported-${moved.slice("sessions.imported-".length)}.json`), "the tokens file is renamed with the same stamp");
-    assert.ok(!names.includes("sessions") && !names.includes(TOKENS_FILE));
+    assert.ok(names.includes(V03_TOKENS_FILE), "v0.3's tokens file is ignored and left in place");
+    assert.ok(!names.includes("sessions") && !names.some((n) => n.startsWith("access-tokens.imported")));
     assert.equal(await readFile(join(dataDir, moved, bad), "utf8"), badBefore, "the skipped file is kept as it was");
     assert.equal((await readdir(join(dataDir, moved))).length, 3, "nothing deleted");
 
+    assert.equal((await request(port, { ...at, headers: { Cookie: "archon_access=TTTT" } })).status, 303, "v0.3 browsers sign in again");
+    cookie = await signIn(port, github, first, ca);
     const home = await request(port, { ...at, headers: cookie });
-    assert.equal(home.status, 200, "the imported cookie signs in");
-    assert.equal((await request(port, { ...at, headers: { Cookie: `archon_access=${token(2)}` } })).status, 401, "expired tokens are not imported");
+    assert.equal(home.status, 200);
     for (const id of [ID_A, ID_B]) assert.ok(home.body.includes(`href="/sessions/${id}"`), `${id} keeps its link`);
     const cut = (await request(port, { ...at, headers: cookie, path: `/sessions/${ID_B}` })).body;
     assert.match(cut, /half a reply/);
@@ -205,11 +237,13 @@ test("the first start imports the v0.2 files once: same links, one restart notic
     assert.equal(sent.status, 303);
     await until(async () => !(await request(port, { ...at, headers: cookie, path: `/sessions/${ID_A}` })).body.includes("Copilot is replying"), "the reply");
     assert.deepEqual(first.agents[0]?.sdk.resumes, ["sdk-a"], "the imported SDK ID is resumed");
+    const authors = await db.query<{ author: string; n: number }>("SELECT author_github_id::text AS author, count(*)::int AS n FROM sessions GROUP BY 1");
+    assert.deepEqual(authors, [{ author: String(OWNER_ID), n: 2 }], "every imported session is the owner's");
   } finally {
     await stopCli(first);
   }
 
-  const again = await start(dataDir, port, { ARCHON_HOST: OFF_LOOPBACK });
+  const again = await start(dataDir, port, env);
   try {
     assert.deepEqual(again.failed, [], "no second import, nothing skipped");
     const page = (await request(port, { ...at, headers: cookie, path: `/sessions/${ID_A}` })).body;
@@ -241,7 +275,7 @@ test("a failed import transaction stops startup with one line and leaves the dat
   assert.deepEqual(io.exits, [1]);
   assert.equal(io.agents.length, 0);
   assert.deepEqual(await v02Names(), listed);
-  for (const table of ["sessions", "messages", "access_tokens"]) {
+  for (const table of ["sessions", "messages", "users", "browser_sessions"]) {
     assert.deepEqual(await db.query(`SELECT 1 FROM ${table}`), [], `${table} is empty`);
   }
   await assertPortReleased(port);
@@ -251,30 +285,28 @@ test("a rename that fails after the commit only logs; a repeated import is skipp
   await db.reset();
   const dataDir = await tempDir();
   const now = Date.now();
-  await v02Files(dataDir, now);
+  await v02Files(dataDir);
   const stamp = new Date(now).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
-  for (const taken of [`sessions.imported-${stamp}`, `access-tokens.imported-${stamp}.json`]) {
-    await mkdir(join(dataDir, taken, "occupied"), { recursive: true });
-  }
-  const database = await openPostgresStore({ url: db.settings.url, passwordFile: db.settings.passwordFile, log: () => {} });
+  await mkdir(join(dataDir, `sessions.imported-${stamp}`, "occupied"), { recursive: true });
+  const database = await openPostgresStore({ url: db.settings.url, passwordFile: db.settings.passwordFile, ownerId: OWNER_ID, log: () => {} });
   try {
     const logs: string[] = [];
-    const result = await importFiles({ dataDir, database, log: (line) => logs.push(line), now: () => now });
+    const result = await importFiles({ dataDir, ownerId: OWNER_ID, database, log: (line) => logs.push(line), now: () => now });
     assert.ok(typeof result === "object", String(result));
     assert.deepEqual(result.renamed, []);
-    assert.deepEqual(logs.slice(1, 2), ["store import: 2 sessions, 3 messages, 1 tokens"]);
-    assert.equal(logs.length, 4);
+    assert.deepEqual(logs.slice(1, 2), ["store import: 2 sessions, 3 messages"]);
+    assert.equal(logs.length, 3);
     assert.match(stamp, /^\d{8}T\d{6}Z$/);
     assert.match(logs[2] ?? "", new RegExp(`^store import: could not rename sessions to sessions\\.imported-${stamp} \\([A-Z]+\\); the rows are imported and will not be imported again$`));
-    assert.match(logs[3] ?? "", new RegExp(`^store import: could not rename access-tokens\\.json to access-tokens\\.imported-${stamp}\\.json \\([A-Z]+\\)`));
     assert.ok((await stat(join(dataDir, "sessions"))).isDirectory(), "the folder stays");
-    assert.equal((await database.loadAll()).length, 2);
+    assert.ok((await stat(join(dataDir, V03_TOKENS_FILE))).isFile(), "the v0.3 tokens file is left alone");
+    assert.deepEqual((await database.loadAll()).map((s) => s.authorId), [OWNER_ID, OWNER_ID]);
 
     const repeat: string[] = [];
-    assert.equal(await importFiles({ dataDir, database, log: (line) => repeat.push(line), now: () => now }), "skipped");
+    assert.equal(await importFiles({ dataDir, ownerId: OWNER_ID, database, log: (line) => repeat.push(line), now: () => now }), "skipped");
     assert.deepEqual(repeat.slice(-1), ["store import: skipped; the database already has sessions"]);
     assert.equal((await database.loadAll()).length, 2);
-    assert.equal((await database.loadTokens()).length, 1);
+    assert.deepEqual(await database.loadBrowserSessions(), []);
   } finally {
     await database.close();
   }
@@ -284,46 +316,41 @@ test("a database outage: health, chat and signed-in browsers keep working; saves
   await db.reset();
   const dataDir = await tempDir();
   const port = await freePort();
-  const at: RequestOptions = { address: OFF_LOOPBACK };
-  const first = await start(dataDir, port, { ARCHON_HOST: OFF_LOOPBACK });
-  const key = (await readFile(join(dataDir, KEY_FILE), "utf8")).trim();
-  const signIn = async () => {
-    const res = await request(port, { ...at, path: "/access", form: { key } });
-    assert.equal(res.status, 303);
-    return { Cookie: String(res.headers["set-cookie"]?.[0]).split(";")[0] ?? "" };
-  };
+  const { github, env, ca } = await gitHubFor(port);
+  const at: RequestOptions = { address: OFF_LOOPBACK, ca };
+  const first = await start(dataDir, port, env);
+  const key = (await readFile(join(dataDir, SECRET_KEY_FILE), "utf8")).trim();
   const page = async (cookie: Record<string, string>, path: string) => {
     let body = "";
     await until(async () => !(body = (await request(port, { ...at, headers: cookie, path })).body).includes("Copilot is replying"), path);
     return body;
   };
-  const signedIn = await signIn();
+  const signedIn = await signIn(port, github, first, ca);
   const created = await request(port, { ...at, headers: signedIn, path: "/sessions", form: { prompt: "before the outage" } });
   const path = String(created.headers.location);
   const id = path.slice("/sessions/".length);
   await page(signedIn, path);
   first.failed.length = 0;
 
-  await db.query("ALTER TABLE access_tokens RENAME TO access_tokens_away");
+  await db.query("ALTER TABLE browser_sessions RENAME TO browser_sessions_away");
   await db.query("ALTER TABLE sessions RENAME TO sessions_away");
   await db.terminateStoreConnections();
   let during: Record<string, string> = {};
   try {
     assert.equal((await request(port, { ...at, path: "/healthz" })).body, "ok", "health does not touch the database");
     assert.equal((await request(port, { ...at, headers: signedIn })).status, 200, "a signed-in browser stays signed in");
-    during = await signIn();
+    during = await signIn(port, github, first, ca);
     assert.equal((await request(port, { ...at, headers: during })).status, 200, "a new sign-in works until the restart");
     assert.equal((await request(port, { ...at, headers: signedIn, path: `${path}/messages`, form: { prompt: "during the outage" } })).status, 303);
     assert.match(await page(signedIn, path), /Reply: during the outage/);
     await waitFor(() => first.failed.some((l) => l === `session ${id} save failed: 42P01`), "the failed save line");
-    assert.equal(first.failed.filter((l) => l.startsWith("access token save failed:")).length, 1);
-    assert.ok(first.failed.includes("access token save failed: 42P01"), first.failed.join("\n"));
+    assert.deepEqual(first.failed.filter((l) => l.startsWith("sign-in save failed:")), ["sign-in save failed: 42P01"]);
     for (const line of first.failed) {
-      assert.match(line, /^(session [0-9a-f-]{36} save failed: [0-9A-Z]{5}|access token save failed: 42P01|database connection lost \([0-9A-Z]+\))$/);
+      assert.match(line, /^(session [0-9a-f-]{36} save failed: [0-9A-Z]{5}|sign-in save failed: 42P01|database connection lost \([0-9A-Z]+\))$/);
     }
   } finally {
     await db.query("ALTER TABLE sessions_away RENAME TO sessions");
-    await db.query("ALTER TABLE access_tokens_away RENAME TO access_tokens");
+    await db.query("ALTER TABLE browser_sessions_away RENAME TO browser_sessions");
   }
   const failedSaves = first.failed.length;
   assert.equal((await request(port, { ...at, headers: signedIn, path: `${path}/messages`, form: { prompt: "after recovery" } })).status, 303);
@@ -332,19 +359,20 @@ test("a database outage: health, chat and signed-in browsers keep working; saves
   assert.deepEqual(first.exits, [0]);
   assert.equal(first.failed.length, failedSaves, "saves work again");
 
-  const second = await start(dataDir, port, { ARCHON_HOST: OFF_LOOPBACK });
+  const second = await start(dataDir, port, env);
   try {
     assert.deepEqual(second.failed, []);
     const restored = await page(signedIn, path);
     for (const text of ["before the outage", "during the outage", "Reply: during the outage", "after recovery", "Reply: after recovery"]) {
       assert.equal(count(restored, `<div class="text">${text}</div>`), 1, text);
     }
-    assert.equal((await request(port, { ...at, headers: during })).status, 401, "the sign-in that was not saved ends at the restart");
+    assert.equal((await request(port, { ...at, headers: during })).headers.location, "/signin", "the sign-in that was not saved ends at the restart");
   } finally {
     await stopCli(second);
   }
+  const secrets = [key, signedIn.Cookie.split("=")[1] ?? "-", during.Cookie?.split("=")[1] ?? "-", ...github.issuedTokens];
   for (const line of [...first.failed, ...second.failed, ...first.printed, ...second.printed]) {
-    assert.ok(!line.includes(key) && !line.includes(signedIn.Cookie.slice("archon_access=".length)), "no key or token in the output");
+    assert.ok(!secrets.some((secret) => line.includes(secret)), "no key, cookie or token in the output");
   }
   await assertPortReleased(port, OFF_LOOPBACK);
 });

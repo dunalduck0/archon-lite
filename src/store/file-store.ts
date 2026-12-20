@@ -1,19 +1,18 @@
-// C-05 file store: one JSON file per session, <folder>/<id>.json, and the sign-in token
-// hashes in <dataDir>/access-tokens.json (v0.2's format), each written to a temporary file in
-// the same folder and renamed over the old one, so a crash leaves the old or the new file,
-// never a mix (A-10). The only code that reads or writes these files (A-09). Failures reject
-// with a StoreError carrying only the Node code (A-05).
+// C-05 file store: one JSON file per session, <folder>/<id>.json, and the users and browser
+// sessions in <dataDir>/identity.json, each written (0600) to a temporary file in the same folder
+// and renamed over the old one, so a crash leaves the old or the new file, never a mix (A-10).
+// The only code that reads or writes these files (A-09); v0.2's access-tokens.json is ignored.
+// Failures reject with a StoreError carrying only the Node code (A-05).
 import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { SESSION_FORMAT_VERSION, StoreError } from "./store.ts";
-import type { AppStore, StoredMessage, StoredSession, TokenEntry } from "./store.ts";
+import { SESSION_FORMAT_VERSION, StoreError, assertBrowserSession, assertUser, isGithubId } from "./store.ts";
+import type { AppStore, BrowserSessionEntry, StoredMessage, StoredSession, StoredUser } from "./store.ts";
 
-/** The tokens file's name, next to the sessions folder in the data folder. */
-export const TOKENS_FILE = "access-tokens.json";
-const TOKENS_FORMAT_VERSION = 1;
-const TOKEN_HASH = /^[0-9a-f]{64}$/;
+/** The identity file's name, next to the sessions folder in the data folder. */
+export const IDENTITY_FILE = "identity.json";
+const IDENTITY_FORMAT_VERSION = 1;
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SESSION_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json$/;
@@ -22,11 +21,13 @@ const RENAME_RETRIES = 10;
 const RETRYABLE_RENAME = new Set(["EPERM", "EACCES", "EBUSY"]);
 
 export interface FileStoreOptions {
+  /** The owner's GitHub ID: the author of session files saved before authors existed. */
+  ownerId: number;
   /** Receives one line per skipped file: its name and reason only. */
   log?: (line: string) => void;
-  /** The tokens file. Default: access-tokens.json next to the sessions folder. */
-  tokensFile?: string;
-  /** Clock in milliseconds for token expiry (tests move it). Default Date.now. */
+  /** The identity file. Default: identity.json next to the sessions folder. */
+  identityFile?: string;
+  /** Clock in milliseconds for browser-session expiry (tests move it). Default Date.now. */
   now?: () => number;
 }
 
@@ -59,8 +60,8 @@ function parseMessages(value: unknown): StoredMessage[] | undefined {
   return messages;
 }
 
-/** The record if `value` is a current-format session named `id`; undefined otherwise. */
-function parseSession(value: unknown, id: string): StoredSession | undefined {
+/** The record if `value` is a current-format session named `id` (authorless: the owner's); undefined otherwise. */
+function parseSession(value: unknown, id: string, ownerId: number): StoredSession | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   const get = (key: string): unknown => Reflect.get(value, key);
   const version = get("version");
@@ -70,35 +71,60 @@ function parseSession(value: unknown, id: string): StoredSession | undefined {
   const lastActivity = get("lastActivity");
   const sdkSessionId = get("sdkSessionId");
   const messages = parseMessages(get("messages"));
+  const authorId = get("authorId") ?? ownerId;
   if (version !== SESSION_FORMAT_VERSION || get("id") !== id || typeof title !== "string" || !isState(state)) return undefined;
   if (partial !== null && typeof partial !== "string") return undefined;
   if (typeof lastActivity !== "string" || Number.isNaN(Date.parse(lastActivity))) return undefined;
   if (sdkSessionId !== null && typeof sdkSessionId !== "string") return undefined;
-  if (!messages) return undefined;
-  return { version, id, title, state, messages, partial, lastActivity, sdkSessionId };
+  if (!messages || !isGithubId(authorId)) return undefined;
+  return { version, id, title, state, messages, partial, lastActivity, sdkSessionId, authorId };
 }
 
-/** Tokens in the v0.2 format `{ version: 1, tokens: [{ hash, expires }] }`; anything else means none. */
-function parseTokens(text: string): TokenEntry[] {
+/** The identity file's contents (C-05): users and browser sessions; anything malformed is dropped entry by entry. */
+interface IdentityFile {
+  users: StoredUser[];
+  browserSessions: BrowserSessionEntry[];
+}
+
+/** `{ version: 1, users, browserSessions }`, or undefined when the file is not that shape at all. */
+function parseIdentity(text: string): IdentityFile | undefined {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    return [];
+    return undefined;
   }
-  if (typeof value !== "object" || value === null || Reflect.get(value, "version") !== TOKENS_FORMAT_VERSION) return [];
-  const tokens: unknown = Reflect.get(value, "tokens");
-  if (!Array.isArray(tokens)) return [];
-  const entries: TokenEntry[] = [];
-  for (const item of tokens) {
+  if (typeof value !== "object" || value === null || Reflect.get(value, "version") !== IDENTITY_FORMAT_VERSION) return undefined;
+  const users: unknown = Reflect.get(value, "users");
+  const browserSessions: unknown = Reflect.get(value, "browserSessions");
+  if (!Array.isArray(users) || !Array.isArray(browserSessions)) return undefined;
+  const parsed: IdentityFile = { users: [], browserSessions: [] };
+  for (const item of users) {
     if (typeof item !== "object" || item === null) continue;
-    const hash: unknown = Reflect.get(item, "hash");
-    const expires: unknown = Reflect.get(item, "expires");
-    if (typeof hash === "string" && TOKEN_HASH.test(hash) && typeof expires === "number" && Number.isFinite(expires)) {
-      entries.push({ hash, expiresAt: expires });
-    }
+    const user: StoredUser = {
+      githubId: Reflect.get(item, "githubId"),
+      login: Reflect.get(item, "login"),
+      avatarUrl: Reflect.get(item, "avatarUrl"),
+      sealedToken: Reflect.get(item, "sealedToken"),
+      updatedAt: Reflect.get(item, "updatedAt"),
+    };
+    if (valid(() => assertUser(user))) parsed.users.push(user);
   }
-  return entries;
+  for (const item of browserSessions) {
+    if (typeof item !== "object" || item === null) continue;
+    const entry: BrowserSessionEntry = { hash: Reflect.get(item, "hash"), githubId: Reflect.get(item, "githubId"), expiresAt: Reflect.get(item, "expiresAt") };
+    if (valid(() => assertBrowserSession(entry))) parsed.browserSessions.push(entry);
+  }
+  return parsed;
+}
+
+function valid(check: () => void): boolean {
+  try {
+    check();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function replace(from: string, to: string): Promise<void> {
@@ -133,21 +159,57 @@ async function writeAtomically(folder: string, target: string, prefix: string, t
 
 /**
  * The store over `folder` (Main passes `<dataDir>/sessions`), created on first save, and the
- * tokens file beside it. `close()` has nothing to release.
+ * identity file beside it. `close()` has nothing to release.
  */
-export function createFileStore(folder: string, options: FileStoreOptions = {}): AppStore {
+export function createFileStore(folder: string, options: FileStoreOptions): AppStore {
+  if (!isGithubId(options.ownerId)) throw new TypeError("ownerId must be a GitHub ID");
+  const ownerId = options.ownerId;
   const log = options.log ?? ((line: string) => console.error(line));
-  const tokensFile = options.tokensFile ?? join(dirname(folder), TOKENS_FILE);
+  const identityFile = options.identityFile ?? join(dirname(folder), IDENTITY_FILE);
   const now = options.now ?? Date.now;
-  /** Sign-ins rewrite the tokens file one at a time. */
-  let tokenWrites: Promise<unknown> = Promise.resolve();
+  /** Identity changes rewrite the file one at a time. */
+  let identityWrites: Promise<unknown> = Promise.resolve();
+  /** Logged once per store, so a damaged file does not flood the log. */
+  let damageLogged = false;
 
-  /** Missing, unreadable or damaged means no tokens: every browser signs in again (fails closed). */
-  async function readTokens(): Promise<TokenEntry[]> {
+  /**
+   * Missing means empty. A damaged or unreadable file is logged once and reads as empty, and
+   * writes refuse with EBADIDENTITY rather than replace it (A-10: never deleted); sign-ins then
+   * last until restart.
+   */
+  async function readIdentity(): Promise<IdentityFile & { damaged: boolean }> {
+    let text: string;
     try {
-      return parseTokens(await readFile(tokensFile, "utf8"));
-    } catch {
-      return [];
+      text = await readFile(identityFile, "utf8");
+    } catch (error) {
+      if (codeOf(error) === "ENOENT") return { users: [], browserSessions: [], damaged: false };
+      return damaged(storeError(error).code);
+    }
+    const parsed = parseIdentity(text);
+    return parsed ? { ...parsed, damaged: false } : damaged("wrong shape");
+  }
+
+  function damaged(reason: string): IdentityFile & { damaged: true } {
+    if (!damageLogged) log(`identity file skipped: ${basename(identityFile)} (${reason}); sign-ins are not saved until it is fixed or removed`);
+    damageLogged = true;
+    return { users: [], browserSessions: [], damaged: true };
+  }
+
+  /** Applies `change` to the current contents and replaces the file, one change at a time. */
+  async function updateIdentity(change: (file: IdentityFile) => IdentityFile): Promise<void> {
+    const write = identityWrites.then(async () => {
+      const current = await readIdentity();
+      if (current.damaged) throw new StoreError("EBADIDENTITY");
+      const next = change(current);
+      const body = JSON.stringify({ version: IDENTITY_FORMAT_VERSION, users: next.users, browserSessions: next.browserSessions });
+      await mkdir(dirname(identityFile), { recursive: true, mode: 0o700 });
+      await writeAtomically(dirname(identityFile), identityFile, "identity", body);
+    });
+    identityWrites = write.catch(() => {});
+    try {
+      await write;
+    } catch (error) {
+      throw storeError(error);
     }
   }
 
@@ -179,7 +241,7 @@ export function createFileStore(folder: string, options: FileStoreOptions = {}):
           skip("invalid JSON");
           continue;
         }
-        const session = parseSession(value, id);
+        const session = parseSession(value, id, ownerId);
         if (session) sessions.push(session);
         else skip("wrong shape");
       }
@@ -188,6 +250,7 @@ export function createFileStore(folder: string, options: FileStoreOptions = {}):
 
     async save(session) {
       if (!SESSION_ID.test(session.id)) throw new TypeError("not a session ID");
+      if (!isGithubId(session.authorId)) throw new TypeError("not an author");
       const body = JSON.stringify(session);
       try {
         await mkdir(folder, { recursive: true, mode: 0o700 });
@@ -197,25 +260,35 @@ export function createFileStore(folder: string, options: FileStoreOptions = {}):
       }
     },
 
-    async loadTokens() {
-      const at = now();
-      return (await readTokens()).filter((entry) => entry.expiresAt > at).sort((a, b) => a.expiresAt - b.expiresAt || (a.hash < b.hash ? -1 : 1));
+    async loadUsers() {
+      return (await readIdentity()).users.sort((a, b) => a.githubId - b.githubId);
     },
 
-    async addToken(entry) {
-      if (!TOKEN_HASH.test(entry.hash) || !Number.isFinite(entry.expiresAt)) throw new TypeError("not a token entry");
-      const write = tokenWrites.then(async () => {
+    async saveUser(user) {
+      assertUser(user);
+      const record: StoredUser = { githubId: user.githubId, login: user.login, avatarUrl: user.avatarUrl, sealedToken: user.sealedToken, updatedAt: user.updatedAt };
+      await updateIdentity((file) => ({ ...file, users: [...file.users.filter((u) => u.githubId !== user.githubId), record] }));
+    },
+
+    async loadBrowserSessions() {
+      const at = now();
+      return (await readIdentity()).browserSessions
+        .filter((entry) => entry.expiresAt > at)
+        .sort((a, b) => a.expiresAt - b.expiresAt || (a.hash < b.hash ? -1 : 1));
+    },
+
+    async addBrowserSession(entry) {
+      assertBrowserSession(entry);
+      const record: BrowserSessionEntry = { hash: entry.hash, githubId: entry.githubId, expiresAt: entry.expiresAt };
+      await updateIdentity((file) => {
         const at = now();
-        const kept = (await readTokens()).filter((e) => e.expiresAt > at && e.hash !== entry.hash);
-        const tokens = [...kept, entry].map((e) => ({ hash: e.hash, expires: e.expiresAt }));
-        await writeAtomically(dirname(tokensFile), tokensFile, TOKENS_FILE, JSON.stringify({ version: TOKENS_FORMAT_VERSION, tokens }));
+        return { ...file, browserSessions: [...file.browserSessions.filter((e) => e.expiresAt > at && e.hash !== entry.hash), record] };
       });
-      tokenWrites = write.catch(() => {});
-      try {
-        await write;
-      } catch (error) {
-        throw storeError(error);
-      }
+    },
+
+    async deleteBrowserSession(hash) {
+      if (typeof hash !== "string") throw new TypeError("not a browser-session hash");
+      await updateIdentity((file) => ({ ...file, browserSessions: file.browserSessions.filter((e) => e.hash !== hash) }));
     },
 
     async close() {},

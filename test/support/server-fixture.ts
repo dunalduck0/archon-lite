@@ -1,27 +1,39 @@
 // Reusable server fixture (ports 4100–4109 and 4120–4199), on loopback unless a host is given.
-// Starts the real server with the real C-04 adapter over the scripted SDK in a disposable data
-// folder, waits for GET /healthz, can restart it in place, and on close frees everything it
-// owns, including the data folder.
+// Starts the fake GitHub (C-11) and the real server with the real C-04 adapter over the scripted
+// SDK, the file store and Identity in a disposable data folder, waits for GET /healthz, signs the
+// owner in (unless told not to), can restart it in place, and on close frees everything it owns,
+// including the data folder.
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdir } from "node:fs/promises";
 import { IncomingMessage, request as httpRequest } from "node:http";
 import type { IncomingHttpHeaders, Server, ServerResponse } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { createServer as createNetServer } from "node:net";
 import type { Socket } from "node:net";
+import { checkServerIdentity } from "node:tls";
+import type { PeerCertificate } from "node:tls";
 import { createServer } from "node:http";
 import { createCopilotAgent } from "../../src/agent/copilot.ts";
 import type { Agent } from "../../src/agent/agent.ts";
-import { agentFolders, startServer } from "../../src/main.ts";
+import { openIdentity } from "../../src/identity/identity.ts";
+import { agentFolders, sessionsFolder, startServer } from "../../src/main.ts";
 import type { RunningServer } from "../../src/main.ts";
+import { createFileStore } from "../../src/store/file-store.ts";
+import type { FakeGitHub, FakeGitHubUser } from "./fake-github.ts";
 import { testDataDir } from "./isolation.ts";
+import { OWNER, STRANGER, gitHubSettings, sessionCookieHeader, signInFlow, startGitHub } from "./sign-in.ts";
 import type { ScriptedAgentOptions } from "./scripted-agent.ts";
 import { createScriptedSdk, sdkScript } from "./scripted-sdk.ts";
 import type { ScriptedSdk, ScriptedSdkOptions } from "./scripted-sdk.ts";
+import { createTestCertificate } from "./tls.ts";
+import type { TestCertificate } from "./tls.ts";
 
 export const PORT_MIN = 4100;
 export const PORT_MAX = 4199;
 /** Left free for a manually started server while tests run. */
 const RESERVED = { min: 4110, max: 4119 };
+/** On the Fetch standard's bad-port list (sieve): fetch() and browsers refuse it, so no test server may use it. */
+export const FETCH_BAD_PORT = 4190;
 const READY_TIMEOUT_MS = 5000;
 const REQUEST_TIMEOUT_MS = 5000;
 
@@ -44,6 +56,8 @@ export interface RequestOptions {
   address?: string;
   /** The address the default Host and Origin name. Default: `address`. */
   authority?: string;
+  /** HTTPS, trusting only this certificate (the server's own test certificate). Default: plain HTTP. */
+  ca?: Buffer;
 }
 
 /** One request on a fresh connection, with Host (and Origin for posts) naming the server by default. */
@@ -54,7 +68,7 @@ export function request(port: number, options: RequestOptions = {}): Promise<Htt
   const authority = `${options.authority ?? address}:${port}`;
   const defaults: Record<string, string | undefined> = { Host: authority };
   if (method === "POST") {
-    defaults.Origin = `http://${authority}`;
+    defaults.Origin = `${options.ca ? "https" : "http"}://${authority}`;
     defaults["Content-Type"] = "application/x-www-form-urlencoded";
   }
   const headers: Record<string, string> = {};
@@ -63,15 +77,16 @@ export function request(port: number, options: RequestOptions = {}): Promise<Htt
   }
   if (body !== undefined) headers["Content-Length"] = String(Buffer.byteLength(body));
   return new Promise((resolve, reject) => {
-    const req = httpRequest(
-      { host: address, port, method, path: options.path ?? "/", headers, agent: false, timeout: REQUEST_TIMEOUT_MS },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
-        res.on("error", reject);
-      },
-    );
+    const target = { host: address, port, method, path: options.path ?? "/", headers, agent: false, timeout: REQUEST_TIMEOUT_MS };
+    const onResponse = (res: IncomingMessage) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+      res.on("error", reject);
+    };
+    // The certificate is checked against the address connected to, whatever Host the test sends.
+    const secure = { ca: options.ca, checkServerIdentity: (_host: string, cert: PeerCertificate) => checkServerIdentity(address, cert) };
+    const req = options.ca ? httpsRequest({ ...target, ...secure }, onResponse) : httpRequest(target, onResponse);
     req.on("timeout", () => req.destroy(new Error(`request timed out: ${method} ${options.path ?? "/"}`)));
     req.on("error", reject);
     req.end(body);
@@ -80,7 +95,7 @@ export function request(port: number, options: RequestOptions = {}): Promise<Htt
 
 function shuffledPorts(): number[] {
   const ports: number[] = [];
-  for (let p = PORT_MIN; p <= PORT_MAX; p++) if (p < RESERVED.min || p > RESERVED.max) ports.push(p);
+  for (let p = PORT_MIN; p <= PORT_MAX; p++) if ((p < RESERVED.min || p > RESERVED.max) && p !== FETCH_BAD_PORT) ports.push(p);
   const start = Math.floor(Math.random() * ports.length);
   return [...ports.slice(start), ...ports.slice(0, start)];
 }
@@ -99,7 +114,7 @@ export async function onFreePort<T>(start: (port: number) => Promise<T>): Promis
       if (!inUse(error)) throw error;
     }
   }
-  throw new Error(`no free port in ${PORT_MIN}–${PORT_MAX} outside ${RESERVED.min}–${RESERVED.max}`);
+  throw new Error(`no free port in ${PORT_MIN}–${PORT_MAX} outside ${RESERVED.min}–${RESERVED.max} and ${FETCH_BAD_PORT}`);
 }
 
 /** Resolves when nothing listens on host:port any more (bounded). */
@@ -120,12 +135,12 @@ export async function assertPortReleased(port: number, host = "127.0.0.1"): Prom
   }
 }
 
-/** Waits until GET /healthz answers 200 (C-02 readiness, open without a key). */
-async function waitReady(port: number, address: string): Promise<void> {
+/** Waits until GET /healthz answers 200 (C-02 readiness, open without a session), over HTTPS when `ca` is given. */
+export async function waitReady(port: number, address: string, ca?: Buffer): Promise<void> {
   const deadline = Date.now() + READY_TIMEOUT_MS;
   for (;;) {
     try {
-      const res = await request(port, { address, path: "/healthz" });
+      const res = await request(port, { address, path: "/healthz", ca });
       if (res.status === 200) return;
     } catch {
       // not ready yet
@@ -147,13 +162,22 @@ export interface Fixture {
   /** The address the server listens on (127.0.0.1 unless FixtureOptions.host). */
   host: string;
   port: number;
+  /** The server's test certificate when it serves HTTPS; `request` trusts it. */
+  ca: Buffer | undefined;
   agent: FixtureAgent;
   /** The scripted SDK under the real adapter. */
   sdk: ScriptedSdk;
   /** The disposable data folder (removed on close). */
   dataDir: string;
-  /** Console lines from Sessions and Web. */
+  /** Console lines from Sessions, Web, the store and Identity. */
   logs: string[];
+  /** The fake GitHub this server signs in with. */
+  github: FakeGitHub;
+  /** The signed-in owner's session cookie value, sent by `request` (undefined once signed out). */
+  cookie: string | undefined;
+  /** Signs the owner in again (or `approver`), keeping the new cookie for `request`. */
+  signIn(): Promise<string>;
+  /** A request to this server, carrying the session cookie unless `headers.Cookie` overrides it. */
   request(options?: RequestOptions): Promise<HttpResult>;
   /** Drops every open event-stream connection from the server side, as a network failure would. */
   dropEventStreams(): number;
@@ -170,8 +194,16 @@ export interface FixtureOptions extends ScriptedAgentOptions {
   checkpointMs?: number;
   /** Passed to the scripted SDK: called on each resume; throw to fail it. */
   resumeSession?: ScriptedSdkOptions["resumeSession"];
-  /** The address to listen on; anything but 127.0.0.1 turns on the access key (C-06). */
+  /** The address to listen on. Default 127.0.0.1. */
   host?: string;
+  /** Serve HTTPS with a throwaway certificate. Default: only on a host other than 127.0.0.1 (A-20). */
+  tls?: boolean;
+  /** Sign the owner in at start. Default true. */
+  signIn?: boolean;
+  /** The fake GitHub's accounts; the first is the owner. Default: OWNER and STRANGER. */
+  users?: FakeGitHubUser[];
+  /** Passed to the server: how often open streams recheck their browser session. */
+  streamRecheckMs?: number;
 }
 
 /** Collects the sockets of event-stream requests to this port (Node's built-in HTTP diagnostics). */
@@ -203,10 +235,20 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
   const sdk = createScriptedSdk({ ...sdkScript(options), resumeSession: options.resumeSession });
   const logs: string[] = [];
   const host = options.host ?? "127.0.0.1";
+  const certificate: TestCertificate | undefined = (options.tls ?? host !== "127.0.0.1") ? createTestCertificate([host]) : undefined;
+  const ca = certificate?.cert;
+  const scheme = certificate ? "https" : "http";
+  const users = options.users ?? [OWNER, STRANGER];
+  const ownerId = users[0]?.id ?? OWNER.id;
+  const github = await startGitHub(users, host);
   let closed = false;
   let server: RunningServer;
   let port: number;
-  const launch = (p: number): Promise<RunningServer> => {
+  const launch = async (p: number): Promise<RunningServer> => {
+    const log = (line: string) => void logs.push(line);
+    github.redirectUri = `${scheme}://${host}:${p}/auth/github/callback`;
+    const store = createFileStore(sessionsFolder(data.dir), { ownerId, log });
+    const identity = await openIdentity({ dataDir: data.dir, store, github: gitHubSettings(github, host, p, scheme), ownerId, log });
     const adapter = createCopilotAgent({ ...folders, createClient: sdk.createClient });
     closed = false;
     const agent: Agent = {
@@ -216,30 +258,35 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
         await adapter.close();
       },
     };
-    return startServer({ host, port: p, agent, dataDir: data.dir, log: (line) => logs.push(line), checkpointMs: options.checkpointMs });
+    try {
+      return await startServer({ host, port: p, tls: certificate, agent, dataDir: data.dir, store, identity, log, checkpointMs: options.checkpointMs, streamRecheckMs: options.streamRecheckMs });
+    } catch (error) {
+      await adapter.close();
+      await store.close();
+      throw error;
+    }
   };
   try {
     await mkdir(folders.copilotHome);
     await mkdir(folders.workingDirectory);
     ({ port, value: server } = await onFreePort<RunningServer>(launch));
   } catch (error) {
+    await github.close();
     await data.remove();
     throw error;
   }
   const streams = watchEventStreams(port);
-  try {
-    if (server.url !== `http://${host}:${port}`) throw new Error(`unexpected server URL ${server.url}`);
-    await waitReady(port, host);
-  } catch (error) {
-    streams.stop();
-    await server.close();
-    await data.remove();
-    throw error;
-  }
-  return {
+  const signIn = async (): Promise<string> => {
+    const result = await signInFlow(port, github, {}, { address: host, ca });
+    if (!result.cookie) throw new Error(`sign-in failed: ${result.callback.status}`);
+    fixture.cookie = result.cookie;
+    return result.cookie;
+  };
+  const fixture: Fixture = {
     url: server.url,
     host,
     port,
+    ca,
     agent: {
       get sent() {
         return sdk.sent;
@@ -251,21 +298,43 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
     sdk,
     dataDir: data.dir,
     logs,
-    request: (requestOptions) => request(port, { address: host, ...requestOptions }),
+    github,
+    cookie: undefined,
+    signIn,
+    request: (requestOptions = {}) =>
+      request(port, {
+        address: host,
+        ca,
+        ...requestOptions,
+        headers: { ...(fixture.cookie ? { Cookie: sessionCookieHeader(fixture.cookie) } : {}), ...requestOptions.headers },
+      }),
     dropEventStreams: () => streams.drop(),
     async restart() {
       await server.close();
       await assertPortReleased(port, host);
       server = await launch(port);
-      await waitReady(port, host);
+      await waitReady(port, host, ca);
     },
     async close() {
       streams.stop();
       await server.close();
+      await github.close();
       await assertPortReleased(port, host);
       await data.remove();
     },
   };
+  try {
+    if (server.url !== `${scheme}://${host}:${port}`) throw new Error(`unexpected server URL ${server.url}`);
+    await waitReady(port, host, ca);
+    if (options.signIn !== false) await signIn();
+  } catch (error) {
+    streams.stop();
+    await server.close();
+    await github.close();
+    await data.remove();
+    throw error;
+  }
+  return fixture;
 }
 
 /** Serves a bare request handler on a free port in range (for handler-level checks). */

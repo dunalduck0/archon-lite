@@ -53,3 +53,29 @@ Brief decisions (proxy): `postgres:17-alpine` in rootless Docker as `c1-pg` (1 G
 | 17–18 | Fail if the 1 GB cap is refused; fall back to `ALTER ROLE` if the password file can't be read in the container. | Accepted. |
 | 19 | CI uses a fixed throwaway DB password in `ci.yml`. | Accepted (test-only, not a secret). |
 | Gate | Approve design.md, AGENTS.md, pr-workflow.md for v0.3? | Approved. |
+
+## v0.4: GitHub sign-in (owner only), HTTPS, per-user SDK credentials
+
+Brief decisions (proxy): GitHub OAuth web flow with state + PKCE, admit only `ARCHON_OWNER_GITHUB_ID` (numeric ID), "not admitted" page otherwise; access key (C-06) retired and `access_tokens` replaced by browser sessions (`__Host-` cookie, hashed, 30 days, CSRF-protected sign-out); HTTPS only on 192.168.1.55:4143 with a self-signed cert (SAN IP), plain 4110 retired; OAuth token encrypted at rest (AES-256-GCM, `secret-key` 0600); one SDK client per user with `useLoggedInUser:false` + `gitHubToken`, turns use the author's client only, no fallback; v0.3 sessions assigned to the owner; Copilot home per user with the old home moved to the owner; fake GitHub for tests; `c1-oauth-standin` on 4144 issuing the real `gh auth token` so `/user` and Copilot are proven live (only the OAuth app redirect is stood in); themes, members, real cert and real OAuth app deferred.
+
+| # | Proposal (talk-feature) | Answer |
+|---|---|---|
+| 1–2 | TLS required off 127.0.0.1; GitHub URLs may be `http:` only on loopback or `ARCHON_HOST` (stand-ins). | Accepted. |
+| 3 | Move `<dataDir>/copilot` once into `users/<ownerId>/` (0700); failed move stops startup, rerun completes. | Accepted. |
+| 4 | Open routes `/healthz`, `/static/*`, `/signin`, `POST /auth/github`, callback; other GET → 303 `/signin`, else 401. | Accepted. |
+| 5 | Live stream re-checked on open, before each event, every 60 s. | Accepted. |
+| 6–7 | Account menu is `<details>`; CSP allows avatars only from `avatars.githubusercontent.com`, else initial letter. | Accepted. |
+| 8–10 | Token looked up per turn; fixed `no-credentials`/`not-signed-in` notices; adapter `openConversation({resumeId?, user})`, changed token → new client, old one retired when idle. | Accepted. |
+| 11 | Live smoke takes its token from `gh auth token`, memory only. | Accepted. |
+| 12 | File store keeps users/browser sessions in `identity.json` (0600); authorless sessions are the owner's. | Accepted. |
+| 13–18 | Deploy creates cert once (P-256, SAN IP, 825 days), client secret once, rewrites `standin-token` under umask 077 each deploy, refuses unless host `gh api user` is the owner; health check over HTTPS pinned to the deployed cert; `remote` covers both units. | Accepted. |
+| 19–20 | Migration 002: `users`, `browser_sessions`, drop `access_tokens`, author column set to owner, one transaction; v0.2 import sessions only. | Accepted. |
+| 21–27 | Identity API `begin/finish/check/formToken/signOut/tokenFor`; pending sign-in in memory 10 min bound by `__Host-archon_signin`, single use; 10 s GitHub timeouts; non-admitted token discarded; AES-GCM record with GitHub ID as AAD; CSRF token = HMAC of session hash; failed save logs one line. | Accepted. |
+| 28–30 | `startFakeGitHub(...)` helper; `npm run standin` on 127.0.0.1:4101 for Windows; Windows e2e over loopback HTTPS with a throwaway cert plus one plain-loopback cookie test. | Accepted. |
+| 31–32 | `test:remote` resumes the newest pre-deploy code-word session; read-only SQL check that every session's author is the owner. | Accepted. |
+| 33–34 | No extra OAuth scope; stand-in serves plain HTTP on 192.168.1.55:4144. | Accepted. |
+| Risk | While the stand-in runs, anyone on the LAN can sign in as the owner via its button (weaker than v0.3's key). | Accepted for the arena; mitigation: the stand-in is stopped at the end of the night and replaced by a real OAuth app (outstanding live proof). |
+| Length | Design is 3,976 words (aim ~3,600). | Accepted; still well below the v1.0 target. |
+| Gate | Approve design.md and AGENTS.md for v0.4? | Approved. |
+| Fix | plan-feature flagged that A-05 forbade pages from holding prompts and replies, which conflicts with C-02 chat pages. | Proxy corrected A-05: signed-in pages show the escaped conversation; logs and diagnostics never hold prompts or replies; secrets are banned everywhere. |
+| Plan | M-11 identity core offline, M-12 HTTPS + per-user SDK clients, M-13 deploy + remote verification. Approve? | PLAN APPROVED (user proxy). |

@@ -1,16 +1,19 @@
 // `npm run test:pg`: the C-08 Postgres store against a real PostgreSQL 17 throwaway database
 // (CI's service container or c1_test in c1-pg): the shared C-05 record checks, migrations
-// (A-15), tokens, atomic saves (A-10), safe refusals (A-05, A-16) and connection loss (A-18).
+// (A-15) including the v0.3 → v0.4 upgrade, sealed identity rows (A-22), atomic saves (A-10),
+// safe refusals (A-05, A-16) and connection loss (A-18).
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { openToken, sealToken } from "../../src/identity/identity.ts";
 import { openPostgresStore } from "../../src/store/postgres-store.ts";
 import type { PostgresStore } from "../../src/store/postgres-store.ts";
 import { StoreError } from "../../src/store/store.ts";
 import { testDataDir } from "../support/isolation.ts";
 import { storeContract } from "../support/store-contract.ts";
-import { storedSession } from "../support/store-records.ts";
+import { OWNER_ID, storedSession } from "../support/store-records.ts";
 import { openTestDatabase, testSettings } from "./database.ts";
 import type { TestDatabase } from "./database.ts";
 
@@ -39,6 +42,7 @@ async function store(options: { url?: string; passwordFile?: string; migrationsD
   const opened = await openPostgresStore({
     url: options.url ?? db.settings.url,
     passwordFile: options.passwordFile ?? db.settings.passwordFile,
+    ownerId: OWNER_ID,
     log: (line) => logs.push(line),
     ...(options.migrationsDir ? { migrationsDir: options.migrationsDir } : {}),
   });
@@ -64,7 +68,7 @@ async function refusal(promise: Promise<unknown>): Promise<string> {
   assert.fail("expected a refusal");
 }
 
-const hash = (n: number) => n.toString(16).padStart(64, "0");
+const MIGRATIONS = new URL("../../src/store/migrations/", import.meta.url);
 
 test("test:pg refuses settings that are not a password-free URL of a *_test database (A-08)", () => {
   const env = (url: string) => ({ ARCHON_TEST_DATABASE_URL: url, ARCHON_DATABASE_PASSWORD_FILE: "/x" });
@@ -91,13 +95,43 @@ for (const contract of storeContract) {
 test("migrations run in order once, are recorded, and a reopen applies nothing again (A-15)", async () => {
   await fresh();
   const { logs: first } = await store();
-  assert.deepEqual(first, ["database schema migrated to version 1 (applied 001)"]);
+  assert.deepEqual(first, ["database schema migrated to version 2 (applied 001, 002)"]);
   const { logs: second } = await store();
   assert.deepEqual(second, []);
   const rows = await db.query<{ version: number; name: string }>("SELECT version, name FROM schema_migrations ORDER BY version");
-  assert.deepEqual(rows, [{ version: 1, name: "001-initial.sql" }]);
+  assert.deepEqual(rows, [
+    { version: 1, name: "001-initial.sql" },
+    { version: 2, name: "002-identity.sql" },
+  ]);
   const tables = await db.query<{ t: string }>("SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY 1");
-  assert.deepEqual(tables.map((r) => r.t), ["access_tokens", "messages", "schema_migrations", "sessions"]);
+  assert.deepEqual(tables.map((r) => r.t), ["browser_sessions", "messages", "schema_migrations", "sessions", "users"]);
+});
+
+test("upgrading a v0.3 database applies 002 once: the owner becomes every session's author and v0.3's tokens are dropped (A-15, C-08)", async () => {
+  await fresh();
+  const v03 = join(await tempDir(), "migrations");
+  await mkdir(v03);
+  await copyFile(new URL("001-initial.sql", MIGRATIONS), join(v03, "001-initial.sql"));
+  const { store: old, logs } = await store({ migrationsDir: v03 });
+  assert.deepEqual(logs, ["database schema migrated to version 1 (applied 001)"]);
+  await old.close();
+  const ids = ["aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002"];
+  for (const id of ids) {
+    await db.query("INSERT INTO sessions (id, title, state, created_at, updated_at) VALUES ($1, 'v0.3', 'idle', now(), now())", [id]);
+    await db.query("INSERT INTO messages (session_id, seq, role, text) VALUES ($1, 0, 'user', 'kept')", [id]);
+  }
+  await db.query("INSERT INTO access_tokens (hash, expires_at) VALUES ($1, now() + interval '1 day')", ["0".repeat(64)]);
+
+  const { store: upgraded, logs: upgrade } = await store();
+  assert.deepEqual(upgrade, ["database schema migrated to version 2 (applied 002)"]);
+  const loaded = await upgraded.loadAll();
+  assert.deepEqual(loaded.map((s) => [s.id, s.authorId, s.messages]).sort(), ids.map((id) => [id, OWNER_ID, [{ role: "user", text: "kept" }]]));
+  assert.deepEqual(await db.query("SELECT 1 FROM sessions WHERE author_github_id IS DISTINCT FROM $1", [OWNER_ID]), [], "none without the owner as author");
+  assert.deepEqual(await db.query("SELECT 1 FROM pg_tables WHERE tablename = 'access_tokens'"), [], "v0.3 tokens are gone");
+  assert.deepEqual(await upgraded.loadUsers(), []);
+  assert.deepEqual(await upgraded.loadBrowserSessions(), []);
+  const { logs: again } = await store();
+  assert.deepEqual(again, [], "applied once");
 });
 
 test("numbered migration files apply in order, each once; a changed applied file stops opening (A-15)", async () => {
@@ -124,8 +158,8 @@ test("numbered migration files apply in order, each once; a changed applied file
 test("two stores opening a fresh database at once share one migration history (A-15)", async () => {
   await fresh();
   const [a, b] = await Promise.all([store(), store()]);
-  assert.deepEqual([...a.logs, ...b.logs], ["database schema migrated to version 1 (applied 001)"]);
-  assert.deepEqual(await db.query("SELECT version FROM schema_migrations"), [{ version: 1 }]);
+  assert.deepEqual([...a.logs, ...b.logs], ["database schema migrated to version 2 (applied 001, 002)"]);
+  assert.deepEqual(await db.query("SELECT version FROM schema_migrations ORDER BY version"), [{ version: 1 }, { version: 2 }]);
   await a.store.save(storedSession());
   assert.deepEqual(await b.store.loadAll(), [storedSession()]);
 });
@@ -134,11 +168,11 @@ test("a schema newer than the code stops opening with one line and leaves no con
   await fresh();
   const { store: s } = await store();
   await s.close();
-  await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES (2, '002-future.sql', 'x')");
+  await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES (3, '003-future.sql', 'x')");
   const before = await db.storeConnections();
   assert.equal(before, 0);
   const message = await refusal(store());
-  assert.match(message, /^the database schema is at version 2, newer than this release knows \(1\)\. Deploy a newer release\.$/);
+  assert.match(message, /^the database schema is at version 3, newer than this release knows \(2\)\. Deploy a newer release\.$/);
   assert.equal(await db.storeConnections(), before, "the refused store closed its connections");
 });
 
@@ -185,25 +219,28 @@ test("history keeps its order and notice kinds; partial text and SDK IDs round-t
   assert.deepEqual(rows, [{ n: 303, first: 0, last: 302 }]);
 });
 
-test("tokens: only unexpired hashes load; adding drops expired ones; bad entries are refused (C-05)", async () => {
+test("identity rows hold only the sealed token and the cookie's hash; expired browser sessions do not load (A-22, C-05)", async () => {
   await fresh();
   const { store: s } = await store();
+  const key = randomBytes(32);
+  const token = "gho_FAKE_identity_row_token_0001";
+  const sealed = sealToken(key, OWNER_ID, token);
+  await s.saveUser({ githubId: OWNER_ID, login: "owner-octo", avatarUrl: "", sealedToken: sealed, updatedAt: "2026-12-20T10:00:00.000Z" });
+  const cookie = "C".repeat(43);
+  const hash = createHash("sha256").update(cookie).digest("hex");
   const now = Date.now();
-  await s.addToken({ hash: hash(2), expiresAt: now + 7_200_000 });
-  await s.addToken({ hash: hash(1), expiresAt: now + 3_600_000 });
-  await s.addToken({ hash: hash(1), expiresAt: now + 3_600_000 });
-  await s.addToken({ hash: hash(3), expiresAt: now - 1000 });
-  assert.deepEqual(await s.loadTokens(), [
-    { hash: hash(1), expiresAt: now + 3_600_000 },
-    { hash: hash(2), expiresAt: now + 7_200_000 },
-  ]);
-  assert.equal((await db.query("SELECT hash FROM access_tokens")).length, 3, "the expired one waits for the next add");
-  await s.addToken({ hash: hash(4), expiresAt: now + 60_000 });
-  assert.deepEqual((await db.query<{ hash: string }>("SELECT hash FROM access_tokens ORDER BY hash")).map((r) => r.hash), [hash(1), hash(2), hash(4)]);
-  for (const bad of [{ hash: "ABC", expiresAt: now + 1 }, { hash: hash(5), expiresAt: Number.NaN }]) {
-    await assert.rejects(s.addToken(bad), TypeError);
-  }
-  assert.equal((await db.query("SELECT hash FROM access_tokens")).length, 3);
+  await s.addBrowserSession({ hash, githubId: OWNER_ID, expiresAt: now + 60_000 });
+  await s.addBrowserSession({ hash: "e".repeat(64), githubId: OWNER_ID, expiresAt: now - 1000 });
+
+  const users = await db.query<{ github_id: string; sealed_token: string }>("SELECT github_id::text, sealed_token FROM users");
+  assert.deepEqual(users.map((u) => u.github_id), [String(OWNER_ID)]);
+  const raw = JSON.stringify(await db.query("SELECT * FROM users"));
+  assert.ok(!raw.includes(token) && !raw.includes(token.slice(4, 20)), "no plaintext token in the row");
+  assert.equal(openToken(key, OWNER_ID, users[0]?.sealed_token ?? ""), token, "the row opens only with the key");
+  assert.equal(openToken(randomBytes(32), OWNER_ID, users[0]?.sealed_token ?? ""), undefined);
+  const sessions = JSON.stringify(await db.query("SELECT * FROM browser_sessions"));
+  assert.ok(!sessions.includes(cookie), "no cookie value in the rows");
+  assert.deepEqual(await s.loadBrowserSessions(), [{ hash, githubId: OWNER_ID, expiresAt: now + 60_000 }], "the expired one does not load");
 });
 
 test("a save that fails part-way leaves the old record whole and its error carries only a code (A-10, A-05)", async () => {

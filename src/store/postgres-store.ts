@@ -1,4 +1,4 @@
-// C-08 Postgres store: the C-05 session and token operations over PostgreSQL, the only code
+// C-08 Postgres store: the C-05 session, user and browser-session operations over PostgreSQL, the only code
 // that imports the pg driver (A-14) or knows the SQL, the schema, migrations and the
 // password. Opening reads the password file, connects and applies the numbered migrations in
 // src/store/migrations/ under an advisory lock (A-15), or rejects with one safe line. Every
@@ -9,11 +9,10 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Pool } from "pg";
 import type { PoolClient } from "pg";
-import { SESSION_FORMAT_VERSION, StoreError } from "./store.ts";
-import type { AppStore, StoredMessage, StoredSession, TokenEntry } from "./store.ts";
+import { SESSION_FORMAT_VERSION, StoreError, assertBrowserSession, assertUser, isGithubId } from "./store.ts";
+import type { AppStore, StoredMessage, StoredSession, StoredUser } from "./store.ts";
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const TOKEN_HASH = /^[0-9a-f]{64}$/;
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 const NODE_CODE = /^E[A-Z0-9_]{1,40}$/;
 const MIGRATION_FILE = /^(\d{3})-[a-z0-9-]+\.sql$/;
@@ -32,6 +31,8 @@ export interface PostgresStoreOptions {
   url: string;
   /** The file holding the password (ARCHON_DATABASE_PASSWORD_FILE). */
   passwordFile: string;
+  /** The owner's GitHub ID: migration 002 makes it the author of every existing session. */
+  ownerId: number;
   /** Receives safe one-line diagnostics: codes and counts only. */
   log?: (line: string) => void;
   /** Where the numbered migrations are (tests); defaults to src/store/migrations/. */
@@ -42,17 +43,16 @@ export interface PostgresStoreOptions {
 export interface ImportCounts {
   sessions: number;
   messages: number;
-  tokens: number;
 }
 
 export interface PostgresStore extends AppStore {
   /**
    * The one-time v0.2 import (C-09, A-17): in one transaction, and only while the database has
-   * no sessions, inserts these sessions with their messages (created at the session's last
-   * activity) and these token hashes, skipping any already there. Undefined when the database
-   * already had sessions; rejects with a StoreError and writes nothing when any insert fails.
+   * no sessions, inserts these sessions with their authors and messages (created at the
+   * session's last activity), skipping any already there. Undefined when the database already
+   * had sessions; rejects with a StoreError and writes nothing when any insert fails.
    */
-  importSessions(sessions: StoredSession[], tokens: TokenEntry[]): Promise<ImportCounts | undefined>;
+  importSessions(sessions: StoredSession[]): Promise<ImportCounts | undefined>;
   /** Ends every connection; later calls reject. Safe to call twice. */
   close(): Promise<void>;
 }
@@ -141,11 +141,15 @@ async function loadMigrations(dir: string): Promise<Migration[]> {
   return migrations;
 }
 
-/** Applies the pending migrations in one transaction under the advisory lock (A-15). */
-async function migrate(client: PoolClient, migrations: Migration[], log: (line: string) => void): Promise<void> {
+/**
+ * Applies the pending migrations in one transaction under the advisory lock (A-15), with the
+ * owner's ID in the transaction-local setting archon.owner_github_id (read by 002).
+ */
+async function migrate(client: PoolClient, migrations: Migration[], ownerId: number, log: (line: string) => void): Promise<void> {
   await client.query("BEGIN");
   try {
     await client.query("SELECT pg_advisory_xact_lock($1)", [MIGRATION_LOCK]);
+    await client.query("SELECT set_config('archon.owner_github_id', $1, true)", [String(ownerId)]);
     await client.query(
       `CREATE TABLE IF NOT EXISTS schema_migrations (
          version integer PRIMARY KEY,
@@ -206,6 +210,8 @@ interface SessionRow {
   partial_text: string | null;
   sdk_session_id: string | null;
   updated_at: Date;
+  /** bigint arrives as a string. */
+  author_github_id: string;
 }
 
 interface MessageRow {
@@ -218,6 +224,8 @@ interface MessageRow {
 /** Opens the store: password file, connection and migrations, or one safe line (C-08). */
 export async function openPostgresStore(options: PostgresStoreOptions): Promise<PostgresStore> {
   const log = options.log ?? ((line: string) => console.error(line));
+  if (!isGithubId(options.ownerId)) throw new TypeError("ownerId must be a GitHub ID");
+  const ownerId = options.ownerId;
   const target = parseDatabaseUrl(options.url);
   const password = await readPassword(options.passwordFile);
   const migrations = await loadMigrations(options.migrationsDir ?? DEFAULT_MIGRATIONS);
@@ -229,7 +237,7 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
     const client = await pool.connect();
     client.on("error", () => {});
     try {
-      await migrate(client, migrations, log);
+      await migrate(client, migrations, ownerId, log);
     } finally {
       client.release(true);
     }
@@ -273,7 +281,7 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
       return transaction(async (client) => {
         await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
         const sessions = (
-          await client.query<SessionRow>("SELECT id, title, state, partial_text, sdk_session_id, updated_at FROM sessions ORDER BY updated_at, id")
+          await client.query<SessionRow>("SELECT id, title, state, partial_text, sdk_session_id, updated_at, author_github_id FROM sessions ORDER BY updated_at, id")
         ).rows;
         const messages = (await client.query<MessageRow>("SELECT session_id, role, text, notice_kind FROM messages ORDER BY session_id, seq")).rows;
         const bySession = new Map<string, StoredMessage[]>();
@@ -287,7 +295,8 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
         }
         const records: StoredSession[] = [];
         for (const row of sessions) {
-          if (!isState(row.state)) {
+          const authorId = Number(row.author_github_id);
+          if (!isState(row.state) || !isGithubId(authorId)) {
             log(`session row skipped: ${row.id} (wrong shape)`);
             continue;
           }
@@ -300,6 +309,7 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
             partial: row.partial_text,
             lastActivity: row.updated_at.toISOString(),
             sdkSessionId: row.sdk_session_id,
+            authorId,
           });
         }
         return records;
@@ -309,13 +319,14 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
     async save(session) {
       if (!SESSION_ID.test(session.id)) throw new TypeError("not a session ID");
       if (Number.isNaN(Date.parse(session.lastActivity))) throw new TypeError("not a time");
+      if (!isGithubId(session.authorId)) throw new TypeError("not an author");
       await transaction(async (client) => {
         await client.query(
-          `INSERT INTO sessions (id, title, state, partial_text, sdk_session_id, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $6)
+          `INSERT INTO sessions (id, title, state, partial_text, sdk_session_id, created_at, updated_at, author_github_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $6, $7)
            ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, state = EXCLUDED.state, partial_text = EXCLUDED.partial_text,
-             sdk_session_id = EXCLUDED.sdk_session_id, updated_at = EXCLUDED.updated_at`,
-          [session.id, session.title, session.state, session.partial, session.sdkSessionId, session.lastActivity],
+             sdk_session_id = EXCLUDED.sdk_session_id, updated_at = EXCLUDED.updated_at, author_github_id = EXCLUDED.author_github_id`,
+          [session.id, session.title, session.state, session.partial, session.sdkSessionId, session.lastActivity, session.authorId],
         );
         // Sessions only appends messages, so only those past the saved ones are new.
         const saved = (await client.query<{ n: number }>("SELECT count(*)::int AS n FROM messages WHERE session_id = $1", [session.id])).rows[0]?.n ?? 0;
@@ -330,46 +341,81 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
       });
     },
 
-    async loadTokens() {
+    async loadUsers() {
       return transaction(async (client) => {
         const rows = (
-          await client.query<{ hash: string; expires_at: Date }>(
-            "SELECT hash, expires_at FROM access_tokens WHERE expires_at > $1 ORDER BY expires_at, hash",
+          await client.query<{ github_id: string; login: string; avatar_url: string; sealed_token: string; updated_at: Date }>(
+            "SELECT github_id, login, avatar_url, sealed_token, updated_at FROM users ORDER BY github_id",
+          )
+        ).rows;
+        const users: StoredUser[] = [];
+        for (const row of rows) {
+          const githubId = Number(row.github_id);
+          if (!isGithubId(githubId)) continue;
+          users.push({ githubId, login: row.login, avatarUrl: row.avatar_url, sealedToken: row.sealed_token, updatedAt: row.updated_at.toISOString() });
+        }
+        return users;
+      });
+    },
+
+    async saveUser(user) {
+      assertUser(user);
+      await transaction(async (client) => {
+        await client.query(
+          `INSERT INTO users (github_id, login, avatar_url, sealed_token, updated_at) VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (github_id) DO UPDATE SET login = EXCLUDED.login, avatar_url = EXCLUDED.avatar_url,
+             sealed_token = EXCLUDED.sealed_token, updated_at = EXCLUDED.updated_at`,
+          [user.githubId, user.login, user.avatarUrl, user.sealedToken, user.updatedAt],
+        );
+      });
+    },
+
+    async loadBrowserSessions() {
+      return transaction(async (client) => {
+        const rows = (
+          await client.query<{ hash: string; github_id: string; expires_at: Date }>(
+            "SELECT hash, github_id, expires_at FROM browser_sessions WHERE expires_at > $1 ORDER BY expires_at, hash",
             [new Date()],
           )
         ).rows;
-        return rows.map((row) => ({ hash: row.hash, expiresAt: row.expires_at.getTime() }));
+        return rows.map((row) => ({ hash: row.hash, githubId: Number(row.github_id), expiresAt: row.expires_at.getTime() })).filter((e) => isGithubId(e.githubId));
       });
     },
 
-    async addToken(entry: TokenEntry) {
-      if (!TOKEN_HASH.test(entry.hash) || !Number.isFinite(entry.expiresAt)) throw new TypeError("not a token entry");
+    async addBrowserSession(entry) {
+      assertBrowserSession(entry);
       await transaction(async (client) => {
-        await client.query("DELETE FROM access_tokens WHERE expires_at <= $1", [new Date()]);
-        await client.query("INSERT INTO access_tokens (hash, expires_at) VALUES ($1, $2) ON CONFLICT (hash) DO NOTHING", [
-          entry.hash,
-          new Date(entry.expiresAt),
-        ]);
+        await client.query("DELETE FROM browser_sessions WHERE expires_at <= $1", [new Date()]);
+        await client.query(
+          `INSERT INTO browser_sessions (hash, github_id, expires_at) VALUES ($1, $2, $3)
+           ON CONFLICT (hash) DO UPDATE SET github_id = EXCLUDED.github_id, expires_at = EXCLUDED.expires_at`,
+          [entry.hash, entry.githubId, new Date(entry.expiresAt)],
+        );
       });
     },
 
-    async importSessions(sessions, tokens) {
+    async deleteBrowserSession(hash) {
+      if (typeof hash !== "string") throw new TypeError("not a browser-session hash");
+      await transaction(async (client) => {
+        await client.query("DELETE FROM browser_sessions WHERE hash = $1", [hash]);
+      });
+    },
+
+    async importSessions(sessions) {
       for (const session of sessions) {
         if (!SESSION_ID.test(session.id)) throw new TypeError("not a session ID");
         if (Number.isNaN(Date.parse(session.lastActivity))) throw new TypeError("not a time");
-      }
-      for (const entry of tokens) {
-        if (!TOKEN_HASH.test(entry.hash) || !Number.isFinite(entry.expiresAt)) throw new TypeError("not a token entry");
+        if (!isGithubId(session.authorId)) throw new TypeError("not an author");
       }
       return transaction(async (client) => {
         await client.query("SELECT pg_advisory_xact_lock($1)", [IMPORT_LOCK]);
         if ((await client.query("SELECT 1 FROM sessions LIMIT 1")).rowCount !== 0) return undefined;
-        const counts: ImportCounts = { sessions: 0, messages: 0, tokens: 0 };
+        const counts: ImportCounts = { sessions: 0, messages: 0 };
         for (const session of sessions) {
           const inserted = await client.query(
-            `INSERT INTO sessions (id, title, state, partial_text, sdk_session_id, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $6) ON CONFLICT (id) DO NOTHING`,
-            [session.id, session.title, session.state, session.partial, session.sdkSessionId, session.lastActivity],
+            `INSERT INTO sessions (id, title, state, partial_text, sdk_session_id, created_at, updated_at, author_github_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $6, $7) ON CONFLICT (id) DO NOTHING`,
+            [session.id, session.title, session.state, session.partial, session.sdkSessionId, session.lastActivity, session.authorId],
           );
           if (inserted.rowCount !== 1) continue;
           counts.sessions += 1;
@@ -388,15 +434,6 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
             ],
           );
           counts.messages += messages.rowCount ?? 0;
-        }
-        if (tokens.length > 0) {
-          const inserted = await client.query(
-            `INSERT INTO access_tokens (hash, expires_at)
-             SELECT t.hash, t.expires_at FROM unnest($1::text[], $2::timestamptz[]) AS t(hash, expires_at)
-             ON CONFLICT (hash) DO NOTHING`,
-            [tokens.map((e) => e.hash), tokens.map((e) => new Date(e.expiresAt))],
-          );
-          counts.tokens = inserted.rowCount ?? 0;
         }
         return counts;
       });

@@ -1,5 +1,6 @@
-// End-to-end: the real server (C-01) with the C-04 stand-in, driven by headless Edge in a
-// disposable profile (Flows 1–4, A-03–A-05/A-08/A-11). No Copilot login or live SDK run.
+// End-to-end: the real server (C-01) over loopback HTTPS with a throwaway certificate (A-20) and
+// the C-04 stand-in, driven by headless Edge in a disposable profile (Flows 1–4,
+// A-03–A-05/A-08/A-11). No Copilot login or live SDK run.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright-core";
@@ -10,7 +11,7 @@ import type { Gate } from "../support/scripted-agent.ts";
 import { missingSessionError } from "../support/scripted-sdk.ts";
 import { startFixture } from "../support/server-fixture.ts";
 import type { Fixture, FixtureOptions } from "../support/server-fixture.ts";
-import { launchEdge } from "./edge.ts";
+import { launchEdge, signInBrowser } from "./edge.ts";
 import type { Edge } from "./edge.ts";
 
 const WAIT_MS = 8000;
@@ -34,9 +35,11 @@ after(async () => {
   await edge?.close();
 });
 
+/** A server the shared browser is signed in to (each new fixture replaces the cookie for 127.0.0.1). */
 async function fixture(options: FixtureOptions): Promise<Fixture> {
-  const f = await startFixture(options);
+  const f = await startFixture({ tls: true, ...options });
   fixtures.push(f);
+  await signInBrowser(edge.context, f);
   return f;
 }
 
@@ -321,6 +324,7 @@ test("with script off the forms still work, text stays literal and the theme fol
   const f = await fixture({ reply: () => ({ deltas: HOSTILE_DELTAS }) });
   const noScript = await launchEdge({ javaScriptEnabled: false });
   try {
+    await signInBrowser(noScript.context, f);
     const page = await tab(noScript.context);
     await page.emulateMedia({ colorScheme: "dark" });
     const url = await startSession(page, f.url, HOSTILE_PROMPT);

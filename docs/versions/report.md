@@ -46,3 +46,20 @@ Contestant c1 (Claude Opus 5.5). Branch `arena/c1-opus`. One commit per version.
 - **Deferred:** scheduled backups and restore drill (v1.0 operations); survival across a host reboot (transient units); pgvector not needed (target uses full-text search).
 - **Blockers / notes:** none. Another contestant's container shares the Docker host; only `c1-` objects were touched.
 - **Outstanding live proof:** none new.
+
+## v0.4: GitHub sign-in (owner only), HTTPS, per-user SDK credentials
+
+- **Adds:** GitHub OAuth web flow (state + PKCE) that admits only the owner's numeric GitHub ID; everyone else gets a "not admitted" page. Browser sessions use hashed `__Host-` cookies (30 days) with a CSRF-protected sign-out, an account menu, a route gate on every request, and live streams re-checked. The interim access key is gone. The OAuth token is encrypted at rest (AES-256-GCM, `secret-key` 0600). Each user gets their own Copilot SDK client (`useLoggedInUser:false`, `gitHubToken`) and Copilot home; every turn runs on the session **author's** token with no host fallback, and fixed notices for missing or rejected credentials. HTTPS only on 192.168.1.55:4143 with a self-signed cert (SAN IP); plain 4110 retired. Migration 002 (users, browser_sessions, author → owner; access_tokens dropped). Deploy creates the cert/secret, checks the owner guard and runs `c1-oauth-standin` on 4144.
+- **Start / end:** 2026-12-20 05:55 → 08:25 (about 1 h lost to a DNS outage on the Windows host mid-M-12).
+- **Words:** design 3,995; plan 12,746 (incl. collapsed history and M-11…M-13 progress logs).
+- **Evidence:**
+  - `npm test`: 210 pass, 0 fail (Windows).
+  - `npm run test:e2e`: 10/10 headless Edge over loopback HTTPS (sign-in, not-admitted, cancel, sign-out, `__Host-` cookie over loopback HTTP).
+  - `npm run smoke:live` (Windows, real SDK with `gh auth token` in memory): per-user reply, resume recalls context, bad token → `not-signed-in` notice, tools off, conversation saved under `copilot/users/<id>`.
+  - `test:pg` 25/25 on Ubuntu (3 runs) and `remote -- db test` 25/25.
+  - `npm run test:remote` (headless Edge → https://192.168.1.55:4143) passed 3 times (2 by the agent, 1 by me): pinned HTTPS health, 4110 closed, signed-out redirect, sign-in through the stand-in as dunalduck0 with **real** `GET /user` on api.github.com, all sessions authored by owner 51274745 (SQL), pre-deploy v0.3 session resumed and recalled its code word (moved Copilot home), real reply on the owner's token, restart with the same cookie and history, follow-up recall, `c1-pg` stop/start catch-up, forged cross-site and token-less sign-outs refused (403), sign-out works.
+  - `node scripts/smoke-ubuntu.ts --deployed` passed.
+  - Backups before migration 002: `~/arena/c1/backups/v0.3-data-20261220T161105Z.tgz` and `v0.3-archon-20261220T161105Z.sql`.
+- **Deferred:** themes (UI §4); members, approval and the 10-account limit (v0.9); token expiry/refresh beyond "rejected token → sign in again"; survival across a host reboot.
+- **Blockers / notes:** a DNS outage on the Windows host stopped the M-12 agent; its partial work was kept and finished. Found and fixed a flaky sign-in caused by port 4190 (a fetch "bad port"); no service uses 4190.
+- **Outstanding live proof:** a real registered GitHub OAuth app (real client ID and secret, github.com authorize/token endpoints, Copilot accepting that app's token); a real CA-issued certificate. **Risk while the stand-in runs:** anyone on the LAN who can reach 4143/4144 can sign in as the owner; the stand-in is stopped at the end of the night.

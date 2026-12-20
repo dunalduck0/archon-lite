@@ -3,7 +3,7 @@
 // Sessions persist per Copilot home across clients, as the runtime keeps them on disk.
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AgentErrorCategory } from "../../src/agent/agent.ts";
-import type { SdkClient, SdkClientFolders, SdkEvent, SdkSession, SdkSessionSettings } from "../../src/agent/copilot.ts";
+import type { SdkClient, SdkClientSettings, SdkEvent, SdkSession, SdkSessionSettings } from "../../src/agent/copilot.ts";
 import { hostileError } from "./hostile.ts";
 import { assertTestFolder } from "./isolation.ts";
 import type { ScriptedAgentOptions, ScriptedReply } from "./scripted-agent.ts";
@@ -31,8 +31,8 @@ export interface TurnContext {
 export interface ScriptedSdkOptions {
   /** Called on each client start; throw to fail it. */
   start?: (attempt: number) => void;
-  /** The auth status each started client reports. */
-  authStatus?: (attempt: number) => unknown;
+  /** The auth status each started client reports, given its token. Default: signed in. */
+  authStatus?: (attempt: number, token: string) => unknown;
   /** Called on each createSession; throw to fail it. */
   createSession?: (attempt: number) => void;
   /** Called on each resumeSession before the lookup; throw to fail it. */
@@ -41,10 +41,15 @@ export interface ScriptedSdkOptions {
   turn?: (prompt: string, context: TurnContext) => ScriptedSdkTurn;
 }
 
+/** A client the adapter created: what it was made from, and whether it was stopped. */
+export interface ScriptedClient extends SdkClientSettings {
+  stopped: boolean;
+}
+
 export interface ScriptedSdk {
-  createClient: (folders: SdkClientFolders) => SdkClient;
-  /** The folders of every client created, in order. */
-  clients: SdkClientFolders[];
+  createClient: (settings: SdkClientSettings) => SdkClient;
+  /** Every client created, in order. */
+  clients: ScriptedClient[];
   starts: number;
   stops: number;
   aborts: number;
@@ -76,20 +81,21 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
     sessionSettings: [],
     resumes: [],
     sent: [],
-    createClient(folders) {
-      assertTestFolder(folders.copilotHome);
-      assertTestFolder(folders.workingDirectory);
-      sdk.clients.push({ ...folders });
+    createClient(settings) {
+      assertTestFolder(settings.copilotHome);
+      assertTestFolder(settings.workingDirectory);
+      const client: ScriptedClient = { ...settings, stopped: false };
+      sdk.clients.push(client);
       let attempt = 0;
-      const store = homes.get(folders.copilotHome) ?? new Map<string, string[]>();
-      homes.set(folders.copilotHome, store);
+      const store = homes.get(settings.copilotHome) ?? new Map<string, string[]>();
+      homes.set(settings.copilotHome, store);
       return {
         async start() {
           attempt = ++sdk.starts;
           options.start?.(attempt);
         },
         async getAuthStatus() {
-          return options.authStatus ? options.authStatus(attempt) : { isAuthenticated: true, authType: "user" };
+          return options.authStatus ? options.authStatus(attempt, settings.gitHubToken) : { isAuthenticated: true, authType: "token" };
         },
         async createSession(settings) {
           options.createSession?.(++createAttempts);
@@ -107,6 +113,7 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
         },
         async stop() {
           sdk.stops++;
+          client.stopped = true;
           return [];
         },
       };

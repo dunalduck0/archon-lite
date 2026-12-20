@@ -1,21 +1,19 @@
-// `npm run test:remote` (Flow 4, A-11/A-12/A-13): the remote check as ordered steps over a
-// service and browser interface, so its order, verdicts and clean-up can be tested offline. The
-// real steps (SSH, systemd, headless Edge) are in test-remote.ts. Independent of src/: node:
-// built-ins and scripts/ only.
+// `npm run test:remote` (Flows 4–5, A-11/A-12/A-13, A-19/A-20): the remote check as ordered steps
+// over a service and browser interface, so its order, verdicts and clean-up can be tested offline.
+// The real steps (SSH, systemd, headless Edge, pinned HTTPS) are in test-remote.ts. Independent of
+// src/: node: built-ins and scripts/ only.
 import { randomInt } from "node:crypto";
 import { sanitizeLines } from "./release.ts";
-import { ARENA, DB_CONTAINER, Failure, SERVICE_URL, UNIT } from "./ubuntu.ts";
+import { DB_CONTAINER, Failure, LEGACY_PORT, OWNER_GITHUB_ID, SERVICE_HOST, SERVICE_URL, UNIT } from "./ubuntu.ts";
 
-/** Where the service keeps its access key on the host (C-06 `<dataDir>/access-key`). */
-export const KEY_PATH = `${ARENA}/data/access-key`;
-/** C-06 keys: 32 random bytes in base64url. */
-export const KEY_FORMAT = /^[A-Za-z0-9_-]{43}$/;
 /** Every prompt of the check starts with this, so its sessions are easy to tell apart (Flow 4). */
 export const PROMPT_PREFIX = "[test:remote]";
 /** C-03's resume notice: the follow-up started a fresh SDK conversation. */
 export const RESUME_NOTICE = "Earlier context was not available after the restart. This reply starts a new conversation.";
 /** How long one real reply may take; the adapter gives up on a stalled turn after 90 s. */
 export const TURN_TIMEOUT_MS = 4 * 60 * 1000;
+/** A site that is not Archon-Lite, for the forged cross-site sign-out (A-01). */
+export const FOREIGN_ORIGIN = "https://attacker.example";
 
 const WORDS = [
   "amber", "basalt", "cobalt", "dahlia", "ember", "fjord", "garnet", "harbor",
@@ -32,6 +30,12 @@ export function rememberPrompt(word: string): string {
   return `${PROMPT_PREFIX} Please remember this code word for later in our conversation: ${word}. Just confirm briefly that you will remember it.`;
 }
 
+/**
+ * The first message of every session this check (v0.2 on) started, capturing its code word. The
+ * read-only SQL finds the newest such session made before migration 002 with it (POSIX regex).
+ */
+export const CODE_WORD_PROMPT = /^\[test:remote\] Please remember this code word for later in our conversation: ([a-z]+-[0-9]{4})\./;
+
 /** The follow-up never contains the word, so only real recall can put it in the reply. */
 export const RECALL_PROMPT = `${PROMPT_PREFIX} What is the code word I asked you to remember earlier in this conversation? Answer with the code word only.`;
 /** Sent while c1-pg is stopped (Flow 5): its reply must still arrive. */
@@ -41,11 +45,19 @@ export const CATCH_UP_PROMPT = `${PROMPT_PREFIX} Thanks. Please reply with one s
 /** How long the journal may take to show the failed save after the outage reply. */
 export const LOG_WAIT_MS = 20 * 1000;
 
-/** The v0.2 sessions archived by the import: the folder name and, per session, its ID and message count. */
-export interface ImportedArchive {
-  folder: string;
-  /** `settled`: saved idle or failed without partial text, so it shows exactly its saved messages. */
-  sessions: { id: string; messages: number; settled: boolean }[];
+/** The newest code-word session made before v0.4, read from the database (its Copilot home moved with M-11). */
+export interface PreDeploySession {
+  id: string;
+  word: string;
+  /** Saved messages, as the page must show them. */
+  messages: number;
+}
+
+/** Every session's author and the owner's stored login, read from the database (A-19). */
+export interface Authors {
+  sessions: { id: string; author: string }[];
+  /** users.login of the owner's row, or "" when there is none. */
+  ownerLogin: string;
 }
 
 export interface ShownMessage {
@@ -59,8 +71,8 @@ export interface PageState {
   url: string;
   /** Status of the navigation's final response; null when there was none. */
   status: number | null;
-  /** The C-02 key form is shown. */
-  keyForm: boolean;
+  /** The C-02 sign-in page (Sign in with GitHub) is shown. */
+  signin: boolean;
   /** The signed-in app (the New session box) is shown. */
   app: boolean;
 }
@@ -68,7 +80,12 @@ export interface PageState {
 /** One tab of the disposable headless Edge. */
 export interface RemotePage {
   open(url: string): Promise<PageState>;
-  submitKey(key: string): Promise<PageState>;
+  /** Sign in with GitHub, then the stand-in's Authorize, as a person would; the page it lands on. */
+  signIn(): Promise<PageState>;
+  /** The login shown in the account menu, or "". */
+  login(): Promise<string>;
+  /** The anti-forgery token of the shown page's sign-out form (memory only). */
+  formToken(): Promise<string>;
   /** The session IDs linked in the sidebar of the current page. */
   sessionIds(): Promise<string[]>;
   /** Starts a session with the New session form; resolves with the session page's URL. */
@@ -78,12 +95,32 @@ export interface RemotePage {
   reload(): Promise<PageState>;
   /** The session history as shown, and whether a reply is still running. */
   history(): Promise<{ messages: ShownMessage[]; running: boolean }>;
+  /** Opens the account menu and presses Sign out; the page it lands on. */
+  signOut(): Promise<PageState>;
 }
 
 export interface RemoteBrowser {
   page: RemotePage;
+  /** The browser-session cookie's value, or "" (memory only; never printed). */
+  sessionCookie(): Promise<string>;
   /** Closes Edge and removes its disposable profile. */
   close(): Promise<void>;
+}
+
+/** One request outside the browser, never following redirects. */
+export interface Probe {
+  method: "GET" | "POST";
+  path: string;
+  /** The browser-session cookie to send; none when absent. */
+  cookie?: string;
+  /** The Origin header to send; none when absent. */
+  origin?: string;
+  form?: Record<string, string>;
+}
+
+export interface ProbeResult {
+  status: number;
+  location: string;
 }
 
 export interface ServiceInstance {
@@ -94,14 +131,19 @@ export interface ServiceInstance {
 
 /** The service, the host and this machine as the remote check sees them. */
 export interface RemoteCheckOps {
+  /** GET /healthz over HTTPS, trusting only the deployed certificate. */
   healthy(): Promise<boolean>;
-  /** Reads the access key over SSH; it stays in memory only. */
-  readKey(): Promise<string>;
-  /** The newest `sessions.imported-*` folder on the host, read over SSH (Flow 4). */
-  imported(): Promise<ImportedArchive>;
+  /** Nothing accepts connections on the retired plain-HTTP port (A-20). */
+  legacyClosed(): Promise<boolean>;
+  /** Read-only SQL over SSH. */
+  preDeploySession(): Promise<PreDeploySession>;
+  /** Read-only SQL over SSH. */
+  authors(): Promise<Authors>;
+  /** One HTTPS request pinned to the deployed certificate. */
+  probe(request: Probe): Promise<ProbeResult>;
   openBrowser(): Promise<RemoteBrowser>;
   instance(): Promise<ServiceInstance>;
-  /** `npm run remote -- restart`: recreates the unit and waits for health. */
+  /** `npm run remote -- restart`: recreates the units and waits for health. */
   restart(): Promise<void>;
   /** `npm run remote -- db stop` and `db up` (Flow 5). */
   dbStop(): Promise<void>;
@@ -110,6 +152,8 @@ export interface RemoteCheckOps {
   journal(): Promise<string[]>;
   codeWord(): string;
   print(line: string): void;
+  /** Values that must never reach the output (the cookie, the form token); kept for failureLine. */
+  secret(value: string): void;
 }
 
 export interface RemoteCheckOptions {
@@ -126,7 +170,9 @@ export interface RemoteCheckResult {
   before: string;
   after: string;
   messages: number;
-  imported: number;
+  preDeploy: string;
+  sessions: number;
+  login: string;
 }
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
@@ -155,6 +201,8 @@ function replyOf(added: ShownMessage[], prompt: string, what: string): string {
 }
 
 const short = (id: string) => id.slice(0, 8);
+const pathOf = (url: string) => new URL(url).pathname;
+const redirectsToSignin = (result: ProbeResult) => result.status === 303 && result.location === "/signin";
 
 /** Counts the journal's failed saves of one session, waiting up to `waitMs` for the first. */
 async function failedSaves(ops: RemoteCheckOps, id: string, waitMs: number, pollMs: number): Promise<number> {
@@ -167,13 +215,15 @@ async function failedSaves(ops: RemoteCheckOps, id: string, waitMs: number, poll
 }
 
 /**
- * Flow 4: key form, sign-in, every imported v0.2 session listed and one showing its saved
- * message count, a real reply that is asked to remember a random word, a service restart that
- * changes the unit's instance, the same history after reload without the key again, and a
- * follow-up whose new reply alone must contain the word. Flow 5: with c1-pg stopped a reply still
- * arrives, /healthz answers, the failed save is logged and the instance is unchanged; after
- * `db up` the next message's save catches up, and a restart reloads the same history. Always
- * closes Edge; settles pending controls and brings c1-pg back before leaving the service healthy.
+ * Flow 4 (v0.4): pinned health, the retired plain-HTTP port closed, a signed-out request sent to
+ * /signin, sign-in through the stand-in, every session's author the owner (read-only SQL), the
+ * newest pre-v0.4 code-word session resumed with its moved Copilot home, a real reply that is asked
+ * to remember a new word, a restart after which the same cookie still signs in and the history is
+ * the same, and a follow-up whose reply alone must contain the word. Flow 5: with c1-pg stopped a
+ * reply still arrives, /healthz answers, the failed save is logged and the instance is unchanged;
+ * after `db up` the next message's save catches up, and a restart reloads the same history. Then a
+ * forged sign-out is refused, Sign out works and the old cookie no longer signs in. Always closes
+ * Edge; settles pending controls and brings c1-pg back before leaving the service healthy.
  */
 export async function runRemoteCheck(ops: RemoteCheckOps, options: RemoteCheckOptions = {}): Promise<RemoteCheckResult> {
   const timeoutMs = options.turnTimeoutMs ?? TURN_TIMEOUT_MS;
@@ -186,17 +236,13 @@ export async function runRemoteCheck(ops: RemoteCheckOps, options: RemoteCheckOp
     return Promise.race([work, options.cancelled]);
   };
 
-  if (!(await step(ops.healthy()))) throw new Failure(`${SERVICE_URL} is not healthy; run npm run deploy or npm run remote -- restart first`);
-  const key = await step(ops.readKey());
-  const archive = await step(ops.imported());
-  if (archive.sessions.length === 0) throw new Failure(`no imported v0.2 sessions in ~/${ARENA}/data/${archive.folder}`);
-  const sample = archive.sessions
-    .filter((s) => s.settled)
-    .sort((a, b) => b.messages - a.messages || a.id.localeCompare(b.id))[0];
-  if (sample === undefined) throw new Failure("no settled imported session to compare a message count with");
+  if (!(await step(ops.healthy()))) throw new Failure(`${SERVICE_URL} is not healthy with the deployed certificate; run npm run deploy or npm run remote -- restart first`);
+  if (!(await step(ops.legacyClosed()))) throw new Failure(`${SERVICE_HOST}:${LEGACY_PORT} still accepts connections; v0.4 serves HTTPS only`);
+  ops.print(`test:remote: ${SERVICE_URL}/healthz 200 with the deployed certificate; ${SERVICE_HOST}:${LEGACY_PORT} is closed`);
+  const old = await step(ops.preDeploySession());
   const word = ops.codeWord();
   const first = rememberPrompt(word);
-  if (RECALL_PROMPT.toLowerCase().includes(word.toLowerCase())) throw new Failure("the follow-up prompt contains the code word");
+  if (RECALL_PROMPT.toLowerCase().includes(word.toLowerCase()) || word === old.word) throw new Failure("the code word is not new");
 
   let restarting: Promise<void> | undefined;
   /** The latest database control; resolves to whether c1-pg is up afterwards. */
@@ -221,12 +267,21 @@ export async function runRemoteCheck(ops: RemoteCheckOps, options: RemoteCheckOp
     return { before, after };
   };
   try {
+    const anonymous = await step(ops.probe({ method: "GET", path: "/" }));
+    if (!redirectsToSignin(anonymous)) throw new Failure(`a signed-out GET / answered ${anonymous.status}, not a redirect to /signin`);
+    ops.print("test:remote: a signed-out GET / is sent to /signin (303)");
+
     browser = await step(ops.openBrowser());
     const page = browser.page;
-    /** Reloads the session after a restart and returns its history, which must need no key. */
+    const cookie = async (): Promise<string> => {
+      const value = await step(browser!.sessionCookie());
+      ops.secret(value);
+      return value;
+    };
+    /** Reloads the session after a restart and returns its history, which must need no new sign-in. */
     const reloadSession = async (sessionUrl: string): Promise<ShownMessage[]> => {
       const reloaded = await step(page.reload());
-      if (reloaded.keyForm) throw new Failure("the browser had to enter the key again after the restart");
+      if (reloaded.signin || !reloaded.app) throw new Failure("the browser had to sign in again after the restart");
       if (reloaded.url !== sessionUrl || reloaded.status !== 200) throw new Failure("the session link did not load after the restart");
       return (await step(page.history())).messages;
     };
@@ -234,37 +289,46 @@ export async function runRemoteCheck(ops: RemoteCheckOps, options: RemoteCheckOp
       replyOf(await step(turnMessages(page, before, what, timeoutMs, pollMs)), prompt, what);
 
     const unsigned = await step(page.open(`${SERVICE_URL}/`));
-    if (!unsigned.keyForm || unsigned.status !== 401) throw new Failure("the service did not answer a new browser with the key form (401)");
-    ops.print("test:remote: a new browser gets the key form");
-    const signed = await step(page.submitKey(key));
-    if (signed.keyForm || !signed.app || new URL(signed.url).pathname !== "/") throw new Failure("the access key did not sign the browser in");
-    ops.print("test:remote: the key read over SSH signed the browser in");
+    if (!unsigned.signin || unsigned.app || pathOf(unsigned.url) !== "/signin") throw new Failure("a new browser was not sent to the sign-in page");
+    const signed = await step(page.signIn());
+    if (signed.signin || !signed.app || pathOf(signed.url) !== "/") throw new Failure("signing in through the OAuth stand-in did not reach the app");
+    const login = await step(page.login());
+    if ((await cookie()) === "") throw new Failure("the browser has no session cookie after signing in");
+    ops.print(`test:remote: signed in through the OAuth stand-in as ${login}`);
 
-    // Flow 4 step 2: the import kept every v0.2 session and its history.
+    // A-19: every session belongs to the owner, and the owner sees all of them.
+    const authors = await step(ops.authors());
+    if (authors.ownerLogin === "" || authors.ownerLogin !== login) throw new Failure(`the page shows the login ${login}, the owner's stored login is ${authors.ownerLogin || "missing"}`);
+    const foreign = authors.sessions.filter((s) => s.author !== OWNER_GITHUB_ID);
+    if (foreign.length > 0) throw new Failure(`${foreign.length} session(s) are not authored by the owner ${OWNER_GITHUB_ID}, such as ${short(foreign[0]?.id ?? "")}`);
     const listed = new Set(await step(page.sessionIds()));
-    const missing = archive.sessions.find((s) => !listed.has(s.id));
-    if (missing) throw new Failure(`imported session ${short(missing.id)} is not listed after the move to PostgreSQL`);
-    const opened = await step(page.open(`${SERVICE_URL}/sessions/${sample.id}`));
-    if (opened.keyForm || opened.status !== 200) throw new Failure(`imported session ${short(sample.id)} did not open`);
-    const count = (await step(page.history())).messages.length;
-    if (count !== sample.messages) {
-      throw new Failure(`imported session ${short(sample.id)} shows ${count} messages, its v0.2 file has ${sample.messages}`);
-    }
-    ops.print(
-      `test:remote: all ${archive.sessions.length} imported v0.2 sessions (${archive.folder}) are listed; ${short(sample.id)} shows its ${count} messages`,
-    );
+    const unlisted = authors.sessions.find((s) => !listed.has(s.id));
+    if (unlisted) throw new Failure(`session ${short(unlisted.id)} is in the database but not listed for the owner`);
+    ops.print(`test:remote: all ${authors.sessions.length} sessions are authored by the owner ${OWNER_GITHUB_ID} (read-only SQL) and listed`);
+
+    // The newest pre-v0.4 code-word session resumes with the moved Copilot home.
+    const opened = await step(page.open(`${SERVICE_URL}/sessions/${old.id}`));
+    if (!opened.app || opened.status !== 200) throw new Failure(`the pre-deploy session ${short(old.id)} did not open`);
+    const oldShown = (await step(page.history())).messages.length;
+    if (oldShown !== old.messages) throw new Failure(`the pre-deploy session ${short(old.id)} shows ${oldShown} messages, the database has ${old.messages}`);
+    await step(page.reply(RECALL_PROMPT));
+    const oldRecall = await turn(RECALL_PROMPT, oldShown, "the pre-deploy session's reply");
+    if (!oldRecall.toLowerCase().includes(old.word.toLowerCase())) throw new Failure(`the pre-deploy session ${short(old.id)} did not recall its code word`);
+    ops.print(`test:remote: the pre-deploy session ${short(old.id)} (${oldShown} messages) resumed and recalled its code word`);
 
     const sessionUrl = await step(page.startSession(first));
-    const sessionId = new URL(sessionUrl).pathname.split("/").at(-1) ?? "";
+    const sessionId = pathOf(sessionUrl).split("/").at(-1) ?? "";
     const reply = await turn(first, 0, "the first reply");
-    ops.print(`test:remote: real reply (${reply.length} characters) in ${new URL(sessionUrl).pathname}`);
+    ops.print(`test:remote: real reply with the owner's token (${reply.length} characters) in ${pathOf(sessionUrl)}`);
     const kept = (await step(page.history())).messages;
+    const cookieBefore = await cookie();
 
     const { before, after } = await restart();
     ops.print(`test:remote: ${UNIT} restarted, instance ${short(before.invocation)} -> ${short(after.invocation)}`);
     const shown = await reloadSession(sessionUrl);
     if (JSON.stringify(shown) !== JSON.stringify(kept)) throw new Failure("the history after the restart differs from the history before it");
-    ops.print(`test:remote: the same ${shown.length} messages after the restart, no key needed`);
+    if ((await cookie()) !== cookieBefore) throw new Failure("the session cookie changed across the restart");
+    ops.print(`test:remote: the same ${shown.length} messages after the restart, still signed in with the same cookie`);
 
     await step(page.reply(RECALL_PROMPT));
     const recall = await turn(RECALL_PROMPT, shown.length, "the follow-up reply");
@@ -311,7 +375,35 @@ export async function runRemoteCheck(ops: RemoteCheckOps, options: RemoteCheckOp
     ops.print(
       `test:remote: the same ${final.length} messages after ${DB_CONTAINER} came back and ${UNIT} restarted (instance ${short(outage.before.invocation)} -> ${short(outage.after.invocation)}), the reply from the outage included`,
     );
-    return { word, sessionUrl, before: before.invocation, after: after.invocation, messages: final.length, imported: archive.sessions.length };
+
+    // A-01: a cross-site or token-less sign-out is refused; the real one ends this browser's session.
+    const signedInCookie = await cookie();
+    const formToken = await step(page.formToken());
+    ops.secret(formToken);
+    if (formToken === "") throw new Failure("the page has no sign-out form token");
+    const crossSite = await step(ops.probe({ method: "POST", path: "/signout", cookie: signedInCookie, origin: FOREIGN_ORIGIN, form: { form_token: formToken } }));
+    const tokenless = await step(ops.probe({ method: "POST", path: "/signout", cookie: signedInCookie, origin: SERVICE_URL, form: {} }));
+    if (crossSite.status !== 403 || tokenless.status !== 403) {
+      throw new Failure(`a forged sign-out answered ${crossSite.status} (cross-site) and ${tokenless.status} (no form token), not 403`);
+    }
+    const still = await step(ops.probe({ method: "GET", path: "/", cookie: signedInCookie }));
+    if (still.status !== 200) throw new Failure(`after the refused sign-outs GET / answered ${still.status}, not 200`);
+    ops.print("test:remote: a cross-site sign-out and one without the form token were refused (403); still signed in");
+    const out = await step(page.signOut());
+    if (!out.signin || pathOf(out.url) !== "/signin") throw new Failure("Sign out did not land on the sign-in page");
+    const replayed = await step(ops.probe({ method: "GET", path: "/", cookie: signedInCookie }));
+    if (!redirectsToSignin(replayed)) throw new Failure(`the signed-out cookie still answered ${replayed.status} on GET /, not a redirect to /signin`);
+    ops.print("test:remote: Sign out worked; the old cookie is sent to /signin");
+    return {
+      word,
+      sessionUrl,
+      before: before.invocation,
+      after: after.invocation,
+      messages: final.length,
+      preDeploy: old.id,
+      sessions: authors.sessions.length,
+      login,
+    };
   } catch (error) {
     primary = error;
     throw error;

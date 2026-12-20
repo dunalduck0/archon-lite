@@ -38,6 +38,12 @@ export interface Conversation {
   send(prompt: string, onDelta: (text: string) => void): Promise<string>;
 }
 
+/** Whose Copilot credentials a conversation runs on (A-21). The token is never logged, stored or returned. */
+export interface AgentUser {
+  githubId: number;
+  token: string;
+}
+
 export interface OpenOptions {
   /**
    * Continue this earlier conversation. If it cannot be continued for a reason other than
@@ -45,9 +51,11 @@ export interface OpenOptions {
    * network failures reject, so a later open can retry the resume.
    */
   resumeId?: string;
+  /** The conversation runs only on this user's client, made from this token. */
+  user: AgentUser;
 }
 
 export interface Agent {
-  openConversation(options?: OpenOptions): Promise<Conversation>;
+  openConversation(options: OpenOptions): Promise<Conversation>;
   close(): Promise<void>;
 }

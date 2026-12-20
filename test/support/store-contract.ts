@@ -2,12 +2,24 @@
 // test:pg): the same records, saved the way Sessions saves them (messages only appended),
 // must load back whole and in order (A-10).
 import assert from "node:assert/strict";
-import type { SessionStore, StoredSession, TokenStore } from "../../src/store/store.ts";
-import { storedSession } from "./store-records.ts";
+import type { IdentityStore, SessionStore, StoredSession, StoredUser } from "../../src/store/store.ts";
+import { OWNER_ID, storedSession } from "./store-records.ts";
 
 export interface ContractCase {
   name: string;
-  run(store: SessionStore & TokenStore): Promise<void>;
+  run(store: SessionStore & IdentityStore): Promise<void>;
+}
+
+/** A user record as Identity saves it (the sealed token is opaque to the store). */
+export function storedUser(overrides: Partial<StoredUser> = {}): StoredUser {
+  return {
+    githubId: OWNER_ID,
+    login: "owner-octo",
+    avatarUrl: "https://avatars.githubusercontent.com/u/4242?v=4",
+    sealedToken: "v1:AAAAAAAAAAAAAAAA:Y2lwaGVy:BBBBBBBBBBBBBBBBBBBBBB",
+    updatedAt: "2026-12-20T10:00:00.000Z",
+    ...overrides,
+  };
 }
 
 const hash = (n: number) => n.toString(16).padStart(64, "0");
@@ -57,8 +69,9 @@ export const storeContract: ContractCase[] = [
         id: "0c000000-0000-4000-8000-000000000000",
         messages: Array.from({ length: 120 }, (_, i) => ({ role: i % 2 === 0 ? ("user" as const) : ("assistant" as const), text: `m${i}\n` })),
       });
-      for (const s of [a, b, long]) await store.save(s);
-      assert.deepEqual(byId(await store.loadAll()), [a, b, long]);
+      const other = storedSession({ id: "0d000000-0000-4000-8000-000000000000", authorId: 9_007_199_254_740_991 });
+      for (const s of [a, b, long, other]) await store.save(s);
+      assert.deepEqual(byId(await store.loadAll()), [a, b, long, other], "each keeps its author");
     },
   },
   {
@@ -66,6 +79,9 @@ export const storeContract: ContractCase[] = [
     async run(store) {
       for (const id of ["../escape", "x", "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"]) {
         await assert.rejects(store.save(storedSession({ id })), /not a session ID/, id);
+      }
+      for (const authorId of [0, -1, 1.5, Number.NaN]) {
+        await assert.rejects(store.save(storedSession({ authorId })), TypeError, `author ${authorId}`);
       }
       assert.deepEqual(await store.loadAll(), []);
     },
@@ -88,23 +104,48 @@ export const storeContract: ContractCase[] = [
     },
   },
   {
-    name: "tokens: only unexpired hashes load, in expiry order; adding drops expired ones and ignores a repeat",
+    name: "users: saved by GitHub ID, a repeat replaces the copy; malformed records are refused",
     async run(store) {
-      assert.deepEqual(await store.loadTokens(), []);
-      const now = Date.now();
-      await store.addToken({ hash: hash(2), expiresAt: now + 7_200_000 });
-      await store.addToken({ hash: hash(1), expiresAt: now + 3_600_000 });
-      await store.addToken({ hash: hash(1), expiresAt: now + 3_600_000 });
-      await store.addToken({ hash: hash(3), expiresAt: now - 1000 });
-      const live = [
-        { hash: hash(1), expiresAt: now + 3_600_000 },
-        { hash: hash(2), expiresAt: now + 7_200_000 },
-      ];
-      assert.deepEqual(await store.loadTokens(), live);
-      for (const bad of [{ hash: "ABC", expiresAt: now + 1 }, { hash: hash(5), expiresAt: Number.NaN }]) {
-        await assert.rejects(store.addToken(bad), TypeError);
+      assert.deepEqual(await store.loadUsers(), []);
+      const owner = storedUser();
+      const other = storedUser({ githubId: 7, login: "x<y>", avatarUrl: "" });
+      await store.saveUser(owner);
+      await store.saveUser(other);
+      const renamed = storedUser({ login: "renamed", sealedToken: "v1:CCCCCCCCCCCCCCCC:bmV3:DDDDDDDDDDDDDDDDDDDDDD", updatedAt: "2026-12-21T00:00:00.000Z" });
+      await store.saveUser(renamed);
+      assert.deepEqual(await store.loadUsers(), [other, renamed]);
+      for (const bad of [storedUser({ githubId: 0 }), storedUser({ githubId: 2.5 }), storedUser({ updatedAt: "not a time" })]) {
+        await assert.rejects(store.saveUser(bad), TypeError);
       }
-      assert.deepEqual(await store.loadTokens(), live);
+      assert.deepEqual(await store.loadUsers(), [other, renamed]);
+    },
+  },
+  {
+    name: "browser sessions: only unexpired ones load, in expiry order; adding drops expired ones and replaces a repeat; delete removes one",
+    async run(store) {
+      assert.deepEqual(await store.loadBrowserSessions(), []);
+      await store.saveUser(storedUser());
+      const now = Date.now();
+      await store.addBrowserSession({ hash: hash(2), githubId: OWNER_ID, expiresAt: now + 7_200_000 });
+      await store.addBrowserSession({ hash: hash(1), githubId: OWNER_ID, expiresAt: now + 3_600_000 });
+      await store.addBrowserSession({ hash: hash(1), githubId: OWNER_ID, expiresAt: now + 3_600_000 });
+      await store.addBrowserSession({ hash: hash(3), githubId: OWNER_ID, expiresAt: now - 1000 });
+      const live = [
+        { hash: hash(1), githubId: OWNER_ID, expiresAt: now + 3_600_000 },
+        { hash: hash(2), githubId: OWNER_ID, expiresAt: now + 7_200_000 },
+      ];
+      assert.deepEqual(await store.loadBrowserSessions(), live);
+      for (const bad of [
+        { hash: "ABC", githubId: OWNER_ID, expiresAt: now + 1 },
+        { hash: hash(5), githubId: OWNER_ID, expiresAt: Number.NaN },
+        { hash: hash(6), githubId: 0, expiresAt: now + 1 },
+      ]) {
+        await assert.rejects(store.addBrowserSession(bad), TypeError);
+      }
+      assert.deepEqual(await store.loadBrowserSessions(), live);
+      await store.deleteBrowserSession(hash(1));
+      await store.deleteBrowserSession(hash(9));
+      assert.deepEqual(await store.loadBrowserSessions(), [live[1]]);
     },
   },
 ];

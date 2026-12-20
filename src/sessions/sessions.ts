@@ -4,7 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { AgentError, errorTypeName } from "../agent/agent.ts";
 import type { Agent, AgentErrorCategory, Conversation } from "../agent/agent.ts";
-import { SESSION_FORMAT_VERSION } from "../store/store.ts";
+import type { Identity } from "../identity/identity.ts";
+import { SESSION_FORMAT_VERSION, isGithubId } from "../store/store.ts";
 import type { SessionStore, StoredMessage, StoredSession } from "../store/store.ts";
 
 export type SessionState = "idle" | "running" | "failed";
@@ -46,7 +47,8 @@ export type SessionEvent =
 export type Scope = "list" | { id: string };
 
 export interface Sessions {
-  create(prompt: string): SessionSummary;
+  /** Starts a session by this author (a numeric GitHub ID, C-10) with its first turn. */
+  create(prompt: string, authorId: number): SessionSummary;
   send(id: string, prompt: string): SendResult;
   list(): SessionSummary[];
   get(id: string): SessionView | undefined;
@@ -65,8 +67,12 @@ export interface SessionsOptions {
   checkpointMs?: number;
 }
 
-export const NOTICES: Readonly<Record<AgentErrorCategory, string>> = {
-  "not-signed-in": "Copilot is not signed in on this computer. Sign in with the Copilot CLI, then send again.",
+/** Why a turn failed: an adapter category, or no token to run it on (C-03). */
+export type FailureKind = AgentErrorCategory | "no-credentials";
+
+export const NOTICES: Readonly<Record<FailureKind, string>> = {
+  "no-credentials": "Your GitHub sign-in for Copilot is missing. Sign out, sign in again, then send again.",
+  "not-signed-in": "Copilot did not accept your GitHub sign-in. Sign out, sign in again, then send again.",
   network: "Copilot could not be reached. Check the network connection, then send again.",
   model: "The Copilot model could not finish this reply. Send again to retry.",
   unavailable: "Copilot could not reply. Send again to retry.",
@@ -104,9 +110,10 @@ interface SessionRecord {
   notice: string | null;
   lastActivity: Date;
   order: number;
-  conversation: Conversation | undefined;
   /** The SDK session to resume; kept when an open fails, so the next send retries it. */
   sdkSessionId: string | null;
+  /** The author's GitHub ID, kept through checkpoints and restarts. */
+  authorId: number;
   turn: number;
   /** The running save loop, if any; it saves again while `dirty`. */
   saving: Promise<void> | undefined;
@@ -114,7 +121,14 @@ interface SessionRecord {
   checkpoint: NodeJS.Timeout | undefined;
 }
 
-export function createSessions(agent: Agent, store: SessionStore, options: SessionsOptions = {}): Sessions {
+/** The author had no token that could be opened; nothing reached the adapter (A-21). */
+class MissingCredentials extends Error {}
+
+/**
+ * Sessions over the adapter, the store and Identity: every turn runs on its author's token from
+ * `identity.tokenFor`, asked again each turn, so a new sign-in applies from the next turn.
+ */
+export function createSessions(agent: Agent, store: SessionStore, identity: Pick<Identity, "tokenFor">, options: SessionsOptions = {}): Sessions {
   const log = options.log ?? ((line: string) => console.error(line));
   const checkpointMs = options.checkpointMs ?? 5000;
   const records = new Map<string, SessionRecord>();
@@ -122,7 +136,7 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
   let activity = 0;
   let stopped = false;
 
-  function newRecord(id: string, title: string): SessionRecord {
+  function newRecord(id: string, title: string, authorId: number): SessionRecord {
     return {
       id,
       title,
@@ -132,8 +146,8 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
       notice: null,
       lastActivity: new Date(),
       order: 0,
-      conversation: undefined,
       sdkSessionId: null,
+      authorId,
       turn: 0,
       saving: undefined,
       dirty: false,
@@ -151,6 +165,7 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
       partial: record.state === "running" ? (record.partial ?? "") : null,
       lastActivity: record.lastActivity.toISOString(),
       sdkSessionId: record.sdkSessionId,
+      authorId: record.authorId,
     };
   }
 
@@ -226,12 +241,17 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
     void runTurn(record, turn, prompt);
   }
 
-  /** Opens the SDK conversation, resuming the saved one if any, and saves its ID before the first prompt. */
+  /**
+   * Opens the SDK conversation on the author's current token, resuming the saved one if any, and
+   * saves its ID before the first prompt. Never falls back to another login (A-21).
+   */
   async function startConversation(record: SessionRecord): Promise<Conversation | undefined> {
+    const token = identity.tokenFor(record.authorId);
+    if (token === undefined) throw new MissingCredentials();
     const resumeId = record.sdkSessionId ?? undefined;
-    const conversation = await agent.openConversation(resumeId === undefined ? {} : { resumeId });
+    const user = { githubId: record.authorId, token };
+    const conversation = await agent.openConversation(resumeId === undefined ? { user } : { resumeId, user });
     if (stopped) return undefined;
-    record.conversation = conversation;
     let changed = conversation.id !== record.sdkSessionId;
     record.sdkSessionId = conversation.id;
     if (resumeId !== undefined && !conversation.resumed) {
@@ -246,7 +266,7 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
   async function runTurn(record: SessionRecord, turn: number, prompt: string): Promise<void> {
     let outcome: SessionEvent;
     try {
-      const conversation = record.conversation ?? (await startConversation(record));
+      const conversation = await startConversation(record);
       if (!conversation || stopped) return;
       const final = await conversation.send(prompt, (text) => {
         if (stopped || record.turn !== turn || record.state !== "running") return;
@@ -260,8 +280,9 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
       outcome = { type: "turn-finished", id: record.id, reply: final };
     } catch (error) {
       if (stopped) return;
-      const category = error instanceof AgentError ? error.category : "unavailable";
-      const typeName = error instanceof AgentError ? error.causeType : errorTypeName(error);
+      const missing = error instanceof MissingCredentials;
+      const category: FailureKind = missing ? "no-credentials" : error instanceof AgentError ? error.category : "unavailable";
+      const typeName = missing ? "MissingCredentials" : error instanceof AgentError ? error.causeType : errorTypeName(error);
       const partial = record.partial || null;
       if (partial) record.messages.push({ role: "assistant", text: partial });
       record.messages.push({ role: "notice", text: NOTICES[category], kind: category });
@@ -279,7 +300,7 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
 
   /** Turns a saved session back into a record; one cut off mid-turn becomes failed with the restart notice. */
   function recover(saved: StoredSession): SessionRecord {
-    const record = newRecord(saved.id, saved.title);
+    const record = newRecord(saved.id, saved.title, saved.authorId);
     record.messages = saved.messages.map((m) => ({ ...m }));
     record.lastActivity = new Date(saved.lastActivity);
     record.sdkSessionId = saved.sdkSessionId;
@@ -295,8 +316,9 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
   }
 
   return {
-    create(prompt) {
-      const record = newRecord(randomUUID(), titleOf(prompt));
+    create(prompt, authorId) {
+      if (!isGithubId(authorId)) throw new TypeError("authorId must be a GitHub ID");
+      const record = newRecord(randomUUID(), titleOf(prompt), authorId);
       records.set(record.id, record);
       startTurn(record, prompt);
       return summary(record);

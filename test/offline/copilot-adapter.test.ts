@@ -1,19 +1,31 @@
 // C-04 real adapter over a scripted SDK boundary: A-02 settings and permission policy on new
 // and resumed sessions, the SDK home and working folder, resume and its fallbacks, lazy
-// retryable client, streaming, and A-05 error mapping.
+// retryable client, streaming, A-05 error mapping, and per-user clients on each user's own
+// token and home (A-21).
 import assert from "node:assert/strict";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { AgentError } from "../../src/agent/agent.ts";
-import type { Agent } from "../../src/agent/agent.ts";
-import { classifyError, clientOptions, createCopilotAgent, denyAllPermissions } from "../../src/agent/copilot.ts";
+import type { Agent, AgentUser } from "../../src/agent/agent.ts";
+import { classifyError, clientOptions, createCopilotAgent, denyAllPermissions, userHome } from "../../src/agent/copilot.ts";
 import type { CopilotAgentOptions } from "../../src/agent/copilot.ts";
 import { FAKE_TOKEN, hostileError, leaks } from "../support/hostile.ts";
 import { testDataDir } from "../support/isolation.ts";
 import type { TestDataDir } from "../support/isolation.ts";
+import { createGate } from "../support/scripted-agent.ts";
 import { createScriptedSdk, delta, rawSdkError } from "../support/scripted-sdk.ts";
 import type { ScriptedSdk, ScriptedSdkOptions } from "../support/scripted-sdk.ts";
+import { OWNER_ID } from "../support/store-records.ts";
+
+/** Two users with fake tokens. */
+const ALICE: AgentUser = { githubId: OWNER_ID, token: "gho_alice_fake_token_0001" };
+const BOB: AgentUser = { githubId: 777, token: "gho_bob_fake_token_0002" };
+
+/** What the adapter makes a user's client from: that user's home under the root, the workspace and the token. */
+function clientOf(dirs: Folders, user: AgentUser, stopped = false) {
+  return { copilotHome: userHome(dirs.copilotHome, user.githubId), workingDirectory: dirs.workingDirectory, gitHubToken: user.token, stopped };
+}
 
 const dataDirs: TestDataDir[] = [];
 after(async () => {
@@ -53,6 +65,9 @@ async function rejection(promise: Promise<unknown>): Promise<AgentError> {
     assert.ok(!leaks(error.message), "message leaks raw error");
     assert.ok(!leaks(String(error.stack)), "stack leaks raw error");
     assert.ok(!leaks(JSON.stringify(error)), "fields leak raw error");
+    for (const { token } of [ALICE, BOB]) {
+      assert.ok(![error.message, String(error.stack), JSON.stringify(error)].some((text) => text.includes(token)), "an error carries a user's token");
+    }
     return error;
   }
   assert.fail("expected a rejection");
@@ -62,12 +77,19 @@ test("new and resumed sessions are chat-only in the same empty workspace (A-02)"
   const { sdk, agent, dirs } = await setup();
   try {
     assert.equal(sdk.starts, 0, "client starts lazily");
-    const first = await agent.openConversation();
-    await agent.openConversation();
-    const again = await agent.openConversation({ resumeId: first.id });
+    const first = await agent.openConversation({ user: ALICE });
+    await agent.openConversation({ user: ALICE });
+    const again = await agent.openConversation({ resumeId: first.id, user: ALICE });
     assert.equal(again.resumed, true);
-    assert.deepEqual(sdk.clients, [dirs], "one client per process, in the given SDK home and workspace");
+    assert.equal(again.id, first.id);
+    assert.deepEqual(sdk.resumes, [], "a live SDK session on the current client is reused, not resumed");
+    assert.deepEqual(sdk.clients, [clientOf(dirs, ALICE)], "one client for the user, in the user's SDK home and the workspace");
     assert.equal(sdk.starts, 1);
+    // Another adapter over the same homes resumes it, as after a restart.
+    const restarted = createCopilotAgent({ ...dirs, createClient: sdk.createClient });
+    assert.equal((await restarted.openConversation({ resumeId: first.id, user: ALICE })).resumed, true);
+    await restarted.close();
+    assert.deepEqual(sdk.resumes, [first.id]);
     assert.equal(sdk.sessionSettings.length, 3, "two created and one resumed SDK session");
     for (const settings of sdk.sessionSettings) {
       assert.equal(settings.streaming, true);
@@ -83,13 +105,26 @@ test("new and resumed sessions are chat-only in the same empty workspace (A-02)"
   }
 });
 
-test("the SDK client runs in the workspace with the given SDK home and its cache inside it", () => {
-  const options = clientOptions({ copilotHome: "/data/copilot", workingDirectory: "/data/workspace" });
-  assert.equal(options.workingDirectory, "/data/workspace");
-  assert.equal(options.baseDirectory, "/data/copilot", "the SDK home (COPILOT_HOME) is <dataDir>/copilot");
-  assert.equal(options.env.COPILOT_CACHE_HOME, join("/data/copilot", "cache"), "the runtime cache stays in the SDK home");
-  assert.equal(options.env.PATH, process.env.PATH, "the rest of the environment is inherited");
-  assert.equal("gitHubToken" in options, false, "no token is ever supplied");
+test("each user's client runs in the workspace with that user's SDK home, cache and token only (A-21)", () => {
+  const before = { ...process.env };
+  Object.assign(process.env, { GH_TOKEN: "host-gh", GITHUB_TOKEN: "host-github", COPILOT_GITHUB_TOKEN: "host-copilot" });
+  try {
+    const home = join("/data/copilot", "users", "42");
+    const options = clientOptions({ copilotHome: home, workingDirectory: "/data/workspace", gitHubToken: ALICE.token });
+    assert.equal(options.workingDirectory, "/data/workspace");
+    assert.equal(options.baseDirectory, home, "the SDK home (COPILOT_HOME) is <dataDir>/copilot/users/<githubId>");
+    assert.equal(options.env.COPILOT_CACHE_HOME, join(home, "cache"), "the runtime cache stays in the user's SDK home");
+    assert.equal(options.env.PATH, process.env.PATH, "the rest of the environment is inherited");
+    assert.equal(options.gitHubToken, ALICE.token, "the user's own token");
+    assert.equal(options.useLoggedInUser, false, "never the host login");
+    for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"]) assert.equal(name in options.env, false, `${name} is not passed on`);
+  } finally {
+    for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"]) {
+      if (before[name] === undefined) delete process.env[name];
+      else process.env[name] = before[name];
+    }
+  }
+  assert.equal(userHome("/data/copilot", 42), join("/data/copilot", "users", "42"));
 });
 
 test("every permission request is denied, independently of the tool settings (A-02)", () => {
@@ -111,7 +146,7 @@ test("a conversation carries its SDK session ID; another client resumes it with 
   });
   let id: string;
   try {
-    const fresh = await agent.openConversation();
+    const fresh = await agent.openConversation({ user: ALICE });
     assert.equal(fresh.resumed, false);
     assert.match(fresh.id, /^[0-9a-f-]{36}$/);
     id = fresh.id;
@@ -123,13 +158,13 @@ test("a conversation carries its SDK session ID; another client resumes it with 
   // A restart: a new adapter and client over the same SDK home.
   const restarted = createCopilotAgent({ ...dirs, createClient: sdk.createClient });
   try {
-    const resumed = await restarted.openConversation({ resumeId: id });
+    const resumed = await restarted.openConversation({ resumeId: id, user: ALICE });
     assert.equal(resumed.resumed, true);
     assert.equal(resumed.id, id);
     assert.deepEqual(sdk.resumes, [id]);
     assert.equal(await resumed.send("which flower?", () => {}), "which flower? after [remember tulip]");
     assert.equal(sdk.clients.length, 2);
-    assert.deepEqual(sdk.clients[1], dirs);
+    assert.deepEqual(sdk.clients[1], clientOf(dirs, ALICE));
   } finally {
     await restarted.close();
   }
@@ -149,7 +184,7 @@ test("a resume failure other than sign-in or network opens a fresh conversation 
     const { sdk, agent } = await setup({ resumeSession });
     try {
       const earlier = "11111111-2222-4333-8444-555555555555";
-      const conversation = await agent.openConversation({ resumeId: earlier });
+      const conversation = await agent.openConversation({ resumeId: earlier, user: ALICE });
       assert.equal(conversation.resumed, false, name);
       assert.notEqual(conversation.id, earlier, name);
       assert.deepEqual(sdk.resumes, [earlier], `${name}: the resume was tried`);
@@ -165,23 +200,27 @@ test("a resume failure other than sign-in or network opens a fresh conversation 
 
 test("sign-in and network failures of a resume reject; the next open retries the resume", async () => {
   for (const category of ["not-signed-in", "network"] as const) {
-    const { sdk, agent, dirs } = await setup({
+    const { sdk, agent: earlier, dirs } = await setup({
       resumeSession: (attempt) => {
         if (attempt === 1) throw rawSdkError(category);
       },
     });
+    const id = (await earlier.openConversation({ user: ALICE })).id;
+    await earlier.close();
+    // After a restart the session is no longer live, so the next open resumes it.
+    const agent = createCopilotAgent({ ...dirs, createClient: sdk.createClient });
     try {
-      const id = (await agent.openConversation()).id;
-      const error = await rejection(agent.openConversation({ resumeId: id }));
+      const error = await rejection(agent.openConversation({ resumeId: id, user: ALICE }));
       assert.equal(error.category, category);
       assert.equal(error.causeType, "Error");
       assert.equal(sdk.sessionSettings.length, 1, `${category}: no fresh conversation was opened`);
-      const retried = await agent.openConversation({ resumeId: id });
+      const retried = await agent.openConversation({ resumeId: id, user: ALICE });
       assert.equal(retried.resumed, true, `${category}: the retry resumes`);
       assert.equal(retried.id, id);
       assert.deepEqual(sdk.resumes, [id, id]);
-      assert.equal(sdk.starts, category === "network" ? 2 : 1, `${category}: a network failure replaces the client`);
-      assert.deepEqual(sdk.clients.at(-1), dirs);
+      assert.equal(sdk.starts, category === "network" ? 3 : 2, `${category}: a network failure replaces the client`);
+      assert.ok(sdk.clients.slice(0, -1).every((client) => client.stopped), `${category}: earlier and replaced clients are stopped`);
+      assert.deepEqual(sdk.clients.at(-1), clientOf(dirs, ALICE));
     } finally {
       await agent.close();
     }
@@ -192,7 +231,7 @@ test("a malformed resume ID never reaches the SDK; a fresh conversation opens", 
   const { sdk, agent } = await setup();
   try {
     for (const resumeId of ["", "../../etc", "a/b", "a\\b", "x".repeat(200), "id with space", "ab\n"]) {
-      const conversation = await agent.openConversation({ resumeId });
+      const conversation = await agent.openConversation({ resumeId, user: ALICE });
       assert.equal(conversation.resumed, false, JSON.stringify(resumeId));
     }
     assert.deepEqual(sdk.resumes, []);
@@ -209,15 +248,15 @@ test("reply deltas from the main agent stream in order; the final text is return
     }),
   });
   try {
-    for (const conversation of [await agent.openConversation(), await agent.openConversation({ resumeId: "00000000-0000-4000-8000-000000000001" })]) {
+    for (const conversation of [await agent.openConversation({ user: ALICE }), await agent.openConversation({ resumeId: "00000000-0000-4000-8000-000000000001", user: ALICE })]) {
       const deltas: string[] = [];
       assert.equal(await conversation.send("hi", (text) => deltas.push(text)), "Hello");
       assert.deepEqual(deltas, ["Hel", "lo"]);
     }
-    assert.equal(sdk.resumes.length, 1);
+    assert.equal(sdk.resumes.length, 0, "the live session was reused");
     assert.deepEqual(sdk.sent, [
       { conversation: 1, prompt: "hi" },
-      { conversation: 2, prompt: "hi" },
+      { conversation: 1, prompt: "hi" },
     ]);
   } finally {
     await agent.close();
@@ -227,7 +266,7 @@ test("reply deltas from the main agent stream in order; the final text is return
 test("without a final message the streamed text is the reply", async () => {
   const { agent } = await setup({ turn: () => ({ events: [delta("whole "), delta("reply")], reply: undefined }) });
   try {
-    const conversation = await agent.openConversation();
+    const conversation = await agent.openConversation({ user: ALICE });
     assert.equal(await conversation.send("hi", () => {}), "whole reply");
   } finally {
     await agent.close();
@@ -241,7 +280,7 @@ test("onEvent observes event types only", async () => {
     { onEvent: (type) => seen.push(type) },
   );
   try {
-    await (await agent.openConversation()).send("hi", () => {});
+    await (await agent.openConversation({ user: ALICE })).send("hi", () => {});
     assert.deepEqual(seen, ["assistant.message_delta"]);
   } finally {
     await agent.close();
@@ -255,12 +294,12 @@ test("a failed client start rejects with a category only and is retried on the n
     },
   });
   try {
-    const error = await rejection(agent.openConversation({ resumeId: "00000000-0000-4000-8000-000000000001" }));
+    const error = await rejection(agent.openConversation({ resumeId: "00000000-0000-4000-8000-000000000001", user: ALICE }));
     assert.equal(error.category, "unavailable");
     assert.equal(error.causeType, "Error");
     assert.equal(sdk.stops, 1, "the failed client is stopped");
     assert.deepEqual(sdk.resumes, [], "a client that never started opens nothing fresh");
-    await agent.openConversation();
+    await agent.openConversation({ user: ALICE });
     assert.equal(sdk.starts, 2, "client started again");
     assert.equal(sdk.clients.length, 2, "a fresh client replaces the failed one");
   } finally {
@@ -273,9 +312,9 @@ test("structured auth status reports not-signed-in, then the next conversation r
     authStatus: (attempt) => ({ isAuthenticated: attempt > 1, statusMessage: `token ${FAKE_TOKEN}` }),
   });
   try {
-    const error = await rejection(agent.openConversation());
+    const error = await rejection(agent.openConversation({ user: ALICE }));
     assert.equal(error.category, "not-signed-in");
-    await agent.openConversation();
+    await agent.openConversation({ user: ALICE });
     assert.equal(sdk.starts, 2);
   } finally {
     await agent.close();
@@ -289,8 +328,8 @@ test("a session creation failure without structure drops the client; the next op
     },
   });
   try {
-    assert.equal((await rejection(agent.openConversation())).category, "unavailable");
-    await agent.openConversation();
+    assert.equal((await rejection(agent.openConversation({ user: ALICE }))).category, "unavailable");
+    await agent.openConversation({ user: ALICE });
     assert.equal(sdk.clients.length, 2);
   } finally {
     await agent.close();
@@ -314,7 +353,7 @@ test("turn failures map to categories from structured evidence only (A-05)", asy
       turn: (prompt) => (prompt === "fail" ? { events: [delta("partial")], error: raw } : { reply: { data: { content: "ok" } } }),
     });
     try {
-      const conversation = await agent.openConversation();
+      const conversation = await agent.openConversation({ user: ALICE });
       const deltas: string[] = [];
       const error = await rejection(conversation.send("fail", (text) => deltas.push(text)));
       assert.equal(error.category, category, name);
@@ -346,7 +385,7 @@ test("a turn with no new text for the idle time fails as unavailable and is abor
     { idleTimeoutMs: 150 },
   );
   try {
-    const conversation = await agent.openConversation();
+    const conversation = await agent.openConversation({ user: ALICE });
     const started = Date.now();
     const deltas: string[] = [];
     const error = await rejection(conversation.send("stall", (text) => deltas.push(text)));
@@ -366,13 +405,13 @@ test("a turn with no new text for the idle time fails as unavailable and is abor
 
 test("close stops the client and leaves the SDK home and workspace in place", async () => {
   const { sdk, agent, dirs } = await setup();
-  await agent.openConversation();
+  await agent.openConversation({ user: ALICE });
   await agent.close();
   assert.equal(sdk.stops, 1);
   assert.ok((await stat(dirs.workingDirectory)).isDirectory(), "the workspace is kept");
   assert.ok((await stat(dirs.copilotHome)).isDirectory(), "the SDK home is kept");
-  assert.equal((await rejection(agent.openConversation())).category, "unavailable");
-  assert.equal((await rejection(agent.openConversation({ resumeId: "00000000-0000-4000-8000-000000000001" }))).category, "unavailable");
+  assert.equal((await rejection(agent.openConversation({ user: ALICE }))).category, "unavailable");
+  assert.equal((await rejection(agent.openConversation({ resumeId: "00000000-0000-4000-8000-000000000001", user: ALICE }))).category, "unavailable");
 });
 
 test("close before any conversation creates nothing", async () => {
@@ -380,4 +419,87 @@ test("close before any conversation creates nothing", async () => {
   await agent.close();
   assert.equal(sdk.clients.length, 0);
   assert.equal(sdk.stops, 0);
+});
+
+test("two GitHub IDs never share a client, home or token; each home is the user's own (A-21)", async () => {
+  const { sdk, agent, dirs } = await setup({
+    turn: (prompt, { history }) => ({ reply: { data: { content: `${prompt} after [${history.join(", ")}]` } } }),
+  });
+  try {
+    const alice = await agent.openConversation({ user: ALICE });
+    assert.equal(await alice.send("alice secret", () => {}), "alice secret after []");
+    const bob = await agent.openConversation({ user: BOB });
+    assert.equal(await bob.send("bob", () => {}), "bob after []");
+    assert.deepEqual(sdk.clients, [clientOf(dirs, ALICE), clientOf(dirs, BOB)]);
+    for (const user of [ALICE, BOB]) {
+      const home = await stat(userHome(dirs.copilotHome, user.githubId));
+      assert.ok(home.isDirectory());
+      if (process.platform !== "win32") assert.equal(home.mode & 0o777, 0o700, "each home is owner-only");
+    }
+    // Bob naming Alice's conversation gets a fresh one on his own client: her session is not in his home.
+    const crossed = await agent.openConversation({ resumeId: alice.id, user: BOB });
+    assert.equal(crossed.resumed, false);
+    assert.equal(await crossed.send("what was said?", () => {}), "what was said? after []");
+    assert.equal(sdk.clients.length, 2, "no client was added or shared");
+  } finally {
+    await agent.close();
+  }
+});
+
+test("a changed token gets a new client for new work; the old one stops once its turn ends", async () => {
+  const gate = createGate();
+  const { sdk, agent, dirs } = await setup({
+    turn: (prompt) => (prompt === "slow" ? { events: [delta("par")], hold: gate.promise, reply: { data: { content: "slow done" } } } : { reply: { data: { content: `Reply: ${prompt}` } } }),
+  });
+  const renewed: AgentUser = { githubId: ALICE.githubId, token: "gho_alice_fake_token_0003" };
+  try {
+    const first = await agent.openConversation({ user: ALICE });
+    const running = first.send("slow", () => {});
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Re-sign-in: the next open carries the new token.
+    const next = await agent.openConversation({ resumeId: first.id, user: renewed });
+    assert.deepEqual(sdk.clients, [clientOf(dirs, ALICE), clientOf(dirs, renewed)], "a new client in the same home, on the new token");
+    assert.equal(next.resumed, true, "the conversation resumes on the new client");
+    assert.deepEqual(sdk.resumes, [first.id]);
+    assert.equal(await next.send("hi", () => {}), "Reply: hi");
+    assert.equal(sdk.clients[0]?.stopped, false, "the old client keeps its running turn");
+    gate.release();
+    assert.equal(await running, "slow done", "the active turn finished undisturbed");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(sdk.clients[0]?.stopped, true, "the old client stopped once idle");
+    assert.equal(sdk.clients[1]?.stopped, false);
+    // An idle client whose token changes stops at once.
+    await agent.openConversation({ user: ALICE });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(sdk.clients[1]?.stopped, true);
+    assert.equal(sdk.clients.length, 3);
+  } finally {
+    gate.release();
+    await agent.close();
+  }
+  assert.ok(sdk.clients.every((client) => client.stopped), "close stops every client");
+});
+
+test("a token Copilot rejects fails as not-signed-in and nothing falls back to another login (A-21)", async () => {
+  const { sdk, agent } = await setup({ authStatus: (_attempt, token) => ({ isAuthenticated: token !== BOB.token, statusMessage: `bad ${token}` }) });
+  try {
+    const error = await rejection(agent.openConversation({ user: BOB }));
+    assert.equal(error.category, "not-signed-in");
+    assert.equal(error.causeType, "AuthStatus");
+    assert.equal(sdk.sessionSettings.length, 0, "no conversation opened");
+    assert.equal(sdk.clients[0]?.stopped, true, "the rejected client is stopped");
+    for (const token of ["", " ", "a b", "x\n", "t".repeat(4097)]) {
+      assert.equal((await rejection(agent.openConversation({ user: { githubId: BOB.githubId, token } }))).category, "not-signed-in");
+    }
+    for (const githubId of [0, -1, 1.5, Number.NaN]) {
+      assert.equal((await rejection(agent.openConversation({ user: { githubId, token: BOB.token } }))).category, "unavailable");
+    }
+    assert.equal(sdk.clients.length, 1, "unusable credentials create no client");
+    assert.ok(sdk.clients.every((client) => client.gitHubToken === BOB.token), "only the user's token was ever used");
+    // Alice is unaffected by Bob's rejection.
+    await agent.openConversation({ user: ALICE });
+    assert.equal(sdk.clients.at(-1)?.gitHubToken, ALICE.token);
+  } finally {
+    await agent.close();
+  }
 });

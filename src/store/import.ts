@@ -1,21 +1,23 @@
-// C-09 Store import: the one-time move of v0.2's files into the database (A-17). Reads the
-// sessions folder through the file store (same skip rules) and the token hashes in
-// access-tokens.json, inserts them in one transaction only while the database has no sessions,
-// then renames the folder and the tokens file aside; it never deletes a file. It can go once no
-// v0.2 data remains.
+// C-09 Store import: the one-time move of v0.2's session files into the database (A-17). Reads
+// the sessions folder through the file store (same skip rules; authorless files become the
+// owner's), inserts them in one transaction only while the database has no sessions, then
+// renames the folder aside; it never deletes a file. v0.2's access-tokens.json is no longer
+// imported and stays where it is. It can go once no v0.2 data remains.
 import { rename, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { TOKENS_FILE, createFileStore } from "./file-store.ts";
+import { createFileStore } from "./file-store.ts";
 import type { ImportCounts, PostgresStore } from "./postgres-store.ts";
 import { StoreError } from "./store.ts";
 
 export interface ImportOptions {
-  /** The data folder holding `sessions/` and `access-tokens.json`. */
+  /** The data folder holding `sessions/`. */
   dataDir: string;
+  /** The owner's GitHub ID, the author of session files saved without one. */
+  ownerId: number;
   database: Pick<PostgresStore, "importSessions">;
   /** Receives the counts, a skip or a failed rename: names, numbers and codes only. */
   log: (line: string) => void;
-  /** Clock for token expiry and the rename stamp (tests). Default Date.now. */
+  /** Clock for the rename stamp (tests). Default Date.now. */
   now?: () => number;
 }
 
@@ -32,11 +34,11 @@ function stampOf(ms: number): string {
 }
 
 /**
- * Imports `<dataDir>/sessions/` and the tokens file when the folder exists and the database has
+ * Imports `<dataDir>/sessions/` when the folder exists and the database has
  * no sessions. Rejects with a StoreError (the files stay as they were) when they cannot be read
  * or the transaction fails; a rename that fails after the commit only logs.
  */
-export async function importFiles({ dataDir, database, log, now = Date.now }: ImportOptions): Promise<ImportResult> {
+export async function importFiles({ dataDir, ownerId, database, log, now = Date.now }: ImportOptions): Promise<ImportResult> {
   const folder = join(dataDir, "sessions");
   try {
     await stat(folder);
@@ -44,28 +46,20 @@ export async function importFiles({ dataDir, database, log, now = Date.now }: Im
     if (codeOf(error) === "ENOENT") return "no-files";
     throw new StoreError(codeOf(error));
   }
-  const files = createFileStore(folder, { log, now });
-  const sessions = await files.loadAll();
-  const tokens = await files.loadTokens();
-  const imported = await database.importSessions(sessions, tokens);
+  const sessions = await createFileStore(folder, { ownerId, log, now }).loadAll();
+  const imported = await database.importSessions(sessions);
   if (imported === undefined) {
     log("store import: skipped; the database already has sessions");
     return "skipped";
   }
-  log(`store import: ${imported.sessions} sessions, ${imported.messages} messages, ${imported.tokens} tokens`);
-  const stamp = stampOf(now());
+  log(`store import: ${imported.sessions} sessions, ${imported.messages} messages`);
+  const to = `sessions.imported-${stampOf(now())}`;
   const renamed: string[] = [];
-  for (const [from, to] of [
-    ["sessions", `sessions.imported-${stamp}`],
-    [TOKENS_FILE, `access-tokens.imported-${stamp}.json`],
-  ] as const) {
-    try {
-      await rename(join(dataDir, from), join(dataDir, to));
-      renamed.push(to);
-    } catch (error) {
-      if (codeOf(error) === "ENOENT" && from === TOKENS_FILE) continue;
-      log(`store import: could not rename ${from} to ${to} (${codeOf(error)}); the rows are imported and will not be imported again`);
-    }
+  try {
+    await rename(folder, join(dataDir, to));
+    renamed.push(to);
+  } catch (error) {
+    log(`store import: could not rename sessions to ${to} (${codeOf(error)}); the rows are imported and will not be imported again`);
   }
   return { imported, renamed };
 }

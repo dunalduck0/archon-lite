@@ -20,6 +20,8 @@ export interface Edge {
 
 export interface EdgeOptions {
   javaScriptEnabled?: boolean;
+  /** Accept the servers' throwaway self-signed certificates (loopback HTTPS, A-20). Default true. */
+  ignoreHTTPSErrors?: boolean;
 }
 
 function inside(child: string, parent: string): boolean {
@@ -51,6 +53,7 @@ export async function launchEdge(options: EdgeOptions = {}): Promise<Edge> {
       channel: "msedge",
       headless: true,
       javaScriptEnabled: options.javaScriptEnabled ?? true,
+      ignoreHTTPSErrors: options.ignoreHTTPSErrors ?? true,
       viewport: { width: 1100, height: 800 },
     });
   } catch (error) {
@@ -73,4 +76,19 @@ export async function launchEdge(options: EdgeOptions = {}): Promise<Edge> {
       return closing;
     },
   };
+}
+
+/**
+ * Signs this browser in as the owner of a server started by startFixture, through its fake
+ * GitHub's authorize page, as a person would (C-10, C-11).
+ */
+export async function signInBrowser(context: BrowserContext, server: { url: string; port: number }): Promise<void> {
+  const page = await context.newPage();
+  try {
+    await page.goto(`${server.url}/signin`);
+    await Promise.all([page.waitForURL(/\/login\/oauth\/authorize\?/), page.locator("form.signin button").click()]);
+    await Promise.all([page.waitForURL(`${server.url}/`), page.getByRole("button", { name: "Authorize (stand-in)" }).click()]);
+  } finally {
+    await page.close();
+  }
 }

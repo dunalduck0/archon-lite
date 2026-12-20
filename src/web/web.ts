@@ -1,19 +1,23 @@
-// C-02 Web: HTTP routes, request checks (A-01), the access-key cookie and form (A-12),
+// C-02 Web: HTTP routes, request checks (A-01), the sign-in gate, cookies and pages (A-19),
 // security headers, forms and server-sent event streams. Knows HTTP and HTML only; session
-// state comes from C-03 Sessions and key and token decisions from C-06 Access.
+// state comes from C-03 Sessions and sign-in decisions from C-10 Identity.
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LOOPBACK_HOST, TOKEN_LIFETIME_MS, needsAccess } from "../access/access.ts";
-import type { Access } from "../access/access.ts";
+import { SESSION_LIFETIME_MS, SIGNIN_LIFETIME_MS } from "../identity/identity.ts";
+import type { Identity, User } from "../identity/identity.ts";
 import type { SessionEvent, Sessions } from "../sessions/sessions.ts";
-import { LOST_SESSION, PROMPT_LIMIT, accessPage, errorPage, homePage, notFoundPage, sessionPage } from "./html.ts";
+import { AVATAR_ORIGIN, LOST_SESSION, PROMPT_LIMIT, SIGNIN_FAILED, errorPage, homePage, notAdmittedPage, notFoundPage, sessionPage, signinPage } from "./html.ts";
+import type { Account } from "./html.ts";
 
-export const CONTENT_SECURITY_POLICY = "default-src 'self'";
+export const CONTENT_SECURITY_POLICY = `default-src 'self'; img-src 'self' ${AVATAR_ORIGIN}`;
 export const BUSY_MESSAGE = "This session is still replying";
-export const WRONG_KEY = "That key is not right.";
-export const TOO_MANY_ATTEMPTS = "Too many attempts. Wait a minute.";
-export const KEY_REQUIRED = "Enter the access key first: open /access.";
-export const ACCESS_COOKIE = "archon_access";
+export const SIGN_IN_FIRST = "Sign in first.";
+export const SESSION_COOKIE = "__Host-archon_session";
+export const SIGNIN_COOKIE = "__Host-archon_signin";
+/** How often an open stream rechecks its browser session (C-02). */
+export const STREAM_RECHECK_MS = 60_000;
+/** The loopback address, where localhost also names this server (A-01). */
+export const LOOPBACK_HOST = "127.0.0.1";
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -37,17 +41,19 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
 };
 
 export interface WebOptions {
+  /** Every request but the open routes needs a browser session it admits (A-19). */
+  identity: Identity;
   /** Receives one line per unexpected request failure (error type name only). */
   log?: (line: string) => void;
   /** The configured listening address; Host and Origin must name it. Default 127.0.0.1. */
   host?: string;
-  /** Required for any address but 127.0.0.1: every request except health and the key form needs its cookie. */
-  access?: Access;
+  /** How often open streams recheck their browser session (tests shorten it). Default STREAM_RECHECK_MS. */
+  streamRecheckMs?: number;
 }
 
 class BodyTooLarge extends Error {}
 
-function send(res: ServerResponse, status: number, contentType: string, body: string, headers: Record<string, string> = {}): void {
+function send(res: ServerResponse, status: number, contentType: string, body: string, headers: Record<string, string | string[]> = {}): void {
   res.writeHead(status, {
     "Content-Type": contentType,
     "Content-Length": String(Buffer.byteLength(body)),
@@ -80,21 +86,26 @@ function allowedHost(host: string, req: IncomingMessage): boolean {
 /** A post or stream must not come from another site: its Origin, or failing that Sec-Fetch-Site, must be this server. */
 function sameOrigin(host: string, req: IncomingMessage): boolean {
   const origin = req.headers.origin;
-  if (origin !== undefined) return authorities(host, req).some((name) => origin === `http://${name}`);
+  // The scheme is the connection's own: https over TLS, http on plain loopback (C-01).
+  const scheme = "encrypted" in req.socket && req.socket.encrypted === true ? "https" : "http";
+  if (origin !== undefined) return authorities(host, req).some((name) => origin === `${scheme}://${name}`);
   const site = req.headers["sec-fetch-site"];
   return site === undefined || site === "same-origin" || site === "none";
 }
 
-/** The archon_access cookie's value, if the request has one. */
-function accessToken(req: IncomingMessage): string | undefined {
+/** The named cookie's value, if the request has one. */
+function cookieOf(req: IncomingMessage, name: string): string | undefined {
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const at = part.indexOf("=");
-    if (at > 0 && part.slice(0, at).trim() === ACCESS_COOKIE) return part.slice(at + 1).trim();
+    if (at > 0 && part.slice(0, at).trim() === name) return part.slice(at + 1).trim();
   }
   return undefined;
 }
 
-const ACCESS_COOKIE_ATTRIBUTES = `Path=/; Max-Age=${TOKEN_LIFETIME_MS / 1000}; HttpOnly; SameSite=Strict`;
+/** `__Host-` cookies: Secure, Path=/ and no Domain; Lax so the callback, a cross-site navigation, carries them. */
+const setCookie = (name: string, value: string, maxAgeMs: number) =>
+  `${name}=${value}; Path=/; Max-Age=${Math.floor(maxAgeMs / 1000)}; HttpOnly; Secure; SameSite=Lax`;
+const clearCookie = (name: string) => setCookie(name, "", 0);
 
 /**
  * Starts a server-sent event stream: a full snapshot first, then each change the
@@ -105,15 +116,28 @@ function eventStream(
   res: ServerResponse,
   snapshot: unknown,
   subscribe: (forward: (event: SessionEvent) => void) => Array<() => void>,
+  signedIn: () => boolean,
+  recheckMs: number,
 ): void {
   res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/event-stream; charset=utf-8" });
+  /** Ends the stream once its browser session has ended (A-19); true while it may go on. */
+  const stillSignedIn = () => {
+    if (res.destroyed || res.writableEnded) return false;
+    if (signedIn()) return true;
+    res.end();
+    return false;
+  };
   const write = (event: string, data: unknown) => {
-    if (!res.destroyed && !res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    if (stillSignedIn()) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
   res.write(`retry: ${RECONNECT_MS}\n\n`);
   write("snapshot", snapshot);
   const unsubscribes = subscribe((event) => write(event.type, event));
-  const release = () => unsubscribes.forEach((unsubscribe) => unsubscribe());
+  const recheck = setInterval(stillSignedIn, recheckMs);
+  const release = () => {
+    clearInterval(recheck);
+    unsubscribes.forEach((unsubscribe) => unsubscribe());
+  };
   res.once("close", release);
   if (res.destroyed) release();
 }
@@ -147,11 +171,11 @@ function promptProblem(prompt: string): { status: number; message: string } | un
   return undefined;
 }
 
-export function createWebHandler(sessions: Sessions, options: WebOptions = {}): (req: IncomingMessage, res: ServerResponse) => void {
+export function createWebHandler(sessions: Sessions, options: WebOptions): (req: IncomingMessage, res: ServerResponse) => void {
+  const { identity } = options;
   const log = options.log ?? ((line: string) => console.error(line));
   const host = options.host ?? LOOPBACK_HOST;
-  const access = options.access;
-  if (needsAccess(host) && !access) throw new Error("a server off loopback needs Access (C-06)");
+  const recheckMs = options.streamRecheckMs ?? STREAM_RECHECK_MS;
   const staticCache = new Map<string, string>();
 
   async function staticFile(path: string): Promise<string> {
@@ -163,87 +187,110 @@ export function createWebHandler(sessions: Sessions, options: WebOptions = {}): 
     return body;
   }
 
-  function lost(res: ServerResponse): void {
-    html(res, 404, notFoundPage(sessions.list(), LOST_SESSION));
+  function lost(res: ServerResponse, account: Account): void {
+    html(res, 404, notFoundPage(account, sessions.list(), LOST_SESSION));
   }
 
-  async function postMessage(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
-    if (!sessions.get(id)) return lost(res);
+  async function postMessage(req: IncomingMessage, res: ServerResponse, account: Account, id: string): Promise<void> {
+    if (!sessions.get(id)) return lost(res, account);
     const prompt = promptFrom(await readForm(req));
     const problem = promptProblem(prompt);
     const result = problem ? undefined : sessions.send(id, prompt);
     if (result === "started") return redirect(res, `/sessions/${id}`);
     const view = sessions.get(id);
-    if (!view || result === "not-found") return lost(res);
+    if (!view || result === "not-found") return lost(res, account);
     const status = problem ? problem.status : 409;
-    html(res, status, sessionPage(sessions.list(), view, problem ? problem.message : BUSY_MESSAGE));
+    html(res, status, sessionPage(account, sessions.list(), view, problem ? problem.message : BUSY_MESSAGE));
   }
 
-  async function postSession(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  async function postSession(req: IncomingMessage, res: ServerResponse, account: Account, user: User): Promise<void> {
     const prompt = promptFrom(await readForm(req));
     const problem = promptProblem(prompt);
-    if (problem) return html(res, problem.status, homePage(sessions.list(), problem.message));
-    redirect(res, `/sessions/${sessions.create(prompt).id}`);
+    if (problem) return html(res, problem.status, homePage(account, sessions.list(), problem.message));
+    redirect(res, `/sessions/${sessions.create(prompt, user.githubId).id}`);
   }
 
-  /** GET shows the key form; POST redeems the key. On loopback both go home. */
-  async function keyRoute(req: IncomingMessage, res: ServerResponse, method: string): Promise<void> {
-    if (!access) {
-      req.resume();
-      return redirect(res, "/");
-    }
-    if (method === "GET" || method === "HEAD") return html(res, 200, accessPage());
-    if (method !== "POST") return text(res, 405, "Method not allowed.");
-    const result = await access.redeem((await readForm(req)).get("key") ?? "");
-    if (result === "wrong") return html(res, 401, accessPage(WRONG_KEY));
-    if (result === "limited") return html(res, 429, accessPage(TOO_MANY_ATTEMPTS));
-    send(res, 303, "text/plain; charset=utf-8", "", { Location: "/", "Set-Cookie": `${ACCESS_COOKIE}=${result.token}; ${ACCESS_COOKIE_ATTRIBUTES}` });
+  /** Back from GitHub: a session cookie and home, the "not admitted" page, or the sign-in page with the fixed reason. */
+  async function callback(req: IncomingMessage, res: ServerResponse, query: URLSearchParams): Promise<void> {
+    const result = await identity.finish(query, cookieOf(req, SIGNIN_COOKIE));
+    const cleared = clearCookie(SIGNIN_COOKIE);
+    if (result === "not-admitted") return send(res, 403, "text/html; charset=utf-8", notAdmittedPage(), { "Set-Cookie": cleared });
+    if (result === "failed") return send(res, 400, "text/html; charset=utf-8", signinPage(SIGNIN_FAILED), { "Set-Cookie": cleared });
+    send(res, 303, "text/plain; charset=utf-8", "", {
+      Location: "/",
+      "Set-Cookie": [cleared, setCookie(SESSION_COOKIE, result.sessionCookie, SESSION_LIFETIME_MS)],
+    });
   }
 
-  // Order: Host, then Origin, then the open routes, then the key (A-01, A-12), then routing.
+  /** Needs the form's anti-forgery token (the Origin was checked already); ends this browser's session only. */
+  async function signOut(req: IncomingMessage, res: ServerResponse, cookie: string | undefined): Promise<void> {
+    const formToken = (await readForm(req)).get("form_token") ?? undefined;
+    if (!(await identity.signOut(cookie, formToken))) return text(res, 403, "Forbidden: sign out from this site's own page.");
+    send(res, 303, "text/plain; charset=utf-8", "", { Location: "/signin", "Set-Cookie": clearCookie(SESSION_COOKIE) });
+  }
+
+  // Order: Host, then Origin, then the open routes, then the sign-in gate (A-01, A-19), then routing.
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!allowedHost(host, req)) return text(res, 400, "Bad request: unexpected Host.");
     const method = req.method ?? "GET";
-    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const path = url.pathname;
     const read = method === "GET" || method === "HEAD";
     const stream = method === "GET" && (path === "/events" || path.endsWith("/events"));
     // Posts and event streams must come from this server's own pages.
     if ((!read || stream) && !sameOrigin(host, req)) return text(res, 403, "Forbidden: cross-site request.");
     if (read && path === "/healthz") return text(res, 200, "ok");
-    if (path === "/access") return keyRoute(req, res, method);
-    if (access && !(await access.check(accessToken(req)))) {
-      req.resume();
-      return read && !stream ? html(res, 401, accessPage()) : text(res, 401, KEY_REQUIRED);
-    }
-
-    if (read && path === "/") return html(res, 200, homePage(sessions.list()));
     if (read && STATIC_FILES[path]) return send(res, 200, STATIC_FILES[path], await staticFile(path));
+    const cookie = cookieOf(req, SESSION_COOKIE);
+    if (read && path === "/signin") return identity.check(cookie) ? redirect(res, "/") : html(res, 200, signinPage());
+    if (method === "POST" && path === "/auth/github") {
+      req.resume();
+      const { authorizeUrl, signinCookie } = identity.begin();
+      return send(res, 303, "text/plain; charset=utf-8", "", { Location: authorizeUrl, "Set-Cookie": setCookie(SIGNIN_COOKIE, signinCookie, SIGNIN_LIFETIME_MS) });
+    }
+    if (read && path === "/auth/github/callback") return callback(req, res, url.searchParams);
+    const user = identity.check(cookie);
+    if (!user || cookie === undefined) {
+      req.resume();
+      return read && !stream ? redirect(res, "/signin") : text(res, 401, SIGN_IN_FIRST);
+    }
+    if (method === "POST" && path === "/signout") return signOut(req, res, cookie);
+    const account: Account = { login: user.login, avatarUrl: user.avatarUrl, formToken: identity.formToken(cookie) };
+    const signedIn = () => identity.check(cookie) !== undefined;
+
+    if (read && path === "/") return html(res, 200, homePage(account, sessions.list()));
     if (stream && path === "/events") {
-      return eventStream(res, { sessions: sessions.list() }, (forward) => [sessions.subscribe("list", forward)]);
+      return eventStream(res, { sessions: sessions.list() }, (forward) => [sessions.subscribe("list", forward)], signedIn, recheckMs);
     }
     const eventsMatch = SESSION_EVENTS_PATH.exec(path);
     if (stream && eventsMatch?.[1]) {
       const id = eventsMatch[1];
       const view = sessions.get(id);
-      if (!view) return lost(res);
+      if (!view) return lost(res, account);
       // One stream per tab: every summary for the sidebar, plus this session's turns.
-      return eventStream(res, { sessions: sessions.list(), session: view }, (forward) => [
-        sessions.subscribe("list", forward),
-        sessions.subscribe({ id }, (event) => {
-          if (event.type !== "session-changed") forward(event);
-        }),
-      ]);
+      return eventStream(
+        res,
+        { sessions: sessions.list(), session: view },
+        (forward) => [
+          sessions.subscribe("list", forward),
+          sessions.subscribe({ id }, (event) => {
+            if (event.type !== "session-changed") forward(event);
+          }),
+        ],
+        signedIn,
+        recheckMs,
+      );
     }
     const sessionMatch = SESSION_PATH.exec(path);
     if (read && sessionMatch?.[1]) {
       const view = sessions.get(sessionMatch[1]);
-      return view ? html(res, 200, sessionPage(sessions.list(), view)) : lost(res);
+      return view ? html(res, 200, sessionPage(account, sessions.list(), view)) : lost(res, account);
     }
-    if (read && path.startsWith("/sessions/")) return lost(res);
-    if (method === "POST" && path === "/sessions") return postSession(req, res);
+    if (read && path.startsWith("/sessions/")) return lost(res, account);
+    if (method === "POST" && path === "/sessions") return postSession(req, res, account, user);
     const messagesMatch = MESSAGES_PATH.exec(path);
-    if (method === "POST" && messagesMatch?.[1]) return postMessage(req, res, messagesMatch[1]);
-    html(res, 404, notFoundPage(sessions.list(), "There is no page at this address."));
+    if (method === "POST" && messagesMatch?.[1]) return postMessage(req, res, account, messagesMatch[1]);
+    html(res, 404, notFoundPage(account, sessions.list(), "There is no page at this address."));
   }
 
   return (req, res) => {

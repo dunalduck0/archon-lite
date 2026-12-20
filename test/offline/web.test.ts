@@ -13,6 +13,7 @@ import { createGate } from "../support/scripted-agent.ts";
 import type { Gate, ScriptedAgentOptions } from "../support/scripted-agent.ts";
 import { request, serveHandler, startFixture } from "../support/server-fixture.ts";
 import type { Fixture, HttpResult } from "../support/server-fixture.ts";
+import { sessionCookieHeader, stubIdentity } from "../support/sign-in.ts";
 
 const UUID_PATH = /^\/sessions\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const LOST = "There is no session at this address on this server.";
@@ -33,7 +34,7 @@ async function done(f: Fixture): Promise<void> {
 }
 
 function assertSafeHeaders(res: HttpResult): void {
-  assert.equal(res.headers["content-security-policy"], "default-src 'self'");
+  assert.equal(res.headers["content-security-policy"], CONTENT_SECURITY_POLICY);
   assert.equal(res.headers["x-content-type-options"], "nosniff");
   // Not no-referrer: that makes browsers send "Origin: null" on same-site posts, which the Origin check refuses.
   assert.equal(res.headers["referrer-policy"], "same-origin");
@@ -174,14 +175,14 @@ test("prompt limits: empty 400, over 20,000 characters 413, exactly 20,000 accep
 });
 
 /** Posts an oversized body in paced chunks over a raw socket and returns the whole response. */
-function slowOversizedPost(port: number, chunked: boolean): Promise<string> {
+function slowOversizedPost(port: number, chunked: boolean, cookie: string): Promise<string> {
   const size = 1_100_000;
   const piece = Buffer.alloc(64 * 1024, "x");
   return new Promise<string>((resolve, reject) => {
     const socket = connect(port, "127.0.0.1", async () => {
       const length = chunked ? "Transfer-Encoding: chunked" : `Content-Length: ${size + "prompt=".length}`;
       socket.write(
-        `POST /sessions HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\n` +
+        `POST /sessions HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://127.0.0.1:${port}\r\nCookie: ${sessionCookieHeader(cookie)}\r\n` +
           `Content-Type: application/x-www-form-urlencoded\r\n${length}\r\n\r\n`,
       );
       socket.pause(); // read the answer only after sending, like a client busy uploading
@@ -204,7 +205,7 @@ function slowOversizedPost(port: number, chunked: boolean): Promise<string> {
 test("an oversized body still gets its 413 answer while the client keeps sending, and nothing is created", async () => {
   const f = await fixture();
   for (const chunked of [false, true]) {
-    const raw = await slowOversizedPost(f.port, chunked);
+    const raw = await slowOversizedPost(f.port, chunked, f.cookie ?? "");
     assert.match(raw, /^HTTP\/1\.1 413 /, `413 delivered (${chunked ? "chunked" : "Content-Length"})`);
     assert.match(raw, /The request is too large\./);
   }
@@ -436,10 +437,11 @@ test("an unexpected error returns a generic 500 page; the log holds only the typ
     },
   };
   const logs: string[] = [];
-  const server = await serveHandler(createWebHandler(broken, { log: (line) => logs.push(line) }));
+  const stub = stubIdentity();
+  const server = await serveHandler(createWebHandler(broken, { identity: stub.identity, log: (line) => logs.push(line) }));
   try {
     for (const options of [{ path: "/" }, { path: "/sessions", form: { prompt: "x" } }, { path: "/events" }]) {
-      const res = await request(server.port, options);
+      const res = await request(server.port, { ...options, headers: { Cookie: sessionCookieHeader(stub.cookie) } });
       assert.equal(res.status, 500);
       assert.equal(res.headers["content-security-policy"], CONTENT_SECURITY_POLICY);
       assert.match(res.body, /Something went wrong/);

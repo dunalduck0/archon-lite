@@ -10,16 +10,17 @@ import type { StoredSession } from "../../src/store/store.ts";
 import { leaks } from "../support/hostile.ts";
 import { createMemoryStore } from "../support/memory-store.ts";
 import type { MemoryStore } from "../support/memory-store.ts";
-import { createGate, createScriptedAgent } from "../support/scripted-agent.ts";
+import { createGate, createScriptedAgent, tokenStub } from "../support/scripted-agent.ts";
 import type { ScriptedAgent, ScriptedAgentOptions } from "../support/scripted-agent.ts";
 import { waitFor } from "../support/wait.ts";
+import { OWNER_ID } from "../support/store-records.ts";
 
 const SAVED_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
 function setup(options: ScriptedAgentOptions & SessionsOptions = {}, store: MemoryStore = createMemoryStore(), agent?: ScriptedAgent) {
   const scripted = agent ?? createScriptedAgent(options);
   const logs: string[] = [];
-  const sessions = createSessions(scripted, store, { log: (line) => logs.push(line), checkpointMs: options.checkpointMs });
+  const sessions = createSessions(scripted, store, tokenStub(), { log: (line) => logs.push(line), checkpointMs: options.checkpointMs });
   return { agent: scripted, store, sessions, logs };
 }
 
@@ -49,6 +50,7 @@ function saved(overrides: Partial<StoredSession> = {}): StoredSession {
     partial: null,
     lastActivity: "2026-12-20T10:00:00.000Z",
     sdkSessionId: "sdk-saved-1",
+    authorId: OWNER_ID,
     ...overrides,
   };
 }
@@ -62,7 +64,7 @@ test("Flow 1: a session is saved as running, then with its SDK ID before the pro
     },
   });
   store.delayMs = 20;
-  const created = sessions.create("hello");
+  const created = sessions.create("hello", OWNER_ID);
   await settled(sessions, created.id);
   await quiet(store);
   const states = store.saves.map((s) => `${s.state}:${s.sdkSessionId ?? "none"}`);
@@ -76,6 +78,7 @@ test("Flow 1: a session is saved as running, then with its SDK ID before the pro
     partial: "",
     lastActivity: store.saves[0]?.lastActivity,
     sdkSessionId: null,
+    authorId: OWNER_ID,
   });
   assert.equal(atSend?.sdkSessionId, "conversation-1", "the SDK ID is on disk before the prompt is sent");
   assert.deepEqual(store.saved.get(created.id)?.messages, [
@@ -90,7 +93,7 @@ test("a busy send changes nothing on disk either (A-04)", async () => {
   const gate = createGate();
   const { sessions, store } = setup({ reply: () => ({ deltas: ["part"], hold: gate.promise }) });
   try {
-    const s = sessions.create("slow");
+    const s = sessions.create("slow", OWNER_ID);
     await waitFor(() => sessions.get(s.id)?.partial === "part", "partial");
     await quiet(store);
     const count = store.saves.length;
@@ -108,7 +111,7 @@ test("partial replies are checkpointed at most once per interval while they chan
   const gate = createGate();
   const deltas = Array.from({ length: 20 }, (_, i) => `d${i} `);
   const { sessions, store } = setup({ checkpointMs: 60, reply: () => ({ deltas, delayMs: 10, hold: gate.promise, final: "final" }) });
-  const s = sessions.create("go");
+  const s = sessions.create("go", OWNER_ID);
   await waitFor(() => sessions.get(s.id)?.partial === deltas.join(""), "all deltas", 5000);
   await sleep(150);
   const checkpoints = store.saves.filter((r) => r.state === "running" && r.partial);
@@ -132,7 +135,7 @@ test("partial replies are checkpointed at most once per interval while they chan
 test("saves of one session run one at a time and the latest state wins", async () => {
   const { sessions, store } = setup({ checkpointMs: 5, reply: (prompt) => ({ deltas: ["a", "b", "c", "d"], delayMs: 3, final: `done ${prompt}` }) });
   store.delayMs = 15;
-  const s = sessions.create("one");
+  const s = sessions.create("one", OWNER_ID);
   await settled(sessions, s.id);
   sessions.send(s.id, "two");
   await settled(sessions, s.id);
@@ -148,7 +151,7 @@ test("a failed save logs the session ID and error code only; the next change sav
   const gate = createGate();
   const { sessions, store, logs } = setup({ reply: () => ({ deltas: ["x"], hold: gate.promise, final: "done" }) });
   store.failNext("ENOSPC");
-  const s = sessions.create("secret prompt");
+  const s = sessions.create("secret prompt", OWNER_ID);
   await waitFor(() => logs.length === 1, "the failure line");
   assert.deepEqual(logs, [`session ${s.id} save failed: ENOSPC`]);
   await quiet(store);
@@ -173,11 +176,11 @@ test("stop() saves running sessions with their partial; later deltas and endings
     reply: (prompt) =>
       prompt === "slow" ? { deltas: ["kept ", "so far", " LATE"], delayMs: 200, hold: gate.promise, final: "never saved" } : { deltas: ["ok"] },
   });
-  const done = sessions.create("quick");
+  const done = sessions.create("quick", OWNER_ID);
   await settled(sessions, done.id);
   await quiet(store);
   const doneSaves = store.saves.filter((r) => r.id === done.id).length;
-  const s = sessions.create("slow");
+  const s = sessions.create("slow", OWNER_ID);
   await waitFor(() => sessions.get(s.id)?.partial === "kept so far", "partial");
   await sessions.stop();
   const flushed = store.saves.length;
@@ -245,7 +248,7 @@ test("after a restart a follow-up resumes the saved SDK conversation, so the age
   const agent = createScriptedAgent();
   const store = createMemoryStore();
   const first = setup({}, store, agent);
-  const s = first.sessions.create("remember PLUM");
+  const s = first.sessions.create("remember PLUM", OWNER_ID);
   await settled(first.sessions, s.id);
   await first.sessions.stop();
 
@@ -322,7 +325,7 @@ test("saved notices carry their kind (resume, restart, failure category); views 
 test("a failed database save logs the session ID and its SQLSTATE, digits included", async () => {
   const { sessions, store, logs } = setup();
   store.failNext("42P01");
-  const s = sessions.create("q");
+  const s = sessions.create("q", OWNER_ID);
   await settled(sessions, s.id);
   await quiet(store);
   assert.deepEqual(logs, [`session ${s.id} save failed: 42P01`]);

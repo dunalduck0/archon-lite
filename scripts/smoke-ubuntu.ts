@@ -1,4 +1,6 @@
-// Runs the live smoke (test/live/smoke.ts) on the Ubuntu host over SSH (M-03/M-06, A-13).
+// Runs the live smoke (test/live/smoke.ts) on the Ubuntu host over SSH (M-03/M-06/M-13, A-13).
+// The smoke runs a per-user SDK client on the host's `gh auth token` token, held in memory only
+// (A-21), in its own data folder with disposable GitHub IDs: never the service's users or homes.
 // Default: stages only the smoke inputs in a unique ~/arena/c1/c1-smoke-* folder, reuses the
 // app's dependencies after checking the SDK version, runs the smoke with the SSH-discovered
 // absolute Node, and always removes the staging folder.
@@ -35,7 +37,7 @@ async function checkSdkVersion(): Promise<string> {
   return version;
 }
 
-/** package.json, src/ and the smoke, as repository-relative paths with base64 contents. */
+/** package.json, src/, the smoke and its in-memory store, as repository-relative paths with base64 contents. */
 function payload(): string {
   const files: Record<string, string> = {};
   const add = (full: string) => {
@@ -51,6 +53,9 @@ function payload(): string {
   add(join(repoRoot, "package.json"));
   walk(join(repoRoot, "src"));
   add(join(repoRoot, "test", "live", "smoke.ts"));
+  // The smoke's bad-token turn runs through Sessions on the test store (v0.4).
+  add(join(repoRoot, "test", "support", "memory-store.ts"));
+  add(join(repoRoot, "test", "support", "hostile.ts"));
   return JSON.stringify(files);
 }
 

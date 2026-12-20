@@ -7,12 +7,12 @@ import { once } from "node:events";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { TOKENS_FILE, createFileStore } from "../../src/store/file-store.ts";
+import { IDENTITY_FILE, createFileStore } from "../../src/store/file-store.ts";
 import { StoreError } from "../../src/store/store.ts";
 import type { StoredSession } from "../../src/store/store.ts";
 import { testDataDir } from "../support/isolation.ts";
-import { storeContract } from "../support/store-contract.ts";
-import { WRITER_ID, storedSession, writerRecords } from "../support/store-records.ts";
+import { storeContract, storedUser } from "../support/store-contract.ts";
+import { OWNER_ID, WRITER_ID, storedSession, writerRecords } from "../support/store-records.ts";
 
 const writerFile = resolve(import.meta.dirname, "../support/store-writer.ts");
 
@@ -24,7 +24,7 @@ async function folder(t: { after(fn: () => Promise<void>): void }): Promise<stri
 
 function storeIn(dir: string) {
   const logs: string[] = [];
-  return { store: createFileStore(dir, { log: (line) => logs.push(line) }), logs };
+  return { store: createFileStore(dir, { ownerId: OWNER_ID, log: (line) => logs.push(line) }), logs };
 }
 
 for (const contract of storeContract) {
@@ -151,6 +151,7 @@ test("unreadable, invalid and wrong-shape files are skipped with one line each a
     [`${id(6)}.json`]: JSON.stringify({ ...storedSession({ id: id(6) }), lastActivity: "yesterday" }),
     [`${id(7)}.json`]: "[]",
     [`${id(8)}.json`]: JSON.stringify({ ...storedSession({ id: id(8) }), sdkSessionId: 42 }),
+    [`${id(9)}.json`]: JSON.stringify({ ...storedSession({ id: id(9) }), authorId: "4242" }),
     "notes.txt": "ignored",
     "ABCDEFAB-0000-4000-8000-000000000000.json": "ignored: not a lowercase session ID",
     [`.${good.id}.0123456789ab.tmp`]: "{ half a write",
@@ -175,6 +176,7 @@ test("unreadable, invalid and wrong-shape files are skipped with one line each a
     `session file skipped: ${id(6)}.json (wrong shape)`,
     `session file skipped: ${id(7)}.json (wrong shape)`,
     `session file skipped: ${id(8)}.json (wrong shape)`,
+    `session file skipped: ${id(9)}.json (wrong shape)`,
   ]);
   for (const [name, was] of before) {
     assert.equal(await readFile(join(dir, name), "utf8"), was.text, `${name} is unchanged`);
@@ -209,34 +211,76 @@ test("a failed save rejects with a code-only storage error and leaves no file; a
   assert.deepEqual(await readdir(data.dir), ["sessions"]);
 });
 
-test("tokens live in <dataDir>/access-tokens.json in the v0.2 format, owner-only, replaced whole; damage means no tokens", async (t) => {
+test("a v0.3 session file without an author loads as the owner's and is not rewritten (C-05)", async (t) => {
+  const dir = await folder(t);
+  await mkdir(dir, { recursive: true });
+  const { authorId: _author, ...v03 } = storedSession();
+  const file = join(dir, `${v03.id}.json`);
+  await writeFile(file, JSON.stringify(v03));
+  const { store, logs } = storeIn(dir);
+  assert.deepEqual(await store.loadAll(), [{ ...v03, authorId: OWNER_ID }]);
+  assert.equal(await readFile(file, "utf8"), JSON.stringify(v03), "left as it was until the next save");
+  const other = createFileStore(dir, { ownerId: 99, log: () => {} });
+  assert.equal((await other.loadAll())[0]?.authorId, 99, "the configured owner is the author");
+  assert.deepEqual(logs, []);
+  assert.throws(() => createFileStore(dir, { ownerId: 0 }), TypeError);
+});
+
+test("users and browser sessions live in <dataDir>/identity.json, owner-only, replaced whole; malformed entries are dropped one by one", async (t) => {
   const data = await testDataDir();
   t.after(() => data.remove());
-  const tokensFile = join(data.dir, TOKENS_FILE);
+  const identityFile = join(data.dir, IDENTITY_FILE);
   const now = Date.parse("2026-12-20T00:00:00Z");
-  const store = createFileStore(join(data.dir, "sessions"), { now: () => now });
+  const logs: string[] = [];
+  const store = createFileStore(join(data.dir, "sessions"), { ownerId: OWNER_ID, now: () => now, log: (line) => logs.push(line) });
   const hash = (n: number) => n.toString(16).padStart(64, "0");
-  // A v0.2 file: { version: 1, tokens: [{ hash, expires }] }, with one expired and one malformed entry.
+  const owner = storedUser();
   await writeFile(
-    tokensFile,
-    JSON.stringify({ version: 1, tokens: [{ hash: hash(1), expires: now + 1000 }, { hash: hash(2), expires: now - 1 }, { hash: "x", expires: now + 5 }] }),
+    identityFile,
+    JSON.stringify({
+      version: 1,
+      users: [owner, { ...owner, githubId: "4242" }, null],
+      browserSessions: [
+        { hash: hash(1), githubId: OWNER_ID, expiresAt: now + 1000 },
+        { hash: hash(2), githubId: OWNER_ID, expiresAt: now - 1 },
+        { hash: "x", githubId: OWNER_ID, expiresAt: now + 5 },
+      ],
+    }),
   );
-  assert.deepEqual(await store.loadTokens(), [{ hash: hash(1), expiresAt: now + 1000 }]);
-  await store.addToken({ hash: hash(3), expiresAt: now + 2000 });
-  assert.deepEqual(JSON.parse(await readFile(tokensFile, "utf8")), {
+  assert.deepEqual(await store.loadUsers(), [owner]);
+  assert.deepEqual(await store.loadBrowserSessions(), [{ hash: hash(1), githubId: OWNER_ID, expiresAt: now + 1000 }]);
+  await store.addBrowserSession({ hash: hash(3), githubId: OWNER_ID, expiresAt: now + 2000 });
+  assert.deepEqual(JSON.parse(await readFile(identityFile, "utf8")), {
     version: 1,
-    tokens: [
-      { hash: hash(1), expires: now + 1000 },
-      { hash: hash(3), expires: now + 2000 },
+    users: [owner],
+    browserSessions: [
+      { hash: hash(1), githubId: OWNER_ID, expiresAt: now + 1000 },
+      { hash: hash(3), githubId: OWNER_ID, expiresAt: now + 2000 },
     ],
   });
-  assert.deepEqual(await readdir(data.dir), [TOKENS_FILE], "no temporary file is left");
-  if (process.platform !== "win32") assert.equal((await stat(tokensFile)).mode & 0o777, 0o600);
+  assert.deepEqual(await readdir(data.dir), [IDENTITY_FILE], "no temporary file is left");
+  if (process.platform !== "win32") assert.equal((await stat(identityFile)).mode & 0o777, 0o600);
   // Sign-ins arriving together are all kept.
-  await Promise.all([4, 5, 6, 7].map((n) => store.addToken({ hash: hash(n), expiresAt: now + 3000 + n })));
-  assert.equal((await store.loadTokens()).length, 6);
-  for (const damaged of ["{ not json", JSON.stringify({ version: 2, tokens: [] }), "[]"]) {
-    await writeFile(tokensFile, damaged);
-    assert.deepEqual(await store.loadTokens(), [], damaged);
+  await Promise.all([4, 5, 6, 7].map((n) => store.addBrowserSession({ hash: hash(n), githubId: OWNER_ID, expiresAt: now + 3000 + n })));
+  assert.equal((await store.loadBrowserSessions()).length, 6);
+  assert.deepEqual(logs, []);
+});
+
+test("a damaged identity.json is logged once, reads as empty, and is never overwritten; v0.3 access-tokens.json is ignored", async (t) => {
+  const data = await testDataDir();
+  t.after(() => data.remove());
+  const identityFile = join(data.dir, IDENTITY_FILE);
+  await writeFile(join(data.dir, "access-tokens.json"), JSON.stringify({ version: 1, tokens: [{ hash: "0".repeat(64), expires: Date.now() + 1e6 }] }));
+  for (const damaged of ["{ not json", JSON.stringify({ version: 2, users: [], browserSessions: [] }), "[]", JSON.stringify({ version: 1, users: {} })]) {
+    await writeFile(identityFile, damaged);
+    const logs: string[] = [];
+    const store = createFileStore(join(data.dir, "sessions"), { ownerId: OWNER_ID, log: (line) => logs.push(line) });
+    assert.deepEqual(await store.loadUsers(), [], damaged);
+    assert.deepEqual(await store.loadBrowserSessions(), []);
+    await assert.rejects(store.saveUser(storedUser()), (error: unknown) => error instanceof StoreError && error.code === "EBADIDENTITY");
+    await assert.rejects(store.addBrowserSession({ hash: "1".repeat(64), githubId: OWNER_ID, expiresAt: Date.now() + 1000 }), { code: "EBADIDENTITY" });
+    assert.equal(await readFile(identityFile, "utf8"), damaged, "left as it was");
+    assert.deepEqual(logs, [`identity file skipped: ${IDENTITY_FILE} (wrong shape); sign-ins are not saved until it is fixed or removed`]);
   }
+  assert.deepEqual((await readdir(data.dir)).sort(), ["access-tokens.json", IDENTITY_FILE]);
 });

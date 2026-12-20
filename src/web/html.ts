@@ -4,6 +4,16 @@
 import type { Message, SessionSummary, SessionView } from "../sessions/sessions.ts";
 
 export const PROMPT_LIMIT = 20_000;
+/** The only avatar origin the content security policy allows (C-02). */
+export const AVATAR_ORIGIN = "https://avatars.githubusercontent.com";
+export const SIGNIN_FAILED = "Sign-in did not finish. Try again.";
+
+/** The signed-in account shown in the sidebar's menu, with its sign-out form's anti-forgery token. */
+export interface Account {
+  login: string;
+  avatarUrl: string;
+  formToken: string;
+}
 
 export function escapeHtml(text: string): string {
   return text
@@ -19,7 +29,38 @@ function time(date: Date): string {
   return `<time datetime="${escapeHtml(date.toISOString())}">${escapeHtml(shown)}</time>`;
 }
 
-function layout(title: string, sessions: SessionSummary[], currentId: string | undefined, newError: string | undefined, main: string): string {
+/** True only for an https URL on the GitHub avatar host; anything else shows the login's first letter. */
+function githubAvatar(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === AVATAR_ORIGIN && parsed.username === "" && parsed.password === "" && url.startsWith(`${AVATAR_ORIGIN}/`);
+  } catch {
+    return false;
+  }
+}
+
+/** The account menu: avatar (or first letter) and login, opening to the sign-out form. */
+function accountMenu(account: Account): string {
+  const letter = [...account.login][0]?.toUpperCase() ?? "?";
+  const avatar = githubAvatar(account.avatarUrl)
+    ? `<img class="avatar" src="${escapeHtml(account.avatarUrl)}" alt="" width="24" height="24">`
+    : `<span class="avatar letter" aria-hidden="true">${escapeHtml(letter)}</span>`;
+  return (
+    `<details class="account"><summary>${avatar}<span class="login">${escapeHtml(account.login)}</span></summary>` +
+    `<form class="signout" method="post" action="/signout">` +
+    `<input type="hidden" name="form_token" value="${escapeHtml(account.formToken)}">` +
+    `<button type="submit">Sign out</button></form></details>`
+  );
+}
+
+function layout(
+  account: Account,
+  title: string,
+  sessions: SessionSummary[],
+  currentId: string | undefined,
+  newError: string | undefined,
+  main: string,
+): string {
   const rows = sessions
     .map((s) => {
       const current = s.id === currentId ? ' aria-current="page"' : "";
@@ -45,15 +86,16 @@ function layout(title: string, sessions: SessionSummary[], currentId: string | u
     `<button type="submit">Start</button></form>` +
     `<ul class="sessions">${rows}</ul>` +
     (rows ? "" : `<p class="empty">No sessions yet.</p>`) +
+    accountMenu(account) +
     `</nav><main${currentId ? ` data-session="${escapeHtml(currentId)}"` : ""}>${main}</main></div></body></html>`
   );
 }
 
-export function homePage(sessions: SessionSummary[], newError?: string): string {
+export function homePage(account: Account, sessions: SessionSummary[], newError?: string): string {
   const hint = sessions.length
     ? "Choose a session in the sidebar or start a new one."
     : "Type a request in New session to start talking with Copilot.";
-  return layout("Home", sessions, undefined, newError, `<h1>Archon-Lite</h1><p class="hint">${hint}</p>`);
+  return layout(account, "Home", sessions, undefined, newError, `<h1>Archon-Lite</h1><p class="hint">${hint}</p>`);
 }
 
 const ROLE_LABELS: Record<Message["role"], string> = { user: "You", assistant: "Copilot", notice: "Notice" };
@@ -66,7 +108,7 @@ function message(m: Message): string {
   );
 }
 
-export function sessionPage(sessions: SessionSummary[], session: SessionView, replyError?: string): string {
+export function sessionPage(account: Account, sessions: SessionSummary[], session: SessionView, replyError?: string): string {
   const running = session.state === "running";
   const partial = running
     ? `<li class="message assistant partial" aria-busy="true"><div class="role">Copilot</div>` +
@@ -82,27 +124,42 @@ export function sessionPage(sessions: SessionSummary[], session: SessionView, re
     `<textarea id="reply-prompt" name="prompt" rows="3" maxlength="${PROMPT_LIMIT}" required${disabled}></textarea>` +
     (replyError ? `<p class="error" role="alert">${escapeHtml(replyError)}</p>` : "") +
     `<button type="submit"${disabled}>Send</button></form>`;
-  return layout(session.title, sessions, session.id, undefined, main);
+  return layout(account, session.title, sessions, session.id, undefined, main);
 }
 
 /** Unknown session links (saved sessions survive restarts, so this means it never existed here). */
 export const LOST_SESSION = "There is no session at this address on this server.";
 
-export function notFoundPage(sessions: SessionSummary[], text: string): string {
-  return layout("Not found", sessions, undefined, undefined, `<h1>Not found</h1><p class="hint">${escapeHtml(text)}</p>`);
+export function notFoundPage(account: Account, sessions: SessionSummary[], text: string): string {
+  return layout(account, "Not found", sessions, undefined, undefined, `<h1>Not found</h1><p class="hint">${escapeHtml(text)}</p>`);
 }
 
-/** The key form (C-02): no stylesheet or script, since nothing but this page and health is open without the key. */
-export function accessPage(error?: string): string {
+/** A page outside the app: no sidebar and no script, since it is open without sign-in. */
+function standalone(title: string, main: string): string {
   return (
     `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<meta name="color-scheme" content="light dark"><title>Enter access key · Archon-Lite</title></head><body><main>` +
-    `<h1>Enter access key</h1><p>This Archon-Lite server needs its access key. The operator can read it on the server.</p>` +
-    `<form method="post" action="/access"><label for="key">Access key</label> ` +
-    `<input id="key" name="key" type="password" autocomplete="off" required autofocus> ` +
-    (error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : "") +
-    `<button type="submit">Enter</button></form></main></body></html>`
+    `<meta name="color-scheme" content="light dark"><title>${escapeHtml(title)} · Archon-Lite</title>` +
+    `<link rel="stylesheet" href="/static/style.css"></head><body><main class="standalone">${main}</main></body></html>`
+  );
+}
+
+/** The sign-in page (C-02), with a fixed reason after a sign-in that did not finish. */
+export function signinPage(error?: string): string {
+  return standalone(
+    "Sign in",
+    `<h1>Sign in</h1><p class="hint">This Archon-Lite server admits only its owner's GitHub account.</p>` +
+      (error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : "") +
+      `<form class="signin" method="post" action="/auth/github"><button type="submit">Sign in with GitHub</button></form>`,
+  );
+}
+
+/** Another GitHub account signed in: no cookie, nothing stored (A-23). */
+export function notAdmittedPage(): string {
+  return standalone(
+    "Not admitted",
+    `<h1>Not admitted</h1><p class="hint">This Archon-Lite server admits only its owner's GitHub account. ` +
+      `<a href="/signin">Back to sign in</a>.</p>`,
   );
 }
 

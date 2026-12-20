@@ -3,7 +3,7 @@
 // Copilot login. Server fixtures use the real adapter over the scripted SDK instead.
 import { setTimeout as sleep } from "node:timers/promises";
 import { AgentError } from "../../src/agent/agent.ts";
-import type { Agent, AgentErrorCategory, Conversation } from "../../src/agent/agent.ts";
+import type { Agent, AgentErrorCategory, AgentUser, Conversation } from "../../src/agent/agent.ts";
 import { FAKE_STACK_FRAME, FAKE_TOKEN } from "./hostile.ts";
 
 export interface ScriptedReply {
@@ -31,6 +31,8 @@ export interface ScriptedAgent extends Agent {
   opens: number;
   /** The resumeId of each openConversation attempt, in order. */
   resumeIds: Array<string | undefined>;
+  /** The user (GitHub ID and token) of each openConversation attempt, in order. */
+  users: AgentUser[];
   /** Prompts received, with the conversation number that received each. */
   sent: Array<{ conversation: number; prompt: string }>;
   closed: boolean;
@@ -49,6 +51,14 @@ export interface Gate {
   release(): void;
 }
 
+/** A fake token stored for every user unless the test changes or removes it. */
+export const AUTHOR_TOKEN = "gho_author_fake_token_0001";
+
+/** Identity's `tokenFor` over a map a test can edit; unknown users get AUTHOR_TOKEN. */
+export function tokenStub(tokens = new Map<number, string | undefined>()) {
+  return { tokens, tokenFor: (githubId: number) => (tokens.has(githubId) ? tokens.get(githubId) : AUTHOR_TOKEN) };
+}
+
 export function createGate(): Gate {
   let release = () => {};
   const promise = new Promise<void>((resolve) => {
@@ -65,11 +75,13 @@ export function createScriptedAgent(options: ScriptedAgentOptions = {}): Scripte
   const agent: ScriptedAgent = {
     opens: 0,
     resumeIds: [],
+    users: [],
     sent: [],
     closed: false,
-    async openConversation(open = {}): Promise<Conversation> {
+    async openConversation(open): Promise<Conversation> {
       const attempt = ++agent.opens;
       agent.resumeIds.push(open.resumeId);
+      agent.users.push({ ...open.user });
       const failure = options.openError?.(attempt);
       if (failure) throw hostileAgentError(failure);
       const earlier = open.resumeId === undefined ? undefined : known.get(open.resumeId);

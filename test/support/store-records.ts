@@ -2,6 +2,8 @@
 // interrupted-write writer alternates between.
 import type { StoredSession } from "../../src/store/store.ts";
 
+/** The owner's GitHub ID in tests (the fake GitHub's OWNER). */
+export const OWNER_ID = 4242;
 export const WRITER_ID = "11111111-2222-4333-8444-555555555555";
 
 export function storedSession(overrides: Partial<StoredSession> = {}): StoredSession {
@@ -17,6 +19,7 @@ export function storedSession(overrides: Partial<StoredSession> = {}): StoredSes
     partial: null,
     lastActivity: "2026-12-20T10:00:00.000Z",
     sdkSessionId: "00000000-0000-4000-8000-000000000001",
+    authorId: OWNER_ID,
     ...overrides,
   };
 }
