@@ -77,7 +77,7 @@ flowchart LR
 
 Admit members by verified GitHub account ID. Check admission at sign-in, on protected requests and while streaming updates. An unadmitted browser cannot read history, search results or live events. Enforce the ten-account maximum even when two admissions race for the last place.
 
-All admitted members see the same redacted workspace, including retained repository-derived content. There is no repository enrollment step or per-reader GitHub check for stored content. **This assumes contributors may share that content with the whole roster, including future members.** Reading it grants no access to the source repository. Direct GitHub operations use the task author's own permissions.
+All admitted members see the same workspace, including retained repository-derived content. There is no repository enrollment step or per-reader GitHub check for stored content. **This assumes contributors may share that content with the whole roster, including future members.** Reading it grants no access to the source repository. Direct GitHub operations use the task author's own permissions.
 
 At most one member holds the turn in a session. Claiming it replaces the previous holder's right to submit, not their control over accepted runs. Only a run's submitter may stop or resume it. New tasks queue in submission order behind active work. Different sessions can progress concurrently.
 
@@ -150,14 +150,14 @@ These rules hold across components, including during retries, handoffs and recov
 
 | ID | What must always hold |
 |---|---|
-| INV-1 · Shared workspace | Every admitted member can read every session, its artifacts and every shared memory entry. Only the turn holder can submit a task. Only the submitter can stop or resume their run. |
+| INV-1 · Shared workspace | Every admitted member can read every session and shared memory entry and list every artifact. Only the turn holder can submit a task. Only the submitter can stop or resume their run. |
 | INV-2 · Independence | Lite imports no Archon code, history, schemas, containers or runtime. Neither build nor runtime depends on Azure services, SDKs, credentials or private feeds. |
 | INV-3 · Authorship | A run stays bound to its original author and repository. Use only that author's GitHub credentials and per-user Copilot client, including after restart. |
 | INV-4 · Durability | Disconnecting does not stop work. Recover committed progress or explain the blocker. Stopped runs stay stopped. Never blindly repeat an uncertain external write. |
 | INV-5 · Delivery | Automate routine delivery without extra approvals. Merge only the tested commit when GitHub's required checks, reviews and branch rules permit it. |
 | INV-6 · Isolation | Local builds and tests run only in a dev container, without host control sockets, credentials or other runs' worktrees. |
 | INV-7 · Admission | Admit at most ten GitHub accounts. Start with two until the workspace owner approves expansion. |
-| INV-8 · Redaction | Redact secrets before storing content in PostgreSQL, writing logs or displaying text. If redaction fails, withhold the content. No user override. |
+| INV-8 · Redaction | Redact secrets before storing content in PostgreSQL, writing logs or displaying conversations. If redaction fails, withhold the content. No user override. |
 
 ## 5. Non-functional requirements
 

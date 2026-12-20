@@ -25,7 +25,7 @@ LibreChat's interface is the visual reference: coder-friendly, quiet and consist
 ## 3. Layout and navigation
 
 - **Decision:** each session can be clicked to open, or right-clicked to open in a new tab or window.
-- **Proposal:** every session, PR and file is a real link, so the browser's own menu, middle-click and bookmarks work. A collapsible left sidebar appears on every page. Narrow screens show one column.
+- **Proposal:** every session, PR and openable file is a real link, so the browser's own menu, middle-click and bookmarks work. A collapsible left sidebar appears on every page. Narrow screens show one column.
 
 ## 4. Sign-in, sign-out and theme
 
@@ -71,13 +71,13 @@ LibreChat's interface is the visual reference: coder-friendly, quiet and consist
 **Proposals:**
 
 - A **Files** button opens a side panel that holds only a collapsible tree.
-- The tree merges every SDK session the session's runs used. If two authors write the same path, both files appear, each labelled with its author.
+- The tree merges every SDK session the session's runs used. If a new file's path is already taken in the session's tree, Sessions gives it a new name, such as `report-2.md`, and keeps that name.
 - Hovering a file shows its author and last-modified time. The tree updates as files appear.
 - Each text or image file links to `/sessions/<id>/files/<path>`, which opens in a new tab.
 
 ## 7. File view and rendering
 
-**Decisions:** Markdown and HTML are rendered. HTML is static only: scripts never run. Images are shown without redaction. Files that are neither text nor images stay listed in the tree but cannot be opened.
+**Decisions:** Markdown and HTML are rendered. HTML is static only: scripts never run. Artifacts are shown as written, without redaction. Files that are neither text nor images stay listed in the tree but cannot be opened.
 
 **Proposals:**
 
@@ -86,28 +86,29 @@ LibreChat's interface is the visual reference: coder-friendly, quiet and consist
 | Markdown | Rendered, with a Preview/Code toggle. |
 | HTML | A static preview, with a Preview/Code toggle. |
 | Other text | Syntax-highlighted code. |
-| Images | Pictures, unredacted. |
+| Images | Pictures. |
 | Anything else | Listed in the tree without a link. The file route does not serve it. |
 
 Markdown in the conversation follows the same rules.
 
 ## 8. Rendering safety
 
-These rules apply design invariants INV-1 and INV-8 to the browser.
+These rules apply design invariant INV-1 to the browser.
 
-- Only admitted members can list or open artifacts.
-- Serve only paths that resolve inside the session's artifact folders. Anything else returns "not found".
-- Redact text before display. If redaction fails, withhold the file. Images are not redacted (INV-8 covers text).
+- Only admitted members can list or open artifacts. Web checks admission on every page, file request and live update.
+- Serve only files inside a session's artifact folders. Sessions are shared, so a file can link to another session's artifacts. Anything else returns "not found".
+- Artifacts are shown as written, without redaction. INV-8 covers storage, logs and conversations.
 - Sanitize Markdown. Escape raw HTML inside it and allow only `http`, `https` and `mailto` links.
-- Show HTML in an iframe with an empty `sandbox` attribute, so scripts, forms and same-origin access are disabled. A content security policy blocks all network requests, so remote images and styles do not load.
+- Show HTML in a sandboxed iframe, so scripts, forms and same-origin access are disabled. A content security policy stops the preview loading remote images, styles or other resources on its own.
+- Links in an HTML preview open in a new tab, whether they point to another artifact or a public website. The browser's own security handles the site.
 - Repository-derived files are untrusted. Rendering a file cannot trigger an action.
 
 ## 9. User scenarios
 
 | Scenario | Expected behavior |
 |---|---|
-| Alice filters the home page by Participant: Me, then right-clicks a session to open it in a new tab. | Only sessions where she submitted a task appear, sorted by last activity. The filter stays in the URL. |
-| Bob opens Alice's Markdown report and an HTML page from the Files panel. | Each opens redacted in a new tab. The HTML runs no scripts and loads nothing remote. |
+| Alice filters the home page by Participant: Me, then right-clicks a session to open it in a new tab. | Only sessions she created or submitted a task in appear, sorted by last activity. The filter stays in the URL. |
+| Bob opens Alice's Markdown report and an HTML page from the Files panel. | Each opens in a new tab. The HTML runs no scripts and loads nothing remote on its own. |
 | Someone requests `/sessions/<id>/files/../../secrets`. | The server returns "not found". |
 | A session's runs created three PRs, one with failing CI. | **PRs (3)** shows a red dot. Each entry opens its PR on GitHub in a new tab. |
 | Alice's OS switches to dark mode with two tabs open, then she signs out. | Both tabs switch without reloading. Signing out ends her browser session; her running task continues. |
@@ -122,8 +123,8 @@ These rules apply design invariants INV-1 and INV-8 to the browser.
 | Theme | [Auto, light and dark](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/src/views/layouts/main.ejs#L661-L719), stored per browser and synced across tabs. | Keep. |
 | PRs | A [PR menu](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/public/js/session-v2-5/session-pr-menu.js#L1-L44) shows state and CI status and opens GitHub safely. | Keep as the PR drop-down. |
 | Files | A [files route](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/src/routes/sessions/index.ts#L4022-L4088) serves only session files and returns 404 otherwise, viewed in a side tray. | Keep the path check. Show a tree and open each file in a new tab. |
-| Markdown | [marked with DOMPurify](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/src/views/layouts/main.ejs#L3154-L3200), restricted links and raw HTML off. | Keep. |
-| HTML | [Previews allow scripts](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/public/js/session-canvas-renderer.js#L874-L880) in a sandbox without same-origin access. | Never run scripts. Block all network access. |
+| Markdown | [marked with DOMPurify](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/src/views/layouts/main.ejs#L3154-L3200), restricted links and raw HTML off. | Keep the sanitizer, with Lite's link rules from §8. |
+| HTML | [Previews allow scripts](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/public/js/session-canvas-renderer.js#L874-L880) in a sandbox without same-origin access. | Never run scripts or load remote resources. Links open in a new tab. |
 
 ## 11. Noted, not requested
 
