@@ -1,6 +1,8 @@
 const field = id => document.getElementById(id);
 let timer;
 let revision = 0;
+let accessAttempt;
+const accessButton = field('copilot-access');
 const detail = /^\/sessions\/([A-Za-z0-9_-]{24})$/.exec(location.pathname);
 const post = { method: 'POST' };
 const messages = {
@@ -29,7 +31,9 @@ function pending(active) {
 }
 
 async function load() {
+  const generation = revision;
   const response = await request(detail ? `/api/sessions/${detail[1]}` : '/api/sessions');
+  if (revision !== generation) return;
   if (response.status === 401) {
     field('sign-in').hidden = false;
     return;
@@ -51,6 +55,7 @@ async function load() {
       item.textContent = `${turn.author}: ${turn.prompt}\n${turn.reply ?? ''}`;
       field('turns').append(item);
     }
+    accessButton.hidden = false;
   } else {
     for (const session of data) {
       const item = document.createElement('li');
@@ -62,6 +67,42 @@ async function load() {
     }
   }
 }
+
+function leave() {
+  ++revision;
+  clearTimeout(timer);
+  accessButton.hidden = true;
+  accessAttempt?.abort();
+}
+
+accessButton.addEventListener('click', async () => {
+  if (!detail || accessButton.hidden || accessButton.disabled || accessAttempt) return;
+  const generation = ++revision;
+  const controller = new AbortController();
+  accessAttempt = controller;
+  accessButton.disabled = true;
+  message('Testing Copilot access…');
+  try {
+    const result = await request(`/api/sessions/${detail[1]}/copilot-access`, { ...post, signal: controller.signal });
+    if (revision !== generation) return;
+    const code = result.body.error?.code;
+    if (result.status === 200 && result.body.status === 'completed') {
+      message('Copilot access confirmed.');
+    } else if (result.status === 401 || code === 'access_denied') {
+      accessButton.hidden = true;
+      message('Copilot access denied. Reload to check your sign-in and Session access.');
+    } else if (code === 'access_busy') {
+      message('A Copilot access test is already in progress.');
+    } else {
+      message('Copilot access is unavailable or could not be confirmed.');
+    }
+    accessButton.disabled = false;
+  } catch {
+    if (revision === generation) message('Could not confirm Copilot access. Reload before trying again.');
+  } finally {
+    accessAttempt = undefined;
+  }
+});
 
 async function attempt(path, options, generation) {
   try {
@@ -105,6 +146,7 @@ field('cancel').addEventListener('click', async () => {
   }
 });
 field('logout').addEventListener('click', async () => {
+  leave();
   try {
     const result = await request('/api/logout', post);
     if (result.status !== 200) throw new Error();
@@ -114,4 +156,6 @@ field('logout').addEventListener('click', async () => {
     message('Could not confirm sign-out. Reload and try again.');
   }
 });
+addEventListener('pagehide', leave);
+addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 void load().catch(() => message('Workspace unavailable. Reload to try again.'));

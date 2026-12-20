@@ -7,7 +7,7 @@ const userUrl = 'https://api.github.com/user';
 type Device = { deviceCode: string; userCode: string; interval: number; lifetime: number };
 type Exchange = { status: 'granted'; token: string; expiresAt?: number } |
   { status: 'pending' | 'slow' | 'denied' | 'expired' | 'unavailable'; delay?: number };
-type Account = { status: 'verified'; id: number } | { status: 'rejected' | 'unavailable' };
+type Account = { status: 'verified'; id: number; login?: string } | { status: 'rejected' | 'unavailable' };
 export type OAuthProvider = {
   begin(signal: AbortSignal): Promise<Device | undefined>;
   exchange(code: string, signal: AbortSignal): Promise<Exchange>;
@@ -109,10 +109,12 @@ export function githubOAuth(request: typeof fetch = fetch): OAuthProvider {
         return { status: response?.status === 401 ? 'rejected' : 'unavailable' };
       }
       const scopes = response.headers.get('x-oauth-scopes');
-      const id = new Map<string, unknown>(await payload(response)).get('id');
+      const data = new Map<string, unknown>(await payload(response));
+      const id = data.get('id'), login = data.get('login');
       if (scopes?.trim()) return { status: 'rejected' };
       if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return { status: 'unavailable' };
-      return { status: 'verified', id };
+      return typeof login === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login)
+        ? { status: 'verified', id, login } : { status: 'verified', id };
     },
   };
 }

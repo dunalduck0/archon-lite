@@ -2,9 +2,18 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { openOAuthGrantStore } from '../conversation/oauth-grant-store.ts';
 import { oauthAccountActor } from '../conversation/workspace-store.ts';
+import type { AccessAttempt, AccessResult, createCopilotAccessRuntime } from '../model/copilot-access.ts';
 import { verificationUrl, type OAuthProvider } from './oauth-provider.ts';
 
 type Grants = Omit<Awaited<ReturnType<typeof openOAuthGrantStore>>, 'close'>;
+type AccessOptions = {
+  runtime?: Parameters<typeof createCopilotAccessRuntime>[0];
+  // Only the controlled harness substitutes the external SDK boundary.
+  run?: (attempt: AccessAttempt) => Promise<AccessResult>;
+  observe?: (stage: 'account-verified' | `runtime-${AccessResult['status']}`) => void;
+};
+type AccessOutcome = { status: 'completed'; current: () => boolean } |
+  { status: 'denied' | 'busy' | 'unavailable' };
 type Result = { status: 'pending'; code: string; url: typeof verificationUrl } |
   { status: 'signed_in'; session: string; recovery: string; expiresAt: number } |
   { status: 'idle' | 'denied' | 'expired' | 'unavailable' | 'limited' };
@@ -40,7 +49,7 @@ export const oauthSessionCookies = (result: Extract<Result, { status: 'signed_in
 export const clearOAuthCookies = () => [bindingName, sessionName, recoveryName].map(name => cookie(name, '', 0));
 
 export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: readonly number[],
-  isMember: (actor: string) => Promise<boolean>, timing = { now: Date.now, pause }) {
+  isMember: (actor: string) => Promise<boolean>, timing = { now: Date.now, pause }, access: AccessOptions = {}) {
   const ids = new Set(roster);
   if (!ids.size || ids.size > 10 || ids.size !== roster.length ||
       roster.some(id => !Number.isSafeInteger(id) || id < 1)) throw new Error('Invalid OAuth roster');
@@ -48,14 +57,19 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
   const sessions = new Map<string, Session>();
   const recoveries = new Map<string, AbortController>();
   const shutdown = new AbortController();
+  let activeAccess: { session: Session; controller: AbortController; done: Promise<AccessOutcome> } | undefined;
   const recentStarts: number[] = [];
   const now = timing.now;
   const allowed = (id: number) => ids.has(id) && isMember(oauthAccountActor(id));
   const active = (browser: string, attempt: Attempt) =>
     attempts.get(browser) === attempt && !attempt.controller.signal.aborted && now() < attempt.expiresAt;
+  function forgetSession(token: string, session: Session) {
+    sessions.delete(token);
+    if (activeAccess?.session === session) activeAccess.controller.abort();
+  }
   function revokeSessions(accountId: number, generation: string, keepGeneration = false) {
     for (const [token, session] of sessions) {
-      if (session.accountId === accountId && (session.generation === generation) !== keepGeneration) sessions.delete(token);
+      if (session.accountId === accountId && (session.generation === generation) !== keepGeneration) forgetSession(token, session);
     }
   }
   function sweep() {
@@ -63,12 +77,12 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
       attempt.controller.abort();
       attempts.delete(browser);
     }
-    for (const [token, session] of sessions) if (now() >= session.expiresAt) sessions.delete(token);
+    for (const [token, session] of sessions) if (now() >= session.expiresAt) forgetSession(token, session);
     while (recentStarts.length && now() - recentStarts[0] >= 60_000) recentStarts.shift();
   }
   function issue(browser: string, accountId: number, generation: string, recovery: string, expiresAt: number): Result {
     sweep();
-    for (const [token, session] of sessions) if (session.browser === browser) sessions.delete(token);
+    for (const [token, session] of sessions) if (session.browser === browser) forgetSession(token, session);
     if (sessions.size >= 128) return { status: 'limited' };
     const token = opaque();
     sessions.set(token, { browser, accountId, generation, recovery, expiresAt: now() + appLifetime, checkedAt: now() });
@@ -163,7 +177,7 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
     async cancel(browser: string) {
       const recovery = cancel(browser);
       if (recovery) {
-        for (const [token, session] of sessions) if (session.recovery === recovery) sessions.delete(token);
+        for (const [token, session] of sessions) if (session.recovery === recovery) forgetSession(token, session);
         await grants.invalidate(recovery);
       }
     },
@@ -222,9 +236,86 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
         return { status: 'unavailable' } as const;
       }
     },
+    async testAccess(browser: string, token: string, isSessionMember: (actor: string) => Promise<boolean>,
+      request: AbortSignal): Promise<AccessOutcome> {
+      sweep();
+      const session = sessions.get(token);
+      if (!session || session.browser !== browser || request.aborted || shutdown.signal.aborted) return { status: 'denied' };
+      if (activeAccess) return { status: 'busy' };
+      const { accountId, generation, recovery } = session;
+      const controller = new AbortController();
+      const signal = AbortSignal.any([request, shutdown.signal, controller.signal]);
+      const bound = () => !signal.aborted && sessions.get(token) === session && ids.has(accountId) &&
+        now() < session.expiresAt;
+      const actor = oauthAccountActor(accountId);
+      async function recoverCurrent(checkSignal: AbortSignal) {
+        if (!bound() || checkSignal.aborted || !await isSessionMember(actor) || !bound() || checkSignal.aborted) return;
+        const record = await grants.recover(recovery);
+        if (bound() && !checkSignal.aborted && record?.accountId === accountId && record.generation === generation) return record;
+      }
+
+      let watch: ReturnType<typeof setTimeout> | undefined;
+      const done = (async (): Promise<AccessOutcome> => {
+        try {
+          const record = await recoverCurrent(signal);
+          if (!record) return { status: 'denied' };
+          const provedAt = now();
+          const proof = await provider.account(record.token, signal);
+          const exact = async (checkSignal: AbortSignal) =>
+            (await recoverCurrent(checkSignal))?.token === record.token;
+          if (!await exact(signal)) return { status: 'denied' };
+          if (proof.status === 'rejected' || (proof.status === 'verified' && proof.id !== record.accountId)) {
+            revokeSessions(record.accountId, record.generation);
+            await grants.disable(record.accountId, record.generation);
+            return { status: 'denied' };
+          }
+          if (proof.status !== 'verified' || !proof.login) return { status: 'unavailable' };
+          access.observe?.('account-verified');
+          const run = access.run ?? (access.runtime &&
+            (await import('../model/copilot-access.ts')).createCopilotAccessRuntime(access.runtime));
+          if (!run) return { status: 'unavailable' };
+          const current = () => bound() && now() - provedAt < proofLifetime;
+          let outage = false;
+          const isCurrent = async (checkSignal: AbortSignal) => {
+            if (checkSignal.aborted) return false;
+            try {
+              if (current() && await exact(checkSignal) && current() && !checkSignal.aborted) return true;
+            } catch {
+              if (current() && !checkSignal.aborted) outage = true;
+            }
+            if (!checkSignal.aborted) controller.abort();
+            return false;
+          };
+          // Recheck asynchronously observable authority even while SDK work is blocked.
+          const monitor = () => {
+            watch = setTimeout(() => {
+              void isCurrent(signal).then(ok => { if (ok && watch !== undefined) monitor(); });
+            }, 1_000);
+            watch.unref();
+          };
+          if (!await isCurrent(signal)) return { status: outage ? 'unavailable' : 'denied' };
+          monitor();
+          const result = await run({ token: record.token, login: proof.login, signal, isCurrent });
+          access.observe?.(`runtime-${result.status}`);
+          if (result.status === 'completed' && result.retirement === 'confirmed' && await isCurrent(signal)) {
+            return { status: 'completed', current };
+          }
+          if (outage || result.status === 'retirement-unconfirmed') return { status: 'unavailable' };
+          return { status: signal.aborted || result.status === 'denied' ? 'denied' : 'unavailable' };
+        } catch {
+          return { status: signal.aborted ? 'denied' : 'unavailable' };
+        }
+      })().finally(() => {
+        clearTimeout(watch);
+        watch = undefined;
+        activeAccess = undefined;
+      });
+      activeAccess = { session, controller, done };
+      return done;
+    },
     async signOut(browser: string, recovery?: string) {
       const pending = cancel(browser);
-      for (const [token, session] of sessions) if (session.browser === browser) sessions.delete(token);
+      for (const [token, session] of sessions) if (session.browser === browser) forgetSession(token, session);
       const records = new Set([recovery, pending]);
       for (const record of records) if (record) await grants.invalidate(record);
     },
@@ -233,6 +324,7 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
       attempts.clear();
       recoveries.clear();
       sessions.clear();
+      return activeAccess?.done.then(() => {});
     },
   };
 }

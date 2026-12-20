@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { selectHostedMode } from '../src/server/hosted-config.ts';
 import { oauthAdmission, oauthCookies } from '../src/server/oauth-admission.ts';
 import { githubOAuth } from '../src/server/oauth-provider.ts';
@@ -40,7 +42,7 @@ test('provider uses fixed HTTPS destinations and only the verified account ID, r
   assert.deepEqual(await provider.begin(signal), { ...device, interval: 5000, lifetime: 900_000 });
   assert.deepEqual(await provider.exchange(device.deviceCode, signal), { status: 'denied' });
   assert.equal((await provider.exchange(device.deviceCode, signal)).status, 'granted');
-  assert.deepEqual(await provider.account(synthetic, signal), { status: 'verified', id: bob });
+  assert.deepEqual(await provider.account(synthetic, signal), { status: 'verified', id: bob, login: 'dunalduck0' });
   assert.deepEqual(await provider.account(synthetic, signal), { status: 'rejected' });
   assert.deepEqual(await provider.account(synthetic, signal), { status: 'unavailable' });
   assert.deepEqual(calls.map(([url]) => url), [
@@ -53,7 +55,7 @@ test('provider uses fixed HTTPS destinations and only the verified account ID, r
   assert.ok(calls.slice(3).every(([, options]) => options.headers.Authorization === `Bearer ${synthetic}`));
 });
 
-function harness(overrides = {}) {
+function harness(overrides = {}, access) {
   let time = 0;
   const waiting = [];
   const records = new Map(), generations = new Map();
@@ -79,7 +81,7 @@ function harness(overrides = {}) {
     },
     async invalidate(secret) { records.delete(secret); },
   };
-  let answer = { status: 'verified', id: alice };
+  let answer = { status: 'verified', id: alice, login: 'test-author' };
   let admitted = true;
   const provider = {
     async begin() { return device; },
@@ -93,7 +95,7 @@ function harness(overrides = {}) {
       waiting.push({ ms, resume: () => { time += ms; resolve(); } });
       abort.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
     }),
-  });
+  }, access);
   return {
     create, observed, waiting, grants, advance: ms => { time += ms; },
     answer: value => { answer = value; }, revokeMember: () => { admitted = false; },
@@ -105,6 +107,96 @@ function harness(overrides = {}) {
     },
   };
 }
+
+test('access proves the exact grant again and logout cancels the active attempt before returning', async () => {
+  const proofs = [];
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const lab = harness({ async account(token) {
+    proofs.push(token);
+    return { status: 'verified', id: alice, login: 'test-author' };
+  } }, { async run(attempt) {
+    entered.resolve(attempt);
+    await release.promise;
+    return { status: 'completed', retirement: 'confirmed' };
+  } });
+  const gate = lab.create();
+  try {
+    await gate.start('a');
+    await lab.tick(1000);
+    const signedIn = gate.status('a');
+    assert.equal(signedIn.status, 'signed_in');
+    assert.equal(typeof gate.testAccess, 'function', 'admission owns the access action');
+    const running = gate.testAccess('a', signedIn.session, async () => true, signal);
+    const attempt = await entered.promise;
+    assert.equal(proofs.length, 2);
+    assert.ok(proofs.every(token => token === attempt.token));
+    assert.equal(attempt.login, 'test-author');
+    assert.equal(await attempt.isCurrent(signal), true);
+    await gate.signOut('a', signedIn.recovery);
+    assert.equal(attempt.signal.aborted, true);
+    assert.equal(await attempt.isCurrent(signal), false);
+    release.resolve();
+    assert.equal((await running).status, 'denied');
+  } finally {
+    release.resolve();
+    await gate.close();
+  }
+});
+
+test('only an authorized detail exposes the opt-in action and the browser discards a late result on logout', async () => {
+  const script = await readFile(new URL('../src/web/oauth.js', import.meta.url), 'utf8');
+  const id = 'abcdefghijklmnopqrstuvwx';
+  const detail = `/sessions/${id}`;
+  async function page(pathname, authorized) {
+    const fields = new Map(), calls = [];
+    const node = () => ({ hidden: true, disabled: false, textContent: '', append() {},
+      addEventListener(_name, listen) { this.click = listen; } });
+    const field = id => {
+      if (!fields.has(id)) fields.set(id, node());
+      return fields.get(id);
+    };
+    const reply = Promise.withResolvers();
+    const logout = Promise.withResolvers();
+    const location = { pathname, replace() {}, reload() {} };
+    runInNewContext(script, {
+      document: { getElementById: field, createElement: node }, location, addEventListener() {},
+      AbortController, setTimeout, clearTimeout,
+      async fetch(path, options) {
+        calls.push({ path, options });
+        if (path === '/api/logout') return logout.promise;
+        if (options.method === 'POST') return reply.promise;
+        return authorized ? Response.json({ viewer: 'fixture', data: pathname === '/' ? [] : { title: 'Session', turns: [] } })
+          : new Response('{}', { status: 401 });
+      },
+    });
+    await setImmediate();
+    return { button: field('copilot-access'), signOut: field('logout'), status: field('status'), calls, reply, logout };
+  }
+  for (const [path, authorized] of [['/', true], [detail, false]]) {
+    const view = await page(path, authorized);
+    assert.equal(view.button.hidden, true);
+    await view.button.click();
+    assert.equal(view.calls.length, 1);
+  }
+  const view = await page(detail, true);
+  assert.equal(view.button.hidden, false);
+  assert.equal(view.calls.length, 1);
+  const click = view.button.click();
+  await view.button.click();
+  assert.equal(view.calls.length, 2);
+  assert.equal(view.calls[1].path, `/api${detail}/copilot-access`);
+  assert.equal(view.calls[1].options.method, 'POST');
+  assert.equal(view.calls[1].options.body, undefined);
+  const leave = view.signOut.click();
+  assert.equal(view.calls[1].options.signal.aborted, true);
+  view.reply.resolve(Response.json({ status: 'completed' }));
+  await click;
+  assert.equal(view.button.hidden, true);
+  assert.notEqual(view.status.textContent, 'Copilot access confirmed.');
+  view.logout.resolve(Response.json({ ok: true }));
+  await leave;
+});
 
 test('status does not poll; provider cadence, slowdown and backoff precede atomic admission', async () => {
   const sequence = [{ status: 'pending' }, { status: 'slow' }, { status: 'unavailable', delay: 15000 },

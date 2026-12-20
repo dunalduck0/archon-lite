@@ -19,7 +19,6 @@ import { origin } from './c4-hosted-support.ts';
 const command = promisify(execFile);
 const [mode, ...extra] = process.argv.slice(2);
 const controlled = mode === '--controlled';
-const coordinatorRelay = mode === '--live' && process.env.C4_OAUTH_COORDINATOR_READY === 'both';
 const ownRun = process.env.C4_OAUTH_RUN_ID;
 const spki = process.env.C4_TLS_SPKI;
 const run = interruption();
@@ -28,6 +27,7 @@ const startPath = '/auth/device/start';
 const recoverPath = '/auth/device/recover';
 const start = (page: Page) => page.getByRole('button', { name: 'Sign in with GitHub', exact: true });
 const recover = (page: Page) => page.getByRole('button', { name: 'Continue in this browser', exact: true });
+const access = (page: Page) => page.getByRole('button', { name: 'Test Copilot access', exact: true });
 const authCookies = ['browser', 'session', 'recovery'].map(part => `__Host-c4-oauth-${part}`);
 const roots: string[] = [];
 let stage = 'private run inputs';
@@ -40,7 +40,8 @@ function remote(args: string, operation = signal) {
     '-o', 'ClearAllForwardings=yes', 'homeserver-dev',
     `cd "$HOME/arena/c4/${ownRun}" || exit 1; ${args}`], { timeout: 15_000, maxBuffer: 2_048, signal: operation });
 }
-async function send(file: 'paused' | 'admitted' | 'done' | 'abort', operation?: AbortSignal) {
+async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' | 'access-bob' | 'done' | 'abort',
+  operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
   } catch {
@@ -48,12 +49,19 @@ async function send(file: 'paused' | 'admitted' | 'done' | 'abort', operation?: 
     assert.ok(!observed.stderr);
   }
 }
-async function waitFor(file: 'paused-ok' | 'restarted', timeout: number) {
+async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'access-alice-ok' | 'access-bob-ok', timeout: number) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
-  for (;;) {
-    const result = await remote(`if test -f ${file}; then printf ready; fi`, bounded);
-    if (result.stdout === 'ready') return;
-    await delay(700, undefined, { signal: bounded });
+  try {
+    for (;;) {
+      const { stdout, stderr } = await remote(`if test -f ${file}; then printf ready; fi`, bounded);
+      assert.ok(!stderr && (stdout === '' || stdout === 'ready'));
+      if (stdout === 'ready') return;
+      await delay(700, undefined, { signal: bounded });
+    }
+  } catch (error) {
+    const outcome = bounded.aborted ? 'deadline or interruption'
+      : error instanceof Error && error.name === 'AssertionError' ? 'unexpected status output' : 'SSH failed';
+    throw new Error(`Checkpoint ${file}: ${outcome}.`);
   }
 }
 
@@ -62,6 +70,7 @@ async function read(page: Page, path = '/api/sessions', method: 'GET' | 'POST' =
     const response = await fetch(path, { method, redirect: 'error', signal: AbortSignal.timeout(4_000) });
     const body = await response.json();
     return { status: response.status, viewer: body.viewer as unknown, idle: body.status === 'idle',
+      accessDenied: body.error?.code === 'access_denied',
       session: method === 'GET' && path.startsWith('/api/sessions')
         ? Array.isArray(body.data) && body.data.length === 1 ? body.data[0]?.id : body.data?.id : undefined };
   }, { path, method });
@@ -74,13 +83,19 @@ const signInPage = async (page: Page, path = '/login') => {
   await start(page).waitFor({ timeout: 9_000 });
 };
 
-async function approveLive() {
+type Gate = 'ready' | 'send';
+const phrases = { ready: 'continue both', send: 'send once for each' };
+async function authorize(gate: Gate, question: (message: string) => Promise<string>) {
+  const context = gate === 'ready' ? 'After both humans explicitly confirm device readiness'
+    : 'After both humans separately consent to one Copilot send each (Alice then Bob)';
+  assert.ok(await question(`${context}, type "${phrases[gate]}": `) === phrases[gate]);
+}
+async function approveLive(gate: Gate) {
   assert.ok(process.stdin.isTTY && process.stdout.isTTY, 'live requires an interactive private workstation');
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const approval = await prompt.question('After both humans explicitly agree, type "continue both": ',
-      { signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]) });
-    assert.ok(approval === 'continue both');
+    await authorize(gate, message => prompt.question(message,
+      { signal: AbortSignal.any([signal, AbortSignal.timeout(180_000)]) }));
   } finally {
     prompt.close();
   }
@@ -116,7 +131,7 @@ async function currentCookies(context: BrowserContext) {
   return result;
 }
 
-try {
+async function pair() {
   assert.ok(process.platform === 'win32' && (controlled || mode === '--live') && !extra.length);
   assert.ok(ownRun && /^c4-oauth-pair-[A-Za-z0-9]{6}$/.test(ownRun) && spki && /^[A-Za-z0-9+/]{43}=$/.test(spki));
   assert.ok(!process.env.DEBUG && !process.env.PWDEBUG && !process.env.NODE_DEBUG);
@@ -145,11 +160,12 @@ try {
         const [a, b] = [aContext.pages()[0], bContext.pages()[0]];
         const people = [{ page: a, context: aContext, label: 'Alice', actor: 'github-51274745' },
           { page: b, context: bContext, label: 'Bob', actor: 'github-371530974' }] as const;
-        const counts = people.map(() => ({ starts: 0, recovers: 0 }));
+        const counts = people.map(() => ({ starts: 0, recovers: 0, accesses: 0 }));
         let external = false;
         for (const [i, { context, page }] of people.entries()) {
           context.on('request', request => {
             if (!request.url().startsWith(`${origin}/`)) external = true;
+            if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/copilot-access')) counts[i].accesses++;
           });
           context.on('response', response => {
             if (!response.ok() || response.request().method() !== 'POST') return;
@@ -158,6 +174,7 @@ try {
           });
           await signInPage(page);
           assert.equal((await read(page)).status, 401);
+          assert.equal(await access(page).count(), 0);
         }
 
         stage = 'pre-POST pause and controlled stop';
@@ -170,11 +187,11 @@ try {
           assert.equal(stopped, 1);
           await signInPage(a);
         }
-        assert.deepEqual(counts, [{ starts: 0, recovers: 0 }, { starts: 0, recovers: 0 }]);
+        assert.ok(counts.every(count => count.starts === 0 && count.recovers === 0 && count.accesses === 0));
         await send('paused');
         await waitFor('paused-ok', 12_000);
         console.log('Both disposable Edge profiles are paused before device issuance.');
-        if (!controlled && !coordinatorRelay) await approveLive();
+        if (!controlled) await approveLive('ready');
 
         stage = 'explicit start and cancellation';
         if (controlled) {
@@ -194,26 +211,20 @@ try {
           assert.ok(listed.status === 200 && listed.viewer === actor && typeof id === 'string' &&
             /^[A-Za-z0-9_-]{24}$/.test(id) && (!expected || expected === id));
           const path = `/sessions/${id}`;
+          assert.equal(await access(page).count(), 0);
           await page.locator(`#sessions a[href="${path}"]`).click();
           await visible(page, '#viewer');
           const opened = await read(page, `/api${path}`);
           assert.ok(new URL(page.url()).pathname === path && opened.status === 200 && opened.viewer === actor &&
             opened.session === id && await page.locator('#title').textContent());
+          await access(page).waitFor();
+          assert.equal(await access(page).count(), 1);
           return id;
         }
         let id: string | undefined;
-        if (coordinatorRelay) {
-          await Promise.all(people.map(async ({ page, label }) => {
-            await start(page).click();
-            await visible(page, '#device', 15_000);
-            const code = await page.locator('#code').textContent();
-            assert.ok(code && /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code));
-            console.log(`${label} user code for https://github.com/login/device: ${code}`);
-          }));
-        }
         for (const { page, label, actor } of people) {
-          if (!coordinatorRelay) await start(page).click();
-          if (!controlled && !coordinatorRelay) {
+          await start(page).click();
+          if (!controlled) {
             await visible(page, '#device', 15_000);
             await privateCode(page, label);
           }
@@ -222,10 +233,28 @@ try {
         }
         assert.ok(id);
         const detail = `/api/sessions/${id}`;
+        const action = `${detail}/copilot-access`;
+        const actionUrl = `${origin}${action}`;
+        async function clickAccess(page: Page, expected: 'completed' | 'unavailable') {
+          const response = page.waitForResponse(item => item.url() === actionUrl && item.request().method() === 'POST',
+            { timeout: 90_000 });
+          const [result] = await Promise.all([response, access(page).click()]);
+          assert.ok(result.status() === (expected === 'completed' ? 200 : 503) &&
+            await result.text() === (expected === 'completed' ? '{"status":"completed"}' : '{"error":{"code":"access_unavailable"}}'));
+          await page.getByText(expected === 'completed' ? 'Copilot access confirmed.'
+            : 'Copilot access is unavailable or could not be confirmed.', { exact: true }).waitFor();
+        }
         const initial = await Promise.all(people.map(({ context }) => currentCookies(context)));
         assert.ok(initial[0].every(cookie => initial[1].some(other => other.name === cookie.name && other.value !== cookie.value)));
         const startCounts = [controlled ? 2 : 1, 1];
-        assert.ok(counts.every(({ starts, recovers }, i) => starts === startCounts[i] && recovers === 0));
+        assert.ok(counts.every(({ starts, recovers, accesses }, i) => starts === startCounts[i] && recovers === 0 && accesses === 0));
+        if (controlled) {
+          stage = 'redacted source refusal with protected detail still available';
+          await clickAccess(b, 'unavailable');
+          await b.reload();
+          await access(b).waitFor();
+          assert.ok((await read(b, detail)).viewer === people[1].actor);
+        }
         stage = 'signal both admissions';
         await send('admitted');
 
@@ -237,6 +266,10 @@ try {
           assert.ok(stale.every(cookie => initial[i].some(prior => prior.name === cookie.name && prior.value === cookie.value)));
           assert.equal((await read(page)).status, 401);
           assert.equal((await read(page, detail)).status, 401);
+          if (controlled) {
+            const denied = await read(page, action, 'POST');
+            assert.ok(denied.status === 403 && denied.accessDenied);
+          }
           const state = await read(page, '/auth/device/status');
           assert.ok(state.status === 200 && state.idle);
         }
@@ -256,6 +289,49 @@ try {
         }
         assert.ok(counts.every(({ starts, recovers }, i) => starts === startCounts[i] && recovers === 1));
 
+        stage = 'recovered pair with no access before separate send consent';
+        const beforeAccess = controlled ? [1, 2] : [0, 0];
+        assert.ok(counts.every(({ accesses }, i) => accesses === beforeAccess[i]));
+        stage = 'signal both recovered browsers';
+        await send('recovered');
+        stage = 'confirm supervisor access readiness';
+        await waitFor('access-ready', 25_000);
+        if (!controlled) await approveLive('send');
+
+        stage = 'serial explicit access and no retry on lost acknowledgment';
+        for (const [i, { page, context, actor }] of people.entries()) {
+          if (controlled && i === 0) {
+            let withheld = false;
+            const cdp = await context.newCDPSession(page);
+            cdp.on('Fetch.requestPaused', async event => {
+              try {
+                if (event.request.method === 'POST' && event.responseStatusCode === 200) {
+                  const { body, base64Encoded } = await cdp.send('Fetch.getResponseBody', { requestId: event.requestId });
+                  withheld = (base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body) === '{"status":"completed"}';
+                }
+                await cdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' });
+              } catch {
+                withheld = false; // The bounded UI wait fails without exposing a response or URL.
+              }
+            });
+            await cdp.send('Fetch.enable', { patterns: [{ urlPattern: actionUrl, requestStage: 'Response' }] });
+            try {
+              await access(page).click();
+              await page.getByText('Could not confirm Copilot access. Reload before trying again.', { exact: true })
+                .waitFor({ timeout: 12_000 });
+            } finally {
+              await cdp.detach();
+            }
+            assert.ok(withheld && await access(page).isDisabled());
+            await page.reload();
+            await access(page).waitFor();
+          } else await clickAccess(page, 'completed');
+          assert.ok((await read(page, detail)).viewer === actor && counts[i].accesses === beforeAccess[i] + 1);
+          const author = i === 0 ? 'alice' : 'bob';
+          await send(`access-${author}`);
+          await waitFor(`access-${author}-ok`, 12_000);
+        }
+
         stage = 'browser-only logout and peer continuity';
         for (const [i, { page, context }] of people.entries()) {
           const saved = await currentCookies(context);
@@ -274,7 +350,8 @@ try {
             assert.ok(peer.status === 200 && peer.viewer === people[1].actor && peer.session === id);
           }
         }
-        assert.ok(!external && counts.every(({ starts, recovers }, i) => starts === startCounts[i] && recovers === 2));
+        assert.ok(!external && counts.every(({ starts, recovers, accesses }, i) =>
+          starts === startCounts[i] && recovers === 2 && accesses === beforeAccess[i] + 1));
       }, undefined, options);
     }, undefined, options);
   } finally {
@@ -287,14 +364,37 @@ try {
   await send('done');
   completed = true;
   console.log(`OAuth Edge pair passed; both disposable profiles removed; ${digest}.`);
+}
+
+try {
+  if (mode === '--check-gates' && !extra.length) {
+    // Offline rehearsal: a pre-set relay must not grant either approval.
+    assert.ok(process.env.C4_OAUTH_COORDINATOR_READY === 'both');
+    const prompts: string[] = [];
+    for (const gate of ['ready', 'send'] as const) {
+      await assert.rejects(authorize(gate, async () => ''));
+      await assert.rejects(authorize(gate, async () => phrases[gate === 'ready' ? 'send' : 'ready']));
+      await assert.rejects(authorize(gate, async () => { throw new Error('interrupted'); }));
+      await authorize(gate, async message => { prompts.push(message); return phrases[gate]; });
+    }
+    assert.ok(prompts[0].includes('device readiness') && prompts[1].includes('one Copilot send each'));
+    console.log('Both independent approval gates passed the offline rehearsal.');
+  } else await pair();
 } catch (error) {
   const where = error instanceof Error ? /c4-oauth-edge\.ts:\d+/.exec(error.stack ?? '')?.[0] : undefined;
-  console.error(`OAuth Edge pair failed or stopped pending at ${stage}${where ? ` (${where})` : ''}.`);
+  const checkpointFailure = error instanceof Error &&
+    /^Checkpoint [a-z-]+: (?:deadline or interruption|unexpected status output|SSH failed)\.$/.test(error.message)
+    ? ` ${error.message}` : '';
+  console.error(`OAuth Edge pair failed or stopped pending at ${stage}${where ? ` (${where})` : ''}.${checkpointFailure}`);
   process.exitCode = 1;
 } finally {
   if (checkpoint && !completed) {
     try { await send('abort', AbortSignal.timeout(8_000)); }
     catch { console.error('Ubuntu abort checkpoint unconfirmed; verify the owned supervisor exit.'); }
+  }
+  for (const root of roots) {
+    try { await assert.rejects(lstat(root), { code: 'ENOENT' }); }
+    catch { console.error('OAuth Edge owned profile removal unconfirmed.'); process.exitCode = 1; }
   }
   run.dispose();
 }

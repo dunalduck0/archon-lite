@@ -12,11 +12,16 @@ export async function startOAuth() {
   ]);
   const reads = await openOAuthWorkspaceReads(database);
   const grants = await openOAuthGrantStore(database, grantKey);
-  const identity = oauthAdmission(githubOAuth(), grants, [51274745, 371530974], reads.isMember);
+  const { C4_OAUTH_ACCESS_DIR: runtimeDirectory, C4_OAUTH_ACCESS_CLI: cliExecutable } = process.env;
+  const runtime = runtimeDirectory && cliExecutable ? { runtimeDirectory, cliExecutable } : undefined;
+  const identity = oauthAdmission(githubOAuth(), grants, [51274745, 371530974], reads.isMember, undefined, {
+    runtime,
+    observe: stage => console.log(`OAuth Copilot access: ${stage}`),
+  });
   try {
     const server = await listenOAuth(reads, identity, cert, key);
     const stop = () => {
-      void Promise.all([server.close(), grants.close()]).catch(() => {
+      void server.close().finally(() => grants.close()).catch(() => {
         console.error('Hosted OAuth shutdown could not be confirmed.');
         process.exitCode = 1;
       });

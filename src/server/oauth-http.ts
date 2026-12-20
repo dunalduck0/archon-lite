@@ -10,6 +10,7 @@ type Reads = Awaited<ReturnType<typeof openOAuthWorkspaceReads>>;
 export const oauthOrigin = 'https://192.168.1.55:4434';
 const authority = new URL(oauthOrigin);
 const detail = /^\/(api\/)?sessions\/([A-Za-z0-9_-]{24})$/;
+const copilotAccess = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-access$/;
 const headers = {
   'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
@@ -80,12 +81,22 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
       await identity.signOut(browser, state.recovery);
       return json(res, 200, { ok: true });
     }
-    if (method !== 'GET' || (path !== '/api/sessions' && (!match?.[1] || !id || !sessionIdPattern.test(id)))) {
+    const accessId = method === 'POST' ? copilotAccess.exec(path)?.[1] : undefined;
+    if (!accessId && (method !== 'GET' || (path !== '/api/sessions' && (!match?.[1] || !id || !sessionIdPattern.test(id))))) {
       return fail(res, 404, 'invalid_request');
     }
     if (!state.session) return fail(res, 401, 'unauthorized');
     const abort = new AbortController();
     res.once('close', () => abort.abort());
+    if (accessId) {
+      const result = await identity.testAccess(browser, state.session,
+        async actor => !!await reads.read(actor, accessId), abort.signal);
+      if (res.destroyed) return;
+      if (result.status === 'unavailable') return fail(res, 503, 'access_unavailable');
+      if (result.status === 'busy') return fail(res, 409, 'access_busy');
+      if (result.status !== 'completed' || !result.current()) return fail(res, 403, 'access_denied');
+      return json(res, 200, { status: 'completed' });
+    }
     const result = await identity.authorize(browser, state.session, abort.signal);
     if (res.destroyed) return;
     if (result.status === 'unavailable') return fail(res, 503, 'identity_unavailable');
@@ -119,8 +130,9 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
   return {
     close() {
       if (stopping) return stopping;
-      identity.close();
-      stopping = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      const retired = identity.close();
+      const closed = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      stopping = Promise.all([retired, closed]).then(() => {});
       for (const socket of sockets) socket.destroy();
       return stopping;
     },

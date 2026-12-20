@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
-import { lstat, rm, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { basename, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { privateFile } from '../src/conversation/private-input.ts';
 import { openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
-import { http, launchHosted, origin } from './c4-hosted-support.ts';
+import { http, origin } from './c4-hosted-support.ts';
 import { arenaScratch, assertFree, disposablePostgres, sql } from './c4-postgres.ts';
 
 // Ubuntu: node tests/c4-oauth-supervisor.ts --controlled "$C4_TLS_DIR"
@@ -28,15 +28,65 @@ const exists = async (path: string) => lstat(path).then(() => true, error => {
 });
 let root: string | undefined;
 let db: Awaited<ReturnType<typeof disposablePostgres>> | undefined;
-let app: Awaited<ReturnType<typeof launchHosted>> | undefined;
+let app: ReturnType<typeof launch> | undefined;
 let stage = 'private inputs and exclusive ports';
 let inspectLiveGrants: (() => Promise<boolean>) | undefined;
 let retain = false;
 const confidential: string[] = [];
 
+function launch(args: string[], env: NodeJS.ProcessEnv) {
+  signal.throwIfAborted();
+  const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '', errors = '';
+  let oversized = false;
+  const exit = new Promise<number | null>(resolve => {
+    child.once('error', () => resolve(null));
+    child.once('close', resolve);
+  });
+  for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', chunk => {
+    if (output.length + errors.length + chunk.length > 16_384) oversized = true;
+    else if (stream === child.stdout) output += chunk;
+    else errors += chunk;
+  });
+  const lines = () => {
+    assert.ok(!oversized && !errors && confidential.every(value => !output.includes(value)));
+    return output.split('\n').slice(0, -1).filter(line => line !== origin);
+  };
+  return {
+    lines,
+    bound: () => output.split('\n').slice(0, -1).includes(origin),
+    exit,
+    async close() {
+      child.kill('SIGTERM');
+      const result = await Promise.race([exit, delay(8_000, undefined, { ref: false }).then(() => undefined)]);
+      if (result === undefined) {
+        child.kill('SIGKILL');
+        await exit;
+      }
+      assert.equal(result, 0);
+      lines();
+    },
+  };
+}
+
+const accessStage = (stage: string) => `OAuth Copilot access: ${stage}`;
+const proof = (account: number, count: number) => `Controlled OAuth identity ${account} ${count}.`;
+const sdk = (stage: string, account: number) => `Controlled SDK ${stage} ${account}.`;
+const [aliceID, bobID] = [51274745, 371530974];
+const runtimeSequence = (account: number, complete: boolean) => [
+  accessStage('account-verified'), sdk('started', account), ...(complete ? [sdk('sent', account)] : []),
+  sdk('disposed', account), sdk('retired', account),
+  accessStage(complete ? 'runtime-completed' : 'runtime-credential-source-unproven'),
+];
+const liveSequence = [accessStage('account-verified'), accessStage('runtime-completed')];
+const checkpoints = ['ready', 'paused', 'paused-ok', 'admitted', 'restarted', 'recovered',
+  'access-ready', 'access-alice', 'access-alice-ok', 'access-bob', 'access-bob-ok', 'done', 'abort'];
+
 try {
   assert.ok(process.platform === 'linux' && (controlled || mode === '--live') && tls && !extra.length);
   assert.ok(!process.env.NODE_DEBUG);
+  const cli = process.env.C4_OAUTH_ACCESS_CLI;
+  assert.ok(controlled || (cli && isAbsolute(cli)));
   const env = {
     PATH: process.env.PATH, HOME: process.env.HOME, C4_HOSTED_MODE: 'oauth',
     C4_TLS_CERT_FILE: join(tls, 'cert.pem'), C4_TLS_KEY_FILE: join(tls, 'key.pem'),
@@ -50,6 +100,8 @@ try {
   await assertFree(hostedAddress, hostedPort);
   root = await arenaScratch('oauth-pair');
   const control = root;
+  const runtime = join(control, 'runtime');
+  if (!controlled) await mkdir(runtime, { mode: 0o700 });
   const put = (name: string, value = '') => writeFile(join(control, name), value, { flag: 'wx', mode: 0o600 });
   async function waitFor(name: string) {
     for (;;) {
@@ -100,22 +152,22 @@ try {
     (SELECT count(*)::int FROM public.c4_oauth_recovery) AS bindings,
     array(SELECT generation::text FROM public.c4_oauth_grant ORDER BY account_id) AS generations`)).rows[0]);
   if (!controlled) inspectLiveGrants = async () => (await grantState()).accounts.length > 0;
-  const begin = (phase: string) => launchHosted(controlled
-    ? ['tests/c4-oauth-controlled.ts', phase] : ['src/server/start-hosted.ts'], childEnv, signal);
+  async function begin(phase: string) {
+    const child = app = launch(controlled ? ['tests/c4-oauth-controlled.ts', phase, runtime] : ['src/server/start-hosted.ts'],
+      controlled ? childEnv : { ...childEnv, C4_OAUTH_ACCESS_CLI: cli, C4_OAUTH_ACCESS_DIR: runtime });
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+    while (!child.bound()) {
+      const stopped = await Promise.race([child.exit.then(() => true), delay(100, false, { signal: bounded })]);
+      assert.ok(!stopped);
+    }
+    return child;
+  }
   async function ready() {
     const call = http(cert, signal);
     const login = await call('/login');
     assert.ok(login.code === 200 && login.text.includes('Sign in with GitHub'));
     assert.equal((await call(`/api/sessions/${sessionId}`)).code, 401);
-  }
-  function controlledCalls(child: NonNullable<typeof app>, beforeRestart: boolean) {
-    if (!controlled) return;
-    for (let i = 1; i <= 3; i++) assert.equal(child.observed(`Controlled OAuth begin ${i}.`), beforeRestart);
-    for (let i = 1; i <= 2; i++) {
-      assert.equal(child.observed(`Controlled OAuth exchange ${i}.`), beforeRestart);
-      assert.equal(child.observed(`Controlled OAuth identity ${i}.`), true);
-    }
-    assert.ok(!child.observed('Unexpected controlled OAuth call.'));
+    assert.equal((await call(`/api/sessions/${sessionId}/copilot-access`, { method: 'POST' })).code, 401);
   }
 
   stage = 'direct HTTPS readiness';
@@ -125,7 +177,7 @@ try {
   console.log(`OAuth direct HTTPS ready on ${origin}; ${digest}; run ID ${basename(control)}; SPKI ${spki}.`);
   stage = 'paired pause and admission';
   await waitFor('paused');
-  assert.ok(!app.observed('Controlled OAuth begin 1.'));
+  assert.ok(app.lines().length === 0);
   assert.equal((await grantState()).accounts.length, 0);
   await put('paused-ok');
   await waitFor('admitted');
@@ -135,10 +187,13 @@ try {
   assert.ok(admitted.active && admitted.bindings === 2);
   assert.ok(await snapshot() === before);
   stage = 'initial app shutdown';
+  const expectedBefore = controlled ? [
+    'Controlled OAuth begin 1.', 'Controlled OAuth begin 2.', 'Controlled OAuth exchange 1.', proof(aliceID, 1),
+    'Controlled OAuth begin 3.', 'Controlled OAuth exchange 2.', proof(bobID, 1), proof(bobID, 2),
+    ...runtimeSequence(bobID, false),
+  ] : [];
   await app.close();
-  app.assertQuiet(confidential);
-  stage = 'initial provider call counts';
-  controlledCalls(app, true);
+  assert.ok(JSON.stringify(app.lines()) === JSON.stringify(expectedBefore));
   app = undefined;
 
   stage = 'owned app and same-volume database restart';
@@ -148,6 +203,21 @@ try {
   app = await begin('after');
   await ready();
   await put('restarted');
+  stage = 'recovery without implicit access';
+  await waitFor('recovered');
+  const expected = controlled ? [proof(aliceID, 1), proof(bobID, 1)] : [];
+  const match = () => assert.ok(JSON.stringify(app?.lines()) === JSON.stringify(expected));
+  match();
+  await put('access-ready');
+  for (const [label, account] of [['alice', aliceID], ['bob', bobID]] as const) {
+    stage = `serial access and confirmed retirement for ${account}`;
+    await waitFor(`access-${label}`);
+    expected.push(...(controlled ? [proof(account, 2), ...runtimeSequence(account, true)] : liveSequence));
+    match();
+    assert.ok((await readdir(runtime)).length === 0);
+    if (!controlled) console.log(`OAuth Copilot access ${account}: exact account, explicit-source gate, completed, locally retired.`);
+    await put(`access-${label}-ok`);
+  }
   stage = 'explicit recovery, peer continuity and browser logout';
   await waitFor('done');
   const signedOut = await grantState();
@@ -156,8 +226,7 @@ try {
     JSON.stringify(signedOut.generations) === JSON.stringify(admitted.generations));
   assert.ok(await snapshot() === before && await candidate() === digest);
   await app.close();
-  app.assertQuiet(confidential);
-  controlledCalls(app, false);
+  match();
   app = undefined;
 } catch (error) {
   const where = error instanceof Error ? /c4-(?:oauth-supervisor|hosted-support)\.ts:\d+/.exec(error.stack ?? '')?.[0] : undefined;
@@ -166,7 +235,7 @@ try {
 } finally {
   try {
     if (app) {
-      try { await app.close(); } finally { app.assertQuiet(confidential); }
+      await app.close();
       await assertFree(hostedAddress, hostedPort);
     } else if (db) await assertFree(hostedAddress, hostedPort);
   } catch {
@@ -181,9 +250,8 @@ try {
         assert.ok(root);
         try { db.assertQuiet(confidential); } finally { db.stop(); }
         const { stdout } = await command('docker', ['inspect', '--format', '{{.Id}} {{.State.Running}}', database], { timeout: 10_000 });
-        const match = /^([0-9a-f]{64}) false$/.exec(stdout.trim());
-        assert.ok(match);
-        console.log(`Live OAuth state retained with stopped PostgreSQL ${match[1]}; settings ${db.settingsFile}; grant key ${join(root, 'oauth.key')}.`);
+        assert.ok(/^[0-9a-f]{64} false$/.test(stdout.trim()));
+        console.log('Live OAuth state retained privately with stopped PostgreSQL.');
       } else {
         try { db.assertQuiet(confidential); } finally { await db.close(); }
         for (const args of [['ps', '-a', '--format', '{{.Names}}'], ['volume', 'ls', '--format', '{{.Name}}']]) {
@@ -199,7 +267,7 @@ try {
   }
   try {
     if (root && retain) {
-      for (const file of ['ready', 'paused', 'paused-ok', 'admitted', 'restarted', 'done', 'abort']) {
+      for (const file of checkpoints) {
         await rm(join(root, file), { force: true });
       }
     } else if (root) {
