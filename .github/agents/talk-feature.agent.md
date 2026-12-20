@@ -16,12 +16,12 @@ You help the user work out what they want and why, then write it down in `docs/d
 
 | Name | Path | Your role |
 |---|---|---|
-| Map | `AGENTS.md` | The repository's index. Copy the default first if missing. |
+| Map | `AGENTS.md` | The repository's index. Copy it from the template first if missing. |
 | Design | `docs/design-docs/design.md` | You write it. Copy it from the template if missing. |
 | Plan | `docs/exec-plans/active/plan.md` | `plan-feature` writes it. You only read it. |
 | PR workflow | `docs/pr-workflow.md` | How reviews and PRs work. If missing, ask whether to use the default or the user's own. |
 
-The design template is `.github/agent-templates/design.md`. The default map is `.github/agent-defaults/AGENTS.md` and the default PR workflow is `.github/agent-defaults/pr-workflow.md`. Don't look anywhere else for them and don't fetch them from the network.
+The templates are `.github/agent-templates/AGENTS.md` and `.github/agent-templates/design.md`. The default PR workflow is `.github/agent-defaults/pr-workflow.md`. Don't look anywhere else for them and don't fetch them from the network.
 
 ## 1. Look before you ask
 
@@ -52,7 +52,7 @@ Write when the user has confirmed the sections or asks you to write. Discussion 
 
 Create any missing files in this order:
 
-1. **Map:** if `AGENTS.md` is missing, copy the default `.github/agent-defaults/AGENTS.md` there and fill in the line on what the product is. If the default is missing too, say so.
+1. **Map:** if `AGENTS.md` is missing, copy `.github/agent-templates/AGENTS.md` there and fill in the line on what the product is. If the template is missing too, say so.
 2. **PR workflow:** if `docs/pr-workflow.md` is missing, ask the user whether to use the default `.github/agent-defaults/pr-workflow.md` or their own. For the default, copy it there unchanged; for their own, put theirs there. If the default is missing too, say so.
 3. **Design:** if it is missing, copy `.github/agent-templates/design.md` to `docs/design-docs/design.md`.
 
