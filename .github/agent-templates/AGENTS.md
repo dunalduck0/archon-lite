@@ -4,7 +4,7 @@
 
 ## Documents
 
-<!-- Keep these paths as they are. The agents read and write these exact files. -->
+<!-- Link every document in the repository here, with one line on what it holds. Agents find documents through these links. Keep the three paths below as they are. -->
 
 - [Design](docs/design-docs/design.md): what the product must do and why, its components, contracts and flows. Written by `talk-feature`.
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress. Written by `plan-feature`.
