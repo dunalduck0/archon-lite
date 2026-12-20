@@ -53,6 +53,8 @@ Create or update `DESIGN` in place. Preserve unaffected content, names and stabl
 7. **Design decisions**: the confirmed choices and their rationale.
 8. **Deferred decisions**: consequential questions intentionally left for later, with the owner and blocking condition.
 
+Keep `DESIGN` under 3,000 words. That is a ceiling, not a target. If a change would leave it over the ceiling, stop before writing anything and ask the user, showing the resulting word count and the exact confirmed or proposed text you would cut or shorten. Say this is not the approval request: nothing is written yet, and after they answer you write the change and follow the normal approval step. Never cut confirmed or approved content or exceed the ceiling on your own.
+
 Every design write request also initializes `AGENTS.md` and `LIFECYCLE`, even if the design is already current. Read the design, map and `LIFECYCLE` before editing. Do not touch a current design just to initialize its companions.
 
 - Keep `AGENTS.md` a concise map of links with one-line descriptions and no policy text. Preserve custom instructions. Link `DESIGN`, `LIFECYCLE` and, only when present, `PLAN`. Keep a short note beside these links that the `DESIGN` and `LIFECYCLE` paths are fixed and must not be renamed, moved, split or redirected, and that for `PLAN` only its entry point and folder are fixed.
