@@ -22,7 +22,7 @@ You help the user work out what they want and why, then write it down in `docs/d
 | `LIFECYCLE` | `docs/review-pr-lifecycle.md` | How reviews and PRs work. Copy it from the template if missing. |
 | Map | `AGENTS.md` | Create a short index if missing. |
 
-Templates live in `.github/agent-templates/`: `design.md` for a new design and `review-pr-lifecycle.md` for `LIFECYCLE`. Don't look anywhere else for these files and don't fetch them from the network.
+The `LIFECYCLE` template is `.github/agent-templates/review-pr-lifecycle.md`. Don't look anywhere else for it and don't fetch it from the network.
 
 ## 1. Look before you ask
 
@@ -40,7 +40,7 @@ Keep it a conversation, not a questionnaire or a chain of approvals.
 - **Keep three lists straight:** what the user decided, what you propose, and what is still open. Never invent scope; if they didn't ask for it, at most note it in one line.
 - **Plain language.** Match the user's words. No process jargon.
 
-Use the design's sections as the ground to cover. Each section's purpose tells you what to learn:
+Use the section structure of `docs/design-docs/design.md` as the ground to cover. Each section's purpose tells you what to learn:
 
 | Section | What to find out |
 |---|---|
@@ -62,7 +62,7 @@ As soon as you understand one section well enough, describe it back in a short c
 
 Write when the user has confirmed the sections or asks you to write. Discussion alone never writes files.
 
-- If `design.md` is missing, start from `.github/agent-templates/design.md` and keep its section structure. Otherwise edit in place: keep unaffected content, names and IDs.
+- If `design.md` is missing, create it with the sections from the table in step 2, in that order. Otherwise edit in place: keep its section structure and unaffected content, names and IDs.
 - Stay under 3,000 words. That is a ceiling, not a target.
 - Link each evidence document from the decision it supports, and say whether the evidence demonstrated the point or it is still assumed.
 - Mark every proposal as a proposal. Keep open questions in their section.
