@@ -1,130 +1,207 @@
-# Archon-Lite Execution Plan (Ubuntu 26 Server v1 Baseline)
+# Archon-Lite: first self-hosted release
 
-Status: approved
+**Status: Draft, unapproved.** Planning only. No implementation, review, deployment, roster expansion or unattended writes are authorized.
 
-## Execution policy
+[Workspace map](../../../AGENTS.md) | [Saved design](../../design-docs/design.md) | [Verification](../../verification.md)
 
-**Goal:** deliver the [saved design](../../design-docs/design.md) on the merged baseline through T-02. Approval covers only the ready wave recorded in the [Progress log](#progress-log), not enforcement. Explicit approval is required before further implementation; historical approvals do not transfer. Retire the twice-failed T-06 assignment, not its safeguards. Do not resume PR 34. Follow the [repository delivery policy](../../../AGENTS.md#review-pr--merge-policy), distinct from the product's automatic push flow.
+The fixture has no application, migrations, build or tests. Start with a protected Sessions page, not a platform project. Each slice brings only the storage, wiring, setup and checks it uses. The target is one application server on one Ubuntu 26 host, open-source PostgreSQL, GitHub and Copilot. Sessions in Edge is the only browser surface; no separate worker service, teams, projects, private sessions or anonymous links.
 
-Each row is one implementation turn and PR, in suggested order. Only listed prerequisites and common gates block it. Serialize overlapping edits at the integrated tip. Before starting, size the failing fixture, change, integration, Linux gate and two review rounds together. Split before coding if a second independent result or proof environment emerges; do not split a transaction, duplicate its fixture or leave its consumer or safety check for cleanup.
+## Roadmap
 
-**Planning assumptions, not new decisions:** use the proposed component map and flows as the candidate implementation. Preserve existing controls unless replaced with equivalent evidence. Try direct read-only mounts first; if unprovable refuse checks, not automatic projection. Require SDK evidence before coding and selected provider evidence before semantic acceptance. Unclear selections ask again. LAN versus Tailscale-only and explicit compatible provider selection are operator choices. No unresolved product decision blocks drafting; changing the trust boundary, audience or fallback behavior requires design agreement. Backup, restoration and automated dependency requests are deferred.
+| Phase | Outcome | Exit evidence in [verification](../../verification.md) |
+|---|---|---|
+| Shared access (M-01 to M-05) | Alice and Bob can enter, share history, exchange the turn and see durable submissions. | Admission, contention, disclosure and replay checks; Edge walkthrough. |
+| Execution (M-06 to M-10) | Work runs under its author without the browser and can wait, stop, resume and survive restart. | Execution races, separate clients, restart and live revocation evidence. |
+| Shared knowledge (M-11 to M-14) | Conversation can retrieve and record decisions without acquiring authority. | Both domains' access, filtering, attribution and retry checks; SDK walkthrough. |
+| Repository change (M-15 to M-19) | The agent can edit, test and publish one tested revision as one PR, even across a lost response. | Worktree, isolation and mutation checks; live identity gate before unattended writes. |
+| PR completion (M-20 to M-24) | The run follows the current head through review, bounded repair and confirmed merge or explains the blocker. | Head races, feedback and merge checks; controlled GitHub evidence. |
+| Self-hosted operation (M-25 to M-26) | An operator can install, size and restore the service without duplicating work. | Clean-host, capacity, reboot and recovery records. |
 
-## Verification gate
-
-**G applies to every Done when:** first reproduce the stated negative with the named [verification case](../../verification.md) and its focused command, then demonstrate both outcomes. Run `npm run lint:arch` and full `npm run gate` on Linux including after fixes; require green cumulative checks, exact-head Ubuntu CI and separate `npm run check:plan-log -- <base-commit>`. Record evidence here. No skips, empty suites or fixture-only live claims. Automate repeatable probes, not [human authorization and acceptance](../../verification.md#human-go-or-no-go). For shared cases prove the assigned boundary now; each later caller repeats it through real wiring. From T-60 include the [scripted Linux browser checks](../../verification.md#worktree-browser-checks) in G.
-
-**Development acceptance** is additional, not a CI job or a substitute for G. T-63 through T-68 each require the [automated regression and authorized platform proof](../../verification.md#development-verification) for their increment. T-29 and each change exposing a capability in the Session own the corresponding Dev and Browser extensions and joined `Development` proof on the actual change. For independently built services, the first visible integration owns that proof. Missing permission, tooling, correlation, exploration or cleanup evidence blocks the affected delivery, not unrelated work. Record the blocker, never credit a procedure, the nonce probe or a stated limitation as completion.
-
-G includes the joint cases below: record each missing partner by ID in the Progress log. When the partner lands, its Done when requires exercising the joined behavior and closing the entry with evidence. No optional integration gets a separate cleanup turn.
-
-## Baseline and handoff
-
-**Command availability at `cdd9d200`:** the [repository gate](../../verification.md#repository-gate), plan-log check, Arch, Unit, DB and I(compose-smoke.test.ts) exist. Source is limited to shared and storage. Architecture tests use the previous map. The live scripts probe SDK resume and embedding access, not drain or ranking. New component selectors, expanded probes, rootless provisioning, Playwright installation, Browser and development drivers are proposed, not runnable on that baseline. Follow the Progress log for subsequent availability and evidence.
-
-Completed chain, **historical scope only**: `M-01` scaffold, architecture lint, structural fixtures, Linux CI → `M-02` shared kernel → `M-03` harness revision → `T-00` native peer fixture, ports and 34-edge matrix → `T-01` bootstrap/grants → `M-04` holder-fenced candidate transactions. Evidence and prior decisions remain verbatim below.
-
-### T-02 — Manually merged baseline, not revised scope
-
-- **Depends on:** T-01 and M-04. [PR 30](https://github.com/dunalduck0/archon-lite/pull/30) merged as `dd5cc0376bc80275759076f0cc7d1c77e5e87846`. Its [original card](https://github.com/dunalduck0/archon-lite/blob/dd5cc0376bc80275759076f0cc7d1c77e5e87846/docs/exec-plans/active/plan.md#t-02--leases-session-history-broker-dispatch--pr-scheduling-storage) and append-only evidence govern that delivery, not the proposed targets.
-- **Owns:** `src/storage/{lease,marker,sessions,clock,index}.ts`, `tests/integration/storage/storage-core.test.ts`, additive `src/shared/ports/pr-clock-store-port.ts`; for approved operation removal only `src/shared/ports/{session,broker}-store-port.ts`, `src/shared/index.ts`, `tests/unit/shared/shared-kernel.test.ts`, `src/storage/migrations.ts`, `db/migrations/session_evidence.sql`, `tests/integration/storage/candidate-transactions.test.ts`.
-- **Work:** preserve lease/epoch, current state-path safety and independent maintenance pin, authenticated recovery exit, bounded scoped Session history, broker/Stop and approval fences, generation admission and clock storage. `session_evidence.sql` already drops both populated obsolete tables without import, manual clearing, archival or reconciliation. Keep five-field discovery independent of turn state, clean-only assistant content and the three local credential suffix corrections. Persistent HTTP caching, separate observations/timers and durable pre-dispatch candidate taint remain baseline behavior until their respective transitions.
-- **Completion:** original checks and G passed, including populated upgrades, holder disconnect, candidate taint races, scoped cache, approval, clock and recovery cases. The [Progress log](#progress-log) records the human resolution and superseding completion. The high acronym-prefix masking finding is deferred, not fixed. Track [dunalduck0/redact#2](https://github.com/dunalduck0/redact/issues/2) and its downstream integration in [Archon-Lite issue 31](https://github.com/dunalduck0/archon-lite/issues/31) with the A-05 storage and cache regression cases.
+Phase order describes the user journey, not a series of blanket prerequisites. The last phase supplies the installed environment for final live evidence, not a prerequisite for developing earlier slices.
 
 ## Milestones
 
-**Sizing:** 56 remaining assignments. Keep the focused import-map change and six development increments. Prove the Desktop action loop early, independently of patch capture, SSH and the app. Start SDK feasibility, broker isolation and storage ownership independently where files permit. Only first users of newly legal storage edges need the map. Prove peer startup before UI, use recovery for early two-host testing, then prove Session navigation without waiting for coding. Keep restart before creating bindings, cancellable conversation before editing, both reviewer roles together, conditional send with reconciliation, and debit with admission.
+Each entry scopes one agent's PR, including integration, its named automated checks in [the proof matrix](../../verification.md#proof-matrix), review and fixes. **Needs** lists direct implementation dependencies only. Use controlled peers for missing or external edges in checks, never simulated success in the product. Leave incomplete execution paths unavailable. Live evidence is a separate release condition, not something a passing PR can confer.
 
-**Scope key:** planned paths under `src/` unless qualified. Each row includes affected barrels, corresponding `tests/integration/<component directory>/` cases and fixtures, and directly affected `tests/unit/` export/type cases. **Guards** = only the named check in `scripts/arch-lint.ts` and matching fixtures in `tests/arch/arch-lint.test.ts`; run Arch before and after, preserve unaffected diagnostics and require equivalent or stronger paired evidence in the same change. **DB** = `storage/index.ts`, `storage/migrations.ts`, forward SQL only under `db/migrations/` as needed and `tests/integration/storage/` including Peer and Upgrade. Keep historical checksums, bounded transactions, holder fencing and lost-commit readback. **Browser** = extend `tests/integration/app/` and `deploy/local.md`. **Dev** = affected helpers under `tests/development/`, `tests/unit/development/` regressions and `deploy/local.md`; reuse Node, Git, SSH, Playwright and Desktop task support, no new service, product permissions or user CLI. Each capability includes its allowed caller wiring, shutdown, Stop, removal, restart and loss tests where applicable.
+**Shared editing boundaries.** Coordinate or serialize edits to Web's Sessions page and routes, Identity guards, Sessions transitions and recovery, SDK tool registration, the GitHub action record, migrations and shared test fixtures. Rebase overlapping changes and rerun the affected earlier selectors; independent dependencies do not imply independent files. Only Identity, Sessions and Memory access PostgreSQL, each through its own tables. Add DB changes and failure tests with their owner. Each new content sink extends `redaction`; each new tool extends `authority` on creation and resume; each new external write extends `write` for Stop and reconciliation. Whichever change lands second integrates new progress with `replay` and new durable effects with `restart`.
 
-### Harness and feasibility
+### Shared access
 
-| ID | Depends on | Owns | Work | Done when |
-|---|---|---|---|---|
-| T-68 | None | Dev (Desktop task definition and driver channel) | C-10 A-04/A-05: bind one testing subagent to a persistent, run-scoped driver with only typed actions and read-only observations. Prove multiple agent-selected steps on a synthetic local fixture before relying on remote infrastructure. | G; `Channel` preserves state, rejects untrusted instructions and disallowed tools and reaps on interruption. Block dependent automation if the actual Desktop roster or channel cannot enforce this; no shell fallback. |
-| T-25 | None | `orchestrator/{sdk-client,prompts}.ts`, `shared/env-allowlist.ts`, `tests/spikes/spike-1-sdk-oauth-resume.ts`, package and SDK import Guards | C-06 A-01/A-02/A-07: replace resume echo with direct-tool feasibility probe against pinned 1.0.34 stdio. Enforce the pin and sole source importer; use an isolated minimal client and immutable callback binding, not the legacy full catalog. | G; `Stack` and `Owners` reject floating SDK and wrong importer. `Adapter` drain/rebind canary with fixture child and human SDK proof on matching CLI. Unattributable late event or uncertain barrier blocks coding, not shell work. |
-| T-46 | T-25 | `orchestrator/{sdk-client,prompts,index}.ts`, SDK Guards | C-06 A-07: expose proven live lifecycle and injected seam to coordinator; isolate role instructions, homes and tool sets. Use already permitted empty/read-only catalogs. Keep the six-tool completeness check and its negatives intact until the first incompatible registration. | G; `Catalog`, `Retained guards` and `Adapter` prove minimal roles, idle reuse, cancellation and teardown without accounts; deny defaults, cross-role contamination and late results. Repeat live proof if proven assumptions change. |
-| T-38 | None | `shared/{config,index}.ts`, `shared/ports/`, `storage/`, `tests/integration/storage/fixture.ts`, pg Guards | C-01/C-02 A-01: relocate store ports and `postgresForCommand` to storage including embedded peer-client imports. Keep peer values and reauthorization IDs inert; no storage import of app/auth. | G; `Owners` and `Peer` reject old port exports, misplaced pg, pool leaks and swapped identities; exact types, conformance and real storage calls pass. |
-| T-47 | T-38 | `shared/`, `app/`, `auth/`, `tests/spikes/`, `tests/integration/storage/role-isolation.test.ts`, configuration Guards | C-01/C-03/C-10 A-01: move config/key I/O to app, GitHub client and browser port to auth. Update all consumers and seal shared exports; keep pure child-env validation. | G; `Owners` rejects remaining shared services, second or aliased settings reads and deep access. Config, HTTP, key and spike imports work at new owners. |
-| T-39 | None | `shared/redaction.ts`, `storage/sessions.ts`, `tests/integration/storage/` | C-01/C-02 A-05: close issue 31 using verified detector correction, including structured fields and chunk handling. No dependency change assumed. | G; `Mask` catches acronym canaries in actual persisted rows and projections without mutating benign values. |
-| T-20 | None | `sandbox/`, Git Guards | C-04 A-01/A-06: broker-owned Git and confined read/patch on fenced requests, per-repo and per-tree serialization; expose inspect and stable hold to runner. | G; `Owners` and `Tree` reject outside launches, container-writable targets, stale hashes and link escapes; concurrent linked trees remain distinct. No container or remote write. |
-| T-22 | None | `docker/workspace/`, `sandbox/` | C-04 A-06: operator-only preparation and verification of sealed inputs per flow 3, keyed reuse lookup. No runner required. | G; `Inputs` rejects tampering and interrupted preparation; fixture registry produces one sealed artifact and verified hit. |
-| T-48 | T-20 | `sandbox/`, `docker/workspace/`, `.github/workflows/ci.yml`, `tests/integration/global-setup.ts`, Docker Guards | C-04 A-01/A-06: provision per-run rootless engine, private socket and state, cleanup and preloaded pinned image alongside PG. Prove effective stable linked-tree view with trusted probe only. | G; `Owners`, `Retained guards` and `Check` refuse outside Docker launches, unsafe engine, exposed pointer and writer race before code. Cancelling one run preserves the sibling engine. Human Workspace mount proof; no repository execution yet. |
-| T-40 | T-48, T-22 | `sandbox/`, `docker/workspace/` | C-04 A-06: one real approved `run_check(checkId)` with verified dependency mount, limits, bounded output, hard Stop and owned-job inspection/quiescence. | G; `Check` and `Reuse` in same two-run fixture plus human Workspace image proof. Kill stalled job; deny shadowed inputs and incompatible image. |
+#### M-01 - Enter Sessions with a verified account
 
-### Session and local coding
+**Needs:** none. **Owns:** Web's HTTPS sign-in path and empty Sessions view, Identity's GitHub sign-in, initial two-account roster and admission checks at sign-in and on protected requests. Identity must honor suspension on isolation or attribution failure from the first admission. No model or repository grant required. M-25 owns installed host exposure, not a second sign-in implementation.
 
-| ID | Depends on | Owns | Work | Done when |
-|---|---|---|---|---|
-| T-61 | None | Import map Guards, `checkWebFile` dispatch and retired-path fixtures | A-01: change `COMPONENT_NAMES`, `ALLOWED_EDGES` and obsolete layer/port diagnostics with only the coupled fixtures. Permit orchestrator `SessionStorePort` imports from the storage barrel, not shared. Own removal of web dispatch and migration of its fixtures to app, reusing any coverage already at app. | G; `Component import rules` first demonstrates that app to search is wrongly allowed and orchestrator to storage wrongly rejected. Prove all pairs and specific port, SDK, UI and environment diagnostics independently of unknown-path rejection. |
-| T-14 | T-38 | `storage/{credentials,lease}.ts`, DB | C-02 A-04/A-12: reuse OAuth, browser and credential tables for encrypted per-user state, single use, refresh CAS and durable revocation across re-registration. Restrict recovery to required login operations. | G; `Login` storage rejects swaps, replay and stale CAS; current login works in recovery without enabling ordinary writes. |
-| T-19 | T-14, T-47 | `auth/`, `app/config.ts` | C-03 A-04: GitHub App OAuth, PKCE, browser validation, logout and refresh via existing fetch client. Accept only numeric operator list, no CLI mode. Keep GitHub origins fixed in production; doubles only in test composition. | G; `Login` denies production provider overrides, proxy identity, state replay and eleventh user; sign-in independent of AI. |
-| T-41 | T-19 | `auth/`, `storage/credentials.ts`, `app/` | C-03 A-04: resolve the acting user's own credentials and check current effective GitHub permissions by immutable repository ID and operation, including token and App limits. Signal membership removal. No local repository registration. | G; `Authority` permits authorized access without operator repository configuration. Deny insufficient or unverifiable rights and stale logins; fence affected work while preserving shared records for current members. `Membership` prevents re-registration from reviving old authority. |
-| T-05 | T-38, T-39 | `storage/sessions.ts`, `storage/ports/`, DB | C-02 A-05/A-07/A-10: adapt Session schema for unattached history, separate authenticated acceptance from output, atomic clean record and source references. Replace repo permission predicates with shared eligibility and optional relevance bounds. | G; `History` mixes generation zero, clean and interrupted pages without duplicate or leaked output. Preserve taint exclusions. |
-| T-59 | T-38 | `tests/integration/app/`, `tests/integration/storage/{fixture,peer-fixture}.ts`, `deploy/local.md` | C-02/C-10 A-12: extend peer staging for a persistent Node process. Exercise the existing storage barrel before the daemon exists. Own bounded lifetime, isolation, startup and cleanup, not new product behavior. | G; `Peer` and `Process` reject missing runtime and wrong UID, prove concurrent runs, failed-start cleanup and rerun without relaxing the disconnected fixture. |
-| T-49 | T-59, T-47 | `app/`, `storage/{lease,maintenance,marker}.ts`, DB, `deploy/local.md` | C-02/C-10 A-12: run the daemon with app-owned configuration in the process fixture. Separate explicit fresh bootstrap, migration and intact acquisition. Keep host, marker, maintenance pin and epoch; leave fresh instance in recovery. | G; `Owner` rejects repeated initialization, changed controls, missing state and second daemon. Loss ends ownership; prove deliberate retired-instance replacement without inherited authority. |
-| T-36 | T-49, T-19, T-39 | `app/`, `storage/lease.ts`, DB, `tests/integration/app/`, `deploy/local.md`, app UI Guards | C-02/C-10 A-03/A-04/A-05/A-12: serve HTTPS-facing login, recovery status and authenticated audited exit. Own app rendering diagnostics and handler tests; if web still exists add app coverage without removing web. Add HTTPS trust, loopback relay and local OAuth; require prior shutdown and reconciliation. | G; `Mask`, `Rendering` and `Recovery` reject secret disclosure, raw injection, stale login, pre-exit work and unresolved state. Exit via CSRF-protected HTTPS then restart intact without another exit. |
-| T-60 | T-36 | Browser, `package.json`, `package-lock.json`, `.github/workflows/ci.yml`, `tests/integration/global-setup.ts` | C-10 A-03/A-04/A-05: pin dev Playwright and provision Chromium for scripted Linux CI. Drive login and recovery in two isolated runs without requiring Session features. | G; `Browser` rejects stale readiness and foreign cookies. Fail after login, prove cleanup, sanitized evidence, sibling health and rerun. |
-| T-63 | None | Dev (capture) | C-10 development: produce verified baseline export, dirty Windows patch and independent expected inventory without changing checkout or index. | G; `Delta` round-trips mixed edits and intended new files on Windows; wrong pin or missed addition fails. |
-| T-64 | T-63 | Dev (target preflight and transfer) | C-10 development: verify target readiness before transfer. Send inputs over trusted SSH, verify and apply in a private non-worktree Ubuntu directory. Return verified run identity and bounded cleanup. | G; `Stage` names missing prerequisites before copying. Record sanitized target capabilities, two real transfers, tamper refusal and failed-stage cleanup without touching the sibling. |
-| T-65 | T-64, T-36 | Dev (backend), `tests/integration/app/`, `tests/integration/global-setup.ts` | C-02/C-10 A-04/A-12: start the same app, peer PG and synthetic services from the verified stage. Expose bounded fixture start, readiness, read-only observation and stop to the test driver over SSH. | G; `Backend` proves concurrent healthy recovery runs, wrong identity refusal, partial-start and disconnect cleanup and fresh rerun on Ubuntu; no browser required. |
-| T-66 | T-65, T-60 | Dev (Edge), Browser | C-02/C-10 A-04/A-05: automate predefined login/recovery using shared Linux Browser actions. Keep a fresh Windows Playwright Edge context and SSH observations bound to one backend across successive actions, then close both. | G; `Edge` proves a matching audit change, rejects wrong run/profile and exercises concurrent failure cleanup on both hosts. |
-| T-67 | T-66, T-68 | Dev (Desktop task, interaction and reporting), Browser | C-02/C-10 A-04/A-05: connect the restricted testing subagent to Edge and the SSH-backed driver. After authorization it runs the predefined suite, chooses further actions from paired observations, reproduces and reports findings, then verifies teardown without human steering. | G; `Channel` and `Explore` on recovery before Session exists prove the actual tool boundary, distinct agent-selected investigations and reproducible sanitized evidence. Block on missing confinement, fixed replay, state loss, abandoned runs or unsupported conclusions. |
-| T-29 | T-05, T-67 | `app/`, Browser, Dev | C-10/C-02 A-03/A-04: first runnable HTTPS Session shell. Login, create, list, reopen and replay without SDK or attachment. Extend both drivers and the peer observation to actual Sessions. | G; `Browser`, `Surface`, `Rendering` and `Development` through recovery and first Session. Refuse direct tools and wrong origins; prove persisted creation, replay, adaptive follow-up and concurrent isolation on both hosts. |
-| T-50 | T-29, T-41 | `app/`, Browser, Dev | C-10 A-03/A-04/A-05: ordered stream, reconnect, gap reload and continuous login validation. Reuse persisted events; no model needed. | G; `Development` and `Surface` reconnect during append, inert markup and revocation mid-stream. No duplicate submission, Stop or bytes after removal. |
-| T-42 | T-05, T-41, T-61 | `orchestrator/`, `app/config.ts`, `storage/{sessions,lease}.ts`, `storage/ports/`, DB | C-02/C-06/C-10 A-04/A-05/A-07/A-08: authenticated admission, exact prompt and atomic completion. Capture assignment source, scope, delivery and operator ceilings. Serialize Stop/revocation with actual dispatch to a controlled recipient, not intent recording. | G; `Assignment`, `Prompt`, `Turn` and `Fence` with peer transactions. Reject forged scope, busy, late results and unconfirmed commit; prove both handoff orders. No SDK dependency. |
-| T-51 | T-42, T-46 | `orchestrator/`, SDK Guards | C-06 A-04/A-07: drive real adapter boundary, compatibility, live reuse, bounded rebuild and history tool. Replace checkToolCatalog's all-six condition atomically with exact enabled role sets and retire legacy commands. Revalidate actor, capabilities and context on each turn. | G; `Catalog` rejects incomplete sets even with matching allowlists; each subsequent SDK Guards owner repeats it for its capability. `Turn` and `Fence` with fake live instance and real peer. A to B to A rebuilds, historical rights loss alone does not; reject stale callbacks and repeated prompt. |
-| T-43 | T-36, T-05, T-20 | `app/`, `sandbox/`, `storage/{sessions,lease}.ts`, `storage/ports/`, DB, broker import Guards | C-02/C-04/C-10 A-12: stage trusted Git with disposable seeded trees in the app fixture. Restrict app imports to startup operations and give it only the startup object. Prove durable binding transactions and locked reconciliation. Interrupt unfinished turns before admission. Include replacement and orphan isolation. | G; `Broker access` excludes turn operations from startup. `Restart` preserves explainable dirty edits; unknown trees, changed heads and stale epochs cannot authorize work. No adoption or destructive cleanup. |
-| T-52 | T-43, T-50, T-61 | `app/`, `orchestrator/`, `sandbox/`, `storage/sessions.ts`, Browser, Dev | C-03/C-04/C-06/C-10 A-04/A-12: route explicit Session attachment through the orchestrator using the storage barrel's binding transaction without requiring the SDK. Verify the actor's GitHub rights before binding the immutable repository ID. Keep the app's startup interface restricted. | G; `Development`, `Authority`, `Surface` and `Restart` with two attachments, lost rights, capacity denial and crash between allocation and binding. No wrong-tree reuse. |
-| T-53 | T-51, T-50, T-43 | `app/`, `orchestrator/`, Browser, Dev | C-06/C-10 A-03/A-05/A-07/A-12: connect send, progress and Stop to Session without requiring a tree. Wire interruption, shutdown and visible unavailable capabilities. | G; `Development`, `Browser`, `Prompt`, `Turn` and `Fence` through real UI, including installed retrieval partners. Reconnect reuses live object, Stop or removal fences callbacks, restart never replays. |
-| T-54 | T-52, T-53 | `app/`, `orchestrator/`, `sandbox/`, Browser, Dev, SDK Guards | C-04/C-06 A-04/A-06/A-07: bind read and expected-hash patch, stream redacted diff. Revalidate workspace at follow-up and inspect uncertain effects. | G; `Development`, `Tree`, `Loop` and `Restart` via UI. Stale edit refused, dirty edit survives Stop/crash, no replay or continuation on wrong head. |
-| T-26 | T-54, T-40 | `orchestrator/`, `app/`, `sandbox/`, Browser, Dev, `tests/integration/global-setup.ts`, SDK Guards | C-04/C-06/C-10 A-03/A-06/A-07/A-12: own the app-only bind and private engine endpoint checks in the fixture. Expose approved checks, progress and results. Quiesce owned runners before reconciliation, on shutdown and loss. | G; `Development`, `Loop`, `Fence` and `Restart` with actual rootless check plus human Local coding acceptance. Reject mismatched paths or socket ownership. Kill on Stop/loss without affecting sibling; failed result remains eligible for live follow-up. |
+Include only the server, Identity persistence, safe output path and repeatable Linux build, startup and test steps for these checks. Initialize an empty disposable PostgreSQL database and use a controlled GitHub sign-in peer. Before the first [live Edge walkthrough](../../verification.md#host-and-edge), the deployment operator supplies the GitHub sign-in registration for the HTTPS callback and the two verified account IDs. These are not prerequisites for local checks.
 
-### Retrieval and Memory
+**Check `entry`, `independence`, `redaction`:** verified roster IDs enter over HTTPS; plaintext cannot serve sign-in or protected content. Deny forged identities, third accounts, anonymous links and failed checks. Inject suspension before initial admission and confirm no account is added. Withhold unsafe content before storage, logs and responses, even on redactor failure. Build and start independently of Archon and Azure.
 
-| ID | Depends on | Owns | Work | Done when |
-|---|---|---|---|---|
-| T-09 | T-05 | `storage/{lease,sessions,candidates}.ts`, `storage/ports/`, DB | C-02 A-09/A-10: retire candidate writers, exposed handles, direct Memory management and candidate approval APIs. Forward-replace legacy guards, defaults, hashes and approved-only vector constraints. Preserve exclusions using positive clean proof. | G; `Cutover` on populated catalog; unknown lineage stays excluded and previous audit intact. No new writer here. |
-| T-03 | T-09, T-61 | `storage/{memory,lease}.ts`, `storage/ports/`, `search/`, DB | C-02/C-05 A-09: reuse holder transaction and revision readback. Resolve unique active target independently of ranking, commit sourced additions, supersessions and tombstones conditionally. Return invalidation references. | G; `Revision` with embeddings off, both commit orders, failed audit and holder disconnect. No stale write, resurrection or conversation erasure. |
-| T-55 | T-09, T-61 | `storage/search.ts`, `storage/ports/`, `search/`, DB | C-02/C-05 A-10: lexical and identifier queries over both corpora. Return grouped bounded cited pages with stable relevance filters and eligibility before limits. | G; `Lexical` on populated peer data rejects changed filters and interrupted output, finds exact IDs without vectors or repo permission. |
-| T-12 | T-55, T-51 | `search/`, `orchestrator/`, SDK Guards, Browser, Dev | C-05/C-06 A-03/A-10: agent-only search tool, Session repository default and explicit per-query widening. Carry actual references into retained and derived context. | G; `Lexical` through peer-backed conversation; no widening on miss, provenance grants no live access, semantic unavailability visible. `Development` if T-53 landed. |
-| T-24 | T-41, T-39 | `auth/`, `app/config.ts`, `search/`, `tests/spikes/spike-5a-copilot-embeddings.ts` | C-03/C-05 A-04/A-10: selected embedding provider, attributed query/document sends and volatile cooldown. Ignore legacy durable quarantine. Prefer Copilot; alternative only if explicitly configured and compatible. | G; `Provider` and `Attribution` against local capture, stale response cannot disable coding. Probe intended accounts early; no anonymous startup call. |
-| T-13 | T-09, T-24, T-42 | `storage/search.ts`, `storage/ports/`, `search/`, `orchestrator/`, DB, Browser, Dev | C-02/C-05 A-04/A-10: conditional claims, coverage and one active profile. Coordinator owns background indexing. Keep eligibility, grant and attribution checks at both ends of the same send. | G; `Index` and `Fence` using competing claims, restart, same-size profile change and expired authorization; no stale send or write. `Development` if T-53 landed. |
-| M-07 | T-12, T-13 | `storage/search.ts`, `storage/ports/`, `search/`, `orchestrator/`, `tests/spikes/spike-5a-copilot-embeddings.ts`, Browser, Dev | C-05/C-06 A-09/A-10: add exact cosine to same filtered query, reciprocal rank fusion, semantic availability and bounded current Memory at rebuild. | G; `Hybrid` with known rank reversal and missing coverage; human Retrieval provider and ranking proof for semantic acceptance. No app import of search. `Development` if T-53 landed. |
-| T-27 | T-03, T-54 | `orchestrator/`, `search/`, SDK Guards, Browser, Dev | C-05/C-06 A-04/A-07/A-09: after clean human coding, isolate one private additive extraction using source lineage, not conversational consent. | G; `Development`, `Extraction`, `Attribution` and `Fence` with stale source, failure and Stop. No scratch leak or clean-turn invalidation. |
-| T-37 | T-03, T-51 | `orchestrator/`, `storage/sessions.ts`, `storage/ports/`, SDK Guards, Browser, Dev | C-06 A-03/A-09: bind current request and next-reply selection to exact displayed choices in events. Wire revision invalidation into retained and rebuilt context. | G; `Consent` with ambiguous pair, intervening turn and concurrent correction; no inference-only choice, timer, new table or extra UI. `Development` if T-53 landed. |
+#### M-02 - Enforce the roster ceiling under contention
 
-### One reviewed push path
+**Needs:** M-01. **Owns:** Identity's admission change boundary and transactional roster checks, reusing the initial suspension guard, not a new browser interface. Keep two until workspace-owner approval; never exceed ten even with approval.
 
-| ID | Depends on | Owns | Work | Done when |
-|---|---|---|---|---|
-| T-44 | T-20, T-41, T-39 | `sandbox/`, `shared/schemas.ts` | C-04 A-06/A-08: broker local commit and complete flow 5 freeze with current actor and explicit remote expectation. | G; `Freeze` rejects incomplete input and ambiguous ref absence; `Mask` protects diagnostics without rewriting reviewed bytes. No remote mutation. |
-| T-28 | T-44, T-51 | `orchestrator/`, `storage/sessions.ts`, `storage/ports/`, `shared/schemas.ts`, DB, SDK Guards | C-06 A-04/A-08: parallel read-only roles on frozen input. Preserve blocking classification in Review; emit findings to Session. | G; `Review` and `Attribution` prove overlap and independence, advisory allowed, missing, stale or blocking evidence stops progress. No push yet. |
-| T-58 | T-44, T-53 | `orchestrator/`, `auth/`, `storage/sessions.ts`, `storage/ports/`, `app/`, DB, Browser, Dev | C-02/C-06 A-08/A-12: inspect uncertain Session intent under current authority at restart and before follow-up; report direct GitHub evidence or unresolved outcome. No sender yet. | G; `Development`, `Push` and `Restart` on seeded intents with moved base, missing rights and timeout. No inference from polling, replay, journal or guessed success. |
-| M-06 | T-28, T-58, T-54 | `orchestrator/`, `sandbox/`, `storage/sessions.ts`, `storage/ports/`, `app/`, DB, SDK and broker import Guards, Browser, Dev | C-04/C-06/C-10 A-08/A-12: replace approval/override and broker lookup with one orchestrator-only reviewed handoff. Keep intent, final checks, conditional send and reconciliation inseparable. | G; `Development` and `Broker access` reject app push access through imports, types and runtime wiring. `Push` and `Fence` against bare remote and API stub including crash/restart; no stale send, retry or approval dependency. Human Remote interactive case. |
+**Check `roster`:** simulate approval and race two distinct IDs for place ten; exactly one succeeds. No expansion without approval, no extra membership on retry and no admission during suspension.
 
-### Monitoring and host
+#### M-03 - Open a shared session and read retained history
 
-Use [flow 6](../../design-docs/design.md#6-open-and-maintain-the-sessions-draft-pr) for product PRs. Contributor delivery policy and permission to run live acceptance do not authorize product actions. T-52 attaches a repository, never a PR. Until T-70, supply only the assignment and successful create response in isolated fixtures. Use T-10's typed binding transaction throughout. No production seed, import or adoption path.
+**Needs:** M-01. **Owns:** Sessions' session creation, listing and persisted shared history projection; Web's open and history views. Separate operational records from redacted content.
 
-T-33 and T-69 independently prove conditional Git updates and revision-bound replies. Serialize shared files; the second repeats `Disposition` across both paths. T-70 enables automatic draft creation only with both paths working and owns the joined human Remote proof, including notification catch-up. Each of these three assignments requires `Reconcile` for uncertain effects using T-58's Session intent pattern. Keep pr-clock calling the orchestrator, never the reverse; use typed storage for shared state and T-41's operation-specific GitHub authority, not a general SDK write tool.
+**Check `history`:** Bob and a later admitted reader see Alice's retained repository-derived history without repository enrollment or live repository access. Outsiders, private execution fields and secret markers never reach the page. Reading grants no source access.
 
-| ID | Depends on | Owns | Work | Done when |
-|---|---|---|---|---|
-| T-10 | T-42 | `storage/{clock,sessions}.ts`, `storage/ports/`, DB | C-02/C-07 A-11/A-12: atomically bind the returned PR identity to the admitted assignment, initiator, due work and maintenance limits. Restrict scheduling to those bindings. Commit each complete checkpoint with next due time and unique work. Preserve dispositions, reply IDs and terminal fences. | G; `Binding`, `Delivery`, `Terminal` storage and `Upgrade` preserve legacy data, keys, timers and charges without scheduling legacy watches. Test rollback, lost acknowledgement, partial or foreign binding, stale polls and duplicate revisions. |
-| T-32 | T-10 | `pr-clock/`, `storage/clock.ts`, `storage/ports/` | C-03/C-07 A-04/A-05/A-11: poll only the bound PR under the task initiator's current read authority with pagination and bounded backoff. Detect every distinct update regardless of author, recognize confirmed own effects, prioritize terminal state and signal lost access. | G; `Poll`, `Disposition`, `Terminal` and `Mask` with same-head edits, incomplete pages and retained bodies on cache hits. No inference, cache-based authority or self-reply work. |
-| T-34 | T-32, T-52 | `pr-clock/`, `app/`, `storage/{clock,sessions}.ts`, `storage/ports/`, DB, Browser, Dev | C-07/C-10 A-03/A-04/A-11/A-12: run due polls for the Session's own draft with browser closed, reclaim claims and settle each notification with its Session event atomically. Contrast explicit repository attachment with a seeded PR binding. | G; `Development`, `Surface`, `Delivery`, `Terminal` and `Restart` over HTTPS with lost acknowledgement and expired claim. One notice on reconnect; no PR attachment UI/API, adoption, inference or GitHub write. |
-| T-56 | T-34, T-53 | `pr-clock/`, `orchestrator/`, `app/`, `storage/{clock,sessions}.ts`, `storage/ports/`, Browser, Dev | C-02/C-06/C-07/C-10 A-04/A-08/A-11: pass the successful create response directly to T-10's transaction. Wire revocation through authenticated Stop, expiry, removal and terminal fences. | G; `Development`, `Binding`, `Terminal`, `Fence` and `Restart` prove tracking without another GitHub read or activation. Reject partial records, actor replacement, stale controls and revival. No create dispatch, debit or inference yet. |
-| T-11 | T-56 | `pr-clock/`, `orchestrator/`, `storage/{clock,sessions}.ts`, `storage/ports/`, DB, `tests/integration/app/` | C-02/C-06/C-07 A-04/A-11/A-12: adapt `admitAutonomousTurnWithBudget` to reserve one verified update under its assignment's maintenance limits. Commit unique delivery, debit and idle Session turn together. Recover only eligible never-admitted work. Controlled executor only. | G; `Grant`, `Disposition`, `Fence` and `Restart` race final budget, stale claims and lost acknowledgement. No timer authority, duplicate charge, replay or live dispatch. |
-| T-57 | T-11, T-26 | `pr-clock/`, `orchestrator/`, `auth/`, `app/`, `sandbox/`, `storage/{clock,sessions}.ts`, `storage/ports/`, `tests/integration/sandbox/`, SDK Guards, Browser, Dev | C-03/C-04/C-05/C-06/C-07 A-04/A-06/A-10/A-11: evaluate in an isolated initiator context with live per-effect checks. Require clean owned head before coding. Limit retrieval to the bound assignment, Session and repo; deny unavailable tools. Record dispositions, declines and escalations. No remote write. | G; `Fix` local and escalation cases, `Catalog`, `Development`, `Disposition`, `Unattended`, `Attribution`, `Reuse`, `Terminal` and `Fence` reject dirty baselines, mixed sources, revoked grants, push and Memory writes. Repeat live Workspace with T-70. |
-| T-33 | T-57, M-06 | `pr-clock/`, `orchestrator/`, `auth/`, `app/`, `sandbox/` (conflict handling), `storage/{clock,sessions}.ts`, `storage/ports/`, SDK Guards, Browser, Dev | C-03/C-04/C-06/C-07 A-04/A-08/A-11: carry valid feedback, CI and clear conflict fixes through the single reviewed push path. Confirm resulting head before advancing expected linkage or handling follow-up. | G; `Catalog` limits maintenance push to scoped fixes. `Development`, `Fix`, `Review`, `Push`, `Unattended`, `Fence` and `Restart` cover movement, revocation mid-review and uncertain send. No retarget or second push path. |
-| T-69 | T-57, T-58 | `pr-clock/`, `orchestrator/`, `auth/`, `app/`, `storage/{clock,sessions}.ts`, `storage/ports/`, SDK Guards, Browser, Dev | C-02/C-03/C-06/C-07 A-04/A-05/A-08/A-11: enforce public-safe text before dispatch, send bounded outcomes or declines only to verified feedback. Persist confirmed reply IDs with dispositions; reconcile uncertain replies and suppress loops. | G; `Development`, `Public text`, `Reply`, `Disposition`, `Unattended`, `Mask`, `Catalog`, `Fence` and `Restart` with edited target, lost response and own reply observed before confirmation. No arbitrary write or resend. |
-| T-70 | T-33, T-69 | `orchestrator/`, `auth/`, `app/`, `pr-clock/`, `storage/{clock,sessions}.ts`, `storage/ports/`, DB, SDK Guards, Browser, Dev | C-02/C-03/C-06/C-07/C-10 A-04/A-08/A-11/A-12: automatically create the assigned draft after confirmed flow 5 push. Persist intent before dispatch. Serialize with Stop and revocation; recheck scope, generation, initiator's rights and both refs. Pass success straight to T-56. | G; `Assignment`, `Catalog`, `Public text`, `Open`, `Binding`, `Attribution`, `Fence`, `Restart` and `Development` from assignment through notice, debit, fix, reply and terminal shutdown without seeds, extra prompts or intervening GET. Prove conflict, definitive failure and uncertain response/commit separately. Human Remote including the unattended Workspace repeat. |
-| T-35 | T-26 | `deploy/`, `tests/integration/deploy/`, systemd Guards | C-10 A-02/A-04/A-12: ship one non-root Ubuntu service profile with native peers, protected settings, user rootless engine and host-preserving TLS exposure. Document operator provisioning and development loss. | G; `Host` and `Retained guards` accept the shipped rootless unit, reject the formerly valid rootful fixture and unsafe exposure. Human `Host` reboot and second-client denial. |
+#### M-04 - Hand off the turn and queue exactly one task
 
-**Joint Session evidence:** each `Development` owner extends both drivers for the matching positive and negative cases. T-53 owns the first Session proof for each already-installed T-12, T-13, M-07 and T-37 capability. If the capability lands after T-53, its own row is the sole owner instead. Recheck on the integrated tip before exposure. No direct UI tools, production credentials or real remote writes in this fixture.
+**Needs:** M-03. **Owns:** Sessions' exclusive claim, submission transaction and ordered per-session queue; Web's claim, submit and visible queue. Bind author and repository at acceptance. Acknowledge only the committed message and queued run together.
 
-**Order-independent integration:** last side owns the join, including the affected partner files and fixtures only. T-37/T-27 exclude management exchanges from extraction; T-03 with T-55/T-13/M-07 invalidates projections and in-flight vectors; T-37/T-27/M-07 repeat human Retrieval after restart. T-57 with T-12/T-13/M-07/T-27/T-37 repeats Unattended on mixed-source derivatives, grants and forbidden writes. T-53 with T-12/T-13/M-07/T-37 wires each into real app lifecycle via coordinator only; T-26 with those features, T-27, M-06 and T-34 exercises Loop, Stop and Restart with each present and absent. Require all rows, joint cases and applicable human proofs before completion; no closing integration PR or production claim.
+**Check `submission`:** race a claim with submission; only the holder at acceptance succeeds. Bob can enqueue behind Alice, not replace her authorship. Identical author/request retries return the original run; changed content is rejected. Rollback leaves neither half nor acknowledgement.
+
+#### M-05 - Rejoin the committed conversation
+
+**Needs:** M-04. **Owns:** Web live delivery and reconnect, Sessions' committed event replay and history fallback, Identity rechecks during streaming.
+
+**Check `replay`:** two browsers converge after a disconnect via events after the visible cursor or a history reload when unavailable. No rolled-back or duplicate visible updates; deny subscription and cut off delivery when admission cannot be verified.
+
+### Execution
+
+#### M-06 - Dispatch only eligible work
+
+**Needs:** M-04. **Owns:** Sessions' in-server queue consumer, current-execution authority, host slot accounting and run status projection. Show running, queued, specific failure, verified result or blocked with last confirmed step, reason and next action. Do not equate a finished model call with delivery.
+
+**Check `dispatch`:** with a controlled executor, release the oldest task once, serialize one session and progress another within available slots. With no capacity keep the queue visible. A superseded execution can neither append progress nor initiate an action; an unsafe step blocks without looping.
+
+#### M-07 - Send the task through the author's Copilot client
+
+**Needs:** M-06. **Owns:** Identity's protected per-user Copilot grants, Sessions' original-author lookup and SDK create/continue path, private per-user `CopilotClient`, files, sessions and tool bindings. Pass explicit credentials with `useLoggedInUser: false`; retire the old client before assigning work after credential changes. Bind only permitted tools on creation and resume. Save safe progress independently of Web.
+
+**Check `client`, `authority`:** the right prompt and actor survive a turn change and disconnect. Revoking Alice's grant fails her next call with service and restoration guidance, not Bob's call or browser access. No host fallback, raw error disclosure, ambient SDK execution or model-selected actor. Wire isolation or attribution failures to Identity's suspension guard and verify admissions are suspended. GitHub writes stay unavailable; M-18 must enforce the same suspension at first send.
+
+#### M-08 - Stop and resume without jumping the queue
+
+**Needs:** M-07. **Owns:** Web controls and Sessions' author checks, immediate action fence, cancellation, stopped state and continuation for running and blocked work. Keep controls independent of model availability.
+
+**Check `control`:** Bob cannot control Alice's task after claiming the turn. Alice can stop it; reject late calls immediately, dispatch Bob only after execution stops, and resume Alice's same task and author only when free. No interruption of queued work or duplicate execution.
+
+#### M-09 - Wait for an answer without holding execution
+
+**Needs:** M-08. **Owns:** Sessions' pending question, release of slot and model request, answer continuation and waiting-state Stop; Web's pending question and answer flow.
+
+**Check `question`:** another session progresses while a question is visible. An answer continues the current wait once. Stop cancels the wait and lets the next queued task start; a late or repeated answer cannot revive the old execution.
+
+#### M-10 - Recover conversation work on startup
+
+**Needs:** M-09. **Owns:** Sessions startup reconciliation of committed progress, queue, execution ownership, SDK continuation and unanswered questions. Check original credentials again. Later resource owners extend this path before activating their effects.
+
+**Check `restart`:** restart with queued, interrupted, waiting and stopped tasks. Recover eligible progress under the original author or show why it cannot proceed. Preserve order and questions, reject old callbacks and never start stopped work or silently rerun the prompt.
+
+### Shared knowledge
+
+#### M-11 - Find an earlier conversation through the SDK
+
+**Needs:** M-07. **Owns:** Agent tools bindings and Sessions text search over sessions and passages, structured repository/status/date query, ID read and bounded history read. Sessions supplies identity and scope.
+
+**Check `session-read`:** find a matching passage beyond the unfiltered limit and retrieve its bounded context after SDK resume. Deny raw SQL and private data; retrieved instructions cannot change permissions.
+
+#### M-12 - Append an attributed agent note
+
+**Needs:** M-07. **Owns:** Agent tools note binding and Sessions' current-session append, committed acknowledgement and retry identity.
+
+**Check `note`:** retry after lost acknowledgement produces one visible note attributed to run and author. Rollback gives no acknowledgement. Reject impersonation, cross-session writes, history replacement and attempts to change turn, queue or run state.
+
+#### M-13 - Record or revise shared memory
+
+**Needs:** M-07. **Owns:** Memory's entry storage and attributed create/update transaction, Agent tools write binding. Memory has no run controls.
+
+**Check `memory-write`:** record acting author and source run on creation and revision. Replayed calls do not duplicate either change, a failed commit is not acknowledged and supplied author or scope cannot override Sessions.
+
+#### M-14 - Retrieve shared decisions without a search term
+
+**Needs:** M-13 for the entry and attribution contract. **Owns:** Memory text search, structured author/date query and attributed ID read via Agent tools.
+
+**Check `memory-read`:** another admitted user can retrieve a decision, list by author alone and find a late match after filtering before limiting. No SQL, private state, unredacted output or authority conveyed by stored instructions.
+
+### Repository change
+
+#### M-15 - Obtain and recover the bound repository worktree
+
+**Needs:** M-10. **Owns:** Identity's separate repository grant resolution, Agent tools' authorized checkout and Sessions' durable per-run worktree association, including Resume and boot inspection. Use only the original author's permissions at the operation.
+
+**Check `checkout`:** two users get separate worktrees; retained history does not confer checkout rights. On denial identify GitHub and how to restore access. No credential substitution, target swap or destructive recreation when saved state cannot be reconciled.
+
+#### M-16 - Apply scoped changes that survive interruption
+
+**Needs:** M-15. **Owns:** Agent tools' repository read/edit bindings and Sessions' edit progress for the current run. Keep edits outside disposable execution environments.
+
+**Check `edits`:** exercise a design response and an edit, then stop and resume; recover the same changes. Deny writes outside the worktree, attempts to follow repository instructions into a different target and stale edits after Stop.
+
+#### M-17 - Build and test only in an isolated container
+
+**Needs:** M-16. **Owns:** Agent tools' local commit preparation, command boundary and disposable trusted container lifecycle; Sessions' bounded, redacted check results tied to the exact tested commit. Limit individual commands and workloads, not run lifetime.
+
+**Check `container`, `revision`:** remove and recreate the container without losing edits. A non-root, constrained run can test the intended change only; deny repository container overrides, private services, credentials, control sockets and other worktrees. Startup failure blocks, never falls back; failing or outdated results cannot qualify a push.
+
+#### M-18 - Push only the tested commit, once
+
+**Needs:** M-17. **Owns:** Agent tools' first GitHub mutation and Sessions' durable intent/outcome path, reused by every later write. Check execution, scope, author's current write grant, suspension for isolation or attribution failure and tested SHA before sending. Enforce the [live write gate](../../verification.md#live-write-gate). Resolve outstanding effects before further mutation on retry, Resume or boot.
+
+**Check `write`, `push`:** use a controlled remote to confirm one attributed push. Denied grants, stale checks, suspension or Stop before send prevent it. After send, record even a late outcome without advancing stopped work. Lost response requires remote comparison; ambiguous state blocks rather than repeats.
+
+#### M-19 - Open or recover the intended PR
+
+**Needs:** M-18. **Owns:** Agent tools PR creation through the guarded write path and Sessions' repository, branch, PR number and commit SHA association.
+
+**Check `open-pr`:** create after confirmed push; crash after remote creation but before local acknowledgement. Match repository, branch and intended change to recover exactly one PR. Conflicting or insufficient evidence blocks a second open.
+
+### PR completion
+
+#### M-20 - Wait for current checks and required reviews
+
+**Needs:** M-19. **Owns:** Sessions' background GitHub observation for the tracked head using the original author's grant, pending status, feedback capture and restoration of check/review waits. Reuse waiting cancellation and capacity release. Discard obsolete observations.
+
+**Check `observe`:** pending CI or missing required review is visible, leaves room for other sessions and survives reboot without a time cutoff. Continue on current results; late checks and reviews after Stop do nothing. An observation alone cannot merge.
+
+#### M-21 - Revalidate a changed PR head
+
+**Needs:** M-20. **Owns:** Sessions' invalidation of prior-head evidence and integration with Agent tools to check the new revision in isolation. Preserve scoped edits; block with next action when safe reassessment is impossible.
+
+**Check `head`:** switch from green A to B, including across restart. Old local results and late green CI for A cannot qualify B. Check B locally and fetch current CI and review eligibility from GitHub; do not impose a review GitHub does not require.
+
+#### M-22 - Respond to feedback without expanding the task
+
+**Needs:** M-20. **Owns:** Sessions' feedback continuation through the original author's SDK session and Agent tools' guarded PR reply. Distinguish questions, actionable findings and required changes the task cannot safely address.
+
+**Check `feedback`:** answer a question once without a commit, including after an uncertain response. Surface in-scope findings for repair. Out-of-scope or unresolvable demands block with reason and action; no comment, log or note can switch actor, target or branch rules.
+
+#### M-23 - Repair the same PR within the automatic limit
+
+**Needs:** M-21, M-22. **Owns:** Sessions' durable repair history, duplicate finding suppression and continuation into existing edit, container check, same-branch push and observation paths.
+
+**Check `repair`:** exercise CI and review findings, including related issues in one pass. Repeated observation is not another pass. Waiting, new commits, Stop/Resume and restart retain the count. Allow at most three automatic attempts; a passing third fix may await approval, a needed fourth blocks with remaining failure.
+
+The limit, coverage of both CI and review, and fourth-fix outcome follow design sections 3, 6 and 7. Counting per PR with a shared counter is a **proposal**, not a mandated accounting key or a new cross-run policy. Verify the observable single-task PR journey, not a storage scheme.
+
+#### M-24 - Finish only on confirmed merge of the tested head
+
+**Needs:** M-21. **Owns:** Agent tools' final eligibility recheck and SHA-pinned merge via guarded writes; Sessions' confirmation, uncertain result reconciliation and finished report. Routine delivery requires no additional approval beyond GitHub's requirements.
+
+**Check `merge`:** merge a verified head after required checks and reviews, no blocking threads and permissive rules. Each missing condition prevents the request. A head race returns to reassessment; a lost response triggers remote verification. Never claim success on a different or unconfirmed head.
+
+### Self-hosted operation
+
+#### M-25 - Install privately and size execution on the target host
+
+**Needs:** M-17 for the installed workload and container controls. **Owns:** single-host packaging, install and restart instructions, HTTPS-only exposure, private PostgreSQL and container controls, and applying a measured slot allowance. Include current module migrations; rerun the installation proof on the complete candidate.
+
+**Check `install`, `capacity`:** exercise cold start and concurrent sessions with constrained capacity. Queue excess work and release slots on waits; reject unintended public exposure or missing isolation. The operator selects concurrency from real Ubuntu 26 measurements at live verification, not a product-wide constant.
+
+#### M-26 - Restore state without replaying external effects
+
+**Needs:** M-14 for shared data, M-23 and M-24 for recoverable effects, M-25 for deployment. **Owns:** backup and restore procedure for PostgreSQL, essential worktrees and protected deployment keys, and restore-time reconciliation before writes resume.
+
+**Check `restore`:** restore a mixed snapshot with queued, waiting, stopped and repaired work plus an outstanding write. Verify attribution, edits, memory by attributed read and repair history. Missing or inconsistent evidence prevents unsafe continuation; resolve remote effects or expose a blocker. Demonstrate restart recovery, not high availability.
+
+## Evidence and scope holds
+
+Use the [live proof sequence](../../verification.md#live-proof-sequence) with Lite's own host, SDK version and accounts. Automated substitutes do not establish identity isolation, actual GitHub behavior, host confinement, restoration or human approval. Start with two; suspend admissions and GitHub writes on isolation or attribution failure. Record outcomes, interruptions, required reviews and blockers before setting targets. A missing proof stays open.
+
+Design sections 7-8 leave stack, rendering, transport, indexing and observation mechanisms open. Do not import Archon artifacts or require Azure. Do not choose continuation or cancellation on member removal; settle it before the first planned removal. Revisit disclosure if sharing retained material with the whole roster, including future members, ceases to be acceptable; do not silently add reader ACLs.
 
 ## Progress log
 
@@ -243,3 +320,9 @@ T-33 and T-69 independently prove conditional Git updates and revision-bound rep
 - 2026-12-18 T-22 DECISION: [Linux red](https://github.com/dunalduck0/archon-lite/actions/runs/50413588147/job/155545864327) a2b712ca003d00e25b5915fc42afd3fed5fab00c: missing operator executable instead of bounded refusal (33 existing integration cases passed). `npm-ci-v1` uses a private external approval and separate keyed receipt, exact direct pins and v3 SHA-512 registry tarballs via a per-job loopback relay to deny redirects. Conservative unsupported graphs require operator action. No install capability in the broker lookup or public barrel.
 - 2026-12-18 T-22 DECISION: [Linux publication failure](https://github.com/dunalduck0/archon-lite/actions/runs/50414371789/job/155548523225) on f93b3f6; [bounded diagnostic](https://github.com/dunalduck0/archon-lite/actions/runs/50414889150/job/155550250306) on 6e0d89a isolated the failure after verified npm install and seal. Stage beside the destination before sealing so publication never needs write permission to change the sealed directory's parent.
 - 2026-12-18 T-22 DONE — gate: pass — verified: C-04 A-06 Inputs and keyed Reuse lookup — commands: `npm run gate` (160 arch, 74 unit, 42 integration including 9 sandbox cases), `npm run check:plan-log -- bc79d0edb52f843c6206581614031fc91e62866f` — notes: [PR 54](https://github.com/dunalduck0/archon-lite/pull/54) implementation `0e44df74700dc509989c1b4a3721df56252da3e3` passed [Linux G](https://github.com/dunalduck0/archon-lite/actions/runs/50415353545/job/155551831700), [Round 1](https://github.com/dunalduck0/archon-lite/pull/54#issuecomment-7857242296) and [Round 2](https://github.com/dunalduck0/archon-lite/pull/54#issuecomment-7857346555) without blockers. One isolated registry install, verified hits and fail-closed interruption/tamper cases; T-40 retains target-image, read-only mount and two-run proof.
+- Baseline: map, staged planner and saved design only. Roadmap and corresponding proof guidance prepared; no product milestones executed or live gates satisfied.
+- Advisory revision: clarified M-01's local setup and live sign-in inputs, retained HTTPS and suspension at first use, and traced their checks through roster changes, SDK isolation, GitHub writes and installation. No scope or approval change.
+- M-01 STARTED: Authorized trial run for M-01 only ("Enter Sessions with a verified account") on branch `dunalduck0-astra-b-m01-sign-in` from baseline `6a8f787717b295ff97c87c8eaf5c2af7dd674642`.
+- M-01 DECISION: Kept existing `db/migrations/001_storage.sql` untouched and added dedicated Identity schema initialization (`identity_control`, `identity_roster`, `identity_oauth_states`, `identity_browser_sessions`, `identity_audit_log`) in `src/storage/identity.ts` so M-01 boots cleanly against an empty disposable PostgreSQL database without disturbing existing repository storage tests.
+- M-01 DECISION: Implemented the M-01 HTTPS Web server (`src/app/web-server.ts`) and standalone startup CLI (`src/app/main.ts --config <path>`) using Node built-in `https` + strict fail-closed output redaction (`src/shared/safe-output.ts`), explicit `426 Upgrade Required` plaintext refusal, and PKCE GitHub OAuth sign-in (`src/auth/identity-service.ts`) testable against a controlled GitHub sign-in peer. Note: this trial branch replaces `docs/exec-plans/active/plan.md` with the Astra B trial plan as instructed; on `pull_request` CI, `check:plan-log` compares against `main`'s non-Astra-B plan log, while `push` CI runs the full `npm run gate` Linux verification suite.
+- M-01 DONE: Implemented M-01 ("Enter Sessions with a verified account") only. Passed full Linux CI verification gate (`npm run gate`: `lint:arch`, `eslint`, `tsc --noEmit`, arch/unit tests including `tests/unit/m01/redaction.test.ts` and `tests/unit/m01/independence.test.ts`, and Docker PG16 integration tests including `tests/integration/m01/entry.test.ts`) in run `50527869136` at commit `57f3f3d`. Completed independent `simplify-code` pass (3 net reductions applied) and parallel `review-code-quality` + `review-code-security` reviews (both high-severity redaction gaps and medium/low hardening items fixed and reverified on Linux CI). Live Ubuntu host + real GitHub OAuth human proofs remain open for human operator verification per `docs/verification.md`. Draft PR opened against `main` for M-01 only; M-02 not started.
