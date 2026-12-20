@@ -5,6 +5,7 @@ tools:
   - read
   - edit
   - search
+  - execute
 target: github-copilot
 model: gpt-6.3-astra
 ---
@@ -30,6 +31,7 @@ The design defines what to build and why. Decide what work remains, in what orde
 - Before editing, read `AGENTS.md`, the design, the PR workflow and, when present, the plan with its linked files. If the design, `AGENTS.md` or the PR workflow is missing, direct the caller to `talk-feature` to initialize them. If the plan is missing, create it; never recreate an existing one.
 - Stop before editing if the design contradicts itself or leaves a material decision about behavior, authority, trust boundaries or cross-component contracts open. Code that differs from the target and private implementation choices are not design blockers. Never silently change the target or promote a proposal to a requirement.
 - Inspect relevant code, callers, tests, fixtures, tooling, CI and progress evidence. Map existing capabilities and checks to the design before proposing new work. Reuse what works; plan only the difference. Record consequential planning assumptions, not a second design.
+- Verify the assumptions the plan depends on. Check by reading where possible. Otherwise run a probe in the matching development or test environment from `AGENTS.md`'s Environments section. Never probe deployment, trigger CI, change the checkout or write to remotes. Mark each assumption verified (with the evidence) or unverified. Make proving each unverified assumption the first step of the milestone that needs it.
 
 For a material design blocker, start the explanation with **Design blocker:** and give the exact unresolved decision, affected work or verification, relevant passages or missing context, and evidence already checked. Return it to the parent session or user. Report format mismatches, missing tools, review failures and environment problems separately, not as design decisions.
 
