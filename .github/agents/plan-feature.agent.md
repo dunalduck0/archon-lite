@@ -7,6 +7,7 @@ tools:
   - search
   - agent
 target: github-copilot
+model: gpt-6.3-astra
 hooks:
   Stop:
     - type: command
@@ -36,6 +37,8 @@ For discussion, clarification, a blocker before editing or an already current pl
 
 ### 2. Size the work for one implementation turn at a time
 
+Derive an outcome-based roadmap yourself from the design: ordered phases, each named for the observable outcome it delivers, not a layer or component. Detail milestones for every phase of the roadmap; never leave a later phase at roadmap level.
+
 On every new or revised plan, assess **every remaining milestone and task**. Optimize for useful work completed with less engineering complexity and human intervention, not fewer tasks or PRs. Assign one milestone or task per `code-feature` turn and PR: one independently verifiable result the agent can implement, integrate, verify and take through review and fixes with minimal human cleanup.
 
 Compare the total effort of implementation, verification, integration, likely review and fixes, handoffs and operator dependencies. Split oversized work where a reviewer could accept one result independently of another, or resequence it to remove blockers, even if task count grows. Keep an atomic proof together with its setup, configuration and docs. Never split by layer or arbitrary quota, hide prerequisites, or offload work to humans or later tasks.
@@ -62,7 +65,7 @@ In `docs/verification.md`, map every design rule and contract to **Rule / contra
 ### 4. Save and check the synchronized draft
 
 - Keep `AGENTS.md` a timeless map (at most 80 lines). Preserve its PR creation summary and maintain links to the other three documents. Link the lifecycle only when present; otherwise retain existing inline policy. Treat the lifecycle and design as read-only inputs. Never edit `design.md`, even for stale links; report each design defect, with its location and correction, for the design owner.
-- In `docs/exec-plans/active/`, create `plan.md` for the initial plan. Update small changes in place in the owning plan; for a new feature or larger addition to an existing plan, link a focused `plan-<slug>.md` from `plan.md`. Keep the goal, design link, `Execution policy`, `Verification gate`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
+- In `docs/exec-plans/active/`, create `plan.md` for the initial plan. Update small changes in place in the owning plan; for a new feature or larger addition to an existing plan, link a focused `plan-<slug>.md` from `plan.md`. Keep the goal, design link, `Execution policy`, `Verification gate`, `Roadmap`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
 - Only plans track execution IDs, approval, enforcement and `Status: draft`, `approved` or `completed`. Preserve append-only history, prior approvals and unaffected status. Append `PLAN UPDATED IN PLACE` for revisions. New or materially revised plans are draft pending explicit user approval; never carry old approval over to changed work.
 - Give each fact one owner: design for behavior, verification for cases and commands, plan for execution state and dependencies, map for navigation. Check the map against governing policy and any entry points; link rather than copy. Read back all four documents and linked plans together. Trace every live requirement, invariant and contract to owned work or existing evidence and positive and negative cases. Check the contract table, or the component responsibilities and interactions, against exact Mermaid names and arrows.
 - Check interfaces, acyclic prerequisites, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
