@@ -12,6 +12,7 @@ import { fixtureBlock, fixtureFirst, fixtureFollowUp, fixtureHold, fixtureQueued
 import { http, launchHosted, origin, token } from './c4-hosted-support.ts';
 import { assertFree, disposablePostgres, inspectWorkspace, sql } from './c4-postgres.ts';
 import { fixtureText, seedReleased } from './c4-upgrade-v04.ts';
+import { noteCurrent, noteOriginal, noteRefused, noteTitle } from './c4-note-browser.ts';
 
 const abort = new AbortController();
 const execute = promisify(execFile);
@@ -27,7 +28,8 @@ let db: Awaited<ReturnType<typeof disposablePostgres>> | undefined;
 let stage = 'private fixtures';
 const confidential = [...Object.values(offlineBrowserSecrets), ...fixtureText, offlineTitle,
   fixtureFirst, fixtureFollowUp, fixtureHold, fixtureQueued, fixtureBlock,
-  'Late reply must not be published', 'Late Bob reply must not be published'];
+  'Late reply must not be published', 'Late Bob reply must not be published',
+  noteTitle, noteOriginal, noteCurrent, noteRefused];
 
 try {
   const [mode, tls] = process.argv.slice(2);
@@ -75,6 +77,22 @@ try {
   assert.equal(upgrade.stdout.trim(), 'Hosted workspace upgraded.');
   assert.equal(upgrade.stderr, '');
   assert.deepEqual(await inspectWorkspace(settings), initial);
+  if (offline) {
+    await sql(settings, client => client.query(`WITH added AS (
+      INSERT INTO public.c4_note (workspace_id, creator, request_id, revision)
+      SELECT 1, 'bob', gen_random_uuid(), 1 FROM generate_series(1, 999) RETURNING id
+    ) INSERT INTO public.c4_note_revision (note_id, revision, actor, title, body)
+      SELECT id, 1, 'bob', 'Synthetic capacity note', 'Synthetic capacity body' FROM added`));
+  }
+  const noteState = () => sql(settings, async client => (await client.query<{ count: number; revisions: number; anchored: boolean; digest: string }>(
+    `SELECT (SELECT count(*)::int FROM public.c4_note) AS count,
+      count(*) FILTER (WHERE r.actor = 'alice')::int AS revisions,
+      EXISTS (SELECT FROM public.c4_note n JOIN public.c4_note_revision first ON (first.note_id, first.revision) = (n.id, 1)
+        JOIN public.c4_note_revision current ON (current.note_id, current.revision) = (n.id, n.revision)
+        WHERE n.creator = 'alice' AND n.revision = 50 AND first.title = $1 AND first.body = $2 AND current.body = $3
+        AND current.actor = 'alice') AS anchored,
+      md5(coalesce(jsonb_agg(jsonb_build_array(n, r) ORDER BY n.id, r.revision)::text, '')) AS digest
+     FROM public.c4_note n JOIN public.c4_note_revision r ON r.note_id = n.id`, [noteTitle, noteOriginal, noteCurrent])).rows[0]);
   const attempts = () => sql(settings, async client => (await client.query(`SELECT id, session_id, position, author,
     request_id, predecessor_id, state, send_intent FROM public.c4_attempt ORDER BY id`)).rows);
   const execution = () => sql(settings, async client => (await client.query(
@@ -116,6 +134,10 @@ try {
   assert.deepEqual(saved.turns.filter(turn => turn.session_id !== added.id), initial.turns);
   const turns = saved.turns.filter(turn => turn.session_id === added.id);
   const runs = await attempts();
+  const notes = await noteState();
+  assert.equal(notes.count, offline ? 1000 : 0);
+  assert.equal(notes.revisions, offline ? 50 : 0);
+  assert.equal(notes.anchored, offline);
   assert.ok(runs.every(row => row.session_id === added.id && row.author === 'alice'));
   assert.deepEqual(runs.map(row => [row.state, row.send_intent]), offline
     ? [['complete', true], ['complete', true], ['stopped', true], ['stopped', false], ['complete', true]]
@@ -153,17 +175,20 @@ try {
   await fixture.restart();
   assert.deepEqual(await inspectWorkspace(fixture.settings), saved);
   assert.deepEqual(await attempts(), runs);
+  assert.deepEqual(await noteState(), notes);
   if (runtime) assert.deepEqual(await readdir(runtime), []);
   owned = await launch();
   assert.deepEqual(await authenticatedRead(), saved.sessions);
   assert.deepEqual(await inspectWorkspace(fixture.settings), saved);
   assert.deepEqual(await attempts(), runs);
+  assert.deepEqual(await noteState(), notes);
   if (runtime) assert.deepEqual(await readdir(runtime), []);
   console.log('Restart bound; upgraded history, run keys, authors and claimant survived without replay. Stop after browser acceptance.');
   await waitForStop('Supervisor timeout').catch(error => {
     if (!abort.signal.aborted) throw error;
   });
   stage = 'final retirement and relational checkpoint';
+  assert.deepEqual(await noteState(), notes);
   if (offline) {
     const finalRuns = await attempts();
     const last = finalRuns.at(-1);

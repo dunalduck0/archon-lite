@@ -9,6 +9,7 @@
   <body>
     <main>
       <h1>Sessions</h1>
+      <a href="/">Sessions home</a>
       <button id="logout" type="button">Sign out</button>
       <button id="create" type="button" disabled>New session</button>
       <button id="refresh" type="button">Refresh</button>
@@ -38,6 +39,56 @@
         <button id="resend" type="button" hidden>Resend same request</button>
       </section>
       <p id="status" role="status">Loading sessions…</p>
+      <section id="notes" hidden>
+        <h2>Workspace notes</h2>
+        <p>Do not include credentials. Members can read full revisions; there is no delete, retention or erasure guarantee.</p>
+        <p id="note-status" role="status"></p>
+        <fieldset id="note-controls">
+          <legend>Shared notes</legend>
+          <form id="note-filter" autocomplete="off">
+            <label for="note-creator">Created by</label>
+            <select id="note-creator">
+              <option value="">Anyone</option>
+              <option value="alice">Alice</option>
+              <option value="bob">Bob</option>
+            </select>
+            <label for="note-query">Contains</label>
+            <input id="note-query">
+            <button type="submit">Filter notes</button>
+          </form>
+          <ul id="note-list" aria-label="Notes"></ul>
+          <p id="note-empty" hidden>No matching notes.</p>
+          <button id="note-more" type="button" hidden>More notes</button>
+          <section id="note-detail" hidden>
+            <h3 id="note-title"></h3>
+            <p id="note-attribution"></p>
+            <pre id="note-body"></pre>
+            <button id="note-reload" type="button">Reload note</button>
+            <button id="note-open-edit" type="button" hidden>Edit note</button>
+            <form id="note-edit" autocomplete="off" hidden>
+              <label for="revision-title">Revised title</label>
+              <input id="revision-title" required>
+              <label for="revision-body">Revised body</label>
+              <textarea id="revision-body" required></textarea>
+              <button type="submit">Save revision</button>
+              <button id="note-cancel" type="button">Cancel edit</button>
+            </form>
+            <button id="note-read-history" type="button">Read history</button>
+            <ol id="note-history" aria-label="Note revisions"></ol>
+            <button id="note-more-history" type="button" hidden>More revisions</button>
+          </section>
+          <form id="note-create" autocomplete="off">
+            <h3>New note</h3>
+            <label for="new-note-title">Note title</label>
+            <input id="new-note-title" required>
+            <label for="new-note-body">Note body</label>
+            <textarea id="new-note-body" required></textarea>
+            <button id="note-save" type="submit">Save note</button>
+            <button id="note-resend" type="button" hidden>Resend same note</button>
+            <button id="note-discard" type="button" hidden>Discard resend option</button>
+          </form>
+        </fieldset>
+      </section>
     </main>
   </body>
 </html>

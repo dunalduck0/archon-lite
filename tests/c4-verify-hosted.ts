@@ -8,6 +8,7 @@ import { parseBrowserSecrets } from '../src/server/identity-gate.ts';
 import { BrowserSetupFailure, interruption, withBrowser } from './c4-browser-fixture.ts';
 import { fixtureBlock, fixtureFirst, fixtureFollowUp, fixtureHold, fixtureQueued, offlineBrowserSecrets, offlineTitle } from './c4-hosted-inputs.ts';
 import { fixtureText } from './c4-upgrade-v04.ts';
+import { exerciseNotes, noteRequest, showNote } from './c4-note-browser.ts';
 
 declare global {
   interface Window {
@@ -141,6 +142,30 @@ try {
       await a.getByText('Sign-in failed.', { exact: true }).waitFor({ timeout: 7_000 });
       await login(a, 'alice');
       await a.getByRole('link', { name: '<Renamed imported history>' }).waitFor({ timeout: 7_000 });
+      let notes: { id: number; history: string } | undefined;
+      if (offline) {
+        stage = 'controlled workspace notes, explicit reconciliation and attributed history';
+        await b.goto(origin, { timeout: 7_000 });
+        await login(b, 'bob');
+        const id = await exerciseNotes(a, b);
+        notes = { id, history: await showNote(b) };
+        assert.equal(await b.getByRole('button', { name: 'Edit note' }).count(), 0);
+        let reloadWrites = 0;
+        const countWrite = (request: import('playwright').Request) => {
+          if (/\/api\/notes\/(?:create|edit)$/.test(request.url())) reloadWrites++;
+        };
+        a.on('request', countWrite);
+        await a.reload({ timeout: 7_000 });
+        await ready(a);
+        await a.locator('#note-list > li').first().waitFor({ timeout: 7_000 });
+        a.off('request', countWrite);
+        assert.equal(reloadWrites, 0);
+        assert.equal(await a.getByRole('button', { name: 'Resend same note' }).isVisible(), false);
+        for (const page of [a, b]) assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+        await b.getByRole('button', { name: 'Sign out' }).click();
+        await heading(b).waitFor({ timeout: 7_000 });
+        stage = 'shared chat after notes';
+      }
       await a.getByRole('button', { name: 'New session' }).click();
       await a.getByRole('heading', { name: 'Untitled' }).waitFor({ timeout: 7_000 });
       assert.equal(await a.locator('#claimant').textContent(), 'alice');
@@ -293,6 +318,9 @@ try {
         await delay(250, undefined, { signal });
       }
       for (const page of [a, b]) assert.equal(await cookieStatus(page, id, true), 401);
+      if (notes) {
+        for (const page of [a, b]) assert.equal((await noteRequest(page, 'history', { id: notes.id })).code, 401);
+      }
       await Promise.all([a.goto(link, { timeout: 7_000 }), b.goto(link, { timeout: 7_000 })]);
       await Promise.all([login(a, 'alice'), login(b, 'bob')]);
       for (const page of [a, b]) {
@@ -304,6 +332,14 @@ try {
       }
       await Promise.all([showImported(a), showImported(b)]);
       if (offline) {
+        if (notes) {
+          stage = 'identical note history after same-volume restart';
+          const page = await bob.newPage();
+          try {
+            await page.goto(origin, { timeout: 7_000 });
+            assert.equal(await showNote(page), notes.history);
+          } finally { await page.close(); }
+        }
         stage = 'bounded browser reads, timeout and manual refresh';
         const polling = await alice.newPage();
         try { await checkPolling(polling, a, id, link); } finally { await polling.close(); }
@@ -329,7 +365,7 @@ try {
 } catch (error) {
   const category = error instanceof BrowserSetupFailure ? error.message :
     error instanceof assert.AssertionError ? 'unexpected result' : 'runner unavailable';
-  const location = error instanceof Error ? /c4-verify-hosted\.ts:(\d+):\d+/.exec(error.stack ?? '')?.[1] : undefined;
+  const location = error instanceof Error ? /(c4-(?:verify-hosted|note-browser)\.ts:\d+):\d+/.exec(error.stack ?? '')?.[1] : undefined;
   console.error(`Hosted browser acceptance failed at ${stage} (${category}${location ? `, runner line ${location}` : ''}).`);
   process.exitCode = 1;
 } finally {

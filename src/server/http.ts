@@ -3,6 +3,7 @@ import { X509Certificate } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { createConversation, sessionIdPattern, validSessionTitle, type createHostedWorkspace } from '../conversation/index.ts';
+import { noteActions, type NoteFailure } from '../conversation/note-store.ts';
 import { browserCookie, type provisionBrowserIdentity } from './identity-gate.ts';
 
 type Conversation = ReturnType<typeof createConversation>;
@@ -24,6 +25,10 @@ const runErrors = {
   model_unavailable: [503, 'model_unavailable'],
   execution_blocked: [503, 'execution_blocked'],
 } as const;
+const noteErrors = {
+  invalid_request: 400, note_text_refused: 400, unauthorized: 401, forbidden: 403,
+  not_found: 404, note_conflict: 409, note_limit: 409, revision_limit: 409,
+} satisfies Record<NoteFailure, number>;
 const assets = [
   ['/', 'index.html', 'text/html'],
   ['/chat.js', 'chat.js', 'text/javascript'],
@@ -41,6 +46,10 @@ function json(res: ServerResponse, status: number, body: object) {
   res.end(JSON.stringify(body));
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 async function readObject(req: IncomingMessage) {
   const chunks: Buffer[] = [];
   let length = 0;
@@ -55,7 +64,7 @@ async function readObject(req: IncomingMessage) {
   }
   try {
     const body: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
-    if (typeof body === 'object' && body !== null && !Array.isArray(body)) return body;
+    if (isRecord(body)) return body;
   } catch {
     // Invalid JSON or UTF-8 is rejected before admission.
   }
@@ -142,6 +151,24 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
       identity.signOut(cookies);
       res.setHeader('Set-Cookie', `${browserCookie('')}; Max-Age=0`);
       return json(res, 200, { ok: true });
+    }
+    const note = noteActions.find(action => req.url === `/api/notes/${action}`);
+    if (note && req.method === 'POST') {
+      const allowed = () => identity.actor(cookies) === actor;
+      if (storageBlocked) return failure(res, 503, 'storage_unavailable');
+      if (!isJson(req)) return failure(res, 415, 'invalid_request');
+      const body = await readObject(req);
+      if (!allowed()) return failure(res, 401, 'unauthorized');
+      if (!body) return failure(res, 400, 'invalid_request');
+      try {
+        const result = await workspace.notes.execute(actor, note, body, allowed);
+        if (!allowed()) return failure(res, 401, 'unauthorized');
+        if (storageBlocked) return failure(res, 503, 'storage_unavailable');
+        if (typeof result === 'string') return failure(res, noteErrors[result], result);
+        return json(res, note === 'create' ? 201 : 200, result);
+      } catch {
+        return allowed() ? failure(res, 503, 'storage_unavailable') : failure(res, 401, 'unauthorized');
+      }
     }
     const path = /^\/api\/sessions(?:\/([A-Za-z0-9_-]{24})(?:\/(?:(rename|claim|turn)|runs\/([^/]+)\/(stop|resume)))?)?$/.exec(req.url ?? '');
     if (!path) return failure(res, 404, 'invalid_request');

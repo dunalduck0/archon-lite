@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readDatabaseSettings } from './private-input.ts';
 import { acquireWriter, type DatabaseSettings } from './snapshot-store.ts';
+import { installNotes } from './note-store.ts';
 import { createWorkspaceBase, installQueueSchema, requirePristineDatabase, workspaceState,
   workspaceUnavailable } from './workspace-store.ts';
 
@@ -10,16 +11,16 @@ async function migrate(settings: DatabaseSettings, init: boolean) {
   const token = randomUUID();
   try {
     await writer.query('BEGIN');
-    let cutoverDigest: string | null = null;
     if (init) {
       await requirePristineDatabase(writer);
       await createWorkspaceBase(writer);
+      await installQueueSchema(writer, origin, token, null);
     } else {
       const current = await workspaceState(writer, true);
-      if (current.version === 2) return 'already at version 2';
-      cutoverDigest = current.cutoverDigest;
+      if (current.version === 3) return 'already at version 3';
+      if (current.version === 1) await installQueueSchema(writer, origin, token, current.cutoverDigest);
     }
-    await installQueueSchema(writer, origin, token, cutoverDigest);
+    await installNotes(writer, origin, token);
     await workspaceState(writer, true);
     try {
       if ((await writer.query('COMMIT')).command !== 'COMMIT') throw workspaceUnavailable();
@@ -32,7 +33,7 @@ async function migrate(settings: DatabaseSettings, init: boolean) {
       try {
         await verifier.query('BEGIN');
         const current = await workspaceState(verifier, true);
-        if (current.version !== 2 || current.marker.token !== token || current.marker.origin !== origin) {
+        if (current.version !== 3 || current.notes.token !== token || current.notes.origin !== origin) {
           throw workspaceUnavailable();
         }
         return 'change confirmed';

@@ -181,6 +181,110 @@ test('Linux LAN HTTPS: private provisioning, preserved history, delayed authoriz
       assert.deepEqual((await inspectWorkspace(settings)).turns, before.turns);
     });
 
+    await t.test('member notes use browser authority, not claims or submitted attribution', async () => {
+      const before = await inspectWorkspace(settings);
+      const create = '/api/notes/create';
+      const payload = { requestId: randomUUID(), title: 'Example note', body: '<script>inert text</script>' };
+      assert.equal((await post(create, undefined, payload)).code, 401);
+      for (const headers of [
+        ['Host', authority],
+        ['Host', authority, 'Origin', 'https://example.invalid'],
+        ['Host', authority, 'Origin', origin, 'Origin', origin],
+        ['Host', authority, 'Host', authority, 'Origin', origin],
+        ['Host', authority, 'Origin', origin, 'X-Forwarded-Host', authority],
+      ]) {
+        assert.equal((await call(create, { cookie: alice, method: 'POST', headers, body: JSON.stringify(payload) })).code, 403);
+      }
+      const created = await post(create, alice, payload);
+      assert.equal(created.code, 201);
+      const { id } = JSON.parse(created.text);
+      assert.ok(Number.isInteger(id));
+      const readNote = '/api/notes/read';
+      const edit = '/api/notes/edit';
+      const list = '/api/notes/list';
+      const history = '/api/notes/history';
+      const revision = { id, prior: 1, title: payload.title, body: 'New synthetic content' };
+      await query(`UPDATE public.c4_session SET claimant = 'alice' WHERE claimant = 'bob';
+        DELETE FROM public.c4_membership WHERE actor = 'bob'`);
+      try {
+        for (const [path, body] of [[readNote, { id }], [edit, revision], [history, { id }], [list, {}]] as const) {
+          assert.equal((await post(path, bob, body)).code, 403);
+          assert.equal((await post(path, undefined, body)).code, 401);
+        }
+      } finally {
+        await query("INSERT INTO public.c4_membership VALUES (1, 'bob')");
+        await sql(settings, async client => {
+          for (const session of before.sessions.filter(row => row.claimant === 'bob')) {
+            await client.query("UPDATE public.c4_session SET claimant = 'bob' WHERE id = $1", [session.id]);
+          }
+        });
+      }
+      assert.equal((await post(`${read}/claim`, bob, {})).code, 200);
+      assert.equal(JSON.parse((await post(readNote, bob, { id })).text).canEdit, false);
+      assert.equal((await post(edit, bob, revision)).code, 403);
+      assert.equal((await post(create, alice, { ...payload, creator: 'bob' })).code, 400);
+      assert.equal((await post(create, alice, { ...payload, requestId: payload.requestId.toUpperCase() })).code, 400);
+      for (const variation of [{ title: 'four' }, { title: 'x'.repeat(121) },
+        { body: '' }, { body: 'x'.repeat(4097) }, { body: '\0' }, { body: '\uD800' }]) {
+        assert.equal((await post(create, alice, { ...payload, requestId: randomUUID(), ...variation })).code, 400);
+      }
+      const make = await post(create, alice, { requestId: randomUUID(), title: '🦔'.repeat(120), body: '🦔'.repeat(4096) });
+      assert.equal(make.code, 201);
+      for (const [search, expected] of [['', 400], ['x', 200], ['x'.repeat(120), 200], ['x'.repeat(121), 400]] as const) {
+        assert.equal((await post(list, bob, { query: search })).code, expected);
+      }
+      const synthetic = ['ghp_' + 'S'.repeat(36), '-----BEGIN OPENSSH PRIVATE KEY-----', 'https://synthetic:placeholder@example.invalid'];
+      noLeak.push(...synthetic, payload.body, revision.body);
+      for (const text of synthetic) {
+        for (const refused of [await post(create, alice, { ...payload, body: text }),
+          await post(edit, alice, { ...revision, body: text }), await post(list, bob, { query: text })]) {
+          assert.equal(refused.code, 400);
+          assert.deepEqual(JSON.parse(refused.text), { error: { code: 'note_text_refused' } });
+        }
+      }
+      const awaitOnly = token(await login(offlineBrowserSecrets.alice));
+      const revoked = await call(edit, { cookie: awaitOnly, method: 'POST', body: JSON.stringify(revision),
+        beforeEnd: async () => { assert.equal((await post('/api/logout', awaitOnly, {})).code, 200); } });
+      assert.equal(revoked.code, 401);
+      const blockedRead = token(await login(offlineBrowserSecrets.bob));
+      const blockedEdit = token(await login(offlineBrowserSecrets.alice));
+      await sql(settings, async lock => {
+        await lock.query('BEGIN');
+        await lock.query('LOCK TABLE public.c4_note IN ACCESS EXCLUSIVE MODE');
+        const pendingRead = post(readNote, blockedRead, { id });
+        let pendingEdit: ReturnType<typeof post> | undefined;
+        try {
+          let waiting = false;
+          for (let i = 0; i < 30 && !waiting; ++i) {
+            waiting = (await query(`SELECT 1 FROM pg_stat_activity
+              WHERE application_name = 'c4-transcript-writer' AND wait_event_type = 'Lock' AND query LIKE '%c4_note%'`)).rowCount === 1;
+            if (!waiting) await delay(25, undefined, { signal });
+          }
+          assert.ok(waiting, 'note read is waiting inside its transaction');
+          pendingEdit = post(edit, blockedEdit, revision);
+          await delay(100, undefined, { signal });
+          for (const cookie of [blockedRead, blockedEdit]) assert.equal((await post('/api/logout', cookie, {})).code, 200);
+        } finally { await lock.query('ROLLBACK'); }
+        assert.equal((await pendingRead).code, 401);
+        assert.equal((await pendingEdit)?.code, 401);
+      });
+      assert.equal(JSON.parse((await post(readNote, alice, { id })).text).revision, 1);
+      assert.equal((await post(edit, alice, revision)).code, 200);
+      await sql(settings, client => client.query('UPDATE public.c4_note_revision SET body = $2 WHERE note_id = $1 AND revision = 1',
+        [id, synthetic[0]]));
+      assert.equal((await post(readNote, alice, { id })).code, 200, 'clean current text remains readable');
+      const hidden = await post(history, bob, { id });
+      assert.equal(hidden.code, 400);
+      assert.deepEqual(JSON.parse(hidden.text), { error: { code: 'note_text_refused' } });
+      await sql(settings, client => client.query('UPDATE public.c4_note_revision SET body = $2 WHERE note_id = $1 AND revision = 2',
+        [id, synthetic[1]]));
+      for (const result of [await post(readNote, bob, { id }), await post(list, bob, {})]) {
+        assert.equal(result.code, 400);
+        assert.deepEqual(JSON.parse(result.text), { error: { code: 'note_text_refused' } });
+      }
+      assert.deepEqual((await inspectWorkspace(settings)).turns, before.turns);
+    });
+
     await t.test('logout during body read and delayed PostgreSQL read prevents stale access', async () => {
       const mutation = await call(`${read}/rename`, { cookie: alice, method: 'POST',
         body: JSON.stringify({ title: 'synthetic revoked edit' }), beforeEnd: async () => {

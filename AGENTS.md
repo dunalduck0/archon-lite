@@ -1,6 +1,6 @@
 # Repository map
 
-Archon-Lite arena c4 v0.5 builds on released v0.4 (`9499bfa`): Windows localhost Copilot chat stays unchanged; the shared Sessions workspace on Ubuntu LAN HTTPS adds a durable PostgreSQL queue and author-only Stop and fresh-attempt Resume for prose chat. Its two arena identities are a stand-in, not GitHub authentication.
+Archon-Lite arena c4 v0.6 builds on released v0.5 (`edd16a4`): the shared Sessions workspace on Ubuntu LAN HTTPS adds explicit member-authored notes and full attributed history in private PostgreSQL, with no delete and no retention or erasure guarantee. Durable queued chat and Windows localhost Copilot chat stay unchanged. Its two arena identities are a stand-in, not GitHub authentication.
 
 ## Documents
 
@@ -10,14 +10,16 @@ Archon-Lite arena c4 v0.5 builds on released v0.4 (`9499bfa`): Windows localhost
 - [PostgreSQL cutover plan](docs/exec-plans/active/postgres.md): v0.3 storage, import and restart acceptance.
 - [Sessions plan](docs/exec-plans/active/sessions.md): v0.4 workspace cutover, shared turns and joint acceptance.
 - [Queue plan](docs/exec-plans/active/queue.md): v0.5 durable dispatch, author controls, safe restart and joint acceptance.
+- [Notes plan](docs/exec-plans/active/notes.md): v0.6 shared revisions, additive upgrade and two-profile acceptance.
 - [PR workflow](docs/pr-workflow.md): the arena's no-PR policy and release authority.
 - [README](README.md): the arena starting point and long-term product direction.
 - [Edge/SSH probe](docs/design-docs/edge-ssh-probe.md): prior disposable Edge evidence, not an app acceptance run.
-- [v1.0 target index](docs/target/README.md), [target design](docs/target/design-v1.0.md) and [target UI](docs/target/ui-v1.0.md): immutable references, not c4 v0.5 requirements.
+- [v1.0 target index](docs/target/README.md), [target design](docs/target/design-v1.0.md) and [target UI](docs/target/ui-v1.0.md): immutable references, not c4 v0.6 requirements.
 - Released v0.1: [design snapshot](docs/versions/design-v0.1.md), [plan snapshot](docs/versions/plan-v0.1.md), [release evidence](docs/versions/report.md) and [proxy decisions](docs/versions/decisions.md).
 - Released v0.2 (`ede0cae`): [design snapshot](docs/versions/design-v0.2.md), [plan snapshot](docs/versions/plan-v0.2.md) and [release evidence](docs/versions/report.md#v02--ubuntu-https-and-disk-history).
 - Released v0.3 (`91f1b86`): [design snapshot](docs/versions/design-v0.3.md), [plan snapshot](docs/versions/plan-v0.3.md) and [release evidence](docs/versions/report.md#v03--private-postgresql).
 - Released v0.4 (`9499bfa`): [design snapshot](docs/versions/design-v0.4.md), [plan snapshot](docs/versions/plan-v0.4.md) and [release evidence](docs/versions/report.md#v04--shared-sessions-and-author-bound-chat).
+- Released v0.5 (`edd16a4`): [design snapshot](docs/versions/design-v0.5.md), [plan snapshot](docs/versions/plan-v0.5.md) and [release evidence](docs/versions/report.md#v05--durable-queue-and-author-controls).
 - Authoring references: [design skill](.github/skills/design/SKILL.md), [map template](.github/agent-templates/AGENTS.md), [design template](.github/agent-templates/design.md), and [default PR workflow](.github/agent-defaults/pr-workflow.md) (not used for this arena).
 - Agent roles: [design](.github/agents/talk-feature.agent.md), [planning](.github/agents/plan-feature.agent.md), [implementation](.github/agents/code-feature.agent.md), [simplification](.github/agents/simplify-code.agent.md), [design review](.github/agents/review-design-docs.agent.md), [quality review](.github/agents/review-code-quality.agent.md), and [security review](.github/agents/review-code-security.agent.md).
 
@@ -25,11 +27,11 @@ Archon-Lite arena c4 v0.5 builds on released v0.4 (`9499bfa`): Windows localhost
 
 <!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
 
-- `src/web/`: Browser chat page and client script.
+- `src/web/`: Loopback chat, hosted sign-in and Sessions pages; the Sessions home includes shared notes.
 - `src/server/`: Loopback HTTP and hosted HTTPS endpoints, private hosted configuration and startup.
-- `src/conversation/`: Turn admission, deadlines, fenced hosted dispatch, durable queue and retirement recovery, PostgreSQL stores and offline migration.
+- `src/conversation/`: Turn admission, deadlines, fenced hosted dispatch, durable queue and retirement recovery, PostgreSQL stores for chat and note revisions, and offline migration.
 - `src/model/`: Model contract and restricted CLI/SDK adapter.
-- `tests/`: Deterministic conversation and HTTP tests; Windows Edge and restriction checks; Ubuntu PostgreSQL queue, dispatch faults, migration, persistence and live restart supervision.
+- `tests/`: Deterministic conversation and HTTP tests; Windows Edge and restriction checks; Ubuntu PostgreSQL queue, dispatch faults, additive migration, note history and paired restart supervision.
 
 ## Environments
 
@@ -37,3 +39,4 @@ Archon-Lite arena c4 v0.5 builds on released v0.4 (`9499bfa`): Windows localhost
 - **Ubuntu hosted runtime and PostgreSQL integration:** Keep deployment and app/CLI scratch and state under `~/arena/c4`; no sudo. Use the installed `postgres:17-alpine` image in rootless Docker with only c4-prefixed container, database and private persistent volume, a memory cap of at most 1 GB and host bind `127.0.0.1:4435` (choose a free port in 4400–4499 if occupied). Keep database credentials private and preserve intended data during cleanup. Exercise the explicit additive v0.4 migration, writer contention/loss, uncertain commits and queue recovery across app/container restarts against actual PostgreSQL, not SQLite. Only Alice's model binding may use the [arena exception](docs/design-docs/design.md#decisions) for explicit in-place use of `copilot-dev`'s existing login through its provider; never move the token, bind Bob to that login or fall back. Qualify project-local CLI 1.0.129 independently. Serve only `https://192.168.1.55:4434` directly without forwarding.
 - **Deterministic verification and Windows Edge:** Use distinct synthetic Alice/Bob providers and controlled timing for queue/control races, with actual Ubuntu PostgreSQL for integration. Verify unauthenticated and nonmember denial. Use synthetic data in two fresh isolated disposable headless Edge profiles, never personal profiles. In the live hosted run verify Alice's real contextual chat, Bob's shared read/claim and no-binding refusal, and app/database restart with no replay. Drive timing-sensitive browser controls with the controlled fake, separate from live evidence. Connect directly with only the test certificate's SPKI pinned; do not bypass certificate validation broadly. No repository or GitHub writes.
 - **Existing GitHub CI:** [Linux / Node.js 24](.github/workflows/ci.yml) runs the repository's package tests. It does not establish actual Ubuntu PostgreSQL, Edge, LAN HTTPS, authenticated Copilot or hosted deployment acceptance.
+- **v0.6 hosted acceptance:** Use real Ubuntu Node/PostgreSQL under the same hardware, port and credential limits above. Exercise the additive migration from released v0.5 without changing queue or retirement state. In two controlled disposable Edge profiles, use synthetic notes for lost create acknowledgment and explicit reconciliation, stale edit conflicts, bounds, literal filter/read, full attributed history, Bob's denied update and stale sessions across restart. Verify generic refusal of synthetic realistic-shaped provider keys, PEM private-key headers and URI credentials; never use a live token as note data. Rerun live v0.5 on the same candidate, separately from controlled notes evidence.

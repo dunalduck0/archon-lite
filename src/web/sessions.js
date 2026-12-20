@@ -31,9 +31,14 @@ class SessionFailure extends Error {
       queue_full: 'The queue is full. Nothing was sent.',
       execution_blocked: 'Execution is blocked pending verified retirement.',
       request_conflict: 'This request ID was already used with different text.',
+      note_text_refused: 'Note text refused.',
+      note_limit: 'This workspace already has 1,000 notes.',
+      revision_limit: 'This note already has 50 revisions.',
+      note_conflict: 'This note submission conflicts with saved text.',
       invalid_request: path.endsWith('/turn') ? 'Use a nonblank message within the request limit.' :
-        'The requested change was not valid.',
-    }[code] ?? 'Sessions are unavailable.');
+        path.startsWith('/api/notes/') ? 'Use a title of 5–120, a body of 1–4,096 and a search term of 1–120 characters.' :
+          'The requested change was not valid.',
+    }[code] ?? (path.startsWith('/api/notes/') ? 'Notes are unavailable.' : 'Sessions are unavailable.'));
     this.code = code;
   }
 }
@@ -247,3 +252,171 @@ field('logout').addEventListener('click', () => mutate(async () => {
   location.reload();
 }, false));
 refresh();
+
+function workspaceNotes() {
+  const callNote = (action, body) => call(`/api/notes/${action}`, body);
+  const controls = field('note-controls');
+  const notice = field('note-status');
+  const title = field('new-note-title');
+  const body = field('new-note-body');
+  const history = field('note-history');
+  let filter = {};
+  let nextNote = null;
+  let nextRevision = null;
+  let current;
+  let pendingCreate;
+
+  async function run(action) {
+    if (controls.disabled) return;
+    controls.disabled = true;
+    notice.textContent = '';
+    try {
+      await action();
+    } catch (error) {
+      notice.textContent = error instanceof SessionFailure ? error.message : 'Notes are unavailable.';
+    } finally {
+      controls.disabled = false;
+    }
+  }
+
+  const attribution = ({ revision, actor, savedAt }) => `Revision ${revision} · ${actor} · ${savedAt}`;
+  const line = (name, text) => {
+    const element = document.createElement(name);
+    element.textContent = text;
+    return element;
+  };
+  async function list(before = null) {
+    const response = await callNote('list', { ...filter, before });
+    const items = field('note-list');
+    if (before === null) items.replaceChildren();
+    for (const note of response.items) {
+      const item = document.createElement('li');
+      const button = line('button', note.title);
+      button.type = 'button';
+      button.addEventListener('click', () => run(() => read(note.id)));
+      item.append(button, line('span', ` — ${note.creator}`));
+      items.append(item);
+    }
+    nextNote = response.next;
+    field('note-more').hidden = nextNote === null;
+    field('note-empty').hidden = items.children.length !== 0;
+  }
+
+  function closeEditor() {
+    field('note-edit').hidden = true;
+    field('revision-title').value = '';
+    field('revision-body').value = '';
+  }
+
+  async function read(id) {
+    current = undefined;
+    field('note-detail').hidden = true;
+    closeEditor();
+    history.replaceChildren();
+    field('note-more-history').hidden = true;
+    const note = await callNote('read', { id });
+    current = note;
+    field('note-title').textContent = note.title;
+    field('note-body').textContent = note.body;
+    field('note-attribution').textContent = attribution(note);
+    field('note-open-edit').hidden = !note.canEdit;
+    field('note-detail').hidden = false;
+  }
+
+  async function revisions(before = null) {
+    if (!current) return;
+    const result = await callNote('history', { id: current.id, before });
+    if (before === null) history.replaceChildren();
+    for (const revision of result.items) {
+      const item = document.createElement('li');
+      item.append(line('strong', revision.title), line('p', attribution(revision)), line('pre', revision.body));
+      history.append(item);
+    }
+    nextRevision = result.next;
+    field('note-more-history').hidden = nextRevision === null;
+  }
+
+  function retain(request) {
+    pendingCreate = request;
+    title.value = request?.title ?? '';
+    body.value = request?.body ?? '';
+    title.readOnly = body.readOnly = field('note-save').disabled = !!request;
+    field('note-resend').hidden = field('note-discard').hidden = !request;
+  }
+
+  const uncertain = error => !(error instanceof SessionFailure) || !error.code || error.code === 'storage_unavailable';
+  async function save(request) {
+    try {
+      const receipt = await callNote('create', request);
+      if (!Number.isInteger(receipt.id) || receipt.revision !== 1) throw new Error('Unconfirmed note');
+    } catch (error) {
+      if (!uncertain(error)) {
+        if (pendingCreate) retain(undefined);
+        throw error;
+      }
+      retain(request);
+      notice.textContent = 'Note save not confirmed. Check saved notes or explicitly resend the original submission.';
+      return;
+    }
+    retain(undefined);
+    await list().catch(() => {});
+    notice.textContent = 'Note saved.';
+  }
+
+  async function saveRevision() {
+    const { id, revision } = current;
+    try {
+      const receipt = await callNote('edit', {
+        id, prior: revision, title: field('revision-title').value, body: field('revision-body').value,
+      });
+      if (receipt.id !== id || receipt.revision !== revision + 1) throw new Error('Unconfirmed revision');
+    } catch (error) {
+      const stale = error instanceof SessionFailure && error.code === 'note_conflict';
+      if (!stale && !uncertain(error)) throw error;
+      const refreshed = await read(id).then(() => true, () => false);
+      notice.textContent = (stale ? 'Note changed; review' : 'Revision not confirmed; review') +
+        (refreshed ? ' the saved revision before editing again.' : ' the note by opening it again before editing.');
+      return;
+    }
+    await read(id).catch(() => {});
+    await list().catch(() => {});
+    notice.textContent = 'Revision saved.';
+  }
+
+  function submit(id, action) {
+    field(id).addEventListener('submit', event => {
+      event.preventDefault();
+      void run(action);
+    });
+  }
+  const click = (id, action) => field(id).addEventListener('click', () => void run(action));
+  submit('note-filter', async () => {
+    filter = { creator: field('note-creator').value || null, query: field('note-query').value.trim() || null };
+    field('note-list').replaceChildren();
+    nextNote = null;
+    field('note-more').hidden = true;
+    field('note-empty').hidden = true;
+    await list();
+  });
+  submit('note-create', async () => {
+    if (!pendingCreate) await save({ requestId: crypto.randomUUID(), title: title.value, body: body.value });
+  });
+  submit('note-edit', async () => { if (current?.canEdit) await saveRevision(); });
+  click('note-more', () => list(nextNote));
+  click('note-more-history', () => revisions(nextRevision));
+  click('note-read-history', () => revisions());
+  click('note-reload', () => read(current.id));
+  click('note-open-edit', () => {
+    if (!current?.canEdit) return;
+    field('revision-title').value = current.title;
+    field('revision-body').value = current.body;
+    field('note-edit').hidden = false;
+  });
+  click('note-cancel', closeEditor);
+  click('note-resend', () => pendingCreate && save(pendingCreate));
+  click('note-discard', () => retain(undefined));
+  field('notes').hidden = false;
+  void run(() => list());
+}
+
+if (location.pathname === '/') workspaceNotes();

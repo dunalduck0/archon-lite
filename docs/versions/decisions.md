@@ -49,3 +49,14 @@
 | Approve the execution plan? | Yes. Use independently verifiable tasks and one final release commit. Require matching actual Ubuntu PostgreSQL and Windows plus controlled and live disposable Edge acceptance; no production CI or reviews claimed. |
 | Can in-process retirement proof survive an app restart? | No. A new app cannot trust an old receipt, elapsed time, or the database writer lock. Require explicit operator confirmation if the prior process identity and retirement cannot be established. |
 | Can the browser use the claimant to show Stop and Resume? | No. Project the server-verified viewer on the protected response. Keep original-author enforcement in the API, never reveal the browser cookie or retirement confirmation. |
+
+## v0.6
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| Approve the design and map? | Yes. Put explicit member-authored notes in Sessions, with no model context injection, tool access, or changes to Windows chat or the hosted queue. |
+| Keep earlier text or only attribution? | Keep full attributed revisions; do not offer deletion or imply a retention or erasure guarantee. Reject stale edits and require refresh and reconciliation. |
+| How should users recover a create with an uncertain outcome? | Reconcile explicitly with the same canonical UUIDv4 and exact normalized text scoped to the original author; never retry automatically or overwrite an accepted note. |
+| Which search and size limits apply? | Use bounded case-sensitive literal search, with the drafted 20-row pages and 4,096-character body maximum. |
+| Which secret-pattern assurance can the release claim? | Generically reject recognizable provider key shapes, PEM private key headers and URI credentials. Use synthetic fixtures only; do not claim comprehensive detection or erasure. |
+| Approve M-06 implementation? | Yes. Use staged real PostgreSQL and controlled dual-profile Edge acceptance, then run the live queue regression on the same candidate before publishing. |

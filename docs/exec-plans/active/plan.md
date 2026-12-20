@@ -1,10 +1,10 @@
 # Archon-Lite arena c4
 
-**Goal:** Extend released v0.4 `9499bfa` to [v0.5](../../design-docs/design.md): durable hosted prose turns with author-only controls, no uncertain replay and unchanged Windows localhost chat.
+**Goal:** Extend released v0.5 `edd16a4` to [v0.6](../../design-docs/design.md): shared member notes with attributed revisions in Sessions, preserving queued chat and Windows localhost behavior.
 
 ## Execution policy
 
-After explicit implementation approval use one isolated worktree for [Queue](queue.md), one independently checked turn per task. Serialize shared files and record matching candidate IDs in the owning log. No commits, pushes or PRs. Parent contestant owns staging and joint acceptance; implementation owns runnable fixtures and fixes. Scenario and invariant references mean End-to-end flows and Architecture invariants. Proxy approved all saved proposals for this arena.
+After explicit implementation approval use one isolated worktree and one implementation turn for [Notes](notes.md). Stage tests within the milestone; record matching candidate IDs in its log. No commits, pushes, PRs or mandatory independent reviews. Parent contestant owns staging and exact-candidate live acceptance; implementation owns runnable fixtures and fixes. Scenario and invariant references mean End-to-end flows and Architecture invariants. Proxy approved all saved defaults for this arena, including flow 5 UUIDv4 reconciliation and the history/retention boundary.
 
 Use exact-candidate arena evidence, not production named CI or review gates. [Existing CI](../../../.github/workflows/ci.yml) selects Linux Node 24 and package tests only; no hosted CI claim. Leave `docs/target/` and `docs/versions/` untouched.
 
@@ -28,13 +28,17 @@ flowchart TD
   subgraph Shared["Shared workspace · released"]
     M04["M-04 Sessions and author-bound chat"]
   end
-  subgraph Queue["Durable hosted work"]
+  subgraph Queue["Durable hosted work · released"]
     M05["M-05 Queued prose and author controls"]
+  end
+  subgraph Notes["Shared workspace notes"]
+    M06["M-06 Attributed notes in Sessions"]
   end
   M01 --> M02
   M02 --> M03
   M03 --> M04
   M04 --> M05
+  M05 --> M06
 ```
 
 ## Milestones
@@ -44,6 +48,7 @@ flowchart TD
 - M-03 — [Import and recover hosted chat](postgres.md#milestones), complete for the arena. The same candidate passed real PostgreSQL migration and fault tests and the live Edge/app/database restart.
 - M-04 — [Sessions and author-bound chat](sessions.md#milestones), complete for the arena as one jointly verified candidate.
 - M-05 — [Queued prose and author controls](queue.md#milestones), complete for the arena; integrated controlled and live Edge checkpoints passed.
+- M-06 — [Attributed notes in Sessions](notes.md#milestones), complete; depends only on [M-05](queue.md#milestones).
 
 ## Progress log
 
@@ -67,3 +72,5 @@ flowchart TD
 - 2026-12-20 — PLAN UPDATED IN PLACE. [M-02 released](../../versions/report.md#v02--ubuntu-https-and-disk-history) at `ede0cae`; prior pending statements are historical. Added M-03 for v0.3. No PostgreSQL acceptance yet.
 - 2026-12-20 — PLAN UPDATED IN PLACE. [M-03 released](../../versions/report.md#v03--private-postgresql) at `91f1b86`. Added M-04; no v0.4 verification claimed.
 - 2026-12-20 — PLAN UPDATED IN PLACE. [M-04 released](../../versions/report.md#v04--shared-sessions-and-author-bound-chat) at `9499bfa`. Added M-05; implementation and verification not started.
+- 2026-12-20 — PLAN UPDATED IN PLACE. [M-05 released](../../versions/report.md#v05--durable-queue-and-author-controls) at `edd16a4`. Added M-06; no v0.6 implementation or acceptance claimed.
+- 2026-12-20 — M-06 passed controlled notes and live chat acceptance on the same Windows and Ubuntu candidate.

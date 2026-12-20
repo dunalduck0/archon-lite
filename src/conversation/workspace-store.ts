@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { runProjection, workspaceQueue, type QueueSummary, type RunStatus } from './queue-store.ts';
+import { notesMarker, workspaceNotes } from './note-store.ts';
 import { acquireWriter, readLegacySnapshot, validTranscriptText, type DatabaseSettings, type Writer } from './snapshot-store.ts';
 
 export const admittedActors = ['alice', 'bob'] as const;
@@ -33,6 +34,7 @@ export type UpgradeMarker = { origin: 'init' | 'upgrade'; token: string; cutover
 const signatures = {
   1: '10de1941afea885326e68deab27bc5504435b506cd50df864d78b5b2a22e3f49',
   2: 'c4060036dbb6dedd938d4c26e99305ae4bacdbf9914e0b30e0a09333040fffe1',
+  3: '51fedf4712fb3634e49907f6348fa1f2be5cafb541adb882eb75fa80f262c1ef',
 };
 
 async function workspaceSignature(writer: Writer) {
@@ -83,10 +85,13 @@ export async function workspaceState(writer: Writer, offline = false) {
   if (!present.present) throw workspaceUnavailable();
   const versions = (await writer.query<{ id: number; version: number }>('SELECT id, version FROM public.c4_workspace LIMIT 2')).rows;
   const version = versions[0]?.version;
-  if (versions.length !== 1 || versions[0].id !== 1 || !(version === 2 || (offline && version === 1))) throw workspaceUnavailable();
+  if (versions.length !== 1 || versions[0].id !== 1 || !(version === 3 || (offline && (version === 1 || version === 2)))) {
+    throw workspaceUnavailable();
+  }
   if (offline) {
     const names = ['c4_workspace', 'c4_membership', 'c4_session', 'c4_turn', 'c4_cutover',
-      ...(version === 2 ? ['c4_queue_upgrade', 'c4_attempt', 'c4_execution'] : []),
+      ...(version >= 2 ? ['c4_queue_upgrade', 'c4_attempt', 'c4_execution'] : []),
+      ...(version === 3 ? ['c4_notes_upgrade', 'c4_note', 'c4_note_revision'] : []),
       ...(present.legacy ? ['c4_transcript'] : [])];
     await writer.query(`LOCK TABLE ${names.map(name => `public.${name}`).join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
   }
@@ -178,6 +183,11 @@ export async function workspaceState(writer: Writer, offline = false) {
       AND t.status = 'pending' AND NOT EXISTS (SELECT FROM public.c4_attempt a WHERE (a.session_id, a.position) = ($1, $2))))
     AS valid`, [marker.pending_session, marker.pending_position]);
   if (queue?.valid !== true) throw workspaceUnavailable();
+  if (version === 3) {
+    const notes = await notesMarker(writer);
+    if (!notes || (notes.origin === 'init' && marker.origin !== 'init')) throw workspaceUnavailable();
+    return { version, marker, notes } as const;
+  }
   return { version, marker } as const;
 }
 
@@ -294,10 +304,19 @@ export async function installQueueSchema(writer: Writer, origin: UpgradeMarker['
 
 export async function openWorkspaceStore(settings: DatabaseSettings) {
   const writer = await acquireWriter(settings).catch(() => { throw workspaceUnavailable(); });
-  const transaction = async <T>(action: () => Promise<T>) => {
+  const transaction = async <T>(action: () => Promise<T>, guard?: { allowed: () => boolean; denied: T }) => {
     try {
+      if (guard && !guard.allowed()) return guard.denied;
       await writer.query('BEGIN');
+      if (guard && !guard.allowed()) {
+        await writer.query('ROLLBACK');
+        return guard.denied;
+      }
       const result = await action();
+      if (guard && !guard.allowed()) {
+        await writer.query('ROLLBACK');
+        return guard.denied;
+      }
       if ((await writer.query('COMMIT')).command !== 'COMMIT') throw workspaceUnavailable();
       return result;
     } catch {
@@ -334,7 +353,8 @@ export async function openWorkspaceStore(settings: DatabaseSettings) {
   }, 1_000).unref();
   writer.onLoss(() => clearInterval(heartbeat));
   const member = `EXISTS (SELECT 1 FROM public.c4_membership WHERE workspace_id = 1 AND actor = $1)`;
-  const run = <T>(action: () => Promise<T>) => enqueue(() => transaction(action));
+  const run = <T>(action: () => Promise<T>, guard?: { allowed: () => boolean; denied: T }) =>
+    enqueue(() => transaction(action, guard));
   const session = async (actor: string, id: string) => (await writer.query<SessionSummary>(`SELECT id, title, claimant
     FROM public.c4_session WHERE workspace_id = 1 AND id = $2 AND ${member}`, [actor, id])).rows[0];
   const queue = workspaceQueue(writer, run, session);
@@ -354,6 +374,7 @@ export async function openWorkspaceStore(settings: DatabaseSettings) {
       return queue.startDispatcher(cleanStart, confirmation);
     },
     queue,
+    notes: workspaceNotes(writer, run),
     list(actor: string) {
       return run(async () => {
         if (!(await writer.query<{ admitted: boolean }>(`SELECT ${member} AS admitted`, [actor])).rows[0]?.admitted) {
