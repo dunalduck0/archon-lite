@@ -1,0 +1,133 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { temporary, port, service, request, waitFor } from './helpers.js';
+import { Sessions } from '../src/sessions/index.js';
+import { Store } from '../src/store/index.js';
+import { createAdapter } from '../src/agent/index.js';
+import { listen } from '../src/web/index.js';
+
+const failure = 'private-value-123 https://private.example/path';
+function controlled() {
+  const calls = [];
+  return { calls, select() { return { mode: 'sdk', reason: 'controlled stand-in' }; }, start(task, cb) { calls.push({ task, cb }); return { cancel: () => { calls.at(-1).cancelled = true; } }; }, close() {} };
+}
+
+test('A-01, A-02 C-02/C-03 HTTP acceptance, polling and Stop win including late callbacks', async t => {
+  const dir = await temporary(t);
+  const fake = controlled();
+  const sessions = new Sessions(new Store(dir), fake);
+  const srv = await listen({ sessions, host: '127.0.0.1', port: 0 });
+  t.after(() => srv.close());
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const created = await request(origin, '/api/sessions', 'POST', {});
+  assert.equal(created.status, 201);
+  const id = created.body.id;
+  assert.equal((await request(origin, `/api/sessions/${id}`)).status, 200);
+  assert.equal((await request(origin, '/api/sessions')).body.sessions.length, 1);
+  assert.equal((await request(origin, `/api/sessions/${id}/tasks`, 'POST', { task: ' ' })).status, 400);
+  assert.equal((await request(origin, '/api/sessions/bad%20id')).status, 400);
+  assert.equal((await request(origin, '/api/sessions/missing')).status, 404);
+  const ack = await request(origin, `/api/sessions/${id}/tasks`, 'POST', { task: 'first' });
+  assert.equal(ack.status, 201);
+  const run = ack.body.id;
+  fake.calls[0].cb({ type: 'progress', text: 'ordered' });
+  await waitFor(async () => (await request(origin, `/api/sessions/${id}`)).body.runs[0].events.length === 1);
+  assert.equal((await request(origin, `/api/sessions/${id}/runs/${run}/stop`, 'POST', {})).status, 200);
+  assert.equal(fake.calls[0].cancelled, true);
+  const stopped = (await request(origin, `/api/sessions/${id}`)).body.runs[0];
+  fake.calls[0].cb({ type: 'progress', text: 'late' });
+  fake.calls[0].cb({ type: 'result', text: 'late' });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual((await request(origin, `/api/sessions/${id}`)).body.runs[0], stopped);
+  assert.equal(stopped.state, 'stopped');
+  assert.equal(stopped.events[0].seq, 1);
+  assert.equal((await request(origin, `/api/sessions/${id}/runs/${run}/stop`, 'POST', {})).status, 409);
+  assert.equal((await request(origin, `/api/sessions/${id}/runs/missing/stop`, 'POST', {})).status, 404);
+  const failed = await request(origin, `/api/sessions/${id}/tasks`, 'POST', { task: 'second' });
+  fake.calls[1].cb({ type: 'failure', text: failure });
+  await waitFor(async () => (await request(origin, `/api/sessions/${id}`)).body.runs[1].state === 'failed');
+  const visible = (await request(origin, `/api/sessions/${id}`)).body.runs[1];
+  assert.equal(visible.reason, 'Agent execution failed. Please retry with a new task.');
+  assert.equal(JSON.stringify(visible).includes(failure), false);
+  assert.equal((await request(origin, `/api/sessions/${id}/tasks`, 'POST', { task: 'third', requestId: 'repeat' })).status, 201);
+  assert.equal((await request(origin, `/api/sessions/${id}/tasks`, 'POST', { task: 'third', requestId: 'repeat' })).body.id, (await request(origin, `/api/sessions/${id}`)).body.runs[2].id);
+  const restored = new Sessions(new Store(dir), controlled());
+  await restored.init();
+  assert.equal((await restored.load(id)).runs[2].state, 'interrupted');
+});
+
+test('A-01 failed disk acceptance never dispatches and no partial state is visible', async t => {
+  const dir = await temporary(t);
+  const store = new Store(dir);
+  const fake = controlled();
+  const sessions = new Sessions(store, fake);
+  const id = (await sessions.create()).id;
+  store.io.write = async () => { throw new Error('disk broken'); };
+  await assert.rejects(sessions.submit(id, 'not durable'), /Storage unavailable/);
+  assert.equal(fake.calls.length, 0);
+  assert.equal((await sessions.load(id)).runs.length, 0);
+});
+
+test('A-03 C-05 C-06 C-07 mode selection, fallback, sanitized failures and exclusive imports', async () => {
+  const fixture = createAdapter({ mode: 'fixture', fixtureDelay: 10 });
+  assert.equal(fixture.select().mode, 'fixture');
+  assert.match(fixture.select().reason, /explicit/);
+  const fail = createAdapter({ mode: 'sdk', sdk: { async start() { throw new Error(failure); } } });
+  assert.equal(fail.select().mode, 'sdk');
+  const sdk = createAdapter({ mode: 'auto', sdk: { async start() { throw new Error(failure); } }, fixtureDelay: 10 });
+  await sdk.ready();
+  assert.equal(sdk.select().mode, 'fixture');
+  assert.equal(sdk.select().reason, 'Copilot SDK unavailable: runtime startup failed.');
+  const events = [];
+  await new Promise(resolve => { sdk.start('hello', e => { events.push(e); if (e.type === 'result') resolve(); }); });
+  assert.equal(events.at(-1).text, 'Fixture response: hello');
+  const bad = createAdapter({ mode: 'sdk', sdk: { async start() { return { async createSession() { throw new Error(failure); }, async stop() {} }; } } });
+  const result = await new Promise(resolve => bad.start('hello', resolve));
+  assert.deepEqual(result, { type: 'failure', text: 'Agent execution failed. Please retry with a new task.' });
+  let config;
+  const guarded = createAdapter({ mode: 'sdk', sdk: { async start() {}, async createSession(value) { config = value; throw new Error('controlled stop'); } } });
+  await new Promise(resolve => guarded.start('hello', resolve));
+  assert.deepEqual(config.availableTools, []);
+  assert.deepEqual(config.excludedTools, ['builtin:*', 'mcp:*', 'custom:*']);
+  assert.equal(config.streaming, true);
+  const sources = [];
+  for (const path of ['src/agent/index.js', 'src/sessions/index.js', 'src/web/index.js']) sources.push([path, await readFile(path, 'utf8')]);
+  for (const [path, source] of sources) assert.equal(source.includes('@github/copilot-sdk') || source.includes('fixture/index.js'), path === 'src/agent/index.js');
+  const deps = JSON.parse(await readFile('package.json', 'utf8'));
+  assert.equal(deps.dependencies['@github/copilot-sdk'], '1.0.34');
+  assert.equal(deps.dependencies.express, '5.1.0');
+  assert.equal(deps.devDependencies.playwright, '1.58.2');
+  assert.equal(Object.keys(deps.dependencies).some(name => /archon|azure/i.test(name)), false);
+});
+
+test('A-04 loopback and port validation', async () => {
+  for (const value of ['0.0.0.0', '::', '192.168.1.2']) assert.throws(() => listen({ host: value, port: 4500 }), /loopback/);
+  for (const value of [4499, 4600])   assert.throws(() => listen({ host: '127.0.0.1', port: value }), /4500–4599/);
+});
+
+test('A-01 real HTTP process restart and failed fixture do not replay', async t => {
+  const dir = await temporary(t);
+  const p = await port();
+  let app = service({ port: p, data: dir, delay: '3000' });
+  t.after(() => app.stop());
+  await app.ready();
+  const session = (await request(app.origin, '/api/sessions', 'POST', {})).body;
+  await request(app.origin, `/api/sessions/${session.id}/tasks`, 'POST', { task: 'restart me' });
+  await waitFor(async () => (await request(app.origin, `/api/sessions/${session.id}`)).body.runs[0].events.length > 0);
+  await app.stop();
+  app = service({ port: p, data: dir });
+  await app.ready();
+  const restored = (await request(app.origin, `/api/sessions/${session.id}`)).body;
+  assert.equal(restored.runs.length, 1);
+  assert.equal(restored.runs[0].state, 'interrupted');
+  assert.equal(restored.runs[0].reason, 'Service restarted while this run was active; it was not retried.');
+  await app.stop();
+  app = service({ port: p, data: dir, fixture: 'fail' });
+  await app.ready();
+  await request(app.origin, `/api/sessions/${session.id}/tasks`, 'POST', { task: 'fail' });
+  await waitFor(async () => (await request(app.origin, `/api/sessions/${session.id}`)).body.runs[1].state === 'failed');
+  assert.equal((await request(app.origin, `/api/sessions/${session.id}`)).body.runs[1].state, 'failed');
+  assert.equal((await readdir(join(dir, 'sessions'))).length, 1);
+});
