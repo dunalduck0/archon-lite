@@ -2062,6 +2062,145 @@ function checkStorageBarrelExports(
   }
 }
 
+function checkGitLaunches(source: ts.SourceFile, file: string, violations: ArchViolation[]): void {
+  const launchers = new Set(['exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync']);
+  const calls: ts.CallExpression[] = [];
+  function collect(node: ts.Node): void {
+    if (ts.isCallExpression(node)) calls.push(node);
+    ts.forEachChild(node, collect);
+  }
+  collect(source);
+  if (!calls.length) return;
+
+  // Bind only this file. Let TypeScript handle lexical scopes and shadowing;
+  // do not load imports, libraries or repository compiler settings.
+  const options = { noLib: true, noResolve: true, allowJs: true, types: [] };
+  const checker = ts.createProgram([source.fileName], options, {
+    ...ts.createCompilerHost(options), getSourceFile: () => source,
+  }).getTypeChecker();
+
+  function resolve(expr: ts.Expression): ts.Expression {
+    const seen = new Set<ts.Expression>();
+    let value = unwrapExpression(expr);
+    while (ts.isIdentifier(value) && !seen.has(value)) {
+      seen.add(value);
+      const symbol = ts.isShorthandPropertyAssignment(value.parent)
+        ? checker.getShorthandAssignmentValueSymbol(value.parent) : checker.getSymbolAtLocation(value);
+      const decl = symbol?.declarations?.[0];
+      if (!decl) break;
+      if ((ts.isImportSpecifier(decl) || ts.isBindingElement(decl)) && decl.propertyName
+          && ts.isIdentifier(decl.propertyName)) return decl.propertyName;
+      if (!ts.isVariableDeclaration(decl) || !decl.initializer) break;
+      value = unwrapExpression(decl.initializer);
+    }
+    return value;
+  }
+  // Fold only launch strings and literal option bags. Bound both depth and
+  // total expansion (a short sequence of aliases can double its value repeatedly).
+  type LaunchValue = string | Map<string, LaunchValue> | undefined;
+  function constant(expr: ts.Expression, dynamicTargets?: string[]): LaunchValue {
+    const active = new Set<ts.Expression>();
+    let remaining = 512;
+    function visit(node: ts.Expression): LaunchValue {
+      const value = resolve(node);
+      if (--remaining < 0 || active.size >= 32 || active.has(value)) return undefined;
+      active.add(value);
+      try {
+        if (ts.isStringLiteralLike(value)) return value.text;
+        if (ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+          const left = visit(value.left);
+          const right = visit(value.right);
+          return typeof left === 'string' && typeof right === 'string' ? left + right : undefined;
+        }
+        if (ts.isTemplateExpression(value)) {
+          let text = value.head.text;
+          for (const span of value.templateSpans) {
+            const part = visit(span.expression);
+            if (typeof part !== 'string') {
+              dynamicTargets?.push(value.getText(source));
+              break;
+            }
+            text += part + span.literal.text;
+          }
+          return text;
+        }
+        if (ts.isPropertyAccessExpression(value)) {
+          const object = visit(value.expression);
+          return object instanceof Map ? object.get(value.name.text) : undefined;
+        }
+        if (!ts.isObjectLiteralExpression(value)) return undefined;
+        const fields = new Map<string, LaunchValue>();
+        for (const prop of value.properties) {
+          if (ts.isSpreadAssignment(prop)) {
+            const spread = visit(prop.expression);
+            if (spread instanceof Map) spread.forEach((item, key) => fields.set(key, item));
+            else dynamicTargets?.push(resolve(prop.expression).getText(source));
+          } else if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
+            const key = ts.isComputedPropertyName(prop.name) ? visit(prop.name.expression) : getPropertyNameText(prop.name);
+            if (typeof key !== 'string') continue;
+            const item = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name;
+            fields.set(key, visit(item) ?? resolve(item).getText(source));
+          }
+        }
+        return fields;
+      } finally {
+        active.delete(value);
+      }
+    }
+    return visit(expr);
+  }
+  function token(expr: ts.Expression): string {
+    const value = constant(expr);
+    return typeof value === 'string' ? value : '';
+  }
+  const gitPaths = [
+    'HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM',
+    'GIT_WORK_TREE', 'GIT_DIR', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_SHALLOW_FILE', 'GIT_GRAFT_FILE',
+  ];
+  function launchTarget(arg: ts.Expression): string {
+    // Folding adds evidence; it must not erase raw options or opaque targets.
+    const evidence = [resolve(arg).getText(source)];
+    const value = constant(arg, evidence);
+    if (!(value instanceof Map)) return [...evidence, value].join(' ');
+    const env = value.get('env');
+    const paths = env instanceof Map ? gitPaths.map(key => env.get(key)) : [env];
+    return [...evidence, value.get('cwd'), ...paths].join(' ');
+  }
+  for (const call of calls) {
+    const [program, args] = call.arguments;
+    if (!program) continue;
+    let callee = resolve(call.expression);
+    if (ts.isCallExpression(callee) && callee.arguments[0]
+        && /(?:^|\.)promisify$/.test(callee.expression.getText(source))) {
+      callee = resolve(callee.arguments[0]);
+    }
+    const name = ts.isPropertyAccessExpression(callee) ? callee.name.text
+      : ts.isElementAccessExpression(callee) ? token(callee.argumentExpression)
+      : ts.isIdentifier(callee) ? callee.text : '';
+    if (!launchers.has(name)) continue;
+    const command = token(program).trim();
+    const argv = args && resolve(args);
+    const words = argv && ts.isArrayLiteralExpression(argv) ? argv.elements.map(token) : [];
+    const git = /(?:^|[\s;&|'"`()])(?:[\w./-]+\/)?git(?:[\s;&|'"`()]|$)/;
+    if (!git.test(command) && !(/(?:^|\/)(?:env|sh|bash)$/.test(command) && words.some(w => git.test(w)))) continue;
+    const line = getLineNumber(source, call);
+    if (!file.startsWith('src/sandbox/')) {
+      violations.push({
+        ruleId: 'A-01', file, line, message: 'Host Git launch outside sandbox-broker.',
+        remediation: 'Request the operation from sandbox-broker; launch Git only in src/sandbox/.',
+      });
+    } else if (/\/workspace\b|workspaceVolume|workspacePath|containerWorkspace/i.test(
+      [call.getText(source), ...call.arguments.map(launchTarget), ...words].join(' '),
+    )) {
+      violations.push({
+        ruleId: 'A-06', file, line, message: 'Host Git targets a container-writable workspace.',
+        remediation: 'Run Git only on broker-owned host repositories and linked trees, never container-writable paths.',
+      });
+    }
+  }
+}
+
 function checkSandboxFile(
   sourceFile: ts.SourceFile,
   relFile: string,
@@ -2274,43 +2413,6 @@ function checkSandboxFile(
           remediation:
             'Workspace containers must publish zero `ports` / `PortBindings`.',
         });
-      }
-    }
-
-    // 3. Host `git` invoked on container-writable workspace paths
-    if (ts.isCallExpression(node)) {
-      const calleeText = ts.isIdentifier(node.expression)
-        ? node.expression.text
-        : ts.isPropertyAccessExpression(node.expression)
-          ? node.expression.name.text
-          : '';
-      const isProcessSpawn =
-        calleeText === 'execFile' ||
-        calleeText === 'execFileSync' ||
-        calleeText === 'spawn' ||
-        calleeText === 'spawnSync' ||
-        calleeText === 'exec' ||
-        calleeText === 'execSync';
-
-      if (isProcessSpawn && node.arguments.length >= 1) {
-        const firstArg = node.arguments[0]!;
-        const isHostGit =
-          ts.isStringLiteral(firstArg) &&
-          (firstArg.text === 'git' || /^git\s+/.test(firstArg.text));
-        if (isHostGit) {
-          const callText = node.getText(sourceFile);
-          if (/\/workspace\b|workspaceVolume|workspacePath|containerWorkspace/i.test(callText)) {
-            violations.push({
-              ruleId: 'A-06',
-              file: relFile,
-              line: getLineNumber(sourceFile, node),
-              message:
-                'Host `git` invoked directly on container-writable workspace path.',
-              remediation:
-                'Never run host `git` on container-writable workspace paths; run `git` inside the workspace container or use the read-only `--network=none` `exportBundle` helper against the broker-owned bare mirror.',
-            });
-          }
-        }
       }
     }
 
@@ -3371,6 +3473,7 @@ function checkSrcTypeScriptFile(
     checkStorageBarrelExports(rootDir, sourceFile, relFile, violations);
   }
   walkGeneral(sourceFile);
+  checkGitLaunches(sourceFile, relFile, violations);
   if (sourceDir === 'sandbox') {
     checkSandboxFile(sourceFile, relFile, violations);
   }

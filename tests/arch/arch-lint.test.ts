@@ -804,6 +804,114 @@ services:
   });
 });
 
+describe('Git launch ownership', () => {
+  it('allows host Git on broker-controlled paths and unrelated process launches elsewhere', () => {
+    expect(lintRepository(createFixture({
+      'package.json': VALID_PACKAGE_JSON,
+      'src/sandbox/git.ts': `execFileSync('/usr/bin/git', ['--git-dir', trusted, 'status']);`,
+      'src/auth/other.ts': `spawn('node', ['git']);`,
+    }))).toEqual([]);
+  });
+
+  it.each([
+    `import { spawn as launch } from 'node:child_process';\nlaunch('/usr/bin/git', ['status']);`,
+    `import * as cp from 'node:child_process';\ncp.execSync('git status');`,
+    `const execute = promisify(execFile);\nexecute('/usr/bin/git', ['status']);`,
+    `const binary = 'git';\nexecFile(binary, ['status']);`,
+    "const bin = '/usr/bin/git';\nspawn(`${bin}`, ['status']);",
+    "const dir = '/usr/bin'; const bin = `${dir}/git`;\nexecSync(`${bin} status`);",
+    `const binDir = '/usr/bin';\nexecFile(binDir + '/git', ['status']);`,
+    `const suffix = 'it'; const binary = 'g' + suffix;\nspawn(binary, ['status']);`,
+    `const args = ['git', 'status'];\nspawn('/usr/bin/env', args);`,
+    `import { execSync } from 'node:child_process';\nexecSync('"git" status');`,
+    `import { execSync } from 'node:child_process';\nexecSync('echo $(git rev-parse HEAD)');`,
+    "import { execSync } from 'node:child_process';\nexecSync('echo `git status`');",
+  ])('rejects Git outside sandbox: %s', (source) => {
+    const file = 'src/auth/other.ts';
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, [file]: source })))
+      .toContainEqual(expect.objectContaining({
+        ruleId: 'A-01', file, line: 2, remediation: expect.stringMatching(/sandbox-broker/),
+      }));
+  });
+
+  it('resolves same-named Git aliases in their lexical scopes only', () => {
+    const file = 'src/auth/other.ts';
+    const source = `function bad() { const binary = 'git'; spawn(binary, ['status']); }
+function ok() { const binary = 'node'; spawn(binary, ['status']); }`;
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, [file]: source })))
+      .toEqual([expect.objectContaining({
+        ruleId: 'A-01', file, line: 1, remediation: expect.stringMatching(/sandbox-broker/),
+      })]);
+  });
+
+  it.each([
+    `const target = '/workspace/project';\nspawn('/usr/bin/git', ['status'], { cwd: target });`,
+    `const cwd = '/workspace'; const options = { cwd }; const alias = options;\nexecSync('git status', alias);`,
+    `const opts = { cwd: '/workspace/project' };\nspawn('git', ['status'], { ...opts });`,
+    `const cwd = '/work' + 'space'; const opts = { cwd }; const alias = opts;\nspawn('git', [], { cwd: '/safe', ...alias });`,
+    `const target = '/workspace/project';\nexecFile('git', [], { env: { GIT_WORK_TREE: target } });`,
+    "const base = '/workspace'; const env = { GIT_DIR: `${base}/.git` }; const opts = { env: { ...env } };\nspawn('git', [], { ...opts });",
+    `const path = '/workspace/index'; const GIT_INDEX_FILE = path; const env = { GIT_INDEX_FILE };\nexecSync('git status', { env });`,
+    "const cwd = `${workspacePath}/repo`;\nspawn('git', [], { cwd });",
+    "const opts = { cwd: `${root}/workspace` };\nexecSync('git status', opts);",
+    "const target = `${workspacePath}/repo`;\nexecFile('git', [], { env: { GIT_WORK_TREE: target } });",
+    `const opts = { env: buildEnv(workspacePath) };\nspawn('git', [], opts);`,
+    `const opts = { ...optionsFor(workspacePath) };\nspawn('git', [], opts);`,
+    `const options = optionsFor(workspacePath);\nspawn('git', [], { ...options });`,
+    `const opts = { env: containerWorkspaceEnv };\nexecSync('git status', opts);`,
+    `const opts = { env: { HOME: '/workspace' } };\nspawn('git', [], opts);`,
+    `const config = '/workspace/config';\nspawn('git', [], { env: { GIT_CONFIG_GLOBAL: config } });`,
+    `const opts = { env: { GIT_CONFIG_SYSTEM: '/workspace/config' } };\nspawn('git', [], opts);`,
+    `const workspacePath = getPath();\nspawn('git', [], { cwd: workspacePath });`,
+  ])('resolves writable Git targets in broker launch options: %s', source => {
+    const file = 'src/sandbox/git.ts';
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, [file]: source })))
+      .toContainEqual(expect.objectContaining({
+        ruleId: 'A-06', file, line: 2, remediation: expect.stringMatching(/broker-owned/),
+      }));
+  });
+
+  it('allows matching dynamic launch shapes without container-writable evidence', () => {
+    const source = [
+      'const cwd = `${trustedRoot}/repo`;',
+      'spawn("git", [], { cwd, env: buildEnv(trustedRoot) });',
+      'execSync("git status", { ...optionsFor(trustedRoot) });',
+      'spawn("git", [], { env: { HOME: "/trusted", GIT_CONFIG_GLOBAL: "/dev/null" } });',
+    ].join('\n');
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'src/sandbox/git.ts': source })))
+      .toEqual([]);
+  });
+
+  it('respects later safe overrides and ignores unrelated environment values', () => {
+    const source = `const target = '/workspace';
+const unsafe = { cwd: target, env: { GIT_WORK_TREE: target } };
+const safe = { cwd: '/trusted', env: { OTHER: target } };
+spawn('git', ['status'], { ...unsafe, ...safe });
+spawn('git', ['status'], { env: { ...unsafe.env, GIT_WORK_TREE: '/trusted' } });`;
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, 'src/sandbox/git.ts': source })))
+      .toEqual([]);
+  });
+
+  it('terminates on cyclic aliases without losing independent Git targets', () => {
+    const file = 'src/sandbox/git.ts';
+    const source = `const a = b + 'x'; const b = a; const options = { ...options, cwd: '/workspace' };
+spawn(a, []); spawn('git', [], { ...options });`;
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, [file]: source })))
+      .toEqual([expect.objectContaining({
+        ruleId: 'A-06', file, line: 2, remediation: expect.stringMatching(/broker-owned/),
+      })]);
+  });
+
+  it('refuses broker Git on a container-writable target via split arguments', () => {
+    const file = 'src/sandbox/git.ts';
+    const source = `const args = ['-C', '/workspace/project', 'status'];\nspawn('/usr/bin/git', args);`;
+    expect(lintRepository(createFixture({ 'package.json': VALID_PACKAGE_JSON, [file]: source })))
+      .toContainEqual(expect.objectContaining({
+        ruleId: 'A-06', file, line: 2, remediation: expect.stringMatching(/broker-owned/),
+      }));
+  });
+});
+
 describe('A-06: Hardened container static guards (no Docker socket, no host git on workspace, no forbidden flags/PortBindings)', () => {
   it('accepts hardened src/sandbox/ container flags', () => {
     const dir = createFixture({
@@ -842,7 +950,11 @@ export function badGit() {
     });
 
     const violations = lintRepository(dir);
-    expectViolation(violations, 'A-06', 'src/sandbox/git.ts', /bare mirror|exportBundle|workspace/i);
+    expectViolation(violations, 'A-06', 'src/sandbox/git.ts', /container-writable/i);
+    expect(violations).toContainEqual(expect.objectContaining({
+      ruleId: 'A-06', line: 3, remediation: expect.stringMatching(/broker-owned/),
+    }));
+    expect(violations[0]?.remediation).not.toMatch(/exportBundle|inside the workspace/);
   });
 
   it('rejects --privileged, --pid=host, --network=host, --userns=host, and PortBindings in src/sandbox/', () => {
