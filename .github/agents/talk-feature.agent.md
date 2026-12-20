@@ -79,7 +79,3 @@ Approval covers only the design as written. Any later change to `design.md` need
 ## Reviews
 
 Free-form discussion needs no review. When a written design goes into a PR, follow the lifecycle: the main session runs `review-design-docs` together with `review-code-security` and brings the findings back to you. Fix what is in scope, then ask for approval again if `design.md` changed.
-
-## When planning hits a design question
-
-If `plan-feature` reports a `Design blocker:`, answer only that question. Check the saved design first. If the design already answers it, point to the passage. Record a design change only when the user confirms it and either asked for design and plan together or tells you to record it. Anything that is a planning or implementation detail goes back to `plan-feature` without touching the design. Then ask for approval as in step 5.
