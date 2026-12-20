@@ -1,0 +1,307 @@
+// End-to-end: the real server (C-01) with the C-04 stand-in, driven by headless Edge in a
+// disposable profile (Flows 1–4, A-03–A-05/A-08). No Copilot login or live SDK run.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import type { Page } from "playwright-core";
+import { NOTICES, titleOf } from "../../src/sessions/sessions.ts";
+import { FAKE_TOKEN } from "../support/hostile.ts";
+import { createGate } from "../support/scripted-agent.ts";
+import type { Gate, ScriptedAgentOptions } from "../support/scripted-agent.ts";
+import { startFixture } from "../support/server-fixture.ts";
+import type { Fixture } from "../support/server-fixture.ts";
+import { launchEdge } from "./edge.ts";
+import type { Edge } from "./edge.ts";
+
+const WAIT_MS = 8000;
+const UUID_URL = /\/sessions\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const HOSTILE_PROMPT = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=2</script>  <b>bold</b>\n    indented  line';
+const HOSTILE_TITLE = titleOf(HOSTILE_PROMPT);
+const HOSTILE_DELTAS = ["<i>it</i> ", "<script>window.__pwned=3</script>", "\n\t  spaced  out"];
+const INJECTED = "main img, main script, main b, main i, nav img, nav script, nav b, iframe, object, embed";
+
+let edge: Edge;
+const fixtures: Fixture[] = [];
+const gates: Gate[] = [];
+
+before(async () => {
+  edge = await launchEdge();
+});
+
+after(async () => {
+  for (const gate of gates) gate.release();
+  await Promise.all(fixtures.map((f) => f.close()));
+  await edge?.close();
+});
+
+async function fixture(options: ScriptedAgentOptions): Promise<Fixture> {
+  const f = await startFixture(options);
+  fixtures.push(f);
+  return f;
+}
+
+function gate(): Gate {
+  const g = createGate();
+  gates.push(g);
+  return g;
+}
+
+/** A new tab that records script errors, CSP violations and failed responses (other than the favicon). */
+async function tab(context = edge.context): Promise<Page & { problems: string[] }> {
+  const problems: string[] = [];
+  const page = Object.assign(await context.newPage(), { problems });
+  page.on("pageerror", (error) => problems.push(`pageerror: ${error.name}`));
+  page.on("console", (message) => {
+    if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) problems.push(`console: ${message.text()}`);
+  });
+  page.on("response", (response) => {
+    const path = new URL(response.url()).pathname;
+    if (response.status() >= 400 && path !== "/favicon.ico") problems.push(`response: ${response.status()} ${path}`);
+  });
+  return page;
+}
+
+async function until(check: () => Promise<boolean>, what: string): Promise<void> {
+  const deadline = Date.now() + WAIT_MS;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+const texts = (page: Page, selector: string) => page.locator(selector).allTextContents();
+
+async function messages(page: Page): Promise<string[]> {
+  const items = page.locator("ol.history > li");
+  const out: string[] = [];
+  for (let i = 0; i < (await items.count()); i++) {
+    const item = items.nth(i);
+    const kind = ((await item.getAttribute("class")) ?? "").replace("message ", "");
+    out.push(`${kind}: ${(await item.locator(".text").textContent()) ?? ""}`);
+  }
+  return out;
+}
+
+async function sidebarTop(page: Page): Promise<string> {
+  const first = page.locator("ul.sessions > li").first();
+  return `${await first.locator(".title").textContent()} | ${await first.locator(".state").textContent()}`;
+}
+
+async function startSession(page: Page, url: string, prompt: string): Promise<string> {
+  await page.goto(url);
+  await page.locator("#new-prompt").fill(prompt);
+  await Promise.all([page.waitForURL(UUID_URL), page.locator("form.new-session button").click()]);
+  return page.url();
+}
+
+async function sendInPage(page: Page, prompt: string): Promise<void> {
+  await page.locator("#reply-prompt").fill(prompt);
+  await page.locator("form.reply button").click();
+}
+
+const disabled = (page: Page) => page.locator("#reply-prompt").isDisabled();
+
+async function assertNoInjection(page: Page): Promise<void> {
+  assert.equal(await page.locator(INJECTED).count(), 0, "no injected elements");
+  assert.equal(await page.evaluate("window.__pwned"), undefined, "no injected script ran");
+  assert.equal(await page.locator("script:not([src])").count(), 0, "no inline script");
+  assert.deepEqual(await page.locator("script").evaluateAll((nodes) => nodes.map((n) => n.getAttribute("src"))), ["/static/app.js"]);
+}
+
+test("markup in prompt, title and reply stays literal text with whitespace kept, live and on load (A-03)", async () => {
+  const hold = gate();
+  const f = await fixture({ reply: () => ({ deltas: HOSTILE_DELTAS, delayMs: 30, hold: hold.promise, final: HOSTILE_DELTAS.join("") }) });
+  const page = await tab();
+  const url = await startSession(page, f.url, HOSTILE_PROMPT);
+  await until(async () => ((await page.locator(".partial .text").textContent()) ?? "") === HOSTILE_DELTAS.join(""), "the live partial");
+  assert.equal(await page.locator(".message.user .text").textContent(), HOSTILE_PROMPT);
+  assert.equal(await page.locator(".message.user .text").innerText(), HOSTILE_PROMPT, "whitespace is shown, not collapsed");
+  assert.equal(await page.locator(".partial .text").innerText(), HOSTILE_DELTAS.join(""));
+  assert.equal(await page.locator("h1.session-title").textContent(), HOSTILE_TITLE);
+  assert.equal(await page.title(), `${HOSTILE_TITLE} · Archon-Lite`);
+  assert.deepEqual(await texts(page, "ul.sessions .title"), [HOSTILE_TITLE]);
+  await assertNoInjection(page);
+
+  hold.release();
+  await until(async () => (await page.locator(".partial").count()) === 0, "the final reply");
+  assert.deepEqual(await messages(page), [`user: ${HOSTILE_PROMPT}`, `assistant: ${HOSTILE_DELTAS.join("")}`]);
+  await assertNoInjection(page);
+
+  await page.reload();
+  assert.deepEqual(await messages(page), [`user: ${HOSTILE_PROMPT}`, `assistant: ${HOSTILE_DELTAS.join("")}`], "initial render");
+  assert.equal(await page.locator(".message.assistant .text").innerText(), HOSTILE_DELTAS.join(""));
+  await assertNoInjection(page);
+  assert.equal(page.url(), url);
+  assert.deepEqual(page.problems, []);
+  await page.close();
+});
+
+test("a live reply streams in, sending is disabled then enabled, and other tabs see newest activity (Flows 1–2, A-04)", async () => {
+  const hold = gate();
+  const f = await fixture({
+    reply: (prompt) =>
+      prompt === "slow" ? { deltas: ["First part. "], hold: hold.promise, final: "First part. Second part." } : { deltas: [`Reply to: ${prompt}`] },
+  });
+  const one = await tab();
+  const two = await tab();
+  await two.goto(f.url);
+  await startSession(one, f.url, "slow");
+  await until(async () => (await one.locator(".partial .text").textContent()) === "First part. ", "a partial reply before completion");
+  assert.ok(await disabled(one), "the send box is disabled while replying");
+  assert.ok(await one.locator("form.reply button").isDisabled());
+  await until(async () => (await sidebarTop(two)) === "slow | running", "the new session in the other tab");
+  assert.equal(await two.locator(".empty").count(), 0);
+
+  hold.release();
+  await until(async () => !(await disabled(one)), "sending enabled again");
+  assert.deepEqual(await messages(one), ["user: slow", "assistant: First part. Second part."], "one final reply");
+  await until(async () => (await sidebarTop(two)) === "slow | idle", "the idle state in the other tab");
+
+  await startSession(two, f.url, "fast");
+  await until(async () => (await sidebarTop(one)) === "fast | idle", "newest activity first in the first tab");
+  await one.evaluate("window.__samePage = true");
+  await sendInPage(one, "follow  up");
+  await until(async () => (await messages(one)).length === 4, "the in-page follow-up reply");
+  assert.deepEqual((await messages(one)).slice(2), ["user: follow  up", "assistant: Reply to: follow  up"]);
+  assert.equal(await one.evaluate("window.__samePage"), true, "sent without leaving the page");
+  assert.equal(await one.locator("#reply-prompt").inputValue(), "", "the box is cleared");
+  await until(async () => (await sidebarTop(two)) === "slow | idle", "the follow-up moves the session to the top elsewhere");
+  assert.equal(new Set(f.agent.sent.filter((s) => s.prompt !== "fast").map((s) => s.conversation)).size, 1);
+  assert.deepEqual([...one.problems, ...two.problems], []);
+  await one.close();
+  await two.close();
+});
+
+test("a racing send shows the busy message beside the box while another session progresses (Flow 2, A-04)", async () => {
+  const hold = gate();
+  const f = await fixture({
+    reply: (prompt) => (prompt === "slow" ? { deltas: ["working"], hold: hold.promise } : { deltas: [`Reply to: ${prompt}`] }),
+  });
+  const one = await tab();
+  const url = await startSession(one, f.url, "start");
+  await until(async () => (await messages(one)).length === 2, "the first reply");
+
+  // The second tab gets no live updates, so its box stays enabled and its send races.
+  const two = await tab();
+  await two.route("**/events", () => {});
+  await two.goto(url);
+  assert.equal(await disabled(two), false);
+  await sendInPage(one, "slow");
+  await until(async () => (await one.locator(".partial .text").textContent()) === "working", "the slow turn");
+  await sendInPage(two, "racing");
+  await until(async () => (await two.locator("form.reply .error").count()) === 1, "the busy message");
+  assert.equal(await two.locator("form.reply .error").textContent(), "This session is still replying");
+  assert.equal(await two.locator("form.reply .error").getAttribute("role"), "alert");
+  assert.equal(await two.locator("#reply-prompt").inputValue(), "racing", "the draft is kept");
+  assert.ok(!f.agent.sent.some((s) => s.prompt === "racing"), "the racing send changed nothing");
+
+  const three = await tab();
+  await startSession(three, f.url, "elsewhere");
+  await until(async () => (await messages(three)).length === 2, "another session replying meanwhile");
+  assert.deepEqual(await messages(three), ["user: elsewhere", "assistant: Reply to: elsewhere"]);
+  assert.ok(await disabled(one), "the slow session is still replying");
+  hold.release();
+  await until(async () => !(await disabled(one)), "the slow turn to finish");
+  assert.deepEqual(await messages(one), ["user: start", "assistant: Reply to: start", "user: slow", "assistant: working"]);
+  await two.unrouteAll({ behavior: "ignoreErrors" });
+  assert.deepEqual([...one.problems, ...three.problems], []);
+  await Promise.all([one.close(), two.close(), three.close()]);
+});
+
+test("a mid-reply failure keeps the partial and notice, and sending again works (Flow 3, A-05)", async () => {
+  const hold = gate();
+  const f = await fixture({
+    reply: (prompt) => (prompt === "boom" ? { deltas: ["half done"], hold: hold.promise, error: "network" } : { deltas: [`Reply to: ${prompt}`] }),
+  });
+  const page = await tab();
+  await startSession(page, f.url, "boom");
+  await until(async () => (await page.locator(".partial .text").textContent()) === "half done", "the partial reply");
+  hold.release();
+  await until(async () => (await page.locator(".message.notice").count()) === 1, "the notice");
+  assert.deepEqual(await messages(page), ["user: boom", "assistant: half done", `notice: ${NOTICES.network}`]);
+  assert.equal(await page.locator(".message.notice").getAttribute("role"), "alert");
+  await until(async () => (await sidebarTop(page)) === "boom | failed", "the failed state");
+  assert.equal(await disabled(page), false, "sending is allowed after a failure");
+  assert.ok(!(await page.content()).includes(FAKE_TOKEN), "no raw error on the page");
+
+  await sendInPage(page, "retry");
+  await until(async () => (await messages(page)).length === 5, "the retried reply");
+  assert.equal((await messages(page))[4], "assistant: Reply to: retry");
+  await until(async () => (await sidebarTop(page)) === "boom | idle", "idle again");
+  assert.deepEqual(page.problems, []);
+  await page.close();
+});
+
+test("a dropped connection reconnects to current content without duplicates; reopening mid-turn shows the result (Flow 4)", async () => {
+  const first = gate();
+  const second = gate();
+  const f = await fixture({
+    reply: (prompt) =>
+      prompt === "one"
+        ? { deltas: ["partial "], hold: first.promise, final: "partial and final" }
+        : { deltas: ["still "], hold: second.promise, final: "still going, then done" },
+  });
+  const page = await tab();
+  const url = await startSession(page, f.url, "one");
+  await until(async () => (await page.locator(".partial .text").textContent()) === "partial ", "the partial reply");
+
+  // Drop the live connection from the server side and hold off reconnection while the turn ends.
+  await page.route("**/events", (route) => route.abort());
+  assert.equal(f.dropEventStreams(), 1, "one stream per tab");
+  await until(async () => (await page.locator("p.live").count()) === 1, "the dropped connection");
+  first.release();
+  await until(async () => !(await f.request({ path: new URL(url).pathname })).body.includes("Copilot is replying"), "the turn to end");
+  assert.equal(await page.locator(".partial .text").textContent(), "partial ", "nothing arrived while disconnected");
+  await page.unroute("**/events");
+  await until(async () => (await page.locator("p.live").count()) === 0, "the reconnection");
+  await until(async () => (await page.locator(".partial").count()) === 0, "the fresh snapshot");
+  assert.deepEqual(await messages(page), ["user: one", "assistant: partial and final"], "no duplicates");
+  assert.equal(await disabled(page), false);
+
+  const url2 = await startSession(page, f.url, "two");
+  await until(async () => (await page.locator(".partial .text").textContent()) === "still ", "the second partial");
+  await page.close();
+  const reopened = await tab();
+  await reopened.goto(url2);
+  await until(async () => (await reopened.locator(".partial .text").textContent()) === "still ", "the turn still running after reopening");
+  second.release();
+  await until(async () => (await messages(reopened)).length === 2, "the result");
+  assert.deepEqual(await messages(reopened), ["user: two", "assistant: still going, then done"]);
+  assert.deepEqual((await texts(reopened, "ul.sessions .title")), ["two", "one"]);
+  assert.deepEqual(reopened.problems, []);
+  await reopened.close();
+});
+
+test("with script off the forms still work, text stays literal and the theme follows the OS (A-03)", async () => {
+  const f = await fixture({ reply: () => ({ deltas: HOSTILE_DELTAS }) });
+  const noScript = await launchEdge({ javaScriptEnabled: false });
+  try {
+    const page = await tab(noScript.context);
+    await page.emulateMedia({ colorScheme: "dark" });
+    const url = await startSession(page, f.url, HOSTILE_PROMPT);
+    await until(async () => {
+      await page.reload();
+      return (await page.locator(".partial").count()) === 0;
+    }, "the reply after refresh");
+    assert.deepEqual(await messages(page), [`user: ${HOSTILE_PROMPT}`, `assistant: ${HOSTILE_DELTAS.join("")}`]);
+    assert.equal(await page.locator(".message.user .text").innerText(), HOSTILE_PROMPT);
+    assert.equal(await page.locator("h1.session-title").textContent(), HOSTILE_TITLE);
+    assert.equal(await page.locator(INJECTED).count(), 0);
+    assert.equal(await page.locator("script:not([src])").count(), 0);
+    const background = () => page.locator("body").evaluate((body) => body.ownerDocument.defaultView?.getComputedStyle(body).backgroundColor);
+    assert.equal(await background(), "rgb(13, 17, 23)", "dark theme");
+    await page.emulateMedia({ colorScheme: "light" });
+    assert.equal(await background(), "rgb(255, 255, 255)", "light theme");
+
+    await page.locator("#reply-prompt").fill("plain follow-up");
+    await Promise.all([page.waitForURL(url), page.locator("form.reply button").click()]);
+    await until(async () => {
+      await page.reload();
+      return (await messages(page)).length === 4;
+    }, "the follow-up reply after refresh");
+    assert.deepEqual((await messages(page)).slice(2), ["user: plain follow-up", `assistant: ${HOSTILE_DELTAS.join("")}`]);
+    assert.deepEqual(page.problems, []);
+    await page.close();
+  } finally {
+    await noScript.close();
+  }
+});

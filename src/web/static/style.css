@@ -1,0 +1,123 @@
+/* Archon-Lite v0.1: follows the OS light or dark setting. No inline styles (CSP default-src 'self'). */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #1f2328;
+  --muted: #59636e;
+  --sidebar: #f6f8fa;
+  --border: #d1d9e0;
+  --accent: #0969da;
+  --accent-fg: #ffffff;
+  --user: #ddf4ff;
+  --notice: #fff8c5;
+  --error: #d1242f;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 15px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --fg: #e6edf3;
+    --muted: #9198a1;
+    --sidebar: #151b23;
+    --border: #3d444d;
+    --accent: #4493f8;
+    --accent-fg: #0d1117;
+    --user: #12263f;
+    --notice: #3b2e00;
+    --error: #f85149;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; background: var(--bg); color: var(--fg); }
+
+a { color: var(--accent); }
+
+.app { display: flex; min-height: 100vh; }
+
+.sidebar {
+  width: 300px;
+  flex-shrink: 0;
+  padding: 16px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.brand { font-weight: 600; font-size: 1.1rem; text-decoration: none; color: var(--fg); }
+
+form { display: flex; flex-direction: column; gap: 6px; }
+
+label { font-weight: 600; font-size: 0.9rem; }
+
+textarea {
+  font: inherit;
+  width: 100%;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+button {
+  align-self: flex-end;
+  font: inherit;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  cursor: pointer;
+}
+
+button:disabled, textarea:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.error { color: var(--error); margin: 0; }
+
+.sessions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+
+.sessions a {
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  border-radius: 6px;
+  text-decoration: none;
+  color: var(--fg);
+}
+
+.sessions a:hover, .sessions a[aria-current="page"] { background: var(--border); }
+
+.sessions .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.meta { font-size: 0.8rem; color: var(--muted); }
+
+.state-running { color: var(--accent); }
+
+.state-failed { color: var(--error); }
+
+.empty, .hint { color: var(--muted); }
+
+main { flex: 1; min-width: 0; padding: 16px 24px; display: flex; flex-direction: column; gap: 16px; max-width: 900px; }
+
+h1 { font-size: 1.3rem; margin: 0; overflow-wrap: anywhere; }
+
+.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+
+.message { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); }
+
+.message.user { background: var(--user); }
+
+.message.notice { background: var(--notice); }
+
+.role { font-size: 0.8rem; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+
+.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.status { font-size: 0.85rem; color: var(--muted); margin-top: 6px; }

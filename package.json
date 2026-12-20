@@ -1,0 +1,25 @@
+{
+  "name": "archon-lite",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local web chat with the GitHub Copilot agent.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc --noEmit && node --test --test-concurrency=1 \"test/offline/**/*.test.ts\"",
+    "test:e2e": "node --test --test-concurrency=1 \"test/e2e/**/*.test.ts\"",
+    "smoke:live": "node test/live/smoke.ts"
+  },
+  "dependencies": {
+    "@github/copilot-sdk": "1.0.34"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "playwright-core": "1.66.0",
+    "typescript": "7.1.2"
+  }
+}
