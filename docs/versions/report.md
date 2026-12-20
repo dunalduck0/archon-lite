@@ -109,3 +109,24 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - Design/plan: 2,815 / 1,837 whitespace-delimited words at the Round 2 revision.
 - Deferred: automatic repair/merge, dev containers, full v1 UI, HTTPS, and reviewer/operator approval of live scratch PR; v0.7 is not v1 conformance.
 - End: 2026-12-20 10:05 Pacific; status: core implemented and live-verified; parent owns final arena commit/push/CI.
+- Commit `1b589abe9cefc066102c654d9a59980347fedc84`; GitHub Actions `50661013288` succeeded on Linux Node 24.
+- Live scratch PR #3: `test` completed `SUCCESS`; operator reviewer workflow `50661155114` succeeded and `github-actions` approved; merge state `CLEAN`. Product automatic merge remains deferred.
+
+## Version 0.8
+
+- Start: 2026-12-20 after v0.7; design and plan approved by the parent proxy.
+- End: 2026-12-20 11:35 Pacific; design/plan: 3,048 / 2,877 whitespace-delimited words (working snapshots).
+- Scope: exact-SHA PR status, configured reviewer requests, gated explicit merge, durable bounded repair and safe menu; no dev containers, branch pushes or code edits.
+- Status: implemented and verified for offline behavior, real PostgreSQL and live independent reader correlation; M-14/M-15 live reviewer request, merge and repair writes remain outstanding.
+- M-08: real exact-SHA status and linked-author observation; offline 72/72, typecheck, and owned real Ubuntu PostgreSQL `--pr-sql` passed (lost response, one association, independent reader, revocation and changed-head reopening).
+- M-08 live Bob SDK: `dunalduck2` called `pr_status` in Alice's linked session `7eb25228-dc78-42c7-92b1-19ba98f51045`; scratch PR #3 `open`, `passing`, `COMMENTED,APPROVED`, no blockers, SHA `d95a8b0abfcdd45d1154de1ee00b5a71e7d7b375`. The owned stale Alice process recovered without losing the PR; Bob's queued task completed.
+- M-12: safe stored PR menu, worst-state dot and inert linked/check/review/request/blocker text; protected HTTP 1/1, combined 14/14, disposable Edge, syntax and whitespace passed. Legacy full-suite tool-list expectation is handled with M-09 registration.
+- M-09: durable configured reviewer requests, one replay, remote reconciliation, original actor/run/generation and waiting FIFO/Stop/Resume; focused 5/5 passed independently. Alice scratch collaborator inventory contains Alice only; operator GitHub Actions bot is separate from request eligibility.
+- M-13 live: separate Windows disposable Edge profiles signed in through real Ubuntu DEVICE UI; protected `/api/identity` independently returned Alice `dunalduck0` ID `51274745` and Bob `dunalduck2` ID `371530974`.
+- M-09 real SQL: owned Ubuntu PostgreSQL confirmed one configured request across competing Stores, loss/restart reconciliation and no duplicate POST; original actor and interrupted run state independently verified.
+- M-10: exact-SHA gated merge, lost-response reconciliation, competing calls and Stop/generation fencing; focused 6/6 plus M-09 5/5 passed together. Live merge remains separately gated; no merge has been dispatched for this version.
+- M-10 real PostgreSQL: owned Ubuntu SQL verified pending→confirmed after lost external reply/restart, exact PR identity and merged SHA, with one simulated external POST. No live GitHub merge claimed.
+- M-11: explicit repair with three durable attempts, replay/no-spend, lost reviewer/merge reconciliation and fourth dispatch block; focused 4/4 plus merge 6/6 passed together. M-13 live-runner flags and safe SQL/HTTP focused 2/2 passed.
+- M-11 real PostgreSQL: competing Stores dispatched distinct attempts 1/2/3, persisted a fourth blocked without spending, replayed attempt 1 without a row or attempt increase, and independently queried `c5_pull_requests`; owned real Ubuntu SQL passed.
+- M-13 live runner passed: fresh Alice `02CB-4836` and Bob `768F-53BF` DEVICE codes in separate disposable Windows Edge profiles; authenticated Ubuntu HTTP, independent SSH SQL and GitHub matched exact linked PR #3 and SHA `d95a8b0abfcdd45d1154de1ee00b5a71e7d7b375`. Session `7eb25228-dc78-42c7-92b1-19ba98f51045`; real SDK runs `6b6f4af8-0cc7-4bec-9291-9842d9f73036,1add337f-9f50-4d36-a50c-5d12727ab754`; intent `dec40201-4932-4cad-b9e6-bdfcf90729c3`; nonce `c5-03c350175f2f40cc9fa4acb18137ed72`. Alice's PR remained open; Bob's reader role and no-CI `unknown` were verified. Focused harness 4/4 and offline selection passed; full offline 91/91, typecheck and disposable Edge passed. Runner cleanup stopped only its owned Web and retained the supplied PostgreSQL/grants.
+- Final offline rerun: 91/91, typecheck, disposable Edge and whitespace passed after replacing two tight 10ms polling loops with bounded 70ms waits. M-14 live reviewer eligibility remains unverified (Alice collaborator inventory showed Alice only); M-15 live merge/repair and independent v1 conformance remain deferred.

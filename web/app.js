@@ -37,6 +37,65 @@ function renderRun(run, id) {
   if (run.state === 'stopped' && (!shared || run.author?.id === identity.actor.id)) article.append(button('Resume', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/resume`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'resume'));
   return article;
 }
+const prStates = ['passing', 'unknown', 'pending', 'failing', 'blocked'];
+function prStatus(item) {
+  const lifecycle = item.lifecycle || {}; const blockers = lifecycle.gateBlockers || [];
+  const state = lifecycle.state || item.prState;
+  if (item.state === 'blocked') return 'blocked';
+  if (item.ci === 'failing' || blockers.some(value => ['checks_failing', 'changes_requested', 'branch_behind', 'branch_blocked', 'blocking_threads'].includes(value))) return 'failing';
+  if (state === 'merged') return 'passing';
+  if (item.state === 'pending' || item.ci === 'pending' || blockers.some(value => ['checks_pending', 'review_pending', 'review_requested'].includes(value))) return 'pending';
+  if (item.state === 'head_changed' || state === 'head_changed' || !item.ci || item.ci === 'unknown' || blockers.length || state === 'closed' || state === 'unknown') return 'unknown';
+  return item.ci === 'passing' ? 'passing' : 'unknown';
+}
+function prURL(item) {
+  const number = item.pr?.number; const repository = item.repository;
+  if (!Number.isSafeInteger(number) || number < 1 || typeof repository !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/.test(repository) || repository.split('/')[1].startsWith('.') && repository.split('/')[1] !== '.github') return;
+  const url = `https://github.com/${repository}/pull/${number}`;
+  if (item.pr.url === url) return url;
+}
+function prText(parent, label, value, className) {
+  parent.append(node('span', `${label}: `, 'muted'));
+  parent.append(node('span', value || 'unknown', className));
+}
+function prGroup(parent, label, items, render) {
+  const group = node('div', undefined, 'pr-group');
+  group.append(node('h4', label));
+  if (!items.length) group.append(node('p', 'None reported', 'muted'));
+  else {
+    const list = node('ul');
+    for (const item of items) { const row = node('li'); render(row, item); list.append(row); }
+    group.append(list);
+  }
+  parent.append(group);
+}
+function prEntry(item) {
+  const row = node('li', undefined, 'pr-entry'); const summary = node('p', undefined, 'pr-summary');
+  if (item.pr?.number) summary.append(node('span', `${item.repository}#${item.pr.number}`, 'pr-reference'));
+  else summary.append(node('span', item.repository || 'unknown', 'pr-reference'));
+  const url = prURL(item);
+  if (url) {
+    const link = node('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.setAttribute('aria-label', 'Open');
+    link.append(node('span', item.title || 'unknown', 'pr-title'), node('span', 'Open', 'pr-open')); summary.append(link);
+  } else summary.append(node('span', item.title || 'unknown', 'pr-title'));
+  prText(summary, 'State', item.state);
+  prText(summary, 'PR state', item.lifecycle?.state || item.prState);
+  prText(summary, 'CI', item.ci);
+  prText(summary, 'Actor', item.actor?.login || item.actor?.id);
+  prText(summary, 'Head', item.headSha, 'pr-reference');
+  if (item.observedHeadSha || item.lifecycle?.observedHeadSha) prText(summary, 'Observed head', item.observedHeadSha || item.lifecycle.observedHeadSha, 'pr-reference');
+  row.append(summary);
+  if (item.lifecycle) {
+    const lifecycle = item.lifecycle;
+    prGroup(row, 'Checks', lifecycle.checks || [], (line, check) => {
+      line.append(node('span', check.required ? 'Required' : 'Optional', 'muted'), node('span', check.name), node('span', check.state || 'unknown'));
+    });
+    prGroup(row, 'Reviews', lifecycle.reviews || [], (line, review) => { line.append(node('span', review.author), node('span', review.state || 'unknown')); });
+    prGroup(row, 'Review requests', lifecycle.reviewRequests || [], (line, request) => { line.append(node('span', request.login || request.name)); if (request.type === 'team') line.append(node('span', request.type, 'muted')); });
+    prGroup(row, 'Blockers', lifecycle.gateBlockers || [], (line, blocker) => { line.append(node('span', blocker)); });
+  }
+  return row;
+}
 function renderSession(value) {
   const area = content.querySelector('#runs');
   const snapshot = JSON.stringify([value.runs, value.turnHolder, value.notes]);
@@ -64,7 +123,7 @@ async function refresh() {
   if (!current || pending) return;
   pending = true;
   try { const data = await api(`/api/sessions/${current}`); renderSession(data); await renderPRs(current); showError(''); }
-  catch (e) { if (shared && (e.status === 401 || e.status === 403)) { location.reload(); return; } showError(e.message); }
+  catch (e) { if (shared && (e.status === 401 || e.status === 403)) { current = undefined; content.replaceChildren(); location.reload(); return; } showError(e.message); }
   finally { pending = false; }
 }
 async function renderPRs(id) {
@@ -72,23 +131,26 @@ async function renderPRs(id) {
   if (!area) return;
   try {
     const value = await api(`/api/sessions/${id}/pull-requests`);
+    if (current !== id || !area.isConnected) return;
     const items = value.pullRequests || [];
     const snapshot = JSON.stringify(items);
+    area.querySelector('.pr-unavailable')?.remove();
     if (area.dataset.snapshot === snapshot) return;
     area.dataset.snapshot = snapshot;
-    area.hidden = !items.length; area.replaceChildren(node('h3', `PRs (${items.length})`));
-    const list = node('ul');
-    for (const item of items) {
-      const row = node('li');
-      const label = node('span', `${item.repository} · ${item.title} · ${item.state} · CI: ${item.ci || 'unknown'} · ${item.actor?.login || item.actor?.id || 'unknown'} · ${item.headSha}`);
-      row.append(label);
-      if (item.pr?.url && item.pr.url === `https://github.com/${item.repository}/pull/${item.pr.number}`) {
-        const link = node('a', 'Open'); link.href = item.pr.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; row.append(link);
-      }
-      list.append(row);
-    }
+    area.hidden = !items.length; area.replaceChildren();
+    if (!items.length) return;
+    const heading = node('h3'); const toggle = button(`PRs (${items.length})`, () => {
+      const expanded = toggle.getAttribute('aria-expanded') !== 'true';
+      toggle.setAttribute('aria-expanded', String(expanded)); list.hidden = !expanded; area.dataset.expanded = String(expanded);
+    });
+    const status = items.map(prStatus).reduce((worst, value) => prStates.indexOf(value) > prStates.indexOf(worst) ? value : worst, 'passing');
+    const dot = node('span', undefined, `pr-dot pr-${status}`); dot.dataset.status = status; dot.setAttribute('aria-hidden', 'true');
+    toggle.setAttribute('aria-description', `Worst PR status: ${status}`);
+    toggle.append(dot); heading.append(toggle); area.append(heading);
+    const list = node('ul'); list.id = 'pr-list'; list.hidden = area.dataset.expanded === 'false'; toggle.setAttribute('aria-expanded', String(!list.hidden)); toggle.setAttribute('aria-controls', list.id);
+    for (const item of items) list.append(prEntry(item));
     area.append(list);
-  } catch (e) { if (e.status !== 503) throw e; }
+  } catch (e) { if (e.status !== 503) throw e; if (current === id && area.isConnected && !area.hidden && !area.querySelector('.pr-unavailable')) area.append(node('p', 'Pull requests unavailable.', 'pr-unavailable muted')); }
 }
 const homeKeys = ['search', 'creator', 'participant', 'status', 'from', 'to', 'sort', 'direction'];
 function select(id, labelText, options, selected) {
@@ -231,7 +293,7 @@ async function route() {
       const actor = node('p', `Actor: ${identity.actor.login || identity.actor.id}`);
       const roster = node('p', `Admitted roster: ${identity.roster.map(item => item.login || item.id).join(', ')}`);
       const signout = button('Sign out', async () => {
-        try { await api('/auth/logout', 'POST', {}); location.assign('/'); } catch (e) { showError(e.message); }
+        try { await api('/auth/logout', 'POST', {}); current = undefined; content.replaceChildren(); location.assign('/'); } catch (e) { showError(e.message); }
       });
       for (const item of [actor, roster, signout]) item.dataset.identity = 'true';
       header.append(actor, roster, signout);

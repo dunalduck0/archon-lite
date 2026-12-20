@@ -7,6 +7,7 @@ import { createAgentTools } from '../src/agent/tools/index.js';
 import { createAdapter } from '../src/agent/index.js';
 import { temporary } from './helpers.js';
 import { createPRSimulator } from './pr-simulator.js';
+import { GitHubPR } from '../src/pull-requests/index.js';
 
 const operator = { id: 'operator', login: 'Standalone operator' };
 const alice = { id: 'alice', login: 'Alice' };
@@ -26,6 +27,124 @@ const setup = async (t, githubPR, shared = false) => {
 };
 const status = code => error => error.status === code;
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+
+test('M-08 status binds Bob as reader but resolves only linked Alice grant and persists without writes', async t => {
+  const calls = [];
+  const github = {
+    async open(fields) { return { number: 3, url: `https://github.com/${fields.repository}/pull/3` }; },
+    async observe(fields) { calls.push(['observe', fields]); return { headSha: sha, ci: 'passing' }; },
+    async status(fields) { calls.push(['status', fields]); return { state: 'open', headSha: sha, ci: 'passing', checks: [{ name: 'test', state: 'passing', required: true }], reviews: [{ author: 'reviewer', state: 'APPROVED' }], reviewRequests: [{ login: 'requested' }], gateBlockers: [] }; }
+  };
+  const c = await setup(t, github, true);
+  const opened = await c.tools.pr_open({ ...args(), repository: 'dunalduck0/archon-lite-arena', head: 'c5/test' });
+  assert.equal(c.adapter.calls[0].tools.some(tool => tool.name === 'pr_status'), true);
+  await c.sessions.claim(c.id, bob);
+  await c.sessions.submit(c.id, 'queued', undefined, bob);
+  await c.sessions.stop(c.id, c.run.id, alice);
+  const bobTools = handlers(c.adapter.calls[1].tools);
+  const result = await bobTools.pr_status({ intentId: opened.id });
+  assert.deepEqual(calls[0][1].actor, alice);
+  assert.equal(result.actor.id, 'alice');
+  assert.equal(result.state, 'linked');
+  assert.equal(result.lifecycle.state, 'open');
+  assert.equal(result.lifecycle.checks[0].required, true);
+  assert.equal(result.lifecycle.reviews[0].state, 'APPROVED');
+  assert.equal(result.lifecycle.reviewRequests[0].login, 'requested');
+  assert.deepEqual(result.lifecycle.gateBlockers, []);
+  assert.equal((await c.sessions.listPullRequests(c.id, {}, bob))[0].lifecycle.state, 'open');
+  assert.equal(calls.length, 1);
+  await bobTools.pr_observe({ intentId: opened.id });
+  assert.deepEqual(calls[1][1].actor, alice);
+  await assert.rejects(bobTools.pr_status({ intentId: 'missing' }), status(404));
+  c.sessions.identity.admitted = async id => id !== 'bob';
+  await assert.rejects(bobTools.pr_status({ intentId: opened.id }), status(403));
+});
+
+test('M-08 status invalidates changed head, preserves legacy linked data and fences late status', async t => {
+  const entered = deferred(); const waiting = deferred();
+  let head = sha; let pause = false;
+  const github = { open: async fields => ({ number: 1, url: `https://github.com/${fields.repository}/pull/1` }), async status() {
+    if (pause) { entered.resolve(); await waiting.promise; }
+    return { state: 'open', headSha: head, ci: 'passing', checks: [{ name: 'test', state: 'passing', required: true }], reviews: [{ author: 'reviewer', state: 'APPROVED' }], gateBlockers: [], raw: 'private payload' };
+  } };
+  const c = await setup(t, github);
+  const linked = await c.tools.pr_open(args());
+  assert.equal((await c.tools.pr_status({ intentId: linked.id })).ci, 'passing');
+  head = changed;
+  const mismatch = await c.tools.pr_status({ intentId: linked.id });
+  assert.equal(mismatch.state, 'head_changed');
+  assert.equal(mismatch.lifecycle.state, 'head_changed');
+  assert.equal(mismatch.ci, 'unknown');
+  assert.equal(mismatch.lifecycle.headSha, sha);
+  assert.equal(mismatch.lifecycle.observedHeadSha, changed);
+  assert.deepEqual(mismatch.lifecycle.checks, []);
+  assert.deepEqual(mismatch.lifecycle.reviews, []);
+  assert.equal(JSON.stringify(mismatch).includes('private payload'), false);
+  const restored = new Sessions(new Store(c.directory), controlled(), { githubPR: github });
+  await restored.init();
+  assert.equal((await restored.listPullRequests(c.id))[0].ci, 'unknown');
+  assert.equal((await restored.listPullRequests(c.id))[0].lifecycle.state, 'head_changed');
+  await restored.store.change(c.id, session => { session.runs[0].state = 'stopped'; });
+  await restored.resume(c.id, c.run.id);
+  const resumed = handlers(restored.adapter.calls[0].tools);
+  head = sha; pause = true;
+  const late = resumed.pr_status({ intentId: linked.id });
+  await entered.promise;
+  await restored.stop(c.id, c.run.id);
+  waiting.resolve();
+  await assert.rejects(late, status(409));
+  assert.equal((await restored.listPullRequests(c.id))[0].ci, 'unknown');
+});
+
+test('M-08 real GitHub status checks exact SHA, gates, pagination and safe errors', async () => {
+  const repository = 'dunalduck0/archon-lite-arena';
+  const account = { id: 'alice', login: 'dunalduck0' };
+  const value = { repository, base: 'main', head: 'c5/test', headSha: sha, number: 3, actor: account };
+  let remote = sha; let state = 'open'; let mergeable = 'clean'; let requested = true; let mode = '';
+  const calls = [];
+  const github = new GitHubPR({ identity: { credential: async id => ({ token: `token-${id}`, scopes: ['repo'] }) }, fetcher: async (url, options) => {
+    calls.push([url, options]);
+    const response = (data, status = 200, headers = {}) => ({ ok: status === 200, status, headers: { get: key => headers[key] }, json: async () => data });
+    if (mode === 'redirect') return response({}, 302, { location: 'https://private.test' });
+    if (mode === 'api' && url.includes('/reviews')) return response({ message: 'private token' }, 503);
+    if (url.endsWith('/pulls/3')) return response({ state, draft: mode === 'draft', merged: mode === 'merged', head: { sha: remote }, mergeable: mergeable === 'clean', mergeable_state: mergeable });
+    if (url.includes('/check-runs')) return response({ check_runs: mode === 'none' ? [] : [{ name: 'test', head_sha: sha, status: 'completed', conclusion: mode === 'failed' ? 'failure' : 'success' }, { name: 'optional', head_sha: sha, status: 'completed', conclusion: 'failure' }] });
+    if (url.includes('/reviews')) return response(mode === 'none' ? [] : [{ user: { login: 'reviewer' }, state: 'APPROVED' }, { user: { login: 'reviewer' }, state: 'COMMENTED' }, { user: { login: 'other' }, state: mode === 'changes' ? 'CHANGES_REQUESTED' : 'COMMENTED' }], 200, mode === 'pagination' ? { link: '<https://api.github.com/next>; rel="next"' } : {});
+    if (url.includes('/requested_reviewers')) return response({ users: requested ? [{ login: 'requested', token: 'private' }] : [], teams: [] });
+    throw new Error(url);
+  } });
+  const first = await github.status(value);
+  assert.equal(first.state, 'open'); assert.equal(first.ci, 'failing');
+  assert.deepEqual(first.gateBlockers, ['review_requested']);
+  assert.equal(first.checks[0].required, true); assert.equal(first.checks[1].required, false);
+  assert.equal(first.reviews[0].state, 'APPROVED');
+  assert.deepEqual(first.reviewRequests, [{ login: 'requested' }]);
+  assert.ok(calls.every(([, options]) => options.method === 'GET' && options.redirect === 'manual' && options.headers.Authorization === 'Bearer token-alice'));
+  requested = false; mode = 'changes';
+  assert.deepEqual((await github.status(value)).gateBlockers, ['changes_requested']);
+  mode = 'none';
+  assert.deepEqual((await github.status(value)).gateBlockers, ['checks_unknown', 'review_unknown']);
+  mode = 'failed';
+  assert.equal((await github.status(value)).gateBlockers.includes('checks_failing'), true);
+  mode = ''; mergeable = 'behind';
+  assert.deepEqual((await github.status(value)).gateBlockers, ['branch_behind']);
+  mergeable = 'unknown';
+  assert.deepEqual((await github.status(value)).gateBlockers, ['branch_unknown']);
+  mode = 'draft';
+  assert.equal((await github.status(value)).gateBlockers.includes('pr_not_open'), true);
+  mode = 'merged';
+  assert.equal((await github.status(value)).state, 'merged');
+  remote = changed; calls.length = 0;
+  assert.deepEqual(await github.status(value), { state: 'head_changed', headSha: changed });
+  assert.equal(calls.length, 1);
+  remote = sha; mode = 'pagination';
+  await assert.rejects(github.status(value), status(503));
+  mode = 'api';
+  await assert.rejects(github.status(value), error => error.status === 503 && !error.message.includes('private'));
+  mode = 'redirect';
+  await assert.rejects(github.status(value), status(503));
+  await assert.rejects(github.status({ ...value, head: 'main' }), status(403));
+});
 
 test('T-17 registered observation explicitly checks linked SHA and persists safe CI separately', async t => {
   const simulator = createPRSimulator();

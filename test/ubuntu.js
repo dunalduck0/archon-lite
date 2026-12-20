@@ -15,6 +15,7 @@ const databaseOnly = process.argv.includes('--database-only');
 const storeOnly = process.argv.includes('--store-only');
 const selectionCheck = process.argv.includes('--selection-check');
 const sdkFlag = process.argv.includes('--sdk');
+const liveStatusFlag = process.argv.includes('--live-status');
 const backend = databaseOnly || storeOnly || selectionCheck ? 'postgres' : ubuntu.backendSelection();
 const identity = process.env.IDENTITY_MODE || 'shared';
 const shared = identity === 'shared';
@@ -32,6 +33,8 @@ let main;
 let sdk;
 let completed = false;
 let originalDb;
+let liveOwnedWeb = false;
+let liveStartAttempted = false;
 const close = async () => { if (context) await context.close().catch(() => {}); context = undefined; };
 async function open() { context = await edgeContext(join(profileRoot, shared ? 'c5-edge-alice' : 'c5-edge')); return context.pages()[0] || await context.newPage(); }
 async function openBob() { bobContext = await edgeContext(join(profileRoot, 'c5-edge-bob')); return bobContext.pages()[0] || await bobContext.newPage(); }
@@ -856,6 +859,191 @@ async function storeCheck() {
   await assertDatabaseClean(id);
   ids.delete(id);
 }
+async function liveSignIn(page, expected) {
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'Sign in with GitHub' }).waitFor();
+  await page.getByRole('button', { name: 'Sign in with GitHub' }).click();
+  await page.waitForURL('**/auth/device?state=*');
+  const code = (await page.locator('h2').textContent()).trim();
+  assert.match(code, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  console.log(`DEVICE ${expected.login}: authorize at https://github.com/login/device with ${code}`);
+  await page.waitForURL(`${origin}/`, { timeout: liveStatusOptions.browserTimeout });
+  const value = await browserRequest(page, '/api/identity');
+  assert.equal(value.status, 200); assert.equal(value.body.actor.id, expected.id);
+  assert.equal(value.body.actor.login.toLowerCase(), expected.login);
+  assert.ok(value.body.roster.some(item => item.id === expected.id));
+}
+const liveAccounts = [{ id: '51274745', login: 'dunalduck0' }, { id: '371530974', login: 'dunalduck2' }];
+let liveStatusOptions;
+async function liveBrowserSession(page) {
+  await page.goto(origin);
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.waitForURL('**/sessions/*');
+  const session = page.url().split('/').at(-1); assert.match(session, uuid);
+  return session;
+}
+async function liveTask(page, session, task) {
+  await page.goto(`${origin}/sessions/${session}`);
+  const claim = await browserRequest(page, `/api/sessions/${session}/claim`, 'POST', {});
+  assert.equal(claim.status, 200);
+  const run = await submit(page, task);
+  assert.equal(run.mode, 'sdk');
+  const value = await waitFor(async () => {
+    const result = await browserRequest(page, `/api/sessions/${session}`);
+    if (result.status !== 200) throw new Error('Live Edge session unavailable.');
+    const current = result.body.runs.find(item => item.id === run.id);
+    return current && !['active', 'queued', 'waiting'].includes(current.state) && current;
+  }, 180000);
+  assert.equal(value.state, 'completed', `Live SDK failed: ${value.reason || ''}`);
+  assert.equal(value.mode, 'sdk');
+  assert.equal(value.requestId, run.requestId);
+  assert.ok(value.events.some(item => item.type === 'result'));
+  return value;
+}
+async function livePRs(page, session) {
+  const result = await browserRequest(page, `/api/sessions/${session}/pull-requests`);
+  assert.equal(result.status, 200);
+  return result.body.pullRequests;
+}
+function liveLinked(items, number) {
+  const linked = items.filter(item => item.pr && (number === undefined || item.pr.number === number));
+  assert.equal(linked.length, 1, 'Live session must resolve exactly one linked PR; provide --number when ambiguous.');
+  return linked[0];
+}
+async function liveMenu(page, session, linked) {
+  await page.goto(`${origin}/sessions/${session}`);
+  await page.getByRole('button', { name: /PRs \(/ }).waitFor();
+  const link = page.getByRole('link', { name: 'Open', exact: true }).filter({ has: page.getByText(linked.title, { exact: true }) });
+  await link.waitFor();
+  assert.equal(await link.getAttribute('href'), linked.pr.url);
+  assert.equal(await link.getAttribute('target'), '_blank');
+  assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+  await page.reload();
+  await link.waitFor();
+  assert.equal(await link.getAttribute('href'), linked.pr.url);
+}
+async function liveCorrelation(session, runs, linked, account) {
+  const http = await ubuntu.liveHttp(main.id, session);
+  const sql = await ubuntu.observePostgresPullRequests(main.id, session);
+  const independent = await ubuntu.liveGithub(main.id, account, linked.repository, linked.pr.number);
+  const sqlLinked = sql.find(item => item.id === linked.id);
+  assert.ok(sqlLinked);
+  assert.equal(sqlLinked.runId, linked.runId); assert.equal(sqlLinked.requestId, linked.requestId);
+  assert.equal(sqlLinked.actor.id, linked.actor.id); assert.equal(sqlLinked.headSha, linked.headSha);
+  assert.equal(sqlLinked.pr.url, linked.pr.url);
+  assert.equal(independent.url, linked.pr.url); assert.equal(independent.headSha, linked.headSha);
+  assert.equal(linked.lifecycle.headSha, linked.headSha);
+  assert.equal(linked.lifecycle.state, independent.lifecycle.state);
+  assert.equal(linked.lifecycle.ci, independent.lifecycle.ci);
+  for (const reader of liveAccounts) {
+    const observed = http[reader.login];
+    assert.equal(observed.actor.id, reader.id); assert.equal(observed.session, session);
+    const stored = observed.pullRequests.find(item => item.id === linked.id);
+    assert.ok(stored); assert.equal(stored.headSha, linked.headSha); assert.equal(stored.pr.url, linked.pr.url);
+    for (const run of runs) {
+      const match = observed.runs.find(item => item.id === run.id);
+      assert.ok(match); assert.equal(match.requestId, run.requestId); assert.equal(match.author.id, run.author.id); assert.equal(match.mode, 'sdk');
+    }
+  }
+  if (account === 'bob') assert.equal(linked.lifecycle.ci, 'unknown');
+  else {
+    const check = linked.lifecycle.checks.find(item => item.required && /(?:^|[ /])test$/i.test(item.name));
+    assert.ok(check, 'Alice configured test check must exist.');
+    assert.equal(check.state, 'passing');
+    assert.equal(linked.lifecycle.ci, 'passing');
+    assert.ok(linked.lifecycle.reviews.some(item => item.state === 'APPROVED'));
+    assert.equal(linked.lifecycle.gateBlockers.length, 0);
+  }
+  return { http, sql, independent };
+}
+async function liveStatus() {
+  liveStatusOptions = ubuntu.liveStatusOptions(process.argv.slice(2));
+  const supplied = liveStatusOptions;
+  if (selectionCheck || databaseOnly || storeOnly || sdkFlag || forced || backend !== 'postgres' || identity !== 'shared') throw new Error('Live status requires shared PostgreSQL and cannot combine offline, forced or synthetic flags.');
+  if (!await remoteExists(supplied.id)) throw new Error('Live status requires the existing owned PostgreSQL/grant deployment.');
+  let deployment = await status(supplied.id);
+  assert.equal(deployment.backend, 'postgres'); assert.equal(deployment.database.ready, true);
+  if (supplied.refresh) {
+    if (deployment.pid || deployment.listener) throw new Error('Stop the owned Web service before --refresh.');
+    await ubuntu.liveRefresh(supplied.id);
+  }
+  const preflight = await ubuntu.livePreflight(supplied.id, supplied);
+  assert.deepEqual(preflight.accounts.map(item => item.id), liveAccounts.map(item => item.id));
+  if (!deployment.pid || supplied.restart) {
+    if (deployment.pid) await stopWeb(supplied.id);
+    assert.equal(await ready(), false, 'Port 4501 is occupied without owned Web metadata.');
+    liveStartAttempted = true;
+    main = await start({ id: supplied.id, mode: 'sdk', reuse: true, track: false, backend: 'postgres', identity: 'shared', oauth: 'github', clientId: process.env.GITHUB_CLIENT_ID || 'Ov23lir7EqEd0valI9UY', roster: JSON.stringify(liveAccounts), bobLogin: liveAccounts[1].login, bobRepository: 'dunalduck2/archon-lite-arena-bob' });
+    liveOwnedWeb = true;
+  } else {
+    assert.equal(deployment.live, true); assert.equal(deployment.health, true); assert.equal(deployment.mode, 'sdk'); assert.equal(deployment.oauth, 'github');
+    main = deployment;
+  }
+  profileRoot = await temporary();
+  const alice = await open(); const bob = await openBob();
+  for (const [page, account] of [[alice, liveAccounts[0]], [bob, liveAccounts[1]]]) await liveSignIn(page, account);
+  anonymousContext = await edgeContext(join(profileRoot, 'c5-edge-anonymous'));
+  const anonymous = anonymousContext.pages()[0] || await anonymousContext.newPage();
+  await denied(anonymous);
+  assert.equal((await browserRequest(anonymous, '/api/identity')).status, 401);
+  const aliceSession = supplied.session || await liveBrowserSession(alice);
+  if (supplied.number !== undefined) assert.ok((await livePRs(alice, aliceSession)).some(item => item.pr?.number === supplied.number), 'Operator-selected PR is not linked.');
+  let linked;
+  if (supplied.session) linked = liveLinked(await livePRs(alice, aliceSession), supplied.number);
+  else {
+    const fields = { requestId: randomUUID(), repository: 'dunalduck0/archon-lite-arena', base: 'main', head: supplied.alice.head, headSha: supplied.alice.sha, title: `c5 live status ${nonce}` };
+    await liveTask(alice, aliceSession, `Call pr_open exactly once with ${JSON.stringify(fields)}. Then return only the linked PR URL.`);
+    linked = liveLinked(await livePRs(alice, aliceSession));
+    assert.equal(linked.requestId, fields.requestId); assert.equal(linked.headSha, fields.headSha);
+  }
+  const runs = [];
+  for (const [page, account] of [[alice, liveAccounts[0]], [bob, liveAccounts[1]]]) {
+    const before = (await livePRs(page, aliceSession)).find(item => item.id === linked.id);
+    const task = `Call pr_status exactly once with ${JSON.stringify({ intentId: linked.id })}. Then return only the linked PR URL. Nonce ${nonce}`;
+    const run = await liveTask(page, aliceSession, task);
+    assert.equal(run.author.id, account.id); assert.equal(run.task, task);
+    runs.push(run);
+    const after = (await livePRs(page, aliceSession)).find(item => item.id === linked.id);
+    assert.ok(after.lifecycle);
+    if (before.lifecycle?.observedAt) assert.ok(Date.parse(after.lifecycle.observedAt) > Date.parse(before.lifecycle.observedAt), 'Live SDK status did not refresh the persisted observation.');
+  }
+  linked = liveLinked(await livePRs(alice, aliceSession), linked.pr.number);
+  await liveMenu(alice, aliceSession, linked); await liveMenu(bob, aliceSession, linked);
+  const correlation = await liveCorrelation(aliceSession, runs, linked, linked.repository === 'dunalduck0/archon-lite-arena' ? 'alice' : 'bob');
+  const deniedSession = await liveBrowserSession(bob);
+  assert.equal((await browserRequest(anonymous, `/api/sessions/${aliceSession}/pull-requests`)).status, 401);
+  assert.equal((await browserRequest(anonymous, `/api/sessions/${deniedSession}/pull-requests`)).status, 401);
+  let bobLinked;
+  if (supplied.bob) {
+    const fields = { requestId: randomUUID(), repository: 'dunalduck2/archon-lite-arena-bob', base: 'main', head: supplied.bob.head, headSha: supplied.bob.sha, title: `c5 live status ${nonce}` };
+    const opened = await liveTask(bob, deniedSession, `Call pr_open exactly once with ${JSON.stringify(fields)}. Then return only the linked PR URL.`);
+    bobLinked = liveLinked(await livePRs(bob, deniedSession));
+    assert.equal(bobLinked.requestId, fields.requestId); assert.equal(bobLinked.headSha, fields.headSha);
+    const task = `Call pr_status exactly once with ${JSON.stringify({ intentId: bobLinked.id })}. Then return only the linked PR URL. Nonce ${nonce}`;
+    const statusRun = await liveTask(bob, deniedSession, task);
+    assert.equal(statusRun.author.id, liveAccounts[1].id);
+    bobLinked = liveLinked(await livePRs(bob, deniedSession));
+    await liveMenu(bob, deniedSession, bobLinked);
+    await liveCorrelation(deniedSession, [opened, statusRun], bobLinked, 'bob');
+  }
+  const current = await status(main.id);
+  assert.equal(current.database.containerId, deployment.database.containerId);
+  assert.equal(current.database.volume, deployment.database.volume);
+  if (liveOwnedWeb) {
+    await stopWeb(main.id); liveOwnedWeb = false;
+    assert.equal(await ready(), false);
+    assert.equal((await status(main.id)).database.ready, true);
+    main = await start({ id: supplied.id, mode: 'sdk', reuse: true, track: false, backend: 'postgres', identity: 'shared', oauth: 'github', clientId: process.env.GITHUB_CLIENT_ID || 'Ov23lir7EqEd0valI9UY', roster: JSON.stringify(liveAccounts), bobLogin: liveAccounts[1].login, bobRepository: 'dunalduck2/archon-lite-arena-bob' });
+    liveOwnedWeb = true;
+    assert.equal((await status(main.id)).database.containerId, deployment.database.containerId);
+    const reused = await ubuntu.livePreflight(main.id, supplied);
+    assert.deepEqual(reused.accounts.map(item => item.id), liveAccounts.map(item => item.id));
+    await liveMenu(alice, aliceSession, linked); await liveMenu(bob, aliceSession, linked);
+    await liveCorrelation(aliceSession, runs, linked, linked.repository === 'dunalduck0/archon-lite-arena' ? 'alice' : 'bob');
+  }
+  assert.equal(correlation.independent.headSha, linked.headSha);
+  console.log(`PASS: live status nonce=${nonce} session=${aliceSession} runs=${runs.map(run => run.id).join(',')} intent=${linked.id} pr=${linked.pr.number} sha=${linked.headSha} bob=${bobLinked?.pr.number || 'reader'} independent=Edge/HTTP/SQL/GitHub`);
+}
 function selectionChecks() {
   assert.equal(ubuntu.backendSelection(''), 'postgres');
   assert.equal(ubuntu.backendSelection('postgres'), 'postgres');
@@ -872,7 +1060,10 @@ function selectionChecks() {
   assert.throws(() => ubuntu.observationQuery("x' OR true"), /session ID/);
 }
 try {
-  if (selectionCheck) {
+  if (liveStatusFlag) {
+    await liveStatus();
+    completed = true;
+  } else if (selectionCheck) {
     selectionChecks();
     console.log('PASS: Ubuntu backend selection / independent SQL session observation');
   } else if (storeOnly) {
@@ -1029,6 +1220,14 @@ try {
   await close();
   if (bobContext) await bobContext.close().catch(() => {});
   if (anonymousContext) await anonymousContext.close().catch(() => {});
+  if (liveStatusFlag && (liveOwnedWeb || liveStartAttempted)) {
+    try {
+      const id = main?.id || liveStatusOptions?.id;
+      if (id && (await status(id)).pid) await stopWeb(id);
+      if (id) assert.equal(await ready(), false);
+      liveOwnedWeb = false;
+    } catch (error) { console.error(`Live Web cleanup failed: ${error.message}`); process.exitCode = 1; }
+  }
   for (const id of ids) {
     try {
       if (databaseOnly || storeOnly || main?.id === id && backend === 'postgres') await assertDatabaseClean(id);
@@ -1037,7 +1236,7 @@ try {
   }
   if (profileRoot) await rm(profileRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   if (profileRoot && existsSync(profileRoot)) { console.error('Disposable Edge profile cleanup failed.'); process.exitCode = 1; }
-  if (main && await ready()) { console.error('Ubuntu listener remains after cleanup.'); process.exitCode = 1; }
+  if (main && (ids.has(main.id) || liveOwnedWeb) && await ready()) { console.error('Ubuntu listener remains after cleanup.'); process.exitCode = 1; }
   if (forced && profileRoot && !existsSync(profileRoot)) console.log('Cleanup: disposable Edge profiles=false');
   if (forced && completed) { console.error('Forced failure did not occur.'); process.exitCode = 1; }
 }

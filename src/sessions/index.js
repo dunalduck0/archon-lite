@@ -30,7 +30,7 @@ export class Sessions {
     this.redactor = redactor || store?.redactor || redact;
     if (store) store.redactor = this.redactor;
     this.artifacts = new Artifacts(store, { get: () => this.redactor });
-    this.pullRequests = new PullRequests(store, githubPR, { get: () => this.redactor });
+    this.pullRequests = new PullRequests(store, githubPR, { get: () => this.redactor }, { admission: () => this.shared ? actor => this.actor(actor) : undefined });
     if (identity && adapter) adapter.identity = identity;
     this.active = new Map(); this.draining = new Map();
   }
@@ -56,7 +56,7 @@ export class Sessions {
     const value = await this.store.raw(id);
     if (this.shared) for (const run of value.runs) {
       const key = `${id}:${run.id}`; const handle = this.active.get(key);
-      if (handle && (run.state !== 'active' || (run.generation || 0) !== handle.generation)) {
+      if (handle && (!['active', 'waiting'].includes(run.state) || (run.generation || 0) !== handle.generation)) {
         handle.cancelled = true; cancel(handle); this.active.delete(key);
       }
     }
@@ -123,6 +123,43 @@ export class Sessions {
   async prScope(id, runId, generation, actor) {
     return this.artifactScope(id, runId, generation, actor);
   }
+  async prReviewScope(id, runId, generation, actor) {
+    if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
+    if (this.shared) await this.actor(actor);
+    else if (actor?.id !== standalone.id || actor?.login !== standalone.login) throw new ServiceError(403, 'Standalone operator scope is required.');
+    const value = await this.store.raw(id, true);
+    const run = runFor(value, runId);
+    if (this.shared && run.author?.id !== actor?.id) throw new ServiceError(403, 'Only the original pull request run author may request a reviewer.');
+    if ((run.generation || 0) !== generation || ['active', 'waiting'].includes(run.state) && this.active.get(`${id}:${runId}`)?.generation !== generation) throw new ServiceError(409, 'Agent tool scope is stale.');
+    return { sessionId: id, runId, generation, actor, shared: this.shared, allowWaiting: true, active: () => this.active.get(`${id}:${runId}`)?.generation === generation, ...(this.shared ? { checkAdmission: this.identity?.store === this.store ? true : () => this.actor(actor) } : {}), wait: () => this.prWait(id, runId, generation, actor), release: () => this.prRelease(id, runId, generation, actor) };
+  }
+  async prWait(id, runId, generation, actor) {
+    let changed = false;
+    await this.store.change(id, async (session, context) => {
+      const run = runFor(session, runId);
+      if ((run.generation || 0) !== generation || this.shared && run.author?.id !== actor?.id || !['active', 'waiting'].includes(run.state) || this.active.get(`${id}:${runId}`)?.generation !== generation) throw new ServiceError(409, 'Agent tool scope is stale.');
+      if (this.shared) {
+        if (context?.admitted && this.identity?.store === this.store) { if (!await context.admitted(actor?.id)) throw new ServiceError(403, 'Not admitted.'); }
+        else await this.actor(actor);
+      }
+      if (run.state === 'active') { run.state = 'waiting'; changed = true; }
+    });
+    if (changed && this.shared) await this.drain(id);
+  }
+  async prRelease(id, runId, generation, actor) {
+    await this.store.change(id, async (session, context) => {
+      const run = runFor(session, runId);
+      if ((run.generation || 0) !== generation || this.shared && run.author?.id !== actor?.id || run.state !== 'waiting' || this.active.get(`${id}:${runId}`)?.generation !== generation) return;
+      if (this.shared && this.identity?.admitted) {
+        if (context?.admitted && this.identity.store === this.store) { if (!await context.admitted(actor?.id)) return; }
+        else if (!await this.identity.admitted(actor?.id)) return;
+      }
+      if (session.runs.some(item => item.state === 'active') || this.shared && queue(session).length) {
+        if (this.shared) { run.state = 'queued'; run.queueOrder = queueOrder(session); }
+        else { run.state = 'active'; }
+      } else { run.state = 'active'; run.queueOrder = undefined; }
+    });
+  }
   async prObservationScope(id, runId, generation, actor) {
     if (!this.shared && (actor?.id !== standalone.id || actor?.login !== standalone.login)) throw new ServiceError(403, 'Standalone operator scope is required.');
     await this.toolScope(id, runId, generation, actor);
@@ -171,7 +208,7 @@ export class Sessions {
         if (duplicate) return;
       }
       if (this.shared && session.turnHolder?.id !== actor.id) throw new ServiceError(403, 'Only the turn holder may submit a task.');
-      if (session.runs.some(item => item.state === 'active')) {
+      if (session.runs.some(item => item.state === 'active' || !this.shared && item.state === 'waiting')) {
         if (!this.shared) throw new ServiceError(409, 'A run is already active; stop it before submitting another task.');
         run.state = 'queued'; run.queueOrder = queueOrder(session);
       } else if (this.shared && queue(session).length) { run.state = 'queued'; run.queueOrder = queueOrder(session); }
@@ -205,18 +242,20 @@ export class Sessions {
           await this.store.change(id, session => {
             const current = runFor(session, run.id);
             if (this.active.get(key) !== placeholder) return;
-            if ((current.generation || 0) !== generation || current.state !== 'active') {
+            if ((current.generation || 0) !== generation || !['active', 'waiting'].includes(current.state)) {
               placeholder.cancelled = true; cancel(placeholder); this.active.delete(key); return;
             }
             if (event.type === 'progress') {
               if (typeof event.text !== 'string' || !event.text.trim()) return;
               current.events.push({ seq: current.events.length + 1, type: 'progress', text: event.text });
             } else if (event.type === 'result') {
+              if (current.state === 'waiting') return;
               if (typeof event.text !== 'string' || !event.text.trim()) return;
               current.state = 'completed';
               current.events.push({ seq: current.events.length + 1, type: 'result', text: event.text });
               terminal = true;
             } else if (event.type === 'failure') {
+              if (current.state === 'waiting') return;
               current.state = 'failed'; current.reason = safe(event.text); terminal = true;
             } else return;
           });
@@ -238,7 +277,7 @@ export class Sessions {
       this.active.delete(key);
       this.store.change(id, session => {
         const current = runFor(session, run.id);
-        if ((current.generation || 0) !== generation || current.state !== 'active') return;
+        if ((current.generation || 0) !== generation || !['active', 'waiting'].includes(current.state)) return;
         current.state = 'failed'; current.reason = failure;
       }).then(() => this.shared ? this.drain(id).catch(() => {}) : undefined).catch(() => {});
       return;
@@ -285,11 +324,11 @@ export class Sessions {
     const current = await this.load(id);
     const existing = runFor(current, runId);
     if (this.shared) await this.author(current, runId, actor);
-    if (existing.state !== 'active') throw new ServiceError(409, 'Run is not active.');
+    if (!['active', 'waiting'].includes(existing.state)) throw new ServiceError(409, 'Run is not active.');
     const value = await this.store.change(id, session => {
       const latest = runFor(session, runId);
       if (this.shared && latest.author?.id !== actor.id) throw new ServiceError(403, 'Only the original run author may control this run.');
-      if (latest.state !== 'active') throw new ServiceError(409, 'Run is not active.');
+      if (!['active', 'waiting'].includes(latest.state)) throw new ServiceError(409, 'Run is not active.');
       latest.state = 'stopped'; latest.reason = this.shared ? 'Stopped by the author.' : 'Stopped by the operator.';
     });
     const handle = this.active.get(key);

@@ -74,3 +74,72 @@ export async function protectMemory(value, redactor) {
   if (entry.author?.id) entry.author = { id: entry.author.id, ...(entry.author.login ? { login: entry.author.login } : {}) };
   return entry;
 }
+
+const prObject = value => value && typeof value === 'object' && !Array.isArray(value);
+const prSHA = value => typeof value === 'string' && /^[a-fA-F0-9]{40}$/.test(value);
+const prSameSHA = (left, right) => prSHA(left) && prSHA(right) && left.toLowerCase() === right.toLowerCase();
+const prTime = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value);
+const prCI = ['pending', 'passing', 'failing', 'unknown'];
+const prStates = ['draft', 'open', 'merged', 'closed', 'unknown', 'head_changed'];
+const prDecisions = ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING', 'unknown'];
+const prBlockers = ['pr_not_open', 'head_changed', 'checks_pending', 'checks_failing', 'checks_unknown', 'review_pending', 'review_unknown', 'review_requested', 'changes_requested', 'branch_behind', 'branch_unknown', 'branch_blocked', 'blocking_threads'];
+const prCheckStatus = ['queued', 'requested', 'waiting', 'pending', 'in_progress', 'completed', 'unknown'];
+const prConclusion = ['success', 'neutral', 'skipped', 'failure', 'timed_out', 'cancelled', 'action_required', 'stale', 'startup_failure', 'unknown'];
+const prList = value => Array.isArray(value) ? value.slice(0, 100) : [];
+const prName = async (value, redactor) => typeof value === 'string' && value.length <= 255 ? (await sanitized(value, redactor)).slice(0, 255) : undefined;
+const prActor = async (value, redactor) => value?.id ? { id: typeof value.id === 'string' ? await sanitized(value.id, redactor) : value.id, ...(typeof value.login === 'string' ? { login: await sanitized(value.login, redactor) } : {}) } : undefined;
+const prObservation = (value, headSha) => {
+  if (!prObject(value)) return undefined;
+  const state = [...prCI, 'head_changed'].includes(value.state) ? value.state : undefined;
+  const ci = prCI.includes(value.ci) && state !== 'head_changed' && state !== 'unknown' ? value.ci : 'unknown';
+  const timestamp = prTime(value.observedAt) ? { observedAt: value.observedAt } : {};
+  if (prSHA(value.headSha) && prSHA(headSha) && !prSameSHA(value.headSha, headSha)) return { state: 'head_changed', ci: 'unknown', headSha, observedHeadSha: value.headSha, ...timestamp };
+  if (ci !== 'unknown' && (!prSHA(value.headSha) || !prSameSHA(value.headSha, headSha))) return { state: 'unknown', ci: 'unknown', ...(prSHA(headSha) ? { headSha } : {}), ...timestamp };
+  return { state: state || ci, ci, ...(prSHA(value.headSha) ? { headSha: value.headSha } : {}), ...(prSHA(value.observedHeadSha) ? { observedHeadSha: value.observedHeadSha } : {}), ...timestamp };
+};
+export async function protectPR(value, redactor = redact) {
+  if (!value) return value;
+  const entry = structuredClone(value);
+  if (entry.actor) entry.actor = await prActor(entry.actor, redactor);
+  for (const key of ['title', 'body']) if (typeof entry[key] === 'string') entry[key] = await sanitized(entry[key], redactor);
+  if (entry.pr) {
+    const pr = entry.pr;
+    if (Number.isSafeInteger(pr.number) && pr.number > 0 && typeof entry.repository === 'string' && pr.url === `https://github.com/${entry.repository}/pull/${pr.number}`) entry.pr = { number: pr.number, url: pr.url };
+    else delete entry.pr;
+  }
+  if (entry.observation) entry.observation = prObservation(entry.observation, entry.headSha);
+  if (entry.lifecycle) {
+    const input = entry.lifecycle;
+    if (!prObject(input)) { delete entry.lifecycle; return entry; }
+    const changed = input.state === 'head_changed' || prSHA(input.headSha) && prSHA(entry.headSha) && !prSameSHA(input.headSha, entry.headSha);
+    const state = changed ? 'head_changed' : prStates.includes(input.state) ? input.state : 'unknown';
+    const current = prSHA(entry.headSha) ? entry.headSha : prSHA(input.headSha) ? input.headSha : undefined;
+    const observedHeadSha = changed ? prSHA(input.observedHeadSha) ? input.observedHeadSha : prSHA(input.headSha) ? input.headSha : undefined : undefined;
+    const safe = { state, ...(current ? { headSha: current } : {}), ...(observedHeadSha ? { observedHeadSha } : {}), ci: changed ? 'unknown' : prCI.includes(input.ci) ? input.ci : 'unknown', checks: [], reviews: [], reviewRequests: [], gateBlockers: [] };
+    if (prTime(input.observedAt)) safe.observedAt = input.observedAt;
+    if (!changed) {
+      for (const item of prList(input.checks)) if (prObject(item)) {
+        const name = await prName(item.name, redactor);
+        if (!name) continue;
+        if (prSHA(item.headSha) && prSHA(current) && !prSameSHA(item.headSha, current)) continue;
+        const check = { name, state: prCI.includes(item.state) ? item.state : 'unknown', required: item.required === true };
+        if (prCheckStatus.includes(item.status)) check.status = item.status;
+        if (prConclusion.includes(item.conclusion)) check.conclusion = item.conclusion;
+        if (prSHA(item.headSha)) check.headSha = item.headSha;
+        safe.checks.push(check);
+      }
+      for (const item of prList(input.reviews)) if (prObject(item)) {
+        const author = await prName(item.author || item.login, redactor);
+        if (author && prDecisions.includes(item.state)) safe.reviews.push({ author, state: item.state });
+      }
+      for (const item of prList(input.reviewRequests)) if (prObject(item)) {
+        const login = await prName(item.login, redactor); const name = await prName(item.name, redactor);
+        if (login) safe.reviewRequests.push({ login });
+        else if (name) safe.reviewRequests.push({ name, type: 'team' });
+      }
+      for (const blocker of prList(input.gateBlockers)) if (prBlockers.includes(blocker) && !safe.gateBlockers.includes(blocker)) safe.gateBlockers.push(blocker);
+    } else safe.gateBlockers = ['head_changed'];
+    entry.lifecycle = safe;
+  }
+  return entry;
+}

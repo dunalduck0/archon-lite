@@ -6,11 +6,12 @@ import { browserCookie, cookie } from '../identity/index.js';
 
 const web = fileURLToPath(new URL('../../web/', import.meta.url));
 const asyncRoute = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res, next)).catch(next);
-const artifactQuery = query => {
-  if (Object.keys(query).some(key => !['limit', 'offset'].includes(key))) throw new ServiceError(400, 'Invalid artifact limit or offset.');
+const listQuery = (query, label = 'artifact') => {
+  const invalid = () => new ServiceError(400, `Invalid ${label} limit or offset.`);
+  if (Object.keys(query).some(key => !['limit', 'offset'].includes(key))) throw invalid();
   const options = {};
   for (const key of ['limit', 'offset']) if (query[key] !== undefined) {
-    if (typeof query[key] !== 'string' || !/^\d+$/.test(query[key])) throw new ServiceError(400, 'Invalid artifact limit or offset.');
+    if (typeof query[key] !== 'string' || !/^\d+$/.test(query[key])) throw invalid();
     options[key] = Number(query[key]);
   }
   return options;
@@ -103,11 +104,11 @@ export function createApp(sessions, identity) {
   app.get('/api/sessions', asyncRoute(async (req, res) => res.json({ sessions: await sessions.list(req.query, req.actor) })));
   app.post('/api/sessions', asyncRoute(async (req, res) => res.status(201).json(await sessions.create(req.actor))));
   app.get('/api/sessions/:id', asyncRoute(async (req, res) => res.json(await sessions.load(req.params.id))));
-  app.get('/api/sessions/:id/artifacts', asyncRoute(async (req, res) => res.json({ artifacts: await sessions.listArtifacts(req.params.id, artifactQuery(req.query), req.actor) })));
+  app.get('/api/sessions/:id/artifacts', asyncRoute(async (req, res) => res.json({ artifacts: await sessions.listArtifacts(req.params.id, listQuery(req.query), req.actor) })));
   app.get('/api/sessions/:id/artifacts/:artifactId', asyncRoute(async (req, res) => res.json(await sessions.readArtifact(req.params.id, req.params.artifactId, req.actor))));
   app.get('/api/sessions/:id/pull-requests', asyncRoute(async (req, res) => {
     if (!sessions.listPullRequests) throw new ServiceError(503, 'Pull requests unavailable.');
-    const options = artifactQuery(req.query);
+    const options = listQuery(req.query, 'pull request');
     res.json({ pullRequests: await sessions.listPullRequests(req.params.id, options, req.actor) });
   }));
   app.post('/api/sessions/:id/tasks', asyncRoute(async (req, res) => {

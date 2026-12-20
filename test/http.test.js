@@ -7,6 +7,7 @@ import { Sessions } from '../src/sessions/index.js';
 import { Store } from '../src/store/index.js';
 import { createAdapter } from '../src/agent/index.js';
 import { listen, validateListener } from '../src/web/index.js';
+import { ServiceError } from '../src/store/common.js';
 
 const failure = 'private-value-123 https://private.example/path';
 function controlled() {
@@ -133,4 +134,70 @@ test('A-01 real HTTP process restart and failed fixture do not replay', async t 
   await waitFor(async () => (await request(app.origin, `/api/sessions/${session.id}`)).body.runs[1].state === 'failed');
   assert.equal((await request(app.origin, `/api/sessions/${session.id}`)).body.runs[1].state, 'failed');
   assert.equal((await readdir(join(dir, 'sessions'))).length, 1);
+});
+
+test('M-12 protected PR list bounds, stored lifecycle and revocation without remote refresh or writes', async t => {
+  const alice = { id: 'alice', login: 'Alice' }; const bob = { id: 'bob', login: 'Bob' };
+  const calls = []; const remote = []; let admitted = true;
+  const identity = {
+    async actor(value) { if (!value) throw new ServiceError(401, 'Sign in to continue.'); if (value === 'outsider' || value === 'bob' && !admitted) throw new ServiceError(403, 'Not admitted.'); return value === 'alice' ? alice : bob; },
+    async admitted(id) { return id === 'alice' || id === 'bob' && admitted; },
+    async logout() {}
+  };
+  const github = {
+    async open(value) { remote.push('open'); return { number: 1, url: `https://github.com/${value.repository}/pull/1` }; },
+    async status() { remote.push('status'); return { state: 'open', headSha: 'a'.repeat(40), ci: 'passing', checks: [{ name: '<img src=x> ghp_1234567890abcdefghijklmnopqrstuvwxyz', state: 'passing', required: true }], reviews: [{ author: '<script>review</script>', state: 'APPROVED' }], reviewRequests: [{ login: 'requested' }, { name: '<b>team</b>', type: 'team' }], gateBlockers: ['review_requested', 'private blocker'] }; }
+  };
+  const adapter = { select: () => ({ mode: 'fixture' }), start(task, cb, actor, tools) { calls.push(tools); return { cancel() {} }; } };
+  const sessions = new Sessions(new Store(await temporary(t)), adapter, { shared: true, identity, githubPR: github });
+  const id = (await sessions.create(alice)).id;
+  const foreign = (await sessions.create(bob)).id;
+  await sessions.submit(id, 'task', undefined, alice);
+  const tool = name => calls[0].find(item => item.name === name).handler;
+  const args = { requestId: 'http-pr', repository: 'owner/repo', base: 'main', head: 'c5/http', headSha: 'a'.repeat(40), title: '<img src=x> HTTP PR', body: 'private body' };
+  const linked = await tool('pr_open')(args);
+  await tool('pr_status')({ intentId: linked.id });
+  const srv = await listen({ sessions, identity, host: '127.0.0.1', port: 0, ephemeral: true });
+  t.after(() => srv.close());
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const get = async (path, actor = 'bob') => {
+    const response = await fetch(`${origin}${path}`, { headers: actor ? { cookie: `c5_session=${actor}` } : {} });
+    return { status: response.status, body: await response.json() };
+  };
+  const path = `/api/sessions/${id}/pull-requests`;
+  const before = remote.length;
+  const result = await get(path);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.pullRequests.length, 1);
+  const item = result.body.pullRequests[0];
+  assert.equal(item.state, 'linked'); assert.equal(item.actor.id, 'alice'); assert.equal(item.headSha, args.headSha);
+  assert.equal(item.body, undefined); assert.equal(item.lifecycle.state, 'open');
+  assert.deepEqual(item.lifecycle.checks, [{ name: '<img src=x> [REDACTED]', state: 'passing', required: true }]);
+  assert.deepEqual(item.lifecycle.reviews, [{ author: '<script>review</script>', state: 'APPROVED' }]);
+  assert.deepEqual(item.lifecycle.reviewRequests, [{ login: 'requested' }, { name: '<b>team</b>', type: 'team' }]);
+  assert.deepEqual(item.lifecycle.gateBlockers, ['review_requested']);
+  assert.deepEqual(item.pr, { number: 1, url: 'https://github.com/owner/repo/pull/1' });
+  assert.equal(JSON.stringify(item).includes('private'), false);
+  assert.deepEqual((await get(`${path}?limit=1&offset=0`, 'alice')).body.pullRequests, [item]);
+  assert.deepEqual((await get(`${path}?limit=1&offset=1`)).body.pullRequests, []);
+  assert.deepEqual((await get(`${path}?limit=100`)).body.pullRequests, [item]);
+  assert.deepEqual((await get(`/api/sessions/${foreign}/pull-requests`)).body.pullRequests, []);
+  for (const query of ['limit=0', 'limit=101', 'offset=-1', 'limit=1.5', 'limit=', 'limit=1&limit=2', 'refresh=true']) {
+    const invalid = await get(`${path}?${query}`);
+    assert.equal(invalid.status, 400); assert.equal(invalid.body.error, 'Invalid pull request limit or offset.');
+  }
+  assert.equal((await get('/api/sessions/bad%20id/pull-requests')).status, 400);
+  assert.equal((await get('/api/sessions/missing/pull-requests')).status, 404);
+  assert.equal((await get(path, '')).status, 401);
+  assert.equal((await get(path, 'outsider')).status, 403);
+  const write = await fetch(`${origin}${path}`, { method: 'POST', headers: { cookie: 'c5_session=bob', origin } });
+  assert.equal(write.status, 404);
+  assert.equal(remote.length, before);
+  admitted = false;
+  assert.equal((await get(path)).status, 403);
+  admitted = true;
+  sessions.pullRequests.store.prReaderAccess = async () => { throw new ServiceError(503, 'Pull requests unavailable.'); };
+  const unavailable = await get(path);
+  assert.equal(unavailable.status, 503); assert.equal(unavailable.body.error, 'Pull requests unavailable.');
+  assert.equal(remote.length, before);
 });

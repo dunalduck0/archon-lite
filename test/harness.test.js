@@ -7,6 +7,56 @@ const { observationQuery, memoryObservationQuery } = ubuntu;
 const a = '12345678-1234-4234-8234-123456789abc';
 const b = '87654321-4321-4321-8321-cba987654321';
 
+test('M-13 live status flags require an owned ID and never default to a PR, branch or synthetic mode', () => {
+  assert.equal(typeof ubuntu.liveStatusOptions, 'function');
+  assert.throws(() => ubuntu.liveStatusOptions([]), /--id/);
+  assert.throws(() => ubuntu.liveStatusOptions(['--id', 'other']), /deployment ID/);
+  const id = 'c5-78dc4bdcc6094e38b08bc9308f4ac5b0';
+  assert.throws(() => ubuntu.liveStatusOptions(['--id', id]), /--session|--alice-head/);
+  assert.throws(() => ubuntu.liveStatusOptions(['--id', id, '--session', a, '--number', '0']), /PR number/);
+  assert.throws(() => ubuntu.liveStatusOptions(['--id', id, '--session', a, '--mode', 'fixture']), /--mode|unsupported/);
+  assert.throws(() => ubuntu.liveStatusOptions(['--id', id, '--session', a, '--alice-head', 'c5/existing']), /SHA/);
+  assert.throws(() => ubuntu.liveStatusOptions(['--id', id, '--session', a, '--bob-head', 'main']), /scratch head/);
+  assert.deepEqual(ubuntu.liveStatusOptions(['--id', id, '--session', a]), { id, session: a, refresh: false, browserTimeout: 180000 });
+  assert.deepEqual(ubuntu.liveStatusOptions(['--id', id, '--session', a, '--number', '3', '--refresh']), { id, session: a, number: 3, refresh: true, browserTimeout: 180000 });
+  assert.deepEqual(ubuntu.liveStatusOptions(['--id', id, '--session', a, '--restart']), { id, session: a, refresh: false, restart: true, browserTimeout: 180000 });
+  const sha = 'd95a8b0abfcdd45d1154de1ee00b5a71e7d7b375';
+  assert.deepEqual(ubuntu.liveStatusOptions(['--id', id, '--alice-head', 'c5/alice', '--alice-sha', sha, '--bob-head', 'c5/bob', '--bob-sha', sha]), { id, alice: { head: 'c5/alice', sha }, bob: { head: 'c5/bob', sha }, refresh: false, browserTimeout: 180000 });
+});
+
+test('M-13 independent live SQL and HTTP select only safe session IDs and never a nonce or credentials', async () => {
+  assert.equal(typeof ubuntu.pullRequestObservationQuery, 'function');
+  const query = ubuntu.pullRequestObservationQuery(a);
+  assert.match(query, /c5_pull_requests/);
+  assert.match(query, /session_id/);
+  assert.match(query, /run_id/);
+  assert.match(query, /request_id/);
+  assert.match(query, /actor/);
+  assert.match(query, /headSha/);
+  assert.match(query, /lifecycle/);
+  assert.doesNotMatch(query, /nonce|encrypted|token|cookie|password|fieldsHash/);
+  assert.throws(() => ubuntu.pullRequestObservationQuery("x' OR true"), /session/);
+  const remote = await readFile(new URL('../scripts/ubuntu-remote.js', import.meta.url), 'utf8');
+  const scripts = await readFile(new URL('../scripts/ubuntu.js', import.meta.url), 'utf8');
+  const integration = await readFile(new URL('./ubuntu.js', import.meta.url), 'utf8');
+  assert.match(remote, /live-preflight/);
+  assert.match(remote, /live-http/);
+  assert.match(remote, /finally \{ await observerLogout\(`c5_session=\$\{browser\}`\); \}/);
+  assert.match(remote, /value\.identity !== 'shared' \|\| value\.backend !== 'postgres' \|\| value\.oauth !== 'github' \|\| value\.mode !== 'sdk'/);
+  assert.match(remote, /verified\.id !== account\.id/);
+  assert.match(remote, /base: pr\.base\?\.ref, head: pr\.head\?\.ref/);
+  assert.match(scripts, /livePreflight/);
+  assert.match(scripts, /liveHttp/);
+  assert.match(integration, /--live-status/);
+  assert.match(integration, /liveStatus/);
+  assert.match(integration, /liveOwnedWeb/);
+  assert.match(integration, /await stopWeb\(main\.id\)/);
+  assert.match(integration, /await ubuntu\.liveGithub/);
+  assert.match(integration, /await ubuntu\.observePostgresPullRequests/);
+  assert.match(integration, /roster\.some\(item => item\.id === expected\.id\)/);
+  assert.doesNotMatch(integration, /randomUUID\(\)\.slice\(0, 8\)|c5\/v07-live|--pr-live/);
+});
+
 test('A-06 A-10 T-11 independent SQL observes notes and Memory with session IDs only', () => {
   const session = observationQuery(a);
   assert.match(session, /c5_session_notes/);
@@ -40,7 +90,9 @@ test('A-06 A-10 A-11 T-15 independent artifact SQL and Bob HTTP never receive Ed
   assert.match(remote, /\/api\/sessions\/\$\{session\}\/artifacts/);
   assert.match(remote, /observerCookie/);
   assert.match(remote, /account=bob/);
-  assert.doesNotMatch(remote, /nonce|expected artifact/i);
+  const artifactObserver = remote.slice(remote.indexOf('async function observeArtifacts()'), remote.indexOf('const liveAccounts'));
+  assert.doesNotMatch(artifactObserver, /nonce|expected artifact/i);
+  assert.match(artifactObserver, /observerLogout/);
   const integration = await readFile(new URL('./ubuntu.js', import.meta.url), 'utf8');
   assert.match(integration, /await flow5\(\)/);
   assert.match(integration, /await flow5Recovery\(artifactFlow\)/);

@@ -477,6 +477,83 @@ async function observeArtifacts() {
     await observerLogout(browser);
   }
 }
+const liveAccounts = [{ id: '51274745', login: 'dunalduck0' }, { id: '371530974', login: 'dunalduck2' }];
+async function liveIdentity() {
+  const value = await state();
+  if (value && (value.identity !== 'shared' || value.backend !== 'postgres' || value.oauth !== 'github' || value.mode !== 'sdk')) fail('Live observation requires owned shared PostgreSQL, real DEVICE OAuth and SDK mode.');
+  const { GitHubOAuth, Identity, grantCipher } = await import(join(source, 'src', 'identity', 'index.js'));
+  const { createStore } = await import(join(source, 'src', 'store', 'index.js'));
+  const { GitHubPR } = await import(join(source, 'src', 'pull-requests', 'index.js'));
+  const store = createStore({ backend: 'postgres', url: await databaseUrl() });
+  await store.init();
+  const oauth = new GitHubOAuth({ device: true });
+  const identity = new Identity(store, { oauth, seed: liveAccounts, cipher: await grantCipher(data) });
+  await identity.init();
+  return { store, oauth, identity, github: new GitHubPR({ identity }) };
+}
+async function livePreflight() {
+  const input = JSON.parse(process.argv[4] || '{}');
+  const deployment = await liveIdentity();
+  try {
+    const accounts = [];
+    for (const [index, account] of liveAccounts.entries()) {
+      const grant = await deployment.identity.credential(account.id);
+      const verified = await deployment.oauth.account(grant);
+      if (verified.id !== account.id || verified.login.toLowerCase() !== account.login) fail('Independent GitHub DEVICE identity mismatch.');
+      const token = await deployment.github.credential(account);
+      const repository = index ? 'dunalduck2/archon-lite-arena-bob' : 'dunalduck0/archon-lite-arena';
+      const target = (await deployment.github.request(token, `/repos/${repository}`, { read: true })).data;
+      if (target.full_name?.toLowerCase() !== repository || target.default_branch !== 'main') fail('Independent GitHub scratch target mismatch.');
+      const supplied = input[index ? 'bob' : 'alice'];
+      if (supplied) {
+        const head = (await deployment.github.request(token, `/repos/${repository}/git/ref/heads/${encodeURIComponent(supplied.head)}`, { read: true })).data;
+        if (head.ref !== `refs/heads/${supplied.head}` || head.object?.type !== 'commit' || head.object?.sha?.toLowerCase() !== supplied.sha.toLowerCase()) fail('Independent GitHub scratch head SHA mismatch.');
+      }
+      accounts.push({ id: verified.id, login: verified.login, repository, ...(supplied ? { head: supplied.head, sha: supplied.sha } : {}) });
+    }
+    emit({ accounts });
+  } finally { await deployment.store.close(); }
+}
+async function liveHttp() {
+  const value = await state();
+  if (!value || !(await owned(value)) || !(await portFor(value))) fail('Live HTTP observation requires an owned Ubuntu service.');
+  const session = process.argv[4];
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(session || '')) fail('Invalid observed session ID.');
+  const deployment = await liveIdentity();
+  try {
+    const result = {};
+    for (const account of liveAccounts) {
+      const browser = (await deployment.identity.finish(account)).token;
+      try {
+        const get = async path => {
+          const response = await fetch(`${origin}${path}`, { headers: { Cookie: `c5_session=${browser}` }, signal: AbortSignal.timeout(5000) });
+          if (!response.ok) fail('Independent authenticated Ubuntu HTTP is unavailable.');
+          return response.json();
+        };
+        const identity = await get('/api/identity');
+        if (identity.actor.id !== account.id || identity.actor.login.toLowerCase() !== account.login) fail('Independent authenticated Ubuntu HTTP identity mismatch.');
+        const data = await get(`/api/sessions/${session}`);
+        const prs = await get(`/api/sessions/${session}/pull-requests`);
+        if (!Array.isArray(prs.pullRequests)) fail('Independent authenticated Ubuntu HTTP PR list is unavailable.');
+        result[account.login] = { actor: identity.actor, session: data.id, runs: data.runs.map(run => ({ id: run.id, requestId: run.requestId, author: run.author, state: run.state, mode: run.mode, task: run.task })), pullRequests: prs.pullRequests };
+      } finally { await observerLogout(`c5_session=${browser}`); }
+    }
+    emit(result);
+  } finally { await deployment.store.close(); }
+}
+async function liveGithub() {
+  const input = JSON.parse(process.argv[4] || '{}');
+  if (!['alice', 'bob'].includes(input.account) || !['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(input.repository) || !Number.isSafeInteger(input.number) || input.number < 1) fail('Invalid live GitHub observation.');
+  const deployment = await liveIdentity();
+  try {
+    const account = liveAccounts[input.account === 'alice' ? 0 : 1];
+    const token = await deployment.github.credential(account);
+    const pr = (await deployment.github.request(token, `/repos/${input.repository}/pulls/${input.number}`, { read: true })).data;
+    if (pr.html_url !== `https://github.com/${input.repository}/pull/${input.number}` || !/^[a-f0-9]{40}$/i.test(pr.head?.sha || '') || pr.base?.ref !== 'main' || typeof pr.head?.ref !== 'string' || !pr.head.ref.startsWith('c5/')) fail('Independent GitHub PR identity mismatch.');
+    const value = await deployment.github.status({ repository: input.repository, base: pr.base?.ref, head: pr.head?.ref, number: input.number, headSha: pr.head.sha, actor: account });
+    emit({ number: input.number, url: pr.html_url, headSha: pr.head.sha, lifecycle: value });
+  } finally { await deployment.store.close(); }
+}
 async function cleanup() {
   await safeRoot();
   if (await state()) await stop();
@@ -499,6 +576,9 @@ try {
     case 'status': await status(); break;
     case 'observe': await observe(); break;
     case 'observe-artifacts': await observeArtifacts(); break;
+    case 'live-preflight': await livePreflight(); break;
+    case 'live-http': await liveHttp(); break;
+    case 'live-github': await liveGithub(); break;
     case 'cleanup': await cleanup(); break;
     case 'db-start': await dbStart(); break;
     case 'db-status': emit(await dbStatus(process.argv[4])); break;

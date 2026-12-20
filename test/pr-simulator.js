@@ -7,7 +7,7 @@ const digest = input => createHash('sha256').update(JSON.stringify(keys.map(key 
 
 export function createPRSimulator() {
   const state = { calls: [], entries: new Map(), number: 0, loss: false, lookup: 'normal', ci: 'unknown' };
-  const evidence = (operation, input) => state.calls.push({ operation, intentId: input.intentId, requestId: input.requestId, repository: input.repository, headSha: input.headSha, ...(Object.hasOwn(input, 'number') ? { number: input.number } : {}), ...(Object.hasOwn(input, 'title') ? { title: redact(input.title) } : {}), ...(Object.hasOwn(input, 'body') ? { body: redact(input.body) } : {}) });
+  const evidence = (operation, input) => state.calls.push({ operation, intentId: input.intentId, requestId: input.requestId, repository: input.repository, headSha: input.headSha, ...(input.actor ? { actor: input.actor } : {}), ...(Object.hasOwn(input, 'number') ? { number: input.number } : {}), ...(Object.hasOwn(input, 'title') ? { title: redact(input.title) } : {}), ...(Object.hasOwn(input, 'body') ? { body: redact(input.body) } : {}) });
   return {
     state,
     async open(input) {
@@ -40,6 +40,16 @@ export function createPRSimulator() {
       const entry = state.entries.get(input.intentId);
       if (!entry || entry.number !== input.number || entry.url !== input.url || entry.repository !== input.repository) return { state: 'unknown' };
       return { headSha: state.headSha || entry.headSha, ci: state.ci };
+    },
+    async status(input) {
+      evidence('status', input);
+      if (state.statusUnavailable) throw new Error('simulated unavailable status');
+      if (state.lifecycle) return structuredClone(state.lifecycle);
+      const entry = state.entries.get(input.intentId);
+      if (!entry || entry.number !== input.number || entry.url !== input.url || entry.repository !== input.repository) return { state: 'unknown' };
+      const headSha = state.headSha || entry.headSha;
+      if (headSha !== input.headSha) return { state: 'head_changed', headSha };
+      return { state: 'open', headSha, ci: state.ci, checks: [], reviews: [], reviewRequests: [], gateBlockers: [] };
     }
   };
 }

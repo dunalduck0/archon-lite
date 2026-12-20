@@ -6,7 +6,7 @@ import { Sessions } from '../src/sessions/index.js';
 import { Store } from '../src/store/index.js';
 import { createAgentTools } from '../src/agent/tools/index.js';
 import { createAdapter } from '../src/agent/index.js';
-import { temporary } from './helpers.js';
+import { temporary, waitFor } from './helpers.js';
 import { createPRSimulator } from './pr-simulator.js';
 import { GitHubPR } from '../src/pull-requests/index.js';
 
@@ -185,6 +185,34 @@ test('production GitHub observation only uses the linked exact SHA and never car
   }
 });
 
+test('M-08 real GitHub Bob no-CI stays unknown and missing grant/API/redaction are safe', async t => {
+  const repository = 'dunalduck2/archon-lite-arena-bob';
+  const account = { id: 'bob', login: 'dunalduck2' };
+  const calls = [];
+  const github = new GitHubPR({ identity: { credential: async id => id === 'missing' ? undefined : { token: `token-${id}`, scopes: ['repo'] } }, fetcher: async (url, options) => {
+    calls.push([url, options]);
+    if (url.endsWith('/pulls/3')) return liveResponse({ state: 'open', head: { sha } });
+    if (url.includes('/reviews')) return liveResponse([]);
+    if (url.includes('/requested_reviewers')) return liveResponse({ users: [], teams: [] });
+    if (url.includes('/check-runs')) return liveResponse({ check_runs: [{ name: 'test', head_sha: sha, status: 'completed', conclusion: 'success' }] });
+    throw new Error(url);
+  } });
+  const value = liveValue({ repository, actor: account, number: 3 });
+  assert.deepEqual(await github.observe(value), { state: 'unknown', ci: 'unknown', headSha: sha });
+  assert.equal((await github.status(value)).ci, 'unknown');
+  assert.equal((await github.status(value)).checks.length, 0);
+  assert.equal(calls.some(([url]) => url.includes('/check-runs')), false);
+  assert.ok(calls.every(([, options]) => options.headers.Authorization === 'Bearer token-bob'));
+  await assert.rejects(github.status({ ...value, actor: { id: 'missing', login: 'dunalduck2' } }), error => error.status === 503 && !error.message.includes('token'));
+  const c = await setup(t, { open: async fields => match(fields), status: async () => ({ state: 'open', headSha: sha, ci: 'passing', checks: [{ name: 'private failure', state: 'passing' }] }) });
+  const linked = await c.tools.pr_open(args());
+  c.sessions.redactor = async text => { if (text === 'private failure') throw new Error('private token'); return text; };
+  await assert.rejects(c.tools.pr_status({ intentId: linked.id }), error => error.status === 503 && error.message === 'Content redaction unavailable.');
+  assert.equal((await c.sessions.store.prRead(c.id))[0].lifecycle, undefined);
+  c.sessions.redactor = undefined; c.sessions.store.redactor = undefined;
+  await assert.rejects(c.tools.pr_status({ intentId: 'missing' }), status(404));
+});
+
 test('T-16 standalone lost response commits pending before dispatch and reconciles exact match once', async t => {
   let opened = 0; let found = 0; let lose = true;
   const calls = [];
@@ -346,7 +374,7 @@ test('T-16 Fixture and SDK register pr_open, ordinary runs do not invoke it', as
   const githubPR = { async open(fields) { calls++; return match(fields); } };
   const sessions = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'sdk', sdk }), { githubPR });
   const id = (await sessions.create()).id; await sessions.submit(id, 'ordinary');
-  for (let i = 0; i < 3000 && !['completed', 'failed'].includes((await sessions.load(id)).runs[0].state); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await waitFor(async () => ['completed', 'failed'].includes((await sessions.load(id)).runs[0].state), 15000);
   assert.equal((await sessions.load(id)).runs[0].state, 'completed', (await sessions.load(id)).runs[0].reason);
   assert.equal(config.availableTools.includes('custom:pr_open'), true); assert.equal(calls, 1);
   assert.deepEqual(config.onPermissionRequest({ kind: 'custom-tool', toolName: 'pr_open' }), { kind: 'approve-once' });
@@ -354,7 +382,7 @@ test('T-16 Fixture and SDK register pr_open, ordinary runs do not invoke it', as
   const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixtureDelay: 60 }), { githubPR });
   const fid = (await fixture.create()).id;
   await fixture.submit(fid, `fixture:tools [{"name":"pr_open","args":${JSON.stringify(args())}}]`);
-  for (let i = 0; i < 3000 && !['completed', 'failed'].includes((await fixture.load(fid)).runs[0].state); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await waitFor(async () => ['completed', 'failed'].includes((await fixture.load(fid)).runs[0].state), 15000);
   assert.equal((await fixture.load(fid)).runs[0].state, 'completed', (await fixture.load(fid)).runs[0].reason); assert.equal(calls, 2);
   assert.equal((await fixture.load(fid)).runs[0].events.at(-1).text.includes('linked'), true);
 });

@@ -26,19 +26,60 @@ const identity = new Identity(store, { oauth, seed: [{ id: '51274745', login: 'd
 await identity.init();
 if (process.argv.includes('--api')) {
   const id = process.argv[process.argv.indexOf('--api') + 1];
+  const number = process.argv.includes('--number') ? Number(process.argv[process.argv.indexOf('--number') + 1]) : undefined;
+  if (number !== undefined && (!Number.isSafeInteger(number) || number < 1)) throw new Error('Invalid live PR number.');
   for (const account of [{ id: '51274745', login: 'dunalduck0' }, { id: '371530974', login: 'dunalduck2' }]) {
     const browser = await identity.finish(account);
     const response = await fetch(`http://192.168.1.55:4501/api/sessions/${id}/pull-requests`, { headers: { cookie: `c5_session=${browser.token}` } });
     const value = await response.json();
-    if (!response.ok || value.pullRequests?.[0]?.pr?.number !== 3) throw new Error(`Protected PR API failed for ${account.login}.`);
-    console.log(`PR_API ${account.login} ${response.status} ${value.pullRequests[0].pr.url} sha=${value.pullRequests[0].headSha}`);
+    const linked = number === undefined ? value.pullRequests?.find(entry => entry.pr) : value.pullRequests?.find(entry => entry.pr?.number === number);
+    if (!response.ok || !linked) throw new Error(`Protected PR API failed for ${account.login}.`);
+    console.log(`PR_API ${account.login} ${response.status} ${linked.pr.url} sha=${linked.headSha}`);
   }
   await store.close();
 } else
 if (process.argv.includes('--inspect')) {
   const value = await store.raw(process.argv[process.argv.indexOf('--inspect') + 1]);
-  console.log(JSON.stringify(value.runs.map(run => ({ state: run.state, reason: run.reason, events: run.events }))));
+  console.log(JSON.stringify(value.runs.map(run => ({ id: run.id, author: run.author, state: run.state, reason: run.reason, events: run.events }))));
   await store.close();
+} else
+if (process.argv.includes('--reviewers')) {
+  const account = { id: '51274745', login: 'dunalduck0' };
+  const github = new GitHubPR({ identity });
+  const token = await github.credential(account);
+  const response = await github.request(token, '/repos/dunalduck0/archon-lite-arena/collaborators?per_page=100', { read: true });
+  console.log(`PR_REVIEWERS ${(response.data || []).map(item => item.login).join(',')}`);
+  await store.close();
+} else
+if (process.argv.includes('--live-status')) {
+  const id = process.argv[process.argv.indexOf('--live-status') + 1];
+  const number = process.argv.includes('--number') ? Number(process.argv[process.argv.indexOf('--number') + 1]) : undefined;
+  if (number !== undefined && (!Number.isSafeInteger(number) || number < 1)) throw new Error('Invalid live PR number.');
+  const account = { id: '371530974', login: 'dunalduck2' };
+  const github = new GitHubPR({ identity });
+  const adapter = createAdapter({ mode: 'sdk', shared: true, identity, baseDirectory: join(root, '..', `${basename(root)}-data`, 'sdk') });
+  const sessions = new Sessions(store, adapter, { shared: true, identity, githubPR: github });
+  if (process.argv.includes('--recover')) await sessions.init();
+  const linked = (await sessions.listPullRequests(id, {}, account)).find(entry => entry.pr && (number === undefined || entry.pr.number === number));
+  if (!linked) throw new Error('Live linked PR not found.');
+  const task = `Call pr_status exactly once with ${JSON.stringify({ intentId: linked.id })}. Then return only the linked PR URL.`;
+  let run = (await sessions.load(id)).runs.find(item => item.author?.id === account.id && item.task === task && ['queued', 'active'].includes(item.state));
+  if (!run) {
+    await sessions.claim(id, account);
+    run = await sessions.submit(id, task, randomUUID(), account);
+  }
+  for (let index = 0; index < 120; index++) {
+    const current = (await sessions.load(id)).runs.find(item => item.id === run.id);
+    if (['completed', 'failed', 'stopped'].includes(current.state)) {
+      const refreshed = (await sessions.listPullRequests(id, {}, account)).find(entry => entry.id === linked.id);
+      if (current.state !== 'completed' || !refreshed.lifecycle) throw new Error(`Live status did not complete: ${current.state} ${current.reason || ''}`);
+      console.log(`PR_LIVE_STATUS ${account.login} ${refreshed.pr.url} sha=${refreshed.headSha} state=${refreshed.lifecycle.state} ci=${refreshed.lifecycle.ci} reviews=${refreshed.lifecycle.reviews.map(item => `${item.author}:${item.state}`).join(',')} requests=${refreshed.lifecycle.reviewRequests.length} blockers=${refreshed.lifecycle.gateBlockers.join(',')}`);
+      await sessions.close();
+      break;
+    }
+    if (index === 119) { await sessions.close(); throw new Error('Live PR status timed out.'); }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
 } else
 if (process.argv.includes('--pr-sql')) {
   await pullRequestsIntegration(url);

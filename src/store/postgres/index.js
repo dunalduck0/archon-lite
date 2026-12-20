@@ -1,9 +1,8 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { ServiceError, validId, protect, publicSession, protectMemory, publicMemory, sanitized, taskHash } from '../common.js';
+import { ServiceError, validId, protect, publicSession, protectMemory, publicMemory, sanitized, taskHash, protectPR } from '../common.js';
 import { discover, discoveryOptions } from '../discovery.js';
 import { protectArtifact } from '../../artifacts/index.js';
-import { protectPR } from '../../pull-requests/index.js';
 
 const interrupted = 'Service restarted while this run was active; it was not retried.';
 const unavailable = () => new ServiceError(503, 'Storage unavailable.');
@@ -162,6 +161,20 @@ export class PostgresStore {
     next.finally(() => { if (this.prOperation === next) this.prOperation = undefined; }).catch(() => {});
     return next;
   }
+  async prOperationLock(key, operation) {
+    let client;
+    try {
+      client = await this.pool.connect();
+      await client.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [key]);
+      return await operation();
+    } catch (error) { throw normalize(error); }
+    finally {
+      if (client) {
+        await client.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [key]).catch(() => {});
+        client.release();
+      }
+    }
+  }
   async prPending() {
     const result = await this.query("SELECT data FROM c5_pull_requests WHERE state='pending' ORDER BY created_at,id");
     return Promise.all(result.rows.map(row => protectPR(row.data, this.redactor)));
@@ -171,7 +184,7 @@ export class PostgresStore {
     return this.transaction(async client => {
       const session = await client.query('SELECT id FROM c5_sessions WHERE id=$1', [scope.sessionId]);
       if (!session.rowCount) throw missing();
-      if (scope.checkAdmission) {
+      if (scope.checkAdmission === true) {
         const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
         if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
       }
@@ -196,8 +209,9 @@ export class PostgresStore {
       const current = run.rows[0];
       if (scope.recovery) {
         if (!['interrupted', 'stopped'].includes(current.state) || scope.actor.id !== (current.author_id || 'operator')) return operation({ entries: [], recoverable: false });
-      } else if ((current.generation || 0) !== (scope.generation || 0) || scope.shared && current.author_id !== scope.actor.id) throw new ServiceError(409, 'Agent tool scope is stale.');
-      if (scope.checkAdmission) {
+      } else if ((current.generation || 0) !== (scope.generation || 0)) throw new ServiceError(409, 'Agent tool scope is stale.');
+      else if (scope.shared && current.author_id !== scope.actor.id) throw new ServiceError(scope.allowWaiting ? 403 : 409, scope.allowWaiting ? 'Only the original pull request run author may request a reviewer.' : 'Agent tool scope is stale.');
+      if (scope.checkAdmission === true) {
         const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
         if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
       }
@@ -205,13 +219,13 @@ export class PostgresStore {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`pr-session:${scope.sessionId}`]);
       const result = await client.query('SELECT data FROM c5_pull_requests ORDER BY created_at,id FOR UPDATE');
       const entries = await Promise.all(result.rows.map(row => protectPR(row.data, this.redactor)));
-      return operation({ entries, active: current.state === 'active' && (!scope.active || scope.active()), recoverable: !!scope.recovery, save: () => this.prSave(client, entries) });
+      return operation({ entries, active: (current.state === 'active' || scope.allowWaiting && current.state === 'waiting') && (!scope.active || scope.active()), recoverable: !!scope.recovery, save: () => this.prSave(client, entries) });
     });
   }
   async prSave(client, entries) {
     for (const entry of entries) {
       const safe = await protectPR(entry, this.redactor);
-      await client.query('INSERT INTO c5_pull_requests (id,session_id,run_id,operation,request_id,state,fields_hash,pr_url,data,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO UPDATE SET state=EXCLUDED.state,pr_url=EXCLUDED.pr_url,data=EXCLUDED.data WHERE c5_pull_requests.pr_url IS NULL OR c5_pull_requests.pr_url=EXCLUDED.pr_url', [safe.id, safe.sessionId, safe.runId, safe.operation, safe.requestId, safe.state, safe.fieldsHash, safe.pr?.url || null, safe, safe.createdAt]);
+      await client.query('INSERT INTO c5_pull_requests (id,session_id,run_id,operation,request_id,state,fields_hash,pr_url,data,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO UPDATE SET state=EXCLUDED.state,pr_url=EXCLUDED.pr_url,data=EXCLUDED.data WHERE c5_pull_requests.pr_url IS NULL OR c5_pull_requests.pr_url=EXCLUDED.pr_url', [safe.id, safe.sessionId, safe.runId, safe.operation, safe.requestId, safe.state, safe.fieldsHash, safe.operation === 'pr_open' ? safe.pr?.url || null : null, safe, safe.createdAt]);
     }
   }
   async roster() {
@@ -386,7 +400,7 @@ export class PostgresStore {
     validate(id);
     return this.transaction(async client => {
       const value = await this.read(client, id, true);
-      for (const run of value.runs) if (run.state === 'active') {
+      for (const run of value.runs) if (['active', 'waiting'].includes(run.state)) {
         run.state = 'interrupted'; run.reason = interrupted;
         await client.query('UPDATE c5_runs SET state=$2, reason=$3 WHERE id=$1', [run.id, run.state, run.reason]);
       }
@@ -473,7 +487,7 @@ export class PostgresStore {
   }
   async recover() {
     await this.init();
-    await this.query('UPDATE c5_runs SET state=$1, reason=$2 WHERE state=$3', ['interrupted', interrupted, 'active']);
+    await this.query('UPDATE c5_runs SET state=$1, reason=$2 WHERE state IN ($3,$4)', ['interrupted', interrupted, 'active', 'waiting']);
   }
   async queued() {
     const result = await this.query("SELECT DISTINCT session_id FROM c5_runs WHERE state='queued'");

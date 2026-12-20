@@ -18,6 +18,38 @@ const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 const sshOptions = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10', '-o', 'PasswordAuthentication=no'];
 const safe = value => String(value || '').replace(/https?:\/\/[^\s]+/g, '[redacted]').replace(/(?:token|credential|password)[^\n]*/gi, '[redacted]');
 const isDatabase = action => action.startsWith('db-');
+export function liveStatusOptions(args = []) {
+  const result = { refresh: false, browserTimeout: 180000 };
+  const known = new Set(['--id', '--session', '--number', '--alice-head', '--alice-sha', '--bob-head', '--bob-sha', '--browser-timeout', '--refresh', '--restart']);
+  for (let index = 0; index < args.length; index++) {
+    const flag = args[index];
+    if (flag === '--live-status') continue;
+    if (!known.has(flag)) throw new Error(`Unsupported live status flag: ${flag}`);
+    if (flag === '--refresh') { result.refresh = true; continue; }
+    if (flag === '--restart') { result.restart = true; continue; }
+    const value = args[++index];
+    if (!value || value.startsWith('--')) throw new Error(`Missing value for ${flag}.`);
+    if (flag === '--id') { if (!valid(value)) throw new Error('Invalid deployment ID.'); result.id = value; }
+    if (flag === '--session') { if (!sessionId(value)) throw new Error('Invalid observed session ID.'); result.session = value; }
+    if (flag === '--number') { if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error('Invalid PR number.'); result.number = Number(value); }
+    if (flag === '--browser-timeout') { if (!/^\d+$/.test(value) || Number(value) < 1000 || Number(value) > 900000) throw new Error('Invalid browser timeout.'); result.browserTimeout = Number(value); }
+    if (flag.endsWith('-head') || flag.endsWith('-sha')) {
+      const author = flag.includes('alice') ? 'alice' : 'bob'; const field = flag.endsWith('-head') ? 'head' : 'sha';
+      if (field === 'head' && (!/^c5\/[A-Za-z0-9_.-]+$/.test(value) || value.length > 255 || value.split('/').some(part => part.startsWith('.') || part.endsWith('.lock')) || value.includes('..'))) throw new Error('Invalid scratch head; use an existing c5/ branch.');
+      if (field === 'sha' && !/^[a-fA-F0-9]{40}$/.test(value)) throw new Error('Invalid head SHA.');
+      (result[author] ||= {})[field] = value;
+    }
+  }
+  if (!result.id) throw new Error('Live status requires --id for the owned PostgreSQL/grant deployment.');
+  if (!result.session && (!result.alice || !result.bob)) throw new Error('Live status requires --session or both --alice-head/--alice-sha and --bob-head/--bob-sha.');
+  for (const author of ['alice', 'bob']) if (result[author] && (!result[author].head || !result[author].sha)) throw new Error(`Live ${author} head requires its exact SHA.`);
+  if (result.number !== undefined && !result.session) throw new Error('--number requires --session.');
+  return result;
+}
+export function pullRequestObservationQuery(session) {
+  if (!sessionId(session)) throw new Error('Invalid observed session ID.');
+  return `SELECT COALESCE(jsonb_agg(jsonb_build_object('id',p.id,'sessionId',p.session_id,'runId',p.run_id,'requestId',p.request_id,'operation',p.operation,'state',p.state,'actor',p.data->'actor','repository',p.data->'repository','base',p.data->'base','head',p.data->'head','headSha',p.data->'headSha','pr',p.data->'pr','lifecycle',p.data->'lifecycle') ORDER BY p.created_at,p.id),'[]'::jsonb) FROM c5_pull_requests p WHERE p.session_id='${session}';`;
+}
 export function backendSelection(value = process.env.STORE_BACKEND, database = false, identity = process.env.IDENTITY_MODE || 'shared') {
   if (value !== undefined && value !== '' && !['disk', 'postgres'].includes(value)) throw new Error('STORE_BACKEND must be disk or postgres.');
   if (database && value === 'disk') throw new Error('STORE_BACKEND=disk conflicts with --database.');
@@ -223,6 +255,33 @@ export async function observePostgresArtifacts(id, session) {
   const result = await databaseSql(id, artifactObservationQuery(session));
   if (result.rows.length !== 1) throw new Error('Independent PostgreSQL artifacts were not found.');
   return JSON.parse(result.rows[0]);
+}
+export async function observePostgresPullRequests(id, session) {
+  const result = await databaseSql(id, pullRequestObservationQuery(session));
+  if (result.rows.length !== 1) throw new Error('Independent PostgreSQL pull requests were not found.');
+  return JSON.parse(result.rows[0]);
+}
+export async function livePreflight(id, options) { return invoke(id, 'live-preflight', JSON.stringify(options)); }
+export async function liveGithub(id, account, repository, number) {
+  if (!['alice', 'bob'].includes(account) || !['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(repository) || !Number.isSafeInteger(number) || number < 1) throw new Error('Invalid live GitHub observation.');
+  return invoke(id, 'live-github', JSON.stringify({ account, repository, number }));
+}
+export async function liveHttp(id, session) {
+  if (!sessionId(session)) throw new Error('Invalid observed session ID.');
+  return invoke(id, 'live-http', session);
+}
+export async function liveRefresh(id) {
+  if (!valid(id) || !await remoteExists(id)) throw new Error('Live refresh requires an owned deployment ID.');
+  const value = await status(id);
+  if (value.pid || value.listener) throw new Error('Stop the owned Web service before refreshing live source.');
+  if (value.backend !== 'postgres' || !value.database?.ready) throw new Error('Live refresh requires the owned, ready PostgreSQL database.');
+  const staged = `/home/copilot-dev/arena/c5/${id}/source-refresh`;
+  await ssh(`set -e; if [ -e ${staged} ]; then exit 1; fi; mkdir -m 700 ${staged}`);
+  try {
+    await transfer(id, staged);
+    await ssh(`set -e; mv ${base}/${id}/source ${base}/${id}/source-previous; mv ${staged}/source ${base}/${id}/source; rm -rf -- ${base}/${id}/source-previous ${staged}`);
+  } finally { await ssh(`rm -rf -- ${staged}`).catch(() => {}); }
+  return invoke(id, 'install');
 }
 export async function databaseStart({ id = fresh(), timeout = 30000 } = {}) {
   if (!valid(id)) throw new Error('Invalid deployment ID.');

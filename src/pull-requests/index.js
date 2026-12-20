@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ServiceError, redact, sanitized, taskHash, validId } from '../store/common.js';
+import { ServiceError, protectPR, sanitized, taskHash, validId } from '../store/common.js';
 
 const failure = (status, message) => new ServiceError(status, message);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -16,17 +16,6 @@ const text = (value, max) => typeof value === 'string' && value.length <= max &&
 const sha = value => typeof value === 'string' && /^[a-fA-F0-9]{40}$/.test(value);
 const sameSha = (left, right) => sha(left) && sha(right) && left.toLowerCase() === right.toLowerCase();
 const ciStates = ['pending', 'passing', 'failing', 'unknown'];
-const observationStates = [...ciStates, 'head_changed'];
-const observation = (value, headSha) => {
-  if (!object(value)) return undefined;
-  const state = observationStates.includes(value.state) ? value.state : undefined;
-  const ci = ciStates.includes(value.ci) && state !== 'head_changed' && state !== 'unknown' ? value.ci : 'unknown';
-  const timestamp = typeof value.observedAt === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value.observedAt) ? { observedAt: value.observedAt } : {};
-  if (sha(value.headSha) && sha(headSha) && value.headSha !== headSha) return { state: 'head_changed', ci: 'unknown', headSha, observedHeadSha: value.headSha, ...timestamp };
-  if (ci !== 'unknown' && (!sha(value.headSha) || value.headSha !== headSha)) return { state: 'unknown', ci: 'unknown', ...(sha(headSha) ? { headSha } : {}), ...timestamp };
-  return { state: state || ci, ci, ...(sha(value.headSha) ? { headSha: value.headSha } : {}), ...(sha(value.observedHeadSha) ? { observedHeadSha: value.observedHeadSha } : {}), ...timestamp };
-};
-
 function argumentsFor(args) {
   if (!object(args)) throw failure(400, 'Invalid pull request arguments.');
   if (Object.keys(args).some(key => /sql|history|control|impersonat/i.test(key) || ['sessionId', 'runId', 'generation', 'actor', 'author', 'actorId', 'authorId', 'operation'].includes(key))) throw failure(403, 'Pull request runtime scope cannot be changed.');
@@ -34,22 +23,11 @@ function argumentsFor(args) {
   if (!validId(args.requestId) || !repository(args.repository) || !ref(args.base) || !ref(args.head) || !sha(args.headSha) || !text(args.title, 120) || Object.hasOwn(args, 'body') && !text(args.body, 32000)) throw failure(400, 'Invalid pull request fields or head SHA.');
   return Object.fromEntries(fields.filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]]));
 }
-export async function protectPR(value, redactor = redact) {
-  if (!value) return value;
-  const entry = structuredClone(value);
-  if (entry.actor) entry.actor = actor(entry.actor);
-  for (const key of ['title', 'body']) if (typeof entry[key] === 'string') entry[key] = await sanitized(entry[key], redactor);
-  if (entry.pr) {
-    const pr = entry.pr;
-    entry.pr = { number: pr.number, url: pr.url };
-  }
-  if (entry.observation) entry.observation = observation(entry.observation, entry.headSha);
-  return entry;
-}
 const publicPR = (entry, observed = false) => {
   const { fieldsHash, dispatched, ...value } = entry;
   const current = entry.observation;
-  return { ...value, ci: current?.ci || 'unknown', ...(current?.observedHeadSha ? { observedHeadSha: current.observedHeadSha } : {}), ...(observed && current?.state === 'head_changed' ? { state: 'head_changed' } : {}) };
+  const lifecycle = entry.lifecycle;
+  return { ...value, ci: current?.ci || lifecycle?.ci || 'unknown', ...(current?.observedHeadSha ? { observedHeadSha: current.observedHeadSha } : {}), ...(lifecycle ? { prState: lifecycle.state } : {}), ...(observed && current?.state === 'head_changed' ? { state: 'head_changed' } : {}) };
 };
 const metadata = entry => { const { body, ...value } = publicPR(entry); return value; };
 const options = input => {
@@ -71,9 +49,18 @@ const remoteObservation = (value, headSha) => {
   if (!object(value)) return { state: 'unknown', ci: 'unknown', headSha };
   const current = sha(value.headSha) ? value.headSha : undefined;
   const status = ciStates.includes(value.ci) ? value.ci : ciStates.includes(value.state) ? value.state : ciStates.includes(value.status) ? value.status : 'unknown';
-  if (value.state === 'head_changed' || value.headChanged === true || current && current !== headSha) return { state: 'head_changed', ci: 'unknown', headSha, ...(current && current !== headSha ? { observedHeadSha: current } : {}) };
-  if (!current || current !== headSha) return { state: 'unknown', ci: 'unknown', headSha };
+  if (value.state === 'head_changed' || value.headChanged === true || current && !sameSha(current, headSha)) return { state: 'head_changed', ci: 'unknown', headSha, ...(current && !sameSha(current, headSha) ? { observedHeadSha: current } : {}) };
+  if (!current || !sameSha(current, headSha)) return { state: 'unknown', ci: 'unknown', headSha };
   return { state: status, ci: status, headSha };
+};
+const lifecycleState = value => ['draft', 'open', 'merged', 'closed', 'unknown', 'head_changed'].includes(value) ? value : 'unknown';
+const lifecycle = (value, headSha) => {
+  if (!object(value)) return { state: 'unknown', headSha, ci: 'unknown', checks: [], reviews: [], reviewRequests: [], gateBlockers: [] };
+  const current = sha(value.headSha) ? value.headSha : undefined;
+  if (value.state === 'head_changed' || current && !sameSha(current, headSha)) return { state: 'head_changed', headSha, ...(current && !sameSha(current, headSha) ? { observedHeadSha: current } : {}), ci: 'unknown', checks: [], reviews: [], reviewRequests: [], gateBlockers: ['head_changed'] };
+  const checks = current && Array.isArray(value.checks) ? value.checks : [];
+  const ci = !current ? 'unknown' : ciStates.includes(value.ci) ? value.ci : checks.length ? combined(checks.map(check => ciStates.includes(check?.state) ? check.state : checkState(check || {}))) : 'unknown';
+  return { state: lifecycleState(value.state || value.prState), headSha, ci, checks, reviews: Array.isArray(value.reviews) ? value.reviews : [], reviewRequests: Array.isArray(value.reviewRequests) ? value.reviewRequests : [], gateBlockers: Array.isArray(value.gateBlockers) ? value.gateBlockers : [] };
 };
 const association = async (value, expected, open = false, redactor, original) => {
   if (!object(value)) throw conflict();
@@ -85,7 +72,7 @@ const association = async (value, expected, open = false, redactor, original) =>
 };
 const remote = value => object(value?.pr) ? { ...value, ...value.pr } : value;
 const matches = value => {
-  if (value?.ambiguous === true || value?.state === 'ambiguous') throw conflict();
+  if (value?.ambiguous === true || ['ambiguous', 'blocked'].includes(value?.state)) throw conflict();
   if (value?.definitive === false) throw unavailable();
   if (Array.isArray(value)) return value;
   if (Array.isArray(value?.matches)) return value.matches;
@@ -116,18 +103,149 @@ const checkCI = (checks, headSha) => {
   }
   return ci;
 };
+const page = (result, list = false) => {
+  const data = result.data;
+  if (list ? !Array.isArray(data) : !object(data)) throw unavailable();
+  if (list && (data.length >= 100 || typeof result.link === 'string' && /(?:^|[;,])\s*rel\s*=\s*"?next"?/i.test(result.link))) throw unavailable();
+  return data;
+};
+const checkState = run => {
+  if (['queued', 'in_progress', 'waiting', 'requested', 'pending'].includes(run.status)) return 'pending';
+  if (run.status !== 'completed') return 'unknown';
+  if (['success', 'neutral', 'skipped'].includes(run.conclusion)) return 'passing';
+  if (['failure', 'timed_out', 'cancelled', 'action_required', 'stale', 'startup_failure'].includes(run.conclusion)) return 'failing';
+  return 'unknown';
+};
+const combined = states => states.includes('failing') ? 'failing' : states.includes('pending') ? 'pending' : states.length && states.every(state => state === 'passing') ? 'passing' : 'unknown';
+const requiredCheck = name => typeof name === 'string' && /(?:^|[ /])test$/i.test(name);
+const reviewState = state => ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'].includes(state);
+const reviewerLogin = value => typeof value === 'string' && value.length <= 44 && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?$/.test(value) && !value.includes('--');
+const reviewArguments = input => {
+  if (!object(input)) throw failure(400, 'Invalid pull request arguments.');
+  if (Object.keys(input).some(key => /sql|history|control|impersonat|reviewer|login/i.test(key) || ['sessionId', 'runId', 'generation', 'actor', 'author', 'actorId', 'authorId', 'operation'].includes(key))) throw failure(403, 'Pull request runtime scope and reviewer cannot be changed.');
+  if (Object.keys(input).some(key => !['intentId', 'requestId'].includes(key)) || !validId(input.intentId) || !validId(input.requestId)) throw failure(400, 'Invalid pull request intent or request ID.');
+  return { intentId: input.intentId, requestId: input.requestId };
+};
+const reviewOperation = entry => entry.operation === 'pr_review_request';
+const mergeOperation = entry => entry.operation === 'pr_merge';
+const repairOperation = entry => entry.operation === 'pr_repair';
+const mergeArguments = input => {
+  if (!object(input)) throw failure(400, 'Invalid pull request arguments.');
+  if (Object.keys(input).some(key => /sql|history|control|impersonat|reviewer|login/i.test(key) || ['sessionId', 'runId', 'generation', 'actor', 'author', 'actorId', 'authorId', 'operation'].includes(key))) throw failure(403, 'Pull request runtime scope cannot be changed.');
+  if (Object.keys(input).some(key => !['intentId', 'requestId', 'headSha'].includes(key)) || !validId(input.intentId) || !validId(input.requestId) || !sha(input.headSha)) throw failure(400, 'Invalid pull request intent, request ID or head SHA.');
+  return { intentId: input.intentId, requestId: input.requestId, headSha: input.headSha };
+};
+const publicMerge = entry => Object.fromEntries(['id', 'sessionId', 'runId', 'operation', 'requestId', 'intentId', 'actor', 'headSha', 'mergedSha', 'state', 'createdAt', 'confirmedAt', 'gateBlockers'].filter(key => Object.hasOwn(entry, key)).map(key => [key, entry[key]]));
+const mergeIdentity = (value, parent) => {
+  if (value.number !== undefined && value.number !== parent.pr.number || value.url !== undefined && value.url !== parent.pr.url || value.repository !== undefined && value.repository !== parent.repository || value.base !== undefined && value.base !== parent.base || value.head !== undefined && value.head !== parent.head) throw conflict();
+};
+const mergeRemote = (value, parent, lookup = false) => {
+  if (value?.ambiguous === true || value?.state === 'ambiguous') throw conflict();
+  if (value?.definitive === false || !object(value)) throw unavailable();
+  const found = value.found === true || value.merged === true || value.state === 'merged';
+  if (lookup && !found && (value.found === false && value.definitive === true || value.state === 'absent' && value.definitive === true)) return { found: false };
+  if (lookup && !found) { if (value.state === 'pending') return { found: undefined }; throw unavailable(); }
+  if (!lookup && (value.merged === false || value.state === 'pending')) return { found: undefined };
+  if (lookup && (value.number !== parent.pr.number || value.url !== parent.pr.url)) throw conflict();
+  mergeIdentity(value, parent);
+  if (value.headSha !== undefined && !sameSha(value.headSha, parent.headSha)) throw conflict();
+  if (lookup && !sameSha(value.headSha, parent.headSha)) throw conflict();
+  if (value.merged !== true && value.state !== 'merged' && !value.mergedSha && !value.sha) return { found: undefined };
+  const mergedSha = value.mergedSha ?? value.sha ?? value.mergeCommitSha;
+  if (!sha(mergedSha)) { if (lookup) throw conflict(); return { found: undefined }; }
+  return { found: true, mergedSha };
+};
+const mergeGates = (value, parent) => {
+  if (!object(value) || value.state === 'head_changed' || sha(value.headSha) && !sameSha(value.headSha, parent.headSha)) return ['head_changed'];
+  if (!sha(value.headSha)) return ['head_changed'];
+  const blockers = new Set();
+  if (value.state !== 'open') blockers.add('pr_not_open');
+  if (value.gateBlockers !== undefined && (!Array.isArray(value.gateBlockers) || value.gateBlockers.some(item => typeof item !== 'string'))) blockers.add('branch_unknown');
+  if (Array.isArray(value.gateBlockers)) for (const item of value.gateBlockers) blockers.add(prGate(item) ? item : 'branch_unknown');
+  const checks = Array.isArray(value.checks) ? value.checks : [];
+  const reviews = Array.isArray(value.reviews) ? value.reviews : [];
+  const requests = Array.isArray(value.reviewRequests) ? value.reviewRequests : [];
+  if (reviews.some(review => review?.state === 'CHANGES_REQUESTED')) blockers.add('changes_requested');
+  if (parent.repository === 'dunalduck0/archon-lite-arena') {
+    const required = checks.filter(check => check?.required === true || requiredCheck(check?.name));
+    const states = required.map(check => Object.hasOwn(check || {}, 'headSha') && !sameSha(check.headSha, parent.headSha) ? 'unknown' : ciStates.includes(check?.state) ? check.state : checkState(check || {}));
+    if (!states.some((_, index) => requiredCheck(required[index]?.name))) blockers.add('checks_unknown');
+    else if (states.includes('failing')) blockers.add('checks_failing');
+    else if (states.includes('pending')) blockers.add('checks_pending');
+    else if (states.some(state => state !== 'passing')) blockers.add('checks_unknown');
+    if (!blockers.has('changes_requested') && !reviews.some(review => review?.state === 'APPROVED' && (!Object.hasOwn(review, 'headSha') || sameSha(review.headSha, parent.headSha)))) blockers.add('review_unknown');
+    if (value.mergeable !== true || value.mergeableState !== 'clean') {
+      if (value.mergeableState === 'behind') blockers.add('branch_behind');
+      else if (['blocked', 'dirty', 'unstable'].includes(value.mergeableState)) blockers.add('branch_blocked');
+      else blockers.add('branch_unknown');
+    }
+  }
+  if (requests.length) blockers.add('review_requested');
+  if (value.blockingThreads !== false) blockers.add('blocking_threads');
+  return [...blockers];
+};
+const prGate = value => ['pr_not_open', 'head_changed', 'checks_pending', 'checks_failing', 'checks_unknown', 'review_pending', 'review_unknown', 'review_requested', 'changes_requested', 'branch_behind', 'branch_unknown', 'branch_blocked', 'blocking_threads'].includes(value);
+const publicReview = entry => {
+  const { fieldsHash, dispatched, ...value } = entry;
+  return value;
+};
+const publicRepair = entry => Object.fromEntries(['id', 'sessionId', 'runId', 'operation', 'requestId', 'intentId', 'actor', 'state', 'attempt', 'failure', 'targetId', 'createdAt', 'confirmedAt'].filter(key => Object.hasOwn(entry, key)).map(key => [key, entry[key]]));
+const repairFailure = value => {
+  if (!object(value)) return undefined;
+  if (value.state === 'head_changed') return 'head_changed';
+  if (value.reviews?.some(review => review?.state === 'CHANGES_REQUESTED') || value.gateBlockers?.includes('changes_requested')) return 'changes_requested';
+  if (value.ci === 'failing' || value.gateBlockers?.includes('checks_failing')) return 'checks_failing';
+  if (value.gateBlockers?.includes('blocking_threads')) return 'blocking_threads';
+  return undefined;
+};
+const repairTarget = (entries, parent) => entries.filter(entry => entry.intentId === parent.id && (reviewOperation(entry) || mergeOperation(entry)) && ['blocked', 'pending'].includes(entry.state)).sort((left, right) => (right.createdAt || '').localeCompare(left.createdAt || '') || right.id.localeCompare(left.id))[0];
+const repairAttempts = (entries, parent) => entries.filter(entry => repairOperation(entry) && entry.attempted === true && entry.prUrl === parent.pr.url);
+const repairKeys = (entry, scope, parent, args) => {
+  if (entry.actor?.id !== scope.actor.id || entry.intentId !== args.intentId || entry.sessionId !== scope.sessionId || entry.runId !== scope.runId || parent?.id !== entry.intentId) throw conflict();
+};
+const reviewResult = (value, reviewer, lookup = false) => {
+  if (value?.ambiguous === true || value?.state === 'ambiguous') throw conflict();
+  if (value?.definitive === false || !object(value)) throw unavailable();
+  if (typeof value.reviewer === 'string' && value.reviewer.toLowerCase() !== reviewer.toLowerCase()) throw conflict();
+  if (value.requested === true || value.found === true || value.state === 'requested' || value.state === 'confirmed') return { requested: true };
+  if (lookup && (value.definitive === true && (value.requested === false || value.found === false || ['absent', 'not_requested'].includes(value.state)) || value.found === false && value.definitive !== false)) return { requested: false };
+  if (value.state === 'pending') return { requested: undefined };
+  if (lookup) throw unavailable();
+  return { requested: undefined };
+};
+const gates = (value, checks, reviews, requests, pr) => {
+  const blockers = [];
+  if (value.state !== 'open') blockers.push('pr_not_open');
+  if (value.repository === 'dunalduck0/archon-lite-arena') {
+    const required = checks.filter(check => check.required);
+    const ci = combined(required.map(check => check.state));
+    if (ci !== 'passing') blockers.push(`checks_${ci}`);
+    if (reviews.some(review => review.state === 'CHANGES_REQUESTED')) blockers.push('changes_requested');
+    else if (!reviews.some(review => review.state === 'APPROVED')) blockers.push('review_unknown');
+    if (requests.length && !reviews.some(review => review.state === 'CHANGES_REQUESTED')) blockers.push('review_requested');
+    if (pr.mergeable === false && ['behind', 'dirty', 'blocked', 'unstable'].includes(pr.mergeable_state)) blockers.push(pr.mergeable_state === 'behind' ? 'branch_behind' : 'branch_blocked');
+    else if (pr.mergeable_state === 'behind') blockers.push('branch_behind');
+    else if (pr.mergeable_state === 'clean' && pr.mergeable === true) {}
+    else if (pr.mergeable_state === 'unstable' && pr.mergeable === true) blockers.push('branch_blocked');
+    else if (pr.mergeable_state === 'blocked' || pr.mergeable_state === 'dirty') blockers.push('branch_blocked');
+    else blockers.push('branch_unknown');
+  }
+  return blockers;
+};
 
 export class GitHubPR {
-  constructor({ identity, fetcher = fetch, bobLogin = process.env.GITHUB_BOB_LOGIN, bobRepository = process.env.GITHUB_BOB_REPOSITORY } = {}) {
+  constructor({ identity, fetcher = fetch, reviewer = process.env.GITHUB_PR_REVIEWER || process.env.GITHUB_REVIEWER, bobLogin = process.env.GITHUB_BOB_LOGIN, bobRepository = process.env.GITHUB_BOB_REPOSITORY } = {}) {
     this.identity = identity; this.fetcher = fetcher;
+    this.reviewer = reviewer;
     this.bobLogin = bobLogin?.toLowerCase() || 'dunalduck2'; this.bobRepository = bobRepository || 'dunalduck2/archon-lite-arena-bob';
     if (this.bobLogin !== 'dunalduck2' || this.bobRepository !== 'dunalduck2/archon-lite-arena-bob') throw failure(403, 'GitHub pull request Bob configuration is outside the personal scratch repository.');
   }
   async credential(actor) {
-    if (!actor?.id) throw failure(403, 'GitHub pull request author is required.');
-    const grant = await this.identity?.credential(actor.id);
+    if (!actor?.id) throw unavailable();
+    let grant;
+    try { grant = await this.identity?.credential(actor.id); } catch { throw unavailable(); }
     if (!grant?.token) throw failure(503, 'GitHub pull request authorization is unavailable.');
-    if (grant.scopes && !grant.scopes.includes('repo') && !grant.scopes.includes('public_repo')) throw failure(403, 'GitHub pull request authorization lacks repository access.');
+    if (grant.scopes && !grant.scopes.includes('repo') && !grant.scopes.includes('public_repo')) throw failure(503, 'GitHub pull request authorization is unavailable.');
     return grant.token;
   }
   allowed(value, actor) {
@@ -137,10 +255,11 @@ export class GitHubPR {
   }
   async request(token, path, options = {}) {
     try {
-      const response = await this.fetcher(`https://api.github.com${path}`, { ...options, method: options.method || 'GET', redirect: 'manual', headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'Archon-Lite', ...(options.body ? { 'Content-Type': 'application/json' } : {}) }, signal: AbortSignal.timeout(12000) });
+      const { read, ...request } = options;
+      const response = await this.fetcher(`https://api.github.com${path}`, { ...request, method: options.method || 'GET', redirect: 'manual', headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'Archon-Lite', ...(options.body ? { 'Content-Type': 'application/json' } : {}) }, signal: AbortSignal.timeout(12000) });
       if (response.status >= 300 && response.status < 400) throw unavailable();
-      if (response.status === 401 || response.status === 403) throw failure(403, 'GitHub pull request authorization failed; sign in again.');
-      if (response.status === 404) throw failure(404, 'GitHub pull request or repository not found.');
+      if (response.status === 401 || response.status === 403) throw failure(read ? 503 : 403, 'GitHub pull request authorization failed; sign in again.');
+      if (response.status === 404) throw failure(read ? 503 : 404, 'GitHub pull request or repository not found.');
       if (response.status === 422) throw failure(409, 'GitHub pull request target conflicts with existing state.');
       if (!response.ok) throw failure(503, 'GitHub pull request service is unavailable.');
       return { data: await response.json(), link: response.headers?.get?.('link') };
@@ -180,26 +299,498 @@ export class GitHubPR {
   async observe(value) {
     this.allowed(value, value.actor);
     const token = await this.credential(value.actor);
-    const pr = (await this.request(token, `/repos/${value.repository}/pulls/${value.number}`)).data;
+    const pr = (await this.request(token, `/repos/${value.repository}/pulls/${value.number}`, { read: true })).data;
     if (!object(pr?.head) || !sha(pr.head.sha)) throw unavailable();
     if (!sameSha(pr.head.sha, value.headSha)) return { state: 'head_changed', headSha: pr.head.sha };
-    const checks = (await this.request(token, `/repos/${value.repository}/commits/${value.headSha}/check-runs?per_page=100`)).data;
+    if (value.repository === this.bobRepository) return { state: 'unknown', ci: 'unknown', headSha: value.headSha };
+    const checks = (await this.request(token, `/repos/${value.repository}/commits/${value.headSha}/check-runs?per_page=100`, { read: true })).data;
     const ci = checkCI(checks, value.headSha);
     return { state: ci, ci, headSha: value.headSha };
+  }
+  async status(value, exactReview = false) {
+    this.allowed(value, value.actor);
+    const token = await this.credential(value.actor);
+    const pr = page(await this.request(token, `/repos/${value.repository}/pulls/${value.number}`, { read: true }));
+    if (!object(pr.head) || !sha(pr.head.sha)) throw unavailable();
+    if (!sameSha(pr.head.sha, value.headSha)) return { state: 'head_changed', headSha: pr.head.sha };
+    if (pr.base?.ref !== undefined && pr.base.ref !== value.base || pr.head.ref !== undefined && pr.head.ref !== value.head || pr.base?.repo?.full_name !== undefined && pr.base.repo.full_name !== value.repository) throw unavailable();
+    const state = pr.merged === true || pr.merged_at ? 'merged' : pr.state === 'closed' ? 'closed' : pr.state === 'open' ? pr.draft === true ? 'draft' : 'open' : 'unknown';
+    const [rawChecks, rawReviews, rawRequests] = await Promise.all([
+      value.repository === 'dunalduck0/archon-lite-arena' ? this.request(token, `/repos/${value.repository}/commits/${value.headSha}/check-runs?per_page=100`, { read: true }) : undefined,
+      this.request(token, `/repos/${value.repository}/pulls/${value.number}/reviews?per_page=100`, { read: true }),
+      this.request(token, `/repos/${value.repository}/pulls/${value.number}/requested_reviewers`, { read: true })
+    ]);
+    let checks = []; let ci = 'unknown';
+    if (rawChecks) {
+      const data = page(rawChecks);
+      if (data.total_count !== undefined && (!Number.isSafeInteger(data.total_count) || data.total_count < 0 || data.total_count > data.check_runs?.length)) throw unavailable();
+      if (!Array.isArray(data.check_runs) || data.check_runs.length >= 100 || typeof rawChecks.link === 'string' && /(?:^|[;,])\s*rel\s*=\s*"?next"?/i.test(rawChecks.link)) throw unavailable();
+      ci = checkCI(data, value.headSha);
+      for (const run of data.check_runs) {
+        if (!object(run) || typeof run.name !== 'string' || !run.name.trim() || run.name.length > 255 || Object.hasOwn(run, 'head_sha') && !sha(run.head_sha)) throw unavailable();
+        if (run.head_sha && !sameSha(run.head_sha, value.headSha)) continue;
+        const state = run.head_sha ? checkState(run) : 'unknown';
+        if (!run.head_sha && ci === 'passing') ci = 'unknown';
+        checks.push({ name: run.name, state, required: requiredCheck(run.name), ...(typeof run.status === 'string' ? { status: run.status } : {}), ...(typeof run.conclusion === 'string' ? { conclusion: run.conclusion } : {}), ...(run.head_sha ? { headSha: value.headSha } : {}) });
+      }
+    }
+    const data = page(rawReviews, true);
+    const latest = new Map();
+    for (const review of data) {
+      if (!object(review) || typeof review.user?.login !== 'string' || !reviewState(review.state) || Object.hasOwn(review, 'commit_id') && review.commit_id !== null && !sha(review.commit_id)) throw unavailable();
+      if (review.state === 'APPROVED' && (exactReview && !sha(review.commit_id) || sha(review.commit_id) && !sameSha(review.commit_id, value.headSha))) continue;
+      if (review.state === 'COMMENTED' && latest.has(review.user.login)) continue;
+      latest.set(review.user.login, { author: review.user.login, state: review.state });
+    }
+    const reviews = [...latest.values()];
+    const requests = page(rawRequests);
+    if (!Array.isArray(requests.users) || requests.teams !== undefined && !Array.isArray(requests.teams) || requests.users.length + (requests.teams?.length || 0) > 100) throw unavailable();
+    const reviewRequests = [];
+    for (const user of requests.users) {
+      if (typeof user?.login !== 'string') throw unavailable();
+      reviewRequests.push({ login: user.login });
+    }
+    for (const team of requests.teams || []) {
+      if (typeof team?.name !== 'string' && typeof team?.slug !== 'string') throw unavailable();
+      reviewRequests.push({ name: team.name || team.slug, type: 'team' });
+    }
+    const result = { state, headSha: value.headSha, ci, checks, reviews, reviewRequests, ...(typeof pr.mergeable === 'boolean' ? { mergeable: pr.mergeable } : {}), ...(typeof pr.mergeable_state === 'string' ? { mergeableState: pr.mergeable_state } : {}) };
+    return { ...result, gateBlockers: gates({ ...value, state }, checks, reviews, reviewRequests, pr) };
+  }
+  reviewConfig(value) {
+    this.allowed(value, value.actor);
+    if (!reviewerLogin(this.reviewer)) throw unavailable();
+    if (value.reviewer && value.reviewer !== this.reviewer || value.actor?.login?.toLowerCase() === this.reviewer.toLowerCase()) throw failure(403, 'The configured reviewer cannot be overridden or impersonated.');
+    return this.reviewer;
+  }
+  async reviewHead(token, value) {
+    if (!Number.isSafeInteger(value.number) || value.number < 1) throw unavailable();
+    const pr = page(await this.request(token, `/repos/${value.repository}/pulls/${value.number}`, { read: true }));
+    if (!object(pr.head) || !sha(pr.head.sha)) throw unavailable();
+    if (!sameSha(pr.head.sha, value.headSha) || pr.base?.ref !== undefined && pr.base.ref !== value.base || pr.head.ref !== undefined && pr.head.ref !== value.head || pr.base?.repo?.full_name !== undefined && pr.base.repo.full_name !== value.repository || pr.head.repo?.full_name !== undefined && pr.head.repo.full_name !== value.repository) throw headChanged();
+    if (pr.state === 'closed' || pr.merged === true || pr.merged_at) throw conflict();
+    return pr;
+  }
+  async reviewRequestFind(value) {
+    const reviewer = this.reviewConfig(value);
+    const token = await this.credential(value.actor);
+    await this.reviewHead(token, value);
+    const data = page(await this.request(token, `/repos/${value.repository}/pulls/${value.number}/requested_reviewers`, { read: true }));
+    if (!Array.isArray(data.users) || data.teams !== undefined && !Array.isArray(data.teams) || data.users.length > 100 || data.teams?.length > 100) throw unavailable();
+    if (data.users.some(user => typeof user?.login !== 'string')) throw unavailable();
+    return { reviewer, requested: data.users.some(user => user.login.toLowerCase() === reviewer.toLowerCase()), definitive: true };
+  }
+  async reviewRequest(value) {
+    const reviewer = this.reviewConfig(value);
+    const token = await this.credential(value.actor);
+    await this.reviewHead(token, value);
+    const data = page(await this.request(token, `/repos/${value.repository}/pulls/${value.number}/requested_reviewers`, { method: 'POST', body: JSON.stringify({ reviewers: [reviewer] }) }));
+    if (data.requested_reviewers === undefined) return { reviewer, state: 'pending' };
+    if (!Array.isArray(data.requested_reviewers)) throw unavailable();
+    if (data.requested_reviewers.some(user => typeof user?.login !== 'string')) throw unavailable();
+    return { reviewer, ...(data.requested_reviewers.some(user => user.login.toLowerCase() === reviewer.toLowerCase()) ? { requested: true } : { state: 'pending' }) };
+  }
+  async mergeStatus(value) {
+    this.allowed(value, value.actor);
+    const status = await this.status(value, true);
+    if (status.state === 'head_changed') return status;
+    const token = await this.credential(value.actor);
+    const [owner, name] = value.repository.split('/');
+    const query = 'query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage,endCursor}nodes{isResolved}}}}}';
+    let after; let unresolved = false; const seen = new Set();
+    for (let index = 0; index < 10; index++) {
+      const data = page(await this.request(token, '/graphql', { method: 'POST', read: true, body: JSON.stringify({ query, variables: { owner, name, number: value.number, ...(after ? { after } : {}) } }) }));
+      const threads = data.data?.repository?.pullRequest?.reviewThreads;
+      if (data.errors || !object(threads) || !Array.isArray(threads.nodes) || !object(threads.pageInfo) || typeof threads.pageInfo.hasNextPage !== 'boolean') throw unavailable();
+      if (threads.nodes.some(thread => !object(thread) || typeof thread.isResolved !== 'boolean')) throw unavailable();
+      unresolved ||= threads.nodes.some(thread => thread.isResolved === false);
+      if (!threads.pageInfo.hasNextPage) return { ...status, blockingThreads: unresolved, gateBlockers: [...(status.gateBlockers || []), ...(unresolved ? ['blocking_threads'] : [])] };
+      if (typeof threads.pageInfo.endCursor !== 'string' || !threads.pageInfo.endCursor || seen.has(threads.pageInfo.endCursor)) throw unavailable();
+      after = threads.pageInfo.endCursor; seen.add(after);
+    }
+    throw unavailable();
+  }
+  async merge(value) {
+    this.allowed(value, value.actor);
+    if (!Number.isSafeInteger(value.number) || value.number < 1 || !sha(value.headSha)) throw unavailable();
+    const token = await this.credential(value.actor);
+    const data = page(await this.request(token, `/repos/${value.repository}/pulls/${value.number}/merge`, { method: 'PUT', body: JSON.stringify({ sha: value.headSha }) }));
+    if (data.merged === false) return { merged: false };
+    if (data.merged !== true || !sha(data.sha)) throw unavailable();
+    return { merged: true, headSha: value.headSha, mergedSha: data.sha };
+  }
+  async mergeFind(value) {
+    this.allowed(value, value.actor);
+    if (!Number.isSafeInteger(value.number) || value.number < 1) throw unavailable();
+    const token = await this.credential(value.actor);
+    const pr = page(await this.request(token, `/repos/${value.repository}/pulls/${value.number}`, { read: true }));
+    if (!object(pr.head) || !sha(pr.head.sha)) throw unavailable();
+    const identity = link(pr, value.repository);
+    if (identity.number !== value.number || value.url && identity.url !== value.url || pr.base?.ref !== undefined && pr.base.ref !== value.base || pr.head.ref !== undefined && pr.head.ref !== value.head || pr.base?.repo?.full_name !== undefined && pr.base.repo.full_name !== value.repository || pr.head.repo?.full_name !== undefined && pr.head.repo.full_name !== value.repository) throw conflict();
+    if (!sameSha(pr.head.sha, value.headSha)) throw headChanged();
+    if (pr.merged === true || pr.merged_at) {
+      if (!sha(pr.merge_commit_sha)) throw unavailable();
+      return { found: true, merged: true, ...identity, headSha: pr.head.sha, mergedSha: pr.merge_commit_sha };
+    }
+    if (pr.state === 'open' || pr.state === 'closed') return { found: false, definitive: true };
+    throw unavailable();
   }
 }
 
 export class PullRequests {
-  constructor(store, githubPR, redactor) { this.store = store; this.githubPR = githubPR; this.redactor = redactor || store?.redactor; }
+  constructor(store, githubPR, redactor, options = {}) { this.store = store; this.githubPR = githubPR; this.redactor = redactor || store?.redactor; this.options = options; }
   currentRedactor() { return this.redactor?.get ? this.redactor.get() || this.store?.redactor : this.redactor || this.store?.redactor; }
   async list(input, scope) {
     const bounds = options(input);
     if (!scope?.sessionId) throw failure(403, 'Pull request reader scope is required.');
     if (!this.store?.pullRequestsSupported) throw failure(503, 'Pull requests are unavailable for this Store.');
-    const values = await this.store.prReaderAccess(scope, async data => data.entries.filter(entry => entry.sessionId === scope.sessionId));
+    const values = await this.store.prReaderAccess(scope, async data => data.entries.filter(entry => entry.sessionId === scope.sessionId && entry.operation === 'pr_open'));
     return Promise.all(values.slice(bounds.offset, bounds.offset + bounds.limit).map(async entry => metadata(await protectPR(entry, this.currentRedactor()))));
   }
   async observe(input, scope) {
+    return this.refresh(input, scope, 'observe');
+  }
+  async status(input, scope) {
+    return this.refresh(input, scope, 'status');
+  }
+  async reviewer(scope) {
+    const value = this.githubPR?.reviewer;
+    if (!reviewerLogin(value)) throw unavailable();
+    if (await sanitized(value, this.currentRedactor()) !== value) throw unavailable();
+    if (scope.actor?.login?.toLowerCase() === value.toLowerCase()) throw failure(403, 'The configured reviewer cannot be impersonated.');
+    return value;
+  }
+  async merge(input, scope) {
+    const args = mergeArguments(input);
+    if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw failure(403, 'Pull request runtime scope is required.');
+    if (!this.store?.pullRequestsSupported) throw failure(503, 'Pull requests are unavailable for this Store.');
+    scope = { ...scope, allowWaiting: true };
+    const key = `pr-lifecycle:${scope.sessionId}:${args.intentId}`;
+    const lock = this.store.prOperationLock ? operation => this.store.prOperationLock(key, operation) : operation => operation();
+    return this.store.prLock(() => lock(async () => {
+      let parent; let entry; let action; let waiting = false;
+      await this.store.prAccess(scope, async data => {
+        entry = data.entries.find(item => item.sessionId === scope.sessionId && item.runId === scope.runId && mergeOperation(item) && item.requestId === args.requestId);
+        if (entry) {
+          if (entry.actor?.id !== scope.actor.id || entry.intentId !== args.intentId || !sameSha(entry.headSha, args.headSha)) throw conflict();
+          parent = data.entries.find(item => item.sessionId === scope.sessionId && item.id === entry.intentId && item.operation === 'pr_open');
+          if (entry.state === 'confirmed') { action = 'done'; return; }
+        } else parent = data.entries.find(item => item.sessionId === scope.sessionId && item.id === args.intentId && item.operation === 'pr_open');
+        if (!parent) throw failure(404, 'Pull request intent not found.');
+        if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may merge.');
+        if (!parent.pr) throw failure(409, 'Pull request is not linked.');
+        if (!sameSha(parent.headSha, args.headSha)) throw conflict();
+        if (!data.active) throw stale();
+        if (!entry) {
+          entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_merge', requestId: args.requestId, intentId: parent.id, actor: actor(scope.actor), headSha: args.headSha, fieldsHash: taskHash(JSON.stringify([parent.id, args.headSha.toLowerCase()])), state: 'pending', createdAt: new Date().toISOString() };
+          data.entries.push(entry); await data.save();
+        }
+      });
+      if (action === 'done') return publicMerge(await protectPR(entry, this.currentRedactor()));
+      const adapter = this.githubPR;
+      const find = adapter?.mergeFind || adapter?.findMerge;
+      const status = adapter?.mergeStatus || adapter?.status;
+      const send = adapter?.merge;
+      if (typeof find !== 'function' || typeof status !== 'function' || typeof send !== 'function') throw unavailable();
+      const value = { intentId: parent.id, requestId: entry.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor };
+      try {
+        if (scope.wait) { await scope.wait(); waiting = true; }
+        let remote;
+        try { remote = await find.call(adapter, value); }
+        catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.mergeBlock(entry, scope); throw error; } throw unavailable(); }
+        const found = mergeRemote(remote, parent, true);
+        if (found.found) return await this.mergeConfirm(entry, scope, found.mergedSha);
+        if (found.found === undefined) return publicMerge(await protectPR(entry, this.currentRedactor()));
+        let gates;
+        try { gates = await status.call(adapter, value); }
+        catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.mergeBlock(entry, scope); throw error; } throw unavailable(); }
+        const blockers = mergeGates(gates, parent);
+        if (blockers.length) return this.mergeBlock(entry, scope, blockers);
+        await this.store.prAccess(scope, async data => {
+          if (!data.active) throw stale();
+          const current = data.entries.find(item => item.id === entry.id);
+          if (!current || current.state === 'confirmed') { if (current?.state === 'confirmed') entry = current; else throw conflict(); return; }
+          current.dispatched = true; current.state = 'pending'; delete current.gateBlockers; await data.save(); entry = current;
+        });
+        if (entry.state === 'confirmed') return publicMerge(await protectPR(entry, this.currentRedactor()));
+        let response;
+        try { response = await send.call(adapter, value); }
+        catch (error) {
+          if (error instanceof ServiceError && [403, 409, 503].includes(error.status)) {
+            if (error.status === 409) await this.mergeBlock(entry, scope);
+            throw error;
+          }
+          return publicMerge(await protectPR(entry, this.currentRedactor()));
+        }
+        const result = mergeRemote(response, parent);
+        if (result.found) return await this.mergeConfirm(entry, scope, result.mergedSha);
+        return publicMerge(await protectPR(entry, this.currentRedactor()));
+      } catch (error) {
+        if (error instanceof ServiceError && error.status === 409 && error.message === conflict().message) await this.mergeBlock(entry, scope);
+        throw error;
+      } finally { if (waiting) await scope.release?.(); }
+    }));
+  }
+  async mergeConfirm(entry, scope, mergedSha) {
+    if (!sha(mergedSha)) throw conflict();
+    let confirmed;
+    await this.store.prAccess(scope, async data => {
+      if (!data.active && !scope.recovery) throw stale();
+      const current = data.entries.find(item => item.id === entry.id);
+      if (!current) throw conflict();
+      if (current.actor?.id !== entry.actor?.id || current.intentId !== entry.intentId || !sameSha(current.headSha, entry.headSha)) throw conflict();
+      if (current.state === 'confirmed' && current.mergedSha !== mergedSha) throw conflict();
+      if (current.state !== 'confirmed') {
+        current.state = 'confirmed'; current.mergedSha = mergedSha; current.confirmedAt = new Date().toISOString(); delete current.gateBlockers; await data.save();
+      }
+      confirmed = current;
+    });
+    return publicMerge(await protectPR(confirmed, this.currentRedactor()));
+  }
+  async mergeBlock(entry, scope, blockers) {
+    let blocked;
+    await this.store.prAccess(scope, async data => {
+      if (!data.active && !scope.recovery) { if (!blockers) return; throw stale(); }
+      const current = data.entries.find(item => item.id === entry.id);
+      if (!current || current.state === 'confirmed') { blocked = current; return; }
+      current.state = 'blocked';
+      if (blockers) current.gateBlockers = blockers;
+      else delete current.gateBlockers;
+      await data.save(); blocked = current;
+    });
+    return blocked ? publicMerge(await protectPR(blocked, this.currentRedactor())) : undefined;
+  }
+  async reviewRequest(input, scope) {
+    const args = reviewArguments(input);
+    if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw failure(403, 'Pull request runtime scope is required.');
+    if (!this.store?.pullRequestsSupported) throw failure(503, 'Pull requests are unavailable for this Store.');
+    scope = { ...scope, allowWaiting: true };
+    const reviewer = await this.reviewer(scope);
+    const key = `pr-lifecycle:${scope.sessionId}:${args.intentId}`;
+    const lock = this.store.prOperationLock ? operation => this.store.prOperationLock(key, operation) : operation => operation();
+    return this.store.prLock(() => lock(async () => {
+      let parent; let entry; let action; let waiting = false;
+      await this.store.prAccess(scope, async data => {
+        entry = data.entries.find(item => item.sessionId === scope.sessionId && item.runId === scope.runId && reviewOperation(item) && item.requestId === args.requestId);
+        if (entry) {
+          if (entry.actor?.id !== scope.actor.id || entry.intentId !== args.intentId || entry.reviewer?.toLowerCase() !== reviewer.toLowerCase()) throw conflict();
+          parent = data.entries.find(item => item.sessionId === scope.sessionId && item.id === entry.intentId && item.operation === 'pr_open');
+          if (entry.state === 'confirmed') { action = 'done'; return; }
+        } else {
+          parent = data.entries.find(item => item.sessionId === scope.sessionId && item.id === args.intentId && item.operation === 'pr_open');
+        }
+        if (!parent) throw failure(404, 'Pull request intent not found.');
+        if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may request a reviewer.');
+        if (!parent.pr) throw failure(409, 'Pull request is not linked.');
+        if (!data.active) throw stale();
+        if (!entry) {
+          entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_review_request', requestId: args.requestId, intentId: parent.id, actor: actor(scope.actor), reviewer, fieldsHash: taskHash(JSON.stringify([parent.id, reviewer.toLowerCase()])), state: 'pending', createdAt: new Date().toISOString() };
+          data.entries.push(entry);
+          await data.save();
+        }
+      });
+      if (action === 'done') return publicReview(await protectPR(entry, this.currentRedactor()));
+      const adapter = this.githubPR;
+      const find = adapter.reviewRequestFind || adapter.findReviewRequest;
+      const send = adapter.reviewRequest || adapter.requestReview;
+      if (typeof find !== 'function' || typeof send !== 'function') throw unavailable();
+      const value = { intentId: parent.id, requestId: entry.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, reviewer };
+      try {
+        if (scope.wait) { await scope.wait(); waiting = true; }
+        let remote;
+        try { remote = await find.call(adapter, value); }
+        catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.reviewBlock(entry, scope); throw error; } throw unavailable(); }
+        const found = reviewResult(remote, reviewer, true);
+        if (found.requested) return await this.reviewConfirm(entry, scope);
+        await this.store.prAccess(scope, async data => {
+          if (!data.active) throw stale();
+          const current = data.entries.find(item => item.id === entry.id);
+          if (!current || current.state === 'confirmed') { if (current?.state === 'confirmed') entry = current; else throw conflict(); return; }
+          current.dispatched = true; current.state = 'pending'; await data.save(); entry = current;
+        });
+        if (entry.state === 'confirmed') return publicReview(await protectPR(entry, this.currentRedactor()));
+        let response;
+        try { response = await send.call(adapter, value); }
+        catch (error) {
+          if (error instanceof ServiceError && [403, 409, 503].includes(error.status)) {
+            if (error.status === 409) await this.reviewBlock(entry, scope);
+            throw error;
+          }
+          return publicReview(await protectPR(entry, this.currentRedactor()));
+        }
+        const result = reviewResult(response, reviewer);
+        if (result.requested) return await this.reviewConfirm(entry, scope);
+        return publicReview(await protectPR(entry, this.currentRedactor()));
+      } catch (error) {
+        if (error instanceof ServiceError && error.status === 409) {
+          if (error.message === conflict().message) await this.reviewBlock(entry, scope);
+        }
+        throw error;
+      } finally { if (waiting) await scope.release?.(); }
+    }));
+  }
+  async reviewConfirm(entry, scope) {
+    let confirmed;
+    await this.store.prAccess(scope, async data => {
+      if (!data.active && !scope.recovery) throw stale();
+      const current = data.entries.find(item => item.id === entry.id);
+      if (!current) throw conflict();
+      if (current.actor?.id !== entry.actor?.id || current.intentId !== entry.intentId || current.reviewer !== entry.reviewer) throw conflict();
+      if (current.state !== 'confirmed') { current.state = 'confirmed'; current.confirmedAt = new Date().toISOString(); await data.save(); }
+      confirmed = current;
+    });
+    return publicReview(await protectPR(confirmed, this.currentRedactor()));
+  }
+  async reviewBlock(entry, scope) {
+    await this.store.prAccess(scope, async data => {
+      if (!data.active && !scope.recovery) return;
+      const current = data.entries.find(item => item.id === entry.id);
+      if (!current || current.state === 'confirmed') return;
+      current.state = 'blocked'; await data.save();
+    });
+  }
+  async repair(input, scope) {
+    const args = reviewArguments(input);
+    if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw failure(403, 'Pull request runtime scope is required.');
+    if (!this.store?.pullRequestsSupported) throw failure(503, 'Pull requests are unavailable for this Store.');
+    scope = { ...scope, allowWaiting: true };
+    const key = `pr-lifecycle:${scope.sessionId}:${args.intentId}`;
+    const lock = this.store.prOperationLock ? operation => this.store.prOperationLock(key, operation) : operation => operation();
+    return this.store.prLock(() => lock(async () => {
+      let parent; let entry; let target; let action; let waiting = false; let replay = false;
+      await this.store.prAccess(scope, async data => {
+        entry = data.entries.find(item => item.sessionId === scope.sessionId && item.runId === scope.runId && repairOperation(item) && item.requestId === args.requestId);
+        parent = data.entries.find(item => item.sessionId === scope.sessionId && item.id === args.intentId && item.operation === 'pr_open');
+        if (entry) {
+          replay = true;
+          repairKeys(entry, scope, parent, args);
+          if (entry.state !== 'pending' || !entry.targetId) { action = 'done'; return; }
+        }
+        if (!parent) throw failure(404, 'Pull request intent not found.');
+        if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may repair.');
+        if (!parent.pr) throw failure(409, 'Pull request is not linked.');
+        if (!data.active) throw stale();
+        target = entry?.targetId ? data.entries.find(item => item.id === entry.targetId) : repairTarget(data.entries, parent);
+        if (entry && target?.state === 'confirmed') { action = 'done'; return; }
+        if (!entry) {
+          const attempts = repairAttempts(data.entries, parent);
+          if (attempts.length >= 3) {
+            entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'blocked', attempt: 3, failure: 'attempt_limit', createdAt: new Date().toISOString() };
+            data.entries.push(entry); await data.save(); action = 'done';
+          }
+        }
+      });
+      if (action === 'done') {
+        if (target?.state === 'confirmed' && entry.state === 'pending') return this.repairFinish(entry, scope, 'confirmed');
+        return publicRepair(await protectPR(entry, this.currentRedactor()));
+      }
+      const adapter = this.githubPR;
+      if (scope.wait) { await scope.wait(); waiting = true; }
+      try {
+        if (target) {
+          if (target.runId !== parent.runId || target.actor?.id !== parent.actor?.id) throw conflict();
+          if (reviewOperation(target)) {
+            if (typeof adapter?.reviewRequestFind !== 'function' && typeof adapter?.findReviewRequest !== 'function') throw unavailable();
+            if (typeof adapter?.reviewRequest !== 'function' && typeof adapter?.requestReview !== 'function') throw unavailable();
+          } else if (typeof adapter?.mergeFind !== 'function' && typeof adapter?.findMerge !== 'function' || typeof adapter?.mergeStatus !== 'function' && typeof adapter?.status !== 'function' || typeof adapter?.merge !== 'function') throw unavailable();
+        } else if (typeof adapter?.status !== 'function') throw unavailable();
+        const value = { intentId: parent.id, requestId: target?.requestId || args.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, ...(reviewOperation(target || {}) ? { reviewer: target.reviewer } : {}) };
+        if (reviewOperation(target || {}) && !reviewerLogin(value.reviewer)) throw unavailable();
+        if (entry?.targetId && target?.state === 'confirmed') return this.repairFinish(entry, scope, 'confirmed');
+        const known = target ? (mergeOperation(target) ? target.gateBlockers?.find(item => ['checks_failing', 'changes_requested', 'blocking_threads', 'head_changed'].includes(item)) : undefined) : undefined;
+        if (!entry) {
+          if (!target) {
+            let remote;
+            try { remote = await adapter.status(value); } catch (error) { if (error instanceof ServiceError && error.status === 403) throw failure(403, 'GitHub pull request target is outside the author scratch repository or c5 branch.'); throw unavailable(); }
+            const safe = (await protectPR({ lifecycle: lifecycle(remote, parent.headSha) }, this.currentRedactor())).lifecycle;
+            const knownFailure = repairFailure(safe);
+            if (!knownFailure) throw failure(409, 'No known pull request lifecycle failure to repair.');
+            entry = await this.repairBegin(parent, scope, args, target, knownFailure);
+            if (entry.state === 'blocked') return publicRepair(await protectPR(entry, this.currentRedactor()));
+            return this.repairFinish(entry, scope, 'blocked', knownFailure);
+          }
+          entry = await this.repairBegin(parent, scope, args, target, known);
+        }
+        if (entry.state === 'blocked') return publicRepair(await protectPR(entry, this.currentRedactor()));
+        if (reviewOperation(target)) {
+          const find = adapter.reviewRequestFind || adapter.findReviewRequest;
+          let remote;
+          try { remote = await find.call(adapter, value); } catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.repairTargetBlock(target, scope); return this.repairFinish(entry, scope, 'blocked', 'review_request'); } throw unavailable(); }
+          const found = reviewResult(remote, value.reviewer, true);
+          if (found.requested) { await this.reviewConfirm(target, scope); return this.repairFinish(entry, scope, 'confirmed'); }
+          if (found.requested === undefined) return this.repairFinish(entry, scope, 'blocked', 'review_request');
+          if (replay) return this.repairFinish(entry, scope, 'pending');
+          await this.repairDispatch(target, scope);
+          const send = adapter.reviewRequest || adapter.requestReview;
+          let response;
+          try { response = await send.call(adapter, value); } catch (error) { if (error instanceof ServiceError && [403, 409, 503].includes(error.status)) { if (error.status === 409) await this.repairTargetBlock(target, scope); throw error; } return this.repairFinish(entry, scope, 'pending'); }
+          if (reviewResult(response, value.reviewer).requested) { await this.reviewConfirm(target, scope); return this.repairFinish(entry, scope, 'confirmed'); }
+          return this.repairFinish(entry, scope, 'pending');
+        }
+        const find = adapter.mergeFind || adapter.findMerge;
+        let remote;
+        try { remote = await find.call(adapter, value); } catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.repairTargetBlock(target, scope); return this.repairFinish(entry, scope, 'blocked', 'merge'); } throw unavailable(); }
+        const found = mergeRemote(remote, parent, true);
+        if (found.found) { await this.mergeConfirm(target, scope, found.mergedSha); return this.repairFinish(entry, scope, 'confirmed'); }
+        if (found.found === undefined) return this.repairFinish(entry, scope, 'pending');
+        if (replay) return this.repairFinish(entry, scope, 'pending');
+        const status = adapter.mergeStatus || adapter.status;
+        let gates;
+        try { gates = await status.call(adapter, value); } catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.repairTargetBlock(target, scope); return this.repairFinish(entry, scope, 'blocked', 'merge'); } throw unavailable(); }
+        const blockers = mergeGates(gates, parent);
+        if (blockers.length) { await this.mergeBlock(target, scope, blockers); return this.repairFinish(entry, scope, 'blocked', blockers[0]); }
+        await this.repairDispatch(target, scope);
+        let response;
+        try { response = await adapter.merge(value); } catch (error) { if (error instanceof ServiceError && [403, 409, 503].includes(error.status)) { if (error.status === 409) await this.repairTargetBlock(target, scope); throw error; } return this.repairFinish(entry, scope, 'pending'); }
+        const result = mergeRemote(response, parent);
+        if (result.found) { await this.mergeConfirm(target, scope, result.mergedSha); return this.repairFinish(entry, scope, 'confirmed'); }
+        return this.repairFinish(entry, scope, 'pending');
+      } finally { if (waiting) await scope.release?.(); }
+    }));
+  }
+  async repairBegin(parent, scope, args, target, failure) {
+    let entry;
+    await this.store.prAccess(scope, async data => {
+      if (!data.active) throw stale();
+      const existing = data.entries.find(item => item.sessionId === scope.sessionId && item.runId === scope.runId && repairOperation(item) && item.requestId === args.requestId);
+      if (existing) { repairKeys(existing, scope, parent, args); entry = existing; return; }
+      const attempts = repairAttempts(data.entries, parent);
+      if (attempts.length >= 3) {
+        entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'blocked', attempt: 3, failure: 'attempt_limit', createdAt: new Date().toISOString() };
+      } else {
+        entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'pending', attempt: attempts.length + 1, attempted: true, ...(target ? { targetId: target.id } : {}), ...(failure ? { failure } : {}), createdAt: new Date().toISOString() };
+      }
+      data.entries.push(entry); await data.save();
+    });
+    return entry;
+  }
+  async repairFinish(entry, scope, state, failure) {
+    let result;
+    await this.store.prAccess(scope, async data => {
+      if (!data.active && !scope.recovery) throw stale();
+      const current = data.entries.find(item => item.id === entry.id);
+      if (!current) throw conflict();
+      if (current.state === 'confirmed' || current.state === 'blocked') { result = current; return; }
+      current.state = state;
+      if (failure) current.failure = failure;
+      if (state === 'confirmed') current.confirmedAt = new Date().toISOString();
+      await data.save(); result = current;
+    });
+    return publicRepair(await protectPR(result, this.currentRedactor()));
+  }
+  async repairDispatch(entry, scope) {
+    await this.store.prAccess(scope, async data => {
+      if (!data.active) throw stale();
+      const current = data.entries.find(item => item.id === entry.id);
+      if (!current || current.state === 'confirmed') { if (current?.state === 'confirmed') return; throw conflict(); }
+      current.state = 'pending'; current.dispatched = true; delete current.gateBlockers; await data.save();
+    });
+  }
+  async repairTargetBlock(entry, scope) {
+    if (mergeOperation(entry)) return this.mergeBlock(entry, scope);
+    return this.reviewBlock(entry, scope);
+  }
+  async refresh(input, scope, method) {
     const id = observeArguments(input);
     if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw failure(403, 'Pull request runtime scope is required.');
     if (!this.store?.pullRequestsSupported) throw failure(503, 'Pull requests are unavailable for this Store.');
@@ -207,22 +798,34 @@ export class PullRequests {
       let entry;
       await this.store.prReaderAccess(scope, async data => {
         if (!data.active) throw stale();
-        entry = data.entries.find(item => item.sessionId === scope.sessionId && item.id === id);
+        entry = data.entries.find(item => item.sessionId === scope.sessionId && item.id === id && item.operation === 'pr_open');
         if (!entry) throw failure(404, 'Pull request intent not found.');
       });
       if (!entry.pr) return publicPR(await protectPR(entry, this.currentRedactor()));
-      if (typeof this.githubPR?.observe !== 'function') throw unavailable();
+      if (typeof this.githubPR?.[method] !== 'function') throw unavailable();
       let remote;
-      try { remote = await this.githubPR.observe({ intentId: entry.id, repository: entry.repository, base: entry.base, head: entry.head, number: entry.pr.number, url: entry.pr.url, headSha: entry.headSha, actor: scope.actor }); }
-      catch { throw unavailable(); }
-      const safe = remoteObservation(remote, entry.headSha);
+      try { remote = await this.githubPR[method]({ intentId: entry.id, repository: entry.repository, base: entry.base, head: entry.head, number: entry.pr.number, url: entry.pr.url, headSha: entry.headSha, actor: entry.actor }); }
+      catch (error) { if (error instanceof ServiceError && error.status === 403) throw failure(403, 'GitHub pull request target is outside the author scratch repository or c5 branch.'); throw unavailable(); }
+      const safe = method === 'status' ? (await protectPR({ lifecycle: lifecycle(remote, entry.headSha) }, this.currentRedactor())).lifecycle : remoteObservation(remote, entry.headSha);
       let updated;
       await this.store.prReaderAccess(scope, async data => {
         if (!data.active) throw stale();
-        const current = data.entries.find(item => item.sessionId === scope.sessionId && item.id === id);
+        const current = data.entries.find(item => item.sessionId === scope.sessionId && item.id === id && item.operation === 'pr_open');
         if (!current || !current.pr) throw failure(404, 'Pull request intent not found.');
         if (current.pr.number !== entry.pr.number || current.pr.url !== entry.pr.url || current.headSha !== entry.headSha) throw conflict();
-        current.observation = { ...safe, observedAt: new Date().toISOString() };
+        const timestamp = new Date().toISOString();
+        if (method === 'status') {
+          current.lifecycle = { ...safe, observedAt: timestamp };
+          const state = safe.state === 'head_changed' ? 'head_changed' : safe.ci;
+          current.observation = { state, ci: safe.ci, headSha: entry.headSha, ...(safe.observedHeadSha ? { observedHeadSha: safe.observedHeadSha } : {}), observedAt: timestamp };
+        } else {
+          current.observation = { ...safe, observedAt: timestamp };
+          if (current.lifecycle) {
+            if (safe.state === 'head_changed') current.lifecycle = { ...current.lifecycle, state: 'head_changed', ci: 'unknown', observedHeadSha: safe.observedHeadSha || current.lifecycle.observedHeadSha, checks: [], reviews: [], reviewRequests: [], gateBlockers: ['head_changed'], observedAt: timestamp };
+            else if (current.lifecycle.state === 'head_changed' && safe.state !== 'unknown') current.lifecycle = undefined;
+            else if (current.lifecycle.ci !== safe.ci) current.lifecycle = { ...current.lifecycle, ci: safe.ci, observedAt: timestamp };
+          }
+        }
         await data.save();
         updated = current;
       });
@@ -328,22 +931,69 @@ export class PullRequests {
     return publicPR(await protectPR(linked, this.currentRedactor()));
   }
   async recover() {
-    if (!this.store?.pullRequestsSupported || typeof this.githubPR?.find !== 'function') return;
+    if (!this.store?.pullRequestsSupported) return;
     const pending = await this.store.prPending();
     for (const entry of pending) {
       try {
-        await this.store.prLock(async () => {
-          const scope = { sessionId: entry.sessionId, runId: entry.runId, actor: entry.actor, recovery: true };
+        const key = `pr-lifecycle:${entry.sessionId}:${entry.intentId}`;
+        const run = async () => {
+          const admission = this.options.admission?.();
+          const scope = { sessionId: entry.sessionId, runId: entry.runId, actor: entry.actor, recovery: true, ...(admission ? { checkAdmission: () => admission(entry.actor) } : {}) };
           let current;
           await this.store.prAccess(scope, async data => {
             current = data.entries.find(item => item.id === entry.id);
             if (!current || current.pr || current.state !== 'pending' || !data.recoverable) { current = undefined; return; }
           });
           if (!current) return;
+          if (repairOperation(current)) {
+            if (!current.targetId) { if (current.failure) await this.repairFinish(current, scope, 'blocked', current.failure); return; }
+            let parent; let target;
+            await this.store.prAccess(scope, async data => {
+              parent = data.entries.find(item => item.id === current.intentId && item.operation === 'pr_open' && item.pr);
+              target = data.entries.find(item => item.id === current.targetId && (reviewOperation(item) || mergeOperation(item)));
+            });
+            if (!parent || !target || parent.runId !== current.runId || parent.actor?.id !== current.actor?.id || target.runId !== parent.runId || target.actor?.id !== parent.actor?.id) return;
+            if (target.state === 'confirmed') { await this.repairFinish(current, scope, 'confirmed'); return; }
+            const value = { intentId: parent.id, requestId: target.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, ...(reviewOperation(target) ? { reviewer: target.reviewer } : {}) };
+            if (reviewOperation(target)) {
+              const find = this.githubPR?.reviewRequestFind || this.githubPR?.findReviewRequest;
+              if (typeof find !== 'function' || !reviewerLogin(target.reviewer) || target.reviewer.toLowerCase() !== this.githubPR.reviewer?.toLowerCase()) return;
+              if (reviewResult(await find.call(this.githubPR, value), target.reviewer, true).requested) { await this.reviewConfirm(target, scope); await this.repairFinish(current, scope, 'confirmed'); }
+            } else {
+              const find = this.githubPR?.mergeFind || this.githubPR?.findMerge;
+              if (typeof find !== 'function') return;
+              const found = mergeRemote(await find.call(this.githubPR, value), parent, true);
+              if (found.found) { await this.mergeConfirm(target, scope, found.mergedSha); await this.repairFinish(current, scope, 'confirmed'); }
+            }
+            return;
+          }
+          if (mergeOperation(current)) {
+            const find = this.githubPR?.mergeFind || this.githubPR?.findMerge;
+            if (typeof find !== 'function') return;
+            let parent;
+            await this.store.prAccess(scope, async data => { parent = data.entries.find(item => item.id === current.intentId && item.operation === 'pr_open' && item.pr); });
+            if (!parent || parent.runId !== current.runId || parent.actor?.id !== current.actor?.id || !sameSha(parent.headSha, current.headSha)) return;
+            const value = await find.call(this.githubPR, { intentId: parent.id, requestId: current.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor });
+            const found = mergeRemote(value, parent, true);
+            if (found.found) await this.mergeConfirm(current, scope, found.mergedSha);
+            return;
+          }
+          if (reviewOperation(current)) {
+            const find = this.githubPR?.reviewRequestFind || this.githubPR?.findReviewRequest;
+            if (typeof find !== 'function' || !reviewerLogin(this.githubPR.reviewer) || current.reviewer?.toLowerCase() !== this.githubPR.reviewer.toLowerCase()) return;
+            let parent;
+            await this.store.prAccess(scope, async data => { parent = data.entries.find(item => item.id === current.intentId && item.operation === 'pr_open' && item.pr); });
+            if (!parent || parent.runId !== current.runId || parent.actor?.id !== current.actor?.id) return;
+            const value = await find.call(this.githubPR, { intentId: parent.id, requestId: current.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, reviewer: current.reviewer });
+            if (reviewResult(value, current.reviewer, true).requested) await this.reviewConfirm(current, scope);
+            return;
+          }
+          if (typeof this.githubPR?.find !== 'function') return;
           const original = Object.fromEntries(fields.filter(key => Object.hasOwn(current, key)).map(key => [key, current[key]]));
           const found = await this.lookup(current, original);
           if (found) await this.link(current, found, scope);
-        });
+        };
+        await this.store.prLock(() => (reviewOperation(entry) || mergeOperation(entry) || repairOperation(entry)) && this.store.prOperationLock ? this.store.prOperationLock(key, run) : run());
       } catch { /* Recovery never restarts execution or exposes adapter failures. */ }
     }
   }

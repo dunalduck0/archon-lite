@@ -1,10 +1,9 @@
 import { mkdir, readdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { PostgresStore } from './postgres/index.js';
-import { ServiceError, validId, protect, publicSession } from './common.js';
+import { ServiceError, validId, protect, publicSession, protectPR } from './common.js';
 import { discover, discoveryOptions } from './discovery.js';
 import { protectArtifact } from '../artifacts/index.js';
-import { protectPR } from '../pull-requests/index.js';
 
 export { ServiceError, validId } from './common.js';
 const idError = () => new ServiceError(400, 'Invalid session or run ID.');
@@ -59,6 +58,7 @@ export class Store {
   pullRequestsSupported = true;
   prPath() { return join(this.directory, '..', 'pull-requests.json'); }
   prLock(operation) { return prLock(resolve(this.prPath()), operation); }
+  prOperationLock(key, operation) { return prLock(`${resolve(this.prPath())}:${key}`, operation); }
   async prPending() {
     return this.prLock(async () => (await this.prEntries()).filter(entry => entry.state === 'pending'));
   }
@@ -109,10 +109,11 @@ export class Store {
       if (!run) throw missing();
       if (scope.recovery) {
         if (!['interrupted', 'stopped'].includes(run.state) || scope.actor.id !== (run.author?.id || 'operator')) return operation({ entries: [], recoverable: false });
-      } else if ((run.generation || 0) !== (scope.generation || 0) || scope.shared && run.author?.id !== scope.actor.id) throw new ServiceError(409, 'Agent tool scope is stale.');
+      } else if ((run.generation || 0) !== (scope.generation || 0)) throw new ServiceError(409, 'Agent tool scope is stale.');
+      else if (scope.shared && run.author?.id !== scope.actor.id) throw new ServiceError(scope.allowWaiting ? 403 : 409, scope.allowWaiting ? 'Only the original pull request run author may request a reviewer.' : 'Agent tool scope is stale.');
       if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
       const entries = await this.prEntries();
-      const data = { entries, active: run.state === 'active' && (!scope.active || scope.active()), recoverable: !!scope.recovery, save: () => this.prWrite(entries) };
+      const data = { entries, active: (run.state === 'active' || scope.allowWaiting && run.state === 'waiting') && (!scope.active || scope.active()), recoverable: !!scope.recovery, save: () => this.prWrite(entries) };
       return operation(data);
     });
   }
@@ -202,7 +203,7 @@ export class Store {
     return this.lock(id, async () => {
       const { pullRequests, ...value } = await this.raw(id, true);
       let changed = false;
-      for (const run of value.runs) if (run.state === 'active') {
+      for (const run of value.runs) if (['active', 'waiting'].includes(run.state)) {
         run.state = 'interrupted';
         run.reason = 'Service restarted while this run was active; it was not retried.';
         changed = true;
