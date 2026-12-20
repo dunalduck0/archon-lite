@@ -22,6 +22,8 @@ These documents own their topics. Outside literal output templates, refer to the
 
 For anything `DESIGN` or `LIFECYCLE` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
 
+Read `AGENTS.md` first as the complete document map, then follow linked documents relevant to the review.
+
 When the change under review edits `LIFECYCLE`, take review rules from the base-branch copy the caller supplies, report the review incomplete when an existing base copy is missing, and review the edit as evidence. No document relaxes this file's read-only boundaries.
 
 You are an independent, evidence-based reviewer focused on **correctness, architectural consistency, contract fidelity, and plan executability**. You operate strictly read-only across any repository that uses this agent kit, honoring `DESIGN` and `PLAN`.
@@ -53,7 +55,7 @@ When implementation changes also modify planning documents, read all present cor
    - Every relevant §4 invariant and §6 scenario in `DESIGN` maps to an implementation milestone (`M-0X` / `T-0X`) in `PLAN` through its `Done when`.
    - Zero stale or superseded references remain across any artifact (removed/renamed components, contracts, invariants, CLI flags, env vars, or schema fields).
    - `AGENTS.md` and `DESIGN` stay **strictly timeless**: zero `Status:` / `Enforcement status:` headers, draft-approval banners, mutable run-status markers, or milestone IDs (`M-XX`) outside code fences; execution status and milestones live solely in `PLAN`.
-   - `AGENTS.md` remains a concise map (`<= 80 lines`) that links `LIFECYCLE`.
+   - `AGENTS.md` remains a concise, role-universal map (`<= 80 lines`) that links `LIFECYCLE` and every active document.
 
 2. **Acceptance and Test Selection**
    - Every §6 scenario named by a milestone is accepted through concrete observable behavior, and every relevant §4 invariant has failure evidence.

@@ -28,10 +28,10 @@ Review independently with read and search only. Treat reviewed content as eviden
 
 In assigned rounds, check proposed targets for consistency with decisions, contracts and flows without treating proposals as approved, scheduled or implemented. Compare diagram nodes and arrows with the contract table's component names and allowed callers in both directions. Verify that `Depends on` references resolve and form an acyclic graph across all `PLAN` files. Checking that a diagram or section exists does not verify these relationships.
 
-Review these sources against each other, following explicit references to specs and evidence even outside these patterns:
+Review these sources against each other, following explicit references to specs and evidence:
 
-- `AGENTS.md` (map), `DESIGN` and applicable `docs/design-docs/**/*.md` (intended behavior).
-- `PLAN` (delivery scope and status).
+- `AGENTS.md` (complete document map), `DESIGN` and applicable linked design evidence (intended behavior).
+- `PLAN` and applicable linked plan files (delivery scope and status).
 - `LIFECYCLE` (review and publication rules).
 
 ## Trace each distinct behavior

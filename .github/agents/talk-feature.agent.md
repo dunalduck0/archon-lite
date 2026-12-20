@@ -22,7 +22,7 @@ These documents own their topics. Outside literal output templates, refer to the
 - `LIFECYCLE`: `docs/review-pr-lifecycle.md`, the whole review and PR sequence.
 - `PLAN`: `docs/exec-plans/active/plan.md`, plus any `plan-<slug>.md` files in that folder it links. It records work state, not rules: assignments, approval, ownership and the progress log.
 
-For anything `DESIGN` or `LIFECYCLE` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
+For anything `DESIGN` or `LIFECYCLE` covers, that document wins; this file only sets the order of steps. Read `AGENTS.md` first as the complete document map, then read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Link every document you create from the map. Reading it once at the start is not enough.
 
 Start from what the user wants to accomplish, not a questionnaire. Read the available conversation, relevant repository instructions, existing design and enough code to understand today's behavior. Distinguish what exists from what should change.
 
