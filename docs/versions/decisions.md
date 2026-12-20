@@ -42,3 +42,9 @@ The user's explicit arena authorization makes this session the proxy for all des
 | 0.6 | Which next boundary? | Bounded session artifact lifecycle with inert safe Markdown/JSON and attribution/idempotency; no GitHub writes, PR delivery or dev containers. |
 | 0.6 | Is the full design approved? | Yes. Session-only artifact routes/list/read and explicit agent creation; immutable server IDs, bounded content/list, redacted Markdown/JSON and standalone disk equivalent; no dedicated home UI. |
 | 0.6 | Is the plan approved? | Yes. T-12 scoped/disk tools, T-13 PostgreSQL shared transactions, T-14 inert URLs/UI, T-15 real independent Edge/SSH SQL and cleanup. |
+| 0.7 | Which next boundary? | Bounded GitHub PR delivery stand-in and per-run intent/PR association; no live application writes, dev containers or automatic repair/merge. |
+| 0.7 | Is the full design approved? | Yes. `pr_open`/`pr_observe`, durable reconciliation, exact head SHA, explicit injected stand-in and minimal linked PR UI; no browser writes or default live adapter. |
+| 0.7 | Is the plan approved? | Yes. T-16 durable standalone intent, T-17 exact-SHA observation, T-18 shared PostgreSQL, T-19 read-only UI, T-20 real Ubuntu/Edge/SQL and cleanup. |
+| 0.7 Round 2 | Is real GitHub and DEVICE sign-in required? | Yes. Existing fakes remain tests-only; use real production GitHubPR and encrypted per-author grants. Shared public client ID `Ov23lir7EqEd0valI9UY`. |
+| 0.7 Round 2 | Who is Bob? | Managed `meiyang_microsoft` cannot register apps and must not be used. The user created personal `dunalduck2`; live scratch is `dunalduck2/archon-lite-arena-bob`, same per-author path as Alice. |
+| 0.7 Round 2 | May registered SDK tools run? | Yes. The real SDK requires `approve-once` for exact registered custom tools; reject everything else. The live Alice tool initially failed without this approval and then opened PR #3. |

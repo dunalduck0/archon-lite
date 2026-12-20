@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { createStore } from '../src/store/index.js';
 import { Sessions } from '../src/sessions/index.js';
@@ -7,6 +7,40 @@ import { GitHubOAuth, Identity, syntheticRoster } from '../src/identity/index.js
 import { listen } from '../src/web/index.js';
 import { Memory } from '../src/memory/index.js';
 import { Artifacts } from '../src/artifacts/index.js';
+import { PullRequests } from '../src/pull-requests/index.js';
+import { createPRSimulator } from './pr-simulator.js';
+
+export async function pullRequestsIntegration(url) {
+  const first = createStore({ backend: 'postgres', url });
+  const second = createStore({ backend: 'postgres', url });
+  const sql = new pg.Client({ connectionString: url });
+  const alice = { id: `pr-alice-${randomUUID()}`, login: 'PR Alice' };
+  const bob = { id: `pr-bob-${randomUUID()}`, login: 'PR Bob' };
+  const adapter = { select: () => ({ mode: 'fixture' }), start() { return { cancel() {} }; } };
+  const github = createPRSimulator();
+  const a = new Sessions(first, adapter, { shared: true, identity: new Identity(first), githubPR: github });
+  const b = new Sessions(second, adapter, { shared: true, identity: new Identity(second), githubPR: github });
+  try {
+    await first.init(); await second.init(); await sql.connect(); await first.admit(alice); await first.admit(bob);
+    const id = (await a.create(alice)).id;
+    const run = await a.submit(id, 'PR SQL', 'pr-sql', alice);
+    const scope = { sessionId: id, runId: run.id, generation: 0, actor: alice, shared: true, checkAdmission: true };
+    const args = { requestId: 'r', repository: `owner/repo-${randomUUID()}`, base: 'main', head: `c5/test-${randomUUID()}`, headSha: 'a'.repeat(40), title: `PR SQL ${id}` };
+    github.state.loss = true;
+    const pending = await a.pullRequests.open(args, scope);
+    assert.equal(pending.state, 'pending');
+    assert.equal((await sql.query('SELECT state FROM c5_pull_requests WHERE id=$1', [pending.id])).rows[0].state, 'pending');
+    const [one, two] = await Promise.all([a.pullRequests.open(args, scope), b.pullRequests.open(args, scope)]);
+    assert.equal(one.id, pending.id); assert.equal(two.id, pending.id); assert.equal(two.state, 'linked');
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_pull_requests WHERE id=$1', [pending.id])).rows[0].count, 1);
+    const reader = await b.artifactReader(id, bob);
+    assert.equal((await new PullRequests(second, github).list({}, reader))[0].pr.number, 1);
+    assert.equal(github.state.calls.filter(item => item.operation === 'open').length, 1);
+    await assert.rejects(b.pullRequests.open({ ...args, title: 'changed' }, scope), error => error.status === 409);
+    await assert.rejects(a.pullRequests.open({ ...args, requestId: 'other' }, { ...scope, actor: bob }), error => error.status === 409);
+    await assert.rejects(a.pullRequests.list({}, { sessionId: id, actor: { id: 'not-admitted', login: 'Not admitted' }, checkAdmission: true }), error => error.status === 403);
+  } finally { await first.revoke(alice.id); await first.revoke(bob.id); await sql.end(); await first.close(); await second.close(); }
+}
 
 export async function artifactsIntegration(url) {
   const first = createStore({ backend: 'postgres', url });

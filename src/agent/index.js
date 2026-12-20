@@ -130,7 +130,11 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
         if (stopped) return;
         try {
           session = await execution.createSession({
-            streaming: true, availableTools: tools ? tools.map(tool => `custom:${tool.name}`) : [], excludedTools: tools ? ['builtin:*', 'mcp:*'] : ['builtin:*', 'mcp:*', 'custom:*'], ...(tools ? { tools } : {}), onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
+            streaming: true, availableTools: tools ? tools.map(tool => `custom:${tool.name}`) : [], excludedTools: tools ? ['builtin:*', 'mcp:*'] : ['builtin:*', 'mcp:*', 'custom:*'], ...(tools ? { tools } : {}), onPermissionRequest: request => {
+              const name = request?.toolName;
+              if (request?.kind === 'custom-tool' && tools?.some(tool => name === tool.name || name === `custom:${tool.name}`)) return { kind: 'approve-once' };
+              return { kind: 'reject' };
+            },
             systemMessage: { mode: 'append', content: tools ? `Use only the scoped tools: ${tools.map(tool => tool.name).join(', ')}. Do not access repositories or perform external actions.` : 'Respond only to the text prompt. Do not use tools, access repositories, or perform external actions.' }
           });
           if (stopped) { await session.abort?.(); return; }

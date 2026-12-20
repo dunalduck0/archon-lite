@@ -56,7 +56,7 @@ export function publicRun(run) {
   return value;
 }
 export function publicSession(value) {
-  const { artifacts, ...session } = value;
+  const { artifacts, pullRequests, ...session } = value;
   return { ...session, runs: value.runs?.map(publicRun), ...(value.notes ? { notes: value.notes.map(note => { const { contentHash, ...publicNote } = note; return publicNote; }) } : {}) };
 }
 export function publicMemory(value) {

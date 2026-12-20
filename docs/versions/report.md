@@ -92,3 +92,20 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - Final counts: design 2,742 whitespace/2,970 natural; plan 2,312 whitespace/2,579 natural (append-only v0.6 task history).
 - Parent real gate: nonce `c5-46fb6d5522464516a636d83106d51a78`, artifact session `5c027357-3bb7-4166-bdc4-762e1616f3b9`, Alice run `c1446c47-faa0-4e2f-99d1-f50f233ab04f`, Bob run `e21d03cb-c41e-4d61-adb8-e576b77e6099`, immutable IDs `9eee0814-d48f-4e9d-9443-b37a61936920`, `4e097e73-1738-4d20-8fe7-67ca3222ade9`; independent Bob HTTP/SSH SQL and no duplicate/Memory.
 - Deferred: PR delivery, artifact tree/HTML/images/downloads, dev containers, live OAuth/operator setup, real HTTPS and Ubuntu SDK authentication. No live GitHub application write or credential transfer.
+- Remote CI: GitHub Actions run `50650326361` completed successfully on `8507d3bd1888bf254c7a83b0303154a80a654019`.
+
+## Version 0.7
+
+- Start: 2026-12-20 08:29 Pacific.
+- Status: design in progress.
+- Adds: bounded GitHub PR delivery/intent stand-in and per-run association.
+- Design approved; planning in progress.
+- Plan approved; T-16 durable standalone PR ledger and lost-response reconciliation implemented. Local Node 24 57/57 and typecheck passed.
+- T-17: explicit exact-SHA PR observation invalidates prior CI on head change; stale generations fenced. Local Node 24 62/62 and typecheck passed.
+- Round 2: real production GitHubPR and GitHub DEVICE grants; encrypted per-author PostgreSQL credentials, protected PR metadata/UI and exact-SHA observation.
+- Live: Alice `dunalduck0` and Bob `dunalduck2` DEVICE grants persisted; each stored grant was independently re-read and `GET /user` returned the matching login. Bob's real Ubuntu per-author SDK returned `LIVE`.
+- Live Alice SDK called `pr_open` on scratch branch `c5/v07-live-489d90eb` and created https://github.com/dunalduck0/archon-lite-arena/pull/3, exact head `d95a8b0abfcdd45d1154de1ee00b5a71e7d7b375`, session `7eb25228-dc78-42c7-92b1-19ba98f51045`. Independent public GitHub GET confirmed open/base `main`/same SHA. Real protected HTTP returned 200 to Alice and Bob for that same linked PR. SQL integration separately verified pending/lost-response reconciliation, one association and independent reader.
+- Local: disposable Edge verifies shared pending → linked rendering and safe new-tab URL; offline Node 68/68 and typecheck passed separately.
+- Design/plan: 2,815 / 1,837 whitespace-delimited words at the Round 2 revision.
+- Deferred: automatic repair/merge, dev containers, full v1 UI, HTTPS, and reviewer/operator approval of live scratch PR; v0.7 is not v1 conformance.
+- End: 2026-12-20 10:05 Pacific; status: core implemented and live-verified; parent owns final arena commit/push/CI.

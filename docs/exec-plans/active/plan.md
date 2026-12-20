@@ -1,108 +1,112 @@
-# Archon-Lite v0.6
+# Archon-Lite v0.7
 
-**Goal:** Deliver [Flow 5: Create, list and read session artifacts](../../design-docs/design.md#5-create-list-and-read-session-artifacts) without changing Memory, home or standalone authority.
+**Goal:** Prove [scratch PR delivery](../../design-docs/design.md#end-to-end-flows) with the original author's DEVICE grant, one durable association after response loss and honest exact-SHA status.
 
 ## Execution policy
 
-Parent owns approval, snapshots, report, single version commit, push and CI on `arena/c5-mai` only. No PR or other GitHub writes. Start implementation only on explicit approval. Serialize tasks and fixed-port runs. Each task owns its focused checks and fixtures in `test/`, setup in `README.md` and syntax coverage in `package.json` alongside paths below. Start from a failing case; retain sanitized evidence only.
+One version milestone; implementation requires explicit approval. Parent alone owns snapshots, report, single commit, `arena/c5-mai` push and CI. No agent commits or publication PRs. Only the product may create scratch PRs under [Environments](../../../AGENTS.md#environments): Alice only now, pre-existing `c5/...` → `main`. No pushes, comments, repair or merge by the product. Serialize overlapping edits and fixed ports. Each task owns its focused fixtures/checks in `test/`, commands in `package.json` and setup in `README.md`. Start with a failing case; retain only sanitized IDs, statuses and timings, never grants, codes, cookies or raw responses.
 
 All commands start at the isolated Windows worktree root with Node 24 after `npm ci`, under [Environments](../../../AGENTS.md#environments). **Local** = `npm test` and `npm run typecheck` (syntax). **Disk** = `npm run test:browser` with standalone Fixture, temporary disk directory and disposable Edge on loopback. **SQL** = `npm run test:ubuntu -- --store-only` staging current sources via strict SSH/scp to `homeserver-dev` for real PostgreSQL 17. Reuse unique `c5-` resources, refuse ownership/port conflicts, await database readiness and `/health` where applicable. Verify owned cleanup in finally even on failure; unknown cleanup fails the run.
 
 ## Test approach
 
-Offline Node for validation, redaction, import and sink restrictions, SDK registration and real disk/process integration. Ubuntu PostgreSQL for concurrency, admission, rollback and recovery. Playwright Edge for navigation and rendering locally and against shared LAN Express with independent Ubuntu HTTP and SSH SQL. Only GitHubOAuth and the external CopilotSDK client are substituted; explicitly select labeled Fixture. [CI](../../../.github/workflows/ci.yml) runs `npm ci` and `npm test --if-present`, not Edge or SQL.
+Offline Node for validation, registration, import boundaries and fault permutations; real disk/Edge for standalone replay; real PostgreSQL for races, admission and rollback. Only external GitHub PR/OAuth services and CopilotSDK client may be doubled; labeled Fixture for deterministic tests only. [CI](../../../.github/workflows/ci.yml) runs `npm ci` and `npm test --if-present`, not SQL or live proof.
 
-**Verified by inspection:** [v0.5 evidence](../../versions/plan-v0.5.md#progress-log) covers both harnesses. Sessions sanitizes tasks and caps them at 4,000 characters; Fixture consumes `fixture:tools` tasks. Use registered handlers directly for original-secret comparisons and maximum content. Store has disk locks/rename and transactional Memory guards. Fixture currently emits results immediately after tool calls. **Unverified, not prerequisites:** live OAuth, HTTPS and authenticated Ubuntu SDK.
+Every requirement also needs live evidence on its real surface. Parent coordinator owns the shared SDK/DEVICE scratch exercise with Alice and personal Bob `dunalduck2/archon-lite-arena-bob`. Combine Edge, authenticated HTTP, independent SSH SQL and GitHub observations. Carry pending live checks forward without blocking unrelated work; never count doubles, skipped checks or HTTP as proof of live integrations or HTTPS.
+
+**Verified by inspection:** [prior evidence](../../versions/plan-v0.6.md#progress-log), Fixture pause/tools and Ubuntu store runner remain. Sessions attaches GitHubPR; Identity seals grants; PostgreSQL has `c5_identity_grants` and `c5_pull_requests`; Web and `renderPRs` already expose the list. **Unverified:** integration, live credentials/heads, SDK completion and independent live observation; first proofs below. HTTPS remains outstanding.
 
 ## Roadmap
 
-Completed scope and dependencies through [M-05](../../versions/plan-v0.5.md#milestones) stay in the linked snapshots.
+Keep completed standalone work. Prove the transaction boundary before risking a write; reuse the live UI driver for destructive restart checks in a separate owned deployment. v1 requires independent confirmation of the entire [target design](../../target/design-v1.0.md) and [UI](../../target/ui-v1.0.md); conformance rows later.
 
 ```mermaid
 flowchart TD
-  subgraph Recall["v0.5 · Complete"]
-    M05["M-05 · Find, remember and note"]
-  end
-  subgraph Reports["v0.6 · Session artifacts"]
+  subgraph Reports["v0.6 · Complete"]
     M06["M-06 · Publish and reopen safe run results"]
   end
-  M05 --> M06
+  subgraph Delivery["v0.7 · Scratch delivery"]
+    M07["M-07 · Reconcile and inspect session PRs"]
+  end
+  M06 --> M07
 ```
 
 ## Milestones
 
-### M-06 · Publish and reopen safe run results
+### M-07 · Reconcile and inspect session PRs
 
-**Depends on:** [M-05](../../versions/plan-v0.5.md#milestones).
+**Depends on:** [M-06](../../versions/plan-v0.6.md#milestones).
 
-**Owns:** T-12–T-15 below.
+**Owns:** T-16–T-20 below.
 
-**Work:** Follow [C-01–C-16](../../design-docs/design.md#components-and-contracts): prove the scoped lifecycle in standalone, then shared transactions before exposing protected reads. Keep independent LAN observation separate from product code.
+**Work:** Connect [C-01–C-18](../../design-docs/design.md#components-and-contracts) through existing tools, both Stores and protected reads. PullRequests alone reconciles; GitHubPR uses Identity, never Store. Carry T-16/T-17 replay and observation cases into real service runs below.
 
-**Done when:** Local, Disk, SQL and T-15's LAN commands prove Flow 5 with Flows 1–4 intact ([A-01–A-11](../../design-docs/design.md#architecture-invariants)). Bob reopens Alice's redacted result; retries don't multiply records and denied readers get nothing.
+**Done when:** Local, SQL, Disk and T-19/T-20 commands prove Flows 1–3 ([A-01–A-13](../../design-docs/design.md#architecture-invariants)) including both real authors: one association or honest uncertainty after restart, never stale green or transferred authority. Missing live evidence leaves M-07 pending.
 
-#### T-12 · Create and recover standalone artifacts
+#### T-16 · Recover one standalone open after a lost response
 
-**Depends on:** [M-05](../../versions/plan-v0.5.md#milestones).
+**Depends on:** [M-06](../../versions/plan-v0.6.md#milestones).
 
-**Owns:** planned `src/artifacts/`, `src/agent/`, `src/sessions/`, `src/store/{common,index}.js`.
+**Owns:** `src/pull-requests/`, `src/sessions/`, `src/agent/tools/`, `src/agent/fixture/`, `src/store/{common,index}.js`.
 
-**Work:** C-03–C-07/C-10/C-15/C-16. Bind `artifact_create` `{requestId,title,type,content}`, `artifact_list` `{limit,offset}` and `artifact_read` `{id}` to current session, run generation and operator via Sessions → AgentTools → Artifacts → Store. Extend SDK allowlist, inventory checks and Fixture handlers only for supported backends. Validate title 1–120, content 1–32,000, Markdown or complete JSON. Reuse redaction for title and Markdown; recursively protect JSON keys and string values including credential fields, preserving valid JSON. Withhold on failure. Compare originals privately using the existing digest pattern before transformation. Atomically persist immutable server ID, attribution, creation time and replay identity under disk serialization; keep records out of ordinary session projections.
+**Work:** Completed offline C-03–C-07/C-10/C-15/C-17/C-18. Scoped `pr_open`, separate atomic disk ledger, private [replay identity](../../design-docs/design.md#why-these-boundaries), independent test `open`/`find` simulator and lookup-only recovery.
 
-**Done when:** Local (Flows 2/5; A-01–A-03/A-07/A-09–A-11) exercises registered handlers and real disk recovery. Same session/run/operation/request ID replays one ID concurrently and after reopen; changed actor/title/type/exact original content conflicts (409), including equivalent JSON or equally masked inputs. Different runs are independent. Verify metadata only (default 20, max 100, offset), typed read, invalid bounds/type/JSON 400, scope overrides 403, foreign/missing 404, stale generation 409. Redaction or write failure gives safe 503 without acknowledgment or partial state; no secrets in files, logs, results or errors. Ordinary tasks create nothing.
+**Done when:** Local (Flows 1–3; A-01–A-04/A-07/A-09–A-12) proved pending before dispatch, link before success, one open across loss/race/restart, Stop fencing, explicit retry only after absence, invalid 400, forged 403, conflicting replay/ownership 409 and safe 503 without partial state.
 
-#### T-13 · Commit shared artifacts under the original author's authority
+#### T-17 · Observe the linked SHA without carrying green forward
 
-**Depends on:** T-12.
+**Depends on:** T-16.
 
-**Owns:** `src/artifacts/`, `src/agent/tools/`, `src/sessions/`, `src/store/`.
+**Owns:** `src/pull-requests/`, `src/agent/tools/`, `src/sessions/`, `src/store/{common,index}.js`.
 
-**Work:** C-03–C-05/C-09/C-11/C-12/C-14–C-16. Extend the same handlers to PostgreSQL with idempotent schema and transactional replay uniqueness. Reuse same-client admission and active-generation checks at commit; bind immutable author, not current turn holder. Keep reads scoped and independent of Memory, including on recovery.
+**Work:** C-03/C-04/C-07/C-10/C-15/C-17/C-18. Bind `pr_observe {intentId}` to current-session reader scope and active calling run. Extend simulator with explicit bounded `observe` by linked PR and exact SHA; persist safe status separately from immutable association. Provide bounded metadata reads without remote calls.
 
-**Done when:** Local and SQL (Flows 1–2/4–5; A-01–A-03/A-07–A-11) verify T-12's contract on PostgreSQL via real Sessions and independent connections. Competing creates commit once; SQL confirms sanitized typed content and attribution, no Memory effect. Bob can list/read after claiming, not impersonate Alice. Revocation, stale calls across Stop/Resume, rollback, outage and failed redaction leave no unauthorized change, unsafe output, dispatch or fallback. Recovery retains IDs and conflicts.
+**Done when:** Local (Flows 1–2; A-01–A-03/A-07/A-09/A-10/A-12) drives pending, passing, failing and unknown through registered tools. After passing, changed head yields `head_changed`/unknown across reopen; mismatched CI never supplies green. Missing/foreign intent 404, stale callback 409, unavailable adapter 503. No polling, open or remote mutation from observation or reads; no unsafe URLs, raw payloads or secrets in files, history, logs or output.
 
-#### T-14 · Open protected, inert artifact URLs
+#### T-18 · Serialize shared delivery under the original author
 
-**Depends on:** T-13.
+**Depends on:** T-17.
 
-**Owns:** `src/web/`, `src/sessions/`, `web/`, `src/agent/fixture/`.
+**Owns:** `src/{store,pull-requests,sessions,identity}/`, `src/agent/tools/`, `src/agent/index.js`, `src/web/server.js`, `test/{postgres,identity-postgres}.js`.
 
-**Work:** C-01–C-03/C-07/C-10/C-12/C-16. Web checks Identity and calls Sessions → Artifacts for planned GET pages `/sessions/:id/artifacts` and APIs `/api/sessions/:id/artifacts`, each plus `/:artifactId`. Check association on direct access. Add ordinary session links, bounded metadata and attributed detail; no home surface or write route. Build Markdown with safe DOM, escape raw HTML, disable scripts/forms/images/iframes, allow only `http`, `https`, `mailto` links, keep relative links inert. JSON is text. Extend disk Edge harness for real post-restart creation replay: allow deterministic Stop after Fixture create commits and before completion, then Resume the same run, not just task resubmission.
+**Work:** First exercise schema re-init and competing real Sessions through the SQL runner. C-02–C-07/C-09–C-18: reuse parent ledger, grant cipher and adapter. Resolve reverse Store imports of `protectPR`, stale simulated-only tool/check assumptions and SDK credential fallback into GitHubPR. Enforce DEVICE-only verified author, admission/generation before and after calls, and allowed target before intent. Verify branch SHA before POST, reject redirects and never treat incomplete/disagreeing lookup as absence. Keep admitted observation distinct from write ownership.
 
-**Done when:** Local, SQL and Disk (Flows 1–3/5; A-02/A-04/A-05/A-07–A-11) show admitted reads, anonymous API 401/sign-in page, unadmitted or revoked 403, missing/foreign 404, invalid pagination 400 and safe 503. No browser writes or content in list responses. Edge follows links, opens new tabs, refreshes and goes back without dispatch. Hostile markup, disguised protocols and relative URLs produce no active nodes, execution or resource loads; permitted links work. Check no artifact `innerHTML` sink. Separate standalone restart and Resume return the original operator artifact once.
+**Done when:** Local and SQL (Flows 1–3; A-01–A-04/A-07–A-13, SQL portion) show encrypted author isolation across reopen, one committed pending then exclusive sanitized link under concurrent retry, no Memory/artifact copy. Unsafe base/branch/repo or impersonation 403, stale/changed input or ambiguity 409, missing grant, rollback or outage 503; no blind POST, disk fallback or late commit after Stop/revocation. Repeat remote cases live in T-19/T-20.
 
-#### T-15 · Correlate shared results across Web and database restarts
+#### T-19 · Follow Alice's real scratch PR from the session
 
-**Depends on:** T-14.
+**Depends on:** T-18.
 
-**Owns:** `scripts/ubuntu.js`, `scripts/ubuntu-remote.js`, `test/ubuntu.js`, `test/harness.test.js`.
+**Owns:** `src/web/`, `src/sessions/`, `src/identity/`, `src/agent/`, `src/pull-requests/`, `web/`, `scripts/ubuntu{,-remote}.js`, `test/{helpers,browser,ubuntu}.js`.
 
-**Work:** C-01/C-02/C-07/C-08/C-11–C-13/C-15/C-16. Extend [Flow 3](../../design-docs/design.md#3-windows-edge-to-ubuntu-nonce-recovery-and-cleanup) with Alice's Fixture task and Bob's tool and ordinary URL reads. Reuse T-14's controlled replay and hostile inputs. Independently observe artifacts via session-ID-only SSH SQL and separately authenticated Ubuntu HTTP, never feeding SQL the Edge nonce or expected artifact IDs. No test write API.
+**Work:** First prove disk child replay via test-only injection and shared `/health` via real `src/web/server.js` (current Ubuntu tests force synthetic OAuth). Alice and Bob signed in via `GITHUB_CLIENT_ID=Ov23lir7EqEd0valI9UY`; Bob personal account `dunalduck2` and repository `dunalduck2/archon-lite-arena-bob` are live. C-01–C-08/C-10/C-12/C-13/C-15/C-17/C-18: protected GET and safe DOM checks, Fixture pause locally and opt-in shared Edge driver. The real Alice SDK opened PR #3; Bob independently read the protected API and ran his own SDK prompt.
 
-**Done when:** `npm run test:ubuntu` (Flows 1–5; A-01–A-11) passes both readiness probes and existing identity, FIFO, controls and Memory/notes checks. Separate Edge profiles at `192.168.1.55:4501` confirm denied access and inert rendering. Match fresh nonce, session/run/request/artifact IDs, actor, type and redacted content with Ubuntu HTTP and SQL as exposed, before and after Web then same-volume database restart with Web stopped; same-run replay leaves one record. `npm run test:ubuntu -- --force-failure` exits nonzero after live submission; `npm run test:ubuntu -- --database-only` passes timeout proof. Verify owned PIDs, listeners, container, volume, staging and profiles gone in all paths.
+**Done when:** Local, SQL, Disk and planned `npm run test:ubuntu -- --live-alice` (Flows 1–3; A-01–A-05/A-07–A-10/A-12/A-13) show session-only `GET /api/sessions/:id/pull-requests` (20 default/100 max), 400 invalid, 401 anonymous, 403 denied/revoked, 404 missing, safe 503. Disk Stop/restart/Resume retains one intent. Live Edge opens only canonical new-tab PR with actor and SHA; independently verify Alice's passing test, one review and up-to-date head. Denied/expired DEVICE or missing grant never substitutes credentials. No markup execution, deceptive links, browser writes, implicit observation or redispatch on refresh/sign-out.
+
+#### T-20 · Independently correlate shared recovery and cleanup
+
+**Depends on:** T-19 driver and safety checks; no dependency on completing human sign-in to build the harness.
+
+**Owns:** `scripts/ubuntu.js`, `scripts/ubuntu-remote.js`, `test/ubuntu.js`, `test/harness.test.js`, recovery fixes in `src/{sessions,store,pull-requests,identity,agent}/`.
+
+**Work:** First prove separate authenticated Ubuntu HTTP (existing observer accepts only standin), session-ID-only SSH SQL and durable key reuse after owned restart. Personal Bob ID/repo and distinct DEVICE/SDK sign-in are verified; never use managed account. C-01–C-18: extend T-19 driver with isolated profiles and test-only response loss after real creation, not fabricated GitHub results. Compare remote counts, Edge and backend without passing expected nonce/IDs/SHA to SQL. Use coordinator-confirmed scratch conditions for ambiguity, CI transitions and changed head; missing conditions stay pending. Preserve process identity checks and same-volume restart with Web down.
+
+**Done when:** `npm run test:ubuntu`, planned `npm run test:ubuntu -- --live-recovery` (Alice) and `npm run test:ubuntu -- --live-authors` (both) prove Flows 1–3, A-01–A-13. Match fresh nonce, session/run/actor/request/intent/PR and SHA at `192.168.1.55:4501`, HTTP and SQL. Pending after loss becomes one exact link across restart and concurrent explicit replay; stopped stays stopped. Repeat T-18 negatives live, including unavailable lookup, blocked disagreement and definitive absence. Observe pending/failing/passing only on linked SHA, changed head and no CI unknown. Bob reads Alice's link but acts only as Bob. Preserve admission limits, FIFO, author controls, client retirement, history, Memory/notes and inert artifacts. `npm run test:ubuntu -- --force-failure` fails after submission; `npm run test:ubuntu -- --database-only` proves timeout cleanup. No owned PIDs, listeners, container, volume, staging, grant data or profiles left on any exit.
 
 ## Progress log
 
-Immutable history: [v0.1](../../versions/plan-v0.1.md#progress-log), [v0.2](../../versions/plan-v0.2.md#progress-log), [v0.3](../../versions/plan-v0.3.md#progress-log), [v0.4](../../versions/plan-v0.4.md#progress-log), [v0.5](../../versions/plan-v0.5.md#progress-log).
+Immutable [v0.6 history including links to v0.1–v0.5](../../versions/plan-v0.6.md#progress-log).
 
-- 2026-12-20 M-05 DONE — parent confirmed `5736c5657205918f83e32ac6ae4da3910e747e44`, CI `50637779790` succeeded.
-- 2026-12-20 PLAN UPDATED IN PLACE — parent approved saved v0.6 design and exact map. M-06 and T-12–T-15 designed, not enforced.
-- 2026-12-20 T-12 STARTED — arena/c5-mai; pre-change HEAD 5736c5657205918f83e32ac6ae4da3910e747e44; parent approves T-12 only and owns final single commit/push/CI, no PR or live GitHub writes. Baseline npm test (31/31), npm run typecheck and git diff --check passed.
-- 2026-12-20 T-12 PROGRESS — failing-first registered handler tests exposed absent artifact tools; added disk-backed scoped typed artifacts, recursive JSON/Markdown/title redaction, original digests and concurrent/reopened replay, with no ordinary session projection or automatic Memory. PostgreSQL implementation remains T-13; shared disk simulation verifies original author and stale generations. Independent simplifier `claude-sonnet-5` (runtime Claude family) recommended two net duplicate removals, applied; retained separate artifact bounds/messages. Local quality `gpt-5.3-codex` (runtime listing verified) approved; security `gemini-4-neon` (runtime Google Gemini family) found prefixed/compound credential fields, max-JSON redaction expansion and direct Store return redaction; separate failing-first regressions reproduced all three and fixes passed. Focused tests 7/7; `npm test` 38/38; `npm run typecheck`; `npm run test:browser` (disposable standalone/shared Edge); `git diff --check` passed. Parent owns final single commit/push/CI; no PR or live GitHub writes.
-- BLOCKER: T-12 reviewed implementation SHA and final Linux CI/publication remain parent-owned; this assignment explicitly forbids commit/push and assigns final real remote gates to the parent. T-13 not started.
-- DECISION: cached Node 24.24.0 (offline npm exec) ran `npm run typecheck` and disposable Edge successfully; a first parallel full suite had one transient Fixture assertion (no artifacts at failure), then isolated Fixture and serial full Node 24 suite (38/38) passed. No unrelated filesystem or remote writes.
-- 2026-12-20 PLANNER RESOLVED — parent explicitly reviewed T-12 and waived the intermediate reviewed-SHA/publication blocker for the single final version commit; parent owns final CI and real remote gates.
-- 2026-12-20 T-12 DONE — parent accepted prerequisite and explicitly waived intermediate publication/CI; T-13 ready.
-- 2026-12-20 T-13 STARTED — arena/c5-mai; pre-change HEAD 5736c5657205918f83e32ac6ae4da3910e747e44 (T-12 working tree present); parent assigns T-13 only and owns final single commit/CI and real remote gates. Baseline cached Node 24 offline suite 38/38, typecheck and git diff --check passed.
-- 2026-12-20 T-13 PROGRESS — failing-first PostgreSQL tests exposed absent registration, Store methods and reader scope. Added idempotent c5_artifacts with composite session/run FK and replay uniqueness, transaction/session/advisory locking, same-client admission, active generation/original author checks, bounded scoped reads independent of Memory, and admitted reader scope without a current turn. Real PostgreSQL integration covers independent clients, sanitized SQL, retries/conflicts, Bob reads after claiming, revocation, rollback, redaction, outage and recovery. Independent simplifier `claude-sonnet-5` (Claude family) found no net cuts; quality `gpt-5.3-codex` (OpenAI GPT-5 family) and security `gemini-4-neon` (Google Gemini family) approved. Cached Node 24 offline suite 42/42, typecheck, disposable standalone/shared Edge and git diff --check passed; final real SQL/CI remain parent-owned. No commit/PR/live GitHub writes; T-14 not started.
-- DECISION: the inherited T-12 SDK/Fixture assertion was transient when the offline suite and Edge ran concurrently; isolated and serial Node 24 reruns passed, and a safe SDK failure diagnostic was retained. Local gates were serialized for final verification.
-- 2026-12-20 T-13 DONE — gate: pass — verified: C-03–C-05/C-09/C-11/C-12/C-14–C-16, A-01–A-03/A-07–A-11 — commands: cached Node 24 offline suite 42/42, typecheck, disposable Edge, git diff --check — notes: base 5736c5657205918f83e32ac6ae4da3910e747e44; parent explicitly waived intermediate reviewed-SHA/publication blockers for the single final commit and owns final real PostgreSQL/CI; no commit/push/PR.
-- 2026-12-20 T-14 STARTED — arena/c5-mai; pre-change HEAD 5736c5657205918f83e32ac6ae4da3910e747e44 (T-12/T-13 working tree present); parent accepts T-13 and assigns T-14 only, owns final commit/CI and real remote gate. Baseline cached Node 24 offline suite 42/42, typecheck and git diff --check passed.
-- 2026-12-20 T-14 PROGRESS — failing-first HTTP/renderer/Resume tests exposed missing routes and unsafe raw-HTML nesting; added protected ordinary/API list/detail, admission before association, strict bounded pagination and fail-closed 503, inert Markdown/JSON DOM, ordinary links and standalone stopped-run Resume. Fixture `fixture:pause` commits scoped tools before a deterministic generation-0 pause; Resume increments generation and replays the same run/IDs after disk restart. Independent simplifier `claude-sonnet-5` (Claude family) found one unused pseudo-marker branch, removed; independent quality `gpt-5.3-codex` (OpenAI GPT-5 family) and security `gemini-4-neon` (Google Gemini family) approved. Focused tests 4/4; cached Node 24 offline suite 46/46; typecheck; disposable standalone/shared Edge including hostile markup, JSON text, allowed-link interception, Stop, real process restart and unchanged replay IDs; git diff --check passed. Real PostgreSQL integration checks are wired in `test/identity-postgres.js`; SQL/CI remain parent-owned. No commit/PR/live GitHub writes.
-- DECISION: the initial standalone restart harness used a 1800 ms Fixture delay; under load the existing interrupted assertion timed out once at browser.js:65. Raised only that harness's initial delay to 5000 ms so it reliably remains active after progress 1 and process stop; a subsequent standalone/shared Edge rerun passed. The 1800 ms delay remains for subsequent fail/replay service starts. Node 24.24.0 cached offline and full gates ran serially.
-- 2026-12-20 T-14 DONE — gate: pass — verified: C-01–C-03/C-07/C-10/C-12/C-16, A-02/A-04/A-05/A-07–A-11 — commands: focused 4/4; cached Node 24 offline suite 46/46; npm run typecheck; disposable standalone/shared Edge; git diff --check — notes: base 5736c5657205918f83e32ac6ae4da3910e747e44; parent explicitly waived intermediate reviewed-SHA/publication blockers for the single final commit and owns real SQL/CI; no commit/push/PR. T-15 not started.
-- 2026-12-20 T-15 STARTED — arena/c5-mai; pre-change HEAD 5736c5657205918f83e32ac6ae4da3910e747e44 (T-12–T-14 working tree present); parent accepts T-14, assigns T-15 only and owns final gate/commit/CI; no PR/commit. Baseline cached Node 24 offline suite 46/46, typecheck and git diff --check passed.
-- 2026-12-20 T-15 PROGRESS — failing-first harness test exposed absent independent session-only artifact SQL; added SQL and separately authenticated Ubuntu Bob HTTP list/detail observations. Shared Edge Flow 5 creates Alice Markdown/JSON through Fixture, Bob claims and reads via scoped tools and ordinary URLs, and independently correlates nonce/session/run/request/artifact IDs, actor/type/redacted content via SQL (session ID only) and Bob HTTP. Anonymous 401, outsider 403, cross-session 404, invalid pagination 400, hostile markup/protocols/relative links inert, JSON text, allowed link and no Memory were exercised. Alice Stop survives Web and same-volume PostgreSQL restarts; original author Resume generation 1 replays the same two IDs without multiplying records. Independent simplifier `claude-sonnet-5` (Claude family) found duplicated observer logout; shared helper applied and gates rerun. Quality `gpt-5.3-codex` (OpenAI GPT-5 family) and security `gemini-4-neon` (Google Gemini family) approved. Real full Ubuntu flow, forced failure cleanup and database timeout passed; cached Node 24 offline suite 47/47, typecheck, disposable standalone/shared Edge and git diff --check passed. No commit/PR/live GitHub writes.
-- DECISION: existing shared sign-out could race polling 401 reload with explicit navigation; wait for URL commit before waiting for sign-in UI, preserving the 401 proof. The synthetic token in Markdown follows an escaped newline plus a space so the token boundary is recognized by the existing redactor; JSON password is independently redacted. Anonymous Edge profile is created then closed; final cleanup verifies the whole temporary profile root absent. No product behavior changed for these harness fixes.
-- 2026-12-20 T-15 DONE — gate: pass — verified: C-01/C-02/C-07/C-08/C-11–C-13/C-15/C-16, A-01–A-11 — commands: focused 2/2; cached Node 24 offline 47/47; npm run typecheck; npm run test:ubuntu; npm run test:ubuntu -- --force-failure (expected exit 1 after live submission and cleanup); npm run test:ubuntu -- --database-only; disposable standalone/shared Edge; git diff --check — notes: base 5736c5657205918f83e32ac6ae4da3910e747e44; real artifact nonce c5-afc7fe4a5bcb47029024f418a1b19dd3, session 2806f460-1a82-469a-b8b3-c01dd1127412, Alice run 1de13c10-202c-4941-9b65-05be45b12f4b generation 1, Bob run 3156097a-9b51-40bd-bdb6-1ea7d4cce797, request c23fbc3c-bf83-4056-8f14-58f3afd47f88, IDs 8ebbbef1-cd2f-4ff0-bb7d-a4f676a11961 and 526d3c56-eb3d-4e5e-bcd3-a0d0ce4a6f06; parent owns final commit/CI and waived intermediate publication blockers, no commit/push/PR. v0.7 not started.
-- 2026-12-20 M-06 DONE — parent independently reran full real shared Edge/HTTP/SQL, nonce `c5-46fb6d5522464516a636d83106d51a78`, artifact session `5c027357-3bb7-4166-bdc4-762e1616f3b9`; 47/47 offline, typecheck and disposable Edge passed. Parent owns single version publication.
+- 2026-12-20 PLAN UPDATED IN PLACE — parent confirms M-06 at `8507d3bd1888bf254c7a83b0303154a80a654019`, CI `50650326361` succeeded. Saved design and map approved. M-07 / T-16–T-20 designed, not enforced.
+- 2026-12-20 T-16 STARTED — arena/c5-mai; pre-change HEAD `8507d3bd1888bf254c7a83b0303154a80a654019`; parent approves T-16 only, owns final commit/push/CI, no commit/PR/live GitHub writes. Baseline offline suite 47/47, typecheck and git diff --check passed; cached Node 24.24.0 available. Existing saved design/plan/map/report edits were already present.
+- 2026-12-20 T-16 PROGRESS — failing-first tests exposed missing `pr_open`; implemented a standalone atomic disk PR ledger separate from ordinary session projections, per-run original actor/generation fencing, pending-before-dispatch, find-before-retry, exact private replay digest, exclusive pending/linked ownership and safe redacted external inputs. Added independent test-only simulator and 10 focused cases; registered Fixture/SDK tools without a live default. Simplifier `claude-sonnet-5` (Claude family) found duplicated artifact/PR scope; `prScope` now delegates it. Local quality `gpt-5.3-codex` (GPT-5 family) and security `gemini-4-neon` (Google Gemini family) approved after fixes and final recheck. Cached Node 24.24.0 full offline suite 57/57, syntax and `git diff --check` passed. No commit/PR/live GitHub writes; T-17 not started.
+- DECISION: reject dot-prefixed repository names except the canonical GitHub special `.github` name; exact dot segments and deceptive dot-prefixed paths must not become PR links.
+- BLOCKER: final reviewed implementation SHA, Linux CI and publication remain parent-owned; this assignment explicitly forbids commit/push/PR and assigns final real remote gates to the parent.
+- 2026-12-20 PLANNER RESOLVED — parent explicitly reviewed T-16 and waived the intermediate reviewed-SHA/Linux-CI blocker for the single final version commit; parent owns final gates.
+- 2026-12-20 T-16 DONE — parent accepted prerequisite and explicitly waived intermediate publication/CI; T-17 ready.
+- 2026-12-20 T-17 STARTED — arena/c5-mai; pre-change HEAD `8507d3bd1888bf254c7a83b0303154a80a654019` (T-16 working tree present); parent assigns T-17 only and owns single final commit/CI. Baseline cached Node 24 offline suite 57/57, typecheck and `git diff --check` passed.
+- DECISION: explicit observation exposes top-level `ci` and `state: head_changed` when applicable; metadata retains the immutable linked state plus nested safe observation and never calls the adapter.
+- 2026-12-20 T-17 DONE — gate: pass — verified: C-03/C-04/C-07/C-10/C-15/C-17/C-18, A-01–A-03/A-07/A-09/A-10/A-12 — commands: focused 5/5, cached Node 24 offline 62/62, typecheck, `git diff --check` — notes: base `8507d3bd1888bf254c7a83b0303154a80a654019`; parent explicitly waived intermediate SHA/CI for the single final commit and owns final gates; independent simplifier `claude-sonnet-5` (Claude) found no cuts, quality `gpt-5.3-codex` (GPT-5) and security `gemini-4-neon` (Google Gemini) approved. No commit/PR/live writes; T-18 not started.
+- 2026-12-20 T-18 STARTED — arena/c5-mai; pre-change HEAD `8507d3bd1888bf254c7a83b0303154a80a654019` (T-16/T-17 working tree present); parent accepts T-17, assigns T-18 only and owns final commit/real gates. Baseline cached Node 24 offline suite 62/62, typecheck and `git diff --check` passed.
+- 2026-12-20 PLAN UPDATED IN PLACE — Round 2 parent-approved design. T-16/T-17 retained offline; parent adapter, DEVICE grants, SQL ledger and protected UI present, not verified. T-18 integration underway. Alice readiness pending coordinator; personal Bob forthcoming. No live or publication gate claimed.
+- 2026-12-20 ROUND 2 LIVE — Alice `dunalduck0` and Bob `dunalduck2` DEVICE grants persisted in PostgreSQL, independent `GET /user` returned each matching login, Bob's real SDK returned `LIVE`. Alice's real SDK called scoped `pr_open` after permission fix; GitHub PR #3 open at exact SHA `d95a8b0abfcdd45d1154de1ee00b5a71e7d7b375`, session `7eb25228-dc78-42c7-92b1-19ba98f51045`. Independent GitHub GET and protected HTTP for Alice/Bob confirmed URL/SHA. Real PostgreSQL focused reconciliation passed. Offline Edge pending/link verified; no live browser-cookie transfer.

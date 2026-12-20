@@ -76,6 +76,13 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
       { name: 'artifact_read', description: 'Read a redacted typed artifact by ID in the current session only.', parameters: { type: 'object', properties: { id: string }, required: ['id'], additionalProperties: false }, handler: args => operation('artifact_read', async () => sessions.artifacts.read(args, await scope())) }
     );
   }
+  if (sessions.store?.pullRequestsSupported) {
+    const string = { type: 'string' };
+    tools.push(
+      { name: 'pr_open', description: 'Open or reconcile a pull request for this run and exact head SHA; identical requests replay one intent.', parameters: { type: 'object', properties: { requestId: string, repository: string, base: string, head: string, headSha: string, title: string, body: string }, required: ['requestId', 'repository', 'base', 'head', 'headSha', 'title'], additionalProperties: false }, handler: args => operation('pr_open', async () => sessions.pullRequests.open(args, await sessions.prScope(sessionId, runId, generation, actor))) },
+      { name: 'pr_observe', description: 'Explicitly observe CI for a linked current-session pull request and its exact head SHA; never opens or polls.', parameters: { type: 'object', properties: { intentId: string }, required: ['intentId'], additionalProperties: false }, handler: args => operation('pr_observe', async () => sessions.pullRequests.observe(args, await sessions.prObservationScope(sessionId, runId, generation, actor))) }
+    );
+  }
   if (sessions.shared && sessions.store?.memorySupported) {
     const initial = sessions.redactor;
     const memory = new Memory(sessions.store, text => (sessions.redactor !== initial ? sessions.redactor : sessions.store.redactor || initial || redact)(text));

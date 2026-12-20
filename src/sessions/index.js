@@ -4,10 +4,11 @@ import { redact, sanitized, taskHash, publicRun, publicSession } from '../store/
 import { createAdapter } from '../agent/index.js';
 import { createAgentTools } from '../agent/tools/index.js';
 import { Artifacts } from '../artifacts/index.js';
+import { GitHubPR, PullRequests } from '../pull-requests/index.js';
 
 export { ServiceError } from '../store/index.js';
-export function createSessions({ backend, url, directory, agent, shared = false, redactor } = {}) {
-  return new Sessions(createStore({ backend, url, directory, redactor }), createAdapter({ ...agent, shared }), { shared, redactor });
+export function createSessions({ backend, url, directory, agent, shared = false, redactor, githubPR } = {}) {
+  return new Sessions(createStore({ backend, url, directory, redactor }), createAdapter({ ...agent, shared }), { shared, redactor, githubPR });
 }
 
 const failure = 'Agent execution failed. Please retry with a new task.';
@@ -24,17 +25,19 @@ const cancel = handle => { try { handle?.cancel?.(); } catch {} };
 const standalone = { id: 'operator', login: 'Standalone operator' };
 
 export class Sessions {
-  constructor(store, adapter, { shared = false, identity, redactor } = {}) {
+  constructor(store, adapter, { shared = false, identity, redactor, githubPR } = {}) {
     this.store = store; this.adapter = adapter; this.shared = shared || !!identity; this.identity = identity;
     this.redactor = redactor || store?.redactor || redact;
     if (store) store.redactor = this.redactor;
     this.artifacts = new Artifacts(store, { get: () => this.redactor });
+    this.pullRequests = new PullRequests(store, githubPR, { get: () => this.redactor });
     if (identity && adapter) adapter.identity = identity;
     this.active = new Map(); this.draining = new Map();
   }
-  attachIdentity(identity) { this.identity = identity; this.shared = true; if (this.adapter) this.adapter.identity = identity; }
+  attachIdentity(identity) { this.identity = identity; this.shared = true; if (this.adapter) this.adapter.identity = identity; if (!this.pullRequests.githubPR) this.pullRequests.githubPR = new GitHubPR({ identity }); }
   async init() {
     await this.store.recover();
+    await this.pullRequests.recover();
     if (this.shared && this.store.queued) for (const id of await this.store.queued()) await this.drain(id);
   }
   async health() { if (this.store.health) await this.store.health(); }
@@ -117,6 +120,16 @@ export class Sessions {
     if ((run.generation || 0) !== generation || (this.shared && run.author?.id !== actor?.id) || (run.state !== 'active' || !active()) && (this.shared || run.state !== 'interrupted' || this.active.has(`${id}:${runId}`))) throw new ServiceError(409, 'Agent tool scope is stale.');
     return { sessionId: id, runId, generation, actor, shared: this.shared, active, ...(this.shared ? { checkAdmission: this.identity?.store === this.store ? true : () => this.actor(actor) } : {}) };
   }
+  async prScope(id, runId, generation, actor) {
+    return this.artifactScope(id, runId, generation, actor);
+  }
+  async prObservationScope(id, runId, generation, actor) {
+    if (!this.shared && (actor?.id !== standalone.id || actor?.login !== standalone.login)) throw new ServiceError(403, 'Standalone operator scope is required.');
+    await this.toolScope(id, runId, generation, actor);
+    const reader = await this.artifactReader(id, actor);
+    return { ...reader, runId, generation, active: () => this.active.get(`${id}:${runId}`)?.generation === generation };
+  }
+  async listPullRequests(id, options = {}, actor) { return this.pullRequests.list(options, await this.artifactReader(id, actor)); }
   async artifactReader(id, actor) {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session ID.');
     if (this.shared) actor = await this.actor(actor);

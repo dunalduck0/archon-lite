@@ -6,6 +6,7 @@ import { temporary, port, service, waitFor, edgeContext } from './helpers.js';
 import { Sessions } from '../src/sessions/index.js';
 import { Store } from '../src/store/index.js';
 import { listen } from '../src/web/index.js';
+import { createPRSimulator } from './pr-simulator.js';
 
 const root = await temporary();
 const data = join(root, 'data');
@@ -144,7 +145,8 @@ try {
   const roster = [{ id: 'alice', login: 'Alice' }, { id: 'bob', login: 'Bob' }];
   const identity = { oauth: {}, async actor(value) { const actor = roster.find(item => item.id === value); if (!actor) { const error = new Error('Sign in to continue.'); error.status = 401; throw error; } return actor; }, async roster() { return roster; }, async admitted(id) { return roster.some(item => item.id === id); } };
   const calls = [];
-  sharedSessions = new Sessions(new Store(join(root, 'shared')), { select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb, author, tools) { calls.push({ task, cb, author, tools }); return { cancel() {} }; } }, { shared: true, identity });
+  const github = createPRSimulator();
+  sharedSessions = new Sessions(new Store(join(root, 'shared')), { select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb, author, tools) { calls.push({ task, cb, author, tools }); return { cancel() {} }; } }, { shared: true, identity, githubPR: github });
   sharedServer = await listen({ sessions: sharedSessions, identity, host: '127.0.0.1', port: 0, ephemeral: true });
   const sharedOrigin = `http://127.0.0.1:${sharedServer.address().port}`;
   context = await edgeContext(join(root, 'alice-edge'));
@@ -194,6 +196,17 @@ try {
   await alicePage.locator('#notes').getByText('Browser note [REDACTED]', { exact: true }).waitFor();
   await bobPage.locator('#notes').getByText('Browser note [REDACTED]', { exact: true }).waitFor();
   assert.equal(await bobPage.locator('#notes').getByText('Author: Alice', { exact: true }).count(), 1);
+  const openPR = calls[2].tools.find(tool => tool.name === 'pr_open');
+  const args = { requestId: 'edge-pr', repository: 'owner/repo', base: 'main', head: 'c5/edge', headSha: 'a'.repeat(40), title: 'Edge PR' };
+  github.state.loss = true;
+  await openPR.handler(args);
+  await bobPage.locator('#pull-requests').getByText(/Edge PR.*pending/, { exact: false }).waitFor();
+  assert.equal(await bobPage.locator('#pull-requests a').count(), 0);
+  await openPR.handler(args);
+  await bobPage.locator('#pull-requests').getByText(/Edge PR.*linked/, { exact: false }).waitFor();
+  assert.equal(await bobPage.locator('#pull-requests a').getAttribute('href'), 'https://github.com/owner/repo/pull/1');
+  assert.equal(await bobPage.locator('#pull-requests a').getAttribute('target'), '_blank');
+  assert.equal(github.state.calls.filter(item => item.operation === 'open').length, 1);
   const dispatches = calls.length;
   await alicePage.goto(`${sharedOrigin}/?search=Alice&creator=me&sort=title&direction=asc`);
   await alicePage.getByRole('link', { name: 'Alice task', exact: true }).waitFor();

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { ServiceError, validId, protect, publicSession, protectMemory, publicMemory, sanitized, taskHash } from '../common.js';
 import { discover, discoveryOptions } from '../discovery.js';
 import { protectArtifact } from '../../artifacts/index.js';
+import { protectPR } from '../../pull-requests/index.js';
 
 const interrupted = 'Service restarted while this run was active; it was not retried.';
 const unavailable = () => new ServiceError(503, 'Storage unavailable.');
@@ -68,7 +69,18 @@ CREATE TABLE IF NOT EXISTS c5_identity_browsers (
   hash text PRIMARY KEY, account text NOT NULL REFERENCES c5_identity_roster(id), expires timestamptz NOT NULL
 );
 CREATE TABLE IF NOT EXISTS c5_identity_oauth (
-  hash text PRIMARY KEY, verifier text NOT NULL, origin text NOT NULL, expires timestamptz NOT NULL
+  hash text PRIMARY KEY, verifier text NOT NULL, origin text NOT NULL, expires timestamptz NOT NULL, device jsonb
+);
+ALTER TABLE c5_identity_oauth ADD COLUMN IF NOT EXISTS device jsonb;
+CREATE TABLE IF NOT EXISTS c5_identity_grants (
+  account text PRIMARY KEY REFERENCES c5_identity_roster(id), encrypted text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS c5_pull_requests (
+  id text PRIMARY KEY, session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE,
+  run_id text NOT NULL, operation text NOT NULL, request_id text NOT NULL, state text NOT NULL,
+  fields_hash text NOT NULL, pr_url text UNIQUE, data jsonb NOT NULL, created_at timestamptz NOT NULL,
+  UNIQUE (session_id,run_id,operation,request_id),
+  FOREIGN KEY (session_id,run_id) REFERENCES c5_runs(session_id,id) ON DELETE CASCADE
 );
 CREATE OR REPLACE FUNCTION c5_identity_cap() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -109,6 +121,7 @@ const staleArtifact = () => new ServiceError(409, 'Agent tool scope is stale.');
 export class PostgresStore {
   memorySupported = true;
   artifactsSupported = true;
+  pullRequestsSupported = true;
   constructor(url, { timeout = 5000, redactor } = {}) {
     if (typeof url !== 'string' || !url) throw new Error('DATABASE_URL is required for STORE_BACKEND=postgres.');
     this.redactor = redactor;
@@ -142,6 +155,65 @@ export class PostgresStore {
   }
   async health() { await this.query('SELECT 1'); }
   async close() { await this.pool.end(); }
+  async prLock(operation) {
+    const previous = this.prOperation || Promise.resolve();
+    const next = previous.catch(() => {}).then(operation);
+    this.prOperation = next;
+    next.finally(() => { if (this.prOperation === next) this.prOperation = undefined; }).catch(() => {});
+    return next;
+  }
+  async prPending() {
+    const result = await this.query("SELECT data FROM c5_pull_requests WHERE state='pending' ORDER BY created_at,id");
+    return Promise.all(result.rows.map(row => protectPR(row.data, this.redactor)));
+  }
+  async prReaderAccess(scope, operation) {
+    if (!scope?.sessionId || !scope?.actor?.id) throw new ServiceError(403, 'Pull request reader scope is required.');
+    return this.transaction(async client => {
+      const session = await client.query('SELECT id FROM c5_sessions WHERE id=$1', [scope.sessionId]);
+      if (!session.rowCount) throw missing();
+      if (scope.checkAdmission) {
+        const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
+        if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
+      }
+      if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+      let active = false;
+      if (scope.runId) {
+        const run = await client.query('SELECT state,generation,author_id FROM c5_runs WHERE id=$1 AND session_id=$2', [scope.runId, scope.sessionId]);
+        if (!run.rowCount) throw missing();
+        if ((run.rows[0].generation || 0) !== (scope.generation || 0) || scope.shared && run.rows[0].author_id !== scope.actor.id) throw new ServiceError(409, 'Agent tool scope is stale.');
+        active = run.rows[0].state === 'active' && (!scope.active || scope.active());
+      }
+      const result = await client.query('SELECT data FROM c5_pull_requests WHERE session_id=$1 ORDER BY created_at,id FOR UPDATE', [scope.sessionId]);
+      const entries = await Promise.all(result.rows.map(row => protectPR(row.data, this.redactor)));
+      return operation({ entries, active, save: () => this.prSave(client, entries) });
+    });
+  }
+  async prAccess(scope, operation) {
+    if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw new ServiceError(403, 'Pull request runtime scope is required.');
+    return this.transaction(async client => {
+      const run = await client.query('SELECT state,generation,author_id FROM c5_runs WHERE id=$1 AND session_id=$2', [scope.runId, scope.sessionId]);
+      if (!run.rowCount) throw missing();
+      const current = run.rows[0];
+      if (scope.recovery) {
+        if (!['interrupted', 'stopped'].includes(current.state) || scope.actor.id !== (current.author_id || 'operator')) return operation({ entries: [], recoverable: false });
+      } else if ((current.generation || 0) !== (scope.generation || 0) || scope.shared && current.author_id !== scope.actor.id) throw new ServiceError(409, 'Agent tool scope is stale.');
+      if (scope.checkAdmission) {
+        const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
+        if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
+      }
+      if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`pr-session:${scope.sessionId}`]);
+      const result = await client.query('SELECT data FROM c5_pull_requests ORDER BY created_at,id FOR UPDATE');
+      const entries = await Promise.all(result.rows.map(row => protectPR(row.data, this.redactor)));
+      return operation({ entries, active: current.state === 'active' && (!scope.active || scope.active()), recoverable: !!scope.recovery, save: () => this.prSave(client, entries) });
+    });
+  }
+  async prSave(client, entries) {
+    for (const entry of entries) {
+      const safe = await protectPR(entry, this.redactor);
+      await client.query('INSERT INTO c5_pull_requests (id,session_id,run_id,operation,request_id,state,fields_hash,pr_url,data,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO UPDATE SET state=EXCLUDED.state,pr_url=EXCLUDED.pr_url,data=EXCLUDED.data WHERE c5_pull_requests.pr_url IS NULL OR c5_pull_requests.pr_url=EXCLUDED.pr_url', [safe.id, safe.sessionId, safe.runId, safe.operation, safe.requestId, safe.state, safe.fieldsHash, safe.pr?.url || null, safe, safe.createdAt]);
+    }
+  }
   async roster() {
     const result = await this.query('SELECT id,login FROM c5_identity_roster WHERE admitted=true ORDER BY id');
     return result.rows;
@@ -275,7 +347,16 @@ export class PostgresStore {
   }
   async createBrowser(value) { await this.query('INSERT INTO c5_identity_browsers (hash,account,expires) VALUES ($1,$2,$3)', [value.hash, value.account, value.expires]); }
   async deleteBrowser(hash) { await this.query('DELETE FROM c5_identity_browsers WHERE hash=$1', [hash]); }
-  async oauthState(value) { await this.query('INSERT INTO c5_identity_oauth (hash,verifier,origin,expires) VALUES ($1,$2,$3,$4)', [value.hash, value.verifier, value.origin, value.expires]); }
+  async oauthState(value) { await this.query('INSERT INTO c5_identity_oauth (hash,verifier,origin,expires,device) VALUES ($1,$2,$3,$4,$5)', [value.hash, value.verifier, value.origin, value.expires, value.device || null]); }
+  async peekOAuth(hash) {
+    const result = await this.query('SELECT hash,verifier,origin,expires,device FROM c5_identity_oauth WHERE hash=$1', [hash]);
+    return result.rows[0];
+  }
+  async saveGrant(account, encrypted) { await this.query('INSERT INTO c5_identity_grants (account,encrypted) VALUES ($1,$2) ON CONFLICT (account) DO UPDATE SET encrypted=EXCLUDED.encrypted,updated_at=now()', [account, encrypted]); }
+  async grant(account) {
+    const result = await this.query('SELECT encrypted FROM c5_identity_grants WHERE account=$1', [account]);
+    return result.rows[0]?.encrypted;
+  }
   async consumeOAuth(hash) {
     const result = await this.query('DELETE FROM c5_identity_oauth WHERE hash=$1 RETURNING hash,verifier,origin,expires', [hash]);
     return result.rows[0];

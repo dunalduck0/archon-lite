@@ -50,8 +50,18 @@ export function createApp(sessions, identity) {
     };
     app.get('/auth/login', asyncRoute(async (req, res) => {
       const flow = await identity.begin(origin(req), req.query.account);
-      res.set('Set-Cookie', cookie('c5_oauth', flow.state, { secure: secure(req), maxAge: 300 }));
+      res.set('Set-Cookie', cookie('c5_oauth', flow.state, { secure: secure(req), maxAge: 900 }));
       res.redirect(flow.url);
+    }));
+    app.get('/auth/device', asyncRoute(async (req, res) => {
+      const flow = await identity.device(req.query.state, origin(req), browserCookie(req.get('cookie'), 'c5_oauth') || '');
+      res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><title>GitHub sign-in</title></head><body><h1>Sign in with GitHub</h1><p>Open <a href="${flow.verificationUri}" target="_blank" rel="noopener">${flow.verificationUri}</a> and enter:</p><h2>${flow.userCode}</h2><p id="status" data-interval="${Math.max(5, Number(flow.interval) || 5)}">Waiting for authorization.</p><script src="/assets/device.js"></script></body></html>`);
+    }));
+    app.get('/auth/device/poll', asyncRoute(async (req, res) => {
+      const result = await identity.devicePoll(req.query.state, origin(req), browserCookie(req.get('cookie'), 'c5_oauth') || '');
+      if (result.pending) return res.json(result);
+      res.set('Set-Cookie', [cookie('c5_session', result.token, { secure: secure(req), maxAge: 604800 }), cookie('c5_oauth', '', { secure: secure(req), maxAge: 0 })]);
+      res.json({ account: result.account });
     }));
     app.get('/auth/standin', (req, res) => {
       if (!identity.oauth.standIn) return res.status(404).json({ error: 'Not found.' });
@@ -95,6 +105,11 @@ export function createApp(sessions, identity) {
   app.get('/api/sessions/:id', asyncRoute(async (req, res) => res.json(await sessions.load(req.params.id))));
   app.get('/api/sessions/:id/artifacts', asyncRoute(async (req, res) => res.json({ artifacts: await sessions.listArtifacts(req.params.id, artifactQuery(req.query), req.actor) })));
   app.get('/api/sessions/:id/artifacts/:artifactId', asyncRoute(async (req, res) => res.json(await sessions.readArtifact(req.params.id, req.params.artifactId, req.actor))));
+  app.get('/api/sessions/:id/pull-requests', asyncRoute(async (req, res) => {
+    if (!sessions.listPullRequests) throw new ServiceError(503, 'Pull requests unavailable.');
+    const options = artifactQuery(req.query);
+    res.json({ pullRequests: await sessions.listPullRequests(req.params.id, options, req.actor) });
+  }));
   app.post('/api/sessions/:id/tasks', asyncRoute(async (req, res) => {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new ServiceError(400, 'Task must contain 1–4000 characters.');
     res.status(201).json(await sessions.submit(req.params.id, req.body.task, req.body.requestId, req.actor));

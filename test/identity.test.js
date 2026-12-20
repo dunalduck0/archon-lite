@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { Identity, GitHubOAuth, identitySelection } from '../src/identity/index.js';
+import { Identity, GitHubOAuth, identitySelection, grantCipher } from '../src/identity/index.js';
 import { createStore } from '../src/store/index.js';
 import { Sessions } from '../src/sessions/index.js';
 import { listen } from '../src/web/index.js';
@@ -11,7 +11,7 @@ const alice = { id: 'alice', login: 'Alice' };
 const bob = { id: 'bob', login: 'Bob' };
 const hash = token => createHash('sha256').update(token).digest('hex');
 function memory() {
-  const state = { accounts: new Map(), sessions: new Map(), states: new Map() };
+  const state = { accounts: new Map(), sessions: new Map(), states: new Map(), grants: new Map() };
   return {
     state,
     async roster() { return [...state.accounts.values()].filter(item => item.admitted); },
@@ -23,7 +23,10 @@ function memory() {
     async createBrowser(value) { state.sessions.set(value.hash, value); },
     async deleteBrowser(hash) { state.sessions.delete(hash); },
     async oauthState(value) { state.states.set(value.hash, value); },
-    async consumeOAuth(hash) { const value = state.states.get(hash); state.states.delete(hash); return value; }
+    async peekOAuth(hash) { return state.states.get(hash); },
+    async consumeOAuth(hash) { const value = state.states.get(hash); state.states.delete(hash); return value; },
+    async saveGrant(account, encrypted) { state.grants.set(account, encrypted); },
+    async grant(account) { return state.grants.get(account); }
   };
 }
 function setup(t, options = {}) {
@@ -54,6 +57,39 @@ test('A-08 C-12/C-13 opaque browser hash, stable account, single-use state and s
   assert.equal(store.state.accounts.get('alice').id, 'alice');
   await identity.logout(signed.token);
   await assert.rejects(identity.actor(signed.token), error => error.status === 401);
+});
+
+test('real device OAuth flow stores encrypted per-author grants across restart and rejects expired codes', async t => {
+  const calls = [];
+  const oauth = new GitHubOAuth({ device: true, clientId: 'public-client', fetcher: async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith('/device/code')) return { ok: true, json: async () => ({ device_code: 'private-device', user_code: 'ABCD-EFGH', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }) };
+    if (url.endsWith('/access_token')) return { ok: true, json: async () => ({ access_token: 'private-grant', scope: 'repo,read:user,workflow', token_type: 'bearer' }) };
+    return { ok: true, json: async () => ({ id: 'alice', login: 'Alice' }) };
+  } });
+  const store = memory();
+  const directory = await temporary(t);
+  const cipher = await grantCipher(directory);
+  const identity = new Identity(store, { oauth, seed: [alice], cipher });
+  await identity.init();
+  const origin = 'http://127.0.0.1:4500';
+  const flow = await identity.begin(origin);
+  assert.equal(flow.device.userCode, 'ABCD-EFGH');
+  assert.equal((await identity.device(flow.state, origin, flow.state)).verificationUri, 'https://github.com/login/device');
+  await assert.rejects(identity.device(flow.state, origin, 'wrong'), error => error.status === 403);
+  const signed = await identity.devicePoll(flow.state, origin, flow.state);
+  assert.equal(signed.account.id, 'alice');
+  const stored = store.state.grants.get('alice');
+  assert.equal(stored.includes('private-grant'), false);
+  const restarted = new Identity(store, { oauth, cipher: await grantCipher(directory) });
+  assert.equal((await restarted.credential('alice')).token, 'private-grant');
+  assert.deepEqual((await restarted.credential('alice')).scopes, ['repo', 'read:user', 'workflow']);
+  assert.equal(calls[0].options.body.get('client_id'), 'public-client');
+  assert.equal(calls[1].options.body.get('device_code'), 'private-device');
+  await assert.rejects(identity.devicePoll(flow.state, origin, flow.state), error => error.status === 403);
+  const expired = new Identity(store, { oauth, now: () => Date.now() + 1000000, cipher });
+  const previous = await identity.begin(origin);
+  await assert.rejects(expired.device(previous.state, origin, previous.state), error => error.status === 403);
 });
 
 test('A-08 standalone/ shared selection and protected HTTP denials, origin and browser-only logout', async t => {

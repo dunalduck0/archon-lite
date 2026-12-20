@@ -1,7 +1,7 @@
 # archon-lite
 Compact, local-first, Linux-first coding-agent harness running 24/7 on Ubuntu 26 Server (sessions-only), accessed via browser over LAN / Tailscale HTTPS.
 
-This branch implements v0.6 session artifacts, retaining v0.5 shared PostgreSQL Memory and session agent tools, v0.4 shared identity, explicit v0.1 Windows disk behavior and v0.2 Ubuntu disk hosting. Each version's working design lives at `docs/design-docs/design.md` and grows toward the read-only v1.0 target in [`docs/target/`](docs/target/README.md).
+This branch implements v0.7 bounded PR delivery, retaining v0.6 session artifacts, v0.5 shared PostgreSQL Memory and session agent tools, v0.4 shared identity, explicit v0.1 Windows disk behavior and v0.2 Ubuntu disk hosting. Each version's working design lives at `docs/design-docs/design.md` and grows toward the read-only v1.0 target in [`docs/target/`](docs/target/README.md).
 
 ## v0.1 local setup
 
@@ -75,3 +75,9 @@ For a repeatable test without live SDK credentials, explicit Fixture mode accept
 ## v0.6 session artifacts
 
 Runs can explicitly create immutable Markdown or JSON artifacts using `artifact_create {requestId,title,type,content}`; `artifact_list` and `artifact_read` expose bounded metadata and typed content. IDs are server-generated; identical retries return the same ID, and conflicts return 409. Shared PostgreSQL and explicit standalone disk both persist artifacts. They are separate from Memory and never created automatically. The protected session UI provides ordinary artifact list/detail links; raw HTML/scripts, forms, iframes and images are inert, and only `http`, `https` and `mailto` links are allowed. JSON is displayed as text. Artifact routes are `/sessions/:id/artifacts` and `/sessions/:id/artifacts/:artifactId`; corresponding APIs are under `/api/sessions/:id/artifacts`. Browser writes are not exposed.
+
+## v0.7 scratch PR delivery
+
+Shared mode defaults to GitHub DEVICE OAuth. Set `GITHUB_CLIENT_ID` to the public client ID and `IDENTITY_ROSTER` to stable GitHub account IDs/logins. The login page issues a device code; the operator enters it at `https://github.com/login/device`. Grants are encrypted per admitted author in PostgreSQL, using an owner-only key in `DATA_DIR`; retain that directory and database across restarts. No grant, browser cookie or secret is logged or transferred between machines. Shared SDK uses the original author's grant; explicit Fixture remains tests-only.
+
+The scoped tools `pr_open` and `pr_observe` open/reconcile a run's intent and explicitly observe exact-SHA CI. GitHub operations are restricted to Alice `dunalduck0/archon-lite-arena` and Bob `dunalduck2/archon-lite-arena-bob`, base `main`, branch `c5/...`. The Bob repository is selected through `GITHUB_BOB_LOGIN` and `GITHUB_BOB_REPOSITORY`. The protected `GET /api/sessions/:id/pull-requests` exposes bounded safe metadata; browser mutation routes are absent. A linked PR opens GitHub in a new tab. Automatic repair, merge and dev containers are not implemented.

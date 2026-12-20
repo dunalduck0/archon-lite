@@ -63,9 +63,32 @@ function renderSession(value) {
 async function refresh() {
   if (!current || pending) return;
   pending = true;
-  try { const data = await api(`/api/sessions/${current}`); renderSession(data); showError(''); }
+  try { const data = await api(`/api/sessions/${current}`); renderSession(data); await renderPRs(current); showError(''); }
   catch (e) { if (shared && (e.status === 401 || e.status === 403)) { location.reload(); return; } showError(e.message); }
   finally { pending = false; }
+}
+async function renderPRs(id) {
+  const area = content.querySelector('#pull-requests');
+  if (!area) return;
+  try {
+    const value = await api(`/api/sessions/${id}/pull-requests`);
+    const items = value.pullRequests || [];
+    const snapshot = JSON.stringify(items);
+    if (area.dataset.snapshot === snapshot) return;
+    area.dataset.snapshot = snapshot;
+    area.hidden = !items.length; area.replaceChildren(node('h3', `PRs (${items.length})`));
+    const list = node('ul');
+    for (const item of items) {
+      const row = node('li');
+      const label = node('span', `${item.repository} · ${item.title} · ${item.state} · CI: ${item.ci || 'unknown'} · ${item.actor?.login || item.actor?.id || 'unknown'} · ${item.headSha}`);
+      row.append(label);
+      if (item.pr?.url && item.pr.url === `https://github.com/${item.repository}/pull/${item.pr.number}`) {
+        const link = node('a', 'Open'); link.href = item.pr.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; row.append(link);
+      }
+      list.append(row);
+    }
+    area.append(list);
+  } catch (e) { if (e.status !== 503) throw e; }
 }
 const homeKeys = ['search', 'creator', 'participant', 'status', 'from', 'to', 'sort', 'direction'];
 function select(id, labelText, options, selected) {
@@ -142,6 +165,7 @@ async function session(id) {
   current = id;
   content.replaceChildren(node('h2', 'Session'), node('p', id, 'muted'));
   const artifacts = node('a', 'Artifacts'); artifacts.href = `/sessions/${id}/artifacts`; content.append(artifacts);
+  const prs = node('section'); prs.id = 'pull-requests'; prs.hidden = true; content.append(prs);
   if (shared) {
     const turn = node('p', 'Turn holder: unclaimed', 'muted'); turn.id = 'turn';
     const queued = node('p', 'Queue: empty', 'muted'); queued.id = 'queue';

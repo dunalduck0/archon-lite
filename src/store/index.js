@@ -1,9 +1,10 @@
 import { mkdir, readdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { PostgresStore } from './postgres/index.js';
 import { ServiceError, validId, protect, publicSession } from './common.js';
 import { discover, discoveryOptions } from './discovery.js';
 import { protectArtifact } from '../artifacts/index.js';
+import { protectPR } from '../pull-requests/index.js';
 
 export { ServiceError, validId } from './common.js';
 const idError = () => new ServiceError(400, 'Invalid session or run ID.');
@@ -12,6 +13,14 @@ const protectedValue = async (value, redactor) => {
   const safe = await protect(value, redactor);
   if (Array.isArray(safe?.artifacts)) safe.artifacts = await Promise.all(safe.artifacts.map(item => protectArtifact(item, redactor)));
   return safe;
+};
+const prLocks = new Map();
+const prLock = (key, operation) => {
+  const previous = prLocks.get(key) || Promise.resolve();
+  const next = previous.catch(() => {}).then(operation);
+  prLocks.set(key, next);
+  next.finally(() => { if (prLocks.get(key) === next) prLocks.delete(key); }).catch(() => {});
+  return next;
 };
 
 export function createStore({ backend = 'disk', url, directory = 'c5-data', timeout, redactor } = {}) {
@@ -42,8 +51,71 @@ export class Store {
   async deleteBrowser() { return this.identityUnavailable(); }
   async oauthState() { return this.identityUnavailable(); }
   async consumeOAuth() { return this.identityUnavailable(); }
+  async peekOAuth() { return this.identityUnavailable(); }
+  async saveGrant() { return this.identityUnavailable(); }
+  async grant() { return this.identityUnavailable(); }
   memorySupported = false;
   artifactsSupported = true;
+  pullRequestsSupported = true;
+  prPath() { return join(this.directory, '..', 'pull-requests.json'); }
+  prLock(operation) { return prLock(resolve(this.prPath()), operation); }
+  async prPending() {
+    return this.prLock(async () => (await this.prEntries()).filter(entry => entry.state === 'pending'));
+  }
+  async prRead(sessionId) {
+    return (await this.prEntries()).filter(entry => entry.sessionId === sessionId).map(({ fieldsHash, dispatched, ...entry }) => structuredClone(entry));
+  }
+  async prEntries() {
+    let parsed;
+    try { parsed = JSON.parse(await this.io.readFile(this.prPath(), 'utf8')); }
+    catch (error) { if (error.code === 'ENOENT') return []; throw new ServiceError(503, 'Storage unavailable.'); }
+    if (!Array.isArray(parsed) || parsed.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry))) throw new ServiceError(503, 'Storage unavailable.');
+    return Promise.all(parsed.map(entry => protectPR(entry, this.redactor)));
+  }
+  async prWrite(entries) {
+    try {
+      await this.init();
+      const previous = await this.prEntries();
+      for (const entry of previous) if (entry.pr) {
+        const current = entries.find(item => item.id === entry.id);
+        if (!current || current.state !== entry.state || ['sessionId', 'runId', 'requestId', 'operation', 'repository', 'base', 'head', 'headSha', 'title', 'body', 'createdAt', 'linkedAt'].some(key => current[key] !== entry[key] || Object.hasOwn(current, key) !== Object.hasOwn(entry, key)) || JSON.stringify(current.actor) !== JSON.stringify(entry.actor) || current.pr?.number !== entry.pr.number || current.pr?.url !== entry.pr.url) throw new ServiceError(409, 'Pull request association is immutable.');
+      }
+      const safe = await Promise.all(entries.map(entry => protectPR(entry, this.redactor)));
+      await (this.io.write || this.io.writeFile)(`${this.prPath()}.tmp`, JSON.stringify(safe, null, 2), { encoding: 'utf8', flag: 'w' });
+      await this.io.rename(`${this.prPath()}.tmp`, this.prPath());
+    } catch (error) { if (error instanceof ServiceError) throw error; throw new ServiceError(503, 'Storage unavailable.'); }
+  }
+  async prReaderAccess(scope, operation) {
+    if (!scope?.sessionId || !scope?.actor?.id) throw new ServiceError(403, 'Pull request reader scope is required.');
+    return this.lock(scope.sessionId, async () => {
+      const value = await this.raw(scope.sessionId, true);
+      if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+      let active = false;
+      if (scope.runId) {
+        const run = value.runs.find(item => item.id === scope.runId);
+        if (!run) throw missing();
+        if ((run.generation || 0) !== (scope.generation || 0) || scope.shared && run.author?.id !== scope.actor.id) throw new ServiceError(409, 'Agent tool scope is stale.');
+        active = run.state === 'active' && (!scope.active || scope.active());
+      }
+      const entries = await this.prEntries();
+      return operation({ entries, active, save: () => this.prWrite(entries) });
+    });
+  }
+  async prAccess(scope, operation) {
+    if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw new ServiceError(403, 'Pull request runtime scope is required.');
+    return this.lock(scope.sessionId, async () => {
+      const value = await this.raw(scope.sessionId, true);
+      const run = value.runs.find(item => item.id === scope.runId);
+      if (!run) throw missing();
+      if (scope.recovery) {
+        if (!['interrupted', 'stopped'].includes(run.state) || scope.actor.id !== (run.author?.id || 'operator')) return operation({ entries: [], recoverable: false });
+      } else if ((run.generation || 0) !== (scope.generation || 0) || scope.shared && run.author?.id !== scope.actor.id) throw new ServiceError(409, 'Agent tool scope is stale.');
+      if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+      const entries = await this.prEntries();
+      const data = { entries, active: run.state === 'active' && (!scope.active || scope.active()), recoverable: !!scope.recovery, save: () => this.prWrite(entries) };
+      return operation(data);
+    });
+  }
   async memoryRead() { throw new ServiceError(503, 'Memory requires PostgreSQL.'); }
   async memoryList() { throw new ServiceError(503, 'Memory requires PostgreSQL.'); }
   async memoryWrite() { throw new ServiceError(503, 'Memory requires PostgreSQL.'); }
@@ -95,7 +167,8 @@ export class Store {
     const path = this.path(id);
     try {
       await this.init();
-      const safe = await protectedValue(value, this.redactor);
+      const { pullRequests, ...session } = value;
+      const safe = await protectedValue(session, this.redactor);
       await (this.io.write || this.io.writeFile)(`${path}.tmp`, JSON.stringify(safe, null, 2), { encoding: 'utf8', flag: 'w' });
       await this.io.rename(`${path}.tmp`, path);
     } catch (error) { if (error instanceof ServiceError) throw error; throw new ServiceError(503, 'Storage unavailable.'); }
@@ -127,7 +200,7 @@ export class Store {
   }
   async load(id) {
     return this.lock(id, async () => {
-      const value = await this.raw(id, true);
+      const { pullRequests, ...value } = await this.raw(id, true);
       let changed = false;
       for (const run of value.runs) if (run.state === 'active') {
         run.state = 'interrupted';
@@ -140,7 +213,7 @@ export class Store {
   }
   async change(id, fn) {
     return this.lock(id, async () => {
-      const value = await this.raw(id, true);
+      const { pullRequests, ...value } = await this.raw(id, true);
       const before = JSON.stringify(value);
       const previous = JSON.parse(before);
       await fn(value);

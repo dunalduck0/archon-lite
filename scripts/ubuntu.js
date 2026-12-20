@@ -130,7 +130,7 @@ async function prepare(id, kind, incomplete = false, onStaged = () => {}) {
     } finally { await rm(local, { recursive: true, force: true }); }
   } else await transfer(id, stagedRoot.root);
 }
-export async function start({ id = fresh(), mode = 'fixture', delay = '900', fixture = '', track = true, reuse = false, incomplete = false, database = false, backend, identity = process.env.IDENTITY_MODE || 'shared', oauth = process.env.GITHUB_OAUTH_MODE, seed = process.env.IDENTITY_SEED } = {}) {
+export async function start({ id = fresh(), mode = 'fixture', delay = '900', fixture = '', track = true, reuse = false, incomplete = false, database = false, backend, identity = process.env.IDENTITY_MODE || 'shared', oauth = process.env.GITHUB_OAUTH_MODE, seed = process.env.IDENTITY_SEED, clientId = process.env.GITHUB_CLIENT_ID, roster = process.env.IDENTITY_ROSTER, bobLogin = process.env.GITHUB_BOB_LOGIN, bobRepository = process.env.GITHUB_BOB_REPOSITORY } = {}) {
   if (!valid(id)) throw new Error('Invalid deployment ID.');
   const selection = backendSelection(backend, database, identity);
   database = selection === 'postgres';
@@ -154,7 +154,7 @@ export async function start({ id = fresh(), mode = 'fixture', delay = '900', fix
         if (!(await invoke(id, 'db-status')).ready) throw new Error('Owned PostgreSQL is not ready for Web restart.');
       } else await invoke(id, 'db-start');
     }
-    const result = await invoke(id, 'start', mode, delay, fixture, database ? 'postgres' : 'disk', identity, oauth || 'github', seed || '');
+    const result = await invoke(id, 'start', mode, delay, fixture, database ? 'postgres' : 'disk', identity, oauth || 'github', seed || '', clientId || '', roster || '', bobLogin || '', bobRepository || '');
     await wait(localHealth);
     if (track) await remember(id);
     return { ...result, windowsHealth: true, bundledRuntime: true, origin };
