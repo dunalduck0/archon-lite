@@ -6,6 +6,7 @@ import { createStore } from '../src/store/index.js';
 import { Sessions } from '../src/sessions/index.js';
 import { createAdapter } from '../src/agent/index.js';
 import { listen } from '../src/web/index.js';
+import { identityIntegration } from './identity-postgres.js';
 
 const url = process.env.DATABASE_URL;
 const deployment = process.env.C5_DEPLOYMENT_ID;
@@ -168,7 +169,8 @@ assert.deepEqual(contentions.map(item => item.status === 'fulfilled' ? 201 : ite
 assert.equal(ca.callbacks.length + cb.callbacks.length, 1);
 const winner = contentions[0].status === 'fulfilled' ? sa2 : sb2;
 await winner.stop(distinct, (await winner.load(distinct)).runs[0].id);
-console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay');
+await identityIntegration(url, helper);
+console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery');
 
 for (const server of servers) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); }
 for (const sessions of services) await sessions.close();

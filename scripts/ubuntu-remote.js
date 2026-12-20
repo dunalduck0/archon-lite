@@ -112,7 +112,7 @@ async function verify() {
     const hash = createHash('sha256').update(await readFile(join(source, entry.path))).digest('hex');
     if (hash !== entry.hash) fail('Incomplete transfer checksum.');
   }
-  for (const name of ['package.json', 'package-lock.json', 'src/web/server.js', 'web/app.js', 'scripts/ubuntu-remote.js']) if (!manifest.files.some(entry => entry.path === name)) fail('Incomplete transfer file list.');
+  for (const name of ['package.json', 'package-lock.json', 'src/web/server.js', 'src/identity/index.js', 'web/app.js', 'web/signin.html', 'web/denied.html', 'web/oauth-error.html', 'scripts/ubuntu-remote.js']) if (!manifest.files.some(entry => entry.path === name)) fail('Incomplete transfer file list.');
   return manifest.files.length;
 }
 async function preflight() {
@@ -347,17 +347,33 @@ async function start() {
   if (!['', 'fail'].includes(fixture)) fail('Invalid fixture failure.');
   const backend = process.argv[7] || 'disk';
   if (!['disk', 'postgres'].includes(backend)) fail('Invalid storage backend.');
+  const identityMode = process.argv[8] || 'shared';
+  if (!['shared', 'standalone'].includes(identityMode)) fail('Invalid identity mode.');
+  if (identityMode === 'shared' && backend !== 'postgres') fail('Shared identity requires PostgreSQL.');
+  const oauth = process.argv[9] || 'github';
+  if (!['github', 'standin'].includes(oauth)) fail('Invalid OAuth mode.');
+  const seed = process.argv[10] || '';
+  if (seed && seed !== 'synthetic') fail('Invalid synthetic roster selection.');
   const url = backend === 'postgres' ? await databaseUrl() : undefined;
   await mkdir(data, { recursive: true, mode: 0o700 });
   const log = join(root, 'service.log');
   const output = openSync(log, 'a', 0o600);
-  const child = spawn(process.execPath, ['src/web/server.js'], { cwd: source, detached: true, stdio: ['ignore', output, output], env: { ...process.env, HOST: host, PORT: String(port), DATA_DIR: data, STORE_BACKEND: backend, ...(url ? { DATABASE_URL: url } : {}), AGENT_MODE: mode, FIXTURE_DELAY: delay, FIXTURE_FAIL: fixture } });
-  if (!child.pid) fail('Ubuntu service did not start.');
-  const current = await identity(child.pid);
-  if (!current) fail('Ubuntu service identity unavailable.');
-  const value = { id, source, data, pid: child.pid, ticks: current.ticks, mode, fixture, delay, backend };
-  await save(value);
-  child.unref(); closeSync(output);
+  let child;
+  try {
+    child = spawn(process.execPath, ['src/web/server.js'], { cwd: source, detached: true, stdio: ['ignore', output, output], env: { ...process.env, HOST: host, PORT: String(port), DATA_DIR: data, STORE_BACKEND: backend, IDENTITY_MODE: identityMode, GITHUB_OAUTH_MODE: oauth, IDENTITY_SEED: seed, ...(url ? { DATABASE_URL: url } : {}), AGENT_MODE: mode, FIXTURE_DELAY: delay, FIXTURE_FAIL: fixture } });
+    if (!child.pid) fail('Ubuntu service did not start.');
+    child.unref();
+  } finally { closeSync(output); }
+  let value;
+  try {
+    const current = await identity(child.pid);
+    if (!current) fail('Ubuntu service identity unavailable.');
+    value = { id, source, data, pid: child.pid, ticks: current.ticks, mode, fixture, delay, backend, identity: identityMode, oauth, seed };
+    await save(value);
+  } catch (error) {
+    child.kill('SIGTERM');
+    throw error;
+  }
   await wait(async () => { if (child.exitCode !== null) fail('Ubuntu service exited during startup.'); return await health() && await portFor(value); });
   emit({ ...value, health: true });
 }
@@ -381,15 +397,44 @@ async function status() {
   const listener = await portFor(value);
   emit({ ...value, live: !!current, listener, health: await health() });
 }
+async function observerCookie() {
+  const cookie = (response, name) => response.headers.getSetCookie().find(value => value.startsWith(`${name}=`))?.split(';')[0];
+  const redirect = async (path, headers) => {
+    const response = await fetch(new URL(path, origin), { headers, redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    if (response.status !== 302 || !response.headers.get('location')) fail('Independent Ubuntu HTTP OAuth sign-in failed.');
+    return response;
+  };
+  const login = await redirect('/auth/login?account=bob');
+  const state = cookie(login, 'c5_oauth');
+  if (!state) fail('Independent Ubuntu HTTP OAuth state is unavailable.');
+  const standin = await redirect(login.headers.get('location'), { Cookie: state });
+  const callback = await redirect(standin.headers.get('location'), { Cookie: state });
+  const browser = cookie(callback, 'c5_session');
+  if (!browser) fail('Independent Ubuntu HTTP OAuth browser session is unavailable.');
+  return browser;
+}
 async function observe() {
   const value = await state();
   if (!value || !(await owned(value))) fail('Observer requires an owned Ubuntu service.');
   if (!(await portFor(value))) fail('Observer requires the owned Ubuntu listener.');
   const session = process.argv[4];
   if (!/^[a-f0-9-]{36}$/.test(session || '')) fail('Invalid observed session ID.');
-  const response = await fetch(`${origin}/api/sessions/${session}`, { signal: AbortSignal.timeout(5000) });
-  if (!response.ok) fail('Ubuntu backend session is unavailable.');
-  const backend = await response.json();
+  let browser;
+  let backend;
+  try {
+    if (value.identity === 'shared') {
+      if (value.oauth !== 'standin') fail('Ubuntu HTTP observer requires explicit test-only OAuth.');
+      browser = await observerCookie();
+    }
+    const response = await fetch(`${origin}/api/sessions/${session}`, { headers: browser ? { Cookie: browser } : {}, signal: AbortSignal.timeout(5000) });
+    if (!response.ok) fail('Ubuntu backend session is unavailable.');
+    backend = await response.json();
+  } finally {
+    if (browser) {
+      const logout = await fetch(`${origin}/auth/logout`, { method: 'POST', headers: { Cookie: browser, Origin: origin }, signal: AbortSignal.timeout(5000) });
+      if (!logout.ok) fail('Independent Ubuntu HTTP observer logout failed.');
+    }
+  }
   if (value.backend === 'postgres') { emit({ backend, storage: 'postgres' }); return; }
   const disk = JSON.parse(await readFile(join(data, 'sessions', `${session}.json`), 'utf8'));
   emit({ disk, backend, storage: 'disk' });

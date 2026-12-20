@@ -17,14 +17,15 @@ const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 const sshOptions = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10', '-o', 'PasswordAuthentication=no'];
 const safe = value => String(value || '').replace(/https?:\/\/[^\s]+/g, '[redacted]').replace(/(?:token|credential|password)[^\n]*/gi, '[redacted]');
 const isDatabase = action => action.startsWith('db-');
-export function backendSelection(value = process.env.STORE_BACKEND, database = false) {
+export function backendSelection(value = process.env.STORE_BACKEND, database = false, identity = process.env.IDENTITY_MODE || 'shared') {
   if (value !== undefined && value !== '' && !['disk', 'postgres'].includes(value)) throw new Error('STORE_BACKEND must be disk or postgres.');
   if (database && value === 'disk') throw new Error('STORE_BACKEND=disk conflicts with --database.');
+  if (value === 'disk' && identity !== 'standalone') throw new Error('Shared identity requires PostgreSQL; explicitly select IDENTITY_MODE=standalone for disk.');
   return database ? 'postgres' : value || 'postgres';
 }
 export function observationQuery(session) {
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(session || '')) throw new Error('Invalid observed session ID.');
-  return `SELECT jsonb_build_object('id',s.id,'createdAt',to_char(s.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'runs',COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',r.id,'requestId',r.request_id,'task',r.task,'state',r.state,'mode',r.mode,'reason',r.reason,'createdAt',to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'events',COALESCE((SELECT jsonb_agg(jsonb_build_object('seq',e.seq,'type',e.type,'text',e.text) ORDER BY e.seq) FROM c5_events e WHERE e.run_id=r.id),'[]'::jsonb))) ORDER BY r.ordinal) FROM c5_runs r WHERE r.session_id=s.id),'[]'::jsonb)) FROM c5_sessions s WHERE s.id='${session}';`;
+  return `SELECT jsonb_strip_nulls(jsonb_build_object('id',s.id,'createdAt',to_char(s.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'turnHolder',CASE WHEN s.turn_id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('id',s.turn_id,'login',s.turn_login)) END,'runs',COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',r.id,'requestId',r.request_id,'task',r.task,'state',r.state,'mode',r.mode,'reason',r.reason,'createdAt',to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'author',CASE WHEN r.author_id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('id',r.author_id,'login',r.author_login)) END,'queueOrder',r.queue_order,'generation',NULLIF(r.generation,0),'events',COALESCE((SELECT jsonb_agg(jsonb_build_object('seq',e.seq,'type',e.type,'text',e.text) ORDER BY e.seq) FROM c5_events e WHERE e.run_id=r.id),'[]'::jsonb))) ORDER BY r.ordinal) FROM c5_runs r WHERE r.session_id=s.id),'[]'::jsonb))) FROM c5_sessions s WHERE s.id='${session}';`;
 }
 function command(executable, args, timeout = 30000, input) {
   return new Promise((resolve, reject) => {
@@ -49,7 +50,8 @@ function parse(output) {
 }
 async function invoke(id, action, ...args) {
   if (!valid(id)) throw new Error('Invalid deployment ID.');
-  return parse(await ssh(remote(id, action, ...args), action === 'install' ? 150000 : action === 'store-check' ? 110000 : isDatabase(action) ? 90000 : 40000));
+  try { return parse(await ssh(remote(id, action, ...args), action === 'install' ? 150000 : action === 'store-check' ? 110000 : isDatabase(action) ? 90000 : action === 'start' ? 65000 : 40000)); }
+  catch (error) { throw new Error(`Ubuntu ${action}: ${error.message}`); }
 }
 export async function remoteExists(id) {
   if (!valid(id)) throw new Error('Invalid deployment ID.');
@@ -118,10 +120,12 @@ async function prepare(id, kind, incomplete = false, onStaged = () => {}) {
     } finally { await rm(local, { recursive: true, force: true }); }
   } else await transfer(id, stagedRoot.root);
 }
-export async function start({ id = fresh(), mode = 'fixture', delay = '900', fixture = '', track = true, reuse = false, incomplete = false, database = false, backend } = {}) {
+export async function start({ id = fresh(), mode = 'fixture', delay = '900', fixture = '', track = true, reuse = false, incomplete = false, database = false, backend, identity = process.env.IDENTITY_MODE || 'shared', oauth = process.env.GITHUB_OAUTH_MODE, seed = process.env.IDENTITY_SEED } = {}) {
   if (!valid(id)) throw new Error('Invalid deployment ID.');
-  const selection = backendSelection(backend, database);
+  const selection = backendSelection(backend, database, identity);
   database = selection === 'postgres';
+  if (!['shared', 'standalone'].includes(identity)) throw new Error('IDENTITY_MODE must be shared or standalone.');
+  if (identity === 'shared' && mode === 'auto') throw new Error('Shared identity rejects AGENT_MODE=auto.');
   let staged = false;
   try {
     if (reuse) {
@@ -140,7 +144,7 @@ export async function start({ id = fresh(), mode = 'fixture', delay = '900', fix
         if (!(await invoke(id, 'db-status')).ready) throw new Error('Owned PostgreSQL is not ready for Web restart.');
       } else await invoke(id, 'db-start');
     }
-    const result = await invoke(id, 'start', mode, delay, fixture, database ? 'postgres' : 'disk');
+    const result = await invoke(id, 'start', mode, delay, fixture, database ? 'postgres' : 'disk', identity, oauth || 'github', seed || '');
     await wait(localHealth);
     if (track) await remember(id);
     return { ...result, windowsHealth: true, bundledRuntime: true, origin };
@@ -182,7 +186,7 @@ export async function restart(id, options = {}) {
   const value = await status(id);
   if (value.backend === 'postgres') await stopWeb(id);
   else await stop(id);
-  if (value.backend) options = { backend: value.backend, ...options };
+  if (value.backend) options = { backend: value.backend, identity: value.identity, oauth: value.oauth, seed: value.seed, ...options };
   return start({ ...options, id, reuse: true, track: tracked });
 }
 export async function status(id) {
@@ -270,6 +274,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     else if (action === 'database-cleanup') console.log(JSON.stringify(await databaseCleanup(id)));
     else if (action === 'stop') console.log(JSON.stringify(await stop(id)));
     else if (action === 'status') console.log(JSON.stringify(await status(id || await current())));
-    else throw new Error('Use start, stop, status or database-start/status/restart/stop/cleanup (optional --id, --mode fixture|sdk or --database; STORE_BACKEND=disk|postgres).');
+    else throw new Error('Use start, stop, status or database-start/status/restart/stop/cleanup (optional --id, --mode fixture|sdk or --database; IDENTITY_MODE=shared|standalone; STORE_BACKEND=disk|postgres).');
   } catch (error) { console.error(safe(error.message)); process.exitCode = 1; }
 }

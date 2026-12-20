@@ -3,6 +3,8 @@ const error = document.querySelector('#error');
 let current;
 let revision = 0;
 let pending = false;
+let shared = false;
+let identity;
 function requestId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -15,7 +17,7 @@ function showError(text) { error.hidden = !text; error.textContent = text || '';
 async function api(path, method = 'GET', data) {
   const result = await fetch(path, { method, headers: data === undefined ? {} : { 'Content-Type': 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data) });
   const body = await result.json();
-  if (!result.ok) throw new Error(body.error || 'Service unavailable.');
+  if (!result.ok) { const value = new Error(body.error || 'Service unavailable.'); value.status = result.status; throw value; }
   return body;
 }
 function button(text, action, className) { const value = node('button', text, className); value.type = 'button'; value.addEventListener('click', action); return value; }
@@ -26,24 +28,32 @@ function mode(run) {
 function renderRun(run, id) {
   const article = node('article');
   article.append(node('h3', 'Task'), node('p', run.task), node('p', run.state, 'run-state'), mode(run));
+  if (shared) article.append(node('p', run.author ? `Author: ${run.author.login || run.author.id}` : 'Author: legacy/unattributed', 'muted'));
   if (run.reason && run.state !== 'active' && run.state !== 'completed') article.append(node('p', run.reason));
   for (const event of run.events) article.append(node(event.type === 'result' ? 'pre' : 'p', event.text));
-  if (run.state === 'active') article.append(button('Stop', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/stop`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'stop'));
+  if (run.state === 'active' && (!shared || run.author?.id === identity.actor.id)) article.append(button('Stop', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/stop`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'stop'));
+  if (shared && run.state === 'stopped' && run.author?.id === identity.actor.id) article.append(button('Resume', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/resume`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'resume'));
   return article;
 }
 function renderSession(value) {
   const area = content.querySelector('#runs');
-  const snapshot = JSON.stringify(value.runs);
+  const snapshot = JSON.stringify([value.runs, value.turnHolder]);
   if (area.dataset.snapshot === snapshot) return;
   area.dataset.snapshot = snapshot;
   area.replaceChildren(...value.runs.map(run => renderRun(run, value.id)));
-  content.querySelector('#submit').disabled = value.runs.some(run => run.state === 'active');
+  const holder = content.querySelector('#turn');
+  if (holder) holder.textContent = value.turnHolder ? `Turn holder: ${value.turnHolder.login || value.turnHolder.id}` : 'Turn holder: unclaimed';
+  const claim = content.querySelector('#claim');
+  if (claim) claim.disabled = value.turnHolder?.id === identity.actor.id;
+  const queued = content.querySelector('#queue');
+  if (queued) queued.textContent = `Queue: ${value.runs.filter(run => run.state === 'queued').sort((a, b) => (a.queueOrder || 0) - (b.queueOrder || 0)).map(run => run.author?.login || run.author?.id || 'legacy').join(', ') || 'empty'}`;
+  content.querySelector('#submit').disabled = shared ? value.turnHolder?.id !== identity.actor.id : value.runs.some(run => run.state === 'active');
 }
 async function refresh() {
   if (!current || pending) return;
   pending = true;
   try { const data = await api(`/api/sessions/${current}`); renderSession(data); showError(''); }
-  catch (e) { showError(e.message); }
+  catch (e) { if (shared && (e.status === 401 || e.status === 403)) { location.reload(); return; } showError(e.message); }
   finally { pending = false; }
 }
 async function home() {
@@ -61,6 +71,12 @@ async function home() {
 async function session(id) {
   current = id;
   content.replaceChildren(node('h2', 'Session'), node('p', id, 'muted'));
+  if (shared) {
+    const turn = node('p', 'Turn holder: unclaimed', 'muted'); turn.id = 'turn';
+    const queued = node('p', 'Queue: empty', 'muted'); queued.id = 'queue';
+    const claim = button('Claim turn', async () => { try { await api(`/api/sessions/${id}/claim`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }); claim.id = 'claim';
+    content.append(turn, queued, claim);
+  }
   const form = node('form'); const label = node('label', 'Task'); label.htmlFor = 'task';
   const input = node('textarea'); input.id = 'task'; input.maxLength = 4000; input.required = true;
   const submit = node('button', 'Submit task'); submit.id = 'submit'; submit.type = 'submit';
@@ -71,7 +87,7 @@ async function session(id) {
     submit.disabled = true;
     try { await api(`/api/sessions/${id}/tasks`, 'POST', { task: input.value, requestId: requestId() }); input.value = ''; await refresh(); }
     catch (e) { showError(e.message); }
-    finally { submit.disabled = false; }
+    finally { await refresh(); }
   });
   await refresh();
 }
@@ -79,7 +95,19 @@ async function route() {
   const mark = ++revision;
   const match = location.pathname.match(/^\/sessions\/([A-Za-z0-9_-]{1,80})$/);
   current = undefined;
-  try { if (match) await session(match[1]); else if (location.pathname === '/') await home(); else throw new Error('Not found.'); if (mark !== revision) return; }
+  try {
+    try { identity = await api('/api/identity'); shared = true; } catch (e) { if (e.status !== 404) throw e; }
+    if (!shared) document.querySelector('header p').textContent = 'Standalone operator mode';
+    if (shared) {
+      const header = document.querySelector('header');
+      const actor = node('p', `Actor: ${identity.actor.login || identity.actor.id}`);
+      const roster = node('p', `Admitted roster: ${identity.roster.map(item => item.login || item.id).join(', ')}`);
+      header.append(actor, roster, button('Sign out', async () => {
+        try { await api('/auth/logout', 'POST', {}); location.assign('/'); } catch (e) { showError(e.message); }
+      }));
+    }
+    if (match) await session(match[1]); else if (location.pathname === '/') await home(); else throw new Error('Not found.'); if (mark !== revision) return;
+  }
   catch (e) { showError(e.message); }
 }
 route();

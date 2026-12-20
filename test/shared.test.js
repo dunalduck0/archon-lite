@@ -1,0 +1,130 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Sessions } from '../src/sessions/index.js';
+import { Store } from '../src/store/index.js';
+import { Identity } from '../src/identity/index.js';
+import { createAdapter } from '../src/agent/index.js';
+import { temporary } from './helpers.js';
+
+const alice = { id: 'alice', login: 'Alice' };
+const bob = { id: 'bob', login: 'Bob' };
+function controlled() {
+  const calls = [];
+  return { calls, select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb, author) { const call = { task, cb, author }; calls.push(call); return { cancel() { call.cancelled = true; } }; } };
+}
+function fakeStore(t) { return temporary(t).then(path => new Store(path)); }
+
+test('A-01 A-02 A-09 shared turns, FIFO, retry and stale Resume callbacks', async t => {
+  const store = await fakeStore(t);
+  const adapter = controlled();
+  const sessions = new Sessions(store, adapter, { shared: true, identity: { async admitted(id) { return ['alice', 'bob'].includes(id); } } });
+  const id = (await sessions.create(alice)).id;
+  assert.equal((await sessions.load(id)).turnHolder.id, 'alice');
+  await assert.rejects(sessions.submit(id, 'wrong', 'x', bob), e => e.status === 403);
+  const first = await sessions.submit(id, 'first', 'same', alice);
+  assert.equal(first.author.id, 'alice');
+  assert.equal(adapter.calls[0].author.id, 'alice');
+  assert.equal((await sessions.submit(id, 'first', 'same', alice)).id, first.id);
+  await assert.rejects(sessions.submit(id, 'changed', 'same', alice), e => e.status === 409);
+  await sessions.claim(id, bob);
+  await assert.rejects(sessions.submit(id, 'first', 'same', bob), e => e.status === 409);
+  const second = await sessions.submit(id, 'second', 'second', bob);
+  assert.equal(second.state, 'queued');
+  assert.equal(second.author.id, 'bob');
+  const third = await sessions.submit(id, 'third', 'third', bob);
+  assert.equal(third.state, 'queued');
+  await assert.rejects(sessions.stop(id, first.id, bob), e => e.status === 403);
+  await assert.rejects(sessions.resume(id, first.id, bob), e => e.status === 403);
+  const stopped = await sessions.stop(id, first.id, alice);
+  assert.equal(stopped.state, 'stopped');
+  assert.equal(adapter.calls.length, 2);
+  assert.equal(adapter.calls[1].author.id, 'bob');
+  await adapter.calls[0].cb({ type: 'result', text: 'stale' });
+  assert.equal((await sessions.load(id)).runs[0].state, 'stopped');
+  const resumed = await sessions.resume(id, first.id, alice);
+  assert.equal(resumed.state, 'queued');
+  assert.equal(resumed.task, 'first');
+  assert.equal(resumed.author.id, 'alice');
+  assert.equal((await sessions.resume(id, first.id, alice)).id, first.id);
+  assert.equal(adapter.calls.length, 2);
+  await adapter.calls[1].cb({ type: 'result', text: 'Bob done' });
+  assert.equal(adapter.calls[2].task, 'third');
+  await adapter.calls[2].cb({ type: 'result', text: 'third done' });
+  assert.equal(adapter.calls[3].task, 'first');
+  assert.equal(adapter.calls[3].author.id, 'alice');
+  assert.equal((await sessions.resume(id, first.id, alice)).id, first.id);
+  await adapter.calls[0].cb({ type: 'result', text: 'older stale' });
+  await adapter.calls[3].cb({ type: 'result', text: 'Alice done' });
+  assert.equal((await sessions.load(id)).runs[0].state, 'completed');
+  await assert.rejects(sessions.resume(id, first.id, alice), e => e.status === 409);
+  assert.equal(adapter.calls.length, 4);
+  await assert.rejects(sessions.claim(id, { id: 'other' }), e => e.status === 403);
+});
+
+test('A-03 A-09 shared SDK credentials are per author and rotation retires only that client', async () => {
+  const configs = []; const calls = []; const clients = []; const tokens = new Map([['alice', 'alice-1'], ['bob', 'bob-1']]);
+  const identity = { async credential(id) { if (!tokens.has(id)) return null; return { token: tokens.get(id), version: tokens.get(id) }; } };
+  const adapter = createAdapter({ mode: 'sdk', shared: true, identity, sdk: config => {
+    configs.push(config);
+    const client = { async start() {}, async getAuthStatus() { return { isAuthenticated: true }; }, async stop() { client.stopped = true; }, async createSession() {
+      calls.push(config.gitHubToken);
+      return { async sendAndWait() { return { data: { content: config.gitHubToken } }; } };
+    } };
+    clients.push(client);
+    return client;
+  } });
+  const execute = author => new Promise(resolve => adapter.start('hello', e => { if (e.type !== 'progress') resolve(e); }, author));
+  assert.equal((await execute(alice)).text, 'alice-1');
+  assert.equal((await execute(bob)).text, 'bob-1');
+  assert.equal((await execute(alice)).text, 'alice-1');
+  assert.equal(configs.length, 2);
+  tokens.set('alice', 'alice-2');
+  assert.equal((await execute(alice)).text, 'alice-2');
+  assert.equal(clients[0].stopped, true);
+  assert.equal((await execute(bob)).text, 'bob-1');
+  assert.equal(clients[1].stopped, undefined);
+  assert.equal(configs.length, 3);
+  assert.equal(configs[0].useLoggedInUser, false);
+  assert.equal(configs[1].useLoggedInUser, false);
+  tokens.delete('alice');
+  assert.equal((await execute(alice)).type, 'failure');
+  assert.equal(clients[2].stopped, true);
+  assert.equal((await execute(bob)).text, 'bob-1');
+  assert.deepEqual(calls, ['alice-1', 'bob-1', 'alice-1', 'alice-2', 'bob-1', 'bob-1']);
+  await adapter.close();
+});
+
+test('A-01 A-02 A-09 shared recovery and denied queued author never dispatch', async t => {
+  const store = await fakeStore(t);
+  const adapter = controlled();
+  let bobAdmitted = true;
+  const identity = { async admitted(id) { return id === 'alice' || (id === 'bob' && bobAdmitted); } };
+  const sessions = new Sessions(store, adapter, { shared: true, identity });
+  const id = (await sessions.create(alice)).id;
+  const active = await sessions.submit(id, 'active', 'active', alice);
+  await store.change(id, session => { session.runs.push({ id: 'legacy', task: 'legacy', state: 'stopped', events: [], mode: 'fixture', createdAt: new Date().toISOString() }); });
+  await assert.rejects(sessions.stop(id, 'legacy', alice), e => e.status === 403);
+  await assert.rejects(sessions.resume(id, 'legacy', alice), e => e.status === 403);
+  await sessions.claim(id, bob);
+  const queued = await sessions.submit(id, 'queued', 'queued', bob);
+  assert.equal(queued.state, 'queued');
+  assert.equal(adapter.calls.length, 1);
+  bobAdmitted = false;
+  const restored = new Sessions(store, adapter, { shared: true, identity });
+  await restored.init();
+  assert.equal((await restored.load(id)).runs[0].state, 'interrupted');
+  assert.equal((await restored.load(id)).runs.find(run => run.id === queued.id).state, 'failed');
+  assert.equal((await restored.load(id)).runs.find(run => run.id === queued.id).reason, 'Not admitted.');
+  assert.equal(adapter.calls.length, 1);
+  assert.equal((await restored.submit(id, 'active', 'active', alice)).id, active.id);
+  await assert.rejects(restored.resume(id, active.id, alice), e => e.status === 409);
+  const next = await sessions.submit(id, 'next', 'next', alice).catch(e => e);
+  assert.equal(next.status, 403);
+  await restored.claim(id, alice);
+  const run = await restored.submit(id, 'next', 'next', alice);
+  assert.equal(run.state, 'active');
+  await restored.stop(id, run.id, alice);
+  await restored.init();
+  assert.equal((await restored.load(id)).runs.at(-1).state, 'stopped');
+  assert.equal(adapter.calls.length, 2);
+});

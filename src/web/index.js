@@ -2,10 +2,12 @@ import express from 'express';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ServiceError } from '../sessions/index.js';
+import { browserCookie, cookie } from '../identity/index.js';
 
 const web = fileURLToPath(new URL('../../web/', import.meta.url));
-const asyncRoute = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res)).catch(next);
-export function createApp(sessions) {
+const asyncRoute = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res, next)).catch(next);
+export function createApp(sessions, identity) {
+  if (identity) sessions.attachIdentity?.(identity);
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -20,18 +22,77 @@ export function createApp(sessions) {
     res.json({ ok: true });
   }));
   app.use('/assets', express.static(join(web, 'assets')));
-  app.get('/', (req, res) => res.sendFile(join(web, 'index.html')));
-  app.get('/sessions/:id', (req, res) => res.sendFile(join(web, 'index.html')));
+  if (identity) {
+    const origin = req => identity.origin || `${req.protocol}://${req.get('host')}`;
+    const secure = req => origin(req).startsWith('https:');
+    const actor = async req => identity.actor(browserCookie(req.get('cookie')));
+    const protectedRoute = asyncRoute(async (req, res, next) => {
+      try { req.actor = await actor(req); next(); }
+      catch (error) {
+        if (error.status === 401 && req.method === 'GET' && !req.originalUrl.startsWith('/api/')) return res.status(401).sendFile(join(web, 'signin.html'));
+        if (error.status === 403 && req.method === 'GET' && !req.originalUrl.startsWith('/api/')) return res.status(403).sendFile(join(web, 'denied.html'));
+        throw error;
+      }
+    });
+    const mutation = (req, res, next) => {
+      if (req.get('origin') !== origin(req)) return next(new ServiceError(403, 'Cross-origin mutation rejected.'));
+      if (req.get('sec-fetch-site') && req.get('sec-fetch-site') !== 'same-origin' && req.get('sec-fetch-site') !== 'none') return next(new ServiceError(403, 'Cross-origin mutation rejected.'));
+      next();
+    };
+    app.get('/auth/login', asyncRoute(async (req, res) => {
+      const flow = await identity.begin(origin(req), req.query.account);
+      res.set('Set-Cookie', cookie('c5_oauth', flow.state, { secure: secure(req), maxAge: 300 }));
+      res.redirect(flow.url);
+    }));
+    app.get('/auth/standin', (req, res) => {
+      if (!identity.oauth.standIn) return res.status(404).json({ error: 'Not found.' });
+      if (typeof req.query.state !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(req.query.state) || req.query.state !== browserCookie(req.get('cookie'), 'c5_oauth')) return res.status(403).json({ error: 'Invalid GitHub sign-in state.' });
+      const account = req.query.account || 'alice';
+      if (!['alice', 'bob', 'outsider'].includes(account)) return res.status(403).json({ error: 'Invalid stand-in account.' });
+      const url = new URL(`${origin(req)}/auth/callback`);
+      if (typeof req.query.code !== 'string' || req.query.code !== `${account}.${req.query.code_challenge}`) return res.status(403).json({ error: 'Invalid stand-in PKCE.' });
+      url.searchParams.set('state', req.query.state); url.searchParams.set('code', req.query.code);
+      res.redirect(url.pathname + url.search);
+    });
+    app.get('/auth/callback', asyncRoute(async (req, res) => {
+      let result;
+      try { result = await identity.callback(req.query.state, req.query.code, origin(req), browserCookie(req.get('cookie'), 'c5_oauth') || ''); }
+      catch (error) { if (error.status === 403) return res.status(403).sendFile(join(web, error.message === 'Not admitted.' ? 'denied.html' : 'oauth-error.html')); throw error; }
+      res.set('Set-Cookie', [cookie('c5_session', result.token, { secure: secure(req), maxAge: 604800 }), cookie('c5_oauth', '', { secure: secure(req), maxAge: 0 })]);
+      res.redirect('/');
+    }));
+    app.post('/auth/logout', mutation, asyncRoute(async (req, res) => {
+      await identity.logout(browserCookie(req.get('cookie')));
+      res.set('Set-Cookie', cookie('c5_session', '', { secure: secure(req), maxAge: 0 }));
+      res.json({ ok: true });
+    }));
+    app.get('/', protectedRoute, (req, res) => res.sendFile(join(web, 'index.html')));
+    app.get('/sessions/:id', protectedRoute, (req, res) => res.sendFile(join(web, 'index.html')));
+    app.use('/api', protectedRoute);
+    app.use('/api', (req, res, next) => req.method === 'GET' || req.method === 'HEAD' ? next() : mutation(req, res, next));
+    app.get('/api/identity', asyncRoute(async (req, res) => res.json({ actor: req.actor, roster: await identity.roster() })));
+  } else {
+    app.get('/', (req, res) => res.sendFile(join(web, 'index.html')));
+    app.get('/sessions/:id', (req, res) => res.sendFile(join(web, 'index.html')));
+  }
   app.get('/app.js', (req, res) => res.sendFile(join(web, 'app.js')));
   app.use(express.json({ limit: '16kb' }));
   app.get('/api/sessions', asyncRoute(async (req, res) => res.json({ sessions: await sessions.list() })));
-  app.post('/api/sessions', asyncRoute(async (req, res) => res.status(201).json(await sessions.create())));
+  app.post('/api/sessions', asyncRoute(async (req, res) => res.status(201).json(await sessions.create(req.actor))));
   app.get('/api/sessions/:id', asyncRoute(async (req, res) => res.json(await sessions.load(req.params.id))));
   app.post('/api/sessions/:id/tasks', asyncRoute(async (req, res) => {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new ServiceError(400, 'Task must contain 1–4000 characters.');
-    res.status(201).json(await sessions.submit(req.params.id, req.body.task, req.body.requestId));
+    res.status(201).json(await sessions.submit(req.params.id, req.body.task, req.body.requestId, req.actor));
   }));
-  app.post('/api/sessions/:id/runs/:run/stop', asyncRoute(async (req, res) => res.json(await sessions.stop(req.params.id, req.params.run))));
+  app.post('/api/sessions/:id/runs/:run/stop', asyncRoute(async (req, res) => {
+    res.json(await sessions.stop(req.params.id, req.params.run, req.actor));
+  }));
+  app.post('/api/sessions/:id/runs/:run/resume', asyncRoute(async (req, res) => {
+    res.json(await sessions.resume(req.params.id, req.params.run, req.actor));
+  }));
+  app.post('/api/sessions/:id/claim', asyncRoute(async (req, res) => {
+    res.json(await sessions.claim(req.params.id, req.actor));
+  }));
   app.use((req, res) => res.status(404).json({ error: 'Not found.' }));
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
@@ -50,10 +111,10 @@ export function validateListener(host = '127.0.0.1', port = 4500) {
   if (!Number.isInteger(number) || number < 4500 || number > 4599) throw new Error('PORT must be in 4500–4599.');
   return { host, port: number };
 }
-export function listen({ sessions, host = '127.0.0.1', port = 4500, ephemeral = false }) {
+export function listen({ sessions, identity, host = '127.0.0.1', port = 4500, ephemeral = false }) {
   const config = ephemeral && port === 0 && ['127.0.0.1', '::1', 'localhost'].includes(host) ? { host, port } : validateListener(host, port);
   return new Promise((resolve, reject) => {
-    const server = createApp(sessions).listen(config.port, config.host, () => resolve(server));
+    const server = createApp(sessions, identity).listen(config.port, config.host, () => resolve(server));
     server.once('error', reject);
   });
 }

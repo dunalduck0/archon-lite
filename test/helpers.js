@@ -53,7 +53,7 @@ export async function waitFor(check, timeout = 10000) {
 export function service({ port, data, mode = 'fixture', delay = '900', fixture = '', extra = {}, npm = false }) {
   const args = npm ? [process.env.npm_execpath, 'start'] : ['src/web/server.js'];
   const child = spawn(process.execPath, args, {
-    cwd: process.cwd(), env: { ...process.env, PORT: String(port), DATA_DIR: data, ...(npm ? {} : { AGENT_MODE: mode }), FIXTURE_DELAY: delay, FIXTURE_FAIL: fixture, ...extra },
+    cwd: process.cwd(), env: { ...process.env, IDENTITY_MODE: 'standalone', PORT: String(port), DATA_DIR: data, ...(npm ? {} : { AGENT_MODE: mode }), FIXTURE_DELAY: delay, FIXTURE_FAIL: fixture, ...extra },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let output = '';

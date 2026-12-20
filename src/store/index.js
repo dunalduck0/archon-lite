@@ -23,6 +23,17 @@ export class Store {
   async init() { await this.io.mkdir(this.directory, { recursive: true }); }
   async health() { try { await this.init(); } catch { throw new ServiceError(503, 'Storage unavailable.'); } }
   async close() {}
+  identityUnavailable() { throw new ServiceError(503, 'Identity requires PostgreSQL.'); }
+  async roster() { return this.identityUnavailable(); }
+  async account() { return this.identityUnavailable(); }
+  async accountLogin() { return this.identityUnavailable(); }
+  async admit() { return this.identityUnavailable(); }
+  async revoke() { return this.identityUnavailable(); }
+  async browser() { return this.identityUnavailable(); }
+  async createBrowser() { return this.identityUnavailable(); }
+  async deleteBrowser() { return this.identityUnavailable(); }
+  async oauthState() { return this.identityUnavailable(); }
+  async consumeOAuth() { return this.identityUnavailable(); }
   path(id) {
     if (!validId(id)) throw idError();
     return join(this.directory, `${id}.json`);
@@ -47,11 +58,11 @@ export class Store {
     next.finally(() => { if (this.locks.get(id) === next) this.locks.delete(id); }).catch(() => {});
     return next;
   }
-  async create({ id, createdAt = new Date().toISOString() }) {
+  async create({ id, createdAt = new Date().toISOString(), actor }) {
     this.path(id);
     return this.lock(id, async () => {
       try { await this.raw(id); throw new ServiceError(409, 'Session already exists.'); } catch (error) { if (error.status !== 404) throw error; }
-      const value = { id, createdAt, runs: [] };
+      const value = { id, createdAt, runs: [], ...(actor ? { turnHolder: actor } : {}) };
       await this.commit(id, value);
       return structuredClone(value);
     });
@@ -90,5 +101,11 @@ export class Store {
     await this.init();
     const files = (await this.io.readdir(this.directory)).filter(name => name.endsWith('.json'));
     for (const file of files) await this.load(file.slice(0, -5));
+  }
+  async queued() {
+    await this.init();
+    const files = (await this.io.readdir(this.directory)).filter(name => name.endsWith('.json'));
+    const values = await Promise.all(files.map(name => this.raw(name.slice(0, -5))));
+    return values.filter(value => value.runs.some(run => run.state === 'queued')).map(value => value.id);
   }
 }

@@ -41,3 +41,19 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - Design: 2,751 whitespace-delimited words; plan: 2,551 including preserved history. Natural word counts: design 2,867; plan 2,785.
 - T-03 verification: `npm ci`, `npm test` 9/9, `npm run typecheck`, `npm run test:browser`, `npm run test:ubuntu` all passed. Default PostgreSQL flow independently matched nonce `c5-fc520bf788a64c40b4a3e7cf44a8cfe6`, session `da61a204-f203-46a3-870f-12f4a71b5ad3`, run `783a6477-de38-4561-aeb5-b8879b1e96b1` across Edge POST, Ubuntu HTTP and independent PostgreSQL SQL. Web/database restarts, Stop, failure, interruption, same-ID retries and cleanup passed. Forced failure exited 1 and independently verified container/volume/listeners/staging removal. Explicit disk flow also passed.
 - Deferred: identity/admission, shared memory, artifacts, dev containers and PR delivery. Ubuntu real SDK authentication remains outstanding; no credentials were transferred. Remote CI for this SHA is pending publication.
+- Remote CI: GitHub Actions run `50614481885` completed successfully on `1edf9c9752838b868beccea91a70b1f3984cfa91`.
+
+## Version 0.4
+
+- Start: 2026-12-20 02:39 Pacific.
+- Status: design in progress.
+- Adds: GitHub sign-in/admission stand-ins, shared roster, authenticated actor and original run authorship.
+- Design: 2,582 whitespace-delimited words; plan starts below design with prior history retained. The proxy approved both.
+- T-04 verified: 12 offline tests, local disposable Edge, and real Ubuntu PostgreSQL identity checks; opaque hashed cookies, stable account IDs, browser-only logout, OAuth state/PKCE failures, origin checks, roster cap races and revoked polling passed.
+- T-05 verified: 15 offline tests, standalone/shared local Edge, and real PostgreSQL concurrency; FIFO, immutable authors, author-only Stop/Resume, stale generation guards, queued recovery and per-author SDK isolation passed.
+- End: 2026-12-20 03:55 Pacific.
+- Status: implemented and verified; commit/push follows.
+- Design: 2,582 whitespace-delimited words; plan: 1,379 (prior append-only history linked from v0.3 snapshot). Natural word counts: design 2,689; plan 1,540.
+- T-06 verification: `npm ci`, `npm test` 15/15, `npm run typecheck`, `npm run test:browser`, default `npm run test:ubuntu` and expected forced failure passed. Parent independently reran shared default: nonce `c5-1a83e65f592c4a088cef47d5b9bd3a70`, session `26e0d306-2987-42f7-bbe1-cb9daed08ac2`, run `1f5fc19b-b650-4aa7-b941-87ed0caf9f88`; three disposable Edge profiles, independent Ubuntu HTTP and session-ID-only SSH SQL matched. Alice/Bob admission, claims/FIFO, forbidden controls, sign-out during execution, reopen, retries and Web/DB restarts passed. Forced failure and explicit standalone disk passed; no owned listener/staging remained.
+- Outstanding live proof: GitHub OAuth app/operator setup, real HTTPS certificate and Ubuntu SDK authentication. No live GitHub application write or credential transfer. Remote CI for this SHA is pending publication.
+- Deferred: memory, artifacts, dev containers and PR delivery.

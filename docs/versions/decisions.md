@@ -32,3 +32,7 @@ The user's explicit arena authorization makes this session the proxy for all des
 | 0.3 | Is the complete v0.3 design approved? | Yes. The proxy approves explicit PostgreSQL selection, disk default for standalone Windows, no automatic migration, SQL transaction/duplicate/rollback guarantees and owned cleanup. |
 | 0.3 | Which PostgreSQL 17 variant? | Ubuntu has `postgres:17-alpine` cached (digest `84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325`); use this standard PostgreSQL 17 variant. |
 | 0.3 | Is the implementation plan approved? | Yes. The proxy approves M-03 and ordered T-01 database ownership, T-02 transactional Store and T-03 integrated Edge/SQL verification. |
+| 0.4 | Which boundary comes next? | GitHub sign-in/admission, shared roster and original run authorship; use stand-ins for live GitHub writes and operator-only OAuth app configuration. |
+| 0.4 | What about HTTPS and real SDK? | No domain/sudo for real certificates; retain explicit LAN HTTP fixture verification and record real certificate/operator setup as outstanding. Ubuntu SDK auth remains outstanding. |
+| 0.4 | Is the v0.4 design approved? | Yes. The proxy approves full design and AGENTS: shared default requiring PostgreSQL, explicitly labeled standalone for old local behavior, FIFO queue, basic author-only Resume, and legacy unattributed history without invented controls. |
+| 0.4 | Is the implementation plan approved? | Yes. T-04 identity/admission, T-05 author/turn/queue/SDK isolation, T-06 shared Edge/SQL proof, in that order. |

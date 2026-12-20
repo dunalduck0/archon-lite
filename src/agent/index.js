@@ -15,12 +15,59 @@ const reason = (error) => {
   return 'Copilot SDK unavailable: runtime startup failed.';
 };
 
-export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(process.env.DATA_DIR || 'c5-data', 'sdk'), fixtureDelay = 900, fixtureFail = '' } = {}) {
+export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(process.env.DATA_DIR || 'c5-data', 'sdk'), fixtureDelay = 900, fixtureFail = '', shared = false, identity } = {}) {
   if (!['auto', 'sdk', 'fixture'].includes(mode)) throw new Error('AGENT_MODE must be auto, sdk or fixture.');
+  if (shared && mode === 'auto') throw new Error('Shared identity rejects auto; select sdk or explicit fixture.');
   let selected = mode === 'fixture' ? { mode: 'fixture', reason: 'Fixture explicitly selected for tests; not a real SDK result.' } : { mode: 'sdk', reason: 'Real Copilot SDK selected; response-only execution.' };
   let client;
   let opening;
   let closed = false;
+  const clients = new Map();
+  const adapter = { select: () => ({ ...selected }), ready, start, async close() {
+    closed = true;
+    if (client?.stop) await client.stop().catch(() => {});
+    for (const entry of clients.values()) await entry.client?.stop?.().catch(() => {});
+    clients.clear();
+  } };
+  if (identity) adapter.identity = identity;
+  async function retire(id) {
+    const entry = clients.get(id);
+    if (!entry) return;
+    clients.delete(id);
+    if (entry.opening) await entry.opening.catch(() => {});
+    try { await entry.client?.stop?.(); } catch {}
+  }
+  async function authorClient(author) {
+    const id = author?.id;
+    if (!id) throw new Error('usable credentials not found');
+    let credential;
+    try { credential = await adapter.identity?.credential?.(id); } catch { await retire(id); throw new Error('usable credentials not found'); }
+    if (typeof credential === 'string') credential = { token: credential, version: credential };
+    if (!credential?.token) { await retire(id); throw new Error('usable credentials not found'); }
+    const version = credential.version ?? credential.token;
+    let entry = clients.get(id);
+    if (entry && entry.version !== version) { await retire(id); entry = undefined; }
+    if (entry) { await entry.opening; return entry.client; }
+    entry = { version }; clients.set(id, entry);
+    entry.opening = (async () => {
+      if (typeof sdk === 'function') entry.client = sdk({ gitHubToken: credential.token, useLoggedInUser: false }, id);
+      else if (sdk?.forAuthor) entry.client = sdk.forAuthor(id, { gitHubToken: credential.token, useLoggedInUser: false });
+      else if (sdk?.[id]) entry.client = sdk[id];
+      else if (sdk) throw new Error('usable credentials not found');
+      else {
+        const { CopilotClient } = await import('@github/copilot-sdk');
+        await mkdir(baseDirectory, { recursive: true });
+        entry.client = new CopilotClient({ mode: 'empty', baseDirectory, useLoggedInUser: false, gitHubToken: credential.token, logLevel: 'error' });
+      }
+      await timeout(entry.client.start());
+      if (typeof entry.client.getAuthStatus === 'function') {
+        const auth = await timeout(entry.client.getAuthStatus());
+        if (!auth?.isAuthenticated) throw new Error('usable credentials not found');
+      }
+    })();
+    try { await entry.opening; return entry.client; }
+    catch (error) { if (clients.get(id) === entry) clients.delete(id); await entry.client?.stop?.().catch(() => {}); throw error; }
+  }
   async function open() {
     if (closed) throw new Error('closed');
     if (opening) return opening;
@@ -50,12 +97,13 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
     return opening;
   }
   async function ready() {
+    if (shared) return selected;
     if (mode === 'fixture') return selected;
     const usable = await open();
     if (!usable && mode === 'sdk') return { ...selected, unavailable: true };
     return { ...selected };
   }
-  function start(task, emit) {
+  function start(task, emit, author) {
     let handle;
     let stopped = false;
     const send = event => { if (!stopped) emit(event); };
@@ -63,11 +111,19 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
     else {
       let session;
       (async () => {
-        const usable = await open();
+        let execution;
+        if (shared) {
+          try { execution = await authorClient(author); }
+          catch (error) { if (!stopped) send({ type: 'failure', text: reason(error) }); return; }
+        } else {
+          const usable = await open();
+          if (stopped) return;
+          if (!usable) { send({ type: 'failure', text: selected.reason }); return; }
+          execution = client;
+        }
         if (stopped) return;
-        if (!usable) { send({ type: 'failure', text: selected.reason }); return; }
         try {
-          session = await client.createSession({
+          session = await execution.createSession({
             streaming: true, availableTools: [], excludedTools: ['builtin:*', 'mcp:*', 'custom:*'], onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
             systemMessage: { mode: 'append', content: 'Respond only to the text prompt. Do not use tools, access repositories, or perform external actions.' }
           });
@@ -88,5 +144,5 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
     }
     return { cancel() { stopped = true; handle?.cancel(); } };
   }
-  return { select: () => ({ ...selected }), ready, start, async close() { closed = true; if (client?.stop) await client.stop().catch(() => {}); } };
+  return adapter;
 }

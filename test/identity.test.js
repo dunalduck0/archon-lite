@@ -1,0 +1,122 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { Identity, GitHubOAuth, identitySelection } from '../src/identity/index.js';
+import { createStore } from '../src/store/index.js';
+import { Sessions } from '../src/sessions/index.js';
+import { listen } from '../src/web/index.js';
+import { temporary, request } from './helpers.js';
+
+const alice = { id: 'alice', login: 'Alice' };
+const bob = { id: 'bob', login: 'Bob' };
+const hash = token => createHash('sha256').update(token).digest('hex');
+function memory() {
+  const state = { accounts: new Map(), sessions: new Map(), states: new Map() };
+  return {
+    state,
+    async roster() { return [...state.accounts.values()].filter(item => item.admitted); },
+    async account(id) { return state.accounts.get(id); },
+    async accountLogin(id, login) { if (state.accounts.has(id)) state.accounts.get(id).login = login; },
+    async admit({ id, login }) { if (state.accounts.has(id)) { state.accounts.get(id).admitted = true; return; } if (state.accounts.size >= 10) return false; state.accounts.set(id, { id, login, admitted: true }); return true; },
+    async revoke(id) { if (state.accounts.has(id)) state.accounts.get(id).admitted = false; },
+    async browser(hash) { return state.sessions.get(hash); },
+    async createBrowser(value) { state.sessions.set(value.hash, value); },
+    async deleteBrowser(hash) { state.sessions.delete(hash); },
+    async oauthState(value) { state.states.set(value.hash, value); },
+    async consumeOAuth(hash) { const value = state.states.get(hash); state.states.delete(hash); return value; }
+  };
+}
+function setup(t, options = {}) {
+  const store = memory();
+  const oauth = new GitHubOAuth({ standIn: true, now: options.now });
+  const identity = new Identity(store, { oauth, seed: [alice, bob], ...options });
+  return { store, oauth, identity };
+}
+test('A-08 C-12/C-13 opaque browser hash, stable account, single-use state and safe failures', async () => {
+  const { store, oauth, identity } = setup();
+  await identity.init();
+  const flow = await identity.begin('http://127.0.0.1:4500');
+  assert.match(flow.url, /^http:\/\/127\.0\.0\.1:4500\/auth\/standin\?/);
+  const params = new URL(flow.url).searchParams;
+  assert.equal(params.get('state'), flow.state);
+  assert.equal(params.get('code_challenge_method'), 'S256');
+  assert.equal(params.get('code_challenge'), createHash('sha256').update(flow.verifier).digest('base64url'));
+  oauth.exchange = async input => { assert.equal(input.verifier, flow.verifier); return { ...alice, login: 'Renamed' }; };
+  const signed = await identity.callback(flow.state, 'code', 'http://127.0.0.1:4500', flow.state);
+  assert.equal(signed.account.id, 'alice');
+  assert.equal(signed.account.login, 'Renamed');
+  assert.notEqual(signed.token, hash(signed.token));
+  assert.equal(store.state.sessions.has(hash(signed.token)), true);
+  assert.equal(store.state.sessions.has(signed.token), false);
+  assert.equal(JSON.stringify([...store.state.sessions.values()]).includes(signed.token), false);
+  assert.equal((await identity.actor(signed.token)).id, 'alice');
+  await assert.rejects(identity.callback(flow.state, 'code', 'http://127.0.0.1:4500', flow.state), error => error.status === 403);
+  assert.equal(store.state.accounts.get('alice').id, 'alice');
+  await identity.logout(signed.token);
+  await assert.rejects(identity.actor(signed.token), error => error.status === 401);
+});
+
+test('A-08 standalone/ shared selection and protected HTTP denials, origin and browser-only logout', async t => {
+  assert.deepEqual(identitySelection({}), { mode: 'shared', backend: 'postgres', agent: 'sdk' });
+  assert.throws(() => identitySelection({ IDENTITY_MODE: 'shared', STORE_BACKEND: 'disk' }), /PostgreSQL/);
+  assert.throws(() => identitySelection({ AGENT_MODE: 'auto' }), /auto/);
+  assert.throws(() => identitySelection({ IDENTITY_MODE: 'shared', COPILOT_GITHUB_TOKEN: 'private' }), /global/);
+  assert.deepEqual(identitySelection({ IDENTITY_MODE: 'standalone' }), { mode: 'standalone', backend: 'disk', agent: 'auto' });
+  const { store, identity } = setup();
+  await identity.init();
+  const sessions = new Sessions(createStore({ directory: await temporary(t) }), { select: () => ({ mode: 'fixture' }), start() { return { cancel() {} }; } }, { shared: true, identity });
+  const server = await listen({ sessions, identity, host: '127.0.0.1', port: 0, ephemeral: true });
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const anon = await fetch(`${origin}/`);
+  assert.equal(anon.status, 401);
+  assert.match(await anon.text(), /Sign in with GitHub/);
+  for (const path of ['/sessions/missing', '/api/sessions', '/api/sessions/missing']) assert.equal((await fetch(`${origin}${path}`)).status, 401);
+  const first = await identity.begin(origin);
+  const result = await identity.callback(first.state, new URL(first.url).searchParams.get('code'), origin, first.state);
+  const cookie = `c5_session=${result.token}`;
+  const headers = { cookie, origin };
+  const second = await identity.begin(origin, 'bob');
+  const secondResult = await identity.callback(second.state, new URL(second.url).searchParams.get('code'), origin, second.state);
+  const created = await fetch(`${origin}/api/sessions`, { method: 'POST', headers });
+  assert.equal(created.status, 201);
+  const id = (await created.json()).id;
+  assert.equal((await fetch(`${origin}/api/sessions/${id}`, { headers })).status, 200);
+  const cross = await fetch(`${origin}/api/sessions`, { method: 'POST', headers: { cookie, origin: 'https://evil.example' } });
+  assert.equal(cross.status, 403);
+  assert.equal((await fetch(`${origin}/api/sessions/${id}/tasks`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ task: 'x' }) })).status, 201);
+  const roster = await (await fetch(`${origin}/api/identity`, { headers })).json();
+  assert.deepEqual(roster.roster.map(item => item.id), ['alice', 'bob']);
+  assert.equal(roster.actor.id, 'alice');
+  await store.revoke('alice');
+  assert.equal((await fetch(`${origin}/api/sessions/${id}`, { headers })).status, 403);
+  const revoked = await (await fetch(`${origin}/api/sessions/${id}`, { headers })).json();
+  assert.deepEqual(Object.keys(revoked), ['error']);
+  assert.equal((await fetch(`${origin}/api/sessions/${id}`, { headers: { cookie: `c5_session=${secondResult.token}` } })).status, 200);
+  await fetch(`${origin}/auth/logout`, { method: 'POST', headers: { cookie: `c5_session=${secondResult.token}`, origin } });
+  assert.equal((await fetch(`${origin}/api/sessions/${id}`, { headers: { cookie: `c5_session=${secondResult.token}` } })).status, 401);
+  assert.equal((await request(origin, '/health')).status, 200);
+});
+
+test('A-08 C-13 real OAuth boundary uses injected HTTP and never exposes tokens', async () => {
+  const calls = [];
+  const oauth = new GitHubOAuth({ clientId: 'client', clientSecret: 'private-client', fetcher: async (url, options) => {
+    calls.push({ url, options });
+    if (url.includes('access_token')) return { ok: true, json: async () => ({ access_token: 'private-access-token' }) };
+    return { ok: true, json: async () => ({ id: 42, login: 'Verified' }) };
+  } });
+  const origin = 'https://trusted.example';
+  const authorized = new URL(oauth.authorize(origin, 'state', 'verifier'));
+  assert.equal(authorized.hostname, 'github.com');
+  assert.equal(authorized.searchParams.get('redirect_uri'), `${origin}/auth/callback`);
+  assert.equal(authorized.searchParams.get('state'), 'state');
+  assert.equal(authorized.searchParams.get('code_challenge'), createHash('sha256').update('verifier').digest('base64url'));
+  assert.deepEqual(await oauth.exchange({ code: 'code', verifier: 'verifier', origin }), { id: '42', login: 'Verified' });
+  assert.equal(calls[0].options.body.get('code_verifier'), 'verifier');
+  assert.equal(calls[1].options.headers.Authorization, 'Bearer private-access-token');
+  assert.doesNotMatch(JSON.stringify(authorized), /private/);
+  oauth.callback = 'https://trusted.example/auth/callback';
+  assert.throws(() => oauth.configure('https://other.example'), error => error.status === 503);
+  oauth.fetcher = async () => { throw new Error('private-client private-access-token https://private.example'); };
+  await assert.rejects(oauth.exchange({ code: 'code', verifier: 'verifier', origin }), error => error.status === 403 && !/private/.test(error.message));
+});

@@ -3,44 +3,81 @@ import { createStore, ServiceError, validId } from '../store/index.js';
 import { createAdapter } from '../agent/index.js';
 
 export { ServiceError } from '../store/index.js';
-export function createSessions({ backend, url, directory, agent } = {}) {
-  return new Sessions(createStore({ backend, url, directory }), createAdapter(agent));
+export function createSessions({ backend, url, directory, agent, shared = false } = {}) {
+  return new Sessions(createStore({ backend, url, directory }), createAdapter({ ...agent, shared }), { shared });
 }
 
 const failure = 'Agent execution failed. Please retry with a new task.';
 const safe = value => value === 'Copilot SDK unavailable: runtime startup failed.' || value === 'Copilot SDK unavailable: usable credentials were not found.' || value === 'Copilot SDK unavailable: runtime startup timed out.' || value === 'Copilot SDK unavailable: package or runtime was not found.' ? value : failure;
+const actorValue = actor => actor && typeof actor.id === 'string' && actor.id ? { id: actor.id, ...(typeof actor.login === 'string' ? { login: actor.login } : {}) } : null;
 const runFor = (session, id) => {
   const run = session.runs.find(item => item.id === id);
   if (!run) throw new ServiceError(404, 'Session or run not found.');
   return run;
 };
+const queue = session => session.runs.filter(run => run.state === 'queued').sort((a, b) => (a.queueOrder ?? 0) - (b.queueOrder ?? 0));
+const queueOrder = session => Math.max(0, ...session.runs.map(run => run.queueOrder || 0)) + 1;
+const cancel = handle => { try { handle?.cancel?.(); } catch {} };
+
 export class Sessions {
-  constructor(store, adapter) {
-    this.store = store;
-    this.adapter = adapter;
-    this.active = new Map();
+  constructor(store, adapter, { shared = false, identity } = {}) {
+    this.store = store; this.adapter = adapter; this.shared = shared || !!identity; this.identity = identity;
+    if (identity && adapter) adapter.identity = identity;
+    this.active = new Map(); this.draining = new Map();
   }
-  async init() { await this.store.recover(); }
+  attachIdentity(identity) { this.identity = identity; this.shared = true; if (this.adapter) this.adapter.identity = identity; }
+  async init() {
+    await this.store.recover();
+    if (this.shared && this.store.queued) for (const id of await this.store.queued()) await this.drain(id);
+  }
   async health() { if (this.store.health) await this.store.health(); }
-  async create() { return this.store.create({ id: randomUUID() }); }
+  async create(actor) {
+    if (this.shared) { actor = await this.actor(actor); }
+    return this.store.create({ id: randomUUID(), ...(this.shared ? { actor } : {}) });
+  }
   async list() { return this.store.list(); }
   async load(id) {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session or run ID.');
     const value = await this.store.raw(id);
+    if (this.shared) for (const run of value.runs) {
+      const key = `${id}:${run.id}`; const handle = this.active.get(key);
+      if (handle && (run.state !== 'active' || (run.generation || 0) !== handle.generation)) {
+        handle.cancelled = true; cancel(handle); this.active.delete(key);
+      }
+    }
     return value;
   }
-  async submit(id, task, requestId) {
+  async actor(actor) {
+    const value = actorValue(actor);
+    if (!value) throw new ServiceError(403, 'An admitted actor is required.');
+    if (this.identity?.admitted && !await this.identity.admitted(value.id)) throw new ServiceError(403, 'Not admitted.');
+    return value;
+  }
+  async author(session, runId, actor) {
+    const run = runFor(session, runId);
+    if (!actor || !run.author || run.author.id !== actor.id) throw new ServiceError(403, 'Only the original run author may control this run.');
+    return run;
+  }
+  async claim(id, actor) {
+    if (!validId(id)) throw new ServiceError(400, 'Invalid session or run ID.');
+    if (!this.shared) throw new ServiceError(404, 'Not found.');
+    actor = await this.actor(actor);
+    const value = await this.store.change(id, session => { session.turnHolder = actor; });
+    await this.drain(id);
+    return value;
+  }
+  async submit(id, task, requestId, actor) {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session or run ID.');
     if (typeof task !== 'string' || !task.trim() || task.length > 4000) throw new ServiceError(400, 'Task must contain 1–4000 characters.');
     if (requestId !== undefined && (typeof requestId !== 'string' || !validId(requestId))) throw new ServiceError(400, 'Invalid request ID.');
-    // The preliminary duplicate read avoids reselecting an adapter; the transaction remains authoritative.
+    if (this.shared) actor = await this.actor(actor);
     if (requestId) {
       const current = await this.load(id);
       const existing = current.runs.find(run => run.requestId === requestId);
-      if (existing) return existing;
+      if (existing) return this.duplicate(existing, task, actor);
     }
-    const selection = await this.adapter.ready?.() || this.adapter.select();
-    const run = { id: randomUUID(), requestId, task, state: 'active', mode: selection.mode, reason: selection.reason, events: [], createdAt: new Date().toISOString() };
+    const selection = this.shared ? this.adapter.select() : await this.adapter.ready?.() || this.adapter.select();
+    const run = { id: randomUUID(), requestId, task, state: 'active', mode: selection.mode, reason: selection.reason, events: [], createdAt: new Date().toISOString(), ...(this.shared ? { author: actor } : {}) };
     if (selection.unavailable) { run.state = 'failed'; run.reason = selection.reason; }
     let accepted = false;
     let duplicate;
@@ -49,59 +86,151 @@ export class Sessions {
         duplicate = session.runs.find(item => item.requestId === requestId);
         if (duplicate) return;
       }
-      if (session.runs.some(item => item.state === 'active')) throw new ServiceError(409, 'A run is already active; stop it before submitting another task.');
+      if (this.shared && session.turnHolder?.id !== actor.id) throw new ServiceError(403, 'Only the turn holder may submit a task.');
+      if (session.runs.some(item => item.state === 'active')) {
+        if (!this.shared) throw new ServiceError(409, 'A run is already active; stop it before submitting another task.');
+        run.state = 'queued'; run.queueOrder = queueOrder(session);
+      } else if (this.shared && queue(session).length) { run.state = 'queued'; run.queueOrder = queueOrder(session); }
       session.runs.push(run);
       accepted = true;
     });
-    if (duplicate) return value.runs.find(item => item.id === duplicate.id);
+    if (duplicate) return this.duplicate(value.runs.find(item => item.id === duplicate.id), task, actor);
     if (accepted && run.state === 'active') this.dispatch(id, run);
+    else if (accepted && this.shared) await this.drain(id);
+    return run;
+  }
+  duplicate(run, task, actor) {
+    if (this.shared && (run.author?.id !== actor.id || run.task !== task)) throw new ServiceError(409, 'Request ID already belongs to a different actor or task.');
     return run;
   }
   dispatch(id, run) {
     const key = `${id}:${run.id}`;
-    const placeholder = {};
+    const generation = run.generation || 0;
+    const old = this.active.get(key);
+    if (old?.generation === generation) return;
+    if (old) { old.cancelled = true; cancel(old); this.active.delete(key); }
+    const placeholder = { generation };
     this.active.set(key, placeholder);
-    const handle = this.adapter.start(run.task, event => {
-      const update = () => this.store.change(id, session => {
-        const current = runFor(session, run.id);
-        if (current.state !== 'active') return;
-        if (event.type === 'progress') {
-          if (typeof event.text !== 'string' || !event.text.trim()) return;
-          current.events.push({ seq: current.events.length + 1, type: 'progress', text: event.text });
-        } else if (event.type === 'result') {
-          if (typeof event.text !== 'string' || !event.text.trim()) return;
-          current.state = 'completed';
-          current.events.push({ seq: current.events.length + 1, type: 'result', text: event.text });
-        } else if (event.type === 'failure') {
-          current.state = 'failed';
-          current.reason = safe(event.text);
-        } else return;
-      }).then(() => { if (event.type !== 'progress') this.active.delete(key); }).catch(() => { /* committed state remains visible; a later retry is never dispatched */ });
+    let handle;
+    try { handle = this.adapter.start(run.task, event => {
+      const update = async () => {
+        let terminal = false;
+        try {
+          await this.store.change(id, session => {
+            const current = runFor(session, run.id);
+            if (this.active.get(key) !== placeholder) return;
+            if ((current.generation || 0) !== generation || current.state !== 'active') {
+              placeholder.cancelled = true; cancel(placeholder); this.active.delete(key); return;
+            }
+            if (event.type === 'progress') {
+              if (typeof event.text !== 'string' || !event.text.trim()) return;
+              current.events.push({ seq: current.events.length + 1, type: 'progress', text: event.text });
+            } else if (event.type === 'result') {
+              if (typeof event.text !== 'string' || !event.text.trim()) return;
+              current.state = 'completed';
+              current.events.push({ seq: current.events.length + 1, type: 'result', text: event.text });
+              terminal = true;
+            } else if (event.type === 'failure') {
+              current.state = 'failed'; current.reason = safe(event.text); terminal = true;
+            } else return;
+          });
+        } catch { return; }
+        if (terminal && this.active.get(key) === placeholder) {
+          this.active.delete(key);
+          if (this.shared) await this.drain(id).catch(() => {});
+        }
+      };
       const pending = (placeholder.pending || Promise.resolve()).catch(() => {}).then(update);
       placeholder.pending = pending;
       return pending;
-    });
+    }, this.shared ? run.author : undefined); }
+    catch {
+      this.active.delete(key);
+      this.store.change(id, session => {
+        const current = runFor(session, run.id);
+        if ((current.generation || 0) !== generation || current.state !== 'active') return;
+        current.state = 'failed'; current.reason = failure;
+      }).then(() => this.shared ? this.drain(id).catch(() => {}) : undefined).catch(() => {});
+      return;
+    }
     placeholder.cancel = handle?.cancel;
-    if (placeholder.cancelled) placeholder.cancel?.();
+    if (placeholder.cancelled) cancel(placeholder);
   }
-  async stop(id, runId) {
+  async drain(id) {
+    if (!this.shared) return;
+    const previous = this.draining.get(id) || Promise.resolve();
+    const next = previous.catch(() => {}).then(async () => {
+      while (true) {
+        let selected;
+        let denied;
+        await this.store.change(id, session => {
+          if (session.runs.some(run => run.state === 'active')) return;
+          const nextRun = queue(session)[0];
+          if (!nextRun) return;
+          if (this.identity?.admitted) { denied = nextRun; return; }
+          nextRun.state = 'active'; selected = nextRun;
+        });
+        if (denied) {
+          const admitted = await this.identity.admitted(denied.author?.id);
+          await this.store.change(id, session => {
+            if (session.runs.some(run => run.state === 'active')) return;
+            const latest = queue(session)[0];
+            if (!latest || latest.id !== denied.id) return;
+            if (admitted) { latest.state = 'active'; selected = latest; }
+            else { latest.state = 'failed'; latest.reason = 'Not admitted.'; }
+          });
+          if (!admitted) continue;
+        }
+        if (selected) this.dispatch(id, selected);
+        return;
+      }
+    });
+    this.draining.set(id, next);
+    try { await next; } finally { if (this.draining.get(id) === next) this.draining.delete(id); }
+  }
+  async stop(id, runId, actor) {
     if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
+    if (this.shared) actor = await this.actor(actor);
     const key = `${id}:${runId}`;
     const current = await this.load(id);
-    const run = runFor(current, runId);
-    if (run.state !== 'active') throw new ServiceError(409, 'Run is not active.');
+    const existing = runFor(current, runId);
+    if (this.shared) await this.author(current, runId, actor);
+    if (existing.state !== 'active') throw new ServiceError(409, 'Run is not active.');
     const value = await this.store.change(id, session => {
       const latest = runFor(session, runId);
+      if (this.shared && latest.author?.id !== actor.id) throw new ServiceError(403, 'Only the original run author may control this run.');
       if (latest.state !== 'active') throw new ServiceError(409, 'Run is not active.');
-      latest.state = 'stopped';
-      latest.reason = 'Stopped by the operator.';
+      latest.state = 'stopped'; latest.reason = this.shared ? 'Stopped by the author.' : 'Stopped by the operator.';
     });
     const handle = this.active.get(key);
-    if (handle) { handle.cancelled = true; handle.cancel?.(); this.active.delete(key); }
+    if (handle) { handle.cancelled = true; cancel(handle); this.active.delete(key); }
+    await this.drain(id);
+    return runFor(value, runId);
+  }
+  async resume(id, runId, actor) {
+    if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
+    if (!this.shared) throw new ServiceError(404, 'Not found.');
+    actor = await this.actor(actor);
+    let dispatch;
+    let changed = false;
+    const value = await this.store.change(id, session => {
+      const run = runFor(session, runId);
+      if (!run.author || run.author.id !== actor.id) throw new ServiceError(403, 'Only the original run author may control this run.');
+      if (run.state === 'queued' || run.state === 'active') return;
+      if (run.state !== 'stopped') throw new ServiceError(409, 'Run is not stopped.');
+      changed = true;
+      run.generation = (run.generation || 0) + 1;
+      run.reason = undefined;
+      if (session.runs.some(item => item.state === 'active') || queue(session).length) {
+        run.state = 'queued'; run.queueOrder = queueOrder(session);
+      } else { run.state = 'active'; run.queueOrder = undefined; dispatch = run; }
+    });
+    if (dispatch) this.dispatch(id, dispatch);
+    else if (changed) await this.drain(id);
     return runFor(value, runId);
   }
   async close() {
-    for (const handle of this.active.values()) handle.cancel?.();
+    for (const handle of this.active.values()) cancel(handle);
     this.active.clear();
     await this.adapter.close?.();
     await this.store.close?.();
