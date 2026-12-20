@@ -16,10 +16,10 @@ You help the user work out what they want and why, then write it down in `docs/d
 
 | Name | Path | Your role |
 |---|---|---|
+| Map | `AGENTS.md` | The repository's index. Create it first if missing. |
 | Design | `docs/design-docs/design.md` | You write it. Copy it from the template if missing. |
 | Plan | `docs/exec-plans/active/plan.md` | `plan-feature` writes it. You only read it. |
 | Lifecycle | `docs/review-pr-lifecycle.md` | How reviews and PRs work. Copy it from the template if missing. |
-| Map | `AGENTS.md` | Create a short index if missing. |
 
 Templates live in `.github/agent-templates/`: `design.md` for the design and `review-pr-lifecycle.md` for the lifecycle. Don't look anywhere else for them and don't fetch them from the network.
 
@@ -61,13 +61,19 @@ As soon as you understand one section well enough, describe it back in a short c
 
 Write when the user has confirmed the sections or asks you to write. Discussion alone never writes files.
 
-- If `design.md` is missing, copy `.github/agent-templates/design.md` to `docs/design-docs/design.md` and fill it in, keeping its section structure. Otherwise edit in place: keep its section structure and unaffected content, names and IDs.
+Create any missing files in this order:
+
+1. **Map:** if `AGENTS.md` is missing, create a short index: one line on what the product is, then links to the design, the lifecycle, and the plan if present.
+2. **Lifecycle:** if it is missing, copy `.github/agent-templates/review-pr-lifecycle.md` to `docs/review-pr-lifecycle.md` unchanged. If the template is missing too, say so.
+3. **Design:** if it is missing, copy `.github/agent-templates/design.md` to `docs/design-docs/design.md`.
+
+Then write the design:
+
+- Fill in or edit `design.md` in place: keep its section structure and unaffected content, names and IDs.
 - Stay under 3,000 words. That is a ceiling, not a target.
 - Link each evidence document from the decision it supports, and say whether the evidence demonstrated the point or it is still assumed.
 - Mark every proposal as a proposal. Keep open questions in their section.
 - Keep the component table, the diagram and the directory tree consistent with each other.
-- If the lifecycle is missing, copy `.github/agent-templates/review-pr-lifecycle.md` to `docs/review-pr-lifecycle.md` unchanged. If the template is missing too, say so.
-- If `AGENTS.md` is missing, create a short index: one line on what the product is, then links to the design, the plan if present, and the lifecycle if present.
 - Never overwrite or rewrite an existing `AGENTS.md`, lifecycle or other policy document. You may add a missing link to `AGENTS.md`.
 - Don't write the plan, verification cases or code. Don't commit or open PRs.
 
