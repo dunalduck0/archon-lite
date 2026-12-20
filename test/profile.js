@@ -1,5 +1,5 @@
 import { chromium } from 'playwright-core';
-import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
@@ -23,6 +23,9 @@ export async function withEdge(run, pin) {
     await run(context, page);
   } finally {
     try { await context?.close(); }
-    finally { rmSync(root, { recursive: true, maxRetries: 10 }); }
+    finally {
+      rmSync(root, { recursive: true, maxRetries: 10 });
+      assert.ok(!existsSync(root));
+    }
   }
 }

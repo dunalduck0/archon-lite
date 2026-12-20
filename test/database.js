@@ -3,7 +3,7 @@ import { execFileSync, fork } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import pg from 'pg';
@@ -14,6 +14,7 @@ const docker = (...args) => execFileSync('docker', args, {
   encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 60000
 }).trim();
 let stage = 'rootless Docker', id, volume;
+const owned = () => docker('ps', '-aq', '--filter', `label=c2.stage=${basename(process.cwd())}`);
 
 function checkPorts() {
   const listeners = execFileSync('ss', ['-Hlt', 'sport = :4201 or sport = :4202'], { encoding: 'utf8' });
@@ -74,7 +75,7 @@ async function controller(run) {
     const saved = [];
     for (const table of ['sessions', 'runs', 'sdk_sources', 'artifacts', 'notes', 'memory', 'receipts']) {
       const { rows } = await db.query(`SELECT to_jsonb(t) AS entry FROM ${table} t ORDER BY 1`);
-      assert.ok(!JSON.stringify(rows).includes('fileCanary'));
+      assert.ok(!/fileCanary|editCanary/.test(JSON.stringify(rows)));
       if (table !== 'artifacts') saved.push(rows);
     }
     assert.ok(!leaked);
@@ -97,7 +98,7 @@ async function controller(run) {
       let tail = '';
       stream.on('data', chunk => {
         tail += chunk;
-        leaked ||= tail.includes('fileCanary');
+        leaked ||= /fileCanary|editCanary/.test(tail);
         tail = tail.slice(-10);
       });
     }
@@ -111,6 +112,41 @@ async function controller(run) {
   }
   async function command(line) {
     stage = 'control';
+    if (line.startsWith('target ')) {
+      stage = 'target PostgreSQL evidence';
+      const repo = line.slice(7);
+      const { rows } = await db.query(`SELECT r.*, holder FROM runs r JOIN sessions USING(session_id)
+        JOIN receipts c USING(request_id) WHERE c.operation='workspace.edit' AND r.author=c.author
+        AND target->>'repositoryId'=$1`, [repo]);
+      assert.equal(rows.length, 1);
+      const [{ author, holder, status, target, version }] = rows;
+      assert.equal(author, '101');
+      assert.equal(holder, '102');
+      assert.equal(status, repo === 'sample' ? 'finished' : 'failed');
+      assert.equal(target.fence, version - 1);
+      assert.equal(target.build, 'passed');
+      assert.equal(target.test, repo === 'sample' ? 'passed' : 'failed');
+      assert.deepEqual(target.paths, ['value.txt']);
+      assert.match(target.snapshot, /^[a-f0-9]{64}$/);
+      assert.equal(readFileSync(`c2-${target.workspace}/${target.revision}/value.txt`, 'utf8'), 'ready\npassword=[redacted]');
+      await records();
+      return 'verified';
+    }
+    if (line === 'interrupt') {
+      stage = 'active check before crash';
+      for (let i = 0; i < 100 && !docker('ps', '-q', '--filter', `label=c2.stage=${basename(process.cwd())}`); i++)
+        await wait(50);
+      assert.ok(owned());
+      child.kill('SIGKILL');
+      await exited;
+      assert.ok(owned());
+      await db.end();
+      docker('restart', id);
+      await launch(true);
+      assert.equal(owned(), '');
+      assert.equal(docker('inspect', '-f', '{{.State.Running}}', id), 'true');
+      return 'reconciled';
+    }
     if (line === 'snapshot') {
       snapshot = await records();
       return 'saved';
@@ -429,6 +465,22 @@ async function recovery(command) {
   await command('snapshot');
   console.log('Stable collisions, removed names, dedicated originals and clean records: pass');
   console.log('nonce, release, completion, two app/database restarts and ordered recovery: pass');
+  cookie = await login('member-1');
+  const run = await submit({ requestId: randomUUID(), text: 'change', repositoryId: 'sample' });
+  const bob = await login('member-2');
+  assert.equal((await fetch(origin + '/claim', { method: 'POST',
+    headers: { origin, cookie: bob, 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: run.sessionId }) })).status, 200);
+  assert.equal(await command('interrupt'), 'reconciled');
+  cookie = await login('member-1');
+  const uncertain = await until(0, 'blocked', run.sessionId);
+  assert.equal(uncertain.target.phase, 'build');
+  assert.equal(uncertain.target.test, 'not-run');
+  assert.deepEqual(uncertain.target.paths, ['value.txt']);
+  await control(await control(uncertain, 'stop'), 'resume');
+  await until(0, 'finished', run.sessionId);
+  assert.equal(await command('target sample'), 'verified');
+  console.log('Crash during build, database restart, scoped reconciliation and deliberate Resume: pass');
 }
 
 try {
@@ -446,7 +498,7 @@ try {
   process.env.POSTGRES_PASSWORD = process.env.PGPASSWORD;
   stage = 'container';
   volume = docker('volume', 'create', `${name}-data`);
-  id = docker('create', '--name', name, '--memory=512m', '--memory-swap=512m',
+  id = docker('create', '--pull=never', '--name', name, '--memory=512m', '--memory-swap=512m',
     '-v', `${volume}:/var/lib/postgresql/data`,
     '-p', '127.0.0.1:4202:5432', '-e', `POSTGRES_USER=${name}`, '-e', `POSTGRES_DB=${name}`,
     '-e', 'POSTGRES_PASSWORD', 'postgres:17-alpine');
@@ -460,18 +512,25 @@ try {
     process.env.C2_DISPOSABLE = name;
     await (await connect()).end();
     execFileSync(process.execPath, ['--test', '--test-concurrency=1', 'test/platform.test.js',
-      'test/store.test.js', 'test/web.test.js'], { stdio: 'inherit' });
+      'test/store.test.js', 'test/web.test.js', 'test/isolation.js', 'test/repository.js'], { stdio: 'inherit' });
   } else await controller();
 } catch {
   console.error(`${stage}: failed`);
   process.exitCode = 1;
 } finally {
   try {
-    if (id) docker('rm', '-fv', id);
-    if (volume) docker('volume', 'rm', volume);
+    try {
+      if (id) for (const container of owned().split('\n').filter(Boolean)) docker('rm', '-f', container);
+    } finally {
+      if (id) docker('rm', '-fv', id);
+      if (volume) docker('volume', 'rm', volume);
+    }
     if (id) {
+      assert.equal(owned(), '');
+      assert.equal(docker('ps', '-aq', '--filter', `id=${id}`), '');
+      assert.ok(!docker('volume', 'ls', '-q').split('\n').includes(volume));
       checkPorts();
-      console.error('Disposable database removed and ports released: pass');
+      console.error('Owned containers and volume removed, ports released: pass');
     }
   } catch {
     console.error('Disposable database cleanup failed');

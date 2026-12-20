@@ -364,6 +364,35 @@ async function demonstrate(context, page, command, peer) {
     await profile.locator('.prompt strong').waitFor();
     assert.ok(!(await profile.locator('body').innerText()).includes('canaryFirst'));
   }
+  for (const repository of ['sample', 'broken-test']) {
+    stage = `repository selection ${repository}`;
+    await page.locator('.new').click();
+    stage = `repository catalog ${repository}`;
+    await page.locator('#repository').selectOption(repository, { timeout: 5000 });
+    stage = `repository submit ${repository}`;
+    await submit(page, `Verify ${repository}`);
+    stage = `repository claim ${repository}`;
+    await peer.goto(page.url());
+    await peer.locator('#claim').click();
+    stage = `repository holder ${repository}`;
+    await page.locator('#holder').filter({ hasText: 'Holder 102' }).waitFor();
+    stage = `repository reconnect ${repository}`;
+    const passed = repository === 'sample';
+    for (const profile of [page, peer]) {
+      await profile.reload();
+      await profile.locator('.verification').filter({
+        hasText: `${repository} · value.txt · build passed · test ${passed ? 'passed' : 'failed'}`
+      }).waitFor();
+      await profile.getByText(passed ? 'Verified: build and test passed.' :
+        'test failed. Review the edits and submit again.', { exact: true }).waitFor();
+      await profile.locator('#files').click();
+      assert.deepEqual(await profile.evaluate(async () =>
+        (await fetch(`/sessions/${location.hash.slice(1)}/files`)).json()), []);
+      assert.doesNotMatch(await profile.locator('body').innerText(), /editCanary|All checks passed!/);
+    }
+    assert.equal(await command(`target ${repository}`), 'verified');
+  }
+  console.log('PostgreSQL-confirmed handoffs, retained edits, verified pass and checked failure: pass');
 }
 
 try {

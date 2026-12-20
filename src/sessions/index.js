@@ -1,6 +1,8 @@
 import { openStore } from '../store/index.js';
 import { generate, liveClient, standin } from '../model/index.js';
-import { bounded, checked, contentPolicy, parseCall, validId } from './content.js';
+import { bounded, checked, contentPolicy, parseCall, validId, validRepository } from './content.js';
+import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
+import { reconcile, runCheck } from './container.js';
 import { artifacts } from './files.js';
 export { contentPolicy };
 
@@ -15,6 +17,8 @@ export function shared(env = process.env, factory = standin, homes) {
   }
   const questions = env.C2_QUESTIONS === 'fixture';
   return { members, questions, policy: contentPolicy(env), toolsFixture: env.C2_TOOLS === 'fixture',
+    catalog: factory !== standin && env.C2_REPOSITORIES === 'fixture' && env.C2_TOOLS === 'fixture'
+      ? snapshots() : undefined,
     homes: factory !== standin && env.C2_FILES === 'fixture' ? homes : undefined,
     clients: new Map(members.map(id => [id, factory(id, questions)])) };
 }
@@ -23,7 +27,7 @@ export function singleUserSmoke() {
   return { members: ['live'], clients: new Map([['live', liveClient]]), single: true, policy: contentPolicy(process.env) };
 }
 
-export async function sessions({ members, clients, single, questions, policy, toolsFixture, homes }, onLoss = () => {}) {
+export async function sessions({ members, clients, single, questions, policy, toolsFixture, homes, catalog }, onLoss = () => {}) {
   const { check, fingerprint } = policy;
   const safe = value => checked(check, value);
   const identifier = value => validId(value) && check(value) === value;
@@ -33,6 +37,7 @@ export async function sessions({ members, clients, single, questions, policy, to
   }
   let closing = false, active, pending = false;
   const calls = new Map();
+  const checks = new Set();
   function cancelAll() {
     closing = true;
     for (const controller of calls.values()) controller.abort();
@@ -44,7 +49,35 @@ export async function sessions({ members, clients, single, questions, policy, to
     onLoss();
   }
   const store = await openStore(stop);
+  if (catalog) {
+    try { await reconcile(); }
+    catch {
+      await store.close();
+      throw Error('Isolation unavailable');
+    }
+  }
   const files = artifacts(single ? undefined : homes, check);
+  function visible(row) {
+    if (!row.target) return safe(row);
+    const { repositoryId, snapshot, paths, build, test, phase } = row.target;
+    return safe({ ...row, target: { repositoryId, snapshot, paths, build, test, phase } });
+  }
+
+  async function verify(run, revision, signal) {
+    const name = `c2-${fingerprint([run.requestId, run.version, revision])}`;
+    for (const step of ['build', 'test']) {
+      const target = await store.checkpoint(run, admit, revision, step);
+      const input = readRevision(target, check);
+      const result = await runCheck(name, step, input, signal, async () => {
+        const latest = await store.confirm(run, admit);
+        if (latest.revision !== revision || latest.phase !== step) throw Error('Unavailable');
+      });
+      readRevision(target, check);
+      await store.checkpoint(run, admit, revision, step, result);
+      if (result !== 'passed') return { error: check(`${step} failed. Review the edits and submit again.`) };
+    }
+    return { reply: check('Verified: build and test passed.'), revision };
+  }
 
   async function execute(run, history) {
     const key = `${run.requestId}:${run.version}`;
@@ -61,9 +94,12 @@ export async function sessions({ members, clients, single, questions, policy, to
         result = { error: error.message === 'Invalid' ? 'Invalid' : 'Content withheld' };
       }
       try {
-        if (call) result = await store.action(run, admit, call, rows => bounded(check, rows));
+        if (call?.operation === 'workspace.edit' && (!catalog || !run.target)) result = { error: 'Invalid' };
+        else if (call) result = await store.action(run, admit, call, rows => bounded(check, rows),
+          (target, args) => edit(target, args, check));
         await store.confirm(run, admit);
       } catch (error) {
+        if (error.message === 'Workspace unavailable') throw error;
         if (error.message === 'Content withheld') {
           await store.confirm(run, admit);
           return { error: 'Content withheld' };
@@ -78,9 +114,14 @@ export async function sessions({ members, clients, single, questions, policy, to
     }
     try {
       let result;
+      if (run.target) {
+        if (!catalog || single || !toolsFixture) throw Error('Workspace unavailable');
+        readRevision(run.target, check);
+      }
       try {
         result = safe(await generate(safe(history), check(run.text), clients, admit(run.author), {
           signal: controller.signal, questions, answers: safe(run.questions), toolsFixture: !single && toolsFixture, invoke,
+          repositoryId: run.target?.repositoryId,
           bind: files && (async sdk => {
             if (!identifier(sdk)) throw Error('Invalid');
             await store.bind(run, admit, sdk);
@@ -89,7 +130,24 @@ export async function sessions({ members, clients, single, questions, policy, to
       } catch {
         result = { error: 'Content withheld' };
       }
+      if (run.target && !controller.signal.aborted) {
+        // SDK errors can mask a rejected workspace operation. Validate even
+        // before saving a question or a failed generation, not just success.
+        const current = await store.confirm(run, admit);
+        readRevision(current, check);
+        if (result.reply) {
+          const task = verify(run, current.revision, controller.signal);
+          checks.add(task);
+          try { result = await task; }
+          finally { checks.delete(task); }
+        }
+      }
       if (!closing && await store.finish(run, result)) wake();
+    } catch (error) {
+      if (closing || controller.signal.aborted) return;
+      if (!run.target) throw error;
+      const reason = check('Workspace or isolation unavailable. Restore confirmed state, Stop then Resume.');
+      if (await store.finish(run, { blocked: true, error: reason })) wake();
     } finally {
       calls.delete(key);
     }
@@ -117,6 +175,10 @@ export async function sessions({ members, clients, single, questions, policy, to
   return {
     single,
     admit,
+    repositories(author) {
+      admit(author);
+      return [...(catalog?.keys() ?? [])].filter(identifier);
+    },
     async files(author, id, path) {
       admit(author);
       if (!identifier(id)) throw Error('Missing');
@@ -142,7 +204,7 @@ export async function sessions({ members, clients, single, questions, policy, to
       if (!identifier(id)) throw Error('Invalid');
       const rows = await store.history(id);
       if (!rows.length) throw Error('Missing');
-      return safe(rows);
+      return rows.map(visible);
     },
     claim(author, input) {
       admit(author);
@@ -151,13 +213,15 @@ export async function sessions({ members, clients, single, questions, policy, to
     },
     async submit(author, input) {
       admit(author);
-      if (!identifier(input?.requestId) || Object.keys(input).some(k => !['requestId', 'sessionId', 'text'].includes(k)) ||
+      if (!identifier(input?.requestId) || Object.keys(input).some(k => !['requestId', 'sessionId', 'text', 'repositoryId'].includes(k)) ||
+          (input.repositoryId !== undefined && !validRepository(input.repositoryId, check)) ||
           !validText(input.text) ||
           (input.sessionId !== undefined && !identifier(input.sessionId))) throw Error('Invalid');
       if (closing) throw Error('Unavailable');
-      const run = await store.accept({ ...input, author, text: check(input.text), fingerprint: fingerprint(input.text) });
+      const run = await store.accept({ ...input, author, text: check(input.text), fingerprint: fingerprint(input.text) },
+        id => initialize(catalog, id, check));
       wake();
-      return safe(run);
+      return visible(run);
     },
     async control(author, input) {
       admit(author);
@@ -174,10 +238,11 @@ export async function sessions({ members, clients, single, questions, policy, to
         calls.delete(key);
       }
       wake();
-      return safe(saved);
+      return visible(saved);
     },
     async close() {
       cancelAll();
+      await Promise.allSettled(checks);
       await store.close();
     }
   };

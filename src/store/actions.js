@@ -73,7 +73,7 @@ async function perform(rows, run, { operation, args }) {
   }
 }
 
-export async function act(rows, run, call, bound) {
+export async function act(rows, run, call, bound, edit) {
   const { callId, operation, fingerprint } = call;
   const params = [run.requestId, callId];
   const [saved] = await rows('SELECT fingerprint,result FROM receipts WHERE request_id=$1 AND call_id=$2', params);
@@ -87,7 +87,7 @@ export async function act(rows, run, call, bound) {
   if ((await rows('SELECT 1 FROM receipts WHERE request_id=$1 OFFSET 15 LIMIT 1', [run.requestId])).length) {
     return { error: 'Limit' };
   }
-  const items = await perform(rows, run, call);
+  const items = operation === 'workspace.edit' ? await edit() : await perform(rows, run, call);
   const result = items ? bound(items) : { error: 'Conflict' };
   await rows(`INSERT INTO receipts(request_id,call_id,author,operation,fingerprint,result)
     VALUES($1,$2,$3,$4,$5,$6)`, [...params, run.author, operation, fingerprint, result]);

@@ -7,9 +7,14 @@ import { readFileSync } from 'node:fs';
 const release = Promise.withResolvers();
 let decisions = false;
 const latest = new Map();
-const fixture = author => fake(async (input, emit, invoke, sdk) => {
+const fixture = author => fake(async (input, emit, invoke, sdk, repositoryId) => {
   if (JSON.stringify(input).includes('fileCanary')) throw Error('Unexpected context');
   latest.set(author, sdk);
+  if (repositoryId) {
+    const result = await invoke('edit', 'workspace.edit', { path: 'value.txt', text: 'ready\npassword=editCanary' });
+    if (!result.items?.length) throw Error('Edit denied');
+    return 'All checks passed!';
+  }
   const { text, history, answers } = input;
   if (mode === 'test' && author === '107') {
     const saved = await invoke('stable', 'note.append', { text: 'decision token=canaryFirst' });
@@ -46,7 +51,9 @@ const lan = mode === 'test' ? undefined : {
   token: Buffer.from(token), tls: { key: readFileSync(key), cert: readFileSync(cert) }
 };
 const config = mode === 'live' ? singleUserSmoke() :
-  shared({ ...process.env, C2_QUESTIONS: 'fixture', C2_TOOLS: 'fixture', C2_FILES: 'fixture' }, fixture, homes);
+  shared({ ...process.env, C2_QUESTIONS: 'fixture', C2_TOOLS: 'fixture', C2_FILES: 'fixture',
+    C2_REPOSITORIES: 'fixture' }, fixture, homes);
+if (mode === 'test') config.catalog.get('sample')['build.js'] += '\nsetTimeout(()=>{}, 1800);';
 const close = await start(config, lan);
 process.on('message', message => {
   if (message === 'revoke') {

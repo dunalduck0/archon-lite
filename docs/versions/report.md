@@ -31,3 +31,7 @@ Bounded session and memory tools, attributed notes, transactional receipts, vers
 ## v0.6 | 01:31:24–01:46:40 | Artifact browser | 2161 design / 967 plan words
 
 Merged per-author artifact trees, stable filenames, Markdown, static HTML, code and image views. Windows and Ubuntu offline 15/15; PostgreSQL 14/14 plus restart and artifact checks. Two-profile Edge passed isolated previews, cross-session links and sign-out after forced failure cleanup. Separate live text recall passed. No release blocker. File producers are synthetic SDK fixtures; real multi-user SDK files and repository work remain outstanding.
+
+## v0.7 | 01:47:08–02:09:27 | Isolated builds | 2529 design / 1075 plan words
+
+Added retained synthetic workspaces, immutable edits and real build/test exits in rootless, non-root, network-disabled containers. Missing Node image resolved by separate digest-pinned provisioning. `npm run remote -- isolation` passed. Offline 17/17 both machines, PostgreSQL and Docker 19/19 plus crash recovery. Forced cleanup, two-profile Edge binding and reconnect against Ubuntu, independent PostgreSQL confirmation and separate live SDK recall passed. No remaining blocker. Only synthetic flat-file snapshots and scripted edits; no real Git or PR actions.

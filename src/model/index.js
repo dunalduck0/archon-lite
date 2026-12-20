@@ -34,7 +34,7 @@ export function standin(author, questions = false) {
   });
 }
 
-export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture, invoke, bind } = {}) {
+export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture, invoke, bind, repositoryId } = {}) {
   const createClient = clients.get(author);
   if (!createClient) return { error: 'Missing author credentials. Restore access for this author and retry.' };
   const prompt = JSON.stringify({ history, text, answers: answers.length ? answers : undefined });
@@ -85,6 +85,7 @@ export async function generate(history, text, clients, author, { signal, questio
     const request = { prompt };
     let active = true;
     if (toolsFixture && createClient !== liveClient && invoke) {
+      if (repositoryId) request.repositoryId = repositoryId;
       request.invoke = async (...args) => {
         if (!active || failure) throw Error('Unavailable');
         signal?.throwIfAborted();

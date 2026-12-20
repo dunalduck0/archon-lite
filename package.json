@@ -1,11 +1,11 @@
 {
   "name": "archon-lite",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node src/web/start.js",
-    "test": "node --experimental-vm-modules --test test/imports.test.js test/model.test.js",
+    "test": "node --experimental-vm-modules --test test/imports.test.js test/model.test.js test/policy.test.js",
     "test:postgres": "node test/database.js test",
     "remote": "node test/remote.js",
     "edge": "node test/browser.js",

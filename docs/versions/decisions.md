@@ -37,3 +37,8 @@
 
 - Approve both documents and boundaries? Yes. Model binds synthetic author roots, Sessions confines reads, Store reserves display names. Keep raw file bodies out of PostgreSQL, logs and model context. Sanitize rendered previews.
 - Plan questions? None. Approve M-06 and established rendering libraries; point the prior handoff at its archive.
+
+## v0.7
+
+- Approve design and map? Yes, immutable per-run edit revisions and disposable verification copies. No actual repository creation. Use synthetic flat files and fixed commands.
+- Plan questions? None; approve M-07. Missing local image? Provision official Node 24 Alpine once by digest outside dispatch. Never pull or run on host as a fallback.

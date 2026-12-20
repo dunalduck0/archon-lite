@@ -1,10 +1,12 @@
-# Archon-Lite v0.6 design
+# Archon-Lite v0.7 design
 
 ## Scope and assumptions
 
 Alice asks the agent to save a decision. Bob later asks in another Session what the team decided. He can find the shared entry and its source. A retry must not duplicate Alice’s note, and a failed secret check must withhold the content.
 
 ### Decisions
+
+- Alice can bind a task to a synthetic repository snapshot, have the explicit shared SDK fixture edit a persistent per-run working directory and see real build/test results. Preserve all prior modes. This subset of the [target](../target/design-v1.0.md) is not yet demonstrated.
 
 - Adopt [UI §§6–8](../target/ui-v1.0.md#6-session-page) for [shared artifacts and Markdown](#7-shared-artifacts-and-markdown), excluding PRs. Bob can inspect Alice’s report even after another author adds a report at the same path. The [v0.5 report](../versions/report.md) demonstrated shared tools and redaction, not artifact handling.
 - Admit only a roster of ten distinct GitHub account IDs, not display names. All admitted members can read all Sessions. Only the current turn holder can submit new work.
@@ -15,7 +17,7 @@ Alice asks the agent to save a decision. Bob later asks in another Session what 
 
 ### Assumptions and boundaries
 
-Trust the operator, not LAN clients, websites or generated text. The LAN header grants no account identity. Only the separate live smoke may send text to Copilot. Defer repository and PR work, including CI and review waits.
+Trust the operator, not LAN clients, websites, snapshot code or generated text. The LAN header grants no account identity. Only the separate live smoke may send text to Copilot. No repository creation, `git init`, Git writes, live GitHub or PR actions, including CI and review waits.
 
 ## Component dependency diagram
 
@@ -34,6 +36,8 @@ flowchart TD
 | C-02 | Sessions | `src/sessions/` | Web | Check admission for list, history, claim, submission (request ID, optional Session ID, text) and run controls (run, observed version, question ID and answer where applicable). Reject missing targets, unauthorized or stale writes and conflicting IDs. Schedule only while exclusive. |
 | C-03 | Store | `src/store/` | Sessions | Acquire exclusive ownership or refuse startup. Atomically check rights and state on writes and tool actions. Persist creator, holder, ordered authored turns, queue, execution fences, questions, answers, outcomes, notes, shared memory and action receipts. Never acknowledge uncertain commits. |
 | C-04 | Model | `src/model/` | Sessions | Saved author, successful context, task and saved answers yield a reply, safe error or explicit shared SDK test fixture question. Only the shared stand-in may invoke a Sessions-supplied handler with call ID, operation and arguments for a safe result or denial. Support cancellation. Missing author credentials fail closed without substitution. |
+
+Flow 8 extends C-01 with target selection and results, C-02 with snapshot validation, workspace and container control, C-03 with durable binding, checkpoints and verification outcomes, and C-04 with explicit fixture edit requests only.
 
 ### Why these boundaries
 
@@ -101,9 +105,19 @@ Use one content policy for configured literals, GitHub token formats, labeled pa
 
 Proposal: Model supplies trusted author/SDK session bindings; Sessions lists and opens confined regular files, rejecting symlinks. Store reserves each source’s unique display path transactionally, even after removal, so old links never switch authors. Keep file bodies out of PostgreSQL, logs and model context.
 
+### 8. Verify a repository change
+
+1. Accept an optional repository ID from a server-controlled synthetic catalog. Reject unknown targets or unavailable fixture mode. Bind the resolved immutable snapshot, repository and author at acceptance. Include the requested target in retry matching; never re-resolve an accepted retry or retarget on claim or Resume.
+2. Initialize a private editable directory once per run, separate from shared artifacts. Only explicit shared SDK fixture calls may request bounded edits to confined regular files. Reject path escapes, links and arbitrary command requests. Apply flows 5–6 to edit authorization, retries and content.
+3. Build then test the confirmed edits using fixed commands in a disposable non-root container on a rootless runtime with a trusted digest-pinned Node image. Disable networking; expose no secrets, runtime socket, other workspaces or host services. Ignore snapshot container settings. Bound memory, CPU, processes, storage, output and time. Block if isolation cannot be enforced; never run snapshot code on the host.
+4. Show members the target, changed paths and each check’s passed, failed or not-run status after reconnect. Only actual successful exits for both checks on the current edits permit verified success, never fixture text. Show a checked failure reason and next action otherwise.
+5. Fence edits, dispatch and results. On Stop or ownership loss cancel and remove owned containers; reject late writes and results. Reconcile leftovers before reuse. Follow flows 3–4 for uncertainty and deliberate Resume; preserve confirmed edits, block on missing or inconsistent state and never silently reseed.
+
+Proposal: stage immutable edit revisions and publish their pointers with fenced receipts to avoid partial updates. Verify a disposable copy keyed by run, fence and revision so build outputs cannot alter retained edits.
+
 ## Architecture invariants
 
-- **A-01 — Isolation (structural and behavioral).** Only Model imports the SDK. Allow only flow 5 callbacks in shared stand-ins. Keep live tools disabled and deny permission requests in every mode. Fail closed if denial cannot be enforced or required stand-ins are absent.
+- **A-01 — Isolation (structural and behavioral).** Only Model imports the SDK. Allow only flow 5 callbacks and flow 8 fixture edits in shared stand-ins. Keep live tools disabled and deny permission requests in every mode. Fail closed if denial cannot be enforced or required stand-ins are absent.
 - **A-02 — Ordering (behavioral).** One owner, one active head per Session, at most two running Sessions. Identical submission retries return the original run. PostgreSQL fences every execution; superseded work cannot write or trigger another action.
 - **A-03 — Identity (behavioral).** Creator and accepted author IDs never change. Claims, sign-out and recovery cannot redirect execution to another account.
 - **A-04 — Tool effects (behavioral).** Every action is bounded, attributed and fenced. One logical write has at most one committed effect across retries and restarts.

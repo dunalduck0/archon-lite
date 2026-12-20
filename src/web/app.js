@@ -36,8 +36,15 @@ function turn(row, occupied) {
     if (item.answer) card.append(formatted(item.answer, 'answer', 'Answer: '));
   }
   const last = row.questions.at(-1);
+  if (row.target) {
+    const { repositoryId, paths, build, test, snapshot } = row.target;
+    card.append(element('p', `${repositoryId} · ${paths.join(', ') || 'No edits'} · build ${build} · test ${test}`,
+      'verification'), element('small', `Snapshot ${snapshot}`));
+  }
   if (row.status === 'blocked') {
-    card.append(element('p', `Last confirmed step: ${last?.answer ? 'answer saved' : 'task accepted'}`));
+    const phase = row.target?.phase;
+    const step = ['build', 'test'].includes(phase) ? `${phase} requested` : phase;
+    card.append(element('p', `Last confirmed step: ${step ?? (last?.answer ? 'answer saved' : 'task accepted')}`));
   }
   if (row.status === 'waiting' && last.answer) card.append(element('p', 'Answer saved; awaiting capacity'));
   for (const note of row.notes) card.append(formatted(note, 'note', `Agent note · ${row.author}: `));
@@ -122,7 +129,7 @@ function controls() {
   $('#claim').hidden = !row || mine;
   $('#claim').disabled = busy;
   for (const button of document.querySelectorAll('article button')) button.disabled = busy;
-  $('form button').disabled = $('textarea').disabled = busy || !mine;
+  $('#repository').disabled = $('form button').disabled = $('textarea').disabled = busy || !mine;
 }
 
 function resetTree() {
@@ -177,6 +184,8 @@ function clear() {
   list = [];
   $('#home').hidden = $('main').hidden = true;
   $('#login').hidden = false;
+  $('#repository').length = 1;
+  $('#repository').parentElement.hidden = true;
   $('textarea').value = '';
   for (const selector of ['nav', 'section', '#identity', '#holder', '#connection', '[role=alert]', '#creator', '#participant']) {
     $(selector).replaceChildren();
@@ -199,12 +208,17 @@ async function refresh() {
     const me = await request('/me');
     if (current !== revision) return;
     if (user && user !== me) return clear();
-    const [rows, turns, entries] = await Promise.all([
+    const [rows, turns, entries, repositories] = await Promise.all([
       request('/runs'), id ? request('/runs/' + encodeURIComponent(id) + '?markdown') : [],
-      id && !$('#tree').hidden ? request(`/sessions/${encodeURIComponent(id)}/files`) : []
+      id && !$('#tree').hidden ? request(`/sessions/${encodeURIComponent(id)}/files`) : [],
+      user ? null : request('/repositories')
     ]);
     if (current !== revision || id !== selected()) return;
     user = me;
+    if (repositories) {
+      for (const repo of repositories) $('#repository').add(new Option(repo, repo));
+      $('#repository').parentElement.hidden = !repositories.length;
+    }
     $('#connection').textContent = '';
     const history = JSON.stringify([id, turns]);
     const recent = JSON.stringify(rows);
@@ -261,7 +275,9 @@ window.addEventListener('popstate', () => {
   renderList();
   previous = undefined;
   $('section').replaceChildren();
+  $('#repository').value = '';
   $('textarea').value = '';
+  $('#repository').value = '';
   $('[role=alert]').textContent = '';
   controls();
   refresh();
@@ -300,13 +316,14 @@ $('#claim').onclick = () => write('/claim', { sessionId: selected() });
 $('form').onsubmit = event => {
   event.preventDefault();
   const text = $('textarea').value;
+  const repositoryId = $('#repository').value || undefined;
   const sessionId = selected() || undefined;
   if (!text.trim()) {
     $('[role=alert]').textContent = 'Enter a message.';
     return;
   }
-  if (pending?.text !== text || pending.sessionId !== sessionId) {
-    pending = { requestId: crypto.randomUUID(), sessionId, text };
+  if (pending?.text !== text || pending.sessionId !== sessionId || pending.repositoryId !== repositoryId) {
+    pending = { requestId: crypto.randomUUID(), sessionId, text, repositoryId };
   }
   write('/runs', pending);
 };

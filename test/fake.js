@@ -20,8 +20,8 @@ export function fake(reply, offered = [], abort = () => {}) {
         } },
         on(listener) { emit = listener; },
         abort,
-        async sendAndWait({ prompt, invoke }) {
-          const content = await reply(JSON.parse(prompt), emit, invoke, this.sessionId);
+        async sendAndWait({ prompt, invoke, repositoryId }) {
+          const content = await reply(JSON.parse(prompt), emit, invoke, this.sessionId, repositoryId);
           return typeof content === 'string' ? { data: { content } } : content;
         }
       };

@@ -59,6 +59,7 @@ export function checked(check, value) {
 }
 
 const schemas = new Map([
+  ['workspace.edit', ['path', 'text']],
   ['sessions.search', ['text?', 'status?']], ['passages.search', ['text']],
   ['sessions.read', ['id']], ['note.append', ['text']],
   ['memory.search', ['text?', 'author?']], ['memory.read', ['id']],
@@ -66,7 +67,10 @@ const schemas = new Map([
 ]);
 const size = value => Buffer.byteLength(JSON.stringify(value));
 export const validId = value => typeof value === 'string' && /^[\w-]{1,100}$/.test(value);
+export const validRepository = (id, check) => validId(id) && check(id) === id;
+export const validPath = value => typeof value === 'string' && /^[a-zA-Z0-9][\w.-]{0,79}$/.test(value);
 const fields = {
+  path: validPath,
   id: validId,
   version: value => Number.isSafeInteger(value) && value > 0 && value < 2147483647,
   text: value => typeof value === 'string' && value.trim(),
@@ -89,7 +93,8 @@ export function parseCall({ check, fingerprint }, callId, operation, input) {
   const request = { callId, operation, args: original };
   if (Reflect.ownKeys(input).length !== Object.keys(original).length || size(request) > 4096) throw Error('Invalid');
   const args = checked(check, original);
-  if (args.id !== original.id || args.author !== original.author || args.status !== original.status) throw Error('Invalid');
+  if (args.path !== original.path || args.id !== original.id || args.author !== original.author ||
+      args.status !== original.status || size(args) > 4096) throw Error('Invalid');
   return { callId, operation, args, fingerprint: fingerprint(request) };
 }
 

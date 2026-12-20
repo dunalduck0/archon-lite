@@ -65,4 +65,12 @@ Run `npm ci` on Windows Node 24, then run the PostgreSQL launcher, `npm run edge
 
 Both browser commands use direct HTTPS only on `192.168.1.55:4201`. OpenSSL generates a temporary certificate with an IP SAN. The launcher passes the public-key pin and a per-run `x-c2-key` over SSH; every LAN request, including static assets, requires the header. Do not log the control stream. PostgreSQL stays on loopback. No SSH forwarding is used. Both commands accept `-- --force-failure` to exercise cleanup before sending messages. Rerun without that flag to verify recovery.
 
+### Synthetic repository verification
+
+Only the scripted shared client in the launchers enables both `C2_TOOLS=fixture` and `C2_REPOSITORIES=fixture`. Select `sample`, `broken-build` or `broken-test` to exercise success, build failure or test failure. No target keeps the text workflow. The fixture replaces existing top-level regular files only, with a 4 KiB call limit. A run binds its original snapshot at acceptance. Its private `c2-<uuid>/` revisions are separate from Files; keep them with the database across restarts. Missing or inconsistent revisions block rather than regenerate.
+
+Ubuntu 26 on `homeserver-dev` needs rootless Docker with cgroup v2 enforcement, local `postgres:17-alpine` and the approved local `node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f` image. Run `npm run remote -- isolation` from Windows for the disposable readiness probe. There is no pull or host execution fallback. Each fixed `node build.js` then `node test.js` step receives a fresh copy on a 16 MiB tmpfs, with a read-only root, 1 MiB shared memory, UID 1000, no network or host mounts, 256 MiB memory, no swap, half a CPU, 32 processes, 64 KiB combined output and a 4.5 second deadline. Output is discarded.
+
+Stop cancels the check. At startup the exclusive worker removes leftover checks labeled for its staging directory before dispatch. After interruption, inspect the last confirmed step, then Stop and deliberately Resume when free. Disposable launchers remove their own containers, volume and staging on exit. Never prune other runs.
+
 See the [current design](docs/design-docs/design.md) and [longer-term target](docs/target/README.md).

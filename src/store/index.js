@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { act, schema } from './actions.js';
 
 const fields = `request_id AS "requestId", session_id AS "sessionId", author, text, status,
-  reply, error, activity, version, questions, detached`;
+  reply, error, activity, version, questions, detached, target`;
 const occupied = `NOT detached AND status IN ('queued','running','waiting','blocked')`;
 const advance = 'version=version+1, activity=clock_timestamp()';
 
@@ -46,6 +46,7 @@ export async function openStore(onLoss = () => {}) {
       );
       SELECT author FROM runs LIMIT 0;
       ALTER TABLE runs ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS target JSONB,
         ADD COLUMN IF NOT EXISTS questions JSONB NOT NULL DEFAULT '[]',
         ADD COLUMN IF NOT EXISTS detached BOOLEAN NOT NULL DEFAULT false;
       ${schema}
@@ -84,12 +85,20 @@ export async function openStore(onLoss = () => {}) {
   }
   async function authorize(run, admit) {
     admit(run.author);
-    const current = await one(`SELECT 1 FROM runs WHERE request_id=$1 AND session_id=$2 AND author=$3
+    const current = await one(`SELECT target FROM runs WHERE request_id=$1 AND session_id=$2 AND author=$3
       AND version=$4 AND status='running' AND EXISTS (
         SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'
           AND classid=0 AND objid=4201 AND objsubid=1 AND granted AND mode='ExclusiveLock'
       ) FOR UPDATE`, [run.requestId, run.sessionId, run.author, run.version]);
     if (!current || closed) throw Error('Unavailable');
+    return current.target;
+  }
+  async function publish(run, target) {
+    const saved = await one(`UPDATE runs SET target=$3, activity=clock_timestamp()
+      WHERE request_id=$1 AND version=$2 AND status='running' RETURNING target`,
+    [run.requestId, run.version, target]);
+    if (!saved) throw Error('Unavailable');
+    return saved.target;
   }
   async function context(id) {
     const turns = await rows(`SELECT text, reply, questions FROM runs
@@ -114,9 +123,30 @@ export async function openStore(onLoss = () => {}) {
     history: id => serial(() => rows(`SELECT ${fields}, ARRAY(
       SELECT text FROM notes n WHERE n.request_id=r.request_id ORDER BY n.seq
     ) AS notes FROM runs r WHERE session_id=$1 ORDER BY seq`, [id])),
-    action: (run, admit, call, bound) => transaction(async () => {
-      await authorize(run, admit);
-      return act(rows, run, call, bound);
+    action: (run, admit, call, bound, edit) => transaction(async () => {
+      const target = await authorize(run, admit);
+      if (target?.fence === run.version) throw Error('Unavailable');
+      return act(rows, run, call, bound, async () => {
+        const next = target && edit?.(target, call.args);
+        if (!next) return null;
+        await publish(run, next);
+        return [{ path: call.args.path }];
+      });
+    }),
+    checkpoint: (run, admit, revision, step, result) => transaction(async () => {
+      const target = await authorize(run, admit);
+      if (!target || target.revision !== revision ||
+          (step === 'test' && (target.build !== 'passed' || target.fence !== run.version)) ||
+          (result && (target.phase !== step || target.fence !== run.version))) throw Error('Unavailable');
+      if (result) {
+        target[step] = result;
+        target.phase = `${step} ${result}`;
+      } else {
+        if (step === 'build') target.build = target.test = 'not-run';
+        target.phase = step;
+        target.fence = run.version;
+      }
+      return publish(run, target);
     }),
     confirm: (run, admit) => serial(() => authorize(run, admit)),
     bind: (run, admit, sdk) => transaction(async () => {
@@ -144,11 +174,12 @@ export async function openStore(onLoss = () => {}) {
       if (!row) throw Error('Missing');
       return row;
     }),
-    accept: ({ requestId, sessionId = null, text, author, fingerprint = null }) => transaction(async () => {
+    accept: ({ requestId, sessionId = null, text, author, fingerprint = null, repositoryId }, resolve) => transaction(async () => {
       const prior = await one(`SELECT ${fields}, requested_session, fingerprint FROM runs WHERE request_id=$1`, [requestId]);
       if (prior) {
         const { requested_session, fingerprint: original, ...saved } = prior;
-        if (requested_session !== sessionId || prior.author !== author || original !== fingerprint ||
+        if (prior.target?.repositoryId !== repositoryId || requested_session !== sessionId ||
+            prior.author !== author || original !== fingerprint ||
             (original === null && prior.text !== text)) throw Error('Conflict');
         return saved;
       }
@@ -160,8 +191,9 @@ export async function openStore(onLoss = () => {}) {
         if (!row) throw Error('Missing');
         if (row.holder !== author) throw Error('Not holder');
       }
-      return one(`INSERT INTO runs(request_id,session_id,requested_session,text,author,fingerprint)
-        VALUES($1,$2,$3,$4,$5,$6) RETURNING ${fields}`, [requestId, id, sessionId, text, author, fingerprint]);
+      const target = repositoryId === undefined ? null : resolve(repositoryId);
+      return one(`INSERT INTO runs(request_id,session_id,requested_session,text,author,fingerprint,target)
+        VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING ${fields}`, [requestId, id, sessionId, text, author, fingerprint, target]);
     }),
     claim: () => serial(() => one(`WITH heads AS (
         SELECT DISTINCT ON (session_id) seq, status, version, questions FROM runs
@@ -178,11 +210,13 @@ export async function openStore(onLoss = () => {}) {
         [run.requestId, run.version]);
       if (current && !closed) start(history);
     }),
-    finish: ({ requestId, version }, { reply = null, error = null, question }) => serial(async () =>
+    finish: ({ requestId, version }, { reply = null, error = null, question, blocked, revision }) => serial(async () =>
       (await db.query(`UPDATE runs SET status=$1, reply=$2, error=$3, questions=questions || $6::jsonb,
-        ${advance} WHERE request_id=$4 AND version=$5 AND status='running'`,
-      [question ? 'waiting' : error ? 'failed' : 'finished', reply, error, requestId, version,
-        JSON.stringify(question ? [{ id: randomUUID(), question }] : [])])).rowCount === 1),
+        ${advance} WHERE request_id=$4 AND version=$5 AND status='running'
+        AND (target IS NULL OR $1 <> 'finished' OR (target->>'revision'=$7 AND target->>'fence'=version::text
+          AND target->>'build'='passed' AND target->>'test'='passed'))`,
+      [blocked ? 'blocked' : question ? 'waiting' : error ? 'failed' : 'finished', reply, error, requestId, version,
+        JSON.stringify(question ? [{ id: randomUUID(), question }] : []), revision])).rowCount === 1),
     control: (author, { requestId, version, action, questionId, answer }, safe = value => value) => transaction(async () => {
       const run = await one(`SELECT ${fields} FROM runs WHERE request_id=$1 FOR UPDATE`, [requestId]);
       if (!run) throw Error('Missing');
