@@ -7,6 +7,7 @@ tools:
   - search
   - agent
 target: github-copilot
+model: gpt-6.3-astra
 hooks:
   Stop:
     - type: command
@@ -45,6 +46,8 @@ For discussion, clarification, a missing design approval, a blocker before editi
 
 ### 2. Size the work for one implementation turn at a time
 
+Derive an outcome-based roadmap yourself. Detail milestones for every phase of the roadmap.
+
 On every new or revised plan, assess **every remaining milestone and task**. Optimize for useful work completed with less engineering complexity and human intervention, not fewer tasks or PRs. Assign one milestone or task per `code-feature` turn and PR: one independently verifiable result the agent can implement, integrate, verify and take through review and fixes with minimal human cleanup.
 
 Compare the total effort of implementation, verification, integration, likely review and fixes, handoffs and operator dependencies. Split oversized work where a reviewer could accept one result independently of another, or resequence it to remove blockers, even if task count grows. Keep an atomic proof together with its setup, configuration and docs. Never split by layer or arbitrary quota, hide prerequisites, or offload work to humans or later tasks.
@@ -71,7 +74,7 @@ Write a short **Test approach** section in `PLAN`. List the selected level for e
 ### 4. Save and check the synchronized draft
 
 - Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines). Maintain its links to `DESIGN`, `PLAN` and `LIFECYCLE`. Treat `LIFECYCLE` and `DESIGN` as read-only inputs. Never edit `DESIGN`, even for stale links; report each design defect, with its location and correction, for the design owner.
-- Create the `PLAN` entry point for the initial plan. Update small changes in place in the owning `PLAN` file; for a new feature or larger addition, link a focused new `PLAN` file from the entry point. Keep the goal, design link, `Execution policy`, `Test approach`, `Milestones` and `Progress log` in `PLAN`. Replace superseded guidance rather than appending competing versions.
+- Create the `PLAN` entry point for the initial plan. Update small changes in place in the owning `PLAN` file; for a new feature or larger addition, link a focused new `PLAN` file from the entry point. Keep the goal, design link, `Execution policy`, `Test approach`, `Roadmap`, `Milestones` and `Progress log` in `PLAN`. Replace superseded guidance rather than appending competing versions.
 - Only `PLAN` tracks execution IDs, approval, enforcement and `Status: draft`, `approved` or `completed`. Preserve append-only history, prior approvals and unaffected status. Append `PLAN UPDATED IN PLACE` for revisions. New or materially revised `PLAN` content is draft pending explicit user approval; never carry old approval over to changed work.
 - Give each fact one owner: `DESIGN` §6 for acceptance scenarios, `PLAN` for work state, dependencies and the test approach, `LIFECYCLE` for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back all three documents and every linked `PLAN` file together. Trace every scenario and invariant to owned work or existing evidence. Check the contract table or component responsibilities and interactions against exact Mermaid names and arrows.
 - Check interfaces, acyclic prerequisites, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
