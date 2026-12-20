@@ -75,3 +75,20 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - Status: implemented and verified; commit/push follows.
 - Final counts: design 2,771 whitespace/2,933 natural; plan 2,507 whitespace/2,772 natural (append-only v0.5 task history).
 - Deferred: artifact rendering, PR delivery, dev containers, live OAuth/operator setup, real HTTPS and Ubuntu SDK authentication. No live GitHub application write or credential transfer.
+- Remote CI: GitHub Actions run `50637779790` completed successfully on `5736c5657205918f83e32ac6ae4da3910e747e44`.
+
+## Version 0.6
+
+- Start: 2026-12-20 06:37 Pacific.
+- Status: design in progress.
+- Adds: bounded session artifact lifecycle, inert Markdown/JSON and attributed/idempotent agent writes.
+- Design: 2,742 whitespace-delimited words; plan starts below design and is approved.
+- T-12: scoped artifact tools, typed immutable IDs and idempotent replay, recursive redaction and standalone disk; local 38/38 tests, typecheck and Edge passed.
+- T-13: shared PostgreSQL artifacts, transactional replay/actor/generation guards and independently scoped reads; local 42/42 Node 24 tests, typecheck and Edge passed, plus parent real Ubuntu PostgreSQL store gate passed.
+- T-14: protected ordinary artifact list/read routes and inert Markdown/JSON; standalone disk Stop/restart/Resume same-ID replay in Edge. Local Node 24 46/46 tests, typecheck and disposable Edge passed.
+- T-15: full real Ubuntu shared Edge/HTTP/SQL artifacts, safe UI, same-run replay across Web and PostgreSQL restarts, forced cleanup and database timeout passed; Node 24 47/47, typecheck and disposable Edge passed. Agent nonce `c5-afc7fe4a5bcb47029024f418a1b19dd3`.
+- End: 2026-12-20 08:28 Pacific.
+- Status: implemented and independently verified; commit/push follows.
+- Final counts: design 2,742 whitespace/2,970 natural; plan 2,312 whitespace/2,579 natural (append-only v0.6 task history).
+- Parent real gate: nonce `c5-46fb6d5522464516a636d83106d51a78`, artifact session `5c027357-3bb7-4166-bdc4-762e1616f3b9`, Alice run `c1446c47-faa0-4e2f-99d1-f50f233ab04f`, Bob run `e21d03cb-c41e-4d61-adb8-e576b77e6099`, immutable IDs `9eee0814-d48f-4e9d-9443-b37a61936920`, `4e097e73-1738-4d20-8fe7-67ca3222ade9`; independent Bob HTTP/SSH SQL and no duplicate/Memory.
+- Deferred: PR delivery, artifact tree/HTML/images/downloads, dev containers, live OAuth/operator setup, real HTTPS and Ubuntu SDK authentication. No live GitHub application write or credential transfer.

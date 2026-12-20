@@ -3,6 +3,7 @@ import { createStore, ServiceError, validId } from '../store/index.js';
 import { redact, sanitized, taskHash, publicRun, publicSession } from '../store/common.js';
 import { createAdapter } from '../agent/index.js';
 import { createAgentTools } from '../agent/tools/index.js';
+import { Artifacts } from '../artifacts/index.js';
 
 export { ServiceError } from '../store/index.js';
 export function createSessions({ backend, url, directory, agent, shared = false, redactor } = {}) {
@@ -27,6 +28,7 @@ export class Sessions {
     this.store = store; this.adapter = adapter; this.shared = shared || !!identity; this.identity = identity;
     this.redactor = redactor || store?.redactor || redact;
     if (store) store.redactor = this.redactor;
+    this.artifacts = new Artifacts(store, { get: () => this.redactor });
     if (identity && adapter) adapter.identity = identity;
     this.active = new Map(); this.draining = new Map();
   }
@@ -105,6 +107,26 @@ export class Sessions {
     await this.toolScope(id, runId, generation, actor);
     return { sessionId: id, runId, generation, actor, checkAdmission: !!(this.identity?.store === this.store && this.shared) };
   }
+  async artifactScope(id, runId, generation, actor) {
+    if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
+    if (this.shared) await this.actor(actor);
+    else if (actor?.id !== standalone.id || actor?.login !== standalone.login) throw new ServiceError(403, 'Standalone operator scope is required.');
+    const value = await this.store.raw(id, true);
+    const run = runFor(value, runId);
+    const active = () => this.active.get(`${id}:${runId}`)?.generation === generation;
+    if ((run.generation || 0) !== generation || (this.shared && run.author?.id !== actor?.id) || (run.state !== 'active' || !active()) && (this.shared || run.state !== 'interrupted' || this.active.has(`${id}:${runId}`))) throw new ServiceError(409, 'Agent tool scope is stale.');
+    return { sessionId: id, runId, generation, actor, shared: this.shared, active, ...(this.shared ? { checkAdmission: this.identity?.store === this.store ? true : () => this.actor(actor) } : {}) };
+  }
+  async artifactReader(id, actor) {
+    if (!validId(id)) throw new ServiceError(400, 'Invalid session ID.');
+    if (this.shared) actor = await this.actor(actor);
+    else if (actor && (actor.id !== standalone.id || actor.login !== standalone.login)) throw new ServiceError(403, 'Standalone operator scope is required.');
+    else actor = standalone;
+    await this.store.raw(id);
+    return { sessionId: id, actor, shared: this.shared, ...(this.shared ? { checkAdmission: this.identity?.store === this.store ? true : () => this.actor(actor) } : {}) };
+  }
+  async listArtifacts(id, options = {}, actor) { return this.artifacts.list(options, await this.artifactReader(id, actor)); }
+  async readArtifact(id, artifactId, actor) { return this.artifacts.read({ id: artifactId }, await this.artifactReader(id, actor)); }
   async claim(id, actor) {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session or run ID.');
     if (!this.shared) throw new ServiceError(404, 'Not found.');
@@ -160,6 +182,8 @@ export class Sessions {
     if (old) { old.cancelled = true; cancel(old); this.active.delete(key); }
     const placeholder = { generation };
     this.active.set(key, placeholder);
+    const tools = createAgentTools({ sessions: this, sessionId: id, runId: run.id, generation, actor: this.shared ? run.author : standalone });
+    tools.generation = generation;
     let handle;
     try { handle = this.adapter.start(run.task, event => {
       const update = async () => {
@@ -196,7 +220,7 @@ export class Sessions {
       pending.catch(() => {});
       placeholder.pending = pending;
       return pending;
-    }, this.shared ? run.author : undefined, createAgentTools({ sessions: this, sessionId: id, runId: run.id, generation, actor: this.shared ? run.author : standalone })); }
+    }, this.shared ? run.author : undefined, tools); }
     catch {
       this.active.delete(key);
       this.store.change(id, session => {
@@ -262,15 +286,15 @@ export class Sessions {
   }
   async resume(id, runId, actor) {
     if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
-    if (!this.shared) throw new ServiceError(404, 'Not found.');
-    actor = await this.actor(actor);
+    if (this.shared) actor = await this.actor(actor);
     let dispatch;
     let changed = false;
     const value = await this.store.change(id, session => {
       const run = runFor(session, runId);
-      if (!run.author || run.author.id !== actor.id) throw new ServiceError(403, 'Only the original run author may control this run.');
+      if (this.shared && (!run.author || run.author.id !== actor.id)) throw new ServiceError(403, 'Only the original run author may control this run.');
       if (run.state === 'queued' || run.state === 'active') return;
       if (run.state !== 'stopped') throw new ServiceError(409, 'Run is not stopped.');
+      if (!this.shared && session.runs.some(item => item.state === 'active')) throw new ServiceError(409, 'A run is already active; stop it before resuming another task.');
       changed = true;
       run.generation = (run.generation || 0) + 1;
       run.reason = undefined;

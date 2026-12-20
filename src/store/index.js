@@ -3,10 +3,16 @@ import { join } from 'node:path';
 import { PostgresStore } from './postgres/index.js';
 import { ServiceError, validId, protect, publicSession } from './common.js';
 import { discover, discoveryOptions } from './discovery.js';
+import { protectArtifact } from '../artifacts/index.js';
 
 export { ServiceError, validId } from './common.js';
 const idError = () => new ServiceError(400, 'Invalid session or run ID.');
 const missing = () => new ServiceError(404, 'Session or run not found.');
+const protectedValue = async (value, redactor) => {
+  const safe = await protect(value, redactor);
+  if (Array.isArray(safe?.artifacts)) safe.artifacts = await Promise.all(safe.artifacts.map(item => protectArtifact(item, redactor)));
+  return safe;
+};
 
 export function createStore({ backend = 'disk', url, directory = 'c5-data', timeout, redactor } = {}) {
   if (!['disk', 'postgres'].includes(backend)) throw new Error('STORE_BACKEND must be disk or postgres.');
@@ -37,9 +43,42 @@ export class Store {
   async oauthState() { return this.identityUnavailable(); }
   async consumeOAuth() { return this.identityUnavailable(); }
   memorySupported = false;
+  artifactsSupported = true;
   async memoryRead() { throw new ServiceError(503, 'Memory requires PostgreSQL.'); }
   async memoryList() { throw new ServiceError(503, 'Memory requires PostgreSQL.'); }
   async memoryWrite() { throw new ServiceError(503, 'Memory requires PostgreSQL.'); }
+  async artifactCreate(scope, entry) {
+    if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw new ServiceError(403, 'Artifact runtime scope is required.');
+    let result;
+    await this.change(scope.sessionId, async (session, context) => {
+      const run = session.runs.find(item => item.id === scope.runId);
+      if (!run) throw new ServiceError(404, 'Session or run not found.');
+      if ((run.generation || 0) !== (scope.generation || 0) || scope.shared && run.author?.id !== scope.actor.id) throw new ServiceError(409, 'Agent tool scope is stale.');
+      if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+      const artifacts = session.artifacts || [];
+      const prior = artifacts.find(item => item.runId === scope.runId && item.operation === entry.operation && item.requestId === entry.requestId);
+      if (prior) {
+        if (prior.actor?.id !== scope.actor.id || prior.titleHash !== entry.titleHash || prior.type !== entry.type || prior.contentHash !== entry.contentHash) throw new ServiceError(409, 'Request ID already belongs to a different artifact.');
+        result = prior; return;
+      }
+      if (run.state !== 'active' || scope.active && !scope.active()) throw new ServiceError(409, 'Agent tool scope is stale.');
+      if (!session.artifacts) session.artifacts = artifacts;
+      result = await protectArtifact(entry, this.redactor);
+      artifacts.push(result);
+    });
+    return result;
+  }
+  async artifactList(scope, { limit, offset }) {
+    if (!scope?.sessionId) throw new ServiceError(403, 'Artifact runtime scope is required.');
+    const value = await this.raw(scope.sessionId, true);
+    const entries = value.artifacts || [];
+    return entries.slice(offset, offset + limit);
+  }
+  async artifactRead(scope, id) {
+    if (!scope?.sessionId) throw new ServiceError(403, 'Artifact runtime scope is required.');
+    const value = await this.raw(scope.sessionId, true);
+    return (value.artifacts || []).find(item => item.id === id);
+  }
   path(id) {
     if (!validId(id)) throw idError();
     return join(this.directory, `${id}.json`);
@@ -49,14 +88,14 @@ export class Store {
     let value;
     try { value = JSON.parse(await this.io.readFile(path, 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') throw missing(); throw new ServiceError(503, 'Storage unavailable.'); }
-    const safe = await protect(value, this.redactor);
+    const safe = await protectedValue(value, this.redactor);
     return internal ? safe : publicSession(safe);
   }
   async commit(id, value) {
     const path = this.path(id);
     try {
       await this.init();
-      const safe = await protect(value, this.redactor);
+      const safe = await protectedValue(value, this.redactor);
       await (this.io.write || this.io.writeFile)(`${path}.tmp`, JSON.stringify(safe, null, 2), { encoding: 'utf8', flag: 'w' });
       await this.io.rename(`${path}.tmp`, path);
     } catch (error) { if (error instanceof ServiceError) throw error; throw new ServiceError(503, 'Storage unavailable.'); }
@@ -107,7 +146,8 @@ export class Store {
       await fn(value);
       if (JSON.stringify(value) !== before) {
         if (value.updatedAt === previous.updatedAt && (JSON.stringify(value.runs) !== JSON.stringify(previous.runs) || JSON.stringify(value.turnHolder) !== JSON.stringify(previous.turnHolder) || JSON.stringify(value.notes) !== JSON.stringify(previous.notes))) value.updatedAt = new Date().toISOString();
-        const safe = await protect(value, this.redactor);
+        const safe = await protectedValue(value, this.redactor);
+        for (const [index, artifact] of (previous.artifacts || []).entries()) if (JSON.stringify(artifact) !== JSON.stringify(safe.artifacts?.[index])) throw new ServiceError(409, 'Artifacts are immutable.');
         for (const [index, note] of (previous.notes || []).entries()) if (JSON.stringify(note) !== JSON.stringify(safe.notes?.[index])) throw new ServiceError(409, 'Session notes are append-only.');
         await this.commit(id, safe);
         return structuredClone(safe);

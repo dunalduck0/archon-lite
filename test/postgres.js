@@ -6,7 +6,7 @@ import { createStore } from '../src/store/index.js';
 import { Sessions } from '../src/sessions/index.js';
 import { createAdapter } from '../src/agent/index.js';
 import { listen } from '../src/web/index.js';
-import { identityIntegration, redactionIntegration, discoveryIntegration, toolsIntegration, memoryIntegration } from './identity-postgres.js';
+import { identityIntegration, redactionIntegration, discoveryIntegration, toolsIntegration, memoryIntegration, artifactsIntegration } from './identity-postgres.js';
 
 const url = process.env.DATABASE_URL;
 const deployment = process.env.C5_DEPLOYMENT_ID;
@@ -173,6 +173,7 @@ await redactionIntegration(url);
 await discoveryIntegration(url);
 await toolsIntegration(url);
 await memoryIntegration(url);
+await artifactsIntegration(url);
 await identityIntegration(url, helper);
 console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery');
 

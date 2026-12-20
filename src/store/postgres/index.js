@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { ServiceError, validId, protect, publicSession, protectMemory, publicMemory, sanitized, taskHash } from '../common.js';
 import { discover, discoveryOptions } from '../discovery.js';
+import { protectArtifact } from '../../artifacts/index.js';
 
 const interrupted = 'Service restarted while this run was active; it was not retried.';
 const unavailable = () => new ServiceError(503, 'Storage unavailable.');
@@ -31,6 +32,7 @@ ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS author_login text;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS queue_order bigint;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS generation integer NOT NULL DEFAULT 0;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS task_hash text;
+CREATE UNIQUE INDEX IF NOT EXISTS c5_runs_session_id_idx ON c5_runs(session_id,id);
 CREATE TABLE IF NOT EXISTS c5_events (
   run_id text NOT NULL REFERENCES c5_runs(id) ON DELETE CASCADE, seq integer NOT NULL CHECK (seq > 0),
   type text NOT NULL, text text NOT NULL, PRIMARY KEY (run_id, seq)
@@ -41,6 +43,14 @@ CREATE TABLE IF NOT EXISTS c5_session_notes (
   request_id text NOT NULL, author_id text NOT NULL, author_login text, text text NOT NULL,
   content_hash text NOT NULL, created_at timestamptz NOT NULL, ordinal integer NOT NULL,
   UNIQUE (run_id, operation, request_id), UNIQUE (session_id, ordinal)
+);
+CREATE TABLE IF NOT EXISTS c5_artifacts (
+  id text PRIMARY KEY, session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE,
+  run_id text NOT NULL, operation text NOT NULL CHECK (operation='artifact_create'), request_id text NOT NULL,
+  actor_id text NOT NULL, actor_login text, title text NOT NULL, type text NOT NULL CHECK (type IN ('markdown','json')),
+  content text NOT NULL, title_hash text NOT NULL, content_hash text NOT NULL, created_at timestamptz NOT NULL,
+  ordinal bigserial NOT NULL, UNIQUE (session_id,run_id,operation,request_id), UNIQUE (session_id,ordinal),
+  FOREIGN KEY (session_id,run_id) REFERENCES c5_runs(session_id,id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS c5_memory_entries (
   id text PRIMARY KEY, text text NOT NULL, author_id text NOT NULL, author_login text,
@@ -92,9 +102,13 @@ function runFrom(row) {
   return run;
 }
 function sessionFrom(row) { return { id: row.id, createdAt: row.created_at.toISOString(), runs: [], ...(row.turn_id !== null && row.turn_id !== undefined ? { turnHolder: { id: row.turn_id, ...(row.turn_login !== null ? { login: row.turn_login } : {}) } } : {}), ...(row.creator_id ? { creator: { id: row.creator_id, ...(row.creator_login ? { login: row.creator_login } : {}) } } : {}), ...(row.updated_at ? { updatedAt: row.updated_at.toISOString() } : {}) }; }
+const artifactFrom = row => ({ id: row.id, sessionId: row.session_id, runId: row.run_id, operation: row.operation, requestId: row.request_id, actor: { id: row.actor_id, ...(row.actor_login ? { login: row.actor_login } : {}) }, title: row.title, type: row.type, content: row.content, titleHash: row.title_hash, contentHash: row.content_hash, createdAt: row.created_at.toISOString() });
+const artifactConflict = () => new ServiceError(409, 'Request ID already belongs to a different artifact.');
+const staleArtifact = () => new ServiceError(409, 'Agent tool scope is stale.');
 
 export class PostgresStore {
   memorySupported = true;
+  artifactsSupported = true;
   constructor(url, { timeout = 5000, redactor } = {}) {
     if (typeof url !== 'string' || !url) throw new Error('DATABASE_URL is required for STORE_BACKEND=postgres.');
     this.redactor = redactor;
@@ -135,6 +149,62 @@ export class PostgresStore {
   async account(id) {
     const result = await this.query('SELECT id,login,admitted FROM c5_identity_roster WHERE id=$1', [id]);
     return result.rows[0];
+  }
+  async artifactAdmission(client, scope) {
+    if (!scope?.sessionId) throw new ServiceError(403, 'Artifact runtime scope is required.');
+    validate(scope.sessionId);
+    if (scope.shared || scope.checkAdmission) {
+      if (!scope.actor?.id) throw new ServiceError(403, 'An admitted actor is required.');
+      if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+      else if (scope.shared || scope.checkAdmission === true) {
+        const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
+        if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
+      }
+    }
+  }
+  async artifactSession(client, scope, lock = false) {
+    await this.artifactAdmission(client, scope);
+    const session = await client.query(`SELECT id FROM c5_sessions WHERE id=$1${lock ? ' FOR UPDATE' : ''}`, [scope.sessionId]);
+    if (!session.rowCount) throw missing();
+  }
+  async artifactCreate(scope, entry) {
+    if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw new ServiceError(403, 'Artifact runtime scope is required.');
+    validate(scope.sessionId); validate(scope.runId);
+    if (!entry || !validId(entry.id) || !validId(entry.requestId) || entry.operation !== 'artifact_create' || !['markdown', 'json'].includes(entry.type)) throw invalid();
+    if (entry.sessionId !== scope.sessionId || entry.runId !== scope.runId || entry.actor?.id !== scope.actor.id) throw new ServiceError(403, 'Artifact runtime scope cannot be changed.');
+    return this.transaction(async client => {
+      await this.artifactSession(client, scope, true);
+      const run = await client.query('SELECT id,author_id,state,generation FROM c5_runs WHERE id=$1 AND session_id=$2', [scope.runId, scope.sessionId]);
+      if (!run.rowCount) throw missing();
+      const current = run.rows[0];
+      if ((current.generation || 0) !== (scope.generation || 0) || current.state !== 'active' || (scope.shared && current.author_id !== scope.actor.id) || scope.active && !scope.active()) throw staleArtifact();
+      if (scope.shared && entry.actor.id !== current.author_id) throw staleArtifact();
+      const safe = await protectArtifact(entry, this.redactor);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`artifact-request:${scope.sessionId}:${scope.runId}:${entry.operation}:${entry.requestId}`]);
+      const prior = await client.query('SELECT * FROM c5_artifacts WHERE session_id=$1 AND run_id=$2 AND operation=$3 AND request_id=$4', [scope.sessionId, scope.runId, entry.operation, entry.requestId]);
+      if (prior.rowCount) {
+        const existing = prior.rows[0];
+        if (existing.actor_id !== scope.actor.id || existing.title_hash !== safe.titleHash || existing.type !== safe.type || existing.content_hash !== safe.contentHash) throw artifactConflict();
+        return protectArtifact(artifactFrom(existing), this.redactor);
+      }
+      const result = await client.query('INSERT INTO c5_artifacts (id,session_id,run_id,operation,request_id,actor_id,actor_login,title,type,content,title_hash,content_hash,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *', [safe.id, scope.sessionId, scope.runId, safe.operation, safe.requestId, scope.actor.id, scope.actor.login ?? null, safe.title, safe.type, safe.content, safe.titleHash, safe.contentHash, safe.createdAt]);
+      return protectArtifact(artifactFrom(result.rows[0]), this.redactor);
+    });
+  }
+  async artifactList(scope, { limit, offset }) {
+    return this.transaction(async client => {
+      await this.artifactSession(client, scope);
+      const result = await client.query('SELECT * FROM c5_artifacts WHERE session_id=$1 ORDER BY ordinal LIMIT $2 OFFSET $3', [scope.sessionId, limit, offset]);
+      return Promise.all(result.rows.map(row => protectArtifact(artifactFrom(row), this.redactor)));
+    }, true);
+  }
+  async artifactRead(scope, id) {
+    validate(id);
+    return this.transaction(async client => {
+      await this.artifactSession(client, scope);
+      const result = await client.query('SELECT * FROM c5_artifacts WHERE session_id=$1 AND id=$2', [scope.sessionId, id]);
+      return result.rowCount ? protectArtifact(artifactFrom(result.rows[0]), this.redactor) : undefined;
+    }, true);
   }
   async memoryRead(id) {
     if (!validId(id)) throw invalid();

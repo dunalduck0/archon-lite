@@ -33,6 +33,10 @@ export function memoryObservationQuery(sessions) {
   const ids = [...new Set(sessions)].map(id => `'${id}'`).join(',');
   return `SELECT jsonb_build_object('entries',COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',e.id,'text',e.text,'author',jsonb_strip_nulls(jsonb_build_object('id',e.author_id,'login',e.author_login)),'sourceRunId',e.source_run_id,'createdAt',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'updatedAt',to_char(e.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) ORDER BY e.id) FROM c5_memory_entries e WHERE e.source_run_id IN (SELECT id FROM c5_runs WHERE session_id IN (${ids}))),'[]'::jsonb),'requests',COALESCE((SELECT jsonb_agg(jsonb_build_object('runId',q.run_id,'operation',q.operation,'requestId',q.request_id,'actorId',q.actor_id,'entryId',q.entry_id,'result',q.result) ORDER BY q.run_id,q.operation,q.request_id) FROM c5_memory_requests q WHERE q.run_id IN (SELECT id FROM c5_runs WHERE session_id IN (${ids}))),'[]'::jsonb));`;
 }
+export function artifactObservationQuery(session) {
+  if (!sessionId(session)) throw new Error('Invalid observed session ID.');
+  return `SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',a.id,'sessionId',a.session_id,'runId',a.run_id,'operation',a.operation,'requestId',a.request_id,'actor',jsonb_strip_nulls(jsonb_build_object('id',a.actor_id,'login',a.actor_login)),'title',a.title,'type',a.type,'content',a.content,'createdAt',to_char(a.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) ORDER BY a.ordinal),'[]'::jsonb) FROM c5_artifacts a WHERE a.session_id='${session}';`;
+}
 function command(executable, args, timeout = 30000, input) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -209,6 +213,15 @@ export async function observePostgres(id, session) {
 export async function observeMemory(id, sessions) {
   const result = await databaseSql(id, memoryObservationQuery(sessions));
   if (result.rows.length !== 1) throw new Error('Independent PostgreSQL Memory was not found.');
+  return JSON.parse(result.rows[0]);
+}
+export async function observeArtifacts(id, session) {
+  if (!sessionId(session)) throw new Error('Invalid observed session ID.');
+  return invoke(id, 'observe-artifacts', session);
+}
+export async function observePostgresArtifacts(id, session) {
+  const result = await databaseSql(id, artifactObservationQuery(session));
+  if (result.rows.length !== 1) throw new Error('Independent PostgreSQL artifacts were not found.');
   return JSON.parse(result.rows[0]);
 }
 export async function databaseStart({ id = fresh(), timeout = 30000 } = {}) {

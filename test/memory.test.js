@@ -56,7 +56,7 @@ test('A-03 A-07 A-10 T-10 Memory is shared PostgreSQL-only and SDK/Fixture regis
   const id = (await sessions.create(alice)).id;
   await sessions.submit(id, 'sdk', 's', alice);
   for (let i = 0; i < 100 && !config; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.deepEqual(config.tools.map(tool => tool.name), ['session_search', 'session_query', 'session_read', 'session_note', 'memory_search', 'memory_query', 'memory_read', 'memory_create', 'memory_update']);
+  assert.deepEqual(config.tools.map(tool => tool.name), ['session_search', 'session_query', 'session_read', 'session_note', 'artifact_create', 'artifact_list', 'artifact_read', 'memory_search', 'memory_query', 'memory_read', 'memory_create', 'memory_update']);
   assert.equal(config.availableTools.includes('custom:memory_create'), true);
   assert.deepEqual(config.excludedTools, ['builtin:*', 'mcp:*']);
   const fixture = new Sessions(fakeStore(await temporary(t)), createAdapter({ mode: 'fixture', fixtureDelay: 60 }), { shared: true, identity: { admitted: async () => true } });

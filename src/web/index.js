@@ -6,6 +6,15 @@ import { browserCookie, cookie } from '../identity/index.js';
 
 const web = fileURLToPath(new URL('../../web/', import.meta.url));
 const asyncRoute = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res, next)).catch(next);
+const artifactQuery = query => {
+  if (Object.keys(query).some(key => !['limit', 'offset'].includes(key))) throw new ServiceError(400, 'Invalid artifact limit or offset.');
+  const options = {};
+  for (const key of ['limit', 'offset']) if (query[key] !== undefined) {
+    if (typeof query[key] !== 'string' || !/^\d+$/.test(query[key])) throw new ServiceError(400, 'Invalid artifact limit or offset.');
+    options[key] = Number(query[key]);
+  }
+  return options;
+};
 export function createApp(sessions, identity) {
   if (identity) sessions.attachIdentity?.(identity);
   const app = express();
@@ -68,18 +77,24 @@ export function createApp(sessions, identity) {
     }));
     app.get('/', protectedRoute, (req, res) => res.sendFile(join(web, 'index.html')));
     app.get('/sessions/:id', protectedRoute, (req, res) => res.sendFile(join(web, 'index.html')));
+    app.get('/sessions/:id/artifacts', protectedRoute, asyncRoute(async (req, res) => { await sessions.artifactReader(req.params.id, req.actor); res.sendFile(join(web, 'index.html')); }));
+    app.get('/sessions/:id/artifacts/:artifactId', protectedRoute, asyncRoute(async (req, res) => { await sessions.readArtifact(req.params.id, req.params.artifactId, req.actor); res.sendFile(join(web, 'index.html')); }));
     app.use('/api', protectedRoute);
     app.use('/api', (req, res, next) => req.method === 'GET' || req.method === 'HEAD' ? next() : mutation(req, res, next));
     app.get('/api/identity', asyncRoute(async (req, res) => res.json({ actor: req.actor, roster: await identity.roster() })));
   } else {
     app.get('/', (req, res) => res.sendFile(join(web, 'index.html')));
     app.get('/sessions/:id', (req, res) => res.sendFile(join(web, 'index.html')));
+    app.get('/sessions/:id/artifacts', asyncRoute(async (req, res) => { await sessions.artifactReader(req.params.id); res.sendFile(join(web, 'index.html')); }));
+    app.get('/sessions/:id/artifacts/:artifactId', asyncRoute(async (req, res) => { await sessions.readArtifact(req.params.id, req.params.artifactId); res.sendFile(join(web, 'index.html')); }));
   }
   app.get('/app.js', (req, res) => res.sendFile(join(web, 'app.js')));
   app.use(express.json({ limit: '16kb' }));
   app.get('/api/sessions', asyncRoute(async (req, res) => res.json({ sessions: await sessions.list(req.query, req.actor) })));
   app.post('/api/sessions', asyncRoute(async (req, res) => res.status(201).json(await sessions.create(req.actor))));
   app.get('/api/sessions/:id', asyncRoute(async (req, res) => res.json(await sessions.load(req.params.id))));
+  app.get('/api/sessions/:id/artifacts', asyncRoute(async (req, res) => res.json({ artifacts: await sessions.listArtifacts(req.params.id, artifactQuery(req.query), req.actor) })));
+  app.get('/api/sessions/:id/artifacts/:artifactId', asyncRoute(async (req, res) => res.json(await sessions.readArtifact(req.params.id, req.params.artifactId, req.actor))));
   app.post('/api/sessions/:id/tasks', asyncRoute(async (req, res) => {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new ServiceError(400, 'Task must contain 1–4000 characters.');
     res.status(201).json(await sessions.submit(req.params.id, req.body.task, req.body.requestId, req.actor));

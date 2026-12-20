@@ -1,3 +1,5 @@
+import { renderArtifact } from './assets/artifacts.js';
+
 const content = document.querySelector('#content');
 const error = document.querySelector('#error');
 let current;
@@ -32,7 +34,7 @@ function renderRun(run, id) {
   if (run.reason && run.state !== 'active' && run.state !== 'completed') article.append(node('p', run.reason));
   for (const event of run.events) article.append(node(event.type === 'result' ? 'pre' : 'p', event.text));
   if (run.state === 'active' && (!shared || run.author?.id === identity.actor.id)) article.append(button('Stop', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/stop`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'stop'));
-  if (shared && run.state === 'stopped' && run.author?.id === identity.actor.id) article.append(button('Resume', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/resume`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'resume'));
+  if (run.state === 'stopped' && (!shared || run.author?.id === identity.actor.id)) article.append(button('Resume', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/resume`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'resume'));
   return article;
 }
 function renderSession(value) {
@@ -139,6 +141,7 @@ async function home() {
 async function session(id) {
   current = id;
   content.replaceChildren(node('h2', 'Session'), node('p', id, 'muted'));
+  const artifacts = node('a', 'Artifacts'); artifacts.href = `/sessions/${id}/artifacts`; content.append(artifacts);
   if (shared) {
     const turn = node('p', 'Turn holder: unclaimed', 'muted'); turn.id = 'turn';
     const queued = node('p', 'Queue: empty', 'muted'); queued.id = 'queue';
@@ -160,10 +163,41 @@ async function session(id) {
   });
   await refresh();
 }
+function ordinaryLink(text, href) { const link = node('a', text); link.href = href; return link; }
+function artifactAttribution(value) {
+  const area = node('p', `Actor: ${value.actor?.login || value.actor?.id || 'unknown'} · Run: ${value.runId} · Created: ${value.createdAt}`, 'muted');
+  return area;
+}
+async function artifactList(id) {
+  content.replaceChildren(node('h2', 'Artifacts'), ordinaryLink('Session', `/sessions/${id}`));
+  const params = new URL(location.href).searchParams;
+  const query = params.size ? `?${params}` : '';
+  const data = await api(`/api/sessions/${id}/artifacts${query}`);
+  const list = node('ul'); list.id = 'artifacts';
+  for (const value of data.artifacts) {
+    const item = node('li');
+    item.append(ordinaryLink(value.title, `/sessions/${id}/artifacts/${value.id}`), node('p', value.type, 'muted'), artifactAttribution(value));
+    list.append(item);
+  }
+  if (!data.artifacts.length) list.append(node('li', 'No artifacts.'));
+  content.append(list);
+  const limit = Number(params.get('limit') || 20); const offset = Number(params.get('offset') || 0);
+  if (offset) content.append(ordinaryLink('Previous', `/sessions/${id}/artifacts?limit=${limit}&offset=${Math.max(0, offset - limit)}`));
+  if (data.artifacts.length === limit) content.append(ordinaryLink('Next', `/sessions/${id}/artifacts?limit=${limit}&offset=${offset + limit}`));
+}
+async function artifactDetail(id, artifactId) {
+  content.replaceChildren(node('h2', 'Artifact'), ordinaryLink('Artifacts', `/sessions/${id}/artifacts`), ordinaryLink('Session', `/sessions/${id}`));
+  const value = await api(`/api/sessions/${id}/artifacts/${artifactId}`);
+  content.querySelector('h2').textContent = value.title;
+  content.append(node('p', value.type, 'muted'), artifactAttribution(value));
+  const body = node('section'); body.id = 'artifact-content'; body.append(renderArtifact(document, value)); content.append(body);
+}
 async function route() {
   const mark = ++revision;
   const match = location.pathname.match(/^\/sessions\/([A-Za-z0-9_-]{1,80})$/);
+  const artifacts = location.pathname.match(/^\/sessions\/([A-Za-z0-9_-]{1,80})\/artifacts(?:\/([A-Za-z0-9_-]{1,80}))?$/);
   current = undefined;
+  showError('');
   try {
     try { identity = await api('/api/identity'); shared = true; } catch (e) { if (e.status !== 404) throw e; }
     if (!shared) document.querySelector('header p').textContent = 'Standalone operator mode';
@@ -178,7 +212,7 @@ async function route() {
       for (const item of [actor, roster, signout]) item.dataset.identity = 'true';
       header.append(actor, roster, signout);
     }
-    if (match) await session(match[1]); else if (location.pathname === '/') await home(); else throw new Error('Not found.'); if (mark !== revision) return;
+    if (match) await session(match[1]); else if (artifacts) { if (artifacts[2]) await artifactDetail(artifacts[1], artifacts[2]); else await artifactList(artifacts[1]); } else if (location.pathname === '/') await home(); else throw new Error('Not found.'); if (mark !== revision) return;
   }
   catch (e) { showError(e.message); }
 }

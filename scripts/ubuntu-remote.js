@@ -416,6 +416,11 @@ async function observerCookie() {
   if (!browser) fail('Independent Ubuntu HTTP OAuth browser session is unavailable.');
   return browser;
 }
+async function observerLogout(browser) {
+  if (!browser) return;
+  const logout = await fetch(`${origin}/auth/logout`, { method: 'POST', headers: { Cookie: browser, Origin: origin }, signal: AbortSignal.timeout(5000) });
+  if (!logout.ok) fail('Independent Ubuntu HTTP observer logout failed.');
+}
 async function observe() {
   const value = await state();
   if (!value || !(await owned(value))) fail('Observer requires an owned Ubuntu service.');
@@ -433,14 +438,37 @@ async function observe() {
     if (!response.ok) fail('Ubuntu backend session is unavailable.');
     backend = await response.json();
   } finally {
-    if (browser) {
-      const logout = await fetch(`${origin}/auth/logout`, { method: 'POST', headers: { Cookie: browser, Origin: origin }, signal: AbortSignal.timeout(5000) });
-      if (!logout.ok) fail('Independent Ubuntu HTTP observer logout failed.');
-    }
+    await observerLogout(browser);
   }
   if (value.backend === 'postgres') { emit({ backend, storage: 'postgres' }); return; }
   const disk = JSON.parse(await readFile(join(data, 'sessions', `${session}.json`), 'utf8'));
   emit({ disk, backend, storage: 'disk' });
+}
+async function observeArtifacts() {
+  const value = await state();
+  if (!value || !(await owned(value)) || !(await portFor(value))) fail('Artifact observer requires an owned Ubuntu service.');
+  if (value.identity !== 'shared' || value.oauth !== 'standin') fail('Artifact observer requires explicit shared test-only OAuth.');
+  const session = process.argv[4];
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(session || '')) fail('Invalid observed session ID.');
+  const path = `/api/sessions/${session}/artifacts`;
+  const browser = await observerCookie();
+  try {
+    const get = async path => {
+      const response = await fetch(`${origin}${path}`, { headers: { Cookie: browser }, signal: AbortSignal.timeout(5000) });
+      if (!response.ok) fail('Independent Ubuntu HTTP artifacts are unavailable.');
+      return response.json();
+    };
+    const list = (await get(path)).artifacts;
+    if (!Array.isArray(list)) fail('Independent Ubuntu HTTP artifact list is unavailable.');
+    const artifacts = [];
+    for (const item of list) {
+      if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(item.id || '')) fail('Independent Ubuntu HTTP artifact ID is invalid.');
+      artifacts.push(await get(`${path}/${item.id}`));
+    }
+    emit({ list, artifacts });
+  } finally {
+    await observerLogout(browser);
+  }
 }
 async function cleanup() {
   await safeRoot();
@@ -463,6 +491,7 @@ try {
     case 'stop': await stop(); break;
     case 'status': await status(); break;
     case 'observe': await observe(); break;
+    case 'observe-artifacts': await observeArtifacts(); break;
     case 'cleanup': await cleanup(); break;
     case 'db-start': await dbStart(); break;
     case 'db-status': emit(await dbStatus(process.argv[4])); break;

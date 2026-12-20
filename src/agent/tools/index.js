@@ -64,6 +64,18 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
       return publicNote(await sessions.appendNote(sessionId, runId, generation, actor, requestId, text));
     }) }
   ];
+  if (sessions.store?.artifactsSupported) {
+    const scope = () => sessions.artifactScope(sessionId, runId, generation, actor);
+    const string = { type: 'string' };
+    tools.push(
+      { name: 'artifact_create', description: 'Create an immutable redacted artifact in the current session; an identical request retries the same artifact.', parameters: { type: 'object', properties: { requestId: string, title: string, type: { type: 'string', enum: ['markdown', 'json'] }, content: string }, required: ['requestId', 'title', 'type', 'content'], additionalProperties: false }, handler: args => operation('artifact_create', async () => {
+        const scopeValue = await scope();
+        return sessions.artifacts.create(args, scopeValue);
+      }) },
+      { name: 'artifact_list', description: 'List current-session artifact metadata without content; default 20, maximum 100.', parameters: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 100 }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => operation('artifact_list', async () => sessions.artifacts.list(args, await scope())) },
+      { name: 'artifact_read', description: 'Read a redacted typed artifact by ID in the current session only.', parameters: { type: 'object', properties: { id: string }, required: ['id'], additionalProperties: false }, handler: args => operation('artifact_read', async () => sessions.artifacts.read(args, await scope())) }
+    );
+  }
   if (sessions.shared && sessions.store?.memorySupported) {
     const initial = sessions.redactor;
     const memory = new Memory(sessions.store, text => (sessions.redactor !== initial ? sessions.redactor : sessions.store.redactor || initial || redact)(text));

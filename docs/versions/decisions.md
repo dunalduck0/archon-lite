@@ -39,3 +39,6 @@ The user's explicit arena authorization makes this session the proxy for all des
 | 0.5 | Which boundary comes next? | Shared Memory plus agent tools and minimal UI search/list; defer artifact rendering/PR automation/dev containers if needed to stay focused. |
 | 0.5 | Is the v0.5 design approved? | Yes. The proxy approves shared PostgreSQL-only Memory, standalone session tools without Memory, idempotent attributed writes, redaction fail-closed and URL-backed home filters/sort. |
 | 0.5 | Is the v0.5 plan approved? | Yes. T-07 redaction, T-08 home search, T-09 runtime session tools, T-10 shared PostgreSQL Memory, T-11 real Edge/SSH SQL recovery; no PRs. |
+| 0.6 | Which next boundary? | Bounded session artifact lifecycle with inert safe Markdown/JSON and attribution/idempotency; no GitHub writes, PR delivery or dev containers. |
+| 0.6 | Is the full design approved? | Yes. Session-only artifact routes/list/read and explicit agent creation; immutable server IDs, bounded content/list, redacted Markdown/JSON and standalone disk equivalent; no dedicated home UI. |
+| 0.6 | Is the plan approved? | Yes. T-12 scoped/disk tools, T-13 PostgreSQL shared transactions, T-14 inert URLs/UI, T-15 real independent Edge/SSH SQL and cleanup. |

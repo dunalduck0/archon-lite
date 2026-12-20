@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { edgeContext, temporary, waitFor } from './helpers.js';
 import * as ubuntu from '../scripts/ubuntu.js';
-const { cleanup, databaseAbsent, databaseCleanup, databaseRestart, databaseSql, databaseStart, databaseStatus, databaseStore, fresh, observe, observeMemory, observePostgres, origin, ready, remoteExists, restart, start, status, stop, stopWeb } = ubuntu;
+const { cleanup, databaseAbsent, databaseCleanup, databaseRestart, databaseSql, databaseStart, databaseStatus, databaseStore, fresh, observe, observeArtifacts, observeMemory, observePostgres, observePostgresArtifacts, origin, ready, remoteExists, restart, start, status, stop, stopWeb } = ubuntu;
 
 const forced = process.argv.includes('--force-failure');
 const databaseOnly = process.argv.includes('--database-only');
@@ -353,6 +354,160 @@ async function flow4Recovery(flow) {
     await bob.locator('#runs').getByText(flow.final, { exact: false }).first().waitFor();
   } finally { await alice.close(); await bob.close(); }
 }
+const artifactMetadata = entry => { const { content, ...metadata } = entry; return metadata; };
+async function artifactsCorrelated(flow) {
+  const [http, sql] = await Promise.all([observeArtifacts(main.id, flow.session), observePostgresArtifacts(main.id, flow.session)]);
+  assert.deepEqual(http.artifacts, sql);
+  assert.deepEqual(http.list, sql.map(artifactMetadata));
+  assert.ok(http.list.every(item => item.content === undefined && item.contentHash === undefined && item.titleHash === undefined));
+  return sql;
+}
+async function artifactBrowser(bob, flow) {
+  const list = `${origin}/sessions/${flow.session}/artifacts`;
+  const requests = [];
+  const listener = request => requests.push({ url: request.url(), method: request.method() });
+  bob.on('request', listener);
+  try {
+    await bob.goto(`${origin}/sessions/${flow.session}`);
+    await bob.getByRole('link', { name: 'Artifacts', exact: true }).click();
+    await bob.waitForURL(list);
+    await bob.getByRole('link', { name: flow.title, exact: true }).waitFor();
+    const tab = await bobContext.newPage();
+    try {
+      await tab.goto(`${list}/${flow.markdown}`);
+      await tab.locator('#artifact-content h1').waitFor();
+      await tab.getByText(/Actor: Alice/).waitFor();
+      assert.match(await tab.locator('#artifact-content').textContent(), /<script>window\.c5Unsafe=true<\/script>/);
+      assert.equal(await tab.locator('#artifact-content script,#artifact-content img,#artifact-content iframe,#artifact-content form').count(), 0);
+      assert.deepEqual(await tab.locator('#artifact-content a').evaluateAll(nodes => nodes.map(node => node.getAttribute('href'))), ['https://example.test/allowed']);
+      assert.equal(await tab.evaluate(() => window.c5Unsafe), undefined);
+    } finally { await tab.close(); }
+    await bob.getByRole('link', { name: flow.title, exact: true }).click();
+    await bob.locator('#artifact-content h1').waitFor();
+    await bob.reload();
+    await bob.locator('#artifact-content h1').waitFor();
+    await bob.goBack();
+    await bob.getByRole('link', { name: 'Edge JSON', exact: true }).waitFor();
+    await bob.getByRole('link', { name: 'Edge JSON', exact: true }).click();
+    assert.equal(await bob.locator('#artifact-content pre').textContent(), flow.json);
+    assert.equal(await bob.locator('#artifact-content img').count(), 0);
+    await bob.getByRole('link', { name: 'Artifacts', exact: true }).click();
+    await bob.getByRole('link', { name: flow.title, exact: true }).click();
+    await bobContext.route('https://example.test/**', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<p>Allowed link</p>' }));
+    await bob.getByRole('link', { name: 'safe', exact: true }).click();
+    await bob.getByText('Allowed link', { exact: true }).waitFor();
+    await bob.goBack();
+    await bob.locator('#artifact-content h1').waitFor();
+    await bobContext.unroute('https://example.test/**');
+    assert.equal(requests.some(item => item.url.includes('hostile.invalid')), false);
+    assert.equal(requests.some(item => item.url.includes('/artifacts') && item.method !== 'GET'), false);
+    assert.equal(requests.some(item => item.url.endsWith('/tasks')), false);
+  } finally { bob.off('request', listener); }
+}
+async function flow5() {
+  const alice = await context.newPage(); const bob = await bobContext.newPage();
+  const secret = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz';
+  const title = `Report ${nonce}`;
+  const markdown = `# Edge ${nonce}\n\n<script>window.c5Unsafe=true</script>\n<img src="https://hostile.invalid/image" onerror="window.c5Unsafe=true">\n<iframe src="https://hostile.invalid/frame"></iframe>\n<form action="https://hostile.invalid/form"><input></form>\n[bad](javascript:alert(1)) [disguised](java&#x73;cript:alert(1)) [data](data:text/html,no) [relative](../relative) ![image](https://hostile.invalid/md) [safe](https://example.test/allowed)\n ${secret}`;
+  const json = JSON.stringify({ nonce, html: '<img src=x onerror=alert(1)>', password: '[REDACTED]', safe: true });
+  const jsonInput = JSON.stringify({ nonce, html: '<img src=x onerror=alert(1)>', password: secret, safe: true });
+  const mdRequest = randomUUID(); const jsonRequest = randomUUID();
+  const md = toolCall('artifact_create', { requestId: mdRequest, title, type: 'markdown', content: markdown });
+  const js = toolCall('artifact_create', { requestId: jsonRequest, title: 'Edge JSON', type: 'json', content: jsonInput });
+  const task = `fixture:pause ${JSON.stringify([md, js, md])}`;
+  try {
+    await bob.goto(origin);
+    await alice.goto(origin);
+    await alice.getByRole('button', { name: 'New session' }).click();
+    await alice.waitForURL('**/sessions/*');
+    const session = alice.url().split('/').at(-1); assert.match(session, uuid);
+    assert.deepEqual(await observePostgresArtifacts(main.id, session), []);
+    assert.deepEqual((await observeArtifacts(main.id, session)).list, []);
+    anonymousContext = await edgeContext(join(profileRoot, 'c5-edge-artifact-anonymous'));
+    const anonymous = anonymousContext.pages()[0] || await anonymousContext.newPage();
+    await denied(anonymous, `/sessions/${session}/artifacts`);
+    assert.equal((await browserRequest(anonymous, `/api/sessions/${session}/artifacts`)).status, 401);
+    assert.equal((await browserRequest(anonymous, `/api/sessions/${session}/artifacts/${randomUUID()}`)).status, 401);
+    const outsider = await anonymous.goto(`${origin}/auth/login?account=outsider`);
+    assert.equal(outsider.status(), 403);
+    await anonymous.getByText('Not admitted.', { exact: true }).waitFor();
+    await anonymousContext.close(); anonymousContext = undefined;
+    const submitted = await submit(alice, task, task.replaceAll(secret, '[REDACTED]'));
+    await state(alice, submitted.task, 'active');
+    await alice.getByText('Fixture paused after artifact create.', { exact: true }).waitFor();
+    const current = (await browserRequest(alice, `/api/sessions/${session}`)).body.runs[0];
+    assert.equal(current.state, 'active');
+    const flow = { session, title, json, markdown: undefined, jsonId: undefined, mdRequest, jsonRequest, secret, submitted, task };
+    const before = await artifactsCorrelated(flow);
+    assert.equal(before.length, 2);
+    flow.markdown = before[0].id; flow.jsonId = before[1].id;
+    assert.match(flow.markdown, uuid); assert.match(flow.jsonId, uuid); assert.notEqual(flow.markdown, flow.jsonId);
+    assert.deepEqual(before.map(item => [item.sessionId, item.runId, item.operation, item.requestId, item.actor.id, item.actor.login, item.type]), [[session, submitted.id, 'artifact_create', mdRequest, 'alice', 'Alice', 'markdown'], [session, submitted.id, 'artifact_create', jsonRequest, 'alice', 'Alice', 'json']]);
+    assert.equal(before[0].title, title); assert.equal(before[0].content, markdown.replaceAll(secret, '[REDACTED]'));
+    assert.equal(before[1].content, json);
+    assert.equal(JSON.stringify(before).includes(secret), false);
+    assert.equal((await browserRequest(bob, `/api/sessions/${session}/artifacts`)).status, 200);
+    assert.equal((await browserRequest(bob, `/api/sessions/${session}/artifacts?limit=0`)).status, 400);
+    assert.equal((await browserRequest(bob, `/api/sessions/${session}/artifacts?offset=-1`)).status, 400);
+    assert.equal((await browserRequest(bob, `/api/sessions/${session}/artifacts?limit=1&offset=1`)).body.artifacts[0].id, flow.jsonId);
+    assert.equal((await browserRequest(bob, `/api/sessions/${session}/artifacts/${randomUUID()}`)).status, 404);
+    await artifactBrowser(bob, flow);
+    await bob.goto(origin);
+    await bob.getByRole('button', { name: 'New session' }).click();
+    await bob.waitForURL('**/sessions/*');
+    const foreign = bob.url().split('/').at(-1);
+    assert.equal((await browserRequest(bob, `/api/sessions/${foreign}/artifacts/${flow.markdown}`)).status, 404);
+    assert.equal((await bob.goto(`${origin}/sessions/${foreign}/artifacts/${flow.markdown}`)).status(), 404);
+    await bob.goto(`${origin}/sessions/${session}`);
+    await control(bob, session, submitted.id, 'stop', 403);
+    await control(bob, session, submitted.id, 'resume', 403);
+    await claim(bob, session, 'bob');
+    await alice.getByRole('button', { name: 'Stop' }).click();
+    await state(alice, submitted.task, 'stopped');
+    const stopped = (await browserRequest(alice, `/api/sessions/${session}`)).body.runs[0];
+    assert.equal(stopped.id, submitted.id);
+    assert.deepEqual(stopped.author, { id: 'alice', login: 'Alice' });
+    assert.equal((await browserRequest(alice, `/api/sessions/${session}/tasks`, 'POST', { task: flow.task, requestId: submitted.requestId })).body.id, submitted.id);
+    const bobTask = fixtureTask([toolCall('artifact_list', {}), toolCall('artifact_read', { id: flow.markdown }), toolCall('artifact_read', { id: flow.jsonId }), toolCall('artifact_list', { limit: 1, offset: 1 })]);
+    const bobSubmission = await submit(bob, bobTask);
+    const bobRun = await fixtureRun(bob, session, bobSubmission);
+    assert.deepEqual(toolValue(bobRun, 'artifact_list').map(item => item.id), [flow.markdown, flow.jsonId]);
+    assert.equal(toolValue(bobRun, 'artifact_read').actor.id, 'alice');
+    assert.equal(toolValue(bobRun, 'artifact_read').content, markdown.replaceAll(secret, '[REDACTED]'));
+    assert.equal(toolValue(bobRun, 'artifact_read', 1).content, json);
+    assert.deepEqual(toolValue(bobRun, 'artifact_list', 1).map(item => item.id), [flow.jsonId]);
+    assert.deepEqual((await artifactsCorrelated(flow)).map(item => item.id), [flow.markdown, flow.jsonId]);
+    assert.equal((await observeMemory(main.id, [session])).entries.length, 0);
+    flow.bobRun = bobRun; flow.bobTask = bobTask; flow.before = before;
+    console.log(`PASS: shared Edge artifacts / nonce ${nonce} / session ${session} / Alice run ${submitted.id} / Bob run ${bobRun.id} / request ${mdRequest} / artifact ${flow.markdown} / independent Bob HTTP+SQL`);
+    return flow;
+  } finally { await alice.close(); await bob.close(); }
+}
+async function flow5Recovery(flow, resume = false) {
+  const alice = await context.newPage(); const bob = await bobContext.newPage();
+  try {
+    await alice.goto(`${origin}/sessions/${flow.session}`);
+    await bob.goto(`${origin}/sessions/${flow.session}`);
+    const retryValue = await browserRequest(alice, `/api/sessions/${flow.session}/tasks`, 'POST', { task: flow.task, requestId: flow.submitted.requestId });
+    assert.equal(retryValue.status, 201); assert.equal(retryValue.body.id, flow.submitted.id);
+    const bobRetry = await browserRequest(bob, `/api/sessions/${flow.session}/tasks`, 'POST', { task: flow.bobTask, requestId: flow.bobRun.requestId });
+    assert.equal(bobRetry.status, 201); assert.equal(bobRetry.body.id, flow.bobRun.id);
+    assert.deepEqual(await artifactsCorrelated(flow), flow.before);
+    await artifactBrowser(bob, flow);
+    if (resume) {
+      await control(bob, flow.session, flow.submitted.id, 'resume', 403);
+      const resumed = await control(alice, flow.session, flow.submitted.id, 'resume');
+      assert.equal(resumed.id, flow.submitted.id); assert.equal(resumed.generation, 1);
+      const run = await fixtureRun(alice, flow.session, resumed);
+      assert.equal(run.id, flow.submitted.id); assert.equal(run.generation, 1);
+      assert.deepEqual(toolResults(run).filter(item => item.name === 'artifact_create').map(item => item.value.id), [flow.markdown, flow.jsonId, flow.markdown]);
+      assert.deepEqual(await artifactsCorrelated(flow), flow.before);
+      assert.equal((await observeMemory(main.id, [flow.session])).entries.length, 0);
+      assert.equal((await browserRequest(bob, `/api/sessions/${flow.session}/artifacts/${flow.markdown}`)).body.actor.id, 'alice');
+      console.log(`PASS: shared artifact replay / session ${flow.session} / same Alice run ${run.id} / generation ${run.generation} / IDs ${flow.markdown},${flow.jsonId} / no duplicate or Memory`);
+    }
+  } finally { await alice.close(); await bob.close(); }
+}
 async function browserHistory(page, link, runs) {
   await page.goto(link); await page.reload();
   for (const run of runs) {
@@ -489,8 +644,9 @@ async function sharedFlow() {
   assert.equal(queueSql.runs.find(run => run.id === queued.id).queueOrder, 1);
   assert.equal((await browserRequest(bob, `/api/sessions/${session}/tasks`, 'POST', { task: nonce, requestId: first.requestId })).status, 409);
   assert.equal((await browserRequest(page, `/api/sessions/${session}/tasks`, 'POST', { task: 'changed', requestId: first.requestId })).status, 409);
+  const signedOutNavigation = page.waitForURL(`${origin}/`, { waitUntil: 'commit' });
   await page.getByRole('button', { name: 'Sign out' }).click();
-  await page.waitForURL(`${origin}/`);
+  await signedOutNavigation;
   await page.getByRole('button', { name: 'Sign in with GitHub' }).waitFor();
   const signedOut = await correlated(session, first.id);
   assert.equal(signedOut.state, 'active');
@@ -572,6 +728,7 @@ async function sharedFlow() {
   assert.equal(failed.reason, 'Agent execution failed. Please retry with a new task.');
   await retry(session, failed, bob);
   const flow = await flow4(session);
+  const artifactFlow = await flow5();
   const interrupted = await submit(bob, 'interrupt me');
   await bob.locator('article').filter({ hasText: 'interrupt me' }).getByText('Fixture progress 1', { exact: true }).waitFor();
   const originalPid = main.pid;
@@ -592,14 +749,17 @@ async function sharedFlow() {
   await browserHistory(page, link, expected);
   await browserHistory(bob, link, expected);
   for (const run of expected) await retry(session, run, run.author.id === 'alice' ? page : bob);
+  await flow5Recovery(artifactFlow);
   const stoppedService = await stopWeb(main.id);
   assert.equal(stoppedService.pid, main.pid); assert.equal(stoppedService.exited, true); assert.equal(stoppedService.listener, false);
   assert.equal(await ready(), false);
   assert.equal((await databaseStatus(main.id)).ready, true);
   assert.deepEqual((await observePostgres(main.id, session)).runs, expected);
+  assert.deepEqual(await observePostgresArtifacts(main.id, artifactFlow.session), artifactFlow.before);
   const restarted = await databaseRestart(main.id);
   assert.equal(restarted.containerId, originalDb.containerId); assert.equal(restarted.volume, originalDb.volume); assert.equal(restarted.ready, true);
   assert.deepEqual((await observePostgres(main.id, session)).runs, expected);
+  assert.deepEqual(await observePostgresArtifacts(main.id, artifactFlow.session), artifactFlow.before);
   main = await start({ id: main.id, mode: 'fixture', delay, fixture: 'fail', track: false, reuse: true, ...options });
   assert.equal(main.windowsHealth, true); assert.equal(main.backend, 'postgres');
   assert.equal((await status(main.id)).database.containerId, originalDb.containerId);
@@ -620,6 +780,7 @@ async function sharedFlow() {
   assert.equal(await page.getByRole('button', { name: 'Stop' }).count(), 0);
   assert.equal(await bob.getByRole('button', { name: 'Stop' }).count(), 0);
   await flow4Recovery(flow);
+  await flow5Recovery(artifactFlow, true);
   const finalStop = await stop(main.id);
   assert.equal(finalStop.pid, main.pid); assert.equal(finalStop.exited, true); assert.equal(finalStop.listener, false);
   assert.equal(await ready(), false); assert.equal(finalStop.database.listener, false);
@@ -629,6 +790,7 @@ async function sharedFlow() {
   assert.equal(existsSync(join(profileRoot, 'c5-edge-alice')), true);
   assert.equal(existsSync(join(profileRoot, 'c5-edge-bob')), true);
   assert.equal(existsSync(join(profileRoot, 'c5-edge-anonymous')), true);
+  assert.equal(existsSync(join(profileRoot, 'c5-edge-artifact-anonymous')), true);
   completed = true;
   console.log(`PASS: shared Windows Edge Alice/Bob / Ubuntu nonce ${nonce} / session ${session} / run ${first.id} / independent SQL+HTTP / admission / claim / FIFO / forbidden controls / sign-out / no replay / restarts / cleanup`);
 }

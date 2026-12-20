@@ -1,7 +1,7 @@
 # archon-lite
 Compact, local-first, Linux-first coding-agent harness running 24/7 on Ubuntu 26 Server (sessions-only), accessed via browser over LAN / Tailscale HTTPS.
 
-This branch implements v0.5 shared PostgreSQL Memory and session agent tools, retaining v0.4 shared identity, explicit v0.1 Windows disk behavior and v0.2 Ubuntu disk hosting. Each version's working design lives at `docs/design-docs/design.md` and grows toward the read-only v1.0 target in [`docs/target/`](docs/target/README.md).
+This branch implements v0.6 session artifacts, retaining v0.5 shared PostgreSQL Memory and session agent tools, v0.4 shared identity, explicit v0.1 Windows disk behavior and v0.2 Ubuntu disk hosting. Each version's working design lives at `docs/design-docs/design.md` and grows toward the read-only v1.0 target in [`docs/target/`](docs/target/README.md).
 
 ## v0.1 local setup
 
@@ -71,3 +71,7 @@ Operator-only OAuth configuration is `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`,
 Home provides redacted session/transcript search, Creator/Participant (including Me), status and date filters, and activity/creation/title ordering in either direction; controls are encoded in ordinary URLs. The session creator is independent of the turn holder; submitting members are participants. Shared Memory is PostgreSQL-only; explicit standalone supports session tools but does not register Memory. Memory has no separate UI. Agent tools are scoped to the original actor, current run and session: `session_search`, `session_query`, `session_read`, `session_note`, `memory_search`, `memory_query`, `memory_read`, `memory_create` and `memory_update`. Notes append only to the current session; Memory writes are attributed and idempotent. Model-supplied actor/session arguments cannot impersonate users, cross-write notes or execute raw SQL. Secret-like values are redacted before storage, logs or display; a redaction failure returns 503 without an unsafe commit.
 
 For a repeatable test without live SDK credentials, explicit Fixture mode accepts `fixture:tools <JSON array of {name,args}>` to invoke the same handlers. GitHub OAuth/operator setup, live HTTPS and authenticated Ubuntu SDK remain outstanding; Fixture is not proof of either external service.
+
+## v0.6 session artifacts
+
+Runs can explicitly create immutable Markdown or JSON artifacts using `artifact_create {requestId,title,type,content}`; `artifact_list` and `artifact_read` expose bounded metadata and typed content. IDs are server-generated; identical retries return the same ID, and conflicts return 409. Shared PostgreSQL and explicit standalone disk both persist artifacts. They are separate from Memory and never created automatically. The protected session UI provides ordinary artifact list/detail links; raw HTML/scripts, forms, iframes and images are inert, and only `http`, `https` and `mailto` links are allowed. JSON is displayed as text. Artifact routes are `/sessions/:id/artifacts` and `/sessions/:id/artifacts/:artifactId`; corresponding APIs are under `/api/sessions/:id/artifacts`. Browser writes are not exposed.
