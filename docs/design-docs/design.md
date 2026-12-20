@@ -98,6 +98,16 @@ Sessions supplies the run's identity and scope, not the model. A note cannot imp
 
 Each accepted task creates one run bound to its authenticated author and target repository. Sessions sends the prompt through the author's SDK client and saves progress for replay and recovery. Closing the browser does not interrupt execution.
 
+#### SDK session reuse
+
+**Finish one send before the next.** Serialize sends within a session. Wait for successful SDK completion and idle, and for all tracked tool requests, handlers, asynchronous continuations and queued or in-flight stream processing to finish. A timeout is not cancellation.
+
+**Reuse the same idle SDK session and tool handlers** for a compatible follow-up by the same authorized author, even after browser reconnect. Recheck credentials, repository and worktree, context, model, instructions and tools. Replaying history into a new session is not reuse. A change in access to a repository cited only in shared history does not by itself invalidate the session.
+
+**Fence each action, not the handler.** Give each send a new execution generation. Reject stale callbacks and calls outside an active send. Capture the author and generation before any wait and recheck them and permission for the actual operation at dispatch and before accepting the result. An earlier action cannot borrow a later send's authority to update a memory revision or push a different commit or target. Ordinary sends require neither tool replacement nor a turn ID on every SDK callback or a guarantee about all future callbacks.
+
+Retire the live SDK session on Stop, revoked access, interruption, author handoff, incompatibility or uncertain settlement. Discard stale results. Resume or recovery preserves the run, not the interrupted execution's authority. Rebuild under the original author's current permissions before continuing that run.
+
 #### Run states
 
 | Condition | What happens next |
