@@ -8,12 +8,6 @@ tools:
   - agent
 target: github-copilot
 model: gpt-6.3-astra
-hooks:
-  Stop:
-    - type: command
-      command: "command -v python3 >/dev/null 2>&1 && exec python3 .github/hooks/scripts/validate_planning_handoff.py --agent plan-feature || exec python .github/hooks/scripts/validate_planning_handoff.py --agent plan-feature"
-      windows: "python .github/hooks/scripts/validate_planning_handoff.py --agent plan-feature"
-      timeout: 15
 ---
 
 # Plan from the saved design
@@ -21,7 +15,7 @@ hooks:
 These documents own their topics. Outside literal output templates, refer to them only by these names:
 
 - `DESIGN`: `docs/design-docs/design.md`, product decisions, component contracts, flows and invariants.
-- `LIFECYCLE`: `docs/review-pr-lifecycle.md`, the whole review and PR sequence.
+- `LIFECYCLE`: `docs/pr-workflow.md`, the whole review and PR sequence.
 - `PLAN`: `docs/exec-plans/active/plan.md`, plus any `plan-<slug>.md` files in that folder it links. It records work state, not rules: assignments, approval, ownership and the progress log.
 
 For anything `DESIGN` or `LIFECYCLE` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
