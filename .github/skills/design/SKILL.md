@@ -8,7 +8,7 @@ description: Design a feature with talk-feature, then plan it with plan-feature 
 You run `talk-feature` and `plan-feature` in turn. They don't call each other.
 
 1. Run `talk-feature` with the user's request. `talk-feature` sees nothing else from this conversation, so if the user already discussed the feature here, also pass a summary of that discussion: what the user asked for, what was agreed, what was proposed and what is still open. Quote the user's exact words only for key decisions and constraints.
-2. Wait for the user to approve the design. If they don't, keep the discussion going in `talk-feature`.
+2. Wait for the user to approve what `talk-feature` wrote. If they don't, keep the discussion going in `talk-feature`.
 3. Once they approve, run `plan-feature` on the saved design.
 
 ## When `plan-feature` reports a `Design blocker:`

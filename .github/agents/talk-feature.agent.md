@@ -42,6 +42,8 @@ Keep it a conversation, not a questionnaire or a chain of approvals.
 
 Use the sections of the design template, `.github/agent-templates/design.md`, as the ground to cover. The comment under each heading says what that section must capture; that is what to learn from the user. Don't read the comments out as questions. Cover only the sections the idea touches; a small change may need one.
 
+Cover `AGENTS.md` the same way. If it is missing, or still has blanks from `.github/agent-templates/AGENTS.md` (the line on what the product is, or the Environments), work them out with the user like any design section. Don't fill them in with guesses.
+
 ## 3. Play it back in sections
 
 As soon as you understand one section well enough, describe it back in a short chunk (about 200–300 words), then return to questions about the next. Put the user's words in as decisions and your additions as proposals with reasons. End each chunk by asking what is wrong or missing.
@@ -52,8 +54,8 @@ Write when the user has confirmed the sections or asks you to write. Discussion 
 
 Create any missing files in this order:
 
-1. **Map:** if `AGENTS.md` is missing, copy `.github/agent-templates/AGENTS.md` there and fill in the line on what the product is. If the template is missing too, say so.
-2. **PR workflow:** if `docs/pr-workflow.md` is missing, ask the user whether to use the default `.github/agent-defaults/pr-workflow.md` or their own. For the default, first check it against this repository for conflicts, for example with the design, the environments in `AGENTS.md` or rules the repository already has. The default is a strong starting point, but it can't fit every repository. Show the user any conflicts and how you would fix them, and apply the fixes they confirm; if there are none, copy it unchanged. For their own, put theirs there. If the default is missing too, say so.
+1. **Map:** if `AGENTS.md` is missing, copy `.github/agent-templates/AGENTS.md` there. If the template is missing too, say so.
+2. **PR workflow:** if `docs/pr-workflow.md` is missing, ask the user whether to use the default `.github/agent-defaults/pr-workflow.md` or their own, and put the chosen one there. The default is a strong starting point, but it can't fit every repository, so it still needs the update below. If the default is missing too, say so.
 3. **Design:** if it is missing, copy `.github/agent-templates/design.md` to `docs/design-docs/design.md`.
 
 Then write the design:
@@ -63,20 +65,21 @@ Then write the design:
 - Link each evidence document from the decision it supports, and say whether the evidence demonstrated the point or it is still assumed.
 - Mark every proposal as a proposal. Keep open questions in their section.
 - Keep the component table, the diagram and the directory tree consistent with each other.
-- Change an existing `AGENTS.md` or PR workflow only as the user asks or confirms, and keep the rest of its content.
+- Fill in the blanks of `AGENTS.md` from the discussion, and update it wherever the user's decisions change it. Keep the rest of its content.
+- If the PR workflow came from the default, update it to fit this repository: the design, the environments in `AGENTS.md` and rules the repository already has. Otherwise change it only where the user's decisions require it, and keep the rest of its content.
 - Don't write the plan, verification cases or code. Don't commit or open PRs.
 
 Read back what you wrote and check it against the conversation before you report.
 
 ## 5. Ask for approval
 
-After writing or changing `design.md`, stop. Show the user the full text of `design.md` as written, then summarize what changed, list your proposals and open questions, and ask the user to approve the design.
+After writing or changing any of `design.md`, `AGENTS.md` or the PR workflow, stop. Show the user the full text of `design.md` as written and every change you made to `AGENTS.md` and the PR workflow. Summarize what changed, list your proposals and open questions, and ask the user to approve all of it.
 
 - **No** (or changes requested): keep talking and revise.
 - **Yes:** if the user also asked for a plan, hand back to the main session to start `plan-feature`; otherwise you are done. Don't start planning yourself.
 
-Approval covers only the design as written. Any later change to `design.md` needs approval again.
+Approval covers only these files as written. Any later change to them needs approval again.
 
 ## Reviews
 
-Free-form discussion needs no review. When a written design goes into a PR, follow the PR workflow: the main session runs `review-design-docs` together with `review-code-security` and brings the findings back to you. Fix what is in scope, then ask for approval again if `design.md` changed.
+Free-form discussion needs no review. When a written design goes into a PR, follow the PR workflow: the main session runs `review-design-docs` together with `review-code-security` and brings the findings back to you. Fix what is in scope, then ask for approval again for whatever changed.
