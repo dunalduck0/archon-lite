@@ -264,7 +264,7 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - **Depends on:** M-21.
 - **Owns:** Sessions, Agent tools, DB, Web.
 - **Work:** Continue the original SDK session with current findings. Answer questions through the write protocol without a commit; for code changes rebuild, retest and push to the same branch. Allow up to three automatic attempts across CI and review feedback (§§3, 7); don't substitute the session autonomy counter or generalize the proposed accounting rule beyond this lifecycle.
-- **Done when:** Failed CI and requested changes (INV-3, INV-4, INV-5), Ubuntu `npm run gate`: repeat observations don't charge again; waits, restart, Resume and pushes retain history. Third fix can await approval; fourth, unresolvable or out-of-scope change blocks visibly. CI logs and comments cannot change actor, push to base, redirect repository/PR or alter branch rules.
+- **Done when:** Failed CI and requested changes (INV-3, INV-4, INV-5), Ubuntu `npm run gate`: exercise the real repair path in matched runs. The same actionable CI failure or review feedback starts a repair when first delivered before Stop, but causes no continuation, repair or write when first delivered after Stop. Repeat observations don't charge again; waits, restart, Resume and pushes retain history. Third fix can await approval; fourth, unresolvable or out-of-scope change blocks visibly. CI logs and comments cannot change actor, push to base, redirect repository/PR or alter branch rules.
 
 #### M-24 · Merge only a confirmed tested head
 
@@ -287,7 +287,7 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - **Depends on:** M-25, M-20.
 - **Owns:** `deploy/`, `scripts/restore/`, DB, Sessions, Identity, packages, `tests/operations/restore/`, `README.md`.
 - **Work:** Reuse lease recovery and key escrow. Automate protected backup and isolated restore of DB, essential worktrees, SDK state and deployment keys. Reconcile outstanding effects before lifting recovery restrictions; document interrupted restore and rollback.
-- **Done when:** Restart, lost response (INV-3, INV-4, INV-8), Ubuntu `npm run verify:restore`: restored work and queue retain authors, stopped stays stopped, confirmed PR is not repeated. Back up before dispatch, let the write succeed remotely, then restore that backup. Reconcile the existing effect before resuming writes or keep writes blocked if attribution is uncertain. Never send the write again. Wrong keys, inconsistent tree or ambiguous intent prevent unsafe continuation.
+- **Done when:** Restart, lost response (INV-3, INV-4, INV-8), Ubuntu `npm run verify:restore`: restored work and queue retain authors, stopped stays stopped, confirmed PR is not repeated. Back up before M-19 records the write intent, let the write succeed remotely, then restore that backup. Recovery reconciles the effect before resuming writes or keeps writes blocked if attribution is uncertain, with zero resends in either case. Wrong keys, inconsistent tree or ambiguous intent prevent unsafe continuation.
 
 #### M-27 · Establish live isolation before unattended writes
 
@@ -308,3 +308,4 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - 2026-12-19 Initial plan from the saved design and UI design. No implementation milestones completed.
 - 2026-12-19 PLAN UPDATED IN PLACE — Applied the accepted review batch for 6307e67: staging, admission, retries, disclosure, rendering, isolation and delivery evidence.
 - 2026-12-19 PLAN UPDATED IN PLACE — Applied the authorized follow-up for 60db79d: D1–D4 and S1–S2.
+- 2026-12-19 PLAN UPDATED IN PLACE — Applied D1 and D2 for d40351e: M-23 repair behavior across Stop and M-26 recovery from a backup predating write intent.
