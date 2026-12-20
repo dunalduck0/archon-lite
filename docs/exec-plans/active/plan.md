@@ -1,101 +1,125 @@
-# Archon-Lite v0.4 execution plan
+# Archon-Lite v0.5 execution plan
 
-**Goal:** Replace the access key with owner-only GitHub sign-in. Serve Ubuntu over HTTPS and resume existing conversations on the author's credentials, never the host login. The [design](../../design-docs/design.md) owns [Flows 1–6](../../design-docs/design.md#end-to-end-flows), [contracts](../../design-docs/design.md#components-and-contracts) and [invariants](../../design-docs/design.md#architecture-invariants).
+**Goal:** Give the owner a persistent, private working copy per repository session. Show the agent's work, run commands only in disposable containers and commit locally. Preserve chat-only sessions. The [design](../../design-docs/design.md) owns [Flows 1–6](../../design-docs/design.md#end-to-end-flows), [contracts](../../design-docs/design.md#components-and-contracts) and [invariants](../../design-docs/design.md#architecture-invariants).
 
-## Done before v0.4
+## Done before v0.5
 
 Verified by the [version report](../../versions/report.md) and preserved log:
 
 - v0.1 M-01–M-02: local chat and streaming; 61 offline checks, six Edge checks and live chat without tools.
 - v0.2 M-03–M-07: file recovery, LAN access and Ubuntu releases; 148 offline checks, nine Edge checks and remote recall after restart.
-- v0.3 M-08–M-10: private PostgreSQL, import and outage recovery on `9f71541`; 176 offline, nine Edge and 23 Ubuntu database checks passed. Remote Edge recovered history after both service and database restarts; deployed smoke passed. No Actions result recorded.
+- v0.3 M-08–M-10: private PostgreSQL, import and outage recovery; 176 offline, nine Edge and 23 Ubuntu database checks.
+- v0.4 M-11–M-13: owner sign-in, HTTPS and per-user clients on `ab6582a`; 210 offline, ten Edge and 25 Ubuntu database checks passed, including recovery. Remote and deployed smoke passed; no Actions result recorded.
 
 ## Execution policy
 
-- Implementation requires explicit user approval. One `code-feature` turn and review unit per milestone. No PRs in this local run. The owning session handles Git and review (one PR per milestone if published). Local commits carry `Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>`. Stage/deploy only the committed candidate.
-- Start each turn with `npm ci` in an isolated [Windows worktree root](../../../AGENTS.md#environments); commands below start there unless marked CI. New paths and `npm run standin` are planned. Restore Windows lockfile URLs to `https://registry.npmjs.org/` without changing integrity (verified: 73/73 public; ARCH-13). Serialize shared edits; each unit owns its `AGENTS.md` Layout changes and appends candidate, commands and sanitized results here.
-- Ports 4100–4199 only. On `homeserver-dev` use BatchMode SSH without forwarding, `~/arena/c1` only (A-13 exceptions), `c1-` names, 192.168.1.55 or loopback, never wildcard. Name only `c1-pg` or `c1-pgdata` in Docker commands; never prune. GitHub read-only. Never print secrets, conversations or raw errors.
-- Serialize live runs. Use bounded waits, disposable data and verified fresh Edge profiles. Even on failure close clients, pools, streams, servers and Edge, check released ports and remove owned scratch files and profiles. Rerun affected checks after fixes.
+- Explicit user approval required before implementation. One review unit per milestone (one PR if published); tasks land within it. Owning session handles Git and review; local commits only, no PRs here. Trailer: `Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>`. Stage/deploy only committed candidates.
+- Start with `npm ci` in an isolated [Windows worktree root](../../../AGENTS.md#environments); commands below launch there unless marked CI. Rewrite Windows lockfile `resolved` URLs to `https://registry.npmjs.org/` (verified 73/73; ARCH-13). Serialize shared edits in listed order, including Layout and append-only results here. New paths are planned.
+- Ports 4100–4199 except 4190. On `homeserver-dev`: BatchMode SSH, no forwarding, `~/arena/c1` only (A-13 exceptions), `c1-` names, bind 192.168.1.55 or 127.0.0.1. Target only `c1-pg`, `c1-pgdata` or exact `c1-dc-*` names. Never touch others' containers or images; shared Node image inspect/run by digest only. No pruning. GitHub read-only.
+- Serialize live runs. Bound waits; require fresh Edge profiles. Even on failure close clients, pools, streams, servers and Edge, verify port release and remove run-specific scratch and profiles. Record candidate, commands and sanitized outcomes only, never secrets, conversation, tool output or raw errors.
 
 ## Test approach
 
-Reuse `npm test` for offline types, structure, policy units and real file, HTTP and SSE integrations. Use the scripted SDK client beneath the real adapter, fake GitHub and controlled clock; simulate external Git, SSH, gh, systemd, Docker, browser and network operations for deployment failures. `npm run test:e2e` drives real headless Edge against that app. `npm run test:pg` uses real PostgreSQL on Ubuntu and in [CI](../../../.github/workflows/ci.yml). The user proxy owns live smokes and one rollout with real GitHub `/user`, Copilot, SSH, Docker and Edge; the stand-in replaces only OAuth.
+`npm test`: offline types, structural fixtures, policy units and real file, local bare Git, HTTP and SSE integrations. Substitute GitHub, SDK client, clock and Docker (scripted runner or CLI); simulate external Git transport, SSH, gh, systemd, browser and network failures. `npm run test:e2e`: real headless Edge and server with those service doubles. Ubuntu proves Docker and PostgreSQL. Retain [CI](../../../.github/workflows/ci.yml) at each milestone: job root `npm ci`, `npm test`, `npm run test:pg` on `c1_test`, no dev containers. Distinguish local evidence from Actions. User proxy owns live smokes and one rollout with real Copilot and GitHub reads; OAuth remains a stand-in. No mutation campaigns.
 
 ## Roadmap
 
-Prove admission and migration on disposable data before using live credentials. Keep the first candidate offline; deploy only after proving author isolation and TLS together.
+Prove the two isolation boundaries before exposing tools. Rehearse deploy separately from the live switch. Arrows include prerequisite tasks within each milestone.
 
 ```mermaid
 flowchart TD
-  subgraph Rehearsal["Isolated sign-in"]
-    M11["M-11 Owner admission and persistence"]
+  subgraph Isolation["Isolated working copies"]
+    T01["T-01 Durable records"]
+    T02["T-02 Container proof"]
+    M14["M-14 Workspaces and startup"]
   end
-  subgraph Local["Windows live chat"]
-    M12["M-12 HTTPS and author-only clients"]
+  subgraph Local["Windows repository sessions"]
+    T03["T-03 Custom tools"]
+    M15["M-15 Repository turn and UI"]
   end
-  subgraph Rollout["Ubuntu cutover"]
-    M13["M-13 Deploy and verify continuity"]
+  subgraph Rollout["Ubuntu rollout"]
+    T04["T-04 Deployment rehearsal"]
+    M16["M-16 Deploy and remote proof"]
   end
-  M11 --> M12
-  M12 --> M13
+  T01 --> M14
+  T02 --> M14
+  M14 --> T03
+  T03 --> M15
+  M14 --> M15
+  M14 --> T04
+  T04 --> M16
+  M15 --> M16
 ```
 
 ## Milestones
 
-### M-11 — Admit only the owner and preserve authors across restart
+### M-14 — Prepare an isolated, restartable working copy without exposing tools
 
-**Depends on:** completed v0.3 baseline only.
+#### T-01 — Preserve repository history in both stores
 
-**Owns:** `src/main.ts`, `src/{access,identity,web,sessions,store}/` except migration 001, `test/{offline,support,pg,e2e}/` including `test/support/fake-github.ts`.
+**Depends on:** none. **Owns:** `src/store/` except 001–002, `test/pg/`, `test/support/store-*.ts`, `test/offline/store.test.ts`.
 
-**Work:**
+**Work:** Extend C-05 format 1 and C-08 locked migrations with 003: paired repository/branch, worktree and tool-only metadata with four statuses and 4 KB text. Support interrupted-call recovery without duplicating finished messages. **Verified:** Postgres `save` appends by count; file replacement is atomic. Preserve C-09 chat-only import.
 
-1. **Unverified:** first prove Edge returns both Secure `__Host-` cookies through redirects over `http://127.0.0.1` using the disposable launcher and server fixture. Stop on failure; never weaken cookies. Check `npm run remote -- db status` before staging against `c1_test`.
-2. Replace C-05 token operations with its user and browser-session operations. Reuse atomic replacement for `identity.json` (0600) and the C-08 locked migration runner for 002: create `users`, `browser_sessions`, drop `access_tokens`, add and backfill `sessions.author_github_id` from the configured owner in that transaction. Preserve `authorId` through C-03 `create(prompt, authorId)`, checkpoints and recovery. Attribute authorless files and C-09 session-only imports to the owner; ignore old token files.
-3. Wire C-01 owner and GitHub settings, URL restrictions and C-10 `openIdentity` before serving. Implement `begin`, `finish`, `check`, `formToken`, `signOut`, `tokenFor` against C-11 `startFakeGitHub` with configurable users. Follow C-10's single-use browser binding, PKCE S256, timeouts, numeric admission, constant-time in-memory checks and derived HMAC. Seal with AES-256-GCM, GitHub ID as associated data and first-start `secret-key` (0600).
-4. Replace Access, key form and limiter with C-02's route gate, sign-in/callback, denial, avatar menu and protected sign-out. Recheck SSE on open, before events and every 60 seconds. Adapt shared CLI, crash, store and browser fixtures; remove the remote suite's `KEY_FILE` import without changing deployment yet. Update existing structure rules for the [diagram](../../design-docs/design.md#component-dependency-diagram), Identity key ownership and isolated stand-ins.
+**Done when:** Flows 2–3, 5; A-05, A-08–A-11, A-14–A-18, A-22, A-25. `npm test`, `npm run remote -- db status` (if stopped, `npm run remote -- db up`) then `node scripts/test-pg-ubuntu.ts`: shared records reopen identically, damaged files skipped, failed saves atomic, populated 002 upgrades once under contention, inconsistent rows and future schema 004 refused. Keep guarded `*_test` resets, import, credential and outage checks green.
 
-**Done when** (Flows 1–2, migration in 3, outage in 5; A-01, A-03–A-11, A-14–A-19, A-22–A-24):
+#### T-02 — Prove real command isolation before wiring it
 
-- `npm test` and `npm run test:e2e`: owner chats and stays signed in across restart; escaped login and conversation, avatar fallback and busy behavior hold. Same login with another ID gets 403, no session or persisted user. Reject wrong client, secret, redirect or verifier; denied, expired, mismatched, replayed or timed-out callbacks yield the fixed failure and one safe code. No GitHub writes.
-- Same suites: unauthenticated protected GET → 303 `/signin`, otherwise 401; expiry or revocation cuts streams. Check 30-day cookie flags. Wrong/missing Origin or form token → 403 unchanged; valid sign-out revokes only this browser. Inject a fake token into failures: no leaks to pages, logs or records; no prompts or replies in diagnostics.
-- `node scripts/test-pg-ubuntu.ts` and CI job root `npm ci`, `npm test`, `npm run test:pg`: retain guarded resets, concurrent startup, newer-schema refusal and rollback checks. Upgrade populated 001 once, reject legacy cookies, preserve IDs and import without duplication. Extend shared store checks to inspect raw file and rows for ciphertext and hashes only; changed tag or ID cannot recover credentials. Failed saves log codes; health and cached sign-in survive, unsaved sign-ins disappear on restart, next change persists whole history.
+**Depends on:** none. **Owns:** `src/devcontainer/`, `test/support/{fake-runner,structure}.ts`, `test/offline/{devcontainer,structure}.test.ts`, `scripts/test-container-ubuntu.ts`, `test/live/container.ts`.
 
-### M-12 — Run HTTPS chat exclusively on the author's client
+**Work:** **Unverified:** first use the planned Ubuntu proof below to identify the installed `node:24-alpine` digest read-only and verify rootless mapping and effective limits; stop if absent or unenforced. Reuse candidate staging and SSH from `test-pg-ubuntu.ts` with unique scratch, exclusive idle arena and unconditional cleanup. Deliver C-14's real `run` and `cleanUp`, unavailable runner and recording fake runner. Extend structural ownership for process launch and arena constants.
 
-**Depends on:** M-11 (`authorId`, `tokenFor`, authenticated fixtures and fake GitHub).
+**Done when:** Flows 1–4 (runner); A-05–A-08, A-13, A-28. `npm test` checks exact argv, environment, exit/output truncation, rootful refusal and exact-name timeout kill. Planned `node scripts/test-container-ubuntu.ts` proves no network, C-14 resource/security limits, sole worktree mount, `copilot-dev` writes, distinct `c1-dc-<short-id>-<n>` names and removal after exit, timeout and startup cleanup. Docker failure leaves no host marker.
 
-**Owns:** `src/main.ts`, `src/{web,sessions,agent}/`, `test/{offline,support,pg,e2e,live}/`, `test/standin/oauth-standin.ts`, `package.json`, `package-lock.json`, `README.md` (Windows).
+#### M-14 integration
 
-**Work:**
+**Depends on:** T-01, T-02. **Owns:** `src/main.ts`, `src/{sessions,workspaces}/`, `test/{offline,support}/`, startup callers in `test/pg/`.
 
-1. **Unverified:** first exercise explicit-token authentication, rejection classification and home isolation in the Windows smoke harness with disposable data. **Verified:** SDK 1.0.34 README documents `gitHubToken` and `useLoggedInUser`; that does not prove runtime behavior. Prove throwaway TLS generation on Windows without new dependencies or unavailable tools.
-2. Replace C-03's cached-conversation shortcut with per-turn author lookup. C-04 `openConversation({ resumeId?, user: { githubId, token } })` uses `useLoggedInUser: false` and `gitHubToken`. Reuse live sessions only on the current client per ID; otherwise resume. Rotate immediately for new work, drain old turns before stopping. Preserve tool denial, empty workspace, idle limits and fixed C-03 notices.
-3. C-01 moves legacy entries once before adapter startup into `copilot/users/<githubId>` (0700). Wire `ARCHON_TLS_CERT_FILE` and `ARCHON_TLS_KEY_FILE`, scheme-aware C-02 checks and HTTPS readiness. Keep plain HTTP only on 127.0.0.1. Extend C-11 with token-file mode, no `/user`; document local settings and automate safe 0600 file setup in disposable `./data`.
+**Work:** **Unverified:** first prove Git ≥2.31, `file://` separate-dir clones and hostile link fixtures on Windows (junctions plus Linux symlinks in CI). Deliver C-03 repository validation, preserve T-01 bindings through checkpoints/recovery and implement C-12 `openWorkspaces`, `prepare`, `resolve`, `status`, `diff`, `commit`. Follow C-12 staging, five-minute deadline and host settings exactly. Keep `gitdirs/<sessionId>.git` outside the mount; only clone receives the author's Basic `http.extraHeader` via `GIT_CONFIG_COUNT`. C-01 prepares folders, selects bases via `ARCHON_GIT_BASE_URL`/`ARCHON_GIT_OWNER_URLS` and runner via `ARCHON_DEVCONTAINER`. Extend ARCH-11 and [diagram](../../design-docs/design.md#component-dependency-diagram) checks for exclusive host Git ownership, retaining store isolation.
 
-**Done when** (Flows 1–2, startup in 3, Flow 6; A-01–A-08, A-11, A-19–A-24):
+**Done when:** Flows 1–3, 6 (preparation); A-05–A-11, A-21, A-24–A-28. `npm test`: refuse old Git/nonempty hooks before listen; Docker cleanup precedes health. Reject malformed names. Fixture owner stays local; failed clones leave nothing, retry succeeds, reopened worktree and bindings persist, missing copy never recloned. Hostile hooks, config, `.git` redirection and escaping paths have no effect. Verify the clone environment with a fake token, no raw/encoded sentinel in arguments, diagnostics or either tree. Only `archon/<short-id>` advances with correct unsigned noreply attribution; unchanged tree returns `nothing-to-commit`.
 
-- `npm test`: reject foreign Host/Origin, unsafe URLs, invalid TLS and non-loopback plaintext. Interrupted move stops startup with one safe line, rerun finishes without nesting. Key loss yields `no-credentials`; scripted rejection yields `not-signed-in`. Re-sign-in switches the next turn without interrupting an active one. Two IDs never share a client or home.
-- `npm run test:e2e`: HTTPS loopback with disposable certificate and Edge `ignoreHTTPSErrors`, plus one plain-loopback sign-in. `npm run standin` on 4101 and `npm start` in another terminal print loopback URLs; `/healthz` on 4100 returns 200. Sign in through the button with real `/user`, chat and sign out; stop both.
-- `npm run smoke:live`: `gh auth token` in memory only; real tool-free reply, same-ID recall on a second client, bad token yields the fixed `not-signed-in` notice, never a fallback reply.
+### M-15 — Complete a repository turn from Edge
 
-### M-13 — Cut over Ubuntu and prove continuity from Edge
+#### T-03 — Restrict the SDK to authorized custom tools
 
-**Depends on:** M-12 (deployable TLS server, author clients and token-file stand-in).
+**Depends on:** M-14. **Owns:** `src/{agent,tools}/`, `test/{support,offline,live}/`, `scripts/smoke-ubuntu.ts`.
 
-**Owns:** `scripts/`, `test/offline/{deploy,remote-check}.test.ts`, `test/e2e/edge.ts`, `README.md` (Ubuntu and checks).
+**Work:** **Unverified:** first prove live custom dispatch on Windows with the local fixture. **Verified:** SDK 1.0.34 `types.d.ts` and `client.js` support `custom:<name>` filters and `skipPermission` on create/resume. Implement C-13 `createTools`/`forSession` and C-04 `openConversation` with all eight tools, JSON schemas, caps and fixed results. Serialize per session, recheck context after waiting, report start/finish. Extend scripted SDK dispatch, staged smoke payload and structural fixtures for interface-only imports, no Tools → Sessions.
 
-**Work:**
+**Done when:** Flows 1–2, 6; A-02, A-05–A-08, A-21, A-24–A-28. `npm test` verifies exact registration on create and resume, none for chat. Wrong-author, stale and queued late calls return "Tool refused." without effects. Cover hostile paths, symlink writes, binary, ambiguous edits, cap boundaries, timeout and throws. Pause 90-second idle timer only during tools, restart on return, retain hard `turnLimitMs`. Empty SDK workspace, no built-ins, MCP, custom instructions or permission approvals. `npm run smoke:live` retains tool-free recall and rejected-token checks; actual `read_file` retrieves fixture content and `run_command` returns "Dev container unavailable." without host execution.
 
-1. **Unverified:** first confirm the intended owner's numeric ID independently of Ubuntu against the operator's Windows `gh api user --jq .id`; pin it in `scripts/ubuntu.ts`, never trust the deployment host to choose it. Check host ID agreement, `openssl`, ports, database, legacy home and newest pre-deploy `[test:remote]` code-word session before switching. Preserve its ID across reruns; fail on missing evidence, never substitute a new conversation.
-2. Extend locked C-07 deploy after `db up` per Flow 3. Create the 825-day P-256 IP-SAN certificate, key and client secret once; refresh `standin-token` locally on Ubuntu under `umask 077`. Enforce owner guard before activation. Start transient `c1-oauth-standin` on 4144 then `c1-archon` on 4143 with [Ubuntu settings](../../../AGENTS.md#environments). Trust only the certificate fetched over SSH for health.
-3. Replace key retrieval and archive sampling in `runRemoteCheck` with Flow 4. Retain debug refusal, disposable Edge, bounded recall checks and Flow 5 restoration: settle pending controls, restore database then services even on cancellation. Keep test sessions. Replace stale README guidance with v0.4 operation, forward-only rollback limits and the warning that anyone reaching both ports can act as owner until real OAuth replaces the stand-in.
+#### M-15 integration
 
-**Done when** (Flows 3–5; A-01–A-02, A-05–A-08, A-11, A-13, A-15–A-16, A-18–A-24):
+**Depends on:** M-14, T-03. **Owns:** `src/main.ts`, `src/{identity,sessions,web}/`, `test/{offline,support,e2e,pg,live}/`.
 
-- `npm test`: `remote -- status|stop|logs|restart` covers both units. Redeploy reuses certificate and client secret but refreshes the token. Owner mismatch prevents activation; wrong certificate fails health; interrupted outage restores availability. Failures exit nonzero with sanitized reasons. Keep CI commands from M-11 green; distinguish local evidence from Actions.
-- `npm run deploy`, `npm run remote -- status`, `npm run remote -- logs`, `npm run remote -- db status`, `npm run remote -- db test`: both units active, HTTPS `/healthz` 200 at `192.168.1.55:4143`, private keys and secrets 0600, 002 applied once, `c1-pg` private and deployed suite green.
-- `npm run test:remote`: 4110 closed, unauthenticated redirect, stand-in sign-in and owner footer. Compare all listed IDs with read-only SQL over SSH; zero missing/wrong authors. Require pre-deploy recall, fresh real reply, changed InvocationID with history, sign-in and recall intact. During outage require same instance, health, reply and correlated failed-save log; after recovery reload complete history after another send and restart. Foreign Origin and missing form token each give 403 without logout; valid logout redirects to `/signin` and invalidates the old cookie. `node scripts/smoke-ubuntu.ts --deployed` confirms tool-free recall.
+**Work:** Wire C-01–C-04, C-10 `profileFor` and current `tokenFor` to C-12/C-13 per Flow 2. Bind `create(prompt, authorId, repository?)` once, branch from first eight ID characters; repository turns get 60 minutes. Persist preparation and in-flight recovery through T-01. Keep context turn-local even on cached conversations; never accept identity, branch or location from arguments. Add Repository, header and closed escaped entries to initial HTML, snapshots and `tool-started`/`tool-finished` updates.
+
+**Done when:** Flows 1–2, 5–6; A-01–A-11, A-18–A-26. `npm test`, `node scripts/test-pg-ubuntu.ts`: busy and `invalid-repository` change nothing. Missing/rejected/rotated credentials never fall back; `clone-failed` permits retry, `worktree-missing` stops. Refusals and command failures allow replies; entries precede replies, abrupt restart recovers `interrupted` once. C-11 fake-token failures leak nothing.
+
+`npm run test:e2e`: HTTPS fixture reaches `/healthz` 200; signed-in Edge sees validation copy, repository/branch and literal expandable outputs updated without duplication across reconnect/restart using scripted calls and fake runner. Chat and sign-out still work. `npm run standin` then `npm start` with printed settings in another terminal and disposable data: loopback URL, health 200, sign-in and chat; stop both.
+
+### M-16 — Deploy and prove durable work on Ubuntu
+
+#### T-04 — Rehearse deployment without switching releases
+
+**Depends on:** M-14. **Owns:** `scripts/{ubuntu,release,release-ops,remote}.ts`, `scripts/fixtures/demo/`, `test/offline/deploy.test.ts`.
+
+**Work:** Extend C-07 locked preparation with Git, rootless and pinned digest checks, one-time dependency-free `c1-fixture/demo` seed, both [unit settings](../../../AGENTS.md#environments) and running container status. Before first 003 activation create and verify a 0600 data archive and `c1-pg` dump under `~/arena/c1/backups/` as for v0.4; no ongoing backup service.
+
+**Done when:** Flow 3; A-05–A-08, A-13, A-15–A-16, A-24, A-28. `npm test`: failed preflight or backup blocks activation with one safe line, repeat deploy preserves seed, status lists only matching dev containers. Retain private database, owner, certificate and lock checks.
+
+#### M-16 integration
+
+**Depends on:** T-04, M-15. **Owns:** `scripts/{remote-check,test-remote,release-ops,ubuntu}.ts`, `test/offline/{remote-check,deploy}.test.ts`, `test/e2e/edge.ts`, `README.md`.
+
+**Work:** **Unverified:** first prepare proof of GitHub accepting C-12's Basic header: couple M-14's clone-environment evidence to the actual Ubuntu `npm run test:remote` clone below. Public content alone cannot prove credential selection. Extend C-07 `runRemoteCheck` before sign-out, distinguishing tool entries from replies. Keep `[test:remote]` sessions. Document v0.5 startup, settings, checks, offline limits, forward-only restore and LAN stand-in owner exposure.
+
+**Done when:** Flows 3–5; A-01–A-08, A-11, A-13, A-15–A-16, A-18–A-25, A-27–A-28.
+
+- `npm test`: missing commit, failed verification, leak, leftover container or failed recall fails safely. On interruption settle controls, restore database then services and remove owned verification container.
+- `npm run deploy`, `npm run remote -- status`, `npm run remote -- db status`, `npm run remote -- db test`: backups verified before 003 applied once; both units active, pinned HTTPS health 200 on 4143, 4110 closed, PostgreSQL private and deployed suite green.
+- `npm run test:remote`: retain v0.4 checks including outage catch-up. Require all [Flow 4](../../design-docs/design.md#4-remote-check) evidence: real edit/test/commit, SSH branch and author, fresh limited `c1-dc-<short-id>-verify` rerun of `node --test`, ownership, zero leftover containers and count-only token scans of git dir, worktree and journal. Bob resumes after restart with a new container and `multiply`; a real read-only `dunalduck0/archon-lite` clone yields `archon-lite`. `node scripts/smoke-ubuntu.ts --deployed` confirms tool-free recall.
 
 ## Progress log
 
@@ -201,6 +225,9 @@ flowchart TD
 
 </details>
 
+<details>
+<summary>Completed v0.4 entries (append-only)</summary>
+
 - 2026-12-20 — PLAN UPDATED IN PLACE — v0.4 M-11–M-13. A-05 correction verified in the saved design.
 - 2026-12-20 — PLAN APPROVED (user proxy) — plan only; implementation not authorized or started.
 - 2026-12-20 M-11 STARTED — dunalduck0-arena-c1-opus (base 908eb5c)
@@ -236,3 +263,9 @@ flowchart TD
   - DECISION: README v0.3 "sign out every browser" now deletes `browser_sessions`; rollback is forward-only (v0.3 refuses schema 2) and documented with the backups to restore.
 - Outstanding live proof (unchanged): a registered GitHub OAuth app (real client ID/secret, github.com authorize and token endpoints, Copilot acceptance of its grant) and a real CA-issued certificate. The stand-in admits anyone on the LAN who reaches 4143 and 4144 as the owner until then.
 - 2026-12-20 v0.4 CLOSED — Status: completed — v0.4 complete. M-11..M-13 DONE, no open BLOCKER. Phase verification on ab6582a (Windows): `npm test` (tsc + 210 offline) and `npm run test:e2e` (10 Edge tests) pass. Ubuntu: the service runs ab6582a over HTTPS at https://192.168.1.55:4143 (release 20261220T161548Z-ab6582a) with `c1-oauth-standin` on 4144 and `c1-pg` on 127.0.0.1:4132; 4110 retired; `remote -- db test` 25/25; `npm run test:remote` and `node scripts/smoke-ubuntu.ts --deployed` pass. Linux CI evidence is owned by the main session's version push.
+
+</details>
+
+- 2026-12-20 — PLAN UPDATED IN PLACE — v0.5 M-14–M-16; [recorded decisions](../../versions/decisions.md#v05-the-agent-works-on-a-repository-in-a-dev-container) confirm proposals 1–26. Designed, not enforced.
+- 2026-12-20 — PLAN APPROVED (user proxy) — plan only; implementation not authorized or started.
+- Outstanding live proof: registered GitHub OAuth app authorization, exchange, Copilot acceptance and private clone with `repo` scope; real CA-issued certificate. Neither the stand-in nor a public clone proves these.

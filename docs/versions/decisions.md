@@ -101,3 +101,4 @@ Brief decisions (proxy): optional Repository (`owner/repo`) on new sessions, bou
 | Edit | 10-minute turn cap would kill a 10-minute command → repository turns get 60 minutes (`turnLimitMs`). | Accepted. |
 | Open | Private-repo clone with a real OAuth app needs the `repo` scope, which conflicts with v0.4's "no extra scope". | Proxy answer: request `repo` scope when the real OAuth app is registered (needed for v0.7 pushes anyway); the stand-in token already has it. Record as outstanding live proof. |
 | Gate | Approve design.md and AGENTS.md for v0.5? | Approved. |
+| Plan | M-14 workspaces + dev container (offline + Ubuntu runner proof), M-15 agent tools + repository turn + UI, M-16 deploy + remote proof. Approve? | PLAN APPROVED (user proxy). |
