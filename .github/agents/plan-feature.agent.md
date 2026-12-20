@@ -25,8 +25,12 @@ hooks:
 
 - A request to plan the saved design is enough. Use the specified scope or revision without restarting discovery. If the request is unclear, ask only for the missing scope. Discussion, feedback and agreement alone are not requests to write.
 - Use `AGENTS.md` as the map. Read `docs/design-docs/design.md`, `docs/exec-plans/active/plan.md`, `docs/verification.md` and linked `plan-<slug>.md` files before editing. Follow `docs/review-pr-lifecycle.md` when present; otherwise preserve existing inline policy. If the design or map is missing, direct the caller to `talk-feature` to initialize them. Create only missing plans and verification guidance.
-- If the design is missing, conflicts with the request or itself, or needs a material decision about behavior, trust boundaries or contracts, stop before editing. Cite the conflict and its consequence for `talk-feature`. Do not silently change the target or turn a proposal into a requirement. Ordinary differences between current code and the target are work to plan, not design conflicts.
+- Stop before editing if the design is missing, contradicts itself or the request, or leaves a material decision about behavior, authority, trust boundaries or cross-component contracts open. Code that differs from the target and private implementation choices are not design blockers. Never silently change the target or promote a proposal to a requirement.
 - Inspect relevant code, callers, tests, fixtures, tooling, CI and progress evidence. Map existing capabilities and checks to the design before proposing new work. Reuse what works; plan only the difference. Record consequential planning assumptions, not a second design.
+
+For a material design blocker, start the explanation with **Design blocker:** and give the exact unresolved decision, affected work or verification, relevant passages or missing context, and evidence already checked. Return it to the owning session for `talk-feature`, not a nested call. If standalone without a coordinator, give the caller the same handoff. Report format mismatches, missing tools, review failures and environment problems separately, not as design decisions.
+
+On resumption, confirm that the saved design settles the blocker, or that the designer's justified disposition places the answer outside the design. A design decision held only in conversation does not. Continue the original scope from prior work. Do not repeat discovery, edits or completed reviews for unchanged inputs. If the same issue remains, report why and stop rather than requesting another pass.
 
 For discussion, clarification, a blocker before editing or an already current plan, explain the result and end with `<!-- plan-feature:no-write -->` on its own line. No reviews or completion JSON for a no-write response.
 
@@ -40,14 +44,14 @@ Map file responsibilities and interfaces first. For each ordered `M-XX` mileston
 
 - **Depends on:** only real prerequisites, including the owning plan for cross-plan references. Order is not a dependency.
 - **Owns:** exact files or bounded directories, including checks and fixtures. Serialize overlapping edits.
-- **Work:** the outcome, relevant `A-XX`/`C-XX` references, existing mechanisms to reuse, and what the unit consumes and provides. Use the design's exact names, types and fixed values; link rather than copy. Leave private implementation choices open.
+- **Work:** the outcome, relevant contract and invariant references (`C-XX`/`A-XX`, or component names and `INV-N` when the design has no such IDs), existing mechanisms to reuse, and what the unit consumes and provides. Use the design's exact names, types and fixed values; link rather than copy. Leave private implementation choices open.
 - **Done when:** a focused failing-first case, observable success and failure behavior, commands and expected results, plus the shared verification gate. Each unit must pass without relying on later work.
 
 Keep stable two-digit IDs and completed scope. When splitting, merging or resequencing remaining work, update ownership, dependencies and verification references together. Never reuse an ID whose history would falsely satisfy a prerequisite.
 
 ### 3. Choose the smallest checks that prove the design
 
-Keep the executable harness first. If absent, plan scaffold, architecture lint, positive/negative structural fixtures and CI gate in `M-01`. Otherwise reuse it. Name the existing check that blocks an outcome and limit any prerequisite to that check and its fixtures. Change independent guards with the first affected work. Never make unrelated work wait for a blanket linter rewrite. Require architecture lint and the repository gate in every subsequent `Done when` by reference. Preserve required CI, platform and human-only gates.
+Start with independently verifiable product behavior. Plan only the setup, scaffolding and checks that behavior needs, preferably in the same milestone, and reuse existing harnesses and checks. Add a separate prerequisite only for a concrete blocker or an explicit repository requirement, limited to that need. Change independent guards with the first affected work. Never make unrelated work wait for a blanket harness or linter build-out. Reference the repository's required gate and the existing checks covering the work in each `Done when`. Preserve required CI, platform and human-only gates.
 
 Prefer existing checks and configuration. Use lint or structural fixtures for stable properties such as import direction, cycles and exclusive ownership. Use behavior tests for runtime results, errors, side effects, authorization and recovery. Do not build a custom source analyzer to predict runtime behavior. Extend a focused check only where existing evidence falls short; one case can prove several obligations. Do not duplicate tests to fill rows.
 
@@ -57,10 +61,10 @@ In `docs/verification.md`, map every design rule and contract to **Rule / contra
 
 ### 4. Save and check the synchronized draft
 
-- Keep `AGENTS.md` a timeless map (at most 80 lines). Preserve its PR creation summary and maintain links to the other three documents. Link the lifecycle only when present; otherwise retain existing inline policy. Treat the lifecycle and design as inputs; limit design synchronization to non-semantic corrections such as stale links. Do not rewrite settled decisions.
+- Keep `AGENTS.md` a timeless map (at most 80 lines). Preserve its PR creation summary and maintain links to the other three documents. Link the lifecycle only when present; otherwise retain existing inline policy. Treat the lifecycle and design as read-only inputs. Never edit `design.md`, even for stale links; report each design defect, with its location and correction, for the design owner.
 - In `docs/exec-plans/active/`, create `plan.md` for the initial plan. Update small changes in place in the owning plan; for a new feature or larger addition to an existing plan, link a focused `plan-<slug>.md` from `plan.md`. Keep the goal, design link, `Execution policy`, `Verification gate`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
 - Only plans track execution IDs, approval, enforcement and `Status: draft`, `approved` or `completed`. Preserve append-only history, prior approvals and unaffected status. Append `PLAN UPDATED IN PLACE` for revisions. New or materially revised plans are draft pending explicit user approval; never carry old approval over to changed work.
-- Give each fact one owner: design for behavior, verification for cases and commands, plan for execution state and dependencies, map for navigation. Check the map against governing policy and any entry points; link rather than copy. Read back all four documents and linked plans together. Trace every live requirement, `A-XX` and `C-XX` to owned work or existing evidence and positive and negative cases. Check the single contract table against exact Mermaid names and caller arrows.
+- Give each fact one owner: design for behavior, verification for cases and commands, plan for execution state and dependencies, map for navigation. Check the map against governing policy and any entry points; link rather than copy. Read back all four documents and linked plans together. Trace every live requirement, invariant and contract to owned work or existing evidence and positive and negative cases. Check the contract table, or the component responsibilities and interactions, against exact Mermaid names and arrows.
 - Check interfaces, acyclic prerequisites, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
 
 ### 5. Simplify once, then run the required planning reviews
@@ -80,7 +84,7 @@ Written plans require independent review after any applicable simplification. Yo
 
 Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, verified model IDs, review outcomes, actual PR or local-only status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
 
-After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include all linked plans in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders:
+After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include all linked plans in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact plain-text names (without Markdown formatting) from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Never invent IDs; the Stop hook checks each reference against the saved design:
 
 ```planning-handoff-json
 {

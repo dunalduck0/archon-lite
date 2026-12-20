@@ -2,7 +2,7 @@
 
 Status: approved
 
-**T-63 revision and T-64 handoff only — Status: draft.** These rows plan the [development snapshot proposal](../../design-docs/design.md#components-and-contracts), not a new decision. Both require explicit approval before implementation. The earlier T-63 approval covers only the previous approach. All other approvals and limits stand.
+**T-63 revision and T-64 handoff only — Status: draft.** These rows plan the [development snapshot proposal](../../verification.md#development-snapshot-proposal), not a new decision. Both require explicit approval before implementation. The earlier T-63 approval covers only the previous approach. All other approvals and limits stand.
 
 ## Execution policy
 
