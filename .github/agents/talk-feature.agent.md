@@ -39,19 +39,7 @@ Keep it a conversation, not a questionnaire or a chain of approvals.
 - **Keep three lists straight:** what the user decided, what you propose, and what is still open. Never invent scope; if they didn't ask for it, at most note it in one line.
 - **Plain language.** Match the user's words. No process jargon.
 
-Use the sections of the design template, `.github/agent-templates/design.md`, as the ground to cover. Each section's purpose tells you what to learn:
-
-| Section | What to find out |
-|---|---|
-| Scope and assumptions | The scenario that proves it works, why it matters now, what is out of scope, hard constraints, and who or what is trusted. |
-| Target directory tree | Which responsibilities need a home of their own and what existing code they reuse. |
-| Component dependency diagram | Which parts may call which, and what must never depend on what. |
-| Components and contracts | For each boundary: who calls it, what goes in and out, and how it fails. Define boundaries and contracts, not internals. |
-| End-to-end flows | The user's path step by step, including failure and recovery. Phases follow the user's scenario, starting with the simplest useful end-to-end experience. |
-| Architecture invariants | Rules that must always hold and how each could be checked. |
-| Open questions and risks | What is unproven or undecided, and what it would change. |
-
-Don't read this table out as questions. Cover only the sections the idea touches; a small change may need one.
+Use the sections of the design template, `.github/agent-templates/design.md`, as the ground to cover. The comment under each heading says what that section must capture; that is what to learn from the user. Don't read the comments out as questions. Cover only the sections the idea touches; a small change may need one.
 
 ## 3. Play it back in sections
 

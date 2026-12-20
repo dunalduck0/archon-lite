@@ -4,7 +4,7 @@
 
 ## Scope and assumptions
 
-<!-- One short paragraph: what a person can do when this works, told as a concrete scenario, including what happens when it goes wrong. -->
+<!-- One short paragraph: what a person can do when this works and why it matters now, told as a concrete scenario, including what happens when it goes wrong. -->
 
 ### Decisions
 
@@ -16,7 +16,7 @@
 
 ## Target directory tree
 
-<!-- The intended layout, one line per component with its responsibility. -->
+<!-- The intended layout, one line per component with its responsibility and any existing code it reuses. -->
 
 ```text
 src/
@@ -34,7 +34,7 @@ flowchart TD
 
 ## Components and contracts
 
-<!-- One row per component. Describe each contract so callers can use and test it without reading its internals. -->
+<!-- One row per component: who may call it, what goes in and out, and how it fails. Define boundaries and contracts, not internals, so callers can use and test each component without reading its internals. -->
 
 | Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
 |---|---|---|---|---|
