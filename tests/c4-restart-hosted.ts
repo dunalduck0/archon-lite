@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict';
 import { createHash, X509Certificate } from 'node:crypto';
-import { readFile, readdir } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { readdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
-import { fixtureFirst, fixtureFollowUp, offlineBrowserSecrets, offlinePrompt, offlineTitle } from './c4-hosted-inputs.ts';
-import { http, importPending, launchHosted, origin, seedPending, token } from './c4-hosted-support.ts';
-import { assertFree, disposablePostgres, inspectWorkspace } from './c4-postgres.ts';
+import { privateDir, privateFile } from '../src/conversation/private-input.ts';
+import { parseBrowserSecrets } from '../src/server/identity-gate.ts';
+import { fixtureBlock, fixtureFirst, fixtureFollowUp, fixtureHold, fixtureQueued, offlineBrowserSecrets, offlineTitle } from './c4-hosted-inputs.ts';
+import { http, launchHosted, origin, token } from './c4-hosted-support.ts';
+import { assertFree, disposablePostgres, inspectWorkspace, sql } from './c4-postgres.ts';
+import { fixtureText, seedReleased } from './c4-upgrade-v04.ts';
 
 const abort = new AbortController();
+const execute = promisify(execFile);
 const restart = Promise.withResolvers<void>();
 const stop = () => abort.abort();
 const checkpoint = () => restart.resolve();
@@ -19,31 +25,61 @@ const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(300_000)]);
 let owned: Awaited<ReturnType<typeof launchHosted>> | undefined;
 let db: Awaited<ReturnType<typeof disposablePostgres>> | undefined;
 let stage = 'private fixtures';
-let restarted = false;
-const confidential = [...Object.values(offlineBrowserSecrets), offlinePrompt, offlineTitle, fixtureFirst, fixtureFollowUp];
+const confidential = [...Object.values(offlineBrowserSecrets), ...fixtureText, offlineTitle,
+  fixtureFirst, fixtureFollowUp, fixtureHold, fixtureQueued, fixtureBlock,
+  'Late reply must not be published', 'Late Bob reply must not be published'];
 
 try {
   const [mode, tls] = process.argv.slice(2);
   const offline = mode === '--offline';
   assert.ok((offline || mode === '--live') && tls && isAbsolute(tls), 'specify a mode and private TLS directory');
+  process.env.C4_SUPERVISOR_TLS = tls;
+  assert.equal(await privateDir('C4_SUPERVISOR_TLS'), tls);
   await assertFree(hostedAddress, hostedPort);
-  const cert = await readFile(join(tls, 'cert.pem'));
+  process.env.C4_TLS_CERT_FILE = join(tls, 'cert.pem');
+  process.env.C4_TLS_KEY_FILE = join(tls, 'key.pem');
+  process.env.C4_BROWSER_IDENTITIES_FILE = join(tls, 'identities.json');
+  const env: NodeJS.ProcessEnv = { ...process.env, C4_RETIREMENT_CONFIRMATION_FILE: undefined,
+    C4_IMPORT_OWNER_FILE: undefined, C4_IMPORT_SOURCE_FILE: undefined };
+  const cert = await privateFile('C4_TLS_CERT_FILE');
+  await privateFile('C4_TLS_KEY_FILE');
   const spki = createHash('sha256').update(new X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
   const fixture = db = await disposablePostgres();
   confidential.push(fixture.settings.password);
-  const runtime = process.env.C4_RUNTIME_DIR;
+  const runtime = offline ? undefined : await privateDir('C4_RUNTIME_DIR');
   const identities = offline ? offlineBrowserSecrets :
-    JSON.parse(await readFile(join(tls, 'identities.json'), 'utf8')) as { alice: string; bob: string };
-  if (!offline) {
-    assert.ok(runtime && isAbsolute(runtime) && process.env.C4_COPILOT_AUTH_SOURCE === 'arena-existing');
+    parseBrowserSecrets((await privateFile('C4_BROWSER_IDENTITIES_FILE')).toString('utf8'));
+  if (runtime) {
+    assert.equal(env.C4_COPILOT_AUTH_SOURCE, 'arena-existing');
     assert.deepEqual(await readdir(runtime), []);
     confidential.push(identities.alice, identities.bob);
+    stage = 'unauthenticated restriction and explicit authorized provider qualification';
+    const qualification = await execute(process.execPath, ['tests/c4-restrictions.ts', '--authenticated'],
+      { env, timeout: 100_000, signal });
+    assert.equal(qualification.stderr, '');
+    assert.match(qualification.stdout, /Explicit Linux operator login and authenticated restricted session preflight passed/);
+    assert.ok(confidential.every(value => !qualification.stdout.includes(value)));
+    assert.deepEqual(await readdir(runtime), []);
+    console.log(qualification.stdout.trim());
   }
+  const settings = fixture.settings;
   const launch = () => launchHosted(offline ? ['tests/c4-hosted-fixture.ts', tls] : ['src/server/start-hosted.ts'],
-    { ...process.env, C4_DATABASE_FILE: fixture.settingsFile, C4_TLS_CERT_FILE: join(tls, 'cert.pem'),
-      C4_TLS_KEY_FILE: join(tls, 'key.pem'), C4_BROWSER_IDENTITIES_FILE: join(tls, 'identities.json') }, signal);
-  await seedPending(fixture);
-  await importPending(fixture, tls, signal);
+    { ...env, C4_DATABASE_FILE: fixture.settingsFile }, signal);
+  stage = 'released schema, backup and explicit queue upgrade';
+  await sql(settings, client => seedReleased(client, true));
+  const initial = await inspectWorkspace(settings);
+  fixture.backup();
+  assert.deepEqual(await inspectWorkspace(fixture.restoreBackup()), initial);
+  const upgrade = await execute(process.execPath, ['src/conversation/transcript-import.ts'],
+    { env: { ...env, C4_DATABASE_FILE: fixture.settingsFile }, timeout: 12_000, signal });
+  assert.equal(upgrade.stdout.trim(), 'Hosted workspace upgraded.');
+  assert.equal(upgrade.stderr, '');
+  assert.deepEqual(await inspectWorkspace(settings), initial);
+  const attempts = () => sql(settings, async client => (await client.query(`SELECT id, session_id, position, author,
+    request_id, predecessor_id, state, send_intent FROM public.c4_attempt ORDER BY id`)).rows);
+  const execution = () => sql(settings, async client => (await client.query(
+    'SELECT attempt_id, blocked, retirement_clean FROM public.c4_execution')).rows);
+  assert.deepEqual(await attempts(), []);
   const call = http(cert, signal);
   const write = (path: string, body: object, cookie?: string) =>
     call(path, { method: 'POST', body: JSON.stringify(body), cookie });
@@ -55,15 +91,17 @@ try {
     const result = await call(sessions, { cookie });
     assert.equal(result.code, 200);
     assert.equal((await write('/api/logout', {}, cookie)).code, 200);
-    return JSON.parse(result.text);
+    return JSON.parse(result.text).map(({ id, title, claimant, queue }: {
+      id: string; title: string; claimant: string; queue: { waiting: number; active: string | null; blocked: boolean };
+    }) => {
+      assert.deepEqual(queue, { waiting: 0, active: null, blocked: false });
+      return { id, title, claimant };
+    });
   }
 
   stage = 'own initial bind and authenticated readiness';
   owned = await launch();
-  const initial = await inspectWorkspace(fixture.settings);
-  assert.equal(initial.sessions.length, 1);
-  assert.deepEqual(initial.turns.map(turn => turn.status), ['complete', 'failed']);
-  assert.equal(initial.turns[1].failure, 'interrupted');
+  assert.equal(initial.sessions.length, 2);
   assert.deepEqual(await authenticatedRead(), initial.sessions);
   console.log(`${offline ? 'Offline' : 'Live'} direct HTTPS ready on ${origin}; SPKI ${spki}; supervisor PID ${process.pid}.`);
   stage = 'await browser checkpoint';
@@ -71,48 +109,94 @@ try {
   await Promise.race([restart.promise, waitForStop('Checkpoint timeout')]);
   stage = 'independent relational checkpoint';
   const saved = await inspectWorkspace(fixture.settings);
-  assert.equal(saved.sessions.length, 2);
-  assert.deepEqual(saved.sessions.find(row => row.id === initial.sessions[0].id), initial.sessions[0]);
-  const added = saved.sessions.find(row => row.id !== initial.sessions[0].id);
+  assert.equal(saved.sessions.length, 3);
+  const added = saved.sessions.find(row => !initial.sessions.some(earlier => row.id === earlier.id));
   assert.ok(added?.title === offlineTitle && added.claimant === 'bob');
+  assert.deepEqual(saved.sessions.filter(row => row.id !== added.id), initial.sessions);
   assert.deepEqual(saved.turns.filter(turn => turn.session_id !== added.id), initial.turns);
   const turns = saved.turns.filter(turn => turn.session_id === added.id);
-  if (offline) assert.deepEqual(turns.map(turn =>
-    [turn.position, turn.author, turn.status, turn.prompt, turn.reply]), [
-    [1, 'alice', 'complete', fixtureFirst, 'alice accepted'],
-    [2, 'alice', 'complete', fixtureFollowUp, `alice remembered ${fixtureFirst}`],
-  ]);
-  else {
+  const runs = await attempts();
+  assert.ok(runs.every(row => row.session_id === added.id && row.author === 'alice'));
+  assert.deepEqual(runs.map(row => [row.state, row.send_intent]), offline
+    ? [['complete', true], ['complete', true], ['stopped', true], ['stopped', false], ['complete', true]]
+    : [['complete', true], ['complete', true]]);
+  assert.ok(runs.slice(0, offline ? 4 : 2).every(row => /^[0-9a-f-]{36}$/.test(row.request_id) && row.predecessor_id === null));
+  if (offline) {
+    assert.equal(runs[4].predecessor_id, runs[2].id);
+    assert.equal(runs[4].request_id, null);
+    assert.deepEqual(turns.map(turn => [turn.position, turn.author, turn.status, turn.prompt, turn.reply]), [
+      [1, 'alice', 'complete', fixtureFirst, 'alice accepted'],
+      [2, 'alice', 'complete', fixtureFollowUp, `alice remembered ${fixtureFirst}`],
+      [3, 'alice', 'failed', fixtureHold, null],
+      [4, 'alice', 'failed', fixtureQueued, null],
+      [5, 'alice', 'complete', fixtureHold, 'alice accepted'],
+    ]);
+  } else {
     assert.deepEqual(turns.map(turn => [turn.position, turn.author, turn.status]), [[1, 'alice', 'complete'], [2, 'alice', 'complete']]);
     const match = /^c4-[a-f0-9]{24}$/.exec(turns[0].reply ?? '');
     assert.ok(match);
     confidential.push(...turns.flatMap(turn => [turn.prompt, turn.reply ?? '']).filter(Boolean));
     assert.ok(turns[0].prompt.includes(match[0]) && !turns[1].prompt.includes(match[0]));
     assert.equal(turns[1].reply, match[0]);
-    const files = await readdir(runtime!, { recursive: true });
+    assert.ok(runtime);
+    const files = await readdir(runtime, { recursive: true });
     console.log(`Scoped disposable CLI event logs: ${files.some(file => file.endsWith('.jsonl')) ? 'observed' : 'not observed'}.`);
   }
 
   stage = 'graceful app and PostgreSQL restart on same volume';
   await owned.close();
-  if (!offline) assert.deepEqual(await readdir(runtime!), []);
+  if (runtime) assert.deepEqual(await readdir(runtime), []);
   owned.assertQuiet(confidential);
   owned = undefined;
+  assert.deepEqual(await execution(), [{ attempt_id: null, blocked: false, retirement_clean: true }]);
   await assertFree(hostedAddress, hostedPort);
   await fixture.restart();
   assert.deepEqual(await inspectWorkspace(fixture.settings), saved);
-  if (!offline) assert.deepEqual(await readdir(runtime!), []);
+  assert.deepEqual(await attempts(), runs);
+  if (runtime) assert.deepEqual(await readdir(runtime), []);
   owned = await launch();
   assert.deepEqual(await authenticatedRead(), saved.sessions);
   assert.deepEqual(await inspectWorkspace(fixture.settings), saved);
-  restarted = true;
-  console.log('Restart bound; two sessions, imported ordered history and claimant survived. Stop after browser acceptance.');
-  await waitForStop('Supervisor timeout');
-} catch {
-  if (!abort.signal.aborted || !restarted) {
-    console.error(`Hosted supervisor stopped at ${stage}.`);
-    process.exitCode = 1;
+  assert.deepEqual(await attempts(), runs);
+  if (runtime) assert.deepEqual(await readdir(runtime), []);
+  console.log('Restart bound; upgraded history, run keys, authors and claimant survived without replay. Stop after browser acceptance.');
+  await waitForStop('Supervisor timeout').catch(error => {
+    if (!abort.signal.aborted) throw error;
+  });
+  stage = 'final retirement and relational checkpoint';
+  if (offline) {
+    const finalRuns = await attempts();
+    const last = finalRuns.at(-1);
+    assert.equal(finalRuns.length, runs.length + 1);
+    assert.deepEqual(finalRuns.slice(0, -1), runs);
+    assert.ok(last);
+    assert.deepEqual([last.session_id, last.author, last.state, last.send_intent],
+      [added.id, 'bob', 'stopping', true]);
+    assert.deepEqual(await execution(), [{ attempt_id: last.id, blocked: true, retirement_clean: false }]);
+    const final = await inspectWorkspace(settings);
+    const blockTurn = final.turns.find(row => row.session_id === added.id && row.position === last.position);
+    assert.deepEqual([blockTurn?.prompt, blockTurn?.reply], [fixtureBlock, null]);
+    assert.deepEqual(final.turns.filter(row => row !== blockTurn), saved.turns);
+    assert.deepEqual(final.sessions, saved.sessions);
+  } else {
+    assert.deepEqual(await inspectWorkspace(settings), saved);
+    assert.deepEqual(await attempts(), runs);
   }
+  // The offline fixture deliberately injects a negative retirement proof.
+  // Verify that the real app shutdown refuses to report that proof as success.
+  await owned.close(offline ? 1 : 0);
+  owned.assertQuiet(confidential);
+  owned = undefined;
+  await assertFree(hostedAddress, hostedPort);
+  if (runtime) {
+    assert.deepEqual(await readdir(runtime), []);
+    assert.deepEqual(await execution(), [{ attempt_id: null, blocked: false, retirement_clean: true }]);
+  } else {
+    console.log('Controlled missing retirement proof stayed blocked; no late reply or extra attempt was committed.');
+  }
+} catch {
+  console.error(`Hosted supervisor stopped at ${stage}.`);
+  process.exitCode = 1;
 } finally {
   try {
     if (owned) {
@@ -125,7 +209,10 @@ try {
     process.exitCode = 1;
   }
   try {
-    try { db?.assertQuiet(confidential); } finally { await db?.close(); }
+    if (db) {
+      try { db.assertQuiet(confidential); } finally { await db.close(); }
+      await assertFree('127.0.0.1', db.settings.port);
+    }
   } catch {
     console.error('Hosted supervisor could not confirm disposable PostgreSQL cleanup.');
     process.exitCode = 1;

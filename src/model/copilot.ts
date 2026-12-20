@@ -4,11 +4,10 @@ import { constants } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { CopilotClient, RuntimeConnection, type CopilotSession, type CreateSessionOptions, type PermissionHandler } from '@microsoft/copilot-sdk';
-import { ModelUnavailable, type ModelAdapter } from './contract.ts';
+import { ModelCleanupFailed, ModelUnavailable, type ModelAdapter, type RetirableModelAdapter } from './contract.ts';
+import { linuxCliSupervisor } from './linux-cli.ts';
 
 export const denyPermission: PermissionHandler = () => ({ kind: 'denied-by-rules', rules: [] });
-
-class ModelCleanupFailed extends ModelUnavailable {}
 
 function runtimeEnv(root: string) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -50,7 +49,9 @@ async function linuxRuntime(authenticate: boolean) {
     return dir;
   }
   const parent = await privateDirectory(scratch);
-  if (!authenticate) return { parent, path };
+  const node = await realpath(process.execPath);
+  const loader = await realpath('/lib64/ld-linux-x86-64.so.2');
+  if (!authenticate) return { parent, path, installed, node, loader };
   const source = process.env.C4_COPILOT_AUTH_SOURCE;
   const login = process.env.C4_COPILOT_LOGIN_DIR;
   if (source === 'arena-existing') {
@@ -76,11 +77,9 @@ async function linuxRuntime(authenticate: boolean) {
     const [sessionInfo, socketInfo] = await Promise.all([lstat(sessionRuntime), lstat(socket)]);
     if (!sessionInfo.isDirectory() || sessionInfo.uid !== account.uid || (sessionInfo.mode & 0o7777) !== 0o700 ||
         !socketInfo.isSocket() || socketInfo.uid !== account.uid) throw new ModelUnavailable('authentication configuration');
-    const node = await realpath(process.execPath);
-    const loader = await realpath('/lib64/ld-linux-x86-64.so.2');
-    return { parent, path, guard: { installed, node, loader, provider: {
+    return { parent, path, installed, node, loader, provider: {
       GH_CONFIG_DIR: ghConfig, XDG_RUNTIME_DIR: sessionRuntime, DBUS_SESSION_BUS_ADDRESS: address,
-    } } };
+    } };
   }
   throw new ModelUnavailable('authentication configuration');
 }
@@ -157,59 +156,67 @@ async function openRestricted(authenticate: boolean, signal: AbortSignal) {
   if (inside(checkout, parent)) {
     throw new ModelUnavailable();
   }
-  const root = await mkdtemp(join(parent, 'c4-model-'));
+  const scratch = await mkdtemp(join(parent, 'c4-model-'));
+  // Linux control records must be outside the CLI's writable Landlock scope.
+  const root = linux ? join(scratch, 'runtime') : scratch;
   const workspace = join(root, 'workspace');
   const state = join(root, 'state');
   let client: CopilotClient | undefined;
+  let supervisor: Awaited<ReturnType<typeof linuxCliSupervisor>> | undefined;
   let cleanup: Promise<void> | undefined;
   let stage = 'setup';
   const unredact = redactRuntimeDiagnostics();
   const retire = () => cleanup ??= (async () => {
     try {
-      try {
-        if (client && (await client.stop()).length > 0) await client.forceStop();
-      } catch {
-        await client?.forceStop();
+      if (client && supervisor) {
+        // The SDK sees only the stdio supervisor, not the owned CLI tree.
+        // Never forceStop it: that could kill the proof producer first.
+        const sdk = client.stop().catch(() => {});
+        await supervisor.retire();
+        await sdk;
+      } else {
+        try {
+          if (client && (await client.stop()).length > 0) await client.forceStop();
+        } catch {
+          await client?.forceStop();
+        }
       }
+      await rm(scratch, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
     } finally {
       unredact();
-      await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
     }
   })();
   const onAbort = () => { void retire().catch(() => {}); };
   try {
-    await mkdir(workspace);
+    await mkdir(workspace, { recursive: !!linux });
     const lookup = linux ? undefined : spawnSync('where.exe', ['copilot.exe'], {
       cwd: workspace, encoding: 'utf8', timeout: 5_000, windowsHide: true,
     });
     const path = linux?.path ?? lookup?.stdout?.trim().split(/\r?\n/, 1)[0];
     if ((lookup && lookup.status !== 0) || !path || !isAbsolute(path)) throw new ModelUnavailable();
     signal.throwIfAborted();
-    const guard = linux && 'guard' in linux ? linux.guard : undefined;
+    const provider = linux?.provider;
     const args = ['--disable-builtin-mcps', '--no-custom-instructions', '--no-ask-user', '--sync-session=off',
       ...(linux ? ['--log-dir', join(root, 'logs')] : [])];
+    if (linux) {
+      supervisor = await linuxCliSupervisor(join(scratch, 'control'), [
+        '--no-new-privs', '--landlock-access', `fs:${restrictedWrites},execute`,
+        '--landlock-rule', `path-beneath:${restrictedWrites}:${root}`,
+        '--landlock-rule', 'path-beneath:write-file:/dev/null',
+        '--landlock-rule', `path-beneath:execute:${linux.installed}`,
+        '--landlock-rule', `path-beneath:execute:${linux.node}`,
+        '--landlock-rule', `path-beneath:execute:${linux.loader}`,
+        ...(provider ? ['--landlock-rule', 'path-beneath:execute:/usr/bin/gh'] : []),
+        '--', linux.node, path,
+      ], args);
+    }
+    signal.throwIfAborted();
     client = new CopilotClient({
       mode: 'empty', github: { useLoggedInUser: authenticate }, observability: { logLevel: 'none' },
       runtime: RuntimeConnection.forSpawnedStdio({
-        // Runtime state stays disposable; only the explicit provider reads
-        // the arena account's existing gh configuration in place.
-        path: guard ? '/usr/bin/setpriv' : path, workingDirectory: workspace,
-        baseDirectory: state,
-        env: { ...runtimeEnv(root), ...(guard ? {
-          ...guard.provider, PATH: '/usr/bin',
-        } : {}) },
-        // The arena credential is read in place. The CLI and its descendants
-        // cannot use path-based filesystem writes beyond this disposable root.
-        args: guard ? [
-          '--no-new-privs', '--landlock-access', `fs:${restrictedWrites},execute`,
-          '--landlock-rule', `path-beneath:${restrictedWrites}:${root}`,
-          '--landlock-rule', 'path-beneath:write-file:/dev/null',
-          '--landlock-rule', `path-beneath:execute:${guard.installed}`,
-          '--landlock-rule', `path-beneath:execute:${guard.node}`,
-          '--landlock-rule', `path-beneath:execute:${guard.loader}`,
-          '--landlock-rule', 'path-beneath:execute:/usr/bin/gh',
-          '--', guard.node, path, ...args,
-        ] : args,
+        path: supervisor?.path ?? path, workingDirectory: workspace, baseDirectory: state,
+        env: { ...runtimeEnv(root), ...(linux ? { ...provider, PATH: '/usr/bin' } : {}) },
+        args: supervisor?.args ?? args,
       }),
     });
     signal.addEventListener('abort', onAbort, { once: true });
@@ -218,7 +225,7 @@ async function openRestricted(authenticate: boolean, signal: AbortSignal) {
     const status = await client.getStatus();
     if (status.version !== '1.0.129' || status.protocolVersion !== 4) throw new ModelUnavailable();
     stage = 'authentication';
-    if (authenticate) await requireSignIn(client, guard ? 'gh-cli' : undefined);
+    if (authenticate) await requireSignIn(client, provider ? 'gh-cli' : undefined);
     stage = 'session creation';
     const session = await client.createSession(sessionOptions(workspace, state));
     stage = 'effective restrictions';
@@ -238,47 +245,105 @@ type RestrictedConnection = Pick<Awaited<ReturnType<typeof openRestricted>>, 're
 };
 
 // Shared transport adapter for real and independently injected SDK clients.
-export function createRestrictedProvider(open: (signal: AbortSignal) => Promise<RestrictedConnection>): ModelAdapter {
+// ModelUnavailable (except ModelCleanupFailed) means no launch or known exit.
+export function createRestrictedProvider(
+  open: (signal: AbortSignal) => Promise<RestrictedConnection>,
+  retirementBudget = 5_000,
+): RetirableModelAdapter {
   let cleanupFailed = false;
-  return {
-    async open(signal) {
-      if (cleanupFailed) throw new ModelUnavailable();
-      let restricted;
-      try {
-        restricted = await open(signal);
-      } catch (error) {
-        if (error instanceof ModelCleanupFailed) cleanupFailed = true;
-        throw new ModelUnavailable();
+  function beginOpen(signal: AbortSignal) {
+    const control = new AbortController();
+    const canceled = Promise.withResolvers<never>();
+    const connection = Promise.resolve().then(() => {
+      if (cleanupFailed || control.signal.aborted) throw new ModelUnavailable();
+      return open(control.signal);
+    }).catch((error: unknown) => {
+      if (error instanceof ModelUnavailable && !(error instanceof ModelCleanupFailed)) throw new ModelUnavailable();
+      cleanupFailed = true;
+      throw new ModelCleanupFailed('cleanup');
+    });
+    let retirement: Promise<void> | undefined;
+    let limit = Infinity;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let expire: (() => void) | undefined;
+    function retire(deadline = Infinity) {
+      if (!retirement) {
+        limit = performance.now() + retirementBudget;
+        const timeout = Promise.withResolvers<never>();
+        expire = () => timeout.reject(new ModelCleanupFailed('cleanup'));
+        retirement = Promise.race([
+          timeout.promise,
+          connection.then(restricted => restricted.retire(), error => {
+            if (error instanceof ModelCleanupFailed) throw error;
+          }),
+        ]).then(() => {
+          if (performance.now() >= limit) throw new ModelCleanupFailed('cleanup');
+        }).catch(() => {
+          cleanupFailed = true;
+          throw new ModelCleanupFailed('cleanup');
+        }).finally(() => {
+          clearTimeout(timer);
+          expire = undefined;
+        });
+        signal.removeEventListener('abort', onAbort);
+        control.abort();
+        canceled.reject(new ModelUnavailable());
       }
-      return {
-        async send(prompt, sendSignal) {
+      if (expire) {
+        limit = Math.min(limit, deadline);
+        clearTimeout(timer);
+        if (performance.now() >= limit || Number.isNaN(limit)) expire();
+        else if (Number.isFinite(limit)) timer = setTimeout(expire, Math.ceil(limit - performance.now()));
+      }
+      return retirement;
+    }
+    const onAbort = () => { void retire().catch(() => {}); };
+    const ready = Promise.race([
+      canceled.promise,
+      connection.then(restricted => ({
+        async send(prompt: string, sendSignal: AbortSignal) {
+          if (cleanupFailed) throw new ModelCleanupFailed('cleanup');
+          control.signal.throwIfAborted();
           sendSignal.throwIfAborted();
           const result = await restricted.session.sendAndWait({ prompt }, 60_000);
+          control.signal.throwIfAborted();
           sendSignal.throwIfAborted();
           if (typeof result?.data.content !== 'string') throw new Error('No complete model reply');
           return result.data.content;
         },
-        async retire() {
-          try {
-            await restricted.retire();
-          } catch (error) {
-            cleanupFailed = true;
-            throw error;
-          }
-        },
-      };
+        retire: () => retire(),
+      }), error => {
+        signal.removeEventListener('abort', onAbort);
+        throw error;
+      }),
+    ]);
+    void ready.catch(() => {});
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    return { ready, retire };
+  }
+  return {
+    beginOpen,
+    async open(signal) {
+      const opening = beginOpen(signal);
+      try {
+        return await opening.ready;
+      } catch (error) {
+        if (signal.aborted) await opening.retire();
+        throw error;
+      }
     },
   };
 }
 
-export function createHostedBindings(source: 'arena-existing' | undefined): ReadonlyMap<string, ModelAdapter> {
+export function createHostedBindings(source: 'arena-existing' | undefined): ReadonlyMap<string, RetirableModelAdapter> {
   return source === 'arena-existing'
     ? new Map([['alice', createRestrictedProvider(signal => openRestricted(true, signal))]]) : new Map();
 }
 
 export function createCopilotAdapter(): ModelAdapter {
   let slot = Promise.resolve();
-  const provider = createRestrictedProvider(signal => openRestricted(true, signal));
+  const provider = createRestrictedProvider(signal => openRestricted(true, signal), Infinity);
   return {
     async open(signal) {
       const previous = slot;

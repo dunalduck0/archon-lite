@@ -1,16 +1,16 @@
 # Archon-Lite arena c4
 
-**Goal:** Extend exactly v0.3 `91f1b86` to [v0.4 Sessions](../../design-docs/design.md): share history and claims without sharing model authority, preserve the singleton explicitly and retain Windows localhost chat.
+**Goal:** Extend released v0.4 `9499bfa` to [v0.5](../../design-docs/design.md): durable hosted prose turns with author-only controls, no uncertain replay and unchanged Windows localhost chat.
 
 ## Execution policy
 
-After explicit implementation approval, use serial `code-feature` turns in one isolated worktree for [Sessions](sessions.md). These are internal checkpoints, not releases. No interim commit, test push or PR. Only the parent contestant stages and supervises joint acceptance and then commits and pushes the final arena candidate. Implementation owns runnable fixtures and fixes. Scenario and invariant numbers refer to End-to-end flows and Architecture invariants.
+After explicit implementation approval use one isolated worktree for [Queue](queue.md), one independently checked turn per task. Serialize shared files and record matching candidate IDs in the owning log. No commits, pushes or PRs. Parent contestant owns staging and joint acceptance; implementation owns runnable fixtures and fixes. Scenario and invariant references mean End-to-end flows and Architecture invariants. Proxy approved all saved proposals for this arena.
 
 Use exact-candidate arena evidence, not production named CI or review gates. [Existing CI](../../../.github/workflows/ci.yml) selects Linux Node 24 and package tests only; no hosted CI claim. Leave `docs/target/` and `docs/versions/` untouched.
 
 ## Test approach
 
-Use offline type, loopback, identity lifetime and turn checks; inspect import direction against the diagram. Use actual Ubuntu HTTPS and Docker PostgreSQL for membership, contention, migration, faults and process recovery. Keep the adapter real; inject distinct external Copilot clients for Alice and Bob and a controlled clock. Browser login uses the operator OAuth stand-in only. Keep Windows deterministic Edge and live regression separate from restriction qualification. The parent contestant owns one two-profile hosted live Edge run under the [arena exception](../../design-docs/design.md#decisions).
+Use offline type, syntax, loopback and identity checks; inspect dependencies against the diagram. Use actual Ubuntu Docker PostgreSQL for migration, atomic transitions, process faults and recovery; direct HTTPS for authority. Keep app components real; control only distinct Alice/Bob external SDK clients, clock, network delivery and the existing browser identity stand-in. Separate controlled two-profile Edge from the parent contestant's live two-profile run under the [arena exception](../../design-docs/design.md#decisions). Keep independent restriction qualification and Windows Edge regression.
 
 ## Roadmap
 
@@ -25,12 +25,16 @@ flowchart TD
   subgraph Storage["Private PostgreSQL · released"]
     M03["M-03 Import and recover hosted chat"]
   end
-  subgraph Shared["Shared workspace"]
+  subgraph Shared["Shared workspace · released"]
     M04["M-04 Sessions and author-bound chat"]
+  end
+  subgraph Queue["Durable hosted work"]
+    M05["M-05 Queued prose and author controls"]
   end
   M01 --> M02
   M02 --> M03
   M03 --> M04
+  M04 --> M05
 ```
 
 ## Milestones
@@ -39,6 +43,7 @@ flowchart TD
 - M-02 — [Authenticated restart-safe chat](hosted-chat.md#milestones), complete for the arena. The same candidate passed real Ubuntu qualification and restart in disposable Edge.
 - M-03 — [Import and recover hosted chat](postgres.md#milestones), complete for the arena. The same candidate passed real PostgreSQL migration and fault tests and the live Edge/app/database restart.
 - M-04 — [Sessions and author-bound chat](sessions.md#milestones), complete for the arena as one jointly verified candidate.
+- M-05 — [Queued prose and author controls](queue.md#milestones), complete for the arena; integrated controlled and live Edge checkpoints passed.
 
 ## Progress log
 
@@ -61,3 +66,4 @@ flowchart TD
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-02 remains in progress under the proxy-approved [arena resolution](hosted-chat.md#progress-log); live acceptance is outstanding.
 - 2026-12-20 — PLAN UPDATED IN PLACE. [M-02 released](../../versions/report.md#v02--ubuntu-https-and-disk-history) at `ede0cae`; prior pending statements are historical. Added M-03 for v0.3. No PostgreSQL acceptance yet.
 - 2026-12-20 — PLAN UPDATED IN PLACE. [M-03 released](../../versions/report.md#v03--private-postgresql) at `91f1b86`. Added M-04; no v0.4 verification claimed.
+- 2026-12-20 — PLAN UPDATED IN PLACE. [M-04 released](../../versions/report.md#v04--shared-sessions-and-author-bound-chat) at `9499bfa`. Added M-05; implementation and verification not started.

@@ -4,7 +4,8 @@ import { createRestrictedProvider } from '../src/model/copilot.ts';
 // External SDK transport seam only. Each factory owns its own independent
 // context state/call history and production code still handles open/send/retire.
 export function syntheticProvider(actor: string, respond = async (prompt: string, previous?: string) =>
-  previous === undefined ? `${actor} accepted` : `${actor} remembered ${previous}`) {
+  previous === undefined ? `${actor} accepted` : `${actor} remembered ${previous}`,
+  beforeRetire?: (context: number) => Promise<void>) {
   const events: Array<{ action: 'open' | 'send' | 'retire'; context: number; prompt?: string }> = [];
   let contexts = 0;
   const provider = createRestrictedProvider(async signal => {
@@ -28,6 +29,7 @@ export function syntheticProvider(actor: string, respond = async (prompt: string
       async retire() {
         assert.equal(retired, false);
         retired = true;
+        await beforeRetire?.(context);
         events.push({ action: 'retire', context });
       },
     };

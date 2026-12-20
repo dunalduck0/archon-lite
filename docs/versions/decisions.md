@@ -39,3 +39,13 @@
 | Approve the design, map, no-PR workflow and proposed defaults? | Yes. Use two independent stand-in browser identities; only Alice has the authorized live provider. One active turn globally, at most four warm author-bound contexts, eight-hour and 16-cookie cap, opaque links, 120-character titles, and 64 KiB request limit. |
 | How should storage recover and legacy history gain an owner? | Use exclusive PostgreSQL writer ownership, restart on storage uncertainty, and an explicit transactional singleton cutover with an admitted owner. Never infer ownership, merge, or replay. |
 | Approve the Sessions work split? | Yes. Start T-01 cutover, then T-02 identity and claims and T-03 author-bound execution; ship only after the joint real Ubuntu and two-profile Edge acceptance. |
+
+## v0.5
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| Approve the queue and control design, proposed capacities, idempotency, polling and Resume? | Yes. Use eight queued per session and 32 globally, canonical lowercase v4 UUID keys, and normalized input compared exactly. Stop revokes execution before acknowledgment. Resume is explicitly confirmed and always creates a fresh attempt. |
+| How should recovery handle a crashed app and uncertain old CLI retirement? | Do not replay an uncertain send. An active attempt becomes interrupted; only never-started queued work may advance after positive retirement proof. If proof is unavailable, keep the durable execution block and require explicit operator-confirmed retirement. |
+| Approve the execution plan? | Yes. Use independently verifiable tasks and one final release commit. Require matching actual Ubuntu PostgreSQL and Windows plus controlled and live disposable Edge acceptance; no production CI or reviews claimed. |
+| Can in-process retirement proof survive an app restart? | No. A new app cannot trust an old receipt, elapsed time, or the database writer lock. Require explicit operator confirmation if the prior process identity and retirement cannot be established. |
+| Can the browser use the claimant to show Stop and Resume? | No. Project the server-verified viewer on the protected response. Keep original-author enforcement in the API, never reveal the browser cookie or retirement confirmation. |

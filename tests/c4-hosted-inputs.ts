@@ -8,3 +8,5 @@ export const offlinePrompt = 'synthetic imported pending prompt';
 export const fixtureFirst = 'c4 synthetic context marker';
 export const fixtureFollowUp = 'Recall the previous marker.';
 export const fixtureHold = 'c4 synthetic hold until interrupted';
+export const fixtureQueued = 'c4 synthetic queued and stopped before send';
+export const fixtureBlock = 'c4 synthetic unprovable retirement';

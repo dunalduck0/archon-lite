@@ -1,19 +1,22 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import test, { type TestContext } from 'node:test';
+import test from 'node:test';
 import { createHostedWorkspace } from '../src/conversation/index.ts';
+import { createRestrictedProvider } from '../src/model/copilot.ts';
 import { hostedAddress, hostedPort, listenHosted } from '../src/server/http.ts';
 import { provisionBrowserIdentity } from '../src/server/identity-gate.ts';
-import { fixtureHold, offlineBrowserSecrets, offlinePrompt, offlineTitle } from './c4-hosted-inputs.ts';
-import { authority, generateCert, http, importPending, launchHosted, origin, seedPending, token } from './c4-hosted-support.ts';
-import { arenaScratch, assertFree, disposablePostgres, inspectTranscript, inspectWorkspace, sql } from './c4-postgres.ts';
+import { offlineBrowserSecrets, offlinePrompt, offlineTitle } from './c4-hosted-inputs.ts';
 import { syntheticProvider } from './c4-hosted-model.ts';
-import { withWriterAckFault } from './c4-postgres-ack.ts';
+import { authority, generateCert, http, launchHosted, origin, token } from './c4-hosted-support.ts';
+import { arenaScratch, assertFree, disposablePostgres, inspectWorkspace, sql } from './c4-postgres.ts';
+import { fixtureText, nativeId, seedReleased } from './c4-upgrade-v04.ts';
 
-test('production Linux HTTPS: private provisioning, member sessions, delayed authorization and startup recovery', { timeout: 120_000 }, async t => {
+test('Linux LAN HTTPS: private provisioning, preserved history, delayed authorization and writer loss', { timeout: 120_000 }, async t => {
   await assertFree(hostedAddress, hostedPort);
   const root = await arenaScratch('hosted-test');
   const interrupt = new AbortController();
@@ -29,29 +32,30 @@ test('production Linux HTTPS: private provisioning, member sessions, delayed aut
     const browserFile = join(root, 'identities.json');
     const runtime = join(root, 'runtime');
     await mkdir(runtime, { mode: 0o700 });
-    const ca = await generateCert(root);
-    const call = http(ca, signal);
+    const call = http(await generateCert(root), signal);
     const env = { ...process.env, C4_DATABASE_FILE: settingsFile,
       C4_TLS_CERT_FILE: join(root, 'cert.pem'), C4_TLS_KEY_FILE: join(root, 'key.pem'),
       C4_RUNTIME_DIR: runtime, C4_COPILOT_LOGIN_DIR: undefined, C4_COPILOT_AUTH_SOURCE: undefined,
-      C4_BROWSER_IDENTITIES_FILE: browserFile };
+      C4_BROWSER_IDENTITIES_FILE: browserFile, C4_RETIREMENT_CONFIRMATION_FILE: undefined };
     const launch = (expect = true, override?: NodeJS.ProcessEnv) =>
       launchHosted(['src/server/start-hosted.ts'], { ...env, ...override }, signal, expect);
     const path = '/api/sessions';
+    const read = `${path}/${nativeId}`;
     const post = (url: string, cookie: string | undefined, body: object) =>
       call(url, { method: 'POST', cookie, body: JSON.stringify(body) });
     const login = (secret: string) => post('/api/login', undefined, { secret });
     const get = (url: string, cookie?: string) => call(url, { cookie });
-    const query = (statement: string, values?: unknown[]) => sql(settings, client => client.query(statement, values));
-    const noLeak = [settings.password, ...Object.values(offlineBrowserSecrets), offlinePrompt, offlineTitle];
+    const query = (statement: string) => sql(settings, client => client.query(statement));
+    const noLeak = [settings.password, ...Object.values(offlineBrowserSecrets), offlinePrompt, offlineTitle, ...fixtureText];
     const close = async () => {
       await app?.close();
       app?.assertQuiet(noLeak);
       await assertFree(hostedAddress, hostedPort);
       app = undefined;
     };
+    const queue = { waiting: 0, active: null, blocked: false };
 
-    await t.test('invalid provisioning, absent database and unmigrated legacy refuse bind', async () => {
+    await t.test('invalid provisioning, absent, old and partial schema refuse bind', async () => {
       await launch(false);
       await writeFile(browserFile, JSON.stringify({ alice: offlineBrowserSecrets.alice, bob: offlineBrowserSecrets.alice }),
         { mode: 0o600, flag: 'wx' });
@@ -62,229 +66,33 @@ test('production Linux HTTPS: private provisioning, member sessions, delayed aut
       await chmod(browserFile, 0o600);
       await launch(false, { C4_COPILOT_AUTH_SOURCE: 'unknown' });
       await launch(false, { C4_COPILOT_AUTH_SOURCE: 'arena-existing', C4_COPILOT_LOGIN_DIR: runtime });
+      await launch(false);
       fixture.stop();
       await launch(false);
       await fixture.start();
-      await seedPending(fixture);
-      const legacy = await inspectTranscript(settings);
+      await sql(settings, async client => {
+        await seedReleased(client, false);
+        // Bob must be removable for the nonmember-cookie check. Seed all
+        // historical ownership as Alice before recording the upgrade baseline.
+        await client.query("UPDATE public.c4_session SET claimant = 'alice'");
+        await client.query("UPDATE public.c4_turn SET author = 'alice'");
+      });
       await launch(false);
-      assert.deepEqual(await inspectTranscript(settings), legacy);
-    });
-
-    const authorBoundTurns = async (t: TestContext) => {
-      await assertFree(hostedAddress, hostedPort);
-      const root = await arenaScratch('hosted-turns');
-      const interrupt = new AbortController();
-      const cancel = () => interrupt.abort();
-      process.once('SIGINT', cancel);
-      process.once('SIGTERM', cancel);
-      const signal = AbortSignal.any([interrupt.signal, t.signal]);
-      let db: Awaited<ReturnType<typeof disposablePostgres>> | undefined;
-      let close: (() => Promise<void>) | undefined;
-      try {
-        const fixture = db = await disposablePostgres();
-        const cert = await generateCert(root);
-        const key = await readFile(join(root, 'key.pem'));
-        const call = http(cert, signal);
-        const path = '/api/sessions';
-        const post = (url: string, cookie: string | undefined, body: object) =>
-          call(url, { method: 'POST', cookie, body: JSON.stringify(body) });
-        const login = async (actor: keyof typeof offlineBrowserSecrets) =>
-          token(await post('/api/login', undefined, { secret: offlineBrowserSecrets[actor] }));
-        const create = async (cookie: string) => {
-          const made = await post(path, cookie, {});
-          assert.equal(made.code, 201);
-          return `${path}/${JSON.parse(made.text).id}`;
-        };
-        const submit = (url: string, cookie: string, prompt: string) => post(`${url}/turn`, cookie, { prompt });
-        const read = async (url: string, cookie: string) => {
-          const result = await call(url, { cookie });
-          assert.equal(result.code, 200);
-          return JSON.parse(result.text);
-        };
-        let pause = Promise.withResolvers<string>();
-        let sending = Promise.withResolvers<void>();
-        let expire: (() => void) | undefined;
-        const alice = syntheticProvider('alice', async (prompt, previous) => {
-          if (prompt.startsWith('hold:')) {
-            sending.resolve();
-            return pause.promise;
-          }
-          return previous === undefined ? 'alice first' : `alice follow-up: ${previous}`;
-        });
-        const bob = syntheticProvider('bob');
-        const bindings = new Map([['alice', alice.provider], ['bob', bob.provider]]);
-        async function launch() {
-          const fault = await withWriterAckFault(() => createHostedWorkspace(fixture.settings, bindings, action => {
-            expire = action;
-            return () => { expire = undefined; };
-          }));
-          close = fault.value.close;
-          const app = await listenHosted(fault.value, { cert, key, identity: provisionBrowserIdentity(offlineBrowserSecrets) });
-          close = app.close;
-          return fault;
-        }
-        const checkpoint = () => inspectWorkspace(fixture.settings);
-        const pendingWork = <T>(work: Promise<T>) => {
-          void work.catch(() => {});
-          return work;
-        };
-        const waitForSend = (work: ReturnType<typeof submit>) => Promise.race([
-          sending.promise,
-          work.then(response => { throw new Error(`Turn returned ${response.code} before reaching the synthetic provider`); }),
-        ]);
-        let fault = await launch();
-        let a = await login('alice');
-        let b = await login('bob');
-        const first = await create(a);
-        const competing = await create(a);
-        assert.equal((await submit(first, b, 'wrong claimant ignored')).code, 403);
-        assert.equal(bob.events.length, 0);
-        const original = pendingWork(submit(first, a, 'hold: accepted author'));
-        await waitForSend(original);
-        const committedPending = (await checkpoint()).turns;
-        assert.deepEqual(committedPending.map(turn => [turn.author, turn.status]), [['alice', 'pending']]);
-        assert.equal((await post(`${first}/claim`, b, {})).code, 200);
-        assert.equal((await submit(first, b, 'same-session busy')).code, 409);
-        assert.equal((await submit(competing, a, 'cross-session busy')).code, 409);
-        assert.deepEqual((await checkpoint()).turns, committedPending);
-        assert.equal(bob.events.length, 0);
-        assert.equal((await post('/api/logout', a, {})).code, 200);
-        assert.equal((await read(first, b)).turns[0].status, 'pending');
-        pause.resolve('original author reply');
-        const revoked = await original;
-        assert.equal(revoked.code, 401);
-        assert.ok(!revoked.text.includes('original author reply'));
-        assert.deepEqual((await read(first, b)).turns.map((turn: { author: string; reply: string }) =>
-          [turn.author, turn.reply]), [['alice', 'original author reply']]);
-
-        assert.equal((await submit(first, b, 'bob own input')).code, 200);
-        assert.equal(alice.events.at(-1)?.action, 'retire');
-        assert.equal((await submit(first, b, 'bob follow-up')).code, 200);
-        assert.deepEqual(bob.events.map(({ action, context, prompt }) => [action, context, prompt]),
-          [['open', 1, undefined], ['send', 1, 'bob own input'], ['send', 1, 'bob follow-up']]);
-        assert.equal((await read(first, b)).turns[2].reply, 'bob remembered bob own input');
-        assert.equal((await read(first, b)).historyOnly, true);
-        a = await login('alice');
-        for (const session of [competing, await create(a), await create(a)]) {
-          assert.equal((await submit(session, a, 'independent input')).code, 200);
-        }
-        assert.equal(bob.events.at(-1)?.action, 'send', 'fourth live context keeps the oldest');
-        const fifth = await create(a);
-        assert.equal((await submit(fifth, a, 'fifth live context')).code, 200);
-        assert.equal(bob.events.at(-1)?.action, 'retire');
-        assert.equal((await read(first, a)).historyOnly, true);
-
-        sending = Promise.withResolvers();
-        pause = Promise.withResolvers();
-        const timed = pendingWork(submit(fifth, a, 'hold: controlled deadline'));
-        await waitForSend(timed);
-        assert.ok(expire);
-        expire();
-        assert.equal((await timed).code, 200);
-        pause.resolve('late result that must not persist');
-        assert.equal((await read(fifth, a)).turns.at(-1).failure, 'timeout');
-        assert.equal((await read(fifth, a)).turns.at(-1).reply, null);
-        assert.equal((await submit(fifth, a, 'fresh explicit recovery')).code, 200);
-        assert.equal((await read(fifth, a)).turns.at(-1).reply, 'alice first');
-
-        const beforeLoss = alice.events.length;
-        fault.arm();
-        assert.equal((await submit(fifth, a, 'admission ack deliberately lost')).code, 503);
-        assert.ok(fault.dropped());
-        assert.equal(alice.events.slice(beforeLoss).filter(event => event.action !== 'retire').length, 0);
-        assert.equal(alice.events.slice(beforeLoss).filter(event => event.action === 'retire').length, 4);
-        assert.equal((await call(fifth, { cookie: a })).code, 503);
-        assert.equal((await checkpoint()).turns.find(turn => turn.prompt === 'admission ack deliberately lost')?.status, 'pending');
-        await close?.();
-        fault = await launch();
-        a = await login('alice');
-        assert.equal((await read(fifth, a)).turns.at(-1).failure, 'interrupted');
-        sending = Promise.withResolvers();
-        pause = Promise.withResolvers();
-        const settling = pendingWork(submit(fifth, a, 'hold: settlement ack deliberately lost'));
-        await waitForSend(settling);
-        fault.arm();
-        pause.resolve('committed but unconfirmed reply');
-        const uncertain = await settling;
-        assert.equal(uncertain.code, 503);
-        assert.ok(!uncertain.text.includes('committed but unconfirmed reply') && fault.dropped());
-        assert.equal((await call(fifth, { cookie: a })).code, 503);
-        assert.equal((await checkpoint()).turns.find(turn => turn.prompt === 'hold: settlement ack deliberately lost')?.status, 'complete');
-        await close?.();
-        await launch();
-        a = await login('alice');
-        assert.equal((await submit(fifth, a, 'warm before idle writer loss')).code, 200);
-        const beforeIdleLoss = alice.events.length;
-        await sql(fixture.settings, client => client.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-          WHERE application_name = 'c4-transcript-writer' AND datname = current_database()`));
-        for (let i = 0; i < 30 && alice.events.length === beforeIdleLoss; i++) await delay(25, undefined, { signal });
-        assert.deepEqual(alice.events.slice(beforeIdleLoss).map(event => event.action), ['retire']);
-        assert.equal((await call(path, { cookie: a })).code, 503);
-        await close?.();
-        close = undefined;
-
-        const launchFixture = () => launchHosted(['tests/c4-hosted-fixture.ts', root],
-          { ...process.env, C4_DATABASE_FILE: fixture.settingsFile }, signal);
-        let child = await launchFixture();
-        close = child.close;
-        a = await login('alice');
-        const interrupted = pendingWork(submit(fifth, a, fixtureHold));
-        let saved = await checkpoint();
-        for (let i = 0; i < 30 && !saved.turns.some(turn => turn.prompt === fixtureHold); i++) {
-          await delay(25, undefined, { signal });
-          saved = await checkpoint();
-        }
-        assert.equal(saved.turns.find(turn => turn.prompt === fixtureHold)?.status, 'pending');
-        await child.killFixture();
-        close = undefined;
-        await assert.rejects(interrupted);
-        await assertFree(hostedAddress, hostedPort);
-        await fixture.restart();
-        assert.deepEqual(await checkpoint(), saved);
-        child = await launchFixture();
-        close = child.close;
-        assert.equal((await call(fifth, { cookie: a })).code, 401);
-        b = await login('bob');
-        const recovered = await read(fifth, b);
-        assert.equal(recovered.historyOnly, true);
-        assert.equal(recovered.turns.at(-1).author, 'alice');
-        assert.equal(recovered.turns.at(-1).failure, 'interrupted');
-        assert.deepEqual((await checkpoint()).turns, saved.turns.map(turn => turn.prompt === fixtureHold
-          ? { ...turn, status: 'failed', failure: 'interrupted', context_lost: true } : turn));
-        child.assertQuiet([fixtureHold, ...Object.values(offlineBrowserSecrets)]);
-        fixture.assertQuiet([fixtureHold, ...Object.values(offlineBrowserSecrets)]);
-      } finally {
-        try { await close?.(); } finally {
-          try { await db?.close(); } finally { await rm(root, { recursive: true, force: true }); }
-        }
-        process.removeListener('SIGINT', cancel);
-        process.removeListener('SIGTERM', cancel);
-      }
-    };
-    await importPending(fixture, root, signal);
-    const before = await inspectWorkspace(settings);
-    await t.test('partial schema and failed recovery refuse bind without changing legacy history', async () => {
-      const legacy = await inspectTranscript(settings);
+      const before = await inspectWorkspace(settings);
+      assert.equal(before.turns.at(-1)?.status, 'pending');
+      const upgrade = spawnSync(process.execPath, ['src/conversation/transcript-import.ts'], {
+        env: { ...env, C4_IMPORT_OWNER_FILE: undefined, C4_IMPORT_SOURCE_FILE: undefined }, encoding: 'utf8', timeout: 12_000,
+      });
+      assert.equal(upgrade.status, 0, 'explicit upgrade');
+      assert.equal(upgrade.stdout.trim(), 'Hosted workspace upgraded.');
+      assert.equal(upgrade.stderr, '');
       await query('ALTER TABLE public.c4_session RENAME TO c4_session_hidden');
+      try { await launch(false); } finally { await query('ALTER TABLE public.c4_session_hidden RENAME TO c4_session'); }
+      app = await launch();
       await launch(false);
-      await query('ALTER TABLE public.c4_session_hidden RENAME TO c4_session');
-      await query(`CREATE FUNCTION public.c4_refuse_recovery() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN RAISE EXCEPTION 'synthetic recovery refusal'; END $$;
-        CREATE TRIGGER c4_refuse_recovery BEFORE UPDATE ON public.c4_turn
-        FOR EACH ROW EXECUTE FUNCTION public.c4_refuse_recovery()`);
-      await launch(false);
-      assert.deepEqual(await inspectWorkspace(settings), before);
-      assert.deepEqual(await inspectTranscript(settings), legacy);
-      await query('DROP FUNCTION public.c4_refuse_recovery() CASCADE');
+      assert.deepEqual(await inspectWorkspace(settings), before, 'startup preserves the released pending row');
     });
-    app = await launch();
-    await launch(false);
-    const recovered = await inspectWorkspace(settings);
-    assert.deepEqual(recovered.turns.map(turn => [turn.author, turn.status, turn.failure, turn.legacy]),
-      [['alice', 'complete', null, true], ['alice', 'failed', 'interrupted', true]]);
-    const importedId = recovered.sessions[0].id;
-    assert.equal(recovered.turns[1].prompt, offlinePrompt);
+
     await t.test('exact transport and authority; independent host-only sessions and cap', async () => {
       await new Promise<void>((resolve, reject) => {
         const socket = connect(hostedPort, hostedAddress, () => socket.write(`GET / HTTP/1.1\r\nHost: ${authority}\r\n\r\n`));
@@ -318,51 +126,62 @@ test('production Linux HTTPS: private provisioning, member sessions, delayed aut
 
     const alice = token(await login(offlineBrowserSecrets.alice));
     const bob = token(await login(offlineBrowserSecrets.bob));
-    let createdId: string;
-    await t.test('member-only list, direct ID, create, rename and atomic claim', async () => {
-      assert.match((await get(`/sessions/${importedId}`)).text, /Sign in to Archon-Lite/);
+    await t.test('member-only operations, historical disposition and keyed-only hosted writer', async () => {
+      const before = await inspectWorkspace(settings);
+      assert.match((await get(`/sessions/${nativeId}`)).text, /Sign in to Archon-Lite/);
       const blocked = async (cookie: string | undefined, expected: number) => {
-        for (const url of [path, `${path}/${importedId}`]) assert.equal((await get(url, cookie)).code, expected);
-        for (const [url, body] of [[path, {}], [`${path}/${importedId}/rename`, { title: 'denied' }],
-          [`${path}/${importedId}/claim`, {}], [`${path}/${importedId}/turn`, { prompt: 'denied' }]] as const) {
+        for (const url of [path, read]) assert.equal((await get(url, cookie)).code, expected);
+        for (const [url, body] of [[path, {}], [`${read}/rename`, { title: 'denied' }],
+          [`${read}/claim`, {}], [`${read}/turn`, { prompt: 'denied', requestId: randomUUID() }],
+          [`${read}/runs/1/stop`, {}], [`${read}/runs/1/resume`, { confirmed: true }]] as const) {
           assert.equal((await post(url, cookie, body)).code, expected);
         }
       };
       await blocked(undefined, 401);
       await query("DELETE FROM public.c4_membership WHERE actor = 'bob'");
-      await blocked(bob, 403);
-      assert.deepEqual(await inspectWorkspace(settings), recovered);
-      await query("INSERT INTO public.c4_membership VALUES (1, 'bob')");
+      try { await blocked(bob, 403); } finally { await query("INSERT INTO public.c4_membership VALUES (1, 'bob')"); }
+      assert.deepEqual(await inspectWorkspace(settings), before);
       const list = await get(path, alice);
       assert.equal(list.headers['x-frame-options'], 'DENY');
       assert.equal(list.headers['cache-control'], 'no-store');
       assert.match(String(list.headers['content-security-policy'] ?? ''), /frame-ancestors 'none'/);
-      assert.deepEqual(JSON.parse(list.text), recovered.sessions);
-      const create = await post(path, alice, {});
-      assert.equal(create.code, 201);
-      const session = JSON.parse(create.text);
-      assert.match(session.id, /^[A-Za-z0-9_-]{24}$/);
-      createdId = session.id;
-      assert.deepEqual(session, { id: createdId, title: 'Untitled', claimant: 'alice' });
-      const read = `${path}/${createdId}`;
-      assert.match((await get(`/sessions/${createdId}`, bob)).text, /<h1>Sessions<\/h1>/);
-      assert.deepEqual(JSON.parse((await get(read, bob)).text), { ...session, turns: [], historyOnly: false });
+      assert.deepEqual(JSON.parse(list.text), before.sessions.map(session => ({ ...session, queue })));
+      const last = JSON.parse((await get(read, bob)).text).turns.at(-1);
+      assert.equal(last.historicalDisposition, 'interrupted_unknown');
+      assert.equal(last.run, null);
+      assert.equal((await post(`${read}/runs/1/resume`, alice, { confirmed: true })).code, 404);
+      const made = await post(path, alice, {});
+      assert.equal(made.code, 201);
+      const { id } = JSON.parse(made.text);
+      assert.match(id, /^[A-Za-z0-9_-]{24}$/);
+      const session = `${path}/${id}`;
+      assert.match((await get(`/sessions/${id}`, bob)).text, /<h1>Sessions<\/h1>/);
+      assert.deepEqual(JSON.parse((await get(session, bob)).text),
+        { id, title: 'Untitled', claimant: 'alice', queue, turns: [], historyOnly: false, viewer: 'bob' });
       const title = offlineTitle + '🦔'.repeat(120 - offlineTitle.length);
       for (const bad of [' ', title + 'x', '\0', 'x'.repeat(65_536)]) {
-        assert.equal((await post(`${read}/rename`, bob, { title: bad })).code, 400);
+        assert.equal((await post(`${session}/rename`, bob, { title: bad })).code, 400);
       }
-      assert.equal((await post(`${read}/rename`, bob, { title })).code, 200);
-      const claims = await Promise.all([post(`${read}/claim`, bob, {}), post(`${read}/claim`, alice, {})]);
+      assert.equal((await post(`${session}/rename`, bob, { title })).code, 200);
+      const claims = await Promise.all([post(`${session}/claim`, bob, {}), post(`${session}/claim`, alice, {})]);
       assert.deepEqual(claims.map(r => [r.code, JSON.parse(r.text).claimant]), [[200, 'bob'], [200, 'alice']]);
-      assert.equal((await post(`${read}/claim`, bob, {})).code, 200);
-      assert.deepEqual(JSON.parse((await get(read, alice)).text), { id: createdId, title, claimant: 'bob', turns: [], historyOnly: false });
-      assert.equal((await post(`${read}/turn`, bob, { prompt: 'synthetic refused send' })).code, 503);
+      assert.equal((await post(`${session}/claim`, bob, {})).code, 200);
+      assert.equal((await post(`${session}/turn`, alice, { prompt: 'synthetic wrong claimant', requestId: randomUUID() })).code, 403);
+      for (const [payload, status] of [
+        [{ prompt: offlinePrompt }, 400],
+        [{ prompt: offlinePrompt, requestId: randomUUID() }, 503],
+      ] as const) {
+        const refused = await post(`${session}/turn`, bob, payload);
+        assert.equal(refused.code, status);
+        assert.ok(!refused.text.includes(offlinePrompt));
+      }
       assert.equal((await get('/api/conversation', bob)).code, 404);
       assert.equal((await post('/api/turn', alice, { prompt: 'legacy bypass' })).code, 404);
-      assert.deepEqual((await inspectWorkspace(settings)).turns, recovered.turns);
+      assert.equal((await query('SELECT 1 FROM public.c4_attempt')).rowCount, 0);
+      assert.deepEqual((await inspectWorkspace(settings)).turns, before.turns);
     });
+
     await t.test('logout during body read and delayed PostgreSQL read prevents stale access', async () => {
-      const read = `${path}/${createdId}`;
       const mutation = await call(`${read}/rename`, { cookie: alice, method: 'POST',
         body: JSON.stringify({ title: 'synthetic revoked edit' }), beforeEnd: async () => {
           assert.equal((await post('/api/logout', alice, {})).code, 200);
@@ -388,7 +207,7 @@ test('production Linux HTTPS: private provisioning, member sessions, delayed aut
         return pending;
       });
       assert.equal(blocked.code, 401);
-      assert.ok(!blocked.text.includes(createdId));
+      assert.ok(!blocked.text.includes(nativeId));
     });
     const saved = await inspectWorkspace(settings);
     const currentCookie = token(await login(offlineBrowserSecrets.alice));
@@ -399,20 +218,274 @@ test('production Linux HTTPS: private provisioning, member sessions, delayed aut
     assert.deepEqual(await inspectWorkspace(settings), saved);
     assert.deepEqual(await readdir(runtime), []);
     const after = token(await login(offlineBrowserSecrets.bob));
-    assert.deepEqual(JSON.parse((await get(path, after)).text), saved.sessions);
+    assert.deepEqual(JSON.parse((await get(path, after)).text), saved.sessions.map(session => ({ ...session, queue })));
     fixture.stop();
     assert.equal((await get(path, after)).code, 503);
     await fixture.start();
     assert.equal((await get(path, after)).code, 503, 'loss requires explicit app restart');
     fixture.assertQuiet(noLeak);
     await close();
-    await fixture.close();
-    await t.test('author-bound turns, browser revocation, uncertainty and killed-child recovery', authorBoundTurns);
+    app = await launch();
+    const blockedCookie = token(await login(offlineBrowserSecrets.bob));
+    assert.deepEqual(JSON.parse((await get(path, blockedCookie)).text),
+      saved.sessions.map(session => ({ ...session, queue: { ...queue, blocked: true } })));
+    await close();
+    const challenge = (await query('SELECT retirement_epoch FROM public.c4_execution WHERE workspace_id = 1')).rows[0].retirement_epoch;
+    assert.equal(typeof challenge, 'string');
+    const confirmation = join(root, 'retirement-confirmation');
+    await writeFile(confirmation, `${challenge}\n`, { mode: 0o600, flag: 'wx' });
+    app = await launch(true, { C4_RETIREMENT_CONFIRMATION_FILE: confirmation });
+    const recoveredCookie = token(await login(offlineBrowserSecrets.bob));
+    assert.deepEqual(JSON.parse((await get(path, recoveredCookie)).text), saved.sessions.map(session => ({ ...session, queue })));
+    app.assertQuiet([...noLeak, challenge]);
+    await close();
+    await launch(false, { C4_RETIREMENT_CONFIRMATION_FILE: confirmation });
   } finally {
     try { await app?.close(); } finally {
       try { await db?.close(); } finally { await rm(root, { recursive: true, force: true }); }
     }
     process.removeListener('SIGINT', cancel);
     process.removeListener('SIGTERM', cancel);
+  }
+});
+
+test('Linux LAN HTTPS: committed keyed admission and author-only Stop and fresh Resume', { timeout: 60_000 }, async t => {
+  await assertFree(hostedAddress, hostedPort);
+  const root = await arenaScratch('hosted-controls');
+  const interrupt = new AbortController();
+  const cancel = () => interrupt.abort();
+  process.once('SIGINT', cancel);
+  process.once('SIGTERM', cancel);
+  const signal = AbortSignal.any([interrupt.signal, t.signal]);
+  const late = Promise.withResolvers<void>();
+  const retiring = Promise.withResolvers<void>();
+  const releaseRetirement = Promise.withResolvers<void>();
+  const sent = Promise.withResolvers<void>();
+  let contexts = 0;
+  const sends: { context: number; prompt: string }[] = [];
+  const normalized = 'synthetic  e\u0301\nqueue';
+  const aliceModel = createRestrictedProvider(async () => {
+    const context = ++contexts;
+    return {
+      session: {
+        async sendAndWait({ prompt }) {
+          sends.push({ context, prompt });
+          if (context === 1 && prompt === normalized) {
+            sent.resolve();
+            await late.promise;
+          }
+          return { data: { content: 'synthetic reply' } };
+        },
+      },
+      async retire() {
+        if (context === 1) {
+          retiring.resolve();
+          await releaseRetirement.promise;
+        }
+      },
+    };
+  });
+  const bobModel = syntheticProvider('bob');
+  const bindings = new Map([['alice', aliceModel], ['bob', bobModel.provider]]);
+  let db: Awaited<ReturnType<typeof disposablePostgres>> | undefined;
+  let workspace: Awaited<ReturnType<typeof createHostedWorkspace>> | undefined;
+  let server: Awaited<ReturnType<typeof listenHosted>> | undefined;
+  try {
+    const fixture = db = await disposablePostgres();
+    const init = spawnSync(process.execPath, ['src/conversation/transcript-import.ts', '--init'], {
+      env: { ...process.env, C4_DATABASE_FILE: fixture.settingsFile, C4_IMPORT_OWNER_FILE: undefined,
+        C4_IMPORT_SOURCE_FILE: undefined }, encoding: 'utf8', timeout: 12_000,
+    });
+    assert.equal(init.status, 0, 'explicit pristine init');
+    const cert = await generateCert(root);
+    workspace = await createHostedWorkspace(fixture.settings, bindings);
+    server = await listenHosted(workspace, { cert, key: await readFile(join(root, 'key.pem')),
+      identity: provisionBrowserIdentity(offlineBrowserSecrets) });
+    const call = http(cert, signal);
+    const post = (path: string, cookie: string | undefined, body: object) =>
+      call(path, { method: 'POST', cookie, body: JSON.stringify(body) });
+    const login = async (actor: keyof typeof offlineBrowserSecrets) =>
+      token(await post('/api/login', undefined, { secret: offlineBrowserSecrets[actor] }));
+    const alice = await login('alice');
+    const bob = await login('bob');
+    const create = async () => {
+      const result = await post('/api/sessions', alice, {});
+      assert.equal(result.code, 201);
+      return `/api/sessions/${JSON.parse(result.text).id}`;
+    };
+    const session = await create();
+    const other = await create();
+    const get = (cookie = bob) => call(session, { cookie });
+    const key = randomUUID();
+    const submit = (prompt: string, requestId: string = randomUUID(), cookie = alice) =>
+      post(`${session}/turn`, cookie, { prompt, requestId });
+    const stop = (runId: string, cookie = alice) => post(`${session}/runs/${runId}/stop`, cookie, {});
+    const resume = (runId: string, body: object = { confirmed: true }, cookie = alice) =>
+      post(`${session}/runs/${runId}/resume`, cookie, body);
+    const assertError = (response: Awaited<ReturnType<typeof call>>, code: number, error: string) => {
+      assert.equal(response.code, code);
+      assert.deepEqual(JSON.parse(response.text), { error: { code: error } });
+    };
+    const accepted = (response: Awaited<ReturnType<typeof call>>, code = 202) => {
+      assert.equal(response.code, code);
+      const value = JSON.parse(response.text);
+      assert.deepEqual(Object.keys(value).sort(), ['predecessorId', 'runId', 'state', 'unknownSend']);
+      assert.match(value.runId, /^[1-9]\d*$/);
+      return value;
+    };
+    const rows = () => sql(fixture.settings, async client => (await client.query(
+      `SELECT a.id::text AS id, a.state, a.send_intent, a.predecessor_id::text, t.author, t.prompt, t.reply
+       FROM public.c4_attempt a JOIN public.c4_turn t USING (session_id, position) ORDER BY a.id`,
+    )).rows);
+    const waitFor = async (id: string, state: string) => {
+      const until = performance.now() + 3_000;
+      do {
+        const row = (await rows()).find(item => item.id === id);
+        if (row?.state === state) return row;
+        await delay(25, undefined, { signal });
+      } while (performance.now() < until);
+      assert.fail(`Run did not reach ${state}`);
+    };
+    const checkpoint = (event: Promise<void>) => Promise.race([
+      event, delay(3_000, undefined, { ref: false }).then(() => assert.fail('expected controlled model event')),
+    ]);
+
+    assert.equal((await get()).code, 200);
+    for (const [prompt, requestId] of [
+      [' ', key], ['\0', key], ['\ud800', key], ['ok', 'not-a-uuid'],
+      ['ok', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'.toUpperCase()], ['x'.repeat(65_536), key],
+    ]) assert.equal((await submit(prompt, requestId)).code, 400);
+    assert.equal((await call(`${session}/turn`, { method: 'POST', cookie: alice, body: '{' })).code, 400);
+    assert.equal(contexts, 0);
+    assert.deepEqual(bobModel.events, []);
+    assert.deepEqual(await rows(), []);
+    const active = accepted(await submit(` \t${normalized} \n`, key));
+    assert.equal(active.state, 'queued');
+    assert.equal((await rows())[0].prompt, normalized);
+    await checkpoint(sent.promise);
+    assert.deepEqual((await rows()).map(({ state, reply }) => [state, reply]), [['running', null]]);
+    const queued = accepted(await submit('queued for Stop'));
+    assert.equal((await post(`${session}/claim`, bob, {})).code, 200);
+    assertError(await stop(active.runId, bob), 404, 'not_found');
+    assertError(await resume(queued.runId, { confirmed: true }, bob), 404, 'not_found');
+    assertError(await post(`${other}/runs/${active.runId}/stop`, alice, {}), 404, 'not_found');
+    const revoked = await login('alice');
+    const invalidated = await call(`${session}/runs/${active.runId}/stop`, {
+      method: 'POST', cookie: revoked, body: '{}', beforeEnd: async () => {
+        assert.equal((await post('/api/logout', revoked, {})).code, 200);
+      },
+    });
+    assertError(invalidated, 401, 'unauthorized');
+    assert.equal((await rows())[0].state, 'running');
+    assert.deepEqual(accepted(await submit(normalized, key)), { ...active, state: 'running' });
+    assertError(await submit(normalized.normalize('NFC'), key), 409, 'request_conflict');
+    assertError(await submit('new without claim'), 403, 'wrong_claimant');
+    const bobBackup = await login('bob');
+    const delayedKey = randomUUID();
+    const delayed = await sql(fixture.settings, async lock => {
+      await lock.query('BEGIN');
+      await lock.query('LOCK TABLE public.c4_attempt IN ACCESS EXCLUSIVE MODE');
+      const pending = submit('Bob queued ahead', delayedKey, bobBackup);
+      // Attach a rejection handler while SQL still holds the response.
+      void pending.catch(() => {});
+      try {
+        let waiting = false;
+        for (let i = 0; i < 30 && !waiting; i++) {
+          waiting = (await lock.query(`SELECT 1 FROM pg_locks
+            WHERE relation = 'public.c4_attempt'::regclass AND NOT granted`)).rowCount === 1;
+          if (!waiting) await delay(25, undefined, { signal });
+        }
+        assert.ok(waiting, 'keyed submit is in flight before logout');
+        assert.equal((await post('/api/logout', bobBackup, {})).code, 200);
+      } finally {
+        await lock.query('ROLLBACK');
+      }
+      return pending;
+    });
+    assertError(delayed, 401, 'unauthorized');
+    const ahead = accepted(await submit('Bob queued ahead', delayedKey, bob));
+    assert.equal(accepted(await stop(queued.runId), 200).state, 'stopped');
+    assertError(await resume(queued.runId, { confirmed: false }), 400, 'invalid_request');
+    assertError(await resume(queued.runId, { confirmed: true, prompt: 'override' }), 400, 'invalid_request');
+    bindings.delete('alice');
+    assertError(await resume(queued.runId), 503, 'model_unavailable');
+    assert.equal(accepted(await submit(normalized, key)).runId, active.runId);
+    bindings.set('alice', aliceModel);
+    const fill = [];
+    for (let i = 0; i < 7; i++) fill.push(accepted(await submit(`queued bound ${i}`, randomUUID(), bob)));
+    assertError(await resume(queued.runId), 409, 'queue_full');
+    assert.equal(accepted(await submit('Bob queued ahead', delayedKey, bob)).runId, ahead.runId);
+    assert.equal((await rows()).length, 10);
+    for (const waiting of fill) assert.equal(accepted(await stop(waiting.runId, bob), 200).state, 'stopped');
+
+    assert.deepEqual(accepted(await stop(active.runId), 200), { ...active, state: 'stopping', unknownSend: true });
+    await checkpoint(retiring.promise);
+    const during = await get();
+    assert.equal(JSON.parse(during.text).queue.active, 'stopping');
+    assert.deepEqual(bobModel.events, []);
+    assertError(await resume(active.runId), 409, 'not_resumable');
+    const tail = accepted(await resume(queued.runId));
+    assert.equal(tail.predecessorId, queued.runId);
+    assert.deepEqual((await rows()).filter(row => row.state === 'queued').map(row => row.id), [ahead.runId, tail.runId]);
+    late.resolve();
+    assert.equal((await rows())[0].reply, null);
+    releaseRetirement.resolve();
+    await waitFor(active.runId, 'stopped');
+    await waitFor(ahead.runId, 'complete');
+    await waitFor(tail.runId, 'complete');
+    assertError(await stop(ahead.runId, bob), 409, 'not_stoppable');
+    const successors = (await Promise.all([resume(active.runId), resume(active.runId)])).map(response => accepted(response));
+    assert.equal(successors[0].runId, successors[1].runId);
+    assert.equal(successors[0].predecessorId, active.runId);
+    assert.ok(BigInt(successors[0].runId) > BigInt(ahead.runId));
+    const fresh = await waitFor(successors[0].runId, 'complete');
+    assert.equal(fresh.prompt, normalized);
+    assert.equal(fresh.author, 'alice');
+    assert.deepEqual(sends, [
+      { context: 1, prompt: normalized }, { context: 2, prompt: 'queued for Stop' }, { context: 3, prompt: normalized },
+    ]);
+    assert.equal((await rows()).filter(row => row.predecessor_id === active.runId).length, 1);
+    assert.deepEqual(await waitFor(active.runId, 'stopped'), {
+      id: active.runId, state: 'stopped', send_intent: true, predecessor_id: null, author: 'alice', prompt: normalized, reply: null,
+    });
+    const epoch = await sql(fixture.settings, async client => (await client.query(
+      'SELECT retirement_epoch FROM public.c4_execution WHERE workspace_id = 1',
+    )).rows[0].retirement_epoch);
+    const response = await get();
+    assert.doesNotMatch(response.text, /retirement|confirmation|sendIntent|fence/i);
+    assert.ok(typeof epoch === 'string' && !response.text.includes(epoch));
+    await server.close();
+    server = undefined;
+    // Represent an inherited unconfirmed lifetime in this disposable fixture;
+    // the separate recovery suite exercises actual crashes and retirement proof.
+    await sql(fixture.settings, client => client.query(
+      'UPDATE public.c4_execution SET retirement_clean = false, retirement_epoch = $1 WHERE workspace_id = 1', [epoch],
+    ));
+    workspace = await createHostedWorkspace(fixture.settings, bindings);
+    server = await listenHosted(workspace, { cert, key: await readFile(join(root, 'key.pem')),
+      identity: provisionBrowserIdentity(offlineBrowserSecrets) });
+    const author = await login('alice');
+    assert.equal(JSON.parse((await get(author)).text).queue.blocked, true);
+    assertError(await submit('blocked submit', randomUUID(), author), 403, 'wrong_claimant');
+    assert.equal((await post(`${session}/claim`, author, {})).code, 200);
+    assertError(await submit('blocked submit', randomUUID(), author), 503, 'execution_blocked');
+    const count = (await rows()).length;
+    assertError(await resume(fill[0].runId, { confirmed: true }, author), 404, 'not_found');
+    const blockedBob = await login('bob');
+    assertError(await resume(fill[0].runId, { confirmed: true }, blockedBob), 503, 'execution_blocked');
+    assertError(await resume(fill[0].runId, { confirmed: true, retirementConfirmation: epoch }, blockedBob), 400, 'invalid_request');
+    assert.equal((await rows()).length, count);
+    assert.equal(sends.length, 3);
+    fixture.assertQuiet([fixture.settings.password, normalized, epoch, 'synthetic reply', ...Object.values(offlineBrowserSecrets)]);
+  } finally {
+    late.resolve();
+    releaseRetirement.resolve();
+    try { await (server ? server.close() : workspace?.close()); } finally {
+      try { await db?.close(); } finally { await rm(root, { recursive: true, force: true }); }
+    }
+    process.removeListener('SIGINT', cancel);
+    process.removeListener('SIGTERM', cancel);
+    await assertFree(hostedAddress, hostedPort);
+    await assertFree('127.0.0.1', 4435);
   }
 });

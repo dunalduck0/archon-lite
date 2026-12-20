@@ -154,8 +154,8 @@ export async function readLegacySnapshot(writer: Writer) {
     ARRAY(SELECT attname || ':' || format_type(atttypid, atttypmod) || ':' || attnotnull::text
           FROM pg_attribute WHERE attrelid = '${table}'::regclass AND attnum > 0 AND NOT attisdropped
           ORDER BY attnum) AS columns,
-    ARRAY(SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = '${table}'::regclass
-          AND contype IN ('p', 'c') AND convalidated ORDER BY contype) AS constraints`);
+    ARRAY(SELECT CASE WHEN convalidated THEN pg_get_constraintdef(oid) ELSE 'unvalidated' END
+          FROM pg_constraint WHERE conrelid = '${table}'::regclass ORDER BY contype, conname) AS constraints`);
   const shape = schema.rows[0];
   if (shape?.columns.join('|') !== 'singleton:boolean:true|version:integer:true|payload:jsonb:true|source_digest:text:false' ||
       shape.constraints.join('|') !== 'CHECK (singleton)|PRIMARY KEY (singleton)') {

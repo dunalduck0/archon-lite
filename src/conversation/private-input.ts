@@ -45,6 +45,16 @@ export async function privateFile(name: string, maxBytes = 32 * 1024, separateFr
 
 export const decode = (bytes: Buffer) => new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 
+export async function readRetirementConfirmation(runtime: string) {
+  if (process.env.C4_RETIREMENT_CONFIRMATION_FILE === undefined) return undefined;
+  const value = decode(await privateFile('C4_RETIREMENT_CONFIRMATION_FILE', 37, [runtime]));
+  const token = value.endsWith('\n') ? value.slice(0, -1) : value;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(token)) {
+    throw new Error('Invalid retirement confirmation');
+  }
+  return token;
+}
+
 export async function readDatabaseSettings(separateFrom?: string[]): Promise<DatabaseSettings> {
   const parsed: unknown = JSON.parse(decode(await privateFile('C4_DATABASE_FILE', undefined, separateFrom)));
   if (typeof parsed !== 'object' || parsed === null || Object.keys(parsed).length !== 4 ||

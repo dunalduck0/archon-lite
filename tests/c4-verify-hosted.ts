@@ -4,12 +4,20 @@ import { access, readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Page } from 'playwright';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
+import { parseBrowserSecrets } from '../src/server/identity-gate.ts';
 import { BrowserSetupFailure, interruption, withBrowser } from './c4-browser-fixture.ts';
-import { fixtureFirst, fixtureFollowUp, offlineBrowserSecrets, offlinePrompt, offlineTitle } from './c4-hosted-inputs.ts';
+import { fixtureBlock, fixtureFirst, fixtureFollowUp, fixtureHold, fixtureQueued, offlineBrowserSecrets, offlineTitle } from './c4-hosted-inputs.ts';
+import { fixtureText } from './c4-upgrade-v04.ts';
+
+declare global {
+  interface Window {
+    c4ReadProbe: { starts: number[]; timeouts: number[]; inflight: number; max: number; hold: boolean };
+  }
+}
 
 const origin = `https://${hostedAddress}:${hostedPort}`;
 const run = interruption();
-const signal = AbortSignal.any([run.signal, AbortSignal.timeout(135_000)]);
+const signal = AbortSignal.any([run.signal, AbortSignal.timeout(260_000)]);
 const roots: string[] = [];
 const offline = process.argv.includes('--offline');
 let browserSecrets = offlineBrowserSecrets;
@@ -29,11 +37,79 @@ const cookieStatus = (page: Page, id: string, submit = false) => page.evaluate(a
   try {
     return (await fetch(`/api/sessions/${id}${submit ? '/turn' : ''}`, {
       ...(submit ? { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: 'synthetic stale send' }) } : {}),
+        body: JSON.stringify({ requestId: crypto.randomUUID(), prompt: 'synthetic stale send' }) } : {}),
       signal: AbortSignal.timeout(1_000),
     })).status;
   } catch { return 0; }
-}, { id, submit });
+}, { id, submit }).catch(() => 0); // Automatic 401 navigation can replace the execution context.
+
+async function checkPolling(page: Page, reader: Page, id: string, link: string) {
+  const api = '/api/sessions';
+  const { list, detail } = await reader.evaluate(async ({ api, id }) => ({
+    list: await (await fetch(api)).json(),
+    detail: await (await fetch(`${api}/${id}`)).json(),
+  }), { api, id });
+  await page.clock.install();
+  await page.addInitScript(({ api, list, detail }) => {
+    const probe = { starts: [] as number[], timeouts: [] as number[], inflight: 0, max: 0, hold: false };
+    window.c4ReadProbe = probe;
+    // Isolate the UI scheduler from the real worker's independent 60 s limit.
+    // Deliver synthetic read latency and timeout in the same virtual clock.
+    AbortSignal.timeout = milliseconds => {
+      probe.timeouts.push(milliseconds);
+      const abort = new AbortController();
+      setTimeout(() => abort.abort(), milliseconds);
+      return abort.signal;
+    };
+    const original = window.fetch.bind(window);
+    window.fetch = async (url, options) => {
+      if (options?.method || (url !== api && url !== `${api}/${detail.id}`)) return original(url, options);
+      probe.starts.push(performance.now());
+      probe.max = Math.max(probe.max, ++probe.inflight);
+      try {
+        if (probe.hold) await new Promise<never>((_, reject) => {
+          options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+        });
+        else if (probe.starts.length === 1) await new Promise(resolve => setTimeout(resolve, 3_000));
+        // Avoid a real response stream competing with the virtual timer.
+        const response = new Response();
+        response.json = async () => url === api ? list : detail;
+        return response;
+      } finally {
+        probe.inflight--;
+      }
+    };
+  }, { api, list, detail });
+  const probe = () => page.evaluate(() => window.c4ReadProbe);
+  await page.goto(link, { timeout: 7_000 });
+  await page.clock.runFor(66_000);
+  await page.getByText('Automatic refresh ended. Use Refresh to check saved status.').waitFor({ timeout: 7_000 });
+  const { starts, timeouts, max, inflight } = await probe();
+  stage = `65-second window and serialized read cadence (${starts.length} reads)`;
+  assert.equal(max, 1);
+  assert.equal(inflight, 0);
+  assert.ok(starts.length >= 60 && starts.length <= 65);
+  assert.ok(starts[starts.length - 1] - starts[0] < 65_000);
+  assert.ok(starts.slice(1).every((start, index) => start - starts[index] >= 1_000));
+  assert.ok(timeouts.length === starts.length && timeouts.every(value => value === 5_000));
+  await page.clock.runFor(5_000);
+  assert.equal((await probe()).starts.length, starts.length);
+
+  const refresh = page.getByRole('button', { name: 'Refresh' });
+  stage = 'manual refresh while a timed read is held';
+  await page.evaluate(() => { window.c4ReadProbe.hold = true; });
+  await refresh.click();
+  await page.clock.runFor(100);
+  assert.equal((await probe()).inflight, 1);
+  assert.ok(await page.getByRole('button', { name: 'Claim session' }).isEnabled());
+  await page.clock.runFor(5_000);
+  await page.getByText('Read unavailable. Use Refresh to check saved status.').waitFor({ timeout: 7_000 });
+  await page.evaluate(() => { window.c4ReadProbe.hold = false; });
+  await refresh.click();
+  await page.clock.runFor(7_000);
+  assert.equal(await page.locator('#read-status').textContent(), '');
+  assert.equal((await probe()).max, 1);
+}
 
 try {
   const pin = process.env.C4_TLS_SPKI;
@@ -41,9 +117,7 @@ try {
   if (!offline) {
     const file = process.env.C4_BROWSER_IDENTITIES_FILE;
     assert.ok(file);
-    const config = JSON.parse(await readFile(file, 'utf8'));
-    assert.ok(typeof config.alice === 'string' && typeof config.bob === 'string' && config.alice !== config.bob);
-    browserSecrets = config;
+    browserSecrets = parseBrowserSecrets(await readFile(file, 'utf8'));
   }
   const hosted = { origin, spki: pin };
   stage = 'wrong pin rejection';
@@ -60,11 +134,13 @@ try {
       const a = alice.pages()[0];
       const b = bob.pages()[0];
       stage = 'direct pinned login and creation';
-      await a.goto(origin, { timeout: 7_000 });
+      const home = await a.goto(origin, { timeout: 7_000 });
+      assert.equal(home?.headers()['cache-control'], 'no-store');
+      assert.equal(home?.headers()['x-frame-options'], 'DENY');
       await clickLogin(a, 'disposable-invalid-login');
       await a.getByText('Sign-in failed.', { exact: true }).waitFor({ timeout: 7_000 });
       await login(a, 'alice');
-      await a.getByRole('link', { name: 'Imported transcript' }).waitFor({ timeout: 7_000 });
+      await a.getByRole('link', { name: '<Renamed imported history>' }).waitFor({ timeout: 7_000 });
       await a.getByRole('button', { name: 'New session' }).click();
       await a.getByRole('heading', { name: 'Untitled' }).waitFor({ timeout: 7_000 });
       assert.equal(await a.locator('#claimant').textContent(), 'alice');
@@ -84,37 +160,103 @@ try {
       };
       const marker = `c4-${randomBytes(12).toString('hex')}`;
       await send(a, offline ? fixtureFirst : `Remember this synthetic label for the next turn: ${marker}. Reply only with the label.`);
-      if (offline) {
-        await a.getByText('Waiting for the turn…', { exact: true }).waitFor({ timeout: 7_000 });
-        // See committed admission before dropping the POST response on navigation.
-        await a.waitForFunction(async session => (await (await fetch(`/api/sessions/${session}`)).json())
-          .turns?.[0]?.status === 'pending', id, { timeout: 7_000 });
-        await a.reload({ timeout: 7_000 });
-      }
       await a.waitForFunction(expected => document.querySelectorAll('#messages li pre')[1]?.textContent === expected,
         offline ? 'alice accepted' : marker, { timeout: offline ? 7_000 : 65_000 });
       await send(a, offline ? fixtureFollowUp : 'Use the synthetic label I asked you to remember. Reply only with that label again.');
       await a.waitForFunction(expected => document.querySelectorAll('#messages li pre')[3]?.textContent === expected,
         offline ? `alice remembered ${fixtureFirst}` : marker, { timeout: offline ? 7_000 : 65_000 });
-      const rowsBefore = await a.locator('#messages li pre').allTextContents();
-
       stage = 'share, independent logout, claim and imported transcript';
       await b.goto(link, { timeout: 7_000 });
       assert.equal(await cookieStatus(b, id), 401);
       assert.deepEqual(await bob.cookies(origin), []);
       await login(b, 'bob');
       await b.getByRole('heading', { name: offlineTitle }).waitFor({ timeout: 7_000 });
-      assert.deepEqual(await b.locator('#messages li pre').allTextContents(), rowsBefore);
+      assert.deepEqual(await b.locator('#messages li pre').allTextContents(), await a.locator('#messages li pre').allTextContents());
       const [aCookie] = await alice.cookies(origin);
       const [bCookie] = await bob.cookies(origin);
       assert.ok(aCookie.httpOnly && bCookie.httpOnly && aCookie.value !== bCookie.value);
       assert.equal(await b.locator('#claimant').textContent(), 'alice');
-      await b.getByRole('button', { name: 'Claim session' }).click();
-      await b.locator('#claimant').getByText('bob', { exact: true }).waitFor({ timeout: 7_000 });
-      await send(b, 'Synthetic unbound refusal');
-      await b.getByText('No model is available for this author. Nothing was sent.', { exact: true }).waitFor({ timeout: 7_000 });
-      assert.deepEqual(await b.locator('#messages li pre').allTextContents(), rowsBefore);
-      assert.ok(!await b.locator('#history-only').isVisible());
+      const claimBob = async () => {
+        await b.getByRole('button', { name: 'Claim session' }).click();
+        await b.locator('#claimant').getByText('bob', { exact: true }).waitFor({ timeout: 7_000 });
+      };
+      if (offline) {
+        stage = 'controlled held send, lost acknowledgement and explicit same-key resend';
+        const row = (prompt: string) => a.locator('#messages li').filter({ has: a.getByText(prompt, { exact: true }) });
+        const runRow = row(fixtureHold);
+        const queued = row(fixtureQueued);
+        await send(a, fixtureHold);
+        await runRow.getByText('Running.', { exact: true }).waitFor({ timeout: 7_000 });
+        const writes: string[] = [];
+        a.on('request', request => {
+          if (request.method() === 'POST' && request.url() === `${origin}/api/sessions/${id}/turn`) {
+            writes.push(request.postData() ?? '');
+          }
+        });
+        // Let the real TLS POST commit, then hide only its first response from the UI.
+        await a.evaluate(() => {
+          const original = window.fetch.bind(window);
+          let drop = true;
+          window.fetch = async (url, options) => {
+            const result = await original(url, options);
+            if (drop && typeof url === 'string' && url.endsWith('/turn') && options?.method === 'POST' && result.status === 202) {
+              drop = false;
+              throw new TypeError('Controlled missing response');
+            }
+            return result;
+          };
+        });
+        await send(a, fixtureQueued);
+        await a.locator('#unconfirmed').waitFor({ timeout: 7_000 });
+        await queued.getByText('Queued.', { exact: true }).waitFor({ timeout: 7_000 });
+        assert.equal(writes.length, 1);
+        assert.match(await a.locator('#queue').textContent() ?? '', /1 queued · running/);
+        assert.match(await a.locator('#sessions li').filter({ hasText: offlineTitle }).textContent() ?? '', /1 queued · running/);
+        await a.getByRole('button', { name: 'Resend same request' }).click();
+        await a.locator('#unconfirmed').waitFor({ state: 'hidden', timeout: 7_000 });
+        assert.deepEqual(writes, [writes[0], writes[0]]);
+        await a.reload({ timeout: 7_000 });
+        await queued.getByText('Queued.', { exact: true }).waitFor({ timeout: 7_000 });
+        assert.equal(await queued.count(), 1);
+        assert.equal(writes.length, 2);
+
+        stage = 'claim transfer, queued Stop, running retirement and confirmed fresh Resume';
+        await claimBob();
+        await b.getByText('Running.', { exact: true }).waitFor({ timeout: 7_000 });
+        assert.equal(await b.getByRole('button', { name: 'Stop', exact: true }).count(), 0);
+        await a.locator('#claimant').getByText('bob', { exact: true }).waitFor({ timeout: 7_000 });
+        await queued.getByRole('button', { name: 'Stop' }).click();
+        await queued.getByText('Stopped.', { exact: true }).waitFor({ timeout: 7_000 });
+        await runRow.getByRole('button', { name: 'Stop' }).click();
+        await runRow.getByText('Stopping; waiting for retirement. Outcome unknown.', { exact: true }).waitFor({ timeout: 7_000 });
+        await runRow.getByText('Stopped. Outcome unknown.', { exact: true }).waitFor({ timeout: 7_000 });
+        const resume = runRow.getByRole('button', { name: 'Resume' });
+        const requestPath = new RegExp(`/api/sessions/${id}/runs/[0-9]+/resume$`);
+        let resumes = 0;
+        a.on('request', request => { if (requestPath.test(request.url())) resumes++; });
+        let confirmation = '';
+        a.once('dialog', async dialog => { confirmation = dialog.message(); await dialog.dismiss(); });
+        await resume.click();
+        assert.match(confirmation, /Prior context is lost.*may have reached/);
+        assert.equal(resumes, 0);
+        a.once('dialog', dialog => dialog.accept());
+        await resume.click();
+        await a.waitForFunction(() => document.querySelectorAll('#messages li pre').length === 8,
+          undefined, { timeout: 7_000 });
+        assert.equal(resumes, 1);
+        assert.equal(await a.locator('#messages li pre').last().textContent(), 'alice accepted');
+        assert.equal(await queued.count(), 1);
+        await b.getByRole('button', { name: 'Refresh' }).click();
+        await b.getByText('Stopped. Outcome unknown.', { exact: true }).waitFor({ timeout: 7_000 });
+        assert.equal(await b.getByRole('button', { name: 'Resume' }).count(), 0);
+      } else {
+        await claimBob();
+        await send(b, 'Synthetic unbound refusal');
+        await b.getByText('No model is available for this author. Nothing was sent.', { exact: true }).waitFor({ timeout: 7_000 });
+        assert.ok(!await b.locator('#history-only').isVisible());
+      }
+      const rowsBefore = await a.locator('#messages li pre').allTextContents();
+      if (!offline) assert.deepEqual(await b.locator('#messages li pre').allTextContents(), rowsBefore);
       await a.reload({ timeout: 7_000 });
       await ready(a);
       assert.equal(await a.locator('#claimant').textContent(), 'bob');
@@ -124,16 +266,21 @@ try {
       assert.equal(await cookieStatus(a, id), 200);
       await login(b, 'bob');
       const showImported = async (page: Page) => {
-        await page.getByRole('link', { name: 'Imported transcript' }).click();
+        await page.getByRole('link', { name: '<Renamed imported history>' }).click();
         await ready(page);
         await page.getByText('Interrupted. Outcome unknown.', { exact: true }).waitFor({ timeout: 7_000 });
         const rows = await page.locator('#messages li pre').allTextContents();
-        assert.ok(rows.length === 4 && rows[1] === offlineTitle && rows[2] === offlinePrompt && !await page.locator('img').count());
+        assert.deepEqual(rows, fixtureText);
+        assert.equal(await page.getByRole('button', { name: 'Resume' }).count(), 0);
+        assert.equal(await page.locator('img').count(), 0);
         assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
       };
       await Promise.all([showImported(a), showImported(b)]);
-      await Promise.all([a.goto(link, { timeout: 7_000 }), b.goto(link, { timeout: 7_000 })]);
-      await Promise.all([ready(a), ready(b)]);
+      // Preserve the old cookies on a same-origin document without the app's
+      // automatic 401 reload racing this explicit restart/navigation check.
+      const detailUrl = `${origin}/api/sessions/${id}`;
+      const probeDocuments = await Promise.all([a.goto(detailUrl, { timeout: 7_000 }), b.goto(detailUrl, { timeout: 7_000 })]);
+      assert.ok(probeDocuments.every(response => response?.status() === 200));
       console.log(`Headless Edge ${version}: direct pin, independent profiles, shared link, claim and inert history passed. Restart checkpoint now.`);
 
       stage = 'invalidate both old sessions after restart';
@@ -146,7 +293,7 @@ try {
         await delay(250, undefined, { signal });
       }
       for (const page of [a, b]) assert.equal(await cookieStatus(page, id, true), 401);
-      await Promise.all([a.reload({ timeout: 7_000 }), b.reload({ timeout: 7_000 })]);
+      await Promise.all([a.goto(link, { timeout: 7_000 }), b.goto(link, { timeout: 7_000 })]);
       await Promise.all([login(a, 'alice'), login(b, 'bob')]);
       for (const page of [a, b]) {
         assert.equal(page.url(), link);
@@ -156,6 +303,25 @@ try {
         assert.ok(await page.locator('#history-only').isVisible());
       }
       await Promise.all([showImported(a), showImported(b)]);
+      if (offline) {
+        stage = 'bounded browser reads, timeout and manual refresh';
+        const polling = await alice.newPage();
+        try { await checkPolling(polling, a, id, link); } finally { await polling.close(); }
+        stage = 'durable missing retirement proof and blocked controls';
+        await Promise.all([a.goto(link, { timeout: 7_000 }), b.goto(link, { timeout: 7_000 })]);
+        await Promise.all([ready(a), ready(b)]);
+        await send(b, fixtureBlock);
+        const blocked = b.locator('#messages li').filter({ has: b.getByText(fixtureBlock, { exact: true }) });
+        await blocked.getByText('Running.', { exact: true }).waitFor({ timeout: 7_000 });
+        await blocked.getByRole('button', { name: 'Stop' }).click();
+        for (const page of [a, b]) {
+          await page.locator('#queue').getByText(/execution blocked/).waitFor({ timeout: 7_000 });
+          assert.equal(await page.getByRole('button', { name: 'Resume' }).count(), 0);
+        }
+        assert.equal(await blocked.getByText('Stopping; waiting for retirement. Outcome unknown.', { exact: true }).count(), 1);
+        await send(b, 'Synthetic blocked refusal');
+        await b.getByText('Execution is blocked pending verified retirement.', { exact: true }).waitFor({ timeout: 7_000 });
+      }
     }, undefined, hosted);
   }, undefined, hosted);
   for (const path of roots) await assert.rejects(access(path), { code: 'ENOENT' });
@@ -163,7 +329,8 @@ try {
 } catch (error) {
   const category = error instanceof BrowserSetupFailure ? error.message :
     error instanceof assert.AssertionError ? 'unexpected result' : 'runner unavailable';
-  console.error(`Hosted browser acceptance failed at ${stage} (${category}).`);
+  const location = error instanceof Error ? /c4-verify-hosted\.ts:(\d+):\d+/.exec(error.stack ?? '')?.[1] : undefined;
+  console.error(`Hosted browser acceptance failed at ${stage} (${category}${location ? `, runner line ${location}` : ''}).`);
   process.exitCode = 1;
 } finally {
   run.dispose();

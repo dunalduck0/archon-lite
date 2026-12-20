@@ -50,9 +50,19 @@ node tests/c4-restrictions.ts --authenticated  # qualification only; no prompt
 node src/server/start-hosted.ts                # direct supervised child; no npm startup writes
 ```
 
-Run from the matching Ubuntu candidate with the private file variables above set and dependencies already installed with `npm ci --cache "$HOME/arena/c4/<private-run-dir>/npm-cache"`. Wait for the exact `https://192.168.1.55:4434` bind line, then confirm an authenticated Sessions list. Use direct HTTPS and pin only the disposable test certificate's SPKI in Edge; never bypass validation globally. Stop the owned process with SIGTERM, wait for exit and listener release, and use the same private settings and database volume to restart. An uncertain database result blocks all workspace access until an explicit restart. After restart check both stale cookies fail, then sign in and read the committed history; pending turns are marked interrupted and no SDK context is opened on restart.
+Run from the matching Ubuntu candidate with the private file variables above set and dependencies already installed with `npm ci --cache "$HOME/arena/c4/<private-run-dir>/npm-cache"`. Wait for the exact `https://192.168.1.55:4434` bind line, then confirm an authenticated Sessions list. Use direct HTTPS and pin only the disposable test certificate's SPKI in Edge; never bypass validation globally. Stop the owned process with SIGTERM, wait for exit and listener release, and use the same private settings and database volume to restart. An uncertain database result blocks workspace access until an explicit restart, which may still leave execution blocked. After restart check both stale cookies fail, then sign in and read the committed history.
 
-The two browser secrets are a local stand-in, not GitHub authentication or Copilot credentials. Both actors belong to the shared workspace; a copied session link is not a credential. Claim controls the next submission, not an accepted turn's author. An unbound Bob can read and claim but cannot send. One accepted turn runs globally; failures and restarts preserve history without replay. Browser sessions expire after eight hours; sign-out affects only the current browser session, and restarting the app invalidates all browser sessions.
+### Recover a blocked hosted queue
+
+A normal shutdown records retirement only after the worker, including any still-opening or warm CLI contexts, has retired. If the app cannot record that proof (for example after a kill, writer loss or uncertain commit), restart may serve committed history but cannot open a model or dispatch. An advisory lock becoming free, an empty active slot, a PID or port disappearing, and old runtime or migration markers do not prove retirement.
+
+1. Keep writers stopped while investigating. Verify you are on the correct host and database, and identify the *specific* former app, CLI supervisors, process groups and descendants, including reparented processes, using the original launch and private `C4_RUNTIME_DIR` and OS process identity (PID, start time and group). Retain that runtime for inspection; do not erase it as a substitute for cleanup. Stop only verified owned processes and confirm the old app and all its execution groups/descendants are gone. If you cannot account for them, leave execution blocked. Local retirement does not establish remote cancellation.
+2. If necessary start once **without** confirmation to persist the blocked epoch, then stop that read-only instance. With a private connection to the intended database, verify the singleton is blocked and read its current challenge: `SELECT retirement_epoch FROM public.c4_execution WHERE workspace_id = 1 AND blocked;`. Do not share or log it. Only after verifying retirement, put exactly that UUID (optionally followed by a newline) in an owner-only `0600` regular file under `~/arena/c4`, outside the checkout and runtime. Set `C4_RETIREMENT_CONFIRMATION_FILE` to its absolute path for one launch. No browser operation can provide this confirmation.
+3. Under exclusive ownership, startup consumes that exact epoch before dispatch. A stale or incorrect file refuses startup; do not retry with a new challenge unless the predecessor has been independently checked. After a successful launch, unset the variable and remove the disposable confirmation file. Preserve the database and intended data.
+
+Recovery finalizes interrupted attempts without replay: a committed send intent means the outcome is unknown, a running attempt without intent is still interrupted, and committed Stops remain stopped. Only already-queued, never-started attempts may drain automatically, FIFO under their stored authors, and recovered work starts without the old context.
+
+The two browser secrets are a local stand-in, not GitHub authentication or Copilot credentials. Both actors belong to the shared workspace; a copied session link is not a credential. Claim controls the next submission, not an accepted turn's author. An unbound Bob can read and claim but cannot send. One turn runs globally; other accepted turns wait in a durable queue. The original author can Stop even after a claim change. Resume confirms a distinct fresh attempt without the original context, and warns if the prior send may have reached the service. The browser polls active work for at most 65 seconds per viewing cycle; use **Refresh** after that. If a submit cannot be confirmed, check saved history and use **Resend same request** to explicitly resend the original ID and text while the page is still open. Reload discards that in-memory option; it does not replay a send. Browser sessions expire after eight hours; sign-out affects only the current browser session, and restarting the app invalidates all browser sessions.
 
 ### Provision private PostgreSQL
 
@@ -60,29 +70,49 @@ Use the installed `postgres:17-alpine` image in rootless Docker. Choose unused c
 
 Keep SQL and parameter logging disabled: use `-c log_statement=none -c log_min_error_statement=panic -c log_error_verbosity=terse -c log_parameter_max_length=0 -c log_parameter_max_length_on_error=0`. Use a database-local app role that can create and own the transcript table but has no cluster administration privileges. Enter passwords via private files or an interactive `psql` prompt; do not put them in URLs, arguments, browser inputs or logs. Keep private settings and TLS inputs under `~/arena/c4`, outside the checkout and disposable CLI runtime. Confirm the container's actual memory and mount settings, private loopback bind, authenticated TCP access and wrong-password refusal before startup.
 
-### Cut over the v0.3 singleton before starting Sessions
+### Initialize or upgrade private Sessions storage
 
-1. Stop the v0.3 writer and keep both versions stopped through verification. Back up the intended private database with an authenticated `pg_dump` to a protected location outside the checkout. Verify that the dump restores into a separate private database; preserve the backup unchanged. For a v0.2 disk transcript, first follow the [released v0.3 import](docs/versions/design-v0.3.md#5-one-time-import-and-rollback) using v0.3. The Sessions importer does not accept `C4_IMPORT_SOURCE_FILE` or read disks for history.
-2. Set `C4_DATABASE_FILE` to settings for the **same database** as the v0.3 singleton. Set `C4_IMPORT_OWNER_FILE` to an absolute path inside `~/arena/c4`, outside the checkout, to an app-user-owned `0600` regular file with no hard links. Its entire contents must be `alice` or `bob` (an optional final newline is accepted). Choose the owner deliberately: the imported turns are legacy history attributed to that owner, not verified per-message identities. Run `npm run import:hosted` with a private `npm_config_cache`. It refuses a missing or malformed singleton rather than creating an empty workspace.
-3. Require a successful exit. From a separate private SQL connection, check that the version-1 source is unchanged and the marker points to one `Imported transcript` session with the intended claimant and legacy attribution. Before first startup, compare message counts and pending state without printing any message or digest:
+- **New, empty database:** Explicitly select it with `C4_DATABASE_FILE` and run `npm run import:hosted -- --init` with a private `npm_config_cache`. Startup does not initialize storage, and `--init` refuses a nonpristine database, including one already initialized.
+- **Released v0.4 database:** Stop the v0.4 app and CLI and keep both versions stopped. Take an authenticated `pg_dump` of the intended database into a protected location under `~/arena/c4`, outside the checkout. Verify that the backup restores into a separate private database before upgrading. Point `C4_DATABASE_FILE` at the original v0.4 database, leave `C4_IMPORT_OWNER_FILE` and `C4_IMPORT_SOURCE_FILE` unset, and run `npm run import:hosted` with a private `npm_config_cache`. The command validates v0.4 schema and history, then commits the additive v2 schema and marker under the existing writer lock. A repeat validates without rewriting history; if the command cannot confirm the result, keep the writers stopped and investigate. A lost acknowledgement is not proof of rollback.
+- **Earlier history:** Use the [released v0.3 disk import](docs/versions/design-v0.3.md#5-one-time-import-and-rollback) for a v0.2 transcript, then the [released v0.4 singleton cutover](docs/versions/design-v0.4.md#4-cut-over-the-v03-singleton) with the released v0.4 runtime and an explicit owner. This command does not assign an owner or read older sources directly.
 
-   ```sql
-   SELECT version, jsonb_array_length(payload->'messages') AS messages,
-          (payload->>'pending')::boolean AS pending
-   FROM public.c4_transcript WHERE singleton;
+After upgrade, use a separate private SQL connection. Require `c4_workspace.version = 2`, exactly one `c4_queue_upgrade` marker, an empty `c4_attempt` and an idle, unblocked `c4_execution` before any new work. Compare the ordered `c4_turn` rows, sessions, membership, and any `c4_cutover`/`c4_transcript` rows with the verified backup without printing transcript text or digests. The marker's `pending_session`/`pending_position`, if present, identifies the unchanged v0.4 pending turn as interrupted history with an unknown send outcome. It has no key, execution attempt or Resume.
 
-   SELECT m.owner, s.claimant, count(t.position) + count(t.reply) AS messages,
-          coalesce(bool_or(t.status = 'pending'), false) AS pending,
-          coalesce(bool_and(t.legacy AND t.author = m.owner), true) AS legacy_attribution
-   FROM public.c4_cutover m JOIN public.c4_session s ON s.id = m.session_id
-   LEFT JOIN public.c4_turn t ON t.session_id = s.id
-   GROUP BY m.owner, s.claimant;
-   ```
+Never start an older runtime against upgraded storage. To roll back, stop the app/CLI, preserve the upgraded database, and restore the verified pre-upgrade backup into a separate private database for the matching earlier runtime. The restore does not include any later v0.5 changes; there is no downgrade command. `npm run test:cutover` proves this on disposable Ubuntu PostgreSQL. The upgrade checkpoint is not deployable: the v0.4 unkeyed hosted writer is refused on v2; keyed dispatch and hosted fixture updates come in later checkpoints.
 
-   Both result rows must agree on message count and pending state. Confirm the two member rows and compare saved order and final failure, if any, against the backup using private SQL without logging content. An identical retry is a no-op even after later turns or claims. A different source, owner, or preinitialized unmarked destination is refused. If the import cannot be confirmed, keep both versions stopped and inspect rather than assuming rollback. On Sessions startup, pending history is interrupted before serving and never replayed.
+### Verify v0.5 with two disposable Edge profiles
 
-Never start v0.3 against a cut-over database. To roll back, stop Sessions, preserve the post-cutover database, and explicitly restore the pre-cutover backup into a separate private database for v0.3. The restore excludes later Sessions turns and claims; there is no reverse migration. Ubuntu `npm run test:cutover` exercises the boundary only on a disposable PostgreSQL instance.
+Use the same `npm run candidate:id` file count and digest on Windows and actual Ubuntu. Run `npm run gate` in each and `npm run test:hosted` on Ubuntu before using the fixed ports for the browser pair. Use `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes homeserver-dev`, no forwarding or sudo. Install Ubuntu dependencies in the isolated checkout with `npm ci --cache "$C4_RUN/npm-cache"`; `C4_RUN` is a private, fresh directory under `~/arena/c4`, containing separate checkout, `tls`, `runtime`, cache, and optional trace directories. The disposable rootless database owns only the new c4-prefixed container and volume; ports 4434 (LAN HTTPS) and 4435 (loopback PostgreSQL) must be free. From the candidate checkout on Ubuntu:
 
-Ubuntu `npm run test:hosted` runs cutover and actual HTTPS tests serially on disposable PostgreSQL. For the offline browser checkpoint, run `npm run verify:restart:hosted -- --offline /absolute/path/to/private-c4-tls-dir` on Ubuntu with both fixed ports free. The disposable directory must be under `~/arena/c4`, outside the checkout, with owner-only `cert.pem` and `key.pem`, and reserved for this run. Set `C4_TLS_SPKI` in Windows to the supervisor's printed pin and run `npm run verify:hosted -- --offline`. At the browser checkpoint signal only the reported Ubuntu supervisor PID with `SIGUSR1`. The supervisor checks relational history and claims independently across restarts. Stop it with `SIGTERM` once both profiles verify stale-session rejection and restored history. This offline path uses only synthetic identities and does not qualify Copilot.
+```sh
+umask 077
+export C4_TLS_DIR="$C4_RUN/tls" C4_RUNTIME_DIR="$C4_RUN/runtime"
+mkdir -m 700 "$C4_TLS_DIR" "$C4_RUNTIME_DIR"
+openssl req -x509 -newkey rsa:2048 -noenc -days 1 \
+  -subj /CN=192.168.1.55 -addext subjectAltName=IP:192.168.1.55 \
+  -keyout "$C4_TLS_DIR/key.pem" -out "$C4_TLS_DIR/cert.pem"
+chmod 600 "$C4_TLS_DIR/cert.pem" "$C4_TLS_DIR/key.pem"
+node tests/c4-restart-hosted.ts --offline "$C4_TLS_DIR"
+```
 
-For the live checkpoint, add a disposable `identities.json` to the same private TLS directory and configure the authorized arena provider and private `C4_RUNTIME_DIR`. Run `node tests/c4-restart-hosted.ts --live /absolute/path/to/private-c4-tls-dir` on Ubuntu. In Windows, set `C4_TLS_SPKI` and `C4_BROWSER_IDENTITIES_FILE` (a private copy of the disposable web credentials only), then run `node tests\c4-verify-hosted.ts` without `--offline`. The same signals coordinate an app and database restart. The new session must contain exactly two completed Alice turns; Bob's claim cannot make his unbound send succeed. Delete the disposable web credentials after verified shutdown.
+For the **live** pair, use a fresh run root and cert instead. Place a private `identities.json` containing two independently random disposable browser secrets in `C4_TLS_DIR` and make a private copy on Windows; never copy the Copilot login. Set the authorized arena auth and user D-Bus variables from the earlier instructions. Run `node tests/c4-restart-hosted.ts --live "$C4_TLS_DIR"`. The supervisor qualifies restrictions without sending before serving the browser; it verifies local retirement before restarting the same volume and compares history, request keys, authors and claims. To collect the independent confinement evidence, run it under `strace -ff -e trace=%file,%process -o "$C4_RUN/trace/hosted"` with an existing private `trace` directory. Inspect only the owned app/provider/CLI process tree for successful off-arena mutable operations; do not trace read/write payloads or print raw traces. Scoped logs must be removed on retirement. This does not prove remote retention or cancellation.
+
+In Windows PowerShell, set `C4_TLS_SPKI` to the reported certificate pin. For live only, set `C4_BROWSER_IDENTITIES_FILE` to the private local identities file. Set `$supervisor` to the numeric PID reported by this run; then let the runner drive Edge and signal the restart checkpoint automatically:
+
+```powershell
+$mode = @('--offline') # Use @() for live.
+try {
+  node tests/c4-verify-hosted.ts @mode | ForEach-Object {
+    $_
+    if ($_ -match 'Restart checkpoint now\.$') {
+      ssh -o BatchMode=yes -o StrictHostKeyChecking=yes homeserver-dev "kill -USR1 $supervisor"
+      if ($LASTEXITCODE -ne 0) { throw 'Could not signal the paired restart checkpoint' }
+    }
+  }
+  if ($LASTEXITCODE -ne 0) { throw 'Paired Edge acceptance failed' }
+} finally {
+  ssh -o BatchMode=yes -o StrictHostKeyChecking=yes homeserver-dev "kill -TERM $supervisor"
+}
+```
+
+Require both runner exits to be zero and both ports to be released. Offline uses distinct synthetic providers and tests held execution, lost acknowledgement, same-key resend, author controls and fresh Resume. After proving the restart, it injects a missing retirement proof: the child must refuse clean retirement, the browser must show a blocked queue, and the supervisor must verify the durable block and clean up the disposable resources. Live requires two complete contextual Alice turns; Bob reads and claims but cannot submit without a binding. Both pairs verify stale-cookie rejection and restored history without replay. Delete only the disposable run roots/credentials after verification; preserve intended data, login, and existing volumes.

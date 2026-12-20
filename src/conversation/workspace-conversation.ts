@@ -1,168 +1,283 @@
-import { ModelUnavailable, type ModelAdapter, type ModelContext } from '../model/contract.ts';
+import {
+  ModelCleanupFailed, ModelUnavailable, type ModelOpening, type RetirableModelAdapter,
+} from '../model/contract.ts';
 import { createHostedBindings } from '../model/copilot.ts';
+import type { ExecutionRight } from './queue-store.ts';
 import { afterMinute } from './turn-deadline.ts';
 import { validTranscriptText, type DatabaseSettings } from './snapshot-store.ts';
-import { openWorkspaceStore, workspaceUnavailable, type AcceptedTurn, type TurnOutcome } from './workspace-store.ts';
+import { openWorkspaceStore, workspaceUnavailable, type TurnOutcome } from './workspace-store.ts';
 
 type Store = Awaited<ReturnType<typeof openWorkspaceStore>>;
-type Warm = { author: string; from: number; context: ModelContext };
+type Lease = { opening: ModelOpening; author: string; from: number; retirement?: Promise<void> };
+const retirementLimit = () => performance.now() + 5_000;
+
+function retire(lease: Lease, limit: number) {
+  return lease.retirement ??= (async () => {
+    const expired = Promise.withResolvers<never>();
+    const remaining = Math.ceil(limit - performance.now());
+    const timer = setTimeout(() => expired.reject(new ModelCleanupFailed('cleanup')), Math.max(0, remaining));
+    try {
+      await Promise.race([expired.promise, Promise.resolve().then(() => lease.opening.retire(limit))]);
+      if (performance.now() >= limit) throw new ModelCleanupFailed('cleanup');
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+}
 
 export async function createHostedWorkspace(
-  settings: DatabaseSettings, bindings: ReadonlyMap<string, ModelAdapter> = new Map(), deadline = afterMinute,
+  settings: DatabaseSettings, bindings: ReadonlyMap<string, RetirableModelAdapter> = new Map(), deadline = afterMinute,
+  confirmation?: string,
 ) {
-  return createWorkspaceConversation(await openWorkspaceStore(settings), bindings, deadline);
+  const store = await openWorkspaceStore(settings);
+  try {
+    const workspace = createWorkspaceConversation(store, bindings, deadline, confirmation);
+    await workspace.ready;
+    return workspace;
+  } catch (error) {
+    await store.close();
+    throw error;
+  }
 }
 
 export function bindHostedModel(source: 'arena-existing' | undefined) {
   return createHostedBindings(source);
 }
 
-export function createWorkspaceConversation(store: Store, bindings: ReadonlyMap<string, ModelAdapter>, deadline = afterMinute) {
-  const warm = new Map<string, Warm>();
-  const cleanup = new Set<Promise<unknown>>();
-  let unsafe = false;
-  let blocked = false;
-  let closing = false;
-  let active: AbortController | undefined;
+export function createWorkspaceConversation(
+  store: Store, bindings: ReadonlyMap<string, RetirableModelAdapter>, deadline = afterMinute, confirmation?: string,
+) {
+  let safeStart = false;
+  const queue = store.queue;
+  const warm = new Map<string, Lease>();
   let runningWarm: { id: string; from: number } | undefined;
-  const submissions = new Set<Promise<unknown>>();
+  let active: { right: ExecutionRight; cancel: () => number } | undefined;
+  let worker: Promise<void> | undefined;
+  let wakePending = false;
+  let closing: Promise<void> | undefined;
+  let storageLost = false;
+  let cleanupFailed = false;
+  let draining: Promise<void> | undefined;
+  let sendGate: Promise<unknown> = Promise.resolve();
+  const dispatchable = () => safeStart && !closing && !storageLost && !cleanupFailed;
 
-  function track<T>(work: Promise<T>) {
-    cleanup.add(work);
-    void work.then(() => cleanup.delete(work), () => cleanup.delete(work));
+  function serialize<T>(action: () => Promise<T>) {
+    const work = sendGate.then(action);
+    sendGate = work.catch(() => {});
     return work;
   }
-  function retire(entry: Warm) {
-    return track(Promise.resolve().then(() => entry.context.retire()).catch(() => { unsafe = true; }));
-  }
-  function drain() {
-    for (const entry of warm.values()) void retire(entry);
-    warm.clear();
-  }
-  store.onLoss(() => {
-    blocked = true;
-    active?.abort();
-    drain();
-  });
 
-  async function execute(turn: AcceptedTurn, provider: ModelAdapter, control: AbortController) {
+  function drain(limit: number) {
+    if (draining) return draining;
+    const work = [...warm.values()].map(lease => retire(lease, limit));
+    warm.clear();
+    return draining = Promise.allSettled(work).then(results => {
+      if (results.some(result => result.status === 'rejected')) cleanupFailed = true;
+    });
+  }
+
+  function loseStorage() {
+    if (storageLost) return;
+    storageLost = true;
+    void drain(active?.cancel() ?? retirementLimit());
+  }
+  store.onLoss(loseStorage);
+
+  async function execute(right: ExecutionRight) {
+    const control = new AbortController();
     const { signal } = control;
-    const expire = deadline(() => control.abort());
-    const cancel = Promise.withResolvers<never>();
-    const aborted = () => cancel.reject(signal.reason);
-    signal.addEventListener('abort', aborted, { once: true });
-    if (signal.aborted) aborted();
-    let entry = warm.get(turn.id);
-    let contextLost = false;
-    if (entry?.author === turn.author) runningWarm = { id: turn.id, from: entry.from };
-    // Remove while active; reinsert only after a committed successful reply.
-    warm.delete(turn.id);
-    let outcome: TurnOutcome;
-    try {
-      const reply = await Promise.race([cancel.promise, (async () => {
-        if (entry && entry.author !== turn.author) {
-          const previous = entry;
-          entry = undefined;
-          contextLost = true;
-          await retire(previous);
-        } else if (!entry && warm.size === 4) {
-          const oldest = warm.entries().next().value;
-          if (oldest) {
-            warm.delete(oldest[0]);
-            await retire(oldest[1]);
-          }
-        }
-        signal.throwIfAborted();
-        if (unsafe) throw new ModelUnavailable();
-        if (!entry) {
-          const opening = provider.open(signal).then(async context => {
-            const opened = { author: turn.author, from: turn.position, context };
-            if (signal.aborted) {
-              await retire(opened);
-              signal.throwIfAborted();
-            }
-            entry = opened;
-          });
-          await track(opening);
-          signal.throwIfAborted();
-        }
-        if (!entry) throw new ModelUnavailable();
-        return entry.context.send(turn.prompt, signal);
-      })()]);
+    let retireBy: number | undefined;
+    const canceled = Promise.withResolvers<never>();
+    const cancel = () => {
+      retireBy ??= retirementLimit();
+      control.abort();
+      canceled.reject(signal.reason);
+      return retireBy;
+    };
+    active = { right, cancel };
+    let lease = warm.get(right.sessionId);
+    warm.delete(right.sessionId);
+    const reusable = right.predecessorId === null && lease?.author === right.author;
+    if (reusable && lease) runningWarm = { id: right.sessionId, from: lease.from };
+
+    async function attempt() {
       signal.throwIfAborted();
+      const provider = bindings.get(right.author);
+      if (!provider) throw new ModelUnavailable();
+      if (!reusable && !lease && warm.size === 4) {
+        const oldest = warm.entries().next().value;
+        if (oldest) {
+          warm.delete(oldest[0]);
+          lease = oldest[1];
+        }
+      }
+      if (!reusable && lease) {
+        // Keep this lease reachable if cancellation wins while retiring it.
+        await retire(lease, retireBy ??= retirementLimit());
+        signal.throwIfAborted();
+        retireBy = undefined;
+        lease = undefined;
+      }
+      if (!lease) lease = { opening: provider.beginOpen(signal), author: right.author, from: right.position };
+      const context = await lease.opening.ready;
+      const sent = await serialize(async () => {
+        signal.throwIfAborted();
+        const intended = await queue.recordIntent(right);
+        signal.throwIfAborted();
+        if (!intended || !dispatchable()) throw new ModelUnavailable();
+        // The gate covers the synchronous initiation, not the reply lifetime.
+        const reply = context.send(right.prompt, signal);
+        void reply.catch(() => {});
+        return { reply };
+      });
+      const reply = await sent.reply;
       if (!validTranscriptText(reply)) throw new Error('Invalid model reply');
+      return reply;
+    }
+
+    const expire = deadline(cancel);
+    let outcome: TurnOutcome;
+    let failedProof = false;
+    try {
+      if (!dispatchable()) cancel();
+      const reply = await Promise.race([canceled.promise, attempt()]);
+      signal.throwIfAborted();
       outcome = { reply };
     } catch (error) {
-      runningWarm = undefined;
-      const failure = signal.aborted ? 'timeout' : error instanceof ModelUnavailable ? 'model_unavailable' : 'model_failure';
-      outcome = { failure, contextLost: failure !== 'model_unavailable' || !!entry || contextLost };
+      failedProof = error instanceof ModelCleanupFailed;
+      outcome = { failure: signal.aborted ? (closing ? 'interrupted' : 'timeout')
+        : error instanceof ModelUnavailable ? 'model_unavailable' : 'model_failure', contextLost: !!lease };
     } finally {
       expire();
-      signal.removeEventListener('abort', aborted);
     }
-    try {
-      if (blocked) throw workspaceUnavailable();
-      if ('failure' in outcome && entry) {
-        void retire(entry);
-        entry = undefined;
-      }
-      await store.settle(turn, outcome);
-      if (blocked) throw workspaceUnavailable();
-      if (entry && !closing) {
-        warm.set(turn.id, entry);
-        entry = undefined;
-      }
-      return 'accepted' as const;
-    } finally {
-      if (entry) void retire(entry);
+
+    async function retireActive() {
       runningWarm = undefined;
+      if (!lease) return;
+      const entry = lease;
+      lease = undefined;
+      cancel();
+      try { await retire(entry, retireBy ??= retirementLimit()); }
+      catch { failedProof = true; }
+    }
+
+    try {
+      const completing = 'reply' in outcome && dispatchable() && !signal.aborted;
+      if (completing && await queue.settle(right, outcome)) {
+        if (lease && dispatchable() && !signal.aborted) {
+          warm.set(right.sessionId, lease);
+          lease = undefined;
+        }
+        return;
+      }
+      await retireActive();
+      if (storageLost) return;
+      if (failedProof) {
+        cleanupFailed = true;
+        await queue.block(right);
+        void drain(retireBy ??= retirementLimit());
+        return;
+      }
+      const failure = 'failure' in outcome ? outcome : { failure: 'interrupted', contextLost: true } as const;
+      if (completing || !await queue.settle(right, failure)) await queue.finishStop(right);
+    } finally {
+      await retireActive();
+      if (failedProof) cleanupFailed = true;
+      active = undefined;
     }
   }
 
-  async function submit(actor: string, id: string, prompt: string) {
-    let reservation: AbortController | undefined;
-    // Selecting an explicit binding is side-effect free; only execute opens it.
-    const provider = bindings.get(actor);
-    try {
-      const admitted = await store.admit(actor, id, prompt, () => {
-        if (active || closing) return 'busy';
-        if (!provider || unsafe || cleanup.size) return 'model_unavailable';
-        active = reservation = new AbortController();
-      });
-      if (typeof admitted === 'string') return admitted;
-      if (!reservation || !provider || blocked) throw workspaceUnavailable();
-      if (closing) reservation.abort();
-      return await execute(admitted, provider, reservation);
-    } finally {
-      if (reservation) active = undefined;
-    }
+  function wake() {
+    if (!dispatchable()) return;
+    wakePending = true;
+    worker ??= Promise.resolve().then(async () => {
+      while (dispatchable() && wakePending) {
+        wakePending = false;
+        const right = await queue.takeNext();
+        if (right) {
+          await execute(right);
+          wakePending = true;
+        }
+      }
+    }).catch(loseStorage).finally(() => {
+      worker = undefined;
+      if (wakePending) wake();
+    });
+  }
+  const ready = store.claimDispatcher(confirmation).then(result => {
+    if (result === 'stale') throw workspaceUnavailable();
+    safeStart = result === 'ready';
+    wake();
+    return safeStart;
+  });
+  void ready.catch(loseStorage);
+
+  function checkStorage() {
+    if (storageLost || closing) throw workspaceUnavailable();
+  }
+  async function protectedResult<T>(work: () => Promise<T>) {
+    await ready;
+    checkStorage();
+    const result = await work();
+    checkStorage();
+    return result;
+  }
+  function showBlock<T extends { queue: { blocked: boolean } }>(value: T) {
+    return { ...value, queue: { ...value.queue, blocked: value.queue.blocked || !dispatchable() } };
+  }
+  async function admit<T>(commit: () => Promise<T>) {
+    return protectedResult(async () => {
+      const result = await commit();
+      if (typeof result === 'object') wake();
+      return result;
+    });
   }
 
   return {
+    ready,
     onLoss: store.onLoss,
-    list: store.list,
-    create: store.create,
-    rename: store.rename,
-    claim: store.claim,
+    async list(actor: string) {
+      return (await protectedResult(() => store.list(actor)))?.map(showBlock);
+    },
+    create: (actor: string, title?: string) => protectedResult(() => store.create(actor, title)),
+    rename: (actor: string, id: string, title: string) => protectedResult(() => store.rename(actor, id, title)),
+    claim: (actor: string, id: string) => protectedResult(() => store.claim(actor, id)),
     async read(actor: string, id: string) {
-      const session = await store.read(actor, id);
+      const session = await protectedResult(() => store.read(actor, id));
       const from = warm.get(id)?.from ?? (runningWarm?.id === id ? runningWarm.from : undefined);
-      return session && { ...session, historyOnly: session.turns.some(turn => from === undefined || turn.position < from) };
+      return session && { ...showBlock(session), historyOnly: session.turns.some(turn => from === undefined || turn.position < from) };
     },
-    submit(actor: string, id: string, prompt: string) {
-      const work = submit(actor, id, prompt);
-      submissions.add(work);
-      void work.then(() => submissions.delete(work), () => submissions.delete(work));
-      return work;
+    submit(actor: string, id: string, requestId: string, prompt: string) {
+      return admit(() => queue.submit(actor, id, requestId, prompt, bindings.has(actor), dispatchable()));
     },
-    async close() {
-      closing = true;
-      active?.abort();
-      drain();
-      await Promise.allSettled(submissions);
-      await store.close();
-      while (cleanup.size) await Promise.allSettled(cleanup);
-      if (unsafe) throw new Error('Model context retirement could not be confirmed');
+    resume(actor: string, id: string, runId: string, confirmed: boolean) {
+      return admit(() => queue.resume(actor, id, runId, confirmed, bindings.has(actor), dispatchable()));
+    },
+    stop(actor: string, id: string, runId: string) {
+      return protectedResult(() => serialize(async () => {
+        checkStorage();
+        const result = await queue.stop(actor, id, runId);
+        if (typeof result === 'object' && result.state === 'stopping' && active?.right.runId === result.runId) {
+          active.cancel();
+        }
+        return result;
+      }));
+    },
+    close() {
+      return closing ??= Promise.resolve().then(async () => {
+        await ready.catch(loseStorage);
+        void drain(active?.cancel() ?? retirementLimit());
+        await worker;
+        await sendGate;
+        await draining;
+        try {
+          if (cleanupFailed && !storageLost) await queue.blockIdle();
+          if (safeStart && !cleanupFailed && !storageLost) await queue.finishDispatcher();
+        } finally {
+          await store.close();
+        }
+        if (cleanupFailed) throw new ModelCleanupFailed('cleanup');
+      });
     },
   };
 }

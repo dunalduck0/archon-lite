@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { X509Certificate } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import { createConversation, sessionIdPattern, validSessionTitle, validTranscriptText, type createHostedWorkspace } from '../conversation/index.ts';
+import { createConversation, sessionIdPattern, validSessionTitle, type createHostedWorkspace } from '../conversation/index.ts';
 import { browserCookie, type provisionBrowserIdentity } from './identity-gate.ts';
 
 type Conversation = ReturnType<typeof createConversation>;
@@ -12,6 +12,18 @@ export const hostedAddress = '192.168.1.55';
 export const hostedPort = 4434;
 const ports = [...Array.from({ length: 99 }, (_, index) => 4401 + index), 4400];
 const maxBodyBytes = 64 * 1024;
+const runErrors = {
+  invalid_input: [400, 'invalid_request'],
+  forbidden: [403, 'forbidden'],
+  wrong_claimant: [403, 'wrong_claimant'],
+  not_found: [404, 'not_found'],
+  not_stoppable: [409, 'not_stoppable'],
+  not_resumable: [409, 'not_resumable'],
+  request_conflict: [409, 'request_conflict'],
+  queue_full: [409, 'queue_full'],
+  model_unavailable: [503, 'model_unavailable'],
+  execution_blocked: [503, 'execution_blocked'],
+} as const;
 const assets = [
   ['/', 'index.html', 'text/html'],
   ['/chat.js', 'chat.js', 'text/javascript'],
@@ -131,19 +143,20 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
       res.setHeader('Set-Cookie', `${browserCookie('')}; Max-Age=0`);
       return json(res, 200, { ok: true });
     }
-    const path = /^\/api\/sessions(?:\/([A-Za-z0-9_-]{24})(?:\/(rename|claim|turn))?)?$/.exec(req.url ?? '');
+    const path = /^\/api\/sessions(?:\/([A-Za-z0-9_-]{24})(?:\/(?:(rename|claim|turn)|runs\/([^/]+)\/(stop|resume)))?)?$/.exec(req.url ?? '');
     if (!path) return failure(res, 404, 'invalid_request');
-    const [, id, action] = path;
+    const [, id, action, runId, control] = path;
     if (storageBlocked) return failure(res, 503, 'storage_unavailable');
     let result;
     let status = 200;
     try {
-      if (req.method === 'GET' && !action) {
+      if (req.method === 'GET' && !action && !control) {
         result = id ? await workspace.read(actor, id) : await workspace.list(actor);
-      } else if (req.method === 'POST' && (!id || action)) {
+      } else if (req.method === 'POST' && (!id || action || control)) {
         if (!isJson(req)) return failure(res, 415, 'invalid_request');
         const body = await readObject(req);
         if (identity.actor(cookies) !== actor) return failure(res, 401, 'unauthorized');
+        if (storageBlocked) return failure(res, 503, 'storage_unavailable');
         if (!body) return failure(res, 400, 'invalid_request');
         const empty = Object.keys(body).length === 0;
         if (!id || action === 'rename') {
@@ -157,13 +170,16 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
         } else if (action === 'claim' && empty) {
           result = await workspace.claim(actor, id);
         } else if (action === 'turn') {
-          const prompt = input(body, 'prompt');
-          if (!prompt || !validTranscriptText(prompt)) return failure(res, 400, 'invalid_request');
-          const outcome = await workspace.submit(actor, id, prompt);
-          if (identity.actor(cookies) !== actor) return failure(res, 401, 'unauthorized');
-          if (storageBlocked) return failure(res, 503, 'storage_unavailable');
-          if (outcome === 'accepted') return json(res, 200, { ok: true });
-          return failure(res, outcome === 'model_unavailable' ? 503 : outcome === 'busy' ? 409 : 403, outcome);
+          if (Object.keys(body).length !== 2 || !('prompt' in body) || typeof body.prompt !== 'string' ||
+              !('requestId' in body) || typeof body.requestId !== 'string') return failure(res, 400, 'invalid_request');
+          result = await workspace.submit(actor, id, body.requestId, body.prompt);
+          status = 202;
+        } else if (control === 'stop' && empty) {
+          result = await workspace.stop(actor, id, runId);
+        } else if (control === 'resume' && Object.keys(body).length === 1 &&
+            'confirmed' in body && body.confirmed === true) {
+          result = await workspace.resume(actor, id, runId, body.confirmed);
+          status = 202;
         } else return failure(res, 400, 'invalid_request');
       } else return failure(res, 404, 'invalid_request');
     } catch {
@@ -172,7 +188,12 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
     }
     if (identity.actor(cookies) !== actor) return failure(res, 401, 'unauthorized');
     if (storageBlocked) return failure(res, 503, 'storage_unavailable');
+    if (typeof result === 'string') {
+      const [httpStatus, code] = runErrors[result];
+      return failure(res, httpStatus, code);
+    }
     if (!result) return failure(res, 403, 'forbidden');
+    if (req.method === 'GET' && id && !action && !control) return json(res, status, { ...result, viewer: actor });
     return json(res, status, result);
   }
   async function route(req: IncomingMessage, res: ServerResponse) {

@@ -1,12 +1,15 @@
 import { bindHostedModel, createHostedWorkspace } from '../conversation/index.ts';
+import { privateDir, readRetirementConfirmation } from '../conversation/private-input.ts';
 import { listenHosted } from './http.ts';
 import { hostedConfig } from './hosted-config.ts';
 
 try {
   const { database, authSource, ...access } = await hostedConfig();
-  const workspace = await createHostedWorkspace(database, bindHostedModel(authSource));
+  const confirmation = await readRetirementConfirmation(await privateDir('C4_RUNTIME_DIR'));
+  const workspace = await createHostedWorkspace(database, bindHostedModel(authSource), undefined, confirmation);
   try {
     const server = await listenHosted(workspace, access);
+    if (!await workspace.ready) console.error('Hosted execution is blocked pending verified operator retirement.');
     const stop = () => {
       void server.close().catch(() => {
         console.error('Hosted shutdown did not finish cleanly.');
@@ -21,6 +24,6 @@ try {
     throw error;
   }
 } catch {
-  console.error('Hosted chat could not start (private inputs, storage, TLS or fixed LAN bind).');
+  console.error('Hosted chat could not start (private inputs, storage, retirement confirmation, TLS or fixed LAN bind).');
   process.exitCode = 1;
 }

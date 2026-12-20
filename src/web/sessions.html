@@ -11,6 +11,8 @@
       <h1>Sessions</h1>
       <button id="logout" type="button">Sign out</button>
       <button id="create" type="button" disabled>New session</button>
+      <button id="refresh" type="button">Refresh</button>
+      <p id="read-status" role="status"></p>
       <ul id="sessions" aria-label="Sessions"></ul>
       <section id="selected" hidden>
         <h2 id="title"></h2>
@@ -24,13 +26,16 @@
         <button id="copy" type="button">Copy link</button>
         <p>Claimant: <span id="claimant"></span></p>
         <button id="claim" type="button">Claim session</button>
+        <p id="queue"></p>
         <ol id="messages" aria-label="Conversation"></ol>
         <p id="history-only">Earlier saved history is not in the current Copilot context and will not be replayed.</p>
         <form id="send" autocomplete="off">
           <label for="prompt">Message</label>
           <textarea id="prompt" required></textarea>
-          <button type="submit">Send</button>
+          <button id="send-message" type="submit">Send</button>
         </form>
+        <p id="unconfirmed" hidden>Send outcome not confirmed. Check saved history. You may explicitly resend the same message and request ID.</p>
+        <button id="resend" type="button" hidden>Resend same request</button>
       </section>
       <p id="status" role="status">Loading sessions…</p>
     </main>
