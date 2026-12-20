@@ -1,0 +1,59 @@
+// In-memory C-05 stand-in for Sessions unit tests: records what was saved and when, can fail
+// or slow saves, and tracks overlapping saves of one session. Records are copied, as a real
+// store would.
+import { setTimeout as sleep } from "node:timers/promises";
+import type { SessionStore, StoredSession } from "../../src/store/store.ts";
+import { hostileError } from "./hostile.ts";
+
+export interface MemoryStore extends SessionStore {
+  /** What is "on disk": the last successful save of each session. */
+  readonly saved: Map<string, StoredSession>;
+  /** Every successful save, in order. */
+  readonly saves: StoredSession[];
+  /** The most saves of one session that were in progress at once. */
+  readonly maxOverlap: number;
+  /** Makes the next save reject with a hostile error carrying this code (or no code). */
+  failNext(code?: string): void;
+  /** Pause inside each save. */
+  delayMs: number;
+}
+
+const copy = (session: StoredSession): StoredSession => structuredClone(session);
+
+export function createMemoryStore(initial: StoredSession[] = []): MemoryStore {
+  const inProgress = new Map<string, number>();
+  const failures: Array<string | undefined> = [];
+  let maxOverlap = 0;
+  const store: MemoryStore = {
+    saved: new Map(initial.map((s) => [s.id, copy(s)])),
+    saves: [],
+    get maxOverlap() {
+      return maxOverlap;
+    },
+    delayMs: 0,
+    failNext(code) {
+      failures.push(code);
+    },
+    async loadAll() {
+      return [...store.saved.values()].map(copy);
+    },
+    async save(session) {
+      const snapshot = copy(session);
+      const overlap = (inProgress.get(session.id) ?? 0) + 1;
+      inProgress.set(session.id, overlap);
+      maxOverlap = Math.max(maxOverlap, overlap);
+      try {
+        if (store.delayMs) await sleep(store.delayMs);
+        if (failures.length) {
+          const code = failures.shift();
+          throw code === undefined ? new RangeError("disk said Bearer ghp_FAKE_TEST_TOKEN_not_a_secret") : hostileError({ code });
+        }
+        store.saved.set(snapshot.id, snapshot);
+        store.saves.push(snapshot);
+      } finally {
+        inProgress.set(session.id, (inProgress.get(session.id) ?? 1) - 1);
+      }
+    },
+  };
+  return store;
+}

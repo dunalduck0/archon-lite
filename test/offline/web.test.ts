@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { after, test } from "node:test";
-import { NOTICES } from "../../src/sessions/sessions.ts";
+import { NOTICES, RESTART_NOTICE, RESUME_NOTICE } from "../../src/sessions/sessions.ts";
 import type { Sessions } from "../../src/sessions/sessions.ts";
 import { escapeHtml } from "../../src/web/html.ts";
 import { CONTENT_SECURITY_POLICY, createWebHandler } from "../../src/web/web.ts";
@@ -15,7 +15,7 @@ import { request, serveHandler, startFixture } from "../support/server-fixture.t
 import type { Fixture, HttpResult } from "../support/server-fixture.ts";
 
 const UUID_PATH = /^\/sessions\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const LOST = "This session is not on this server. Sessions are lost when the server restarts.";
+const LOST = "There is no session at this address on this server.";
 
 const open: Fixture[] = [];
 after(async () => {
@@ -270,21 +270,52 @@ test("404 for unknown and malformed session links and sends; nothing changes", a
   await done(f);
 });
 
-test("Flow 4: after a restart old links show the lost-session page", async () => {
-  const before = await fixture();
-  const path = await create(before, "remember me");
-  await idle(before, path);
-  await done(before);
-  assert.ok(before.agent.closed, "closing the server closes the adapter");
+test("Flow 3: after a restart old links and the list keep every session; a cut-off reply keeps its text (A-11)", async () => {
+  const gate = createGate();
+  try {
+    const f = await fixture({
+      reply: (prompt) => (prompt === "slow" ? { deltas: ["Partial <b>bold</b> "], hold: gate.promise, final: "never shown" } : { deltas: [`ok: ${prompt}`] }),
+    });
+    const older = await create(f, "remember me");
+    await idle(f, older);
+    const slow = await create(f, "slow");
+    const deadline = Date.now() + 5000;
+    while (!(await page(f, slow)).includes("Partial")) {
+      if (Date.now() > deadline) throw new Error("no partial");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await f.restart();
+    assert.ok(f.agent.closed === false, "a new adapter serves after the restart");
+    gate.release();
 
-  const restarted = await fixture();
-  const res = await restarted.request({ path });
-  assert.equal(res.status, 404);
-  assert.ok(res.body.includes(LOST));
-  const send = await restarted.request({ path: `${path}/messages`, form: { prompt: "hello?" } });
-  assert.equal(send.status, 404);
-  assert.equal(sessionCount(await page(restarted, "/")), 0);
-  await done(restarted);
+    const home = await page(f, "/");
+    assert.equal(sessionCount(home), 2);
+    assert.ok(home.indexOf(`href="${slow}"`) < home.indexOf(`href="${older}"`), "newest activity first");
+    assert.match(home, /state-failed/);
+    const cut = await page(f, slow);
+    assert.ok(cut.includes("Partial &lt;b&gt;bold&lt;/b&gt;"), "the partial text, escaped");
+    assert.ok(!cut.includes("<b>bold</b>"));
+    assert.equal(cut.split(RESTART_NOTICE).length - 1, 1, "one restart notice");
+    assert.ok(!cut.includes("Copilot is replying"), "not running after the restart");
+    assert.ok(!cut.includes("never shown"), "the cut-off turn's ending is not kept");
+    assert.match(await page(f, older), /<div class="text">ok: remember me<\/div>/);
+
+    const resumes = f.sdk.resumes.length;
+    assert.equal((await f.request({ path: `${older}/messages`, form: { prompt: "again" } })).status, 303);
+    const followUp = await idle(f, older);
+    assert.match(followUp, /<div class="text">ok: again<\/div>/);
+    assert.ok(!followUp.includes(RESUME_NOTICE), "the saved SDK session resumed");
+    assert.equal(f.sdk.resumes.length, resumes + 1);
+
+    assert.equal((await f.request({ path: `${slow}/messages`, form: { prompt: "retry" } })).status, 303, "a cut-off session accepts messages");
+    const retried = await idle(f, slow);
+    assert.match(retried, /<div class="text">ok: retry<\/div>/);
+    assert.equal(retried.split(RESTART_NOTICE).length - 1, 1);
+    assert.deepEqual(f.logs, []);
+    await done(f);
+  } finally {
+    gate.release();
+  }
 });
 
 test("Host and Origin checks reject foreign requests before any change (A-01)", async () => {
@@ -395,6 +426,12 @@ test("an unexpected error returns a generic 500 page; the log holds only the typ
       throw hostile;
     },
     subscribe() {
+      throw hostile;
+    },
+    load() {
+      throw hostile;
+    },
+    stop() {
       throw hostile;
     },
   };

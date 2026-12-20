@@ -1,14 +1,31 @@
 // Scripted stand-in for the SDK boundary under the real adapter (src/agent/copilot.ts).
-// No network, no Copilot runtime: every client, session and turn is scripted here.
-import type { SdkClient, SdkEvent, SdkSession, SdkSessionSettings } from "../../src/agent/copilot.ts";
+// No network, no Copilot runtime: every client, session, turn and resume is scripted here.
+// Sessions persist per Copilot home across clients, as the runtime keeps them on disk.
+import { setTimeout as sleep } from "node:timers/promises";
+import type { AgentErrorCategory } from "../../src/agent/agent.ts";
+import type { SdkClient, SdkClientFolders, SdkEvent, SdkSession, SdkSessionSettings } from "../../src/agent/copilot.ts";
+import { hostileError } from "./hostile.ts";
+import { assertTestFolder } from "./isolation.ts";
+import type { ScriptedAgentOptions, ScriptedReply } from "./scripted-agent.ts";
 
 export interface ScriptedSdkTurn {
   /** Events emitted, in order, before the turn settles. */
   events?: SdkEvent[];
+  /** Pause before each event. */
+  delayMs?: number;
+  /** Wait for this after the events and before settling. */
+  hold?: Promise<void>;
   /** What sendAndWait resolves with (ignored when `error` is set). */
   reply?: unknown;
   /** What sendAndWait rejects with. */
   error?: unknown;
+}
+
+export interface TurnContext {
+  /** The SDK session ID. */
+  sessionId: string;
+  /** Earlier prompts of this SDK session, including those sent before a resume. */
+  history: string[];
 }
 
 export interface ScriptedSdkOptions {
@@ -18,32 +35,54 @@ export interface ScriptedSdkOptions {
   authStatus?: (attempt: number) => unknown;
   /** Called on each createSession; throw to fail it. */
   createSession?: (attempt: number) => void;
+  /** Called on each resumeSession before the lookup; throw to fail it. */
+  resumeSession?: (attempt: number, sessionId: string) => void;
   /** The scripted outcome of each prompt. */
-  turn?: (prompt: string) => ScriptedSdkTurn;
+  turn?: (prompt: string, context: TurnContext) => ScriptedSdkTurn;
 }
 
 export interface ScriptedSdk {
-  createClient: (workingDirectory: string) => SdkClient;
-  clientDirectories: string[];
+  createClient: (folders: SdkClientFolders) => SdkClient;
+  /** The folders of every client created, in order. */
+  clients: SdkClientFolders[];
   starts: number;
   stops: number;
   aborts: number;
+  /** Settings of every opened SDK session, created or resumed, in order. */
   sessionSettings: SdkSessionSettings[];
-  prompts: string[];
+  /** Session IDs passed to resumeSession, in order. */
+  resumes: string[];
+  /** Prompts received, with the number of the SDK session (in open order, from 1) that received each. */
+  sent: Array<{ conversation: number; prompt: string }>;
+}
+
+/** What a missing session looks like from the runtime: a JSON-RPC error without structured data. */
+export function missingSessionError(): Error {
+  return hostileError({ code: -32603 });
 }
 
 export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk {
-  let sessionAttempts = 0;
+  let createAttempts = 0;
+  let resumeAttempts = 0;
+  let opened = 0;
+  let created = 0;
+  /** Copilot home → SDK session ID → prompt history. */
+  const homes = new Map<string, Map<string, string[]>>();
   const sdk: ScriptedSdk = {
-    clientDirectories: [],
+    clients: [],
     starts: 0,
     stops: 0,
     aborts: 0,
     sessionSettings: [],
-    prompts: [],
-    createClient(workingDirectory) {
-      sdk.clientDirectories.push(workingDirectory);
+    resumes: [],
+    sent: [],
+    createClient(folders) {
+      assertTestFolder(folders.copilotHome);
+      assertTestFolder(folders.workingDirectory);
+      sdk.clients.push({ ...folders });
       let attempt = 0;
+      const store = homes.get(folders.copilotHome) ?? new Map<string, string[]>();
+      homes.set(folders.copilotHome, store);
       return {
         async start() {
           attempt = ++sdk.starts;
@@ -53,9 +92,18 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
           return options.authStatus ? options.authStatus(attempt) : { isAuthenticated: true, authType: "user" };
         },
         async createSession(settings) {
-          options.createSession?.(++sessionAttempts);
+          options.createSession?.(++createAttempts);
+          const id = `00000000-0000-4000-8000-${String(++created).padStart(12, "0")}`;
+          store.set(id, []);
           sdk.sessionSettings.push(settings);
-          return scriptedSession();
+          return scriptedSession(id, store);
+        },
+        async resumeSession(sessionId, settings) {
+          sdk.resumes.push(sessionId);
+          options.resumeSession?.(++resumeAttempts, sessionId);
+          if (!store.has(sessionId)) throw missingSessionError();
+          sdk.sessionSettings.push(settings);
+          return scriptedSession(sessionId, store);
         },
         async stop() {
           sdk.stops++;
@@ -65,19 +113,27 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
     },
   };
 
-  function scriptedSession(): SdkSession {
+  function scriptedSession(sessionId: string, store: Map<string, string[]>): SdkSession {
     const handlers = new Set<(event: SdkEvent) => void>();
+    const conversation = ++opened;
     return {
+      sessionId,
       on(handler) {
         handlers.add(handler);
         return () => handlers.delete(handler);
       },
       async sendAndWait(prompt) {
-        sdk.prompts.push(prompt);
-        const turn = options.turn ? options.turn(prompt) : { reply: { data: { content: `Reply: ${prompt}` } } };
+        sdk.sent.push({ conversation, prompt });
+        const history = store.get(sessionId) ?? [];
+        const turn = options.turn
+          ? options.turn(prompt, { sessionId, history: [...history] })
+          : { reply: { data: { content: `Reply: ${prompt}` } } };
+        history.push(prompt);
         for (const event of turn.events ?? []) {
+          if (turn.delayMs) await sleep(turn.delayMs);
           for (const handler of [...handlers]) handler(event);
         }
+        await turn.hold;
         if ("error" in turn) throw turn.error;
         return turn.reply;
       },
@@ -94,4 +150,40 @@ export function delta(text: string, agentId?: string): SdkEvent {
   return agentId === undefined
     ? { type: "assistant.message_delta", data: { deltaContent: text, messageId: "m1" } }
     : { type: "assistant.message_delta", agentId, data: { deltaContent: text, messageId: "m2" } };
+}
+
+/** A raw SDK failure, carrying the fake token, that the adapter maps to `category`. */
+export function rawSdkError(category: AgentErrorCategory): Error {
+  switch (category) {
+    case "not-signed-in":
+      return hostileError({ data: { errorType: "authentication" } });
+    case "network":
+      return hostileError({ code: "ECONNRESET" });
+    case "model":
+      return hostileError({ data: { errorType: "quota", statusCode: 402 } });
+    case "unavailable":
+      return hostileError();
+  }
+}
+
+/**
+ * Translates the agent-level script vocabulary (replies with deltas, delays, holds, final
+ * text and error categories; failed opens) into SDK behavior under the real adapter.
+ */
+export function sdkScript(script: ScriptedAgentOptions = {}): ScriptedSdkOptions {
+  const reply = script.reply ?? ((prompt: string): ScriptedReply => ({ deltas: [`Reply to: ${prompt}`] }));
+  return {
+    createSession(attempt) {
+      const failure = script.openError?.(attempt);
+      if (failure) throw rawSdkError(failure);
+    },
+    turn(prompt) {
+      const r = reply(prompt);
+      const deltas = r.deltas ?? [];
+      const turn: ScriptedSdkTurn = { events: deltas.map((text) => delta(text)), delayMs: r.delayMs, hold: r.hold };
+      if (r.error) turn.error = rawSdkError(r.error);
+      else turn.reply = { type: "assistant.message", data: { content: r.final ?? deltas.join("") } };
+      return turn;
+    },
+  };
 }

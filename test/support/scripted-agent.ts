@@ -1,5 +1,6 @@
-// C-04 stand-in: scripted conversations with controllable deltas, delays, final
-// text and every error category, without any network or Copilot login.
+// C-04 interface stand-in for Sessions unit tests: scripted conversations with controllable
+// deltas, delays, final text, resume and every error category, without any network or
+// Copilot login. Server fixtures use the real adapter over the scripted SDK instead.
 import { setTimeout as sleep } from "node:timers/promises";
 import { AgentError } from "../../src/agent/agent.ts";
 import type { Agent, AgentErrorCategory, Conversation } from "../../src/agent/agent.ts";
@@ -28,6 +29,8 @@ export interface ScriptedAgentOptions {
 export interface ScriptedAgent extends Agent {
   /** openConversation attempts so far. */
   opens: number;
+  /** The resumeId of each openConversation attempt, in order. */
+  resumeIds: Array<string | undefined>;
   /** Prompts received, with the conversation number that received each. */
   sent: Array<{ conversation: number; prompt: string }>;
   closed: boolean;
@@ -57,16 +60,25 @@ export function createGate(): Gate {
 export function createScriptedAgent(options: ScriptedAgentOptions = {}): ScriptedAgent {
   const reply = options.reply ?? ((prompt: string): ScriptedReply => ({ deltas: [`Reply to: ${prompt}`] }));
   let conversations = 0;
+  /** Conversation ID → its number; a known resumeId continues that conversation. */
+  const known = new Map<string, number>();
   const agent: ScriptedAgent = {
     opens: 0,
+    resumeIds: [],
     sent: [],
     closed: false,
-    async openConversation(): Promise<Conversation> {
+    async openConversation(open = {}): Promise<Conversation> {
       const attempt = ++agent.opens;
+      agent.resumeIds.push(open.resumeId);
       const failure = options.openError?.(attempt);
       if (failure) throw hostileAgentError(failure);
-      const conversation = ++conversations;
+      const earlier = open.resumeId === undefined ? undefined : known.get(open.resumeId);
+      const conversation = earlier ?? ++conversations;
+      const id = earlier === undefined ? `conversation-${conversation}` : String(open.resumeId);
+      known.set(id, conversation);
       return {
+        id,
+        resumed: earlier !== undefined,
         async send(prompt, onDelta) {
           agent.sent.push({ conversation, prompt });
           const script = reply(prompt);

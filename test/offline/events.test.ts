@@ -8,6 +8,7 @@ import { NOTICES, createSessions } from "../../src/sessions/sessions.ts";
 import type { Sessions } from "../../src/sessions/sessions.ts";
 import { createWebHandler } from "../../src/web/web.ts";
 import { leaks } from "../support/hostile.ts";
+import { createMemoryStore } from "../support/memory-store.ts";
 import { createGate, createScriptedAgent } from "../support/scripted-agent.ts";
 import type { ScriptedAgentOptions } from "../support/scripted-agent.ts";
 import { request, serveHandler, startFixture } from "../support/server-fixture.ts";
@@ -16,7 +17,7 @@ import { openEvents } from "../support/sse.ts";
 import type { EventStream, StreamEvent } from "../support/sse.ts";
 import { waitFor } from "../support/wait.ts";
 
-const LOST = "This session is not on this server. Sessions are lost when the server restarts.";
+const LOST = "There is no session at this address on this server.";
 const open: Fixture[] = [];
 after(async () => {
   await Promise.all(open.map((f) => f.close()));
@@ -248,7 +249,7 @@ test("shutdown ends open streams even during a delayed reply (C-01)", async () =
 test("a dropped subscriber releases its listeners and does not cancel the turn", async () => {
   const gate = createGate();
   const agent = createScriptedAgent({ reply: () => ({ deltas: ["a"], hold: gate.promise, final: "finished anyway" }) });
-  const real = createSessions(agent, { log: () => {} });
+  const real = createSessions(agent, createMemoryStore(), { log: () => {} });
   let active = 0;
   const counting: Sessions = {
     ...real,

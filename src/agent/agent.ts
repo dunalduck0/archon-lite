@@ -30,11 +30,24 @@ export class AgentError extends Error {
 }
 
 export interface Conversation {
+  /** The SDK session ID; pass it as `resumeId` to continue this conversation later. */
+  readonly id: string;
+  /** True when this conversation continues the one named by `resumeId`. */
+  readonly resumed: boolean;
   /** Sends one prompt; calls onDelta with each piece of reply text; resolves with the final text. */
   send(prompt: string, onDelta: (text: string) => void): Promise<string>;
 }
 
+export interface OpenOptions {
+  /**
+   * Continue this earlier conversation. If it cannot be continued for a reason other than
+   * sign-in or the network, a fresh conversation opens with `resumed: false`; sign-in and
+   * network failures reject, so a later open can retry the resume.
+   */
+  resumeId?: string;
+}
+
 export interface Agent {
-  openConversation(): Promise<Conversation>;
+  openConversation(options?: OpenOptions): Promise<Conversation>;
   close(): Promise<void>;
 }

@@ -5,7 +5,7 @@
 
 (() => {
   const ROLE_LABELS = { user: "You", assistant: "Copilot", notice: "Notice" };
-  const EVENTS = ["snapshot", "session-changed", "turn-started", "reply-delta", "turn-finished", "turn-failed"];
+  const EVENTS = ["snapshot", "session-changed", "turn-started", "notice", "reply-delta", "turn-finished", "turn-failed"];
   const SEND_FAILED = "The message could not be sent. Check that the server is running, then send again.";
 
   const main = document.querySelector("main");
@@ -130,6 +130,8 @@
       view.state = "running";
       view.partial = "";
       view.notice = null;
+    } else if (type === "notice") {
+      view.messages.push({ role: "notice", text: data.text });
     } else if (type === "reply-delta") {
       view.partial = (view.partial || "") + data.text;
       const text = history ? history.querySelector(".partial .text") : null;

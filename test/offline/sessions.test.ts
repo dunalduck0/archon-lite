@@ -6,6 +6,7 @@ import { AgentError } from "../../src/agent/agent.ts";
 import { NOTICES, createSessions, titleOf } from "../../src/sessions/sessions.ts";
 import type { Scope, SessionEvent, Sessions } from "../../src/sessions/sessions.ts";
 import { leaks } from "../support/hostile.ts";
+import { createMemoryStore } from "../support/memory-store.ts";
 import { createGate, createScriptedAgent } from "../support/scripted-agent.ts";
 import type { ScriptedAgentOptions } from "../support/scripted-agent.ts";
 import { waitFor } from "../support/wait.ts";
@@ -15,7 +16,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 function setup(options: ScriptedAgentOptions = {}) {
   const agent = createScriptedAgent(options);
   const logs: string[] = [];
-  const sessions = createSessions(agent, { log: (line) => logs.push(line) });
+  const sessions = createSessions(agent, createMemoryStore(), { log: (line) => logs.push(line) });
   return { agent, sessions, logs };
 }
 
@@ -167,6 +168,8 @@ test("a raw (non-AgentError) rejection is treated as unavailable without exposin
   const agent = {
     async openConversation() {
       return {
+        id: "raw-1",
+        resumed: false,
         async send(): Promise<string> {
           throw raw;
         },
@@ -175,7 +178,7 @@ test("a raw (non-AgentError) rejection is treated as unavailable without exposin
     async close() {},
   };
   const logs: string[] = [];
-  const sessions = createSessions(agent, { log: (line) => logs.push(line) });
+  const sessions = createSessions(agent, createMemoryStore(), { log: (line) => logs.push(line) });
   const s = sessions.create("x");
   await settled(sessions, s.id);
   assert.equal(sessions.get(s.id)?.notice, NOTICES.unavailable);

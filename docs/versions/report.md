@@ -15,3 +15,18 @@ Contestant c1 (Claude Opus 5.5). Branch `arena/c1-opus`. One commit per version.
 - **Deferred:** Markdown rendering, theme menu, persistence (v0.2), sign-in (v0.4).
 - **Blockers / notes:** the generated lockfile pointed at a private Azure DevOps feed; URLs rewritten to registry.npmjs.org so CI can install.
 - **Outstanding live proof:** none for this version.
+
+## v0.2: Ubuntu backend, sessions on disk, LAN access
+
+- **Adds:** the server runs on Ubuntu `homeserver-dev` as the transient systemd user unit `c1-archon` on http://192.168.1.55:4110, deployed from Windows with `npm run deploy` (git archive of the local commit over SSH, releases folder + atomic `app` symlink, health check, keep 3 releases) and managed with `npm run remote -- status|stop|logs|restart`. Sessions are saved as one JSON file each (atomic temp+rename) under `~/arena/c1/data`, reload on start, and a turn cut off by a restart shows its partial text plus a notice. Follow-ups after a restart resume the SDK conversation (`resumeSession`) so the agent keeps context. SDK state, cache and temp live under `~/arena/c1`. An interim access key (cookie with hashed 30-day tokens, rate-limited) protects the LAN listener until GitHub sign-in. A 90 s "no new text" idle timeout on live turns.
+- **Start / end:** 2026-12-20 01:50 → 04:45.
+- **Words:** design 3,167; plan 6,550 (incl. progress logs for M-01…M-07).
+- **Evidence:**
+  - `npm test`: 148 pass, 0 fail (Windows); also 115/115 on Ubuntu during M-05.
+  - `npm run test:e2e`: 9/9 headless Edge (incl. key form + restart keeps sign-in).
+  - `npm run smoke:live` (Windows) and `node scripts/smoke-ubuntu.ts --deployed` (Ubuntu): real replies, resume keeps context, no tools, empty workspace, auth works with Copilot home in the data folder.
+  - `npm run test:remote` from Windows headless Edge against 192.168.1.55:4110: key form → sign-in → real reply → service restart (systemd InvocationID changed) → same history without the key → follow-up recalled a code word. Passed 3 times (2 by the agent, 1 by me).
+  - CI for v0.1 green on GitHub Actions.
+- **Deferred:** survive host reboot (transient unit); open-conversation timeout; live proof of the idle timeout (no stall reproduced).
+- **Blockers / notes:** SSH tunnels are disabled, so the LAN address is used; plain HTTP on the LAN (key + cookie in clear) until v0.4 HTTPS.
+- **Outstanding live proof:** none beyond the stall timeout.

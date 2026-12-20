@@ -1,5 +1,5 @@
-// A-06/A-07/A-08 structural checks: the repository passes, and each rule catches its violation
-// with a rule ID, file, line and fix.
+// A-06/A-07/A-08/A-09 structural checks: the repository passes, and each rule catches its
+// violation with a rule ID, file, line and fix.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -7,6 +7,8 @@ import { test } from "node:test";
 import {
   checkImports,
   checkPackageScripts,
+  checkStorageOwnership,
+  checkTestIsolation,
   checkTsconfig,
   formatFinding,
   importsOf,
@@ -40,7 +42,11 @@ test("the repository follows the component diagram, .ts imports and offline sepa
   const files = loadSourceFiles(root);
   assert.ok(files.some((f) => f.path === "src/agent/copilot.ts"));
   assert.ok(files.some((f) => f.path === "test/offline/structure.test.ts"));
+  assert.ok(files.some((f) => f.path === "scripts/smoke-ubuntu.ts"), "scripts/ is checked too");
   assert.deepEqual(checkImports(files).map(formatFinding), []);
+  assert.deepEqual(checkTestIsolation(files).map(formatFinding), []);
+  assert.deepEqual(checkStorageOwnership(files).map(formatFinding), []);
+  assert.ok(files.some((f) => f.path === "src/store/file-store.ts"));
   const sdkImporters = files
     .filter((f) => importsOf(f.text).some((r) => r.specifier === "@github/copilot-sdk"))
     .map((f) => f.path);
@@ -75,9 +81,10 @@ test("ARCH-01 rejects imports against the diagram", () => {
   // Allowed edges pass.
   assert.deepEqual(
     checkImports([
-      file("src/main.ts", "./web/web.ts", "./sessions/sessions.ts", "./agent/agent.ts", "./agent/copilot.ts"),
+      file("src/main.ts", "./web/web.ts", "./sessions/sessions.ts", "./agent/agent.ts", "./agent/copilot.ts", "./store/file-store.ts", "./store/store.ts"),
       file("src/web/web.ts", "../sessions/sessions.ts", "./html.ts"),
-      file("src/sessions/sessions.ts", "../agent/agent.ts"),
+      file("src/sessions/sessions.ts", "../agent/agent.ts", "../store/store.ts"),
+      file("src/store/file-store.ts", "./store.ts", "node:fs/promises", "node:path"),
       file("src/agent/copilot.ts", "./agent.ts", "@github/copilot-sdk", "node:os"),
     ]),
     [],
@@ -87,6 +94,62 @@ test("ARCH-01 rejects imports against the diagram", () => {
   only(checkImports([file("src/web/html.ts", "../main.ts")]), "ARCH-01", "src/web/html.ts", 2);
   only(checkImports([file("src/agent/agent.ts", "../sessions/sessions.ts")]), "ARCH-01", "src/agent/agent.ts", 2);
   only(checkImports([file("src/main.ts", "../test/support/wait.ts")]), "ARCH-01", "src/main.ts", 2);
+});
+
+test("ARCH-01 keeps Sessions on the store interface and the store below everything else (A-09)", () => {
+  const sessions = only(checkImports([file("src/sessions/sessions.ts", "../store/store.ts", "../store/file-store.ts")]), "ARCH-01", "src/sessions/sessions.ts", 3);
+  assert.match(sessions.message, /sessions must not import store \(src\/store\/file-store\.ts\)/);
+  only(checkImports([file("src/web/web.ts", "../store/store.ts")]), "ARCH-01", "src/web/web.ts", 2);
+  only(checkImports([file("src/web/web.ts", "../store/file-store.ts")]), "ARCH-01", "src/web/web.ts", 2);
+  only(checkImports([file("src/store/file-store.ts", "../sessions/sessions.ts")]), "ARCH-01", "src/store/file-store.ts", 2);
+  only(checkImports([file("src/store/store.ts", "./file-store.ts")]), "ARCH-01", "src/store/store.ts", 2);
+  only(checkImports([file("src/agent/copilot.ts", "../store/store.ts")]), "ARCH-01", "src/agent/copilot.ts", 2);
+});
+
+test("ARCH-01 lets only Main and Web reach Access, and Access nothing else (C-06)", () => {
+  assert.deepEqual(
+    checkImports([
+      file("src/main.ts", "./access/access.ts"),
+      file("src/web/web.ts", "../access/access.ts", "../sessions/sessions.ts"),
+      file("src/access/access.ts", "node:crypto", "node:fs/promises", "node:path"),
+    ]),
+    [],
+  );
+  const sessions = only(checkImports([file("src/sessions/sessions.ts", "../access/access.ts")]), "ARCH-01", "src/sessions/sessions.ts", 2);
+  assert.match(sessions.message, /sessions must not import access/);
+  only(checkImports([file("src/store/file-store.ts", "../access/access.ts")]), "ARCH-01", "src/store/file-store.ts", 2);
+  only(checkImports([file("src/agent/copilot.ts", "../access/access.ts")]), "ARCH-01", "src/agent/copilot.ts", 2);
+  only(checkImports([file("src/access/access.ts", "../web/web.ts")]), "ARCH-01", "src/access/access.ts", 2);
+  only(checkImports([file("src/access/access.ts", "../sessions/sessions.ts")]), "ARCH-01", "src/access/access.ts", 2);
+  only(checkImports([file("src/access/access.ts", "../store/store.ts")]), "ARCH-01", "src/access/access.ts", 2);
+  only(checkImports([file("src/access/access.ts", "../main.ts")]), "ARCH-01", "src/access/access.ts", 2);
+});
+
+test("ARCH-11 leaves session files to src/store/ and keeps Sessions off the file system (A-09)", () => {
+  const code = (path: string, ...lines: string[]): SourceFile => ({ path, text: ["// fixture", ...lines].join("\n") });
+  // Built at run time so this file does not contain the calls it describes.
+  const call = (name: string, args: string) => `await ${name}(${args});`;
+  assert.deepEqual(
+    checkStorageOwnership([
+      code("src/store/file-store.ts", call("rename", "temp, target"), call("writeFile", "x, y"), importLine("node:fs/promises")),
+      code("src/main.ts", call("mkdir", "dataDir, { recursive: true }"), call("readdir", "folder")),
+      code("src/web/web.ts", call("readFile", "new URL(path, import.meta.url)"), importLine("node:fs/promises")),
+      // Access owns its key and tokens files (C-06).
+      code("src/access/access.ts", call("open", "keyFile, \"wx\", 0o600"), call("rename", "temp, tokensFile")),
+      code("test/support/x.ts", call("writeFile", "a, b")),
+    ]),
+    [],
+  );
+  for (const name of ["writeFile", "rename", "appendFile", "unlink", "rm", "copyFile", "truncate", "open", "createWriteStream", "writeFileSync"]) {
+    const finding = only(checkStorageOwnership([code("src/main.ts", "", call(name, "file, data"))]), "ARCH-11", "src/main.ts", 3);
+    assert.match(finding.message, new RegExp(name));
+  }
+  only(checkStorageOwnership([code("src/web/web.ts", `res.on("x", () => fs.${call("writeFile", "a, b")})`)]), "ARCH-11", "src/web/web.ts", 2);
+  for (const specifier of ["node:fs", "node:fs/promises", "node:path", "fs"]) {
+    only(checkStorageOwnership([code("src/sessions/sessions.ts", importLine(specifier))]), "ARCH-11", "src/sessions/sessions.ts", 2);
+  }
+  // Methods of other objects with the same names are not file writes.
+  assert.deepEqual(checkStorageOwnership([code("src/web/web.ts", "res.write(text);", "server.open?.();", "promise.then(open);")]), []);
 });
 
 test("ARCH-02 and ARCH-03 keep the SDK in the adapter and other packages out of src", () => {
@@ -104,6 +167,9 @@ test("ARCH-04 requires .ts extensions on relative imports (A-07)", () => {
 
 test("ARCH-05 flags source files outside the diagram", () => {
   only(checkImports([file("src/agent/helpers.ts")]), "ARCH-05", "src/agent/helpers.ts", 1);
+  only(checkImports([file("src/storage/db.ts")]), "ARCH-05", "src/storage/db.ts", 1);
+  assert.deepEqual(checkImports([file("src/access/access.ts")]), [], "Access is in the diagram (C-06)");
+  assert.deepEqual(checkImports([file("src/store/file-store.ts"), file("src/store/store.ts")]), []);
 });
 
 test("ARCH-08 keeps live and browser code out of offline tests", () => {
@@ -123,6 +189,71 @@ test("ARCH-06 requires the erasable-syntax compiler options (A-07)", () => {
   const missing = good.replace(/\s*"noEmit": true,/, "");
   only(checkTsconfig(missing), "ARCH-06", "tsconfig.json", 2);
   only(checkTsconfig("{ nope"), "ARCH-06", "tsconfig.json", 1);
+});
+
+test("ARCH-06 type checks src/, test/ and scripts/", () => {
+  const good = read("tsconfig.json");
+  const line = good.split("\n").findIndex((l) => l.includes('"include"')) + 1;
+  const noScripts = good.replace(', "scripts/**/*.ts"', "");
+  assert.notEqual(noScripts, good, "the fixture removes scripts/ from include");
+  const finding = only(checkTsconfig(noScripts), "ARCH-06", "tsconfig.json", line);
+  assert.match(finding.message, /scripts\/\*\*\/\*\.ts/);
+});
+
+test("ARCH-09 keeps scripts/ independent of src/ and packages (C-07)", () => {
+  assert.deepEqual(checkImports([file("scripts/smoke-ubuntu.ts", "node:child_process", "./lib.ts"), file("scripts/lib.ts")]), []);
+  only(checkImports([file("scripts/smoke-ubuntu.ts", "../src/main.ts")]), "ARCH-09", "scripts/smoke-ubuntu.ts", 2);
+  only(checkImports([file("scripts/deploy.ts", "node:fs", "../test/support/wait.ts")]), "ARCH-09", "scripts/deploy.ts", 3);
+  only(checkImports([file("scripts/deploy.ts", "@github/copilot-sdk")]), "ARCH-09", "scripts/deploy.ts", 2);
+});
+
+test("ARCH-09 lets only the remote check reuse the disposable Edge launcher, and nothing else outside scripts/ (C-07)", () => {
+  assert.deepEqual(checkImports([file("scripts/test-remote.ts", "node:crypto", "../test/e2e/edge.ts", "./remote-check.ts")]), []);
+  only(checkImports([file("scripts/deploy.ts", "../test/e2e/edge.ts")]), "ARCH-09", "scripts/deploy.ts", 2);
+  only(checkImports([file("scripts/test-remote.ts", "../test/e2e/edge.ts", "../src/main.ts")]), "ARCH-09", "scripts/test-remote.ts", 3);
+  only(checkImports([file("scripts/test-remote.ts", "playwright-core")]), "ARCH-09", "scripts/test-remote.ts", 2);
+  // Offline tests may test the remote check's steps but never import the entry point that launches Edge.
+  assert.deepEqual(checkImports([file("test/offline/remote-check.test.ts", "../../scripts/remote-check.ts")]), []);
+  only(checkImports([file("test/offline/x.test.ts", "../../scripts/test-remote.ts")]), "ARCH-08", "test/offline/x.test.ts", 2);
+});
+
+test("ARCH-07 keeps the remote check a separate entry point that npm test never reaches (A-08)", () => {
+  const pkg = (scripts: Record<string, string>) => JSON.stringify({ name: "x", scripts }, null, 2);
+  const base = {
+    test: 'tsc --noEmit && node --test "test/offline/**/*.test.ts"',
+    "test:e2e": 'node --test "test/e2e/**/*.test.ts"',
+    "smoke:live": "node test/live/smoke.ts",
+  };
+  assert.deepEqual(checkPackageScripts(pkg({ ...base, "test:remote": "node scripts/test-remote.ts" })), []);
+  const reached = only(
+    checkPackageScripts(pkg({ ...base, test: `node scripts/test-remote.ts && ${base.test}`, "test:remote": "node scripts/test-remote.ts" })),
+    "ARCH-07",
+    "package.json",
+    4,
+  );
+  assert.match(reached.message, /live or browser/);
+  for (const remote of ['node --test "test/**/*.test.ts"', "node scripts/deploy.ts"]) {
+    const finding = only(checkPackageScripts(pkg({ ...base, "test:remote": remote })), "ARCH-07", "package.json", 7);
+    assert.match(finding.message, /test:remote/);
+  }
+});
+
+test("ARCH-10 makes offline and browser tests give the real adapter a scripted SDK client (A-08)", () => {
+  // Built at run time so this file does not contain the call it describes.
+  const create = ["createCopilotAgent", "("].join("");
+  const call = (path: string, ...lines: string[]): SourceFile => ({ path, text: ["// fixture", ...lines].join("\n") });
+  assert.deepEqual(
+    checkTestIsolation([
+      call("test/support/server-fixture.ts", `const a = ${create}{`, "  ...folders,", "  createClient: sdk.createClient,", "});"),
+      call("test/offline/x.test.ts", `${create}{ ...folders, createClient })`),
+      call("test/live/smoke.ts", `${create}{ ...folders, ...options })`),
+      call("src/main.ts", `createAgent: (folders) => ${create}folders),`),
+    ]),
+    [],
+  );
+  only(checkTestIsolation([call("test/offline/y.test.ts", "", `${create}folders);`)]), "ARCH-10", "test/offline/y.test.ts", 3);
+  only(checkTestIsolation([call("test/e2e/z.test.ts", `${create}{`, "  copilotHome,", "});")]), "ARCH-10", "test/e2e/z.test.ts", 2);
+  only(checkTestIsolation([call("test/support/w.ts", `${create});`)]), "ARCH-10", "test/support/w.ts", 2);
 });
 
 test("ARCH-07 requires tsc --noEmit and offline-only discovery in npm test (A-07/A-08)", () => {

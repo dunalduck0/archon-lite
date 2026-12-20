@@ -1,6 +1,7 @@
-// Structural checks for A-06 (imports follow the component diagram), A-07 (no build step)
-// and A-08 (offline tests). Pure functions over file text so fixtures can prove each rule.
-import { readdirSync, readFileSync } from "node:fs";
+// Structural checks for A-06 (imports follow the component diagram), A-07 (no build step),
+// A-08 (offline tests) and A-09 (storage behind the store). Pure functions over file text so
+// fixtures can prove each rule.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";
 
 export interface SourceFile {
@@ -24,24 +25,32 @@ export function formatFinding(f: Finding): string {
 const SDK = "@github/copilot-sdk";
 const ADAPTER = "src/agent/copilot.ts";
 
-type Component = "main" | "web" | "sessions" | "agent-interface" | "adapter";
+const STORE_INTERFACE = "src/store/store.ts";
 
-/** C-01..C-04 of the design's component diagram. */
+type Component = "main" | "web" | "access" | "sessions" | "agent-interface" | "adapter" | "store-interface" | "store";
+
+/** C-01..C-06 of the design's component diagram; each interface file is its own node. */
 function componentOf(path: string): Component | undefined {
   if (path === "src/main.ts") return "main";
   if (path.startsWith("src/web/")) return "web";
+  if (path.startsWith("src/access/")) return "access";
   if (path.startsWith("src/sessions/")) return "sessions";
   if (path === "src/agent/agent.ts") return "agent-interface";
   if (path === ADAPTER) return "adapter";
+  if (path === STORE_INTERFACE) return "store-interface";
+  if (path.startsWith("src/store/")) return "store";
   return undefined;
 }
 
 const ALLOWED: Record<Component, readonly Component[]> = {
-  main: ["web", "sessions", "agent-interface", "adapter"],
-  web: ["sessions"],
-  sessions: ["agent-interface"],
+  main: ["web", "access", "sessions", "agent-interface", "adapter", "store-interface", "store"],
+  web: ["access", "sessions"],
+  access: [],
+  sessions: ["agent-interface", "store-interface"],
   adapter: ["agent-interface"],
   "agent-interface": [],
+  store: ["store-interface"],
+  "store-interface": [],
 };
 
 export interface ImportRef {
@@ -75,12 +84,16 @@ function resolveRelative(from: string, specifier: string): string {
 const isRelative = (specifier: string) => specifier.startsWith("./") || specifier.startsWith("../");
 
 const BROWSER_OR_LIVE = [/^playwright/, /^@playwright\//, new RegExp(`^${SDK}`)];
+/** `npm run test:remote` (C-07, Flow 4): the one script that drives Edge, through the e2e launcher. */
+const REMOTE_CHECK = "scripts/test-remote.ts";
+const EDGE_LAUNCHER = "test/e2e/edge.ts";
 
 /** A-06, A-07 import rules and A-08 offline separation over source and test files. */
 export function checkImports(files: SourceFile[]): Finding[] {
   const findings: Finding[] = [];
   for (const file of files) {
     const inSrc = file.path.startsWith("src/");
+    const inScripts = file.path.startsWith("scripts/");
     const offline = file.path.startsWith("test/offline/") || file.path.startsWith("test/support/");
     const from = componentOf(file.path);
     if (inSrc && from === undefined) {
@@ -89,7 +102,7 @@ export function checkImports(files: SourceFile[]): Finding[] {
         file: file.path,
         line: 1,
         message: "source file is outside the component diagram.",
-        fix: "place it under src/web/ or src/sessions/, or in the Main or SDK adapter files the design names.",
+        fix: "place it under src/web/, src/access/, src/sessions/ or src/store/, or in the Main or SDK adapter files the design names.",
       });
     }
     for (const { specifier, line } of importsOf(file.text)) {
@@ -104,6 +117,14 @@ export function checkImports(files: SourceFile[]): Finding[] {
           });
         }
         const target = resolveRelative(file.path, specifier);
+        if (inScripts && !target.startsWith("scripts/") && !(file.path === REMOTE_CHECK && target === EDGE_LAUNCHER)) {
+          findings.push({
+            rule: "ARCH-09",
+            ...at,
+            message: `script imports ${target}, outside scripts/ (C-07).`,
+            fix: `scripts run on their own: use node: built-ins and other scripts/ files only (${REMOTE_CHECK} may also reuse ${EDGE_LAUNCHER}).`,
+          });
+        }
         if (inSrc && from !== undefined) {
           const to = componentOf(target);
           if (!target.startsWith("src/")) {
@@ -122,7 +143,7 @@ export function checkImports(files: SourceFile[]): Finding[] {
             });
           }
         }
-        if (offline && /^test\/(live|e2e)\//.test(target)) {
+        if (offline && (/^test\/(live|e2e)\//.test(target) || target === REMOTE_CHECK)) {
           findings.push({
             rule: "ARCH-08",
             ...at,
@@ -133,6 +154,14 @@ export function checkImports(files: SourceFile[]): Finding[] {
         continue;
       }
       if (specifier.startsWith("node:")) continue;
+      if (inScripts) {
+        findings.push({
+          rule: "ARCH-09",
+          ...at,
+          message: `script imports "${specifier}", which is not a node: built-in (C-07).`,
+          fix: "scripts run on their own: use node: built-ins and other scripts/ files only.",
+        });
+      }
       if (specifier === SDK || specifier.startsWith(`${SDK}/`)) {
         if (inSrc && file.path !== ADAPTER) {
           findings.push({
@@ -169,25 +198,115 @@ function lineOf(text: string, needle: string, fallback = 1): number {
 }
 
 const REQUIRED_COMPILER_OPTIONS = ["erasableSyntaxOnly", "verbatimModuleSyntax", "allowImportingTsExtensions", "noEmit"];
+const REQUIRED_INCLUDE = ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"];
 
-/** A-07: the type check accepts only erasable syntax and `.ts` imports and emits nothing. */
+/** A-07: the type check covers src/, test/ and scripts/, accepts only erasable syntax and `.ts` imports and emits nothing. */
 export function checkTsconfig(text: string, file = "tsconfig.json"): Finding[] {
   let options: Record<string, unknown> = {};
+  let include: unknown;
   try {
     const parsed: unknown = JSON.parse(text);
     const compilerOptions =
       typeof parsed === "object" && parsed !== null && "compilerOptions" in parsed ? parsed.compilerOptions : undefined;
     if (typeof compilerOptions === "object" && compilerOptions !== null) options = { ...compilerOptions };
+    include = typeof parsed === "object" && parsed !== null && "include" in parsed ? parsed.include : undefined;
   } catch {
     return [{ rule: "ARCH-06", file, line: 1, message: "is not valid JSON.", fix: "keep tsconfig.json plain JSON." }];
   }
-  return REQUIRED_COMPILER_OPTIONS.filter((name) => options[name] !== true).map((name) => ({
+  const findings: Finding[] = REQUIRED_COMPILER_OPTIONS.filter((name) => options[name] !== true).map((name) => ({
     rule: "ARCH-06",
     file,
     line: lineOf(text, `"${name}"`, lineOf(text, '"compilerOptions"')),
     message: `compilerOptions.${name} must be true (A-07).`,
     fix: `set "${name}": true.`,
   }));
+  const included = Array.isArray(include) ? include : [];
+  for (const pattern of REQUIRED_INCLUDE.filter((p) => !included.includes(p))) {
+    findings.push({
+      rule: "ARCH-06",
+      file,
+      line: lineOf(text, '"include"'),
+      message: `include must list "${pattern}" so npm test type checks it (A-07).`,
+      fix: `add "${pattern}" to include.`,
+    });
+  }
+  return findings;
+}
+
+/** File-writing calls (bare or on an fs namespace); written as a pattern so this file does not match itself. */
+const FILE_WRITE =
+  /(?<![\w$.])(?:(?:fs|fsp|fsPromises|promises)\.)?((?:writeFile|appendFile|rename|unlink|rmdir|rm|copyFile|cp|truncate|ftruncate|open|createWriteStream|fsync)(?:Sync)?)\s*\(/g;
+const FILE_MODULE = /^(?:node:)?(?:fs|fs\/promises|path)$/;
+
+/**
+ * A-09: outside src/store/, production code writes no files (folders and static reads are
+ * fine), except that Access (src/access/) keeps its own key and tokens files (C-06). Sessions
+ * does not reach the file system at all, only the SessionStore interface.
+ */
+export function checkStorageOwnership(files: SourceFile[]): Finding[] {
+  const findings: Finding[] = [];
+  for (const file of files) {
+    if (!file.path.startsWith("src/") || file.path.startsWith("src/store/") || file.path.startsWith("src/access/")) continue;
+    for (const match of file.text.matchAll(FILE_WRITE)) {
+      findings.push({
+        rule: "ARCH-11",
+        file: file.path,
+        line: file.text.slice(0, match.index).split("\n").length,
+        message: `${match[1] ?? "a file"} call outside src/store/ and src/access/ (A-09); only the session store and Access write files.`,
+        fix: "save through the SessionStore interface (src/store/store.ts); Main may create folders only; only src/access/ keeps its key and tokens files.",
+      });
+    }
+    if (!file.path.startsWith("src/sessions/")) continue;
+    for (const { specifier, line } of importsOf(file.text)) {
+      if (!FILE_MODULE.test(specifier)) continue;
+      findings.push({
+        rule: "ARCH-11",
+        file: file.path,
+        line,
+        message: `Sessions imports "${specifier}" (A-09); it depends only on the SessionStore interface.`,
+        fix: "reach saved sessions through the store passed to createSessions.",
+      });
+    }
+  }
+  return findings;
+}
+
+/** Written as a pattern so this file does not match itself. */
+const ADAPTER_CALL = /\bcreateCopilotAgent\(/g;
+
+/** The argument text of the call starting at `open` (the index of its "("). */
+function callArguments(text: string, open: number): string {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")" && --depth === 0) return text.slice(open + 1, i);
+  }
+  return text.slice(open + 1);
+}
+
+/**
+ * A-08: offline and browser tests run the real adapter only over the scripted SDK, so no test
+ * reaches the real Copilot client, its home or a default data folder.
+ */
+export function checkTestIsolation(files: SourceFile[]): Finding[] {
+  const findings: Finding[] = [];
+  for (const file of files) {
+    if (!/^test\/(offline|support|e2e)\//.test(file.path)) continue;
+    for (const match of file.text.matchAll(ADAPTER_CALL)) {
+      const at = match.index;
+      const args = callArguments(file.text, at + match[0].length - 1);
+      if (!/\bcreateClient\b/.test(args)) {
+        findings.push({
+          rule: "ARCH-10",
+          file: file.path,
+          line: file.text.slice(0, at).split("\n").length,
+          message: "the real adapter is created without a scripted SDK client (A-08).",
+          fix: "pass createClient from createScriptedSdk() and folders from testDataDir().",
+        });
+      }
+    }
+  }
+  return findings;
 }
 
 /** The unquoted file and glob arguments of a script's `node --test` run. */
@@ -228,13 +347,23 @@ export function checkPackageScripts(text: string, file = "package.json"): Findin
       fix: 'run node --test "test/offline/**/*.test.ts".',
     });
   }
-  if (/test\/(live|e2e)|playwright|smoke/.test(test)) {
+  if (/test\/(live|e2e)|playwright|smoke|remote/.test(test)) {
     findings.push({
       rule: "ARCH-07",
       file,
       line,
       message: "the test script reaches a live or browser entry point (A-08).",
-      fix: "run those as npm run smoke:live and npm run test:e2e.",
+      fix: "run those as npm run smoke:live, npm run test:e2e and npm run test:remote.",
+    });
+  }
+  const remote = scripts["test:remote"];
+  if (remote !== undefined && remote !== `node ${REMOTE_CHECK}`) {
+    findings.push({
+      rule: "ARCH-07",
+      file,
+      line: lineOf(text, '"test:remote"'),
+      message: `test:remote must run only the remote check ${REMOTE_CHECK} (A-08).`,
+      fix: `set "test:remote": "node ${REMOTE_CHECK}".`,
     });
   }
   const smoke = typeof scripts["smoke:live"] === "string" ? scripts["smoke:live"] : "";
@@ -260,10 +389,11 @@ export function checkPackageScripts(text: string, file = "package.json"): Findin
   return findings;
 }
 
-/** Every .ts file under src/ and test/ of the repository. */
+/** Every .ts file under src/, test/ and scripts/ of the repository. */
 export function loadSourceFiles(root: string): SourceFile[] {
   const files: SourceFile[] = [];
   const walk = (dir: string) => {
+    if (!existsSync(dir)) return;
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
@@ -274,5 +404,6 @@ export function loadSourceFiles(root: string): SourceFile[] {
   };
   walk(join(root, "src"));
   walk(join(root, "test"));
+  walk(join(root, "scripts"));
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }

@@ -9,3 +9,7 @@ coverage/
 .DS_Store
 __pycache__/
 *.pyc
+
+# Archon-Lite data (ARCHON_DATA_DIR default) and live smoke data folders
+data/
+/.smoke-*/

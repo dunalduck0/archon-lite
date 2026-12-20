@@ -17,3 +17,20 @@ Up-front brief (given to `talk-feature` before it asked): `npm start` on Windows
 
 | Gate | plan-feature: approve plan (M-01 form chat + SDK safety, M-02 live SSE + Edge e2e)? | Approved. |
 | Impl | code-feature M-02 found the lockfile resolved to a private Azure DevOps feed; CI on GitHub could not fetch it. | Rewrite every `resolved` URL to registry.npmjs.org (same integrity hashes); `npm ci` verified. Keep this rule after each install. |
+
+## v0.2: Ubuntu backend, sessions on disk, LAN access
+
+Brief decisions given to talk-feature (proxy): Ubuntu `homeserver-dev` bound to 192.168.1.55:4110 (no tunnels: forwarding disabled), everything under `~/arena/c1/`, transient systemd user unit `c1-archon`, `npm run deploy` ships the local commit with `git archive` over SSH, one JSON file per session written atomically, restart keeps sessions and resumes SDK context via `resumeSession`, SDK state under the data folder if auth still works, single logged-in host user, interim access key off loopback (cookie, hashed tokens, rate limit), `npm run test:remote` with headless Edge from Windows.
+
+| # | Proposal (talk-feature) | Answer |
+|---|---|---|
+| 1–3 | Separate components: Session store (C-05 `src/store/`), Access (C-06 `src/access/`), Deploy (C-07 `scripts/`). | Accepted. |
+| 4 | `ARCHON_HOST` must be IPv4, not 0.0.0.0; bad host/port exits with one line. | Accepted. |
+| 5–9 | Save on Ctrl+C/SIGTERM; partial reply saved at most every 5 s; "running" loads as failed with restart notice; SDK session ID saved on open; per-session serialized saves with retry. | Accepted. |
+| 10–12 | Resume-failure notice text; `openConversation({ resumeId? })`; sign-in/network failures keep the resume for next send, other failures start fresh. | Accepted. |
+| 13–14 | SDK home `<dataDir>/copilot`; working folder `<dataDir>/workspace` (Windows smoke must show no repo files leak). | Accepted. |
+| 15–20 | `npm ci --omit=dev` with cache in `~/arena/c1/npm-cache`; releases folder keeping 3; absolute Node path in unit; 30 s health wait, no auto-rollback; restart re-creates the transient unit; warn about uncommitted changes. | Accepted. |
+| 21–29 | Access key 32 random bytes; token hashes in `access-tokens.json`; cookie `archon_access` 30 days; 10 wrong keys/60 s → 429; 401 form/plain text; 303 to `/`; fixed messages; unstyled form; `/healthz` open but Host-checked. | Accepted. |
+| 30–32 | Versioned session files, strict file-name/ID match; `[test:remote]` sessions stay; live smoke checks resumed conversation has no tools. | Accepted. |
+| 33–34 | Invariants A-09…A-13; PR workflow adds Ubuntu checks before push. | Accepted. |
+| Gate | Approve design.md, AGENTS.md, pr-workflow.md for v0.2? | Approved. |

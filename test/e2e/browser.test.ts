@@ -1,14 +1,15 @@
 // End-to-end: the real server (C-01) with the C-04 stand-in, driven by headless Edge in a
-// disposable profile (Flows 1–4, A-03–A-05/A-08). No Copilot login or live SDK run.
+// disposable profile (Flows 1–4, A-03–A-05/A-08/A-11). No Copilot login or live SDK run.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright-core";
-import { NOTICES, titleOf } from "../../src/sessions/sessions.ts";
+import { NOTICES, RESTART_NOTICE, RESUME_NOTICE, titleOf } from "../../src/sessions/sessions.ts";
 import { FAKE_TOKEN } from "../support/hostile.ts";
 import { createGate } from "../support/scripted-agent.ts";
-import type { Gate, ScriptedAgentOptions } from "../support/scripted-agent.ts";
+import type { Gate } from "../support/scripted-agent.ts";
+import { missingSessionError } from "../support/scripted-sdk.ts";
 import { startFixture } from "../support/server-fixture.ts";
-import type { Fixture } from "../support/server-fixture.ts";
+import type { Fixture, FixtureOptions } from "../support/server-fixture.ts";
 import { launchEdge } from "./edge.ts";
 import type { Edge } from "./edge.ts";
 
@@ -33,7 +34,7 @@ after(async () => {
   await edge?.close();
 });
 
-async function fixture(options: ScriptedAgentOptions): Promise<Fixture> {
+async function fixture(options: FixtureOptions): Promise<Fixture> {
   const f = await startFixture(options);
   fixtures.push(f);
   return f;
@@ -79,6 +80,11 @@ async function messages(page: Page): Promise<string[]> {
     out.push(`${kind}: ${(await item.locator(".text").textContent()) ?? ""}`);
   }
   return out;
+}
+
+/** True once the page shows `count` messages and no reply in progress. */
+async function replied(page: Page, count: number): Promise<boolean> {
+  return (await page.locator(".partial").count()) === 0 && (await messages(page)).length === count;
 }
 
 async function sidebarTop(page: Page): Promise<string> {
@@ -160,7 +166,7 @@ test("a live reply streams in, sending is disabled then enabled, and other tabs 
   await until(async () => (await sidebarTop(one)) === "fast | idle", "newest activity first in the first tab");
   await one.evaluate("window.__samePage = true");
   await sendInPage(one, "follow  up");
-  await until(async () => (await messages(one)).length === 4, "the in-page follow-up reply");
+  await until(() => replied(one, 4), "the in-page follow-up reply");
   assert.deepEqual((await messages(one)).slice(2), ["user: follow  up", "assistant: Reply to: follow  up"]);
   assert.equal(await one.evaluate("window.__samePage"), true, "sent without leaving the page");
   assert.equal(await one.locator("#reply-prompt").inputValue(), "", "the box is cleared");
@@ -178,7 +184,7 @@ test("a racing send shows the busy message beside the box while another session 
   });
   const one = await tab();
   const url = await startSession(one, f.url, "start");
-  await until(async () => (await messages(one)).length === 2, "the first reply");
+  await until(() => replied(one, 2), "the first reply");
 
   // The second tab gets no live updates, so its box stays enabled and its send races.
   const two = await tab();
@@ -196,7 +202,7 @@ test("a racing send shows the busy message beside the box while another session 
 
   const three = await tab();
   await startSession(three, f.url, "elsewhere");
-  await until(async () => (await messages(three)).length === 2, "another session replying meanwhile");
+  await until(() => replied(three, 2), "another session replying meanwhile");
   assert.deepEqual(await messages(three), ["user: elsewhere", "assistant: Reply to: elsewhere"]);
   assert.ok(await disabled(one), "the slow session is still replying");
   hold.release();
@@ -224,7 +230,7 @@ test("a mid-reply failure keeps the partial and notice, and sending again works 
   assert.ok(!(await page.content()).includes(FAKE_TOKEN), "no raw error on the page");
 
   await sendInPage(page, "retry");
-  await until(async () => (await messages(page)).length === 5, "the retried reply");
+  await until(() => replied(page, 5), "the retried reply");
   assert.equal((await messages(page))[4], "assistant: Reply to: retry");
   await until(async () => (await sidebarTop(page)) === "boom | idle", "idle again");
   assert.deepEqual(page.problems, []);
@@ -264,11 +270,51 @@ test("a dropped connection reconnects to current content without duplicates; reo
   await reopened.goto(url2);
   await until(async () => (await reopened.locator(".partial .text").textContent()) === "still ", "the turn still running after reopening");
   second.release();
-  await until(async () => (await messages(reopened)).length === 2, "the result");
+  await until(() => replied(reopened, 2), "the result");
   assert.deepEqual(await messages(reopened), ["user: two", "assistant: still going, then done"]);
   assert.deepEqual((await texts(reopened, "ul.sessions .title")), ["two", "one"]);
   assert.deepEqual(reopened.problems, []);
   await reopened.close();
+});
+
+test("an open page reconnects across a restart to the saved partial and one restart notice; a fresh conversation shows the resume notice live (Flow 3, A-11)", async () => {
+  const hold = gate();
+  let lost = false;
+  const f = await fixture({
+    reply: (prompt) =>
+      prompt === "cut" ? { deltas: HOSTILE_DELTAS, hold: hold.promise, final: "never shown" } : { deltas: ["fresh ", "reply"], delayMs: 400 },
+    resumeSession: () => {
+      if (lost) throw missingSessionError();
+    },
+  });
+  const page = await tab();
+  const url = await startSession(page, f.url, "cut");
+  await until(async () => ((await page.locator(".partial .text").textContent()) ?? "") === HOSTILE_DELTAS.join(""), "the live partial");
+  await f.restart();
+  hold.release();
+  await until(async () => (await page.locator(".message.notice").count()) === 1, "the reconnected snapshot");
+  await until(async () => (await page.locator("p.live").count()) === 0, "the live connection again");
+  const recovered = ["user: cut", `assistant: ${HOSTILE_DELTAS.join("")}`, `notice: ${RESTART_NOTICE}`];
+  assert.deepEqual(await messages(page), recovered, "no duplicates");
+  assert.equal(await page.locator(".message.assistant .text").innerText(), HOSTILE_DELTAS.join(""));
+  await assertNoInjection(page);
+  await until(async () => (await sidebarTop(page)) === "cut | failed", "the failed state");
+  assert.equal(await disabled(page), false, "a cut-off session accepts messages");
+
+  lost = true;
+  await sendInPage(page, "retry");
+  await until(
+    async () => (await page.locator(".partial").count()) === 1 && (await page.locator(".message.notice").count()) === 2,
+    "the resume notice while the fresh reply streams",
+  );
+  await until(() => replied(page, 6), "the fresh reply");
+  const after = [...recovered, "user: retry", `notice: ${RESUME_NOTICE}`, "assistant: fresh reply"];
+  assert.deepEqual(await messages(page), after);
+  await page.reload();
+  assert.deepEqual(await messages(page), after, "the same history on load");
+  assert.equal(page.url(), url);
+  assert.deepEqual(page.problems, []);
+  await page.close();
 });
 
 test("with script off the forms still work, text stays literal and the theme follows the OS (A-03)", async () => {
@@ -296,7 +342,7 @@ test("with script off the forms still work, text stays literal and the theme fol
     await Promise.all([page.waitForURL(url), page.locator("form.reply button").click()]);
     await until(async () => {
       await page.reload();
-      return (await messages(page)).length === 4;
+      return replied(page, 4);
     }, "the follow-up reply after refresh");
     assert.deepEqual((await messages(page)).slice(2), ["user: plain follow-up", `assistant: ${HOSTILE_DELTAS.join("")}`]);
     assert.deepEqual(page.problems, []);

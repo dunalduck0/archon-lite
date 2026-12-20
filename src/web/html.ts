@@ -85,10 +85,25 @@ export function sessionPage(sessions: SessionSummary[], session: SessionView, re
   return layout(session.title, sessions, session.id, undefined, main);
 }
 
-export const LOST_SESSION = "This session is not on this server. Sessions are lost when the server restarts.";
+/** Unknown session links (saved sessions survive restarts, so this means it never existed here). */
+export const LOST_SESSION = "There is no session at this address on this server.";
 
 export function notFoundPage(sessions: SessionSummary[], text: string): string {
   return layout("Not found", sessions, undefined, undefined, `<h1>Not found</h1><p class="hint">${escapeHtml(text)}</p>`);
+}
+
+/** The key form (C-02): no stylesheet or script, since nothing but this page and health is open without the key. */
+export function accessPage(error?: string): string {
+  return (
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width, initial-scale=1">` +
+    `<meta name="color-scheme" content="light dark"><title>Enter access key · Archon-Lite</title></head><body><main>` +
+    `<h1>Enter access key</h1><p>This Archon-Lite server needs its access key. The operator can read it on the server.</p>` +
+    `<form method="post" action="/access"><label for="key">Access key</label> ` +
+    `<input id="key" name="key" type="password" autocomplete="off" required autofocus> ` +
+    (error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : "") +
+    `<button type="submit">Enter</button></form></main></body></html>`
+  );
 }
 
 export function errorPage(): string {
