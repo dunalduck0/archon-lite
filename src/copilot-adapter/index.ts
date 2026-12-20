@@ -1,6 +1,7 @@
 import {
   CopilotAbortedError,
   CopilotAdapterError,
+  CopilotAuthError,
   CopilotConfigurationError,
   CopilotCredentialError,
   CopilotDisposedError,
@@ -30,6 +31,7 @@ import {
 export {
   CopilotAbortedError,
   CopilotAdapterError,
+  CopilotAuthError,
   CopilotConfigurationError,
   CopilotCredentialError,
   CopilotDisposedError,
@@ -64,25 +66,24 @@ export interface RunPromptCallbacks {
 export interface CopilotAdapter {
   readonly mode: CopilotAdapterMode;
   runPrompt(input: RunPromptInput, callbacks: RunPromptCallbacks): Promise<void>;
+  retireUserClient(userId: string): Promise<void>;
   dispose(): Promise<void>;
 }
 
 export interface CopilotAdapterOptions {
   readonly mode?: CopilotAdapterMode;
-  readonly token?: string;
   readonly offlineScript?: OfflineScript;
   readonly clientFactory?: SdkClientFactory;
 }
 
 export type ResolvedAdapterConfig =
   | { readonly mode: "offline" }
-  | { readonly mode: "live"; readonly token: string };
+  | { readonly mode: "live" };
 
 export function resolveAdapterConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): ResolvedAdapterConfig {
   const rawMode = env.ARCHON_COPILOT_MODE?.trim().toLowerCase();
-  const explicitToken = env.ARCHON_COPILOT_TOKEN?.trim() ?? "";
 
   if (rawMode !== undefined && rawMode !== "" && rawMode !== "offline" && rawMode !== "live") {
     throw new CopilotConfigurationError(
@@ -90,37 +91,38 @@ export function resolveAdapterConfigFromEnv(
     );
   }
 
-  if (rawMode === "offline") {
-    return { mode: "offline" };
-  }
-
   if (rawMode === "live") {
-    if (explicitToken.length === 0) {
-      throw new CopilotCredentialError(
-        "Live Copilot mode requires an explicit ARCHON_COPILOT_TOKEN; host login fallback is disabled.",
-      );
-    }
-    return { mode: "live", token: explicitToken };
-  }
-
-  if (explicitToken.length > 0) {
-    return { mode: "live", token: explicitToken };
+    return { mode: "live" };
   }
 
   return { mode: "offline" };
 }
 
-export function createCopilotAdapter(options: CopilotAdapterOptions = {}): CopilotAdapter {
-  const explicitToken = options.token?.trim() ?? "";
-  const mode: CopilotAdapterMode =
-    options.mode ?? (explicitToken.length > 0 ? "live" : "offline");
+interface UserClientEntry {
+  readonly userId: string;
+  readonly credential: string;
+  client?: SdkClientLike;
+  startPromise?: Promise<SdkClientLike>;
+  retired: boolean;
+}
 
-  if (mode === "live" && explicitToken.length === 0) {
-    throw new CopilotCredentialError(
-      "Live Copilot mode requires an explicit token; host login fallback is disabled.",
-    );
+async function stopSdkClientSafely(client: SdkClientLike): Promise<void> {
+  try {
+    const stopErrors = await client.stop();
+    if (stopErrors.length > 0) {
+      await client.forceStop();
+    }
+  } catch {
+    try {
+      await client.forceStop();
+    } catch {
+      // Ignore secondary shutdown errors during forced cleanup.
+    }
   }
+}
 
+export function createCopilotAdapter(options: CopilotAdapterOptions = {}): CopilotAdapter {
+  const mode: CopilotAdapterMode = options.mode ?? "offline";
   let disposed = false;
 
   if (mode === "offline") {
@@ -131,6 +133,16 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
       async runPrompt(input: RunPromptInput, callbacks: RunPromptCallbacks): Promise<void> {
         if (disposed) {
           const err = new CopilotDisposedError();
+          callbacks.onError?.(err);
+          throw err;
+        }
+        if (input.userId.trim().length === 0) {
+          const err = new CopilotAuthError("Copilot authorization failed");
+          callbacks.onError?.(err);
+          throw err;
+        }
+        if (input.credential !== undefined && input.credential.trim().length === 0) {
+          const err = new CopilotAuthError("Copilot authorization failed");
           callbacks.onError?.(err);
           throw err;
         }
@@ -156,6 +168,9 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
           throw typed;
         }
       },
+      async retireUserClient(_userId: string): Promise<void> {
+        // Offline stand-in holds no persistent SDK client processes.
+      },
       async dispose(): Promise<void> {
         disposed = true;
       },
@@ -163,28 +178,106 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
   }
 
   const clientFactory: SdkClientFactory = options.clientFactory ?? createLiveSdkClient;
-  let client: SdkClientLike | undefined;
-  let startPromise: Promise<SdkClientLike> | undefined;
+  const userClients = new Map<string, UserClientEntry>();
 
-  async function getStartedClient(): Promise<SdkClientLike> {
-    if (client !== undefined) {
-      return client;
+  async function retireEntry(entry: UserClientEntry): Promise<void> {
+    if (entry.retired) {
+      return;
     }
-    if (startPromise === undefined) {
-      startPromise = (async () => {
+    entry.retired = true;
+    if (userClients.get(entry.userId) === entry) {
+      userClients.delete(entry.userId);
+    }
+
+    let activeClient = entry.client;
+    if (activeClient === undefined && entry.startPromise !== undefined) {
+      try {
+        activeClient = await entry.startPromise;
+      } catch {
+        activeClient = undefined;
+      }
+    }
+    entry.client = undefined;
+    entry.startPromise = undefined;
+
+    if (activeClient !== undefined) {
+      await stopSdkClientSafely(activeClient);
+    }
+  }
+
+  async function retireUserClient(userId: string): Promise<void> {
+    const trimmedUserId = userId.trim();
+    if (trimmedUserId.length === 0) {
+      return;
+    }
+    const existing = userClients.get(trimmedUserId);
+    if (existing !== undefined) {
+      await retireEntry(existing);
+    }
+  }
+
+  async function getStartedUserClient(userId: string, credential: string): Promise<SdkClientLike> {
+    while (true) {
+      if (disposed) {
+        throw new CopilotDisposedError();
+      }
+
+      const existing = userClients.get(userId);
+      if (existing !== undefined) {
+        if (existing.retired) {
+          userClients.delete(userId);
+          continue;
+        }
+        if (existing.credential !== credential) {
+          // Credential rotated: retire old client before creating a new one.
+          await retireEntry(existing);
+          continue;
+        }
+        if (existing.client !== undefined) {
+          return existing.client;
+        }
+        if (existing.startPromise !== undefined) {
+          const started = await existing.startPromise;
+          if (!existing.retired && !disposed) {
+            return started;
+          }
+          continue;
+        }
+      }
+
+      const entry: UserClientEntry = {
+        userId,
+        credential,
+        retired: false,
+      };
+      userClients.set(userId, entry);
+
+      const startPromise = (async () => {
         const instance = clientFactory({
-          gitHubToken: explicitToken,
+          gitHubToken: credential,
           useLoggedInUser: false,
         });
         await instance.start();
-        client = instance;
+        if (entry.retired || disposed) {
+          await stopSdkClientSafely(instance);
+          throw disposed ? new CopilotDisposedError() : new CopilotAuthError("Copilot authorization failed");
+        }
+        entry.client = instance;
         return instance;
       })().catch((error) => {
-        startPromise = undefined;
+        if (userClients.get(userId) === entry) {
+          userClients.delete(userId);
+        }
+        entry.startPromise = undefined;
         throw error;
       });
+
+      entry.startPromise = startPromise;
+      const started = await startPromise;
+      if (!entry.retired && !disposed) {
+        return started;
+      }
     }
-    return startPromise;
   }
 
   return {
@@ -192,6 +285,14 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
     async runPrompt(input: RunPromptInput, callbacks: RunPromptCallbacks): Promise<void> {
       if (disposed) {
         const err = new CopilotDisposedError();
+        callbacks.onError?.(err);
+        throw err;
+      }
+
+      const userId = input.userId.trim();
+      const credential = input.credential?.trim() ?? "";
+      if (userId.length === 0 || credential.length === 0) {
+        const err = new CopilotAuthError("Copilot authorization failed");
         callbacks.onError?.(err);
         throw err;
       }
@@ -209,7 +310,7 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
           throw new CopilotAbortedError();
         }
 
-        const activeClient = await getStartedClient();
+        const activeClient = await getStartedUserClient(userId, credential);
         if (signal?.aborted) {
           throw new CopilotAbortedError();
         }
@@ -292,28 +393,15 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
         }
       }
     },
+    retireUserClient,
     async dispose(): Promise<void> {
       if (disposed) {
         return;
       }
       disposed = true;
-      const activeClient = client;
-      client = undefined;
-      startPromise = undefined;
-      if (activeClient !== undefined) {
-        try {
-          const stopErrors = await activeClient.stop();
-          if (stopErrors.length > 0) {
-            await activeClient.forceStop();
-          }
-        } catch {
-          try {
-            await activeClient.forceStop();
-          } catch {
-            // Ignore secondary shutdown errors during forced cleanup.
-          }
-        }
-      }
+      const entries = [...userClients.values()];
+      userClients.clear();
+      await Promise.allSettled(entries.map((entry) => retireEntry(entry)));
     },
   };
 }

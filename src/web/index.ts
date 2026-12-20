@@ -5,15 +5,33 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  CsrfError,
+  NotAdmittedError,
+  SESSION_COOKIE_NAME,
+  UnauthorizedError,
+  parseCookieHeader,
+  type AuthenticatedSession,
+  type IdentityStore,
+} from "../identity/index.ts";
+import {
   DuplicateRequestConflictError,
   InvalidPromptError,
   InvalidRunTransitionError,
   RunNotFoundError,
+  RunOwnershipError,
   SessionNotFoundError,
+  TurnOwnershipError,
   type SessionEvent,
+  type SessionSortDir,
+  type SessionSortField,
   type SessionStore,
 } from "../sessions/index.ts";
-import { renderErrorPage, renderHomePage, renderSessionPage } from "./templates.ts";
+import {
+  renderErrorPage,
+  renderHomePage,
+  renderLoginPage,
+  renderSessionPage,
+} from "./templates.ts";
 
 export { escapeHtml, renderSafeMarkdown, sanitizeLinkUrl } from "./markdown.ts";
 
@@ -40,9 +58,11 @@ export function assertSafeBindHost(host: string): string {
 }
 
 export interface WebServerOptions {
+  readonly identity: IdentityStore;
   readonly sessions: SessionStore;
   readonly host?: string;
   readonly port?: number;
+  readonly sseAuthCheckIntervalMs?: number;
 }
 
 export interface WebServerAddress {
@@ -62,6 +82,16 @@ const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 4301;
 const MAX_BODY_BYTES = 64 * 1024;
 const SSE_HEARTBEAT_MS = 15_000;
+const DEFAULT_SSE_AUTH_CHECK_MS = 1_000;
+const OAUTH_STATE_COOKIE_NAME = "archon_oauth_state";
+
+function buildSessionCookie(cookieValue: string): string {
+  return `${SESSION_COOKIE_NAME}=${cookieValue}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`;
+}
+
+function buildClearSessionCookie(): string {
+  return `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_DIR = path.join(__dirname, "assets");
@@ -204,13 +234,32 @@ function getHeaderString(value: string | string[] | undefined): string | undefin
 }
 
 export function createWebServer(options: WebServerOptions): WebServer {
-  const { sessions } = options;
+  const { identity, sessions } = options;
   const host = assertSafeBindHost(options.host ?? DEFAULT_HOST);
   const port = options.port ?? DEFAULT_PORT;
+  const sseAuthCheckIntervalMs = options.sseAuthCheckIntervalMs ?? DEFAULT_SSE_AUTH_CHECK_MS;
 
   const activeSseCleanups = new Set<() => void>();
   let server: Server | undefined;
   let boundAddress: WebServerAddress | undefined;
+
+  function sendNotAdmitted(req: IncomingMessage, res: ServerResponse): void {
+    if (acceptsJson(req) || (req.method ?? "GET").toUpperCase() !== "GET") {
+      sendJson(res, 403, { error: "not admitted" });
+      return;
+    }
+    const nonce = createNonce();
+    sendHtml(
+      res,
+      403,
+      renderLoginPage({
+        nonce,
+        authMode: identity.authMode,
+        notAdmitted: true,
+      }),
+      nonce,
+    );
+  }
 
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = (req.method ?? "GET").toUpperCase();
@@ -244,27 +293,298 @@ export function createWebServer(options: WebServerOptions): WebServer {
       return;
     }
 
-    // GET / — Home page
+    // GET /login — Public sign-in page
+    if (method === "GET" && pathname === "/login") {
+      const nonce = createNonce();
+      const notAdmitted = requestUrl.searchParams.get("error") === "not_admitted";
+      sendHtml(
+        res,
+        notAdmitted ? 403 : 200,
+        renderLoginPage({
+          nonce,
+          authMode: identity.authMode,
+          standinProfiles: identity.getStandinProfiles(),
+          notAdmitted,
+        }),
+        nonce,
+      );
+      return;
+    }
+
+    // GET /auth/github — Begin GitHub OAuth flow
+    if (method === "GET" && pathname === "/auth/github") {
+      applySecurityHeaders(res);
+      if (identity.authMode !== "github") {
+        res.statusCode = 302;
+        res.setHeader("Location", "/login");
+        res.end();
+        return;
+      }
+      const state = randomBytes(16).toString("base64url");
+      res.setHeader(
+        "Set-Cookie",
+        `${OAUTH_STATE_COOKIE_NAME}=${state}; HttpOnly; SameSite=Lax; Path=/auth/callback; Max-Age=300`,
+      );
+      res.statusCode = 302;
+      res.setHeader("Location", identity.getGitHubAuthorizeUrl(state));
+      res.end();
+      return;
+    }
+
+    // GET /auth/callback — Complete GitHub OAuth (or stand-in code callback)
+    if (method === "GET" && pathname === "/auth/callback") {
+      const code = requestUrl.searchParams.get("code") ?? "";
+      if (identity.authMode === "github") {
+        const state = requestUrl.searchParams.get("state") ?? "";
+        const cookies = parseCookieHeader(req.headers.cookie);
+        const expectedState = cookies.get(OAUTH_STATE_COOKIE_NAME);
+        if (!state || !expectedState || state !== expectedState) {
+          throw new UnauthorizedError("Invalid OAuth state.");
+        }
+      }
+      try {
+        const profile = await identity.verifyGitHubOAuthCode(code);
+        const { cookieValue } = await identity.createBrowserSession(profile);
+        applySecurityHeaders(res);
+        res.setHeader("Set-Cookie", [
+          buildSessionCookie(cookieValue),
+          `${OAUTH_STATE_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/auth/callback; Max-Age=0`,
+        ]);
+        res.statusCode = 303;
+        res.setHeader("Location", "/");
+        res.end();
+        return;
+      } catch (error) {
+        if (error instanceof NotAdmittedError) {
+          sendNotAdmitted(req, res);
+          return;
+        }
+        throw error;
+      }
+    }
+
+    // POST /auth/standin — Stand-in sign-in (disabled in live GitHub OAuth mode)
+    if (method === "POST" && pathname === "/auth/standin") {
+      if (identity.authMode !== "standin") {
+        if (acceptsJson(req)) {
+          sendJson(res, 404, { error: "Not found." });
+          return;
+        }
+        const nonce = createNonce();
+        sendHtml(
+          res,
+          404,
+          renderErrorPage({
+            status: 404,
+            title: "Not Found",
+            message: "Stand-in authentication is disabled.",
+            nonce,
+          }),
+          nonce,
+        );
+        return;
+      }
+
+      const body = await parseFormOrJson(req);
+      const account = body.account ?? body.githubId ?? body.code ?? "";
+      try {
+        const profile = await identity.verifyGitHubOAuthCode(account);
+        const { cookieValue, session } = await identity.createBrowserSession(profile);
+        if (acceptsJson(req)) {
+          res.setHeader("Set-Cookie", buildSessionCookie(cookieValue));
+          sendJson(res, 200, { member: session.member, csrfToken: session.csrfToken });
+          return;
+        }
+        applySecurityHeaders(res);
+        res.setHeader("Set-Cookie", buildSessionCookie(cookieValue));
+        res.statusCode = 303;
+        res.setHeader("Location", "/");
+        res.end();
+        return;
+      } catch (error) {
+        if (error instanceof NotAdmittedError) {
+          if (acceptsJson(req)) {
+            sendJson(res, 403, { error: "not admitted" });
+            return;
+          }
+          const nonce = createNonce();
+          sendHtml(
+            res,
+            403,
+            renderLoginPage({
+              nonce,
+              authMode: identity.authMode,
+              notAdmitted: true,
+            }),
+            nonce,
+          );
+          return;
+        }
+        throw error;
+      }
+    }
+
+    // All remaining routes require an authenticated, currently admitted member
+    let auth: AuthenticatedSession;
+    try {
+      auth = await identity.verifyRequestCookie(req.headers.cookie);
+    } catch (error) {
+      const isApiOrSse =
+        method !== "GET" || acceptsJson(req) || pathname.endsWith("/events");
+      if (error instanceof NotAdmittedError) {
+        if (isApiOrSse) {
+          sendJson(res, 403, { error: "not admitted" });
+          return;
+        }
+        const nonce = createNonce();
+        sendHtml(
+          res,
+          403,
+          renderLoginPage({
+            nonce,
+            authMode: identity.authMode,
+            notAdmitted: true,
+          }),
+          nonce,
+        );
+        return;
+      }
+      if (error instanceof UnauthorizedError) {
+        if (isApiOrSse) {
+          sendJson(res, 401, { error: "Authentication required." });
+          return;
+        }
+        applySecurityHeaders(res);
+        res.statusCode = 302;
+        res.setHeader("Location", "/login");
+        res.end();
+        return;
+      }
+      throw error;
+    }
+
+    // POST /logout — CSRF-protected sign-out ending only this browser session
+    if (method === "POST" && pathname === "/logout") {
+      const body = await parseFormOrJson(req);
+      const csrfToken =
+        body.csrfToken ?? getHeaderString(req.headers["x-csrf-token"]);
+      try {
+        identity.verifyCsrfToken(auth, csrfToken);
+      } catch (error) {
+        if (error instanceof CsrfError) {
+          if (acceptsJson(req)) {
+            sendJson(res, 403, { error: error.message });
+            return;
+          }
+          const nonce = createNonce();
+          sendHtml(
+            res,
+            403,
+            renderErrorPage({
+              status: 403,
+              title: "Forbidden",
+              message: error.message,
+              nonce,
+              sessions: await sessions.listSessions(),
+              auth,
+            }),
+            nonce,
+          );
+          return;
+        }
+        throw error;
+      }
+
+      await identity.destroyBrowserSession(auth.sessionId);
+      res.setHeader("Set-Cookie", buildClearSessionCookie());
+      if (acceptsJson(req)) {
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      applySecurityHeaders(res);
+      res.statusCode = 303;
+      res.setHeader("Location", "/login");
+      res.end();
+      return;
+    }
+
+    // GET / — Home page with URL-backed creator/participant filters and sort
     if (method === "GET" && pathname === "/") {
+      const rawCreator = requestUrl.searchParams.get("creator")?.trim() ?? "";
+      const rawParticipant = requestUrl.searchParams.get("participant")?.trim() ?? "";
+      const creator =
+        rawCreator.toLowerCase() === "me" ? auth.member.githubId : rawCreator;
+      const participant =
+        rawParticipant.toLowerCase() === "me" ? auth.member.githubId : rawParticipant;
+
+      const rawSort = requestUrl.searchParams.get("sort")?.trim().toLowerCase() ?? "";
+      const sort: SessionSortField =
+        rawSort === "created" || rawSort === "title" || rawSort === "updated"
+          ? rawSort
+          : "updated";
+
+      const rawDir = requestUrl.searchParams.get("dir")?.trim().toLowerCase() ?? "";
+      const dir: SessionSortDir =
+        rawDir === "asc" || rawDir === "desc"
+          ? rawDir
+          : sort === "title"
+            ? "asc"
+            : "desc";
+
+      const filteredSessions = await sessions.listSessions({
+        ...(creator.length > 0 ? { creator } : {}),
+        ...(participant.length > 0 ? { participant } : {}),
+        sort,
+        dir,
+      });
+      const sidebarSessions = await sessions.listSessions();
+      const members = await identity.listMembers({ includeRevoked: true });
+
       const nonce = createNonce();
       const html = renderHomePage({
-        sessions: sessions.listSessions(),
+        sessions: filteredSessions,
+        sidebarSessions,
+        members,
+        filters: { creator, participant, sort, dir },
         nonce,
+        auth,
       });
       sendHtml(res, 200, html, nonce);
       return;
     }
 
-    // POST /sessions — Create session and redirect (303)
+    // POST /sessions — Create session with authenticated creator as initial turn holder (303)
     if (method === "POST" && pathname === "/sessions") {
       const body = await parseFormOrJson(req);
-      const created = sessions.createSession(
+      const created = await sessions.createSession(
+        auth.member,
         body.title !== undefined ? { title: body.title } : undefined,
       );
       applySecurityHeaders(res);
       res.statusCode = 303;
       res.setHeader("Location", `/sessions/${encodeURIComponent(created.id)}`);
       res.end();
+      return;
+    }
+
+    // POST /sessions/:id/turn/claim — Claim turn for authenticated member
+    const claimTurnMatch = /^\/sessions\/([^/]+)\/turn\/claim$/.exec(pathname);
+    if (claimTurnMatch !== null && method === "POST") {
+      let sessionId: string;
+      try {
+        sessionId = decodeURIComponent(claimTurnMatch[1]!);
+      } catch {
+        throw new BadRequestError("Malformed session identifier.");
+      }
+      const updated = await sessions.claimTurn(sessionId, auth.member);
+      if (acceptsJson(req)) {
+        sendJson(res, 200, { session: updated });
+      } else {
+        applySecurityHeaders(res);
+        res.statusCode = 303;
+        res.setHeader("Location", `/sessions/${encodeURIComponent(sessionId)}`);
+        res.end();
+      }
       return;
     }
 
@@ -289,18 +609,18 @@ export function createWebServer(options: WebServerOptions): WebServer {
           if (typeof sessions.stopRun !== "function") {
             throw new Error("Session store does not support stopRun.");
           }
-          updatedRun = sessions.stopRun(sessionId, runId);
+          updatedRun = await sessions.stopRun(sessionId, runId, auth.member);
         } else if (action === "resume") {
           if (typeof sessions.resumeRun !== "function") {
             throw new Error("Session store does not support resumeRun.");
           }
-          updatedRun = sessions.resumeRun(sessionId, runId);
+          updatedRun = await sessions.resumeRun(sessionId, runId, auth.member);
         } else {
           if (typeof sessions.answerRun !== "function") {
             throw new Error("Session store does not support answerRun.");
           }
           const body = await parseFormOrJson(req);
-          updatedRun = sessions.answerRun(sessionId, runId, body.answer ?? "");
+          updatedRun = await sessions.answerRun(sessionId, runId, auth.member, body.answer ?? "");
         }
 
         if (acceptsJson(req)) {
@@ -313,20 +633,46 @@ export function createWebServer(options: WebServerOptions): WebServer {
         }
         return;
       } catch (error) {
+        if (error instanceof RunOwnershipError) {
+          if (acceptsJson(req)) {
+            sendJson(res, 403, {
+              error: error.message,
+              code: "RUN_OWNERSHIP_REQUIRED",
+              authorId: error.authorId,
+            });
+            return;
+          }
+          const snapshot = await sessions.getSession(sessionId);
+          const nonce = createNonce();
+          sendHtml(
+            res,
+            403,
+            renderSessionPage({
+              session: snapshot,
+              sessions: await sessions.listSessions(),
+              nonce,
+              auth,
+              errorMessage: error.message,
+            }),
+            nonce,
+          );
+          return;
+        }
         if (error instanceof InvalidPromptError) {
           if (acceptsJson(req)) {
             sendJson(res, 400, { error: error.message });
             return;
           }
-          const snapshot = sessions.getSession(sessionId);
+          const snapshot = await sessions.getSession(sessionId);
           const nonce = createNonce();
           sendHtml(
             res,
             400,
             renderSessionPage({
               session: snapshot,
-              sessions: sessions.listSessions(),
+              sessions: await sessions.listSessions(),
               nonce,
+              auth,
               errorMessage: error.message,
             }),
             nonce,
@@ -342,15 +688,16 @@ export function createWebServer(options: WebServerOptions): WebServer {
             });
             return;
           }
-          const snapshot = sessions.getSession(sessionId);
+          const snapshot = await sessions.getSession(sessionId);
           const nonce = createNonce();
           sendHtml(
             res,
             409,
             renderSessionPage({
               session: snapshot,
-              sessions: sessions.listSessions(),
+              sessions: await sessions.listSessions(),
               nonce,
+              auth,
               errorMessage: error.message,
             }),
             nonce,
@@ -374,25 +721,27 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
       // GET /sessions/:id — Session page
       if (method === "GET" && subRoute === "") {
-        const snapshot = sessions.getSession(sessionId);
+        const snapshot = await sessions.getSession(sessionId);
         const nonce = createNonce();
         const html = renderSessionPage({
           session: snapshot,
-          sessions: sessions.listSessions(),
+          sessions: await sessions.listSessions(),
           nonce,
+          auth,
         });
         sendHtml(res, 200, html, nonce);
         return;
       }
 
-      // POST /sessions/:id/prompts — Submit prompt (optional requestId)
+      // POST /sessions/:id/prompts — Submit prompt (turn holder only, authenticated actor)
       if (method === "POST" && subRoute === "/prompts") {
         const body = await parseFormOrJson(req);
         const prompt = body.prompt ?? "";
         const requestId = body.requestId;
         try {
-          const result = sessions.submitPrompt(
+          const result = await sessions.submitPrompt(
             sessionId,
+            auth.member,
             prompt,
             requestId !== undefined ? { requestId } : undefined,
           );
@@ -406,20 +755,46 @@ export function createWebServer(options: WebServerOptions): WebServer {
           }
           return;
         } catch (error) {
+          if (error instanceof TurnOwnershipError) {
+            if (acceptsJson(req)) {
+              sendJson(res, 403, {
+                error: error.message,
+                code: "TURN_OWNERSHIP_REQUIRED",
+                turnHolderId: error.turnHolderId,
+              });
+              return;
+            }
+            const snapshot = await sessions.getSession(sessionId);
+            const nonce = createNonce();
+            sendHtml(
+              res,
+              403,
+              renderSessionPage({
+                session: snapshot,
+                sessions: await sessions.listSessions(),
+                nonce,
+                auth,
+                errorMessage: error.message,
+              }),
+              nonce,
+            );
+            return;
+          }
           if (error instanceof InvalidPromptError) {
             if (acceptsJson(req)) {
               sendJson(res, 400, { error: error.message });
               return;
             }
-            const snapshot = sessions.getSession(sessionId);
+            const snapshot = await sessions.getSession(sessionId);
             const nonce = createNonce();
             sendHtml(
               res,
               400,
               renderSessionPage({
                 session: snapshot,
-                sessions: sessions.listSessions(),
+                sessions: await sessions.listSessions(),
                 nonce,
+                auth,
                 errorMessage: error.message,
               }),
               nonce,
@@ -436,15 +811,16 @@ export function createWebServer(options: WebServerOptions): WebServer {
               });
               return;
             }
-            const snapshot = sessions.getSession(sessionId);
+            const snapshot = await sessions.getSession(sessionId);
             const nonce = createNonce();
             sendHtml(
               res,
               409,
               renderSessionPage({
                 session: snapshot,
-                sessions: sessions.listSessions(),
+                sessions: await sessions.listSessions(),
                 nonce,
+                auth,
                 errorMessage: error.message,
               }),
               nonce,
@@ -455,10 +831,10 @@ export function createWebServer(options: WebServerOptions): WebServer {
         }
       }
 
-      // GET /sessions/:id/events — SSE stream with Last-Event-ID replay and session.snapshot fallback
+      // GET /sessions/:id/events — SSE stream with Last-Event-ID replay, session.snapshot fallback, and live admission checks
       if (method === "GET" && subRoute === "/events") {
         // Validate session existence before flushing SSE headers so unknown sessions return 404.
-        sessions.getSession(sessionId);
+        await sessions.getSession(sessionId);
         const lastEventId = getHeaderString(req.headers["last-event-id"]);
 
         applySecurityHeaders(res);
@@ -469,34 +845,81 @@ export function createWebServer(options: WebServerOptions): WebServer {
         res.setHeader("X-Accel-Buffering", "no");
         res.flushHeaders();
 
-        const unsubscribe = sessions.subscribe(
+        let cleanedUp = false;
+        let unsubscribe: (() => void) | undefined;
+        let heartbeat: ReturnType<typeof setInterval> | undefined;
+        let authCheckTimer: ReturnType<typeof setInterval> | undefined;
+
+        const cleanup = (): void => {
+          if (cleanedUp) {
+            return;
+          }
+          cleanedUp = true;
+          if (heartbeat !== undefined) {
+            clearInterval(heartbeat);
+          }
+          if (authCheckTimer !== undefined) {
+            clearInterval(authCheckTimer);
+          }
+          if (unsubscribe !== undefined) {
+            unsubscribe();
+          }
+          activeSseCleanups.delete(cleanup);
+          if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+        };
+
+        let pendingWrite: Promise<void> = Promise.resolve();
+        const enqueueAuthorizedWrite = (event: SessionEvent): void => {
+          if (cleanedUp) {
+            return;
+          }
+          pendingWrite = pendingWrite.then(async () => {
+            if (cleanedUp) {
+              return;
+            }
+            const active = await identity.isSessionActive(auth.sessionId, auth.member.githubId);
+            if (!active) {
+              cleanup();
+              return;
+            }
+            if (!cleanedUp) {
+              writeSseEvent(res, event.type, event, event.seq);
+            }
+          });
+        };
+
+        unsubscribe = sessions.subscribe(
           sessionId,
           (event: SessionEvent) => {
-            writeSseEvent(res, event.type, event, event.seq);
+            enqueueAuthorizedWrite(event);
           },
           { lastEventId },
         );
 
-        const heartbeat = setInterval(() => {
+        heartbeat = setInterval(() => {
           if (!res.writableEnded && !res.destroyed) {
             res.write(": keepalive\n\n");
           }
         }, SSE_HEARTBEAT_MS);
         heartbeat.unref();
 
-        let cleanedUp = false;
-        const cleanup = (): void => {
+        authCheckTimer = setInterval(() => {
           if (cleanedUp) {
             return;
           }
-          cleanedUp = true;
-          clearInterval(heartbeat);
-          unsubscribe();
-          activeSseCleanups.delete(cleanup);
-          if (!res.writableEnded && !res.destroyed) {
-            res.end();
-          }
-        };
+          pendingWrite = pendingWrite.then(async () => {
+            if (cleanedUp) {
+              return;
+            }
+            const active = await identity.isSessionActive(auth.sessionId, auth.member.githubId);
+            if (!active) {
+              cleanup();
+            }
+          });
+        }, sseAuthCheckIntervalMs);
+        authCheckTimer.unref();
 
         activeSseCleanups.add(cleanup);
         req.on("close", cleanup);
@@ -520,7 +943,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
         title: "Not Found",
         message: "The requested page does not exist.",
         nonce,
-        sessions: sessions.listSessions(),
+        sessions: await sessions.listSessions(),
       }),
       nonce,
     );
@@ -538,6 +961,51 @@ export function createWebServer(options: WebServerOptions): WebServer {
             if (!res.writableEnded) {
               res.end();
             }
+            return;
+          }
+
+          if (error instanceof UnauthorizedError) {
+            if (acceptsJson(req)) {
+              sendJson(res, 401, { error: error.message });
+              return;
+            }
+            const nonce = createNonce();
+            sendHtml(
+              res,
+              401,
+              renderErrorPage({
+                status: 401,
+                title: "Unauthorized",
+                message: error.message,
+                nonce,
+              }),
+              nonce,
+            );
+            return;
+          }
+
+          if (error instanceof NotAdmittedError) {
+            sendNotAdmitted(req, res);
+            return;
+          }
+
+          if (error instanceof TurnOwnershipError || error instanceof RunOwnershipError) {
+            if (acceptsJson(req)) {
+              sendJson(res, 403, { error: error.message });
+              return;
+            }
+            const nonce = createNonce();
+            sendHtml(
+              res,
+              403,
+              renderErrorPage({
+                status: 403,
+                title: "Forbidden",
+                message: error.message,
+                nonce,
+              }),
+              nonce,
+            );
             return;
           }
 

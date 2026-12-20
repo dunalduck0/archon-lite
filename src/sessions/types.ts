@@ -1,4 +1,5 @@
 import type { CopilotAdapter } from "../copilot-adapter/index.ts";
+import type { IdentityStore } from "../identity/index.ts";
 
 export type RunStatus =
   | "queued"
@@ -9,10 +10,34 @@ export type RunStatus =
   | "finished"
   | "failed";
 
+export interface SessionActor {
+  readonly githubId: string;
+  readonly login: string;
+  readonly avatarUrl?: string;
+}
+
+export interface SessionMemberInfo {
+  readonly githubId: string;
+  readonly login: string;
+  readonly avatarUrl: string;
+}
+
+export type SessionSortField = "updated" | "created" | "title";
+export type SessionSortDir = "asc" | "desc";
+
+export interface ListSessionsQuery {
+  readonly creator?: string;
+  readonly participant?: string;
+  readonly sort?: SessionSortField;
+  readonly dir?: SessionSortDir;
+}
+
 export interface TurnSnapshot {
   id: string;
   role: "user" | "assistant";
   content: string;
+  authorId: string;
+  authorLogin: string;
   runId?: string;
   createdAt: string;
 }
@@ -26,6 +51,8 @@ export interface PendingQuestion {
 export interface RunSnapshot {
   id: string;
   sessionId: string;
+  authorId: string;
+  authorLogin: string;
   prompt: string;
   requestId?: string;
   userTurnId: string;
@@ -43,6 +70,11 @@ export interface RunSnapshot {
 export interface SessionSummary {
   id: string;
   title: string;
+  creatorId: string;
+  creatorLogin: string;
+  turnHolderId: string;
+  turnHolderLogin: string;
+  participants: SessionMemberInfo[];
   createdAt: string;
   updatedAt: string;
   turnCount: number;
@@ -52,6 +84,11 @@ export interface SessionSummary {
 export interface SessionSnapshot {
   id: string;
   title: string;
+  creatorId: string;
+  creatorLogin: string;
+  turnHolderId: string;
+  turnHolderLogin: string;
+  participants: SessionMemberInfo[];
   createdAt: string;
   updatedAt: string;
   lastEventSeq: number;
@@ -75,6 +112,14 @@ export interface SubmitPromptResult {
 }
 
 export type CommittedSessionEvent =
+  | {
+      seq: number;
+      type: "turn.claimed";
+      sessionId: string;
+      turnHolderId: string;
+      turnHolderLogin: string;
+      previousTurnHolderId: string;
+    }
   | {
       seq: number;
       type: "run.queued";
@@ -119,72 +164,94 @@ export interface SubscribeOptions {
   readonly lastEventId?: string | number | null;
 }
 
-export interface PersistedSessionIndexEntry {
-  id: string;
-  title: string;
-  createdAt: string;
-  updatedAt: string;
-  order: number;
-}
+export type SessionStorageMode = "memory" | "postgres";
 
-export interface PersistedSessionIndex {
-  nextOrder: number;
-  sessions: PersistedSessionIndexEntry[];
+export interface PersistedRunRecord extends RunSnapshot {
+  queueOrder?: number;
 }
 
 export interface PersistedSessionRecord {
   id: string;
   title: string;
+  creatorId: string;
+  creatorLogin: string;
+  turnHolderId: string;
+  turnHolderLogin: string;
+  participants: SessionMemberInfo[];
   createdAt: string;
   updatedAt: string;
   order: number;
   lastEventSeq: number;
+  lastQueueOrder?: number;
   requestIndex: Record<string, string>;
   turns: TurnSnapshot[];
-  runs: RunSnapshot[];
+  runs: PersistedRunRecord[];
   events: CommittedSessionEvent[];
 }
 
+export interface SaveSessionOptions {
+  readonly appendedEvent?: CommittedSessionEvent;
+  readonly changedTurns?: readonly TurnSnapshot[];
+  readonly changedRuns?: readonly PersistedRunRecord[];
+  readonly changedParticipants?: readonly SessionMemberInfo[];
+}
+
 export interface SessionPersistence {
-  loadAll(): { nextOrder: number; sessions: PersistedSessionRecord[] };
-  saveSession(
-    session: PersistedSessionRecord,
-    index: PersistedSessionIndex,
-    options?: { readonly updateIndex?: boolean },
-  ): void;
+  readonly mode: SessionStorageMode;
+  migrate(): Promise<void>;
+  loadAll(): Promise<{ nextOrder: number; sessions: PersistedSessionRecord[] }>;
+  saveSession(session: PersistedSessionRecord, options?: SaveSessionOptions): Promise<void>;
+  dispose(): Promise<void>;
 }
 
 export interface SessionStoreOptions {
   readonly adapter: CopilotAdapter;
-  readonly dataDir?: string;
+  readonly identity?: IdentityStore;
+  readonly databaseUrl?: string;
   readonly persistence?: SessionPersistence;
 }
 
 export interface SessionStore {
-  createSession(input?: CreateSessionInput): SessionSummary;
-  listSessions(): SessionSummary[];
-  getSession(sessionId: string): SessionSnapshot;
+  readonly storageMode?: SessionStorageMode;
+  createSession(actor: SessionActor, input?: CreateSessionInput): Promise<SessionSummary>;
+  listSessions(query?: ListSessionsQuery): Promise<SessionSummary[]>;
+  getSession(sessionId: string): Promise<SessionSnapshot>;
+  claimTurn(sessionId: string, actor: SessionActor): Promise<SessionSnapshot>;
   submitPrompt(
     sessionId: string,
+    actor: SessionActor,
     prompt: string,
     options?: SubmitPromptOptions,
-  ): SubmitPromptResult;
+  ): Promise<SubmitPromptResult>;
   subscribe(
     sessionId: string,
     listener: SessionEventListener,
     options?: SubscribeOptions,
   ): () => void;
-  stopRun?(sessionId: string, runId: string): RunSnapshot;
-  resumeRun?(sessionId: string, runId: string): RunSnapshot;
-  answerRun?(sessionId: string, runId: string, answer: string): RunSnapshot;
+  stopRun?(sessionId: string, runId: string, actor: SessionActor): Promise<RunSnapshot>;
+  resumeRun?(sessionId: string, runId: string, actor: SessionActor): Promise<RunSnapshot>;
+  answerRun?(
+    sessionId: string,
+    runId: string,
+    actor: SessionActor,
+    answer: string,
+  ): Promise<RunSnapshot>;
+  migrate?(): Promise<void>;
   recover?(): Promise<void>;
   dispose?(): Promise<void>;
 }
 
 export interface DurableSessionStore extends SessionStore {
-  stopRun(sessionId: string, runId: string): RunSnapshot;
-  resumeRun(sessionId: string, runId: string): RunSnapshot;
-  answerRun(sessionId: string, runId: string, answer: string): RunSnapshot;
+  readonly storageMode: SessionStorageMode;
+  stopRun(sessionId: string, runId: string, actor: SessionActor): Promise<RunSnapshot>;
+  resumeRun(sessionId: string, runId: string, actor: SessionActor): Promise<RunSnapshot>;
+  answerRun(
+    sessionId: string,
+    runId: string,
+    actor: SessionActor,
+    answer: string,
+  ): Promise<RunSnapshot>;
+  migrate(): Promise<void>;
   recover(): Promise<void>;
   dispose(): Promise<void>;
 }

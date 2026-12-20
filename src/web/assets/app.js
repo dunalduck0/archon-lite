@@ -104,8 +104,11 @@
     return status === "running" || status === "waiting" || status === "blocked";
   }
 
-  function buildRunControls(controlsEl, sessionId, runId, status) {
+  function buildRunControls(controlsEl, sessionId, runId, status, isAuthor) {
     controlsEl.textContent = "";
+    if (!isAuthor) {
+      return;
+    }
     var encodedSession = encodeURIComponent(sessionId);
     var encodedRun = encodeURIComponent(runId);
 
@@ -144,7 +147,7 @@
     }
   }
 
-  function createRunQuestionElement(sessionId, runId) {
+  function createRunQuestionElement(sessionId, runId, isAuthor, authorLogin) {
     var encodedSession = encodeURIComponent(sessionId);
     var encodedRun = encodeURIComponent(runId);
 
@@ -163,51 +166,108 @@
     promptP.setAttribute("data-run-question-text", runId);
     wrap.appendChild(promptP);
 
-    var form = document.createElement("form");
-    form.className = "answer-form";
-    form.method = "POST";
-    form.action = "/sessions/" + encodedSession + "/runs/" + encodedRun + "/answer";
-    form.setAttribute("data-run-action", "answer");
-    form.setAttribute("data-run-id", runId);
+    if (isAuthor) {
+      var form = document.createElement("form");
+      form.className = "answer-form";
+      form.method = "POST";
+      form.action = "/sessions/" + encodedSession + "/runs/" + encodedRun + "/answer";
+      form.setAttribute("data-run-action", "answer");
+      form.setAttribute("data-run-id", runId);
 
-    var input = document.createElement("input");
-    input.type = "text";
-    input.name = "answer";
-    input.className = "text-input answer-input";
-    input.placeholder = "Type your answer...";
-    input.autocomplete = "off";
-    input.setAttribute("data-answer-input", runId);
-    form.appendChild(input);
+      var input = document.createElement("input");
+      input.type = "text";
+      input.name = "answer";
+      input.className = "text-input answer-input";
+      input.placeholder = "Type your answer...";
+      input.autocomplete = "off";
+      input.setAttribute("data-answer-input", runId);
+      form.appendChild(input);
 
-    var submitBtn = document.createElement("button");
-    submitBtn.type = "submit";
-    submitBtn.className = "btn btn-primary btn-sm";
-    submitBtn.setAttribute("data-answer-submit", runId);
-    submitBtn.textContent = "Answer";
-    form.appendChild(submitBtn);
+      var submitBtn = document.createElement("button");
+      submitBtn.type = "submit";
+      submitBtn.className = "btn btn-primary btn-sm";
+      submitBtn.setAttribute("data-answer-submit", runId);
+      submitBtn.textContent = "Answer";
+      form.appendChild(submitBtn);
 
-    wrap.appendChild(form);
+      wrap.appendChild(form);
+    } else {
+      var readonlyNote = document.createElement("p");
+      readonlyNote.className = "run-question-readonly";
+      readonlyNote.setAttribute("data-run-question-readonly", runId);
+      readonlyNote.textContent = "Waiting for " + (authorLogin || "author") + " to answer.";
+      wrap.appendChild(readonlyNote);
+    }
+
     return wrap;
   }
 
-  function upsertTurn(messagesEl, sessionId, turn, run) {
+  function applyTurnHolder(messagesEl, turnHolderId, turnHolderLogin, currentUserId) {
+    messagesEl.setAttribute("data-turn-holder-id", turnHolderId || "");
+    var isHolder = Boolean(currentUserId && turnHolderId === currentUserId);
+
+    var holderLoginEl = document.querySelector("[data-turn-holder-login]");
+    if (holderLoginEl && turnHolderLogin) {
+      holderLoginEl.textContent = turnHolderLogin;
+    }
+
+    var claimForm = document.querySelector("[data-claim-turn-form]");
+    if (claimForm) {
+      claimForm.hidden = isHolder;
+    }
+
+    var lockNotice = document.querySelector("[data-turn-lock-notice]");
+    if (lockNotice) {
+      lockNotice.hidden = isHolder;
+      if (!isHolder && turnHolderLogin) {
+        lockNotice.textContent =
+          turnHolderLogin + " currently holds the turn. Click Claim turn to submit prompts.";
+      }
+    }
+
+    var promptInput = document.getElementById("prompt-input");
+    if (promptInput) {
+      promptInput.disabled = !isHolder;
+      promptInput.placeholder = isHolder
+        ? "Send a prompt..."
+        : "Claim turn to submit a prompt...";
+    }
+
+    var submitBtn = document.querySelector(".composer-submit");
+    if (submitBtn) {
+      submitBtn.disabled = !isHolder;
+    }
+  }
+
+  function upsertTurn(messagesEl, sessionId, turn, run, currentUserId) {
     var empty = messagesEl.querySelector("[data-empty-conversation]");
     if (empty) {
       empty.remove();
     }
+
+    var turnAuthorId = (run && run.authorId) || turn.authorId || "";
+    var turnAuthorLogin = (run && run.authorLogin) || turn.authorLogin || "member";
+    var isAuthor = Boolean(currentUserId && turnAuthorId && currentUserId === turnAuthorId);
 
     var article = messagesEl.querySelector('[data-turn-id="' + CSS.escape(turn.id) + '"]');
     if (!article) {
       article = document.createElement("article");
       article.className = "message message--" + turn.role;
       article.setAttribute("data-turn-id", turn.id);
+      if (turnAuthorId) {
+        article.setAttribute("data-author-id", turnAuthorId);
+      }
       if (turn.runId) {
         article.setAttribute("data-run-id", turn.runId);
       }
 
       var roleEl = document.createElement("div");
       roleEl.className = "message-role";
-      roleEl.textContent = turn.role === "user" ? "You" : "Assistant";
+      if (turn.role === "user") {
+        roleEl.textContent = turnAuthorLogin + (isAuthor ? " (You)" : "");
+      } else {
+        roleEl.textContent = "Assistant · for " + turnAuthorLogin;
+      }
       article.appendChild(roleEl);
 
       var bodyEl = document.createElement("div");
@@ -219,6 +279,10 @@
         var metaEl = document.createElement("div");
         metaEl.className = "run-meta";
         metaEl.setAttribute("data-run-meta", turn.runId);
+        if (turnAuthorId) {
+          metaEl.setAttribute("data-author-id", turnAuthorId);
+        }
+        metaEl.setAttribute("data-author-login", turnAuthorLogin);
 
         var rowEl = document.createElement("div");
         rowEl.className = "run-meta-row";
@@ -235,7 +299,9 @@
         rowEl.appendChild(controlsEl);
 
         metaEl.appendChild(rowEl);
-        metaEl.appendChild(createRunQuestionElement(sessionId, turn.runId));
+        metaEl.appendChild(
+          createRunQuestionElement(sessionId, turn.runId, isAuthor, turnAuthorLogin),
+        );
 
         var errEl = document.createElement("div");
         errEl.className = "run-error";
@@ -275,6 +341,8 @@
         run.status,
         run.errorMessage,
         run.pendingQuestion,
+        currentUserId,
+        run.authorId,
       );
     }
   }
@@ -287,8 +355,21 @@
     }
   }
 
-  function updateRunStatus(messagesEl, sessionId, runId, status, errorMessage, pendingQuestion) {
+  function updateRunStatus(
+    messagesEl,
+    sessionId,
+    runId,
+    status,
+    errorMessage,
+    pendingQuestion,
+    currentUserId,
+    runAuthorId,
+  ) {
     var escapedId = CSS.escape(runId);
+    var metaEl = messagesEl.querySelector('[data-run-meta="' + escapedId + '"]');
+    var authorId = runAuthorId || (metaEl ? metaEl.getAttribute("data-author-id") : "") || "";
+    var isAuthor = Boolean(currentUserId && authorId && currentUserId === authorId);
+
     var badge = messagesEl.querySelector('[data-run-badge="' + escapedId + '"]');
     if (badge) {
       badge.className = "status-pill status-pill--" + status;
@@ -297,7 +378,7 @@
 
     var controlsEl = messagesEl.querySelector('[data-run-controls="' + escapedId + '"]');
     if (controlsEl) {
-      buildRunControls(controlsEl, sessionId, runId, status);
+      buildRunControls(controlsEl, sessionId, runId, status, isAuthor);
     }
 
     var questionEl = messagesEl.querySelector('[data-run-question="' + escapedId + '"]');
@@ -329,9 +410,12 @@
     setHeaderStatus(status);
   }
 
-  function applySessionSnapshot(messagesEl, sessionId, snapshot) {
+  function applySessionSnapshot(messagesEl, sessionId, snapshot, currentUserId) {
     if (!snapshot || typeof snapshot !== "object") {
       return;
+    }
+    if (snapshot.turnHolderId) {
+      applyTurnHolder(messagesEl, snapshot.turnHolderId, snapshot.turnHolderLogin, currentUserId);
     }
     var runById = {};
     if (Array.isArray(snapshot.runs)) {
@@ -342,7 +426,7 @@
     if (Array.isArray(snapshot.turns)) {
       for (var t = 0; t < snapshot.turns.length; t += 1) {
         var turn = snapshot.turns[t];
-        upsertTurn(messagesEl, sessionId, turn, turn.runId ? runById[turn.runId] : null);
+        upsertTurn(messagesEl, sessionId, turn, turn.runId ? runById[turn.runId] : null, currentUserId);
       }
     }
     if (Array.isArray(snapshot.runs) && snapshot.runs.length > 0) {
@@ -358,6 +442,7 @@
       return;
     }
     var sessionId = messagesEl.getAttribute("data-session-id");
+    var currentUserId = messagesEl.getAttribute("data-current-user-id") || "";
     if (!sessionId) {
       return;
     }
@@ -367,7 +452,14 @@
     eventSource.addEventListener("session.snapshot", function (event) {
       try {
         var payload = JSON.parse(event.data);
-        applySessionSnapshot(messagesEl, sessionId, payload.snapshot || payload);
+        applySessionSnapshot(messagesEl, sessionId, payload.snapshot || payload, currentUserId);
+      } catch (_) {}
+    });
+
+    eventSource.addEventListener("turn.claimed", function (event) {
+      try {
+        var payload = JSON.parse(event.data);
+        applyTurnHolder(messagesEl, payload.turnHolderId, payload.turnHolderLogin, currentUserId);
       } catch (_) {}
     });
 
@@ -375,10 +467,10 @@
       try {
         var payload = JSON.parse(event.data);
         if (payload.userTurn) {
-          upsertTurn(messagesEl, sessionId, payload.userTurn, payload.run);
+          upsertTurn(messagesEl, sessionId, payload.userTurn, payload.run, currentUserId);
         }
         if (payload.assistantTurn) {
-          upsertTurn(messagesEl, sessionId, payload.assistantTurn, payload.run);
+          upsertTurn(messagesEl, sessionId, payload.assistantTurn, payload.run, currentUserId);
         }
       } catch (_) {}
     });
@@ -411,6 +503,8 @@
           payload.status,
           payload.errorMessage !== undefined ? payload.errorMessage : run.errorMessage,
           payload.pendingQuestion !== undefined ? payload.pendingQuestion : run.pendingQuestion,
+          currentUserId,
+          run.authorId,
         );
       } catch (_) {}
     });
@@ -420,6 +514,38 @@
     };
     window.addEventListener("beforeunload", closeStream);
     window.addEventListener("pagehide", closeStream);
+
+    // Handle Claim turn form submission via fetch
+    var claimTurnForm = document.querySelector("[data-claim-turn-form]");
+    if (claimTurnForm) {
+      claimTurnForm.addEventListener("submit", function (event) {
+        event.preventDefault();
+        fetch(claimTurnForm.action, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({}),
+        })
+          .then(function (res) {
+            return res.json().then(function (body) {
+              return { status: res.status, body: body };
+            });
+          })
+          .then(function (result) {
+            if (result.status < 400 && result.body && result.body.session) {
+              applyTurnHolder(
+                messagesEl,
+                result.body.session.turnHolderId,
+                result.body.session.turnHolderLogin,
+                currentUserId,
+              );
+            }
+          })
+          .catch(function () {});
+      });
+    }
 
     // Delegate Stop / Resume / Answer form submissions
     messagesEl.addEventListener("submit", function (event) {
@@ -475,6 +601,8 @@
               updated.status,
               updated.errorMessage,
               updated.pendingQuestion,
+              currentUserId,
+              updated.authorId,
             );
           }
         })

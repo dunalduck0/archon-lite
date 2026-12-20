@@ -1,6 +1,8 @@
 import { CopilotAbortedError, CopilotSdkError } from "./errors.ts";
 
 export interface RunPromptInput {
+  userId: string;
+  credential?: string;
   sessionId: string;
   runId: string;
   prompt: string;

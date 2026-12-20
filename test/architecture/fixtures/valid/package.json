@@ -1,6 +1,7 @@
 {
   "name": "valid-fixture",
   "dependencies": {
-    "@github/copilot-sdk": "^1.0.34"
+    "@github/copilot-sdk": "^1.0.34",
+    "pg": "^8.16.0"
   }
 }

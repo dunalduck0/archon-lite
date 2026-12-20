@@ -9,8 +9,11 @@ import {
   InvalidPromptError,
   SessionNotFoundError,
   createSessionStore,
+  type SessionActor,
   type SessionEvent,
 } from "../../src/sessions/index.ts";
+
+const ALICE: SessionActor = { githubId: "1001", login: "alice" };
 
 function createDeferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -39,35 +42,35 @@ function waitForRunTerminal(
   });
 }
 
-test("createSession assigns default title for blank input and lists sessions safely", () => {
+test("createSession assigns default title for blank input and lists sessions safely", async () => {
   const adapter = createCopilotAdapter({ mode: "offline" });
   const store = createSessionStore({ adapter });
 
-  const untitled1 = store.createSession();
-  const untitled2 = store.createSession({ title: "   " });
-  const named = store.createSession({ title: "  Debug SSE stream  " });
+  const untitled1 = await store.createSession(ALICE);
+  const untitled2 = await store.createSession(ALICE, { title: "   " });
+  const named = await store.createSession(ALICE, { title: "  Debug SSE stream  " });
 
   assert.equal(untitled1.title, DEFAULT_SESSION_TITLE);
   assert.equal(untitled2.title, DEFAULT_SESSION_TITLE);
   assert.equal(named.title, "Debug SSE stream");
 
-  const listed = store.listSessions();
+  const listed = await store.listSessions();
   assert.equal(listed.length, 3);
   // Mutating returned summary must not mutate internal store
   listed[0]!.title = "MUTATED";
-  assert.notEqual(store.getSession(listed[0]!.id).title, "MUTATED");
+  assert.notEqual((await store.getSession(listed[0]!.id)).title, "MUTATED");
 });
 
-test("unknown session IDs and blank prompts fail with typed errors without mutation", () => {
+test("unknown session IDs and blank prompts fail with typed errors without mutation", async () => {
   const adapter = createCopilotAdapter({ mode: "offline" });
   const store = createSessionStore({ adapter });
 
-  assert.throws(
+  await assert.rejects(
     () => store.getSession("missing-id"),
     (err: unknown) => err instanceof SessionNotFoundError,
   );
-  assert.throws(
-    () => store.submitPrompt("missing-id", "hello"),
+  await assert.rejects(
+    () => store.submitPrompt("missing-id", ALICE, "hello"),
     (err: unknown) => err instanceof SessionNotFoundError,
   );
   assert.throws(
@@ -75,13 +78,13 @@ test("unknown session IDs and blank prompts fail with typed errors without mutat
     (err: unknown) => err instanceof SessionNotFoundError,
   );
 
-  const session = store.createSession({ title: "Validation test" });
-  assert.throws(
-    () => store.submitPrompt(session.id, "   \n\t  "),
+  const session = await store.createSession(ALICE, { title: "Validation test" });
+  await assert.rejects(
+    () => store.submitPrompt(session.id, ALICE, "   \n\t  "),
     (err: unknown) => err instanceof InvalidPromptError,
   );
 
-  const snapshot = store.getSession(session.id);
+  const snapshot = await store.getSession(session.id);
   assert.equal(snapshot.turns.length, 0);
   assert.equal(snapshot.runs.length, 0);
 });
@@ -102,7 +105,7 @@ test("multiple subscribers observe ordered deltas and final history matches", as
     ]),
   });
   const store = createSessionStore({ adapter });
-  const session = store.createSession({ title: "Streaming test" });
+  const session = await store.createSession(ALICE, { title: "Streaming test" });
 
   const eventsA: SessionEvent[] = [];
   const eventsB: SessionEvent[] = [];
@@ -116,14 +119,14 @@ test("multiple subscribers observe ordered deltas and final history matches", as
     }
   });
 
-  const { run } = store.submitPrompt(session.id, "Greet me");
+  const { run } = await store.submitPrompt(session.id, ALICE, "Greet me");
   const donePromise = waitForRunTerminal(store, session.id, run.id);
 
   await firstDeltaSeen.promise;
   unsubProbe();
 
   // Mid-stream snapshot shows partial assistant output and running status
-  const partial = store.getSession(session.id);
+  const partial = await store.getSession(session.id);
   assert.equal(partial.runs[0]?.status, "running");
   assert.equal(partial.turns[1]?.content, "Hello ");
 
@@ -146,7 +149,7 @@ test("multiple subscribers observe ordered deltas and final history matches", as
     ],
   );
 
-  const finalSnapshot = store.getSession(session.id);
+  const finalSnapshot = await store.getSession(session.id);
   assert.equal(finalSnapshot.turns.length, 2);
   assert.equal(finalSnapshot.turns[0]?.role, "user");
   assert.equal(finalSnapshot.turns[0]?.content, "Greet me");
@@ -181,7 +184,7 @@ test("same-session FIFO queue advances after finished and redacted failed runs w
     });
 
     const store = createSessionStore({ adapter });
-    const session = store.createSession({ title: "FIFO recovery" });
+    const session = await store.createSession(ALICE, { title: "FIFO recovery" });
     const order: string[] = [];
     store.subscribe(session.id, (event) => {
       if (event.type === "run.status") {
@@ -189,8 +192,8 @@ test("same-session FIFO queue advances after finished and redacted failed runs w
       }
     });
 
-    const first = store.submitPrompt(session.id, "First prompt");
-    const second = store.submitPrompt(session.id, "Second prompt");
+    const first = await store.submitPrompt(session.id, ALICE, "First prompt");
+    const second = await store.submitPrompt(session.id, ALICE, "Second prompt");
 
     assert.equal(first.run.status, "queued");
     assert.equal(second.run.status, "queued");
@@ -217,7 +220,7 @@ test("same-session FIFO queue advances after finished and redacted failed runs w
       `${second.run.id}:finished`,
     ]);
 
-    const snapshot = store.getSession(session.id);
+    const snapshot = await store.getSession(session.id);
     assert.equal(snapshot.turns.length, 4);
     assert.equal(snapshot.turns[1]?.content, "First partial ");
     assert.equal(snapshot.turns[3]?.content, "Recovered response");
@@ -245,19 +248,19 @@ test("another session progresses independently while a first session is blocked"
   });
 
   const store = createSessionStore({ adapter });
-  const sessionA = store.createSession({ title: "Session A" });
-  const sessionB = store.createSession({ title: "Session B" });
+  const sessionA = await store.createSession(ALICE, { title: "Session A" });
+  const sessionB = await store.createSession(ALICE, { title: "Session B" });
 
-  const runA = store.submitPrompt(sessionA.id, "slow-A");
+  const runA = await store.submitPrompt(sessionA.id, ALICE, "slow-A");
   const doneA = waitForRunTerminal(store, sessionA.id, runA.run.id);
 
-  const runB = store.submitPrompt(sessionB.id, "fast-B");
+  const runB = await store.submitPrompt(sessionB.id, ALICE, "fast-B");
   const doneB = waitForRunTerminal(store, sessionB.id, runB.run.id);
 
   // Session B must finish while Session A is still blocked
   const terminalB = await doneB;
   assert.equal(terminalB.status, "finished");
-  assert.equal(store.getSession(sessionA.id).runs[0]?.status, "running");
+  assert.equal((await store.getSession(sessionA.id)).runs[0]?.status, "running");
 
   blockSessionA.resolve();
   const terminalA = await doneA;

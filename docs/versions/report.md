@@ -41,3 +41,21 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - PostgreSQL storage, GitHub OAuth sign-in stand-in, admission roster, per-user SDK clients, turn ownership, Creator/Participant home filters (v0.3).
   - Shared memory, redaction (INV-8), agent tools (v0.4); dev container isolation (v0.5); PR lifecycle, repair budget, artifacts file tree, HTTPS (v0.6/v1.0).
 - **Blockers:** None.
+
+## v0.3 — PostgreSQL, Identity, Per-User SDK Clients, and Turn Ownership
+
+- **What it adds:** Open-source PostgreSQL storage (`DATABASE_URL`, `pg`) replacing disk persistence (`ARCHON_DATA_DIR` retired), with module-owned tables (`identity_*`, `sessions_*`) and transactional recovery on Ubuntu rootless Docker (`c3-postgres`, `postgres:16-alpine`, `--memory=1g`, bound privately to `127.0.0.1:4332`); new `identity` component (`C-04`) with explicit admission roster (race-safe cap starting at 2, owner-expandable up to 10, `INV-7`), GitHub OAuth + deterministic `ARCHON_AUTH_MODE=standin`, signed HTTP-only `SameSite=Lax` cookies, CSRF-protected `POST /logout`, sidebar footer avatar menu, and live admission revocation checks on HTTP + active SSE streams; per-user isolated `CopilotClient` pool (`useLoggedInUser: false`, `INV-3`) bound to original run `authorId` with credential-change retirement and redacted `Copilot authorization failed`; shared-workspace turn claiming (`POST /sessions/:id/turn/claim`) and submitter-only Stop/Resume/Answer (`INV-1`); Home page Creator/Participant filters, **Me** shortcuts, and URL-backed sorting (`ui-v1.0.md` §5); architecture check `A-01-DB-BOUNDARY`.
+- **Start / end time:** `2026-12-20T01:34:30-08:00` → `2026-12-20T02:54:21-08:00`
+- **Word counts:** Design: 2,297 words (`docs/versions/design-v0.3.md`); Plan: 2,547 words (`docs/versions/plan-v0.3.md`).
+- **Verification evidence:**
+  - `npm ci --offline --no-audit --no-fund` — pass (exit 0)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (56/56 offline architecture, core, and loopback HTTP/SSE tests, 3.2s)
+  - `npm run test:e2e` — pass (7/7 Windows Playwright headless Microsoft Edge tests, including two-profile Alice & Bob multi-user turn/run ownership journey)
+  - `npm run test:e2e:ubuntu` — pass (4/4 real Ubuntu LAN `http://192.168.1.55:4302` + rootless Docker `c3-postgres` on `127.0.0.1:4332` integration, transactional rollback, multi-user restart recovery across all 7 run states, and guaranteed cleanup of app process, profiles, and `c3-postgres` container)
+- **Deferred (and outstanding live proof):**
+  - Live GitHub OAuth app sign-in and live `@github/copilot-sdk` network call with real credentials (outstanding live proof; verified via deterministic stand-ins).
+  - Shared memory, secret redaction pipeline (`INV-8`), and agent tools (`Sessions` & `Memory` Search/Query/Read/Write) (v0.4).
+  - Dev container execution isolation (`INV-6`) and per-run Git worktrees (v0.5).
+  - PR lifecycle, 3-attempt repair budget, artifacts file tree & safe viewer, HTTPS (v0.6/v1.0).
+- **Blockers:** None.

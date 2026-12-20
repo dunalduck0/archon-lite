@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,9 +21,19 @@ export const UBUNTU_LAN_PORT = 4302;
 export const UBUNTU_URL = `http://${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}`;
 export const UBUNTU_BASE_DIR = "$HOME/arena/c3";
 export const UBUNTU_APP_DIR = "$HOME/arena/c3/app";
-export const UBUNTU_DATA_DIR = "$HOME/arena/c3/data";
-export const UBUNTU_PID_FILE = "$HOME/arena/c3/server.pid";
-export const UBUNTU_LOG_FILE = "$HOME/arena/c3/server.log";
+export const UBUNTU_RUNS_DIR = "$HOME/arena/c3/runs";
+
+export const UBUNTU_PG_CONTAINER = "c3-postgres";
+export const UBUNTU_PG_IMAGE = "postgres:16-alpine";
+export const UBUNTU_PG_HOST = "127.0.0.1";
+export const UBUNTU_PG_PORT = 4332;
+export const UBUNTU_PG_USER = "archon";
+export const UBUNTU_PG_PASSWORD = "archon_test_pw";
+const UBUNTU_PG_MEMORY_BYTES = 1024 * 1024 * 1024; // 1g
+
+export function buildUbuntuDatabaseUrl(dbName: string): string {
+  return `postgres://${UBUNTU_PG_USER}:${UBUNTU_PG_PASSWORD}@${UBUNTU_PG_HOST}:${UBUNTU_PG_PORT}/${dbName}`;
+}
 
 export async function runSsh(command: string, timeoutMs = 60_000): Promise<string> {
   const { stdout } = await execFileAsync(
@@ -53,20 +64,30 @@ export async function deployAppToUbuntu(): Promise<void> {
 
   // 1. Verify Node 24+ and writable ~/arena/c3/
   const envCheck = await runSsh(
-    `node -e "const major=Number(process.versions.node.split('.')[0]); if(major<24) process.exit(1); console.log(process.versions.node)" && mkdir -p ${UBUNTU_APP_DIR} ${UBUNTU_DATA_DIR}`,
+    `node -e "const major=Number(process.versions.node.split('.')[0]); if(major<24) process.exit(1); console.log(process.versions.node)" && mkdir -p ${UBUNTU_APP_DIR} ${UBUNTU_RUNS_DIR}`,
   );
   if (!envCheck) {
     throw new Error("Ubuntu Node 24+ check returned empty output.");
   }
 
-  // 2. Clean app source directory (preserve node_modules if present for speed, replace src + manifests)
-  await runSsh(`rm -rf ${UBUNTU_APP_DIR}/src ${UBUNTU_APP_DIR}/package.json ${UBUNTU_APP_DIR}/package-lock.json ${UBUNTU_APP_DIR}/tsconfig.json`);
+  // 2. Clean app source directory (preserve node_modules if present for speed, replace src + manifests + remote pg check)
+  await runSsh(
+    `rm -rf ${UBUNTU_APP_DIR}/src ${UBUNTU_APP_DIR}/test ${UBUNTU_APP_DIR}/package.json ${UBUNTU_APP_DIR}/package-lock.json ${UBUNTU_APP_DIR}/tsconfig.json`,
+  );
 
-  // 3. Stream current source and manifests via tar over SSH (never a git worktree on Ubuntu)
+  // 3. Stream current source, manifests, and remote PG check script via tar over SSH (never a git worktree on Ubuntu)
   await new Promise<void>((resolve, reject) => {
     const tar = spawn(
       "tar",
-      ["-cf", "-", "package.json", "package-lock.json", "tsconfig.json", "src"],
+      [
+        "-cf",
+        "-",
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+        "src",
+        "test/e2e/ubuntu-pg-check.ts",
+      ],
       { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] },
     );
     const ssh = spawn(
@@ -122,16 +143,138 @@ export async function deployAppToUbuntu(): Promise<void> {
   deployedOnce = true;
 }
 
+export async function ensureUbuntuPostgres(): Promise<void> {
+  // 1. Verify rootless Docker on homeserver-dev
+  const secOpts = await runSsh(`docker info --format '{{.SecurityOptions}}'`);
+  if (!secOpts.includes("rootless")) {
+    throw new Error(`Expected rootless Docker on ${UBUNTU_SSH_HOST}, got SecurityOptions: "${secOpts}"`);
+  }
+
+  // 2. Inspect existing c3-postgres if any; refuse unsafe/conflicting container
+  const inspectRaw = await runSsh(
+    `docker inspect --format '{{json .}}' ${UBUNTU_PG_CONTAINER} 2>/dev/null || echo NOT_FOUND`,
+  );
+
+  if (inspectRaw === "NOT_FOUND") {
+    await runSsh(
+      `docker run -d --name ${UBUNTU_PG_CONTAINER} --memory=1g -p ${UBUNTU_PG_HOST}:${UBUNTU_PG_PORT}:5432 -e POSTGRES_USER=${UBUNTU_PG_USER} -e POSTGRES_PASSWORD=${UBUNTU_PG_PASSWORD} -e POSTGRES_DB=postgres ${UBUNTU_PG_IMAGE}`,
+      120_000,
+    );
+  } else {
+    const container = JSON.parse(inspectRaw) as {
+      Config?: { Image?: string };
+      HostConfig?: {
+        Memory?: number;
+        PortBindings?: Record<string, Array<{ HostIp?: string; HostPort?: string }>>;
+      };
+      State?: { Running?: boolean };
+    };
+    const mem = container.HostConfig?.Memory ?? 0;
+    const bindings = container.HostConfig?.PortBindings?.["5432/tcp"] ?? [];
+    const exactLoopbackBinding =
+      bindings.length === 1 &&
+      bindings[0]?.HostIp === UBUNTU_PG_HOST &&
+      bindings[0]?.HostPort === String(UBUNTU_PG_PORT);
+
+    if (mem !== UBUNTU_PG_MEMORY_BYTES || !exactLoopbackBinding) {
+      throw new Error(
+        `Refusing unsafe existing ${UBUNTU_PG_CONTAINER} container (memory=${mem}, bindings=${JSON.stringify(bindings)}). Expected memory=${UBUNTU_PG_MEMORY_BYTES} and single binding ${UBUNTU_PG_HOST}:${UBUNTU_PG_PORT}.`,
+      );
+    }
+
+    if (!container.State?.Running) {
+      await runSsh(`docker start ${UBUNTU_PG_CONTAINER}`);
+    }
+  }
+
+  // 3. Verify 127.0.0.1:4332 listener ONLY (never 0.0.0.0 or 192.168.1.55)
+  const pgListeners = await runSsh(`ss -tln | grep ':${UBUNTU_PG_PORT} ' || true`);
+  const listenerLines = pgListeners
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (
+    listenerLines.length === 0 ||
+    listenerLines.some((line) => !line.includes(`${UBUNTU_PG_HOST}:${UBUNTU_PG_PORT}`))
+  ) {
+    throw new Error(
+      `Expected ${UBUNTU_PG_CONTAINER} to bind ONLY to ${UBUNTU_PG_HOST}:${UBUNTU_PG_PORT}, got:\n${pgListeners}`,
+    );
+  }
+
+  // 4. Bounded pg_isready check
+  const ready = await runSsh(
+    `for i in $(seq 1 40); do docker exec ${UBUNTU_PG_CONTAINER} pg_isready -U ${UBUNTU_PG_USER} -d postgres >/dev/null 2>&1 && { echo PG_READY; exit 0; }; sleep 0.25; done; echo PG_TIMEOUT; exit 1`,
+    30_000,
+  );
+  if (!ready.includes("PG_READY")) {
+    throw new Error(`Timed out waiting for ${UBUNTU_PG_CONTAINER} pg_isready.`);
+  }
+}
+
+export async function stopUbuntuPostgres(): Promise<void> {
+  // Never touch any container other than c3-postgres; never run docker system prune
+  await runSsh(`docker rm -f ${UBUNTU_PG_CONTAINER} >/dev/null 2>&1 || true`);
+}
+
+export async function createRunDatabase(runId: string): Promise<string> {
+  const dbName = `c3_run_${runId.replace(/[^a-z0-9]/gi, "").toLowerCase()}`;
+  await runSsh(
+    `docker exec ${UBUNTU_PG_CONTAINER} psql -U ${UBUNTU_PG_USER} -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${dbName};"`,
+  );
+  return dbName;
+}
+
+export async function dropRunDatabase(dbName: string): Promise<void> {
+  if (!/^c3_run_[a-z0-9]+$/.test(dbName)) {
+    throw new Error(`Refusing to drop non-run database: ${dbName}`);
+  }
+  await runSsh(
+    `docker exec ${UBUNTU_PG_CONTAINER} psql -U ${UBUNTU_PG_USER} -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS ${dbName} WITH (FORCE);" >/dev/null 2>&1 || true`,
+  );
+}
+
+export async function runUbuntuPostgresIntegrationCheck(): Promise<void> {
+  await deployAppToUbuntu();
+  await ensureUbuntuPostgres();
+
+  const runId = crypto.randomBytes(6).toString("hex");
+  const dbName = await createRunDatabase(runId);
+  const databaseUrl = buildUbuntuDatabaseUrl(dbName);
+
+  try {
+    const out = await runSsh(
+      `cd ${UBUNTU_APP_DIR} && DATABASE_URL='${databaseUrl}' node test/e2e/ubuntu-pg-check.ts`,
+      60_000,
+    );
+    if (!out.includes("UBUNTU_PG_CHECK_OK")) {
+      throw new Error(`Unexpected ubuntu-pg-check.ts output:\n${out}`);
+    }
+  } finally {
+    await dropRunDatabase(dbName);
+  }
+}
+
 export async function isUbuntuPortListening(): Promise<boolean> {
   const out = await runSsh(`ss -tln | grep ':${UBUNTU_LAN_PORT} ' || true`);
   return out.length > 0;
 }
 
-async function waitForUbuntuReady(timeoutMs = 15_000): Promise<void> {
+interface UbuntuRunPaths {
+  readonly runId: string;
+  readonly runDir: string;
+  readonly pidFile: string;
+  readonly logFile: string;
+  readonly dbName: string;
+  readonly databaseUrl: string;
+  readonly admittedGithubIds: string;
+}
+
+async function waitForUbuntuLoginReady(logFile: string, timeoutMs = 15_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`${UBUNTU_URL}/`);
+      const res = await fetch(`${UBUNTU_URL}/login`, { redirect: "manual" });
       if (res.status === 200) {
         return;
       }
@@ -140,25 +283,25 @@ async function waitForUbuntuReady(timeoutMs = 15_000): Promise<void> {
     }
     await new Promise((r) => setTimeout(r, 150));
   }
-  const logTail = await runSsh(`tail -n 30 ${UBUNTU_LOG_FILE} 2>/dev/null || true`);
-  throw new Error(`Timed out waiting for Ubuntu server at ${UBUNTU_URL}/. Log:\n${logTail}`);
+  const logTail = await runSsh(`tail -n 30 ${logFile} 2>/dev/null || true`);
+  throw new Error(`Timed out waiting for Ubuntu server at ${UBUNTU_URL}/login. Log:\n${logTail}`);
 }
 
-export async function startUbuntuServer(): Promise<number> {
+export async function startUbuntuServer(paths: UbuntuRunPaths): Promise<number> {
   const pidStr = await runSsh(
-    `set -e; if ss -tln | grep -q ':${UBUNTU_LAN_PORT} '; then echo "PORT_IN_USE" >&2; exit 2; fi; cd ${UBUNTU_APP_DIR}; HOST=${UBUNTU_LAN_HOST} PORT=${UBUNTU_LAN_PORT} ARCHON_DATA_DIR=${UBUNTU_DATA_DIR} ARCHON_COPILOT_MODE=offline ARCHON_COPILOT_TOKEN="" nohup node src/index.ts </dev/null >${UBUNTU_LOG_FILE} 2>&1 & PID=$!; echo $PID > ${UBUNTU_PID_FILE}; echo $PID`,
+    `set -e; if ss -tln | grep -q ':${UBUNTU_LAN_PORT} '; then echo "PORT_IN_USE" >&2; exit 2; fi; cd ${UBUNTU_APP_DIR}; HOST=${UBUNTU_LAN_HOST} PORT=${UBUNTU_LAN_PORT} DATABASE_URL='${paths.databaseUrl}' ARCHON_COPILOT_MODE=offline ARCHON_COPILOT_TOKEN="" ARCHON_AUTH_MODE=standin ARCHON_ADMITTED_GITHUB_IDS='${paths.admittedGithubIds}' ARCHON_OWNER_GITHUB_ID=1001 ARCHON_COOKIE_SECRET=ubuntu-e2e-secret nohup node src/index.ts </dev/null >${paths.logFile} 2>&1 & PID=$!; echo $PID > ${paths.pidFile}; echo $PID`,
   );
   const pid = Number.parseInt(pidStr, 10);
   if (!Number.isFinite(pid) || pid <= 0) {
     throw new Error(`Failed to capture valid remote PID: "${pidStr}"`);
   }
 
-  await waitForUbuntuReady();
+  await waitForUbuntuLoginReady(paths.logFile);
 
   // Verify exact LAN listener (never 0.0.0.0)
   const listener = await runSsh(`ss -tln | grep '${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}' || true`);
   if (!listener.includes(`${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}`)) {
-    await stopUbuntuServer(pid);
+    await stopUbuntuServer(paths, pid);
     throw new Error(`Expected listener on ${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}, got: "${listener}"`);
   }
 
@@ -166,25 +309,37 @@ export async function startUbuntuServer(): Promise<number> {
 }
 
 export async function stopUbuntuServer(
+  paths: UbuntuRunPaths,
   pid?: number,
-  options: { readonly cleanDataDir?: boolean } = {},
+  options: { readonly removeRunDir?: boolean } = {},
 ): Promise<void> {
   const killSnippet = pid
     ? `PID=${pid}`
-    : `PID=$(cat ${UBUNTU_PID_FILE} 2>/dev/null || true)`;
-  const cleanSnippet = options.cleanDataDir ? `rm -rf ${UBUNTU_DATA_DIR};` : "";
+    : `PID=$(cat ${paths.pidFile} 2>/dev/null || true)`;
+  const cleanSnippet = options.removeRunDir ? `rm -rf ${paths.runDir};` : "";
 
   const result = await runSsh(
-    `${killSnippet}; if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then kill -TERM "$PID" 2>/dev/null || true; for i in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 0.1; done; if kill -0 "$PID" 2>/dev/null; then kill -KILL "$PID" 2>/dev/null || true; fi; fi; rm -f ${UBUNTU_PID_FILE}; ${cleanSnippet} for i in $(seq 1 30); do ss -tln | grep -q ':${UBUNTU_LAN_PORT} ' || { echo PORT_FREE; exit 0; }; sleep 0.1; done; echo PORT_BUSY; exit 1`,
+    `${killSnippet}; if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then kill -TERM "$PID" 2>/dev/null || true; for i in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 0.1; done; if kill -0 "$PID" 2>/dev/null; then kill -KILL "$PID" 2>/dev/null || true; fi; fi; rm -f ${paths.pidFile}; ${cleanSnippet} for i in $(seq 1 30); do ss -tln | grep -q ':${UBUNTU_LAN_PORT} ' || { echo PORT_FREE; exit 0; }; sleep 0.1; done; echo PORT_BUSY; exit 1`,
   );
   if (!result.includes("PORT_FREE")) {
     throw new Error(`Ubuntu port ${UBUNTU_LAN_PORT} is still listening after stopping server.`);
   }
 }
 
+export async function runDatabaseExists(dbName: string): Promise<boolean> {
+  if (!/^c3_run_[a-z0-9]+$/.test(dbName)) {
+    throw new Error(`Invalid run database name: ${dbName}`);
+  }
+  const out = await runSsh(
+    `docker exec ${UBUNTU_PG_CONTAINER} psql -U ${UBUNTU_PG_USER} -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '${dbName}';"`,
+  );
+  return out.trim() === "1";
+}
+
 export interface UbuntuE2eSession {
   readonly url: string;
   readonly profileDir: string;
+  readonly dbName: string;
   readonly context: BrowserContext;
   readonly page: Page;
   restartServer(): Promise<number>;
@@ -192,12 +347,30 @@ export interface UbuntuE2eSession {
 
 export async function runWithUbuntuHarness<T>(
   fn: (session: UbuntuE2eSession) => Promise<T>,
-  options: { onReady?: (info: { profileDir: string; pid: number }) => void } = {},
+  options: {
+    readonly admittedGithubIds?: string;
+    readonly onReady?: (info: { profileDir: string; pid: number; dbName: string }) => void;
+  } = {},
 ): Promise<T> {
   await deployAppToUbuntu();
+  await ensureUbuntuPostgres();
 
-  // Clean data directory before each test run
-  await runSsh(`rm -rf ${UBUNTU_DATA_DIR} && mkdir -p ${UBUNTU_DATA_DIR}`);
+  const runId = crypto.randomBytes(6).toString("hex");
+  const runDir = `${UBUNTU_RUNS_DIR}/${runId}`;
+  const pidFile = `${runDir}/server.pid`;
+  const logFile = `${runDir}/server.log`;
+  const dbName = await createRunDatabase(runId);
+  const paths: UbuntuRunPaths = {
+    runId,
+    runDir,
+    pidFile,
+    logFile,
+    dbName,
+    databaseUrl: buildUbuntuDatabaseUrl(dbName),
+    admittedGithubIds: options.admittedGithubIds ?? "1001",
+  };
+
+  await runSsh(`mkdir -p ${runDir}`);
 
   const profileDir = createVerifiedDisposableProfileDir();
   let currentPid: number | undefined;
@@ -205,7 +378,7 @@ export async function runWithUbuntuHarness<T>(
   let cleanupError: unknown;
 
   try {
-    currentPid = await startUbuntuServer();
+    currentPid = await startUbuntuServer(paths);
 
     context = await chromium.launchPersistentContext(profileDir, {
       channel: "msedge",
@@ -214,17 +387,18 @@ export async function runWithUbuntuHarness<T>(
     });
 
     const page = context.pages()[0] ?? (await context.newPage());
-    options.onReady?.({ profileDir, pid: currentPid });
+    options.onReady?.({ profileDir, pid: currentPid, dbName });
 
     return await fn({
       url: UBUNTU_URL,
       profileDir,
+      dbName,
       context,
       page,
       async restartServer(): Promise<number> {
-        await stopUbuntuServer(currentPid);
+        await stopUbuntuServer(paths, currentPid);
         currentPid = undefined;
-        currentPid = await startUbuntuServer();
+        currentPid = await startUbuntuServer(paths);
         return currentPid;
       },
     });
@@ -237,7 +411,12 @@ export async function runWithUbuntuHarness<T>(
       }
     }
     try {
-      await stopUbuntuServer(currentPid, { cleanDataDir: true });
+      await stopUbuntuServer(paths, currentPid, { removeRunDir: true });
+    } catch (err) {
+      cleanupError = cleanupError ?? err;
+    }
+    try {
+      await dropRunDatabase(dbName);
     } catch (err) {
       cleanupError = cleanupError ?? err;
     }

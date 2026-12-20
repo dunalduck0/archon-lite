@@ -7,8 +7,29 @@ import {
   createCopilotAdapter,
   createDeterministicScript,
 } from "../../src/copilot-adapter/index.ts";
+import {
+  SESSION_COOKIE_NAME,
+  createIdentityStore,
+  type IdentityStore,
+} from "../../src/identity/index.ts";
 import { createSessionStore } from "../../src/sessions/index.ts";
 import { InvalidBindHostError, createWebServer } from "../../src/web/index.ts";
+
+async function createAuthedIdentity(): Promise<{ identity: IdentityStore; cookie: string }> {
+  const identity = createIdentityStore({
+    authMode: "standin",
+    cookieSecret: "server-test-secret",
+    admittedGithubIds: ["1001"],
+    ownerGithubId: "1001",
+  });
+  await identity.migrate();
+  const { cookieValue } = await identity.createBrowserSession({
+    githubId: "1001",
+    login: "alice",
+    avatarUrl: "",
+  });
+  return { identity, cookie: `${SESSION_COOKIE_NAME}=${cookieValue}` };
+}
 
 interface SseMessage {
   id?: string;
@@ -19,13 +40,16 @@ interface SseMessage {
 function readSseStream(
   url: string,
   stopWhen: (events: SseMessage[]) => boolean,
-  options: { timeoutMs?: number; lastEventId?: string } = {},
+  options: { timeoutMs?: number; lastEventId?: string; cookie?: string } = {},
 ): { promise: Promise<SseMessage[]>; abort: () => void } {
   const timeoutMs = options.timeoutMs ?? 5000;
   const controller = new AbortController();
   const headers: Record<string, string> = {};
   if (options.lastEventId !== undefined) {
     headers["Last-Event-ID"] = options.lastEventId;
+  }
+  if (options.cookie !== undefined) {
+    headers.Cookie = options.cookie;
   }
 
   const promise = new Promise<SseMessage[]>((resolve, reject) => {
@@ -113,13 +137,14 @@ function readSseStream(
 }
 
 test("HTTP integration: 303 session creation, Home/Session rendering, and safe 400/404 responses", async () => {
+  const { identity, cookie } = await createAuthedIdentity();
   const adapter = createCopilotAdapter({ mode: "offline" });
   const sessions = createSessionStore({ adapter });
-  const server = createWebServer({ sessions, host: "127.0.0.1", port: 0 });
+  const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
   try {
-    const homeRes = await fetch(`${url}/`);
+    const homeRes = await fetch(`${url}/`, { headers: { Cookie: cookie } });
     assert.equal(homeRes.status, 200);
     const homeHtml = await homeRes.text();
     assert.match(homeHtml, /archon-lite-theme/);
@@ -131,7 +156,7 @@ test("HTTP integration: 303 session creation, Home/Session rendering, and safe 4
     // Create session via form POST -> 303 redirect to /sessions/:id
     const createRes = await fetch(`${url}/sessions`, {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookie },
       body: "title=Integration+Session",
       redirect: "manual",
     });
@@ -140,7 +165,9 @@ test("HTTP integration: 303 session creation, Home/Session rendering, and safe 4
     assert.ok(location && /^\/sessions\/[0-9a-f-]+$/i.test(location));
 
     // Home now contains a real <a href="/sessions/:id"> link
-    const updatedHomeHtml = await (await fetch(`${url}/`)).text();
+    const updatedHomeHtml = await (
+      await fetch(`${url}/`, { headers: { Cookie: cookie } })
+    ).text();
     assert.ok(updatedHomeHtml.includes(`href="${location}"`));
     assert.ok(updatedHomeHtml.includes("Integration Session"));
 
@@ -150,6 +177,7 @@ test("HTTP integration: 303 session creation, Home/Session rendering, and safe 4
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
+        Cookie: cookie,
       },
       body: JSON.stringify({ prompt: "   " }),
     });
@@ -158,30 +186,38 @@ test("HTTP integration: 303 session creation, Home/Session rendering, and safe 4
     assert.match(blankBody.error, /empty/i);
 
     // Unknown session returns 404 for GET, POST, and SSE
-    const missingPage = await fetch(`${url}/sessions/does-not-exist`);
+    const missingPage = await fetch(`${url}/sessions/does-not-exist`, {
+      headers: { Cookie: cookie },
+    });
     assert.equal(missingPage.status, 404);
     const missingPrompt = await fetch(`${url}/sessions/does-not-exist/prompts`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
       body: JSON.stringify({ prompt: "hello" }),
     });
     assert.equal(missingPrompt.status, 404);
-    const missingEvents = await fetch(`${url}/sessions/does-not-exist/events`);
+    const missingEvents = await fetch(`${url}/sessions/does-not-exist/events`, {
+      headers: { Cookie: cookie },
+    });
     assert.equal(missingEvents.status, 404);
 
     // Static asset serves CSS and rejects traversal
     const cssRes = await fetch(`${url}/assets/styles.css`);
     assert.equal(cssRes.status, 200);
     assert.match(cssRes.headers.get("content-type") ?? "", /text\/css/);
-    const traversalRes = await fetch(`${url}/assets/../index.ts`);
+    const traversalRes = await fetch(`${url}/assets/../index.ts`, {
+      headers: { Cookie: cookie },
+    });
     assert.equal(traversalRes.status, 404);
   } finally {
     await server.stop();
     await adapter.dispose();
+    await identity.dispose();
   }
 });
 
 test("SSE integration: streams live deltas before terminal status, handles failure + recovery, and cleans up disconnects", async () => {
+  const { identity, cookie } = await createAuthedIdentity();
   const adapter = createCopilotAdapter({
     mode: "offline",
     offlineScript: createDeterministicScript([
@@ -191,11 +227,14 @@ test("SSE integration: streams live deltas before terminal status, handles failu
     ]),
   });
   const sessions = createSessionStore({ adapter });
-  const server = createWebServer({ sessions, host: "127.0.0.1", port: 0 });
+  const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
   try {
-    const created = sessions.createSession({ title: "SSE Test" });
+    const created = await sessions.createSession(
+      { githubId: "1001", login: "alice" },
+      { title: "SSE Test" },
+    );
 
     // Connect SSE stream and wait until we observe session.snapshot + finished for run 1
     let sawSnapshot = false;
@@ -213,6 +252,7 @@ test("SSE integration: streams live deltas before terminal status, handles failu
             (e.data as { status?: string }).status === "finished",
         );
       },
+      { cookie },
     );
 
     // Wait briefly for SSE subscription to attach
@@ -223,7 +263,7 @@ test("SSE integration: streams live deltas before terminal status, handles failu
 
     const submit1 = await fetch(`${url}/sessions/${created.id}/prompts`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
       body: JSON.stringify({ prompt: "run hostile markdown" }),
     });
     assert.equal(submit1.status, 201);
@@ -248,7 +288,9 @@ test("SSE integration: streams live deltas before terminal status, handles failu
     assert.equal(server.activeSseCount(), 0, "disconnected SSE subscriber must be cleaned up");
 
     // Reloaded server-rendered HTML must escape hostile Markdown safely (A-03)
-    const renderedHtml = await (await fetch(`${url}/sessions/${created.id}`)).text();
+    const renderedHtml = await (
+      await fetch(`${url}/sessions/${created.id}`, { headers: { Cookie: cookie } })
+    ).text();
     assert.doesNotMatch(renderedHtml, /<script>window\.__xss/i);
     assert.match(renderedHtml, /&lt;script&gt;window\.__xss = true;&lt;\/script&gt;/);
     assert.doesNotMatch(renderedHtml, /href="javascript:/i);
@@ -263,6 +305,7 @@ test("SSE integration: streams live deltas before terminal status, handles failu
           .map((e) => (e.data as { status?: string }).status);
         return statuses.includes("failed") && statuses.includes("finished");
       },
+      { cookie },
     );
 
     for (let i = 0; i < 40 && server.activeSseCount() === 0; i += 1) {
@@ -271,14 +314,14 @@ test("SSE integration: streams live deltas before terminal status, handles failu
 
     const failSubmit = await fetch(`${url}/sessions/${created.id}/prompts`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
       body: JSON.stringify({ prompt: "trigger failure" }),
     });
     assert.equal(failSubmit.status, 201);
 
     const recoverySubmit = await fetch(`${url}/sessions/${created.id}/prompts`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
       body: JSON.stringify({ prompt: "recover after failure" }),
     });
     assert.equal(recoverySubmit.status, 201);
@@ -293,29 +336,35 @@ test("SSE integration: streams live deltas before terminal status, handles failu
     assert.doesNotMatch(failedError, /ghp_/);
 
     // Verify all history remains intact after failure
-    const snapshot = sessions.getSession(created.id);
+    const snapshot = await sessions.getSession(created.id);
     assert.equal(snapshot.runs.length, 3);
     assert.equal(snapshot.runs[0]?.status, "finished");
     assert.equal(snapshot.runs[1]?.status, "failed");
     assert.equal(snapshot.runs[2]?.status, "finished");
   } finally {
     await server.stop();
+    await sessions.dispose();
     await adapter.dispose();
+    await identity.dispose();
   }
 });
 
 test("HTTP integration: unexpected internal errors return safe 500 without leaking stack traces", async () => {
+  const { identity, cookie } = await createAuthedIdentity();
   const brokenStore = {
-    createSession() {
+    async createSession() {
       throw new Error("boom with secret token ghp_1234567890abcdef123456");
     },
-    listSessions() {
+    async listSessions() {
       throw new Error("unexpected storage crash");
     },
-    getSession() {
+    async getSession() {
       throw new Error("unexpected get crash");
     },
-    submitPrompt() {
+    async claimTurn() {
+      throw new Error("unexpected claim crash");
+    },
+    async submitPrompt() {
       throw new Error("unexpected submit crash");
     },
     subscribe() {
@@ -323,11 +372,11 @@ test("HTTP integration: unexpected internal errors return safe 500 without leaki
     },
   };
 
-  const server = createWebServer({ sessions: brokenStore, host: "127.0.0.1", port: 0 });
+  const server = createWebServer({ identity, sessions: brokenStore, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
   try {
-    const res = await fetch(`${url}/`);
+    const res = await fetch(`${url}/`, { headers: { Cookie: cookie } });
     assert.equal(res.status, 500);
     const body = await res.text();
     assert.match(body, /Internal Server Error/i);
@@ -335,35 +384,46 @@ test("HTTP integration: unexpected internal errors return safe 500 without leaki
     assert.doesNotMatch(body, /at Object\./);
   } finally {
     await server.stop();
+    await identity.dispose();
   }
 });
 
-test("HTTP integration: createWebServer refuses 0.0.0.0 and :: bind addresses", () => {
+test("HTTP integration: createWebServer refuses 0.0.0.0 and :: bind addresses", async () => {
+  const { identity } = await createAuthedIdentity();
   const adapter = createCopilotAdapter({ mode: "offline" });
   const sessions = createSessionStore({ adapter });
-  assert.throws(
-    () => createWebServer({ sessions, host: "0.0.0.0", port: 0 }),
-    InvalidBindHostError,
-  );
-  assert.throws(
-    () => createWebServer({ sessions, host: "::", port: 0 }),
-    InvalidBindHostError,
-  );
+  try {
+    assert.throws(
+      () => createWebServer({ identity, sessions, host: "0.0.0.0", port: 0 }),
+      InvalidBindHostError,
+    );
+    assert.throws(
+      () => createWebServer({ identity, sessions, host: "::", port: 0 }),
+      InvalidBindHostError,
+    );
+  } finally {
+    await adapter.dispose();
+    await identity.dispose();
+  }
 });
 
 test("HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Resume/Answer routes", async () => {
+  const { identity, cookie } = await createAuthedIdentity();
   const adapter = createCopilotAdapter({ mode: "offline" });
   const sessions = createSessionStore({ adapter });
-  const server = createWebServer({ sessions, host: "127.0.0.1", port: 0 });
+  const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
   try {
-    const created = sessions.createSession({ title: "v0.2 Controls" });
+    const created = await sessions.createSession(
+      { githubId: "1001", login: "alice" },
+      { title: "v0.2 Controls" },
+    );
 
     // 1. Idempotent prompt submission
     const first = await fetch(`${url}/sessions/${created.id}/prompts`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
       body: JSON.stringify({ prompt: "[fixture:waiting] deploy check", requestId: "req-1" }),
     });
     assert.equal(first.status, 201);
@@ -373,7 +433,7 @@ test("HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Res
     // Identical retry -> 200 with same runId
     const retry = await fetch(`${url}/sessions/${created.id}/prompts`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
       body: JSON.stringify({ prompt: "[fixture:waiting] deploy check", requestId: "req-1" }),
     });
     assert.equal(retry.status, 200);
@@ -384,26 +444,26 @@ test("HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Res
     // Same requestId with different content -> 409 Conflict
     const conflict = await fetch(`${url}/sessions/${created.id}/prompts`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
       body: JSON.stringify({ prompt: "changed prompt content", requestId: "req-1" }),
     });
     assert.equal(conflict.status, 409);
 
     // Wait for run to enter waiting state
     for (let i = 0; i < 60; i += 1) {
-      if (sessions.getSession(created.id).runs[0]?.status === "waiting") {
+      if ((await sessions.getSession(created.id)).runs[0]?.status === "waiting") {
         break;
       }
       await new Promise((r) => setTimeout(r, 15));
     }
-    assert.equal(sessions.getSession(created.id).runs[0]?.status, "waiting");
+    assert.equal((await sessions.getSession(created.id)).runs[0]?.status, "waiting");
 
     // Blank answer -> 400
     const blankAns = await fetch(
       `${url}/sessions/${created.id}/runs/${firstBody.run.id}/answer`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
         body: JSON.stringify({ answer: "   " }),
       },
     );
@@ -414,7 +474,7 @@ test("HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Res
       `${url}/sessions/${created.id}/runs/no-such-run/stop`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
       },
     );
     assert.equal(missingRun.status, 404);
@@ -424,7 +484,7 @@ test("HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Res
       `${url}/sessions/${created.id}/runs/${firstBody.run.id}/resume`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
       },
     );
     assert.equal(badResume.status, 409);
@@ -434,7 +494,7 @@ test("HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Res
       `${url}/sessions/${created.id}/runs/${firstBody.run.id}/stop`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
       },
     );
     assert.equal(stopRes.status, 200);
@@ -446,7 +506,7 @@ test("HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Res
       `${url}/sessions/${created.id}/runs/${firstBody.run.id}/answer`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
         body: JSON.stringify({ answer: "production" }),
       },
     );
@@ -457,46 +517,48 @@ test("HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Res
       `${url}/sessions/${created.id}/runs/${firstBody.run.id}/resume`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
       },
     );
     assert.equal(resumeRes.status, 200);
 
     for (let i = 0; i < 60; i += 1) {
-      if (sessions.getSession(created.id).runs[0]?.status === "waiting") {
+      if ((await sessions.getSession(created.id)).runs[0]?.status === "waiting") {
         break;
       }
       await new Promise((r) => setTimeout(r, 15));
     }
-    assert.equal(sessions.getSession(created.id).runs[0]?.status, "waiting");
+    assert.equal((await sessions.getSession(created.id)).runs[0]?.status, "waiting");
 
     const answerRes = await fetch(
       `${url}/sessions/${created.id}/runs/${firstBody.run.id}/answer`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json", Cookie: cookie },
         body: JSON.stringify({ answer: "staging" }),
       },
     );
     assert.equal(answerRes.status, 200);
 
     for (let i = 0; i < 60; i += 1) {
-      if (sessions.getSession(created.id).runs[0]?.status === "finished") {
+      if ((await sessions.getSession(created.id)).runs[0]?.status === "finished") {
         break;
       }
       await new Promise((r) => setTimeout(r, 15));
     }
-    const finalSnap = sessions.getSession(created.id);
+    const finalSnap = await sessions.getSession(created.id);
     assert.equal(finalSnap.runs[0]?.status, "finished");
     assert.match(finalSnap.turns[1]?.content ?? "", /staging/);
   } finally {
     await server.stop();
     await sessions.dispose();
     await adapter.dispose();
+    await identity.dispose();
   }
 });
 
 test("SSE integration: Last-Event-ID strict replay, malformed cursor fallback, and evicted cursor snapshot fallback", async () => {
+  const { identity, cookie } = await createAuthedIdentity();
   const adapter = createCopilotAdapter({
     mode: "offline",
     offlineScript: () => ({
@@ -505,20 +567,23 @@ test("SSE integration: Last-Event-ID strict replay, malformed cursor fallback, a
     }),
   });
   const sessions = createSessionStore({ adapter });
-  const server = createWebServer({ sessions, host: "127.0.0.1", port: 0 });
+  const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
   try {
-    const created = sessions.createSession({ title: "SSE Replay" });
-    sessions.submitPrompt(created.id, "first prompt");
+    const created = await sessions.createSession(
+      { githubId: "1001", login: "alice" },
+      { title: "SSE Replay" },
+    );
+    await sessions.submitPrompt(created.id, { githubId: "1001", login: "alice" }, "first prompt");
 
     for (let i = 0; i < 60; i += 1) {
-      if (sessions.getSession(created.id).runs[0]?.status === "finished") {
+      if ((await sessions.getSession(created.id)).runs[0]?.status === "finished") {
         break;
       }
       await new Promise((r) => setTimeout(r, 10));
     }
-    const snapAfter1 = sessions.getSession(created.id);
+    const snapAfter1 = await sessions.getSession(created.id);
     assert.ok(snapAfter1.lastEventSeq >= 5);
 
     // 1. Valid Last-Event-ID replays strictly events > cursor (no session.snapshot)
@@ -531,7 +596,7 @@ test("SSE integration: Last-Event-ID strict replay, malformed cursor fallback, a
             e.event === "run.status" &&
             (e.data as { status?: string }).status === "finished",
         ),
-      { lastEventId: String(cursor) },
+      { lastEventId: String(cursor), cookie },
     );
     const replayed = await replayStream.promise;
     assert.equal(
@@ -548,7 +613,7 @@ test("SSE integration: Last-Event-ID strict replay, malformed cursor fallback, a
     const malformedStream = readSseStream(
       `${url}/sessions/${created.id}/events`,
       (events) => events.length >= 1,
-      { lastEventId: "not-a-number" },
+      { lastEventId: "not-a-number", cookie },
     );
     const malformedEvents = await malformedStream.promise;
     assert.equal(malformedEvents[0]?.event, "session.snapshot");
@@ -562,27 +627,34 @@ test("SSE integration: Last-Event-ID strict replay, malformed cursor fallback, a
       }),
     });
     const evictedSessions = createSessionStore({ adapter: evictedAdapter });
-    const evictedServer = createWebServer({ sessions: evictedSessions, host: "127.0.0.1", port: 0 });
+    const evictedServer = createWebServer({
+      identity,
+      sessions: evictedSessions,
+      host: "127.0.0.1",
+      port: 0,
+    });
     const { url: evictedUrl } = await evictedServer.start();
     try {
-      const s2 = evictedSessions.createSession({ title: "Eviction Test" });
+      const s2 = await evictedSessions.createSession(
+        { githubId: "1001", login: "alice" },
+        { title: "Eviction Test" },
+      );
       for (let r = 0; r < 5; r += 1) {
-        evictedSessions.submitPrompt(s2.id, `batch ${r}`);
+        await evictedSessions.submitPrompt(s2.id, { githubId: "1001", login: "alice" }, `batch ${r}`);
       }
       for (let i = 0; i < 200; i += 1) {
-        const snap = evictedSessions.getSession(s2.id);
+        const snap = await evictedSessions.getSession(s2.id);
         if (snap.runs.length === 5 && snap.runs.every((r) => r.status === "finished")) {
           break;
         }
         await new Promise((r) => setTimeout(r, 15));
       }
-      const evictedSnap = evictedSessions.getSession(s2.id);
+      const evictedSnap = await evictedSessions.getSession(s2.id);
       assert.ok(evictedSnap.lastEventSeq > 500, "expected > 500 events to trigger rollover");
-
       const evictedStream = readSseStream(
         `${evictedUrl}/sessions/${s2.id}/events`,
         (events) => events.length >= 1,
-        { lastEventId: "1" },
+        { lastEventId: "1", cookie },
       );
       const evictedEvents = await evictedStream.promise;
       assert.equal(evictedEvents[0]?.event, "session.snapshot");
@@ -595,5 +667,6 @@ test("SSE integration: Last-Event-ID strict replay, malformed cursor fallback, a
     await server.stop();
     await sessions.dispose();
     await adapter.dispose();
+    await identity.dispose();
   }
 });

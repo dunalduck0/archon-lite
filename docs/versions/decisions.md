@@ -29,3 +29,17 @@ Every question, proposal, and approval gate from `talk-feature` and `plan-featur
 ### `plan-feature` Approval
 - **Question / Gate:** Approve updated `docs/exec-plans/active/plan.md` with `M-03` (durable runs + disk persistence + recovery) and `M-04` (web controls + SSE replay + Ubuntu `192.168.1.55:4302` deployment + LAN Edge E2E).
 - **Proxy Answer:** Approved. Keeping `npm test` offline while testing Ubuntu LAN + restart recovery in a dedicated E2E gate preserves fast CI and proves real cross-host durability.
+
+## v0.3 — PostgreSQL, Identity, Per-User SDK Clients, and Turn Ownership
+
+### `talk-feature` Approval
+- **Question / Gate:** Approve evolved `docs/design-docs/design.md` and `AGENTS.md` for v0.3 (PostgreSQL `DATABASE_URL` / `c3-postgres` on `127.0.0.1:4332`, `C-04` `identity`, race-safe admission cap 2→10, `ARCHON_AUTH_MODE=standin`, CSRF logout, per-user SDK client isolation, shared-workspace turn ownership, Home filters/sorting in URL, `A-06`).
+- **Proxy Answer:** Approved both files as written. Live GitHub OAuth app sign-in is recorded as an outstanding live proof while `ARCHON_AUTH_MODE=standin` enables full automated and Ubuntu verification.
+
+### `plan-feature` Design Blocker — Admission Authority
+- **Question / Blocker:** Clarify (1) whether first 2 accounts auto-admit or require explicit admission, (2) how the workspace owner is established and authorized to expand the cap, and (3) who can revoke membership.
+- **Proxy Answer:** Recorded in `docs/design-docs/design.md`: (1) explicit admission only (seeded via `ARCHON_ADMITTED_GITHUB_IDS` or owner `admitMember`, never auto-admitted on sign-in); (2) workspace owner designated by `ARCHON_OWNER_GITHUB_ID` (or first seeded owner) is solely authorized to call `admitMember` and `setAdmissionCap` (2→10); (3) only the workspace owner may call `revokeAdmission` on another member (cannot revoke self), which immediately blocks HTTP/SSE access while leaving already-accepted runs untouched per `docs/target/design-v1.0.md` §8.
+
+### `plan-feature` Approval
+- **Question / Gate:** Approve updated `docs/exec-plans/active/plan.md` with `M-05`, `M-06`, and `M-07`.
+- **Proxy Answer:** Approved. The three-milestone split keeps identity/auth, per-user SDK/turn ownership, and PostgreSQL session recovery cleanly testable at each step.

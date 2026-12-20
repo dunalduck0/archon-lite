@@ -6,6 +6,11 @@ import {
   type CopilotAdapter,
   type OfflineScript,
 } from "./copilot-adapter/index.ts";
+import {
+  createIdentityStore,
+  resolveIdentityConfigFromEnv,
+  type IdentityStore,
+} from "./identity/index.ts";
 import { createSessionStore, type DurableSessionStore } from "./sessions/index.ts";
 import {
   assertSafeBindHost,
@@ -17,7 +22,6 @@ import {
 export interface ServerConfig {
   readonly host: string;
   readonly port: number;
-  readonly dataDir?: string;
 }
 
 export interface CreateAppOptions {
@@ -26,6 +30,7 @@ export interface CreateAppOptions {
 }
 
 export interface ArchonLiteApp {
+  readonly identity: IdentityStore;
   readonly adapter: CopilotAdapter;
   readonly sessions: DurableSessionStore;
   readonly web: WebServer;
@@ -37,12 +42,10 @@ export function resolveServerConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): ServerConfig {
   const host = assertSafeBindHost(env.HOST?.trim() || "127.0.0.1");
-  const rawDataDir = env.ARCHON_DATA_DIR?.trim();
-  const dataDir = rawDataDir && rawDataDir.length > 0 ? rawDataDir : undefined;
 
   const rawPort = env.PORT?.trim();
   if (rawPort === undefined || rawPort.length === 0) {
-    return { host, port: 4301, ...(dataDir !== undefined ? { dataDir } : {}) };
+    return { host, port: 4301 };
   }
   if (!/^\d+$/.test(rawPort)) {
     throw new Error(`Invalid PORT "${rawPort}". Expected an integer between 0 and 65535.`);
@@ -51,17 +54,19 @@ export function resolveServerConfigFromEnv(
   if (port < 0 || port > 65535) {
     throw new Error(`Invalid PORT "${rawPort}". Expected an integer between 0 and 65535.`);
   }
-  return { host, port, ...(dataDir !== undefined ? { dataDir } : {}) };
+  return { host, port };
 }
 
 export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
   const env = options.env ?? process.env;
   const serverConfig = resolveServerConfigFromEnv(env);
+  const identityConfig = resolveIdentityConfigFromEnv(env);
   const adapterConfig = resolveAdapterConfigFromEnv(env);
 
+  const identity = createIdentityStore(identityConfig);
   const adapter = createCopilotAdapter(
     adapterConfig.mode === "live"
-      ? { mode: "live", token: adapterConfig.token }
+      ? { mode: "live" }
       : {
           mode: "offline",
           ...(options.offlineScript ? { offlineScript: options.offlineScript } : {}),
@@ -69,19 +74,39 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
   );
   const sessions = createSessionStore({
     adapter,
-    ...(serverConfig.dataDir !== undefined ? { dataDir: serverConfig.dataDir } : {}),
+    identity,
+    ...(identityConfig.databaseUrl !== undefined
+      ? { databaseUrl: identityConfig.databaseUrl }
+      : {}),
   });
   const web = createWebServer({
+    identity,
     sessions,
     host: serverConfig.host,
     port: serverConfig.port,
   });
 
   return {
+    identity,
     adapter,
     sessions,
     web,
     async start(): Promise<WebServerAddress> {
+      await identity.migrate();
+      await sessions.migrate();
+      if (identity.authMode === "standin" && adapter.mode === "offline") {
+        const members = await identity.listMembers();
+        for (const member of members) {
+          const existing = await identity.getCredential(member.githubId, "copilotToken");
+          if (existing === null) {
+            await identity.setCredential(
+              member.githubId,
+              "copilotToken",
+              `standin-copilot-token-${member.githubId}`,
+            );
+          }
+        }
+      }
       await sessions.recover();
       return web.start();
     },
@@ -89,6 +114,7 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
       await web.stop();
       await sessions.dispose();
       await adapter.dispose();
+      await identity.dispose();
     },
   };
 }

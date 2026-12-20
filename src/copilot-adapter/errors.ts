@@ -1,5 +1,6 @@
 export type CopilotAdapterErrorCode =
   | "MISSING_CREDENTIALS"
+  | "AUTH_ERROR"
   | "INVALID_CONFIGURATION"
   | "SDK_ERROR"
   | "ADAPTER_DISPOSED"
@@ -40,6 +41,15 @@ export class CopilotAdapterError extends Error {
 export class CopilotCredentialError extends CopilotAdapterError {
   constructor(message: string, options?: { cause?: unknown }) {
     super("MISSING_CREDENTIALS", message, options);
+  }
+}
+
+export class CopilotAuthError extends CopilotAdapterError {
+  constructor(message = "Copilot authorization failed", options?: { cause?: unknown }) {
+    super("AUTH_ERROR", message, {
+      ...options,
+      safeMessage: "Copilot authorization failed",
+    });
   }
 }
 

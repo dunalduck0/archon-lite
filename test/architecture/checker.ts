@@ -4,6 +4,7 @@ import path from "node:path";
 export type ArchitectureRuleId =
   | "A-01-EDGE"
   | "A-01-CYCLE"
+  | "A-01-DB-BOUNDARY"
   | "A-02-MANIFEST"
   | "A-02-IMPORT"
   | "A-04-SDK-BOUNDARY"
@@ -17,15 +18,27 @@ export interface ArchitectureViolation {
   readonly remediation: string;
 }
 
-type ComponentName = "web" | "sessions" | "copilot-adapter" | "entrypoint" | "other";
+type ComponentName = "web" | "identity" | "sessions" | "copilot-adapter" | "entrypoint" | "other";
 
 const ALLOWED_EDGES: Record<ComponentName, ReadonlySet<ComponentName>> = {
-  entrypoint: new Set(["web", "sessions", "copilot-adapter", "entrypoint"]),
-  web: new Set(["web", "sessions"]),
-  sessions: new Set(["sessions", "copilot-adapter"]),
+  entrypoint: new Set(["web", "identity", "sessions", "copilot-adapter", "entrypoint"]),
+  web: new Set(["web", "identity", "sessions"]),
+  sessions: new Set(["sessions", "identity", "copilot-adapter"]),
+  identity: new Set(["identity"]),
   "copilot-adapter": new Set(["copilot-adapter"]),
-  other: new Set(["web", "sessions", "copilot-adapter", "entrypoint", "other"]),
+  other: new Set(["web", "identity", "sessions", "copilot-adapter", "entrypoint", "other"]),
 };
+
+const POSTGRES_DRIVER_PATTERNS: readonly RegExp[] = [
+  /^pg(\/|$)/,
+  /^pg-pool(\/|$)/,
+  /^pg-native(\/|$)/,
+  /^postgres(\/|$)/,
+];
+
+function isPostgresDriverImport(specifier: string): boolean {
+  return POSTGRES_DRIVER_PATTERNS.some((pattern) => pattern.test(specifier));
+}
 
 const FORBIDDEN_PACKAGE_PATTERNS: readonly RegExp[] = [
   /^@archon(\/|$)/i,
@@ -46,7 +59,12 @@ function classifyComponent(srcRoot: string, filePath: string): ComponentName {
     return "entrypoint";
   }
   const firstSegment = rel.split("/")[0];
-  if (firstSegment === "web" || firstSegment === "sessions" || firstSegment === "copilot-adapter") {
+  if (
+    firstSegment === "web" ||
+    firstSegment === "identity" ||
+    firstSegment === "sessions" ||
+    firstSegment === "copilot-adapter"
+  ) {
     return firstSegment;
   }
   return "other";
@@ -354,6 +372,21 @@ export function checkArchitecture(rootDir: string): ArchitectureViolation[] {
         });
       }
 
+      if (
+        isPostgresDriverImport(imp.specifier) &&
+        fromComponent !== "identity" &&
+        fromComponent !== "sessions"
+      ) {
+        violations.push({
+          ruleId: "A-01-DB-BOUNDARY",
+          file: relFile,
+          line: imp.line,
+          message: `Direct PostgreSQL driver import "${imp.specifier}" is forbidden in "${fromComponent}".`,
+          remediation:
+            "Only src/identity/ (C-04) and src/sessions/ (C-02) may import PostgreSQL drivers or query PostgreSQL (A-01).",
+        });
+      }
+
       if (imp.specifier.startsWith(".")) {
         const resolved = resolveRelativeImport(filePath, imp.specifier);
         if (resolved !== undefined) {
@@ -366,7 +399,7 @@ export function checkArchitecture(rootDir: string): ArchitectureViolation[] {
               line: imp.line,
               message: `Forbidden component dependency: "${fromComponent}" must not import "${toComponent}" (${imp.specifier}).`,
               remediation:
-                "Keep dependencies strictly one-way: web -> sessions -> copilot-adapter (A-01).",
+                "Keep dependencies strictly one-way: web -> identity, web -> sessions, sessions -> identity, sessions -> copilot-adapter (A-01).",
             });
           }
         }

@@ -69,3 +69,41 @@ export class InvalidRunTransitionError extends Error {
     this.currentStatus = currentStatus;
   }
 }
+
+export class TurnOwnershipError extends Error {
+  readonly sessionId: string;
+  readonly actorId: string;
+  readonly turnHolderId: string;
+
+  constructor(sessionId: string, actorId: string, turnHolderId: string) {
+    super(`Only the current turn holder may submit prompts in session "${sessionId}".`);
+    this.name = "TurnOwnershipError";
+    this.sessionId = sessionId;
+    this.actorId = actorId;
+    this.turnHolderId = turnHolderId;
+  }
+}
+
+export class RunOwnershipError extends Error {
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly action: RunTransitionAction;
+  readonly actorId: string;
+  readonly authorId: string;
+
+  constructor(
+    sessionId: string,
+    runId: string,
+    action: RunTransitionAction,
+    actorId: string,
+    authorId: string,
+  ) {
+    super(`Only the original submitter may ${action} run "${runId}" in session "${sessionId}".`);
+    this.name = "RunOwnershipError";
+    this.sessionId = sessionId;
+    this.runId = runId;
+    this.action = action;
+    this.actorId = actorId;
+    this.authorId = authorId;
+  }
+}

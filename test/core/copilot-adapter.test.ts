@@ -3,8 +3,8 @@ import test from "node:test";
 import {
   CopilotAbortedError,
   CopilotAdapterError,
+  CopilotAuthError,
   CopilotConfigurationError,
-  CopilotCredentialError,
   CopilotDisposedError,
   CopilotSdkError,
   HOSTILE_MARKDOWN_FIXTURE,
@@ -32,6 +32,7 @@ test("default offline mode streams deterministic chunks without starting a live 
 
   await adapter.runPrompt(
     {
+      userId: "1001",
       sessionId: "s-1",
       runId: "r-1",
       prompt: "Hello Archon-Lite",
@@ -59,6 +60,7 @@ test("deterministic offline fixtures support hostile Markdown and mid-run failur
   const markdownDeltas: string[] = [];
   await adapter.runPrompt(
     {
+      userId: "1001",
       sessionId: "s-1",
       runId: "r-md",
       prompt: "[fixture:hostile-markdown]",
@@ -76,6 +78,7 @@ test("deterministic offline fixtures support hostile Markdown and mid-run failur
     () =>
       adapter.runPrompt(
         {
+          userId: "1001",
           sessionId: "s-1",
           runId: "r-fail",
           prompt: "[fixture:fail-mid-run]",
@@ -111,6 +114,7 @@ test("injected deterministic script controls chunks and timing", async () => {
   const deltas: string[] = [];
   await adapter.runPrompt(
     {
+      userId: "1001",
       sessionId: "s-2",
       runId: "r-2",
       prompt: "anything",
@@ -122,39 +126,63 @@ test("injected deterministic script controls chunks and timing", async () => {
   assert.deepEqual(deltas, ["Part 1 ", "Part 2"]);
 });
 
-test("live mode requires an explicit token and never falls back to host login", () => {
-  assert.throws(
-    () => createCopilotAdapter({ mode: "live" }),
-    (err: unknown) => err instanceof CopilotCredentialError && err.code === "MISSING_CREDENTIALS",
-  );
-  assert.throws(
-    () => createCopilotAdapter({ mode: "live", token: "   " }),
-    (err: unknown) => err instanceof CopilotCredentialError && err.code === "MISSING_CREDENTIALS",
-  );
-  assert.throws(
-    () => resolveAdapterConfigFromEnv({ ARCHON_COPILOT_MODE: "live" }),
-    (err: unknown) => err instanceof CopilotCredentialError && err.code === "MISSING_CREDENTIALS",
-  );
+test("resolveAdapterConfigFromEnv selects mode without shared process token or host login fallback", async () => {
   assert.throws(
     () => resolveAdapterConfigFromEnv({ ARCHON_COPILOT_MODE: "invalid-mode" }),
     (err: unknown) => err instanceof CopilotConfigurationError && err.code === "INVALID_CONFIGURATION",
   );
-  // Host tokens in env must NOT silently enable live mode
+  // Host tokens or legacy process tokens in env must NOT silently enable live mode
   assert.deepEqual(
-    resolveAdapterConfigFromEnv({ GH_TOKEN: "ghp_host_token", GITHUB_TOKEN: "ghp_host_token" }),
+    resolveAdapterConfigFromEnv({
+      GH_TOKEN: "ghp_host_token",
+      GITHUB_TOKEN: "ghp_host_token",
+      ARCHON_COPILOT_TOKEN: "ghp_legacy_shared_token",
+    }),
     { mode: "offline" },
   );
   assert.deepEqual(
-    resolveAdapterConfigFromEnv({ ARCHON_COPILOT_TOKEN: "ghp_explicit_token" }),
-    { mode: "live", token: "ghp_explicit_token" },
+    resolveAdapterConfigFromEnv({ ARCHON_COPILOT_MODE: "live" }),
+    { mode: "live" },
   );
   assert.deepEqual(
-    resolveAdapterConfigFromEnv({ ARCHON_COPILOT_MODE: "offline", ARCHON_COPILOT_TOKEN: "ghp_explicit_token" }),
+    resolveAdapterConfigFromEnv({ ARCHON_COPILOT_MODE: "offline" }),
     { mode: "offline" },
   );
+
+  // Live mode fails with CopilotAuthError when per-user credential is missing or blank
+  let factoryCalled = false;
+  const liveAdapter = createCopilotAdapter({
+    mode: "live",
+    clientFactory: () => {
+      factoryCalled = true;
+      throw new Error("Factory must not be called without a per-user credential");
+    },
+  });
+  await assert.rejects(
+    () =>
+      liveAdapter.runPrompt(
+        { userId: "1001", sessionId: "s-1", runId: "r-1", prompt: "hi", history: [] },
+        { onDelta: () => {} },
+      ),
+    (err: unknown) =>
+      err instanceof CopilotAuthError &&
+      err.code === "AUTH_ERROR" &&
+      err.safeMessage === "Copilot authorization failed",
+  );
+  await assert.rejects(
+    () =>
+      liveAdapter.runPrompt(
+        { userId: "1001", credential: "   ", sessionId: "s-1", runId: "r-2", prompt: "hi", history: [] },
+        { onDelta: () => {} },
+      ),
+    (err: unknown) =>
+      err instanceof CopilotAuthError && err.safeMessage === "Copilot authorization failed",
+  );
+  assert.equal(factoryCalled, false);
+  await liveAdapter.dispose();
 });
 
-test("live mode configures useLoggedInUser: false, streams deltas, wraps SDK errors, and disposes resources", async () => {
+test("live mode configures useLoggedInUser: false per user, streams deltas, wraps SDK errors, and disposes resources", async () => {
   const capturedOptions: LiveSdkClientOptions[] = [];
   let started = 0;
   let stopped = 0;
@@ -201,7 +229,6 @@ test("live mode configures useLoggedInUser: false, streams deltas, wraps SDK err
 
   const adapter = createCopilotAdapter({
     mode: "live",
-    token: "ghp_explicit_test_token",
     clientFactory: (opts) => {
       capturedOptions.push(opts);
       return fakeClient;
@@ -211,13 +238,20 @@ test("live mode configures useLoggedInUser: false, streams deltas, wraps SDK err
   assert.equal(adapter.mode, "live");
   const deltas: string[] = [];
   await adapter.runPrompt(
-    { sessionId: "s-live", runId: "r-1", prompt: "hi", history: [] },
+    {
+      userId: "1001",
+      credential: "ghp_alice_test_token_111111111",
+      sessionId: "s-live",
+      runId: "r-1",
+      prompt: "hi",
+      history: [],
+    },
     { onDelta: (d) => deltas.push(d) },
   );
 
   assert.equal(capturedOptions.length, 1);
   assert.equal(capturedOptions[0]?.useLoggedInUser, false);
-  assert.equal(capturedOptions[0]?.gitHubToken, "ghp_explicit_test_token");
+  assert.equal(capturedOptions[0]?.gitHubToken, "ghp_alice_test_token_111111111");
   assert.equal(started, 1);
   assert.equal(disconnected, 1);
   assert.deepEqual(deltas, ["Echo: hi"]);
@@ -227,7 +261,14 @@ test("live mode configures useLoggedInUser: false, streams deltas, wraps SDK err
   await assert.rejects(
     () =>
       adapter.runPrompt(
-        { sessionId: "s-live", runId: "r-2", prompt: "boom", history: [] },
+        {
+          userId: "1001",
+          credential: "ghp_alice_test_token_111111111",
+          sessionId: "s-live",
+          runId: "r-2",
+          prompt: "boom",
+          history: [],
+        },
         { onDelta: () => {} },
       ),
     (err: unknown) => {
@@ -248,11 +289,132 @@ test("live mode configures useLoggedInUser: false, streams deltas, wraps SDK err
   await assert.rejects(
     () =>
       adapter.runPrompt(
-        { sessionId: "s-live", runId: "r-3", prompt: "after dispose", history: [] },
+        {
+          userId: "1001",
+          credential: "ghp_alice_test_token_111111111",
+          sessionId: "s-live",
+          runId: "r-3",
+          prompt: "after dispose",
+          history: [],
+        },
         { onDelta: () => {} },
       ),
     (err: unknown) => err instanceof CopilotDisposedError && err.code === "ADAPTER_DISPOSED",
   );
+});
+
+test("live mode isolates concurrent per-user clients and rotates/retires only the affected user client", async () => {
+  interface ClientRecord {
+    token: string;
+    started: number;
+    stopped: number;
+    prompts: string[];
+  }
+  const createdClients: ClientRecord[] = [];
+
+  const adapter = createCopilotAdapter({
+    mode: "live",
+    clientFactory: (opts) => {
+      assert.equal(opts.useLoggedInUser, false);
+      const record: ClientRecord = {
+        token: opts.gitHubToken,
+        started: 0,
+        stopped: 0,
+        prompts: [],
+      };
+      createdClients.push(record);
+
+      return {
+        async start() {
+          await new Promise((r) => setTimeout(r, 15));
+          record.started += 1;
+        },
+        async stop() {
+          record.stopped += 1;
+          return [];
+        },
+        async forceStop() {
+          record.stopped += 1;
+        },
+        async createSession() {
+          const handlers: Array<(event: { data: { deltaContent: string } }) => void> = [];
+          return {
+            on(eventType, handler) {
+              if (eventType === "assistant.message_delta") {
+                handlers.push(handler as (event: { data: { deltaContent: string } }) => void);
+              }
+              return () => {};
+            },
+            async sendAndWait(options) {
+              record.prompts.push(options.prompt);
+              for (const h of handlers) {
+                h({ data: { deltaContent: `[${record.token}] ${options.prompt}` } });
+              }
+              return undefined;
+            },
+            async abort() {},
+            async disconnect() {},
+          };
+        },
+      };
+    },
+  });
+
+  // Concurrent calls: two for Alice (coalesced into 1 client) + one for Bob (isolated 2nd client)
+  const alice1Deltas: string[] = [];
+  const alice2Deltas: string[] = [];
+  const bob1Deltas: string[] = [];
+
+  await Promise.all([
+    adapter.runPrompt(
+      { userId: "1001", credential: "tok_alice_v1", sessionId: "s", runId: "r1", prompt: "a1", history: [] },
+      { onDelta: (d) => alice1Deltas.push(d) },
+    ),
+    adapter.runPrompt(
+      { userId: "1001", credential: "tok_alice_v1", sessionId: "s", runId: "r2", prompt: "a2", history: [] },
+      { onDelta: (d) => alice2Deltas.push(d) },
+    ),
+    adapter.runPrompt(
+      { userId: "1002", credential: "tok_bob_v1", sessionId: "s", runId: "r3", prompt: "b1", history: [] },
+      { onDelta: (d) => bob1Deltas.push(d) },
+    ),
+  ]);
+
+  assert.equal(createdClients.length, 2, "Alice's concurrent runs coalesce; Bob gets an isolated client");
+  assert.deepEqual(alice1Deltas, ["[tok_alice_v1] a1"]);
+  assert.deepEqual(alice2Deltas, ["[tok_alice_v1] a2"]);
+  assert.deepEqual(bob1Deltas, ["[tok_bob_v1] b1"]);
+
+  // Rotate Alice's credential -> retires ONLY Alice's v1 client before creating v2; Bob's v1 stays active
+  const aliceV2Deltas: string[] = [];
+  await adapter.runPrompt(
+    { userId: "1001", credential: "tok_alice_v2", sessionId: "s", runId: "r4", prompt: "a3", history: [] },
+    { onDelta: (d) => aliceV2Deltas.push(d) },
+  );
+  assert.equal(createdClients.length, 3);
+  const aliceV1 = createdClients.find((c) => c.token === "tok_alice_v1")!;
+  const bobV1 = createdClients.find((c) => c.token === "tok_bob_v1")!;
+  const aliceV2 = createdClients.find((c) => c.token === "tok_alice_v2")!;
+  assert.equal(aliceV1.stopped, 1, "Alice's old client must be retired on rotation");
+  assert.equal(bobV1.stopped, 0, "Bob's client must remain untouched");
+  assert.equal(aliceV2.stopped, 0);
+  assert.deepEqual(aliceV2Deltas, ["[tok_alice_v2] a3"]);
+
+  // Explicit retireUserClient(Alice) retires only Alice's v2 client; Bob keeps reusing bobV1
+  await adapter.retireUserClient("1001");
+  assert.equal(aliceV2.stopped, 1);
+  assert.equal(bobV1.stopped, 0);
+
+  const bob2Deltas: string[] = [];
+  await adapter.runPrompt(
+    { userId: "1002", credential: "tok_bob_v1", sessionId: "s", runId: "r5", prompt: "b2", history: [] },
+    { onDelta: (d) => bob2Deltas.push(d) },
+  );
+  assert.equal(createdClients.length, 3, "Bob should still reuse his existing client");
+  assert.deepEqual(bob2Deltas, ["[tok_bob_v1] b2"]);
+
+  await adapter.dispose();
+  assert.equal(bobV1.stopped, 1);
 });
 
 test("redactSensitiveText scrubs GitHub tokens and bearer credentials", () => {
@@ -276,6 +438,7 @@ test("offline slow-stream is cancellable via AbortSignal and throws CopilotAbort
     () =>
       adapter.runPrompt(
         {
+          userId: "1001",
           sessionId: "s-cancel",
           runId: "r-cancel",
           prompt: "[fixture:slow-stream] stop me",
@@ -314,6 +477,7 @@ test("offline slow-stream is cancellable via AbortSignal and throws CopilotAbort
     () =>
       adapter.runPrompt(
         {
+          userId: "1001",
           sessionId: "s-cancel",
           runId: "r-pre",
           prompt: "hello",
@@ -335,6 +499,7 @@ test("offline waiting fixture emits a question via onQuestion and continues when
 
   await adapter.runPrompt(
     {
+      userId: "1001",
       sessionId: "s-wait",
       runId: "r-wait",
       prompt: "[fixture:waiting] deploy release",
@@ -358,6 +523,7 @@ test("offline waiting fixture emits a question via onQuestion and continues when
   let completedSecond = false;
   await adapter.runPrompt(
     {
+      userId: "1001",
       sessionId: "s-wait",
       runId: "r-wait",
       prompt: "[fixture:waiting] deploy release",
@@ -414,13 +580,14 @@ test("live mode forwards AbortSignal cancellation to session.abort() and disconn
 
   const adapter = createCopilotAdapter({
     mode: "live",
-    token: "ghp_explicit_test_token",
     clientFactory: () => fakeClient,
   });
 
   const controller = new AbortController();
   const runPromise = adapter.runPrompt(
     {
+      userId: "1001",
+      credential: "ghp_alice_abort_token_111111",
       sessionId: "s-live-abort",
       runId: "r-live-abort",
       prompt: "long work",

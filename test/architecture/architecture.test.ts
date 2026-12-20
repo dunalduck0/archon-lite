@@ -87,3 +87,21 @@ test("invalid-logged-in-user fixture fails with A-04-USE-LOGGED-IN-USER, file, l
     line: 4,
   });
 });
+
+test("invalid-identity-reverse-edge fixture fails with A-01-EDGE, file, line, and remediation", () => {
+  const violations = checkArchitecture(path.join(fixturesRoot, "invalid-identity-reverse-edge"));
+  assertViolation(violations, {
+    ruleId: "A-01-EDGE",
+    fileSuffix: "src/identity/bad.ts",
+    line: 1,
+  });
+});
+
+test("invalid-db-outside-storage fixture fails with A-01-DB-BOUNDARY, file, line, and remediation", () => {
+  const violations = checkArchitecture(path.join(fixturesRoot, "invalid-db-outside-storage"));
+  assertViolation(violations, {
+    ruleId: "A-01-DB-BOUNDARY",
+    fileSuffix: "src/web/bad-db.ts",
+    line: 1,
+  });
+});

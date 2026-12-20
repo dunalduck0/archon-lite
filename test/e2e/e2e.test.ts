@@ -4,23 +4,36 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
 import {
   E2E_HOST,
+  createVerifiedDisposableProfileDir,
   findAvailableE2ePort,
   isPortFree,
+  removeDirWithRetries,
   runWithE2eHarness,
 } from "./harness.ts";
 import {
+  runAdmissionAndLoginJourney,
+  runAuthoredMultiUserJourney,
   runDisconnectDurabilityJourney,
   runStopFifoAndResumeJourney,
   runWaitingAnswerAndConflictJourney,
+  signInAsStandin,
 } from "./journeys.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FORCED_FAILURE_PROBE = path.join(__dirname, "forced-failure-probe.ts");
 
+test("Edge E2E: Flow 1 admission, /login pre-paint theme, outsider 'not admitted', avatar menu, and CSRF logout", async () => {
+  await runWithE2eHarness(async ({ url, page, context }) => {
+    await runAdmissionAndLoginJourney({ url, page, context });
+  });
+});
+
 test("Edge E2E: Home smoke, sidebar collapse, session creation, and same-tab + new-tab links", async () => {
   await runWithE2eHarness(async ({ url, page, context }) => {
+    await signInAsStandin(page, url, "1001");
     await page.goto(url, { waitUntil: "domcontentloaded" });
 
     // Pre-stylesheet inline theme bootstrap check
@@ -57,7 +70,7 @@ test("Edge E2E: Home smoke, sidebar collapse, session creation, and same-tab + n
     await page.fill("#session-title", "Alpha Session");
     await Promise.all([
       page.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
-      page.click('button[type="submit"]'),
+      page.click('[data-new-session-form] button[type="submit"]'),
     ]);
     const alphaUrl = page.url();
     assert.equal(await page.locator(".session-title").textContent(), "Alpha Session");
@@ -66,7 +79,7 @@ test("Edge E2E: Home smoke, sidebar collapse, session creation, and same-tab + n
     await page.goto(url, { waitUntil: "domcontentloaded" });
     await Promise.all([
       page.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
-      page.click('button[type="submit"]'),
+      page.click('[data-new-session-form] button[type="submit"]'),
     ]);
     const untitledUrl = page.url();
     assert.equal(await page.locator(".session-title").textContent(), "Untitled session");
@@ -95,11 +108,12 @@ test("Edge E2E: Home smoke, sidebar collapse, session creation, and same-tab + n
 
 test("Edge E2E: live SSE partial-to-complete streaming, A-03 safe Markdown on stream + reload, and failure + FIFO recovery", async () => {
   await runWithE2eHarness(async ({ url, page }) => {
+    await signInAsStandin(page, url, "1001");
     await page.goto(url, { waitUntil: "domcontentloaded" });
     await page.fill("#session-title", "Streaming & Safety");
     await Promise.all([
       page.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
-      page.click('button[type="submit"]'),
+      page.click('[data-new-session-form] button[type="submit"]'),
     ]);
 
     // Install a MutationObserver to record intermediate partial streamed states before terminal completion
@@ -225,6 +239,7 @@ test("Edge E2E: live SSE partial-to-complete streaming, A-03 safe Markdown on st
 test("Edge E2E: theme System OS reactivity, Light/Dark persistence, and cross-tab sync without reload", async () => {
   await runWithE2eHarness(async ({ url, page, context }) => {
     await page.emulateMedia({ colorScheme: "dark" });
+    await signInAsStandin(page, url, "1001");
     await page.goto(url, { waitUntil: "domcontentloaded" });
 
     // System mode follows OS dark -> light -> dark without reload
@@ -270,10 +285,39 @@ test("Edge E2E: theme System OS reactivity, Light/Dark persistence, and cross-ta
 
 test("Edge E2E: v0.2 disconnect durability, Waiting/Answer + stale conflict, and Stop/FIFO/Resume", async () => {
   await runWithE2eHarness(async ({ url, context, page }) => {
+    await signInAsStandin(page, url, "1001");
     await runDisconnectDurabilityJourney({ url, context, page });
     await runWaitingAnswerAndConflictJourney({ url, context, page });
     await runStopFifoAndResumeJourney({ url, context, page });
   });
+});
+
+test("Edge E2E: M-06 multi-user Alice & Bob turn handoff, live SSE, actor-correct controls, and bookmarked Home filters/sorts", async () => {
+  await runWithE2eHarness(
+    async ({ url, page: alicePage }) => {
+      const bobProfileDir = createVerifiedDisposableProfileDir();
+      let bobContext;
+      try {
+        bobContext = await chromium.launchPersistentContext(bobProfileDir, {
+          channel: "msedge",
+          headless: true,
+          viewport: { width: 1280, height: 800 },
+        });
+        const bobPage = bobContext.pages()[0] ?? (await bobContext.newPage());
+        await runAuthoredMultiUserJourney({ url, alicePage, bobPage });
+      } finally {
+        if (bobContext !== undefined) {
+          try {
+            await bobContext.close();
+          } catch {
+            // Ensure temporary profile is still removed.
+          }
+        }
+        await removeDirWithRetries(bobProfileDir);
+      }
+    },
+    { admittedGithubIds: "1001,1002" },
+  );
 });
 
 test("Edge E2E: forced harness failure exits nonzero, leaves zero leaked resources, and permits immediate clean rerun", async () => {
@@ -313,7 +357,7 @@ test("Edge E2E: forced harness failure exits nonzero, leaves zero leaked resourc
   // Immediate clean rerun on the exact same port must succeed
   await runWithE2eHarness(
     async ({ url, page }) => {
-      await page.goto(url, { waitUntil: "domcontentloaded" });
+      await signInAsStandin(page, url, "1001");
       assert.equal(await page.locator("#new-session-heading").textContent(), "Sessions");
     },
     { port },
