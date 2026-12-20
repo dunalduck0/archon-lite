@@ -5,7 +5,8 @@ import { createServer as createHttpsServer } from 'node:https';
 import { createConversation, sessionIdPattern, validSessionTitle, type createHostedWorkspace } from '../conversation/index.ts';
 import { noteActions, type NoteFailure } from '../conversation/note-store.ts';
 import { artifactActions, type ArtifactFailure } from '../conversation/artifact-store.ts';
-import { readDelivery, type DeliveryFixture } from './delivery-status.ts';
+import { createDeliverySimulation, deliveryConfirmation, readDelivery, type DeliveryFixture,
+  type DeliverySlots } from './delivery-status.ts';
 import {
   browserCookie, correlationCookie, fixtureCallback, fixtureField, unambiguousBrowserCookies,
   type provisionBrowserIdentity, type provisionFixtureIdentity,
@@ -14,7 +15,7 @@ import {
 type Conversation = ReturnType<typeof createConversation>;
 type Workspace = Awaited<ReturnType<typeof createHostedWorkspace>>;
 type Hosted = { cert: Buffer; key: Buffer; identity: ReturnType<typeof provisionBrowserIdentity> |
-  ReturnType<typeof provisionFixtureIdentity>; delivery?: DeliveryFixture };
+  ReturnType<typeof provisionFixtureIdentity>; delivery?: DeliveryFixture; deliverySlots?: DeliverySlots };
 export const hostedAddress = '192.168.1.55';
 export const hostedPort = 4434;
 const ports = [...Array.from({ length: 99 }, (_, index) => 4401 + index), 4400];
@@ -78,20 +79,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function readObject(req: IncomingMessage) {
+async function readObject(req: IncomingMessage, limit = maxBodyBytes, exactStrings = false) {
   const chunks: Buffer[] = [];
   let length = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     if (!Buffer.isBuffer(chunk)) return undefined;
     length += chunk.length;
-    if (length > maxBodyBytes) {
+    if (length > limit) {
       req.resume();
       return undefined;
     }
     chunks.push(chunk);
   }
   try {
-    const body: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+    // The simulation tuple contains only ASCII identifiers. Reject duplicate keys
+    // rather than letting JSON.parse silently choose the last value.
+    if (exactStrings &&
+        !/^\s*\{\s*"[A-Za-z]+"\s*:\s*"[A-Za-z0-9_-]+"\s*(?:,\s*"[A-Za-z]+"\s*:\s*"[A-Za-z0-9_-]+"\s*){2}\}\s*$/.test(text)) {
+      return undefined;
+    }
+    const body: unknown = JSON.parse(text);
     if (isRecord(body)) return body;
   } catch {
     // Invalid JSON or UTF-8 is rejected before admission.
@@ -121,6 +129,7 @@ export function listenHosted(workspace: Workspace, hosted: Hosted) {
 
 async function listen(mode: { chat: Conversation } | { workspace: Workspace; hosted: Hosted }) {
   const hosted = 'hosted' in mode ? mode.hosted : undefined;
+  const simulation = hosted?.identity.mode === 'fixture' ? createDeliverySimulation(hosted.deliverySlots) : undefined;
   const bind = hosted ? hostedAddress : '127.0.0.1';
   let storageBlocked = false;
   if ('workspace' in mode) mode.workspace.onLoss(() => { storageBlocked = true; });
@@ -228,16 +237,27 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
       return json(res, 200, { ok: true });
     }
     if (page?.length === 5 && page[0] === '' && page[1] === 'api' && page[2] === 'sessions' &&
-        sessionIdPattern.test(page[3]) && page[4] === 'delivery-status') {
-      if (identity.mode !== 'fixture' || req.method !== 'GET') return failure(res, 404, 'invalid_request');
+        sessionIdPattern.test(page[3]) && (page[4] === 'delivery-status' || page[4] === 'delivery-simulation')) {
+      const confirming = page[4] === 'delivery-simulation';
+      if (!simulation || req.method !== (confirming ? 'POST' : 'GET')) return failure(res, 404, 'invalid_request');
       if (!actor) return failure(res, 401, 'unauthorized');
-      const lengths = req.headersDistinct['content-length'] ?? [];
-      if (lengths.length > 1 || (lengths.length && lengths[0] !== '0') ||
-          req.headersDistinct['transfer-encoding'] || req.headersDistinct['content-encoding']) {
-        return failure(res, 400, 'invalid_request');
-      }
       const current = () => identity.actor(cookies) === actor;
       if (storageBlocked) return failure(res, 503, 'storage_unavailable');
+      let confirmation;
+      if (confirming) {
+        if (!isJson(req)) return failure(res, 415, 'invalid_request');
+        confirmation = deliveryConfirmation(await readObject(req, 256, true));
+        if (res.destroyed) return;
+        if (!current()) return failure(res, 401, 'unauthorized');
+        if (storageBlocked) return failure(res, 503, 'storage_unavailable');
+        if (!confirmation) return failure(res, 400, 'invalid_request');
+      } else {
+        const lengths = req.headersDistinct['content-length'] ?? [];
+        if (lengths.length > 1 || (lengths.length && lengths[0] !== '0') ||
+            req.headersDistinct['transfer-encoding'] || req.headersDistinct['content-encoding']) {
+          return failure(res, 400, 'invalid_request');
+        }
+      }
       const id = page[3];
       let session;
       try {
@@ -252,7 +272,10 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
       const snapshot = readDelivery(hosted.delivery, session.id);
       if (!current()) return failure(res, 401, 'unauthorized');
       if (storageBlocked) return failure(res, 503, 'storage_unavailable');
-      return snapshot ? json(res, 200, snapshot) : failure(res, 503, 'delivery_unavailable');
+      if (!snapshot) return failure(res, 503, 'delivery_unavailable');
+      if (!confirmation) return json(res, 200, simulation.project(snapshot, id, actor));
+      const receipt = simulation.confirm(snapshot, id, actor, confirmation);
+      return receipt ? json(res, 200, receipt) : failure(res, 409, 'delivery_refused');
     }
     if (!actor) return failure(res, 401, 'unauthorized');
     const note = noteActions.find(action => req.url === `/api/notes/${action}`);

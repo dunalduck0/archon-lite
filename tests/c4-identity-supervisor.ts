@@ -42,7 +42,7 @@ export async function superviseFixture(tls: string | undefined) {
       C4_HOSTED_MODE: 'fixture', C4_DATABASE_FILE: fixture.settingsFile, C4_FIXTURE_CONTROL_DIR: control };
     const execute = promisify(execFile);
     const releaseId = await execute(process.execPath, ['tests/c4-candidate-id.ts'], { cwd: released, env, signal });
-    assert.equal(releaseId.stdout.trim(), '64 files: c30697d3340a084ccd02879f6147e59584057110b19c7732a5691ee8ee48b055');
+    assert.equal(releaseId.stdout.trim(), '68 files: 60a317fb883de5bdff51d7a652bb7e431c9087aba699051479f6cb3899862087');
     await sql(fixture.settings, client => seedReleased(client, true));
     const migrated = await execute(process.execPath, ['src/conversation/transcript-import.ts'],
       { cwd: released, env, signal, timeout: 12_000 });

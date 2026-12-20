@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readDelivery } from '../src/server/delivery-status.ts';
+import * as delivery from '../src/server/delivery-status.ts';
+const { readDelivery } = delivery;
 
 const row = (id = 'demo-pr-1', state = 'draft', checks = []) => ({ id, state, checks });
 const read = value => readDelivery(() => value, 'fixed');
@@ -45,4 +46,83 @@ test('delivery refuses the whole result for invalid records, extra data or sourc
   assert.equal(readDelivery(undefined, 'fixed'), undefined);
   assert.equal(readDelivery(() => { throw new Error('synthetic fixture diagnostics'); }, 'fixed'), undefined);
   assert.equal(invoked, false);
+});
+
+const head = 'demo-head-12';
+const tag = (state, at = head) => ({ head: at, state });
+const ready = {
+  id: 'demo-pr-1', state: 'open', checks: [
+    { name: 'build', ...tag('passed') }, { name: 'test', ...tag('passed') },
+  ],
+  evidence: { owner: 'alice', head, generation: 1, approval: tag('approved'), threads: tag('clean') },
+};
+
+test('delivery accepts and copies bounded head-tagged evidence', () => {
+  const snapshot = { rows: [ready] };
+  const projected = read(snapshot);
+  assert.deepEqual(projected, snapshot);
+  assert.notEqual(projected.rows[0].evidence.approval, ready.evidence.approval);
+  for (const evidence of [
+    { ...ready.evidence, owner: 'charlie' }, { ...ready.evidence, head: 'demo-head-123456789' },
+    { ...ready.evidence, generation: 0 }, { ...ready.evidence, generation: 1.5 },
+    { ...ready.evidence, generation: Number.MAX_SAFE_INTEGER + 1 },
+    { ...ready.evidence, extra: true }, { ...ready.evidence, threads: tag('arbitrary') },
+    { ...ready.evidence, approval: { ...tag('approved'), extra: true } },
+  ]) assert.equal(read({ rows: [row('demo-pr-2'), { ...ready, evidence }] }), undefined);
+});
+
+test('only the current ready owner can record a bounded, process-local receipt', () => {
+  assert.equal(typeof delivery.createDeliverySimulation, 'function', 'fixture has no owner confirmation action');
+  let entry = ready;
+  const source = () => ({ rows: [entry] });
+  const slots = new Map([['fixed', ['demo-pr-1']], ['other', ['demo-pr-1']]]);
+  const app = delivery.createDeliverySimulation(slots);
+  const readAs = (actor = 'alice', session = 'fixed') => app.project(delivery.readDelivery(source, session), session, actor).rows[0];
+  assert.equal(readAs('bob').reference, undefined);
+  assert.equal(readAs('alice', 'unconfigured').reference, undefined);
+  for (const unready of [
+    row(), { ...ready, state: 'closed' }, { ...ready, checks: ready.checks.slice(1) },
+    ...['build', 'test'].flatMap(name => [
+      { state: 'pending' }, { state: 'failed' }, { head: undefined }, { head: 'demo-head-13' },
+    ].map(change => ({ ...ready, checks: ready.checks.map(check => {
+      if (check.name !== name) return check;
+      const next = { ...check, ...change };
+      if (next.head === undefined) delete next.head;
+      return next;
+    }) }))),
+    ...['approval', 'threads'].flatMap(field => [
+      undefined, tag('unverified'), tag(field === 'approval' ? 'unapproved' : 'unresolved'),
+      tag(ready.evidence[field].state, 'demo-head-13'),
+    ].map(value => {
+      const evidence = { ...ready.evidence };
+      if (value === undefined) delete evidence[field];
+      else evidence[field] = value;
+      return { ...ready, evidence };
+    })),
+  ]) {
+    entry = unready;
+    assert.equal(readAs().reference, undefined);
+  }
+  entry = ready;
+  const tuple = { rowId: ready.id, head, reference: readAs().reference };
+  assert.match(tuple.reference, /^[A-Za-z0-9_-]{43}$/);
+  const confirm = (actor = 'alice', session = 'fixed', input = tuple, instance = app) =>
+    instance.confirm(delivery.readDelivery(source, session), session, actor, input);
+  assert.equal(confirm('bob'), undefined);
+  assert.equal(confirm('alice', 'other'), undefined);
+  assert.equal(confirm('alice', 'fixed', { ...tuple, rowId: 'demo-pr-2' }), undefined);
+  assert.equal(confirm('alice', 'fixed', tuple, delivery.createDeliverySimulation(slots)), undefined);
+  entry = { ...ready, evidence: { ...ready.evidence, generation: 2 } };
+  assert.equal(confirm(), undefined);
+  const current = { ...tuple, reference: readAs().reference };
+  const result = confirm('alice', 'fixed', current);
+  assert.deepEqual(result, {
+    sessionId: 'fixed', rowId: tuple.rowId, head, message: 'Simulated delivery recorded — no actual PR updated.',
+  });
+  assert.deepEqual(confirm('alice', 'fixed', current), result);
+  assert.deepEqual(readAs('bob').receipt, result);
+  assert.equal(readAs().reference, undefined);
+  entry = { ...entry, evidence: { ...entry.evidence, generation: 3 } };
+  assert.equal(confirm('alice', 'fixed', current), undefined);
+  assert.deepEqual(readAs().receipt, result);
 });

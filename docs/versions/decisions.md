@@ -83,3 +83,10 @@
 | --- | --- |
 | Approve the design and map? | Yes. Show bounded, inert synthetic delivery status only for an existing Session and admitted fixture-mode viewer. Distinguish empty from unavailable. No schema change, live GitHub, repository access, external links or fetching, background actions, or model tools. |
 | Approve M-09 and its proofs? | Yes. Independently stage exact inputs and prove authorization, projection and manual reads in the controlled Ubuntu PostgreSQL and two-profile Edge path. Confirm that arena mode lacks the feature, and run the prior live chat regression separately before release. |
+
+## v0.10
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| Approve the design and map as written? | Yes. A synthetic row owner must explicitly confirm the current verified head. Record at most one bounded receipt per row in the app process; refuse stale evidence and reconcile uncertain outcomes by reading, not automatic retry. No real PR updates, model access or automation. |
+| Approve M-10 and its proofs? | Yes. Run direct authority/evidence checks and controlled two-profile Edge on Ubuntu with real PostgreSQL; test the live arena regression separately on the same candidate. This slice is not v1.0 target parity. |

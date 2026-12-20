@@ -160,13 +160,18 @@ function sessionDelivery() {
   refresh.textContent = 'Refresh status';
   const notice = document.createElement('p');
   notice.setAttribute('role', 'status');
+  const outcome = document.createElement('p');
+  outcome.setAttribute('role', 'status');
+  const lifetime = document.createElement('p');
+  lifetime.textContent = 'Simulated receipts are in memory only. Earlier receipts cannot be recovered after an app restart.';
   const rows = document.createElement('ul');
-  section.append(heading, refresh, notice, rows);
+  section.append(heading, lifetime, refresh, notice, outcome, rows);
   field('selected').append(section);
   const unavailable = 'Synthetic PR status unavailable';
   let active;
 
   function invalidate() {
+    if (active && outcome.textContent === 'Confirming simulated delivery…') unknown();
     active?.abort();
     active = undefined;
     rows.replaceChildren();
@@ -174,32 +179,92 @@ function sessionDelivery() {
     refresh.disabled = false;
   }
 
+  const receiptMessage = 'Simulated delivery recorded — no actual PR updated.';
+  function receiptText({ head, message }) {
+    return `${message} Recorded head: ${head}.`;
+  }
+  function unknown() {
+    outcome.textContent = 'Simulated delivery outcome unknown. Refresh status before confirming again.';
+  }
+  async function request(path, task, body) {
+    return fetch(`${selected}/${path}`, {
+      ...(body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+      redirect: 'error', signal: AbortSignal.any([task.signal, AbortSignal.timeout(5_000)]),
+    });
+  }
+  function begin() {
+    rows.replaceChildren();
+    refresh.disabled = true;
+    return active = new AbortController();
+  }
+  function end(task) {
+    if (active === task) {
+      active = undefined;
+      refresh.disabled = false;
+    }
+  }
+  async function confirm(rowId, head, reference, button) {
+    if (active || !rows.contains(button) ||
+        !window.confirm(`Simulate delivery for Session ${id}, row ${rowId}, head ${head}? No actual PR updated.`)) return;
+    const task = begin();
+    outcome.textContent = 'Confirming simulated delivery…';
+    try {
+      const response = await request('delivery-simulation', task, { rowId, head, reference });
+      const result = await response.json();
+      if (active !== task) return;
+      if (response.status === 200 && result.sessionId === id && result.rowId === rowId &&
+          result.head === head && result.message === receiptMessage) {
+        outcome.textContent = receiptText(result);
+      } else if (!response.ok && ['delivery_refused', 'delivery_unavailable', 'storage_unavailable',
+        'unauthorized', 'forbidden', 'invalid_request'].includes(result.error?.code)) {
+        outcome.textContent = 'Simulated delivery refused. Refresh status before confirming again.';
+      } else unknown();
+    } catch {
+      if (active === task) unknown();
+    } finally {
+      end(task);
+    }
+  }
+
   async function read() {
     if (active) return;
-    const request = active = new AbortController();
-    rows.replaceChildren();
+    const task = begin();
     notice.textContent = 'Reading synthetic PR status…';
-    refresh.disabled = true;
     try {
-      const response = await fetch(`${selected}/delivery-status`, {
-        redirect: 'error', signal: AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]),
-      });
+      const response = await request('delivery-status', task);
       if (!response.ok) throw new Error(unavailable);
       const snapshot = await response.json();
-      if (request.signal.aborted) return;
-      rows.replaceChildren(...snapshot.rows.map(({ id, state, checks }) => {
+      if (active !== task) return;
+      rows.replaceChildren(...snapshot.rows.map(({ id: rowId, state, checks, evidence, reference, receipt }) => {
         const row = document.createElement('li');
-        row.textContent = [`${id} — ${state}`, ...checks.map(check => `${check.name}: ${check.state}`)].join(' · ');
+        const tagged = (label, tag) => `${label}: ${tag.state}${tag.head ? ` (${tag.head})` : ''}`;
+        row.textContent = [`${rowId} — ${state}`, ...checks.map(check => tagged(check.name, check))].join(' · ');
+        if (evidence) {
+          const proof = document.createElement('p');
+          proof.textContent = [`Current head: ${evidence.head}`, `Owner: ${evidence.owner}`,
+            evidence.approval ? tagged('Approval', evidence.approval) : 'Approval: unavailable',
+            evidence.threads ? tagged('Threads', evidence.threads) : 'Threads: unavailable'].join(' · ');
+          row.append(proof);
+        }
+        if (receipt) {
+          const recorded = document.createElement('p');
+          recorded.textContent = receiptText(receipt);
+          row.append(recorded);
+        } else if (evidence && reference) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = 'Simulate delivery';
+          button.addEventListener('click', () => void confirm(rowId, evidence.head, reference, button));
+          row.append(button);
+        }
         return row;
       }));
+      outcome.textContent = '';
       notice.textContent = snapshot.rows.length ? '' : 'No synthetic PR status for this Session.';
     } catch {
-      if (!request.signal.aborted) notice.textContent = unavailable;
+      if (active === task) notice.textContent = unavailable;
     } finally {
-      if (active === request) {
-        active = undefined;
-        refresh.disabled = false;
-      }
+      end(task);
     }
   }
 

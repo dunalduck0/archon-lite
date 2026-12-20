@@ -151,8 +151,8 @@ if (process.argv[2] === '--fixture') {
       assert.notEqual(root, other);
       const a = alice.pages()[0];
       const b = bob.pages()[0];
-      let statusReads = 0;
-      for (const page of [a, b]) page.on('request', request => { if (statusRequest(request)) statusReads++; });
+      let deliveryRequests = 0;
+      for (const page of [a, b]) page.on('request', request => { if (statusRequest(request)) deliveryRequests++; });
       if (offline) {
         stage = 'authenticated nonmember Edge refusal against real membership';
         await b.goto(origin, { timeout: 7_000 });
@@ -216,9 +216,9 @@ if (process.argv[2] === '--fixture') {
       const id = new URL(link).pathname.split('/').at(-1);
       assert.ok(id && /^[\w-]{24}$/.test(id));
       stage = 'arena has no status UI, automatic read or authenticated endpoint';
-      assert.equal(statusReads, 0);
+      assert.equal(deliveryRequests, 0);
       await verifyArenaDeliveryAbsent(a, id);
-      assert.equal(statusReads, 1);
+      assert.equal(deliveryRequests, 2);
       await a.getByRole('button', { name: 'Copy link' }).click();
       await a.getByText(/^(Link copied\.|Select and copy the session link\.)$/).waitFor({ timeout: 7_000 });
       const send = async (page: Page, prompt: string) => {
@@ -244,9 +244,9 @@ if (process.argv[2] === '--fixture') {
       const [bCookie] = await bob.cookies(origin);
       assert.ok(aCookie.httpOnly && bCookie.httpOnly && aCookie.value !== bCookie.value);
       assert.equal(await b.locator('#claimant').textContent(), 'alice');
-      assert.equal(statusReads, 1);
+      assert.equal(deliveryRequests, 2);
       await verifyArenaDeliveryAbsent(b, id);
-      assert.equal(statusReads, 2);
+      assert.equal(deliveryRequests, 4);
       const claimBob = async () => {
         await b.getByRole('button', { name: 'Claim session' }).click();
         await b.locator('#claimant').getByText('bob', { exact: true }).waitFor({ timeout: 7_000 });
@@ -416,7 +416,7 @@ if (process.argv[2] === '--fixture') {
         await send(b, 'Synthetic blocked refusal');
         await b.getByText('Execution is blocked pending verified retirement.', { exact: true }).waitFor({ timeout: 7_000 });
       }
-      assert.equal(statusReads, 2, 'no status request beyond the two explicit denial probes');
+      assert.equal(deliveryRequests, 4, 'only the four explicit GET/POST denial probes');
     }, undefined, hosted);
   }, undefined, hosted);
   for (const path of roots) await assert.rejects(access(path), { code: 'ENOENT' });

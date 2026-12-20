@@ -1,16 +1,16 @@
 # Archon-Lite arena c4
 
-**Goal:** Extend released v0.8 `6930220` to [v0.9](../../design-docs/design.md): read-only local synthetic PR status on fixture-mode Session detail, with manual refresh. No schema change, GitHub integration, autonomous actions or Windows localhost change.
+**Goal:** Extend released v0.9 `c2684ec` to [v0.10](../../design-docs/design.md): explicit owner confirmation and manual reconciliation of a simulated delivery in fixture Session detail. No schema change, GitHub integration, autonomous actions or Windows localhost change.
 
 ## Execution policy
 
-Proxy approved the saved design, map and safe defaults. Await explicit implementation dispatch. Use one isolated worktree and one turn for [synthetic status](delivery.md). Implementation independently stages release and candidate, owns fixtures, controlled proofs and fixes; parent contestant owns exact-candidate live acceptance. Record digests and results in the milestone log. No commits, pushes, PRs or mandatory independent reviews. Scenario and invariant references mean End-to-end flows and Architecture invariants.
+Proxy approved the saved design including its proposals. Await explicit implementation dispatch. Use one isolated worktree and one turn for [simulation](simulation.md). Implementation independently stages release and candidate, owns fixtures, controlled proofs and fixes; parent contestant owns final exact-candidate live acceptance. Record digests and results in the milestone log. No branch changes, commits, pushes, PRs or mandatory independent reviews. Scenario and invariant references mean End-to-end flows and Architecture invariants.
 
 Use exact-candidate arena evidence, not production named CI or review gates. [Existing CI](../../../.github/workflows/ci.yml) selects Linux Node 24 and package tests only; no hosted CI claim. Leave `docs/target/` and `docs/versions/` untouched.
 
 ## Test approach
 
-Offline: type, syntax, snapshot validation and projection, identity and loopback; inspect import direction against the diagram. Integration: Ubuntu HTTPS and real Docker PostgreSQL for scope, delayed authorization and recovery; pinned Windows Edge pairs for fixture lifecycle, rendering, request counts and restart. Use real app components and the injected local delivery fixture; substitute only the identity provider, clock, transport timing and distinct Alice/Bob SDK clients. Parent contestant alone runs live contextual checks, hosted only in arena mode under the [arena exception](../../design-docs/design.md#decisions), separately from restriction qualification.
+Offline: types, syntax, projection, current-head eligibility, identity and loopback; inspect imports against the diagram. Integration: Ubuntu HTTPS and real Docker PostgreSQL for authorization, race fences and receipt semantics; pinned Windows Edge pairs for confirmation, traffic counts, reconciliation and restart. Use real app components and injected synthetic evidence; substitute only the identity provider, clock, transport timing/response loss and distinct Alice/Bob SDK clients. Parent contestant alone runs live contextual checks, hosted only in arena mode under the [arena exception](../../design-docs/design.md#decisions), separately from restriction qualification.
 
 ## Roadmap
 
@@ -40,8 +40,11 @@ flowchart TD
   subgraph Identity["Fixture admission · released"]
     M08["M-08 Browser-bound fixture sign-in"]
   end
-  subgraph Delivery["Fixture status"]
+  subgraph Delivery["Fixture status · released"]
     M09["M-09 Read synthetic Session status"]
+  end
+  subgraph Simulation["Fixture confirmation"]
+    M10["M-10 Confirm and reconcile simulated delivery"]
   end
   M01 --> M02
   M02 --> M03
@@ -51,6 +54,7 @@ flowchart TD
   M06 --> M07
   M07 --> M08
   M08 --> M09
+  M09 --> M10
 ```
 
 ## Milestones
@@ -64,6 +68,7 @@ flowchart TD
 - M-07 — [Immutable session text](artifacts.md#milestones), complete; depends only on [M-06](notes.md#milestones).
 - M-08 — [Browser-bound fixture sign-in](identity.md#milestones), complete; depends only on [M-07](artifacts.md#milestones).
 - M-09 — [Read synthetic Session status](delivery.md#milestones), complete; depends only on [M-08](identity.md#milestones).
+- M-10 — [Confirm and reconcile simulated delivery](simulation.md#milestones), complete; depends only on [M-09](delivery.md#milestones).
 
 ## Progress log
 
@@ -92,3 +97,4 @@ flowchart TD
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-06 DONE at `fe899a7` ([release evidence](../../versions/report.md#v06--shared-attributed-notes)). Added M-07; no v0.7 implementation or acceptance claimed.
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-07 DONE at `f633937` ([release evidence](../../versions/report.md#v07--immutable-session-text-artifacts)). Added M-08; v0.8 not implemented or verified.
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-08 DONE at `6930220` ([release evidence](../../versions/report.md#v08--browser-bound-fixture-sign-in)). Added M-09; v0.9 not implemented or verified.
+- 2026-12-20 — PLAN UPDATED IN PLACE. M-09 DONE at `c2684ec` ([release evidence](../../versions/report.md#v09--read-only-delivery-status-fixture)). Added M-10; v0.10 not implemented or verified.

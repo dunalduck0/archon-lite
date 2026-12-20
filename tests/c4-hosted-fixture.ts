@@ -9,7 +9,7 @@ import { selectHostedMode } from '../src/server/hosted-config.ts';
 import { fixtureBlock, fixtureHold, fixtureQueued, offlineBrowserSecrets } from './c4-hosted-inputs.ts';
 import { syntheticProvider } from './c4-hosted-model.ts';
 import { scriptedProvider, type FixtureResult } from './c4-identity-provider.ts';
-import { scriptedDelivery } from './c4-delivery-fixture.ts';
+import { deliverySlots, scriptedDelivery } from './c4-delivery-fixture.ts';
 
 let workspace;
 try {
@@ -44,7 +44,7 @@ try {
     workspace = await createHostedWorkspace(await readDatabaseSettings());
     const server = await listenHosted(workspace, { key, cert,
       identity: provisionFixtureIdentity(provider, () => Date.now() + offset),
-      delivery: scriptedDelivery(phase === 'identity-before') });
+      delivery: scriptedDelivery(phase === 'identity-before'), deliverySlots });
     console.log(server.origin);
     const stop = () => { void server.close().catch(() => { process.exitCode = 1; }); };
     process.once('SIGINT', stop);

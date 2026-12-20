@@ -133,8 +133,9 @@ export async function verifyFixture(origin: string, spki: string, signal: AbortS
         await success(b);
         stage = 'shared original attribution';
         await original();
-        stage = 'fixture-only status, poll isolation, refresh and failure';
-        await verifyDelivery(a, b, origin, true);
+        stage = 'fixture status, explicit owner confirmation and manual reconciliation';
+        const confirmed = await verifyDelivery(a, b, origin);
+        assert.ok(confirmed);
 
         stage = 'rotation, replay and cross-browser binding';
         const prior = await captureSession(aContext);
@@ -256,15 +257,15 @@ export async function verifyFixture(origin: string, spki: string, signal: AbortS
         await start(b);
         await success(b);
         await original();
-        stage = 'identical synthetic status after reauthentication and same-volume restart';
-        await verifyDelivery(a, b, origin, false);
+        stage = 'receipt and reference invalidation across same-volume restart';
+        await verifyDelivery(a, b, origin, confirmed);
         assert.ok(!external && !callbackLeak, 'only the fixed origin, and no callback referrer');
       }, undefined, options);
     }, undefined, options);
     for (const path of roots) await assert.rejects(access(path), { code: 'ENOENT' });
     console.log('Fixture restart proofs passed; both disposable profiles removed.');
   } catch (error) {
-    const location = error instanceof Error ? /c4-identity-browser\.ts:(\d+):\d+/.exec(error.stack ?? '')?.[1] : undefined;
-    throw new Error(`Fixture Edge failed at ${stage}${location ? ` (line ${location})` : ''}.`);
+    const location = error instanceof Error ? /c4-(?:identity|delivery)-browser\.ts:\d+/.exec(error.stack ?? '')?.[0] : undefined;
+    throw new Error(`Fixture Edge failed at ${stage}${location ? ` (${location})` : ''}.`);
   }
 }

@@ -14,8 +14,9 @@ import { offlineBrowserSecrets, offlinePrompt, offlineTitle } from './c4-hosted-
 import { syntheticProvider } from './c4-hosted-model.ts';
 import { authority, generateCert, http, launchHosted, origin, token } from './c4-hosted-support.ts';
 import { arenaScratch, assertFree, disposablePostgres, inspectWorkspace, sql } from './c4-postgres.ts';
-import { fixtureText, nativeId, seedReleased } from './c4-upgrade-v04.ts';
+import { fixtureText, importedId, nativeId, seedReleased } from './c4-upgrade-v04.ts';
 import { scriptedProvider, type FixtureResult } from './c4-identity-provider.ts';
+import { deliverySlots, readyDeliveryRow } from './c4-delivery-fixture.ts';
 
 test('Linux fixture HTTPS checks navigation, ambiguity and actual membership before issuing', { timeout: 60_000 }, async t => {
   const root = await arenaScratch('identity-test');
@@ -42,6 +43,7 @@ test('Linux fixture HTTPS checks navigation, ambiguity and actual membership bef
       const { provider } = scriptedProvider(() => next);
       const inputs = { cert: tls, key: await readFile(join(root, 'key.pem')),
         identity: provisionFixtureIdentity(provider, () => time),
+        deliverySlots,
         delivery: (...args: string[]) => {
           reads.push(args);
           if (throwing) throw new Error('synthetic fixture diagnostics');
@@ -107,6 +109,9 @@ test('Linux fixture HTTPS checks navigation, ambiguity and actual membership bef
       assert.ok(auth);
       assert.equal((await call(sessions, { cookie: auth })).code, 200);
       const delivery = `${sessions}/delivery-status`;
+      const simulation = `${sessions}/delivery-simulation`;
+      const postSimulation = (cookie: string | undefined, body: string, path = simulation,
+        beforeEnd?: () => Promise<void>) => call(path, { ...form, cookie, body, beforeEnd });
       const status = () => call(delivery, { cookie: auth });
       lookups.length = 0;
       const before = await inspectWorkspace(db.settings);
@@ -134,6 +139,48 @@ test('Linux fixture HTTPS checks navigation, ambiguity and actual membership bef
       assert.ok(expiryCookie);
       const unknownStatus = await call(`/api/sessions/${'x'.repeat(24)}/delivery-status`, { cookie: auth });
       assert.equal(unknownStatus.code, 403);
+      snapshot = { rows: [readyDeliveryRow()] };
+      const ownerView = await status();
+      assert.equal(ownerView.code, 200);
+      const { id: rowId, evidence: { head }, reference } = JSON.parse(ownerView.text).rows[0];
+      assert.match(reference, /^[A-Za-z0-9_-]{43}$/);
+      const tuple = { rowId, head, reference };
+      const body = JSON.stringify(tuple);
+      const bobView = await call(delivery, { cookie: bobAuth });
+      assert.equal(JSON.parse(bobView.text).rows[0].reference, undefined);
+      assert.equal(JSON.parse((await call(sessions, { cookie: bobAuth })).text).claimant, 'bob');
+      const unknownSimulation = await postSimulation(auth, body, `/api/sessions/${'x'.repeat(24)}/delivery-simulation`);
+      assert.equal(unknownSimulation.code, 403);
+      assert.equal((await postSimulation(auth, body, `/api/sessions/${importedId}/delivery-simulation`)).code, 409);
+      assert.equal((await postSimulation(auth, JSON.stringify({ ...tuple, rowId: 'demo-pr-34' }))).code, 409);
+      const deniedOwner = await postSimulation(bobAuth, body);
+      assert.deepEqual([deniedOwner.code, JSON.parse(deniedOwner.text)], [409, { error: { code: 'delivery_refused' } }]);
+      assert.equal(JSON.parse((await status()).text).rows[0].receipt, undefined);
+      snapshot = { rows: [readyDeliveryRow(13)] };
+      assert.equal((await postSimulation(auth, body)).code, 409, 'stale ready head');
+      const latest = JSON.parse((await status()).text).rows[0];
+      const latestBody = JSON.stringify({ rowId, head: latest.evidence.head, reference: latest.reference });
+      snapshot = { rows: [{ ...readyDeliveryRow(13), evidence: { ...readyDeliveryRow(13).evidence, generation: 14 } }] };
+      assert.equal((await postSimulation(auth, latestBody)).code, 409, 'generation changes even at the same head');
+      const live = JSON.parse((await status()).text).rows[0];
+      const liveBody = JSON.stringify({ rowId, head: live.evidence.head, reference: live.reference });
+      const expected = { sessionId: nativeId, rowId, head: live.evidence.head,
+        message: 'Simulated delivery recorded — no actual PR updated.' };
+      for (const result of [...await Promise.all([postSimulation(auth, liveBody), postSimulation(auth, liveBody)]),
+        await postSimulation(auth, liveBody)]) {
+        assert.equal(result.code, 200);
+        assert.equal(result.headers['cache-control'], 'no-store');
+        assert.deepEqual(JSON.parse(result.text), expected);
+      }
+      const memberRow = JSON.parse((await call(delivery, { cookie: bobAuth })).text).rows[0];
+      assert.deepEqual(memberRow.receipt, expected);
+      assert.equal(memberRow.reference, undefined);
+      snapshot = { rows: [readyDeliveryRow(15)] };
+      assert.equal((await postSimulation(auth, liveBody)).code, 409, 'recorded but stale duplicate');
+      const replaced = JSON.parse((await status()).text).rows[0];
+      assert.deepEqual(replaced.receipt, expected);
+      assert.equal(replaced.reference, undefined);
+      assert.deepEqual(await inspectWorkspace(db.settings), before);
       reads.length = lookups.length = 0;
       const rejected: [string, NonNullable<Parameters<typeof call>[1]>, number][] = [
         [delivery, {}, 401],
@@ -149,6 +196,19 @@ test('Linux fixture HTTPS checks navigation, ambiguity and actual membership bef
         [delivery, { cookie: auth, headers: ['Host', authority, 'Origin', 'https://example.invalid'] }, 403],
         [delivery, { cookie: auth, headers: ['Host', authority, 'Origin', origin, 'Origin', origin] }, 403],
         [delivery, { cookie: auth, headers: ['Host', authority, 'X-Forwarded-Host', authority] }, 403],
+        [simulation, { ...form, body }, 401],
+        [simulation, { cookie: auth }, 404],
+        [simulation, { ...form, cookie: auth }, 415],
+        [`${simulation}?synthetic=input`, { ...form, cookie: auth, body }, 404],
+        [`${simulation}/extra`, { ...form, cookie: auth, body }, 404],
+        ['/api/sessions/invalid/delivery-simulation', { ...form, cookie: auth, body }, 404],
+        [simulation, { ...form, cookie: auth, body, headers: ['Host', authority] }, 403],
+        [simulation, { ...form, cookie: auth, body, headers: ['Host', 'invalid', 'Origin', origin] }, 403],
+        [simulation, { ...form, cookie: auth, body, headers: ['Host', authority, 'Origin', 'https://example.invalid'] }, 403],
+        ...['{', '[]', '{}', body + ' '.repeat(256), JSON.stringify({ ...tuple, extra: 'synthetic' }),
+          body.replace('}', ',"head":"demo-head-12"}'), JSON.stringify({ ...tuple, reference: 'unbounded' }),
+          JSON.stringify({ ...tuple, head: 'demo-head-123456789' })].map(
+          (body): [string, NonNullable<Parameters<typeof call>[1]>, number] => [simulation, { ...form, cookie: auth, body }, 400]),
       ];
       for (const [path, options, code] of rejected) {
         const result = await call(path, options);
@@ -160,24 +220,35 @@ test('Linux fixture HTTPS checks navigation, ambiguity and actual membership bef
       assert.deepEqual(reads, []);
       time += 8 * 60 * 60 * 1000;
       assert.equal((await call(delivery, { cookie: expiryCookie })).code, 401);
+      assert.equal((await postSimulation(expiryCookie, body)).code, 401);
       time -= 8 * 60 * 60 * 1000;
       assert.equal((await call('/api/logout', { ...form, cookie: `${auth}; ${auth}`, body: '{}' })).code, 401);
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       hold = async () => { entered.resolve(); await release.promise; };
-      const delayed = status();
+      const delayed = postSimulation(auth, liveBody);
       void delayed.catch(() => {});
-      await Promise.race([entered.promise, delay(2_000, undefined, { signal: t.signal }).then(() => {
+      const bodyEntered = Promise.withResolvers<void>();
+      const bodyRelease = Promise.withResolvers<void>();
+      const partial = postSimulation(auth, liveBody, simulation, async () => {
+        bodyEntered.resolve();
+        await bodyRelease.promise;
+      });
+      void partial.catch(() => {});
+      await Promise.race([Promise.all([entered.promise, bodyEntered.promise]), delay(2_000, undefined, { signal: t.signal }).then(() => {
         throw new Error('Session lookup did not enter');
       })]);
       const logout = await call('/api/logout', { ...form, cookie: auth, body: '{}' });
       release.resolve();
+      bodyRelease.resolve();
       hold = undefined;
       assert.equal(logout.code, 200);
       assert.deepEqual(logout.headers['set-cookie']?.map(value => value.split(';')[0]), ['__Host-c4=', '__Host-c4-flow=']);
       assert.equal((await call(sessions, { cookie: auth })).code, 401);
       assert.equal((await delayed).code, 401);
+      assert.equal((await partial).code, 401);
       assert.equal((await status()).code, 401);
+      assert.equal((await postSimulation(auth, liveBody)).code, 401);
       assert.deepEqual(reads, []);
       refused(await getReturn(a.path, a.correlation));
       const unknown = await start({ subject: 'not-rostered' });
@@ -194,6 +265,8 @@ test('Linux fixture HTTPS checks navigation, ambiguity and actual membership bef
       refused(await getReturn(b.path, b.correlation));
       const nonmember = await call(delivery, { cookie: bobAuth });
       assert.deepEqual([nonmember.code, nonmember.text], [unknownStatus.code, unknownStatus.text]);
+      const deniedSimulation = await postSimulation(bobAuth, liveBody);
+      assert.deepEqual([deniedSimulation.code, deniedSimulation.text], [unknownSimulation.code, unknownSimulation.text]);
       assert.deepEqual(reads, []);
       const writerAuthStart = await start({ subject: 'fixture-alice' });
       const writerAuth = cookieFrom(await getReturn(writerAuthStart.path, writerAuthStart.correlation));
@@ -203,7 +276,7 @@ test('Linux fixture HTTPS checks navigation, ambiguity and actual membership bef
       const lost = Promise.withResolvers<void>();
       workspace.onLoss(lost.resolve);
       hold = async () => { lookup.resolve(); await resumeLookup.promise; };
-      const duringLoss = call(delivery, { cookie: writerAuth });
+      const duringLoss = postSimulation(writerAuth, liveBody);
       void duringLoss.catch(() => {});
       const wait = (promise: Promise<void>) => Promise.race([promise, delay(2_000, undefined, {
         signal: t.signal, ref: false,
@@ -346,6 +419,9 @@ test('Linux LAN HTTPS: private provisioning, preserved history, delayed authoriz
     const inactiveDelivery = await get(`${read}/delivery-status`, alice);
     assert.equal(inactiveDelivery.code, 404);
     assert.deepEqual(JSON.parse(inactiveDelivery.text), { error: { code: 'invalid_request' } });
+    const inactiveSimulation = await post(`${read}/delivery-simulation`, alice, {});
+    assert.equal(inactiveSimulation.code, 404);
+    assert.equal(inactiveSimulation.text, inactiveDelivery.text);
     assert.equal(JSON.parse((await get(read, alice)).text).deliveryStatus, undefined);
     await t.test('member-only operations, historical disposition and keyed-only hosted writer', async () => {
       const before = await inspectWorkspace(settings);
