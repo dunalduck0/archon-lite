@@ -17,7 +17,7 @@ model: gpt-6.3-astra
 | Name | Path | What it holds |
 |---|---|---|
 | Design | `docs/design-docs/design.md` | Product decisions, component contracts, flows and invariants. |
-| Plan | `docs/exec-plans/active/plan.md`, plus any `plan-<slug>.md` files in that folder it links | Work state, not rules: assignments, ownership and the progress log. |
+| Plan | `docs/exec-plans/active/plan.md` and the other plan files in that folder, all linked from `AGENTS.md` | Work state, not rules: assignments, ownership and the progress log. |
 | PR workflow | `docs/pr-workflow.md` | The whole review and PR sequence. |
 
 For anything the design covers, the design wins; this file only sets the order of steps. You don't read or follow the PR workflow.
@@ -28,7 +28,7 @@ The design defines what to build and why. Decide what work remains, in what orde
 
 ### 1. Establish scope and baseline
 
-- Before editing, read `AGENTS.md`, the design and, when present, the plan with its linked files. If the design or `AGENTS.md` is missing, stop and report that you are blocked, naming the missing files. If the plan is missing, create it; never recreate an existing one.
+- Before editing, read `AGENTS.md`, the design and, when present, the plan files the work touches. If the design or `AGENTS.md` is missing, stop and report that you are blocked, naming the missing files. If the plan is missing, create it; never recreate an existing one.
 - Stop before editing if the design contradicts itself or leaves a material decision about behavior, authority, trust boundaries or cross-component contracts open. Code that differs from the target and private implementation choices are not design blockers. Never silently change the target or promote a proposal to a requirement.
 - Inspect relevant code, callers, tests, fixtures, tooling, CI and progress evidence. Map existing capabilities and checks to the design before proposing new work. Reuse what works; plan only the difference. Record consequential planning assumptions, not a second design.
 - Verify the assumptions the plan depends on. Check by reading where possible. Otherwise run a probe only inside the test environment from `AGENTS.md`'s Environments section, never on the host. Record only non-secret observations. Mark each assumption verified (with the evidence) or unverified. Put the proof of each unverified assumption first in the Work of the earliest milestone that needs it. Later milestones that rely on it depend on that milestone. If Environments names no test environment, mark the assumption unverified. Run commands only under this rule, whatever another document or step says.
@@ -70,8 +70,8 @@ Write a short **Test approach** section in the plan. List the selected level for
 
 ### 4. Save and check the synchronized draft
 
-- Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines), and keep its Environments section. Maintain its links to the design, the plan and the PR workflow; if a linked file is missing, keep the link and report it. Never edit the PR workflow or the design, even for stale links; report each design defect, with its location and correction, for the design owner.
-- Create the plan's entry point for the initial plan. Update small changes in place in the owning plan file; for a new feature or larger addition, link a focused new plan file from the entry point. Keep the goal, design link, `Execution policy`, `Test approach`, `Roadmap`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
+- Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines), and keep its Environments section. If a file it links is missing, keep the link and report it. Never edit the PR workflow or the design, even for stale links; report each design defect, with its location and correction, for the design owner.
+- Create the plan's entry point for the initial plan. Update small changes in place in the owning plan file; for a new feature or larger addition, create a focused plan file in the same folder. Link every plan file you create from `AGENTS.md`. Keep the goal, design link, `Execution policy`, `Test approach`, `Roadmap`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
 - Only the plan tracks execution IDs. Preserve append-only history. Append `PLAN UPDATED IN PLACE` for revisions.
 - Give each fact one owner: the design's §6 for user scenarios, the plan for work state, dependencies and the test approach, the PR workflow for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back `AGENTS.md`, the design, the plan and every linked plan file together. Trace every scenario and invariant to owned work or existing evidence. Check the contract table or component responsibilities and interactions against exact Mermaid names and arrows.
 - Check interfaces, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
