@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import {
   checkImports,
+  checkLockfile,
   checkPackageScripts,
   checkStorageOwnership,
   checkTestIsolation,
@@ -51,11 +52,14 @@ test("the repository follows the component diagram, .ts imports and offline sepa
     .filter((f) => importsOf(f.text).some((r) => r.specifier === "@github/copilot-sdk"))
     .map((f) => f.path);
   assert.deepEqual(sdkImporters, ["src/agent/copilot.ts"], "only the adapter imports the SDK (A-06)");
+  const pgImporters = files.filter((f) => importsOf(f.text).some((r) => r.specifier === "pg")).map((f) => f.path);
+  assert.deepEqual(pgImporters, ["src/store/postgres-store.ts", "test/pg/database.ts"], "only the Postgres store and test:pg import pg (A-14)");
 });
 
 test("tsconfig.json and package.json keep the no-build, offline test setup", () => {
   assert.deepEqual(checkTsconfig(read("tsconfig.json")).map(formatFinding), []);
   assert.deepEqual(checkPackageScripts(read("package.json")).map(formatFinding), []);
+  assert.deepEqual(checkLockfile(read("package-lock.json")).map(formatFinding), []);
 });
 
 test("importsOf finds static, re-export, side-effect and dynamic imports with lines", () => {
@@ -106,12 +110,12 @@ test("ARCH-01 keeps Sessions on the store interface and the store below everythi
   only(checkImports([file("src/agent/copilot.ts", "../store/store.ts")]), "ARCH-01", "src/agent/copilot.ts", 2);
 });
 
-test("ARCH-01 lets only Main and Web reach Access, and Access nothing else (C-06)", () => {
+test("ARCH-01 lets only Main and Web reach Access, and Access only the store interface (C-06)", () => {
   assert.deepEqual(
     checkImports([
       file("src/main.ts", "./access/access.ts"),
       file("src/web/web.ts", "../access/access.ts", "../sessions/sessions.ts"),
-      file("src/access/access.ts", "node:crypto", "node:fs/promises", "node:path"),
+      file("src/access/access.ts", "node:crypto", "node:fs/promises", "node:path", "../store/store.ts"),
     ]),
     [],
   );
@@ -121,8 +125,26 @@ test("ARCH-01 lets only Main and Web reach Access, and Access nothing else (C-06
   only(checkImports([file("src/agent/copilot.ts", "../access/access.ts")]), "ARCH-01", "src/agent/copilot.ts", 2);
   only(checkImports([file("src/access/access.ts", "../web/web.ts")]), "ARCH-01", "src/access/access.ts", 2);
   only(checkImports([file("src/access/access.ts", "../sessions/sessions.ts")]), "ARCH-01", "src/access/access.ts", 2);
-  only(checkImports([file("src/access/access.ts", "../store/store.ts")]), "ARCH-01", "src/access/access.ts", 2);
+  only(checkImports([file("src/access/access.ts", "../store/file-store.ts")]), "ARCH-01", "src/access/access.ts", 2);
+  only(checkImports([file("src/access/access.ts", "../store/postgres-store.ts")]), "ARCH-01", "src/access/access.ts", 2);
+  only(checkImports([file("src/access/access.ts", "../store/import.ts")]), "ARCH-01", "src/access/access.ts", 2);
   only(checkImports([file("src/access/access.ts", "../main.ts")]), "ARCH-01", "src/access/access.ts", 2);
+});
+
+test("ARCH-01 lets only Main run the store import, which reaches only the stores (C-09)", () => {
+  assert.deepEqual(
+    checkImports([
+      file("src/main.ts", "./store/import.ts"),
+      file("src/store/import.ts", "./store.ts", "./file-store.ts", "./postgres-store.ts", "node:fs/promises", "node:path"),
+    ]),
+    [],
+  );
+  for (const path of ["src/web/web.ts", "src/sessions/sessions.ts", "src/store/file-store.ts", "src/store/postgres-store.ts", "src/store/store.ts"]) {
+    only(checkImports([file(path, "../store/import.ts")]), "ARCH-01", path, 2);
+  }
+  only(checkImports([file("src/store/import.ts", "../sessions/sessions.ts")]), "ARCH-01", "src/store/import.ts", 2);
+  only(checkImports([file("src/store/import.ts", "../access/access.ts")]), "ARCH-01", "src/store/import.ts", 2);
+  only(checkImports([file("src/store/import.ts", "pg")]), "ARCH-12", "src/store/import.ts", 2);
 });
 
 test("ARCH-11 leaves session files to src/store/ and keeps Sessions off the file system (A-09)", () => {
@@ -134,8 +156,8 @@ test("ARCH-11 leaves session files to src/store/ and keeps Sessions off the file
       code("src/store/file-store.ts", call("rename", "temp, target"), call("writeFile", "x, y"), importLine("node:fs/promises")),
       code("src/main.ts", call("mkdir", "dataDir, { recursive: true }"), call("readdir", "folder")),
       code("src/web/web.ts", call("readFile", "new URL(path, import.meta.url)"), importLine("node:fs/promises")),
-      // Access owns its key and tokens files (C-06).
-      code("src/access/access.ts", call("open", "keyFile, \"wx\", 0o600"), call("rename", "temp, tokensFile")),
+      // Access owns its key file (C-06).
+      code("src/access/access.ts", call("open", "keyFile, \"wx\", 0o600")),
       code("test/support/x.ts", call("writeFile", "a, b")),
     ]),
     [],
@@ -150,6 +172,64 @@ test("ARCH-11 leaves session files to src/store/ and keeps Sessions off the file
   }
   // Methods of other objects with the same names are not file writes.
   assert.deepEqual(checkStorageOwnership([code("src/web/web.ts", "res.write(text);", "server.open?.();", "promise.then(open);")]), []);
+});
+
+test("ARCH-12 keeps the pg driver inside the Postgres store, and npm test free of it (A-14, A-08)", () => {
+  assert.deepEqual(
+    checkImports([
+      file("src/store/postgres-store.ts", "./store.ts", "pg", "node:fs/promises"),
+      file("src/main.ts", "./store/postgres-store.ts", "./store/store.ts"),
+      file("test/pg/postgres-store.test.ts", "../../src/store/postgres-store.ts", "./database.ts"),
+      file("test/pg/database.ts", "pg"),
+    ]),
+    [],
+  );
+  for (const path of ["src/store/file-store.ts", "src/main.ts", "src/sessions/sessions.ts", "src/store/store.ts"]) {
+    const finding = only(checkImports([file(path, "pg")]), "ARCH-12", path, 2);
+    assert.match(finding.message, /only src\/store\/postgres-store\.ts may import pg/);
+  }
+  only(checkImports([file("src/web/web.ts", "pg/lib/client")]), "ARCH-12", "src/web/web.ts", 2);
+  only(checkImports([file("src/store/postgres-store.ts", "../sessions/sessions.ts")]), "ARCH-01", "src/store/postgres-store.ts", 2);
+  only(checkImports([file("src/sessions/sessions.ts", "../store/postgres-store.ts")]), "ARCH-01", "src/sessions/sessions.ts", 2);
+  only(checkImports([file("src/store/file-store.ts", "./postgres-store.ts")]), "ARCH-01", "src/store/file-store.ts", 2);
+  only(checkImports([file("test/offline/a.test.ts", "pg")]), "ARCH-08", "test/offline/a.test.ts", 2);
+  only(checkImports([file("test/support/b.ts", "../pg/database.ts")]), "ARCH-08", "test/support/b.ts", 2);
+});
+
+test("ARCH-07 keeps test:pg a separate entry point that runs only test/pg/ (A-08)", () => {
+  const pkg = (scripts: Record<string, string>) => JSON.stringify({ name: "x", scripts }, null, 2);
+  const base = {
+    test: 'tsc --noEmit && node --test "test/offline/**/*.test.ts"',
+    "test:e2e": 'node --test "test/e2e/**/*.test.ts"',
+    "smoke:live": "node test/live/smoke.ts",
+  };
+  assert.deepEqual(checkPackageScripts(pkg({ ...base, "test:pg": 'node --test --test-concurrency=1 "test/pg/**/*.test.ts"' })), []);
+  for (const pgScript of ['node --test "test/**/*.test.ts"', 'node --test "test/pg/**/*.test.ts" "test/offline/**/*.test.ts"', "node scripts/x.ts"]) {
+    const finding = only(checkPackageScripts(pkg({ ...base, "test:pg": pgScript })), "ARCH-07", "package.json", 7);
+    assert.match(finding.message, /test:pg/);
+  }
+  const reached = checkPackageScripts(pkg({ ...base, test: 'tsc --noEmit && node --test "test/offline/**/*.test.ts" "test/pg/**/*.test.ts"' }));
+  assert.ok(reached.some((f) => f.rule === "ARCH-07" && /only under test\/offline/.test(f.message)), reached.map(formatFinding).join("\n"));
+});
+
+test("ARCH-13 requires every lockfile package to resolve from the public npm registry", () => {
+  assert.deepEqual(checkLockfile(read("package-lock.json")).map(formatFinding), []);
+  const lock = JSON.stringify(
+    {
+      lockfileVersion: 3,
+      packages: {
+        "": { name: "x" },
+        "node_modules/a": { resolved: "https://registry.npmjs.org/a/-/a-1.0.0.tgz" },
+        "node_modules/b": { resolved: "https://example.pkgs.visualstudio.com/_packaging/feed/npm/registry/b/-/b-1.0.0.tgz" },
+      },
+    },
+    null,
+    2,
+  );
+  const finding = only(checkLockfile(lock), "ARCH-13", "package-lock.json", 11);
+  assert.match(finding.message, /node_modules\/b/);
+  assert.doesNotMatch(finding.message, /visualstudio/, "the private URL is not repeated");
+  only(checkLockfile("{ nope"), "ARCH-13", "package-lock.json", 1);
 });
 
 test("ARCH-02 and ARCH-03 keep the SDK in the adapter and other packages out of src", () => {

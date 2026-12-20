@@ -11,6 +11,22 @@ jobs:
   test:
     name: Linux tests
     runs-on: ubuntu-latest
+    services:
+      # The same pinned image as c1-pg on the host, published on loopback only (A-16).
+      postgres:
+        image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+        env:
+          POSTGRES_USER: archon
+          POSTGRES_DB: c1_test
+          # Fixed throwaway password for this job's disposable database only.
+          POSTGRES_PASSWORD: ci-throwaway-db-password
+        ports:
+          - "127.0.0.1:4132:5432"
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U archon -d c1_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,12 +36,24 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install and test
+      - name: Install
+        run: npm ci
+
+      - name: Offline tests
+        run: npm test
+
+      - name: PostgreSQL tests
+        env:
+          ARCHON_TEST_DATABASE_URL: postgres://archon@127.0.0.1:4132/c1_test
+          ARCHON_DATABASE_PASSWORD_FILE: ${{ runner.temp }}/db-password
+          CI_DB_PASSWORD: ci-throwaway-db-password
         run: |
           set -euo pipefail
-          if [[ -f package.json ]]; then
-            npm ci
-            npm test --if-present
-          else
-            echo "No package.json; nothing to test."
-          fi
+          for _ in $(seq 1 60); do
+            if (exec 3<>/dev/tcp/127.0.0.1/4132) 2>/dev/null; then break; fi
+            sleep 1
+          done
+          (exec 3<>/dev/tcp/127.0.0.1/4132) 2>/dev/null || { echo "PostgreSQL is not accepting connections on 127.0.0.1:4132"; exit 1; }
+          trap 'rm -f "$ARCHON_DATABASE_PASSWORD_FILE"' EXIT
+          (umask 077 && printf '%s\n' "$CI_DB_PASSWORD" > "$ARCHON_DATABASE_PASSWORD_FILE")
+          npm run test:pg

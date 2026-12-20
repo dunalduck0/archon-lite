@@ -1,5 +1,6 @@
-// `npm run remote -- status|stop|logs [lines]|restart` (C-07): controls the c1-archon service
-// on homeserver-dev. Exits non-zero with one clear line.
+// `npm run remote -- status|stop|logs [lines]|restart|db up|db status|db stop|db test` (C-07): controls
+// the c1-archon service and the private c1-pg database on homeserver-dev. Exits non-zero with
+// one clear line.
 import { remote } from "./release.ts";
 import { createReleaseOps } from "./release-ops.ts";
 import { Failure } from "./ubuntu.ts";

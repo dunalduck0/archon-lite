@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { AgentError, errorTypeName } from "../agent/agent.ts";
 import type { Agent, AgentErrorCategory, Conversation } from "../agent/agent.ts";
 import { SESSION_FORMAT_VERSION } from "../store/store.ts";
-import type { SessionStore, StoredSession } from "../store/store.ts";
+import type { SessionStore, StoredMessage, StoredSession } from "../store/store.ts";
 
 export type SessionState = "idle" | "running" | "failed";
 
@@ -77,7 +77,8 @@ export const RESTART_NOTICE = "The server restarted during this reply. Send agai
 /** Comes before a reply that had to start a new SDK conversation. */
 export const RESUME_NOTICE = "Earlier context was not available after the restart. This reply starts a new conversation.";
 
-const SAFE_CODE = /^[A-Z][A-Z0-9_]{0,31}$/;
+/** A Node error code (ENOSPC) or a SQLSTATE (42P01, 57014). */
+const SAFE_CODE = /^[A-Z0-9][A-Z0-9_]{0,31}$/;
 
 /** A storage error's code (such as ENOSPC) if it has a plain one, else its type name; never its message. */
 function saveErrorName(error: unknown): string {
@@ -97,7 +98,8 @@ interface SessionRecord {
   id: string;
   title: string;
   state: SessionState;
-  messages: Message[];
+  /** Notices keep their kind for the store (C-05); views show only role and text. */
+  messages: StoredMessage[];
   partial: string | null;
   notice: string | null;
   lastActivity: Date;
@@ -233,7 +235,7 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
     let changed = conversation.id !== record.sdkSessionId;
     record.sdkSessionId = conversation.id;
     if (resumeId !== undefined && !conversation.resumed) {
-      record.messages.push({ role: "notice", text: RESUME_NOTICE });
+      record.messages.push({ role: "notice", text: RESUME_NOTICE, kind: "resume" });
       emit(record.id, { type: "notice", id: record.id, text: RESUME_NOTICE });
       changed = true;
     }
@@ -262,7 +264,7 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
       const typeName = error instanceof AgentError ? error.causeType : errorTypeName(error);
       const partial = record.partial || null;
       if (partial) record.messages.push({ role: "assistant", text: partial });
-      record.messages.push({ role: "notice", text: NOTICES[category] });
+      record.messages.push({ role: "notice", text: NOTICES[category], kind: category });
       record.notice = NOTICES[category];
       record.state = "failed";
       log(`session ${record.id} turn failed: ${category} (${typeName})`);
@@ -284,7 +286,7 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
     record.state = saved.state;
     if (saved.state === "running") {
       if (saved.partial) record.messages.push({ role: "assistant", text: saved.partial });
-      record.messages.push({ role: "notice", text: RESTART_NOTICE });
+      record.messages.push({ role: "notice", text: RESTART_NOTICE, kind: "restart" });
       record.state = "failed";
     }
     const last = record.messages.at(-1);
@@ -317,7 +319,7 @@ export function createSessions(agent: Agent, store: SessionStore, options: Sessi
       if (!record) return undefined;
       return {
         ...summary(record),
-        messages: record.messages.map((m) => ({ ...m })),
+        messages: record.messages.map(({ role, text }) => ({ role, text })),
         partial: record.partial,
         notice: record.notice,
       };

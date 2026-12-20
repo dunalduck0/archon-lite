@@ -291,6 +291,44 @@ test("a replaced conversation shows the resume notice before the fresh reply, li
   assert.equal(sessions.get(SAVED_ID)?.messages.filter((m) => m.text === RESUME_NOTICE).length, 1, "shown once");
 });
 
+test("saved notices carry their kind (resume, restart, failure category); views show only role and text (C-05)", async () => {
+  const store = createMemoryStore([
+    saved({ sdkSessionId: "sdk-gone" }),
+    saved({ id: "22222222-2222-4222-8222-222222222222", state: "running", messages: [{ role: "user", text: "cut" }], partial: "half" }),
+  ]);
+  const { sessions } = setup({ reply: (prompt) => (prompt === "fail" ? { deltas: ["so far"], error: "network" } : { deltas: ["ok"] }) }, store);
+  await sessions.load();
+  sessions.send(SAVED_ID, "again");
+  await settled(sessions, SAVED_ID);
+  sessions.send(SAVED_ID, "fail");
+  await settled(sessions, SAVED_ID);
+  sessions.send("22222222-2222-4222-8222-222222222222", "next");
+  await settled(sessions, "22222222-2222-4222-8222-222222222222");
+  await quiet(store);
+  const notices = (id: string) => store.saved.get(id)?.messages.filter((m) => m.role === "notice");
+  assert.deepEqual(notices(SAVED_ID), [
+    { role: "notice", text: RESUME_NOTICE, kind: "resume" },
+    { role: "notice", text: NOTICES.network, kind: "network" },
+  ]);
+  assert.deepEqual(notices("22222222-2222-4222-8222-222222222222"), [
+    { role: "notice", text: RESTART_NOTICE, kind: "restart" },
+    { role: "notice", text: RESUME_NOTICE, kind: "resume" },
+  ]);
+  for (const id of [SAVED_ID, "22222222-2222-4222-8222-222222222222"]) {
+    for (const message of sessions.get(id)?.messages ?? []) assert.deepEqual(Object.keys(message), ["role", "text"]);
+  }
+});
+
+test("a failed database save logs the session ID and its SQLSTATE, digits included", async () => {
+  const { sessions, store, logs } = setup();
+  store.failNext("42P01");
+  const s = sessions.create("q");
+  await settled(sessions, s.id);
+  await quiet(store);
+  assert.deepEqual(logs, [`session ${s.id} save failed: 42P01`]);
+  assert.equal(store.saved.get(s.id)?.state, "idle", "the next change saved the whole session");
+});
+
 test("sign-in and network failures keep the saved SDK ID, so the next send retries the resume (A-05)", async () => {
   const store = createMemoryStore([saved({ sdkSessionId: "sdk-keep" })]);
   const { sessions, agent, logs } = setup({ openError: (attempt) => (attempt === 1 ? "network" : attempt === 2 ? "not-signed-in" : undefined) }, store);

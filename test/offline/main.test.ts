@@ -3,90 +3,21 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { connect, createServer } from "node:net";
-import type { Server } from "node:net";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createCopilotAgent } from "../../src/agent/copilot.ts";
-import type { SdkClientFolders } from "../../src/agent/copilot.ts";
 import { KEY_FILE } from "../../src/access/access.ts";
 import { DEFAULT_DATA_DIR, DEFAULT_HOST, DEFAULT_PORT, agentFolders, dataDirOf, parseHost, parsePort, runCli, sessionsFolder, startServer } from "../../src/main.ts";
-import type { CliIo } from "../../src/main.ts";
 import { RESTART_NOTICE, RESUME_NOTICE } from "../../src/sessions/sessions.ts";
+import { fakeIo, freePort, occupiedPort, stopCli } from "../support/cli.ts";
 import { testDataDir } from "../support/isolation.ts";
 import { createScriptedAgent } from "../support/scripted-agent.ts";
-import { createScriptedSdk } from "../support/scripted-sdk.ts";
 import { assertPortReleased, onFreePort, request } from "../support/server-fixture.ts";
 
 const mainFile = resolve(import.meta.dirname, "../../src/main.ts");
 const crashServerFile = resolve(import.meta.dirname, "../support/crash-server.ts");
-
-function occupy(port: number): Promise<Server> {
-  return new Promise((resolvePromise, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen({ port, host: "127.0.0.1", exclusive: true }, () => resolvePromise(server));
-  });
-}
-
-async function occupiedPort(): Promise<{ port: number; release(): Promise<void> }> {
-  const { port, value } = await onFreePort(occupy);
-  return {
-    port,
-    async release() {
-      await new Promise<void>((r) => value.close(() => r()));
-      await assertPortReleased(port);
-    },
-  };
-}
-
-/** A port in range that is free right now (released before returning). */
-async function freePort(): Promise<number> {
-  const held = await occupiedPort();
-  await held.release();
-  return held.port;
-}
-
-interface FakeIo extends CliIo {
-  printed: string[];
-  failed: string[];
-  exits: number[];
-  /** The folders each created adapter got, and whether it was closed. */
-  agents: Array<{ folders: SdkClientFolders; closed: boolean }>;
-  stop?: () => void;
-}
-
-/** CLI I/O whose adapter is the real one over a scripted SDK. */
-function fakeIo(env: Record<string, string | undefined>): FakeIo {
-  const io: FakeIo = {
-    env,
-    printed: [],
-    failed: [],
-    exits: [],
-    agents: [],
-    createAgent(folders) {
-      const record = { folders, closed: false };
-      io.agents.push(record);
-      const adapter = createCopilotAgent({ ...folders, createClient: createScriptedSdk().createClient });
-      return {
-        openConversation: (open) => adapter.openConversation(open),
-        async close() {
-          record.closed = true;
-          await adapter.close();
-        },
-      };
-    },
-    print: (line) => io.printed.push(line),
-    fail: (line) => io.failed.push(line),
-    onStop(handler) {
-      io.stop = handler;
-    },
-    exit: (code) => io.exits.push(code),
-  };
-  return io;
-}
 
 /** An address no machine has (TEST-NET-1, RFC 5737): binding it fails without any network. */
 const ABSENT_HOST = "192.0.2.1";
@@ -254,6 +185,59 @@ test("runCli reports an occupied port as one line and exit code 1, closing the a
   }
 });
 
+test("runCli: ARCHON_STORE must be file or postgres; postgres needs a password-free URL, a password file and a reachable database (one line, exit 1)", async (t) => {
+  const data = await testDataDir();
+  t.after(() => data.remove());
+  const passwordFile = join(data.dir, "db-password");
+  await writeFile(passwordFile, "not-a-real-password\n");
+  const closed = await freePort();
+  const url = `postgres://archon@127.0.0.1:${closed}/archon`;
+  const port = await freePort();
+  const cases: Array<[Record<string, string>, string | RegExp]> = [
+    [{ ARCHON_STORE: "sqlite" }, "archon-lite: ARCHON_STORE must be file or postgres."],
+    [{ ARCHON_STORE: "Postgres" }, "archon-lite: ARCHON_STORE must be file or postgres."],
+    [{ ARCHON_STORE: "postgres" }, "archon-lite: ARCHON_STORE=postgres needs ARCHON_DATABASE_URL and ARCHON_DATABASE_PASSWORD_FILE."],
+    [{ ARCHON_STORE: "postgres", ARCHON_DATABASE_URL: url }, "archon-lite: ARCHON_STORE=postgres needs ARCHON_DATABASE_URL and ARCHON_DATABASE_PASSWORD_FILE."],
+    [
+      { ARCHON_STORE: "postgres", ARCHON_DATABASE_URL: `postgres://archon:hunter2@127.0.0.1:${closed}/archon`, ARCHON_DATABASE_PASSWORD_FILE: passwordFile },
+      "archon-lite: ARCHON_DATABASE_URL must not contain a password; put it in the file named by ARCHON_DATABASE_PASSWORD_FILE.",
+    ],
+    [
+      { ARCHON_STORE: "postgres", ARCHON_DATABASE_URL: url, ARCHON_DATABASE_PASSWORD_FILE: join(data.dir, "missing") },
+      `archon-lite: could not read the database password file ${join(data.dir, "missing")} (ENOENT).`,
+    ],
+    [
+      { ARCHON_STORE: "postgres", ARCHON_DATABASE_URL: url, ARCHON_DATABASE_PASSWORD_FILE: passwordFile },
+      `archon-lite: could not reach the database at 127.0.0.1:${closed} (ECONNREFUSED). Run npm run remote -- db up.`,
+    ],
+  ];
+  for (const [env, line] of cases) {
+    const io = fakeIo({ ARCHON_PORT: String(port), ARCHON_DATA_DIR: data.dir, ...env });
+    await runCli(io);
+    assert.deepEqual(io.failed, [line], JSON.stringify(env));
+    assert.deepEqual(io.exits, [1]);
+    assert.deepEqual(io.printed, []);
+    assert.equal(io.agents.length, 0, "the store opens before the adapter is created");
+    assert.ok(!io.failed.join("").includes("hunter2") && !io.failed.join("").includes("not-a-real-password"));
+  }
+  await assertPortReleased(port);
+  // The default and an explicit `file` keep the v0.2 files.
+  for (const store of [undefined, "file"]) {
+    const io = fakeIo({ ARCHON_PORT: String(port), ARCHON_DATA_DIR: data.dir, ARCHON_STORE: store });
+    await runCli(io);
+    try {
+      assert.deepEqual(io.failed, []);
+      const created = await request(port, { path: "/sessions", form: { prompt: `kept by ${store ?? "default"}` } });
+      assert.equal(created.status, 303);
+      await settledPage(port, String(created.headers.location));
+    } finally {
+      await stopCli(io);
+    }
+    assert.deepEqual(io.exits, [0]);
+  }
+  assert.equal((await readdir(sessionsFolder(data.dir))).filter((name) => name.endsWith(".json")).length, 2);
+});
+
 interface Run {
   code: number | null;
   stdout: string;
@@ -344,14 +328,6 @@ test("node src/main.ts: ARCHON_PORT override prints the URL and serves the empty
   assert.ok((await stat(join(data.dir, "workspace"))).isDirectory(), "the workspace is in ARCHON_DATA_DIR");
   await assertPortReleased(port);
 });
-
-/** Calls the registered stop handler (as Ctrl+C would) and waits for the exit code; once only. */
-async function stopCli(io: FakeIo): Promise<void> {
-  if (!io.stop || io.exits.length > 0) return;
-  io.stop();
-  const deadline = Date.now() + 5000;
-  while (io.exits.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
-}
 
 /** GETs the page until it no longer shows a running reply. */
 async function settledPage(port: number, path: string): Promise<string> {

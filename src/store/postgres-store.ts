@@ -1,0 +1,410 @@
+// C-08 Postgres store: the C-05 session and token operations over PostgreSQL, the only code
+// that imports the pg driver (A-14) or knows the SQL, the schema, migrations and the
+// password. Opening reads the password file, connects and applies the numbered migrations in
+// src/store/migrations/ under an advisory lock (A-15), or rejects with one safe line. Every
+// save is one transaction (A-10); errors carry only a SQLSTATE or Node code (A-05); a dropped
+// idle connection is logged by code and replaced on the next use (A-18).
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Pool } from "pg";
+import type { PoolClient } from "pg";
+import { SESSION_FORMAT_VERSION, StoreError } from "./store.ts";
+import type { AppStore, StoredMessage, StoredSession, TokenEntry } from "./store.ts";
+
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const TOKEN_HASH = /^[0-9a-f]{64}$/;
+const SQLSTATE = /^[0-9A-Z]{5}$/;
+const NODE_CODE = /^E[A-Z0-9_]{1,40}$/;
+const MIGRATION_FILE = /^(\d{3})-[a-z0-9-]+\.sql$/;
+/** pg_advisory_xact_lock key that serializes migrations across servers (A-15). */
+const MIGRATION_LOCK = 41_320_001;
+/** pg_advisory_xact_lock key that serializes the one-time import across servers (A-17). */
+const IMPORT_LOCK = 41_320_003;
+const DEFAULT_MIGRATIONS = join(import.meta.dirname, "migrations");
+
+/** C-08 bounds. */
+export const POOL_SETTINGS = { max: 5, connectionTimeoutMillis: 5000, statement_timeout: 5000, idleTimeoutMillis: 30_000 } as const;
+export const APPLICATION_NAME = "archon-lite";
+
+export interface PostgresStoreOptions {
+  /** `postgres://user@host:port/database`, never with a password (A-16). */
+  url: string;
+  /** The file holding the password (ARCHON_DATABASE_PASSWORD_FILE). */
+  passwordFile: string;
+  /** Receives safe one-line diagnostics: codes and counts only. */
+  log?: (line: string) => void;
+  /** Where the numbered migrations are (tests); defaults to src/store/migrations/. */
+  migrationsDir?: string;
+}
+
+/** Rows written by a one-time import. */
+export interface ImportCounts {
+  sessions: number;
+  messages: number;
+  tokens: number;
+}
+
+export interface PostgresStore extends AppStore {
+  /**
+   * The one-time v0.2 import (C-09, A-17): in one transaction, and only while the database has
+   * no sessions, inserts these sessions with their messages (created at the session's last
+   * activity) and these token hashes, skipping any already there. Undefined when the database
+   * already had sessions; rejects with a StoreError and writes nothing when any insert fails.
+   */
+  importSessions(sessions: StoredSession[], tokens: TokenEntry[]): Promise<ImportCounts | undefined>;
+  /** Ends every connection; later calls reject. Safe to call twice. */
+  close(): Promise<void>;
+}
+
+/** A refusal to open, whose message is one safe line for Main to print. */
+export class DatabaseOpenError extends Error {
+  constructor(line: string) {
+    super(line);
+    this.name = "DatabaseOpenError";
+  }
+}
+
+/** Only a SQLSTATE or a Node error code ever leaves this module (A-05). */
+export function errorCode(error: unknown): string {
+  const code: unknown = typeof error === "object" && error !== null ? Reflect.get(error, "code") : undefined;
+  if (typeof code === "string" && (SQLSTATE.test(code) || NODE_CODE.test(code))) return code;
+  const message = error instanceof Error ? error.message : "";
+  if (/timeout/i.test(message)) return "ETIMEDOUT";
+  if (/terminated|ended/i.test(message)) return "ECONNRESET";
+  return "EDATABASE";
+}
+
+interface Target {
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+}
+
+/** The connection target of a password-free postgres:// URL; refuses anything else with one line. */
+export function parseDatabaseUrl(url: string): Target {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new DatabaseOpenError("ARCHON_DATABASE_URL must look like postgres://user@host:port/database.");
+  }
+  if (parsed.password !== "") {
+    throw new DatabaseOpenError("ARCHON_DATABASE_URL must not contain a password; put it in the file named by ARCHON_DATABASE_PASSWORD_FILE.");
+  }
+  const database = decodeURIComponent(parsed.pathname.replace(/^\//, ""));
+  const user = decodeURIComponent(parsed.username);
+  const port = parsed.port === "" ? 5432 : Number(parsed.port);
+  if (
+    (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") ||
+    parsed.hostname === "" ||
+    user === "" ||
+    !/^[A-Za-z0-9_]+$/.test(database) ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new DatabaseOpenError("ARCHON_DATABASE_URL must look like postgres://user@host:port/database.");
+  }
+  return { host: parsed.hostname, port, database, user };
+}
+
+async function readPassword(file: string): Promise<string> {
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    throw new DatabaseOpenError(`could not read the database password file ${file} (${errorCode(error)}).`);
+  }
+  const password = text.replace(/\r?\n$/, "");
+  if (password === "" || /[\r\n]/.test(password)) throw new DatabaseOpenError(`the database password file ${file} must hold one line.`);
+  return password;
+}
+
+interface Migration {
+  version: number;
+  name: string;
+  sql: string;
+  checksum: string;
+}
+
+/** The numbered .sql files in order; line endings do not count towards the checksum. */
+async function loadMigrations(dir: string): Promise<Migration[]> {
+  const names = (await readdir(dir)).filter((name) => MIGRATION_FILE.test(name)).sort();
+  const migrations: Migration[] = [];
+  for (const [index, name] of names.entries()) {
+    const version = Number(MIGRATION_FILE.exec(name)?.[1]);
+    if (version !== index + 1) throw new DatabaseOpenError(`the migrations are not numbered 001, 002, … without gaps (${name}).`);
+    const sql = (await readFile(join(dir, name), "utf8")).replace(/\r\n/g, "\n");
+    migrations.push({ version, name, sql, checksum: createHash("sha256").update(sql, "utf8").digest("hex") });
+  }
+  return migrations;
+}
+
+/** Applies the pending migrations in one transaction under the advisory lock (A-15). */
+async function migrate(client: PoolClient, migrations: Migration[], log: (line: string) => void): Promise<void> {
+  await client.query("BEGIN");
+  try {
+    await client.query("SELECT pg_advisory_xact_lock($1)", [MIGRATION_LOCK]);
+    await client.query(
+      `CREATE TABLE IF NOT EXISTS schema_migrations (
+         version integer PRIMARY KEY,
+         name text NOT NULL,
+         checksum text NOT NULL,
+         applied_at timestamptz NOT NULL DEFAULT now()
+       )`,
+    );
+    const applied = (await client.query<{ version: number; checksum: string }>("SELECT version, checksum FROM schema_migrations ORDER BY version")).rows;
+    const known = migrations.length;
+    const newest = applied.at(-1)?.version ?? 0;
+    if (newest > known) {
+      throw new DatabaseOpenError(`the database schema is at version ${newest}, newer than this release knows (${known}). Deploy a newer release.`);
+    }
+    for (const row of applied) {
+      const migration = migrations[row.version - 1];
+      if (migration && migration.checksum !== row.checksum) {
+        throw new DatabaseOpenError(`migration ${migration.name} was changed after it was applied; restore it and add a new numbered migration instead.`);
+      }
+    }
+    const done = new Set(applied.map((row) => row.version));
+    const pending = migrations.filter((m) => !done.has(m.version));
+    for (const migration of pending) {
+      await client.query(migration.sql);
+      await client.query("INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)", [migration.version, migration.name, migration.checksum]);
+    }
+    await client.query("COMMIT");
+    if (pending.length > 0) {
+      log(`database schema migrated to version ${known} (applied ${pending.map((m) => m.name.slice(0, 3)).join(", ")})`);
+    }
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  }
+}
+
+function openRefusal(error: unknown, target: Target): DatabaseOpenError {
+  if (error instanceof DatabaseOpenError) return error;
+  const code = errorCode(error);
+  const where = `${target.host}:${target.port}`;
+  if (code === "28P01" || code === "28000") {
+    return new DatabaseOpenError(`the database at ${where} refused the sign-in as ${target.user} (${code}). Check ARCHON_DATABASE_PASSWORD_FILE.`);
+  }
+  if (code === "3D000") return new DatabaseOpenError(`the database ${target.database} does not exist at ${where} (${code}). Run npm run remote -- db up.`);
+  if (SQLSTATE.test(code) && !code.startsWith("08") && !code.startsWith("57")) {
+    return new DatabaseOpenError(`the database at ${where} could not be prepared (${code}).`);
+  }
+  return new DatabaseOpenError(`could not reach the database at ${where} (${code}). Run npm run remote -- db up.`);
+}
+
+const isState = (value: unknown): value is StoredSession["state"] => value === "idle" || value === "running" || value === "failed";
+const isRole = (value: unknown): value is StoredMessage["role"] => value === "user" || value === "assistant" || value === "notice";
+
+interface SessionRow {
+  id: string;
+  title: string;
+  state: string;
+  partial_text: string | null;
+  sdk_session_id: string | null;
+  updated_at: Date;
+}
+
+interface MessageRow {
+  session_id: string;
+  role: string;
+  text: string;
+  notice_kind: string | null;
+}
+
+/** Opens the store: password file, connection and migrations, or one safe line (C-08). */
+export async function openPostgresStore(options: PostgresStoreOptions): Promise<PostgresStore> {
+  const log = options.log ?? ((line: string) => console.error(line));
+  const target = parseDatabaseUrl(options.url);
+  const password = await readPassword(options.passwordFile);
+  const migrations = await loadMigrations(options.migrationsDir ?? DEFAULT_MIGRATIONS);
+  const pool = new Pool({ ...target, password, application_name: APPLICATION_NAME, ...POOL_SETTINGS });
+  // An idle connection that drops (database restart, network) must not crash the server.
+  pool.on("error", (error) => log(`database connection lost (${errorCode(error)})`));
+
+  try {
+    const client = await pool.connect();
+    client.on("error", () => {});
+    try {
+      await migrate(client, migrations, log);
+    } finally {
+      client.release(true);
+    }
+  } catch (error) {
+    await pool.end().catch(() => {});
+    throw openRefusal(error, target);
+  }
+
+  let closed: Promise<void> | undefined;
+
+  /** One transaction on one connection; any failure rolls back and rejects with only a code. */
+  async function transaction<T>(body: (client: PoolClient) => Promise<T>): Promise<T> {
+    if (closed) throw new StoreError("ECLOSED");
+    let client: PoolClient;
+    try {
+      client = await pool.connect();
+    } catch (error) {
+      throw new StoreError(errorCode(error));
+    }
+    // A checked-out connection that drops emits "error"; the failed query reports it.
+    const ignore = () => {};
+    client.on("error", ignore);
+    let failed = false;
+    try {
+      await client.query("BEGIN");
+      const result = await body(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      failed = true;
+      await client.query("ROLLBACK").catch(() => {});
+      throw new StoreError(errorCode(error));
+    } finally {
+      client.off("error", ignore);
+      client.release(failed);
+    }
+  }
+
+  return {
+    async loadAll() {
+      return transaction(async (client) => {
+        await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        const sessions = (
+          await client.query<SessionRow>("SELECT id, title, state, partial_text, sdk_session_id, updated_at FROM sessions ORDER BY updated_at, id")
+        ).rows;
+        const messages = (await client.query<MessageRow>("SELECT session_id, role, text, notice_kind FROM messages ORDER BY session_id, seq")).rows;
+        const bySession = new Map<string, StoredMessage[]>();
+        for (const row of messages) {
+          if (!isRole(row.role)) continue;
+          const message: StoredMessage = { role: row.role, text: row.text };
+          if (row.notice_kind !== null) message.kind = row.notice_kind;
+          const list = bySession.get(row.session_id) ?? [];
+          list.push(message);
+          bySession.set(row.session_id, list);
+        }
+        const records: StoredSession[] = [];
+        for (const row of sessions) {
+          if (!isState(row.state)) {
+            log(`session row skipped: ${row.id} (wrong shape)`);
+            continue;
+          }
+          records.push({
+            version: SESSION_FORMAT_VERSION,
+            id: row.id,
+            title: row.title,
+            state: row.state,
+            messages: bySession.get(row.id) ?? [],
+            partial: row.partial_text,
+            lastActivity: row.updated_at.toISOString(),
+            sdkSessionId: row.sdk_session_id,
+          });
+        }
+        return records;
+      });
+    },
+
+    async save(session) {
+      if (!SESSION_ID.test(session.id)) throw new TypeError("not a session ID");
+      if (Number.isNaN(Date.parse(session.lastActivity))) throw new TypeError("not a time");
+      await transaction(async (client) => {
+        await client.query(
+          `INSERT INTO sessions (id, title, state, partial_text, sdk_session_id, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $6)
+           ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, state = EXCLUDED.state, partial_text = EXCLUDED.partial_text,
+             sdk_session_id = EXCLUDED.sdk_session_id, updated_at = EXCLUDED.updated_at`,
+          [session.id, session.title, session.state, session.partial, session.sdkSessionId, session.lastActivity],
+        );
+        // Sessions only appends messages, so only those past the saved ones are new.
+        const saved = (await client.query<{ n: number }>("SELECT count(*)::int AS n FROM messages WHERE session_id = $1", [session.id])).rows[0]?.n ?? 0;
+        const added = session.messages.slice(saved);
+        if (added.length === 0) return;
+        await client.query(
+          `INSERT INTO messages (session_id, seq, role, text, notice_kind)
+           SELECT $1, $2::int + m.ord - 1, m.role, m.text, m.kind
+             FROM unnest($3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS m(role, text, kind, ord)`,
+          [session.id, saved, added.map((m) => m.role), added.map((m) => m.text), added.map((m) => (m.role === "notice" ? (m.kind ?? null) : null))],
+        );
+      });
+    },
+
+    async loadTokens() {
+      return transaction(async (client) => {
+        const rows = (
+          await client.query<{ hash: string; expires_at: Date }>(
+            "SELECT hash, expires_at FROM access_tokens WHERE expires_at > $1 ORDER BY expires_at, hash",
+            [new Date()],
+          )
+        ).rows;
+        return rows.map((row) => ({ hash: row.hash, expiresAt: row.expires_at.getTime() }));
+      });
+    },
+
+    async addToken(entry: TokenEntry) {
+      if (!TOKEN_HASH.test(entry.hash) || !Number.isFinite(entry.expiresAt)) throw new TypeError("not a token entry");
+      await transaction(async (client) => {
+        await client.query("DELETE FROM access_tokens WHERE expires_at <= $1", [new Date()]);
+        await client.query("INSERT INTO access_tokens (hash, expires_at) VALUES ($1, $2) ON CONFLICT (hash) DO NOTHING", [
+          entry.hash,
+          new Date(entry.expiresAt),
+        ]);
+      });
+    },
+
+    async importSessions(sessions, tokens) {
+      for (const session of sessions) {
+        if (!SESSION_ID.test(session.id)) throw new TypeError("not a session ID");
+        if (Number.isNaN(Date.parse(session.lastActivity))) throw new TypeError("not a time");
+      }
+      for (const entry of tokens) {
+        if (!TOKEN_HASH.test(entry.hash) || !Number.isFinite(entry.expiresAt)) throw new TypeError("not a token entry");
+      }
+      return transaction(async (client) => {
+        await client.query("SELECT pg_advisory_xact_lock($1)", [IMPORT_LOCK]);
+        if ((await client.query("SELECT 1 FROM sessions LIMIT 1")).rowCount !== 0) return undefined;
+        const counts: ImportCounts = { sessions: 0, messages: 0, tokens: 0 };
+        for (const session of sessions) {
+          const inserted = await client.query(
+            `INSERT INTO sessions (id, title, state, partial_text, sdk_session_id, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $6) ON CONFLICT (id) DO NOTHING`,
+            [session.id, session.title, session.state, session.partial, session.sdkSessionId, session.lastActivity],
+          );
+          if (inserted.rowCount !== 1) continue;
+          counts.sessions += 1;
+          if (session.messages.length === 0) continue;
+          const messages = await client.query(
+            `INSERT INTO messages (session_id, seq, role, text, notice_kind, created_at)
+             SELECT $1, m.ord - 1, m.role, m.text, m.kind, $2
+               FROM unnest($3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS m(role, text, kind, ord)
+             ON CONFLICT DO NOTHING`,
+            [
+              session.id,
+              session.lastActivity,
+              session.messages.map((m) => m.role),
+              session.messages.map((m) => m.text),
+              session.messages.map((m) => (m.role === "notice" ? (m.kind ?? null) : null)),
+            ],
+          );
+          counts.messages += messages.rowCount ?? 0;
+        }
+        if (tokens.length > 0) {
+          const inserted = await client.query(
+            `INSERT INTO access_tokens (hash, expires_at)
+             SELECT t.hash, t.expires_at FROM unnest($1::text[], $2::timestamptz[]) AS t(hash, expires_at)
+             ON CONFLICT (hash) DO NOTHING`,
+            [tokens.map((e) => e.hash), tokens.map((e) => new Date(e.expiresAt))],
+          );
+          counts.tokens = inserted.rowCount ?? 0;
+        }
+        return counts;
+      });
+    },
+
+    close() {
+      closed ??= pool.end().catch(() => {});
+      return closed;
+    },
+  };
+}

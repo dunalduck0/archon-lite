@@ -12,8 +12,8 @@ This is the repository's own workflow for the Archon-Lite experiment. **There ar
 ## Checks
 
 - **Windows:** before the push, the main session runs the Windows checks listed under Environments in [AGENTS.md](../AGENTS.md#environments).
-- **Ubuntu:** before the push, the main session deploys the version's final local commit with `npm run deploy` and runs the Ubuntu checks listed under Environments in [AGENTS.md](../AGENTS.md#environments): `npm run test:remote` from Windows and `npm run smoke:live` on the host over SSH.
-- **Linux:** GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs on that push and is the Linux check. A version is done only when CI is green on its pushed commit. If CI fails, fix it in a new commit on the same branch and push again.
+- **Ubuntu:** before the push, the main session deploys the version's final local commit with `npm run deploy` and runs the Ubuntu checks listed under Environments in [AGENTS.md](../AGENTS.md#environments): from Windows, `npm run remote -- db status`, `npm run remote -- db test` (`npm run test:pg` on the host against `c1_test`), `npm run test:remote` and `node scripts/smoke-ubuntu.ts --deployed` (the live smoke on the host over SSH).
+- **Linux:** GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs on that push and is the Linux check: `npm test`, then `npm run test:pg` against the job's PostgreSQL service container. A version is done only when CI is green on its pushed commit. If CI fails, fix it in a new commit on the same branch and push again.
 
 ## Reviews
 

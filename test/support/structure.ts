@@ -26,10 +26,13 @@ const SDK = "@github/copilot-sdk";
 const ADAPTER = "src/agent/copilot.ts";
 
 const STORE_INTERFACE = "src/store/store.ts";
+const PG_STORE = "src/store/postgres-store.ts";
+const IMPORT = "src/store/import.ts";
+const DRIVER = "pg";
 
-type Component = "main" | "web" | "access" | "sessions" | "agent-interface" | "adapter" | "store-interface" | "store";
+type Component = "main" | "web" | "access" | "sessions" | "agent-interface" | "adapter" | "store-interface" | "store" | "pg-store" | "import";
 
-/** C-01..C-06 of the design's component diagram; each interface file is its own node. */
+/** C-01..C-09 of the design's component diagram; each interface file is its own node. */
 function componentOf(path: string): Component | undefined {
   if (path === "src/main.ts") return "main";
   if (path.startsWith("src/web/")) return "web";
@@ -38,19 +41,23 @@ function componentOf(path: string): Component | undefined {
   if (path === "src/agent/agent.ts") return "agent-interface";
   if (path === ADAPTER) return "adapter";
   if (path === STORE_INTERFACE) return "store-interface";
+  if (path === PG_STORE) return "pg-store";
+  if (path === IMPORT) return "import";
   if (path.startsWith("src/store/")) return "store";
   return undefined;
 }
 
 const ALLOWED: Record<Component, readonly Component[]> = {
-  main: ["web", "access", "sessions", "agent-interface", "adapter", "store-interface", "store"],
+  main: ["web", "access", "sessions", "agent-interface", "adapter", "store-interface", "store", "pg-store", "import"],
   web: ["access", "sessions"],
-  access: [],
+  access: ["store-interface"],
   sessions: ["agent-interface", "store-interface"],
   adapter: ["agent-interface"],
   "agent-interface": [],
   store: ["store-interface"],
   "store-interface": [],
+  "pg-store": ["store-interface"],
+  import: ["store-interface", "store", "pg-store"],
 };
 
 export interface ImportRef {
@@ -143,7 +150,7 @@ export function checkImports(files: SourceFile[]): Finding[] {
             });
           }
         }
-        if (offline && (/^test\/(live|e2e)\//.test(target) || target === REMOTE_CHECK)) {
+        if (offline && (/^test\/(live|e2e|pg)\//.test(target) || target === REMOTE_CHECK)) {
           findings.push({
             rule: "ARCH-08",
             ...at,
@@ -162,7 +169,24 @@ export function checkImports(files: SourceFile[]): Finding[] {
           fix: "scripts run on their own: use node: built-ins and other scripts/ files only.",
         });
       }
-      if (specifier === SDK || specifier.startsWith(`${SDK}/`)) {
+      const driver = specifier === DRIVER || specifier.startsWith(`${DRIVER}/`);
+      if (driver && inSrc && file.path !== PG_STORE) {
+        findings.push({
+          rule: "ARCH-12",
+          ...at,
+          message: `only ${PG_STORE} may import ${DRIVER} (A-14).`,
+          fix: "reach the database through the SessionStore interface (src/store/store.ts) that the Postgres store implements.",
+        });
+      } else if (driver && offline) {
+        findings.push({
+          rule: "ARCH-08",
+          ...at,
+          message: `offline test code imports "${DRIVER}" (A-08); npm test needs no database.`,
+          fix: "put database checks under test/pg/, which npm run test:pg runs.",
+        });
+      } else if (driver) {
+        // test/pg/ and the Postgres store.
+      } else if (specifier === SDK || specifier.startsWith(`${SDK}/`)) {
         if (inSrc && file.path !== ADAPTER) {
           findings.push({
             rule: "ARCH-02",
@@ -240,8 +264,8 @@ const FILE_MODULE = /^(?:node:)?(?:fs|fs\/promises|path)$/;
 
 /**
  * A-09: outside src/store/, production code writes no files (folders and static reads are
- * fine), except that Access (src/access/) keeps its own key and tokens files (C-06). Sessions
- * does not reach the file system at all, only the SessionStore interface.
+ * fine), except that Access (src/access/) keeps its own key file (C-06); its tokens go through
+ * the store. Sessions does not reach the file system at all, only the SessionStore interface.
  */
 export function checkStorageOwnership(files: SourceFile[]): Finding[] {
   const findings: Finding[] = [];
@@ -252,8 +276,8 @@ export function checkStorageOwnership(files: SourceFile[]): Finding[] {
         rule: "ARCH-11",
         file: file.path,
         line: file.text.slice(0, match.index).split("\n").length,
-        message: `${match[1] ?? "a file"} call outside src/store/ and src/access/ (A-09); only the session store and Access write files.`,
-        fix: "save through the SessionStore interface (src/store/store.ts); Main may create folders only; only src/access/ keeps its key and tokens files.",
+        message: `${match[1] ?? "a file"} call outside src/store/ and src/access/ (A-09); only the stores and Access's key file write files.`,
+        fix: "save through the store interfaces (src/store/store.ts); Main may create folders only; only src/access/ keeps its key file.",
       });
     }
     if (!file.path.startsWith("src/sessions/")) continue;
@@ -356,6 +380,17 @@ export function checkPackageScripts(text: string, file = "package.json"): Findin
       fix: "run those as npm run smoke:live, npm run test:e2e and npm run test:remote.",
     });
   }
+  const pgScript = scripts["test:pg"];
+  const pgTargets = testTargets(typeof pgScript === "string" ? pgScript : "");
+  if (pgScript !== undefined && (pgTargets.length === 0 || !pgTargets.every((t) => t.startsWith("test/pg/")))) {
+    findings.push({
+      rule: "ARCH-07",
+      file,
+      line: lineOf(text, '"test:pg"'),
+      message: "test:pg must run the database tests from test/pg/ only (A-08).",
+      fix: 'set "test:pg": "node --test --test-concurrency=1 \\"test/pg/**/*.test.ts\\"".',
+    });
+  }
   const remote = scripts["test:remote"];
   if (remote !== undefined && remote !== `node ${REMOTE_CHECK}`) {
     findings.push({
@@ -384,6 +419,36 @@ export function checkPackageScripts(text: string, file = "package.json"): Findin
       line: lineOf(text, '"test:e2e"'),
       message: "test:e2e must run the browser tests from test/e2e/ only (A-08).",
       fix: 'set "test:e2e": "node --test --test-concurrency=1 \\"test/e2e/**/*.test.ts\\"".',
+    });
+  }
+  return findings;
+}
+
+const PUBLIC_REGISTRY = "https://registry.npmjs.org/";
+
+/** ARCH-13: every package in the lockfile resolves from the public npm registry, so npm ci works anywhere. */
+export function checkLockfile(text: string, file = "package-lock.json"): Finding[] {
+  let packages: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const value = typeof parsed === "object" && parsed !== null && "packages" in parsed ? parsed.packages : undefined;
+    if (typeof value === "object" && value !== null) packages = { ...value };
+  } catch {
+    return [{ rule: "ARCH-13", file, line: 1, message: "is not valid JSON.", fix: "regenerate it with npm install." }];
+  }
+  const findings: Finding[] = [];
+  const lines = text.split("\n");
+  for (const [name, entry] of Object.entries(packages)) {
+    const resolved = typeof entry === "object" && entry !== null && "resolved" in entry ? entry.resolved : undefined;
+    if (resolved === undefined || (typeof resolved === "string" && resolved.startsWith(PUBLIC_REGISTRY))) continue;
+    const start = lines.findIndex((l) => l.includes(`${JSON.stringify(name)}: {`));
+    const offset = lines.slice(Math.max(start, 0)).findIndex((l) => l.includes('"resolved":'));
+    findings.push({
+      rule: "ARCH-13",
+      file,
+      line: start < 0 || offset < 0 ? 1 : start + offset + 1,
+      message: `${name} does not resolve from ${PUBLIC_REGISTRY}.`,
+      fix: `rewrite its "resolved" prefix to ${PUBLIC_REGISTRY} (the integrity stays the same).`,
     });
   }
   return findings;

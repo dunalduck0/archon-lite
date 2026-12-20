@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { ATTEMPT_LIMIT, ATTEMPT_WINDOW_MS, KEY_FILE, TOKENS_FILE, TOKEN_LIFETIME_MS, openAccess } from "../../src/access/access.ts";
+import { ATTEMPT_LIMIT, ATTEMPT_WINDOW_MS, KEY_FILE, TOKEN_LIFETIME_MS, openAccess } from "../../src/access/access.ts";
 import type { Access } from "../../src/access/access.ts";
 import { createSessions } from "../../src/sessions/sessions.ts";
+import { TOKENS_FILE, createFileStore } from "../../src/store/file-store.ts";
 import { createWebHandler } from "../../src/web/web.ts";
 import { testDataDir } from "../support/isolation.ts";
 import { createMemoryStore } from "../support/memory-store.ts";
@@ -35,13 +36,18 @@ after(async () => {
   for (const cleanup of cleanups.reverse()) await cleanup();
 });
 
-/** The Web handler for a server configured on 192.168.1.55, served on loopback. */
-async function lan(): Promise<Lan> {
-  const data = await testDataDir();
-  cleanups.push(() => data.remove());
+/** The Web handler for a server configured on 192.168.1.55, served on loopback; `dataDir` reuses a folder (a restart). */
+async function lan(dataDir?: string): Promise<Lan> {
+  let dir = dataDir;
+  if (dir === undefined) {
+    const data = await testDataDir();
+    cleanups.push(() => data.remove());
+    dir = data.dir;
+  }
   const clock = { at: Date.parse("2026-12-20T00:00:00Z") };
   const logs: string[] = [];
-  const access = await openAccess({ dataDir: data.dir, now: () => clock.at });
+  const tokens = createFileStore(join(dir, "sessions"), { now: () => clock.at });
+  const access = await openAccess({ dataDir: dir, tokens, now: () => clock.at, log: (line) => logs.push(line) });
   const agent = createScriptedAgent();
   const sessions = createSessions(agent, createMemoryStore(), { log: (line) => logs.push(line) });
   const server = await serveHandler(createWebHandler(sessions, { host: LAN, access, log: (line) => logs.push(line) }));
@@ -53,7 +59,7 @@ async function lan(): Promise<Lan> {
     key,
     logs,
     clock,
-    dataDir: data.dir,
+    dataDir: dir,
     sent: () => agent.sent.map((s) => s.prompt),
     get: (options = {}) => request(server.port, { authority: LAN, ...options }),
   };
@@ -197,7 +203,7 @@ test("ten wrong keys from any clients get 401; then even the right key gets 429 
   assert.deepEqual(l.logs, []);
 });
 
-test("an expired or revoked cookie gets the key form again", async () => {
+test("an expired cookie, or one revoked by deleting the tokens file before a restart, gets the key form again", async () => {
   const l = await lan();
   const token = await signIn(l);
   const cookie = { Cookie: `archon_access=${token}` };
@@ -206,8 +212,11 @@ test("an expired or revoked cookie gets the key form again", async () => {
   assertKeyForm(await l.get({ headers: cookie }), 401);
   l.clock.at -= TOKEN_LIFETIME_MS;
   assert.equal((await l.get({ headers: cookie })).status, 200);
+  const kept = await lan(l.dataDir);
+  assert.equal((await kept.get({ headers: cookie })).status, 200, "the cookie survives a restart");
   await rm(join(l.dataDir, TOKENS_FILE));
-  assertKeyForm(await l.get({ headers: cookie }), 401);
+  const restarted = await lan(l.dataDir);
+  assertKeyForm(await restarted.get({ headers: cookie }), 401);
 });
 
 test("Web refuses to serve a non-loopback address without Access", () => {

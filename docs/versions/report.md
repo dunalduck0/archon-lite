@@ -30,3 +30,19 @@ Contestant c1 (Claude Opus 5.5). Branch `arena/c1-opus`. One commit per version.
 - **Deferred:** survive host reboot (transient unit); open-conversation timeout; live proof of the idle timeout (no stall reproduced).
 - **Blockers / notes:** SSH tunnels are disabled, so the LAN address is used; plain HTTP on the LAN (key + cookie in clear) until v0.4 HTTPS.
 - **Outstanding live proof:** none beyond the stall timeout.
+
+## v0.3: PostgreSQL replaces disk on Ubuntu
+
+- **Adds:** a PostgreSQL 17 container `c1-pg` (rootless Docker, `postgres:17-alpine` pinned by digest, 1 GB memory cap, 127.0.0.1:4132, volume `c1-pgdata`, password file 0600) stores sessions, messages and access tokens with numbered migrations (`src/store/migrations`). `ARCHON_STORE=postgres|file` selects the store; Windows dev keeps the file store. A one-time import moved the v0.2 JSON files into Postgres after a backup tarball. `npm run remote -- db up|status|stop|test` manages the database; a database outage gives a clear error and the service catches up when Postgres returns. CI runs `test:pg` against a Postgres service container.
+- **Start / end:** 2026-12-20 04:45 → 05:55.
+- **Words:** design 3,070; plan 9,954 (incl. collapsed history and M-08…M-10 progress logs).
+- **Evidence:**
+  - `npm test`: 176 pass, 0 fail (Windows).
+  - `npm run test:e2e`: 9/9 headless Edge.
+  - `test:pg` 23/23 on Ubuntu against `c1_test` (`npm run remote -- db test`).
+  - Import on the live data: 6 sessions, 22 messages, 6 tokens; backup `~/arena/c1/backups/v0.2-data-20261220T134839Z.tgz`.
+  - `npm run test:remote` (headless Edge → 192.168.1.55:4110) passed 3 times (2 by the agent, 1 by me): key form → sign-in → real reply → restart (new instance) → same history → follow-up recalled the code word → 6 imported v0.2 sessions listed → `c1-pg` stopped under the running service, outage reply shown, Postgres back + restart → same 8 messages.
+  - `node scripts/smoke-ubuntu.ts --deployed`: real reply via the deployed release.
+- **Deferred:** scheduled backups and restore drill (v1.0 operations); survival across a host reboot (transient units); pgvector not needed (target uses full-text search).
+- **Blockers / notes:** none. Another contestant's container shares the Docker host; only `c1-` objects were touched.
+- **Outstanding live proof:** none new.

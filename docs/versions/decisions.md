@@ -34,3 +34,22 @@ Brief decisions given to talk-feature (proxy): Ubuntu `homeserver-dev` bound to 
 | 30–32 | Versioned session files, strict file-name/ID match; `[test:remote]` sessions stay; live smoke checks resumed conversation has no tools. | Accepted. |
 | 33–34 | Invariants A-09…A-13; PR workflow adds Ubuntu checks before push. | Accepted. |
 | Gate | Approve design.md, AGENTS.md, pr-workflow.md for v0.2? | Approved. |
+
+## v0.3: PostgreSQL replaces disk on Ubuntu
+
+Brief decisions (proxy): `postgres:17-alpine` in rootless Docker as `c1-pg` (1 GB cap, 127.0.0.1:4132, volume `c1-pgdata`), password in a 0600 file read via `ARCHON_DATABASE_PASSWORD_FILE`, `pg` as the only new dependency, real `sessions`/`messages`/`access_tokens` tables with numbered forward-only migrations, store interface unchanged, Ubuntu uses Postgres while Windows dev keeps the file store, `npm run test:pg` in CI (service container) and on Ubuntu (`c1_test`), one-time idempotent import of v0.2 files (folder renamed, never deleted), verification adds import check and a `c1-pg` restart check.
+
+| # | Proposal (talk-feature) | Answer |
+|---|---|---|
+| 1–2 | Store gains `loadTokens()`/`addToken()`; Access caches token hashes in memory so a DB outage signs nobody out. | Accepted. |
+| 3 | Notices carry a kind for the `notice_kind` column. | Accepted. |
+| 4–5 | Refuse a database URL containing a password; `/healthz` never queries the DB. | Accepted. |
+| 6–7 | Postgres store and import are separate components; saves upsert the session row and insert only new messages. | Accepted. |
+| 8 | Pool of 5, 5 s connect/statement timeouts, dropped idle connections never crash. | Accepted. |
+| 9 | Tokens file renamed after import; imported rows take last activity as created time. | Accepted. |
+| 10–13 | Deploy runs `db up` first; `db up` idempotent with 60 s readiness wait and password via mounted file; `db status`/`db stop` keep the volume; `remote -- db test`. | Accepted. |
+| 14 | `test:pg` refuses databases not ending in `_test`. | Accepted. |
+| 15–16 | `test:remote` checks imported IDs and a DB stop/start while the service runs. | Accepted. |
+| 17–18 | Fail if the 1 GB cap is refused; fall back to `ALTER ROLE` if the password file can't be read in the container. | Accepted. |
+| 19 | CI uses a fixed throwaway DB password in `ci.yml`. | Accepted (test-only, not a secret). |
+| Gate | Approve design.md, AGENTS.md, pr-workflow.md for v0.3? | Approved. |

@@ -15,6 +15,22 @@ export const UNIT = "c1-archon";
 export const SERVICE_HOST = "192.168.1.55";
 export const SERVICE_PORT = 4110;
 export const SERVICE_URL = `http://${SERVICE_HOST}:${SERVICE_PORT}`;
+/** The private PostgreSQL container (C-07, A-13, A-16): c1- names, loopback only, 1 GiB. */
+export const DB_CONTAINER = "c1-pg";
+export const DB_VOLUME = "c1-pgdata";
+/** Pinned by digest; CI's service uses the same reference (checked offline). */
+export const DB_IMAGE = "postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325";
+export const DB_BIND = "127.0.0.1";
+export const DB_PORT = 4132;
+export const DB_MEMORY_BYTES = 1024 * 1024 * 1024;
+export const DB_USER = "archon";
+export const DB_NAME = "archon";
+export const DB_TEST_NAME = "c1_test";
+/** Relative to the arena; generated once by `db up`, mode 0600, never printed. */
+export const DB_PASSWORD_FILE = "data/db-password";
+export const DB_SERVICE_URL = `postgres://${DB_USER}@${DB_BIND}:${DB_PORT}/${DB_NAME}`;
+export const DB_TEST_URL = `postgres://${DB_USER}@${DB_BIND}:${DB_PORT}/${DB_TEST_NAME}`;
+export const DB_READY_TIMEOUT_S = 60;
 export const HEALTH_TIMEOUT_MS = 30 * 1000;
 export const QUICK_TIMEOUT_MS = 60 * 1000;
 

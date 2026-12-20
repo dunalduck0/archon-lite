@@ -5,10 +5,21 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
-import { deploy, releaseName, releasesToPrune, remote, sanitizeLines } from "../../scripts/release.ts";
-import type { AppTarget, Commit, ReleaseOps, UnitState } from "../../scripts/release.ts";
-import { remoteScripts, startScript } from "../../scripts/release-ops.ts";
-import { ARENA, Failure, SERVICE_HOST, SERVICE_PORT, SERVICE_URL, SSH_OPTIONS, UNIT } from "../../scripts/ubuntu.ts";
+import { dbProblems, deploy, releaseName, releasesToPrune, remote, sanitizeLines } from "../../scripts/release.ts";
+import type { AppTarget, Commit, DbState, ReleaseOps, UnitState } from "../../scripts/release.ts";
+import { remoteScripts, startScript, testPgScript } from "../../scripts/release-ops.ts";
+import {
+  ARENA,
+  DB_IMAGE,
+  DB_SERVICE_URL,
+  DB_TEST_URL,
+  Failure,
+  SERVICE_HOST,
+  SERVICE_PORT,
+  SERVICE_URL,
+  SSH_OPTIONS,
+  UNIT,
+} from "../../scripts/ubuntu.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 
@@ -127,6 +138,52 @@ class FakeHost implements ReleaseOps {
     await this.tick("unitState");
     return { load: "loaded", active: this.unit, sub: this.unit === "active" ? "running" : "dead", pid: "4242", invocation: "abc", since: "now", restarts: "0" };
   }
+  db: "missing" | "running" | "exited" = "missing";
+  dbVolume = false;
+  dbOverrides: DbState = {};
+  dbUpRefusal: string | null = null;
+  dbTestResult = { code: 0 as number | null, output: "# tests 23\n# pass 23\n# fail 0" };
+  async dbUp(): Promise<string[]> {
+    await this.tick("dbUp");
+    if (this.dbUpRefusal !== null) throw new Failure(this.dbUpRefusal);
+    const volume = this.dbVolume ? "kept" : "created";
+    const container = this.db === "missing" ? "created" : this.db === "running" ? "reused" : "started";
+    this.dbVolume = true;
+    this.db = "running";
+    return [`volume=${volume}`, `container=${container}`];
+  }
+  async dbStatus(): Promise<DbState> {
+    await this.tick("dbStatus");
+    const common = { volume: this.dbVolume ? "2026-12-20T13:00:00Z" : "missing", password_file: "600" };
+    if (this.db === "missing") return { state: "missing", ...common };
+    const running = this.db === "running";
+    return {
+      state: this.db,
+      id: "f".repeat(64),
+      created: "2026-12-20T13:00:00Z",
+      started: "2026-12-20T13:00:01Z",
+      image: DB_IMAGE,
+      bindings: '{"5432/tcp":[{"HostIp":"127.0.0.1","HostPort":"4132"}]}',
+      published: running ? "127.0.0.1:4132" : "",
+      memory: "1073741824",
+      memory_max: running ? "1073741824" : "-",
+      restart: "unless-stopped",
+      ready: running ? "yes" : "no",
+      test_db: running ? "1" : "-",
+      password_env: "no",
+      ...common,
+      ...this.dbOverrides,
+    };
+  }
+  async dbStop(): Promise<string> {
+    await this.tick("dbStop");
+    if (this.db === "running") this.db = "exited";
+    return this.db;
+  }
+  async dbTest(node: string) {
+    await this.tick(`dbTest ${node}`);
+    return this.dbTestResult;
+  }
   print(line: string): void {
     this.printed.push(line);
   }
@@ -183,6 +240,17 @@ test("the unit runs the SSH-found Node with the design settings, Restart=on-fail
   assert.throws(() => startScript("node; rm -rf ~"), /unsafe/);
 });
 
+test("the unit gets the PostgreSQL store settings and the password file path, never a password (C-07, A-16)", () => {
+  const text = startScript("/usr/local/bin/node").replace(/\\\n/g, " ");
+  assert.match(text, /-E ARCHON_STORE=postgres /);
+  assert.ok(text.includes(`-E ARCHON_DATABASE_URL='${DB_SERVICE_URL}' `), "the service database, without a password");
+  assert.equal(DB_SERVICE_URL, "postgres://archon@127.0.0.1:4132/archon");
+  assert.match(text, /-E ARCHON_DATABASE_PASSWORD_FILE="\$A\/data\/db-password" /);
+  assert.ok(!text.includes(DB_TEST_URL), "never the test database");
+  assert.doesNotMatch(text, /db-password"?\)|\$\(|cat |PGPASSWORD|-E [A-Z_]*PASSWORD=/, "the password itself never reaches the unit");
+  assert.doesNotMatch(text, /postgres:\/\/[^@\s]*:[^@\s]*@/, "no password in the URL");
+});
+
 test("release names sort by UTC time and carry the short commit", () => {
   assert.equal(releaseName(new Date("2026-12-20T01:02:03.456Z"), "0123abc"), "20261220T010203Z-0123abc");
   assert.throws(() => releaseName(new Date(), "../x"));
@@ -225,6 +293,8 @@ test("a first deploy ships the commit, moves the v0.1 checkout aside after stopp
     "upload",
     "install",
     "discard",
+    "dbUp",
+    "dbStatus",
     "stop",
     "moveLegacyAside",
     "switchTo",
@@ -278,6 +348,67 @@ test("an install failure leaves app and the running unit unchanged, removes scra
   assert.equal(host.lockOwner, null, "lock released");
   assert.equal(error.details.filter((l) => /^npm /.test(l)).length, 20);
   assert.doesNotMatch(error.details.join("\n"), /ghp_/);
+});
+
+test("a failed or unsafe db up stops the deploy before the running unit and the app link are touched (Flow 2, C-07)", async () => {
+  for (const setup of [
+    (host: FakeHost) => (host.dbUpRefusal = "c1-pg did not accept connections within 60 s"),
+    (host: FakeHost) => (host.dbOverrides = { memory_max: "max" }),
+  ]) {
+    const host = new FakeHost();
+    host.releases = [r(1)];
+    host.app = { kind: "release", release: r(1) };
+    host.unit = "active";
+    host.db = "running";
+    host.dbVolume = true;
+    setup(host);
+    const error = await failure(deploy(host));
+    assert.match(error.message, /^the database is not ready \(.+\); app and the running service are unchanged; run npm run remote -- db status$/);
+    assert.doesNotMatch(error.message, /\n/);
+    assert.deepEqual(host.app, { kind: "release", release: r(1) }, "the link is unchanged");
+    assert.equal(host.unit, "active", "the old unit keeps running");
+    for (const call of ["stop", "switchTo", "start", "moveLegacyAside"]) assert.ok(!host.calls.includes(call), call);
+    assert.ok(!host.calls.some((c) => c.startsWith("prune")));
+    assert.equal(host.lockOwner, null, "lock released");
+    assert.ok(host.calls.indexOf("dbUp") > host.calls.indexOf("install"), "db up runs after the install");
+  }
+});
+
+test("remote db test runs test:pg in the deployed app under the lock and reports its tail (C-07)", async () => {
+  const host = new FakeHost();
+  await remote(["db", "test"], host);
+  assert.deepEqual(host.calls, ["remoteNode", "lock", "dbTest /usr/local/bin/node", "unlock"]);
+  assert.ok(host.printed.includes("# pass 23"));
+  assert.match(host.printed.at(-1) ?? "", /^remote: npm run test:pg passed in ~\/arena\/c1\/app against c1_test$/);
+
+  const failing = new FakeHost();
+  failing.dbTestResult = { code: 1, output: "not ok 3 - outage\npassword=hunter2hunter2\n# fail 1" };
+  const error = await failure(remote(["db", "test"], failing));
+  assert.match(error.message, /^npm run test:pg failed in ~\/arena\/c1\/app \(exit 1\)/);
+  assert.ok(failing.printed.includes("password=[redacted]"), "output is sanitized");
+  assert.ok(!failing.printed.join("\n").includes("hunter2"));
+  assert.equal(failing.lockOwner, null);
+
+  const usage = await failure(remote(["db"], new FakeHost()));
+  assert.match(usage.message, /db up\|db status\|db stop\|db test/);
+});
+
+test("db test runs in the deployed app with arena temp folders against c1_test only; the archive reader only reads (A-08, A-13, A-17)", () => {
+  const scripts = remoteScripts();
+  const text = scripts.dbTest ?? "";
+  assert.match(text, /cd "\$A\/app"/);
+  assert.match(text, /S=\$\(mktemp -d "\$A\/c1-dbtest-XXXXXX"\)/);
+  assert.match(text, /trap 'rm -rf "\$S"' EXIT/);
+  assert.match(text, /npm" run test:pg/);
+  assert.ok(text.includes(`ARCHON_TEST_DATABASE_URL='${DB_TEST_URL}'`));
+  assert.ok(!text.includes(DB_SERVICE_URL), "never the service database");
+  assert.doesNotMatch(text, /npm" ci/, "uses the release's install");
+
+  const reader = scripts.imported ?? "";
+  assert.match(reader, /sessions\.imported-\*/);
+  assert.match(reader, /\.\/src\/store\/file-store\.ts/, "reads through the deployed file store");
+  assert.match(reader, /cd "\$A\/app"/);
+  assert.doesNotMatch(reader, /\b(rm|mv|cp|mkdir|rename|writeFile|unlink|save)\b|>/, "never writes or moves anything");
 });
 
 test("a failed health check keeps the new and earlier releases, does not roll back and prints 20 journal lines", async () => {
@@ -409,4 +540,116 @@ test("package.json exposes deploy and remote as Windows scripts (C-07)", () => {
   assert.ok(typeof scripts === "object" && scripts !== null);
   assert.equal(Reflect.get(scripts, "deploy"), "node scripts/deploy.ts");
   assert.equal(Reflect.get(scripts, "remote"), "node scripts/remote.ts");
+});
+
+test("remote db up creates once, then reuses; stop keeps the volume; up starts the same container (C-07, A-16)", async () => {
+  const host = new FakeHost();
+  await remote(["db", "up"], host);
+  assert.deepEqual(host.calls, ["lock", "dbUp", "dbStatus", "unlock"]);
+  assert.ok(host.printed.includes("remote: db volume=created"));
+  assert.ok(host.printed.includes("remote: db container=created"));
+  assert.match(host.printed.at(-1) ?? "", /c1-pg ready at 127\.0\.0\.1:4132 only/);
+  const text = host.printed.join("\n");
+  assert.match(text, /image postgres:17-alpine@sha256:[0-9a-f]{64}/);
+  assert.match(text, /published 127\.0\.0\.1:4132; memory\.max 1073741824; restart unless-stopped; ready yes/);
+  assert.match(text, /password file ~\/arena\/c1\/data\/db-password mode 600/);
+
+  host.printed = [];
+  await remote(["db", "up"], host);
+  assert.ok(host.printed.includes("remote: db volume=kept"));
+  assert.ok(host.printed.includes("remote: db container=reused"));
+
+  host.calls = [];
+  await remote(["db", "stop"], host);
+  assert.deepEqual(host.calls, ["lock", "dbStop", "unlock"]);
+  assert.match(host.printed.at(-1) ?? "", /c1-pg exited; volume c1-pgdata kept/);
+  const stopped = await failure(remote(["db", "status"], host));
+  assert.match(stopped.message, /c1-pg is exited, expected running.*run npm run remote -- db up/);
+
+  host.printed = [];
+  await remote(["db", "up"], host);
+  assert.ok(host.printed.includes("remote: db volume=kept"));
+  assert.ok(host.printed.includes("remote: db container=started"));
+  host.calls = [];
+  await remote(["db", "status"], host);
+  assert.deepEqual(host.calls, ["dbStatus"], "status takes no lock");
+});
+
+test("remote db refuses unsafe or ineffective settings with one line and releases the lock (A-13, A-16)", async () => {
+  for (const [key, value, pattern] of [
+    ["published", "0.0.0.0:4132", /published address is 0\.0\.0\.0:4132/],
+    ["memory_max", "max", /effective memory\.max is max/],
+    ["image", "postgres:17-alpine", /image is postgres:17-alpine, expected/],
+    ["password_env", "yes", /POSTGRES_PASSWORD variable is yes/],
+    ["password_file", "644", /password file mode is 644/],
+    ["ready", "no", /pg_isready is no/],
+  ] as const) {
+    const host = new FakeHost();
+    host.dbOverrides = { [key]: value };
+    const error = await failure(remote(["db", "up"], host));
+    assert.match(error.message, pattern);
+    assert.doesNotMatch(error.message, /\n/);
+    assert.equal(host.lockOwner, null);
+  }
+  assert.deepEqual(dbProblems({ state: "missing", volume: "missing" }), ["c1-pg is missing, expected running"]);
+  const usage = await failure(remote(["db", "drop"], new FakeHost()));
+  assert.match(usage.message, /db up\|db status\|db stop/);
+});
+
+test("db scripts name c1-pg or c1-pgdata in every Docker command, pin the image and never delete (A-13, A-16)", () => {
+  const scripts = remoteScripts();
+  for (const name of ["dbUp", "dbStatus", "dbStop", "testPg"]) assert.ok(name in scripts, name);
+  for (const [name, text] of Object.entries(scripts)) {
+    for (const line of text.replace(/\\\n/g, " ").split("\n")) {
+      for (const call of line.matchAll(/\bdocker\b[^;|&)]*/g)) {
+        assert.match(call[0], /\bc1-pg(data)?\b/, `${name}: ${call[0]}`);
+        assert.doesNotMatch(call[0], /\bdocker\s+(rm|rmi|kill|prune|system|image|volume\s+rm|container\s+rm)\b|--rm\b/, `${name}: ${call[0]}`);
+      }
+      // A missing object still prints an empty line for -f, so `inspect -f … || echo missing` is never "missing".
+      assert.doesNotMatch(line, /inspect -f[^|]*\|\| echo/, `${name}: check existence before reading a field`);
+    }
+  }
+  const up = scripts.dbUp ?? "";
+  assert.match(up, /docker run -d --name c1-pg --memory 1g --restart unless-stopped -p 127\.0\.0\.1:4132:5432 /);
+  assert.match(up, /-v c1-pgdata:\/var\/lib\/postgresql\/data /);
+  assert.match(up, /-v "\$PW:\/run\/secrets\/db-password:ro"/);
+  assert.match(up, /-e POSTGRES_PASSWORD_FILE=\/run\/secrets\/db-password /);
+  assert.doesNotMatch(up, /-e POSTGRES_PASSWORD=|--env[ =]POSTGRES_PASSWORD=/);
+  assert.match(up, /-e POSTGRES_USER=archon -e POSTGRES_DB=archon /);
+  assert.ok(up.includes(`IMAGE='${DB_IMAGE}'`));
+  assert.match(up, /^PW="\$A\/data\/db-password"$/m);
+  assert.match(up, /chmod 600 /);
+  assert.match(up, /pg_isready -q -h 127\.0\.0\.1 -U archon -d archon/);
+  assert.match(up, /SECONDS \+ 60/);
+  assert.match(up, /createdb -U archon c1_test/);
+  assert.match(up, /memory\.max/);
+  assert.match(scripts.dbStop ?? "", /docker stop c1-pg/);
+});
+
+test("test:pg on the host runs in a unique arena candidate with the production install and the test database only (A-08, A-13)", () => {
+  const text = testPgScript("/usr/local/bin/node");
+  assert.match(text, /S=\$\(mktemp -d "\$A\/c1-pgtest-XXXXXX"\)/);
+  assert.match(text, /trap 'rm -rf "\$S"' EXIT/);
+  assert.match(text, /npm" ci --omit=dev/);
+  assert.match(text, /npm" run test:pg/);
+  assert.match(text, /TMPDIR="\$S\/tmp"/);
+  assert.ok(text.includes(`ARCHON_TEST_DATABASE_URL='${DB_TEST_URL}'`));
+  assert.match(text, /ARCHON_DATABASE_PASSWORD_FILE="\$A\/data\/db-password"/);
+  assert.ok(!text.includes(DB_SERVICE_URL), "never the service database");
+  assert.throws(() => testPgScript("node; rm -rf ~"), /unsafe/);
+});
+
+test("CI runs test:pg against the same pinned image, published on loopback only, with step-scoped settings", () => {
+  const ci = readFileSync(resolve(root, ".github/workflows/ci.yml"), "utf8").replace(/\r/g, "");
+  assert.ok(ci.includes(`image: ${DB_IMAGE}`), "the same digest as the host");
+  assert.match(ci, /- "127\.0\.0\.1:4132:5432"/);
+  assert.match(ci, /node-version: "24"/);
+  assert.match(ci, /run: npm ci\n/);
+  assert.match(ci, /run: npm test\n/);
+  const pgStep = /- name: PostgreSQL tests\n([\s\S]*?)(\n      - name:|$)/.exec(ci)?.[1] ?? "";
+  assert.match(pgStep, /npm run test:pg/);
+  assert.ok(pgStep.includes(`ARCHON_TEST_DATABASE_URL: ${DB_TEST_URL}`));
+  assert.match(pgStep, /ARCHON_DATABASE_PASSWORD_FILE:/);
+  assert.equal(ci.match(/ARCHON_TEST_DATABASE_URL/g)?.length, 1, "test settings only in the PostgreSQL step");
+  assert.doesNotMatch(ci, /ARCHON_DATABASE_URL|0\.0\.0\.0/);
 });

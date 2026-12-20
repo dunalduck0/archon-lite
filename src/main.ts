@@ -10,6 +10,10 @@ import type { SdkClientFolders } from "./agent/copilot.ts";
 import type { Agent } from "./agent/agent.ts";
 import { createSessions } from "./sessions/sessions.ts";
 import { createFileStore } from "./store/file-store.ts";
+import { importFiles } from "./store/import.ts";
+import { DatabaseOpenError, openPostgresStore } from "./store/postgres-store.ts";
+import type { PostgresStore } from "./store/postgres-store.ts";
+import type { AppStore } from "./store/store.ts";
 import { createWebHandler } from "./web/web.ts";
 
 export const DEFAULT_PORT = 4100;
@@ -23,8 +27,10 @@ export interface ServerOptions {
   host?: string;
   port: number;
   agent: Agent;
-  /** The prepared data folder; sessions are saved in its `sessions` folder. */
+  /** The prepared data folder: the access key, and the file store's sessions and tokens. */
   dataDir: string;
+  /** The opened store (C-05), closed with the server. Default: the file store in `dataDir`. */
+  store?: AppStore;
   /** Receives console lines (IDs, categories, codes and type names only). Default: stderr. */
   log?: (line: string) => void;
   /** Least time between saves of a running reply's partial text. Default 5000. */
@@ -35,7 +41,7 @@ export interface RunningServer {
   url: string;
   /** Off loopback: the file holding the access key (never the key itself). */
   accessKeyFile?: string;
-  /** Stops accepting connections, saves running sessions, then closes connections and the adapter. */
+  /** Stops accepting connections, saves running sessions, then closes connections, the adapter and the store. */
   close(): Promise<void>;
 }
 
@@ -54,26 +60,30 @@ export function sessionsFolder(dataDir: string): string {
 
 /**
  * Opens Access off loopback, loads saved sessions, then listens on `host` only (A-01, A-12).
- * Rejects with a StartupProblem for a bad host, an unusable key file or unreadable saved
- * sessions, else with the listen error, e.g. EADDRINUSE or EADDRNOTAVAIL.
+ * Rejects with a StartupProblem for a bad host, an unusable key file, unloadable tokens or
+ * unreadable saved sessions, else with the listen error, e.g. EADDRINUSE or EADDRNOTAVAIL.
+ * The caller closes the store and the adapter when this rejects.
  */
-export async function startServer({ host = DEFAULT_HOST, port, agent, dataDir, log, checkpointMs }: ServerOptions): Promise<RunningServer> {
+export async function startServer({ host = DEFAULT_HOST, port, agent, dataDir, store, log, checkpointMs }: ServerOptions): Promise<RunningServer> {
   if (!validHost(host)) throw new StartupProblem(HOST_PROBLEM);
+  const folder = sessionsFolder(dataDir);
+  const saved = store ?? createFileStore(folder, { log });
   let access: Access | undefined;
   if (needsAccess(host)) {
     try {
-      access = await openAccess({ dataDir });
+      access = await openAccess({ dataDir, tokens: saved, ...(log ? { log } : {}) });
     } catch (error) {
       throw error instanceof AccessProblem ? new StartupProblem(error.message) : error;
     }
   }
-  const folder = sessionsFolder(dataDir);
-  const sessions = createSessions(agent, createFileStore(folder, { log }), { log, checkpointMs });
+  const sessions = createSessions(agent, saved, { log, checkpointMs });
   try {
     await sessions.load();
   } catch (error) {
     throw new StartupProblem(
-      `archon-lite: could not read the saved sessions in ${folder} (${safeCode(error)}). Check that folder or set ARCHON_DATA_DIR.`,
+      store
+        ? `archon-lite: could not read the saved sessions (${safeCode(error)}).`
+        : `archon-lite: could not read the saved sessions in ${folder} (${safeCode(error)}). Check that folder or set ARCHON_DATA_DIR.`,
     );
   }
   const server = createServer(createWebHandler(sessions, { log, host, access }));
@@ -97,6 +107,7 @@ export async function startServer({ host = DEFAULT_HOST, port, agent, dataDir, l
         server.closeAllConnections();
         await closed;
         await agent.close();
+        await saved.close();
       })();
       return closing;
     },
@@ -174,6 +185,35 @@ function listenFailure(error: unknown, host: string, port: number): string {
   return `archon-lite: could not listen on ${host} port ${port}.`;
 }
 
+/** ARCHON_STORE, default `file`; undefined when it is neither `file` nor `postgres`. */
+export function parseStore(value: string | undefined): "file" | "postgres" | undefined {
+  if (value === undefined || value === "") return "file";
+  return value === "file" || value === "postgres" ? value : undefined;
+}
+
+/**
+ * Opens the Postgres store from the database settings and runs the one-time import of the v0.2
+ * files (C-09). Rejects with a StartupProblem.
+ */
+async function openDatabase(env: CliIo["env"], dataDir: string, log: (line: string) => void): Promise<AppStore> {
+  const url = env.ARCHON_DATABASE_URL;
+  const passwordFile = env.ARCHON_DATABASE_PASSWORD_FILE;
+  if (!url || !passwordFile) throw new StartupProblem("archon-lite: ARCHON_STORE=postgres needs ARCHON_DATABASE_URL and ARCHON_DATABASE_PASSWORD_FILE.");
+  let database: PostgresStore;
+  try {
+    database = await openPostgresStore({ url, passwordFile: resolve(passwordFile), log });
+  } catch (error) {
+    throw new StartupProblem(error instanceof DatabaseOpenError ? `archon-lite: ${error.message}` : `archon-lite: could not open the database (${safeCode(error)}).`);
+  }
+  try {
+    await importFiles({ dataDir, database, log });
+  } catch (error) {
+    await database.close();
+    throw new StartupProblem(`archon-lite: the import of the v0.2 files in ${dataDir} failed (${safeCode(error)}); they were left as they were.`);
+  }
+  return database;
+}
+
 /** Runs the server until stopped; reports start failures as one line and exit code 1. */
 export async function runCli(io: CliIo): Promise<void> {
   const host = parseHost(io.env.ARCHON_HOST);
@@ -186,6 +226,11 @@ export async function runCli(io: CliIo): Promise<void> {
     io.fail("archon-lite: ARCHON_PORT must be a whole number from 1 to 65535.");
     return io.exit(1);
   }
+  const storeKind = parseStore(io.env.ARCHON_STORE);
+  if (storeKind === undefined) {
+    io.fail("archon-lite: ARCHON_STORE must be file or postgres.");
+    return io.exit(1);
+  }
   const dataDir = dataDirOf(io.env.ARCHON_DATA_DIR);
   let folders: SdkClientFolders;
   try {
@@ -194,12 +239,21 @@ export async function runCli(io: CliIo): Promise<void> {
     io.fail(error instanceof DataDirProblem ? error.message : "archon-lite: could not prepare the data folder.");
     return io.exit(1);
   }
+  // The file store is startServer's default; the database opens (and imports) before the adapter.
+  let store: AppStore | undefined;
+  try {
+    if (storeKind === "postgres") store = await openDatabase(io.env, dataDir, io.fail);
+  } catch (error) {
+    io.fail(error instanceof StartupProblem ? error.message : "archon-lite: could not open the store.");
+    return io.exit(1);
+  }
   const agent = io.createAgent(folders);
   let server: RunningServer;
   try {
-    server = await startServer({ host, port, agent, dataDir, log: io.fail });
+    server = await startServer({ host, port, agent, dataDir, store, log: io.fail });
   } catch (error) {
     await agent.close().catch(() => {});
+    await store?.close().catch(() => {});
     io.fail(error instanceof StartupProblem ? error.message : listenFailure(error, host, port));
     return io.exit(1);
   }

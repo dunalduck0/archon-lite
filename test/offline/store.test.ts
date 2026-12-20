@@ -7,9 +7,11 @@ import { once } from "node:events";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { createFileStore } from "../../src/store/file-store.ts";
+import { TOKENS_FILE, createFileStore } from "../../src/store/file-store.ts";
+import { StoreError } from "../../src/store/store.ts";
 import type { StoredSession } from "../../src/store/store.ts";
 import { testDataDir } from "../support/isolation.ts";
+import { storeContract } from "../support/store-contract.ts";
 import { WRITER_ID, storedSession, writerRecords } from "../support/store-records.ts";
 
 const writerFile = resolve(import.meta.dirname, "../support/store-writer.ts");
@@ -23,6 +25,14 @@ async function folder(t: { after(fn: () => Promise<void>): void }): Promise<stri
 function storeIn(dir: string) {
   const logs: string[] = [];
   return { store: createFileStore(dir, { log: (line) => logs.push(line) }), logs };
+}
+
+for (const contract of storeContract) {
+  test(`store contract (file store): ${contract.name}`, async (t) => {
+    const { store, logs } = storeIn(await folder(t));
+    await contract.run(store);
+    assert.deepEqual(logs, []);
+  });
 }
 
 test("save writes <id>.json in a folder it creates; loadAll reads it back as saved", async (t) => {
@@ -183,13 +193,50 @@ test("save refuses IDs that are not session IDs and writes nothing", async (t) =
   await assert.rejects(readdir(dir), { code: "ENOENT" }, "nothing was created");
 });
 
-test("a failed save rejects with the storage error and leaves no file; a store that cannot be read rejects", async (t) => {
+test("a failed save rejects with a code-only storage error and leaves no file; a store that cannot be read rejects", async (t) => {
   const data = await testDataDir();
   t.after(() => data.remove());
   const blocked = join(data.dir, "sessions");
   await writeFile(blocked, "a file where the folder should be");
   const { store } = storeIn(blocked);
-  await assert.rejects(store.save(storedSession()), (error: NodeJS.ErrnoException) => typeof error.code === "string");
-  await assert.rejects(store.loadAll(), (error: NodeJS.ErrnoException) => error.code === "ENOTDIR");
+  await assert.rejects(store.save(storedSession()), (error: unknown) => {
+    assert.ok(error instanceof StoreError, String(error));
+    assert.match(error.code, /^E[A-Z]+$/);
+    assert.equal(error.message, `storage error ${error.code}`, "no path or other detail");
+    return true;
+  });
+  await assert.rejects(store.loadAll(), (error: unknown) => error instanceof StoreError && error.code === "ENOTDIR");
   assert.deepEqual(await readdir(data.dir), ["sessions"]);
+});
+
+test("tokens live in <dataDir>/access-tokens.json in the v0.2 format, owner-only, replaced whole; damage means no tokens", async (t) => {
+  const data = await testDataDir();
+  t.after(() => data.remove());
+  const tokensFile = join(data.dir, TOKENS_FILE);
+  const now = Date.parse("2026-12-20T00:00:00Z");
+  const store = createFileStore(join(data.dir, "sessions"), { now: () => now });
+  const hash = (n: number) => n.toString(16).padStart(64, "0");
+  // A v0.2 file: { version: 1, tokens: [{ hash, expires }] }, with one expired and one malformed entry.
+  await writeFile(
+    tokensFile,
+    JSON.stringify({ version: 1, tokens: [{ hash: hash(1), expires: now + 1000 }, { hash: hash(2), expires: now - 1 }, { hash: "x", expires: now + 5 }] }),
+  );
+  assert.deepEqual(await store.loadTokens(), [{ hash: hash(1), expiresAt: now + 1000 }]);
+  await store.addToken({ hash: hash(3), expiresAt: now + 2000 });
+  assert.deepEqual(JSON.parse(await readFile(tokensFile, "utf8")), {
+    version: 1,
+    tokens: [
+      { hash: hash(1), expires: now + 1000 },
+      { hash: hash(3), expires: now + 2000 },
+    ],
+  });
+  assert.deepEqual(await readdir(data.dir), [TOKENS_FILE], "no temporary file is left");
+  if (process.platform !== "win32") assert.equal((await stat(tokensFile)).mode & 0o777, 0o600);
+  // Sign-ins arriving together are all kept.
+  await Promise.all([4, 5, 6, 7].map((n) => store.addToken({ hash: hash(n), expiresAt: now + 3000 + n })));
+  assert.equal((await store.loadTokens()).length, 6);
+  for (const damaged of ["{ not json", JSON.stringify({ version: 2, tokens: [] }), "[]"]) {
+    await writeFile(tokensFile, damaged);
+    assert.deepEqual(await store.loadTokens(), [], damaged);
+  }
 });

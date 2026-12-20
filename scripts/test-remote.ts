@@ -1,18 +1,20 @@
-// `npm run test:remote` (Flow 4, C-07): checks the deployed service from this machine with
+// `npm run test:remote` (Flows 4–5, C-07): checks the deployed service from this machine with
 // headless Edge in a disposable profile and the real SDK on the host. Reads the access key over
 // SSH into memory only and never prints it; prints one sanitized line on failure (exit 1).
 // The only script that reaches outside scripts/: it reuses the e2e disposable Edge launcher.
 import { launchEdge } from "../test/e2e/edge.ts";
 import type { Edge } from "../test/e2e/edge.ts";
-import { remote } from "./release.ts";
-import { createReleaseOps } from "./release-ops.ts";
+import { remote, sanitizeLines } from "./release.ts";
+import { createReleaseOps, readImportedSessions } from "./release-ops.ts";
 import { codeWord, failureLine, KEY_FORMAT, KEY_PATH, runRemoteCheck } from "./remote-check.ts";
 import type { PageState, RemoteBrowser, RemoteCheckOps, ShownMessage } from "./remote-check.ts";
-import { Failure, QUICK_TIMEOUT_MS, serviceHealthy, ssh, SSH_HOST } from "./ubuntu.ts";
+import { Failure, QUICK_TIMEOUT_MS, remoteNode, serviceHealthy, ssh, SSH_HOST } from "./ubuntu.ts";
 
 type Page = Awaited<ReturnType<Edge["context"]["newPage"]>>;
 
 const NAVIGATION_TIMEOUT_MS = 30 * 1000;
+/** Enough of the unit's journal to hold the outage's failed saves (Flow 5). */
+const JOURNAL_LINES = 300;
 const SESSION_URL = /\/sessions\/[0-9a-f-]{36}$/;
 /** Playwright and Node debug switches could log the key as it is typed (A-05). */
 const DEBUG_SWITCHES = ["DEBUG", "DEBUG_FILE", "PWDEBUG", "PW_TEST_DEBUG", "NODE_DEBUG"];
@@ -66,6 +68,10 @@ async function openBrowser(): Promise<RemoteBrowser> {
           const [response] = await Promise.all([page.waitForNavigation(), page.locator("#key").press("Enter")]);
           return pageState(page, response?.status() ?? null);
         },
+        async sessionIds() {
+          const hrefs = await page.locator("ul.sessions a").evaluateAll((links) => links.map((link) => link.getAttribute("href") ?? ""));
+          return hrefs.flatMap((href) => /^\/sessions\/([0-9a-f-]{36})$/.exec(href)?.[1] ?? []);
+        },
         async startSession(prompt) {
           await page.locator("#new-prompt").fill(prompt);
           await Promise.all([page.waitForURL(SESSION_URL), page.locator("form.new-session button").click()]);
@@ -95,12 +101,16 @@ function realOps(): RemoteCheckOps {
   return {
     healthy: () => serviceHealthy(5000),
     readKey,
+    imported: async () => readImportedSessions(await remoteNode()),
     openBrowser,
     async instance() {
       const unit = await release.unitState();
       return { active: unit.active, invocation: unit.invocation };
     },
     restart: () => remote(["restart"], release),
+    dbStop: () => remote(["db", "stop"], release),
+    dbUp: () => remote(["db", "up"], release),
+    journal: async () => sanitizeLines(await release.journal(JOURNAL_LINES), JOURNAL_LINES),
     codeWord,
     print,
   };
@@ -130,7 +140,8 @@ try {
   const result = await runRemoteCheck(ops, { cancelled });
   console.log(
     `test:remote PASS — key form, sign-in, real reply, restart (instance ${result.before.slice(0, 8)} -> ${result.after.slice(0, 8)}), ` +
-      `same history without the key, follow-up recalled the code word (${result.messages} messages in ${new URL(result.sessionUrl).pathname})`,
+      `same history without the key, follow-up recalled the code word, ${result.imported} imported v0.2 sessions listed, ` +
+      `c1-pg stop under the running service and catch-up (${result.messages} messages in ${new URL(result.sessionUrl).pathname})`,
   );
 } catch (error) {
   console.error(failureLine(error, [key]));
