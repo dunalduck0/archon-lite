@@ -68,6 +68,30 @@ const schemas = new Map([
 const size = value => Buffer.byteLength(JSON.stringify(value));
 export const validId = value => typeof value === 'string' && /^[\w-]{1,100}$/.test(value);
 export const validRepository = (id, check) => validId(id) && check(id) === id;
+
+export function feedback(check, event) {
+  const invalid = () => { throw Error('Invalid'); };
+  if (!event || Object.getPrototypeOf(event) !== Object.prototype || Object.keys(event).length !== 7 ||
+      typeof event.head !== 'string' || !/^[a-f0-9]{64}$/.test(event.head) ||
+      !['pending', 'passed', 'failed'].includes(event.ci) ||
+      !['pending', 'approved', 'changes'].includes(event.review) ||
+      ![event.open, event.draft, event.rules].every(v => typeof v === 'boolean') ||
+      !Array.isArray(event.threads) || event.threads.length > 10) invalid();
+  const { head, ci, review, open, draft, rules } = event;
+  const threads = event.threads.map(item => {
+    if (!item || Object.keys(item).length !== 2 ||
+        !['question', 'change', 'unresolved', 'outside'].includes(item.kind) ||
+        typeof item.text !== 'string' || !item.text.trim()) invalid();
+    return { kind: item.kind, text: check(item.text) };
+  });
+  const result = { head, ci, review, open, draft, rules, threads };
+  if (size(event) > 4096 || size(result) > 4096 || check(head) !== head) invalid();
+  return result;
+}
+
+export const eligible = (event, head) => event.head === head && event.open === true &&
+  event.draft === false && event.rules === true && event.ci === 'passed' &&
+  event.review === 'approved' && event.threads.length === 0;
 export const validPath = value => typeof value === 'string' && /^[a-zA-Z0-9][\w.-]{0,79}$/.test(value);
 const fields = {
   path: validPath,

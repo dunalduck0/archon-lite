@@ -34,10 +34,11 @@ export function standin(author, questions = false) {
   });
 }
 
-export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture, invoke, bind, repositoryId } = {}) {
+export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture, invoke, bind, repositoryId, repair } = {}) {
   const createClient = clients.get(author);
   if (!createClient) return { error: 'Missing author credentials. Restore access for this author and retry.' };
-  const prompt = JSON.stringify({ history, text, answers: answers.length ? answers : undefined });
+  const prompt = JSON.stringify({ history, text, answers: answers.length ? answers : undefined,
+    repair: toolsFixture && createClient !== liveClient && repositoryId ? repair : undefined });
   let inputBytes = Buffer.byteLength(prompt);
   if (inputBytes > 16384) return { error: overflow };
   let client, session, directory, failure;

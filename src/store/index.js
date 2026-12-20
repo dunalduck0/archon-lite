@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { act, schema } from './actions.js';
+import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
 
 const fields = `request_id AS "requestId", session_id AS "sessionId", author, text, status,
   reply, error, activity, version, questions, detached, target`;
@@ -50,10 +51,12 @@ export async function openStore(onLoss = () => {}) {
         ADD COLUMN IF NOT EXISTS questions JSONB NOT NULL DEFAULT '[]',
         ADD COLUMN IF NOT EXISTS detached BOOLEAN NOT NULL DEFAULT false;
       ${schema}
+      ${deliverySchema}
       UPDATE runs SET status='blocked', detached=(status='interrupted'), ${advance},
         error='Execution interrupted; result unknown. Stop to release, then Resume when free.'
         WHERE status IN ('running','interrupted');
     `);
+    await reconcileIntents(db);
   } catch (error) {
     closed = true;
     await db.end();
@@ -106,6 +109,7 @@ export async function openStore(onLoss = () => {}) {
     return turns.map(({ questions, ...turn }) => questions.length ? { ...turn, questions } : turn);
   }
   return {
+    ...deliveryStore(db, transaction, authorize, publish, one),
     async close() {
       closed = true;
       await tail;
@@ -140,6 +144,7 @@ export async function openStore(onLoss = () => {}) {
           (result && (target.phase !== step || target.fence !== run.version))) throw Error('Unavailable');
       if (result) {
         target[step] = result;
+        if (target.delivery && step === 'test' && result === 'passed') target.delivery.verified = revision;
         target.phase = `${step} ${result}`;
       } else {
         if (step === 'build') target.build = target.test = 'not-run';
@@ -174,11 +179,11 @@ export async function openStore(onLoss = () => {}) {
       if (!row) throw Error('Missing');
       return row;
     }),
-    accept: ({ requestId, sessionId = null, text, author, fingerprint = null, repositoryId }, resolve) => transaction(async () => {
+    accept: ({ requestId, sessionId = null, text, author, fingerprint = null, repositoryId, delivery }, resolve) => transaction(async () => {
       const prior = await one(`SELECT ${fields}, requested_session, fingerprint FROM runs WHERE request_id=$1`, [requestId]);
       if (prior) {
         const { requested_session, fingerprint: original, ...saved } = prior;
-        if (prior.target?.repositoryId !== repositoryId || requested_session !== sessionId ||
+        if (!!prior.target?.delivery !== !!delivery || prior.target?.repositoryId !== repositoryId || requested_session !== sessionId ||
             prior.author !== author || original !== fingerprint ||
             (original === null && prior.text !== text)) throw Error('Conflict');
         return saved;
@@ -196,12 +201,13 @@ export async function openStore(onLoss = () => {}) {
         VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING ${fields}`, [requestId, id, sessionId, text, author, fingerprint, target]);
     }),
     claim: () => serial(() => one(`WITH heads AS (
-        SELECT DISTINCT ON (session_id) seq, status, version, questions FROM runs
+        SELECT DISTINCT ON (session_id) seq, status, version, questions, target FROM runs
         WHERE ${occupied} ORDER BY session_id, seq
       )
       UPDATE runs SET status='running', ${advance}
       WHERE (seq,status,version)=(SELECT seq,status,version FROM heads
-        WHERE status='queued' OR (status='waiting' AND questions->-1 ? 'answer')
+        WHERE status='queued' OR (status='waiting' AND questions->-1 ? 'answer'
+          AND target#>>'{delivery,waiting}' IS DISTINCT FROM 'true')
         ORDER BY seq LIMIT 1)
       AND (SELECT count(*) FROM runs WHERE status='running') < 2 RETURNING ${fields}`)),
     dispatch: (run, start) => serial(async () => {
@@ -210,12 +216,15 @@ export async function openStore(onLoss = () => {}) {
         [run.requestId, run.version]);
       if (current && !closed) start(history);
     }),
-    finish: ({ requestId, version }, { reply = null, error = null, question, blocked, revision }) => serial(async () =>
+    finish: ({ requestId, version }, { reply = null, error = null, question, blocked, revision, wait }) => serial(async () =>
       (await db.query(`UPDATE runs SET status=$1, reply=$2, error=$3, questions=questions || $6::jsonb,
         ${advance} WHERE request_id=$4 AND version=$5 AND status='running'
-        AND (target IS NULL OR $1 <> 'finished' OR (target->>'revision'=$7 AND target->>'fence'=version::text
+        AND (target IS NULL OR $1 <> 'finished' OR (target->>'revision'=$7 AND
+          (CASE WHEN target ? 'delivery' THEN target#>>'{delivery,pr,merged}'=target->>'digest'
+            AND target#>>'{delivery,confirmedMerge}'=target->>'digest'
+            AND target#>>'{delivery,verified}'=$7 ELSE target->>'fence'=version::text END)
           AND target->>'build'='passed' AND target->>'test'='passed'))`,
-      [blocked ? 'blocked' : question ? 'waiting' : error ? 'failed' : 'finished', reply, error, requestId, version,
+      [blocked ? 'blocked' : question || wait ? 'waiting' : error ? 'failed' : 'finished', reply, error, requestId, version,
         JSON.stringify(question ? [{ id: randomUUID(), question }] : []), revision])).rowCount === 1),
     control: (author, { requestId, version, action, questionId, answer }, safe = value => value) => transaction(async () => {
       const run = await one(`SELECT ${fields} FROM runs WHERE request_id=$1 FOR UPDATE`, [requestId]);

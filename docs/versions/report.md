@@ -35,3 +35,7 @@ Merged per-author artifact trees, stable filenames, Markdown, static HTML, code 
 ## v0.7 | 01:47:08–02:09:27 | Isolated builds | 2529 design / 1075 plan words
 
 Added retained synthetic workspaces, immutable edits and real build/test exits in rootless, non-root, network-disabled containers. Missing Node image resolved by separate digest-pinned provisioning. `npm run remote -- isolation` passed. Offline 17/17 both machines, PostgreSQL and Docker 19/19 plus crash recovery. Forced cleanup, two-profile Edge binding and reconnect against Ubuntu, independent PostgreSQL confirmation and separate live SDK recall passed. No remaining blocker. Only synthetic flat-file snapshots and scripted edits; no real Git or PR actions.
+
+## v0.8 | 02:09:45–02:28:39 | Simulated delivery | 2905 design / 883 plan words
+
+Separate durable remote effects, lost-response reconciliation, PR dropdown, head-bound review and merge, three repair attempts. Offline 18/18 both machines; Ubuntu PostgreSQL and Docker 27/27 including real retests, Stop and merge races and lost-open recovery. Two-profile Edge and PostgreSQL proof passed after forced cleanup; isolated real SDK recall passed. No release blocker. No GitHub API used for delivery; real GitHub identity, branch rules, CI, repairs and merge remain unverified.

@@ -73,4 +73,14 @@ Ubuntu 26 on `homeserver-dev` needs rootless Docker with cgroup v2 enforcement, 
 
 Stop cancels the check. At startup the exclusive worker removes leftover checks labeled for its staging directory before dispatch. After interruption, inspect the last confirmed step, then Stop and deliberately Resume when free. Disposable launchers remove their own containers, volume and staging on exit. Never prune other runs.
 
+### Synthetic PR delivery
+
+The scripted shared launchers also set `C2_DELIVERY=fixture`. This requires the scripted client, tool and repository fixtures above. Select a repository and check **Deliver simulated PR** (`delivery: true` on submission). Omitting the flag keeps verification-only behavior. No repository, Git, GitHub or live SDK operation is involved.
+
+The simulated service, operation journal and run records use the same disposable PostgreSQL database, with separate commits for intents, remote effects and confirmation. The service takes scripted, head-specific checks and reviews only; there is no browser action to approve or merge. A pending PR holds its Session, not a worker slot. Questions receive verification details. A failed check or requested change shares a three-pass repair budget with the other findings on that PR. Every changed revision requires another isolated build and test. Only current approval and passing checks on the exact locally verified head allow the simulated merge.
+
+Open **Simulated PRs** in the Session header to see progress, attempts, authors, heads and next steps after handoff. Stop and Resume remain author-only. An interrupted mutation is reconciled on startup, not automatically replayed. Preserve the database and private revisions together until proof finishes.
+
+Use the serial verification commands above. The PostgreSQL proof loses an open response across an app/database restart and exercises Stop, ownership loss, conflicting evidence, rechecks and repair limits. The forced Edge run must fail at `forced cleanup`; the normal run compares both profiles with PostgreSQL. The launchers check their own cleanup, including profiles and staging. Do not start persistent services alongside them.
+
 See the [current design](docs/design-docs/design.md) and [longer-term target](docs/target/README.md).

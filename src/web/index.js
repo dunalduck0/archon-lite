@@ -52,6 +52,10 @@ async function route(req, res, app, host, lan, logins) {
       }
       if (req.url === '/me') return json(200, app.admit(author));
       if (req.url === '/repositories') return json(200, app.repositories(author));
+      if (req.url === '/delivery') {
+        app.admit(author);
+        return json(200, app.delivery);
+      }
       if (req.url === '/runs') return json(200, await app.list(author));
       const conversation = /^\/runs\/([\w-]{1,100})\?markdown$/.exec(req.url);
       if (conversation) {

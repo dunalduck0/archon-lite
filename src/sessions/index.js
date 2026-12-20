@@ -1,6 +1,7 @@
 import { openStore } from '../store/index.js';
 import { generate, liveClient, standin } from '../model/index.js';
-import { bounded, checked, contentPolicy, parseCall, validId, validRepository } from './content.js';
+import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
+import { decision } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
 import { reconcile, runCheck } from './container.js';
 import { artifacts } from './files.js';
@@ -17,6 +18,8 @@ export function shared(env = process.env, factory = standin, homes) {
   }
   const questions = env.C2_QUESTIONS === 'fixture';
   return { members, questions, policy: contentPolicy(env), toolsFixture: env.C2_TOOLS === 'fixture',
+    delivery: factory !== standin && env.C2_DELIVERY === 'fixture' &&
+      env.C2_REPOSITORIES === 'fixture' && env.C2_TOOLS === 'fixture',
     catalog: factory !== standin && env.C2_REPOSITORIES === 'fixture' && env.C2_TOOLS === 'fixture'
       ? snapshots() : undefined,
     homes: factory !== standin && env.C2_FILES === 'fixture' ? homes : undefined,
@@ -27,7 +30,7 @@ export function singleUserSmoke() {
   return { members: ['live'], clients: new Map([['live', liveClient]]), single: true, policy: contentPolicy(process.env) };
 }
 
-export async function sessions({ members, clients, single, questions, policy, toolsFixture, homes, catalog }, onLoss = () => {}) {
+export async function sessions({ members, clients, single, questions, policy, toolsFixture, homes, catalog, delivery, effectHook }, onLoss = () => {}) {
   const { check, fingerprint } = policy;
   const safe = value => checked(check, value);
   const identifier = value => validId(value) && check(value) === value;
@@ -35,11 +38,12 @@ export async function sessions({ members, clients, single, questions, policy, to
     if (!members.includes(id)) throw Error('Unauthorized');
     return id;
   }
-  let closing = false, active, pending = false;
+  let closing = false, active, pending = false, timer;
   const calls = new Map();
   const checks = new Set();
   function cancelAll() {
     closing = true;
+    clearTimeout(timer);
     for (const controller of calls.values()) controller.abort();
     calls.clear();
   }
@@ -60,7 +64,15 @@ export async function sessions({ members, clients, single, questions, policy, to
   function visible(row) {
     if (!row.target) return safe(row);
     const { repositoryId, snapshot, paths, build, test, phase } = row.target;
-    return safe({ ...row, target: { repositoryId, snapshot, paths, build, test, phase } });
+    const d = row.target.delivery;
+    const pr = d?.pr;
+    const current = pr && pr.head === pr.evidence.head;
+    const summary = pr && { number: pr.number, branch: d.branch, head: pr.head, attempts: d.attempts,
+      merged: d.confirmedMerge, ci: current ? pr.evidence.ci : 'pending',
+      review: current ? pr.evidence.review : 'pending', draft: pr.evidence.draft,
+      open: pr.evidence.open, rules: pr.evidence.rules, threads: current ? pr.evidence.threads.length : 0 };
+    return safe({ ...row, target: { repositoryId, snapshot, paths, build, test, phase,
+      ...(d && { delivery: true, pr: summary }) } });
   }
 
   async function verify(run, revision, signal) {
@@ -112,36 +124,56 @@ export async function sessions({ members, clients, single, questions, policy, to
       signal.throwIfAborted();
       return result;
     }
-    try {
-      let result;
-      if (run.target) {
-        if (!catalog || single || !toolsFixture) throw Error('Workspace unavailable');
-        readRevision(run.target, check);
-      }
+    async function model(repair) {
       try {
-        result = safe(await generate(safe(history), check(run.text), clients, admit(run.author), {
+        return safe(await generate(safe(history), check(run.text), clients, admit(run.author), {
           signal: controller.signal, questions, answers: safe(run.questions), toolsFixture: !single && toolsFixture, invoke,
-          repositoryId: run.target?.repositoryId,
+          repositoryId: run.target?.repositoryId, repair: safe(repair),
           bind: files && (async sdk => {
             if (!identifier(sdk)) throw Error('Invalid');
             await store.bind(run, admit, sdk);
           })
         }).catch(() => ({ error: 'Copilot cleanup failed. Check local access and retry.' })));
       } catch {
-        result = { error: 'Content withheld' };
+        return { error: 'Content withheld' };
       }
-      if (run.target && !controller.signal.aborted) {
-        // SDK errors can mask a rejected workspace operation. Validate even
-        // before saving a question or a failed generation, not just success.
+    }
+    async function perform() {
+      if (!run.target) return model();
+      const delivering = !!run.target.delivery;
+      if (!catalog || single || !toolsFixture || (delivering && !delivery)) throw Error('Workspace unavailable');
+      readRevision(run.target, check);
+      for (;;) {
+        controller.signal.throwIfAborted();
+        const step = delivering ? await store.planEffect(run, admit,
+          (target, state) => decision(target, state, check, run.author)) : { generate: true };
+        if (step.id) {
+          await effectHook?.('prepared', step, run);
+          await store.dispatchEffect(run, admit, step.id, eligible);
+          await effectHook?.('committed', step, run);
+          await store.settle(step.id);
+          continue;
+        }
+        if (!step.generate && !step.verify) return safe(step);
+        const result = step.generate && await model(step.repair);
+        controller.signal.throwIfAborted();
         const current = await store.confirm(run, admit);
         readRevision(current, check);
-        if (result.reply) {
-          const task = verify(run, current.revision, controller.signal);
-          checks.add(task);
-          try { result = await task; }
-          finally { checks.delete(task); }
+        if (result && !result.reply) return step.repair && !result.question ? { ...result, blocked: true } : result;
+        if (step.repair && step.repair.base === current.revision)
+          return { blocked: true, error: check('No repair edit. Resolve findings before retrying.') };
+        const task = verify(run, current.revision, controller.signal);
+        checks.add(task);
+        try {
+          const verified = await task;
+          if (!delivering || verified.error) return delivering ? { ...verified, blocked: true } : verified;
+        } finally {
+          checks.delete(task);
         }
       }
+    }
+    try {
+      const result = await perform();
       if (!closing && await store.finish(run, result)) wake();
     } catch (error) {
       if (closing || controller.signal.aborted) return;
@@ -171,10 +203,21 @@ export async function sessions({ members, clients, single, questions, policy, to
       if (pending) wake();
     });
   }
+  async function observeWaits() {
+    if (await store.poll()) wake();
+    if (!closing) timer = setTimeout(() => observeWaits().catch(stop), 200);
+  }
+  if (delivery) observeWaits().catch(stop);
   wake();
   return {
     single,
     admit,
+    delivery: !!delivery,
+    // Server-side synthetic fixture only; never exposed as an HTTP action.
+    async observe(id, event) {
+      if (!delivery || !identifier(id)) throw Error('Invalid');
+      await store.observe(id, feedback(check, event));
+    },
     repositories(author) {
       admit(author);
       return [...(catalog?.keys() ?? [])].filter(identifier);
@@ -213,13 +256,20 @@ export async function sessions({ members, clients, single, questions, policy, to
     },
     async submit(author, input) {
       admit(author);
-      if (!identifier(input?.requestId) || Object.keys(input).some(k => !['requestId', 'sessionId', 'text', 'repositoryId'].includes(k)) ||
+      if (!identifier(input?.requestId) || Object.keys(input).some(k => !['requestId', 'sessionId', 'text', 'repositoryId', 'delivery'].includes(k)) ||
+          (input.delivery !== undefined && (input.delivery !== true || !input.repositoryId)) ||
           (input.repositoryId !== undefined && !validRepository(input.repositoryId, check)) ||
           !validText(input.text) ||
           (input.sessionId !== undefined && !identifier(input.sessionId))) throw Error('Invalid');
       if (closing) throw Error('Unavailable');
       const run = await store.accept({ ...input, author, text: check(input.text), fingerprint: fingerprint(input.text) },
-        id => initialize(catalog, id, check));
+        id => {
+          if (input.delivery && (!delivery || !toolsFixture || single ||
+              typeof clients.get(author) !== 'function' || clients.get(author) === liveClient)) throw Error('Invalid');
+          const target = initialize(catalog, id, check);
+          if (input.delivery) target.delivery = { branch: `c2-${target.workspace}`, attempts: 0, published: [] };
+          return target;
+        });
       wake();
       return visible(run);
     },

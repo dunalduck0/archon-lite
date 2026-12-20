@@ -1,5 +1,25 @@
 import { randomUUID } from 'node:crypto';
 
+export const deliverySchema = `
+  CREATE TABLE IF NOT EXISTS intents (
+    id TEXT PRIMARY KEY, body JSONB NOT NULL, outcome TEXT
+  );
+  CREATE TABLE IF NOT EXISTS effects (
+    id TEXT NOT NULL REFERENCES intents, body JSONB NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS effect_ids ON effects(id);`;
+
+// The simulated service commits synchronously on the serialized worker connection.
+// After its transaction ends, absence here is a definitive miss, not a timeout.
+export async function recoverEffect(db, id) {
+  const { rows } = await db.query(`UPDATE intents i SET outcome=(
+    SELECT CASE WHEN count(*)=0 THEN 'miss'
+      WHEN count(*)=1 AND bool_and(e.body=i.body) THEN 'confirmed'
+      ELSE 'ambiguous' END FROM effects e WHERE e.id=i.id
+  ) WHERE i.id=$1 RETURNING outcome`, [id]);
+  return rows[0].outcome;
+}
+
 export const schema = `
   ALTER TABLE runs ADD COLUMN IF NOT EXISTS fingerprint TEXT;
   CREATE TABLE IF NOT EXISTS notes (

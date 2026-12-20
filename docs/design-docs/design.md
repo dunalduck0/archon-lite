@@ -1,12 +1,12 @@
-# Archon-Lite v0.7 design
+# Archon-Lite v0.8 design
 
 ## Scope and assumptions
 
-Alice asks the agent to save a decision. Bob later asks in another Session what the team decided. He can find the shared entry and its source. A retry must not duplicate Alice’s note, and a failed secret check must withhold the content.
+Alice leaves while her synthetic PR awaits review. Bob can see whether the tested head merged or why delivery stopped.
 
 ### Decisions
 
-- Alice can bind a task to a synthetic repository snapshot, have the explicit shared SDK fixture edit a persistent per-run working directory and see real build/test results. Preserve all prior modes. This subset of the [target](../target/design-v1.0.md) is not yet demonstrated.
+- Preserve all prior modes. The [v0.7 log](../versions/plan-v0.7.md#progress-log) demonstrated synthetic snapshot binding, persistent fixture edits and real isolated checks, not delivery. Adopt the [target PR lifecycle](../target/design-v1.0.md) and [dropdown](../target/ui-v1.0.md#pr-drop-down) only through an explicitly enabled durable test stand-in.
 
 - Adopt [UI §§6–8](../target/ui-v1.0.md#6-session-page) for [shared artifacts and Markdown](#7-shared-artifacts-and-markdown), excluding PRs. Bob can inspect Alice’s report even after another author adds a report at the same path. The [v0.5 report](../versions/report.md) demonstrated shared tools and redaction, not artifact handling.
 - Admit only a roster of ten distinct GitHub account IDs, not display names. All admitted members can read all Sessions. Only the current turn holder can submit new work.
@@ -17,7 +17,7 @@ Alice asks the agent to save a decision. Bob later asks in another Session what 
 
 ### Assumptions and boundaries
 
-Trust the operator, not LAN clients, websites, snapshot code or generated text. The LAN header grants no account identity. Only the separate live smoke may send text to Copilot. No repository creation, `git init`, Git writes, live GitHub or PR actions, including CI and review waits.
+Trust the operator, not LAN clients, websites, snapshot code or generated text. The LAN header grants no account identity. Only the separate live smoke may send text to Copilot. No repository creation, real Git operations or GitHub API.
 
 ## Component dependency diagram
 
@@ -38,6 +38,8 @@ flowchart TD
 | C-04 | Model | `src/model/` | Sessions | Saved author, successful context, task and saved answers yield a reply, safe error or explicit shared SDK test fixture question. Only the shared stand-in may invoke a Sessions-supplied handler with call ID, operation and arguments for a safe result or denial. Support cancellation. Missing author credentials fail closed without substitution. |
 
 Flow 8 extends C-01 with target selection and results, C-02 with snapshot validation, workspace and container control, C-03 with durable binding, checkpoints and verification outcomes, and C-04 with explicit fixture edit requests only.
+
+Flow 9 adds C-01 PR display, C-02 delivery decisions and C-03 durable intents, observations, outcomes and repair history. Proposal: keep simulated remote state separately committed in Store so lost responses are reproducible.
 
 ### Why these boundaries
 
@@ -115,6 +117,15 @@ Proposal: Model supplies trusted author/SDK session bindings; Sessions lists and
 
 Proposal: stage immutable edit revisions and publish their pointers with fenced receipts to avoid partial updates. Verify a disposable copy keyed by run, fence and revision so build outputs cannot alter retained edits.
 
+### 9. Deliver a synthetic PR
+
+1. Bind explicit delivery mode at acceptance; reject unavailable fixtures or changed retries. Only flow 8’s verified synthetic revision and digest may become a simulated branch head. Push it, open one PR and retain repository, branch, number, head and original author. Verification alone no longer finishes these runs.
+2. Before each push, open, reply or merge, check ownership, admission, author, running fence and expected state; persist a unique intent before dispatch. Record confirmed outcomes even after Stop without advancing stopped work. On uncertainty or restart reconcile by operation, run, repository, branch, PR where known and intended change before another write. Adopt a unique match, retry only proven non-effects under fresh authorization, block ambiguity.
+3. Observe required checks, reviews and threads in the background. Pending results release slot and model request, not Session order. Restore waits after restart; continue automatically on current results. Stop cancels waits; ignore stale callbacks. Resume preserves progress and budget. Head changes invalidate prior validation; require fresh flow 8 checks and head-specific evidence. Block unknown revisions.
+4. Treat feedback as untrusted data under flow 6. Answer questions without edits. For CI failures or in-scope review changes continue the original author’s SDK fixture with findings. Charge once durably before each distinct repair pass, grouping related findings. Share three attempts per PR across both sources; repeated polls never charge again. Never reset on push, wait, restart or Resume. Rebuild and retest each fix in actual flow 8 containers before updating the same branch and PR. Block with reason and next action for unresolved or out-of-scope changes or a required fourth pass.
+5. Even after attempt three, wait for approval and automatically merge when eligible. At mutation recheck open, non-draft state, matching tested head, passing required checks, required approvals, no blocking threads and permissive branch rules. Reject races; report success only on confirmed simulated merge of that exact head.
+6. Show members every simulated PR in a live Session header dropdown after reconnect too. Proposal: hide when empty; show count, worst status, `owner/repo#number`, title, state, CI, author, head, pending reviews, attempts and next action. Label simulation instead of linking to GitHub.
+
 ## Architecture invariants
 
 - **A-01 — Isolation (structural and behavioral).** Only Model imports the SDK. Allow only flow 5 callbacks and flow 8 fixture edits in shared stand-ins. Keep live tools disabled and deny permission requests in every mode. Fail closed if denial cannot be enforced or required stand-ins are absent.
@@ -123,6 +134,8 @@ Proposal: stage immutable edit revisions and publish their pointers with fenced 
 - **A-04 — Tool effects (behavioral).** Every action is bounded, attributed and fenced. One logical write has at most one committed effect across retries and restarts.
 - **A-05 — Redaction (behavioral).** No unchecked content reaches persistence, logs or display except the original SDK files and their dedicated artifact views in flow 7. Failed checks have no bypass. Storage of application records, logs and conversations remains subject to flow 6.
 - **A-06 — Artifact safety (behavioral).** Only admitted members can browse confined files. Stable names cannot redirect to another source. Previewing content grants no execution or action authority.
+
+- **A-07 — Delivery (behavioral).** Only verified synthetic heads may be published or merged. Stand-in evidence cannot replace local verification or authorize actions.
 
 ## Open questions and risks
 

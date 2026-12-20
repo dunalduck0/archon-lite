@@ -42,3 +42,8 @@
 
 - Approve design and map? Yes, immutable per-run edit revisions and disposable verification copies. No actual repository creation. Use synthetic flat files and fixed commands.
 - Plan questions? None; approve M-07. Missing local image? Provision official Node 24 Alpine once by digest outside dispatch. Never pull or run on host as a fallback.
+
+## v0.8
+
+- Approve simulated delivery and map? Yes. Simulate remote state with separate durable commits so response loss is meaningful. Hide empty PR list; otherwise show worst status, count, repair usage and next action with simulated labeling.
+- Plan questions? None. Approve M-08 with actual isolated retests, three shared repairs and no live GitHub actions.

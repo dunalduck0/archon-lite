@@ -7,6 +7,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import pg from 'pg';
+import * as journal from '../src/store/actions.js';
 
 const name = `c2-${randomUUID()}`;
 const mode = process.argv[2];
@@ -37,12 +38,24 @@ async function connect() {
 async function probe() {
   stage = 'persistent marker';
   const first = await connect();
-  try { await first.query('CREATE TABLE marker AS SELECT 42 AS n'); }
+  const intent = { run: name, repository: 'sample', branch: name, operation: 'reply', number: 1, change: 'Checked' };
+  try {
+    await first.query('CREATE TABLE marker AS SELECT 42 AS n');
+    assert.equal(typeof journal.recoverEffect, 'function', 'Missing simulated delivery recovery');
+    await first.query(journal.deliverySchema);
+    await first.query('INSERT INTO intents(id,body) VALUES($1,$2)', [name, intent]);
+    // Simulate a dropped acknowledgment, bypassing local confirmation.
+    await first.query('INSERT INTO effects(id,body) VALUES($1,$2)', [name, intent]);
+  }
   finally { await first.end(); }
   docker('restart', id);
   const a = await connect();
   try {
     assert.equal((await a.query('SELECT n FROM marker')).rows[0].n, 42);
+    assert.equal(await journal.recoverEffect(a, name), 'confirmed');
+    assert.equal(await journal.recoverEffect(a, name), 'confirmed');
+    assert.equal((await a.query('SELECT * FROM effects WHERE id=$1', [name])).rowCount, 1);
+    console.log('Separate simulated commit recovered once after database restart: pass');
     stage = 'ownership';
     const lock = async db => (await db.query('SELECT pg_try_advisory_lock(4201) AS held')).rows[0].held;
     assert.equal(await lock(a), true);
@@ -73,7 +86,8 @@ async function controller(run) {
   let leaked = false;
   const records = async () => {
     const saved = [];
-    for (const table of ['sessions', 'runs', 'sdk_sources', 'artifacts', 'notes', 'memory', 'receipts']) {
+    for (const table of ['sessions', 'runs', 'sdk_sources', 'artifacts', 'notes', 'memory', 'receipts',
+      'intents', 'effects', 'simulated']) {
       const { rows } = await db.query(`SELECT to_jsonb(t) AS entry FROM ${table} t ORDER BY 1`);
       assert.ok(!/fileCanary|editCanary/.test(JSON.stringify(rows)));
       if (table !== 'artifacts') saved.push(rows);
@@ -112,6 +126,63 @@ async function controller(run) {
   }
   async function command(line) {
     stage = 'control';
+    if (line === 'lose-open') {
+      await send(line);
+      return 'ready';
+    }
+    if (line === 'lost') {
+      stage = 'unacknowledged open';
+      for (let i = 0; i < 240; i++) {
+        const { rowCount } = await db.query(`SELECT 1 FROM intents JOIN effects USING(id)
+          WHERE intents.body->>'operation'='open' AND outcome IS NULL`);
+        if (rowCount) break;
+        assert.ok(i < 239);
+        await wait(50);
+      }
+      child.kill('SIGKILL');
+      await exited;
+      await db.end();
+      docker('restart', id);
+      await launch(true);
+      stage = 'recovered open';
+      const { rows } = await db.query(`SELECT outcome FROM intents JOIN effects USING(id)
+        WHERE intents.body->>'operation'='open'`);
+      assert.deepEqual(rows, [{ outcome: 'confirmed' }]);
+      return 'confirmed';
+    }
+    if (['repair', 'pending', 'approve', 'outside', 'deliveries'].includes(line)) {
+      stage = 'simulated PR PostgreSQL evidence';
+      const { rows } = await db.query(`SELECT request_id, author, holder, status, target, state FROM runs
+        JOIN sessions USING(session_id) JOIN simulated USING(request_id) ORDER BY seq`);
+      const latest = rows.at(-1);
+      if (line !== 'deliveries') {
+        assert.equal(latest.status, 'waiting');
+        const event = latest.state.evidence;
+        const changes = {
+          repair: { ci: 'failed', review: 'changes' },
+          pending: { ci: 'passed' },
+          approve: { ci: 'passed', review: 'approved' },
+          outside: { ci: 'failed', review: 'changes', threads: [{ kind: 'outside', text: 'Scope change' }] }
+        };
+        Object.assign(event, changes[line]);
+        await db.query('UPDATE simulated SET state=$2 WHERE request_id=$1', [latest.request_id, latest.state]);
+        return 'verified';
+      }
+      assert.equal(rows.length, 2);
+      const heads = rows.map(({ author, holder, status, target, state }, i) => {
+        assert.equal(holder, '102');
+        assert.equal(author, String(101 + i));
+        assert.equal(status, i ? 'blocked' : 'finished');
+        assert.equal(target.delivery.attempts, 1 - i);
+        assert.equal(target.delivery.published.length, 2 - i);
+        assert.equal(target.digest, state.head);
+        assert.equal(state.merged, i ? undefined : state.head);
+        assert.deepEqual(target.delivery.pr, state);
+        return { number: state.number, head: state.head };
+      });
+      await records();
+      return JSON.stringify(heads);
+    }
     if (line.startsWith('target ')) {
       stage = 'target PostgreSQL evidence';
       const repo = line.slice(7);
@@ -481,6 +552,17 @@ async function recovery(command) {
   await until(0, 'finished', run.sessionId);
   assert.equal(await command('target sample'), 'verified');
   console.log('Crash during build, database restart, scoped reconciliation and deliberate Resume: pass');
+  assert.equal(await command('lose-open'), 'ready');
+  const delivery = await submit({ requestId: randomUUID(), text: 'deliver', repositoryId: 'sample', delivery: true });
+  assert.equal(await command('lost'), 'confirmed');
+  cookie = await login('member-1');
+  const interrupted = await until(0, 'blocked', delivery.sessionId);
+  assert.ok(interrupted.target.pr.number);
+  await control(await control(interrupted, 'stop'), 'resume');
+  const observed = await until(0, 'waiting', delivery.sessionId);
+  assert.deepEqual(observed.target.pr, interrupted.target.pr);
+  await control(observed, 'stop');
+  console.log('Lost open response adopted after app/database restart; deliberate Resume retained PR: pass');
 }
 
 try {

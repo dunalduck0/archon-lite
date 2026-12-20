@@ -5,13 +5,15 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 
 const release = Promise.withResolvers();
-let decisions = false;
+let decisions = false, loseOpen = false;
 const latest = new Map();
 const fixture = author => fake(async (input, emit, invoke, sdk, repositoryId) => {
   if (JSON.stringify(input).includes('fileCanary')) throw Error('Unexpected context');
   latest.set(author, sdk);
   if (repositoryId) {
-    const result = await invoke('edit', 'workspace.edit', { path: 'value.txt', text: 'ready\npassword=editCanary' });
+    const pass = input.repair?.attempt;
+    const result = await invoke(pass ? `repair-${pass}` : 'edit', 'workspace.edit',
+      { path: 'value.txt', text: `ready${pass ? ` ${pass}` : ''}\npassword=editCanary` });
     if (!result.items?.length) throw Error('Edit denied');
     return 'All checks passed!';
   }
@@ -52,10 +54,17 @@ const lan = mode === 'test' ? undefined : {
 };
 const config = mode === 'live' ? singleUserSmoke() :
   shared({ ...process.env, C2_QUESTIONS: 'fixture', C2_TOOLS: 'fixture', C2_FILES: 'fixture',
-    C2_REPOSITORIES: 'fixture' }, fixture, homes);
+    C2_REPOSITORIES: 'fixture', C2_DELIVERY: 'fixture' }, fixture, homes);
+if (mode === 'test') config.effectHook = async (phase, step) => {
+  if (loseOpen && phase === 'committed' && step.operation === 'open') await new Promise(() => {});
+};
 if (mode === 'test') config.catalog.get('sample')['build.js'] += '\nsetTimeout(()=>{}, 1800);';
 const close = await start(config, lan);
 process.on('message', message => {
+  if (message === 'lose-open') {
+    loseOpen = true;
+    process.send('ready');
+  }
   if (message === 'revoke') {
     config.members.pop();
     process.send('ready');

@@ -46,7 +46,7 @@ function turn(row, occupied) {
     const step = ['build', 'test'].includes(phase) ? `${phase} requested` : phase;
     card.append(element('p', `Last confirmed step: ${step ?? (last?.answer ? 'answer saved' : 'task accepted')}`));
   }
-  if (row.status === 'waiting' && last.answer) card.append(element('p', 'Answer saved; awaiting capacity'));
+  if (row.status === 'waiting' && last?.answer && !row.target?.pr) card.append(element('p', 'Answer saved; awaiting capacity'));
   for (const note of row.notes) card.append(formatted(note, 'note', `Agent note · ${row.author}: `));
   if (row.reply) card.append(formatted(row.reply, 'reply'));
   if (row.error) card.append(element('p', row.error, 'error'));
@@ -58,7 +58,7 @@ function turn(row, occupied) {
     });
     card.append(button);
   }
-  if (row.status === 'waiting' && !last.answer) {
+  if (row.status === 'waiting' && last && !last.answer) {
     const input = element('input', '');
     input.setAttribute('aria-label', 'Your answer');
     input.placeholder = 'Your answer';
@@ -70,7 +70,30 @@ function turn(row, occupied) {
   return card;
 }
 
+function deliveries(turns) {
+  const menu = $('#prs');
+  const rows = turns.filter(row => row.target?.pr);
+  menu.hidden = !rows.length;
+  if (!rows.length) menu.open = false;
+  const states = ['merged', 'pending', 'stopped', 'failed', 'blocked'];
+  let worst = 0;
+  const entries = rows.map(({ author, text, status, target: { repositoryId, pr }, error }) => {
+    const state = pr.merged ? 'merged' : !pr.open ? 'closed' : pr.draft ? 'draft' : 'open';
+    const severity = error ? 'blocked' : status === 'stopped' ? status : pr.merged ? 'merged' :
+      pr.ci === 'failed' || pr.review === 'changes' ? 'failed' : 'pending';
+    worst = Math.max(worst, states.indexOf(severity));
+    const next = error || (status === 'stopped' ? 'Stopped · Resume when free' :
+      pr.merged ? 'Simulated merge confirmed' : status !== 'waiting' ? 'Delivery in progress' :
+      pr.draft ? 'Waiting for ready status' : !pr.rules ? 'Waiting for branch permission' :
+      pr.ci !== 'passed' ? 'Waiting for checks' : 'Waiting for approval');
+    return element('p', `synthetic/${repositoryId}#${pr.number} · ${text}\n${state} · CI ${pr.ci} · Review ${pr.review}` +
+      ` · Threads ${pr.threads} · Author ${author} · Attempts ${pr.attempts}/3\nHead ${pr.head}\n${next}`);
+  });
+  menu.replaceChildren(element('summary', `Simulated PRs (${rows.length}) · ${states[worst]}`), ...entries);
+}
+
 function conversation(turns) {
+  deliveries(turns);
   const head = turns.find(row => !row.detached && ['running', 'waiting', 'blocked'].includes(row.status));
   const queue = turns.filter(row => row.status === 'queued');
   const nodes = [];
@@ -130,7 +153,12 @@ function controls() {
   $('#claim').disabled = busy;
   for (const button of document.querySelectorAll('article button')) button.disabled = busy;
   $('#repository').disabled = $('form button').disabled = $('textarea').disabled = busy || !mine;
+  $('#delivery').disabled = busy || !mine || !$('#repository').value;
 }
+$('#repository').onchange = () => {
+  $('#delivery').checked = false;
+  controls();
+};
 
 function resetTree() {
   $('#tree').hidden = true;
@@ -185,6 +213,9 @@ function clear() {
   $('#home').hidden = $('main').hidden = true;
   $('#login').hidden = false;
   $('#repository').length = 1;
+  deliveries([]);
+  $('#delivery').checked = false;
+  $('#delivery').parentElement.hidden = true;
   $('#repository').parentElement.hidden = true;
   $('textarea').value = '';
   for (const selector of ['nav', 'section', '#identity', '#holder', '#connection', '[role=alert]', '#creator', '#participant']) {
@@ -208,16 +239,17 @@ async function refresh() {
     const me = await request('/me');
     if (current !== revision) return;
     if (user && user !== me) return clear();
-    const [rows, turns, entries, repositories] = await Promise.all([
+    const [rows, turns, entries, repositories, delivery] = await Promise.all([
       request('/runs'), id ? request('/runs/' + encodeURIComponent(id) + '?markdown') : [],
       id && !$('#tree').hidden ? request(`/sessions/${encodeURIComponent(id)}/files`) : [],
-      user ? null : request('/repositories')
+      user ? null : request('/repositories'), user ? null : request('/delivery')
     ]);
     if (current !== revision || id !== selected()) return;
     user = me;
     if (repositories) {
       for (const repo of repositories) $('#repository').add(new Option(repo, repo));
       $('#repository').parentElement.hidden = !repositories.length;
+      $('#delivery').parentElement.hidden = !delivery;
     }
     $('#connection').textContent = '';
     const history = JSON.stringify([id, turns]);
@@ -275,7 +307,8 @@ window.addEventListener('popstate', () => {
   renderList();
   previous = undefined;
   $('section').replaceChildren();
-  $('#repository').value = '';
+  deliveries([]);
+  $('#delivery').checked = false;
   $('textarea').value = '';
   $('#repository').value = '';
   $('[role=alert]').textContent = '';
@@ -317,13 +350,15 @@ $('form').onsubmit = event => {
   event.preventDefault();
   const text = $('textarea').value;
   const repositoryId = $('#repository').value || undefined;
+  const delivery = $('#delivery').checked || undefined;
   const sessionId = selected() || undefined;
   if (!text.trim()) {
     $('[role=alert]').textContent = 'Enter a message.';
     return;
   }
-  if (pending?.text !== text || pending.sessionId !== sessionId || pending.repositoryId !== repositoryId) {
-    pending = { requestId: crypto.randomUUID(), sessionId, text, repositoryId };
+  if (pending?.text !== text || pending.sessionId !== sessionId || pending.repositoryId !== repositoryId ||
+      pending.delivery !== delivery) {
+    pending = { requestId: crypto.randomUUID(), sessionId, text, repositoryId, delivery };
   }
   write('/runs', pending);
 };

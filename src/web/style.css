@@ -31,6 +31,9 @@ textarea { width: 100%; resize: vertical; border: none; font: inherit; color: in
 footer { display: flex; align-items: center; justify-content: space-between; }
 .error, [role=alert], #connection { color: light-dark(#993314,#ffae94); }
 #files { float: right; }
+#prs { border: 1px solid #92afac; border-radius: .7rem; padding: .7rem 1rem; }
+#prs summary { cursor: pointer; font-weight: 600; }
+#prs p { border-top: 1px solid #92afac; padding-top: .7rem; }
 #tree { float: right; clear: right; width: min(16rem,100%); padding: 1rem; margin: .5rem 0 1rem 1rem;
   background: Canvas; border: 1px solid #92afac; border-radius: .7rem; overflow-wrap: anywhere; }
 #tree details, #tree span, #tree a { display: block; padding: .3rem .6rem; }

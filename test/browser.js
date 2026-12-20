@@ -393,6 +393,57 @@ async function demonstrate(context, page, command, peer) {
     assert.equal(await command(`target ${repository}`), 'verified');
   }
   console.log('PostgreSQL-confirmed handoffs, retained edits, verified pass and checked failure: pass');
+  stage = 'delivery opt-in and empty header';
+  for (const profile of [page, peer]) assert.equal(await profile.locator('#prs').isVisible(), false);
+  await page.locator('.new').click();
+  async function deliver(profile, title) {
+    await profile.locator('#repository').selectOption('sample');
+    await profile.locator('#delivery').check({ timeout: 5000 });
+    await submit(profile, title);
+  }
+  await deliver(page, 'First delivery');
+  await peer.goto(page.url());
+  await peer.locator('#claim').click();
+  await page.locator('#holder').filter({ hasText: 'Holder 102' }).waitFor();
+  stage = 'live simulated PR wait';
+  for (const profile of [page, peer]) {
+    await profile.locator('#prs summary').filter({ hasText: 'PRs (1) · pending' }).click();
+    await profile.locator('#prs p').filter({ hasText: 'First delivery' }).waitFor();
+    assert.equal(await profile.getByRole('button', { name: 'Answer' }).count(), 0);
+  }
+  stage = 'handoff repair and pending approval';
+  assert.equal(await command('repair'), 'verified');
+  for (const profile of [page, peer])
+    await profile.locator('#prs p').filter({ hasText: 'Attempts 1/3' }).filter({ hasText: 'Waiting for checks' }).waitFor();
+  assert.equal(await command('pending'), 'verified');
+  for (const profile of [page, peer])
+    await profile.locator('#prs p').filter({ hasText: 'Waiting for approval' }).waitFor();
+  assert.equal(await command('approve'), 'verified');
+  for (const profile of [page, peer])
+    await profile.locator('#prs summary').filter({ hasText: 'PRs (1) · merged' }).waitFor();
+  await deliver(peer, 'Second delivery');
+  stage = 'live multiple PRs and simulated blocker';
+  for (const profile of [page, peer])
+    await profile.locator('#prs summary').filter({ hasText: 'PRs (2) · pending' }).waitFor();
+  assert.equal(await command('outside'), 'verified');
+  for (const profile of [page, peer])
+    await profile.locator('#prs summary').filter({ hasText: 'PRs (2) · blocked' }).waitFor();
+  const heads = JSON.parse(await command('deliveries'));
+  stage = 'reconnected PR details';
+  for (const profile of [page, peer]) {
+    await profile.reload();
+    await profile.locator('#prs summary').filter({ hasText: 'PRs (2) · blocked' }).click();
+    const entries = await profile.locator('#prs p').allTextContents();
+    assert.equal(entries.length, 2);
+    for (const [i, entry] of entries.entries()) {
+      assert.ok(entry.includes(`synthetic/sample#${heads[i].number}`) && entry.includes(heads[i].head));
+      assert.ok(entry.includes(`Author ${101 + i}`) && entry.includes(`Attempts ${1 - i}/3`));
+      assert.match(entry, i ? /Second delivery.*CI failed.*Review changes.*out-of-scope/s :
+        /First delivery.*merged.*CI passed.*Review approved.*confirmed/s);
+    }
+    assert.equal(await profile.locator('#prs a, #prs button').count(), 0);
+  }
+  console.log('Two profiles: pending, exact merged head and blocked PR confirmed against PostgreSQL: pass');
 }
 
 try {
