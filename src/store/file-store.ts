@@ -323,14 +323,36 @@ export function createFileStore(folder: string, options: FileStoreOptions): AppS
     }
   }
 
-  async function buildIndex(): Promise<Map<string, string>> {
-    const index = new Map<string, string>();
+  /**
+   * Every readable session, in file-name order. A file whose run ID or author's request ID an
+   * earlier file already holds is skipped too (C-05: both are unique across sessions).
+   */
+  async function readAll(skip: (id: string, reason: string) => void): Promise<StoredSession[]> {
+    const sessions: StoredSession[] = [];
+    const held = new Set<string>();
     for (const id of await sessionIds()) {
       const read = await readSession(id);
-      if (!("version" in read)) continue;
-      for (const run of read.runs) {
-        index.set(runKey(run), id);
-        index.set(requestKey(run), id);
+      if (!("version" in read)) {
+        skip(id, read.reason);
+        continue;
+      }
+      const keys = read.runs.flatMap((run) => [runKey(run), requestKey(run)]);
+      if (keys.some((key) => held.has(key))) {
+        skip(id, "a run of another session");
+        continue;
+      }
+      for (const key of keys) held.add(key);
+      sessions.push(read);
+    }
+    return sessions;
+  }
+
+  async function buildIndex(): Promise<Map<string, string>> {
+    const index = new Map<string, string>();
+    for (const session of await readAll(() => {})) {
+      for (const run of session.runs) {
+        index.set(runKey(run), session.id);
+        index.set(requestKey(run), session.id);
       }
     }
     return index;
@@ -338,13 +360,7 @@ export function createFileStore(folder: string, options: FileStoreOptions): AppS
 
   return {
     async loadAll() {
-      const sessions: StoredSession[] = [];
-      for (const id of await sessionIds()) {
-        const read = await readSession(id);
-        if ("version" in read) sessions.push(read);
-        else log(`session file skipped: ${id}.json (${read.reason})`);
-      }
-      return sessions;
+      return readAll((id, reason) => log(`session file skipped: ${id}.json (${reason})`));
     },
 
     async save(session, fence) {

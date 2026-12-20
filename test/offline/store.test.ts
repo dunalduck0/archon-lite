@@ -303,6 +303,26 @@ test("format 1 files with run fields and format 2 files without them or without 
   for (const record of bad) assert.equal(await readFile(join(dir, `${String(record.id)}.json`), "utf8"), JSON.stringify(record), "never rewritten");
 });
 
+test("a file whose run ID or author's request ID another session file already holds is skipped with one line and left untouched (C-05, A-30)", async (t) => {
+  const dir = await folder(t);
+  await mkdir(dir, { recursive: true });
+  const run = storedRun(1);
+  const first = storedSession({ id: "0a000000-0000-4000-8000-000000000000", runs: [run] });
+  const sameRun = storedSession({ id: "0b000000-0000-4000-8000-000000000000", runs: [{ ...run, requestId: "other" }] });
+  const sameRequest = storedSession({ id: "0c000000-0000-4000-8000-000000000000", runs: [storedRun(2, { requestId: run.requestId })] });
+  const otherAuthor = storedSession({ id: "0d000000-0000-4000-8000-000000000000", runs: [storedRun(3, { requestId: run.requestId, authorId: 7 })] });
+  const texts = [first, sameRun, sameRequest, otherAuthor].map((record) => [record.id, JSON.stringify(record)] as const);
+  for (const [id, text] of texts) await writeFile(join(dir, `${id}.json`), text);
+  const { store, logs } = storeIn(dir);
+  assert.deepEqual(await store.loadAll(), [first, otherAuthor]);
+  assert.deepEqual(logs, [
+    `session file skipped: ${sameRun.id}.json (a run of another session)`,
+    `session file skipped: ${sameRequest.id}.json (a run of another session)`,
+  ]);
+  for (const [id, text] of texts) assert.equal(await readFile(join(dir, `${id}.json`), "utf8"), text, "never rewritten");
+  await assert.rejects(store.save(storedSession({ id: "0e000000-0000-4000-8000-000000000000", runs: [storedRun(4, { requestId: run.requestId })] })), { code: "EREQUEST" });
+});
+
 test("a save never replaces a damaged session file: it refuses with EBADSESSION and the file stays (A-10)", async (t) => {
   const dir = await folder(t);
   await mkdir(dir, { recursive: true });
