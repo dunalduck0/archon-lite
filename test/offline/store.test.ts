@@ -310,14 +310,17 @@ test("a file whose run ID or author's request ID another session file already ho
   const first = storedSession({ id: "0a000000-0000-4000-8000-000000000000", runs: [run] });
   const sameRun = storedSession({ id: "0b000000-0000-4000-8000-000000000000", runs: [{ ...run, requestId: "other" }] });
   const sameRequest = storedSession({ id: "0c000000-0000-4000-8000-000000000000", runs: [storedRun(2, { requestId: run.requestId })] });
+  // Skipped, sameRun still holds its other request ID.
+  const chained = storedSession({ id: "0c800000-0000-4000-8000-000000000000", runs: [storedRun(5, { requestId: "other" })] });
   const otherAuthor = storedSession({ id: "0d000000-0000-4000-8000-000000000000", runs: [storedRun(3, { requestId: run.requestId, authorId: 7 })] });
-  const texts = [first, sameRun, sameRequest, otherAuthor].map((record) => [record.id, JSON.stringify(record)] as const);
+  const texts = [first, sameRun, sameRequest, chained, otherAuthor].map((record) => [record.id, JSON.stringify(record)] as const);
   for (const [id, text] of texts) await writeFile(join(dir, `${id}.json`), text);
   const { store, logs } = storeIn(dir);
   assert.deepEqual(await store.loadAll(), [first, otherAuthor]);
   assert.deepEqual(logs, [
     `session file skipped: ${sameRun.id}.json (a run of another session)`,
     `session file skipped: ${sameRequest.id}.json (a run of another session)`,
+    `session file skipped: ${chained.id}.json (a run of another session)`,
   ]);
   for (const [id, text] of texts) assert.equal(await readFile(join(dir, `${id}.json`), "utf8"), text, "never rewritten");
   await assert.rejects(store.save(storedSession({ id: "0e000000-0000-4000-8000-000000000000", runs: [storedRun(4, { requestId: run.requestId })] })), { code: "EREQUEST" });

@@ -324,12 +324,13 @@ export function createFileStore(folder: string, options: FileStoreOptions): AppS
   }
 
   /**
-   * Every readable session, in file-name order. A file whose run ID or author's request ID an
-   * earlier file already holds is skipped too (C-05: both are unique across sessions).
+   * Every readable session, in file-name order, and the first file holding each run ID and
+   * author's request ID. A file holding one an earlier file holds is skipped (C-05: both are
+   * unique across sessions), but still holds the others.
    */
-  async function readAll(skip: (id: string, reason: string) => void): Promise<StoredSession[]> {
+  async function readAll(skip: (id: string, reason: string) => void): Promise<{ sessions: StoredSession[]; owners: Map<string, string> }> {
     const sessions: StoredSession[] = [];
-    const held = new Set<string>();
+    const owners = new Map<string, string>();
     for (const id of await sessionIds()) {
       const read = await readSession(id);
       if (!("version" in read)) {
@@ -337,30 +338,17 @@ export function createFileStore(folder: string, options: FileStoreOptions): AppS
         continue;
       }
       const keys = read.runs.flatMap((run) => [runKey(run), requestKey(run)]);
-      if (keys.some((key) => held.has(key))) {
-        skip(id, "a run of another session");
-        continue;
-      }
-      for (const key of keys) held.add(key);
-      sessions.push(read);
+      const conflict = keys.some((key) => owners.has(key));
+      for (const key of keys) if (!owners.has(key)) owners.set(key, id);
+      if (conflict) skip(id, "a run of another session");
+      else sessions.push(read);
     }
-    return sessions;
-  }
-
-  async function buildIndex(): Promise<Map<string, string>> {
-    const index = new Map<string, string>();
-    for (const session of await readAll(() => {})) {
-      for (const run of session.runs) {
-        index.set(runKey(run), session.id);
-        index.set(requestKey(run), session.id);
-      }
-    }
-    return index;
+    return { sessions, owners };
   }
 
   return {
     async loadAll() {
-      return readAll((id, reason) => log(`session file skipped: ${id}.json (${reason})`));
+      return (await readAll((id, reason) => log(`session file skipped: ${id}.json (${reason})`))).sessions;
     },
 
     async save(session, fence) {
@@ -376,7 +364,7 @@ export function createFileStore(folder: string, options: FileStoreOptions): AppS
         const saved = await readSaved(session.id);
         if (isFenced(saved?.runs ?? [], session, fence)) return "fenced" as const;
         if (saved && savedRunsProblem(saved.runs, session)) throw new StoreError(RUNS_CHANGED);
-        saves.index ??= await buildIndex();
+        saves.index ??= (await readAll(() => {})).owners;
         for (const run of session.runs) {
           if ((saves.index.get(runKey(run)) ?? session.id) !== session.id) throw new StoreError(RUNS_CHANGED);
           if ((saves.index.get(requestKey(run)) ?? session.id) !== session.id) throw new StoreError(DUPLICATE_REQUEST);
