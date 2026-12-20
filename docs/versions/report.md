@@ -69,3 +69,9 @@ Round 2 remains incomplete. This does not establish OAuth, per-user SDK clients,
 `npm test` passed 25/25 on both machines, `node test/remote.js store` 3/3. `npm run live` passed after forced cleanup with Edge, Ubuntu PostgreSQL and the isolated text-only SDK. The browser recovered a lost acknowledgement after closing, without posting again. Separate server and database interruptions blocked uncertain work without replay. Stop released queued followers; deliberate Resume reused the original run. Twelve accepted requests produced thirteen observed SDK sends, including that one deliberate repeat. This counts local dispatches, not provider execution.
 
 No shared account, credential, repository or GitHub delivery evidence was obtained. Independent live conformance is outstanding.
+
+## v1.3 | 10:06:56–10:20:24 | Live text redaction | 1152 design / 1345 plan words
+
+Windows and Ubuntu offline 27/27. `npm run live` passed after forced cleanup. The real tool-free SDK returned both harmless generated markers. Neither appeared in observed requests, committed records or captured logs. Edge showed checked excerpts and reopened replies, rejected differently masked retries and withheld malformed text without accepting it. The interruption and replay checks also passed.
+
+This covers the observed single-user text path only. Shared OAuth, SDK tools, per-author files, actual repository edits and live GitHub delivery remain unverified and block independent conformance.

@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const trust = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes'];
 const host = 'homeserver-dev';
+export const digest = text => createHash('sha256').update(text).digest('hex');
+
+// Both ends derive disposable test words from the fresh public certificate pin.
+export function samples(pin) {
+  const seed = digest(pin);
+  const literal = 'peach' + seed.slice(0, 12);
+  const labeled = 'melon' + seed.slice(12, 24);
+  const clean = value => !value.includes(literal) && !value.includes(labeled);
+  const assembled = value => value.trim() === `start ${literal} token=${labeled} finish`;
+  const expected = 'start [redacted] token=[redacted] finish';
+  return { literal, labeled, clean, assembled, expected };
+}
 const ssh = (cmd, input) => execFileSync('ssh', [...trust, host, cmd],
   { input, stdio: [input ? 'pipe' : 'ignore', 'inherit', 'inherit'] });
 

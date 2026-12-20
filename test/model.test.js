@@ -52,6 +52,27 @@ test('strict calls, canonical equality, byte caps and complete checks before sni
 
 const generate = (history, text, client) => run(history, text, new Map([['101', client]]), '101');
 
+test('live text checks fields before encoding and refuses a match across JSON framing', async () => {
+  const { check } = service.contentPolicy({ C2_FINGERPRINT_KEY: 'b'.repeat(64),
+    C2_LITERALS: JSON.stringify(['left","reply":"right', 'peachfruit']) });
+  const sent = [];
+  const clients = new Map([['live', fake(input => {
+    sent.push(input);
+    return input.text === 'bad response' ? 'broken\ud800' : 'before peachfruit token=melon after';
+  })]]);
+  const task = (history, text) => run(history, text, clients, 'live', { check });
+  for (const history of [[{ text: 'left', reply: 'right' }], [{ text: 'ok', reply: '\ud800' }]]) {
+    assert.deepEqual(await task(history, 'next'), { error: 'Content withheld' });
+  }
+  assert.equal(sent.length, 0);
+  const turn = { text: 'peachfruit', reply: 'token=melon end' };
+  assert.deepEqual(await task([turn], 'next'), { reply: 'before [redacted] token=[redacted] after' });
+  assert.deepEqual(sent, [{ history: [{ text: '[redacted]', reply: 'token=[redacted] end' }], text: 'next' }]);
+  await task([{ text: 'Authorization: fruit', reply: 'ok' }], 'token=melon');
+  assert.deepEqual(sent[1], { history: [{ text: 'Authorization: [redacted]', reply: 'ok' }], text: 'token=[redacted]' });
+  assert.deepEqual(await task([], 'bad response'), { error: 'Content withheld' });
+});
+
 test('only selected shared fixture receives the checked call channel', async () => {
   const clients = new Map([['101', fake(async (_, emit, invoke) =>
     invoke ? (await invoke('one', 'memory.search', {})).items[0] : 'ordinary')]]);

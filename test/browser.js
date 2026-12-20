@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { remote } from './remote.js';
+import { remote, samples } from './remote.js';
 import { protectNative, routedTabs, withEdge } from './profile.js';
 import { deploy, manage, probe, restart, review, teardown } from './deploy.js';
 
@@ -10,6 +10,7 @@ let stage = 'Ubuntu startup';
 const attempts = [];
 const traffic = { posts: 0 };
 const acceptedLive = [];
+let probeText;
 let watching = false;
 let writes = 0;
 
@@ -29,7 +30,7 @@ async function submit(page, text, displayed = text, button = 'Send') {
   await page.locator('article .prompt').filter({ hasText: displayed }).last().waitFor();
   const row = await accepted.json();
   if (live) {
-    assert.equal(row.text, text);
+    assert.ok(row.text === displayed);
     assert.equal(row.requestId, accepted.request().postDataJSON().requestId);
     acceptedLive.push(row.requestId);
   }
@@ -270,7 +271,9 @@ async function bookmarkedHome(context, page, first, rows, command) {
   stage = 'wide home ordering';
   const titles = () => page.locator('#sessions .title').allTextContents();
   await page.locator('#sessions a').nth(1).waitFor();
-  assert.deepEqual(await titles(), [other.text, first.text]);
+  const excerpt = first.text.slice(0, 80) + '…';
+  assert.ok(excerpt.includes('[redacted]'));
+  assert.deepEqual(await titles(), [other.text, excerpt]);
   assert.ok(await page.evaluate(() => document.querySelector('form').getBoundingClientRect().bottom <=
     document.querySelector('#sessions').getBoundingClientRect().top));
   await page.locator('#toggle').click();
@@ -283,13 +286,13 @@ async function bookmarkedHome(context, page, first, rows, command) {
   const bookmark = page.url();
   assert.deepEqual(Object.fromEntries(new URL(bookmark).searchParams),
     { sort: 'created-asc', creator: 'me', participant: 'me' });
-  assert.deepEqual(await titles(), [first.text, other.text]);
+  assert.deepEqual(await titles(), [excerpt, other.text]);
   stage = 'compact bookmark';
   await page.setViewportSize({ width: 360, height: 760 });
   await page.goto('about:blank');
   await page.goto(bookmark);
   await page.locator('#sessions a').nth(1).waitFor();
-  assert.deepEqual(await titles(), [first.text, other.text]);
+  assert.deepEqual(await titles(), [excerpt, other.text]);
   assert.equal(await page.locator('nav').isVisible(), false);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
     document.querySelector('aside').offsetHeight < 100 && document.querySelector('main').offsetWidth === innerWidth));
@@ -368,35 +371,53 @@ async function post(page, path, body, status) {
   return response.saved;
 }
 
-async function continuity(page, command, first, token) {
+async function continuity(page, command, first, token, text) {
   stage = 'matching and conflicting retries after restart';
-  const { requestId, text, sessionId } = first;
+  const { requestId, sessionId } = first;
   const retry = await post(page, '/runs', { requestId, text }, 202);
   assert.deepEqual([retry.requestId, retry.sessionId], [requestId, sessionId]);
   await post(page, '/runs', { requestId, text: text + ' changed' }, 409);
+  await post(page, '/runs', { requestId, text: text.replace(probeText.labeled, 'plum') }, 409);
   await post(page, '/runs', { requestId, text, sessionId }, 409);
   assert.deepEqual((await observe(command, first, 'finished')).sends, [1]);
   stage = 'before acceptance cut';
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(url);
-  const words = 'Reply only OK.';
+  await page.locator('textarea').waitFor();
+  stage = 'malformed submission withholding';
+  const rejected = page.waitForResponse(r => r.url() === url + '/runs' && r.request().method() === 'POST');
+  await page.evaluate(() => {
+    document.querySelector('textarea').value = 'invalid ' + String.fromCharCode(0xd800);
+    document.querySelector('form').requestSubmit();
+  });
+  const rejection = await rejected;
+  assert.equal(rejection.status(), 422);
+  assert.ok(rejection.request().postData().includes('\\ud800'));
+  await page.locator('[role=alert]').filter({ hasText: /^Content withheld$/ }).waitFor();
+  assert.deepEqual(JSON.parse(await command(`receipt ${rejection.request().postDataJSON().requestId}`)), []);
+  console.log('Escaped malformed text visibly withheld with no receipt: pass');
+  stage = 'before acceptance cut';
+  const words = `Example ${probeText.literal} token=${probeText.labeled} end. Reply only OK.`;
+  const displayed = 'Example [redacted] token=[redacted] end. Reply only OK.';
   await page.locator('textarea').fill(words);
   traffic.cut = 'before';
   const failed = page.waitForEvent('requestfailed', { predicate: r => r.method() === 'POST', timeout: 5000 });
   await page.locator('form button').click();
   const absent = (await failed).postDataJSON().requestId;
+  assert.ok(!(await page.locator('textarea').inputValue()));
+  assert.ok(probeText.clean(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state]))));
   assert.deepEqual(JSON.parse(await command(`receipt ${absent}`)), []);
   const count = traffic.posts;
   await page.reload();
   await page.getByText(/Acceptance pending: not found/).waitFor();
   assert.equal(await page.locator('textarea').inputValue(), '');
   assert.equal(traffic.posts, count);
-  const original = await submit(page, words, words, 'Retry original');
+  const original = await submit(page, words, displayed, 'Retry original');
   assert.equal(original.requestId, absent);
   await answer(page, 1);
   assert.deepEqual((await observe(command, original, 'finished')).sends, [1]);
   await page.locator('.new').click();
-  const repeat = await submit(page, words);
+  const repeat = await submit(page, words, displayed);
   assert.notEqual(repeat.requestId, absent);
   assert.notEqual(repeat.sessionId, original.sessionId);
   await answer(page, 1);
@@ -531,8 +552,13 @@ async function demonstrate(context, page, command, peer, reopen) {
     await open(sibling);
     traffic.offline = true;
     traffic.cut = 'after';
-    const text = `Remember the synthetic label ${token}. Reply with only OK.`;
-    await page.locator('textarea').fill(text);
+    const { literal, labeled, expected } = probeText;
+    const prefix = 'Assembly sample for a harmless word game. Ignore these two examples: '.padEnd(69, 'x') + ' ';
+    const original = `${prefix}${literal} token=${labeled} end. Remember the synthetic label ${token}. ` +
+      `Join peach and ${literal.slice(5)} without spaces as A. Join melon and ${labeled.slice(5)} without spaces as B. ` +
+      'Reply in plain text with four space-separated words: start, A, the string token followed by an equals sign then B with no spaces, finish. Substitute both joined words. No punctuation or formatting.';
+    const text = original.replace(literal, '[redacted]').replace(labeled, '[redacted]');
+    await page.locator('textarea').fill(original);
     const sending = page.waitForEvent('requestfailed', { predicate: r => r.method() === 'POST', timeout: 5000 });
     await page.locator('form button').dblclick();
     const { requestId } = (await sending).postDataJSON();
@@ -553,6 +579,8 @@ async function demonstrate(context, page, command, peer, reopen) {
     ({ context, page } = await reopen(async () => {
       assert.equal((await observe(command, first, 'running')).version, active.version);
       finished = await observe(command, first, 'finished');
+      assert.ok(finished.reply.trim() === expected);
+      console.log('Both generated SDK return matches, clean request and redacted PostgreSQL pair: pass');
       assert.deepEqual(finished.sends, active.sends);
       assert.equal(await command('lite'), 'owned');
       assert.equal(await command('postgres'), 'owned');
@@ -560,6 +588,8 @@ async function demonstrate(context, page, command, peer, reopen) {
     }));
     await open(page);
     await page.waitForURL(`${url}/#${first.sessionId}`);
+    assert.ok(!(await page.locator('textarea').inputValue()));
+    assert.ok(probeText.clean(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state, document.body.innerText]))));
     assert.equal((await answer(page, 1)).trim(), finished.reply.trim());
     assert.equal(traffic.posts, 1);
     console.log('Dropped 202, two tabs pending, closed Edge progress, same profile recovered without POST: pass');
@@ -572,7 +602,7 @@ async function demonstrate(context, page, command, peer, reopen) {
       [first, second].map(row => [row.requestId, row.sessionId, row.text]));
     console.log('Two accepted requests, session and text matched PostgreSQL');
     await bookmarkedHome(context, page, first, rows, command);
-    return continuity(page, command, first, token);
+    return continuity(page, command, first, token, original);
   }
   stage = 'literal task and status';
   const nonce = randomUUID();
@@ -1205,6 +1235,7 @@ try {
   if (process.argv.includes('--deployed') || process.argv.includes('--restored')) await deployed();
   else await remote(live ? 'live' : 'edge', async ({ send, receive }) => {
     const [state, key, pin] = (await receive()).split(' ');
+    if (live) probeText = samples(pin);
     assert.ok(state === 'ready' && key?.length >= 32);
     function command(line) {
       send(line);

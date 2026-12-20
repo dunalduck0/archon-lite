@@ -63,11 +63,19 @@ export function lifecycle() {
 }
 
 export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture,
-  invoke, bind, repositoryId, repair, lease, confirm, dispatched, cancelled } = {}) {
+  invoke, bind, repositoryId, repair, lease, confirm, dispatched, returned, cancelled, check } = {}) {
   const createClient = clients.get(author);
   if (!createClient) return { error: 'Missing author credentials. Restore access for this author and retry.' };
-  const prompt = JSON.stringify({ history, text, answers: answers.length ? answers : undefined,
-    repair: toolsFixture && createClient !== liveClient && repositoryId ? repair : undefined });
+  const withheld = { error: 'Content withheld' };
+  let prompt;
+  try {
+    if (createClient === liveClient && !check) return withheld;
+    const fields = { history, text, answers: answers.length ? answers : undefined,
+      repair: toolsFixture && createClient !== liveClient && repositoryId ? repair : undefined };
+    prompt = JSON.stringify(fields, check && ((_, value) => typeof value === 'string' ? check(value) : value));
+    // Editing a match spanning JSON delimiters could change the roles or structure.
+    if (check && check(prompt, true) !== prompt) return withheld;
+  } catch { return withheld; }
   let inputBytes = Buffer.byteLength(prompt);
   if (inputBytes > 16384) return { error: overflow };
   let client, session, directory, failure;
@@ -140,15 +148,20 @@ export async function generate(history, text, clients, author, { signal, questio
     signal?.throwIfAborted();
     try {
       const sending = session.sendAndWait(request, 90000);
-      dispatched?.();
+      dispatched?.(request.prompt);
       response = await sending;
+      returned?.(response?.data?.content);
     }
     finally { active = false; }
     signal?.throwIfAborted();
     if (!failure && questions && usable(response?.question)) {
       return { question: response.question };
     }
-    const reply = response?.data?.content;
+    let reply = response?.data?.content;
+    if (check && !failure) {
+      try { reply = check(reply); }
+      catch { return withheld; }
+    }
     if (failure || !usable(reply)) return { error: failure ?? unavailable };
     return { reply };
   } catch {

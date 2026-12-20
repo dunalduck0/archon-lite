@@ -2,13 +2,17 @@
 
 ## Documents
 
-- [Active v1.2 design](docs/design-docs/design.md): live text continuity after disconnect and restart. Retain [v1.1](docs/versions/design-v1.1.md), immutable targets and all earlier tests.
+- [Active v1.3 design](docs/design-docs/design.md): INV-8 on live single-user text. Retain [v1.2 continuity](docs/versions/design-v1.2.md), [v1.1](docs/versions/design-v1.1.md), immutable targets and all earlier tests.
 - [v0.9 baseline](docs/versions/design-v0.9.md): retain flows 1–10, C-01–C-05, A-01–A-07 and prior modes subject to the measured capacity change below.
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress.
 - [PR workflow](docs/pr-workflow.md): local-only rules for this arena task.
 - [README](README.md): starting point and longer-term deployment goal.
 - [Target index](docs/target/README.md), [design](docs/target/design-v1.0.md) and [UI](docs/target/ui-v1.0.md): immutable v1.0 destination. [Sibling UI](docs/design-docs/ui-v1.0.md) accompanies the active design; use the immutable UI for its relative design and screenshot references.
 - [Edge probe](docs/design-docs/edge-ssh-probe.md): browser evidence and limits.
+
+## v1.3 scope
+
+C-01–C-04: check full live text before snippets, persistence, display and reuse. Withhold unsafe content without override. Harmless generated canaries only; no secrets, credentials, OAuth, GitHub, Git, `ask_user`, PRs, reviews, new stand-ins or target/archive edits.
 
 ## v1.2 scope
 
@@ -38,12 +42,14 @@ The destination describes the product, not permission to use live services. Expl
 - `src/identity/` — simulated OAuth candidates, browser access, scoped synthetic grants and attribution checks.
 - `src/sessions/` — submission validation, queue, conversation context, confined files, private revisions, isolated checks and synthetic delivery policy.
 - `src/store/` — PostgreSQL ownership, membership, browser revocation, isolation suspension, SDK and repository bindings, fenced receipts, checkpoints, independent operator simulator, reserved paths and recovery.
-- `src/model/` — text-only Copilot SDK boundary, interactive synthetic clients, shared fixture session identity and callbacks.
-- `test/` — offline checks, SDK fixture, disposable PostgreSQL and container integration, SSH deployment, protected backup and restore commands, rollback and capacity measurements, remote Edge launchers, native-tab history and isolated live restart proof with SDK dispatch observations.
+- `src/model/` — text-only Copilot SDK boundary, final live prompt and reply checks, interactive synthetic clients, shared fixture session identity and callbacks.
+- `test/` — offline checks, SDK fixture, disposable PostgreSQL and container integration, SSH deployment, protected backup and restore commands, rollback and capacity measurements, remote Edge launchers, native-tab history and isolated live restart proof with in-memory SDK request and reply comparisons.
 
 ## Environments
 
-**v1.2 overrides earlier permissions below.** Windows Node 24 development and Edge at wide and compact widths: show the actual composer, list, navigation, URL state, links and themes. Only live proof: Edge over the existing pinned, header-protected HTTPS endpoint to `homeserver-dev` (Ubuntu 26, Node 24), private PostgreSQL and the isolated single-user text-only SDK without tools. Correlate accepted text, history and UTC activity after reopening with PostgreSQL. Keep Ubuntu CI offline and earlier tests separate; prior simulations prove no live integration.
+**v1.3 retains v1.2 and overrides earlier permissions below.** Windows Node 24 development and Edge at wide and compact widths: show the actual composer, list, navigation, URL state, links and themes. Only live proof: Edge over the existing pinned, header-protected HTTPS endpoint to `homeserver-dev` (Ubuntu 26, Node 24), private PostgreSQL and the isolated single-user text-only SDK without tools. Correlate accepted text, history and UTC activity after reopening with PostgreSQL. Keep Ubuntu CI offline and earlier tests separate; prior simulations prove no live integration.
+
+For v1.3, Edge must show safe snippets, reopened history, retry and withholding. On Ubuntu correlate actual SDK input and output with private PostgreSQL and logs using in-memory comparisons only. Record sanitized outcomes, never payloads. Offline CI checks the real content policy, including malformed text, not live behavior.
 
 In the same isolated run, Windows Edge must show lost-response recovery, full browser close/reopen, queue order, Stop, Resume and recall. On Ubuntu restart Lite and separately restart its owned PostgreSQL with the same data, restoring exclusive ownership before work. Correlate real UI actions with private committed records and sanitized SDK dispatch evidence across each boundary. No substitute services or shared credentials. Offline CI checks retry and lifecycle rules only.
 

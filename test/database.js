@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, fork } from 'node:child_process';
+import { execFileSync, fork, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -8,6 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import pg from 'pg';
 import * as journal from '../src/store/actions.js';
+import { digest, samples } from './remote.js';
 
 const name = `c2-${randomUUID()}`;
 const mode = process.argv[2];
@@ -82,7 +83,8 @@ async function controller(run) {
   const reports = [];
   const key = `${name}.key`, cert = `${name}.crt`;
   const token = randomBytes(32).toString('hex');
-  let child, exited, db, snapshot;
+  let child, exited, db, snapshot, pin, probeText;
+  const inputs = new Map(), outputs = new Map();
   const sends = new Map();
   const aborts = new Map();
   async function ownership(connection, expected) {
@@ -96,6 +98,7 @@ async function controller(run) {
     for (const table of ['sessions', 'runs', 'sdk_sources', 'artifacts', 'notes', 'memory', 'receipts',
       'intents', 'effects', 'simulated']) {
       const { rows } = await db.query(`SELECT to_jsonb(t) AS entry FROM ${table} t ORDER BY 1`);
+      if (probeText) assert.ok(probeText.clean(JSON.stringify(rows)));
       assert.ok(!/fileCanary|editCanary/.test(JSON.stringify(rows)));
       if (table !== 'artifacts') saved.push(rows);
     }
@@ -120,13 +123,23 @@ async function controller(run) {
       stream.on('data', chunk => {
         tail += chunk;
         leaked ||= /fileCanary|editCanary/.test(tail);
-        tail = tail.slice(-10);
+        if (probeText) leaked ||= !probeText.clean(tail);
+        tail = tail.slice(-64);
       });
     }
     exited = once(child, 'exit');
-    await send({ mode, token, key, cert, restarted, homes, recovery });
+    await send({ mode, token, key, cert, restarted, homes, recovery, pin });
     if (mode === 'live') {
-      child.on('message', ({ event, requestId, version }) => {
+      child.on('message', ({ event, requestId, version, hash, clean, assembled }) => {
+        const attempt = `${requestId}:${version}`;
+        if (event === 'return') {
+          outputs.set(attempt, { hash, assembled });
+          return;
+        }
+        if (event === 'send') {
+          leaked ||= clean !== true;
+          inputs.set(attempt, hash);
+        }
         const events = event === 'send' ? sends : aborts;
         if (!events.has(requestId)) events.set(requestId, []);
         events.get(requestId).push(version);
@@ -168,6 +181,7 @@ async function controller(run) {
         return JSON.stringify(rows);
       }
       if (line === 'ledger') {
+        await records();
         const { rows } = await db.query('SELECT request_id AS "requestId" FROM runs ORDER BY seq');
         assert.equal(sends.size, rows.length);
         return JSON.stringify(rows.map(({ requestId }) => ({ requestId, sends: sends.get(requestId) })));
@@ -176,9 +190,26 @@ async function controller(run) {
       const { rows } = await db.query(`SELECT request_id AS "requestId", session_id AS "sessionId",
         text, reply, status, author, activity, version, seq FROM runs WHERE session_id=$1 ORDER BY seq`, [line.slice(8)]);
       assert.ok(rows.length && rows.every(row => row.author === 'live'));
+      assert.ok(!leaked && probeText.clean(JSON.stringify(rows)));
       for (const row of rows) {
         row.sends = sends.get(row.requestId) ?? [];
         row.aborts = aborts.get(row.requestId) ?? [];
+        if (row.status === 'finished' || (row.status === 'running' && row.sends.includes(row.version))) {
+          stage = 'attempt input comparison';
+          const version = row.status === 'finished' ? row.version - 1 : row.version;
+          const attempt = `${row.requestId}:${version}`;
+          // FIFO allows only one active turn. A resumed earlier row can
+          // therefore include later successes, but not vice versa.
+          const history = rows.filter(r => r.status === 'finished' && r.activity < row.activity)
+            .map(({ text, reply }) => ({ text, reply }));
+          assert.ok(inputs.get(attempt) === digest(JSON.stringify({ history, text: row.text })));
+          if (row.status === 'finished') {
+            stage = 'attempt output comparison';
+            const output = outputs.get(attempt);
+            assert.ok(output?.hash === digest(row.reply.trim()));
+            if (row.text.startsWith('Assembly sample')) assert.ok(output.assembled);
+          }
+        }
       }
       return JSON.stringify(rows);
     }
@@ -428,14 +459,33 @@ async function controller(run) {
   }
   try {
     stage = 'certificate';
-    const pin = mode === 'test' ? undefined : certificate(key, cert);
+    pin = mode === 'test' ? undefined : certificate(key, cert);
+    if (mode === 'live') {
+      probeText = samples(pin);
+      const { literal, labeled, clean, assembled, expected } = probeText;
+      assert.ok(!clean(`test ${literal}`) && !clean(`test ${labeled}`));
+      assert.ok(!assembled(expected) && !assembled(`start ${literal} finish`));
+      process.env.C2_LITERALS = JSON.stringify([literal]);
+    }
     stage = 'Sessions startup';
     await launch();
     if (run) return await run(command);
     console.log(`ready ${token} ${pin}`);
-    for await (const line of createInterface({ input: process.stdin })) console.log(await command(line));
+    for await (const line of createInterface({ input: process.stdin })) {
+      try { console.log(await command(line)); }
+      catch (error) {
+        if (mode === 'live') console.log('observation failed');
+        throw error;
+      }
+    }
   } finally {
-    try { await stop(); }
+    try {
+      await stop();
+      if (probeText) {
+        const logs = spawnSync('docker', ['logs', id], { encoding: 'utf8', timeout: 10000 });
+        assert.ok(logs.status === 0 && !leaked && probeText.clean(logs.stdout) && probeText.clean(logs.stderr));
+      }
+    }
     finally {
       rmSync(key, { force: true });
       rmSync(cert, { force: true });

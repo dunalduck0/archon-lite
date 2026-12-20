@@ -9,12 +9,18 @@ const patterns = [
 
 // Match against the original: removing a label first can hide a PEM header,
 // and a configured literal can overlap a longer token.
-function redact(value, literals) {
+function redact(value, literals, framed) {
   if (typeof value !== 'string' || !value.isWellFormed() || value.includes('\0')) throw Error('Content withheld');
   const ranges = [];
-  for (const pattern of patterns) {
-    for (const match of value.matchAll(pattern)) {
-      ranges.push([match.index + (match[1]?.length ?? 0), match.index + match[0].length]);
+  for (const rule of patterns) {
+    const pattern = new RegExp(rule);
+    for (let match; (match = pattern.exec(value));) {
+      const start = match.index + (match[1]?.length ?? 0);
+      // An already masked field ends before its JSON delimiter. Continue
+      // scanning the remaining fields, even for a line-wide authorization.
+      if (framed && match[1] && value.startsWith('[redacted]"', start)) {
+        pattern.lastIndex = start + '[redacted]'.length;
+      } else ranges.push([start, pattern.lastIndex]);
     }
   }
   for (const literal of literals) {
@@ -42,7 +48,7 @@ export function contentPolicy(env) {
   } catch { throw Error('Invalid content configuration'); }
   literals.push(key);
   return {
-    check: value => redact(value, literals),
+    check: (value, framed = false) => redact(value, literals, framed),
     fingerprint(value) {
       return createHmac('sha256', Buffer.from(key, 'hex')).update(JSON.stringify(value)).digest('hex');
     }

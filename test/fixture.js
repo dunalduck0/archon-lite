@@ -3,6 +3,7 @@ import { fake } from './fake.js';
 import { shared, singleUserSmoke } from '../src/sessions/index.js';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { digest, samples } from './remote.js';
 
 const release = Promise.withResolvers();
 let decisions = false, loseOpen = false, mismatchOnPush = false;
@@ -48,7 +49,7 @@ const fixture = author => fake(async (input, emit, invoke, sdk, repositoryId) =>
   if (history.some(turn => turn.text === 'pause' && !turn.questions?.[0]?.answer)) throw Error('Unexpected replay');
   return `${author} ${text}: ${history.length} after ${history.at(-1).reply}`;
 });
-const [{ mode, token, key, cert, restarted, homes, recovery }] = await once(process, 'message');
+const [{ mode, token, key, cert, restarted, homes, recovery, pin }] = await once(process, 'message');
 const lan = mode === 'test' ? undefined : {
   token: Buffer.from(token), tls: { key: readFileSync(key), cert: readFileSync(cert) }
 };
@@ -56,9 +57,21 @@ const config = mode === 'live' ? singleUserSmoke() :
   shared({ ...process.env, C2_QUESTIONS: 'fixture', C2_TOOLS: 'fixture', C2_FILES: 'fixture',
     C2_REPOSITORIES: 'fixture', C2_DELIVERY: 'fixture' }, fixture, homes);
 let mismatch = recovery === 'bad';
-if (mode === 'live') config.observeSDK = (event, requestId, version) => {
-  if (process.connected) process.send({ event, requestId, version });
-};
+if (mode === 'live') {
+  const { clean, assembled, expected } = samples(pin);
+  config.observeSDK = (event, requestId, version, value) => {
+    const observation = { event, requestId, version };
+    if (event === 'send') {
+      observation.clean = clean(value);
+      observation.hash = digest(value);
+    }
+    if (event === 'return' && typeof value === 'string') {
+      observation.assembled = assembled(value);
+      observation.hash = digest(observation.assembled ? expected : value.trim());
+    }
+    if (process.connected) process.send(observation);
+  };
+}
 config.attest = author => mismatch ? '102' : author;
 config.recoverIsolation = !!recovery;
 if (mode === 'test') {

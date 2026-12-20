@@ -71,3 +71,8 @@
 
 - Approve live continuity design and map? Yes. Preserve only an unresolved request ID across browser closure, check acceptance without posting, block uncertain active work and require deliberate Resume.
 - Approve M-14 with linked archive, real interruptions and dispatch evidence? Yes. Count SDK send invocations, not inferred remote provider effects.
+
+## v1.3
+
+- Approve content checks, map and output canary proposal? Yes. Use generated harmless values only and verify the actual SDK returned both matches before claiming redaction.
+- Plan questions? None. Approve M-15 with the same single-user boundaries, direct Ubuntu evidence and no new stand-ins.

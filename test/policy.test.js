@@ -7,6 +7,18 @@ import { sessions, utc, marks } from '../src/web/home.js';
 import { view } from '../src/web/render.js';
 import * as store from '../src/store/index.js';
 
+test('overlaps are covered in full and matching redactions do not authorize retry', () => {
+  const { check, fingerprint } = content.contentPolicy({
+    C2_FINGERPRINT_KEY: 'c'.repeat(64), C2_LITERALS: '["peach","achpit","anana"]'
+  });
+  assert.equal(check('before peachpit ananana after'), 'before [redacted] [redacted] after');
+  const intent = value => ({ author: 'live', text: check(value), fingerprint: fingerprint(value) });
+  const prior = intent('token=melon');
+  assert.equal(prior.text, intent('token=plum').text);
+  assert.equal(store.retry(prior, intent('token=melon')).text, prior.text);
+  assert.throws(() => store.retry(prior, intent('token=plum')), /Conflict/);
+});
+
 test('acceptance lookup never turns unavailable or changed author into absence', () => {
   const row = { author: 'live', sessionId: 's', requestId: 'r', text: 'private' };
   assert.deepEqual(store.acceptance(row, 'live'), { sessionId: 's', requestId: 'r' });

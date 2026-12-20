@@ -54,7 +54,9 @@ function sessionLink(row) {
   if (row.sessionId === selected()) link.setAttribute('aria-current', 'page');
   const time = element('time', utc(row.activity));
   time.dateTime = row.activity;
-  link.append(element('span', row.title, 'title'),
+  const title = user === 'live' && row.title.length > 80 ?
+    row.title.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '') + '…' : row.title;
+  link.append(element('span', title, 'title'),
     element('small', `Creator ${row.creator} · Holder ${row.holder}`), time);
   for (const author of row.participants) {
     const avatar = element('span', author, 'avatar');
@@ -454,6 +456,7 @@ $('form').onsubmit = event => {
     return;
   }
   if (user === 'live') {
+    $('textarea').value = '';
     const key = pendingKey();
     const retry = retryId;
     if (!navigator.locks) return pendingState(true);

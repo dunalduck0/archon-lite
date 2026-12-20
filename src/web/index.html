@@ -55,7 +55,7 @@
   <form>
     <label hidden>Repository <select id="repository"><option value="">None</option></select></label>
     <label hidden>Deliver simulated PR <input type="checkbox" id="delivery"></label>
-    <textarea aria-label="Message" placeholder="Write a message to Copilot…" rows="4" required></textarea>
+    <textarea autocomplete="off" aria-label="Message" placeholder="Write a message to Copilot…" rows="4" required></textarea>
     <footer><small id="notice"></small><button>Send</button></footer>
   </form>
   <p id="acceptance" role="status"></p>

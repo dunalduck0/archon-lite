@@ -173,8 +173,10 @@ export async function sessions(config, onLoss = () => {}) {
       });
       let denied = false;
       try {
-        const result = await generate(safe(history), check(run.text), clients, admit(run.author), {
-          dispatched: single ? () => config.observeSDK?.('send', run.requestId, run.version) : undefined,
+        const result = await generate(single ? history : safe(history), single ? run.text : check(run.text), clients, admit(run.author), {
+          check: single ? check : undefined,
+          dispatched: single ? prompt => config.observeSDK?.('send', run.requestId, run.version, prompt) : undefined,
+          returned: single ? reply => config.observeSDK?.('return', run.requestId, run.version, reply) : undefined,
           cancelled: single ? () => config.observeSDK?.('abort', run.requestId, run.version) : undefined,
           lease, confirm: async () => {
             try {
