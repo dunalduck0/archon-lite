@@ -65,6 +65,8 @@ async function route(req, res, app, host, lan) {
         return json(200, app.delivery);
       }
       if (req.url === '/runs') return json(200, await app.list(author));
+      const lookup = /^\/acceptance\/([\w-]{1,100})$/.exec(req.url);
+      if (lookup) return json(200, await app.acceptance(author, lookup[1]));
       const conversation = /^\/runs\/([\w-]{1,100})\?markdown$/.exec(req.url);
       if (conversation) {
         const rows = await app.history(author, conversation[1]);

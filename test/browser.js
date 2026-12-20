@@ -8,6 +8,8 @@ const url = 'https://192.168.1.55:4201';
 const live = process.argv[2] === 'live';
 let stage = 'Ubuntu startup';
 const attempts = [];
+const traffic = { posts: 0 };
+const acceptedLive = [];
 let watching = false;
 let writes = 0;
 
@@ -18,10 +20,10 @@ async function open(page) {
   await page.getByRole('heading', { name: 'Sessions', exact: true }).waitFor();
 }
 
-async function submit(page, text, displayed = text) {
+async function submit(page, text, displayed = text, button = 'Send') {
   await page.locator('textarea').fill(text);
   const response = page.waitForResponse(r => r.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Send' }).click();
+  await page.getByRole('button', { name: button }).click();
   const accepted = await response;
   assert.equal(accepted.status(), 202);
   await page.locator('article .prompt').filter({ hasText: displayed }).last().waitFor();
@@ -29,6 +31,7 @@ async function submit(page, text, displayed = text) {
   if (live) {
     assert.equal(row.text, text);
     assert.equal(row.requestId, accepted.request().postDataJSON().requestId);
+    acceptedLive.push(row.requestId);
   }
   return row;
 }
@@ -45,16 +48,20 @@ async function answer(page, count) {
   return turn.locator('.reply').textContent();
 }
 
-async function protect(context, page, key) {
-  assert.equal((await page.goto(url)).status(), 403);
-  if (!live) await routedTabs(context);
-  await context.addInitScript(() => {
+function watchTheme(context) {
+  return context.addInitScript(() => {
     requestAnimationFrame(function beforePaint() {
       if (!document.body) return requestAnimationFrame(beforePaint);
       window.firstTheme = document.documentElement.dataset.theme;
     });
   });
-  if (live) await protectNative(context, url, key);
+}
+
+async function protect(context, page, key) {
+  assert.equal((await page.goto(url)).status(), 403);
+  if (!live) await routedTabs(context);
+  await watchTheme(context);
+  if (live) await protectNative(context, url, key, traffic);
   else await context.route('**/*', route => {
     const request = route.request();
     if (watching && request.method() !== 'GET') writes++;
@@ -337,7 +344,157 @@ async function bookmarkedHome(context, page, first, rows, command) {
   console.log('Persistent Light/Dark first paint, tab sync and AA samples: pass');
 }
 
-async function demonstrate(context, page, command, peer) {
+async function observe(command, row, status) {
+  const deadline = Date.now() + 105000;
+  while (Date.now() < deadline) {
+    const rows = JSON.parse(await command(`history ${row.sessionId}`));
+    const current = rows.find(r => r.requestId === row.requestId);
+    assert.equal(current.text, row.text);
+    assert.equal(current.author, 'live');
+    assert.notEqual(current.status, 'failed');
+    if (current.status === status && (status !== 'running' || current.sends.includes(current.version))) return current;
+    if (status === 'running') assert.ok(['queued','running'].includes(current.status));
+  }
+  throw Error('Observation unavailable');
+}
+
+async function post(page, path, body, status) {
+  const response = await page.evaluate(async ({ path, body }) => {
+    const result = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body) });
+    return { status: result.status, saved: await result.json() };
+  }, { path, body });
+  assert.equal(response.status, status);
+  return response.saved;
+}
+
+async function continuity(page, command, first, token) {
+  stage = 'matching and conflicting retries after restart';
+  const { requestId, text, sessionId } = first;
+  const retry = await post(page, '/runs', { requestId, text }, 202);
+  assert.deepEqual([retry.requestId, retry.sessionId], [requestId, sessionId]);
+  await post(page, '/runs', { requestId, text: text + ' changed' }, 409);
+  await post(page, '/runs', { requestId, text, sessionId }, 409);
+  assert.deepEqual((await observe(command, first, 'finished')).sends, [1]);
+  stage = 'before acceptance cut';
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(url);
+  const words = 'Reply only OK.';
+  await page.locator('textarea').fill(words);
+  traffic.cut = 'before';
+  const failed = page.waitForEvent('requestfailed', { predicate: r => r.method() === 'POST', timeout: 5000 });
+  await page.locator('form button').click();
+  const absent = (await failed).postDataJSON().requestId;
+  assert.deepEqual(JSON.parse(await command(`receipt ${absent}`)), []);
+  const count = traffic.posts;
+  await page.reload();
+  await page.getByText(/Acceptance pending: not found/).waitFor();
+  assert.equal(await page.locator('textarea').inputValue(), '');
+  assert.equal(traffic.posts, count);
+  const original = await submit(page, words, words, 'Retry original');
+  assert.equal(original.requestId, absent);
+  await answer(page, 1);
+  assert.deepEqual((await observe(command, original, 'finished')).sends, [1]);
+  await page.locator('.new').click();
+  const repeat = await submit(page, words);
+  assert.notEqual(repeat.requestId, absent);
+  assert.notEqual(repeat.sessionId, original.sessionId);
+  await answer(page, 1);
+  assert.deepEqual((await observe(command, repeat, 'finished')).sends, [1]);
+  console.log('Absent retry, deliberate repeat, destination and text conflicts: pass');
+
+  await page.goto(`${url}/#${sessionId}`);
+  await page.locator('article').nth(1).waitFor();
+  const rows = async () => JSON.parse(await command(`history ${sessionId}`));
+  const card = i => page.locator('article').nth(i);
+  async function control(i, row, action) {
+    const response = page.waitForResponse(r => r.url() === url + '/control');
+    await card(i).getByRole('button', { name: action }).click();
+    const result = await response;
+    assert.equal(result.status(), 200);
+    assert.deepEqual(result.request().postDataJSON(), {
+      requestId: row.requestId, version: row.version, action: action.toLowerCase()
+    });
+    const saved = await result.json();
+    assert.equal(saved.requestId, row.requestId);
+    assert.equal(saved.version, row.version + 1);
+    assert.equal(saved.author, 'live');
+    return saved;
+  }
+  let stopped;
+  for (const restart of ['lite', 'postgres']) {
+    stage = `${restart}: live dispatch and queue`;
+    const i = (await rows()).length;
+    const head = await submit(page, `List the numbers from 1 to 150 in words, one per line. Test ${restart}.`);
+    const next = await submit(page, `Reply only with the word ready. Test ${restart}.`);
+    const last = await submit(page, `Reply only with the word done. Test ${restart}.`);
+    const active = await observe(command, head, 'running');
+    const before = await rows();
+    assert.deepEqual(before.slice(i).map(r => [r.requestId, r.status, r.sends]),
+      [[head.requestId, 'running', [active.version]], [next.requestId, 'queued', []], [last.requestId, 'queued', []]]);
+    assert.equal(await command(restart), 'owned');
+    stage = `${restart}: blocked recovery`;
+    await page.reload();
+    await card(i).getByText(/result unknown/).waitFor();
+    await card(i + 1).getByText(/Pending.*earlier/).waitFor({ timeout: 5000 });
+    const after = await rows();
+    assert.deepEqual(after.slice(0, i), before.slice(0, i));
+    assert.deepEqual(after.slice(i + 1), before.slice(i + 1));
+    const blocked = after[i];
+    assert.equal(blocked.status, 'blocked');
+    assert.equal(blocked.version, active.version + 1);
+    assert.deepEqual(blocked.sends, active.sends);
+    assert.deepEqual(blocked.aborts, [active.version]);
+    assert.equal(blocked.reply, null);
+    await post(page, '/control', { action: 'stop', requestId: head.requestId, version: active.version }, 409);
+    stage = `${restart}: Stop and FIFO`;
+    const saved = await control(i, blocked, 'Stop');
+    await post(page, '/control', { action: 'resume', requestId: head.requestId, version: saved.version }, 409);
+    const follower = await observe(command, next, 'running');
+    assert.deepEqual((await rows())[i + 2].sends, []);
+    const cancelled = await control(i + 1, follower, 'Stop');
+    const done = await observe(command, last, 'finished');
+    assert.deepEqual(done.sends, [1]);
+    const current = await rows();
+    for (const [index, record] of [[i, saved], [i + 1, cancelled]]) {
+      const row = current[index];
+      assert.deepEqual([row.status, row.version, row.reply, row.sends], ['stopped', record.version, null, [1]]);
+      assert.equal(row.activity, record.activity);
+      assert.deepEqual(row.aborts, [1]);
+    }
+    stopped ??= { i, saved };
+    console.log(`${restart}: ownership, unknown result, no replay, stale and busy refusal, Stop and FIFO: pass`);
+  }
+  stage = 'explicit Resume after restart';
+  await control(stopped.i, stopped.saved, 'Resume');
+  const resumed = await observe(command, stopped.saved, 'finished');
+  assert.deepEqual(resumed.sends, [1, stopped.saved.version + 2]);
+  assert.equal(resumed.version, stopped.saved.version + 3);
+  stage = 'post-restart successful context';
+  const recall = await submit(page, 'What synthetic label did I give you earlier? Reply with the label alone.');
+  const final = await observe(command, recall, 'finished');
+  assert.ok(final.reply.includes(token));
+  const committed = await rows();
+  const ledger = JSON.parse(await command('ledger'));
+  assert.deepEqual(ledger.map(row => row.requestId), acceptedLive);
+  for (const row of ledger) {
+    assert.deepEqual(row.sends, row.requestId === stopped.saved.requestId ? [1, stopped.saved.version + 2] : [1]);
+  }
+  assert.ok((await answer(page, committed.length)).includes(token));
+  for (const [i, row] of committed.entries()) {
+    assert.equal(row.author, 'live');
+    assert.equal(row.sessionId, sessionId);
+    if (i) assert.ok(Number(row.seq) > Number(committed[i - 1].seq));
+    assert.equal((await card(i).locator('.prompt').textContent()).trim(), row.text);
+    if (row.reply) {
+      await card(i).getByText('Assistant', { exact: true }).waitFor();
+      assert.equal((await card(i).locator('.reply').textContent()).trim(), row.reply.trim());
+    }
+  }
+  console.log('Same run resumed once, stopped attempts fenced, successful context recalled: pass');
+}
+
+async function demonstrate(context, page, command, peer, reopen) {
   if (!live) {
     stage = 'separate sign-ins';
     assert.equal(await page.evaluate(async () => (await fetch('/runs')).status), 401);
@@ -369,10 +526,43 @@ async function demonstrate(context, page, command, peer) {
   }
   if (live) {
     const token = 'mint-' + randomUUID().slice(0, 8);
-    stage = 'SDK first reply';
-    const first = await submit(page, `Remember the synthetic label ${token}. Reply with only OK.`);
-    assert.ok((await answer(page, 1)).trim());
-    console.log('SDK first reply: pass');
+    stage = 'lost committed response';
+    const sibling = await context.newPage();
+    await open(sibling);
+    traffic.offline = true;
+    traffic.cut = 'after';
+    const text = `Remember the synthetic label ${token}. Reply with only OK.`;
+    await page.locator('textarea').fill(text);
+    const sending = page.waitForEvent('requestfailed', { predicate: r => r.method() === 'POST', timeout: 5000 });
+    await page.locator('form button').dblclick();
+    const { requestId } = (await sending).postDataJSON();
+    const receipt = JSON.parse(await command(`receipt ${requestId}`));
+    assert.equal(receipt.length, 1);
+    const first = { requestId, text, ...receipt[0] };
+    acceptedLive.push(requestId);
+    for (const tab of [page, sibling]) {
+      await tab.getByText(/Acceptance pending/).waitFor({ timeout: 5000 });
+      assert.ok(await tab.locator('form button').isDisabled());
+    }
+    assert.equal(traffic.posts, 1);
+    stage = 'in-flight SDK invocation';
+    const active = await observe(command, first, 'running');
+    assert.deepEqual(active.sends, [active.version]);
+    stage = 'closed Edge progress';
+    let finished;
+    ({ context, page } = await reopen(async () => {
+      assert.equal((await observe(command, first, 'running')).version, active.version);
+      finished = await observe(command, first, 'finished');
+      assert.deepEqual(finished.sends, active.sends);
+      assert.equal(await command('lite'), 'owned');
+      assert.equal(await command('postgres'), 'owned');
+      traffic.offline = false;
+    }));
+    await open(page);
+    await page.waitForURL(`${url}/#${first.sessionId}`);
+    assert.equal((await answer(page, 1)).trim(), finished.reply.trim());
+    assert.equal(traffic.posts, 1);
+    console.log('Dropped 202, two tabs pending, closed Edge progress, same profile recovered without POST: pass');
     stage = 'SDK recall';
     const second = await submit(page, 'What synthetic label did I give you? Reply with the label alone.');
     assert.ok((await answer(page, 2)).includes(token));
@@ -381,7 +571,8 @@ async function demonstrate(context, page, command, peer) {
     assert.deepEqual(rows.map(({ requestId, sessionId, text }) => [requestId, sessionId, text]),
       [first, second].map(row => [row.requestId, row.sessionId, row.text]));
     console.log('Two accepted requests, session and text matched PostgreSQL');
-    return bookmarkedHome(context, page, first, rows, command);
+    await bookmarkedHome(context, page, first, rows, command);
+    return continuity(page, command, first, token);
   }
   stage = 'literal task and status';
   const nonce = randomUUID();
@@ -1020,9 +1211,14 @@ try {
       return receive();
     }
     stage = 'disposable profile';
-    await withEdge(async (context, page) => {
+    await withEdge(async (context, page, relaunch) => {
       await protect(context, page, key);
-      if (live) return demonstrate(context, page, command);
+      if (live) return demonstrate(context, page, command, null, async disconnected => {
+        const next = await relaunch(disconnected);
+        await watchTheme(next.context);
+        await protectNative(next.context, url, key, traffic);
+        return next;
+      });
       await page.evaluate(() => localStorage.profile = 'first');
       await withEdge(async (other, peer) => {
         await protect(other, peer, key);

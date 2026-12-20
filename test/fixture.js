@@ -56,6 +56,9 @@ const config = mode === 'live' ? singleUserSmoke() :
   shared({ ...process.env, C2_QUESTIONS: 'fixture', C2_TOOLS: 'fixture', C2_FILES: 'fixture',
     C2_REPOSITORIES: 'fixture', C2_DELIVERY: 'fixture' }, fixture, homes);
 let mismatch = recovery === 'bad';
+if (mode === 'live') config.observeSDK = (event, requestId, version) => {
+  if (process.connected) process.send({ event, requestId, version });
+};
 config.attest = author => mismatch ? '102' : author;
 config.recoverIsolation = !!recovery;
 if (mode === 'test') {
@@ -71,6 +74,10 @@ if (mode === 'test') config.effectHook = async (phase, step) => {
 if (mode === 'test') config.catalog.get('sample')['build.js'] += '\nsetTimeout(()=>{}, 1800);';
 const close = await start(config, lan);
 process.on('message', message => {
+  if (mode === 'live' && message === 'shutdown') {
+    void close().then(() => process.disconnect());
+    return;
+  }
   if (['deny-copilot','restore-copilot','deny-merge'].includes(message)) {
     const { copilot, repository } = config.identity;
     if (message === 'deny-copilot') copilot.delete('101');

@@ -63,3 +63,9 @@ Windows and Ubuntu offline 19/19, PostgreSQL and Docker 31/31. `npm run edge`, `
 New session composer above the main list, URL filters and sorting, compact navigation, native tabs, UTC timestamps and synchronized themes. Windows and Ubuntu offline 23/23. `npm run live` passed after intentional failure cleanup. Two real single-user text sessions in headless Edge matched PostgreSQL IDs, ordered history and activity over pinned LAN HTTPS. Native middle-click initially lost the required header; exact-origin interception in the disposable live profile resolved it.
 
 Round 2 remains incomplete. This does not establish OAuth, per-user SDK clients, tool use, real repository changes or GitHub delivery. The execution boundary for these live integrations remains unresolved.
+
+## v1.2 | 09:49:01–10:06:23 | Live continuity | 875 design / 1210 plan words
+
+`npm test` passed 25/25 on both machines, `node test/remote.js store` 3/3. `npm run live` passed after forced cleanup with Edge, Ubuntu PostgreSQL and the isolated text-only SDK. The browser recovered a lost acknowledgement after closing, without posting again. Separate server and database interruptions blocked uncertain work without replay. Stop released queued followers; deliberate Resume reused the original run. Twelve accepted requests produced thirteen observed SDK sends, including that one deliberate repeat. This counts local dispatches, not provider execution.
+
+No shared account, credential, repository or GitHub delivery evidence was obtained. Independent live conformance is outstanding.

@@ -62,7 +62,8 @@ export function lifecycle() {
   };
 }
 
-export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture, invoke, bind, repositoryId, repair, lease, confirm } = {}) {
+export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture,
+  invoke, bind, repositoryId, repair, lease, confirm, dispatched, cancelled } = {}) {
   const createClient = clients.get(author);
   if (!createClient) return { error: 'Missing author credentials. Restore access for this author and retry.' };
   const prompt = JSON.stringify({ history, text, answers: answers.length ? answers : undefined,
@@ -72,7 +73,11 @@ export async function generate(history, text, clients, author, { signal, questio
   let client, session, directory, failure;
   let validating = false;
   const cancel = () => {
-    Promise.resolve().then(() => session.abort()).catch(() => { failure = unavailable; });
+    Promise.resolve().then(() => {
+      const stopping = session.abort();
+      cancelled?.();
+      return stopping;
+    }).catch(() => { failure = unavailable; });
   };
   try {
     signal?.throwIfAborted();
@@ -133,7 +138,11 @@ export async function generate(history, text, clients, author, { signal, questio
     let response;
     if (confirm) await confirm();
     signal?.throwIfAborted();
-    try { response = await session.sendAndWait(request, 90000); }
+    try {
+      const sending = session.sendAndWait(request, 90000);
+      dispatched?.();
+      response = await sending;
+    }
     finally { active = false; }
     signal?.throwIfAborted();
     if (!failure && questions && usable(response?.question)) {

@@ -11,7 +11,7 @@ const ssh = (cmd, input) => execFileSync('ssh', [...trust, host, cmd],
   { input, stdio: [input ? 'pipe' : 'ignore', 'inherit', 'inherit'] });
 
 export async function remote(mode, run) {
-  assert.ok(['offline', 'edge', 'live', 'postgres', 'isolation', 'restore', 'capacity'].includes(mode));
+  assert.ok(['offline', 'edge', 'live', 'postgres', 'store', 'isolation', 'restore', 'capacity'].includes(mode));
   const dir = `c2-${randomUUID()}`;
   const cd = 'cd ~/arena/c2 && ';
   const archive = execFileSync('tar', ['-cf', '-', 'src', 'test', 'package.json', 'package-lock.json']);
@@ -24,13 +24,19 @@ export async function remote(mode, run) {
     if (mode === 'capacity') return ssh(root + 'node test/capacity.js');
     if (mode === 'isolation') return ssh(root + 'node --test test/isolation.js');
     if (mode === 'postgres') return ssh(root + 'npm run test:postgres');
+    if (mode === 'store') return ssh(root + 'node test/database.js store');
     const child = spawn('ssh', [...trust, host, root + `node test/database.js ${mode}`], { stdio: ['pipe', 'pipe', 'inherit'] });
     const done = once(child, 'exit');
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     async function receive() {
-      const { value, done } = await lines.next();
-      assert.ok(!done);
-      return value;
+      let timer;
+      try {
+        const { value, done } = await Promise.race([lines.next(), new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Error('Observation unavailable')), 120000);
+        })]);
+        assert.ok(!done);
+        return value;
+      } finally { clearTimeout(timer); }
     }
     let status;
     try {
@@ -47,6 +53,6 @@ export async function remote(mode, run) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const mode = process.argv[2] ?? 'offline';
-  assert.ok(['offline', 'postgres', 'isolation', 'restore', 'capacity'].includes(mode));
+  assert.ok(['offline', 'postgres', 'store', 'isolation', 'restore', 'capacity'].includes(mode));
   await remote(mode);
 }

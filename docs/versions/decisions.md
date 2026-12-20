@@ -66,3 +66,8 @@
 - Approve the evolved home design and map? Yes, keeping all target requirements by reference. Only isolated live text counts as SDK evidence here.
 - Approve M-13 with native new-tab navigation and independent PostgreSQL correlation first? Yes. Keep authoring hook recognition separate? Yes; do not modify the hook.
 - Bob? The second personal account supersedes the proposed mock. No shared sign-in or shared credential proof is claimed for either member.
+
+## v1.2
+
+- Approve live continuity design and map? Yes. Preserve only an unresolved request ID across browser closure, check acceptance without posting, block uncertain active work and require deliberate Resume.
+- Approve M-14 with linked archive, real interruptions and dispatch evidence? Yes. Count SDK send invocations, not inferred remote provider effects.

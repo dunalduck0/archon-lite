@@ -6,6 +6,40 @@ const selected = () => location.hash.slice(1);
 const filters = ['sort', 'creator', 'participant'];
 let user, pending, previous, busy = false, epoch = 0, revision = 0;
 let list = [];
+const pendingKey = () => `acceptance:${user}`;
+let retryId;
+
+function pendingState(id, absent = false) {
+  retryId = absent ? id : undefined;
+  $('#acceptance').textContent = !id ? '' : absent ?
+    'Acceptance pending: not found. Select the original destination and enter the original message to retry.' :
+    'Acceptance pending. Checking saved work before another Send.';
+  $('form button').textContent = absent ? 'Retry original' : 'Send';
+  controls();
+}
+
+async function recover() {
+  if (user !== 'live' || busy) return;
+  const key = pendingKey();
+  const id = localStorage.getItem(key);
+  if (!id) {
+    if ($('#acceptance').textContent) pendingState(null);
+    return;
+  }
+  if (retryId === id) return;
+  pendingState(id);
+  await navigator.locks.request(key, { ifAvailable: true }, async lock => {
+    if (!lock || localStorage.getItem(key) !== id) return;
+    const saved = await request('/acceptance/' + encodeURIComponent(id));
+    if (key !== pendingKey() || localStorage.getItem(key) !== id) return;
+    if (saved === null) return pendingState(id, true);
+    if (saved.requestId !== id || !/^[\da-f-]{36}$/.test(saved.sessionId)) throw Error('Unavailable');
+    localStorage.removeItem(key);
+    pendingState(null);
+    $('textarea').value = '';
+    location.hash = saved.sessionId;
+  });
+}
 
 function element(tag, text, className = '') {
   const node = document.createElement(tag);
@@ -38,9 +72,16 @@ function formatted(html, className, prefix = '') {
   return node;
 }
 
-function turn(row, occupied) {
+function turn(row, occupied, earlier) {
   const card = document.createElement('article');
   card.append(element('small', `Author ${row.author}`), formatted(row.prompt, 'prompt'), element('small', row.status));
+  if (row.author === 'live') {
+    if (row.status === 'queued') card.append(element('p', earlier ?
+      'Pending: waiting for earlier work in this session.' : 'Pending: waiting for available capacity.'));
+    if (row.status === 'stopped') card.append(element('p', occupied ?
+      'Resume is available when the session is free.' : 'Resume starts another attempt on this same run.'));
+    if (row.status === 'running') card.append(element('small', `Attempt version ${row.version}`));
+  }
   for (const item of row.questions) {
     card.append(formatted(item.question));
     if (item.answer) card.append(formatted(item.answer, 'answer', 'Answer: '));
@@ -58,7 +99,10 @@ function turn(row, occupied) {
   }
   if (row.status === 'waiting' && last?.answer && !row.target?.pr) card.append(element('p', 'Answer saved; awaiting capacity'));
   for (const note of row.notes) card.append(formatted(note, 'note', `Agent note · ${row.author}: `));
-  if (row.reply) card.append(formatted(row.reply, 'reply'));
+  if (row.reply) {
+    if (row.author === 'live') card.append(element('small', 'Assistant'));
+    card.append(formatted(row.reply, 'reply'));
+  }
   if (row.error) card.append(element('p', row.error, 'error'));
   if (row.author !== user) return card;
   function action(label, extra = () => ({})) {
@@ -134,7 +178,7 @@ function conversation(turns) {
     nodes.push(element('h3', `Queue · ${queue.length}`), order);
   }
   if (turns.length) nodes.push(element('h3', 'History'));
-  $('section').replaceChildren(...nodes, ...turns.map(row => turn(row, head || queue.length)));
+  $('section').replaceChildren(...nodes, ...turns.map(row => turn(row, head || queue.length, head || row !== queue[0])));
 }
 
 function renderList() {
@@ -182,6 +226,7 @@ function controls() {
   $('#claim').disabled = busy;
   for (const button of document.querySelectorAll('article button')) button.disabled = busy;
   $('#repository').disabled = $('form button').disabled = $('textarea').disabled = busy || !mine;
+  if (user === 'live' && $('#acceptance').textContent && !retryId) $('form button').disabled = true;
   $('#delivery').disabled = busy || !mine || !$('#repository').value;
 }
 $('#repository').onchange = () => {
@@ -237,6 +282,8 @@ function clear() {
   epoch++;
   revision++;
   user = previous = pending = undefined;
+  retryId = undefined;
+  $('#acceptance').textContent = '';
   busy = false;
   list = [];
   sidebar();
@@ -277,6 +324,7 @@ async function refresh() {
     if (current !== revision || id !== selected()) return;
     if (!user) sidebar(me);
     user = me;
+    if (user === 'live') void recover().catch(() => pendingState(true));
     if (repositories) {
       for (const repo of repositories) $('#repository').add(new Option(repo, repo));
       $('#repository').parentElement.hidden = !repositories.length;
@@ -308,6 +356,7 @@ async function refresh() {
 
 for (let i = 1; i <= 11; i++) $('#account').add(new Option(`Member ${i}`, `member-${i}`));
 window.addEventListener('storage', event => {
+  if (user === 'live' && event.key === pendingKey()) pendingState(event.newValue);
   if (event.key === 'signedOut') {
     clear();
     history.replaceState(null, '', '/');
@@ -363,6 +412,11 @@ async function write(path, body) {
     const result = await request(path, body);
     if (current !== epoch) return;
     if (path === '/runs') {
+      if (user === 'live') {
+        if (result.requestId !== body.requestId || !result.sessionId) throw Error('Unavailable');
+        localStorage.removeItem(pendingKey());
+        pendingState(null);
+      }
       pending = undefined;
       if ((selected() || undefined) !== body.sessionId) return;
       $('textarea').value = '';
@@ -372,6 +426,11 @@ async function write(path, body) {
   } catch (error) {
     if (current !== epoch) return;
     if (error.cause === 401) return clear();
+    if (user === 'live' && path === '/runs') {
+      if (![400, 413, 422].includes(error.cause)) return pendingState(body.requestId);
+      localStorage.removeItem(pendingKey());
+      pendingState(null);
+    }
     alert.textContent = error.cause && error.cause < 500 ? error.message :
       'Not confirmed. Retry the same action to check.';
   } finally {
@@ -385,12 +444,28 @@ async function write(path, body) {
 $('#claim').onclick = () => write('/claim', { sessionId: selected() });
 $('form').onsubmit = event => {
   event.preventDefault();
+  if (busy) return;
   const text = $('textarea').value;
   const repositoryId = $('#repository').value || undefined;
   const delivery = $('#delivery').checked || undefined;
   const sessionId = selected() || undefined;
   if (!text.trim()) {
     $('[role=alert]').textContent = 'Enter a message.';
+    return;
+  }
+  if (user === 'live') {
+    const key = pendingKey();
+    const retry = retryId;
+    if (!navigator.locks) return pendingState(true);
+    void navigator.locks.request(key, { ifAvailable: true }, async lock => {
+      if (!lock || busy || key !== pendingKey()) return;
+      const saved = localStorage.getItem(key);
+      if ((saved ?? undefined) !== retry) return pendingState(saved);
+      const requestId = saved ?? crypto.randomUUID();
+      localStorage.setItem(key, requestId);
+      pendingState(requestId);
+      await write('/runs', { requestId, sessionId, text });
+    }).catch(() => pendingState(true));
     return;
   }
   if (pending?.text !== text || pending.sessionId !== sessionId || pending.repositoryId !== repositoryId ||

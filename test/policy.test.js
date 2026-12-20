@@ -5,6 +5,31 @@ import { runCheck } from '../src/sessions/container.js';
 import { readFileSync } from 'node:fs';
 import { sessions, utc, marks } from '../src/web/home.js';
 import { view } from '../src/web/render.js';
+import * as store from '../src/store/index.js';
+
+test('acceptance lookup never turns unavailable or changed author into absence', () => {
+  const row = { author: 'live', sessionId: 's', requestId: 'r', text: 'private' };
+  assert.deepEqual(store.acceptance(row, 'live'), { sessionId: 's', requestId: 'r' });
+  assert.equal(store.acceptance(null, 'live'), null);
+  assert.throws(() => store.acceptance(undefined, 'live'), /Unavailable/);
+  assert.throws(() => store.acceptance(row, 'other'), /Not author/);
+  const prior = { ...row, requested_session: null, fingerprint: 'original' };
+  const intent = { author: 'live', sessionId: null, fingerprint: 'original' };
+  assert.deepEqual(store.retry(prior, intent), row);
+  for (const change of [{ author: 'other' }, { sessionId: 's' }, { fingerprint: 'changed' }]) {
+    assert.throws(() => store.retry(prior, { ...intent, ...change }), /Conflict/);
+  }
+});
+
+test('controls require the same author and attempt; only finished pairs enter context', () => {
+  const row = { author: 'live', version: 3, text: 'question', reply: 'answer', questions: [] };
+  assert.doesNotThrow(() => store.authorizeControl(row, 'live', 3));
+  assert.throws(() => store.authorizeControl(row, 'other', 3), /Not author/);
+  assert.throws(() => store.authorizeControl(row, 'live', 1), /Conflict/);
+  const states = ['queued', 'running', 'waiting', 'stopped', 'blocked', 'failed', 'finished'];
+  assert.deepEqual(store.successes(states.map(status => ({ ...row, status }))),
+    [{ text: 'question', reply: 'answer' }]);
+});
 
 test('protected artifact keeps sidebar navigation outside inert content', () => {
   const page = view('report.html', '/sessions/s-1/files/report.html',

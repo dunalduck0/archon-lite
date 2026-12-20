@@ -113,19 +113,24 @@ test('complete content and original equality, including failed checks', () => {
 
 test('independent SDK calls overlap, abort one and deliver its delayed callback last', async t => {
   const gates = [Promise.withResolvers(), Promise.withResolvers()];
-  const started = [], canceled = [];
+  const started = [], canceled = [], observed = [];
   const controller = new AbortController();
   const calls = gates.map(({ promise }, i) => run([], 'task', new Map([['101', fake(() => {
     started.push(i);
     return promise;
-  }, [], () => canceled.push(i))]]), '101', { signal: i ? undefined : controller.signal }));
+  }, [], () => canceled.push(i))]]), '101', {
+    signal: i ? undefined : controller.signal,
+    dispatched: () => observed.push(`send:${i}`),
+    cancelled: () => observed.push(`abort:${i}`)
+  }));
   await t.waitFor(() => assert.deepEqual(started, [0, 1]));
   controller.abort();
   gates[1].resolve('second');
   assert.deepEqual(await calls[1], { reply: 'second' });
   gates[0].resolve('late');
-  await calls[0];
+  assert.ok((await calls[0]).error);
   assert.deepEqual(canceled, [0]);
+  assert.deepEqual(observed, ['send:0', 'send:1', 'abort:0']);
 });
 
 test('only explicit fixture questions, saved answers count toward serialized limit', async () => {

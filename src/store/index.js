@@ -10,6 +10,32 @@ const fields = `request_id AS "requestId", session_id AS "sessionId", author, te
 const occupied = `NOT detached AND status IN ('queued','running','waiting','blocked')`;
 const advance = 'version=version+1, activity=clock_timestamp()';
 
+export function acceptance(row, author) {
+  if (row === null) return null;
+  if (!row) throw Error('Unavailable');
+  if (row.author !== author) throw Error('Not author');
+  return { requestId: row.requestId, sessionId: row.sessionId };
+}
+
+export function authorizeControl(run, author, version) {
+  if (!run) throw Error('Missing');
+  if (run.author !== author) throw Error('Not author');
+  if (run.version !== version) throw Error('Conflict');
+}
+
+export function retry(prior, { author, sessionId, text, fingerprint, delivery, repositoryId }) {
+  const { requested_session, fingerprint: original, ...saved } = prior;
+  if (!!prior.target?.delivery !== !!delivery || prior.target?.repositoryId !== repositoryId ||
+      requested_session !== sessionId || prior.author !== author || original !== fingerprint ||
+      (original === null && prior.text !== text)) throw Error('Conflict');
+  return saved;
+}
+
+export function successes(turns) {
+  return turns.filter(row => row.status === 'finished').map(({ text, reply, questions }) =>
+    questions.length ? { text, reply, questions } : { text, reply });
+}
+
 export async function openStore(onLoss = () => {}, policy, onSuspend = () => {}) {
   const db = new pg.Client({ host: '127.0.0.1', port: 4202, connectionTimeoutMillis: 5000 });
   const service = policy?.recovery && simulator(policy.recovery.fingerprint);
@@ -167,9 +193,9 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     return saved.target;
   }
   async function context(id) {
-    const turns = await rows(`SELECT text, reply, questions FROM runs
+    const turns = await rows(`SELECT text, reply, questions, status FROM runs
       WHERE session_id=$1 AND status='finished' ORDER BY seq`, [id]);
-    return turns.map(({ questions, ...turn }) => questions.length ? { ...turn, questions } : turn);
+    return successes(turns);
   }
   return {
     ...accessStore(db, one, transaction, serial, member),
@@ -250,6 +276,12 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       return tree;
     }),
     context: id => serial(() => context(id)),
+    acceptance: (id, author, actor) => serial(async () => {
+      await member(actor);
+      const found = await rows(`SELECT request_id AS "requestId", session_id AS "sessionId", author
+        FROM runs WHERE request_id=$1`, [id]);
+      return acceptance(found.length ? found[0] : null, author);
+    }),
     transfer: (id, author, actor = author) => transaction(async () => {
       await member(actor);
       const row = await one('UPDATE sessions SET holder=$2 WHERE session_id=$1 RETURNING holder', [id, author]);
@@ -259,13 +291,7 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     accept: ({ requestId, sessionId = null, text, author, fingerprint = null, repositoryId, delivery }, resolve, actor = author) => transaction(async () => {
       await member(actor);
       const prior = await one(`SELECT ${fields}, requested_session, fingerprint FROM runs WHERE request_id=$1`, [requestId]);
-      if (prior) {
-        const { requested_session, fingerprint: original, ...saved } = prior;
-        if (!!prior.target?.delivery !== !!delivery || prior.target?.repositoryId !== repositoryId || requested_session !== sessionId ||
-            prior.author !== author || original !== fingerprint ||
-            (original === null && prior.text !== text)) throw Error('Conflict');
-        return saved;
-      }
+      if (prior) return retry(prior, { author, sessionId, text, fingerprint, delivery, repositoryId });
       const id = sessionId ?? randomUUID();
       if (sessionId === null) {
         await db.query('INSERT INTO sessions(session_id,creator,holder) VALUES($1,$2,$2)', [id, author]);
@@ -309,9 +335,7 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     control: (author, { requestId, version, action, questionId, answer }, safe = value => value, actor = author) => transaction(async () => {
       await member(actor);
       const run = await one(`SELECT ${fields} FROM runs WHERE request_id=$1 FOR UPDATE`, [requestId]);
-      if (!run) throw Error('Missing');
-      if (run.author !== author) throw Error('Not author');
-      if (run.version !== version) throw Error('Conflict');
+      authorizeControl(run, author, version);
       const last = run.questions.at(-1);
       let next;
       if (action === 'answer' && run.status === 'waiting' && last?.id === questionId && !last.answer) {

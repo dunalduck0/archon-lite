@@ -1,10 +1,10 @@
 # Archon-Lite design
 
-**v1.1 · Sessions home · Round 2 from `bd9fa59`**
+**v1.2 · Live text continuity · builds on [v1.1](../versions/design-v1.1.md)**
 
 ## 1. Purpose and scope
 
-Start a task or find earlier work from one home page. The immutable [design](../target/design-v1.0.md) and [UI](../target/ui-v1.0.md) remain incorporated in full, including proposal status. This revision changes Web, not service permissions. Preserve all earlier tests. No new stand-ins, credential handling, OAuth, GitHub or real Git operations. Simulations are regression evidence only. No conformance claim.
+Send text, close Edge and return after a restart to see what finished, what is pending and what needs action without silently repeating work. The immutable [design](../target/design-v1.0.md) and [UI](../target/ui-v1.0.md) remain incorporated in full, including proposal status. Preserve earlier modes and tests. No new stand-ins, credential handling, shared credential use, external OAuth/GitHub or Git actions. Simulations are regression evidence only. No conformance claim.
 
 ## 2. Architecture
 
@@ -22,7 +22,15 @@ Keep [all contracts](../target/design-v1.0.md#23-component-interactions). Web ne
 
 ## 3. Functional design
 
-Retain [shared sessions and memory, run lifecycle and recovery, and PR lifecycle](../target/design-v1.0.md#3-functional-design) unchanged.
+Retain [shared sessions and memory, run lifecycle and recovery, and PR lifecycle](../target/design-v1.0.md#3-functional-design). Apply these rules to existing single-user live text:
+
+### Submission and recovery
+
+- One Send has one request ID. Repeated clicks or retries of that intent return the same committed session and run, even for New session. Reject changed content, destination or author under that ID. A deliberate new Send may repeat the same words.
+- **Proposal:** Before sending, retain an opaque unresolved ID scoped to the author and origin across tabs and browser restarts, not prompt text or credentials. The current in-memory ID disappears on close. Check status through Sessions without submitting. While uncertain, show “Acceptance pending” and prevent a replacement Send. If absent, offer explicit same-ID retry with the original input; never auto-post on reconnect.
+- Closing Edge never cancels work. On database loss stop execution; after exclusive ownership returns, reload committed history and queue. Queued work is pending, not blocked. Show what it awaits. If an active attempt's result is unknown, block it, explain why and offer Stop to release the session. Never infer success or silently call the SDK again.
+- Only the original author can Stop or Resume. Stop cancels and fences the attempt; late results and stale controls cannot change it. Start remaining tasks in acceptance order once stopped. Stopped stays stopped across restarts. Resume only when free; explain that it starts another attempt on the same run, not a new submission.
+- Preserve each task's `live` author and distinguish assistant replies. Rebuild context from committed successful text pairs in session order, including successes before restart. Exclude unfinished, stopped, blocked and failed attempts.
 
 ### Browser interface
 
@@ -46,9 +54,13 @@ Retain [security, isolation, capacity and recovery](../target/design-v1.0.md#5-n
 
 Retain [design §6](../target/design-v1.0.md#6-user-scenarios) and [UI §9](../target/ui-v1.0.md#9-user-scenarios). After sending a message, return home, filter by Me and reopen the bookmarked list on a narrow screen. The saved session opens in another tab with its committed history.
 
+Lose the response after acceptance, close Edge during work and return to the original run. Show progress while disconnected. Across server and database restarts, distinguish a queued follower from an interrupted head. Stop the head, let the queue drain and explicitly Resume. Recall a detail from an earlier successful exchange without repeating it in the follow-up.
+
+**Proposal:** Match real browser submissions and controls to committed request, session, author, version, order and reply records plus actual SDK sends per attempt. One final row alone cannot exclude replay. Require no extra dispatch on retry or recovery and no stale reply. Report unfinished observations as pending, missing proof or required intervention as a blocker with reason and next action. Do not claim provider-side exactly-once execution.
+
 ## 7. Design decisions
 
-Retain [decisions, proposals and Archon comparison](../target/design-v1.0.md#7-design-decisions). The [Edge probe](edge-ssh-probe.md) demonstrated local browser control and separate SSH access, not this home or live integration. Both remain unverified here.
+Retain [decisions, proposals and Archon comparison](../target/design-v1.0.md#7-design-decisions). The [Edge probe](edge-ssh-probe.md) demonstrated browser control and separate SSH access. [M-13](../versions/plan-v1.1.md#progress-log) demonstrated protected native return, successful reply/recall and database correlation. Reuse that path; interrupted live continuity and replay prevention remain unverified. `live` identifies the isolated application author, not a verified external account or cross-user isolation.
 
 ## 8. Deferred decisions
 

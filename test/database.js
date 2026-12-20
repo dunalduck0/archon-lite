@@ -83,6 +83,13 @@ async function controller(run) {
   const key = `${name}.key`, cert = `${name}.crt`;
   const token = randomBytes(32).toString('hex');
   let child, exited, db, snapshot;
+  const sends = new Map();
+  const aborts = new Map();
+  async function ownership(connection, expected) {
+    const { rows } = await connection.query('SELECT pg_try_advisory_lock(4201) AS free');
+    assert.equal(rows[0].free, !expected);
+    if (!expected) await connection.query('SELECT pg_advisory_unlock(4201)');
+  }
   let leaked = false;
   const records = async () => {
     const saved = [];
@@ -118,19 +125,61 @@ async function controller(run) {
     }
     exited = once(child, 'exit');
     await send({ mode, token, key, cert, restarted, homes, recovery });
+    if (mode === 'live') {
+      child.on('message', ({ event, requestId, version }) => {
+        const events = event === 'send' ? sends : aborts;
+        if (!events.has(requestId)) events.set(requestId, []);
+        events.get(requestId).push(version);
+      });
+      await ownership(db, true);
+    }
   }
   async function stop() {
-    if (child?.connected) child.disconnect();
+    if (child?.connected) {
+      if (mode === 'live') child.send('shutdown');
+      else child.disconnect();
+    }
     await exited;
     await db?.end();
   }
   async function command(line) {
     stage = 'control';
     if (mode === 'live') {
+      if (line === 'lite' || line === 'postgres') {
+        stage = line;
+        if (line === 'postgres') {
+          docker('stop', id);
+          const deadline = Date.now() + 15000;
+          while (execFileSync('ss', ['-Hlt', 'sport = :4201'], { encoding: 'utf8' }).trim()) {
+            assert.ok(Date.now() < deadline);
+            await wait(50);
+          }
+        }
+        await stop();
+        if (line === 'postgres') docker('start', id);
+        const probe = await connect();
+        try { await ownership(probe, false); } finally { await probe.end(); }
+        await launch(true);
+        return 'owned';
+      }
+      if (/^receipt [a-f0-9-]{36}$/.test(line)) {
+        const { rows } = await db.query(`SELECT session_id AS "sessionId" FROM runs
+          WHERE request_id=$1 AND author='live'`, [line.slice(8)]);
+        return JSON.stringify(rows);
+      }
+      if (line === 'ledger') {
+        const { rows } = await db.query('SELECT request_id AS "requestId" FROM runs ORDER BY seq');
+        assert.equal(sends.size, rows.length);
+        return JSON.stringify(rows.map(({ requestId }) => ({ requestId, sends: sends.get(requestId) })));
+      }
       assert.match(line, /^history [a-f0-9-]{36}$/);
       const { rows } = await db.query(`SELECT request_id AS "requestId", session_id AS "sessionId",
-        text, reply, status, author, activity FROM runs WHERE session_id=$1 ORDER BY seq`, [line.slice(8)]);
-      assert.ok(rows.length && rows.every(row => row.author === 'live' && row.status === 'finished' && row.reply));
+        text, reply, status, author, activity, version, seq FROM runs WHERE session_id=$1 ORDER BY seq`, [line.slice(8)]);
+      assert.ok(rows.length && rows.every(row => row.author === 'live'));
+      for (const row of rows) {
+        row.sends = sends.get(row.requestId) ?? [];
+        row.aborts = aborts.get(row.requestId) ?? [];
+      }
       return JSON.stringify(rows);
     }
     if (line === 'mismatch' || line === 'lose-open') {
@@ -653,7 +702,7 @@ async function recovery(command) {
 
 try {
   assert.equal(process.platform, 'linux');
-  assert.ok(['test', 'edge', 'live'].includes(mode));
+  assert.ok(['test', 'edge', 'live', 'store'].includes(mode));
   if (mode === 'live') {
     assert.match(process.version, /^v24\./);
     const release = readFileSync('/etc/os-release', 'utf8');
@@ -682,7 +731,11 @@ try {
   docker('start', id);
   stage = 'memory enforcement';
   assert.equal(docker('exec', id, 'cat', '/sys/fs/cgroup/memory.max'), '536870912');
-  if (mode === 'test') {
+  if (mode === 'store') {
+    process.env.C2_DISPOSABLE = name;
+    await (await connect()).end();
+    execFileSync(process.execPath, ['--test', 'test/store.test.js'], { stdio: 'inherit' });
+  } else if (mode === 'test') {
     await probe();
     await controller(recovery);
     stage = 'integration';

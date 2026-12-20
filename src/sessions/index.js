@@ -174,6 +174,8 @@ export async function sessions(config, onLoss = () => {}) {
       let denied = false;
       try {
         const result = await generate(safe(history), check(run.text), clients, admit(run.author), {
+          dispatched: single ? () => config.observeSDK?.('send', run.requestId, run.version) : undefined,
+          cancelled: single ? () => config.observeSDK?.('abort', run.requestId, run.version) : undefined,
           lease, confirm: async () => {
             try {
               if (await store.generation(run, admit) !== grant) throw Error('Copilot denied');
@@ -323,6 +325,12 @@ export async function sessions(config, onLoss = () => {}) {
       const author = admit(actor);
       if (!identifier(input?.sessionId) || Object.keys(input).length !== 1) throw Error('Invalid');
       return store.transfer(input.sessionId, author, actor);
+    },
+    async acceptance(actor, id) {
+      const author = admit(actor);
+      if (!identifier(id)) throw Error('Invalid');
+      if (closing) throw Error('Unavailable');
+      return safe(await store.acceptance(id, author, actor));
     },
     async submit(actor, input) {
       const author = admit(actor);
