@@ -52,6 +52,8 @@ Map file responsibilities and interfaces first. For each ordered `M-XX` mileston
 - **Work:** the outcome, relevant contract and invariant references (`C-XX`/`A-XX`, or component names and `INV-N` when the design has no such IDs), existing mechanisms to reuse, and what the unit consumes and provides. Use the design's exact names, types and fixed values; link rather than copy. Leave private implementation choices open.
 - **Done when:** name the design's §6 scenarios it proves and the relevant §4 invariants, the exact command, the concrete place that command runs, and the observable success and failure behavior. Each unit must pass without relying on later work.
 
+Draw a Mermaid flowchart of milestones, one subgraph per phase, with arrows only from Depends on.
+
 Keep stable two-digit IDs and completed scope. When splitting, merging or resequencing remaining work, update ownership, dependencies and verification references together. Never reuse an ID whose history would falsely satisfy a prerequisite.
 
 ### 3. Choose the smallest checks that prove the design
@@ -71,6 +73,7 @@ Write a short **Test approach** section in the plan. List the selected level for
 - Only the plan tracks execution IDs. Preserve append-only history. Append `PLAN UPDATED IN PLACE` for revisions.
 - Give each fact one owner: the design's §6 for user scenarios, the plan for work state, dependencies and the test approach, the PR workflow for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back all three documents and every linked plan file together. Trace every scenario and invariant to owned work or existing evidence. Check the contract table or component responsibilities and interactions against exact Mermaid names and arrows.
 - Check interfaces, acyclic prerequisites, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
+- Check that the diagram and Depends on match exactly and have no cycles.
 - Each Work and Done when entry must state something the coding agent couldn't decide alone. Replace vague lines such as 'handle errors', 'add tests' or 'update docs as needed' with the specific outcome, or delete them.
 - If the plan is longer than the design, remove detail the coding agent can decide: table columns, function bodies, step-by-step code instructions.
 
