@@ -55,9 +55,16 @@ export {
 } from './github-api-client.js';
 
 export {
+  WITHHELD_CONTENT,
+  createSafeLogger,
+  redactOrWithhold,
   redactSensitive,
+  type LogEntry,
   type RedactedSpan,
   type RedactionResult,
+  type RedactorFn,
+  type SafeLogger,
+  type SafeRedactionResult,
 } from './redaction.js';
 
 export {
