@@ -17,3 +17,13 @@ The user's explicit arena authorization makes this session the proxy for all des
 | 0.1 | JavaScript or TypeScript; separate UI and backend milestones? | Plan chose JavaScript ESM for Node 24 portability and one integrated milestone proving HTTP, disk and UI together. The proxy approves the plan. |
 | 0.1 | Which packages and update mechanism? | Plan chose Express 5.1.0, Copilot SDK 1.0.34, Playwright 1.58.2 and polling of committed updates; proxy approves. |
 | 0.1 | Is SDK fallback needed for the real smoke? | No. The real installed SDK returned `sdk/completed` and `hello`. Keep explicit fixture fallback for unavailable SDK and automated failure tests. |
+| 0.2 | How do we reach Ubuntu from Edge when SSH forwarding is disabled? | Bind a c5 service only to `192.168.1.55` on an allowed port, then point Windows Edge at that LAN address; keep databases private. |
+| 0.2 | Should v0.2 replace disk with PostgreSQL? | No. Keep disk and add real Ubuntu hosting plus independently correlated Edge/backend evidence; PostgreSQL is the next boundary. |
+| 0.2 | Which host and port? | Use only `homeserver-dev`, LAN `192.168.1.55:4501`, no sudo or wildcard listener. |
+| 0.2 | What proves the deployment? | Windows disposable Edge submits a fresh nonce; separate SSH inspection must observe the same nonce and IDs in Ubuntu disk/backend. |
+| 0.2 | What if Ubuntu SDK auth is unavailable? | Verify it separately, use explicit fixture for repeatable deployed UI checks, and record outstanding real-SDK proof. |
+| 0.2 | Was the evolved design approved? | Yes. The parent proxy approves the complete v0.2 design and exact AGENTS environment changes. |
+| 0.2 | Deployment transport and listener? | Strict SSH/scp to `homeserver-dev` in `~/arena/c5/`; Ubuntu exact `192.168.1.55:4501`; Windows retains loopback. |
+| 0.2 | Request IDs and SDK? | Use UUID via `crypto.getRandomValues` fallback on plain LAN HTTP; attempt real Ubuntu SDK separately and disclose fallback or failure. |
+| 0.2 | Is the implementation plan approved? | Yes. The proxy approves M-02 and its one integrated deployment/nonce/restart/cleanup milestone. |
+| 0.2 | How to handle Ubuntu SDK auth failure? | Record actual `Copilot SDK unavailable: usable credentials were not found.`; do not transfer or use fallback credentials. Fixture flow is explicitly separate. |

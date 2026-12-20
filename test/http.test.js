@@ -6,7 +6,7 @@ import { temporary, port, service, request, waitFor } from './helpers.js';
 import { Sessions } from '../src/sessions/index.js';
 import { Store } from '../src/store/index.js';
 import { createAdapter } from '../src/agent/index.js';
-import { listen } from '../src/web/index.js';
+import { listen, validateListener } from '../src/web/index.js';
 
 const failure = 'private-value-123 https://private.example/path';
 function controlled() {
@@ -18,7 +18,7 @@ test('A-01, A-02 C-02/C-03 HTTP acceptance, polling and Stop win including late 
   const dir = await temporary(t);
   const fake = controlled();
   const sessions = new Sessions(new Store(dir), fake);
-  const srv = await listen({ sessions, host: '127.0.0.1', port: 0 });
+  const srv = await listen({ sessions, host: '127.0.0.1', port: 0, ephemeral: true });
   t.after(() => srv.close());
   const origin = `http://127.0.0.1:${srv.address().port}`;
   const created = await request(origin, '/api/sessions', 'POST', {});
@@ -102,9 +102,12 @@ test('A-03 C-05 C-06 C-07 mode selection, fallback, sanitized failures and exclu
   assert.equal(Object.keys(deps.dependencies).some(name => /archon|azure/i.test(name)), false);
 });
 
-test('A-04 loopback and port validation', async () => {
-  for (const value of ['0.0.0.0', '::', '192.168.1.2']) assert.throws(() => listen({ host: value, port: 4500 }), /loopback/);
-  for (const value of [4499, 4600])   assert.throws(() => listen({ host: '127.0.0.1', port: value }), /4500–4599/);
+test('A-04 exact LAN and loopback listener validation', () => {
+  assert.deepEqual(validateListener('192.168.1.55', 4501), { host: '192.168.1.55', port: 4501 });
+  for (const host of ['127.0.0.1', '::1', 'localhost']) for (const port of [4500, 4501, 4599]) assert.deepEqual(validateListener(host, port), { host, port });
+  for (const host of ['0.0.0.0', '::', '192.168.1.2', '192.168.1.550']) assert.throws(() => validateListener(host, 4500), /loopback/);
+  for (const port of [0, 4499, 4500, 4502, 4600, '0', 'bad']) assert.throws(() => validateListener('192.168.1.55', port), /4501/);
+  for (const port of [0, '0', 4499, 4600, 'bad']) assert.throws(() => validateListener('127.0.0.1', port), /4500–4599/);
 });
 
 test('A-01 real HTTP process restart and failed fixture do not replay', async t => {

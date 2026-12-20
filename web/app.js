@@ -3,6 +3,13 @@ const error = document.querySelector('#error');
 let current;
 let revision = 0;
 let pending = false;
+function requestId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 function node(tag, text, className) { const value = document.createElement(tag); if (text !== undefined) value.textContent = text; if (className) value.className = className; return value; }
 function showError(text) { error.hidden = !text; error.textContent = text || ''; }
 async function api(path, method = 'GET', data) {
@@ -62,7 +69,7 @@ async function session(id) {
   form.addEventListener('submit', async e => {
     e.preventDefault(); if (!input.value.trim()) { showError('Task must not be blank.'); return; }
     submit.disabled = true;
-    try { await api(`/api/sessions/${id}/tasks`, 'POST', { task: input.value, requestId: crypto.randomUUID() }); input.value = ''; await refresh(); }
+    try { await api(`/api/sessions/${id}/tasks`, 'POST', { task: input.value, requestId: requestId() }); input.value = ''; await refresh(); }
     catch (e) { showError(e.message); }
     finally { submit.disabled = false; }
   });

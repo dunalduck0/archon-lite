@@ -41,13 +41,14 @@ export function createApp(sessions) {
 }
 
 export function validateListener(host = '127.0.0.1', port = 4500) {
-  if (host !== '127.0.0.1' && host !== '::1' && host !== 'localhost') throw new Error('HOST must be loopback only (127.0.0.1, ::1 or localhost).');
+  if (host !== '127.0.0.1' && host !== '::1' && host !== 'localhost' && host !== '192.168.1.55') throw new Error('HOST must be loopback (127.0.0.1, ::1 or localhost) or exactly 192.168.1.55.');
   const number = Number(port);
-  if (port !== 0 && (!Number.isInteger(number) || number < 4500 || number > 4599)) throw new Error('PORT must be in 4500–4599.');
+  if (host === '192.168.1.55' && port !== 4501 && port !== '4501') throw new Error('PORT must be exactly 4501 for 192.168.1.55.');
+  if (!Number.isInteger(number) || number < 4500 || number > 4599) throw new Error('PORT must be in 4500–4599.');
   return { host, port: number };
 }
-export function listen({ sessions, host = '127.0.0.1', port = 4500 }) {
-  const config = validateListener(host, port);
+export function listen({ sessions, host = '127.0.0.1', port = 4500, ephemeral = false }) {
+  const config = ephemeral && port === 0 && ['127.0.0.1', '::1', 'localhost'].includes(host) ? { host, port } : validateListener(host, port);
   return new Promise((resolve, reject) => {
     const server = createApp(sessions).listen(config.port, config.host, () => resolve(server));
     server.once('error', reject);

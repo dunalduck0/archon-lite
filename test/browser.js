@@ -1,25 +1,22 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { join, basename } from 'node:path';
-import { temporary, port, service, waitFor } from './helpers.js';
+import { join } from 'node:path';
+import { temporary, port, service, waitFor, edgeContext } from './helpers.js';
 
-const edge = process.env.EDGE_PATH || ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', '/usr/bin/microsoft-edge', '/opt/microsoft/msedge/msedge'].find(existsSync);
-assert.ok(edge, 'Microsoft Edge executable not found; set EDGE_PATH');
 const root = await temporary();
 const data = join(root, 'data');
 const profile = join(root, 'c5-edge');
 const p = await port();
 let app;
-let browser;
 let context;
-const open = async () => { context = await chromium.launchPersistentContext(profile, { executablePath: edge, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-background-networking', `--profile-directory=c5-${basename(root)}`], timeout: 15000 }); browser = context.browser(); return context.pages()[0] || await context.newPage(); };
-const close = async () => { if (context) await context.close().catch(() => {}); context = undefined; browser = undefined; };
+const open = async () => { context = await edgeContext(profile); return context.pages()[0] || await context.newPage(); };
+const close = async () => { if (context) await context.close().catch(() => {}); context = undefined; };
 try {
   app = service({ port: p, data, delay: '1800' });
   await app.ready();
   let page = await open();
+  await context.addInitScript(() => { Object.defineProperty(crypto, 'randomUUID', { value: undefined, configurable: true }); });
   if (process.env.BROWSER_FORCE_FAILURE === '1') throw new Error('Forced browser cleanup failure.');
   await page.goto(app.origin);
   await page.getByRole('button', { name: 'New session' }).click();
@@ -34,7 +31,9 @@ try {
   await second.getByRole('heading', { name: 'Session' }).waitFor();
   await second.close();
   await page.getByLabel('Task').fill('<img src=x onerror=alert(1)>');
+  const submitted = page.waitForRequest(req => req.url().endsWith('/tasks') && req.method() === 'POST');
   await page.getByRole('button', { name: 'Submit task' }).click();
+  assert.match(submitted && (await submitted).postDataJSON().requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   await page.getByText('Fixture mode', { exact: false }).first().waitFor();
   await page.locator('article').last().getByText('Fixture progress 1', { exact: true }).waitFor();
   await close();
