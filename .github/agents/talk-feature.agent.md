@@ -82,4 +82,4 @@ Approval covers only these files as written. Any later change to them needs appr
 
 ## Reviews
 
-Free-form discussion needs no review. When a written design goes into a PR, follow the PR workflow: the main session runs `review-design-docs` together with `review-code-security` and brings the findings back to you. Fix what is in scope, then ask for approval again for whatever changed.
+The main session is responsible for reviews and brings any findings back to you. Fix what is in scope, then ask for approval again for whatever changed.
