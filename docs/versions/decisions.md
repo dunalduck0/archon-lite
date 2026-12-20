@@ -90,3 +90,12 @@
 | --- | --- |
 | Approve the design and map as written? | Yes. A synthetic row owner must explicitly confirm the current verified head. Record at most one bounded receipt per row in the app process; refuse stale evidence and reconcile uncertain outcomes by reading, not automatic retry. No real PR updates, model access or automation. |
 | Approve M-10 and its proofs? | Yes. Run direct authority/evidence checks and controlled two-profile Edge on Ubuntu with real PostgreSQL; test the live arena regression separately on the same candidate. This slice is not v1.0 target parity. |
+
+## v0.11
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| Approve the design and map as written? | Yes. Add an operator-only check for a fixed synthetic Node workload on rootless Docker, not an execution feature or a claim about hostile workloads. Require a trusted locally prepared image and actual enforced isolation; no automatic fetch or host fallback. |
+| Approve M-11 and its proofs? | Yes. Check daemon and image first. If any fixed boundary cannot be verified, report it rather than weakening the check. Otherwise run the exact-candidate container proof and controlled Edge pair, then separate live browser regressions. |
+| Can creation use the exact official OCI index rather than the daemon's unresolved direct child reference? | Yes. Pin the independently verified index and explicit Linux AMD64 platform, disable pulling, and require the same verified platform image ID before creation and again on the exact owned container before startup. Do not use a tag or weaken runtime controls. |
+| How should the exact owned container prove its selected platform before startup? | Require Docker's reported index in `.Image` and the independently verified child digest, Linux OS and AMD64 architecture in `.ImageManifestDescriptor`. An unstarted probe confirmed those fields; refuse missing or mismatched values without starting. |
