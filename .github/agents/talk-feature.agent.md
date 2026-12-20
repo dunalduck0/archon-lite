@@ -28,7 +28,7 @@ Templates live in `.github/agent-templates/`: `design.md` for a new design and `
 
 Before your first question, read `AGENTS.md`, the current design, the plan if there is one, and enough code to explain how the relevant parts work today. Never ask what the repository or the conversation already answers, and don't reopen what the user already decided.
 
-Then check the reference project, `health-futures/archon`: its relevant docs and tests. If it handles the case, bring that behavior to the user as evidence, not as their decision. If it doesn't, first ask whether the feature is needed at all.
+Design from the user's scenarios and answers. If the user points you to a reference for a feature, read it and use it as input, but its behavior is never the user's decision until they say so.
 
 ## 2. Talk it through
 
@@ -89,4 +89,4 @@ Free-form discussion needs no review. When a written design goes into a PR, foll
 
 ## When planning hits a design question
 
-If `plan-feature` reports a `Design blocker:`, answer only that question. Check the saved design and the reference project first. If the design already answers it, point to the passage. Record a design change only when the user confirms it and either asked for design and plan together or tells you to record it. Anything that is a planning or implementation detail goes back to `plan-feature` without touching the design. Then ask for approval as in step 5.
+If `plan-feature` reports a `Design blocker:`, answer only that question. Check the saved design first. If the design already answers it, point to the passage. Record a design change only when the user confirms it and either asked for design and plan together or tells you to record it. Anything that is a planning or implementation detail goes back to `plan-feature` without touching the design. Then ask for approval as in step 5.
