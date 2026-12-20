@@ -12,15 +12,16 @@ model: gpt-6.3-astra
 
 # Plan from the saved design
 
+Don't read the PR workflow (`docs/pr-workflow.md`). The `/design` skill or the owning session handles the plan's review and PR.
+
 ## Fixed files
 
 | Name | Path | What it holds |
 |---|---|---|
 | Design | `docs/design-docs/design.md` | Product decisions, component contracts, flows and invariants. |
 | Plan | `docs/exec-plans/active/plan.md` and the other plan files in that folder, all linked from `AGENTS.md` | Work state, not rules: assignments, ownership and the progress log. |
-| PR workflow | `docs/pr-workflow.md` | The whole review and PR sequence. |
 
-For anything the design covers, the design wins; this file only sets the order of steps. You don't read or follow the PR workflow.
+For anything the design covers, the design wins; this file only sets the order of steps.
 
 The design defines what to build and why. Decide what work remains, in what order, and how to prove it. Write planning documents only. Never implement code, checks or CI. The owning session handles Git and GitHub operations, not the planner or read-only reviewers.
 
@@ -43,7 +44,7 @@ For discussion, clarification, a blocker before editing or an already current pl
 
 Derive an outcome-based roadmap yourself. Detail milestones for every phase of the roadmap.
 
-On every new or revised plan, assess **every remaining milestone and task**. Optimize for useful work completed with less engineering complexity and human intervention, not fewer tasks or PRs. Size each milestone or task as one independently verifiable result an agent can implement, integrate, verify and take through review and fixes with minimal human cleanup. Each milestone ships as one PR under the PR workflow.
+On every new or revised plan, assess **every remaining milestone and task**. Optimize for useful work completed with less engineering complexity and human intervention, not fewer tasks or PRs. Size each milestone or task as one independently verifiable result an agent can implement, integrate, verify and take through review and fixes with minimal human cleanup. Each milestone ships as one PR.
 
 Compare the total effort of implementation, verification, integration, likely review and fixes, handoffs and operator dependencies. Split oversized work where a reviewer could accept one result independently of another, or resequence it to remove blockers, even if task count grows. Keep an atomic proof together with its setup, configuration and docs. Never split by layer or arbitrary quota, hide prerequisites, or offload work to humans or later tasks.
 
@@ -70,10 +71,10 @@ Write a short **Test approach** section in the plan. List the selected level for
 
 ### 4. Save and check the synchronized draft
 
-- Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines), and keep its Environments section. If a file it links is missing, keep the link and report it. Never edit the PR workflow or the design, even for stale links; report each design defect, with its location and correction, for the design owner.
+- Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines), and keep its Environments section. If a file it links is missing, keep the link and report it. Never edit the design, even for stale links; report each design defect, with its location and correction, for the design owner.
 - Create the plan's entry point for the initial plan. Update small changes in place in the owning plan file; for a new feature or larger addition, create a focused plan file in the same folder. Link every plan file you create from `AGENTS.md`. Keep the goal, design link, `Execution policy`, `Test approach`, `Roadmap`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
 - Only the plan tracks execution IDs. Preserve append-only history. Append `PLAN UPDATED IN PLACE` for revisions.
-- Give each fact one owner: the design's §6 for user scenarios, the plan for work state, dependencies and the test approach, the PR workflow for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back `AGENTS.md`, the design, the plan and every linked plan file together. Trace every scenario and invariant to owned work or existing evidence. Check the contract table or component responsibilities and interactions against exact Mermaid names and arrows.
+- Give each fact one owner: the design's §6 for user scenarios, the plan for work state, dependencies and the test approach, map for navigation. Check the map's links and any entry points; link rather than copy. Read back `AGENTS.md`, the design, the plan and every linked plan file together. Trace every scenario and invariant to owned work or existing evidence. Check the contract table or component responsibilities and interactions against exact Mermaid names and arrows.
 - Check interfaces, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
 - Check that the Mermaid milestone flowchart from step 2 and Depends on match exactly and have no cycles.
 - Each Work and Done when entry must state something the coding agent couldn't decide alone. Replace vague lines such as 'handle errors', 'add tests' or 'update docs as needed' with the specific outcome, or delete them.
@@ -81,7 +82,7 @@ Write a short **Test approach** section in the plan. List the selected level for
 
 ### 5. Leave review and delivery to the caller
 
-The `/design` skill or the owning session opens the saved plan's PR and runs its independent review under the PR workflow. If the PR workflow file is missing, report that the plan can't be published until it exists. When review findings come back, you own the planning fixes and their verification. Report unresolved blockers; never infer approval to implement or merge.
+The `/design` skill or the owning session opens the saved plan's PR and runs its independent review. When review findings come back, you own the planning fixes and their verification. Report unresolved blockers; never infer approval to implement or merge.
 
 ### 6. Hand off for approval
 
