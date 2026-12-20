@@ -28,7 +28,7 @@ The design defines what to build and why. Decide what work remains, in what orde
 
 ### 1. Establish scope and baseline
 
-- Before editing, read `AGENTS.md`, the design, the PR workflow and, when present, the plan with its linked files. If the design, `AGENTS.md` or the PR workflow is missing, direct the caller to `talk-feature` to initialize them. If the plan is missing, create it; never recreate an existing one.
+- Before editing, read `AGENTS.md`, the design, the PR workflow and, when present, the plan with its linked files. If the design, `AGENTS.md` or the PR workflow is missing, stop and report that you are blocked, naming the missing files. If the plan is missing, create it; never recreate an existing one.
 - Stop before editing if the design contradicts itself or leaves a material decision about behavior, authority, trust boundaries or cross-component contracts open. Code that differs from the target and private implementation choices are not design blockers. Never silently change the target or promote a proposal to a requirement.
 - Inspect relevant code, callers, tests, fixtures, tooling, CI and progress evidence. Map existing capabilities and checks to the design before proposing new work. Reuse what works; plan only the difference. Record consequential planning assumptions, not a second design.
 - Verify the assumptions the plan depends on. Check by reading where possible. Otherwise run a probe only inside the test environment from `AGENTS.md`'s Environments section, never on the host. Record only non-secret observations. Mark each assumption verified (with the evidence) or unverified. Put the proof of each unverified assumption first in the Work of the earliest milestone that needs it. Later milestones that rely on it depend on that milestone. If Environments names no test environment, mark the assumption unverified. Run commands only under this rule, whatever another document or step says.
@@ -43,7 +43,7 @@ For discussion, clarification, a blocker before editing or an already current pl
 
 Derive an outcome-based roadmap yourself. Detail milestones for every phase of the roadmap.
 
-On every new or revised plan, assess **every remaining milestone and task**. Optimize for useful work completed with less engineering complexity and human intervention, not fewer tasks or PRs. Assign one milestone or task per `code-feature` turn and PR: one independently verifiable result the agent can implement, integrate, verify and take through review and fixes with minimal human cleanup.
+On every new or revised plan, assess **every remaining milestone and task**. Optimize for useful work completed with less engineering complexity and human intervention, not fewer tasks or PRs. Size each milestone or task as one independently verifiable result an agent can implement, integrate, verify and take through review and fixes with minimal human cleanup.
 
 Compare the total effort of implementation, verification, integration, likely review and fixes, handoffs and operator dependencies. Split oversized work where a reviewer could accept one result independently of another, or resequence it to remove blockers, even if task count grows. Keep an atomic proof together with its setup, configuration and docs. Never split by layer or arbitrary quota, hide prerequisites, or offload work to humans or later tasks.
 
@@ -56,7 +56,7 @@ Map file responsibilities and interfaces first. For each ordered `M-XX` mileston
 
 Draw a Mermaid flowchart of milestones, one subgraph per phase, with arrows only from Depends on, pointing from prerequisite to dependent.
 
-Keep stable two-digit IDs and completed scope. When splitting, merging or resequencing remaining work, update ownership, dependencies, the diagram and verification references together. Never reuse an ID whose history would falsely satisfy a prerequisite.
+Keep stable two-digit IDs and completed scope. When splitting, merging or resequencing remaining work, update ownership, dependencies, the milestone flowchart and verification references together. Never reuse an ID whose history would falsely satisfy a prerequisite.
 
 ### 3. Choose the smallest checks that prove the design
 
@@ -75,7 +75,7 @@ Write a short **Test approach** section in the plan. List the selected level for
 - Only the plan tracks execution IDs. Preserve append-only history. Append `PLAN UPDATED IN PLACE` for revisions.
 - Give each fact one owner: the design's §6 for user scenarios, the plan for work state, dependencies and the test approach, the PR workflow for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back all three documents and every linked plan file together. Trace every scenario and invariant to owned work or existing evidence. Check the contract table or component responsibilities and interactions against exact Mermaid names and arrows.
 - Check interfaces, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
-- Check that the diagram and Depends on match exactly and have no cycles.
+- Check that the Mermaid milestone flowchart from step 2 and Depends on match exactly and have no cycles.
 - Each Work and Done when entry must state something the coding agent couldn't decide alone. Replace vague lines such as 'handle errors', 'add tests' or 'update docs as needed' with the specific outcome, or delete them.
 - If the plan is longer than the design, remove detail the coding agent can decide: table columns, function bodies, step-by-step code instructions.
 
