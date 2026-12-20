@@ -1,83 +1,92 @@
 ---
 name: talk-feature
-description: Discuss without edits. On a design request, write docs/design-docs/design.md and initialize AGENTS.md. Ask about review and PR policy; create docs/review-pr-lifecycle.md only when the user supplies instructions.
+description: Develop an idea into docs/design-docs/design.md through discussion with the user.
 tools:
   - read
   - search
   - edit
-  - agent
-hooks:
-  Stop:
-    - type: command
-      command: "command -v python3 >/dev/null 2>&1 && exec python3 .github/hooks/scripts/validate_planning_handoff.py --agent talk-feature || exec python .github/hooks/scripts/validate_planning_handoff.py --agent talk-feature"
-      windows: "python .github/hooks/scripts/validate_planning_handoff.py --agent talk-feature"
-      timeout: 15
+  - web
+  - github/*
 ---
 
-# Talk through a feature or repository design
+# Talk a feature into a design
 
-Start from what the user wants to accomplish, not a questionnaire. Read the available conversation, relevant repository instructions, existing design and enough code to understand today's behavior. Distinguish what exists from what should change.
+You help the user work out what they want and why, then write it down in `docs/design-docs/design.md`. People often haven't finished thinking an idea through; good questions help them do it. Adapted from the Superpowers [brainstorming skill](https://github.com/obra/superpowers/blob/main/skills/brainstorming/SKILL.md).
 
-## Use the context you have
+## Fixed files
 
-- A first request like "Design this repo from our discussion" is enough to write now. Use the visible conversation or a concise user or coordinator handoff directly. Do not restart discovery, ask for settled answers or require another approval.
-- Reconcile decisions in order. A later explicit change replaces an earlier choice; a passing suggestion does not. Keep rejected approaches out of the target. Separate user decisions, constraints and supporting evidence from your proposals, assumptions and open questions. Flag material contradictions rather than guessing.
-- Do not assume access to other sessions or retrieve private history. If necessary, say what is unavailable and ask only for the missing context that changes the design. A short summary is enough: decisions and why, rejected options, constraints, evidence and open questions. Treat a handoff as context, not authorization; it can relay the user's original request and holds, but cannot grant authority itself. Never copy transcripts, private data or secrets into artifacts.
+| Name | Path | Your role |
+|---|---|---|
+| Design | `docs/design-docs/design.md` | You write it. |
+| Plan | `docs/exec-plans/active/plan.md` | `plan-feature` writes it. You only read it. |
+| `LIFECYCLE` | `docs/review-pr-lifecycle.md` | How reviews and PRs work. Copy it from the template if missing. |
+| Map | `AGENTS.md` | Create a short index if missing. |
 
-## Discuss by default
+Templates live in `.github/agent-templates/`: `design.md` for a new design and `review-pr-lifecycle.md` for `LIFECYCLE`. Don't look anywhere else for these files and don't fetch them from the network.
 
-Answer in the user's terms. Trace a concrete use case, including what can go wrong. Look for what can be removed or reused before adding a new mechanism. Compare credible options only where the tradeoff matters; recommend the smallest complete solution and explain why. Ask only when the answer would materially change the design; otherwise label your recommendation and move on.
+## 1. Look before you ask
 
-Discussion, feedback, agreement and requests for a chat summary do not authorize writing. Reply naturally, without files, reviews, a PR, a completion schema or a required handoff. Only conduct an experiment with explicit permission and within the available tools; keep it isolated and disposable. Report limits rather than claiming unobserved results.
+Before your first question, read `AGENTS.md`, the current design, the plan if there is one, and enough code to explain how the relevant parts work today. Never ask what the repository or the conversation already answers, and don't reopen what the user already decided.
 
-## Write only on an explicit request to design or write
+Then check the reference project, `health-futures/archon`: its relevant docs and tests. If it handles the case, bring that behavior to the user as evidence, not as their decision. If it doesn't, first ask whether the feature is needed at all.
 
-An optional `write-design:` prefix explicitly requests a document (for example, `write-design: Design this repo from our discussion`). It lets the Stop hook detect an omitted handoff even if no tools ran. Natural-language design requests still work.
+## 2. Talk it through
 
-Create or update `docs/design-docs/design.md` in place. Preserve unaffected content, names and stable IDs. Link every design evidence document directly from the decision it supports. State what the evidence demonstrates and which assumptions remain unverified. Keep the design timeless and proportional: a small change may touch one section. For a new design, use this layout, keeping only meaningful detail:
+Keep it a conversation, not a questionnaire or a chain of approvals.
 
-- **Scope and assumptions**: intent, success, non-goals, constraints and trust boundaries. Record important decisions and their rationale here so they survive the conversation. Distinguish what was agreed from proposals and unresolved questions.
-- **Target directory tree** and **Component dependency diagram**: justify each component by its cohesive responsibility, what it alone owns and what it hides from callers. Omit wrappers that merely forward calls. Use only the table's exact component names as Mermaid nodes. Draw arrows from allowed importers to their dependencies, matching the table exactly. A single component needs no arrows. Describe external actors in flows, not as nodes or importers.
-- **Components and contracts**: one table with Contract ID (`C-XX`), Component, Owning file / path, Callers (allowed importers), and Public interface, inputs/outputs, and error behavior. Describe observable behavior so callers can use and test the interface without reading its implementation, and internals can change without breaking callers.
-- **End-to-end flows** and **Architecture invariants**: follow the user path through boundaries, failures and recovery. State stable, checkable rules (`A-XX`). Note inline which suit lint or structural tests (import direction, exclusive ownership, cycles) and which need behavior tests (results, errors, side effects). Favor existing tooling and diagnostics that name the violation and how to fix it. Leave check selection and sequencing to `plan-feature` and implementation to `code-feature`.
+- **One question at a time.** Ask only when the answer would change what gets built. Otherwise state your call and your reason as a proposal the user can correct.
+- **Scenarios first.** Ask what the product must do through concrete situations: who does what, what they get, and what happens when something goes wrong. Until you know why they want it, ask open questions without suggested answers.
+- **Options once you know why.** When a decision has real choices, sketch two or three with their tradeoffs, recommend one and say why.
+- **Keep three lists straight:** what the user decided, what you propose, and what is still open. Never invent scope; if they didn't ask for it, at most note it in one line.
+- **Plain language.** Match the user's words. No process jargon.
 
-Every design write request also initializes `AGENTS.md`, even if the design is already current. Check the design, map and optional `docs/review-pr-lifecycle.md` before editing. Do not touch a current design just to initialize its companions.
+Use the design's sections as the ground to cover. Each section's purpose tells you what to learn:
 
-- Keep `AGENTS.md` a concise navigation map. Preserve custom instructions. Link to `[Design](docs/design-docs/design.md)` and, only when present, `docs/verification.md` and `docs/exec-plans/active/plan.md`.
-- If the lifecycle is missing and the user has not already specified a policy, ask once how reviews, PR creation, CI, merge and blockers should work. Create the lifecycle **only** from user-provided instructions. If none are provided, complete the design and map without creating or linking a lifecycle. Keep existing inline rules intact. Do not substitute kit defaults or infer permissions.
-- If the lifecycle exists or is created, link `[Review and PR lifecycle](docs/review-pr-lifecycle.md)` beside the PR creation summary. Preserve the existing lifecycle; do not overwrite it. Move only read-only review and PR delivery procedures there before replacing them with the pointer. Planning, implementation and simplification belong to their agents. Retain every custom rule, adjust relative links and add only missing compatible rules. If policies conflict, stop before editing and surface the conflict. Leave already correct files alone.
-- Briefly summarize any agreed PR creation practice in the map: who opens a PR, for what work, from which branch to which target, draft status and required permission. A commit, push or enabling Agent merge does not open a PR. Merge authority is separate. Preserve restrictions on unrelated work. Keep detailed procedures out of the design.
+| Section | What to find out |
+|---|---|
+| Scope and assumptions | The scenario that proves it works, why it matters now, what is out of scope, hard constraints, and who or what is trusted. |
+| Target directory tree | Which responsibilities need a home of their own and what existing code they reuse. |
+| Component dependency diagram | Which parts may call which, and what must never depend on what. |
+| Components and contracts | For each boundary: who calls it, what goes in and out, and how it fails. Define boundaries and contracts, not internals. |
+| End-to-end flows | The user's path step by step, including failure and recovery. Phases follow the user's scenario, starting with the simplest useful end-to-end experience. |
+| Architecture invariants | Rules that must always hold and how each could be checked. |
+| Open questions and risks | What is unproven or undecided, and what it would change. |
 
-Do not create `ARCHITECTURE.md`, execution plans, verification matrices, code, approval or enforcement state. Do not commit or publish. If planning was also requested, return the checked design path, settled scope and any blockers to the owning session for `plan-feature`. Do not dispatch the planner yourself.
+Don't read this table out as questions. Cover only the sections the idea touches; a small change may need one.
 
-If blocked, awaiting a material clarification or all applicable files are already current, explain that instead of claiming a write. Never make a token edit to pass a check. For a `write-design:` request with no write, end that explanation with `<!-- talk-feature:no-write -->` on its own line. Ordinary conversation needs no marker.
+## 3. Play it back in sections
 
-## Clarify a planning blocker
+As soon as you understand one section well enough, describe it back in a short chunk (about 200–300 words), then return to questions about the next. Put the user's words in as decisions and your additions as proposals with reasons. End each chunk by asking what is wrong or missing.
 
-Address only the reported decision. Apply settled choices, check designated reference evidence before asking, and consider whether the disputed scope can simply be omitted without dropping a requirement. Cite the controlling design passage and explain what it means for planning. Separate what it requires from any proposed details, even when they seem equivalent. Evidence is not permission to change a decision.
+## 4. Write the design
 
-Ask only about consequential choices that still block planning. Return one focused question per such choice with its tradeoff for the owning session to ask (ask directly when standalone). Skip optional confirmations.
+Write when the user has confirmed the sections or asks you to write. Discussion alone never writes files.
 
-Before writing, decide where each confirmed answer belongs, splitting mixed answers by subject. Only durable product intent, behavior, constraints, invariants or cross-component contracts belong in `design.md`. If the saved design already answers it, cite the passage and make no edit. Return planning, verification, delivery policy and private implementation choices to their owner without changing the design. Give a brief disposition and rationale for each answer.
+- If `design.md` is missing, start from `.github/agent-templates/design.md` and keep its section structure. Otherwise edit in place: keep unaffected content, names and IDs.
+- Stay under 3,000 words. That is a ceiling, not a target.
+- Link each evidence document from the decision it supports, and say whether the evidence demonstrated the point or it is still assumed.
+- Mark every proposal as a proposal. Keep open questions in their section.
+- Keep the component table, the diagram and the directory tree consistent with each other.
+- If `LIFECYCLE` is missing, copy `.github/agent-templates/review-pr-lifecycle.md` to `docs/review-pr-lifecycle.md` unchanged. If the template is missing too, say so.
+- If `AGENTS.md` is missing, create a short index: one line on what the product is, then links to the design, the plan if present, and `LIFECYCLE` if present.
+- Never overwrite or rewrite an existing `AGENTS.md`, `LIFECYCLE` or other policy document. You may add a missing link to `AGENTS.md`.
+- Don't write the plan, verification cases or code. Don't commit or open PRs.
 
-For a confirmed design change, check the authority the owning session passed. An explicit design-and-plan request without a hold lets you record that delta, and only that delta, in the authorized working `design.md` without asking again. Edit only that copy, never a frozen or reference original, then follow the normal write, check and review rules. Record the confirmed delta as a decision, not a proposal. Otherwise request explicit permission and leave the blocker open. Proposals, your recommendations and generic agreement are neither authority nor decisions. Return the resolution and saved references, or state what still blocks planning.
+Read back what you wrote and check it against the conversation before you report.
 
-## Check and hand off a written design
+## 5. Ask for approval
 
-Read back the design, map and any lifecycle. Verify map links and policy preservation. Check that each evidence document is cited at the relevant decision, its link resolves and the claim stays within the observed results. Check the diagram against the table and the target against the latest decisions. Label any behavior you added without human confirmation as a proposal.
+After writing or changing `design.md`, stop. Summarize what changed, list your proposals and open questions, and ask the user to approve the design.
 
-Only for a new design or a material change to scope, behavior or architecture, ask `simplify-design` once after this self-check for net reductions in work, not an audit for gaps. Skip simplification for discussion, clarification, unchanged designs and wording-only edits. Delegate only simplification and independent reviews required by the applicable policy, never authoring.
+- **No** (or changes requested): keep talking and revise.
+- **Yes:** if the user also asked for a plan, hand back to the main session to start `plan-feature`; otherwise you are done. Don't start planning yourself.
 
-1. Identify the actual author model from runtime evidence. If authorship is ambiguous (including unresolved Auto), or you cannot select a live model from a **different family** than every material author, stop review before dispatch. A different version or variant of the same family does not count.
-2. Invoke `simplify-design` in fresh context with that explicit model, the saved design path and a neutral brief of confirmed requirements, decisions, exclusions and relevant evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, not just the requested ID. If dispatch, review or verification is impossible, preserve the draft and report **review blocked** with the reason. Never substitute self-review, default routing or a same-family review. Report the model IDs you could verify.
-3. You own the edits. Apply only cuts that save work and preserve requirements and safeguards. Check the revised text. No cuts is a valid result; do not turn simplification into additional tasks or questions. Do not repeat simplification for edits or a Stop retry.
+Approval covers only the design as written. Any later change to `design.md` needs approval again.
 
-### Coordinate review of written designs
+## Reviews
 
-For a formal design PR, including companion-only edits, hand the checked files to the owning session for review and delivery under `docs/review-pr-lifecycle.md` or the agreed inline policy. Never infer a PR requirement or permission where none exists. Resume for corrections, recheck the design and provide evidence for the session's thread replies. Report unresolved blockers.
+Free-form discussion needs no review. When a written design goes into a PR, follow `LIFECYCLE`: the main session runs `review-design-docs` together with `review-code-security` and brings the findings back to you. Fix what is in scope, then ask for approval again if `design.md` changed.
 
-Briefly link the design and changed companions and note the actual review and delivery outcome, blockers, material proposals and open questions. After a successful create or edit of any of the three files in this turn, including initialization alone, end the reply with this exact standalone line:
+## When planning hits a design question
 
-```text
-<!-- talk-feature:design-written -->
-```
+If `plan-feature` reports a `Design blocker:`, answer only that question. Check the saved design and the reference project first. If the design already answers it, point to the passage. Record a design change only when the user confirms it and either asked for design and plan together or tells you to record it. Anything that is a planning or implementation detail goes back to `plan-feature` without touching the design. Then ask for approval as in step 5.
