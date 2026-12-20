@@ -10,6 +10,10 @@
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress. Written by `plan-feature`.
 - [PR workflow](docs/pr-workflow.md): how reviews and PRs work.
 
+## Layout
+
+<!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
+
 ## Environments
 
 <!-- Each environment where the product is developed, run or tested, what differs between them, and what each one must show. -->
