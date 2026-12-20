@@ -34,7 +34,7 @@ async function answer(page, count) {
   return turn.locator('.reply').textContent();
 }
 
-async function demonstrate(context, page, command, key) {
+async function protect(context, page, key) {
   assert.equal((await page.goto(url)).status(), 403);
   await context.route('**/*', route => {
     const request = route.request();
@@ -42,6 +42,65 @@ async function demonstrate(context, page, command, key) {
     return route.continue({ headers: { ...request.headers(), 'x-c2-key': key } });
   });
   await open(page);
+}
+
+async function login(page, number) {
+  await page.locator('#account').selectOption(`member-${number}`, { timeout: 5000 });
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText(`Signed in as ${100 + number}`, { exact: true }).waitFor();
+}
+
+async function home(page, title) {
+  stage = 'home orders';
+  const orders = {
+    'activity-desc': [title, 'Mike', 'Alpha', 'Zulu'],
+    'activity-asc': ['Zulu', 'Alpha', 'Mike', title],
+    'created-asc': [title, 'Zulu', 'Alpha', 'Mike'],
+    'created-desc': ['Mike', 'Alpha', 'Zulu', title],
+    'title-asc': [title, 'Alpha', 'Mike', 'Zulu'],
+    'title-desc': ['Zulu', 'Mike', 'Alpha', title]
+  };
+  const titles = () => page.locator('nav .title').allTextContents();
+  assert.deepEqual(await titles(), orders['activity-desc']);
+  for (const [order, expected] of Object.entries(orders)) {
+    await page.locator('#sort').selectOption(order);
+    assert.deepEqual(await titles(), expected);
+  }
+  stage = 'participant and creator filters';
+  await page.locator('#participant').selectOption('102');
+  assert.deepEqual(await titles(), ['Zulu', title]);
+  await page.locator('#creator').selectOption('101');
+  assert.deepEqual(await titles(), [title]);
+  await page.reload();
+  await page.locator('nav a').first().waitFor();
+  assert.deepEqual(await titles(), [title]);
+  await page.locator('#creator').selectOption('102');
+  assert.deepEqual(await titles(), ['Zulu']);
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelector('#creator').value === '101');
+  assert.deepEqual(await titles(), [title]);
+  assert.equal(await page.locator('#participant').inputValue(), '102');
+  stage = 'theme and layout';
+  await page.emulateMedia({ colorScheme: 'dark' });
+  for (const [theme, scheme] of [['system', 'dark'], ['light', 'light'], ['dark', 'dark']]) {
+    await page.locator('#theme').selectOption(theme);
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), scheme);
+  }
+  for (const width of [360, 1280]) {
+    await page.setViewportSize({ width, height: 760 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.locator('nav a').first().click();
+    await page.locator('#claim').click({ trial: true });
+  }
+}
+
+async function demonstrate(context, page, command, peer) {
+  if (!live) {
+    stage = 'separate sign-ins';
+    await login(page, 1);
+    assert.equal(await peer.locator('nav a').count(), 0);
+    await login(peer, 2);
+  }
   if (process.argv.includes('--force-failure')) {
     stage = 'forced cleanup';
     throw Error();
@@ -61,37 +120,73 @@ async function demonstrate(context, page, command, key) {
   const nonce = randomUUID();
   const title = `<i>first</i> ${nonce}`;
   await submit(page, title);
+  stage = 'first running status';
   await page.getByText('running', { exact: true }).first().waitFor();
   await page.locator('nav time').waitFor();
   assert.equal(await page.locator('article i').count(), 0);
+  stage = 'peer reads literal title';
+  await peer.getByRole('link', { name: title }).click();
+  await peer.getByText('Author 101', { exact: true }).waitFor();
   await page.close();
   assert.equal(await command('verify ' + nonce), 'verified');
   assert.equal(await command('release'), 'released');
-  stage = 'completion with no page open';
+  stage = 'completion with author disconnected';
   assert.equal(await command('finished'), 'finished');
   page = await context.newPage();
   await open(page);
+  stage = 'return profile identity';
+  if (await page.locator('#account').or(page.locator('#identity')).filter({ visible: true }).first()
+    .evaluate(node => node.id) === 'account') await login(page, 1);
   stage = 'return to saved reply';
   await page.getByRole('link', { name: title }).click();
+  stage = 'literal saved reply';
   assert.equal(await answer(page, 1), '<b>saved</b>');
   assert.equal(await page.locator('article b').count(), 0);
+  stage = 'distinct home data';
+  for (const [owner, text] of [[peer, 'Zulu'], [page, 'Alpha'], [page, 'Mike']]) {
+    stage = `create ${text}`;
+    await owner.locator('.new').click();
+    await submit(owner, text);
+    await answer(owner, 1);
+  }
+  stage = 'claim without submission';
+  await peer.getByRole('link', { name: 'Mike' }).click();
+  await peer.locator('#claim').click();
+  await peer.getByText('Holder 102', { exact: true }).first().waitFor();
+  await page.getByRole('link', { name: title }).click();
+  await peer.getByRole('link', { name: title }).click();
   stage = 'running and queued';
   await submit(page, 'pause');
   await page.locator('article').nth(1).getByText('running').waitFor();
-  await submit(page, 'queued turn');
+  await peer.locator('#claim').click();
+  await submit(peer, 'queued turn');
   await page.locator('article').nth(2).getByText('queued', { exact: true }).waitFor();
+  assert.ok(await page.locator('textarea').isDisabled());
+  assert.equal(await command('authors'), 'verified');
+  stage = 'sign-out during polling';
+  const logout = peer.waitForResponse(response => response.url() === url + '/logout');
+  await peer.locator('#logout').click();
+  assert.equal((await logout).status(), 200);
+  await peer.locator('#account').waitFor();
+  await peer.waitForTimeout(900);
+  assert.equal(await peer.locator('article, nav a').count(), 0);
+  assert.equal(await peer.evaluate(async () => (await fetch('/runs')).status), 401);
   await page.close();
   stage = 'restart';
   assert.equal(await command('restart'), 'restarted');
   page = await context.newPage();
   await open(page);
+  await login(page, 1);
+  await login(peer, 2);
   stage = 'drain and deliberate retry';
   await page.getByRole('link', { name: title }).click();
-  assert.equal(await answer(page, 3), 'queued turn: 1 after <b>saved</b>');
-  await submit(page, 'fresh');
-  assert.equal(await answer(page, 4), 'fresh: 2 after queued turn: 1 after <b>saved</b>');
+  assert.equal(await answer(page, 3), '102 queued turn: 1 after <b>saved</b>');
+  await peer.getByRole('link', { name: title }).click();
+  await submit(peer, 'fresh');
+  assert.equal(await answer(page, 4), '102 fresh: 2 after 102 queued turn: 1 after <b>saved</b>');
   assert.equal(await page.getByText('interrupted', { exact: true }).count(), 1);
   assert.equal(await page.locator('article').count(), 4);
+  await home(page, title);
 }
 
 try {
@@ -103,10 +198,26 @@ try {
       return receive();
     }
     stage = 'disposable profile';
-    await withEdge((context, page) => demonstrate(context, page, command, key), pin);
+    await withEdge(async (context, page) => {
+      await protect(context, page, key);
+      if (live) return demonstrate(context, page, command);
+      await page.evaluate(() => localStorage.profile = 'first');
+      await withEdge(async (other, peer) => {
+        await protect(other, peer, key);
+        stage = 'profile isolation';
+        assert.equal(await peer.evaluate(() => localStorage.profile), undefined);
+        await peer.evaluate(() => localStorage.profile = 'second');
+        assert.equal(await page.evaluate(() => localStorage.profile), 'first');
+        console.log('Two protected profiles, header rejection and isolation: pass');
+        await demonstrate(context, page, command, peer);
+      }, pin);
+    }, pin);
   });
   console.log(live ? 'SDK recall: pass' : 'Edge return and recovery: pass');
-} catch {
-  console.error(`${stage}: failed`);
+} catch (error) {
+  const reason = error.name === 'TimeoutError' ? 'timeout' :
+    error.code === 'ERR_ASSERTION' ? 'assertion' :
+    error.message.includes('strict mode violation') ? 'ambiguous locator' : 'failed';
+  console.error(`${stage}: ${reason}`);
   process.exitCode = 1;
 }

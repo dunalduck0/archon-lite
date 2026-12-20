@@ -13,3 +13,9 @@ No release blocker. Direct Ubuntu tests, not hosted CI. Deferred server deployme
 Replaced SQLite with PostgreSQL 17 and an exclusive worker. `npm test` 5/5 on both machines; `npm run remote -- postgres` 7/7 plus persistence, competing ownership and restart checks. Playwright headless Edge connected directly to Ubuntu over HTTPS. Forced failure then `npm run edge` passed, including a unique prompt independently read from PostgreSQL, closed-page completion and app/database restart. `npm run live` passed real Ubuntu SDK reply and recall. No c2 containers or listeners left.
 
 SSH forwarding was prohibited, resolved with coordinator-approved direct LAN binding, temporary pinned certificate and per-run header. Not a production login. No SQLite import. Deferred shared access, Stop/Resume and repository work.
+
+## v0.3 | 00:58:36–01:10:02 | Shared turns | 917 design / 850 plan words
+
+Added a fixed ten-ID roster, browser sign-out, claim and author-bound retries, filters, sorting, themes and responsive layout. Offline 7/7 on both machines; PostgreSQL 9/9 plus two restarts. Two disposable Edge profiles passed direct Ubuntu HTTPS handoff, author/nonce verification, six orders, combined filters, themes, narrow and wide views after forced cleanup. Separate live single-user SDK recall passed.
+
+No release blocker. Fresh shared data; anonymous history not migrated. OAuth and per-author clients are stand-ins, not production authorization. Dynamic admission, run controls and repository workflows deferred.

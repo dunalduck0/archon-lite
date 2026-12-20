@@ -1,6 +1,8 @@
 const $ = selector => document.querySelector(selector);
 const selected = () => location.hash.slice(1);
-let previous, pending;
+const filters = ['sort', 'creator', 'participant'];
+let user, pending, previous, busy = false, epoch = 0, revision = 0;
+let list = [];
 
 function element(tag, text, className = '') {
   const node = document.createElement(tag);
@@ -10,94 +12,207 @@ function element(tag, text, className = '') {
 }
 
 function recent(row) {
-  const link = element('a', row.title);
+  const link = element('a', '');
   link.href = '#' + row.sessionId;
   if (row.sessionId === selected()) link.setAttribute('aria-current', 'page');
-  link.append(element('time', `${row.status} · ${row.activity} UTC`));
+  link.append(element('span', row.title, 'title'),
+    element('small', `Creator ${row.creator} · Holder ${row.holder}`),
+    element('time', `${row.status} · ${row.activity} UTC`));
   return link;
 }
 
 function turn(row) {
   const card = document.createElement('article');
-  card.append(element('p', row.text, 'prompt'), element('small', row.status));
+  card.append(element('small', `Author ${row.author}`), element('p', row.text, 'prompt'), element('small', row.status));
   if (row.reply) card.append(element('p', row.reply, 'reply'));
   if (row.error) card.append(element('p', row.error, 'error'));
   return card;
 }
 
-async function read(path) {
-  const response = await fetch(path);
-  if (!response.ok) throw Error();
-  return response.json();
+function renderList() {
+  const params = new URLSearchParams(location.search);
+  const ids = new Set(list.flatMap(row => [row.creator, row.holder, ...row.participants]));
+  for (const name of filters) {
+    const control = $('#' + name);
+    const value = params.get(name);
+    if (name !== 'sort') {
+      control.replaceChildren(new Option('Everyone', ''), ...Array.from(ids, id => new Option(id, id)));
+    }
+    control.value = value ?? '';
+    if (control.selectedIndex < 0) control.selectedIndex = 0;
+  }
+  const [field, direction] = $('#sort').value.split('-');
+  const creator = $('#creator').value, participant = $('#participant').value;
+  const rows = list.filter(row => (!creator || creator === row.creator) &&
+    (!participant || row.participants.includes(participant)));
+  rows.sort((a, b) => a[field].localeCompare(b[field]) * (direction === 'asc' ? 1 : -1));
+  $('nav').replaceChildren(...rows.map(recent));
 }
 
-let revision = 0;
+for (const name of filters) {
+  $('#' + name).onchange = event => {
+    const url = new URL(location.href);
+    const value = event.target.value;
+    if (value) url.searchParams.set(name, value);
+    else url.searchParams.delete(name);
+    history.pushState(null, '', url);
+    renderList();
+  };
+}
+$('#theme').value = localStorage.theme || 'system';
+$('#theme').onchange = () => {
+  document.documentElement.dataset.theme = localStorage.theme = $('#theme').value;
+};
+$('#theme').onchange();
+
+function controls() {
+  const id = selected();
+  const row = list.find(item => item.sessionId === id);
+  const mine = !id || row?.holder === user;
+  $('#holder').textContent = row ? `Holder ${row.holder}` : '';
+  $('#claim').hidden = !row || mine;
+  $('#claim').disabled = busy;
+  $('form button').disabled = $('textarea').disabled = busy || !mine;
+}
+
+function clear() {
+  epoch++;
+  revision++;
+  user = previous = pending = undefined;
+  busy = false;
+  list = [];
+  $('#home').hidden = $('main').hidden = true;
+  $('#login').hidden = false;
+  $('textarea').value = '';
+  for (const selector of ['nav', 'section', '#identity', '#holder', '#connection', '[role=alert]', '#creator', '#participant']) {
+    $(selector).replaceChildren();
+  }
+}
+
+async function request(path, body) {
+  const response = await fetch(path, body === undefined ? {} : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const value = await response.json();
+  if (!response.ok) throw Error(value, { cause: response.status });
+  return value;
+}
+
 async function refresh() {
   const current = ++revision;
   const id = selected();
   try {
-    const [list, turns] = await Promise.all([
-      read('/runs'), id ? read('/runs/' + encodeURIComponent(id)) : []
+    const me = await request('/me');
+    if (current !== revision) return;
+    if (user && user !== me) return clear();
+    const [rows, turns] = await Promise.all([
+      request('/runs'), id ? request('/runs/' + encodeURIComponent(id)) : []
     ]);
     if (current !== revision || id !== selected()) return;
+    user = me;
     $('#connection').textContent = '';
-    const snapshot = JSON.stringify([id, list, turns]);
+    const snapshot = JSON.stringify([id, rows, turns]);
     if (snapshot === previous) return;
     previous = snapshot;
-    $('nav').replaceChildren(...list.map(recent));
+    list = rows;
+    $('#login').hidden = true;
+    $('#home').hidden = $('main').hidden = false;
+    $('#identity').textContent = `Signed in as ${user}`;
+    $('#logout').hidden = user === 'live';
+    $('#notice').textContent = user === 'live' ? 'Text sent to Copilot' : 'Shared · Stand-in replies';
+    renderList();
     $('section').replaceChildren(...turns.map(turn));
     $('#heading').textContent = id ? 'Conversation' : 'New task';
-    $('textarea').placeholder = id ? 'Add a follow-up…' : 'Write a message to Copilot…';
-  } catch {
-    if (current === revision) $('#connection').textContent = 'Cannot load history. Check Sessions or choose New task.';
+    $('textarea').placeholder = id ? 'Add a follow-up…' : 'Write a message…';
+    controls();
+  } catch (error) {
+    if (current !== revision) return;
+    if (error.cause === 401) return clear();
+    $('#connection').textContent = 'Cannot load history. Check Sessions or choose New task.';
+    if (error.cause === 404) location.hash = '';
   }
 }
 
-window.addEventListener('hashchange', () => {
+for (let i = 1; i <= 10; i++) $('#account').add(new Option(`Member ${i}`, `member-${i}`));
+$('#signin').onclick = async () => {
+  $('#signin').disabled = true;
+  try {
+    await request('/login', { account: $('#account').value });
+    await refresh();
+  } catch { $('#connection').textContent = 'Sign-in failed. Check membership and retry.'; }
+  finally { $('#signin').disabled = false; }
+};
+$('#logout').onclick = async () => {
+  clear();
+  history.replaceState(null, '', '/');
+  $('#signin').disabled = true;
+  try {
+    await request('/logout', {});
+    $('#home').insertBefore($('#logout'), $('.new'));
+    $('#signin').disabled = false;
+  } catch {
+    $('#connection').textContent = 'Sign-out not confirmed. Retry sign-out.';
+    $('#login').append($('#logout'));
+  }
+};
+
+window.addEventListener('popstate', () => {
+  if (!user) return;
+  renderList();
   previous = undefined;
   $('section').replaceChildren();
   $('textarea').value = '';
   $('[role=alert]').textContent = '';
+  controls();
   refresh();
 });
 
-$('form').onsubmit = async event => {
+async function write(path, body) {
+  const current = epoch;
+  const alert = $('[role=alert]');
+  busy = true;
+  controls();
+  alert.textContent = '';
+  try {
+    const result = await request(path, body);
+    if (current !== epoch) return;
+    if (path === '/runs') {
+      pending = undefined;
+      if ((selected() || undefined) !== body.sessionId) return;
+      $('textarea').value = '';
+      location.hash = result.sessionId;
+    }
+    await refresh();
+  } catch (error) {
+    if (current !== epoch) return;
+    if (error.cause === 401) return clear();
+    alert.textContent = error.cause && error.cause < 500 ? error.message :
+      'Not confirmed. Retry the same action to check.';
+  } finally {
+    if (current === epoch) {
+      busy = false;
+      controls();
+    }
+  }
+}
+
+$('#claim').onclick = () => write('/claim', { sessionId: selected() });
+$('form').onsubmit = event => {
   event.preventDefault();
   const text = $('textarea').value;
   const sessionId = selected() || undefined;
-  const alert = $('[role=alert]');
   if (!text.trim()) {
-    alert.textContent = 'Enter a message.';
+    $('[role=alert]').textContent = 'Enter a message.';
     return;
   }
   if (pending?.text !== text || pending.sessionId !== sessionId) {
     pending = { requestId: crypto.randomUUID(), sessionId, text };
   }
-  $('button').disabled = $('textarea').disabled = true;
-  alert.textContent = '';
-  try {
-    const response = await fetch('/runs', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pending)
-    });
-    const result = await response.json();
-    if (!response.ok) {
-      alert.textContent = result;
-      return;
-    }
-    pending = undefined;
-    if ((selected() || undefined) !== sessionId) return;
-    $('textarea').value = '';
-    location.hash = result.sessionId;
-    await refresh();
-  } catch {
-    alert.textContent = 'Submission not confirmed. Send the same message again to check.';
-  } finally {
-    $('button').disabled = $('textarea').disabled = false;
-  }
+  write('/runs', pending);
 };
 
 async function poll() {
-  await refresh();
+  if (user || $('#login').hidden) await refresh();
   setTimeout(poll, 650);
 }
 poll();

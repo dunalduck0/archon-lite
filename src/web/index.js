@@ -1,11 +1,11 @@
 import { createServer } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { sessions } from '../sessions/index.js';
 
-async function route(req, res, app, host, lan) {
+async function route(req, res, app, host, lan, logins) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -19,18 +19,24 @@ async function route(req, res, app, host, lan) {
     }
   }
   if (!app) return json(503, 'Starting Sessions.');
+  const token = /(?:^|; *)c2=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
+  const identity = () => app.single ? 'live' : logins.get(token);
+  const cookie = value => res.setHeader('Set-Cookie',
+    `c2=${value}; Path=/; HttpOnly; SameSite=Strict${lan ? '; Secure' : ''}`);
   try {
     if (req.method === 'GET') {
-      if (req.url === '/runs') return json(200, await app.list());
-      if (/^\/runs\/[\w-]{1,100}$/.test(req.url)) return json(200, await app.history(req.url.slice(6)));
-      const asset = new Map([['/', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css']]).get(req.url);
+      const author = identity();
+      if (req.url === '/me') return json(200, app.admit(author));
+      if (req.url === '/runs') return json(200, await app.list(author));
+      if (/^\/runs\/[\w-]{1,100}$/.test(req.url)) return json(200, await app.history(author, req.url.slice(6)));
+      const asset = new Map([['/', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css']]).get(req.url.split('?')[0]);
       if (asset) {
         const data = readFileSync(new URL(asset, import.meta.url));
         const mime = asset.endsWith('.js') ? 'javascript' : asset.split('.')[1];
         return res.writeHead(200, { 'Content-Type': `text/${mime}; charset=utf-8` }).end(data);
       }
     }
-    if (req.method === 'POST' && req.url === '/runs') {
+    if (req.method === 'POST') {
       if (req.headers.origin !== `${lan ? 'https' : 'http'}://${host}`) return json(403, 'Forbidden');
       if (req.headers['content-type'] !== 'application/json') return json(415, 'Expected JSON');
       let body = '';
@@ -41,22 +47,39 @@ async function route(req, res, app, host, lan) {
       }
       let input;
       try { input = JSON.parse(body); } catch { return json(400, 'Invalid JSON'); }
-      return json(202, await app.submit(input));
+      if (!app.single && req.url === '/login') {
+        if (!input?.account || Object.keys(input).length !== 1) return json(400, 'Invalid');
+        const id = app.login(input.account);
+        logins.delete(token);
+        const next = randomUUID();
+        logins.set(next, id);
+        cookie(next);
+        return json(200, id);
+      }
+      if (!app.single && req.url === '/logout') {
+        logins.delete(token);
+        cookie('; Max-Age=0');
+        return json(200, null);
+      }
+      if (req.url === '/claim') return json(200, await app.claim(identity(), input));
+      if (req.url === '/runs') return json(202, await app.submit(identity(), input));
     }
     return json(404, 'Missing');
   } catch (error) {
-    const status = new Map([['Invalid', 400], ['Missing', 404], ['Conflict', 409]]).get(error.message);
+    const status = new Map([['Unauthorized', 401], ['Not holder', 403],
+      ['Invalid', 400], ['Missing', 404], ['Conflict', 409]]).get(error.message);
     return status ? json(status, error.message) : json(503, 'Check storage and restart Sessions.');
   }
 }
 
-export async function start(createClient, lan) {
+export async function start(config, lan) {
   process.title = 'c2-sessions';
   if (lan && (!Buffer.isBuffer(lan.token) || lan.token.length < 32)) throw Error('Missing LAN key');
   const address = lan ? '192.168.1.55' : '127.0.0.1';
   let app, shutdown;
   const server = lan ? createSecureServer(lan.tls) : createServer();
-  server.on('request', (req, res) => route(req, res, app, `${address}:4201`, lan));
+  const logins = new Map();
+  server.on('request', (req, res) => route(req, res, app, `${address}:4201`, lan, logins));
   server.listen(4201, address);
   await once(server, 'listening');
   function close() {
@@ -68,7 +91,7 @@ export async function start(createClient, lan) {
     return shutdown;
   }
   try {
-    app = await sessions(createClient, () => {
+    app = await sessions(config, () => {
       console.error('Storage unavailable. Check PostgreSQL and restart Sessions.');
       void close();
     });

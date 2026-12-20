@@ -8,18 +8,45 @@
 <aside>
   <small>ARCHON LITE</small>
   <h1>Sessions</h1>
+  <label>Theme
+    <select id="theme">
+      <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+    </select>
+  </label>
+  <div id="login" hidden>
+    <label>OAuth stand-in <select id="account"></select></label>
+    <button id="signin">Sign in</button>
+  </div>
+  <div id="home" hidden>
+  <p id="identity"></p>
+  <button id="logout">Sign out</button>
   <a class="new" href="#">＋ New task</a>
   <h2>Recent</h2>
+  <label>Sort
+    <select id="sort">
+      <option value="activity-desc">Latest activity</option>
+      <option value="activity-asc">Oldest activity</option>
+      <option value="created-desc">Newest created</option>
+      <option value="created-asc">Oldest created</option>
+      <option value="title-asc">Title A–Z</option>
+      <option value="title-desc">Title Z–A</option>
+    </select>
+  </label>
+  <label>Creator <select id="creator"></select></label>
+  <label>Participant <select id="participant"></select></label>
   <nav></nav>
+  </div>
+  <p id="connection"></p>
 </aside>
-<main>
+<main hidden>
   <h2 id="heading">New task</h2>
+  <p id="holder"></p>
+  <button id="claim" hidden>Claim turn</button>
   <section aria-label="Conversation"></section>
   <form>
     <textarea aria-label="Message" placeholder="Write a message to Copilot…" rows="4" required></textarea>
-    <footer><small>Saved locally · Text sent to Copilot</small><button>Send</button></footer>
+    <footer><small id="notice"></small><button>Send</button></footer>
   </form>
   <p role="alert"></p>
-  <p id="connection"></p>
 </main>
 </html>

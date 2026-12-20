@@ -14,3 +14,10 @@
 - Ports and Windows support? Approve Web 4201 and database 4202. Prefer Windows Edge to a second app deployment. CI? Keep credential-free checks separate from remote integration.
 - Approve design, map and M-02? Yes. Plan questions? None. Attempt the real server SDK separately and record missing operator authorization as outstanding.
 - SSH rejected forwarding. Change policy? No. Coordinator chose direct LAN on 192.168.1.55 only. Supersede tunnel assumptions with ephemeral HTTPS, pinned test certificate, per-run access header and loopback-only PostgreSQL. Require a browser submission independently observed in PostgreSQL.
+
+## v0.3
+
+- What changes? Ten synthetic accounts share all sessions. Creator starts with the turn. A claim transfers only future submission rights. Participants? Accepted authors, not readers or claimants.
+- How to test identity? Explicit OAuth and per-author SDK stand-ins only. Keep the real single-user smoke separate. Start fresh rather than invent authors for anonymous data.
+- What stays? PostgreSQL recovery and pinned LAN HTTPS. Approve design and map? Yes, including System theme and newest activity defaults.
+- Approve two-profile proof first and both directions for activity, creation and title? Yes. Manifest and publication ownership? Contestant, after local code handoff. Independent review remains optional.

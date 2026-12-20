@@ -1,5 +1,5 @@
 # archon-lite
-Sessions v0.2 saves text conversations in PostgreSQL. Copilot receives the current text and prior successful turns in this conversation. Tools are disabled. Serialized context over 16 KiB is rejected rather than shortened. Choose New task to start over. Do not enter secrets.
+Shared Sessions saves text conversations in PostgreSQL. Ten synthetic members share history. Sign-in and per-author replies are deterministic stand-ins, **not real authentication or Copilot access**. Anyone with access to the fixture can choose a member. Use only synthetic data. Tools are disabled. Serialized input (current text and all prior successful turns) over 16 KiB is rejected rather than shortened.
 
 ## Persistent loopback service
 
@@ -20,13 +20,17 @@ unset POSTGRES_PASSWORD
 docker exec "$PGDATABASE" pg_isready -U "$PGUSER" -d "$PGDATABASE"
 ```
 
-Wait for PostgreSQL to accept connections. With the operator's existing Copilot sign-in:
+Wait for PostgreSQL to accept connections. Use a fresh database: older anonymous records cannot be attributed and are not migrated. Configure both stand-ins and ten distinct positive numeric GitHub account IDs on each start:
 
 ```sh
+export C2_OAUTH=standin C2_SDK=standin
+export C2_IDS=101,102,103,104,105,106,107,108,109,110
 npm start
 ```
 
-Open **http://127.0.0.1:4201** on the same host. Choose New task, send a message, and return via Recent to see the reply or add a follow-up. Closing the page does not stop the queue.
+Open **http://127.0.0.1:4201** on the same host. Member 1 maps to the first configured ID, and so on. Sign in, choose New task and send a message. From another profile choose a different member, open the same conversation and claim the turn to send a follow-up. Claims change only the holder. Accepted work runs as its original author even after sign-out. Restart requires signing in again.
+
+Recent defaults to latest activity first. Sort by title, creation or activity in either direction. Creator and Participant filters combine in the URL. Participants have submitted at least one accepted prompt; reading or claiming alone does not count.
 
 Stop the app with Ctrl+C, then `docker stop "$PGDATABASE"`. To restart, restore `PGDATABASE`, `PGUSER` and `PGPASSWORD` in the same directory, run `docker start "$PGDATABASE"`, check readiness and run `npm start`. Only one worker can own the database. Losing its connection stops serving; restart explicitly. Queued tasks continue, while interrupted messages must be resubmitted deliberately. A previously dispatched SDK request may still have run.
 
@@ -36,8 +40,8 @@ Stop the persistent app and database first. Use synthetic data only. The remote 
 
 - `npm test` — offline architecture and SDK boundary checks.
 - `npm run remote -- postgres` — stage from Windows and run `npm ci`, offline checks and `npm run test:postgres` on Ubuntu. Exercises real PostgreSQL, loopback HTTP, competing workers, ownership loss and restart recovery with deterministic replies.
-- `npm run edge` — Windows headless Microsoft Edge, disposable profile and database, deterministic return and restart recovery.
-- `npm run live` — Windows Edge with the real SDK on Ubuntu using existing operator authentication. Sends only a generated synthetic label and a recall question. No simulated fallback.
+- `npm run edge` — two disposable Windows Edge profiles and a disposable database, shared turn handoff, recovery, filters, sorting, themes and layouts.
+- `npm run live` — separate single-user smoke only, not shared verification. Windows Edge with the real SDK on Ubuntu using existing operator authentication. Sends only a generated synthetic label and a recall question. No simulated fallback.
 
 Both browser commands use direct HTTPS only on `192.168.1.55:4201`. OpenSSL generates a temporary certificate with an IP SAN. The launcher passes the public-key pin and a per-run `x-c2-key` over SSH; every LAN request, including static assets, requires the header. Do not log the control stream. PostgreSQL stays on loopback. No SSH forwarding is used. Both commands accept `-- --force-failure` to exercise cleanup before sending messages. Rerun without that flag to verify recovery.
 

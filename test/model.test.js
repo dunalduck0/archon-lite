@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generate } from '../src/model/index.js';
+import { generate as run } from '../src/model/index.js';
 import { fake } from './fake.js';
+import * as service from '../src/sessions/index.js';
+
+const generate = (history, text, client) => run(history, text, new Map([['101', client]]), '101');
+
+test('shared startup requires explicit stand-ins and ten distinct numeric IDs', () => {
+  const env = { C2_OAUTH: 'standin', C2_SDK: 'standin', C2_IDS: '1,2,3,4,5,6,7,8,9,10' };
+  for (const change of [{ C2_OAUTH: '' }, { C2_SDK: 'live' }, { C2_IDS: '1,2,3,4,5,6,7,8,9,1' },
+    { C2_IDS: '1,2,3,4,5,6,7,8,9,name' }, { C2_IDS: '1' }]) {
+    assert.throws(() => service.shared({ ...env, ...change }), /stand-ins/);
+  }
+  assert.equal(service.shared(env).members.length, 10);
+});
 
 test('deny permissions and tools, preserve complete text history', async () => {
   const history = [{ text: 'first', reply: 'detail' }];
@@ -10,6 +22,11 @@ test('deny permissions and tools, preserve complete text history', async () => {
     return 'ok';
   }));
   assert.deepEqual(result, { reply: 'ok' });
+});
+
+test('missing saved author cannot select another client', async () => {
+  const clients = new Map([['101', fake(() => 'wrong')]]);
+  assert.match((await run([], 'x', clients, '102')).error, /author/);
 });
 
 test('unsafe configuration, access failure and overflow fail closed', async () => {

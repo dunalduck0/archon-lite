@@ -7,7 +7,32 @@ const overflow = 'Context too large. Start a new task with shorter text.';
 const unsafe = 'Cannot verify tools are disabled. Check the pinned SDK installation.';
 const unavailable = 'Copilot unavailable. Check sign-in and connectivity, then submit again.';
 
-export async function generate(history, text, createClient = options => new CopilotClient(options)) {
+export const liveClient = options => new CopilotClient(options);
+
+export function standin(author) {
+  return () => ({
+    async createSession() {
+      return {
+        sessionId: author,
+        rpc: { tools: {
+          async initializeAndValidate() {},
+          async getCurrentMetadata() { return { tools: [] }; }
+        } },
+        on() {},
+        async sendAndWait({ prompt }) {
+          const { history, text } = JSON.parse(prompt);
+          return { data: { content: `Stand-in ${author} · ${history.length} prior replies: ${text}` } };
+        }
+      };
+    },
+    async deleteSession() {},
+    async stop() {}
+  });
+}
+
+export async function generate(history, text, clients, author) {
+  const createClient = clients.get(author);
+  if (!createClient) return { error: 'Missing author credentials. Restore access for this author and retry.' };
   const prompt = JSON.stringify({ history, text });
   if (Buffer.byteLength(prompt) > 16384) return { error: overflow };
   let client, session, directory, failure;

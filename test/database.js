@@ -14,6 +14,11 @@ const docker = (...args) => execFileSync('docker', args, {
 }).trim();
 let stage = 'rootless Docker', id, volume;
 
+function checkPorts() {
+  const listeners = execFileSync('ss', ['-Hlt', 'sport = :4201 or sport = :4202'], { encoding: 'utf8' });
+  assert.ok(!listeners.trim());
+}
+
 async function connect() {
   for (let i = 0; i < 100; i++) {
     const db = new pg.Client({ connectionTimeoutMillis: 1000 });
@@ -80,6 +85,12 @@ async function controller(run) {
   }
   async function command(line) {
     stage = 'control';
+    if (line === 'authors') {
+      const { rows } = await db.query('SELECT text, author FROM runs ORDER BY seq');
+      assert.deepEqual(rows.slice(1).map(row => [row.text, row.author]),
+        [['Zulu', '102'], ['Alpha', '101'], ['Mike', '101'], ['pause', '101'], ['queued turn', '102']]);
+      return 'verified';
+    }
     if (line === 'release') {
       await send(line);
       return 'released';
@@ -103,7 +114,7 @@ async function controller(run) {
     }
     stage = 'nonce verification';
     assert.match(line, /^verify [a-f0-9-]{36}$/);
-    const result = await db.query('SELECT 1 FROM runs WHERE text=$1', [`<i>first</i> ${line.slice(7)}`]);
+    const result = await db.query("SELECT 1 FROM runs WHERE text=$1 AND author='101'", [`<i>first</i> ${line.slice(7)}`]);
     assert.equal(result.rowCount, 1);
     return 'verified';
   }
@@ -127,8 +138,16 @@ async function controller(run) {
 async function recovery(command) {
   const origin = 'http://127.0.0.1:4201';
   const api = origin + '/runs';
+  async function login(account) {
+    const response = await fetch(origin + '/login', { method: 'POST',
+      headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ account }) });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';')[0];
+  }
+  assert.equal((await fetch(api)).status, 401);
+  let cookie = await login('member-1');
   const submit = async body => {
-    const response = await fetch(api, { method: 'POST', headers: { origin, 'content-type': 'application/json' },
+    const response = await fetch(api, { method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
       body: JSON.stringify(body) });
     assert.equal(response.status, 202);
     return response.json();
@@ -136,7 +155,11 @@ async function recovery(command) {
   const nonce = randomUUID();
   const first = { requestId: nonce, text: `<i>first</i> ${nonce}` };
   const { sessionId } = await submit(first);
-  const history = async () => (await fetch(`${api}/${sessionId}`)).json();
+  const metadata = async () => (await (await fetch(api, { headers: { cookie } })).json())[0];
+  const initial = await metadata();
+  assert.equal(initial.creator, '101');
+  assert.equal(initial.holder, '101');
+  const history = async () => (await fetch(`${api}/${sessionId}`, { headers: { cookie } })).json();
   async function until(index, status) {
     for (let i = 0; i < 100; i++) {
       if ((await history())[index]?.status === status) return;
@@ -147,18 +170,34 @@ async function recovery(command) {
   assert.equal(await command(`verify ${nonce}`), 'verified');
   assert.equal(await command('release'), 'released');
   assert.equal(await command('finished'), 'finished');
-  for (const text of ['pause', 'queued1', 'queued2']) {
+  for (const text of ['pause', 'queued1']) {
     await submit({ sessionId, text, requestId: randomUUID() });
   }
   await until(1, 'running');
+  cookie = await login('member-2');
+  assert.equal((await fetch(origin + '/claim', { method: 'POST',
+    headers: { origin, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }) })).status, 200);
+  await submit({ sessionId, text: 'queued2', requestId: randomUUID() });
   assert.equal(await command('restart'), 'restarted');
+  cookie = await login('member-1');
   await until(3, 'finished');
   const saved = await history();
   assert.deepEqual(saved.map(row => row.status), ['finished', 'interrupted', 'finished', 'finished']);
-  assert.equal(saved[3].reply, 'queued2: 2 after queued1: 1 after <b>saved</b>');
+  assert.deepEqual(saved.map(row => row.author), ['101', '101', '101', '102']);
+  assert.equal(saved[3].reply, '102 queued2: 2 after 101 queued1: 1 after <b>saved</b>');
   await command('restart');
+  cookie = await login('member-1');
   assert.equal((await submit(first)).sessionId, sessionId);
   assert.deepEqual(await history(), saved);
+  const restored = await metadata();
+  assert.equal(restored.creator, initial.creator);
+  assert.equal(restored.created, initial.created);
+  assert.equal(restored.holder, '102');
+  assert.deepEqual(restored.participants, ['101', '102']);
+  cookie = await login('member-2');
+  await submit({ sessionId, text: 'fresh', requestId: randomUUID() });
+  await until(4, 'finished');
+  assert.equal((await history())[4].reply, `102 fresh: 3 after ${saved[3].reply}`);
   console.log('nonce, release, completion, two app/database restarts and ordered recovery: pass');
 }
 
@@ -166,7 +205,10 @@ try {
   assert.equal(process.platform, 'linux');
   assert.ok(['test', 'edge', 'live'].includes(mode));
   assert.match(docker('info', '--format', '{{json .SecurityOptions}}'), /name=rootless/);
+  stage = 'free ports';
+  checkPorts();
   Object.assign(process.env, {
+    C2_IDS: '101,102,103,104,105,106,107,108,109,110', C2_OAUTH: 'standin', C2_SDK: 'standin',
     PGHOST: '127.0.0.1', PGPORT: '4202', PGDATABASE: name, PGUSER: name,
     PGPASSWORD: randomUUID(), PGSSLMODE: 'disable'
   });
@@ -196,6 +238,10 @@ try {
   try {
     if (id) docker('rm', '-fv', id);
     if (volume) docker('volume', 'rm', volume);
+    if (id) {
+      checkPorts();
+      console.error('Disposable database removed and ports released: pass');
+    }
   } catch {
     console.error('Disposable database cleanup failed');
     process.exitCode = 1;
