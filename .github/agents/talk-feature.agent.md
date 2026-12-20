@@ -61,7 +61,7 @@ Create any missing files in this order:
 Then write the design:
 
 - Fill in or edit `design.md` in place: keep its section structure and unaffected content, names and IDs.
-- Stay under 3,000 words. That is a ceiling, not a target.
+- Stay under 3,000 words. That is a ceiling, not a target. If a change would leave `design.md` over it, stop before writing anything and ask the user: show the word count it would reach and the exact text you would cut or shorten to fit. Say this is not the approval request: nothing is written yet, and after they answer you write the change and ask for approval as in section 5. Never cut confirmed or approved content or go over the ceiling on your own.
 - Link each evidence document from the decision it supports, and say whether the evidence demonstrated the point or it is still assumed.
 - Mark every proposal as a proposal. Keep open questions in their section.
 - Keep the component table and the diagram consistent with each other.
