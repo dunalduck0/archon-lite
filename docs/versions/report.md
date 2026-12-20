@@ -75,3 +75,11 @@ No shared account, credential, repository or GitHub delivery evidence was obtain
 Windows and Ubuntu offline 27/27. `npm run live` passed after forced cleanup. The real tool-free SDK returned both harmless generated markers. Neither appeared in observed requests, committed records or captured logs. Edge showed checked excerpts and reopened replies, rejected differently masked retries and withheld malformed text without accepting it. The interruption and replay checks also passed.
 
 This covers the observed single-user text path only. Shared OAuth, SDK tools, per-author files, actual repository edits and live GitHub delivery remain unverified and block independent conformance.
+
+## v1.4 | 10:21:00–11:57:00 | Device-flow sign-in | 2285 design / 1177 plan words
+
+Continued from v1.3 at `5523d05`. The start is that release's end; verification finished at 11:57 Pacific. Identity now starts a GitHub device flow for product sign-in, stores one grant per admitted user, and reuses it. A local eight-hour clock does not spend another code. A new code is only for GitHub HTTP 401 or a named scenario. The browser session lasts one day and survives worker replacement. Fixture browser rows still expire.
+
+Windows Node 24.24.0 `npm test` passed 29/29. Ubuntu `node test/browser.js device --force-failure` exited 1 after `Admission, replacement, sign-out, restart and revoke: pass` and owned cleanup. `node test/browser.js device` passed that same correlation, missing-key 403, anonymous `/runs` 401, the device-code screen, no browser call to GitHub token or user endpoints, leak check `absent`, and owned cleanup. No `c2-` container left.
+
+No real device code was issued. Alice and Bob grants, per-author SDK tools, scratch-repository writes, checks, reviews and merges remain outstanding. Simplification review stayed with the contestant.

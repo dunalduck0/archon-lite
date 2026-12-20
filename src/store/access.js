@@ -1,20 +1,38 @@
+import { randomUUID } from 'node:crypto';
+
 export const schema = `
   CREATE TABLE IF NOT EXISTS workspace_access (
     singleton boolean PRIMARY KEY CHECK(singleton), owner_id text NOT NULL, suspended boolean NOT NULL DEFAULT false
   );
   CREATE TABLE IF NOT EXISTS members (id text PRIMARY KEY);
-  CREATE TABLE IF NOT EXISTS browsers (digest text PRIMARY KEY, author text REFERENCES members ON DELETE CASCADE);`;
+  CREATE TABLE IF NOT EXISTS browsers (digest text PRIMARY KEY, author text REFERENCES members ON DELETE CASCADE);
+  CREATE TABLE IF NOT EXISTS github_accounts (
+    login text PRIMARY KEY, id text NOT NULL UNIQUE
+  );
+  CREATE TABLE IF NOT EXISTS github_grants (
+    author text PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
+    login text NOT NULL, token text NOT NULL, version text NOT NULL,
+    expires_at timestamptz NOT NULL, revoked boolean NOT NULL DEFAULT false
+  );
+  CREATE TABLE IF NOT EXISTS github_denials (
+    id text PRIMARY KEY, denied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+  );`;
 
 export async function bootstrap(db, policy) {
   if (!policy) return false;
   await db.query('BEGIN');
   const { rows: [saved] } = await db.query('SELECT * FROM workspace_access FOR UPDATE');
   if (!saved) {
-    await db.query('INSERT INTO workspace_access(singleton,owner_id) VALUES(true,$1)', [policy.initial[0]]);
-    await db.query('INSERT INTO members VALUES ($1),($2)', policy.initial);
+    if (policy.github) {
+      await db.query('INSERT INTO workspace_access(singleton,owner_id) VALUES(true,$1)', [policy.ownerLogin]);
+    } else {
+      await db.query('INSERT INTO workspace_access(singleton,owner_id) VALUES(true,$1)', [policy.initial[0]]);
+      await db.query('INSERT INTO members VALUES ($1),($2)', policy.initial);
+    }
   }
-  // Browser sessions expire on worker replacement, not membership or accepted work.
-  await db.query('DELETE FROM browsers');
+  // Fixture browser rows expire on worker replacement. A GitHub browser session
+  // survives replacement so a restart does not spend another device code.
+  if (!policy?.github) await db.query('DELETE FROM browsers');
   let suspended = !!saved?.suspended;
   if (!suspended || policy.recoverIsolation) {
     const { rows } = await db.query('SELECT id FROM members');
@@ -28,7 +46,25 @@ export async function bootstrap(db, policy) {
   return suspended;
 }
 
-export function accessStore(db, one, transaction, serial, member) {
+export function accessStore(db, one, transaction, serial, member, policy) {
+  async function membership(actor, action, id) {
+    return transaction(async () => {
+      await member(actor);
+      const { owner_id } = await one('SELECT owner_id FROM workspace_access FOR UPDATE');
+      if (actor.author !== owner_id || id === owner_id) throw Error('Not owner');
+      if (action === 'approve') {
+        if (policy?.github) await db.query('DELETE FROM github_denials WHERE id=$1', [id]);
+        if (!await one(`INSERT INTO members SELECT $1 WHERE (SELECT count(*) FROM members)<10
+          ON CONFLICT DO NOTHING RETURNING id`, [id])) throw Error('Conflict');
+      } else {
+        if (!await one('DELETE FROM members WHERE id=$1 RETURNING id', [id])) throw Error('Conflict');
+        await db.query(`UPDATE runs SET status='blocked', version=version+1, activity=clock_timestamp(),
+          error='Member access denied. Restore membership, Stop then Resume.'
+          WHERE author=$1 AND status IN ('running','queued','waiting')`, [id]);
+      }
+      return { id, action };
+    });
+  }
   return {
     signIn: (author, previous, digest) => transaction(async () => {
       await member(author);
@@ -43,20 +79,61 @@ export function accessStore(db, one, transaction, serial, member) {
       if (!actor) throw Error('Unauthorized');
       return actor;
     }),
-    membership: (actor, action, id) => transaction(async () => {
-      await member(actor);
-      const { owner_id } = await one('SELECT owner_id FROM workspace_access FOR UPDATE');
-      if (actor.author !== owner_id || id === owner_id) throw Error('Not owner');
-      if (action === 'approve') {
+    membership: (actor, action, id) => {
+      if (!(policy?.github && action === 'revoke')) return membership(actor, action, id);
+      return policy.revokeThenRetire(async () => {
+        await transaction(async () => {
+          await member(actor);
+          const { owner_id } = await one('SELECT owner_id FROM workspace_access FOR UPDATE');
+          if (actor.author !== owner_id || id === owner_id) throw Error('Not owner');
+          await db.query(`INSERT INTO github_denials(id) VALUES($1)
+            ON CONFLICT (id) DO UPDATE SET denied_at=clock_timestamp()`, [id]);
+          await db.query('DELETE FROM github_grants WHERE author=$1', [id]);
+        });
+      }, async () => {
+        await transaction(async () => {
+          await member(actor);
+          if (!await one('SELECT id FROM github_denials WHERE id=$1', [id])) throw Error('Conflict');
+          await db.query('DELETE FROM browsers WHERE author=$1', [id]);
+          if (!await one('DELETE FROM members WHERE id=$1 RETURNING id', [id])) throw Error('Conflict');
+          await db.query(`UPDATE runs SET status='blocked', version=version+1, activity=clock_timestamp(),
+            error='Member access denied. Restore membership, Stop then Resume.'
+            WHERE author=$1 AND status IN ('running','queued','waiting')`, [id]);
+        });
+        return { id, action };
+      });
+    },
+    admitGithub: input => transaction(async () => {
+      const { login, id, accessToken, expiresAt, sessionDigest } = input ?? {};
+      if (!/^[1-9]\d{0,19}$/.test(id ?? '') || !/^[A-Za-z0-9-]{1,39}$/.test(login ?? '') ||
+          typeof accessToken !== 'string' || !accessToken || !sessionDigest) throw Error('Invalid');
+      await one('SELECT owner_id FROM workspace_access FOR UPDATE');
+      const { rows: memberRows } = await db.query('SELECT id FROM members');
+      const { rows: denialRows } = await db.query('SELECT id FROM github_denials');
+      const { rows: bindingRows } = await db.query('SELECT login, id FROM github_accounts');
+      const decision = policy.decideAdmission({
+        login, id, members: memberRows.map(row => row.id), denials: denialRows.map(row => row.id),
+        bindings: bindingRows, count: memberRows.length
+      });
+      if (!decision.admit) return null;
+      if (!memberRows.some(row => row.id === id)) {
         if (!await one(`INSERT INTO members SELECT $1 WHERE (SELECT count(*) FROM members)<10
-          ON CONFLICT DO NOTHING RETURNING id`, [id])) throw Error('Conflict');
-      } else {
-        if (!await one('DELETE FROM members WHERE id=$1 RETURNING id', [id])) throw Error('Conflict');
-        await db.query(`UPDATE runs SET status='blocked', version=version+1, activity=clock_timestamp(),
-          error='Member access denied. Restore membership, Stop then Resume.'
-          WHERE author=$1 AND status IN ('running','queued','waiting')`, [id]);
+          ON CONFLICT DO NOTHING RETURNING id`, [id])) return null;
       }
-      return { id, action };
+      await db.query(`INSERT INTO github_accounts(login, id) VALUES($1,$2)
+        ON CONFLICT (login) DO NOTHING`, [login, id]);
+      const bound = await one('SELECT id FROM github_accounts WHERE login=$1', [login]);
+      if (!bound || bound.id !== id) throw Error('Conflict');
+      if (decision.owner) {
+        await db.query('UPDATE workspace_access SET owner_id=$1 WHERE owner_id=$2 OR owner_id=$1', [id, policy.ownerLogin]);
+      }
+      await db.query(`INSERT INTO github_grants(author, login, token, version, expires_at, revoked)
+        VALUES($1,$2,$3,$4,$5,false)
+        ON CONFLICT (author) DO UPDATE SET login=EXCLUDED.login, token=EXCLUDED.token, version=EXCLUDED.version,
+          expires_at=EXCLUDED.expires_at, revoked=false`,
+      [id, login, accessToken, randomUUID(), expiresAt]);
+      await db.query('INSERT INTO browsers(digest, author) VALUES($1,$2)', [sessionDigest, id]);
+      return { author: id };
     })
   };
 }

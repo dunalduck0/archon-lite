@@ -168,10 +168,18 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       ($2::text IS NULL OR EXISTS(SELECT FROM browsers WHERE digest=$2 AND author=$1))`,
     [author, typeof actor === 'string' ? null : actor.digest ?? ''])) throw Error('Unauthorized');
   }
+  async function authorGrant(author, kind, repository, operation) {
+    if (!policy?.github) return policy?.authorize(author, kind === 'copilot' ? 'copilot' : 'repository', repository, operation);
+    const row = await one(`SELECT version, login, expires_at AS "expiresAt", revoked
+      FROM github_grants WHERE author=$1`, [author]);
+    const failure = policy.grantFailure(row, kind, repository, policy.now());
+    if (failure) throw Error(failure);
+    return row.version;
+  }
   async function scope(author, repository, operation) {
     await member(author);
     policy?.verify(author);
-    return policy?.authorize(author, 'repository', repository, operation);
+    return authorGrant(author, 'repository', repository, operation);
   }
   async function authorize(run, admit) {
     admit(run.author);
@@ -198,13 +206,13 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     return successes(turns);
   }
   return {
-    ...accessStore(db, one, transaction, serial, member),
+    ...accessStore(db, one, transaction, serial, member, policy),
     ...deliveryStore(db, transaction, authorize, publish, one, scope, service),
     get suspended() { return suspended; },
     check: actor => serial(() => member(actor)),
     generation: (run, admit) => transaction(async () => {
       await authorize(run, admit);
-      return policy?.authorize(run.author, 'copilot', null, 'generate');
+      return authorGrant(run.author, 'copilot', null, 'generate');
     }),
     async close() {
       closed = true;
@@ -229,7 +237,7 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     ) AS notes FROM runs r WHERE session_id=$1 ORDER BY seq`, [id])),
     action: (run, admit, call, bound, edit, grant) => transaction(async () => {
       const target = await authorize(run, admit);
-      if (policy && policy.authorize(run.author, 'copilot', null, 'generate') !== grant) throw Error('Copilot denied');
+      if (policy && await authorGrant(run.author, 'copilot', null, 'generate') !== grant) throw Error('Copilot denied');
       if (target?.fence === run.version) throw Error('Unavailable');
       return act(rows, run, call, bound, async () => {
         const next = target && edit?.(target, call.args);

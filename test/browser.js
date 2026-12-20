@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { remote, samples } from './remote.js';
+import { digest, remote, samples } from './remote.js';
 import { protectNative, routedTabs, withEdge } from './profile.js';
 import { deploy, manage, probe, restart, review, teardown } from './deploy.js';
 
@@ -1231,8 +1231,47 @@ async function deployed() {
   } finally { teardown(); }
 }
 
+async function deviceProof() {
+  stage = 'device startup';
+  await remote('device', async ({ send, receive }) => {
+    const [state, key, pin] = (await receive()).split(' ');
+    assert.ok(state === 'ready' && key?.length >= 32 && pin);
+    if (process.argv.includes('--force-failure')) {
+      stage = 'forced cleanup';
+      throw Error('forced cleanup');
+    }
+    const canary = 'gho_' + digest(pin).slice(0, 16);
+    await withEdge(async (context, page) => {
+      stage = 'missing key';
+      assert.equal((await page.goto(url)).status(), 403);
+      await protectNative(context, url, key);
+      stage = 'sign-in page';
+      await page.goto(url);
+      await page.getByRole('heading', { name: 'Sessions', exact: true }).waitFor();
+      assert.equal(await page.evaluate(async () => (await fetch('/runs')).status), 401);
+      const github = [];
+      page.on('request', request => {
+        if (request.url().includes('github.com/login/oauth') || request.url().includes('api.github.com')) github.push('blocked');
+      });
+      stage = 'device code';
+      await page.getByRole('button', { name: 'Sign in with GitHub', exact: true }).click();
+      await page.getByText('https://github.com/login/device', { exact: true }).waitFor();
+      await page.locator('#usercode').filter({ hasText: 'WDHB-0000' }).waitFor();
+      const html = await page.content();
+      if (html.includes(canary) || html.includes('access_token') || html.includes('dc-pending')) throw Error('generated leak');
+      await page.waitForTimeout(1200);
+      assert.equal(github.length, 0);
+    }, pin);
+    stage = 'memory leak';
+    send('leak');
+    assert.equal(await receive(), 'absent');
+    console.log('Device sign-in page, unauthenticated denial and code screen: pass');
+  });
+}
+
 try {
-  if (process.argv.includes('--deployed') || process.argv.includes('--restored')) await deployed();
+  if (process.argv[2] === 'device') await deviceProof();
+  else if (process.argv.includes('--deployed') || process.argv.includes('--restored')) await deployed();
   else await remote(live ? 'live' : 'edge', async ({ send, receive }) => {
     const [state, key, pin] = (await receive()).split(' ');
     if (live) probeText = samples(pin);
@@ -1262,7 +1301,8 @@ try {
       }, pin);
     }, pin);
   });
-  console.log(live ? 'SDK recall: pass' : 'Edge return and recovery: pass');
+  console.log(process.argv[2] === 'device' ? 'Device proof: pass' :
+    live ? 'SDK recall: pass' : 'Edge return and recovery: pass');
 } catch (error) {
   const reason = error.name === 'TimeoutError' ? 'timeout' :
     error.code === 'ERR_ASSERTION' ? 'assertion' :

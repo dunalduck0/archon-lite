@@ -53,9 +53,33 @@ const [{ mode, token, key, cert, restarted, homes, recovery, pin }] = await once
 const lan = mode === 'test' ? undefined : {
   token: Buffer.from(token), tls: { key: readFileSync(key), cert: readFileSync(cert) }
 };
-const config = mode === 'live' ? singleUserSmoke() :
+if (mode === 'device') {
+  const { deviceDouble } = await import('./device.js');
+  const { githubProduct } = await import('../src/sessions/index.js');
+  const canary = 'gho_' + digest(pin).slice(0, 16);
+  const doubled = deviceDouble(({ method, url }) => {
+    if (method === 'POST' && url === '/login/device/code') {
+      return { body: JSON.stringify({
+        device_code: 'dc-pending', user_code: 'WDHB-0000', expires_in: 900, interval: 1, access_token: canary
+      }) };
+    }
+    if (method === 'POST' && url === '/login/oauth/access_token') {
+      return { type: 'application/x-www-form-urlencoded', body: 'error=authorization_pending' };
+    }
+    return { status: 404, body: '{}' };
+  });
+  const baseUrl = await doubled.listen();
+  const close = await start(githubProduct({ baseUrl }), lan);
+  process.once('disconnect', async () => {
+    await doubled.close();
+    await close();
+  });
+  process.send('ready');
+}
+const config = mode === 'device' ? null : mode === 'live' ? singleUserSmoke() :
   shared({ ...process.env, C2_QUESTIONS: 'fixture', C2_TOOLS: 'fixture', C2_FILES: 'fixture',
     C2_REPOSITORIES: 'fixture', C2_DELIVERY: 'fixture' }, fixture, homes);
+if (mode !== 'device') {
 let mismatch = recovery === 'bad';
 if (mode === 'live') {
   const { clean, assembled, expected } = samples(pin);
@@ -120,3 +144,4 @@ process.once('disconnect', async () => {
   await close();
 });
 process.send('ready');
+}

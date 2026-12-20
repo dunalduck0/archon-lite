@@ -76,3 +76,14 @@
 
 - Approve content checks, map and output canary proposal? Yes. Use generated harmless values only and verify the actual SDK returned both matches before claiming redaction.
 - Plan questions? None. Approve M-15 with the same single-user boundaries, direct Ubuntu evidence and no new stand-ins.
+
+## v1.4
+
+- Retry the refused live sign-in path? Yes. The user said "try again". Device flow is product code against GitHub's public endpoints, not a reason to stop.
+- Approve the v1.4 design and map? Yes. Public client `Ov23lir7EqEd0valI9UY`, scope `read:user repo`, no secret and no refresh. One PostgreSQL grant per admitted user. Browser gets only the opaque session token.
+- Show the user code only to the browser that started that flow, and discard the pending device record on expiry or completion? Yes.
+- Replace the previous grant on a completed sign-in? Yes. Worker replacement ending browser sessions is not grant revocation.
+- Who polls the token endpoint? Lite, not the page. Web never sees the token.
+- Live codes? Do not start a real device flow until the coordinator says the user is present. Offline and Edge proof may use an injected test double. No live Alice/Bob grant claim in this version.
+- Approve M-16 implementation? Yes. One local handoff. Contestant publishes the version commit. No PR.
+- Shared OAuth quota? Reuse the stored grant. Ask for a new device sign-in only when GitHub returns 401, or a target scenario explicitly needs a fresh sign-in. Name that scenario. Keep the browser session at least one day and across worker replacement so a restart does not spend another code.

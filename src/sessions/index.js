@@ -1,6 +1,6 @@
 import { openStore } from '../store/index.js';
 import { generate, lifecycle, liveClient, standin } from '../model/index.js';
-import { browserAccess, fixtureIdentity, isolation } from '../identity/index.js';
+import { browserAccess, fixtureIdentity, githubBrowser, githubPolicy, isolation } from '../identity/index.js';
 import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
 import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
@@ -53,13 +53,34 @@ export function operator(env) {
   return config;
 }
 
+export function githubProduct(options = {}) {
+  const env = options.env ?? process.env;
+  const setting = env.C2_CAPACITY ?? '2';
+  const capacity = Number(setting);
+  if (String(capacity) !== setting || !Number.isSafeInteger(capacity) || capacity < 1)
+    throw Error('Invalid capacity');
+  return {
+    capacity,
+    github: {
+      fetch: options.fetch,
+      baseUrl: options.baseUrl,
+      now: options.now,
+      allow: ['dunalduck0', 'dunalduck2'],
+      ownerLogin: 'dunalduck0'
+    },
+    policy: contentPolicy(env),
+    clients: new Map(),
+    attest: id => id
+  };
+}
+
 export function singleUserSmoke() {
   return { clients: new Map([['live', liveClient]]), single: true, policy: contentPolicy(process.env) };
 }
 
 export async function sessions(config, onLoss = () => {}) {
   const { identity, clients, single, questions, policy, toolsFixture, homes, catalog, delivery, effectHook } = config;
-  const guard = single ? undefined : isolation(config);
+  const guard = single ? undefined : config.github ? githubPolicy(config.github) : isolation(config);
   if (guard) guard.recovery = config.recovery;
   const acquire = lifecycle();
   const { check, fingerprint } = policy;
@@ -67,7 +88,9 @@ export async function sessions(config, onLoss = () => {}) {
   const identifier = value => validId(value) && check(value) === value;
   function admit(actor) {
     const id = typeof actor === 'string' ? actor : actor?.author;
-    if (single ? id !== 'live' : !identity.candidates.includes(id)) throw Error('Unauthorized');
+    if (single ? id !== 'live' : config.github ? !/^[1-9]\d{0,19}$/.test(id ?? '') : !identity.candidates.includes(id)) {
+      throw Error('Unauthorized');
+    }
     return id;
   }
   let closing = false, active, pending = false, timer;
@@ -282,7 +305,8 @@ export async function sessions(config, onLoss = () => {}) {
   wake();
   return {
     single,
-    browser: !single && browserAccess(store, identity),
+    github: !!config.github,
+    browser: !single && (config.github ? githubBrowser(store, config.github) : browserAccess(store, identity)),
     admit,
     delivery: !!delivery,
     // Server-side synthetic fixture only; never exposed as an HTTP action.
@@ -344,7 +368,8 @@ export async function sessions(config, onLoss = () => {}) {
       if (closing) throw Error('Unavailable');
       const run = await store.accept({ ...input, author, text: check(input.text), fingerprint: fingerprint(input.text) },
         id => {
-          if (input.delivery && (!delivery || !toolsFixture || single ||
+          if (config.github && input.repositoryId) throw Error('Repository denied');
+      if (input.delivery && (!delivery || !toolsFixture || single ||
               typeof clients.get(author) !== 'function' || clients.get(author) === liveClient)) throw Error('Invalid');
           if (!catalog?.has(id)) throw Error('Invalid');
           guard.verify(author);

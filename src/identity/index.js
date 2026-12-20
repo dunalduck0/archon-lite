@@ -74,6 +74,231 @@ export function browserAccess(store, identity) {
   };
 }
 
+export const githubClientId = 'Ov23lir7EqEd0valI9UY';
+export const githubScope = 'read:user repo';
+export const verificationUrl = 'https://github.com/login/device';
+export const scratchRepositories = Object.freeze({
+  dunalduck0: 'dunalduck0/archon-lite-arena',
+  dunalduck2: 'dunalduck2/archon-lite-arena-bob'
+});
+export const forbiddenScratch = 'meiyang_microsoft/archon-lite-arena-bob';
+export const grantLifetimeMs = 8 * 60 * 60 * 1000;
+export const sessionMaxAge = 86400;
+const allowList = Object.freeze(['dunalduck0', 'dunalduck2']);
+const ownerLogin = 'dunalduck0';
+
+export function githubEndpoints(baseUrl) {
+  if (baseUrl) {
+    const root = String(baseUrl).replace(/\/$/, '');
+    return {
+      device: `${root}/login/device/code`,
+      token: `${root}/login/oauth/access_token`,
+      user: `${root}/user`
+    };
+  }
+  return {
+    device: 'https://github.com/login/device/code',
+    token: 'https://github.com/login/oauth/access_token',
+    user: 'https://api.github.com/user'
+  };
+}
+
+function safeParse(text, contentType = '') {
+  const raw = String(text ?? '').trim();
+  if (!raw) return {};
+  try {
+    if (contentType.includes('application/json') || raw.startsWith('{')) return JSON.parse(raw);
+    return Object.fromEntries(new URLSearchParams(raw));
+  } catch {
+    throw Error('Provider response rejected');
+  }
+}
+
+async function providerRequest(fetchImpl, url, body, headers) {
+  let response;
+  try {
+    response = await fetchImpl(url, { method: body ? 'POST' : 'GET', headers, body });
+  } catch {
+    throw Error('Provider unavailable');
+  }
+  if (!response?.ok) throw Error('Provider unavailable');
+  return safeParse(await response.text(), response.headers?.get?.('content-type') ?? '');
+}
+
+export async function issueDeviceCode(fetchImpl, baseUrl) {
+  const body = await providerRequest(fetchImpl, githubEndpoints(baseUrl).device, new URLSearchParams({
+    client_id: githubClientId, scope: githubScope
+  }), {
+    Accept: 'application/json, application/x-www-form-urlencoded',
+    'Content-Type': 'application/x-www-form-urlencoded'
+  });
+  const interval = Number(body.interval);
+  const expiresIn = Number(body.expires_in);
+  if (!body.device_code || !body.user_code || !Number.isFinite(interval) || interval <= 0 ||
+      !Number.isFinite(expiresIn) || expiresIn <= 0) throw Error('Provider response rejected');
+  return { deviceCode: String(body.device_code), userCode: String(body.user_code), interval, expiresIn };
+}
+
+export async function pollDeviceToken(fetchImpl, baseUrl, deviceCode) {
+  const body = await providerRequest(fetchImpl, githubEndpoints(baseUrl).token, new URLSearchParams({
+    client_id: githubClientId, device_code: deviceCode,
+    grant_type: 'urn:ietf:params:oauth:grant-type:device_code'
+  }), {
+    Accept: 'application/json, application/x-www-form-urlencoded',
+    'Content-Type': 'application/x-www-form-urlencoded'
+  });
+  if (body.error === 'authorization_pending') return { status: 'pending' };
+  if (body.error === 'slow_down') return { status: 'slow_down' };
+  if (body.error === 'expired_token') return { status: 'expired' };
+  if (body.error === 'access_denied') return { status: 'denied' };
+  if (body.error || !body.access_token) throw Error('Provider unavailable');
+  const expiresIn = body.expires_in === undefined ? undefined : Number(body.expires_in);
+  return { status: 'granted', token: String(body.access_token), expiresIn };
+}
+
+export async function fetchGithubUser(fetchImpl, baseUrl, token) {
+  const body = await providerRequest(fetchImpl, githubEndpoints(baseUrl).user, undefined, {
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${token}`,
+    'User-Agent': 'archon-lite'
+  });
+  const id = typeof body.id === 'number' ? String(body.id) : typeof body.id === 'string' ? body.id : '';
+  if (!/^[A-Za-z0-9-]{1,39}$/.test(body.login ?? '') || !/^[1-9]\d{0,19}$/.test(id)) {
+    throw Error('Provider response rejected');
+  }
+  return { id, login: body.login };
+}
+
+export function grantExpiry(issuedAt, expiresInSeconds) {
+  const cap = issuedAt + grantLifetimeMs;
+  const provider = Number.isFinite(expiresInSeconds) ? issuedAt + expiresInSeconds * 1000 : cap;
+  return new Date(Math.min(cap, provider)).toISOString();
+}
+
+export function needsFreshSignIn(status) {
+  return status === 401;
+}
+
+export function grantFailure(row, kind, repository) {
+  const missing = !row || row.revoked;
+  if (kind === 'copilot') return missing ? 'Copilot denied' : null;
+  if (missing || scratchRepositories[row.login] !== repository || repository === forbiddenScratch) return 'Repository denied';
+  return null;
+}
+
+export function decideAdmission({ login, id, members, denials, bindings, count }) {
+  const byLogin = bindings.find(binding => binding.login === login);
+  const byId = bindings.find(binding => binding.id === id);
+  const member = members.includes(id);
+  const admit = !denials.includes(id) && !denials.includes(login) &&
+    !(byLogin && byLogin.id !== id) && !(byId && byId.login !== login) &&
+    (member || (allowList.includes(login) && count < 10));
+  return { admit, owner: admit && login === ownerLogin };
+}
+
+export async function revokeThenRetire(persistDenial, retire) {
+  await persistDenial();
+  return retire();
+}
+
+export function publicDeviceStatus(status) {
+  if (status?.status === 'granted') return { status: 'granted', author: status.author };
+  return status?.interval ? { status: status.status, interval: status.interval } : { status: status?.status };
+}
+
+export function githubSignIn(store, options = {}) {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const now = options.now ?? (() => Date.now());
+  const pending = new Map();
+  return {
+    async begin() {
+      const issued = await issueDeviceCode(fetchImpl, options.baseUrl);
+      const flowId = randomUUID();
+      const at = now();
+      pending.set(flowId, {
+        deviceCode: issued.deviceCode,
+        intervalMs: issued.interval * 1000,
+        expiresAt: at + issued.expiresIn * 1000,
+        nextPollAt: at + issued.interval * 1000
+      });
+      return { flowId, userCode: issued.userCode, verificationUri: verificationUrl, interval: issued.interval };
+    },
+    async poll(flowId) {
+      const flow = pending.get(flowId);
+      if (!flow) return { status: 'expired' };
+      const at = now();
+      if (at >= flow.expiresAt) {
+        pending.delete(flowId);
+        return { status: 'expired' };
+      }
+      if (at < flow.nextPollAt) return { status: 'pending', interval: Math.ceil(flow.intervalMs / 1000) };
+      let result;
+      try { result = await pollDeviceToken(fetchImpl, options.baseUrl, flow.deviceCode); }
+      catch {
+        pending.delete(flowId);
+        return { status: 'stopped' };
+      }
+      if (result.status === 'pending') {
+        flow.nextPollAt = now() + flow.intervalMs;
+        return { status: 'pending', interval: Math.ceil(flow.intervalMs / 1000) };
+      }
+      if (result.status === 'slow_down') {
+        flow.intervalMs += 5000;
+        flow.nextPollAt = now() + flow.intervalMs;
+        return { status: 'pending', interval: Math.ceil(flow.intervalMs / 1000) };
+      }
+      pending.delete(flowId);
+      if (result.status !== 'granted') return { status: result.status === 'denied' ? 'denied' : 'expired' };
+      let user;
+      try { user = await fetchGithubUser(fetchImpl, options.baseUrl, result.token); }
+      catch { return { status: 'stopped' }; }
+      const sessionToken = randomUUID();
+      let saved;
+      try {
+        saved = await store.admitGithub({
+          login: user.login, id: user.id, accessToken: result.token,
+          expiresAt: grantExpiry(now(), result.expiresIn), sessionDigest: digest(sessionToken)
+        });
+      } catch { return { status: 'stopped' }; }
+      if (!saved) return { status: 'denied' };
+      return { status: 'granted', author: saved.author, sessionToken };
+    }
+  };
+}
+
+export function githubBrowser(store, options) {
+  const flows = githubSignIn(store, options);
+  return {
+    begin: () => flows.begin(),
+    poll: id => flows.poll(id),
+    logout: token => store.signOut(digest(token)),
+    access: token => store.access(digest(token)),
+    change(actor, input) {
+      if (!['approve', 'revoke'].includes(input?.action) || Object.keys(input).length !== 2 ||
+          !/^[1-9]\d{0,19}$/.test(input?.id ?? '')) throw Error('Invalid');
+      return store.membership(actor, input.action, input.id);
+    }
+  };
+}
+
+export function githubPolicy(options = {}) {
+  return {
+    github: true,
+    ownerLogin,
+    now: options.now ?? (() => Date.now()),
+    scratch: scratchRepositories,
+    forbidden: forbiddenScratch,
+    decideAdmission,
+    grantFailure,
+    revokeThenRetire,
+    verify(author) {
+      if (!/^[1-9]\d{0,19}$/.test(String(author))) throw Error('Isolation failed');
+    },
+    recoverIsolation: false,
+    authorize() { throw Error('Copilot denied'); }
+  };
+}
+
 export function isolation(config) {
   const { identity, attest, recoverIsolation } = config;
   if (!identity) throw Error('Missing stand-ins');

@@ -18,6 +18,12 @@
   <div id="login" hidden>
     <label>Simulated GitHub <select id="account"></select></label>
     <button id="signin">Sign in</button>
+    <button id="github-signin" hidden type="button">Sign in with GitHub</button>
+    <div id="device" hidden>
+      <p>Open <a id="verify" href="https://github.com/login/device">https://github.com/login/device</a> and enter this code.</p>
+      <p id="usercode" class="verification"></p>
+      <p id="device-status" role="status"></p>
+    </div>
   </div>
   <div id="home" hidden>
   <a class="new" href="#">＋ New session</a>

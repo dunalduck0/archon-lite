@@ -8,6 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import pg from 'pg';
 import * as journal from '../src/store/actions.js';
+import { issueDeviceCode } from '../src/identity/index.js';
 import { digest, samples } from './remote.js';
 
 const name = `c2-${randomUUID()}`;
@@ -123,6 +124,7 @@ async function controller(run) {
       stream.on('data', chunk => {
         tail += chunk;
         leaked ||= /fileCanary|editCanary/.test(tail);
+        if (mode === 'device') leaked ||= tail.includes('gho_' + digest(pin).slice(0, 16));
         if (probeText) leaked ||= !probeText.clean(tail);
         tail = tail.slice(-64);
       });
@@ -156,6 +158,10 @@ async function controller(run) {
     await db?.end();
   }
   async function command(line) {
+    if (line === 'leak') {
+      if (leaked) throw Error('generated leak');
+      return 'absent';
+    }
     stage = 'control';
     if (mode === 'live') {
       if (line === 'lite' || line === 'postgres') {
@@ -469,6 +475,7 @@ async function controller(run) {
     }
     stage = 'Sessions startup';
     await launch();
+    if (mode === 'device' && leaked) throw Error('generated leak');
     if (run) return await run(command);
     console.log(`ready ${token} ${pin}`);
     for await (const line of createInterface({ input: process.stdin })) {
@@ -750,9 +757,146 @@ async function recovery(command) {
   console.log('Mismatched push fenced, suspension survived restarts and failed verification, verified recovery: pass');
 }
 
+async function correlateDevice() {
+  const { openStore } = await import('../src/store/index.js');
+  const { githubPolicy, githubSignIn, grantFailure, scratchRepositories } = await import('../src/identity/index.js');
+  const { deviceDouble } = await import('./device.js');
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const users = [
+    { login: 'dunalduck0', id: '5150', code: 'dc-alice', userCode: 'ALIC-0001', token: `gho_${randomUUID()}` },
+    { login: 'dunalduck2', id: '5250', code: 'dc-bob', userCode: 'BOB0-0002', token: `gho_${randomUUID()}` },
+    { login: 'mallory', id: '9', code: 'dc-out', userCode: 'MALL-0009', token: `gho_${randomUUID()}` },
+    { login: 'dunalduck0', id: '5150', code: 'dc-alice-2', userCode: 'ALIC-0003', token: `gho_${randomUUID()}` }
+  ];
+  let issued = 0;
+  const doubled = deviceDouble(({ method, url, body, headers }) => {
+    if (method === 'POST' && url === '/login/device/code') {
+      const user = users[issued++];
+      return { body: JSON.stringify({ device_code: user.code, user_code: user.userCode, expires_in: 900, interval: 1 }) };
+    }
+    if (method === 'POST' && url === '/login/oauth/access_token') {
+      const user = users.find(item => item.code === new URLSearchParams(body).get('device_code'));
+      if (!user?.ready) return { body: JSON.stringify({ error: 'authorization_pending' }) };
+      return { body: JSON.stringify({ access_token: user.token, expires_in: 3600 }) };
+    }
+    if (url === '/user') {
+      const token = String(headers.authorization ?? headers.Authorization ?? '').replace(/^Bearer /, '');
+      const user = users.find(item => item.token === token);
+      if (!user) return { status: 401, body: '{}' };
+      return { body: JSON.stringify({ login: user.login, id: Number(user.id) }) };
+    }
+    return { status: 404, body: '{}' };
+  });
+  stage = 'correlation store';
+  const baseUrl = await doubled.listen();
+  let store;
+  try {
+  let time = Date.parse('2026-01-01T00:00:00Z');
+  const policy = githubPolicy({ now: () => time });
+  async function ownedStore() {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try { return await openStore(() => {}, policy); }
+      catch (error) {
+        if (attempt === 19 || !/terminated|ECONNREFUSED|timeout|not ready/i.test(error.message)) throw error;
+        await wait(250);
+      }
+    }
+  }
+  await (await connect()).end();
+  store = await ownedStore();
+  const flow = githubSignIn(store, { baseUrl, now: () => time });
+  async function signIn(index) {
+    users[index].ready = false;
+    const started = await flow.begin();
+    users[index].ready = true;
+    time += 1000;
+    return flow.poll(started.flowId);
+  }
+  async function counts(sql, args = []) {
+    const db = await connect();
+    try { return (await db.query(sql, args)).rows; }
+    finally { await db.end(); }
+  }
+    stage = 'alice grant';
+    const alice = await signIn(0);
+    assert.equal(alice.status, 'granted');
+    const aliceActor = { author: alice.author, digest: digest(alice.sessionToken) };
+    stage = 'bob grant';
+    const bob = await signIn(1);
+    assert.equal(bob.status, 'granted');
+    const bobActor = { author: bob.author, digest: digest(bob.sessionToken) };
+    stage = 'outsider';
+    const outsider = await signIn(2);
+    assert.equal(outsider.status, 'denied');
+    assert.equal(outsider.sessionToken, undefined);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants WHERE author=$1', ['9']))[0].n, 0);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants'))[0].n, 2);
+    stage = 'non-owner';
+    await assert.rejects(() => store.membership(bobActor, 'approve', '3000'), /Not owner/);
+    stage = 'author repository';
+    const aliceGrant = (await counts('SELECT login, revoked, expires_at AS "expiresAt" FROM github_grants WHERE author=$1', [alice.author]))[0];
+    assert.equal(grantFailure(aliceGrant, 'repository', scratchRepositories.dunalduck2), 'Repository denied');
+    assert.equal(grantFailure(aliceGrant, 'repository', scratchRepositories.dunalduck0), null);
+    stage = 'failed revoke';
+    await assert.rejects(() => store.membership(aliceActor, 'revoke', alice.author), /Not owner/);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants WHERE author=$1', [alice.author]))[0].n, 1);
+    stage = 'revoke';
+    assert.deepEqual(await store.membership(aliceActor, 'revoke', bob.author), { id: bob.author, action: 'revoke' });
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_denials WHERE id=$1', [bob.author]))[0].n, 1);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants WHERE author=$1', [bob.author]))[0].n, 0);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM members WHERE id=$1', [bob.author]))[0].n, 0);
+    await assert.rejects(() => store.access(digest(bob.sessionToken)), /Unauthorized/);
+    assert.equal(await store.admitGithub({
+      login: 'dunalduck2', id: bob.author, accessToken: 'withheld', expiresAt: new Date(time + 1000).toISOString(),
+      sessionDigest: 'b'.repeat(64)
+    }), null);
+    stage = 'last place';
+    for (let n = 3; n <= 10; n++) {
+      assert.equal((await store.membership(aliceActor, 'approve', String(3000 + n))).action, 'approve');
+    }
+    const race = await Promise.allSettled([
+      store.membership(aliceActor, 'approve', '9101'),
+      store.membership(aliceActor, 'approve', '9102')
+    ]);
+    assert.equal(race.filter(item => item.status === 'fulfilled').length, 1);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM members'))[0].n, 10);
+    stage = 'replacement';
+    const firstHash = (await counts('SELECT md5(token) AS h FROM github_grants WHERE author=$1', [alice.author]))[0].h;
+    const replaced = await signIn(3);
+    assert.equal(replaced.status, 'granted');
+    const next = await counts('SELECT count(*)::int AS n, md5(token) AS h FROM github_grants WHERE author=$1 GROUP BY token', [alice.author]);
+    assert.equal(next.length, 1);
+    assert.notEqual(next[0].h, firstHash);
+    stage = 'sign-out';
+    await store.signOut(digest(replaced.sessionToken));
+    const signedOut = (await counts(
+      'SELECT (SELECT count(*)::int FROM github_grants WHERE author=$1) AS grants, (SELECT count(*)::int FROM browsers WHERE digest=$2) AS browsers',
+      [alice.author, digest(replaced.sessionToken)]))[0];
+    assert.equal(signedOut.grants, 1);
+    assert.equal(signedOut.browsers, 0);
+    stage = 'worker replacement';
+    await store.close();
+    store = await ownedStore();
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants WHERE author=$1', [alice.author]))[0].n, 1);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM browsers WHERE digest=$1', [digest(alice.sessionToken)]))[0].n, 1);
+    stage = 'database restart';
+    await store.close();
+    store = null;
+    docker('restart', id);
+    await connect().then(db => db.end());
+    store = await ownedStore();
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants WHERE author=$1', [alice.author]))[0].n, 1);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM browsers WHERE digest=$1', [digest(alice.sessionToken)]))[0].n, 1);
+    console.error('Admission, replacement, sign-out, restart and revoke: pass');
+  } finally {
+    if (store) await store.close();
+    await doubled.close();
+  }
+}
+
 try {
   assert.equal(process.platform, 'linux');
-  assert.ok(['test', 'edge', 'live', 'store'].includes(mode));
+  assert.ok(['test', 'edge', 'live', 'store', 'device'].includes(mode));
   if (mode === 'live') {
     assert.match(process.version, /^v24\./);
     const release = readFileSync('/etc/os-release', 'utf8');
@@ -793,9 +937,27 @@ try {
     await (await connect()).end();
     execFileSync(process.execPath, ['--test', '--test-concurrency=1', 'test/platform.test.js',
       'test/store.test.js', 'test/web.test.js', 'test/isolation.js', 'test/repository.js'], { stdio: 'inherit' });
+  } else if (mode === 'device') {
+    delete process.env.C2_OAUTH;
+    delete process.env.C2_SDK;
+    delete process.env.C2_IDS;
+    delete process.env.C2_COPILOT_GRANTS;
+    delete process.env.C2_REPOSITORY_GRANTS;
+    stage = 'refused endpoint';
+    const seen = [];
+    await assert.rejects(() => issueDeviceCode(async url => {
+      seen.push(new URL(url).host);
+      if (String(url).includes('github.com')) throw Error('external');
+      throw Error('refused');
+    }, 'http://127.0.0.1:9'), /Provider unavailable/);
+    assert.deepEqual(seen, ['127.0.0.1:9']);
+    console.error('refused endpoint: pass');
+    await correlateDevice();
+    await controller();
   } else await controller();
-} catch {
+} catch (error) {
   console.error(`${stage}: failed`);
+  console.error(error.message);
   process.exitCode = 1;
 } finally {
   try {

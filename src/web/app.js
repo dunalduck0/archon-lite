@@ -291,6 +291,9 @@ function clear() {
   sidebar();
   $('#home').hidden = $('main').hidden = true;
   $('#login').hidden = false;
+  $('#device').hidden = true;
+  $('#usercode').textContent = '';
+  $('#github-signin').disabled = false;
   $('#repository').length = 1;
   deliveries([]);
   $('#delivery').checked = false;
@@ -367,6 +370,49 @@ window.addEventListener('storage', event => {
 window.addEventListener('pageshow', event => {
   if (event.persisted) { clear(); refresh(); }
 });
+async function devicePoll(interval) {
+  await new Promise(resolve => setTimeout(resolve, Math.max(1, Number(interval) || 1) * 1000));
+  const status = await request('/github/device');
+  if (status.userCode || status.token || status.access_token || status.sessionToken || status.device_code) {
+    $('#usercode').textContent = '';
+    throw Error('Invalid');
+  }
+  if (status.status === 'granted') {
+    $('#usercode').textContent = '';
+    $('#device').hidden = true;
+    await refresh();
+    return;
+  }
+  if (status.status === 'pending') return devicePoll(status.interval || interval);
+  $('#usercode').textContent = '';
+  $('#device-status').textContent = status.status === 'denied' ? 'Sign-in denied.' :
+    status.status === 'expired' ? 'That sign-in expired. Start again.' : 'Sign-in stopped. Start again.';
+  $('#github-signin').disabled = false;
+}
+$('#github-signin').onclick = async () => {
+  $('#github-signin').disabled = true;
+  $('#device-status').textContent = '';
+  try {
+    const issued = await request('/github/device', {});
+    if (issued.verificationUri !== 'https://github.com/login/device' || !issued.userCode) throw Error('Invalid');
+    $('#verify').textContent = issued.verificationUri;
+    $('#verify').href = issued.verificationUri;
+    $('#usercode').textContent = issued.userCode;
+    $('#device').hidden = false;
+    $('#device-status').textContent = 'Waiting for GitHub approval.';
+    await devicePoll(issued.interval);
+  } catch {
+    $('#usercode').textContent = '';
+    $('#connection').textContent = 'Sign-in stopped. Start again.';
+    $('#github-signin').disabled = false;
+  }
+};
+fetch('/auth').then(response => response.ok ? response.json() : null).then(mode => {
+  if (!mode?.github) return;
+  $('#login label').hidden = true;
+  $('#signin').hidden = true;
+  $('#github-signin').hidden = false;
+}).catch(() => {});
 $('#signin').onclick = async () => {
   $('#signin').disabled = true;
   try {

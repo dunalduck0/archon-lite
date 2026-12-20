@@ -4,6 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { sessions } from '../sessions/index.js';
+import { publicDeviceStatus, sessionMaxAge } from '../identity/index.js';
 import { markdown, view } from './render.js';
 
 async function route(req, res, app, host, lan) {
@@ -20,10 +21,11 @@ async function route(req, res, app, host, lan) {
     }
   }
   if (!app) return json(503, 'Starting Sessions.');
+  if (req.method === 'GET' && req.url === '/auth') return json(200, { github: !!app.github });
   const token = /(?:^|; *)c2=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
   const identity = () => app.single ? 'live' : app.browser.access(token);
   const cookie = value => res.setHeader('Set-Cookie',
-    `c2=${value}; Path=/; HttpOnly; SameSite=Strict${lan ? '; Secure' : ''}`);
+    `c2=${value}; Path=/; HttpOnly; SameSite=Strict${lan ? '; Secure' : ''}${String(value).includes('Max-Age') ? '' : `; Max-Age=${sessionMaxAge}`}`);
   try {
     if (req.method === 'GET') {
       const asset = new Map([['/', 'index.html'], ['/app.js', 'app.js'], ['/theme.js', 'theme.js'],
@@ -58,6 +60,18 @@ async function route(req, res, app, host, lan) {
         const page = view(path, req.url, file, app.admit(author));
         return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page);
       }
+      if (app.github && req.url === '/github/device') {
+        const flowId = /(?:^|; *)c2f=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
+        if (!flowId) return json(404, { status: 'missing' });
+        const full = await app.browser.poll(flowId);
+        if (full.status === 'granted') {
+          res.setHeader('Set-Cookie', [
+            `c2=${full.sessionToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${sessionMaxAge}${lan ? '; Secure' : ''}`,
+            `c2f=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${lan ? '; Secure' : ''}`
+          ]);
+        }
+        return json(200, publicDeviceStatus(full));
+      }
       if (req.url === '/me') return json(200, app.admit(author));
       if (req.url === '/repositories') return json(200, app.repositories(author));
       if (req.url === '/delivery') {
@@ -91,6 +105,14 @@ async function route(req, res, app, host, lan) {
       }
       let input;
       try { input = JSON.parse(body); } catch { return json(400, 'Invalid JSON'); }
+      if (app.github && req.url === '/github/device') {
+        const issued = await app.browser.begin();
+        res.setHeader('Set-Cookie',
+          `c2f=${issued.flowId}; Path=/; HttpOnly; SameSite=Strict${lan ? '; Secure' : ''}`);
+        return json(200, {
+          verificationUri: issued.verificationUri, userCode: issued.userCode, interval: issued.interval
+        });
+      }
       if (!app.single && req.url === '/login') {
         if (!input?.account || Object.keys(input).length !== 1) return json(400, 'Invalid');
         const access = await app.browser.login(input.account, token);
@@ -111,7 +133,11 @@ async function route(req, res, app, host, lan) {
   } catch (error) {
     if (error.message === 'Repository denied') return json(403, 'Repository denied. Restore author access and retry.');
     const status = new Map([['Unauthorized', 401], ['Not owner', 403], ['Not holder', 403], ['Not author', 403],
-      ['Invalid', 400], ['Content withheld', 422], ['Missing', 404], ['Conflict', 409]]).get(error.message);
+      ['Invalid', 400], ['Content withheld', 422], ['Missing', 404], ['Conflict', 409],
+      ['Provider unavailable', 502], ['Provider response rejected', 502]]).get(error.message);
+    if (error.message === 'Provider unavailable' || error.message === 'Provider response rejected') {
+      return json(status, 'Sign-in unavailable. Retry.');
+    }
     return status ? json(status, error.message) : json(503, 'Check storage and restart Sessions.');
   }
 }

@@ -2,13 +2,17 @@
 
 ## Documents
 
-- [Active v1.3 design](docs/design-docs/design.md): INV-8 on live single-user text. Retain [v1.2 continuity](docs/versions/design-v1.2.md), [v1.1](docs/versions/design-v1.1.md), immutable targets and all earlier tests.
+- [Active v1.4 design](docs/design-docs/design.md): GitHub device-flow sign-in and one durable grant per admitted user. Retain [v1.3 live text checks](docs/versions/design-v1.3.md), [v1.2 continuity](docs/versions/design-v1.2.md), [v1.1](docs/versions/design-v1.1.md), immutable targets and all earlier tests.
 - [v0.9 baseline](docs/versions/design-v0.9.md): retain flows 1–10, C-01–C-05, A-01–A-07 and prior modes subject to the measured capacity change below.
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress.
 - [PR workflow](docs/pr-workflow.md): local-only rules for this arena task.
 - [README](README.md): starting point and longer-term deployment goal.
 - [Target index](docs/target/README.md), [design](docs/target/design-v1.0.md) and [UI](docs/target/ui-v1.0.md): immutable v1.0 destination. [Sibling UI](docs/design-docs/ui-v1.0.md) accompanies the active design; use the immutable UI for its relative design and screenshot references.
 - [Edge probe](docs/design-docs/edge-ssh-probe.md): browser evidence and limits.
+
+## v1.4 scope
+
+Overrides the earlier ban on external GitHub sign-in for device flow only. Public client `Ov23lir7EqEd0valI9UY`, scope `read:user repo`, no client secret and no refresh. Identity owns the flow and the one PostgreSQL grant per admitted user. Web shows the user code and never sees the token. Sessions asks Identity for the author grant and fails closed when it is missing. Start with logins `dunalduck0` (owner, scratch `dunalduck0/archon-lite-arena`) and `dunalduck2` (scratch `dunalduck2/archon-lite-arena-bob`). Do not use `meiyang_microsoft/archon-lite-arena-bob`. No scratch-repo writes, live SDK tool calls, PRs, reviews, `ask_user`, secret commits or live Alice/Bob grant claim. Do not start a real device flow until the coordinator says the user is present. After a grant exists, reuse it; ask again only on GitHub 401 or a named scenario that needs a fresh sign-in. Offline protocol tests may use an injected base URL and a test-only double; that double is not a product stand-in and not an authorized live fake. Required Edge proof is the sign-in page, unauthenticated denial and a device-code screen against that double.
 
 ## v1.3 scope
 
@@ -38,16 +42,20 @@ The destination describes the product, not permission to use live services. Expl
 
 <!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
 
-- `src/web/` — loopback HTTP, protected LAN HTTPS, operator startup and private fixture socket, bookmarkable Sessions home, cross-tab live acceptance recovery, queue and attempt history, shared responsive sidebar, simulated PR dropdown, checked Markdown and isolated file views.
-- `src/identity/` — simulated OAuth candidates, browser access, scoped synthetic grants and attribution checks.
+- `src/web/` — loopback HTTP, protected LAN HTTPS, GitHub device-flow page, operator startup and private fixture socket, bookmarkable Sessions home, cross-tab live acceptance recovery, queue and attempt history, shared responsive sidebar, simulated PR dropdown, checked Markdown and isolated file views.
+- `src/identity/` — simulated OAuth candidates, GitHub device-flow exchange, browser access, one PostgreSQL grant per admitted user and attribution checks.
 - `src/sessions/` — submission validation, queue, conversation context, confined files, private revisions, isolated checks and synthetic delivery policy.
 - `src/store/` — PostgreSQL ownership, membership, browser revocation, isolation suspension, SDK and repository bindings, fenced receipts, checkpoints, independent operator simulator, reserved paths and recovery.
 - `src/model/` — text-only Copilot SDK boundary, final live prompt and reply checks, interactive synthetic clients, shared fixture session identity and callbacks.
-- `test/` — offline checks, SDK fixture, disposable PostgreSQL and container integration, SSH deployment, protected backup and restore commands, rollback and capacity measurements, remote Edge launchers, native-tab history and isolated live restart proof with in-memory SDK request and reply comparisons.
+- `test/` — offline checks, device-flow protocol double, SDK fixture, disposable PostgreSQL and container integration, SSH deployment, protected backup and restore commands, rollback and capacity measurements, remote Edge launchers, native-tab history and isolated live restart proof with in-memory SDK request and reply comparisons.
 
 ## Environments
 
-**v1.3 retains v1.2 and overrides earlier permissions below.** Windows Node 24 development and Edge at wide and compact widths: show the actual composer, list, navigation, URL state, links and themes. Only live proof: Edge over the existing pinned, header-protected HTTPS endpoint to `homeserver-dev` (Ubuntu 26, Node 24), private PostgreSQL and the isolated single-user text-only SDK without tools. Correlate accepted text, history and UTC activity after reopening with PostgreSQL. Keep Ubuntu CI offline and earlier tests separate; prior simulations prove no live integration.
+**v1.4 retains v1.3 and overrides the earlier ban on external GitHub sign-in only as follows.** Windows Node 24 development and Ubuntu CI run offline device-flow protocol tests. Those tests may inject a base URL and speak the same protocol to a test double. That double is test-only: not a product stand-in and not an authorized live fake. Do not start a real device flow or issue a real user code until the coordinator says the user is present. Do not claim live grants for Alice (`dunalduck0`) or Bob (`dunalduck2`). This version does not perform scratch-repo writes, live SDK tool calls, PRs, reviews, `ask_user` or secret commits. No SSH tunnels.
+
+Required Edge proof, over pinned `https://192.168.1.55:4201` with the per-run `X-C2-Key` header, on the Ubuntu deployment: the sign-in page, unauthenticated denial and a device-code screen against the test double. PostgreSQL stays on `127.0.0.1:4202`. Ports 4200–4299 and `c2-` names. Future binding, not exercised here: Alice's scratch repository is `dunalduck0/archon-lite-arena`; Bob's is `dunalduck2/archon-lite-arena-bob`. Do not use `meiyang_microsoft/archon-lite-arena-bob`. Alice has no write access to Bob's repository. Bob's Copilot is Free tier; keep his live prompts few.
+
+**v1.3 is retained.** Windows Node 24 development and Edge at wide and compact widths: show the actual composer, list, navigation, URL state, links and themes. Its live proof remains Edge over the existing pinned, header-protected HTTPS endpoint to `homeserver-dev` (Ubuntu 26, Node 24), private PostgreSQL and the isolated single-user text-only SDK without tools. Correlate accepted text, history and UTC activity after reopening with PostgreSQL. Keep Ubuntu CI offline and earlier tests separate; prior simulations prove no live integration.
 
 For v1.3, Edge must show safe snippets, reopened history, retry and withholding. On Ubuntu correlate actual SDK input and output with private PostgreSQL and logs using in-memory comparisons only. Record sanitized outcomes, never payloads. Offline CI checks the real content policy, including malformed text, not live behavior.
 
