@@ -1,0 +1,6 @@
+{
+  "name": "valid-fixture",
+  "dependencies": {
+    "@github/copilot-sdk": "^1.0.34"
+  }
+}

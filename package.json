@@ -1,0 +1,23 @@
+{
+  "name": "archon-lite",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/architecture test/core test/web",
+    "test:e2e": "node --test test/e2e"
+  },
+  "dependencies": {
+    "@github/copilot-sdk": "^1.0.34"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "playwright-core": "^1.67.0-alpha-2026-12-13",
+    "typescript": "^7.1.2"
+  }
+}

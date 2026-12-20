@@ -19,13 +19,19 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: "npm"
 
-      - name: Install and test
+      - name: Populate npm cache on cold runner
         run: |
           set -euo pipefail
-          if [[ -f package.json ]]; then
-            npm ci
-            npm test --if-present
-          else
-            echo "No package.json; nothing to test."
-          fi
+          npm ci --prefer-offline --no-audit --no-fund
+          rm -rf node_modules
+
+      - name: Offline install, typecheck, and test
+        env:
+          npm_config_offline: "true"
+        run: |
+          set -euo pipefail
+          npm ci --offline --no-audit --no-fund
+          npm run typecheck
+          npm test

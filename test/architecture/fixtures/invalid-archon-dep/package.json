@@ -1,0 +1,6 @@
+{
+  "name": "invalid-archon-dep",
+  "dependencies": {
+    "@archon/core": "1.0.0"
+  }
+}

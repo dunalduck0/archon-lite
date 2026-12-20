@@ -1,0 +1,265 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  createCopilotAdapter,
+  createDeterministicScript,
+} from "../../src/copilot-adapter/index.ts";
+import {
+  DEFAULT_SESSION_TITLE,
+  InvalidPromptError,
+  SessionNotFoundError,
+  createSessionStore,
+  type SessionEvent,
+} from "../../src/sessions/index.ts";
+
+function createDeferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function waitForRunTerminal(
+  store: ReturnType<typeof createSessionStore>,
+  sessionId: string,
+  runId: string,
+): Promise<Extract<SessionEvent, { type: "run.status" }>> {
+  return new Promise((resolve) => {
+    const unsubscribe = store.subscribe(sessionId, (event) => {
+      if (
+        event.type === "run.status" &&
+        event.runId === runId &&
+        (event.status === "finished" || event.status === "failed")
+      ) {
+        unsubscribe();
+        resolve(event);
+      }
+    });
+  });
+}
+
+test("createSession assigns default title for blank input and lists sessions safely", () => {
+  const adapter = createCopilotAdapter({ mode: "offline" });
+  const store = createSessionStore({ adapter });
+
+  const untitled1 = store.createSession();
+  const untitled2 = store.createSession({ title: "   " });
+  const named = store.createSession({ title: "  Debug SSE stream  " });
+
+  assert.equal(untitled1.title, DEFAULT_SESSION_TITLE);
+  assert.equal(untitled2.title, DEFAULT_SESSION_TITLE);
+  assert.equal(named.title, "Debug SSE stream");
+
+  const listed = store.listSessions();
+  assert.equal(listed.length, 3);
+  // Mutating returned summary must not mutate internal store
+  listed[0]!.title = "MUTATED";
+  assert.notEqual(store.getSession(listed[0]!.id).title, "MUTATED");
+});
+
+test("unknown session IDs and blank prompts fail with typed errors without mutation", () => {
+  const adapter = createCopilotAdapter({ mode: "offline" });
+  const store = createSessionStore({ adapter });
+
+  assert.throws(
+    () => store.getSession("missing-id"),
+    (err: unknown) => err instanceof SessionNotFoundError,
+  );
+  assert.throws(
+    () => store.submitPrompt("missing-id", "hello"),
+    (err: unknown) => err instanceof SessionNotFoundError,
+  );
+  assert.throws(
+    () => store.subscribe("missing-id", () => {}),
+    (err: unknown) => err instanceof SessionNotFoundError,
+  );
+
+  const session = store.createSession({ title: "Validation test" });
+  assert.throws(
+    () => store.submitPrompt(session.id, "   \n\t  "),
+    (err: unknown) => err instanceof InvalidPromptError,
+  );
+
+  const snapshot = store.getSession(session.id);
+  assert.equal(snapshot.turns.length, 0);
+  assert.equal(snapshot.runs.length, 0);
+});
+
+test("multiple subscribers observe ordered deltas and final history matches", async () => {
+  const gate = createDeferred();
+  const adapter = createCopilotAdapter({
+    mode: "offline",
+    offlineScript: createDeterministicScript([
+      {
+        chunks: ["Hello ", "**world**!"],
+        beforeChunk: async (index) => {
+          if (index === 1) {
+            await gate.promise;
+          }
+        },
+      },
+    ]),
+  });
+  const store = createSessionStore({ adapter });
+  const session = store.createSession({ title: "Streaming test" });
+
+  const eventsA: SessionEvent[] = [];
+  const eventsB: SessionEvent[] = [];
+  const unsubA = store.subscribe(session.id, (e) => eventsA.push(e));
+  const unsubB = store.subscribe(session.id, (e) => eventsB.push(e));
+
+  const firstDeltaSeen = createDeferred();
+  const unsubProbe = store.subscribe(session.id, (e) => {
+    if (e.type === "assistant.delta") {
+      firstDeltaSeen.resolve();
+    }
+  });
+
+  const { run } = store.submitPrompt(session.id, "Greet me");
+  const donePromise = waitForRunTerminal(store, session.id, run.id);
+
+  await firstDeltaSeen.promise;
+  unsubProbe();
+
+  // Mid-stream snapshot shows partial assistant output and running status
+  const partial = store.getSession(session.id);
+  assert.equal(partial.runs[0]?.status, "running");
+  assert.equal(partial.turns[1]?.content, "Hello ");
+
+  gate.resolve();
+  const terminal = await donePromise;
+  assert.equal(terminal.status, "finished");
+
+  unsubA();
+  unsubB();
+
+  assert.deepEqual(eventsA, eventsB);
+  assert.deepEqual(
+    eventsA.map((e) => (e.type === "run.status" ? `${e.type}:${e.status}` : e.type)),
+    [
+      "run.queued",
+      "run.status:running",
+      "assistant.delta",
+      "assistant.delta",
+      "run.status:finished",
+    ],
+  );
+
+  const finalSnapshot = store.getSession(session.id);
+  assert.equal(finalSnapshot.turns.length, 2);
+  assert.equal(finalSnapshot.turns[0]?.role, "user");
+  assert.equal(finalSnapshot.turns[0]?.content, "Greet me");
+  assert.equal(finalSnapshot.turns[1]?.role, "assistant");
+  assert.equal(finalSnapshot.turns[1]?.content, "Hello **world**!");
+  assert.equal(finalSnapshot.runs[0]?.status, "finished");
+});
+
+test("same-session FIFO queue advances after finished and redacted failed runs without unhandled rejection", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+
+  try {
+    const releaseFirst = createDeferred();
+    const adapter = createCopilotAdapter({
+      mode: "offline",
+      offlineScript: createDeterministicScript([
+        {
+          chunks: ["First partial "],
+          beforeChunk: async () => {
+            await releaseFirst.promise;
+          },
+          failAfterChunks: {
+            message: "Backend crash with secret ghp_secret1234567890abcdef",
+          },
+        },
+        {
+          chunks: ["Recovered ", "response"],
+        },
+      ]),
+    });
+
+    const store = createSessionStore({ adapter });
+    const session = store.createSession({ title: "FIFO recovery" });
+    const order: string[] = [];
+    store.subscribe(session.id, (event) => {
+      if (event.type === "run.status") {
+        order.push(`${event.runId}:${event.status}`);
+      }
+    });
+
+    const first = store.submitPrompt(session.id, "First prompt");
+    const second = store.submitPrompt(session.id, "Second prompt");
+
+    assert.equal(first.run.status, "queued");
+    assert.equal(second.run.status, "queued");
+
+    const firstDone = waitForRunTerminal(store, session.id, first.run.id);
+    const secondDone = waitForRunTerminal(store, session.id, second.run.id);
+
+    releaseFirst.resolve();
+
+    const firstTerminal = await firstDone;
+    const secondTerminal = await secondDone;
+
+    assert.equal(firstTerminal.status, "failed");
+    assert.ok(firstTerminal.errorMessage);
+    assert.doesNotMatch(firstTerminal.errorMessage, /ghp_secret/);
+    assert.match(firstTerminal.errorMessage, /\[REDACTED\]/);
+
+    assert.equal(secondTerminal.status, "finished");
+
+    assert.deepEqual(order, [
+      `${first.run.id}:running`,
+      `${first.run.id}:failed`,
+      `${second.run.id}:running`,
+      `${second.run.id}:finished`,
+    ]);
+
+    const snapshot = store.getSession(session.id);
+    assert.equal(snapshot.turns.length, 4);
+    assert.equal(snapshot.turns[1]?.content, "First partial ");
+    assert.equal(snapshot.turns[3]?.content, "Recovered response");
+    assert.equal(unhandled.length, 0);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("another session progresses independently while a first session is blocked", async () => {
+  const blockSessionA = createDeferred();
+  const adapter = createCopilotAdapter({
+    mode: "offline",
+    offlineScript: (input) => {
+      if (input.prompt === "slow-A") {
+        return {
+          chunks: ["A done"],
+          beforeChunk: async () => {
+            await blockSessionA.promise;
+          },
+        };
+      }
+      return { chunks: ["B fast"] };
+    },
+  });
+
+  const store = createSessionStore({ adapter });
+  const sessionA = store.createSession({ title: "Session A" });
+  const sessionB = store.createSession({ title: "Session B" });
+
+  const runA = store.submitPrompt(sessionA.id, "slow-A");
+  const doneA = waitForRunTerminal(store, sessionA.id, runA.run.id);
+
+  const runB = store.submitPrompt(sessionB.id, "fast-B");
+  const doneB = waitForRunTerminal(store, sessionB.id, runB.run.id);
+
+  // Session B must finish while Session A is still blocked
+  const terminalB = await doneB;
+  assert.equal(terminalB.status, "finished");
+  assert.equal(store.getSession(sessionA.id).runs[0]?.status, "running");
+
+  blockSessionA.resolve();
+  const terminalA = await doneA;
+  assert.equal(terminalA.status, "finished");
+});
