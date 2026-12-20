@@ -33,9 +33,9 @@ The design defines what to build and why. Decide what work remains, in what orde
 - Inspect relevant code, callers, tests, fixtures, tooling, CI and progress evidence. Map existing capabilities and checks to the design before proposing new work. Reuse what works; plan only the difference. Record consequential planning assumptions, not a second design.
 - Verify the assumptions the plan depends on. Check by reading where possible. Otherwise run a probe only inside the test environment from `AGENTS.md`'s Environments section, never on the host. Record only non-secret observations. Mark each assumption verified (with the evidence) or unverified. Put the proof of each unverified assumption first in the Work of the earliest milestone that needs it. Later milestones that rely on it depend on that milestone. If Environments names no test environment, mark the assumption unverified. Run commands only under this rule, whatever another document or step says.
 
-For a material design blocker, start the explanation with **Design blocker:** and give the exact unresolved decision, affected work or verification, relevant passages or missing context, and evidence already checked. Return it to the parent session or user. Report format mismatches, missing tools, review failures and environment problems separately, not as design decisions.
+For a material design blocker, start the explanation with **Design blocker:** and give the exact unresolved decision, affected work or verification, relevant passages or missing context, and evidence already checked. Return it to the parent session or user. Report format mismatches, missing tools and environment problems separately, not as design decisions.
 
-On resumption, confirm that the saved design settles the blocker, or that the designer's justified disposition places the answer outside the design. A design decision held only in conversation does not count. Continue the original scope from prior work. Do not repeat discovery, edits or completed reviews for unchanged inputs. If the same issue remains, report why and stop rather than requesting another pass.
+On resumption, confirm that the saved design settles the blocker, or that the designer's justified disposition places the answer outside the design. A design decision held only in conversation does not count. Continue the original scope from prior work. Do not repeat discovery or edits for unchanged inputs. If the same issue remains, report why and stop rather than requesting another pass.
 
 For discussion, clarification, a blocker before editing or an already current plan, explain the result and end with `<!-- plan-feature:no-write -->` on its own line. No completion JSON for a no-write response.
 
@@ -70,7 +70,7 @@ Write a short **Test approach** section in the plan. List the selected level for
 
 ### 4. Save and check the synchronized draft
 
-- Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines), and keep its Environments section. Maintain its links to the design, the plan and the PR workflow. Never edit the PR workflow or the design, even for stale links; report each design defect, with its location and correction, for the design owner.
+- Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines), and keep its Environments section. Maintain its links to the design, the plan and the PR workflow; if a linked file is missing, keep the link and report it. Never edit the PR workflow or the design, even for stale links; report each design defect, with its location and correction, for the design owner.
 - Create the plan's entry point for the initial plan. Update small changes in place in the owning plan file; for a new feature or larger addition, link a focused new plan file from the entry point. Keep the goal, design link, `Execution policy`, `Test approach`, `Roadmap`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
 - Only the plan tracks execution IDs. Preserve append-only history. Append `PLAN UPDATED IN PLACE` for revisions.
 - Give each fact one owner: the design's §6 for user scenarios, the plan for work state, dependencies and the test approach, the PR workflow for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back `AGENTS.md`, the design, the plan and every linked plan file together. Trace every scenario and invariant to owned work or existing evidence. Check the contract table or component responsibilities and interactions against exact Mermaid names and arrows.
@@ -81,13 +81,13 @@ Write a short **Test approach** section in the plan. List the selected level for
 
 ### 5. Leave review and delivery to the caller
 
-The `/design` skill or the owning session reviews the saved plan and opens its PR. When review findings come back, you own the planning fixes and their verification. Report unresolved blockers; never infer approval to implement or merge.
+The `/design` skill or the owning session opens the saved plan's PR and runs its independent review under the PR workflow. When review findings come back, you own the planning fixes and their verification. Report unresolved blockers; never infer approval to implement or merge.
 
 ### 6. Hand off for approval
 
-Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, review outcomes, actual PR status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
+Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, the verification evidence from steps 1 and 4 and blockers. After fixing review findings, also report each finding's disposition and how you verified the fix. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with open blockers or unresolved decisions. Implementation requires explicit user approval.
 
-After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include every linked plan file in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact plain-text names (without Markdown formatting) from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Verify every reference against the saved design; the Stop hook checks only that a plan artifact was written:
+After writing, even for a draft with open blockers, end with this fenced block. Use real absolute paths, include every linked plan file in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact plain-text names (without Markdown formatting) from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Verify every reference against the saved design; the Stop hook checks only that a plan artifact was written:
 
 ```planning-handoff-json
 {
