@@ -12,6 +12,10 @@
 
 The `DESIGN` and `LIFECYCLE` paths are fixed and must not be renamed, moved, split or redirected. For `PLAN`, only the `plan.md` entry point and the `docs/exec-plans/active/` folder are fixed.
 
+## Layout
+
+<!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
+
 ## Environments
 
 <!-- Each environment where the product is developed, run or tested, what differs between them, and what each one must show. -->
