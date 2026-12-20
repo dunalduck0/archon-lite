@@ -8,6 +8,7 @@ Archon-Lite is a self-hosted coding agent that a small team shares through one b
 
 - [Design](docs/design-docs/design.md): what the product must do and why, its components, contracts and flows. Written by `talk-feature`.
 - [UI design](docs/design-docs/ui.md): the Sessions pages, theme, artifact browsing and rendering safety, with reference screenshots. Part of the design.
+- [Edge and SSH probe](docs/design-docs/edge-ssh-probe.md): evidence and limits of a disposable browser and Ubuntu connectivity check.
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress. Written by `plan-feature`.
 - [PR workflow](docs/pr-workflow.md): how reviews and PRs work.
 
