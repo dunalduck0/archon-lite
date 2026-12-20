@@ -4,7 +4,7 @@ Archon-Lite is a local-first coding agent with one shared Session interface on U
 
 ## Review, PR & Merge Policy
 
-For written designs, plans and assigned implementation work, the working session automatically opens or reuses one draft PR from the feature branch to `main` under existing permissions. It drives the [PR workflow](docs/pr-workflow.md) through review, fixes and Ready status, then merges only with separate authorization and all merge conditions satisfied. Discussion alone requires neither a PR nor reviews.
+For written designs, plans and assigned implementation work, the working session automatically opens or reuses one draft PR from the feature branch to `main` under existing permissions. It drives the [review and PR lifecycle](docs/review-pr-lifecycle.md) through review, fixes and Ready status, then merges only with separate authorization and all merge conditions satisfied. Discussion alone requires neither a PR nor reviews.
 
 ## Design and planning handoff
 

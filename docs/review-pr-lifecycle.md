@@ -1,4 +1,4 @@
-# PR workflow
+# Review and PR lifecycle
 
 ## Create the draft before PR review
 
@@ -10,7 +10,7 @@ The session or authorized automation can coordinate reviews, post results and ha
 
 ## Independent local review
 
-For formal PRs, this PR workflow takes precedence over caller defaults for review scope, round limits and dispatch. A request to verify Round 1 fixes never replaces the integrated review below. Use the author's pair in **both rounds**; choose by assignment, not file extension.
+For formal PRs, this lifecycle takes precedence over caller defaults for review scope, round limits and dispatch. A request to verify Round 1 fixes never replaces the integrated review below. Use the author's pair in **both rounds**; choose by assignment, not file extension.
 
 | Author | Independent reviewers | Security mode | Finding IDs |
 |---|---|---|---|
@@ -32,7 +32,7 @@ Keep the PR in draft through local review. Before pushing to a Ready PR, return 
 
 New commits are a **starting point, not a review boundary**. Give each reviewer the cumulative PR diff (merge base to current head), resulting files at that head and the incremental delta in **both rounds**. Trace interactions with earlier PR work and affected callers, contracts, tests, plans and verification, even where files did not change. Report material cross-file inconsistencies; avoid unrelated re-audits, wishlists and reopening unrelated deferred nits.
 
-For designs and plans check the map, design, applicable evidence and PR workflow together with existing plans, linked plans and verification. Plans require all four core documents; a design need not have a plan yet. Supply readable pinned snapshots and diffs to `review-design-docs` (read/search only); it reviews documented claims across the integrated change, using code and tests as evidence.
+For designs and plans check the map, design, applicable evidence and lifecycle together with existing plans, linked plans and verification. Plans require all four core documents; a design need not have a plan yet. Supply readable pinned snapshots and diffs to `review-design-docs` (read/search only); it reviews documented claims across the integrated change, using code and tests as evidence.
 
 - **Round 1:** Initially review the full PR. For subsequent heads start with all changes since the last ancestor with a verified, posted Round 1 pair, including intervening pushes, outstanding findings and fixes. If coverage is uncertain, use the full PR as the delta. Address `critical`/`high` findings; `medium`/`low` fixes are optional.
 - **Round 2:** After posting Round 1 on this SHA, verify accepted fixes, including those carried into this head. Independently check the integrated PR for inconsistencies and regressions even if there is no fix commit. Address `critical`/`high` findings.
