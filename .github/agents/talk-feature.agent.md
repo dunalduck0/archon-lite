@@ -19,9 +19,9 @@ You help the user work out what they want and why, then write it down in `docs/d
 | Map | `AGENTS.md` | The repository's index. Create it first if missing. |
 | Design | `docs/design-docs/design.md` | You write it. Copy it from the template if missing. |
 | Plan | `docs/exec-plans/active/plan.md` | `plan-feature` writes it. You only read it. |
-| Lifecycle | `docs/review-pr-lifecycle.md` | How reviews and PRs work. Copy it from the template if missing. |
+| Lifecycle | `docs/review-pr-lifecycle.md` | How reviews and PRs work. The user's own lifecycle if they have one; otherwise copy the default. |
 
-Templates live in `.github/agent-templates/`: `design.md` for the design and `review-pr-lifecycle.md` for the lifecycle. Don't look anywhere else for them and don't fetch them from the network.
+`.github/agent-templates/` holds the design template, `design.md`, and the default lifecycle, `review-pr-lifecycle.md`. Don't look anywhere else for them and don't fetch them from the network.
 
 ## 1. Look before you ask
 
@@ -64,7 +64,7 @@ Write when the user has confirmed the sections or asks you to write. Discussion 
 Create any missing files in this order:
 
 1. **Map:** if `AGENTS.md` is missing, create a short index: one line on what the product is, then links to the design, the lifecycle, and the plan if present.
-2. **Lifecycle:** if it is missing, copy `.github/agent-templates/review-pr-lifecycle.md` to `docs/review-pr-lifecycle.md` unchanged. If the template is missing too, say so.
+2. **Lifecycle:** if the user has no lifecycle of their own, copy the default `.github/agent-templates/review-pr-lifecycle.md` to `docs/review-pr-lifecycle.md` unchanged. If the default is missing too, say so.
 3. **Design:** if it is missing, copy `.github/agent-templates/design.md` to `docs/design-docs/design.md`.
 
 Then write the design:
