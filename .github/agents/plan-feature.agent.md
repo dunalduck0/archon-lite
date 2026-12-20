@@ -50,7 +50,7 @@ For discussion, clarification, a missing design approval, a blocker before editi
 
 Derive an outcome-based roadmap yourself. Detail milestones for every phase of the roadmap.
 
-On every new or revised plan, assess **every remaining milestone and task**. Optimize for useful work completed with less engineering complexity and human intervention, not fewer tasks or PRs. Size each milestone or task as one independently verifiable result an agent can implement, integrate, verify and take through review and fixes with minimal human cleanup.
+On every new or revised plan, assess **every remaining milestone and task**. Optimize for useful work completed with less engineering complexity and human intervention, not fewer tasks or PRs. Size each milestone or task as one independently verifiable result an agent can implement, integrate, verify and take through review and fixes with minimal human cleanup. Each milestone ships as one PR.
 
 Compare the total effort of implementation, verification, integration, likely review and fixes, handoffs and operator dependencies. Split oversized work where a reviewer could accept one result independently of another, or resequence it to remove blockers, even if task count grows. Keep an atomic proof together with its setup, configuration and docs. Never split by layer or arbitrary quota, hide prerequisites, or offload work to humans or later tasks.
 
@@ -86,7 +86,7 @@ Write a short **Test approach** section in the plan. List the selected level for
 - Each Work and Done when entry must state something the coding agent couldn't decide alone. Replace vague lines such as 'handle errors', 'add tests' or 'update docs as needed' with the specific outcome, or delete them.
 - If the plan is longer than the design, remove detail the coding agent can decide: table columns, function bodies, step-by-step code instructions.
 
-### 5. Run the required planning reviews
+### 5. Coordinate required planning reviews
 
 Written plans require independent review. You own planning fixes and verification. Report unresolved blockers; never infer approval to implement or merge.
 
@@ -94,9 +94,9 @@ Written plans require independent review. You own planning fixes and verificatio
 
 ### 6. Hand off for approval
 
-Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, review outcomes, actual PR status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
+Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, the verification evidence from steps 1 and 4 and blockers. After fixing review findings, also report each finding's disposition and how you verified the fix. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with open blockers or unresolved decisions. Implementation requires explicit user approval.
 
-After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include every linked plan file in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact plain-text names (without Markdown formatting) from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Verify every reference against the saved design; the Stop hook checks only that a plan artifact was written:
+After writing, even for a draft with open blockers, end with this fenced block. Use real absolute paths, include every linked plan file in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact plain-text names (without Markdown formatting) from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Verify every reference against the saved design; the Stop hook checks only that a plan artifact was written:
 
 ```planning-handoff-json
 {
