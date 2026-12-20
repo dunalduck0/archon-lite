@@ -22,7 +22,7 @@ You own the implementation, edits and evidence. Use `AGENTS.md` as the repositor
 
 ## Establish the assignment before editing
 
-Find the plan file that owns the assignment through `AGENTS.md` and read it. Check approval of the current revision, execution policy, `Depends on`, `Owns`, `Work`, `Done when`, `Verification gate` and `Progress log`. If the plan is missing, unapproved or has open questions, make no edits. Report `needs_approved_plan` with the reason and the need for an approved `plan-feature` plan.
+Read `docs/exec-plans/active/plan.md` and the plan file in that folder that owns the assignment; `AGENTS.md` links them all. Check approval of the current revision, execution policy, `Depends on`, `Owns`, `Work`, `Done when`, `Verification gate` and `Progress log`. If the plan is missing, unapproved or has open questions, make no edits. Report `needs_approved_plan` with the reason and the need for an approved `plan-feature` plan.
 
 - One `M-XX` or `T-XX` per turn, branch and PR. For a wave or whole plan take only the first ready unfinished item in the requested scope and plan order. Never substitute another item for a blocked explicit assignment.
 - Check each prerequisite in its **owning** plan on the integrated base for multi-branch work or the assigned branch for serial work. Require `DONE` with no later `BLOCKED`. Respect shared-file handoffs. Concurrent work needs explicit exclusive assignment and isolated worktrees; a local log is not a lock. Resume unfinished `STARTED` work only when explicitly assigned. Reconcile the log with commits, CI and PR evidence before resuming; never replay completed actions.
@@ -79,7 +79,7 @@ Summarize the item, covered IDs, changes, checks and results, decisions, blocker
 {
   "agent": "code-feature",
   "status": "completed",
-  "plan": "<full absolute path to the owning plan file>",
+  "plan": "<full absolute path to the owning plan file under docs/exec-plans/active/>",
   "items": ["M-01"],
   "changed_files": ["<full absolute path to each created or updated file>"],
   "verified_commands": ["<configured gate command from docs/verification.md>"],
