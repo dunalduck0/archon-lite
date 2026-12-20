@@ -5,8 +5,8 @@ import { randomUUID } from "node:crypto";
 import { AgentError, errorTypeName } from "../agent/agent.ts";
 import type { Agent, AgentErrorCategory, AgentTool, Conversation, OpenOptions } from "../agent/agent.ts";
 import type { Identity } from "../identity/identity.ts";
-import { SESSION_FORMAT_VERSION, cutToolText, isGithubId } from "../store/store.ts";
-import type { PendingTool, SessionStore, StoredMessage, StoredSession, ToolStatus } from "../store/store.ts";
+import { SESSION_FORMAT_VERSION, cutToolText, isGithubId, sessionStateOf } from "../store/store.ts";
+import type { PendingTool, SessionStore, StoredMessage, StoredRun, StoredSession, ToolStatus } from "../store/store.ts";
 import type { ToolReport, Tools } from "../tools/tools.ts";
 import type { Workspaces } from "../workspaces/workspaces.ts";
 
@@ -162,6 +162,10 @@ interface SessionRecord {
   worktree: string | null;
   /** Only while running: the tool call in progress, saved so a restart can record it (C-03). */
   pendingTool: PendingTool | null;
+  /** The session's runs as saved (C-05); none until Sessions accepts prompts as runs. */
+  runs: StoredRun[];
+  /** The sequence of the last committed update (C-03), kept through saves and restarts. */
+  eventSeq: number;
   turn: number;
   /** The running save loop, if any; it saves again while `dirty`. */
   saving: Promise<void> | undefined;
@@ -220,6 +224,8 @@ export function createSessions(
       branch: null,
       worktree: null,
       pendingTool: null,
+      runs: [],
+      eventSeq: 0,
       turn: 0,
       saving: undefined,
       dirty: false,
@@ -228,19 +234,23 @@ export function createSessions(
   }
 
   function stored(record: SessionRecord): StoredSession {
+    // With runs, the legacy state is written from them (C-08).
+    const state = record.runs.length > 0 ? sessionStateOf(record.runs) : record.state;
     return {
       version: SESSION_FORMAT_VERSION,
       id: record.id,
       title: record.title,
-      state: record.state,
+      state,
       messages: record.messages.map((m) => ({ ...m })),
-      partial: record.state === "running" ? (record.partial ?? "") : null,
+      partial: state === "running" ? (record.partial ?? "") : null,
       lastActivity: record.lastActivity.toISOString(),
       sdkSessionId: record.sdkSessionId,
       authorId: record.authorId,
       ...(record.repository !== null && record.branch !== null ? { repository: record.repository, branch: record.branch } : {}),
       ...(record.worktree !== null ? { worktree: record.worktree } : {}),
-      ...(record.state === "running" && record.pendingTool !== null ? { pendingTool: { ...record.pendingTool } } : {}),
+      ...(state === "running" && record.pendingTool !== null ? { pendingTool: { ...record.pendingTool } } : {}),
+      runs: record.runs.map((run) => ({ ...run })),
+      eventSeq: record.eventSeq,
     };
   }
 
@@ -256,7 +266,8 @@ export function createSessions(
       while (record.dirty) {
         record.dirty = false;
         try {
-          await store.save(stored(record));
+          // Saves carry no fence until Sessions runs executions (M-19); a fenced save wrote nothing.
+          if ((await store.save(stored(record))) === "fenced") log(`session ${record.id} save fenced`);
         } catch (error) {
           log(`session ${record.id} save failed: ${saveErrorName(error)}`);
         }
@@ -438,7 +449,10 @@ export function createSessions(
     return { category: "unavailable", typeName: errorTypeName(error) };
   }
 
-  /** Turns a saved session back into a record; one cut off mid-turn becomes failed with the restart notice. */
+  /**
+   * Turns a saved session back into a record. A session without runs cut off mid-turn (v0.5)
+   * becomes failed with the restart notice; one with runs loads as saved, runs included.
+   */
   function recover(saved: StoredSession): SessionRecord {
     const record = newRecord(saved.id, saved.title, saved.authorId);
     record.messages = saved.messages.map((m) => ({ ...m }));
@@ -448,7 +462,12 @@ export function createSessions(
     record.repository = saved.repository ?? null;
     record.branch = saved.branch ?? null;
     record.worktree = saved.worktree ?? null;
-    if (saved.state === "running") {
+    record.runs = saved.runs.map((run) => ({ ...run }));
+    record.eventSeq = saved.eventSeq;
+    if (saved.state === "running" && saved.runs.length > 0) {
+      record.partial = saved.partial;
+      record.pendingTool = saved.pendingTool ? { ...saved.pendingTool } : null;
+    } else if (saved.state === "running") {
       // A tool call cut off by the restart joins the history once, before the partial reply (C-03).
       if (saved.pendingTool) {
         const { toolName, summary } = saved.pendingTool;
@@ -499,8 +518,9 @@ export function createSessions(
       return {
         ...summary(record),
         // Notices keep their kind for the store only; tool entries show their name, summary and status (C-02).
-        messages: record.messages.map(({ role, text, toolName, summary, status }) =>
-          role === "tool" ? { role, text, toolName, summary, status } : { role, text },
+        // Questions and answers stay out of views until Sessions asks them (M-19, M-20).
+        messages: record.messages.flatMap(({ role, text, toolName, summary, status }): Message[] =>
+          role === "question" || role === "answer" ? [] : [role === "tool" ? { role, text, toolName, summary, status } : { role, text }],
         ),
         partial: record.partial,
         notice: record.notice,

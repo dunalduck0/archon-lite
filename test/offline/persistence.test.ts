@@ -13,7 +13,7 @@ import type { MemoryStore } from "../support/memory-store.ts";
 import { createGate, createScriptedAgent, tokenStub } from "../support/scripted-agent.ts";
 import type { ScriptedAgent, ScriptedAgentOptions } from "../support/scripted-agent.ts";
 import { waitFor } from "../support/wait.ts";
-import { OWNER_ID } from "../support/store-records.ts";
+import { OWNER_ID, storedRun } from "../support/store-records.ts";
 
 const SAVED_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
@@ -39,7 +39,7 @@ async function quiet(store: MemoryStore): Promise<void> {
 
 function saved(overrides: Partial<StoredSession> = {}): StoredSession {
   return {
-    version: 1,
+    version: 2,
     id: SAVED_ID,
     title: "Saved one",
     state: "idle",
@@ -51,6 +51,8 @@ function saved(overrides: Partial<StoredSession> = {}): StoredSession {
     lastActivity: "2026-12-20T10:00:00.000Z",
     sdkSessionId: "sdk-saved-1",
     authorId: OWNER_ID,
+    runs: [],
+    eventSeq: 0,
     ...overrides,
   };
 }
@@ -70,7 +72,7 @@ test("Flow 1: a session is saved as running, then with its SDK ID before the pro
   const states = store.saves.map((s) => `${s.state}:${s.sdkSessionId ?? "none"}`);
   assert.deepEqual(states, ["running:none", "running:conversation-1", "idle:conversation-1"]);
   assert.deepEqual(store.saves[0], {
-    version: 1,
+    version: 2,
     id: created.id,
     title: "hello",
     state: "running",
@@ -79,6 +81,8 @@ test("Flow 1: a session is saved as running, then with its SDK ID before the pro
     lastActivity: store.saves[0]?.lastActivity,
     sdkSessionId: null,
     authorId: OWNER_ID,
+    runs: [],
+    eventSeq: 0,
   });
   assert.equal(atSend?.sdkSessionId, "conversation-1", "the SDK ID is on disk before the prompt is sent");
   assert.deepEqual(store.saved.get(created.id)?.messages, [
@@ -322,6 +326,50 @@ test("saved notices carry their kind (resume, restart, failure category); views 
   }
 });
 
+test("sessions with runs load as saved, without a restart notice, and save back with their runs, event sequence and run IDs (C-05)", async () => {
+  const running = storedRun(1, { state: "running", outcome: undefined, endedAt: undefined, epoch: 3, recoveries: 1 });
+  const waiting = storedRun(2, { state: "waiting", outcome: undefined, endedAt: undefined, question: "Which file?" });
+  const record = saved({
+    id: "55555555-5555-4555-8555-555555555555",
+    state: "running",
+    partial: "half",
+    runs: [running, waiting],
+    eventSeq: 17,
+    messages: [
+      { role: "user", text: "do it", runId: running.id },
+      { role: "user", text: "ask me", runId: waiting.id },
+      { role: "question", text: "Which file?", runId: waiting.id },
+    ],
+  });
+  const store = createMemoryStore([record]);
+  const { sessions, logs } = setup({}, store);
+  await sessions.load();
+  const view = sessions.get(record.id);
+  assert.equal(view?.state, "running", "M-19 recovers runs; loading adds nothing");
+  assert.equal(view?.notice, null);
+  assert.deepEqual(view?.messages, [
+    { role: "user", text: "do it" },
+    { role: "user", text: "ask me" },
+  ], "questions and answers stay out of views until Sessions asks them");
+  await sessions.stop();
+  assert.deepEqual(store.saves, [record], "the stop flush saves the same record back");
+  assert.deepEqual(logs, []);
+});
+
+test("a fenced save writes nothing and logs one line (A-31)", async () => {
+  const run = storedRun(1, { state: "running", outcome: undefined, endedAt: undefined, epoch: 1 });
+  const record = saved({ state: "running", partial: "", runs: [run], messages: [{ role: "user", text: "go", runId: run.id }] });
+  const store = createMemoryStore([record]);
+  const { sessions, logs } = setup({}, store);
+  await sessions.load();
+  // Another execution raised the epoch after this server loaded the session.
+  const newer = saved({ ...record, runs: [{ ...run, epoch: 2 }] });
+  store.saved.set(record.id, structuredClone(newer));
+  await sessions.stop();
+  assert.deepEqual(store.saved.get(record.id), newer, "the newer execution's record is kept");
+  assert.equal(store.saves.length, 0);
+  assert.deepEqual(logs, [`session ${record.id} save fenced`]);
+});
 test("a failed database save logs the session ID and its SQLSTATE, digits included", async () => {
   const { sessions, store, logs } = setup();
   store.failNext("42P01");

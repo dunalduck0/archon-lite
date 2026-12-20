@@ -187,3 +187,4 @@ For Flow 5 replace the two old outage prompts with a run started **before** `npm
 ## Progress log
 
 <!-- Append only. -->
+- 2026-12-20 M-18 STARTED — dunalduck0-arena-c1-opus

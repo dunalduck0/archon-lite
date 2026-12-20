@@ -22,7 +22,7 @@ import { assertPortReleased, request } from "../support/server-fixture.ts";
 import type { RequestOptions } from "../support/server-fixture.ts";
 import { OWNER, STRANGER, sessionCookieHeader, signInFlow, startGitHub } from "../support/sign-in.ts";
 import type { FakeGitHub } from "../support/fake-github.ts";
-import { OWNER_ID, storedSession } from "../support/store-records.ts";
+import { OWNER_ID, formatOne, storedSession } from "../support/store-records.ts";
 import { waitFor } from "../support/wait.ts";
 import { openTestDatabase } from "./database.ts";
 import type { TestDatabase } from "./database.ts";
@@ -136,7 +136,7 @@ async function v02Files(dataDir: string): Promise<{ bad: string }> {
     lastActivity: "2026-12-19T09:00:00.000Z",
     sdkSessionId: "sdk-b",
   });
-  for (const s of [a, b]) await writeFile(join(dataDir, "sessions", `${s.id}.json`), JSON.stringify(s));
+  for (const s of [a, b]) await writeFile(join(dataDir, "sessions", `${s.id}.json`), JSON.stringify(formatOne(s)));
   const bad = "cccccccc-0000-4000-8000-000000000003.json";
   await writeFile(join(dataDir, "sessions", bad), "{ not json");
   await writeFile(join(dataDir, V03_TOKENS_FILE), JSON.stringify({ version: 1, tokens: [{ hash: "0".repeat(64), expires: Date.now() + 86_400_000 }] }));
@@ -153,9 +153,9 @@ test("two servers starting at once on an empty database both serve; the schema i
       assert.equal((await request(port, { path: "/healthz" })).body, "ok");
     }
     const migrations = await db.query<{ version: number }>("SELECT version FROM schema_migrations");
-    assert.deepEqual(migrations, [{ version: 1 }, { version: 2 }, { version: 3 }]);
+    assert.deepEqual(migrations, [{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }]);
     const failed = [...(ios[0]?.failed ?? []), ...(ios[1]?.failed ?? [])];
-    assert.deepEqual(failed, ["database schema migrated to version 3 (applied 001, 002, 003)"], "one server applied it");
+    assert.deepEqual(failed, ["database schema migrated to version 4 (applied 001, 002, 003, 004)"], "one server applied it");
   } finally {
     for (const io of ios) await stopCli(io);
   }
@@ -171,9 +171,9 @@ test("a newer schema or a wrong password stops startup with one line, before the
   const port = await freePort();
   const first = await start(dataDir, port);
   await stopCli(first);
-  await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES (4, '004-future.sql', 'x')");
+  await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES (5, '005-future.sql', 'x')");
   const newer = await start(dataDir, port);
-  assert.deepEqual(newer.failed, ["archon-lite: the database schema is at version 4, newer than this release knows (3). Deploy a newer release."]);
+  assert.deepEqual(newer.failed, ["archon-lite: the database schema is at version 5, newer than this release knows (4). Deploy a newer release."]);
   assert.deepEqual(newer.exits, [1]);
   assert.equal(newer.agents.length, 0);
 
@@ -262,7 +262,7 @@ test("a failed import transaction stops startup with one line and leaves the dat
   await v02Files(dataDir);
   // PostgreSQL text cannot hold U+0000, so this session's insert fails after the others.
   const poison = v02Session({ id: "dddddddd-0000-4000-8000-000000000004", messages: [{ role: "user", text: "nul \u0000 here" }] });
-  await writeFile(join(dataDir, "sessions", `${poison.id}.json`), JSON.stringify(poison));
+  await writeFile(join(dataDir, "sessions", `${poison.id}.json`), JSON.stringify(formatOne(poison)));
   const listed = (await readdir(dataDir)).sort();
   /** Main prepares the SDK home, workspace and git folders before it opens the store. */
   const prepared = new Set(["copilot", "workspace", "worktrees", "gitdirs", "git"]);

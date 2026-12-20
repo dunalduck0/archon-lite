@@ -2,13 +2,30 @@
 // sessions in <dataDir>/identity.json, each written (0600) to a temporary file in the same folder
 // and renamed over the old one, so a crash leaves the old or the new file, never a mix (A-10).
 // The only code that reads or writes these files (A-09); v0.2's access-tokens.json is ignored.
+// Session files are format 2 (runs and an event sequence); format 1 files load without runs and
+// become format 2 on their next save. A save of an older run epoch writes nothing (A-31).
 // Failures reject with a StoreError carrying only the Node code (A-05).
 import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { resolve as resolvePath, basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { SESSION_FORMAT_VERSION, StoreError, assertBrowserSession, assertSession, assertUser, isGithubId, sessionProblem } from "./store.ts";
-import type { AppStore, BrowserSessionEntry, StoredMessage, StoredSession, StoredUser } from "./store.ts";
+import {
+  DUPLICATE_REQUEST,
+  LEGACY_SESSION_FORMAT_VERSION,
+  MESSAGE_ROLES,
+  RUNS_CHANGED,
+  SESSION_FORMAT_VERSION,
+  StoreError,
+  assertBrowserSession,
+  assertFence,
+  assertSession,
+  assertUser,
+  isFenced,
+  isGithubId,
+  savedRunsProblem,
+  sessionProblem,
+} from "./store.ts";
+import type { AppStore, BrowserSessionEntry, MessageRole, StoredMessage, StoredRun, StoredSession, StoredUser } from "./store.ts";
 
 /** The identity file's name, next to the sessions folder in the data folder. */
 export const IDENTITY_FILE = "identity.json";
@@ -43,7 +60,8 @@ function storeError(error: unknown): StoreError {
 }
 
 const isState = (value: unknown): value is StoredSession["state"] => value === "idle" || value === "running" || value === "failed";
-const isRole = (value: unknown): value is StoredMessage["role"] => value === "user" || value === "assistant" || value === "notice" || value === "tool";
+const isRole = (value: unknown): value is MessageRole => MESSAGE_ROLES.includes(value as MessageRole);
+const isRecord = (value: unknown): value is object => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Copies the optional fields that are present, so absent ones stay absent (no `undefined` keys). */
 function present<T extends object>(target: T, source: object, keys: readonly string[]): T {
@@ -54,23 +72,43 @@ function present<T extends object>(target: T, source: object, keys: readonly str
   return target;
 }
 
-function parseMessages(value: unknown): StoredMessage[] | undefined {
+function parseMessages(value: unknown, legacy: boolean): StoredMessage[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const messages: StoredMessage[] = [];
   for (const item of value) {
-    if (typeof item !== "object" || item === null) return undefined;
+    if (!isRecord(item)) return undefined;
     const role: unknown = Reflect.get(item, "role");
     const text: unknown = Reflect.get(item, "text");
     if (!isRole(role) || typeof text !== "string") return undefined;
+    // Format 1 predates runs: no run IDs, questions or answers.
+    if (legacy && (role === "question" || role === "answer" || Reflect.get(item, "runId") !== undefined)) return undefined;
     // Shapes are checked by sessionProblem once the whole record is read.
-    messages.push(present<StoredMessage>({ role, text }, item, ["kind", "toolName", "summary", "status"]));
+    messages.push(present<StoredMessage>({ role, text }, item, ["kind", "toolName", "summary", "status", "runId"]));
   }
   return messages;
 }
 
-/** The record if `value` is a current-format session named `id` (authorless: the owner's); undefined otherwise. */
+const RUN_FIELDS = ["id", "seq", "authorId", "requestId", "contentHash", "prompt", "state", "epoch", "recoveries", "createdAt"] as const;
+const RUN_OPTIONAL = ["repository", "outcome", "blockedReason", "question", "startedAt", "endedAt"] as const;
+
+/** The runs of a format 2 record, with only C-05's fields; sessionProblem checks them. */
+function parseRuns(value: unknown): StoredRun[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const runs: StoredRun[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) return undefined;
+    const run = Object.fromEntries(RUN_FIELDS.map((key) => [key, Reflect.get(item, key)])) as unknown as StoredRun;
+    runs.push(present(run, item, RUN_OPTIONAL));
+  }
+  return runs;
+}
+
+/**
+ * The record if `value` is a session named `id` (authorless: the owner's); undefined otherwise.
+ * Format 2 has runs and an event sequence; a format 1 file loads as format 2 without runs.
+ */
 function parseSession(value: unknown, id: string, ownerId: number): StoredSession | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  if (!isRecord(value)) return undefined;
   const get = (key: string): unknown => Reflect.get(value, key);
   const version = get("version");
   const title = get("title");
@@ -78,25 +116,44 @@ function parseSession(value: unknown, id: string, ownerId: number): StoredSessio
   const partial = get("partial");
   const lastActivity = get("lastActivity");
   const sdkSessionId = get("sdkSessionId");
-  const messages = parseMessages(get("messages"));
   const authorId = get("authorId") ?? ownerId;
-  if (version !== SESSION_FORMAT_VERSION || get("id") !== id || typeof title !== "string" || !isState(state)) return undefined;
+  const legacy = version === LEGACY_SESSION_FORMAT_VERSION;
+  if (!legacy && version !== SESSION_FORMAT_VERSION) return undefined;
+  const messages = parseMessages(get("messages"), legacy);
+  const runs = legacy ? (get("runs") === undefined ? [] : undefined) : parseRuns(get("runs"));
+  const eventSeq = legacy ? (get("eventSeq") === undefined ? 0 : undefined) : get("eventSeq");
+  if (get("id") !== id || typeof title !== "string" || !isState(state)) return undefined;
   if (partial !== null && typeof partial !== "string") return undefined;
   if (typeof lastActivity !== "string" || Number.isNaN(Date.parse(lastActivity))) return undefined;
   if (sdkSessionId !== null && typeof sdkSessionId !== "string") return undefined;
-  if (!messages || !isGithubId(authorId)) return undefined;
+  if (!messages || !runs || typeof eventSeq !== "number" || !isGithubId(authorId)) return undefined;
   const session = present<StoredSession>(
-    { version, id, title, state, messages, partial, lastActivity, sdkSessionId, authorId },
+    { version: SESSION_FORMAT_VERSION, id, title, state, messages, partial, lastActivity, sdkSessionId, authorId, runs, eventSeq },
     value,
     ["repository", "branch", "worktree"],
   );
   const pending = get("pendingTool");
   if (pending !== undefined) {
-    if (typeof pending !== "object" || pending === null) return undefined;
+    if (!isRecord(pending)) return undefined;
     session.pendingTool = { toolName: Reflect.get(pending, "toolName"), summary: Reflect.get(pending, "summary") };
   }
   return sessionProblem(session) === undefined ? session : undefined;
 }
+
+/**
+ * Saves to one folder go one at a time across every store over it in this process, so a fence
+ * check and its write are never interleaved with another save (A-31). Another process writing the
+ * same folder is not excluded: that is the Postgres store's job (C-08).
+ */
+interface FolderSaves {
+  queue: Promise<unknown>;
+  /** Built on the first save: `run:<id>` and `request:<authorId>:<requestId>` to the session that holds them. */
+  index?: Map<string, string>;
+}
+const folderSaves = new Map<string, FolderSaves>();
+
+const runKey = (run: StoredRun): string => `run:${run.id}`;
+const requestKey = (run: StoredRun): string => `request:${run.authorId}:${run.requestId}`;
 
 /** The identity file's contents (C-05): users and browser sessions; anything malformed is dropped entry by entry. */
 interface IdentityFile {
@@ -231,49 +288,93 @@ export function createFileStore(folder: string, options: FileStoreOptions): AppS
     }
   }
 
+  /** The session in `<id>.json`, or why it cannot be read: a Node code for an unreadable file, else invalid JSON or wrong shape. */
+  async function readSession(id: string): Promise<StoredSession | { code?: string; reason: string }> {
+    let text: string;
+    try {
+      text = await readFile(join(folder, `${id}.json`), "utf8");
+    } catch (error) {
+      return { code: storeError(error).code, reason: "unreadable" };
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      return { reason: "invalid JSON" };
+    }
+    return parseSession(value, id, ownerId) ?? { reason: "wrong shape" };
+  }
+
+  /** The saved copy a save replaces; none when there is no file. A damaged file is never replaced (A-10): EBADSESSION. */
+  async function readSaved(id: string): Promise<StoredSession | undefined> {
+    const read = await readSession(id);
+    if ("version" in read) return read;
+    if (read.code === "ENOENT") return undefined;
+    throw new StoreError(read.code ?? "EBADSESSION");
+  }
+
+  async function sessionIds(): Promise<string[]> {
+    try {
+      return (await readdir(folder)).sort().flatMap((name) => SESSION_FILE.exec(name)?.[1] ?? []);
+    } catch (error) {
+      if (codeOf(error) === "ENOENT") return [];
+      throw storeError(error);
+    }
+  }
+
+  async function buildIndex(): Promise<Map<string, string>> {
+    const index = new Map<string, string>();
+    for (const id of await sessionIds()) {
+      const read = await readSession(id);
+      if (!("version" in read)) continue;
+      for (const run of read.runs) {
+        index.set(runKey(run), id);
+        index.set(requestKey(run), id);
+      }
+    }
+    return index;
+  }
+
   return {
     async loadAll() {
-      let names: string[];
-      try {
-        names = await readdir(folder);
-      } catch (error) {
-        if (codeOf(error) === "ENOENT") return [];
-        throw storeError(error);
-      }
       const sessions: StoredSession[] = [];
-      for (const name of names.sort()) {
-        const id = SESSION_FILE.exec(name)?.[1];
-        if (id === undefined) continue;
-        const skip = (reason: string) => log(`session file skipped: ${name} (${reason})`);
-        let text: string;
-        try {
-          text = await readFile(join(folder, name), "utf8");
-        } catch {
-          skip("unreadable");
-          continue;
-        }
-        let value: unknown;
-        try {
-          value = JSON.parse(text);
-        } catch {
-          skip("invalid JSON");
-          continue;
-        }
-        const session = parseSession(value, id, ownerId);
-        if (session) sessions.push(session);
-        else skip("wrong shape");
+      for (const id of await sessionIds()) {
+        const read = await readSession(id);
+        if ("version" in read) sessions.push(read);
+        else log(`session file skipped: ${id}.json (${read.reason})`);
       }
       return sessions;
     },
 
-    async save(session) {
+    async save(session, fence) {
       if (!SESSION_ID.test(session.id)) throw new TypeError("not a session ID");
       if (!isGithubId(session.authorId)) throw new TypeError("not an author");
       assertSession(session);
+      assertFence(session, fence);
       const body = JSON.stringify(session);
-      try {
+      const key = resolvePath(folder);
+      const saves = folderSaves.get(key) ?? { queue: Promise.resolve() };
+      folderSaves.set(key, saves);
+      const write = saves.queue.then(async () => {
+        const saved = await readSaved(session.id);
+        if (isFenced(saved?.runs ?? [], session, fence)) return "fenced" as const;
+        if (saved && savedRunsProblem(saved.runs, session)) throw new StoreError(RUNS_CHANGED);
+        saves.index ??= await buildIndex();
+        for (const run of session.runs) {
+          if ((saves.index.get(runKey(run)) ?? session.id) !== session.id) throw new StoreError(RUNS_CHANGED);
+          if ((saves.index.get(requestKey(run)) ?? session.id) !== session.id) throw new StoreError(DUPLICATE_REQUEST);
+        }
         await mkdir(folder, { recursive: true, mode: 0o700 });
         await writeAtomically(folder, join(folder, `${session.id}.json`), session.id, body);
+        for (const run of session.runs) {
+          saves.index.set(runKey(run), session.id);
+          saves.index.set(requestKey(run), session.id);
+        }
+        return "saved" as const;
+      });
+      saves.queue = write.catch(() => {});
+      try {
+        return await write;
       } catch (error) {
         throw storeError(error);
       }

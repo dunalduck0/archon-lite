@@ -12,7 +12,7 @@ import { StoreError, TOOL_TEXT_BYTES, cutToolText } from "../../src/store/store.
 import type { StoredSession } from "../../src/store/store.ts";
 import { testDataDir } from "../support/isolation.ts";
 import { storeContract, storedUser } from "../support/store-contract.ts";
-import { OWNER_ID, WRITER_ID, repositorySession, storedSession, writerRecords } from "../support/store-records.ts";
+import { OWNER_ID, WRITER_ID, formatOne, repositorySession, storedRun, storedSession, writerRecords } from "../support/store-records.ts";
 
 const writerFile = resolve(import.meta.dirname, "../support/store-writer.ts");
 
@@ -145,7 +145,7 @@ test("unreadable, invalid and wrong-shape files are skipped with one line each a
   const bad: Record<string, string> = {
     [`${id(1)}.json`]: "{ not json",
     [`${id(2)}.json`]: JSON.stringify(storedSession({ id: id(9) })), // the ID does not match the name
-    [`${id(3)}.json`]: JSON.stringify({ ...storedSession({ id: id(3) }), version: 2 }),
+    [`${id(3)}.json`]: JSON.stringify({ ...storedSession({ id: id(3) }), version: 3 }),
     [`${id(4)}.json`]: JSON.stringify({ ...storedSession({ id: id(4) }), messages: [{ role: "system", text: "x" }] }),
     [`${id(5)}.json`]: JSON.stringify({ ...storedSession({ id: id(5) }), state: "paused" }),
     [`${id(6)}.json`]: JSON.stringify({ ...storedSession({ id: id(6) }), lastActivity: "yesterday" }),
@@ -211,23 +211,23 @@ test("a failed save rejects with a code-only storage error and leaves no file; a
   assert.deepEqual(await readdir(data.dir), ["sessions"]);
 });
 
-test("v0.5 files keep format 1: inconsistent repository or tool fields are skipped with one line and left untouched (C-05, A-10)", async (t) => {
+test("v0.5 format 1 files with inconsistent repository or tool fields are skipped with one line and left untouched (C-05, A-10)", async (t) => {
   const dir = await folder(t);
   await mkdir(dir, { recursive: true });
   const good = repositorySession();
   const id = (n: number) => `0000000${n}-0000-4000-8000-00000000000a`;
   const tool = { role: "tool", text: "x", toolName: "read_file", summary: "a", status: "ok" };
   const bad: Array<Record<string, unknown>> = [
-    { ...repositorySession({ id: id(1) }), branch: undefined },
-    { ...storedSession({ id: id(2) }), worktree: "/w" },
-    { ...repositorySession({ id: id(3) }), messages: [{ ...tool, status: "done" }] },
-    { ...repositorySession({ id: id(4) }), messages: [{ role: "user", text: "u", status: "ok" }] },
-    { ...repositorySession({ id: id(5) }), messages: [{ ...tool, text: "x".repeat(4097) }] },
-    { ...repositorySession({ id: id(6) }), pendingTool: { toolName: "run_command", summary: "x" } },
-    { ...repositorySession({ id: id(7), state: "running", partial: "" }), pendingTool: "run_command" },
-    { ...repositorySession({ id: id(8) }), repository: 42 },
+    { ...formatOne(repositorySession({ id: id(1) })), branch: undefined },
+    { ...formatOne(storedSession({ id: id(2) })), worktree: "/w" },
+    { ...formatOne(repositorySession({ id: id(3) })), messages: [{ ...tool, status: "done" }] },
+    { ...formatOne(repositorySession({ id: id(4) })), messages: [{ role: "user", text: "u", status: "ok" }] },
+    { ...formatOne(repositorySession({ id: id(5) })), messages: [{ ...tool, text: "x".repeat(4097) }] },
+    { ...formatOne(repositorySession({ id: id(6) })), pendingTool: { toolName: "run_command", summary: "x" } },
+    { ...formatOne(repositorySession({ id: id(7), state: "running", partial: "" })), pendingTool: "run_command" },
+    { ...formatOne(repositorySession({ id: id(8) })), repository: 42 },
   ];
-  await writeFile(join(dir, `${good.id}.json`), JSON.stringify(good));
+  await writeFile(join(dir, `${good.id}.json`), JSON.stringify(formatOne(good)));
   for (const record of bad) await writeFile(join(dir, `${String(record.id)}.json`), JSON.stringify(record));
   const { store, logs } = storeIn(dir);
   assert.deepEqual(await store.loadAll(), [good]);
@@ -246,16 +246,97 @@ test("tool text is cut to 4 KB of UTF-8 without splitting a character (C-05)", (
 test("a v0.3 session file without an author loads as the owner's and is not rewritten (C-05)", async (t) => {
   const dir = await folder(t);
   await mkdir(dir, { recursive: true });
-  const { authorId: _author, ...v03 } = storedSession();
+  const { authorId: _author, ...v03 } = formatOne(storedSession());
   const file = join(dir, `${v03.id}.json`);
   await writeFile(file, JSON.stringify(v03));
   const { store, logs } = storeIn(dir);
-  assert.deepEqual(await store.loadAll(), [{ ...v03, authorId: OWNER_ID }]);
+  assert.deepEqual(await store.loadAll(), [storedSession({ authorId: OWNER_ID })]);
   assert.equal(await readFile(file, "utf8"), JSON.stringify(v03), "left as it was until the next save");
   const other = createFileStore(dir, { ownerId: 99, log: () => {} });
   assert.equal((await other.loadAll())[0]?.authorId, 99, "the configured owner is the author");
   assert.deepEqual(logs, []);
   assert.throws(() => createFileStore(dir, { ownerId: 0 }), TypeError);
+});
+
+test("saves write format 2 with runs and the event sequence; a format 1 file loads without runs and is rewritten only by its next save (C-05)", async (t) => {
+  const dir = await folder(t);
+  await mkdir(dir, { recursive: true });
+  const v05 = repositorySession();
+  const file = join(dir, `${v05.id}.json`);
+  await writeFile(file, JSON.stringify(formatOne(v05)));
+  const { store, logs } = storeIn(dir);
+  assert.deepEqual(await store.loadAll(), [v05], "no runs, event 0");
+  assert.equal(await readFile(file, "utf8"), JSON.stringify(formatOne(v05)), "loading rewrites nothing");
+  const run = storedRun(1, { repository: v05.repository });
+  const next = { ...v05, runs: [run], eventSeq: 3, messages: [...v05.messages, { role: "question" as const, text: "which file?", runId: run.id }] };
+  assert.equal(await store.save(next), "saved");
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), next);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).version, 2);
+  assert.deepEqual(await storeIn(dir).store.loadAll(), [next]);
+  assert.deepEqual(logs, []);
+});
+
+test("format 1 files with run fields and format 2 files without them are wrong shape: skipped with one line, never rewritten (C-05, A-10)", async (t) => {
+  const dir = await folder(t);
+  await mkdir(dir, { recursive: true });
+  const id = (n: number) => `0000000${n}-0000-4000-8000-00000000000b`;
+  const run = storedRun(1);
+  const withRun = (n: number) => storedSession({ id: id(n), runs: [run], messages: [{ role: "user", text: "u", runId: run.id }] });
+  const { runs: _r, ...noRuns } = storedSession({ id: id(1) });
+  const { eventSeq: _e, ...noEventSeq } = storedSession({ id: id(2) });
+  const bad: Array<Record<string, unknown>> = [
+    noRuns,
+    noEventSeq,
+    { ...formatOne(storedSession({ id: id(3) })), runs: [] },
+    { ...formatOne(withRun(4)), runs: [run] },
+    { ...formatOne(storedSession({ id: id(5) })), messages: [{ role: "question", text: "?" }] },
+    formatOne(withRun(6)),
+    { ...withRun(7), state: "running" },
+    { ...withRun(8), runs: [{ ...run, outcome: undefined }] },
+    { ...withRun(9), eventSeq: -1 },
+  ];
+  for (const record of bad) await writeFile(join(dir, `${String(record.id)}.json`), JSON.stringify(record));
+  const { store, logs } = storeIn(dir);
+  assert.deepEqual(await store.loadAll(), []);
+  assert.deepEqual(logs, bad.map((record) => `session file skipped: ${String(record.id)}.json (wrong shape)`));
+  for (const record of bad) assert.equal(await readFile(join(dir, `${String(record.id)}.json`), "utf8"), JSON.stringify(record), "never rewritten");
+});
+
+test("a save never replaces a damaged session file: it refuses with EBADSESSION and the file stays (A-10)", async (t) => {
+  const dir = await folder(t);
+  await mkdir(dir, { recursive: true });
+  const record = storedSession();
+  const file = join(dir, `${record.id}.json`);
+  for (const text of ["{ half", JSON.stringify({ ...record, version: 3 })]) {
+    await writeFile(file, text);
+    await assert.rejects(storeIn(dir).store.save(record), (error: unknown) => error instanceof StoreError && error.code === "EBADSESSION");
+    assert.equal(await readFile(file, "utf8"), text);
+  }
+  assert.deepEqual(await readdir(dir), [`${record.id}.json`], "no temporary file is left");
+});
+
+test("two file stores over one folder, like an old and a new execution: the older epoch's saves are fenced whatever the timing (A-31)", async (t) => {
+  const dir = await folder(t);
+  const oldServer = storeIn(dir).store;
+  const newServer = storeIn(dir).store;
+  for (let round = 0; round < 8; round++) {
+    const id = `0e${round}00000-0000-4000-8000-000000000000`;
+    const run = storedRun(round, { requestId: `fence-${round}`, state: "running", outcome: undefined, endedAt: undefined });
+    const first = storedSession({ id, state: "running", partial: "", runs: [run], messages: [{ role: "user", text: "go", runId: run.id }] });
+    assert.equal(await oldServer.save(first, { runId: run.id, epoch: 1 }), "saved");
+    const late = { ...first, partial: "LATE", eventSeq: 5 };
+    const recovered = { ...first, title: "recovered", eventSeq: 2, runs: [{ ...run, epoch: 2 }] };
+    const saves = [() => oldServer.save(late, { runId: run.id, epoch: 1 }), () => newServer.save(recovered, { runId: run.id, epoch: 2 })];
+    if (round % 2 === 1) saves.reverse();
+    await Promise.all(saves.map((save) => save()));
+    assert.deepEqual((await newServer.loadAll()).find((s) => s.id === id), recovered, `round ${round}: the newer execution's record`);
+    assert.equal(await oldServer.save(late, { runId: run.id, epoch: 1 }), "fenced", `round ${round}`);
+    assert.equal(await oldServer.save(late), "fenced", `round ${round}: unfenced, its run is still older than saved`);
+  }
+  assert.deepEqual(
+    (await newServer.loadAll()).map((s) => s.runs[0]?.epoch),
+    Array.from({ length: 8 }, () => 2),
+  );
 });
 
 test("users and browser sessions live in <dataDir>/identity.json, owner-only, replaced whole; malformed entries are dropped one by one", async (t) => {

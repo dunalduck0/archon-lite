@@ -2,9 +2,9 @@
 // test:pg): the same records, saved the way Sessions saves them (messages only appended),
 // must load back whole and in order (A-10).
 import assert from "node:assert/strict";
-import { TOOL_TEXT_BYTES } from "../../src/store/store.ts";
-import type { IdentityStore, SessionStore, StoredSession, StoredUser } from "../../src/store/store.ts";
-import { OWNER_ID, repositorySession, storedSession } from "./store-records.ts";
+import { DUPLICATE_REQUEST, RUNS_CHANGED, StoreError, TOOL_TEXT_BYTES } from "../../src/store/store.ts";
+import type { IdentityStore, SessionStore, StoredRun, StoredSession, StoredUser } from "../../src/store/store.ts";
+import { OWNER_ID, repositorySession, storedRun, storedSession } from "./store-records.ts";
 
 export interface ContractCase {
   name: string;
@@ -206,6 +206,174 @@ export const storeContract: ContractCase[] = [
         await assert.rejects(store.save(record), TypeError, `case ${index}`);
       }
       assert.deepEqual(await store.loadAll(), [base], "the saved record is unchanged");
+    },
+  },
+  {
+    name: "runs in every state load back whole with their optional fields, run IDs, questions, answers and event sequence (C-05)",
+    async run(store) {
+      const repo = repositorySession().repository;
+      const runs = [
+        storedRun(0, { repository: repo, outcome: "network" }),
+        storedRun(1, { repository: repo, state: "blocked", outcome: undefined, blockedReason: "context-lost", recoveries: 1 }),
+        storedRun(2, { repository: repo, state: "blocked", outcome: undefined, blockedReason: "no-progress", recoveries: 3, epoch: 4 }),
+        storedRun(3, { repository: repo, state: "stopped", outcome: undefined, question: "Cancelled one?" }),
+        storedRun(5, { repository: repo, state: "waiting", outcome: undefined, endedAt: undefined, question: "Which <b>file</b>?" }),
+        storedRun(7, { repository: repo, state: "running", outcome: undefined, endedAt: undefined, epoch: 2_147_483_647, prompt: "" }),
+        storedRun(9, { repository: repo, state: "queued", outcome: undefined, startedAt: undefined, endedAt: undefined, epoch: 0 }),
+      ];
+      const base = repositorySession();
+      const record = repositorySession({
+        state: "running",
+        partial: "so far",
+        pendingTool: { toolName: "run_command", summary: "npm test" },
+        runs,
+        eventSeq: 41,
+        messages: [
+          ...base.messages,
+          { role: "user", text: "next", runId: runs[4]!.id },
+          { role: "question", text: "Which <b>file</b>?", runId: runs[4]!.id },
+          { role: "answer", text: "src/a.ts", runId: runs[3]!.id },
+          { role: "notice", text: "Stopped by the author.", kind: "stopped", runId: runs[3]!.id },
+          { role: "tool", text: "ok", toolName: "read_file", summary: "a", status: "ok", runId: runs[5]!.id },
+        ],
+      });
+      const chat = storedSession({ id: "0f100000-0000-4000-8000-000000000000", state: "failed", runs: [storedRun(20, { state: "finished", outcome: "signin-needed" })], eventSeq: 1 });
+      await store.save(record);
+      await store.save(chat);
+      assert.deepEqual(byId(await store.loadAll()), byId([record, chat]));
+      const next = repositorySession({
+        ...record,
+        state: "idle",
+        partial: null,
+        pendingTool: undefined,
+        runs: runs.map((run) => (run.state === "running" ? { ...run, state: "finished", outcome: "done", endedAt: "2026-12-20T10:05:00.000Z" } : run)),
+        eventSeq: 42,
+        messages: [...record.messages, { role: "assistant", text: "done", runId: runs[5]!.id }],
+      });
+      delete next.pendingTool;
+      assert.equal(await store.save(next), "saved");
+      assert.deepEqual(byId(await store.loadAll()), byId([next, chat]), "states, times and the event sequence change; nothing else");
+    },
+  },
+  {
+    name: "inconsistent runs and fences are refused before anything is saved (C-05, C-08)",
+    async run(store) {
+      const run = storedRun(1);
+      const base = storedSession({ runs: [run], messages: [{ role: "user", text: "q", runId: run.id }] });
+      await store.save(base);
+      const withRun = (overrides: Partial<StoredRun>) => storedSession({ runs: [{ ...run, ...overrides }] });
+      const bad: StoredSession[] = [
+        withRun({ repository: "c1-fixture/demo" }),
+        repositorySession({ runs: [run] }),
+        withRun({ id: "00000000-0000-4000-8000-00000000000A" }),
+        withRun({ id: "not-a-uuid" }),
+        withRun({ seq: -1 }),
+        withRun({ seq: 1.5 }),
+        storedSession({ runs: [storedRun(2), storedRun(1)] }),
+        storedSession({ runs: [storedRun(1), { ...storedRun(2), seq: 1 }] }),
+        storedSession({ runs: [run, { ...storedRun(2), id: run.id }] }),
+        storedSession({ runs: [run, { ...storedRun(2), requestId: run.requestId }] }),
+        withRun({ authorId: 0 }),
+        withRun({ requestId: "" }),
+        withRun({ requestId: "with space" }),
+        withRun({ contentHash: "ABC" }),
+        withRun({ state: "paused" as never }),
+        withRun({ epoch: -1 }),
+        withRun({ epoch: 0.5 }),
+        withRun({ epoch: 2_147_483_648 }),
+        withRun({ recoveries: -1 }),
+        withRun({ outcome: undefined }),
+        withRun({ outcome: "Done!" }),
+        withRun({ state: "stopped" }),
+        withRun({ state: "blocked", outcome: undefined }),
+        withRun({ state: "blocked", outcome: undefined, blockedReason: "tired" as never }),
+        withRun({ state: "stopped", outcome: undefined, blockedReason: "no-progress" }),
+        withRun({ state: "waiting", outcome: undefined }),
+        withRun({ createdAt: "yesterday" }),
+        withRun({ createdAt: "2026-12-20T10:00:00Z" }),
+        withRun({ endedAt: "later" }),
+        storedSession({ runs: [run], state: "failed" }),
+        storedSession({ runs: [{ ...run, state: "running", outcome: undefined }], state: "idle" }),
+        storedSession({ runs: [run], eventSeq: -1 }),
+        storedSession({ messages: [{ role: "user", text: "q", runId: run.id }] }),
+        storedSession({ runs: [run], messages: [{ role: "question", text: "q?" }] }),
+        storedSession({ runs: [run], messages: [{ role: "answer", text: "a" }] }),
+        storedSession({ runs: [run], messages: [{ role: "system" as never, text: "x" }] }),
+      ];
+      for (const [index, record] of bad.entries()) {
+        await assert.rejects(store.save(record), TypeError, `case ${index}`);
+      }
+      for (const fence of [{ runId: storedRun(2).id, epoch: 1 }, { runId: run.id, epoch: -1 }, { runId: run.id, epoch: 1.5 }]) {
+        await assert.rejects(store.save(base, fence), TypeError, JSON.stringify(fence));
+      }
+      assert.deepEqual(await store.loadAll(), [base], "the saved record is unchanged");
+    },
+  },
+  {
+    name: "a request ID is used once per author across sessions (EREQUEST); a run never moves, disappears or changes its binding (ERUNS)",
+    async run(store) {
+      const run = storedRun(1);
+      const a = storedSession({ id: "0a100000-0000-4000-8000-000000000000", runs: [run], messages: [{ role: "user", text: "q", runId: run.id }] });
+      await store.save(a);
+      const code = (expected: string) => (error: unknown) => error instanceof StoreError && error.code === expected;
+      const b = (runs: StoredRun[]) => storedSession({ id: "0b100000-0000-4000-8000-000000000000", runs });
+      await assert.rejects(store.save(b([{ ...storedRun(2), requestId: run.requestId }])), code(DUPLICATE_REQUEST), "the same author's request ID");
+      await assert.rejects(store.save(b([run])), code(RUNS_CHANGED), "a run saved in another session");
+      await assert.rejects(store.save(storedSession({ ...a, runs: [], messages: [] })), code(RUNS_CHANGED), "a saved run dropped");
+      for (const change of [{ seq: 0 }, { authorId: 7 }, { requestId: "other" }, { contentHash: "d".repeat(64) }, { prompt: "rewritten" }, { createdAt: "2026-12-20T09:00:00.000Z" }]) {
+        await assert.rejects(store.save({ ...a, runs: [{ ...run, ...change }] }), code(RUNS_CHANGED), JSON.stringify(change));
+      }
+      const repo = repositorySession({ id: "0c100000-0000-4000-8000-000000000000", runs: [{ ...storedRun(3), repository: "c1-fixture/demo" }] });
+      await store.save(repo);
+      await assert.rejects(store.save({ ...repo, runs: [storedRun(3)], repository: undefined, branch: undefined, worktree: undefined, messages: [] }), code(RUNS_CHANGED), "a repository binding");
+      assert.deepEqual(byId(await store.loadAll()), byId([a, repo]), "nothing was written");
+      const other = b([{ ...storedRun(2), requestId: run.requestId, authorId: 7 }]);
+      assert.equal(await store.save(other), "saved", "another author may use the same request ID");
+      assert.deepEqual(byId(await store.loadAll()), byId([a, other, repo]));
+    },
+  },
+  {
+    name: "an older epoch writes nothing, fenced or not; the current one saves (A-31)",
+    async run(store) {
+      const run = storedRun(1, { state: "running", outcome: undefined, endedAt: undefined, epoch: 2 });
+      const current = storedSession({ state: "running", partial: "", runs: [run], eventSeq: 3, messages: [{ role: "user", text: "go", runId: run.id }] });
+      assert.equal(await store.save(current, { runId: run.id, epoch: 2 }), "saved");
+      const stale = storedSession({
+        ...current,
+        title: "stale",
+        state: "idle",
+        partial: null,
+        runs: [{ ...run, epoch: 1, state: "finished", outcome: "done", endedAt: "2026-12-20T10:09:00.000Z" }],
+        eventSeq: 9,
+        messages: [...current.messages, { role: "assistant", text: "LATE", runId: run.id }],
+      });
+      assert.equal(await store.save(stale, { runId: run.id, epoch: 1 }), "fenced", "the stale execution's fence");
+      assert.equal(await store.save(stale), "fenced", "a run in the record is older than saved");
+      const sameEpoch = storedSession({ ...stale, runs: [{ ...stale.runs[0]!, epoch: 2 }] });
+      assert.equal(await store.save(sameEpoch, { runId: run.id, epoch: 1 }), "fenced", "the fence is older than the saved epoch");
+      assert.deepEqual(await store.loadAll(), [current], "no run, session field, event sequence or message changed");
+      const next = storedSession({ ...current, partial: "more", eventSeq: 4, runs: [{ ...run, epoch: 3 }] });
+      assert.equal(await store.save(next, { runId: run.id, epoch: 3 }), "saved");
+      const done = storedSession({ ...sameEpoch, runs: [{ ...stale.runs[0]!, epoch: 3 }] });
+      assert.equal(await store.save(done, { runId: run.id, epoch: 3 }), "saved", "the current epoch saves");
+      assert.deepEqual(await store.loadAll(), [done]);
+    },
+  },
+  {
+    name: "racing saves of an older and a newer execution always leave the newer one (A-31)",
+    async run(store) {
+      for (let round = 0; round < 8; round++) {
+        const id = `0e1${round}0000-0000-4000-8000-000000000000`;
+        const run = storedRun(1, { requestId: `race-${round}`, id: `00000000-0000-4000-8000-0000000001${round}0`, state: "running", outcome: undefined, endedAt: undefined, epoch: 1 });
+        const first = storedSession({ id, state: "running", partial: "", runs: [run] });
+        await store.save(first);
+        const old = storedSession({ ...first, title: "old", partial: "late", runs: [{ ...run, epoch: 1 }] });
+        const newer = storedSession({ ...first, title: "new", state: "idle", partial: null, runs: [{ ...run, epoch: 2, state: "stopped" }] });
+        const saves = round % 2 === 0 ? [store.save(old, { runId: run.id, epoch: 1 }), store.save(newer, { runId: run.id, epoch: 2 })] : [store.save(newer, { runId: run.id, epoch: 2 }), store.save(old, { runId: run.id, epoch: 1 })];
+        await Promise.all(saves);
+        const loaded = (await store.loadAll()).find((s) => s.id === id);
+        assert.deepEqual(loaded, newer, `round ${round}`);
+      }
     },
   },
 ];
