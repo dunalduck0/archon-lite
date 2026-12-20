@@ -79,3 +79,25 @@ Brief decisions (proxy): GitHub OAuth web flow with state + PKCE, admit only `AR
 | Gate | Approve design.md and AGENTS.md for v0.4? | Approved. |
 | Fix | plan-feature flagged that A-05 forbade pages from holding prompts and replies, which conflicts with C-02 chat pages. | Proxy corrected A-05: signed-in pages show the escaped conversation; logs and diagnostics never hold prompts or replies; secrets are banned everywhere. |
 | Plan | M-11 identity core offline, M-12 HTTPS + per-user SDK clients, M-13 deploy + remote verification. Approve? | PLAN APPROVED (user proxy). |
+
+## v0.5: the agent works on a repository in a dev container
+
+Brief decisions (proxy): optional Repository (`owner/repo`) on new sessions, bound for life to author and repo; first-turn clone with the author's token into a per-session worktree on `archon/<short-id>`, no token on disk, hooks disabled; custom SDK tools (list/read/write/edit files confined to the worktree, `run_command` only in the dev container, git status/diff/commit local only, no push); tool entries in the transcript; tool activity counts as progress; one disposable rootless-Docker container per command from pinned `node:24-alpine`, `--network none`, 1 GB/2 CPU/256 pids, cap-drop ALL, only the worktree mounted, no host fallback; stand-in bare repo `c1-fixture/demo` on Ubuntu plus a real read-only clone of `dunalduck0/archon-lite`; Windows has no Docker (fake runner in tests).
+
+| # | Proposal (talk-feature) | Answer |
+|---|---|---|
+| 1–2 | `ARCHON_GIT_OWNER_URLS` owner→base override (fixture never hits GitHub); `ARCHON_DEVCONTAINER=docker` enables the real runner. | Accepted. |
+| 3 | Main prepares `worktrees/`, `gitdirs/`, `git/` (empty hooks/config), refuses non-empty hooks or git < 2.31. | Accepted. |
+| 4, 8 | Tool entry = closed `<details>` (name · args · status, escaped `<pre>`), `tool-started`/`tool-finished` events; saved on finish, `interrupted` after restart. | Accepted. |
+| 5–7 | Strict repo-name check → `invalid-repository`; 60-minute limit for repository turns; `clone-failed` and `worktree-missing` notices. | Accepted. |
+| 9–10 | Exactly `custom:<name>` tools with skipPermission, re-registered on resume, SDK cwd stays the empty workspace; idle timer paused during a tool; throwing tool → "Tool failed." | Accepted. |
+| 11–12 | Session files stay format 1; migration 003 adds repository/branch/worktree and tool message fields. | Accepted. |
+| 13–14 | Deploy checks git, rootless Docker, image digest; seeds the fixture once; `remote -- status` lists `c1-dc-*`. | Accepted. |
+| 15–19 | Clone default branch only into staging then rename (5 min, no submodules/LFS); git dir outside the worktree (`gitdirs/<id>.git` via GIT_DIR/GIT_WORK_TREE); token only as `http.extraHeader` via `GIT_CONFIG_COUNT` on clone, checked absent afterwards; host git ignores system/global config, pager, external diff, textconv, fsmonitor, hooks; local unsigned commits as `login <id+login@users.noreply.github.com>`. | Accepted (git dir outside the worktree is an important hardening; the token check moves to the git dir). |
+| 20–22 | Tool caps (list 1,000, read 256 KB, write 1 MB, diff 32 KB, model 32 KB, transcript 4 KB); tools serialized per session; fixed tool error texts. | Accepted. |
+| 23–24 | `--user 0:0` under rootless Docker (maps to copilot-dev, no caps), refuse unless rootless; unique container names, startup cleanup of `c1-dc-*` only. | Accepted; recorded as satisfying "non-root" on the host. |
+| 25–26 | e2e repository session with scripted tools + fake runner; remote check reruns tests in `c1-dc-<short>-verify`, checks ownership, no leftover containers, token grep counts only. | Accepted. |
+| 27 | Allow-listed registry proxy later. | Accepted as deferred. |
+| Edit | 10-minute turn cap would kill a 10-minute command → repository turns get 60 minutes (`turnLimitMs`). | Accepted. |
+| Open | Private-repo clone with a real OAuth app needs the `repo` scope, which conflicts with v0.4's "no extra scope". | Proxy answer: request `repo` scope when the real OAuth app is registered (needed for v0.7 pushes anyway); the stand-in token already has it. Record as outstanding live proof. |
+| Gate | Approve design.md and AGENTS.md for v0.5? | Approved. |
