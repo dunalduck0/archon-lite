@@ -5,7 +5,7 @@ import { deliverySchema, recoverEffect } from './actions.js';
 export const schema = `${deliverySchema}
   CREATE SEQUENCE IF NOT EXISTS simulated_number;
   CREATE TABLE IF NOT EXISTS simulated (
-    request_id TEXT PRIMARY KEY REFERENCES runs(request_id), state JSONB NOT NULL
+    request_id TEXT PRIMARY KEY, state JSONB NOT NULL
   );`;
 
 // Record facts only. Neither recovery nor a late response can change scheduling.
@@ -34,14 +34,61 @@ async function settle(db, id, scope) {
   return outcome;
 }
 
-export async function reconcileIntents(db, scope) {
+// The operator may be starting from an older local journal. The service is
+// authoritative, including writes whose intent hadn't yet been backed up.
+async function currentEffects(db, scope, validate) {
+  const { rows } = await db.query(`SELECT e.id,e.body,i.body AS local,i.outcome,r.author,r.target
+    FROM effects e LEFT JOIN intents i USING(id)
+    LEFT JOIN runs r ON r.request_id=e.body->>'run' ORDER BY e.position`);
+  const seen = new Set(), latest = new Map();
+  for (const { id, body, local, outcome, author, target } of rows) {
+    if (!target?.delivery || author !== body.author || target.repositoryId !== body.repository ||
+        target.delivery.branch !== body.branch) throw Error('Isolation failed');
+    await scope(author, body.repository, 'reconcile');
+    if (seen.has(id) || (local && !isDeepStrictEqual(body, local)) || (outcome && outcome !== 'confirmed'))
+      throw Error('Ambiguous effect');
+    seen.add(id);
+    const prior = latest.get(body.run);
+    validate(target, body, prior);
+    latest.set(body.run, body.after);
+    if (!local) await db.query('INSERT INTO intents(id,body) VALUES($1,$2)', [id, body]);
+    if (!outcome) {
+      if (target.digest !== body.head || target.revision !== body.revision ||
+          target.delivery.verified !== body.revision || target.build !== 'passed' || target.test !== 'passed')
+        throw Error('Unverified revision');
+      if (await settle(db, id, scope) !== 'confirmed') throw Error('Ambiguous effect');
+    }
+  }
+  const states = await db.query('SELECT request_id,state FROM simulated');
+  if (states.rowCount !== latest.size) throw Error('Missing service state');
+  const numbers = new Set();
+  for (const { request_id, state } of states.rows) {
+    const last = latest.get(request_id);
+    if (!last || state.author !== last.author || state.repository !== last.repository || state.branch !== last.branch)
+      throw Error('Isolation failed');
+    if (!isDeepStrictEqual(last, last.merged ? state : { ...state, evidence: last.evidence }))
+      throw Error('Conflicting service state');
+    if (state.number && numbers.has(state.number)) throw Error('Ambiguous effect');
+    if (state.number) numbers.add(state.number);
+    validate(null, null, state);
+  }
+  if ((await db.query(`SELECT FROM intents i WHERE outcome='ambiguous' OR
+    (outcome='confirmed' AND NOT EXISTS (SELECT FROM effects e WHERE e.id=i.id)) LIMIT 1`)).rowCount)
+    throw Error('Missing effect');
+}
+
+export async function reconcileIntents(db, scope, recovery, service) {
   await db.query('BEGIN');
   try {
+    if (recovery) {
+      await service.load(db);
+      await currentEffects(db, scope, recovery.effect);
+    }
     const { rows } = await db.query('SELECT id FROM intents WHERE outcome IS NULL');
     for (const { id } of rows) {
       try { await settle(db, id, scope); }
       catch (error) {
-        if (!['Unauthorized','Repository denied'].includes(error.message)) throw error;
+        if (recovery || !['Unauthorized','Repository denied'].includes(error.message)) throw error;
       }
     }
     await db.query('COMMIT');
@@ -51,7 +98,7 @@ export async function reconcileIntents(db, scope) {
   }
 }
 
-export function deliveryStore(db, transaction, authorize, publish, one, scope) {
+export function deliveryStore(db, transaction, authorize, publish, one, scope, service) {
   const remote = async id => (await one('SELECT state FROM simulated WHERE request_id=$1 FOR UPDATE', [id]))?.state;
   const verified = target => target.build === 'passed' && target.test === 'passed' &&
     target.delivery.verified === target.revision;
@@ -71,6 +118,7 @@ export function deliveryStore(db, transaction, authorize, publish, one, scope) {
       }
       state.evidence = evidence;
       await db.query('UPDATE simulated SET state=$2 WHERE request_id=$1', [id, state]);
+      service?.publish(id, state);
     }),
     poll: () => transaction(async () => {
       const { rows } = await db.query(`SELECT request_id,author,target FROM runs
@@ -80,7 +128,9 @@ export function deliveryStore(db, transaction, authorize, publish, one, scope) {
         let error = null;
         try {
           await scope(author, target.repositoryId, 'observe');
-          if (isDeepStrictEqual(await remote(request_id), target.delivery.pr)) continue;
+          // Recovery can confirm a newer merge before this wait is polled.
+          // Run the ordinary fenced completion path even if the PR now matches.
+          if (!target.delivery.confirmedMerge && isDeepStrictEqual(await remote(request_id), target.delivery.pr)) continue;
         } catch (e) {
           if (e.message !== 'Repository denied') throw e;
           error = 'Repository denied. Restore author access, Stop then Resume.';
@@ -132,6 +182,7 @@ export function deliveryStore(db, transaction, authorize, publish, one, scope) {
       await db.query(`INSERT INTO simulated VALUES($1,$2) ON CONFLICT(request_id)
         DO UPDATE SET state=excluded.state`, [run.requestId, body.after]);
       await db.query('INSERT INTO effects VALUES($1,$2)', [id, body]);
+      service?.publish(run.requestId, body.after, { id, body });
       return true;
     }),
     settle: id => transaction(() => settle(db, id, scope))

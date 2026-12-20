@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { remote } from './remote.js';
-import { withEdge } from './profile.js';
+import { routedTabs, withEdge } from './profile.js';
+import { deploy, manage, probe, restart, review, teardown } from './deploy.js';
 
 const url = 'https://192.168.1.55:4201';
 const live = process.argv[2] === 'live';
@@ -21,8 +22,10 @@ async function submit(page, text, displayed = text) {
   await page.locator('textarea').fill(text);
   const response = page.waitForResponse(r => r.request().method() === 'POST');
   await page.getByRole('button', { name: 'Send' }).click();
-  assert.equal((await response).status(), 202);
+  const accepted = await response;
+  assert.equal(accepted.status(), 202);
   await page.locator('article .prompt').filter({ hasText: displayed }).last().waitFor();
+  return accepted.json();
 }
 
 async function answer(page, count) {
@@ -39,6 +42,7 @@ async function answer(page, count) {
 
 async function protect(context, page, key) {
   assert.equal((await page.goto(url)).status(), 403);
+  await routedTabs(context);
   await context.addInitScript(() => {
     requestAnimationFrame(function beforePaint() {
       if (!document.body) return requestAnimationFrame(beforePaint);
@@ -520,7 +524,8 @@ async function demonstrate(context, page, command, peer) {
       assert.match(entry, i ? /Second delivery.*CI failed.*Review changes.*out-of-scope/s :
         /First delivery.*merged.*CI passed.*Review approved.*confirmed/s);
     }
-    assert.equal(await profile.locator('#prs a, #prs button').count(), 0);
+    assert.equal(await profile.locator('#prs button, #prs a:not([href^="/?pr="])').count(), 0);
+    assert.equal(await profile.locator('#prs a[target="_blank"]').count(), 2);
   }
   console.log('Two profiles: pending, exact merged head and blocked PR confirmed against PostgreSQL: pass');
   stage = 'sign-out during approval and denied saved-author merge';
@@ -565,8 +570,339 @@ async function demonstrate(context, page, command, peer) {
   console.log('Sibling sign-out, independent claim, grant loss, controls and refused merge confirmed: pass');
 }
 
+async function deployed() {
+  const restore = process.argv.includes('--restored');
+  const access = await deploy();
+  async function pair(credentials, run) {
+    await withEdge(async (context, page) => {
+      await protect(context, page, credentials.token);
+      await login(page, 1);
+      await withEdge(async (other, peer) => {
+        await protect(other, peer, credentials.token);
+        assert.equal(await peer.evaluate(async () => (await fetch('/runs')).status), 401);
+        await login(peer, 2);
+        await run(page, peer);
+      }, credentials.pin);
+    }, credentials.pin);
+  }
+  let first, queued, delivery, head, files, noteRun, waiting, follower, stopped;
+  const button = (page, name) => page.getByRole('button', { name, exact: true });
+  const proof = run => manage('proof', run.sessionId);
+  const title = `/ask Decision ${randomUUID()}?`;
+  try {
+    stage = 'wrong pin and competing worker';
+    await assert.rejects(probe({ ...access, pin: 'A'.repeat(43) + '=' }), /Wrong pin/);
+    manage('contend');
+    await pair(access, async (page, peer) => {
+      if (process.argv.includes('--force-failure')) {
+        stage = 'forced cleanup';
+        throw Error();
+      }
+      stage = 'deployed handoff';
+      first = await submit(page, title);
+      await page.getByLabel('Your answer').waitFor();
+      await peer.locator('nav a').filter({ hasText: title }).click();
+      await peer.locator('#claim').click();
+      queued = await submit(peer, 'queued decision');
+      await page.getByText('Queue · 1', { exact: true }).waitFor();
+      assert.equal(await peer.locator('article button, article input').count(), 0);
+      assert.deepEqual(proof(first).map(r => [r.request_id,r.author,r.status]),
+        [[first.requestId,'101','waiting'],[queued.requestId,'102','queued']]);
+      await button(page, 'Stop').click();
+      assert.match(await answer(peer, 2), /102: queued decision/);
+      assert.deepEqual(proof(first).map(r => r.status), ['stopped','finished']);
+      await button(page, 'Resume').click();
+      await page.getByLabel('Your answer').waitFor();
+      stage = 'deployed author-only denial';
+      manage('fixture', 'deny', '101', 'copilot');
+      await page.getByLabel('Your answer').fill('blue');
+      await button(page, 'Answer').click();
+      await peer.locator('article .error').filter({ hasText: 'Copilot denied' }).waitFor();
+      const [blocked] = proof(first);
+      assert.equal(blocked.answer, 'blue');
+      assert.equal(blocked.status, 'blocked');
+      assert.match(blocked.error, /Copilot denied/);
+      stage = 'independent Session while blocked';
+      await peer.locator('.new').click();
+      await submit(peer, 'independent');
+      assert.match(await answer(peer, 1), /102: independent/);
+      stage = 'restored author after denial';
+      manage('fixture', 'restore', '101', 'copilot');
+      await button(page, 'Stop').click();
+      await button(page, 'Resume').click();
+      assert.equal(await answer(page, 1), '101: blue');
+      console.log('PostgreSQL: FIFO, Stop, answer, denied author, independent client and Resume passed');
+
+      stage = 'deployed redaction and attributed tools';
+      await page.locator('.new').click();
+      const withheld = await page.evaluate(async () => {
+        const response = await fetch('/runs', { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ requestId: crypto.randomUUID(), text: 'withhold\ud800' }) });
+        return [response.status, await response.json()];
+      });
+      assert.deepEqual(withheld, [422, 'Content withheld']);
+      const task = async (operation, args) => {
+        const text = `/${operation} ${JSON.stringify(args)}`;
+        const run = await submit(page, text, `/${operation}`);
+        await answer(page, await page.locator('article').count());
+        return [run, JSON.parse(await page.locator('article').last().locator('.reply code').textContent()).items];
+      };
+      const [note, [record]] = await task('note.append', { text: 'blue decision' });
+      noteRun = note;
+      assert.equal(record.author, '101');
+      const [memory, [entry]] = await task('memory.create', { text: 'blue decision' });
+      assert.equal(entry.runId, memory.requestId);
+      assert.equal((await task('memory.search', { author: '101' }))[1][0].id, entry.id);
+      assert.equal((await task('memory.read', { id: entry.id }))[1][0].sessionId, note.sessionId);
+      const [saved, created] = proof(note);
+      assert.deepEqual([saved.request_id, saved.notes, created.request_id, created.memory],
+        [note.requestId, 1, memory.requestId, 1]);
+      await page.locator('.new').click();
+      const update = { id: entry.id, version: entry.version, text: 'navy decision' };
+      assert.equal((await task('memory.update', update))[1][0].version, 2);
+      assert.equal((await task('memory.search', { text: 'navy' }))[1][0].id, entry.id);
+      await page.locator('.new').click();
+      assert.ok((await task('sessions.search', { text: title }))[1].some(r => r.id === first.sessionId));
+      assert.ok((await task('sessions.search', { status: 'finished' }))[1].some(r => r.id === first.sessionId));
+      assert.ok((await task('passages.search', { text: 'blue' }))[1].some(r => r.kind === 'note'));
+      await page.locator('.new').click();
+      assert.ok((await task('sessions.read', { id: first.sessionId }))[1].some(r => r.text === 'blue'));
+      console.log('Earlier decision, idempotent note, attributed memory, filtered reads and withholding passed');
+
+      stage = 'deployed files and shared navigation';
+      await page.locator('.new').click();
+      files = await submit(page, '/files <script>document.title="bad"</script> **Blue**', '/files');
+      await answer(page, 1);
+      await peer.goto(page.url());
+      stage = 'shared Markdown';
+      await peer.locator('.prompt strong').waitFor();
+      assert.equal(await peer.evaluate(async () =>
+        (await fetch(`/sessions/${location.hash.slice(1)}/files/..%2F..%2Fsecrets`)).status), 404);
+      await peer.locator('#files').click();
+      for (const name of ['report.md','page.html']) {
+        stage = `opening ${name}`;
+        const [file] = await Promise.all([
+          peer.context().waitForEvent('page', { timeout: 10000 }),
+          peer.locator('#tree').getByText(name).click()
+        ]);
+        stage = `previewing ${name}`;
+        if (name === 'report.md') await file.locator('section h1').filter({ hasText: 'Report 101' }).waitFor();
+        else {
+          const frame = file.frameLocator('iframe');
+          await frame.locator('h2').waitFor();
+          assert.equal(await frame.locator('script').count(), 0);
+          assert.match(await frame.locator('meta').getAttribute('content'), /default-src 'none'/);
+        }
+        await file.close();
+      }
+      stage = 'participant link in new tab';
+      if (restore) {
+        await submit(page, '/files second', '/files second');
+        await answer(page, 2);
+        await peer.locator('#tree').getByText('report-2.md').waitFor();
+        await page.locator('.new').click();
+        stopped = await submit(page, '/ask Stopped?');
+        await page.getByLabel('Your answer').waitFor();
+        await button(page, 'Stop').click();
+        await button(page, 'Resume').waitFor();
+        await page.locator('.new').click();
+        waiting = await submit(page, '/ask Waiting?');
+        await page.getByLabel('Your answer').waitFor();
+        await peer.goto(page.url());
+        await peer.locator('#claim').click();
+        follower = await submit(peer, 'after recovery');
+        await page.getByText('Queue · 1', { exact: true }).waitFor();
+      }
+      await page.locator('#participant').selectOption('me');
+      assert.equal(new URL(page.url()).searchParams.get('participant'), 'me');
+      assert.equal(await page.locator('nav a').filter({ hasText: 'independent' }).count(), 0);
+      const [sibling] = await Promise.all([
+        page.context().waitForEvent('page', { timeout: 10000 }),
+        page.locator(`nav a[href="#${first.sessionId}"]`).click({ button: 'middle' })
+      ]);
+      stage = 'new tab conversation';
+      await sibling.waitForLoadState();
+      assert.equal(new URL(sibling.url()).hash, '#' + first.sessionId);
+      assert.equal(new URL(sibling.url()).searchParams.get('participant'), 'me');
+      await sibling.locator('#identity').waitFor();
+      await sibling.locator('.answer').waitFor();
+      stage = 'new tab theme';
+      await page.locator('#profile summary').click();
+      await page.locator('#theme').selectOption('dark');
+      await sibling.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+      await sibling.close();
+      stage = 'deployed delivery and disconnect';
+      await page.locator('.new').click();
+      await page.locator('#repository').selectOption('sample');
+      await page.locator('#delivery').check();
+      delivery = await submit(page, `Deliver ${randomUUID()}`);
+      await peer.goto(page.url());
+      await page.close();
+      await peer.locator('#claim').click();
+      await peer.locator('#prs summary').click();
+      const pr = peer.locator('#prs p');
+      await pr.filter({ hasText: 'Waiting for checks' }).waitFor();
+      head = /Head ([a-f0-9]{64})/.exec(await pr.innerText())[1];
+      review(delivery.requestId, 'repair', head);
+      await pr.filter({ hasText: 'Attempts 1/3' }).filter({ hasText: 'Waiting for checks' }).waitFor();
+      const repaired = /Head ([a-f0-9]{64})/.exec(await pr.innerText())[1];
+      assert.notEqual(repaired, head);
+      assert.throws(() => review(delivery.requestId, 'approve', head));
+      head = repaired;
+      review(delivery.requestId, 'pending', head);
+      await pr.filter({ hasText: 'Waiting for approval' }).waitFor();
+      assert.equal(proof(delivery)[0].state.evidence.review, 'pending');
+      if (!restore) manage('fixture', 'deny', '102', 'copilot');
+    });
+    stage = 'fresh deployed attach after restart';
+    if (restore) {
+      stage = 'protected backup and post-checkpoint approval';
+      manage('backup');
+      await restart();
+      manage('fixture', 'deny', '102', 'copilot');
+      review(delivery.requestId, 'approve', head);
+      for (let i = 0; i < 15 && proof(delivery)[0].status !== 'finished'; i++)
+        await new Promise(resolve => setTimeout(resolve, 200));
+      assert.equal(proof(delivery)[0].state.merged, head);
+      stage = 'restore independent deployment';
+      manage('restore');
+    }
+    const recovered = await restart();
+    if (restore) {
+      stage = 'restored pending PR recognizes independent merge';
+      assert.equal(proof(delivery)[0].status, 'finished');
+    }
+    await pair(recovered, async (page, peer) => {
+      for (const profile of [page, peer]) {
+        await profile.goto(`${url}/#${delivery.sessionId}`);
+        await profile.locator('#prs summary').click();
+        if (!restore) await profile.locator('#prs p').filter({ hasText: 'Waiting for approval' }).waitFor();
+        else await profile.locator('#prs p').filter({ hasText: 'Attempts 1/3' }).waitFor();
+      }
+      assert.equal(await peer.locator('article button').count(), 0);
+      if (!restore) review(delivery.requestId, 'approve', head);
+      for (const profile of [page, peer]) await profile.locator('#prs summary').filter({ hasText: 'merged' }).waitFor();
+      const [row] = proof(delivery);
+      assert.deepEqual([row.request_id,row.author,row.status,row.state.merged,row.target.digest],
+        [delivery.requestId,'101','finished',head,head]);
+      assert.deepEqual([row.target.build,row.target.test,row.target.delivery.verified],
+        ['passed','passed',row.target.revision]);
+      assert.deepEqual(row.effects.sort(), ['merge','push']);
+      await peer.locator('.new').click();
+      const denied = await submit(peer, 'Check retained denial');
+      await peer.locator('.error').filter({ hasText: 'Copilot denied' }).waitFor();
+      assert.equal(proof(denied)[0].status, 'blocked');
+      manage('fixture', 'restore', '102', 'copilot');
+      if (!restore) {
+        stage = 'simulated link and selected PR';
+        const menu = page.locator('#prs');
+        assert.equal(await menu.locator('a').count(), 1);
+        await peer.goto(page.url());
+        await page.locator('#claim').click();
+        await page.locator('#holder').filter({ hasText: 'Holder 101' }).waitFor();
+        const deliver = async (profile, text) => {
+          await profile.locator('#repository').selectOption('sample');
+          await profile.locator('#delivery').check();
+          return submit(profile,text);
+        };
+        stage = 'two system tabs and logout during delivery';
+        const tab = await page.context().newPage();
+        await tab.goto(page.url());
+        await tab.locator('#identity').waitFor();
+        for (const colorScheme of ['light','dark']) {
+          for (const current of [page,tab]) {
+            await current.emulateMedia({ colorScheme });
+            await current.waitForFunction(scheme => document.documentElement.dataset.theme === 'system' &&
+              getComputedStyle(document.documentElement).colorScheme === scheme, colorScheme);
+          }
+        }
+        await page.locator('#profile summary').click();
+        const second = await deliver(page,'Continue on logout');
+        await page.locator('#logout').click();
+        for (const current of [page,tab]) await current.locator('#account').waitFor();
+        await tab.close();
+        const prs = peer.locator('#prs');
+        if (!await prs.evaluate(node => node.open)) await prs.locator('summary').click();
+        await prs.locator('p').filter({ hasText: 'Waiting for checks' }).waitFor();
+        const secondHead = proof(second)[1].state.head;
+        review(second.requestId,'approve',secondHead);
+        await prs.locator('summary').filter({ hasText: 'PRs (2) · merged' }).waitFor();
+        assert.equal(proof(second)[1].state.merged,secondHead);
+        stage = 'third repair pending versus fourth blocked';
+        await peer.locator('#claim').click();
+        const third = await deliver(peer,'Repair budget');
+        const entry = prs.locator('p').filter({ hasText: 'Repair budget' });
+        let current;
+        for (let attempt = 0; attempt <= 3; attempt++) {
+          await entry.filter({ hasText: `Attempts ${attempt}/3` }).filter({ hasText: 'Waiting for checks' }).waitFor();
+          current = /Head ([a-f0-9]{64})/.exec(await entry.innerText())[1];
+          review(third.requestId,attempt === 3 ? 'pending' : 'repair',current);
+        }
+        await entry.filter({ hasText: 'Waiting for approval' }).waitFor();
+        const pending = proof(third)[2];
+        assert.deepEqual([pending.status,pending.target.delivery.attempts,pending.state.evidence.review],
+          ['waiting',3,'pending']);
+        review(third.requestId,'repair',current);
+        await entry.filter({ hasText: 'Review remaining findings manually' }).waitFor();
+        await prs.locator('summary').filter({ hasText: 'PRs (3) · blocked' }).waitFor();
+        const records = proof(third);
+        assert.deepEqual(records.map(r => [r.author,r.status]),[['101','finished'],['101','finished'],['102','blocked']]);
+        assert.equal(records[2].state.evidence.ci,'failed');
+        assert.equal(records[2].target.delivery.attempts,3);
+        assert.ok(!records[2].state.merged);
+        assert.equal(await prs.locator('summary .dot').evaluate(dot => getComputedStyle(dot).backgroundColor),
+          'rgb(144, 43, 52)');
+        stage = 'three protected simulated PR tabs';
+        assert.equal(await prs.locator('a').count(),3);
+        for (const [i,record] of records.entries()) {
+          const [detail] = await Promise.all([peer.context().waitForEvent('page',{ timeout:10000 }),
+            prs.locator('a').nth(i).click()]);
+          await detail.locator('#prs p[aria-current]:visible').filter({ hasText: record.request_id }).waitFor();
+          assert.equal(new URL(detail.url()).origin,url);
+          assert.equal(new URL(detail.url()).searchParams.get('pr'),String(record.state.number));
+          assert.equal(await detail.evaluate(() => window.opener === null),true);
+          await detail.close();
+        }
+        console.log('System tabs and logout: original author merged. Three local PR tabs; repair 3 pending, fourth blocked on failed CI; manual review required.');
+      }
+      if (restore) {
+        stage = 'restored names and attributed notes';
+        for (const profile of [page, peer]) {
+          await profile.goto(`${url}/#${files.sessionId}`);
+          await profile.locator('#files').click();
+          const [tab] = await Promise.all([profile.context().waitForEvent('page', { timeout: 10000 }),
+            profile.locator('#tree').getByText('report-2.md').click()]);
+          await tab.locator('section').filter({ hasText: 'second' }).waitFor();
+          await tab.close();
+          await profile.goto(`${url}/#${noteRun.sessionId}`);
+          await profile.locator('.note').filter({ hasText: 'blue decision' }).waitFor();
+          await profile.goto(`${url}/#${waiting.sessionId}`);
+          await profile.getByText('Queue · 1', { exact: true }).waitFor();
+        }
+        stage = 'restored queue, answer and stopped run';
+        assert.equal(proof(noteRun)[0].notes, 1);
+        assert.equal(await peer.locator('article button, article input').count(), 0);
+        await page.getByLabel('Your answer').fill('recovered');
+        await button(page, 'Answer').click();
+        assert.match(await answer(peer, 2), /102: after recovery/);
+        assert.deepEqual(proof(waiting).map(r => [r.request_id,r.author,r.status,r.answer]),
+          [[waiting.requestId,'101','finished','recovered'],[follower.requestId,'102','finished',null]]);
+        await page.goto(`${url}/#${stopped.sessionId}`);
+        await button(page, 'Resume').waitFor();
+        assert.equal(proof(stopped)[0].status, 'stopped');
+        await button(page, 'Resume').click();
+        await page.getByLabel('Your answer').waitFor();
+        assert.equal(proof(stopped)[0].status, 'waiting');
+        console.log('Restored duplicate file names, note, FIFO, answer, Stop/Resume and current merge passed');
+      }
+      console.log('Fresh profiles: retained edit, isolated retest, pending review, author and tested-head merge passed');
+    });
+  } finally { teardown(); }
+}
+
 try {
-  await remote(live ? 'live' : 'edge', async ({ send, receive }) => {
+  if (process.argv.includes('--deployed') || process.argv.includes('--restored')) await deployed();
+  else await remote(live ? 'live' : 'edge', async ({ send, receive }) => {
     const [state, key, pin] = (await receive()).split(' ');
     assert.ok(state === 'ready' && key?.length >= 32);
     function command(line) {

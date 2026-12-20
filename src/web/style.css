@@ -48,6 +48,10 @@ footer { display: flex; align-items: center; justify-content: space-between; }
 #files { float: right; }
 #prs { border: 1px solid #92afac; border-radius: .7rem; padding: .7rem 1rem; }
 #prs summary { cursor: pointer; font-weight: 600; }
+#prs .dot { display: inline-block; width: .8em; height: .8em; border-radius: 50%; margin-right: .5em; background: #ba8119; }
+#prs .dot.merged { background: #278561; }
+#prs .dot.failed, #prs .dot.blocked { background: #902b34; }
+#prs p[aria-current] { border-left: .25rem solid currentColor; padding-left: .75rem; }
 #prs p { border-top: 1px solid #92afac; padding-top: .7rem; }
 #tree { float: right; clear: right; width: min(16rem,100%); padding: 1rem; margin: .5rem 0 1rem 1rem;
   background: Canvas; border: 1px solid #92afac; border-radius: .7rem; overflow-wrap: anywhere; }

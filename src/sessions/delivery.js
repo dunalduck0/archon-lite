@@ -1,5 +1,38 @@
 import { eligible, feedback } from './content.js';
 import { readRevision } from './workspace.js';
+import { isDeepStrictEqual } from 'node:util';
+
+export function validateEffect(check) {
+  return (target, body, previous) => {
+    const invalid = () => { throw Error('Conflicting service evidence'); };
+    if (!body) {
+      if (previous.head !== previous.evidence.head ||
+          !isDeepStrictEqual(feedback(check, previous.evidence), previous.evidence)) invalid();
+      return;
+    }
+    const { before, after, operation, author, repository, branch, head } = body;
+    if (after.author !== author || after.repository !== repository || after.branch !== branch)
+      throw Error('Isolation failed');
+    if (after.head !== head || previous?.merged || !isDeepStrictEqual(previous,
+        before && { ...before, evidence: previous?.evidence })) invalid();
+    if (operation === 'push') {
+      if (after.number !== before?.number || after.merged || !isDeepStrictEqual(after.evidence, pending(head))) invalid();
+    } else {
+      if (before?.head !== head || after.evidence.head !== head) invalid();
+      if (operation === 'open') {
+        if (before.number || !Number.isSafeInteger(after.number) || after.number < 1 ||
+            !isDeepStrictEqual(after, { ...before, number: after.number })) invalid();
+      } else if (operation === 'merge') {
+        if (!before.number || !eligible(feedback(check, before.evidence), head) ||
+            !isDeepStrictEqual(after, { ...before, merged: head, evidence: { ...before.evidence, open: false } })) invalid();
+      } else if (operation !== 'reply' || !before.number ||
+          !isDeepStrictEqual(before, { ...after, evidence: before.evidence })) invalid();
+    }
+    const revision = [target, ...target.delivery.published].find(r => r.revision === body.revision && r.digest === head);
+    if (!revision) invalid();
+    readRevision({ ...revision, workspace: target.workspace }, check);
+  };
+}
 
 const block = error => ({ blocked: true, error });
 const pending = head => ({ head, open: true, draft: false, rules: true, ci: 'pending', review: 'pending', threads: [] });

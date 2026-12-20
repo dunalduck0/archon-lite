@@ -317,15 +317,16 @@ test('Copilot rotation retires clients, denial preserves controls and cannot bor
 
 test('concurrent new sessions fill exactly two slots and drain once each', async t => {
   let active = 0, peak = 0;
+  const gate = Promise.withResolvers();
   const calls = [];
   const stop = await launch(fake(async ({ text }) => {
     calls.push(text);
     peak = Math.max(peak, ++active);
-    await wait(10);
+    await gate.promise;
     active--;
     return text;
-  }));
-  t.after(stop);
+  }), { C2_CAPACITY: '2' });
+  t.after(async () => { gate.resolve(); await stop(); });
   const texts = Array.from({ length: 8 }, (_, i) => `race-${i}`);
   const ids = await Promise.all(texts.map(async text => {
     const response = await post({ text, requestId: text });
@@ -333,6 +334,8 @@ test('concurrent new sessions fill exactly two slots and drain once each', async
     return (await response.json()).sessionId;
   }));
   assert.equal(new Set(ids).size, texts.length);
+  await t.waitFor(() => assert.equal(active, 2));
+  gate.resolve();
   await t.waitFor(async () => {
     const finished = (await read()).filter(row => ids.includes(row.sessionId) && row.status === 'finished');
     assert.equal(finished.length, ids.length);
@@ -381,7 +384,7 @@ test.describe('author controls', () => {
 
   test('author answers once; fresh question after Stop; saturated slots preserve confirmed progress', async t => {
     const calls = [];
-    const config = shared({ ...process.env, C2_QUESTIONS: 'fixture' }, author => fake(input => {
+    const config = shared({ ...process.env, C2_CAPACITY: '2', C2_QUESTIONS: 'fixture' }, author => fake(input => {
       const gate = Promise.withResolvers();
       calls.push({ author, ...input, ...gate });
       return gate.promise;
@@ -484,16 +487,18 @@ test('connection loss stops Web; late generation cannot replace recovery', async
   }, [], () => canceled++), { C2_TOOLS: 'fixture' });
   t.after(async () => { hold.resolve('late'); await stop(); });
   const { sessionId } = await (await post({ requestId: 'lost', text: 'lose' })).json();
-  await post({ requestId: 'lost-two', text: 'also running' });
+  const capacity = Number(process.env.C2_CAPACITY);
+  for (let i = 1; i < capacity; i++)
+    assert.equal((await post({ requestId: `lost-${i}`, text: 'also running' })).status, 202);
   const queued = await (await post({ requestId: 'lost-three', text: 'queued' })).json();
-  await t.waitFor(() => assert.equal(started, 2));
+  await t.waitFor(() => assert.equal(started, capacity));
   const note = ['once', 'note.append', { text: 'before loss' }];
   assert.equal((await late(...note)).items[0].text, 'before loss');
   const killed = await db.query(`SELECT pg_terminate_backend(pid) FROM pg_locks
     WHERE locktype='advisory' AND objid=4201 AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`);
   assert.equal(killed.rowCount, 1);
   await t.waitFor(() => assert.rejects(fetch(api)));
-  await t.waitFor(() => assert.equal(canceled, 2));
+  await t.waitFor(() => assert.equal(canceled, capacity));
   assert.equal((await db.query("SELECT status FROM runs WHERE request_id='lost-three'")).rows[0].status, 'queued');
   const restart = await launch(fake(() => 'fresh startup'));
   t.after(restart);
@@ -506,7 +511,7 @@ test('connection loss stops Web; late generation cannot replace recovery', async
   assert.equal(run.status, 'blocked');
   assert.equal(run.reply, null);
   await t.waitFor(async () => assert.equal((await read('/' + queued.sessionId))[0].reply, 'fresh startup'));
-  assert.equal(started, 2);
+  assert.equal(started, capacity);
 });
 
 test('Web rejects unsafe requests, commits once, serializes sessions and preserves context', async t => {

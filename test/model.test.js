@@ -7,6 +7,27 @@ import * as tools from '../src/sessions/content.js';
 import { uniquePath } from '../src/sessions/files.js';
 import { markdown, staticHtml } from '../src/web/render.js';
 
+test('operator requires all stand-ins and binds tools to interactive author clients', async () => {
+  const env = { C2_IDS: '101,102', C2_FINGERPRINT_KEY: 'a'.repeat(64),
+    C2_OAUTH: 'standin', C2_SDK: 'standin', C2_COPILOT_GRANTS: 'standin', C2_REPOSITORY_GRANTS: 'standin',
+    C2_QUESTIONS: 'fixture', C2_TOOLS: 'fixture', C2_FILES: 'fixture', C2_REPOSITORIES: 'fixture', C2_DELIVERY: 'fixture' };
+  assert.equal(typeof service.operator, 'function');
+  for (const key of Object.keys(env)) assert.throws(() => service.operator({ ...env, [key]: undefined }));
+  const app = service.operator(env);
+  for (const value of ['0', '-1', '1.5', '2x', '', '99999999999999999999'])
+    assert.throws(() => service.operator({ ...env, C2_CAPACITY: value }), /capacity/);
+  assert.equal(service.operator({ ...env, C2_CAPACITY: '3' }).capacity, 3);
+  assert.ok(app.delivery && app.homes && app.catalog.has('sample'));
+  const calls = [];
+  const invoke = async (...args) => { calls.push(args); return { items: [] }; };
+  const task = text => run([], text, app.clients, '102', { questions: true, toolsFixture: true, invoke });
+  assert.deepEqual(await task('/ask Colour?'), { question: 'Colour?' });
+  await task('/memory.search {"author":"101"}');
+  assert.deepEqual(calls, [['task', 'memory.search', { author: '101' }]]);
+  await task('/approve');
+  assert.equal(calls.length, 1);
+});
+
 test('strict calls, canonical equality, byte caps and complete checks before snippets', () => {
   const policy = service.contentPolicy({ C2_FINGERPRINT_KEY: 'a'.repeat(64) });
   const parse = (...args) => tools.parseCall(policy, ...args);

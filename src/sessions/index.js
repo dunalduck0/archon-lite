@@ -2,18 +2,23 @@ import { openStore } from '../store/index.js';
 import { generate, lifecycle, liveClient, standin } from '../model/index.js';
 import { browserAccess, fixtureIdentity, isolation } from '../identity/index.js';
 import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
-import { decision } from './delivery.js';
+import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
 import { reconcile, runCheck } from './container.js';
 import { artifacts } from './files.js';
+import { interactive } from '../model/interactive.js';
 export { contentPolicy };
 
 const validText = value => typeof value === 'string' && value.trim() && !value.includes('\0');
 
 export function shared(env = process.env, factory = standin, homes) {
+  const setting = env.C2_CAPACITY ?? '2'; // compatibility for legacy shared fixtures
+  const capacity = Number(setting);
+  if (String(capacity) !== setting || !Number.isSafeInteger(capacity) || capacity < 1)
+    throw Error('Invalid capacity');
   const identity = fixtureIdentity(env, [...snapshots().keys()]);
   const questions = env.C2_QUESTIONS === 'fixture';
-  return { identity, attest: id => id, recoverIsolation: env.C2_VERIFY_ISOLATION === 'fixture',
+  return { capacity, identity, attest: id => id, recoverIsolation: env.C2_VERIFY_ISOLATION === 'fixture',
     questions, policy: contentPolicy(env), toolsFixture: env.C2_TOOLS === 'fixture',
     delivery: factory !== standin && env.C2_DELIVERY === 'fixture' &&
       env.C2_REPOSITORIES === 'fixture' && env.C2_TOOLS === 'fixture',
@@ -23,6 +28,31 @@ export function shared(env = process.env, factory = standin, homes) {
     clients: new Map(identity.candidates.map(id => [id, factory(id, questions)])) };
 }
 
+export function operator(env) {
+  const homes = 'c2-homes';
+  const config = shared(env, interactive(homes), homes);
+  if (!config.questions || !config.delivery || !config.homes) throw Error('Missing fixtures');
+  const { check, fingerprint } = config.policy;
+  config.recovery = {
+    effect: validateEffect(check), fingerprint,
+    revision(target) {
+      const d = target.delivery;
+      if (!config.catalog.has(target.repositoryId) || (d && (d.branch !== `c2-${target.workspace}` ||
+          !Number.isInteger(d.attempts) || d.attempts < 0 || d.attempts > 3))) throw Error('Isolation failed');
+      readRevision(target, check);
+      for (const item of d?.published ?? []) readRevision({ ...item, workspace: target.workspace }, check);
+    },
+    async files(sources, saved) {
+      const entries = await artifacts(homes, check).scan(sources);
+      const names = new Set(entries.map(e => `${e.source}:${e.original}`));
+      for (const { source, original, display } of saved) {
+        if (!names.has(`${source}:${original}`) || check(display) !== display) throw Error('Files unavailable');
+      }
+    }
+  };
+  return config;
+}
+
 export function singleUserSmoke() {
   return { clients: new Map([['live', liveClient]]), single: true, policy: contentPolicy(process.env) };
 }
@@ -30,6 +60,7 @@ export function singleUserSmoke() {
 export async function sessions(config, onLoss = () => {}) {
   const { identity, clients, single, questions, policy, toolsFixture, homes, catalog, delivery, effectHook } = config;
   const guard = single ? undefined : isolation(config);
+  if (guard) guard.recovery = config.recovery;
   const acquire = lifecycle();
   const { check, fingerprint } = policy;
   const safe = value => checked(check, value);
@@ -222,7 +253,7 @@ export async function sessions(config, onLoss = () => {}) {
   async function drain() {
     while (!closing && !store.suspended) {
       pending = false;
-      const run = await store.claim();
+      const run = await store.claim(config.capacity);
       if (!run || closing) return;
       await store.dispatch(run, history => {
         if (!closing) execute(run, history).catch(stop);

@@ -86,8 +86,9 @@ function deliveries(turns) {
     return;
   }
   const states = ['merged', 'pending', 'stopped', 'failed', 'blocked'];
+  const focus = new URLSearchParams(location.search).get('pr');
   let worst = 0;
-  const entries = rows.map(({ author, text, status, target: { repositoryId, pr }, error }) => {
+  const entries = rows.map(({ requestId, author, text, status, target: { repositoryId, pr }, error }) => {
     const state = pr.merged ? 'merged' : !pr.open ? 'closed' : pr.draft ? 'draft' : 'open';
     const severity = error ? 'blocked' : status === 'stopped' ? status : pr.merged ? 'merged' :
       pr.ci === 'failed' || pr.review === 'changes' ? 'failed' : 'pending';
@@ -96,10 +97,25 @@ function deliveries(turns) {
       pr.merged ? 'Simulated merge confirmed' : status !== 'waiting' ? 'Delivery in progress' :
       pr.draft ? 'Waiting for ready status' : !pr.rules ? 'Waiting for branch permission' :
       pr.ci !== 'passed' ? 'Waiting for checks' : 'Waiting for approval');
-    return element('p', `synthetic/${repositoryId}#${pr.number} · ${text}\n${state} · CI ${pr.ci} · Review ${pr.review}` +
-      ` · Threads ${pr.threads} · Author ${author} · Attempts ${pr.attempts}/3\nHead ${pr.head}\n${next}`);
+    const entry = element('p', `synthetic/${repositoryId}#${pr.number} · ${text}\n${state} · CI ${pr.ci} · Review ${pr.review}` +
+      ` · Threads ${pr.threads} · Author ${author} · Attempts ${pr.attempts}/3\nRun ${requestId}\nHead ${pr.head}\n${next}`);
+    const link = element('a', `Open simulated PR #${pr.number}`);
+    link.href = `/?pr=${encodeURIComponent(pr.number)}#${selected()}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    entry.append(document.createElement('br'), link);
+    if (focus === String(pr.number)) entry.setAttribute('aria-current', 'true');
+    return entry;
   });
-  menu.replaceChildren(element('summary', `Simulated PRs (${rows.length}) · ${states[worst]}`), ...entries);
+  const summary = element('summary', `Simulated PRs (${rows.length}) · ${states[worst]}`);
+  summary.prepend(element('span', '', `dot ${states[worst]}`));
+  menu.replaceChildren(summary, ...entries);
+  const current = menu.querySelector('[aria-current]');
+  if (current && !menu.dataset.focused) {
+    menu.dataset.focused = focus;
+    menu.open = true;
+    current.scrollIntoView({ block: 'center' });
+  }
 }
 
 function conversation(turns) {

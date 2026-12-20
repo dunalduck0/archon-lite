@@ -517,19 +517,25 @@ async function recovery(command) {
   await control(await until(0, 'running', action.sessionId), 'stop');
   await control(await until(0, 'stopped', action.sessionId), 'resume');
   await until(0, 'running', action.sessionId);
-  // Leave both slots available for the original recovery scenario.
+  // Stop the receipt task before filling every remaining slot with paused work.
   await control(await until(0, 'running', action.sessionId), 'stop');
   const ready = await ask(4);
   cookie = await login('member-1');
-  const other = await submit({ text: 'pause', requestId: randomUUID() });
-  await until(0, 'running', other.sessionId);
+  const paused = [];
+  for (let n = 1; n < Number(process.env.C2_CAPACITY); n++) {
+    const other = await submit({ text: 'pause', requestId: randomUUID() });
+    await until(0, 'running', other.sessionId);
+    paused.push(other);
+  }
   await fetch(origin + '/claim', { method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: ready.sessionId }) });
   await submit({ text: 'follower', sessionId: ready.sessionId, requestId: randomUUID() });
   cookie = await login('member-4');
   const answered = await control(ready, 'answer', { questionId: ready.questions[0].id, answer: 'blue' });
   assert.equal(answered.status, 'waiting');
+  assert.deepEqual((await history(ready.sessionId)).map(r => r.status), ['waiting','queued']);
   assert.equal(await command('restart'), 'restarted');
+  stage = 'repair interrupted work and continue saved answer';
   assert.equal((await outsider(`member-${winner}`)).status, 401);
   assert.equal((await get('', revoked)).status, 401);
   cookie = await login('member-1');
@@ -569,7 +575,12 @@ async function recovery(command) {
   assert.deepEqual(await history(), saved);
   assert.deepEqual((await history(pending.sessionId))[0], pending);
   assert.deepEqual((await history(ready.sessionId))[0], continued);
-  assert.equal((await history(other.sessionId))[0].version, 2);
+  for (const other of paused) {
+    const [held] = await history(other.sessionId);
+    assert.equal(held.version, 2);
+    assert.equal(held.status, 'blocked');
+    assert.match(held.error, /interrupted.*Stop.*Resume/);
+  }
   const restored = (await (await fetch(api, { headers: { cookie } })).json()).find(r => r.sessionId === sessionId);
   assert.equal(restored.creator, initial.creator);
   assert.equal(restored.created, initial.created);
@@ -640,6 +651,7 @@ try {
   stage = 'free ports';
   checkPorts();
   Object.assign(process.env, {
+    C2_CAPACITY: '4',
     C2_IDS: '101,102,103,104,105,106,107,108,109,110,111', C2_OAUTH: 'standin', C2_SDK: 'standin',
     C2_COPILOT_GRANTS: 'standin', C2_REPOSITORY_GRANTS: 'standin',
     C2_FINGERPRINT_KEY: randomBytes(32).toString('hex'),

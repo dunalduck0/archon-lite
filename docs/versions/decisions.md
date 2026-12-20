@@ -52,3 +52,11 @@
 
 - Condense existing proposals to stay under 3,000 words? Yes, including legacy blockers and stable keyed receipts, without weakening requirements.
 - Approve revised design, map and M-09? Yes. Start at two, cap at ten, verify distinct synthetic grants and retirement. Plan questions? None.
+
+## v1.0
+
+- Approve final design? Yes. Preserve the v0.9 contract and evidence map in AGENTS, use the exact destination design, adapt only sibling UI links. Treat external integrations as stand-ins, not permission for live actions.
+- Three local handoffs under one release instead of per-milestone PRs? Yes. Approve M-10 integrated operation, M-11 cold restore and M-12 measured scenario verification. One commit after all three.
+- Intermittent overlap failure? Hold fake calls until both slots are observed, not for a fixed 10 ms. No scheduler change to satisfy that assertion.
+- Restore boundary? Require current ownership and independent simulator evidence, block rather than invent missing state. No total-host-loss claim.
+- Capacity? Use four for the measured Ubuntu deployment. Keep two as the compatibility setting. Open simulated PRs in protected local tabs, never on GitHub.

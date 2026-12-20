@@ -5,7 +5,7 @@ export const deliverySchema = `
     id TEXT PRIMARY KEY, body JSONB NOT NULL, outcome TEXT
   );
   CREATE TABLE IF NOT EXISTS effects (
-    id TEXT NOT NULL REFERENCES intents, body JSONB NOT NULL
+    id TEXT NOT NULL, body JSONB NOT NULL, position BIGSERIAL
   );
   CREATE INDEX IF NOT EXISTS effect_ids ON effects(id);`;
 

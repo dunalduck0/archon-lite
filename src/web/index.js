@@ -113,11 +113,11 @@ async function route(req, res, app, host, lan) {
   }
 }
 
-export async function start(config, lan) {
+export async function start(config, lan, privateListen) {
   process.title = 'c2-sessions';
   if (lan && (!Buffer.isBuffer(lan.token) || lan.token.length < 32)) throw Error('Missing LAN key');
   const address = lan ? '192.168.1.55' : '127.0.0.1';
-  let app, shutdown;
+  let app, shutdown, controls;
   const server = lan ? createSecureServer(lan.tls) : createServer();
   server.on('request', (req, res) => route(req, res, app, `${address}:4201`, lan));
   server.listen(4201, address);
@@ -126,6 +126,7 @@ export async function start(config, lan) {
     if (!shutdown) {
       const stopped = new Promise(resolve => server.close(resolve));
       server.closeAllConnections();
+      controls?.close();
       shutdown = Promise.all([stopped, app?.close()]);
     }
     return shutdown;
@@ -135,6 +136,7 @@ export async function start(config, lan) {
       console.error('Storage unavailable. Check PostgreSQL and restart Sessions.');
       void close();
     });
+    if (privateListen) controls = await privateListen(app);
     return close;
   } catch (error) {
     await close();

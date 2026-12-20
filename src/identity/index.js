@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 const digest = token => createHash('sha256').update(token ?? '').digest('hex');
 const operations = ['snapshot', 'observe', 'reconcile', 'push', 'open', 'reply', 'merge'];
@@ -24,6 +25,34 @@ export function fixtureIdentity(env, repositories) {
     return grant;
   }
   return { candidates, initial: candidates.slice(0, 2), accounts, copilot, repository, authorize };
+}
+
+// Private operator input only. Persist the denial set before changing a live
+// grant, so a failed restore cannot silently enable a client.
+export function operatorGrants({ copilot, repository }) {
+  let denied = new Set(JSON.parse(readFileSync('c2-denied', 'utf8')));
+  function select(service, author) {
+    if (!repository.has(author) || !['copilot', 'merge'].includes(service)) throw Error('Invalid');
+    return service === 'copilot' ? [copilot, author, { author, service }] :
+      [repository.get(author).get('sample'), 'merge', { author, service: 'repository', repo: 'sample', op: 'merge' }];
+  }
+  for (const entry of denied) {
+    const [grants, key] = select(...entry.split(':'));
+    grants.delete(key);
+  }
+  return (service, author, allow) => {
+    const [grants, key, grant] = select(service, author);
+    const entry = `${service}:${author}`;
+    if (denied.has(entry) !== allow) return;
+    const next = new Set(denied);
+    if (allow) next.delete(entry);
+    else next.add(entry);
+    writeFileSync('c2-denied.tmp', JSON.stringify([...next]));
+    renameSync('c2-denied.tmp', 'c2-denied');
+    denied = next;
+    if (allow) grants.set(key, grant);
+    else grants.delete(key);
+  };
 }
 
 export function browserAccess(store, identity) {

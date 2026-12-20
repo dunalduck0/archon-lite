@@ -1,147 +1,214 @@
-# Archon-Lite v0.9 design
+# Archon-Lite design
 
-## Scope and assumptions
+**Design draft · First self-hosted release**
 
-Alice signs out during synthetic review. Bob can follow her PR and claim the turn, but his grants cannot rescue her denied merge.
+This draft defines behavior and component contracts. Implementation planning is deferred.
 
-### Decisions
+## 1. Purpose and scope
 
-- Preserve prior modes. Adopt [target Identity and lifecycle](../target/design-v1.0.md) with explicit deterministic stand-ins only for shared OAuth, grants, per-author SDK and durable PR service. No real credentials there. Keep v0.2 single-user live text smoke isolated.
-- All members, including future members, may read all Sessions and retained repository content without source access. Sharing rights are assumed. Only holders submit; only authors answer, Stop or Resume.
-- Keep [Edge UI](../target/ui-v1.0.md) responsive. [Probe](edge-ssh-probe.md) demonstrated synthetic rendering only. [v0.3](../versions/plan-v0.3.md#progress-log) demonstrated handoff and serial recovery; [v0.4](../versions/plan-v0.4.md#progress-log) concurrency, controls and recovery; [v0.5](../versions/report.md) shared tools and redaction; [v0.7](../versions/plan-v0.7.md#progress-log) snapshot binding, retained edits and isolated checks. None proves grant isolation.
+An engineer signs in with GitHub, opens **Sessions** in Edge and requests a repository change. The agent designs, implements and tests it, then follows the pull request through merge. The engineer can close the browser and return later to see the result or the next action needed.
 
-### Assumptions and boundaries
+Deploy on one Ubuntu 26 server with HTTPS and open-source PostgreSQL. GitHub and Copilot remain external dependencies. Sessions is the only browser interface. There are no teams, projects, private sessions or anonymous links.
 
-Trust the operator, not LAN clients, websites, snapshot code or generated text. The LAN header grants no account identity. Only the separate live smoke may send text to Copilot. No repository creation, real Git operations or GitHub API.
+## 2. Architecture
 
-## Component dependency diagram
+### 2.1 Component diagram
+
+Arrows point from caller to callee. The five modules inside **Archon-Lite** run in one application server.
 
 ```mermaid
-flowchart TD
-  Web --> Sessions
-  Web --> Identity
-  Sessions --> Identity
-  Identity --> Store
-  Sessions --> Store
-  Sessions --> Model
+flowchart LR
+    subgraph App["Archon-Lite"]
+        Web
+        Identity
+        Sessions
+        Memory
+        Tools["Agent tools"]
+    end
+    Browser -->|HTTPS| Web
+    Web --> Identity
+    Web --> Sessions
+    Identity -->|Sign-in| GitHub
+    Sessions -->|Author credentials| Identity
+    Sessions -->|Create or resume session| SDK["Copilot SDK (per user)"]
+    SDK -->|Invoke tool| Tools
+    Tools --> Sessions
+    Tools --> Memory
+    Tools -->|Build and test| DevContainer["Dev container"]
+    Tools -->|Git and PR operations| GitHub
+    Sessions -->|Observe CI and reviews| GitHub
+    Sessions --> PG[(PostgreSQL)]
+    Memory --> PG
+    Identity --> PG
 ```
 
-## Components and contracts
+### 2.2 Component responsibilities
 
-| Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
-|---|---|---|---|---|
-| C-01 | Web | `src/web/` | Entry point | Handle sign-in/out and pass verified identity, never browser-supplied authorship. Reject foreign hosts, cross-origin writes and blank text. Render safe text literally except for flow 7; distinguish agent notes from human turns. |
-| C-02 | Sessions | `src/sessions/` | Web | Check admission for list, history, claim, submission (request ID, optional Session ID, text) and run controls (run, observed version, question ID and answer where applicable). Reject missing targets, unauthorized or stale writes and conflicting IDs. Schedule only while exclusive. |
-| C-03 | Store | `src/store/` | Sessions, Identity | Require exclusive ownership. Atomically check rights and state on writes and tools. Persist Identity records, Sessions, ordered authored turns, queues, fences, waits, answers, outcomes, notes, memory and receipts. Never acknowledge uncertain commits. |
-| C-04 | Model | `src/model/` | Sessions | Saved author, successful context, task and saved answers yield a reply, safe error or explicit shared SDK test fixture question. Only the shared stand-in may invoke a Sessions-supplied handler with call ID, operation and arguments for a safe result or denial. Support cancellation. Missing author credentials fail closed without substitution. |
-| C-05 | Identity | `src/identity/` | Web, Sessions | Exchange fixture sign-in for revocable browser access; verify membership and owner changes. Resolve author, service and scope to current synthetic authority or safe denial. |
+| Component | What it owns |
+|---|---|
+| Web | Browser pages, requests, live updates, theme and safe rendering of conversations and artifacts. |
+| Identity | GitHub sign-in, roster membership and per-user credentials. |
+| Sessions | Turns, history, queued tasks, SDK sessions, Stop, Resume and recovery. Tracks each run's worktree, GitHub actions, PR status and repair attempts. Lists each session's PRs and artifacts. |
+| Memory | Shared entries, attribution, search and structured queries. No run control. |
+| Agent tools | Permission checks and execution of SDK tool requests, including worktree edits, builds, tests and GitHub writes. |
 
-Flows 8–9 add Web targets/results/PRs, Sessions snapshot validation, workspace, containers and delivery, Store bindings, checkpoints, verification, intents, observations, outcomes and repairs, Model fixture edits only. Proposal: commit simulated remote state separately in Store to reproduce lost responses.
+### 2.3 Component interactions
 
-### Why these boundaries
+| Interaction | Guarantee |
+|---|---|
+| Web → Identity → GitHub | GitHub verifies the account. Identity checks admission before Web grants access. |
+| Web → Sessions | Sessions checks submission and control rights. It acknowledges a task only after committing both message and queued run. |
+| Sessions → Identity | Identity resolves the original author's credentials, not the turn holder's. Missing credentials fail the run without fallback. |
+| Sessions → Copilot SDK | Sessions registers tools on creation and resume. Each user has a separate `CopilotClient`, SDK sessions and tool bindings. Files in an SDK session's `files/` folder are shared session artifacts. |
+| Copilot SDK → Agent tools | Handlers verify run permissions. The model cannot change the author or expand scope. |
+| Agent tools → [Sessions](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/session/query.ts#L199-L251) or [Memory](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/memory.ts#L2206-L2221) | Both modules return redacted results and prevent duplicate writes on retry. |
+| Agent tools → Dev container | Builds and tests run inside the container. Startup failure blocks execution; no host fallback. |
+| Sessions → GitHub | Read CI and reviews for the current PR head. A changed head requires fresh validation. |
+| Agent tools → GitHub | Write as the task author. Record intent and outcome through Sessions. Resolve uncertain results before retrying. |
+| Identity, Sessions, Memory → PostgreSQL | Only these modules access PostgreSQL, each through its own tables. |
 
-Web protects browsers, Identity separates admission from grants, Sessions orders and checks work, Store isolates durability and Model owns SDK clients.
+**SDK authentication.** Pass credentials explicitly and [disable host login](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/copilot-client.ts#L776-L802) (`useLoggedInUser: false`). When credentials change, retire the old client before assigning new work.
 
-Store holds a PostgreSQL session advisory lock on a dedicated connection and serializes mutations there, not model calls. On loss stop serving and dispatching, cancel local execution, discard late results and require fresh startup.
+## 3. Functional design
 
-Proposal: atomically compare run, state and monotonic PostgreSQL version for controls and execution. Increment every transition. Mismatch before dispatch or on callbacks forbids writes and actions, even after Resume.
+### Shared sessions and memory
 
-## End-to-end flows
+#### Who can see and act
 
-### 1. Sign in and find a Session
+Admit members by verified GitHub account ID. Check admission at sign-in, on protected requests and while streaming updates. An unadmitted browser cannot read history, search results or live events. Enforce the ten-account maximum even when two admissions race for the last place.
 
-1. Label GitHub sign-in as simulated. Check verified ID against roster at sign-in and recheck browser session and membership on every protected request and live update. Deny without history. Cross-site protected sign-out revokes only this browser’s session server-side, clears displayed data across tabs and leaves accepted work running.
-2. Show New task above linked Sessions: title, creator, holder, participant avatars, status, activity and state-coloured PR marks. Only accepted prompt authors participate. Combine single Creator and Participant filters (including Me). Sort by title, creation or activity either way, newest activity first. Preserve selections in URL for sharing, reload and Back.
-3. Use collapsible left sidebar, compact single-column mobile layout and bottom avatar menu with login, Theme and Sign out. Offer Theme even at sign-in. Remember System (default), Light or Dark per browser; sync tabs, follow OS changes in System and apply before paint. Use AA contrast, monospace technical text and matching syntax palettes.
+All admitted members see the same workspace, including retained repository-derived content. There is no repository enrollment step or per-reader GitHub check for stored content. **This assumes contributors may share that content with the whole roster, including future members.** Reading it grants no access to the source repository. Direct GitHub operations use the task author's own permissions.
 
-### 2. Create, claim and follow up
+At most one member holds the turn in a session. Claiming it replaces the previous holder's right to submit, not their control over accepted runs. Only a run's submitter may stop or resume it. New tasks queue in submission order behind active work. Different sessions can progress concurrently.
 
-1. Save the creator as initial holder with the first prompt and queued run. Show immutable authorship in history. Poll for updates; reconnect from committed records.
-2. Any admitted member can claim the turn. Transfer only permission to submit. Reject a stale holder’s new submission; never reassign, cancel or reorder queued or running work.
-3. For an admitted author retrying the same request ID, original session input and text, return the saved run even after handoff. Reject changed input or a different author reusing that ID. A deliberate new attempt needs a fresh ID and the turn.
+#### Agent tools
 
-### 3. Execute and recover
+Users request these operations in conversation. The names describe capabilities, not SDK method signatures.
 
-1. Show the active run separately from its visible FIFO queue. Fill two slots from distinct eligible Sessions. Waiting and blocked runs hold their Session but no slot. Commit running with a fresh fence before generation. Use the saved author and full successful context at execution time.
-2. Finish by saving reply and success together or recording a specific failure with next action. Identify unavailable Copilot access without exposing credentials. Either outcome releases the Session.
-3. Acquire ownership before recovery. A competitor exits without mutation. Restore queues, unanswered waits and accepted continuations. Preserve IDs, authors, completed outcomes, stopped and blocked runs. Convert uncertain running work to blocked once, never replay it automatically. Show last confirmed step, reason and next action: Stop to release, then Resume deliberately when free.
+| Operation | Sessions | Memory |
+|---|---|---|
+| **Search** | Find sessions and transcript passages by text. | Find shared entries by text. |
+| **Query** | List sessions by structured filters such as repository, status or date. | List entries by filters such as author or date, without requiring a text search. |
+| **Read** | Retrieve a session or a bounded portion of its history by ID. | Retrieve an entry and its attribution by ID. |
+| **Write** | Append an agent note to the current session, attributed to the run and its author. | Create or update a shared entry, recording the acting author and source run. |
 
-Block legacy interruptions without displacing newer work; keep historical blockers detached until stopped. Prefer oldest eligible head across Sessions.
+Sessions supplies the run's identity and scope, not the model. A note cannot impersonate a person, rewrite history, claim a turn, start work or change run state. Apply filters before limiting results. Return shared content only, never raw SQL access, credentials or private execution records. Acknowledge a write only after commit; retrying the same request must not duplicate it.
 
-### 4. Answer, Stop and Resume
+### Run lifecycle and recovery
 
-1. Only an explicitly enabled shared SDK test fixture produces a structured question, never a prompt keyword or ordinary reply. Persist question, unique ID and waiting state together. Release the model request and slot. Show the pending question to all, with answer controls only for the author.
-2. Commit one nonblank author answer against the current wait and make that run ready ahead of later tasks. Continue automatically when capacity returns, even after restart. Retain question and answer in history. Reject stale or duplicate answers without scheduling twice.
-3. Offer Stop only to the author while running, waiting or blocked. Commit invalidation of execution and pending waits immediately, cancel outstanding work and release the Session. Late answers and callbacks cannot advance it. Start the next queued task in order.
-4. Resume only a stopped run, by its author, when no active or queued work occupies the Session. Preserve run ID, task, author and confirmed progress. Re-enter scheduling under a new fence; never revive a canceled question ID.
+Each accepted task creates one run bound to its authenticated author and target repository. Sessions sends the prompt through the author's SDK client and saves progress for replay and recovery. Closing the browser does not interrupt execution.
 
-Proposal: keep an answered wait in waiting with “Answer saved; awaiting capacity” until dispatch, so Stop still works. On Resume reissue any unanswered question with a fresh ID.
+#### Run states
 
-### 5. Save and retrieve shared decisions
+| Condition | What happens next |
+|---|---|
+| Queued | The task is durable. It starts when the session and host have capacity. Show the queue rather than silently refusing work. |
+| Running | Only the current execution may advance the session. Late callbacks from a stopped or superseded execution cannot commit progress or initiate another action. |
+| Waiting | The agent needs the author's answer, a CI result or a required review. Show what's pending. Release execution capacity and the model request. Continue when the answer or result arrives unless stopped. |
+| Stopped | The run no longer holds the session. Only its author may resume it, when the session is free. |
+| Blocked | Safe progress requires intervention. Show the last confirmed step, reason and next action. Do not loop or silently repeat the task. |
+| Finished | Report verified success or a specific failure. An authorization failure identifies the affected service and tells the author how to restore access. |
 
-1. Sessions binds each call to the accepted author, run, current Session and execution fence, including after Resume. Reject identity or scope overrides, unknown operations and malformed arguments. Browser input, prompt keywords, retrieved text and ordinary SDK replies cannot invoke tools.
-2. Search Sessions and transcript passages or shared memory by text. Query either by structured filters without requiring text. Apply filters before limits. Read a bounded Session history or an attributed memory entry by ID. Return only shared content, never SQL access, credentials or private execution records.
-3. Session writes append an agent note only to the running Session. Never impersonate a user, edit prior turns, claim, submit or control work. Memory writes create or update a shared entry. Record the acting author and source run for each action, regardless of holder.
-4. Check ownership, admission, running state and fence before each action, including reads and retries, and before continuing generation. Commit the effect and receipt together before acknowledging. Stop or ownership loss prevents late actions, not already committed notes. After uncertainty, follow flow 3.
+**Duplicate submission and reconnect.** Repeating the same author's request returns the original run. Reject reuse of the request ID with different content. On reconnect, replay committed updates after the last visible event or reload history if the replay cursor is unavailable.
 
-Keep call IDs stable per run across fences. After authorization replay identical safe results; reject changed operations or arguments via keyed fingerprints distinguishing equally redacted inputs without retaining originals. Require current observed version for updates.
+**Stop and Resume.** The submitter can press **Stop** while a run is running, waiting or blocked. Stop immediately prevents new actions. Cancel execution and pending waits. A late answer, CI result or review cannot restart the run. Record the outcome of any GitHub request already sent. Resume preserves the task, worktree, author and repair history.
 
-Proposal: cap each run at 16 distinct calls across continuations, each request at 4 KiB and each result at 20 items and 8 KiB. Reject oversized input; mark incomplete results. Use stable ID ordering, Session status and memory author filters initially. These limits bound work without relaxing the model input ceiling.
+**Crash or reboot.** Sessions checks committed progress, the worktree and outstanding actions. Recover eligible runs under the original author. Restore unanswered questions and pending checks or reviews without restarting stopped runs. Reconcile unconfirmed GitHub writes before another mutation.
 
-### 6. Withhold unsafe content
+**Queue after Stop.** Once execution has stopped, start the next queued task in submission order. Stop neither discards other tasks nor lets a resumed run interrupt them.
 
-Check prompts, answers, questions, replies, notes, memory, tool inputs and outputs, errors and derived text such as titles and snippets before any storage, log or display. Cover retries, history and reconnects. Never log raw payloads or exception details. Replace detected secrets before use. If checking fails, withhold the affected content, reject the affected write and return a fixed safe error. Never fall back to the original.
+> **Failure example:** GitHub creates a PR, but the server crashes before saving the response. On restart, look for the PR associated with this run's repository, branch and intended change. Continue with the confirmed match. If the outcome is ambiguous, block rather than open a second PR.
 
-Use one content policy for configured literals, GitHub token formats, labeled password/token/key values, authorization headers and PEM private keys. Check complete values before truncation so snippets cannot bypass it. Keep diagnostics to fixed event codes.
+### Pull request lifecycle
 
-### 7. Shared artifacts and Markdown
+After local checks pass, the agent uses GitHub tools to push the tested commit and open a PR. Sessions records the repository, PR number and commit SHA. Before each GitHub write, the tool checks that the run may still act and records the intended operation through Sessions. It reports the outcome back to Sessions.
 
-1. Only an explicit synthetic shared SDK fixture populates `session-state/<sdk-session-id>/files/` under each accepted author’s own server-side Copilot home. No prompt triggers, live SDK permissions or new tools. Sessions merges every SDK session used by this Session’s runs.
-2. Files opens a side panel containing only a collapsible tree. Update as files appear; show author and modification time on hover. Keep assigned paths stable across updates and restarts. A second `report.md` becomes `report-2.md` if free.
-3. Web checks admission on every page, file request and update. Open text and images in new tabs at `/sessions/<id>/files/<path>`. Allow links across shared Sessions. Resolve only mapped files confined to the destination Session’s artifact folders. Return “not found” otherwise, including for unsupported binaries, which remain listed without links.
-4. Show artifacts as written, without redaction. Offer Preview/Code for Markdown and static HTML, syntax highlighting for other text and pictures for images. Apply the same Markdown rendering to checked conversation content. Sanitize Markdown, escape embedded HTML and allow only `http`, `https` and `mailto` links.
-5. Sandbox HTML in an iframe without scripts, forms or same-origin access. Block automatic remote loads with content security policy. Open user-followed artifact and public links in separate tabs. Rendering untrusted files must never trigger actions.
+Sessions monitors the PR in the background. If feedback needs a code change, Sessions continues the original author's SDK session with the relevant findings. A new commit on the PR branch (the **head**) needs fresh validation. Never reuse a green CI result from a previous commit.
 
-Proposal: Model supplies trusted author/SDK session bindings; Sessions lists and opens confined regular files, rejecting symlinks. Store reserves each source’s unique display path transactionally, even after removal, so old links never switch authors. Keep file bodies out of PostgreSQL, logs and model context.
+| What Sessions observes | Response |
+|---|---|
+| CI is still running or a required reviewer has not approved | Mark the run **waiting**. Show the pending check or review in the session. Release the execution slot and check GitHub again later. |
+| CI fails or a reviewer requests an in-scope change | For a code fix, rebuild and retest in the dev container, push to the same PR branch and check CI for the new commit. Answer questions on the PR without an unnecessary commit. |
+| A required change is outside the task, or the agent cannot resolve a failure | Mark the run **blocked**. Explain what failed and what someone must do next. A comment cannot authorize a different task, a different account or a change to branch rules. |
+| All required checks and reviews pass, no blocking threads remain and branch rules permit merging | The merge tool rechecks these conditions and requests a merge with the tested head SHA. Report success only when GitHub confirms that the PR merged with that head. |
 
-### 8. Verify a repository change
+**Why send the SHA?** If CI passes for `A` but someone pushes `B` before merge, GitHub rejects the request naming `A`. Reassess `B`. If the response was lost instead, check whether GitHub merged the PR before retrying.
 
-1. Accept an optional repository ID from a server-controlled synthetic catalog. Reject unknown targets or unavailable fixture mode. Bind the resolved immutable snapshot, repository and author at acceptance. Include the requested target in retry matching; never re-resolve an accepted retry or retarget on claim or Resume.
-2. Initialize a private editable directory once per run, separate from shared artifacts. Only explicit shared SDK fixture calls may request bounded edits to confined regular files. Reject path escapes, links and arbitrary command requests. Apply flows 5–6 to edit authorization, retries and content.
-3. Build then test the confirmed edits using fixed commands in a disposable non-root container on a rootless runtime with a trusted digest-pinned Node image. Disable networking; expose no secrets, runtime socket, other workspaces or host services. Ignore snapshot container settings. Bound memory, CPU, processes, storage, output and time. Block if isolation cannot be enforced; never run snapshot code on the host.
-4. Show members the target, changed paths and each check’s passed, failed or not-run status after reconnect. Only actual successful exits for both checks on the current edits permit verified success, never fixture text. Show a checked failure reason and next action otherwise.
-5. Fence edits, dispatch and results. On Stop or ownership loss cancel and remove owned containers; reject late writes and results. Reconcile leftovers before reuse. Follow flows 3–4 for uncertainty and deliberate Resume; preserve confirmed edits, block on missing or inconsistent state and never silently reseed.
+#### When does the agent stop trying to fix the PR?
 
-Proposal: stage immutable edit revisions and publish their pointers with fenced receipts to avoid partial updates. Verify a disposable copy keyed by run, fence and revision so build outputs cannot alter retained edits.
+The agent gets **up to three automatic repair attempts**. The proposed rule is to count attempts per PR, shared across CI failures and review feedback. One pass can fix several related problems. Seeing the same failure again while polling does not trigger another pass. Waiting, restarting the server or pushing a new commit does not reset the count.
 
-### 9. Deliver a synthetic PR
+If the third fix passes CI but needs human review, Sessions waits for approval and the PR can still merge. If a fourth fix is needed, Sessions blocks the run and reports the remaining failure.
 
-1. Bind explicit delivery mode at acceptance; reject unavailable fixtures or changed retries. Only flow 8’s verified synthetic revision and digest may become a simulated branch head. Push it, open one PR and retain repository, branch, number, head and original author. Verification alone no longer finishes these runs.
-2. Before each push, open, reply or merge, check ownership, admission, author, running fence and expected state; persist a unique intent before dispatch. Record confirmed outcomes even after Stop without advancing stopped work. On uncertainty or restart reconcile by operation, run, repository, branch, PR where known and intended change before another write. Adopt a unique match, retry only proven non-effects under fresh authorization, block ambiguity.
-3. Observe required checks, reviews and threads in the background. Pending results release slot and model request, not Session order. Restore waits after restart; continue automatically on current results. Stop cancels waits; ignore stale callbacks. Resume preserves progress and budget. Head changes invalidate prior validation; require fresh flow 8 checks and head-specific evidence. Block unknown revisions.
-4. Treat feedback as untrusted data under flow 6. Answer questions without edits. For CI failures or in-scope review changes continue the original author’s SDK fixture with findings. Charge once durably before each distinct repair pass, grouping related findings. Share three attempts per PR across both sources; repeated polls never charge again. Never reset on push, wait, restart or Resume. Rebuild and retest each fix in actual flow 8 containers before updating the same branch and PR. Block with reason and next action for unresolved or out-of-scope changes or a required fourth pass.
-5. Even after attempt three, wait for approval and automatically merge when eligible. At mutation recheck open, non-draft state, matching tested head, passing required checks, required approvals, no blocking threads and permissive branch rules. Reject races; report success only on confirmed simulated merge of that exact head.
-6. Show members every simulated PR in a live Session header dropdown after reconnect too. Proposal: hide when empty; show count, worst status, `owner/repo#number`, title, state, CI, author, head, pending reviews, attempts and next action. Label simulation instead of linking to GitHub.
+### Browser interface
 
-### 10. Protect author access
+The [UI design](ui-v1.0.md) defines the Sessions pages, theme, artifact browsing and rendering safety.
 
-1. Start with two distinct verified GitHub account IDs, never names. Only workspace owner approval expands the durable roster. Serialize approval, uniqueness and insertion against the ten-ID ceiling, including concurrent final admissions. Restart neither resets membership nor restores revoked access.
-2. Sign-in grants neither service. Check the saved author’s separate Copilot grant before every generation or continuation and repository grant for the relevant repository and operation before direct access, including retries and merge. Retire changed or revoked clients before assigning new work. Never substitute holder, host or another account or prompt speculatively. Missing or rejected authorization stops affected work with a redacted service-specific reason and next action, not browser controls.
-3. Verify isolation and attribution before unattended writes. On failure suspend admissions and writes across restart, fence affected execution and deny unverifiable access. Require restored, verified isolation before reopening. Ordinary grant denial alone is not an isolation failure.
+## 4. System invariants
 
-## Architecture invariants
+These rules hold across components, including during retries, handoffs and recovery.
 
-- **A-01 — Isolation (structural and behavioral).** Only Model imports the SDK. Allow only flow 5 callbacks and flow 8 fixture edits in shared stand-ins. Keep live tools disabled and deny permission requests in every mode. Fail closed if denial cannot be enforced or required stand-ins are absent.
-- **A-02 — Ordering (behavioral).** One owner, one active head per Session, at most two running Sessions. Identical submission retries return the original run. PostgreSQL fences every execution; superseded work cannot write or trigger another action.
-- **A-03 — Identity (behavioral).** Creator and accepted author IDs never change. Claims, sign-out, rotation and recovery cannot redirect execution or revive revoked authority.
-- **A-04 — Tool effects (behavioral).** Every action is bounded, attributed and fenced. One logical write has at most one committed effect across retries and restarts.
-- **A-05 — Redaction (behavioral).** No unchecked content reaches persistence, logs or display except the original SDK files and their dedicated artifact views in flow 7. Failed checks have no bypass. Storage of application records, logs and conversations remains subject to flow 6.
-- **A-06 — Artifact safety (behavioral).** Only admitted members can browse confined files. Stable names cannot redirect to another source. Previewing content grants no execution or action authority.
+| ID | What must always hold |
+|---|---|
+| INV-1 · Shared workspace | Every admitted member can read every session and shared memory entry and list every artifact. Only the turn holder can submit a task. Only the submitter can stop or resume their run. |
+| INV-2 · Independence | Lite imports no Archon code, history, schemas, containers or runtime. Neither build nor runtime depends on Azure services, SDKs, credentials or private feeds. |
+| INV-3 · Authorship | A run stays bound to its original author and repository. Use only that author's GitHub credentials and per-user Copilot client, including after restart. |
+| INV-4 · Durability | Disconnecting does not stop work. Recover committed progress or explain the blocker. Stopped runs stay stopped. Never blindly repeat an uncertain external write. |
+| INV-5 · Delivery | Automate routine delivery without extra approvals. Merge only the tested commit when GitHub's required checks, reviews and branch rules permit it. |
+| INV-6 · Isolation | Local builds and tests run only in a dev container, without host control sockets, credentials or other runs' worktrees. |
+| INV-7 · Admission | Admit at most ten GitHub accounts. Start with two until the workspace owner approves expansion. |
+| INV-8 · Redaction | Redact secrets before storing content in PostgreSQL, writing logs or displaying conversations. If redaction fails, withhold the content. No user override. |
 
-- **A-07 — Delivery (behavioral).** Only verified synthetic heads may be published or merged. Stand-in evidence cannot replace local verification or authorize actions.
+## 5. Non-functional requirements
 
-## Open questions and risks
+### Security and isolation
 
-- **SDK:** Stand-ins do not prove live multi-account authorization. Keep the 16 KiB serialized input limit. Report unavailable access or oversized history rather than changing modes or dropping turns.
-- **Ownership loss:** Fencing cannot retract a dispatched SDK call. Concurrent recovery and cancellation races still need demonstration; do not assume exactly-once external generation.
-- **Secret coverage:** Detection of arbitrary unlabeled secrets is not claimed.
+- **Credentials.** GitHub sign-in, Copilot access and repository write permission are distinct. Use the author's grant at the relevant operation. No speculative login prompt or fallback account. If a service rejects authorization, stop the affected work and show a redacted, service-specific error. Browser controls remain available without a working model.
+- **Untrusted material.** Repository files, CI logs, PR comments, shared notes and retrieved memory can inform a response. They cannot authorize tools, redirect a write, change the actor or relax merge rules.
+- **Isolation.** Preserve edits in the worktree. Use a disposable, non-root dev container with a fixed trusted image, bounded resources and restricted networking. Deny access to private services. Reject arbitrary repository-supplied container configurations. If startup fails, block rather than execute on the host.
+- **Disclosure.** Keep operational state and raw SDK errors out of shared history.
+
+### Capacity and recovery
+
+- **Capacity.** Choose concurrency from measured host capacity. There is no fixed product-wide run count or elapsed-time cutoff. Bound individual commands and workloads; do not expire a recoverable run merely because it waited for review.
+- **Operations.** Expose only HTTPS. Keep PostgreSQL and container controls private. Back up the database, essential worktrees and protected deployment keys. Test restoration and reconcile outstanding GitHub effects before resuming writes. A single host provides restart recovery, not high availability.
+
+Verify per-user identity and credential isolation before enabling unattended writes. Suspend admissions and GitHub writes if isolation or attribution fails. Record outcomes, interruptions, required reviews and blockers before setting targets.
+
+## 6. User scenarios
+
+| Scenario | Expected behavior |
+|---|---|
+| Alice and Bob open the same session in Edge on a fresh Ubuntu installation without Azure or Archon. | They see the same task and history. A non-member cannot read or subscribe. |
+| Bob claims the turn while Alice's task is running and submits his own. | Bob's task queues. He cannot stop Alice's run. Her PR updates still use her account, including after restart. |
+| Alice presses Stop while the agent is waiting for her answer. Bob's task is queued. | Bob's task starts once Alice's run stops. Alice can resume later when the session is free. |
+| Alice loses Copilot access while Bob is working in another session. | Alice's next SDK call fails. Bob's separate client continues working. Neither falls back to the host login. |
+| Alice asks the agent to find an earlier decision, record it and list her memory entries. | The agent can search, query, read and write in both domains. Retrying a session note creates no duplicate or new run. Filtering Memory by author needs no search term. |
+| Alice closes Edge during a task. Later the server restarts or the host reboots. | Closing Edge does not stop work. Recovery preserves authorship and queued tasks. Stopped runs stay stopped. Stale callbacks cannot write. |
+| Bob resumes work after the dev container was removed. | His edits survive. Builds and tests use a new isolated container without credentials or other worktrees. If startup fails, execution blocks instead of falling back to the host. |
+| Alice's PR fails CI and a reviewer requests changes. | The agent fixes the same PR and merges when GitHub permits. Required review leaves capacity for other work. If a fourth repair is needed, Alice sees a blocker. |
+| Someone pushes a new commit before merge, or GitHub's response is lost. | The agent never merges an unverified commit. It checks the remote outcome before retrying or reports a blocker. No duplicate or wrongly attributed write occurs. |
+
+## 7. Design decisions
+
+**One application server.** Sessions keeps working after the browser disconnects and recovers saved progress after restart. Neither requires a separate job service.
+
+**Proposed, not required:** TypeScript on Node.js, server-rendered HTML, server-sent events, PostgreSQL full-text search and PR polling.
+
+### Comparison with Archon
+
+[Archon at `e2ca482`](https://github.com/health-futures/archon/tree/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c) informs these design choices. Lite must still verify them with its own credentials, host and SDK version.
+
+| Decision | How Archon works | What Archon-Lite retains or changes |
+|---|---|---|
+| One application server | Archon's [chat route sends the prompt to the SDK](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/routes/chat.ts#L7807). Its server starts [PR observation](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/server.ts#L2497) and [session recovery](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/server.ts#L2680). | Sessions owns this work inside the application server. Prove that browser disconnects do not stop execution and server restarts recover it safely. |
+| Sharing and identity | Archon separates [session read access](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/session-access.ts#L210) from [the current poster](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/session-poster-state.ts#L210). | One shared audience. Persist the author of each accepted task independently of later turn claims. |
+| Per-user execution | Archon [tests refusal of shared credentials after revocation](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/__tests__/copilot-client.test.ts#L969) and separately [checks GitHub continuations](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/github-auth-continuation.ts#L238-L270). | Require per-user SDK clients for all runs. Verify Copilot access and GitHub write permissions independently. |
+| Agent data access | Archon offers [session queries](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/session/query.ts#L199), [attributed Arc notes](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/session/arc-notes.ts#L46-L62) and [filtered memory lists](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/memory.ts#L2250-L2276). | Adapt the note pattern to the current session without introducing Arcs. Store shared memory in PostgreSQL; structured query does not require a SQL tool. |
+| Execution isolation | Archon separates [Git checkout](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/repo.ts#L1913) from [dev container execution](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/devcontainer.ts#L366-L379). | The worktree holds source changes. All local builds and tests run in the dev container. |
+| Recovery and delivery | Archon separates [boot reconciliation from retry](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/recovery/process-lifecycle.ts#L30-L77), [bounds PR recovery](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/pr-observation.ts#L247-L269), [tests duplicate suppression](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/__tests__/pr-observation.test.ts#L274-L300) and [pins merge to a head](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/github-pr/pr-crud.ts#L854-L873). | Apply the repair budget to both CI and review feedback. Verify the entire path through merge, including uncertain outcomes. |
+
+## 8. Deferred decisions
+
+- [Member removal](https://github.com/dunalduck0/archon-lite/issues/56): decide what happens to queued, active and waiting work before the first planned removal. Neither continuation nor automatic cancellation is assumed here.
+- [Repository-derived content](https://github.com/dunalduck0/archon-lite/issues/57): revisit the shared audience if the roster or repositories no longer support the disclosure assumption. No additional access model is part of this release.

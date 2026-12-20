@@ -2,6 +2,7 @@ import { CopilotClient } from '@github/copilot-sdk';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 const overflow = 'Context too large. Start a new task with shorter text.';
 const unsafe = 'Cannot verify tools are disabled. Check the pinned SDK installation.';
@@ -10,18 +11,19 @@ const usable = value => typeof value === 'string' && value.trim() && value.isWel
 
 export const liveClient = options => new CopilotClient(options);
 
-export function standin(author, questions = false) {
+export function standin(author, questions = false, respond) {
   return () => ({
     async createSession() {
       return {
-        sessionId: author,
+        sessionId: respond ? randomUUID() : author,
         rpc: { tools: {
           async initializeAndValidate() {},
           async getCurrentMetadata() { return { tools: [] }; }
         } },
         on() {},
         async abort() {},
-        async sendAndWait({ prompt }) {
+        async sendAndWait({ prompt, invoke, repositoryId }) {
+          if (respond) return respond(JSON.parse(prompt), invoke, repositoryId, this.sessionId);
           const { history, text, answers } = JSON.parse(prompt);
           if (questions && !answers) return { question: 'Which detail should I use?' };
           const detail = answers ? ` · ${answers.map(item => item.answer).join(' · ')}` : '';

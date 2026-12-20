@@ -1,5 +1,7 @@
 # Arena c2 release evidence
 
+**Result: v1.0 under arena stand-ins, not a production GitHub deployment.** Ten incremental releases on `arena/c2-astra`. The [final design](design-v1.0.md) matches the immutable target. See [operator commands](../../README.md#interactive-synthetic-deployment), [decisions](decisions.md) and the [final proof log](plan-v1.0.md#progress-log).
+
 Times are Pacific, 2026-12-20. Counts use PowerShell Measure-Object -Word on the snapshots.
 
 ## v0.1 | 00:35:25–00:46:06 | Windows conversation | 529 design / 692 plan words
@@ -43,3 +45,15 @@ Separate durable remote effects, lost-response reconciliation, PR dropdown, head
 ## v0.9 | 02:29:08–02:49:43 | Grant isolation | 2923 design / 1294 plan words
 
 Owner expansion from two to ten, revocation, grant rotation and isolation suspension, sidebar, theme and avatar controls. Offline 18/18 both machines; Ubuntu integration 31/31 including last-place race and restart. Two-profile Edge passed sibling clearing, theme, denied merge and database checks after forced cleanup. Live smoke caught a false lease value; fixed and reran to real SDK reply and recall. No remaining release blocker. Shared grant issuers and GitHub remain stand-ins. Restore proof and operational deployment remain.
+
+## v1.0 | 02:51:55–03:58:33 | Integrated arena deployment | 2998 design / 2959 plan words
+
+The Ubuntu service now starts independently of Edge and uses the same operator deployment for interactive tasks and acceptance. Run `npm ci`, `npm run deploy`, `npm run attach` on Windows with the documented prerequisites. Close Edge and use `npm run teardown` to delete the disposable deployment.
+
+Windows and Ubuntu offline 19/19, PostgreSQL and Docker 31/31. `npm run edge`, `npm run edge -- --deployed`, `npm run edge -- --restored` and the separate real text `npm run live` passed. Direct scenario evidence covers nine design and five UI cases: author handoff and waits, memory, inert previews, browser-only logout, recovery, three linked simulated PRs, third repair waiting for review, fourth blocked and stale heads refused. Forced failure cleanup and independent PostgreSQL correlation passed.
+
+`npm run remote -- restore` exercised protected cold rollback into fresh storage. The hardest case was an external merge newer than the local checkpoint: reconcile current independent effects before allowing another write. Missing or ambiguous evidence blocks. This requires original ownership evidence, not total-host-loss recovery. A transient concurrency test failure was reproduced twice and fixed by observing both active calls before releasing them.
+
+`npm run remote -- capacity` measured 1.27, 1.73 and 2.56 verified synthetic tasks/s at two, three and four slots; host CPU 26%, 35%, 48%. Selected four for this host. Maximum observed queue delay fell from 4,548 to 1,511 ms. No measured batch failures. These are not live Copilot throughput estimates.
+
+**Outstanding live proof:** GitHub OAuth registration and provider identity, separate real per-user SDK grants and model-selected tool calls, real repository checkouts and edits, GitHub pushes, PRs, checks, reviews, branch rules and merges, and public certificate provisioning. The shared client uses explicit synthetic commands; the isolated live SDK smoke proves text only. No production data, repository creation or live product GitHub writes. No remaining arena blocker.

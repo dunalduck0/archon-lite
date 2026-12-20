@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { simulator } from './service.js';
 import { randomUUID } from 'node:crypto';
 import { act, schema } from './actions.js';
 import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
@@ -11,6 +12,7 @@ const advance = 'version=version+1, activity=clock_timestamp()';
 
 export async function openStore(onLoss = () => {}, policy, onSuspend = () => {}) {
   const db = new pg.Client({ host: '127.0.0.1', port: 4202, connectionTimeoutMillis: 5000 });
+  const service = policy?.recovery && simulator(policy.recovery.fingerprint);
   let closed = false, suspended = false;
   function lost() {
     if (closed) return;
@@ -70,12 +72,34 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     `);
     suspended = await bootstrap(db, policy);
     if (!suspended && policy) {
-      try { await reconcileIntents(db, scope); }
+      try {
+        if (service) {
+          if (await one(`SELECT FROM (
+              SELECT author,request_id FROM sdk_sources UNION ALL SELECT author,request_id FROM notes
+              UNION ALL SELECT author,request_id FROM memory UNION ALL SELECT author,request_id FROM receipts
+            ) b JOIN runs r USING(request_id) WHERE b.author<>r.author
+            UNION ALL SELECT FROM artifacts a JOIN sdk_sources s ON s.seq=a.source JOIN runs r USING(request_id)
+              WHERE a.session_id<>r.session_id
+            UNION ALL SELECT FROM workspace_access WHERE owner_id<>$1 OR NOT EXISTS
+              (SELECT FROM members WHERE id=owner_id) OR (SELECT count(*) FROM members)>10
+            UNION ALL SELECT FROM runs GROUP BY target->>'workspace'
+              HAVING target->>'workspace' IS NOT NULL AND count(*)>1`, [policy.initial[0]])) throw Error('Isolation failed');
+          for (const { author, target } of await rows('SELECT author,target FROM runs')) {
+            policy.verify(author);
+            if (target) policy.recovery.revision(target);
+          }
+          await policy.recovery.files(await rows(`SELECT seq AS source,author,sdk FROM sdk_sources`),
+            await rows('SELECT source,original,display FROM artifacts'));
+        }
+        await reconcileIntents(db, scope, policy.recovery, service);
+      }
       catch (error) {
         if (error.message !== 'Isolation failed') throw error;
         await suspend();
+        if (policy.recovery) throw error;
       }
     }
+    if (suspended && policy?.recovery) throw Error('Isolation failed');
   } catch (error) {
     closed = true;
     await db.end();
@@ -149,7 +173,7 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
   }
   return {
     ...accessStore(db, one, transaction, serial, member),
-    ...deliveryStore(db, transaction, authorize, publish, one, scope),
+    ...deliveryStore(db, transaction, authorize, publish, one, scope, service),
     get suspended() { return suspended; },
     check: actor => serial(() => member(actor)),
     generation: (run, admit) => transaction(async () => {
@@ -254,7 +278,7 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       return one(`INSERT INTO runs(request_id,session_id,requested_session,text,author,fingerprint,target)
         VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING ${fields}`, [requestId, id, sessionId, text, author, fingerprint, target]);
     }),
-    claim: () => serial(() => one(`WITH heads AS (
+    claim: (capacity = 1) => serial(() => one(`WITH heads AS (
         SELECT DISTINCT ON (session_id) seq, status, version, questions, target FROM runs
         WHERE ${occupied} ORDER BY session_id, seq
       )
@@ -263,7 +287,7 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
         WHERE status='queued' OR (status='waiting' AND questions->-1 ? 'answer'
           AND target#>>'{delivery,waiting}' IS DISTINCT FROM 'true')
         ORDER BY seq LIMIT 1)
-      AND (SELECT count(*) FROM runs WHERE status='running') < 2 RETURNING ${fields}`)),
+      AND (SELECT count(*) FROM runs WHERE status='running') < $1 RETURNING ${fields}`, [capacity])),
     dispatch: (run, start) => serial(async () => {
       const history = await context(run.sessionId);
       const current = await one(`SELECT 1 FROM runs WHERE request_id=$1 AND version=$2 AND status='running'`,
