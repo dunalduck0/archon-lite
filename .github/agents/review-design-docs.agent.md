@@ -20,8 +20,8 @@ In assigned rounds, check proposed targets for consistency with decisions, contr
 
 Review these sources against each other, following explicit references to specs and evidence:
 
-- `AGENTS.md` (map) and the design documents it links that apply (intended behavior).
-- The plan files it links that apply (delivery scope and status).
+- `AGENTS.md` (map) and the applicable design documents in `docs/design-docs/` (intended behavior). `AGENTS.md` is the complete map if one isn't there.
+- The plan files `AGENTS.md` links that apply (delivery scope and status).
 - `docs/verification.md` (required cases) and `docs/review-pr-lifecycle.md` for review and publication rules.
 
 ## Trace each distinct behavior
