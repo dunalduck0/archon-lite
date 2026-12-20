@@ -18,6 +18,7 @@ async function verify() {
 }
 if (document.body.dataset.author) {
   window.addEventListener('pagehide', clear);
+  window.addEventListener('storage', event => { if (event.key === 'signedOut') clear(); });
   verify();
 } else if ((await fetch('/me')).ok) {
   location.reload();

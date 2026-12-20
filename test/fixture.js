@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 
 const release = Promise.withResolvers();
-let decisions = false, loseOpen = false;
+let decisions = false, loseOpen = false, mismatchOnPush = false;
 const latest = new Map();
 const fixture = author => fake(async (input, emit, invoke, sdk, repositoryId) => {
   if (JSON.stringify(input).includes('fileCanary')) throw Error('Unexpected context');
@@ -48,25 +48,42 @@ const fixture = author => fake(async (input, emit, invoke, sdk, repositoryId) =>
   if (history.some(turn => turn.text === 'pause' && !turn.questions?.[0]?.answer)) throw Error('Unexpected replay');
   return `${author} ${text}: ${history.length} after ${history.at(-1).reply}`;
 });
-const [{ mode, token, key, cert, restarted, homes }] = await once(process, 'message');
+const [{ mode, token, key, cert, restarted, homes, recovery }] = await once(process, 'message');
 const lan = mode === 'test' ? undefined : {
   token: Buffer.from(token), tls: { key: readFileSync(key), cert: readFileSync(cert) }
 };
 const config = mode === 'live' ? singleUserSmoke() :
   shared({ ...process.env, C2_QUESTIONS: 'fixture', C2_TOOLS: 'fixture', C2_FILES: 'fixture',
     C2_REPOSITORIES: 'fixture', C2_DELIVERY: 'fixture' }, fixture, homes);
+let mismatch = recovery === 'bad';
+config.attest = author => mismatch ? '102' : author;
+config.recoverIsolation = !!recovery;
+if (mode === 'test') {
+  for (const id of ['110','111']) {
+    config.identity.repository.delete(id);
+    config.identity.copilot.delete(id);
+  }
+}
 if (mode === 'test') config.effectHook = async (phase, step) => {
+  if (phase === 'prepared' && step.operation === 'push' && mismatchOnPush) mismatch = true;
   if (loseOpen && phase === 'committed' && step.operation === 'open') await new Promise(() => {});
 };
 if (mode === 'test') config.catalog.get('sample')['build.js'] += '\nsetTimeout(()=>{}, 1800);';
 const close = await start(config, lan);
 process.on('message', message => {
-  if (message === 'lose-open') {
-    loseOpen = true;
+  if (['deny-copilot','restore-copilot','deny-merge'].includes(message)) {
+    const { copilot, repository } = config.identity;
+    if (message === 'deny-copilot') copilot.delete('101');
+    if (message === 'restore-copilot') copilot.set('101', { author: '101', service: 'copilot' });
+    if (message === 'deny-merge') repository.get('101').get('sample').delete('merge');
     process.send('ready');
   }
-  if (message === 'revoke') {
-    config.members.pop();
+  if (message === 'mismatch') {
+    mismatchOnPush = true;
+    process.send('ready');
+  }
+  if (message === 'lose-open') {
+    loseOpen = true;
     process.send('ready');
   }
   if (message.author) process.send(latest.get(message.author) ?? 'missing');

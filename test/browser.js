@@ -39,6 +39,12 @@ async function answer(page, count) {
 
 async function protect(context, page, key) {
   assert.equal((await page.goto(url)).status(), 403);
+  await context.addInitScript(() => {
+    requestAnimationFrame(function beforePaint() {
+      if (!document.body) return requestAnimationFrame(beforePaint);
+      window.firstTheme = document.documentElement.dataset.theme;
+    });
+  });
   await context.route('**/*', route => {
     const request = route.request();
     if (watching && request.method() !== 'GET') writes++;
@@ -55,6 +61,24 @@ async function login(page, number) {
   await page.locator('#account').selectOption(`member-${number}`, { timeout: 5000 });
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByText(`Signed in as ${100 + number}`, { exact: true }).waitFor();
+}
+
+async function contrast(page, selector) {
+  const ratio = await page.locator(selector).first().evaluate(node => {
+    const brightness = color => {
+      const [r,g,b] = color.match(/\d+/g).map(value => {
+        const c = Number(value) / 255;
+        return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
+      });
+      return .2126*r + .7152*g + .0722*b;
+    };
+    let parent = node;
+    while (getComputedStyle(parent).backgroundColor === 'rgba(0, 0, 0, 0)') parent = parent.parentElement;
+    const a = brightness(getComputedStyle(node).color);
+    const b = brightness(getComputedStyle(parent).backgroundColor);
+    return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+  });
+  assert.ok(ratio >= 4.5);
 }
 
 async function checkTrees(profiles) {
@@ -81,6 +105,18 @@ async function checkTrees(profiles) {
     stage = 'highlighted text';
     const js = await tab(page, link('example.js'));
     assert.equal(await js.locator('.hljs-keyword').textContent(), 'const');
+    const palettes = new Set();
+    for (const theme of ['dark','light']) {
+      await page.evaluate(value => localStorage.theme = value, theme);
+      await js.waitForFunction(value => document.documentElement.dataset.theme === value, theme);
+      await contrast(js, '.hljs-keyword');
+      palettes.add(await js.locator('.hljs-keyword').evaluate(node => getComputedStyle(node).color));
+      await js.reload();
+      assert.equal(await js.locator('html').getAttribute('data-theme'), theme);
+      await js.waitForFunction(value => window.firstTheme === value, theme, { timeout: 3000 });
+    }
+    assert.equal(palettes.size, 2);
+    await page.evaluate(() => localStorage.theme = 'system');
     await js.close();
     stage = 'picture';
     const image = await tab(page, link('picture.png'));
@@ -144,6 +180,15 @@ async function home(page, title) {
     assert.deepEqual(await titles(), expected);
   }
   stage = 'participant and creator filters';
+  assert.deepEqual(await page.locator('nav a').filter({ hasText: 'Mike' }).locator('.avatar').allTextContents(), ['101']);
+  await page.locator('#participant').selectOption('me', { timeout: 3000 });
+  await page.locator('#creator').selectOption('me');
+  assert.deepEqual(await titles(), ['Mike','Alpha',title]);
+  const sibling = await page.context().newPage();
+  await sibling.goto(page.url());
+  await sibling.locator('nav a').first().waitFor();
+  assert.deepEqual(await sibling.locator('nav .title').allTextContents(), ['Mike','Alpha',title]);
+  await page.locator('#creator').selectOption('');
   await page.locator('#participant').selectOption('102');
   assert.deepEqual(await titles(), ['Zulu', title]);
   await page.locator('#creator').selectOption('101');
@@ -158,14 +203,26 @@ async function home(page, title) {
   assert.deepEqual(await titles(), [title]);
   assert.equal(await page.locator('#participant').inputValue(), '102');
   stage = 'theme and layout';
+  await page.locator('#profile summary').click();
   await page.emulateMedia({ colorScheme: 'dark' });
   for (const [theme, scheme] of [['system', 'dark'], ['light', 'light'], ['dark', 'dark']]) {
     await page.locator('#theme').selectOption(theme);
     assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), scheme);
+    await sibling.waitForFunction(value => document.documentElement.dataset.theme === value, theme);
+    await contrast(page, 'nav time');
+    await contrast(page, '.avatar');
   }
+  await sibling.close();
+  await page.reload();
+  await page.locator('nav a').first().waitFor();
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+  assert.equal(await page.evaluate(() => window.firstTheme), 'dark');
   for (const width of [360, 1280]) {
     await page.setViewportSize({ width, height: 760 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.locator('#toggle').click();
+    assert.equal(await page.locator('nav').isVisible(), false);
+    await page.locator('#toggle').click();
     await page.locator('nav a').first().click();
     await page.locator('#claim').click({ trial: true });
   }
@@ -174,6 +231,14 @@ async function home(page, title) {
 async function demonstrate(context, page, command, peer) {
   if (!live) {
     stage = 'separate sign-ins';
+    assert.equal(await page.evaluate(async () => (await fetch('/runs')).status), 401);
+    await page.locator('#account').waitFor();
+    assert.match(await page.locator('#login').innerText(), /Simulated GitHub/);
+    assert.equal(await page.locator('#theme').inputValue(), 'system');
+    for (const colorScheme of ['dark','light']) {
+      await page.emulateMedia({ colorScheme });
+      assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), colorScheme);
+    }
     await login(page, 1);
     assert.equal(await peer.locator('nav a').count(), 0);
     await login(peer, 2);
@@ -271,6 +336,7 @@ async function demonstrate(context, page, command, peer) {
   ]);
   await openReport.locator('section h1').waitFor();
   const logout = peer.waitForResponse(response => response.url() === url + '/logout');
+  await peer.locator('#profile summary').click();
   await peer.locator('#logout').click();
   assert.equal((await logout).status(), 200);
   await peer.locator('#account').waitFor();
@@ -318,12 +384,25 @@ async function demonstrate(context, page, command, peer) {
   await peer.getByText('Which detail?', { exact: true }).waitFor();
   assert.equal(await command('waiting'), 'verified');
   stage = 'reconnect to shared question';
+  assert.equal(await command('deny-copilot'), 'ready');
   await page.reload();
   await peer.reload();
   for (const profile of [page, peer]) await profile.getByText('Which detail?', { exact: true }).waitFor();
   assert.equal(await peer.locator('article button, article input').count(), 0);
   await page.getByLabel('Your answer').fill('<u>blue</u>');
   await page.getByRole('button', { name: 'Answer', exact: true }).click();
+  for (const profile of [page, peer]) await profile.getByText(/Copilot denied.*Restore/).waitFor();
+  assert.equal(await peer.locator('article button').count(), 0);
+  await page.getByRole('button', { name: 'Stop' }).click();
+  await page.getByRole('button', { name: 'Resume' }).click();
+  await page.getByText(/Copilot denied.*Restore/).waitFor();
+  await page.getByRole('button', { name: 'Stop' }).click();
+  assert.equal(await command('restore-copilot'), 'ready');
+  await page.getByRole('button', { name: 'Resume' }).click();
+  stage = 'restored continuation reaches both profiles';
+  await page.locator('article').nth(1).locator('.reply').waitFor();
+  assert.equal(await answer(page, 2), '101: <u>blue</u>');
+  await peer.locator('article').nth(1).locator('.reply').waitFor();
   assert.equal(await answer(peer, 2), '101: <u>blue</u>');
   await peer.getByText('Answer: <u>blue</u>', { exact: true }).waitFor();
   assert.equal(await peer.locator('article u').count(), 0);
@@ -444,6 +523,46 @@ async function demonstrate(context, page, command, peer) {
     assert.equal(await profile.locator('#prs a, #prs button').count(), 0);
   }
   console.log('Two profiles: pending, exact merged head and blocked PR confirmed against PostgreSQL: pass');
+  stage = 'sign-out during approval and denied saved-author merge';
+  await page.locator('.new').click();
+  await deliver(page, 'Denied delivery');
+  await page.locator('#prs summary').filter({ hasText: 'pending' }).waitFor();
+  const sibling = await context.newPage();
+  await sibling.goto(page.url());
+  await sibling.locator('#prs summary').waitFor();
+  await sibling.evaluate(() => {
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const data = await json.call(this);
+      if (this.url.endsWith('?markdown') && !window.releaseHistory)
+        await new Promise(resolve => { window.releaseHistory = resolve; });
+      return data;
+    };
+  });
+  await sibling.waitForFunction(() => !!window.releaseHistory);
+  await peer.goto(page.url());
+  await peer.locator('nav .mark.pending').waitFor();
+  await page.locator('#profile summary').click();
+  await page.locator('#logout').click();
+  stage = 'sibling clears all protected views';
+  await sibling.locator('#account').waitFor();
+  await sibling.evaluate(() => window.releaseHistory());
+  assert.equal(await sibling.locator('nav a, article, #prs *').count(), 0);
+  assert.equal(await sibling.evaluate(async () => (await fetch('/runs')).status), 401);
+  await sibling.close();
+  stage = 'independent claim and approval';
+  await peer.locator('#claim').click();
+  await peer.locator('#holder').filter({ hasText: '102' }).waitFor();
+  assert.equal(await command('deny-merge'), 'ready');
+  assert.equal(await command('approve'), 'verified');
+  await peer.locator('article .error').filter({ hasText: 'Repository denied' }).waitFor();
+  await peer.reload();
+  stage = 'reconnected denied PR and PostgreSQL';
+  await peer.locator('#prs summary').filter({ hasText: 'blocked' }).click();
+  assert.match(await peer.locator('#prs p').textContent(), /Author 101.*Repository denied.*Restore/s);
+  assert.equal(await peer.locator('article button').count(), 0);
+  assert.equal(await command('denied'), 'verified');
+  console.log('Sibling sign-out, independent claim, grant loss, controls and refused merge confirmed: pass');
 }
 
 try {

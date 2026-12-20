@@ -256,6 +256,65 @@ test('admission, racing handoff, revocation and saved clients', async t => {
   assert.deepEqual(calls, [['101', 'initial'], ...(race.ok ? [['101', 'race']] : []), ['102', 'peer']]);
 });
 
+test('revoked grant retires overlapping client and prevents stale fixture writes without stopping Web', async t => {
+  let late, stops = 0;
+  const release = Promise.withResolvers();
+  const config = shared({ ...process.env, C2_TOOLS: 'fixture' }, () => options => ({
+    ...fake(async (_, emit, invoke) => {
+      late = invoke;
+      await release.promise;
+      return 'late';
+    })(options),
+    async stop() { stops++; }
+  }));
+  const close = await start(config);
+  t.after(async () => { release.resolve(); await close(); });
+  current = await login();
+  const { sessionId } = await (await post({ requestId: 'overlap', text: 'long' })).json();
+  await t.waitFor(() => assert.ok(late));
+  config.identity.copilot.delete('101');
+  const denied = await (await post({ requestId: 'overlap-deny', text: 'another' })).json();
+  await t.waitFor(async () => assert.equal((await read('/' + denied.sessionId))[0].status, 'blocked'));
+  assert.equal(stops, 1);
+  await assert.rejects(late('late', 'note.append', { text: 'too late' }));
+  release.resolve();
+  await t.waitFor(async () => assert.equal((await read('/' + sessionId))[0].status, 'blocked'));
+  assert.deepEqual((await read('/' + sessionId))[0].notes, []);
+});
+
+test('Copilot rotation retires clients, denial preserves controls and cannot borrow the holder', async t => {
+  const events = [];
+  const config = shared({ ...process.env, C2_QUESTIONS: 'fixture' }, id => options => {
+    events.push(`start ${id}`);
+    return { ...fake(({ answers }) => answers ? 'continued' : { question: 'Detail?' })(options),
+      async stop() { events.push(`stop ${id}`); } };
+  });
+  const close = await start(config);
+  t.after(close);
+  current = await login();
+  const peer = await login('member-2');
+  for (const action of ['rotate','deny']) {
+    const { sessionId } = await (await post({ text: action, requestId: action })).json();
+    const row = async () => (await read('/' + sessionId))[0];
+    await t.waitFor(async () => assert.equal((await row()).status, 'waiting'));
+    assert.equal((await post({ sessionId }, origin, peer, '/claim')).status, 200);
+    const grant = config.identity.copilot.get('101');
+    if (action === 'rotate') config.identity.copilot.set('101', { ...grant });
+    else config.identity.copilot.delete('101');
+    const control = async (actionName, extra) => post({ requestId: action, version: (await row()).version,
+      action: actionName, ...extra }, origin, current, '/control');
+    assert.equal((await control('answer', { questionId: (await row()).questions[0].id, answer: 'yes' })).status, 200);
+    await t.waitFor(async () => assert.equal((await row()).status, action === 'rotate' ? 'finished' : 'blocked'));
+    if (action === 'deny') {
+      assert.match((await row()).error, /Copilot denied.*Restore/);
+      assert.equal((await control('stop')).status, 200);
+      assert.equal((await control('resume')).status, 200);
+      await t.waitFor(async () => assert.equal((await row()).status, 'blocked'));
+    }
+  }
+  assert.deepEqual(events, Array(3).fill(['start 101','stop 101']).flat());
+});
+
 test('concurrent new sessions fill exactly two slots and drain once each', async t => {
   let active = 0, peak = 0;
   const calls = [];

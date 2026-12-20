@@ -4,13 +4,13 @@ import { posix } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const allowed = { web: ['sessions'], sessions: ['model', 'store'], model: [], store: [] };
+const allowed = { web: ['sessions','identity'], sessions: ['model', 'store','identity'], identity: ['store'], model: [], store: [] };
 
 function lint(path, source) {
   const owner = path.split('/')[1];
   const reject = offset => {
     const line = source.slice(0, offset).split('\n').length;
-    throw Error(`A-01 ${path}:${line} use static imports along Web → Sessions → Model/Store; SDK only in Model, pg only in Store`);
+    throw Error(`A-01 ${path}:${line} use static imports Web → Sessions/Identity, Sessions → Model/Store/Identity, Identity → Store; SDK only in Model, pg only in Store`);
   };
   const dynamic = /\b(?:import|require)\s*(?:\/\*[\s\S]*?\*\/\s*)?\(/.exec(source);
   if (dynamic) reject(dynamic.index);
@@ -39,6 +39,12 @@ test('A-01 production edges', () => {
 test('A-01 valid and forbidden fixtures carry line and remediation', () => {
   lint('src/model/ok.js', `import { CopilotClient } from '@github/copilot-sdk'`);
   lint('src/web/ok.js', `import '../sessions/index.js'`);
+  for (const [from, to] of [['web','identity'],['sessions','identity'],['identity','store']]) {
+    lint(`src/${from}/ok.js`, `import '../${to}/index.js'`);
+    assert.throws(() => lint(`src/${to}/bad.js`, `import '../${from}/index.js'`),
+      new RegExp(`A-01 src/${to}/bad.js:1 .*Identity`));
+  }
+  assert.throws(() => lint('src/identity/bad.js', `import '@github/copilot-sdk'`), /A-01 src\/identity\/bad.js:1 .*SDK/);
   for (const lib of ['markdown-it', 'sanitize-html', 'highlight.js']) {
     lint('src/web/render.js', `import '${lib}'`);
     assert.throws(() => lint('src/model/bad.js', `import '${lib}'`), /A-01 src\/model\/bad.js:1 .*Web/);

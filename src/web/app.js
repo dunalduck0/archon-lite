@@ -18,6 +18,12 @@ function recent(row) {
   link.append(element('span', row.title, 'title'),
     element('small', `Creator ${row.creator} · Holder ${row.holder}`),
     element('time', `${row.status} · ${row.activity} UTC`));
+  for (const author of row.participants) {
+    const avatar = element('span', author, 'avatar');
+    avatar.title = `Participant ${author}`;
+    link.append(avatar);
+  }
+  for (const state of row.prs) link.append(element('span', `PR · ${state}`, `mark ${state}`));
   return link;
 }
 
@@ -74,7 +80,11 @@ function deliveries(turns) {
   const menu = $('#prs');
   const rows = turns.filter(row => row.target?.pr);
   menu.hidden = !rows.length;
-  if (!rows.length) menu.open = false;
+  if (!rows.length) {
+    menu.open = false;
+    menu.replaceChildren();
+    return;
+  }
   const states = ['merged', 'pending', 'stopped', 'failed', 'blocked'];
   let worst = 0;
   const entries = rows.map(({ author, text, status, target: { repositoryId, pr }, error }) => {
@@ -114,13 +124,14 @@ function renderList() {
     const control = $('#' + name);
     const value = params.get(name);
     if (name !== 'sort') {
-      control.replaceChildren(new Option('Everyone', ''), ...Array.from(ids, id => new Option(id, id)));
+      control.replaceChildren(new Option('Everyone', ''), new Option('Me', 'me'), ...Array.from(ids, id => new Option(id, id)));
     }
     control.value = value ?? '';
     if (control.selectedIndex < 0) control.selectedIndex = 0;
   }
   const [field, direction] = $('#sort').value.split('-');
-  const creator = $('#creator').value, participant = $('#participant').value;
+  const resolve = value => value === 'me' ? user : value;
+  const creator = resolve($('#creator').value), participant = resolve($('#participant').value);
   const rows = list.filter(row => (!creator || creator === row.creator) &&
     (!participant || row.participants.includes(participant)));
   rows.sort((a, b) => a[field].localeCompare(b[field]) * (direction === 'asc' ? 1 : -1));
@@ -137,11 +148,14 @@ for (const name of filters) {
     renderList();
   };
 }
-$('#theme').value = localStorage.theme || 'system';
+$('#theme').value = document.documentElement.dataset.theme;
 $('#theme').onchange = () => {
   document.documentElement.dataset.theme = localStorage.theme = $('#theme').value;
 };
-$('#theme').onchange();
+$('#toggle').onclick = () => {
+  const closed = document.body.classList.toggle('collapsed');
+  $('#toggle').setAttribute('aria-expanded', String(!closed));
+};
 
 function controls() {
   const id = selected();
@@ -210,6 +224,12 @@ function clear() {
   user = previous = pending = undefined;
   busy = false;
   list = [];
+  document.body.classList.remove('collapsed');
+  $('#toggle').setAttribute('aria-expanded', 'true');
+  $('#toggle').hidden = true;
+  $('#profile').open = false;
+  $('#profile .avatar').replaceChildren();
+  $('#login').before($('#appearance'));
   $('#home').hidden = $('main').hidden = true;
   $('#login').hidden = false;
   $('#repository').length = 1;
@@ -263,6 +283,9 @@ async function refresh() {
     $('#login').hidden = true;
     $('#home').hidden = $('main').hidden = false;
     $('#identity').textContent = `Signed in as ${user}`;
+    $('#profile .avatar').textContent = user;
+    $('#toggle').hidden = false;
+    $('#logout').before($('#appearance'));
     $('#logout').hidden = user === 'live';
     $('#notice').textContent = user === 'live' ? 'Text sent to Copilot' : 'Shared · Stand-in replies';
     renderList();
@@ -278,7 +301,16 @@ async function refresh() {
   }
 }
 
-for (let i = 1; i <= 10; i++) $('#account').add(new Option(`Member ${i}`, `member-${i}`));
+for (let i = 1; i <= 11; i++) $('#account').add(new Option(`Member ${i}`, `member-${i}`));
+window.addEventListener('storage', event => {
+  if (event.key === 'signedOut') {
+    clear();
+    history.replaceState(null, '', '/');
+  }
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) { clear(); refresh(); }
+});
 $('#signin').onclick = async () => {
   $('#signin').disabled = true;
   try {
@@ -293,7 +325,8 @@ $('#logout').onclick = async () => {
   $('#signin').disabled = true;
   try {
     await request('/logout', {});
-    $('#home').insertBefore($('#logout'), $('.new'));
+    localStorage.signedOut = crypto.randomUUID();
+    $('#profile').append($('#logout'));
     $('#signin').disabled = false;
   } catch {
     $('#connection').textContent = 'Sign-out not confirmed. Retry sign-out.';

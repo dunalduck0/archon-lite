@@ -47,3 +47,8 @@
 
 - Approve simulated delivery and map? Yes. Simulate remote state with separate durable commits so response loss is meaningful. Hide empty PR list; otherwise show worst status, count, repair usage and next action with simulated labeling.
 - Plan questions? None. Approve M-08 with actual isolated retests, three shared repairs and no live GitHub actions.
+
+## v0.9
+
+- Condense existing proposals to stay under 3,000 words? Yes, including legacy blockers and stable keyed receipts, without weakening requirements.
+- Approve revised design, map and M-09? Yes. Start at two, cap at ten, verify distinct synthetic grants and retirement. Plan questions? None.

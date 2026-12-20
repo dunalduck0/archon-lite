@@ -34,7 +34,33 @@ export function standin(author, questions = false) {
   });
 }
 
-export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture, invoke, bind, repositoryId, repair } = {}) {
+// Clients are single-generation. A rotated grant also retires any overlapping
+// generation before another client for that author can be assigned.
+export function lifecycle() {
+  const leases = new Set();
+  return async (author, grant, controller, fence) => {
+    for (const lease of leases) {
+      if (lease.author !== author || lease.grant === grant) continue;
+      lease.controller.abort();
+      await lease.stop();
+      await lease.fence();
+      leases.delete(lease);
+    }
+    if (!grant) return;
+    let client, stopped;
+    const lease = { author, grant, controller, fence, stop: () => stopped ??= Promise.resolve().then(() => client?.stop()) };
+    leases.add(lease);
+    return {
+      attach(value) { client = value; },
+      async release() {
+        await lease.stop();
+        leases.delete(lease);
+      }
+    };
+  };
+}
+
+export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture, invoke, bind, repositoryId, repair, lease, confirm } = {}) {
   const createClient = clients.get(author);
   if (!createClient) return { error: 'Missing author credentials. Restore access for this author and retry.' };
   const prompt = JSON.stringify({ history, text, answers: answers.length ? answers : undefined,
@@ -50,6 +76,7 @@ export async function generate(history, text, clients, author, { signal, questio
     signal?.throwIfAborted();
     directory = mkdtempSync(join(tmpdir(), 'c2-model-'));
     client = createClient({ mode: 'empty', logLevel: 'none', baseDirectory: directory, workingDirectory: directory });
+    lease?.attach(client);
     session = await client.createSession({
       workingDirectory: directory,
       enableConfigDiscovery: false,
@@ -102,6 +129,8 @@ export async function generate(history, text, clients, author, { signal, questio
       };
     }
     let response;
+    if (confirm) await confirm();
+    signal?.throwIfAborted();
     try { response = await session.sendAndWait(request, 90000); }
     finally { active = false; }
     signal?.throwIfAborted();
@@ -118,7 +147,7 @@ export async function generate(history, text, clients, author, { signal, questio
     try {
       if (session) await client.deleteSession(session.sessionId);
     } finally {
-      try { await client?.stop(); }
+      try { if (!lease) await client?.stop(); }
       finally { if (directory) rmSync(directory, { recursive: true, maxRetries: 5 }); }
     }
   }

@@ -136,6 +136,8 @@ test('catalog binding, checked receipts and real build/test exits override fixtu
   });
   const app = await sessions(options);
   t.after(() => app.close());
+  options.identity.repository.delete('102');
+  await assert.rejects(app.submit('102', input('sample')), /Repository denied/);
   await assert.rejects(app.submit('101', input('unknown')), /Invalid/);
   await assert.rejects(app.submit('101', { ...input('sample'), delivery: true }), /Invalid/);
   for (const [repo, status, build, testResult] of [
@@ -145,6 +147,7 @@ test('catalog binding, checked receipts and real build/test exits override fixtu
     const request = input(repo);
     const accepted = await app.submit('101', request);
     await app.claim('102', { sessionId: accepted.sessionId });
+    assert.equal((await app.history('102', accepted.sessionId))[0].target.snapshot, accepted.target.snapshot);
     options.catalog.delete(repo);
     assert.equal((await app.submit('101', request)).target.snapshot, accepted.target.snapshot);
     await assert.rejects(app.submit('101', { ...request, repositoryId: 'unknown' }), /Conflict/);
@@ -189,8 +192,8 @@ test('delivery waits survive restart, group repairs for original author and merg
   const requestId = 'deliver';
   const request = { ...input('sample'), requestId, delivery: true };
   const { sessionId } = await app.submit('101', request);
-  options.clients.delete('110');
-  await assert.rejects(app.submit('110', { ...request, requestId: 'delivery-no-client' }), /Invalid/);
+  options.clients.delete('103');
+  await assert.rejects(app.submit('103', { ...request, requestId: 'delivery-no-client' }), /Invalid/);
   await assert.rejects(app.submit('101', { ...request, delivery: undefined }), /Conflict/);
   await app.claim('102', { sessionId });
   await app.submit('102', { sessionId, requestId: 'behind', text: 'later' });
@@ -285,13 +288,53 @@ async function deliveryFixture(t, requestId, hook, repo = 'sample') {
     await app.close();
     app = await sessions(options);
   };
-  const tools = { db, control, status, observe, effects, restart, lost: lost.promise, row };
+  const tools = { db, control, status, observe, effects, restart, lost: lost.promise, row, options,
+    claim: async () => app.claim('102', { sessionId: (await row()).session_id }) };
   options.effectHook = (phase, step) => hook?.(phase, step, tools);
   app = await sessions(options, lost.resolve);
   t.after(() => app.close());
   await app.submit('101', { ...input(repo), requestId, delivery: true });
   return tools;
 }
+
+test('denied reconciliation retains an uncertain push; observation loss blocks only its wait', async t => {
+  let grant;
+  const f = await deliveryFixture(t, 'denied-reconcile', (phase, step, { options }) => {
+    if (phase === 'committed' && step.operation === 'push') {
+      const scopes = options.identity.repository.get('101').get('sample');
+      grant = scopes.get('reconcile');
+      scopes.delete('reconcile');
+    }
+  });
+  assert.match((await f.status('blocked')).error, /Repository denied/);
+  await f.restart();
+  assert.deepEqual(await f.effects(), [{ op: 'push', outcome: null }]);
+  const scopes = f.options.identity.repository.get('101').get('sample');
+  scopes.set('reconcile', grant);
+  await f.control('stop');
+  await f.control('resume');
+  await f.status('waiting');
+  scopes.delete('observe');
+  assert.match((await f.status('blocked')).error, /Repository denied/);
+  assert.deepEqual(await f.effects(), [{ op: 'open', outcome: 'confirmed' }, { op: 'push', outcome: 'confirmed' }]);
+});
+
+test('saved-author merge grant rechecked between intent and dispatch, independent of holder', async t => {
+  const f = await deliveryFixture(t, 'denied-merge', (phase, step, { options }) => {
+    const scopes = options.identity.repository.get('101').get('sample');
+    if (phase === 'prepared' && step.operation === 'push') scopes.set('push', { ...scopes.get('push') });
+    if (phase === 'prepared' && step.operation === 'merge') scopes.delete('merge');
+  });
+  await f.status('waiting');
+  await f.claim();
+  await f.observe({});
+  assert.match((await f.status('blocked', 0)).error, /Repository.*Restore/);
+  assert.equal((await f.db.query(`SELECT FROM effects WHERE body->>'run'='denied-merge'
+    AND body->>'operation'='merge'`)).rowCount, 0);
+  await f.control('stop');
+  await f.control('resume');
+  await f.status('blocked', 0);
+});
 
 test('no publication after failed verification; ambiguous push never opens a PR', async t => {
   await t.test('failed test', async t => {

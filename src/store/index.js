@@ -2,15 +2,16 @@ import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { act, schema } from './actions.js';
 import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
+import { accessStore, bootstrap, schema as accessSchema } from './access.js';
 
 const fields = `request_id AS "requestId", session_id AS "sessionId", author, text, status,
   reply, error, activity, version, questions, detached, target`;
 const occupied = `NOT detached AND status IN ('queued','running','waiting','blocked')`;
 const advance = 'version=version+1, activity=clock_timestamp()';
 
-export async function openStore(onLoss = () => {}) {
+export async function openStore(onLoss = () => {}, policy, onSuspend = () => {}) {
   const db = new pg.Client({ host: '127.0.0.1', port: 4202, connectionTimeoutMillis: 5000 });
-  let closed = false;
+  let closed = false, suspended = false;
   function lost() {
     if (closed) return;
     closed = true;
@@ -20,6 +21,16 @@ export async function openStore(onLoss = () => {}) {
   db.on('end', lost);
   const rows = async (sql, args) => (await db.query(sql, args)).rows;
   const one = async (sql, args) => (await rows(sql, args))[0];
+  async function suspend() {
+    suspended = true;
+    onSuspend();
+    await db.query(`BEGIN;
+      UPDATE workspace_access SET suspended=true;
+      DELETE FROM browsers;
+      UPDATE runs SET status='blocked', ${advance},
+        error='Isolation failed. Verify attribution before Stop and Resume.' WHERE status='running';
+      COMMIT`);
+  }
   try {
     await db.connect();
     if (!(await one('SELECT pg_try_advisory_lock(4201) AS held')).held) throw Error('Sessions already owned');
@@ -52,11 +63,19 @@ export async function openStore(onLoss = () => {}) {
         ADD COLUMN IF NOT EXISTS detached BOOLEAN NOT NULL DEFAULT false;
       ${schema}
       ${deliverySchema}
+      ${accessSchema}
       UPDATE runs SET status='blocked', detached=(status='interrupted'), ${advance},
         error='Execution interrupted; result unknown. Stop to release, then Resume when free.'
         WHERE status IN ('running','interrupted');
     `);
-    await reconcileIntents(db);
+    suspended = await bootstrap(db, policy);
+    if (!suspended && policy) {
+      try { await reconcileIntents(db, scope); }
+      catch (error) {
+        if (error.message !== 'Isolation failed') throw error;
+        await suspend();
+      }
+    }
   } catch (error) {
     closed = true;
     await db.end();
@@ -66,9 +85,15 @@ export async function openStore(onLoss = () => {}) {
   // Keep reads and worker statements outside any in-flight acceptance transaction.
   let tail = Promise.resolve();
   function serial(work) {
-    const result = tail.then(() => {
+    const result = tail.then(async () => {
       if (closed) throw Error('Unavailable');
-      return work();
+      if (suspended) throw Error('Unauthorized');
+      try { return await work(); }
+      catch (error) {
+        if (error.message !== 'Isolation failed') throw error;
+        await suspend();
+        throw Error('Unauthorized');
+      }
     });
     tail = result.catch(() => {});
     return result;
@@ -86,6 +111,18 @@ export async function openStore(onLoss = () => {}) {
       }
     });
   }
+  async function member(actor) {
+    if (!policy) return;
+    const author = typeof actor === 'string' ? actor : actor?.author;
+    if (!author || !await one(`SELECT id FROM members WHERE id=$1 AND
+      ($2::text IS NULL OR EXISTS(SELECT FROM browsers WHERE digest=$2 AND author=$1))`,
+    [author, typeof actor === 'string' ? null : actor.digest ?? ''])) throw Error('Unauthorized');
+  }
+  async function scope(author, repository, operation) {
+    await member(author);
+    policy?.verify(author);
+    return policy?.authorize(author, 'repository', repository, operation);
+  }
   async function authorize(run, admit) {
     admit(run.author);
     const current = await one(`SELECT target FROM runs WHERE request_id=$1 AND session_id=$2 AND author=$3
@@ -94,6 +131,8 @@ export async function openStore(onLoss = () => {}) {
           AND classid=0 AND objid=4201 AND objsubid=1 AND granted AND mode='ExclusiveLock'
       ) FOR UPDATE`, [run.requestId, run.sessionId, run.author, run.version]);
     if (!current || closed) throw Error('Unavailable');
+    await member(run.author);
+    policy?.verify(run.author);
     return current.target;
   }
   async function publish(run, target) {
@@ -109,7 +148,14 @@ export async function openStore(onLoss = () => {}) {
     return turns.map(({ questions, ...turn }) => questions.length ? { ...turn, questions } : turn);
   }
   return {
-    ...deliveryStore(db, transaction, authorize, publish, one),
+    ...accessStore(db, one, transaction, serial, member),
+    ...deliveryStore(db, transaction, authorize, publish, one, scope),
+    get suspended() { return suspended; },
+    check: actor => serial(() => member(actor)),
+    generation: (run, admit) => transaction(async () => {
+      await authorize(run, admit);
+      return policy?.authorize(run.author, 'copilot', null, 'generate');
+    }),
     async close() {
       closed = true;
       await tail;
@@ -120,6 +166,10 @@ export async function openStore(onLoss = () => {}) {
         ORDER BY (${occupied}) DESC, CASE WHEN ${occupied} THEN seq END, activity DESC LIMIT 1) AS status,
         creator, holder, created,
         ARRAY(SELECT DISTINCT author FROM runs WHERE session_id=r.session_id ORDER BY author) AS participants,
+        ARRAY(SELECT CASE WHEN target#>>'{delivery,confirmedMerge}' IS NOT NULL THEN 'merged'
+          WHEN status IN ('blocked','stopped','failed') THEN status
+          WHEN target#>>'{delivery,pr,evidence,ci}'='failed' THEN 'failed' ELSE 'pending' END
+          FROM runs WHERE session_id=r.session_id AND target#>'{delivery,pr}' IS NOT NULL ORDER BY seq) AS prs,
         (SELECT text FROM runs WHERE session_id=r.session_id ORDER BY seq LIMIT 1) AS title,
         (SELECT max(activity) FROM runs WHERE session_id=r.session_id) AS activity
       FROM runs r JOIN sessions USING(session_id) WHERE seq IN (SELECT max(seq) FROM runs GROUP BY session_id)
@@ -127,8 +177,9 @@ export async function openStore(onLoss = () => {}) {
     history: id => serial(() => rows(`SELECT ${fields}, ARRAY(
       SELECT text FROM notes n WHERE n.request_id=r.request_id ORDER BY n.seq
     ) AS notes FROM runs r WHERE session_id=$1 ORDER BY seq`, [id])),
-    action: (run, admit, call, bound, edit) => transaction(async () => {
+    action: (run, admit, call, bound, edit, grant) => transaction(async () => {
       const target = await authorize(run, admit);
+      if (policy && policy.authorize(run.author, 'copilot', null, 'generate') !== grant) throw Error('Copilot denied');
       if (target?.fence === run.version) throw Error('Unavailable');
       return act(rows, run, call, bound, async () => {
         const next = target && edit?.(target, call.args);
@@ -164,7 +215,8 @@ export async function openStore(onLoss = () => {}) {
     source: (id, display) => serial(() => one(`SELECT s.author,s.sdk,a.original FROM artifacts a
       JOIN sdk_sources s ON s.seq=a.source JOIN runs r USING(request_id)
       WHERE a.session_id=$1 AND r.session_id=$1 AND a.display=$2`, [id, display])),
-    reserve: (id, entries, assign) => transaction(async () => {
+    reserve: (id, entries, assign, actor) => transaction(async () => {
+      await member(actor);
       const saved = await rows('SELECT source,original,display FROM artifacts WHERE session_id=$1', [id]);
       const { additions, tree } = assign(entries, saved);
       for (const { source, original, display } of additions) {
@@ -174,12 +226,14 @@ export async function openStore(onLoss = () => {}) {
       return tree;
     }),
     context: id => serial(() => context(id)),
-    transfer: (id, author) => transaction(async () => {
+    transfer: (id, author, actor = author) => transaction(async () => {
+      await member(actor);
       const row = await one('UPDATE sessions SET holder=$2 WHERE session_id=$1 RETURNING holder', [id, author]);
       if (!row) throw Error('Missing');
       return row;
     }),
-    accept: ({ requestId, sessionId = null, text, author, fingerprint = null, repositoryId, delivery }, resolve) => transaction(async () => {
+    accept: ({ requestId, sessionId = null, text, author, fingerprint = null, repositoryId, delivery }, resolve, actor = author) => transaction(async () => {
+      await member(actor);
       const prior = await one(`SELECT ${fields}, requested_session, fingerprint FROM runs WHERE request_id=$1`, [requestId]);
       if (prior) {
         const { requested_session, fingerprint: original, ...saved } = prior;
@@ -216,8 +270,9 @@ export async function openStore(onLoss = () => {}) {
         [run.requestId, run.version]);
       if (current && !closed) start(history);
     }),
-    finish: ({ requestId, version }, { reply = null, error = null, question, blocked, revision, wait }) => serial(async () =>
-      (await db.query(`UPDATE runs SET status=$1, reply=$2, error=$3, questions=questions || $6::jsonb,
+    finish: ({ requestId, version, author }, { reply = null, error = null, question, blocked, revision, wait }) => serial(async () => {
+      policy?.verify(author);
+      return (await db.query(`UPDATE runs SET status=$1, reply=$2, error=$3, questions=questions || $6::jsonb,
         ${advance} WHERE request_id=$4 AND version=$5 AND status='running'
         AND (target IS NULL OR $1 <> 'finished' OR (target->>'revision'=$7 AND
           (CASE WHEN target ? 'delivery' THEN target#>>'{delivery,pr,merged}'=target->>'digest'
@@ -225,8 +280,10 @@ export async function openStore(onLoss = () => {}) {
             AND target#>>'{delivery,verified}'=$7 ELSE target->>'fence'=version::text END)
           AND target->>'build'='passed' AND target->>'test'='passed'))`,
       [blocked ? 'blocked' : question || wait ? 'waiting' : error ? 'failed' : 'finished', reply, error, requestId, version,
-        JSON.stringify(question ? [{ id: randomUUID(), question }] : []), revision])).rowCount === 1),
-    control: (author, { requestId, version, action, questionId, answer }, safe = value => value) => transaction(async () => {
+        JSON.stringify(question ? [{ id: randomUUID(), question }] : []), revision])).rowCount === 1;
+    }),
+    control: (author, { requestId, version, action, questionId, answer }, safe = value => value, actor = author) => transaction(async () => {
+      await member(actor);
       const run = await one(`SELECT ${fields} FROM runs WHERE request_id=$1 FOR UPDATE`, [requestId]);
       if (!run) throw Error('Missing');
       if (run.author !== author) throw Error('Not author');

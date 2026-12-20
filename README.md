@@ -1,5 +1,5 @@
 # archon-lite
-Shared Sessions saves text conversations in PostgreSQL. Ten synthetic members share history. Sign-in and per-author replies are deterministic stand-ins, **not real authentication or Copilot access**. Anyone with access to the fixture can choose a member. Use only synthetic data. SDK tools remain disabled. Serialized input including successful history, answers and tool results over 16 KiB is rejected rather than shortened.
+Shared Sessions saves text conversations in PostgreSQL. Two initial members share history; the owner can expand the roster to ten. Sign-in, grants and per-author replies are deterministic stand-ins, **not real authentication or Copilot access**. Anyone with access to the fixture can choose a member. Use only synthetic data. SDK tools remain disabled. Serialized input including successful history, answers and tool results over 16 KiB is rejected rather than shortened.
 
 ## Persistent loopback service
 
@@ -20,17 +20,24 @@ unset POSTGRES_PASSWORD
 docker exec "$PGDATABASE" pg_isready -U "$PGUSER" -d "$PGDATABASE"
 ```
 
-Wait for PostgreSQL to accept connections. Use a fresh database: older anonymous records cannot be attributed and are not migrated. Configure both stand-ins and ten distinct positive numeric GitHub account IDs on each start:
+Wait for PostgreSQL to accept connections. Use a fresh database: older anonymous records cannot be attributed and are not migrated. Configure the stand-ins and distinct positive numeric GitHub candidate IDs in stable order on each start:
 
 ```sh
 export C2_OAUTH=standin C2_SDK=standin
-export C2_IDS=101,102,103,104,105,106,107,108,109,110
+export C2_COPILOT_GRANTS=standin C2_REPOSITORY_GRANTS=standin
+export C2_IDS=101,102,103,104,105,106,107,108,109,110,111
 read -rsp 'Stable fingerprint key (64 hex digits): ' C2_FINGERPRINT_KEY
 export C2_FINGERPRINT_KEY
 npm start
 ```
 
 Open **http://127.0.0.1:4201** on the same host. Member 1 maps to the first configured ID, and so on. Sign in, choose New task and send a message. From another profile choose a different member, open the same conversation and claim the turn to send a follow-up. Claims change only the holder. Accepted work runs as its original author even after sign-out. Restart requires signing in again.
+
+Only the first two IDs are initially admitted. As the first (owner) ID, use same-origin JSON `POST /members` with `{"action":"approve","id":"103"}` or `{"action":"revoke","id":"103"}`. The owner cannot be revoked. Changes survive restart; revocation ends all that member's browser sessions. Sign out in the bottom avatar menu ends only this browser's session. Admission alone never grants service access.
+
+The fixture controller supplies independent synthetic Copilot and repository operation grants. Restore the affected author's grant before Stop and Resume; a claim cannot substitute someone else's grant. An attribution mismatch instead fences execution and suspends the workspace. Restore the isolated fixture bindings, then restart once with `C2_VERIFY_ISOLATION=fixture` to recheck every member before reopening. Unset it on subsequent launches. Do not clear database records to recover.
+
+From Windows Node 24 run `npm ci`, `npm run remote -- postgres`, `npm run edge -- --force-failure` (expected cleanup failure exit 1), then `npm run edge` serially. These use the staged Ubuntu disposable workspace, not real GitHub accounts. The tests exercise the roster race, grant loss and rotation, suspension through restart, protected profile handoff and PostgreSQL-confirmed PR outcomes.
 
 Recent defaults to latest activity first. Sort by title, creation or activity in either direction. Creator and Participant filters combine in the URL. Participants have submitted at least one accepted prompt; reading or claiming alone does not count.
 

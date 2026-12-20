@@ -105,7 +105,7 @@ async function controller(run) {
     }
     assert.equal(value, message === 'release' ? 'released' : 'ready');
   }
-  async function launch(restarted = false) {
+  async function launch(restarted = false, recovery) {
     db = await connect();
     child = fork('test/fixture.js', [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     for (const stream of [child.stdout, child.stderr]) {
@@ -117,7 +117,7 @@ async function controller(run) {
       });
     }
     exited = once(child, 'exit');
-    await send({ mode, token, key, cert, restarted, homes });
+    await send({ mode, token, key, cert, restarted, homes, recovery });
   }
   async function stop() {
     if (child?.connected) child.disconnect();
@@ -126,7 +126,7 @@ async function controller(run) {
   }
   async function command(line) {
     stage = 'control';
-    if (line === 'lose-open') {
+    if (line === 'mismatch' || line === 'lose-open') {
       await send(line);
       return 'ready';
     }
@@ -232,6 +232,7 @@ async function controller(run) {
     }
     if (line === 'remove') {
       rmSync(reports[0].path);
+      reports[0].removed = true;
       return 'removed';
     }
     if (line === 'replace') {
@@ -272,7 +273,7 @@ async function controller(run) {
       }
       return 'added';
     }
-    if (line === 'decisions' || line === 'revoke') {
+    if (['decisions','deny-copilot','restore-copilot','deny-merge'].includes(line)) {
       await send(line);
       return 'ready';
     }
@@ -297,7 +298,7 @@ async function controller(run) {
       assert.equal(run.author, '101');
       assert.equal(run.holder, '102');
       assert.equal(run.status, line === 'answered' ? 'finished' : line);
-      assert.equal(run.version, { blocked: 2, stopped: 3, waiting: 6, answered: 9 }[line]);
+      assert.equal(run.version, { blocked: 2, stopped: 3, waiting: 6, answered: 17 }[line]);
       if (line === 'waiting' || line === 'answered') {
         assert.equal(run.questions.length, 1);
         assert.equal(run.questions[0].question, 'Which detail?');
@@ -316,12 +317,40 @@ async function controller(run) {
       await send(line);
       return 'released';
     }
-    if (line === 'restart') {
-      stage = 'restart';
+    if (line === 'denied') {
+      const { rows } = await db.query(`SELECT author,holder,status,error,state,
+        EXISTS(SELECT FROM effects WHERE body->>'run'=request_id AND body->>'operation'='merge') AS merged
+        FROM runs JOIN sessions USING(session_id) JOIN simulated USING(request_id)
+        WHERE text='Denied delivery'`);
+      assert.equal(rows.length, 1);
+      const [row] = rows;
+      assert.deepEqual([row.author,row.holder,row.status,row.merged], ['101','102','blocked',false]);
+      assert.match(row.error, /Repository denied.*Restore/);
+      assert.equal(row.state.merged, undefined);
+      return 'verified';
+    }
+    if (line === 'suspended') {
+      stage = 'isolation fence before push';
+      for (let i = 0; i < 300; i++) {
+        const { rows: [row] } = await db.query(`SELECT status,version,
+          EXISTS(SELECT FROM effects WHERE body->>'run'=request_id) AS dispatched
+          FROM runs ORDER BY seq DESC LIMIT 1`);
+        assert.equal(row.dispatched, false);
+        if (row.status === 'blocked' && row.version > 1) return 'fenced';
+        await wait(50);
+      }
+      throw Error('No fence');
+    }
+    if (['restart','bad','restored'].includes(line)) {
+      stage = `restart ${line}`;
       await stop();
       docker('restart', id);
-      await launch(true);
-      for (const report of reports) assert.ok(readFileSync(report.path, 'utf8') === report.body);
+      await launch(true, line === 'restart' ? undefined : line);
+      stage = `reports after ${line}`;
+      for (const report of reports) {
+        if (report.removed) assert.throws(() => readFileSync(report.path), { code: 'ENOENT' });
+        else assert.ok(readFileSync(report.path, 'utf8') === report.body);
+      }
       if (reports.length > 1) assert.notEqual(reports[0].body, reports[1].body);
       return 'restarted';
     }
@@ -370,6 +399,21 @@ async function recovery(command) {
   }
   assert.equal((await fetch(api)).status, 401);
   let cookie = await login('member-1');
+  const change = async (action, id, auth = cookie) => (await fetch(origin + '/members', {
+    method: 'POST', headers: { origin, cookie: auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ action, id })
+  })).status;
+  stage = 'owner-only admission';
+  const outsider = account => fetch(origin + '/login', { method: 'POST',
+    headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ account }) });
+  assert.equal((await outsider('member-3')).status, 401);
+  assert.equal(await change('approve', '103', await login('member-2')), 403);
+  for (let id = 103; id <= 109; id++) assert.equal(await change('approve', String(id)), 200);
+  assert.equal(await change('approve', '103'), 409);
+  const final = await Promise.all(['110','111'].map(id => change('approve', id)));
+  assert.deepEqual([...final].sort(), [200,409]);
+  const winner = 10 + final.indexOf(200);
+  console.log('Two initial IDs, owner approvals, duplicate and concurrent tenth-place cap: pass');
   const submit = async body => {
     const response = await fetch(api, { method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
       body: JSON.stringify(body) });
@@ -423,9 +467,16 @@ async function recovery(command) {
   await command('replace');
   await missing('/docs/example.js');
   await missing('/picture.png');
-  const revoked = await login('member-10');
-  await command('revoke');
+  const revoked = await login(`member-${winner}`);
+  assert.equal((await get('/report.md', revoked)).status, 200);
+  assert.equal((await fetch(api, { method: 'POST', headers: { origin, cookie: revoked,
+    'content-type': 'application/json' }, body: JSON.stringify({ requestId: randomUUID(),
+      text: 'no source', repositoryId: 'sample' }) })).status, 403);
+  assert.equal(await change('revoke', String(100 + winner)), 200);
   const loggedOut = await login('member-2');
+  assert.equal((await fetch(origin + '/logout', { method: 'POST', headers: { origin: 'https://foreign.invalid',
+    cookie: loggedOut, 'content-type': 'application/json' }, body: '{}' })).status, 403);
+  assert.equal((await get('', loggedOut)).status, 200);
   await fetch(origin + '/logout', { method: 'POST', headers: { origin, cookie: loggedOut,
     'content-type': 'application/json' }, body: '{}' });
   assert.equal((await fetch(origin + '/login', { method: 'POST', headers: { origin,
@@ -479,6 +530,8 @@ async function recovery(command) {
   const answered = await control(ready, 'answer', { questionId: ready.questions[0].id, answer: 'blue' });
   assert.equal(answered.status, 'waiting');
   assert.equal(await command('restart'), 'restarted');
+  assert.equal((await outsider(`member-${winner}`)).status, 401);
+  assert.equal((await get('', revoked)).status, 401);
   cookie = await login('member-1');
   const blocked = await until(1, 'blocked');
   assert.equal((await history())[2].status, 'queued');
@@ -563,6 +616,21 @@ async function recovery(command) {
   assert.deepEqual(observed.target.pr, interrupted.target.pr);
   await control(observed, 'stop');
   console.log('Lost open response adopted after app/database restart; deliberate Resume retained PR: pass');
+  await command('mismatch');
+  await submit({ requestId: randomUUID(), text: 'isolate', repositoryId: 'sample', delivery: true });
+  assert.equal(await command('suspended'), 'fenced');
+  for (const restart of [null, 'restart', 'bad']) {
+    if (restart) await command(restart);
+    stage = `suspension after ${restart ?? 'mismatch'}`;
+    for (const [path, input] of [['/login', { account: 'member-1' }], ['/runs', first]]) {
+      assert.equal((await fetch(origin + path, { method: 'POST', headers: { origin, cookie,
+        'content-type': 'application/json' }, body: JSON.stringify(input) })).status, 401);
+    }
+  }
+  await command('restored');
+  cookie = await login('member-1');
+  assert.equal((await submit(first)).sessionId, sessionId);
+  console.log('Mismatched push fenced, suspension survived restarts and failed verification, verified recovery: pass');
 }
 
 try {
@@ -572,7 +640,8 @@ try {
   stage = 'free ports';
   checkPorts();
   Object.assign(process.env, {
-    C2_IDS: '101,102,103,104,105,106,107,108,109,110', C2_OAUTH: 'standin', C2_SDK: 'standin',
+    C2_IDS: '101,102,103,104,105,106,107,108,109,110,111', C2_OAUTH: 'standin', C2_SDK: 'standin',
+    C2_COPILOT_GRANTS: 'standin', C2_REPOSITORY_GRANTS: 'standin',
     C2_FINGERPRINT_KEY: randomBytes(32).toString('hex'),
     PGHOST: '127.0.0.1', PGPORT: '4202', PGDATABASE: name, PGUSER: name,
     PGPASSWORD: randomUUID(), PGSSLMODE: 'disable'

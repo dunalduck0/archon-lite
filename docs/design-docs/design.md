@@ -1,19 +1,14 @@
-# Archon-Lite v0.8 design
+# Archon-Lite v0.9 design
 
 ## Scope and assumptions
 
-Alice leaves while her synthetic PR awaits review. Bob can see whether the tested head merged or why delivery stopped.
+Alice signs out during synthetic review. Bob can follow her PR and claim the turn, but his grants cannot rescue her denied merge.
 
 ### Decisions
 
-- Preserve all prior modes. The [v0.7 log](../versions/plan-v0.7.md#progress-log) demonstrated synthetic snapshot binding, persistent fixture edits and real isolated checks, not delivery. Adopt the [target PR lifecycle](../target/design-v1.0.md) and [dropdown](../target/ui-v1.0.md#pr-drop-down) only through an explicitly enabled durable test stand-in.
-
-- Adopt [UI §§6–8](../target/ui-v1.0.md#6-session-page) for [shared artifacts and Markdown](#7-shared-artifacts-and-markdown), excluding PRs. Bob can inspect Alice’s report even after another author adds a report at the same path. The [v0.5 report](../versions/report.md) demonstrated shared tools and redaction, not artifact handling.
-- Admit only a roster of ten distinct GitHub account IDs, not display names. All admitted members can read all Sessions. Only the current turn holder can submit new work.
-- Follow the [target lifecycle](../target/design-v1.0.md) for text tasks. Only the author can answer, Stop or Resume, regardless of holder. Keep one exclusive PostgreSQL worker but run two distinct Sessions concurrently, FIFO within each. The [v0.3 log](../versions/plan-v0.3.md#progress-log) demonstrated shared handoff and serial recovery, not concurrent execution or fencing.
-- Keep Sessions responsive in Edge. The [target lifecycle](../target/design-v1.0.md) and [UI](../target/ui-v1.0.md) are guidance. The [Edge probe](edge-ssh-probe.md) demonstrated synthetic rendering only.
-- Shared mode requires explicitly selected deterministic OAuth and per-author SDK stand-ins. Never use live OAuth, another account or host credentials there. Keep the v0.2 single-user real SDK smoke separate.
-- Adopt the [shared Session and memory tools](../target/design-v1.0.md#agent-tools) only through explicit per-author SDK stand-in calls. Bound, fence and attribute actions; make retries idempotent. Redact secrets before persistence, logging or display, without override. The [v0.4 handoff](../versions/plan-v0.4.md#progress-log) demonstrated concurrent runs, controls and recovery, not these tool or redaction guarantees.
+- Preserve prior modes. Adopt [target Identity and lifecycle](../target/design-v1.0.md) with explicit deterministic stand-ins only for shared OAuth, grants, per-author SDK and durable PR service. No real credentials there. Keep v0.2 single-user live text smoke isolated.
+- All members, including future members, may read all Sessions and retained repository content without source access. Sharing rights are assumed. Only holders submit; only authors answer, Stop or Resume.
+- Keep [Edge UI](../target/ui-v1.0.md) responsive. [Probe](edge-ssh-probe.md) demonstrated synthetic rendering only. [v0.3](../versions/plan-v0.3.md#progress-log) demonstrated handoff and serial recovery; [v0.4](../versions/plan-v0.4.md#progress-log) concurrency, controls and recovery; [v0.5](../versions/report.md) shared tools and redaction; [v0.7](../versions/plan-v0.7.md#progress-log) snapshot binding, retained edits and isolated checks. None proves grant isolation.
 
 ### Assumptions and boundaries
 
@@ -24,6 +19,9 @@ Trust the operator, not LAN clients, websites, snapshot code or generated text. 
 ```mermaid
 flowchart TD
   Web --> Sessions
+  Web --> Identity
+  Sessions --> Identity
+  Identity --> Store
   Sessions --> Store
   Sessions --> Model
 ```
@@ -34,28 +32,27 @@ flowchart TD
 |---|---|---|---|---|
 | C-01 | Web | `src/web/` | Entry point | Handle sign-in/out and pass verified identity, never browser-supplied authorship. Reject foreign hosts, cross-origin writes and blank text. Render safe text literally except for flow 7; distinguish agent notes from human turns. |
 | C-02 | Sessions | `src/sessions/` | Web | Check admission for list, history, claim, submission (request ID, optional Session ID, text) and run controls (run, observed version, question ID and answer where applicable). Reject missing targets, unauthorized or stale writes and conflicting IDs. Schedule only while exclusive. |
-| C-03 | Store | `src/store/` | Sessions | Acquire exclusive ownership or refuse startup. Atomically check rights and state on writes and tool actions. Persist creator, holder, ordered authored turns, queue, execution fences, questions, answers, outcomes, notes, shared memory and action receipts. Never acknowledge uncertain commits. |
+| C-03 | Store | `src/store/` | Sessions, Identity | Require exclusive ownership. Atomically check rights and state on writes and tools. Persist Identity records, Sessions, ordered authored turns, queues, fences, waits, answers, outcomes, notes, memory and receipts. Never acknowledge uncertain commits. |
 | C-04 | Model | `src/model/` | Sessions | Saved author, successful context, task and saved answers yield a reply, safe error or explicit shared SDK test fixture question. Only the shared stand-in may invoke a Sessions-supplied handler with call ID, operation and arguments for a safe result or denial. Support cancellation. Missing author credentials fail closed without substitution. |
+| C-05 | Identity | `src/identity/` | Web, Sessions | Exchange fixture sign-in for revocable browser access; verify membership and owner changes. Resolve author, service and scope to current synthetic authority or safe denial. |
 
-Flow 8 extends C-01 with target selection and results, C-02 with snapshot validation, workspace and container control, C-03 with durable binding, checkpoints and verification outcomes, and C-04 with explicit fixture edit requests only.
-
-Flow 9 adds C-01 PR display, C-02 delivery decisions and C-03 durable intents, observations, outcomes and repair history. Proposal: keep simulated remote state separately committed in Store so lost responses are reproducible.
+Flows 8–9 add Web targets/results/PRs, Sessions snapshot validation, workspace, containers and delivery, Store bindings, checkpoints, verification, intents, observations, outcomes and repairs, Model fixture edits only. Proposal: commit simulated remote state separately in Store to reproduce lost responses.
 
 ### Why these boundaries
 
-Web handles browser safety, Sessions owns ordering, tool scope and content checks, Store isolates durability and Model keeps SDK permissions and credentials out of the UI.
+Web protects browsers, Identity separates admission from grants, Sessions orders and checks work, Store isolates durability and Model owns SDK clients.
 
 Store holds a PostgreSQL session advisory lock on a dedicated connection and serializes mutations there, not model calls. On loss stop serving and dispatching, cancel local execution, discard late results and require fresh startup.
 
-Proposal: use a monotonically increasing PostgreSQL run version for both controls and execution fencing. Atomically compare run, expected state and version, advancing the version on every transition. Check before dispatch and on every callback; a mismatch permits neither writes nor further actions, even if the same run is running again.
+Proposal: atomically compare run, state and monotonic PostgreSQL version for controls and execution. Increment every transition. Mismatch before dispatch or on callbacks forbids writes and actions, even after Resume.
 
 ## End-to-end flows
 
 ### 1. Sign in and find a Session
 
-1. Resolve the sign-in through the OAuth stand-in. Check roster membership at sign-in and on every protected request. Deny unknown or signed-out users without exposing history. Sign-out invalidates browser access and clears displayed data without canceling accepted work.
-2. Show New task above linked Sessions with creator, holder, status and last activity. Sort by title, creation or activity either way, newest activity first by default. Combine creator and participant filters with AND in the URL so reload and Back restore the selection. Only accepted prompt authors count as participants.
-3. Offer system, light and dark themes. Keep the list, history and turn controls usable on narrow and wide screens.
+1. Label GitHub sign-in as simulated. Check verified ID against roster at sign-in and recheck browser session and membership on every protected request and live update. Deny without history. Cross-site protected sign-out revokes only this browser’s session server-side, clears displayed data across tabs and leaves accepted work running.
+2. Show New task above linked Sessions: title, creator, holder, participant avatars, status, activity and state-coloured PR marks. Only accepted prompt authors participate. Combine single Creator and Participant filters (including Me). Sort by title, creation or activity either way, newest activity first. Preserve selections in URL for sharing, reload and Back.
+3. Use collapsible left sidebar, compact single-column mobile layout and bottom avatar menu with login, Theme and Sign out. Offer Theme even at sign-in. Remember System (default), Light or Dark per browser; sync tabs, follow OS changes in System and apply before paint. Use AA contrast, monospace technical text and matching syntax palettes.
 
 ### 2. Create, claim and follow up
 
@@ -69,7 +66,7 @@ Proposal: use a monotonically increasing PostgreSQL run version for both control
 2. Finish by saving reply and success together or recording a specific failure with next action. Identify unavailable Copilot access without exposing credentials. Either outcome releases the Session.
 3. Acquire ownership before recovery. A competitor exits without mutation. Restore queues, unanswered waits and accepted continuations. Preserve IDs, authors, completed outcomes, stopped and blocked runs. Convert uncertain running work to blocked once, never replay it automatically. Show last confirmed step, reason and next action: Stop to release, then Resume deliberately when free.
 
-Proposal: convert legacy interrupted rows to blocked without displacing newer active work; historical blockers remain detached until stopped. Prefer the oldest eligible queue head across Sessions to prevent starvation.
+Block legacy interruptions without displacing newer work; keep historical blockers detached until stopped. Prefer oldest eligible head across Sessions.
 
 ### 4. Answer, Stop and Resume
 
@@ -87,7 +84,7 @@ Proposal: keep an answered wait in waiting with “Answer saved; awaiting capaci
 3. Session writes append an agent note only to the running Session. Never impersonate a user, edit prior turns, claim, submit or control work. Memory writes create or update a shared entry. Record the acting author and source run for each action, regardless of holder.
 4. Check ownership, admission, running state and fence before each action, including reads and retries, and before continuing generation. Commit the effect and receipt together before acknowledging. Stop or ownership loss prevents late actions, not already committed notes. After uncertainty, follow flow 3.
 
-Proposal: use a stable call ID per run across fences. After authorization, return the saved safe result for identical retries; reject changed arguments or operation. Use keyed fingerprints to distinguish inputs that redact alike without storing originals. Require the observed entry version on update to prevent lost edits.
+Keep call IDs stable per run across fences. After authorization replay identical safe results; reject changed operations or arguments via keyed fingerprints distinguishing equally redacted inputs without retaining originals. Require current observed version for updates.
 
 Proposal: cap each run at 16 distinct calls across continuations, each request at 4 KiB and each result at 20 items and 8 KiB. Reject oversized input; mark incomplete results. Use stable ID ordering, Session status and memory author filters initially. These limits bound work without relaxing the model input ceiling.
 
@@ -126,11 +123,17 @@ Proposal: stage immutable edit revisions and publish their pointers with fenced 
 5. Even after attempt three, wait for approval and automatically merge when eligible. At mutation recheck open, non-draft state, matching tested head, passing required checks, required approvals, no blocking threads and permissive branch rules. Reject races; report success only on confirmed simulated merge of that exact head.
 6. Show members every simulated PR in a live Session header dropdown after reconnect too. Proposal: hide when empty; show count, worst status, `owner/repo#number`, title, state, CI, author, head, pending reviews, attempts and next action. Label simulation instead of linking to GitHub.
 
+### 10. Protect author access
+
+1. Start with two distinct verified GitHub account IDs, never names. Only workspace owner approval expands the durable roster. Serialize approval, uniqueness and insertion against the ten-ID ceiling, including concurrent final admissions. Restart neither resets membership nor restores revoked access.
+2. Sign-in grants neither service. Check the saved author’s separate Copilot grant before every generation or continuation and repository grant for the relevant repository and operation before direct access, including retries and merge. Retire changed or revoked clients before assigning new work. Never substitute holder, host or another account or prompt speculatively. Missing or rejected authorization stops affected work with a redacted service-specific reason and next action, not browser controls.
+3. Verify isolation and attribution before unattended writes. On failure suspend admissions and writes across restart, fence affected execution and deny unverifiable access. Require restored, verified isolation before reopening. Ordinary grant denial alone is not an isolation failure.
+
 ## Architecture invariants
 
 - **A-01 — Isolation (structural and behavioral).** Only Model imports the SDK. Allow only flow 5 callbacks and flow 8 fixture edits in shared stand-ins. Keep live tools disabled and deny permission requests in every mode. Fail closed if denial cannot be enforced or required stand-ins are absent.
 - **A-02 — Ordering (behavioral).** One owner, one active head per Session, at most two running Sessions. Identical submission retries return the original run. PostgreSQL fences every execution; superseded work cannot write or trigger another action.
-- **A-03 — Identity (behavioral).** Creator and accepted author IDs never change. Claims, sign-out and recovery cannot redirect execution to another account.
+- **A-03 — Identity (behavioral).** Creator and accepted author IDs never change. Claims, sign-out, rotation and recovery cannot redirect execution or revive revoked authority.
 - **A-04 — Tool effects (behavioral).** Every action is bounded, attributed and fenced. One logical write has at most one committed effect across retries and restarts.
 - **A-05 — Redaction (behavioral).** No unchecked content reaches persistence, logs or display except the original SDK files and their dedicated artifact views in flow 7. Failed checks have no bypass. Storage of application records, logs and conversations remains subject to flow 6.
 - **A-06 — Artifact safety (behavioral).** Only admitted members can browse confined files. Stable names cannot redirect to another source. Previewing content grants no execution or action authority.

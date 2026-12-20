@@ -1,12 +1,12 @@
 import { createServer } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { sessions } from '../sessions/index.js';
 import { markdown, view } from './render.js';
 
-async function route(req, res, app, host, lan, logins) {
+async function route(req, res, app, host, lan) {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -21,12 +21,19 @@ async function route(req, res, app, host, lan, logins) {
   }
   if (!app) return json(503, 'Starting Sessions.');
   const token = /(?:^|; *)c2=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
-  const identity = () => app.single ? 'live' : logins.get(token);
+  const identity = () => app.single ? 'live' : app.browser.access(token);
   const cookie = value => res.setHeader('Set-Cookie',
     `c2=${value}; Path=/; HttpOnly; SameSite=Strict${lan ? '; Secure' : ''}`);
   try {
     if (req.method === 'GET') {
-      const author = identity();
+      const asset = new Map([['/', 'index.html'], ['/app.js', 'app.js'], ['/theme.js', 'theme.js'],
+        ['/file.js', 'file.js'], ['/style.css', 'style.css']]).get(req.url.split('?')[0]);
+      if (asset) {
+        const data = readFileSync(new URL(asset, import.meta.url));
+        const mime = asset.endsWith('.js') ? 'javascript' : asset.split('.')[1];
+        return res.writeHead(200, { 'Content-Type': `text/${mime}; charset=utf-8` }).end(data);
+      }
+      const author = token || app.single ? await identity() : undefined;
       const files = /^\/sessions\/([\w-]{1,100})\/files(?:\/(.*))?$/.exec(req.url);
       if (files) {
         // An opaque sandbox cannot send SameSite=Strict cookies on navigation.
@@ -47,7 +54,7 @@ async function route(req, res, app, host, lan, logins) {
         if (!file?.image && file?.text === undefined) return json(404, 'not found');
         res.setHeader('Referrer-Policy', 'no-referrer');
         res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src data:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-        const page = view(path, req.url, file, author);
+        const page = view(path, req.url, file, app.admit(author));
         return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page);
       }
       if (req.url === '/me') return json(200, app.admit(author));
@@ -69,12 +76,6 @@ async function route(req, res, app, host, lan, logins) {
         })));
       }
       if (/^\/runs\/[\w-]{1,100}$/.test(req.url)) return json(200, await app.history(author, req.url.slice(6)));
-      const asset = new Map([['/', 'index.html'], ['/app.js', 'app.js'], ['/file.js', 'file.js'], ['/style.css', 'style.css']]).get(req.url.split('?')[0]);
-      if (asset) {
-        const data = readFileSync(new URL(asset, import.meta.url));
-        const mime = asset.endsWith('.js') ? 'javascript' : asset.split('.')[1];
-        return res.writeHead(200, { 'Content-Type': `text/${mime}; charset=utf-8` }).end(data);
-      }
     }
     if (req.method === 'POST') {
       if (req.headers.origin !== `${lan ? 'https' : 'http'}://${host}`) return json(403, 'Forbidden');
@@ -89,25 +90,24 @@ async function route(req, res, app, host, lan, logins) {
       try { input = JSON.parse(body); } catch { return json(400, 'Invalid JSON'); }
       if (!app.single && req.url === '/login') {
         if (!input?.account || Object.keys(input).length !== 1) return json(400, 'Invalid');
-        const id = app.login(input.account);
-        logins.delete(token);
-        const next = randomUUID();
-        logins.set(next, id);
-        cookie(next);
-        return json(200, id);
+        const access = await app.browser.login(input.account, token);
+        cookie(access.token);
+        return json(200, access.author);
       }
       if (!app.single && req.url === '/logout') {
-        logins.delete(token);
+        await app.browser.logout(token);
         cookie('; Max-Age=0');
         return json(200, null);
       }
-      if (req.url === '/claim') return json(200, await app.claim(identity(), input));
-      if (req.url === '/control') return json(200, await app.control(identity(), input));
-      if (req.url === '/runs') return json(202, await app.submit(identity(), input));
+      if (!app.single && req.url === '/members') return json(200, await app.browser.change(await identity(), input));
+      if (req.url === '/claim') return json(200, await app.claim(await identity(), input));
+      if (req.url === '/control') return json(200, await app.control(await identity(), input));
+      if (req.url === '/runs') return json(202, await app.submit(await identity(), input));
     }
     return json(404, 'Missing');
   } catch (error) {
-    const status = new Map([['Unauthorized', 401], ['Not holder', 403], ['Not author', 403],
+    if (error.message === 'Repository denied') return json(403, 'Repository denied. Restore author access and retry.');
+    const status = new Map([['Unauthorized', 401], ['Not owner', 403], ['Not holder', 403], ['Not author', 403],
       ['Invalid', 400], ['Content withheld', 422], ['Missing', 404], ['Conflict', 409]]).get(error.message);
     return status ? json(status, error.message) : json(503, 'Check storage and restart Sessions.');
   }
@@ -119,8 +119,7 @@ export async function start(config, lan) {
   const address = lan ? '192.168.1.55' : '127.0.0.1';
   let app, shutdown;
   const server = lan ? createSecureServer(lan.tls) : createServer();
-  const logins = new Map();
-  server.on('request', (req, res) => route(req, res, app, `${address}:4201`, lan, logins));
+  server.on('request', (req, res) => route(req, res, app, `${address}:4201`, lan));
   server.listen(4201, address);
   await once(server, 'listening');
   function close() {

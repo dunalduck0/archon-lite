@@ -9,12 +9,15 @@ export const schema = `${deliverySchema}
   );`;
 
 // Record facts only. Neither recovery nor a late response can change scheduling.
-async function settle(db, id) {
+async function settle(db, id, scope) {
   const { rows: [row] } = await db.query('SELECT body,outcome FROM intents WHERE id=$1 FOR UPDATE', [id]);
   if (row.outcome) return row.outcome;
+  const { rows: [saved] } = await db.query(`SELECT author,target FROM runs WHERE request_id=$1 FOR UPDATE`, [row.body.run]);
+  if (saved.author !== row.body.author || saved.target.repositoryId !== row.body.repository) throw Error('Isolation failed');
+  await scope(saved.author, saved.target.repositoryId, 'reconcile');
   const outcome = await recoverEffect(db, id);
   const { run, operation, after } = row.body;
-  const { rows: [{ target }] } = await db.query('SELECT target FROM runs WHERE request_id=$1 FOR UPDATE', [run]);
+  const { target } = saved;
   const d = target.delivery;
   if (outcome === 'ambiguous') d.ambiguous = true;
   if (outcome === 'confirmed') {
@@ -31,11 +34,16 @@ async function settle(db, id) {
   return outcome;
 }
 
-export async function reconcileIntents(db) {
+export async function reconcileIntents(db, scope) {
   await db.query('BEGIN');
   try {
     const { rows } = await db.query('SELECT id FROM intents WHERE outcome IS NULL');
-    for (const { id } of rows) await settle(db, id);
+    for (const { id } of rows) {
+      try { await settle(db, id, scope); }
+      catch (error) {
+        if (!['Unauthorized','Repository denied'].includes(error.message)) throw error;
+      }
+    }
     await db.query('COMMIT');
   } catch (error) {
     await db.query('ROLLBACK');
@@ -43,7 +51,7 @@ export async function reconcileIntents(db) {
   }
 }
 
-export function deliveryStore(db, transaction, authorize, publish, one) {
+export function deliveryStore(db, transaction, authorize, publish, one, scope) {
   const remote = async id => (await one('SELECT state FROM simulated WHERE request_id=$1 FOR UPDATE', [id]))?.state;
   const verified = target => target.build === 'passed' && target.test === 'passed' &&
     target.delivery.verified === target.revision;
@@ -64,14 +72,33 @@ export function deliveryStore(db, transaction, authorize, publish, one) {
       state.evidence = evidence;
       await db.query('UPDATE simulated SET state=$2 WHERE request_id=$1', [id, state]);
     }),
-    poll: () => transaction(async () => (await db.query(`UPDATE runs r SET status='queued',
-      version=version+1, activity=clock_timestamp() FROM simulated s
-      WHERE r.request_id=s.request_id AND r.status='waiting' AND r.target->'delivery'->>'waiting'='true'
-      AND s.state IS DISTINCT FROM r.target->'delivery'->'pr'`)).rowCount),
+    poll: () => transaction(async () => {
+      const { rows } = await db.query(`SELECT request_id,author,target FROM runs
+        WHERE status='waiting' AND target#>>'{delivery,waiting}'='true' FOR UPDATE`);
+      let changed = false;
+      for (const { request_id, author, target } of rows) {
+        let error = null;
+        try {
+          await scope(author, target.repositoryId, 'observe');
+          if (isDeepStrictEqual(await remote(request_id), target.delivery.pr)) continue;
+        } catch (e) {
+          if (e.message !== 'Repository denied') throw e;
+          error = 'Repository denied. Restore author access, Stop then Resume.';
+        }
+        await db.query(`UPDATE runs SET status=$2,error=$3,version=version+1,activity=clock_timestamp()
+          WHERE request_id=$1`, [request_id, error ? 'blocked' : 'queued', error]);
+        changed = true;
+      }
+      return changed;
+    }),
     planEffect: (run, admit, decide) => transaction(async () => {
       const pending = await one(`SELECT id FROM intents WHERE body->>'run'=$1 AND outcome IS NULL`, [run.requestId]);
-      if (pending) await settle(db, pending.id);
       const target = await authorize(run, admit);
+      if (pending) {
+        await settle(db, pending.id, scope);
+        return { reconciled: true };
+      }
+      await scope(run.author, target.repositoryId, 'observe');
       const before = await remote(run.requestId);
       const step = decide(target, before);
       const d = target.delivery;
@@ -93,17 +120,20 @@ export function deliveryStore(db, transaction, authorize, publish, one) {
     dispatchEffect: (run, admit, id, eligible) => transaction(async () => {
       const target = await authorize(run, admit);
       const { body } = await one('SELECT body FROM intents WHERE id=$1 AND outcome IS NULL FOR UPDATE', [id]);
+      if (body.author !== run.author || body.run !== run.requestId || body.repository !== target.repositoryId)
+        throw Error('Isolation failed');
+      await scope(run.author, target.repositoryId, 'observe');
       const state = await remote(run.requestId);
-      if (body.run !== run.requestId || body.author !== run.author || body.fence !== run.version ||
-          body.repository !== target.repositoryId || body.branch !== target.delivery.branch ||
+      if (body.fence !== run.version || body.branch !== target.delivery.branch ||
           !verified(target) || body.revision !== target.revision || body.head !== target.digest ||
           !isDeepStrictEqual(body.before, state) ||
           (body.operation === 'merge' && (state.head !== target.digest || !eligible(state.evidence, state.head)))) return false;
+      await scope(run.author, target.repositoryId, body.operation);
       await db.query(`INSERT INTO simulated VALUES($1,$2) ON CONFLICT(request_id)
         DO UPDATE SET state=excluded.state`, [run.requestId, body.after]);
       await db.query('INSERT INTO effects VALUES($1,$2)', [id, body]);
       return true;
     }),
-    settle: id => transaction(() => settle(db, id))
+    settle: id => transaction(() => settle(db, id, scope))
   };
 }

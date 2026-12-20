@@ -115,16 +115,26 @@ test('only explicit fixture questions, saved answers count toward serialized lim
   assert.match((await run([], 'task', clients, '101', { answers: ['x'.repeat(16384)] })).error, /shorter/);
 });
 
-test('shared startup requires explicit stand-ins and ten distinct numeric IDs', async () => {
+test('shared startup requires explicit stand-ins and verified numeric candidates', async () => {
   const env = { C2_OAUTH: 'standin', C2_SDK: 'standin', C2_IDS: '1,2,3,4,5,6,7,8,9,10',
-    C2_FINGERPRINT_KEY: 'a'.repeat(64) };
+    C2_COPILOT_GRANTS: 'standin', C2_REPOSITORY_GRANTS: 'standin', C2_FINGERPRINT_KEY: 'a'.repeat(64) };
   assert.throws(() => service.shared({ ...env, C2_FINGERPRINT_KEY: '' }));
-  for (const change of [{ C2_OAUTH: '' }, { C2_SDK: 'live' }, { C2_IDS: '1,2,3,4,5,6,7,8,9,1' },
+  for (const change of [{ C2_OAUTH: '' }, { C2_SDK: 'live' }, { C2_COPILOT_GRANTS: '' }, { C2_REPOSITORY_GRANTS: '' }, { C2_IDS: '1,2,3,4,5,6,7,8,9,1' },
     { C2_IDS: '1,2,3,4,5,6,7,8,9,name' }, { C2_IDS: '1' }]) {
     assert.throws(() => service.shared({ ...env, ...change }), /stand-ins/);
   }
   const ordinary = service.shared(env);
-  assert.equal(ordinary.members.length, 10);
+  assert.deepEqual(ordinary.identity.initial, ['1','2']);
+  const authorize = ordinary.identity.authorize;
+  assert.doesNotThrow(() => authorize('1', 'repository', 'sample', 'merge'));
+  const scopes = ordinary.identity.repository.get('1').get('sample');
+  for (const wrong of [{ author: '2' }, { service: 'copilot' }, { repo: 'broken-test' }, { op: 'open' }]) {
+    scopes.set('merge', { author: '1', service: 'repository', repo: 'sample', op: 'merge', ...wrong });
+    assert.throws(() => authorize('1', 'repository', 'sample', 'merge'), /Repository denied/);
+  }
+  for (const args of [['name','copilot',null,'generate'],['1','wrong','sample','merge'],
+    ['1','repository','unknown','merge'], ['1','repository','sample','delete'], ['1','copilot','sample','merge']])
+    assert.throws(() => authorize(...args));
   const text = 'ask a question?';
   assert.match((await run([], text, ordinary.clients, '1', ordinary)).reply, /ask a question/);
   const fixture = service.shared({ ...env, C2_QUESTIONS: 'fixture' });

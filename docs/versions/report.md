@@ -39,3 +39,7 @@ Added retained synthetic workspaces, immutable edits and real build/test exits i
 ## v0.8 | 02:09:45–02:28:39 | Simulated delivery | 2905 design / 883 plan words
 
 Separate durable remote effects, lost-response reconciliation, PR dropdown, head-bound review and merge, three repair attempts. Offline 18/18 both machines; Ubuntu PostgreSQL and Docker 27/27 including real retests, Stop and merge races and lost-open recovery. Two-profile Edge and PostgreSQL proof passed after forced cleanup; isolated real SDK recall passed. No release blocker. No GitHub API used for delivery; real GitHub identity, branch rules, CI, repairs and merge remain unverified.
+
+## v0.9 | 02:29:08–02:49:43 | Grant isolation | 2923 design / 1294 plan words
+
+Owner expansion from two to ten, revocation, grant rotation and isolation suspension, sidebar, theme and avatar controls. Offline 18/18 both machines; Ubuntu integration 31/31 including last-place race and restart. Two-profile Edge passed sibling clearing, theme, denied merge and database checks after forced cleanup. Live smoke caught a false lease value; fixed and reran to real SDK reply and recall. No remaining release blocker. Shared grant issuers and GitHub remain stand-ins. Restore proof and operational deployment remain.

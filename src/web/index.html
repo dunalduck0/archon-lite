@@ -3,23 +3,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sessions · Archon Lite</title>
+<script src="/theme.js"></script>
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/app.js"></script>
 <aside>
+  <button id="toggle" hidden aria-controls="home" aria-expanded="true" aria-label="Toggle sidebar">☰</button>
   <small>ARCHON LITE</small>
   <h1>Sessions</h1>
-  <label>Theme
+  <label id="appearance">Theme
     <select id="theme">
       <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
     </select>
   </label>
   <div id="login" hidden>
-    <label>OAuth stand-in <select id="account"></select></label>
+    <label>Simulated GitHub <select id="account"></select></label>
     <button id="signin">Sign in</button>
   </div>
   <div id="home" hidden>
-  <p id="identity"></p>
-  <button id="logout">Sign out</button>
   <a class="new" href="#">＋ New task</a>
   <h2>Recent</h2>
   <label>Sort
@@ -35,6 +35,10 @@
   <label>Creator <select id="creator"></select></label>
   <label>Participant <select id="participant"></select></label>
   <nav></nav>
+  <details id="profile">
+    <summary><span class="avatar"></span> <span id="identity"></span></summary>
+    <button id="logout">Sign out</button>
+  </details>
   </div>
   <p id="connection"></p>
 </aside>

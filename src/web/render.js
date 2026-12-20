@@ -49,6 +49,6 @@ export function view(path, url, { image, data, text, extension }, author) {
     `${preview === undefined ? '' : `<button>Preview</button><button>Code</button><section>${preview}</section>`}
     <pre ${preview === undefined ? '' : 'hidden'}><code>${code(text, extension)}</code></pre>`;
   return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>${heading}</title><link rel="stylesheet" href="/style.css"><script type="module" src="/file.js"></script>
+    <title>${heading}</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><script type="module" src="/file.js"></script>
     <body class="file" data-author="${author}"><main><h1>${heading}</h1>${content}</main>`;
 }

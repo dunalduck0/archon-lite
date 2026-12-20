@@ -1,5 +1,6 @@
 import { openStore } from '../store/index.js';
-import { generate, liveClient, standin } from '../model/index.js';
+import { generate, lifecycle, liveClient, standin } from '../model/index.js';
+import { browserAccess, fixtureIdentity, isolation } from '../identity/index.js';
 import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
 import { decision } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
@@ -10,32 +11,32 @@ export { contentPolicy };
 const validText = value => typeof value === 'string' && value.trim() && !value.includes('\0');
 
 export function shared(env = process.env, factory = standin, homes) {
-  const members = (env.C2_IDS ?? '').split(',');
-  if (env.C2_OAUTH !== 'standin' || env.C2_SDK !== 'standin' ||
-      members.length !== 10 || new Set(members).size !== 10 ||
-      members.some(id => !/^[1-9]\d{0,19}$/.test(id))) {
-    throw Error('Configure both stand-ins and ten distinct GitHub IDs.');
-  }
+  const identity = fixtureIdentity(env, [...snapshots().keys()]);
   const questions = env.C2_QUESTIONS === 'fixture';
-  return { members, questions, policy: contentPolicy(env), toolsFixture: env.C2_TOOLS === 'fixture',
+  return { identity, attest: id => id, recoverIsolation: env.C2_VERIFY_ISOLATION === 'fixture',
+    questions, policy: contentPolicy(env), toolsFixture: env.C2_TOOLS === 'fixture',
     delivery: factory !== standin && env.C2_DELIVERY === 'fixture' &&
       env.C2_REPOSITORIES === 'fixture' && env.C2_TOOLS === 'fixture',
     catalog: factory !== standin && env.C2_REPOSITORIES === 'fixture' && env.C2_TOOLS === 'fixture'
       ? snapshots() : undefined,
     homes: factory !== standin && env.C2_FILES === 'fixture' ? homes : undefined,
-    clients: new Map(members.map(id => [id, factory(id, questions)])) };
+    clients: new Map(identity.candidates.map(id => [id, factory(id, questions)])) };
 }
 
 export function singleUserSmoke() {
-  return { members: ['live'], clients: new Map([['live', liveClient]]), single: true, policy: contentPolicy(process.env) };
+  return { clients: new Map([['live', liveClient]]), single: true, policy: contentPolicy(process.env) };
 }
 
-export async function sessions({ members, clients, single, questions, policy, toolsFixture, homes, catalog, delivery, effectHook }, onLoss = () => {}) {
+export async function sessions(config, onLoss = () => {}) {
+  const { identity, clients, single, questions, policy, toolsFixture, homes, catalog, delivery, effectHook } = config;
+  const guard = single ? undefined : isolation(config);
+  const acquire = lifecycle();
   const { check, fingerprint } = policy;
   const safe = value => checked(check, value);
   const identifier = value => validId(value) && check(value) === value;
-  function admit(id) {
-    if (!members.includes(id)) throw Error('Unauthorized');
+  function admit(actor) {
+    const id = typeof actor === 'string' ? actor : actor?.author;
+    if (single ? id !== 'live' : !identity.candidates.includes(id)) throw Error('Unauthorized');
     return id;
   }
   let closing = false, active, pending = false, timer;
@@ -52,7 +53,10 @@ export async function sessions({ members, clients, single, questions, policy, to
     cancelAll();
     onLoss();
   }
-  const store = await openStore(stop);
+  const store = await openStore(stop, guard, () => {
+    clearTimeout(timer);
+    for (const controller of calls.values()) controller.abort();
+  });
   if (catalog) {
     try { await reconcile(); }
     catch {
@@ -95,6 +99,7 @@ export async function sessions({ members, clients, single, questions, policy, to
     const key = `${run.requestId}:${run.version}`;
     const controller = new AbortController();
     calls.set(key, controller);
+    let grant;
     async function invoke(...args) {
       const { signal } = controller;
       signal.throwIfAborted();
@@ -108,10 +113,10 @@ export async function sessions({ members, clients, single, questions, policy, to
       try {
         if (call?.operation === 'workspace.edit' && (!catalog || !run.target)) result = { error: 'Invalid' };
         else if (call) result = await store.action(run, admit, call, rows => bounded(check, rows),
-          (target, args) => edit(target, args, check));
+          (target, args) => edit(target, args, check), grant);
         await store.confirm(run, admit);
       } catch (error) {
-        if (error.message === 'Workspace unavailable') throw error;
+        if (['Workspace unavailable', 'Copilot denied', 'Unauthorized'].includes(error.message)) throw error;
         if (error.message === 'Content withheld') {
           await store.confirm(run, admit);
           return { error: 'Content withheld' };
@@ -125,17 +130,40 @@ export async function sessions({ members, clients, single, questions, policy, to
       return result;
     }
     async function model(repair) {
+      const denial = () => ({ blocked: true, error: check('Copilot denied. Restore author access, Stop then Resume.') });
+      try { grant = await store.generation(run, admit); }
+      catch (error) {
+        if (error.message !== 'Copilot denied') throw error;
+        await acquire(run.author, null);
+        return denial();
+      }
+      const lease = single ? undefined : await acquire(run.author, grant, controller, async () => {
+        if (await store.finish(run, denial())) wake();
+      });
+      let denied = false;
       try {
-        return safe(await generate(safe(history), check(run.text), clients, admit(run.author), {
+        const result = await generate(safe(history), check(run.text), clients, admit(run.author), {
+          lease, confirm: async () => {
+            try {
+              if (await store.generation(run, admit) !== grant) throw Error('Copilot denied');
+            } catch (error) {
+              denied = error.message === 'Copilot denied';
+              throw error;
+            }
+          },
           signal: controller.signal, questions, answers: safe(run.questions), toolsFixture: !single && toolsFixture, invoke,
           repositoryId: run.target?.repositoryId, repair: safe(repair),
           bind: files && (async sdk => {
             if (!identifier(sdk)) throw Error('Invalid');
             await store.bind(run, admit, sdk);
           })
-        }).catch(() => ({ error: 'Copilot cleanup failed. Check local access and retry.' })));
+        }).catch(() => ({ error: 'Copilot cleanup failed. Check local access and retry.' }));
+        if (denied || (!single && identity.copilot.get(run.author) !== grant)) return denial();
+        return safe(result);
       } catch {
         return { error: 'Content withheld' };
+      } finally {
+        if (lease) await lease.release();
       }
     }
     async function perform() {
@@ -147,6 +175,7 @@ export async function sessions({ members, clients, single, questions, policy, to
         controller.signal.throwIfAborted();
         const step = delivering ? await store.planEffect(run, admit,
           (target, state) => decision(target, state, check, run.author)) : { generate: true };
+        if (step.reconciled) continue;
         if (step.id) {
           await effectHook?.('prepared', step, run);
           await store.dispatchEffect(run, admit, step.id, eligible);
@@ -174,9 +203,15 @@ export async function sessions({ members, clients, single, questions, policy, to
     }
     try {
       const result = await perform();
-      if (!closing && await store.finish(run, result)) wake();
+      if (!closing && !controller.signal.aborted && await store.finish(run, result)) wake();
     } catch (error) {
-      if (closing || controller.signal.aborted) return;
+      if (closing || store.suspended) return;
+      if (['Repository denied','Copilot denied'].includes(error.message)) {
+        const reason = check(`${error.message}. Restore author access, Stop then Resume.`);
+        if (await store.finish(run, { blocked: true, error: reason })) wake();
+        return;
+      }
+      if (controller.signal.aborted || error.message === 'Unauthorized') return;
       if (!run.target) throw error;
       const reason = check('Workspace or isolation unavailable. Restore confirmed state, Stop then Resume.');
       if (await store.finish(run, { blocked: true, error: reason })) wake();
@@ -185,7 +220,7 @@ export async function sessions({ members, clients, single, questions, policy, to
     }
   }
   async function drain() {
-    while (!closing) {
+    while (!closing && !store.suspended) {
       pending = false;
       const run = await store.claim();
       if (!run || closing) return;
@@ -195,22 +230,24 @@ export async function sessions({ members, clients, single, questions, policy, to
     }
   }
   function wake() {
-    if (closing) return;
+    if (closing || store.suspended) return;
     pending = true;
     if (active) return;
-    active = drain().catch(stop).finally(() => {
+    active = drain().catch(() => { if (!store.suspended) stop(); }).finally(() => {
       active = undefined;
       if (pending) wake();
     });
   }
   async function observeWaits() {
+    if (store.suspended) return;
     if (await store.poll()) wake();
-    if (!closing) timer = setTimeout(() => observeWaits().catch(stop), 200);
+    if (!closing) timer = setTimeout(() => observeWaits().catch(() => { if (!store.suspended) stop(); }), 200);
   }
-  if (delivery) observeWaits().catch(stop);
+  if (delivery) observeWaits().catch(() => { if (!store.suspended) stop(); });
   wake();
   return {
     single,
+    browser: !single && browserAccess(store, identity),
     admit,
     delivery: !!delivery,
     // Server-side synthetic fixture only; never exposed as an HTTP action.
@@ -224,38 +261,40 @@ export async function sessions({ members, clients, single, questions, policy, to
     },
     async files(author, id, path) {
       admit(author);
+      await store.check(author);
       if (!identifier(id)) throw Error('Missing');
       if (!files) return path === undefined ? [] : null;
       if (path !== undefined) {
         if (!path || path.includes('\0') || check(path) !== path) return null;
         const source = await store.source(id, path);
-        return source && files.read(source);
+        const result = source && await files.read(source);
+        await store.check(author);
+        return result;
       }
       const entries = await files.scan(await store.sources(id));
-      return safe(await store.reserve(id, entries, files.assign));
-    },
-    login(account) {
-      const index = members.findIndex((_, i) => account === `member-${i + 1}`);
-      return admit(members[index]);
+      return safe(await store.reserve(id, entries, files.assign, author));
     },
     async list(author) {
       admit(author);
-      return safe(await store.list());
+      const rows = await store.list();
+      await store.check(author);
+      return safe(rows);
     },
     async history(author, id) {
       admit(author);
       if (!identifier(id)) throw Error('Invalid');
       const rows = await store.history(id);
+      await store.check(author);
       if (!rows.length) throw Error('Missing');
       return rows.map(visible);
     },
-    claim(author, input) {
-      admit(author);
+    claim(actor, input) {
+      const author = admit(actor);
       if (!identifier(input?.sessionId) || Object.keys(input).length !== 1) throw Error('Invalid');
-      return store.transfer(input.sessionId, author);
+      return store.transfer(input.sessionId, author, actor);
     },
-    async submit(author, input) {
-      admit(author);
+    async submit(actor, input) {
+      const author = admit(actor);
       if (!identifier(input?.requestId) || Object.keys(input).some(k => !['requestId', 'sessionId', 'text', 'repositoryId', 'delivery'].includes(k)) ||
           (input.delivery !== undefined && (input.delivery !== true || !input.repositoryId)) ||
           (input.repositoryId !== undefined && !validRepository(input.repositoryId, check)) ||
@@ -266,22 +305,25 @@ export async function sessions({ members, clients, single, questions, policy, to
         id => {
           if (input.delivery && (!delivery || !toolsFixture || single ||
               typeof clients.get(author) !== 'function' || clients.get(author) === liveClient)) throw Error('Invalid');
+          if (!catalog?.has(id)) throw Error('Invalid');
+          guard.verify(author);
+          guard.authorize(author, 'repository', id, 'snapshot');
           const target = initialize(catalog, id, check);
           if (input.delivery) target.delivery = { branch: `c2-${target.workspace}`, attempts: 0, published: [] };
           return target;
-        });
+        }, actor);
       wake();
       return visible(run);
     },
-    async control(author, input) {
-      admit(author);
+    async control(actor, input) {
+      const author = admit(actor);
       const { requestId, version, action, questionId, answer } = input ?? {};
       const answering = action === 'answer';
       if (!identifier(requestId) || !Number.isSafeInteger(version) || version < 0 ||
           !['stop', 'resume', 'answer'].includes(action) ||
           Object.keys(input).length !== (answering ? 5 : 3) ||
           (answering && (!identifier(questionId) || !validText(answer)))) throw Error('Invalid');
-      const saved = await store.control(author, answering ? { ...input, answer: check(answer) } : input, safe);
+      const saved = await store.control(author, answering ? { ...input, answer: check(answer) } : input, safe, actor);
       if (action === 'stop') {
         const key = `${requestId}:${version}`;
         calls.get(key)?.abort();
