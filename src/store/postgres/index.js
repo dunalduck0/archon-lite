@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module';
-import { ServiceError, validId } from '../common.js';
+import { randomUUID } from 'node:crypto';
+import { ServiceError, validId, protect, publicSession, protectMemory, publicMemory, sanitized, taskHash } from '../common.js';
+import { discover, discoveryOptions } from '../discovery.js';
 
 const interrupted = 'Service restarted while this run was active; it was not retried.';
 const unavailable = () => new ServiceError(503, 'Storage unavailable.');
@@ -7,22 +9,47 @@ const missing = () => new ServiceError(404, 'Session or run not found.');
 const invalid = () => new ServiceError(400, 'Invalid session or run ID.');
 const conflict = () => new ServiceError(409, 'Session, run or request already exists.');
 const schema = `
-CREATE TABLE IF NOT EXISTS c5_sessions (id text PRIMARY KEY, created_at timestamptz NOT NULL, turn_id text, turn_login text);
+CREATE TABLE IF NOT EXISTS c5_sessions (id text PRIMARY KEY, created_at timestamptz NOT NULL, turn_id text, turn_login text, creator_id text, creator_login text, updated_at timestamptz);
 CREATE TABLE IF NOT EXISTS c5_runs (
   id text PRIMARY KEY, session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE,
   ordinal integer NOT NULL, request_id text, task text NOT NULL, state text NOT NULL,
-  mode text NOT NULL, reason text, created_at timestamptz NOT NULL, author_id text, author_login text, queue_order bigint, generation integer NOT NULL DEFAULT 0,
+  mode text NOT NULL, reason text, created_at timestamptz NOT NULL, author_id text, author_login text, queue_order bigint, generation integer NOT NULL DEFAULT 0, task_hash text,
   UNIQUE (session_id, ordinal), UNIQUE (session_id, request_id)
 );
 ALTER TABLE c5_sessions ADD COLUMN IF NOT EXISTS turn_id text;
 ALTER TABLE c5_sessions ADD COLUMN IF NOT EXISTS turn_login text;
+ALTER TABLE c5_sessions ADD COLUMN IF NOT EXISTS creator_id text;
+ALTER TABLE c5_sessions ADD COLUMN IF NOT EXISTS creator_login text;
+ALTER TABLE c5_sessions ADD COLUMN IF NOT EXISTS updated_at timestamptz;
+CREATE TABLE IF NOT EXISTS c5_session_participants (
+  session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE, actor_id text NOT NULL, actor_login text, ordinal integer NOT NULL DEFAULT 0,
+  PRIMARY KEY (session_id, actor_id)
+);
+ALTER TABLE c5_session_participants ADD COLUMN IF NOT EXISTS ordinal integer NOT NULL DEFAULT 0;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS author_id text;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS author_login text;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS queue_order bigint;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS generation integer NOT NULL DEFAULT 0;
+ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS task_hash text;
 CREATE TABLE IF NOT EXISTS c5_events (
   run_id text NOT NULL REFERENCES c5_runs(id) ON DELETE CASCADE, seq integer NOT NULL CHECK (seq > 0),
   type text NOT NULL, text text NOT NULL, PRIMARY KEY (run_id, seq)
+);
+CREATE TABLE IF NOT EXISTS c5_session_notes (
+  id text PRIMARY KEY, session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE,
+  run_id text NOT NULL REFERENCES c5_runs(id) ON DELETE CASCADE, operation text NOT NULL,
+  request_id text NOT NULL, author_id text NOT NULL, author_login text, text text NOT NULL,
+  content_hash text NOT NULL, created_at timestamptz NOT NULL, ordinal integer NOT NULL,
+  UNIQUE (run_id, operation, request_id), UNIQUE (session_id, ordinal)
+);
+CREATE TABLE IF NOT EXISTS c5_memory_entries (
+  id text PRIMARY KEY, text text NOT NULL, author_id text NOT NULL, author_login text,
+  source_run_id text NOT NULL, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, content_hash text
+);
+CREATE TABLE IF NOT EXISTS c5_memory_requests (
+  run_id text NOT NULL, operation text NOT NULL CHECK (operation IN ('create','update')), request_id text NOT NULL,
+  actor_id text NOT NULL, entry_id text NOT NULL, content_hash text NOT NULL, result jsonb NOT NULL,
+  PRIMARY KEY (run_id, operation, request_id)
 );
 CREATE TABLE IF NOT EXISTS c5_identity_roster (
   id text PRIMARY KEY, login text NOT NULL, admitted boolean NOT NULL DEFAULT true
@@ -61,13 +88,16 @@ function runFrom(row) {
   if (row.author_id !== null) run.author = { id: row.author_id, ...(row.author_login !== null ? { login: row.author_login } : {}) };
   if (row.queue_order !== null) run.queueOrder = Number(row.queue_order);
   if (row.generation) run.generation = row.generation;
+  if (row.task_hash) run.taskHash = row.task_hash;
   return run;
 }
-function sessionFrom(row) { return { id: row.id, createdAt: row.created_at.toISOString(), runs: [], ...(row.turn_id !== null && row.turn_id !== undefined ? { turnHolder: { id: row.turn_id, ...(row.turn_login !== null ? { login: row.turn_login } : {}) } } : {}) }; }
+function sessionFrom(row) { return { id: row.id, createdAt: row.created_at.toISOString(), runs: [], ...(row.turn_id !== null && row.turn_id !== undefined ? { turnHolder: { id: row.turn_id, ...(row.turn_login !== null ? { login: row.turn_login } : {}) } } : {}), ...(row.creator_id ? { creator: { id: row.creator_id, ...(row.creator_login ? { login: row.creator_login } : {}) } } : {}), ...(row.updated_at ? { updatedAt: row.updated_at.toISOString() } : {}) }; }
 
 export class PostgresStore {
-  constructor(url, { timeout = 5000 } = {}) {
+  memorySupported = true;
+  constructor(url, { timeout = 5000, redactor } = {}) {
     if (typeof url !== 'string' || !url) throw new Error('DATABASE_URL is required for STORE_BACKEND=postgres.');
+    this.redactor = redactor;
     try { const parsed = new URL(url); if (!['postgres:', 'postgresql:'].includes(parsed.protocol) || !parsed.hostname) throw new Error(); }
     catch { throw new Error('DATABASE_URL must be a PostgreSQL URL.'); }
     const { Pool } = createRequire(import.meta.url)('pg');
@@ -106,6 +136,54 @@ export class PostgresStore {
     const result = await this.query('SELECT id,login,admitted FROM c5_identity_roster WHERE id=$1', [id]);
     return result.rows[0];
   }
+  async memoryRead(id) {
+    if (!validId(id)) throw invalid();
+    const result = await this.query('SELECT * FROM c5_memory_entries WHERE id=$1', [id]);
+    return result.rowCount ? this.memoryEntry(result.rows[0]) : undefined;
+  }
+  async memoryList() {
+    const result = await this.query('SELECT * FROM c5_memory_entries ORDER BY updated_at DESC,id DESC');
+    return Promise.all(result.rows.map(row => this.memoryEntry(row)));
+  }
+  async memoryEntry(row) {
+    return protectMemory({ id: row.id, text: row.text, author: { id: row.author_id, ...(row.author_login ? { login: row.author_login } : {}) }, sourceRunId: row.source_run_id, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(), contentHash: row.content_hash }, this.redactor);
+  }
+  async memoryWrite(scope, operation, requestId, id, text, hash) {
+    if (!scope || !validId(scope.sessionId) || !validId(scope.runId) || !scope.actor?.id || !validId(requestId) || !['create', 'update'].includes(operation) || id !== undefined && !validId(id) || operation === 'update' && id === undefined) throw invalid();
+    if (typeof text !== 'string' || !text.trim() || text.length > 4000) throw new ServiceError(400, 'Memory text must contain 1–4000 characters.');
+    hash ||= taskHash(text);
+    text = await sanitized(text, this.redactor);
+    return this.transaction(async client => {
+      const session = await client.query('SELECT id FROM c5_sessions WHERE id=$1 FOR UPDATE', [scope.sessionId]);
+      if (!session.rowCount) throw missing();
+      const run = await client.query('SELECT id,author_id,state,generation FROM c5_runs WHERE id=$1 AND session_id=$2', [scope.runId, scope.sessionId]);
+      if (!run.rowCount) throw missing();
+      if (run.rows[0].state !== 'active' || (run.rows[0].generation || 0) !== (scope.generation || 0) || run.rows[0].author_id !== scope.actor.id) throw new ServiceError(409, 'Agent tool scope is stale.');
+      if (scope.checkAdmission) {
+        const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
+        if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
+      }
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`memory-request:${scope.runId}:${operation}:${requestId}`]);
+      const prior = await client.query('SELECT * FROM c5_memory_requests WHERE run_id=$1 AND operation=$2 AND request_id=$3', [scope.runId, operation, requestId]);
+      if (prior.rowCount) {
+        const existing = prior.rows[0];
+        if (existing.actor_id !== scope.actor.id || existing.content_hash !== hash || id !== undefined && existing.entry_id !== id) throw new ServiceError(409, 'Request ID already belongs to a different actor or Memory entry.');
+        return publicMemory(await protectMemory(existing.result, this.redactor));
+      }
+      const entryId = id || randomUUID();
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`memory-entry:${entryId}`]);
+      const previous = await client.query('SELECT * FROM c5_memory_entries WHERE id=$1 FOR UPDATE', [entryId]);
+      if (operation === 'create' && previous.rowCount) throw new ServiceError(409, 'Memory ID already exists.');
+      if (operation === 'update' && !previous.rowCount) throw new ServiceError(404, 'Memory entry not found.');
+      const now = new Date().toISOString();
+      const created = operation === 'create' ? now : previous.rows[0].created_at.toISOString();
+      const value = { id: entryId, text, author: { id: scope.actor.id, ...(scope.actor.login ? { login: scope.actor.login } : {}) }, sourceRunId: scope.runId, createdAt: created, updatedAt: now };
+      if (operation === 'create') await client.query('INSERT INTO c5_memory_entries (id,text,author_id,author_login,source_run_id,created_at,updated_at,content_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [entryId, text, scope.actor.id, scope.actor.login ?? null, scope.runId, created, now, hash]);
+      else await client.query('UPDATE c5_memory_entries SET text=$2,author_id=$3,author_login=$4,source_run_id=$5,updated_at=$6,content_hash=$7 WHERE id=$1', [entryId, text, scope.actor.id, scope.actor.login ?? null, scope.runId, now, hash]);
+      await client.query('INSERT INTO c5_memory_requests (run_id,operation,request_id,actor_id,entry_id,content_hash,result) VALUES ($1,$2,$3,$4,$5,$6,$7)', [scope.runId, operation, requestId, scope.actor.id, entryId, hash, value]);
+      return value;
+    });
+  }
   async accountLogin(id, login) {
     await this.query('UPDATE c5_identity_roster SET login=$2 WHERE id=$1 AND admitted=true', [id, login]);
   }
@@ -134,19 +212,24 @@ export class PostgresStore {
   }
   async read(client, id, lock = false) {
     validate(id);
-    const session = await client.query(`SELECT id, created_at, turn_id, turn_login FROM c5_sessions WHERE id=$1${lock ? ' FOR UPDATE' : ''}`, [id]);
+    const session = await client.query(`SELECT * FROM c5_sessions WHERE id=$1${lock ? ' FOR UPDATE' : ''}`, [id]);
     if (!session.rowCount) throw missing();
     const value = sessionFrom(session.rows[0]);
     const runs = await client.query('SELECT * FROM c5_runs WHERE session_id=$1 ORDER BY ordinal', [id]);
     const events = await client.query('SELECT e.run_id, e.seq, e.type, e.text FROM c5_events e JOIN c5_runs r ON r.id=e.run_id WHERE r.session_id=$1 ORDER BY e.run_id, e.seq', [id]);
+    const participants = await client.query('SELECT actor_id,actor_login FROM c5_session_participants WHERE session_id=$1 ORDER BY ordinal,actor_id', [id]);
+    const notes = await client.query('SELECT * FROM c5_session_notes WHERE session_id=$1 ORDER BY ordinal', [id]);
+    value.participants = participants.rows.map(row => ({ id: row.actor_id, ...(row.actor_login ? { login: row.actor_login } : {}) }));
+    if (notes.rowCount) value.notes = notes.rows.map(row => ({ id: row.id, runId: row.run_id, operation: row.operation, requestId: row.request_id, author: { id: row.author_id, ...(row.author_login ? { login: row.author_login } : {}) }, text: row.text, contentHash: row.content_hash, createdAt: row.created_at.toISOString() }));
     const byId = new Map();
     for (const row of runs.rows) { const run = runFrom(row); value.runs.push(run); byId.set(run.id, run); }
     for (const row of events.rows) byId.get(row.run_id).events.push({ seq: row.seq, type: row.type, text: row.text });
-    return value;
+    return protect(value, this.redactor);
   }
-  async raw(id) {
+  async raw(id, internal = false) {
     validate(id);
-    return this.transaction(client => this.read(client, id), true);
+    const value = await this.transaction(client => this.read(client, id), true);
+    return internal ? value : publicSession(value);
   }
   async load(id) {
     validate(id);
@@ -156,18 +239,24 @@ export class PostgresStore {
         run.state = 'interrupted'; run.reason = interrupted;
         await client.query('UPDATE c5_runs SET state=$2, reason=$3 WHERE id=$1', [run.id, run.state, run.reason]);
       }
-      return value;
+      return publicSession(value);
     });
   }
-  async list() {
-    const result = await this.query('SELECT id, created_at FROM c5_sessions ORDER BY created_at DESC, id DESC');
-    return result.rows.map(({ id, created_at }) => ({ id, createdAt: created_at.toISOString() }));
+  async list(options = {}, actor) {
+    discoveryOptions(options, actor);
+    return this.transaction(async client => {
+      const result = await client.query('SELECT id FROM c5_sessions');
+      const values = [];
+      for (const row of result.rows) values.push(await this.read(client, row.id));
+      return discover(values, options, actor);
+    }, true);
   }
   async create({ id, createdAt = new Date().toISOString(), actor }) {
     validate(id);
     return this.transaction(async client => {
-      const result = await client.query('INSERT INTO c5_sessions (id, created_at, turn_id, turn_login) VALUES ($1,$2,$3,$4) RETURNING id,created_at,turn_id,turn_login', [id, createdAt, actor?.id ?? null, actor?.login ?? null]);
-      return sessionFrom(result.rows[0]);
+      const result = await client.query('INSERT INTO c5_sessions (id, created_at, turn_id, turn_login, creator_id, creator_login) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *', [id, createdAt, actor?.id ?? null, actor?.login ?? null, actor?.id ?? null, actor?.login ?? null]);
+      if (actor) await client.query('INSERT INTO c5_session_participants (session_id,actor_id,actor_login) VALUES ($1,$2,$3)', [id, actor.id, actor.login ?? null]);
+      return { ...sessionFrom(result.rows[0]), ...(actor ? { participants: [actor] } : {}) };
     });
   }
   async change(id, fn) {
@@ -175,10 +264,23 @@ export class PostgresStore {
     return this.transaction(async client => {
       const before = await this.read(client, id, true);
       const value = structuredClone(before);
-      await fn(value);
+      await fn(value, { admitted: async id => !!(id && (await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [id])).rows[0]?.admitted) });
+      const safe = await protect(value, this.redactor);
+      value.runs = safe.runs;
+      value.notes = safe.notes;
+      value.participants = safe.participants;
       if (value.id !== id) throw invalid();
+      const oldNotes = before.notes || [];
+      for (const [index, note] of oldNotes.entries()) if (JSON.stringify(note) !== JSON.stringify(value.notes?.[index])) throw conflict();
       if (value.createdAt !== before.createdAt) await client.query('UPDATE c5_sessions SET created_at=$2 WHERE id=$1', [id, value.createdAt]);
       if (JSON.stringify(value.turnHolder) !== JSON.stringify(before.turnHolder)) await client.query('UPDATE c5_sessions SET turn_id=$2,turn_login=$3 WHERE id=$1', [id, value.turnHolder?.id ?? null, value.turnHolder?.login ?? null]);
+      if (JSON.stringify(value.creator) !== JSON.stringify(before.creator)) await client.query('UPDATE c5_sessions SET creator_id=$2,creator_login=$3 WHERE id=$1', [id, value.creator?.id ?? null, value.creator?.login ?? null]);
+      if (value.updatedAt === before.updatedAt && (JSON.stringify(value.runs) !== JSON.stringify(before.runs) || JSON.stringify(value.turnHolder) !== JSON.stringify(before.turnHolder) || JSON.stringify(value.notes) !== JSON.stringify(before.notes))) value.updatedAt = new Date().toISOString();
+      if (value.updatedAt !== before.updatedAt) await client.query('UPDATE c5_sessions SET updated_at=$2 WHERE id=$1', [id, value.updatedAt ?? null]);
+      if (JSON.stringify(value.participants) !== JSON.stringify(before.participants)) {
+        for (const actor of before.participants || []) if (!value.participants.some(item => item.id === actor.id)) await client.query('DELETE FROM c5_session_participants WHERE session_id=$1 AND actor_id=$2', [id, actor.id]);
+        for (const [ordinal, actor] of (value.participants || []).entries()) if (!before.participants?.some(item => item.id === actor.id)) await client.query('INSERT INTO c5_session_participants (session_id,actor_id,actor_login,ordinal) VALUES ($1,$2,$3,$4) ON CONFLICT (session_id,actor_id) DO NOTHING', [id, actor.id, actor.login ?? null, ordinal]);
+      }
       const previous = new Map(before.runs.map(run => [run.id, run]));
       const current = new Set();
       for (const [ordinal, run] of value.runs.entries()) {
@@ -187,13 +289,13 @@ export class PostgresStore {
         if (run.requestId !== undefined && (run.requestId !== null && !validId(run.requestId))) throw invalid();
         const old = previous.get(run.id);
         if (!old) {
-          await client.query('INSERT INTO c5_runs (id,session_id,ordinal,request_id,task,state,mode,reason,created_at,author_id,author_login,queue_order,generation) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',
-            [run.id, id, ordinal, run.requestId ?? null, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, run.author?.id ?? null, run.author?.login ?? null, run.queueOrder ?? null, run.generation ?? 0]);
-        } else if (['requestId', 'task', 'state', 'mode', 'reason', 'createdAt', 'author', 'queueOrder', 'generation'].some(key => JSON.stringify(run[key]) !== JSON.stringify(old[key]))) {
+          await client.query('INSERT INTO c5_runs (id,session_id,ordinal,request_id,task,state,mode,reason,created_at,author_id,author_login,queue_order,generation,task_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)',
+            [run.id, id, ordinal, run.requestId ?? null, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, run.author?.id ?? null, run.author?.login ?? null, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null]);
+        } else if (['requestId', 'task', 'state', 'mode', 'reason', 'createdAt', 'author', 'queueOrder', 'generation', 'taskHash'].some(key => JSON.stringify(run[key]) !== JSON.stringify(old[key]))) {
           if (run.requestId !== old.requestId) throw conflict();
           if (JSON.stringify(run.author) !== JSON.stringify(old.author)) throw conflict();
-          await client.query('UPDATE c5_runs SET task=$2,state=$3,mode=$4,reason=$5,created_at=$6,ordinal=$7,queue_order=$8,generation=$9 WHERE id=$1',
-            [run.id, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, ordinal, run.queueOrder ?? null, run.generation ?? 0]);
+          await client.query('UPDATE c5_runs SET task=$2,state=$3,mode=$4,reason=$5,created_at=$6,ordinal=$7,queue_order=$8,generation=$9,task_hash=$10 WHERE id=$1',
+            [run.id, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, ordinal, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null]);
         } else if (ordinal !== before.runs.indexOf(old)) {
           await client.query('UPDATE c5_runs SET ordinal=$2 WHERE id=$1', [run.id, ordinal]);
         }
@@ -207,6 +309,14 @@ export class PostgresStore {
         if (oldEvents.length > (run.events || []).length) throw conflict();
       }
       for (const run of before.runs) if (!current.has(run.id)) await client.query('DELETE FROM c5_runs WHERE id=$1', [run.id]);
+      for (const [ordinal, note] of (value.notes || []).entries()) {
+        if (ordinal < oldNotes.length) { if (JSON.stringify(note) !== JSON.stringify(oldNotes[ordinal])) throw conflict(); }
+        else {
+          if (!validId(note.id) || !validId(note.requestId) || !current.has(note.runId) || note.operation !== 'append_note' || !note.author?.id || typeof note.text !== 'string' || !note.contentHash) throw invalid();
+          await client.query('INSERT INTO c5_session_notes (id,session_id,run_id,operation,request_id,author_id,author_login,text,content_hash,created_at,ordinal) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [note.id, id, note.runId, note.operation, note.requestId, note.author.id, note.author.login ?? null, note.text, note.contentHash, note.createdAt, ordinal]);
+        }
+      }
+      if (oldNotes.length > (value.notes || []).length) throw conflict();
       return value;
     });
   }

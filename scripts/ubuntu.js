@@ -12,6 +12,7 @@ const base = '$HOME/arena/c5';
 const currentDir = join(tmpdir(), `c5-ubuntu-${createHash('sha256').update(worktree).digest('hex').slice(0, 16)}`);
 const currentPath = join(currentDir, 'current.json');
 const valid = id => /^c5-[a-f0-9]{32}$/.test(id || '');
+const sessionId = id => typeof id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id);
 const fresh = () => `c5-${randomUUID().replaceAll('-', '')}`;
 const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 const sshOptions = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10', '-o', 'PasswordAuthentication=no'];
@@ -24,14 +25,19 @@ export function backendSelection(value = process.env.STORE_BACKEND, database = f
   return database ? 'postgres' : value || 'postgres';
 }
 export function observationQuery(session) {
-  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(session || '')) throw new Error('Invalid observed session ID.');
-  return `SELECT jsonb_strip_nulls(jsonb_build_object('id',s.id,'createdAt',to_char(s.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'turnHolder',CASE WHEN s.turn_id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('id',s.turn_id,'login',s.turn_login)) END,'runs',COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',r.id,'requestId',r.request_id,'task',r.task,'state',r.state,'mode',r.mode,'reason',r.reason,'createdAt',to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'author',CASE WHEN r.author_id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('id',r.author_id,'login',r.author_login)) END,'queueOrder',r.queue_order,'generation',NULLIF(r.generation,0),'events',COALESCE((SELECT jsonb_agg(jsonb_build_object('seq',e.seq,'type',e.type,'text',e.text) ORDER BY e.seq) FROM c5_events e WHERE e.run_id=r.id),'[]'::jsonb))) ORDER BY r.ordinal) FROM c5_runs r WHERE r.session_id=s.id),'[]'::jsonb))) FROM c5_sessions s WHERE s.id='${session}';`;
+  if (!sessionId(session)) throw new Error('Invalid observed session ID.');
+  return `SELECT jsonb_strip_nulls(jsonb_build_object('id',s.id,'createdAt',to_char(s.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'turnHolder',CASE WHEN s.turn_id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('id',s.turn_id,'login',s.turn_login)) END,'runs',COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',r.id,'requestId',r.request_id,'task',r.task,'state',r.state,'mode',r.mode,'reason',r.reason,'createdAt',to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'author',CASE WHEN r.author_id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('id',r.author_id,'login',r.author_login)) END,'queueOrder',r.queue_order,'generation',NULLIF(r.generation,0),'events',COALESCE((SELECT jsonb_agg(jsonb_build_object('seq',e.seq,'type',e.type,'text',e.text) ORDER BY e.seq) FROM c5_events e WHERE e.run_id=r.id),'[]'::jsonb))) ORDER BY r.ordinal) FROM c5_runs r WHERE r.session_id=s.id),'[]'::jsonb),'notes',CASE WHEN EXISTS (SELECT 1 FROM c5_session_notes n WHERE n.session_id=s.id) THEN (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',n.id,'runId',n.run_id,'operation',n.operation,'requestId',n.request_id,'author',jsonb_strip_nulls(jsonb_build_object('id',n.author_id,'login',n.author_login)),'text',n.text,'createdAt',to_char(n.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) ORDER BY n.ordinal) FROM c5_session_notes n WHERE n.session_id=s.id) END)) FROM c5_sessions s WHERE s.id='${session}';`;
+}
+export function memoryObservationQuery(sessions) {
+  if (!Array.isArray(sessions) || !sessions.length || sessions.length > 10 || sessions.some(id => !sessionId(id))) throw new Error('Invalid observed session IDs.');
+  const ids = [...new Set(sessions)].map(id => `'${id}'`).join(',');
+  return `SELECT jsonb_build_object('entries',COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',e.id,'text',e.text,'author',jsonb_strip_nulls(jsonb_build_object('id',e.author_id,'login',e.author_login)),'sourceRunId',e.source_run_id,'createdAt',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'updatedAt',to_char(e.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) ORDER BY e.id) FROM c5_memory_entries e WHERE e.source_run_id IN (SELECT id FROM c5_runs WHERE session_id IN (${ids}))),'[]'::jsonb),'requests',COALESCE((SELECT jsonb_agg(jsonb_build_object('runId',q.run_id,'operation',q.operation,'requestId',q.request_id,'actorId',q.actor_id,'entryId',q.entry_id,'result',q.result) ORDER BY q.run_id,q.operation,q.request_id) FROM c5_memory_requests q WHERE q.run_id IN (SELECT id FROM c5_runs WHERE session_id IN (${ids}))),'[]'::jsonb));`;
 }
 function command(executable, args, timeout = 30000, input) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true });
     let stdout = ''; let stderr = '';
-    const capture = (value, chunk) => (value + chunk).slice(-12000);
+    const capture = (value, chunk) => (value + chunk).slice(-1000000);
     child.stdout.on('data', chunk => { stdout = capture(stdout, chunk); });
     child.stderr.on('data', chunk => { stderr = capture(stderr, chunk); });
     const timer = setTimeout(() => { child.kill(); reject(new Error('Ubuntu transport timed out.')); }, timeout);
@@ -198,6 +204,11 @@ export async function observe(id, session) { return invoke(id, 'observe', sessio
 export async function observePostgres(id, session) {
   const result = await databaseSql(id, observationQuery(session));
   if (result.rows.length !== 1) throw new Error('Independent PostgreSQL session was not found.');
+  return JSON.parse(result.rows[0]);
+}
+export async function observeMemory(id, sessions) {
+  const result = await databaseSql(id, memoryObservationQuery(sessions));
+  if (result.rows.length !== 1) throw new Error('Independent PostgreSQL Memory was not found.');
   return JSON.parse(result.rows[0]);
 }
 export async function databaseStart({ id = fresh(), timeout = 30000 } = {}) {

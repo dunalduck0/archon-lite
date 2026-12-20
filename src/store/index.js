@@ -1,21 +1,23 @@
 import { mkdir, readdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PostgresStore } from './postgres/index.js';
-import { ServiceError, validId } from './common.js';
+import { ServiceError, validId, protect, publicSession } from './common.js';
+import { discover, discoveryOptions } from './discovery.js';
 
 export { ServiceError, validId } from './common.js';
 const idError = () => new ServiceError(400, 'Invalid session or run ID.');
 const missing = () => new ServiceError(404, 'Session or run not found.');
 
-export function createStore({ backend = 'disk', url, directory = 'c5-data', timeout } = {}) {
+export function createStore({ backend = 'disk', url, directory = 'c5-data', timeout, redactor } = {}) {
   if (!['disk', 'postgres'].includes(backend)) throw new Error('STORE_BACKEND must be disk or postgres.');
-  if (backend === 'postgres') return new PostgresStore(url, { timeout });
-  return new Store(directory);
+  if (backend === 'postgres') return new PostgresStore(url, { timeout, redactor });
+  return new Store(directory, { redactor });
 }
 
 export class Store {
   constructor(directory, io = {}) {
     this.directory = join(directory, 'sessions');
+    this.redactor = io.redactor;
     this.io = { mkdir, readdir, readFile, rename, writeFile, unlink, ...io };
     if (io.write) this.io.writeFile = io.write;
     this.locks = new Map();
@@ -34,22 +36,30 @@ export class Store {
   async deleteBrowser() { return this.identityUnavailable(); }
   async oauthState() { return this.identityUnavailable(); }
   async consumeOAuth() { return this.identityUnavailable(); }
+  memorySupported = false;
+  async memoryRead() { throw new ServiceError(503, 'Memory requires PostgreSQL.'); }
+  async memoryList() { throw new ServiceError(503, 'Memory requires PostgreSQL.'); }
+  async memoryWrite() { throw new ServiceError(503, 'Memory requires PostgreSQL.'); }
   path(id) {
     if (!validId(id)) throw idError();
     return join(this.directory, `${id}.json`);
   }
-  async raw(id) {
+  async raw(id, internal = false) {
     const path = this.path(id);
-    try { return JSON.parse(await this.io.readFile(path, 'utf8')); }
+    let value;
+    try { value = JSON.parse(await this.io.readFile(path, 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') throw missing(); throw new ServiceError(503, 'Storage unavailable.'); }
+    const safe = await protect(value, this.redactor);
+    return internal ? safe : publicSession(safe);
   }
   async commit(id, value) {
     const path = this.path(id);
     try {
       await this.init();
-      await (this.io.write || this.io.writeFile)(`${path}.tmp`, JSON.stringify(value, null, 2), { encoding: 'utf8', flag: 'w' });
+      const safe = await protect(value, this.redactor);
+      await (this.io.write || this.io.writeFile)(`${path}.tmp`, JSON.stringify(safe, null, 2), { encoding: 'utf8', flag: 'w' });
       await this.io.rename(`${path}.tmp`, path);
-    } catch { throw new ServiceError(503, 'Storage unavailable.'); }
+    } catch (error) { if (error instanceof ServiceError) throw error; throw new ServiceError(503, 'Storage unavailable.'); }
   }
   lock(id, operation) {
     const previous = this.locks.get(id) || Promise.resolve();
@@ -62,22 +72,23 @@ export class Store {
     this.path(id);
     return this.lock(id, async () => {
       try { await this.raw(id); throw new ServiceError(409, 'Session already exists.'); } catch (error) { if (error.status !== 404) throw error; }
-      const value = { id, createdAt, runs: [], ...(actor ? { turnHolder: actor } : {}) };
+      const value = { id, createdAt, runs: [], ...(actor ? { creator: actor, participants: [actor], turnHolder: actor } : {}) };
       await this.commit(id, value);
       return structuredClone(value);
     });
   }
-  async list() {
+  async list(options = {}, actor) {
     try {
+      discoveryOptions(options, actor);
       await this.init();
       const files = (await this.io.readdir(this.directory)).filter(name => name.endsWith('.json'));
       const values = await Promise.all(files.map(name => this.raw(name.slice(0, -5))));
-      return values.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).map(({ id, createdAt }) => ({ id, createdAt }));
+      return discover(values, options, actor);
     } catch (error) { if (error.status) throw error; throw new ServiceError(503, 'Storage unavailable.'); }
   }
   async load(id) {
     return this.lock(id, async () => {
-      const value = await this.raw(id);
+      const value = await this.raw(id, true);
       let changed = false;
       for (const run of value.runs) if (run.state === 'active') {
         run.state = 'interrupted';
@@ -85,15 +96,22 @@ export class Store {
         changed = true;
       }
       if (changed) await this.commit(id, value);
-      return value;
+      return publicSession(value);
     });
   }
   async change(id, fn) {
     return this.lock(id, async () => {
-      const value = await this.raw(id);
+      const value = await this.raw(id, true);
       const before = JSON.stringify(value);
+      const previous = JSON.parse(before);
       await fn(value);
-      if (JSON.stringify(value) !== before) await this.commit(id, value);
+      if (JSON.stringify(value) !== before) {
+        if (value.updatedAt === previous.updatedAt && (JSON.stringify(value.runs) !== JSON.stringify(previous.runs) || JSON.stringify(value.turnHolder) !== JSON.stringify(previous.turnHolder) || JSON.stringify(value.notes) !== JSON.stringify(previous.notes))) value.updatedAt = new Date().toISOString();
+        const safe = await protect(value, this.redactor);
+        for (const [index, note] of (previous.notes || []).entries()) if (JSON.stringify(note) !== JSON.stringify(safe.notes?.[index])) throw new ServiceError(409, 'Session notes are append-only.');
+        await this.commit(id, safe);
+        return structuredClone(safe);
+      }
       return structuredClone(value);
     });
   }

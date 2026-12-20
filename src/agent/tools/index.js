@@ -1,0 +1,92 @@
+import { ServiceError, validId, redact } from '../../store/common.js';
+import { Memory } from '../../memory/index.js';
+
+const field = (args, names) => {
+  for (const name of names) if (args[name] !== undefined) return args[name];
+};
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+const error = (status, message) => new ServiceError(status, message);
+const filters = ['search', 'q', 'query', 'creator', 'participant', 'status', 'sort', 'sortBy', 'direction', 'order', 'sortDirection', 'limit', 'offset', 'date', 'dateField', 'from', 'to', 'dateFrom', 'dateTo', 'createdFrom', 'createdTo', 'activityFrom', 'activityTo'];
+const argumentsFor = (args, allowed) => {
+  if (!object(args)) throw error(400, 'Invalid tool arguments.');
+  if (Object.keys(args).some(key => /sql|query$|history|control|impersonat/i.test(key) && !['query'].includes(key))) throw error(403, 'Raw SQL, history and control operations are denied.');
+  if (typeof args.query === 'string' && /^\s*(?:select|insert|update|delete|drop|alter|create|with)\b/i.test(args.query)) throw error(403, 'Raw SQL is denied.');
+  if (Object.keys(args).some(key => !allowed.includes(key))) throw error(400, 'Invalid tool arguments.');
+};
+const bounded = (value, fallback, maximum) => {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value < (maximum === 100 ? 1 : 0) || value > maximum) throw error(400, 'Invalid bounded read limit or offset.');
+  return value;
+};
+const publicNote = note => {
+  if (!note) return note;
+  const { contentHash, ...value } = note;
+  return value;
+};
+
+export function createAgentTools({ sessions, sessionId, runId, generation = 0, actor }) {
+  const scoped = async () => sessions.toolScope(sessionId, runId, generation, actor);
+  const operation = async (name, handler) => {
+    try { return await handler(); }
+    catch (failure) { if (failure instanceof ServiceError) throw failure; throw error(503, 'Agent tool unavailable.'); }
+  };
+  const discovery = (args, search = false) => operation('discovery', async () => {
+    argumentsFor(args, filters);
+    if (search && (typeof (field(args, ['search', 'q', 'query'])) !== 'string' || !field(args, ['search', 'q', 'query']).trim())) throw error(400, 'Search must contain text.');
+    const current = await scoped();
+    return sessions.query({ ...args, ...(args.query !== undefined ? { search: args.query } : {}) }, current);
+  });
+  const tools = [
+    { name: 'session_search', description: 'Search admitted sessions by text and optional filters; returns bounded redacted metadata.', parameters: { type: 'object', properties: { search: { type: 'string' }, query: { type: 'string' }, creator: { type: 'string' }, participant: { type: 'string' }, status: { type: 'string' }, sort: { type: 'string' }, direction: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 1000 } }, additionalProperties: false }, handler: args => discovery(args, true) },
+    { name: 'session_query', description: 'Query admitted sessions with creator, participant, status, date and sort filters.', parameters: { type: 'object', properties: { creator: { type: 'string' }, participant: { type: 'string' }, status: { type: 'string' }, sort: { type: 'string' }, direction: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, date: { type: 'string' }, dateField: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 1000 }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => discovery(args) },
+    { name: 'session_read', description: 'Read a bounded redacted session transcript and notes; defaults to the current session.', parameters: { type: 'object', properties: { sessionId: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 100 }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => operation('read', async () => {
+      argumentsFor(args, ['sessionId', 'limit', 'offset']);
+      await scoped();
+      const target = args.sessionId ?? sessionId;
+      if (!validId(target)) throw error(400, 'Invalid session ID.');
+      const limit = bounded(args.limit, 20, 100); const offset = bounded(args.offset, 0, 1000000);
+      const value = await sessions.load(target);
+      const runs = value.runs || [];
+      const events = runs.flatMap(run => (run.events || []).map(event => ({ runId: run.id, ...event })));
+      const notes = value.notes || [];
+      return { id: value.id, createdAt: value.createdAt, ...(value.creator ? { creator: value.creator } : {}), participants: value.participants || [], runs: runs.slice(offset, offset + limit).map(run => ({ id: run.id, task: run.task, state: run.state, ...(run.author ? { author: run.author } : {}), ...(run.reason ? { reason: run.reason } : {}) })), events: events.slice(offset, offset + limit), notes: notes.slice(offset, offset + limit).map(publicNote), totalRuns: runs.length, totalEvents: events.length, totalNotes: notes.length, hasMore: [runs.length, events.length, notes.length].some(total => offset + limit < total) };
+    }) },
+    { name: 'session_note', description: 'Append an attributed redacted note to the current session. Retry an identical request ID to replay its note.', parameters: { type: 'object', properties: { requestId: { type: 'string' }, text: { type: 'string' }, sessionId: { type: 'string' }, operation: { type: 'string' } }, required: ['requestId', 'text'], additionalProperties: false }, handler: args => operation('append_note', async () => {
+      argumentsFor(args, ['requestId', 'request_id', 'text', 'content', 'sessionId', 'actor', 'author', 'actorId', 'authorId', 'runId', 'generation', 'operation']);
+      if (args.sessionId !== undefined && args.sessionId !== sessionId) throw error(403, 'Cross-session note writes are denied.');
+      if (args.runId !== undefined && args.runId !== runId || args.generation !== undefined && args.generation !== generation) throw error(403, 'Run scope cannot be changed.');
+      for (const key of ['actor', 'author', 'actorId', 'authorId']) if (args[key] !== undefined && (typeof args[key] === 'string' ? args[key] : args[key]?.id) !== actor?.id) throw error(403, 'Actor impersonation is denied.');
+      if (args.operation !== undefined && !['append_note', 'note', 'session_note'].includes(args.operation)) throw error(403, 'Only append-note operations are allowed.');
+      const requestId = field(args, ['requestId', 'request_id']);
+      if (!validId(requestId)) throw error(400, 'Invalid request ID.');
+      const text = field(args, ['text', 'content']);
+      if (typeof text !== 'string' || !text.trim() || text.length > 4000) throw error(400, 'Note must contain 1–4000 characters.');
+      return publicNote(await sessions.appendNote(sessionId, runId, generation, actor, requestId, text));
+    }) }
+  ];
+  if (sessions.shared && sessions.store?.memorySupported) {
+    const initial = sessions.redactor;
+    const memory = new Memory(sessions.store, text => (sessions.redactor !== initial ? sessions.redactor : sessions.store.redactor || initial || redact)(text));
+    const memoryScope = () => sessions.memoryScope(sessionId, runId, generation, actor);
+    const string = { type: 'string' };
+    const limit = { type: 'integer', minimum: 1, maximum: 1000 };
+    tools.push(
+      { name: 'memory_search', description: 'Search shared redacted Memory text and IDs; filters precede limits.', parameters: { type: 'object', properties: { search: string, query: string, author: string, from: string, to: string, limit }, additionalProperties: false }, handler: args => operation('memory_search', async () => {
+        argumentsFor(args, ['search', 'q', 'query', 'author', 'actor', 'creator', 'date', 'dateField', 'from', 'to', 'createdFrom', 'createdTo', 'updatedFrom', 'updatedTo', 'sort', 'direction', 'limit', 'offset']);
+        const scope = await memoryScope();
+        const search = field(args, ['search', 'q', 'query']);
+        if (typeof search !== 'string' || !search.trim()) throw error(400, 'Search must contain text.');
+        return memory.search(search, args, scope);
+      }) },
+      { name: 'memory_query', description: 'Query shared Memory by author/date without requiring search; Me means the runtime actor.', parameters: { type: 'object', properties: { author: string, from: string, to: string, date: string, dateField: string, sort: string, direction: string, limit, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => operation('memory_query', async () => {
+        argumentsFor(args, ['author', 'actor', 'creator', 'date', 'dateField', 'from', 'to', 'createdFrom', 'createdTo', 'updatedFrom', 'updatedTo', 'sort', 'direction', 'limit', 'offset']);
+        return memory.query(args, await memoryScope());
+      }) },
+      { name: 'memory_read', description: 'Read a shared redacted Memory entry by ID.', parameters: { type: 'object', properties: { id: string }, required: ['id'], additionalProperties: false }, handler: args => operation('memory_read', async () => {
+        argumentsFor(args, ['id', 'entryId']); await memoryScope(); return memory.read(field(args, ['id', 'entryId']));
+      }) },
+      ...['create', 'update'].map(name => ({ name: `memory_${name}`, description: `${name === 'create' ? 'Create' : 'Update'} shared redacted Memory; the runtime binds author and source run. Identical request retries replay.`, parameters: { type: 'object', properties: { id: string, requestId: string, text: string }, required: name === 'create' ? ['requestId', 'text'] : ['id', 'requestId', 'text'], additionalProperties: false }, handler: args => operation(`memory_${name}`, async () => memory.write(name, args, await memoryScope())) }))
+    );
+  }
+  return tools;
+}

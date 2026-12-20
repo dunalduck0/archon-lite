@@ -77,7 +77,7 @@ export function createApp(sessions, identity) {
   }
   app.get('/app.js', (req, res) => res.sendFile(join(web, 'app.js')));
   app.use(express.json({ limit: '16kb' }));
-  app.get('/api/sessions', asyncRoute(async (req, res) => res.json({ sessions: await sessions.list() })));
+  app.get('/api/sessions', asyncRoute(async (req, res) => res.json({ sessions: await sessions.list(req.query, req.actor) })));
   app.post('/api/sessions', asyncRoute(async (req, res) => res.status(201).json(await sessions.create(req.actor))));
   app.get('/api/sessions/:id', asyncRoute(async (req, res) => res.json(await sessions.load(req.params.id))));
   app.post('/api/sessions/:id/tasks', asyncRoute(async (req, res) => {

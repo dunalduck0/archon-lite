@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { edgeContext, temporary, waitFor } from './helpers.js';
 import * as ubuntu from '../scripts/ubuntu.js';
-const { cleanup, databaseAbsent, databaseCleanup, databaseRestart, databaseSql, databaseStart, databaseStatus, databaseStore, fresh, observe, observePostgres, origin, ready, remoteExists, restart, start, status, stop, stopWeb } = ubuntu;
+const { cleanup, databaseAbsent, databaseCleanup, databaseRestart, databaseSql, databaseStart, databaseStatus, databaseStore, fresh, observe, observeMemory, observePostgres, origin, ready, remoteExists, restart, start, status, stop, stopWeb } = ubuntu;
 
 const forced = process.argv.includes('--force-failure');
 const databaseOnly = process.argv.includes('--database-only');
@@ -22,6 +22,7 @@ const delay = '12000';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const nonce = `c5-${fresh().slice(3)}`;
 const ids = new Set();
+const discovery = new Map();
 let context;
 let bobContext;
 let anonymousContext;
@@ -90,6 +91,12 @@ async function state(page, task, expected) {
 function validateRun(run, task, state) {
   assert.equal(run.task, task); assert.equal(run.state, state); assert.match(run.id, uuid);
 }
+async function sqlDiscovery(session) {
+  assert.match(session, uuid);
+  const metadata = await databaseSql(main.id, `SELECT jsonb_build_object('creator_id',s.creator_id,'creator_login',s.creator_login,'updated_at',s.updated_at,'participants',COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',p.actor_id,'login',p.actor_login)) ORDER BY p.ordinal,p.actor_id) FROM c5_session_participants p WHERE p.session_id=s.id),'[]'::jsonb)) FROM c5_sessions s WHERE s.id='${session}'`);
+  assert.equal(metadata.rows.length, 1);
+  return JSON.parse(metadata.rows[0]);
+}
 async function correlated(session, run) {
   let last;
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -101,6 +108,22 @@ async function correlated(session, run) {
     const storedRun = storage.runs.find(item => item.id === run);
     const httpRun = value.backend.runs.find(item => item.id === run);
     assert.ok(storedRun); assert.ok(httpRun);
+    if (backend === 'postgres') {
+      assert.match(session, uuid);
+      const key = JSON.stringify([value.backend.creator, value.backend.participants]);
+      const cached = discovery.get(session);
+      let row = cached?.key === key ? cached.row : undefined;
+      const fresh = !row;
+      if (fresh) {
+        row = await sqlDiscovery(session); discovery.set(session, { key, row });
+      }
+      if (row.creator_id) storage.creator = { id: row.creator_id, ...(row.creator_login ? { login: row.creator_login } : {}) };
+      storage.participants = row.participants;
+      if (row.updated_at) assert.ok(Number.isFinite(Date.parse(row.updated_at)));
+      if (value.backend.updatedAt) assert.ok(Number.isFinite(Date.parse(value.backend.updatedAt)));
+      if (fresh && row.updated_at && value.backend.updatedAt && !storage.runs.some(entry => entry.state === 'active')) assert.equal(new Date(row.updated_at).toISOString(), value.backend.updatedAt);
+      delete value.backend.updatedAt;
+    }
     if (isDeepStrictEqual(storage, value.backend)) return storedRun;
     last = { storage, backend: value.backend };
     const active = storage.runs.filter(entry => entry.state === 'active' && value.backend.runs.find(other => other.id === entry.id)?.state === 'active');
@@ -119,14 +142,14 @@ async function correlated(session, run) {
   }
   assert.deepEqual(last.storage, last.backend);
 }
-async function submit(page, task) {
+async function submit(page, task, expectedTask = task) {
   await page.getByLabel('Task').fill(task);
   const response = page.waitForResponse(value => value.url().endsWith('/tasks') && value.request().method() === 'POST');
   await page.getByRole('button', { name: 'Submit task' }).click();
   const result = await response;
   assert.equal(result.status(), 201);
   const body = await result.json();
-  assert.equal(body.task, task); assert.match(body.id, uuid);
+  assert.equal(body.task, expectedTask); assert.match(body.id, uuid);
   assert.match(result.request().postDataJSON().requestId, uuid);
   assert.equal(body.requestId, result.request().postDataJSON().requestId);
   return body;
@@ -147,13 +170,188 @@ async function assertDatabaseClean(id) {
   if (main?.id === id) assert.equal(await ready(), false);
   if (forced) console.log(`Cleanup: ${id} / container=false / volume=false / listener=false / staging=false`);
 }
-async function retry(session, expected, page) {
+async function retry(session, expected, page, task = expected.task) {
   const path = `/api/sessions/${session}/tasks`;
-  const body = { task: expected.task, requestId: expected.requestId };
+  const body = { task, requestId: expected.requestId };
   const value = page ? await browserRequest(page, path, 'POST', body) : await request(path, 'POST', body);
   assert.equal(value.status, 201); assert.deepEqual(value.body, expected);
   const history = await correlated(session, expected.id);
   assert.deepEqual(history, expected);
+}
+const fixtureTask = calls => `fixture:tools ${JSON.stringify(calls)}`;
+const toolCall = (name, args = {}) => ({ name, args });
+const toolResults = run => {
+  const event = run.events.find(item => item.type === 'result');
+  assert.ok(event?.text.startsWith('Fixture tools: '), 'Fixture tool result is unavailable.');
+  return JSON.parse(event.text.slice('Fixture tools: '.length));
+};
+const toolValue = (run, name, index = 0) => toolResults(run).filter(item => item.name === name)[index]?.value;
+async function fixtureRun(page, session, run) {
+  const value = await waitFor(async () => {
+    const current = (await browserRequest(page, `/api/sessions/${session}`)).body.runs.find(item => item.id === run.id);
+    return current.state !== 'active' && current;
+  }, 25000);
+  assert.equal(value.state, 'completed', `Fixture tools failed: ${value.reason || ''}`);
+  return value;
+}
+async function homeFlow(alice, bob, aliceSession, bobSession) {
+  for (const [page, own, other] of [[alice, aliceSession, bobSession], [bob, bobSession, aliceSession]]) {
+    await page.goto(`${origin}/?creator=me&sort=title&direction=asc`);
+    await page.getByLabel('Creator').waitFor();
+    assert.equal(await page.getByLabel('Creator').inputValue(), 'me');
+    const data = await browserRequest(page, '/api/sessions?creator=me&sort=title&direction=asc');
+    assert.equal(data.status, 200);
+    assert.ok(data.body.sessions.some(item => item.id === own));
+    assert.equal(data.body.sessions.some(item => item.id === other), false);
+    await page.locator(`a[href="/sessions/${own}"]`).waitFor();
+    await page.getByLabel('Participant').selectOption('me');
+    await page.waitForURL(/participant=me/);
+    const participants = await browserRequest(page, '/api/sessions?participant=me');
+    assert.ok(participants.body.sessions.some(item => item.id === own));
+  }
+  for (const sort of ['activity', 'created', 'title']) for (const direction of ['asc', 'desc']) {
+    await alice.goto(`${origin}/?sort=${sort}&direction=${direction}`);
+    await alice.getByLabel('Sort').waitFor();
+    assert.equal(await alice.getByLabel('Sort').inputValue(), sort);
+    assert.equal(await alice.getByLabel('Direction').inputValue(), direction);
+    const result = await browserRequest(alice, `/api/sessions?sort=${sort}&direction=${direction}`);
+    const values = result.body.sessions;
+    await alice.locator('li a').first().waitFor();
+    const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+    const expected = [...values].sort((a, b) => {
+      const left = sort === 'title' ? a.title : Date.parse(sort === 'created' ? a.createdAt : a.activityAt);
+      const right = sort === 'title' ? b.title : Date.parse(sort === 'created' ? b.createdAt : b.activityAt);
+      const primary = sort === 'title' ? left.localeCompare(right) : compare(left, right);
+      return (direction === 'asc' ? primary : -primary) || (direction === 'asc' ? compare(a.id, b.id) : compare(b.id, a.id));
+    });
+    assert.deepEqual(values.map(item => item.id), expected.map(item => item.id));
+    assert.deepEqual(await alice.locator('li a').evaluateAll(items => items.map(item => item.getAttribute('href'))), values.map(item => `/sessions/${item.id}`));
+  }
+  await alice.goto(`${origin}/?search=${nonce}&creator=me&sort=title&direction=asc`);
+  await alice.getByLabel('Search').waitFor();
+  assert.equal(await alice.getByLabel('Search').inputValue(), nonce);
+  await alice.reload();
+  assert.equal(await alice.getByLabel('Search').inputValue(), nonce);
+  await alice.locator(`a[href="/sessions/${aliceSession}"]`).waitFor();
+  const restored = await browserRequest(alice, `/api/sessions?search=${nonce}&creator=me&sort=title&direction=asc`);
+  assert.ok(restored.body.sessions.some(item => item.id === aliceSession));
+}
+async function flow4(mainSession) {
+  const alice = await context.newPage(); const bob = await bobContext.newPage();
+  const secret = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz';
+  const decision = `decision-${nonce}`;
+  const other = Array.from({ length: 3 }, (_, index) => `other-${fresh().slice(3)}-${index}`);
+  const sanitized = text => text.replaceAll(secret, '[REDACTED]');
+  const original = `decision ${nonce} ${secret}`;
+  const updated = `decision ${nonce} Alice update`;
+  const final = `decision ${nonce} Bob final`;
+  const note = `note ${nonce} ${secret}`;
+  try {
+    for (const page of [alice, bob]) {
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'New session' }).click();
+      await page.waitForURL('**/sessions/*');
+    }
+    const aliceSession = alice.url().split('/').at(-1); const bobSession = bob.url().split('/').at(-1);
+    assert.notEqual(aliceSession, bobSession);
+    assert.notEqual(aliceSession, mainSession); assert.notEqual(bobSession, mainSession);
+    const aliceTask = fixtureTask([
+      toolCall('session_search', { search: nonce }), toolCall('session_query', { creator: 'me', status: 'completed', sort: 'title', direction: 'asc', limit: 100 }),
+      toolCall('session_note', { requestId: 'note', text: note }), toolCall('session_note', { requestId: 'note', text: note }),
+      ...other.map((id, index) => toolCall('memory_create', { id, requestId: `other-${index}`, text: `noise ${index}` })),
+      toolCall('memory_create', { id: decision, requestId: 'create', text: original }),
+      toolCall('memory_search', { search: nonce, limit: 1 }), toolCall('memory_query', { author: 'me', limit: 100 }),
+      toolCall('memory_update', { id: decision, requestId: 'alice-update', text: updated }),
+      toolCall('memory_create', { id: decision, requestId: 'create', text: original }),
+      toolCall('session_read')
+    ]);
+    const aliceSubmission = await submit(alice, aliceTask, sanitized(aliceTask));
+    const aliceRun = await fixtureRun(alice, aliceSession, aliceSubmission);
+    assert.ok(toolValue(aliceRun, 'session_search').some(item => item.id === mainSession));
+    assert.ok(toolValue(aliceRun, 'session_query').some(item => item.id === mainSession));
+    assert.equal(toolValue(aliceRun, 'session_note').id, toolValue(aliceRun, 'session_note', 1).id);
+    assert.equal(toolValue(aliceRun, 'session_note').author.id, 'alice');
+    assert.equal(toolValue(aliceRun, 'memory_search')[0].id, decision);
+    assert.ok(toolValue(aliceRun, 'memory_query').some(item => item.id === decision));
+    assert.equal(toolValue(aliceRun, 'memory_create', 3).text, sanitized(original));
+    assert.equal(toolValue(aliceRun, 'memory_create', 4).text, sanitized(original));
+    assert.equal(toolValue(aliceRun, 'memory_update').text, updated);
+    assert.equal(toolValue(aliceRun, 'session_read').notes[0].text, sanitized(note));
+    await alice.locator('#notes').getByText(sanitized(note), { exact: true }).waitFor();
+    assert.equal(await alice.getByText(secret, { exact: false }).count(), 0);
+    const aliceHttp = await observe(main.id, aliceSession);
+    const aliceSql = await observePostgres(main.id, aliceSession);
+    assert.deepEqual(aliceSql.notes, aliceHttp.backend.notes);
+    assert.equal(aliceSql.notes.length, 1); assert.equal(aliceSql.notes[0].author.id, 'alice');
+    const initialMemory = await observeMemory(main.id, [aliceSession]);
+    assert.equal(initialMemory.entries.length, 4);
+    assert.equal(initialMemory.entries.find(item => item.id === decision).text, updated);
+    assert.equal(initialMemory.requests.filter(item => item.entryId === decision).length, 2);
+    assert.equal(initialMemory.requests.find(item => item.operation === 'create' && item.entryId === decision).result.text, sanitized(original));
+    const bobTask = fixtureTask([
+      toolCall('memory_search', { search: nonce, limit: 1 }), toolCall('memory_query', { author: 'alice', limit: 100 }),
+      toolCall('memory_read', { id: decision }), toolCall('session_read', { sessionId: aliceSession }),
+      toolCall('memory_update', { id: decision, requestId: 'bob-update', text: final }),
+      toolCall('memory_update', { id: decision, requestId: 'bob-update', text: final }), toolCall('memory_read', { id: decision })
+    ]);
+    const bobSubmission = await submit(bob, bobTask);
+    const bobRun = await fixtureRun(bob, bobSession, bobSubmission);
+    assert.equal(toolValue(bobRun, 'memory_search')[0].id, decision);
+    assert.ok(toolValue(bobRun, 'memory_query').some(item => item.id === decision));
+    assert.equal(toolValue(bobRun, 'memory_read').text, updated);
+    assert.equal(toolValue(bobRun, 'memory_read').author.id, 'alice');
+    assert.equal(toolValue(bobRun, 'session_read').notes[0].text, sanitized(note));
+    assert.equal(toolValue(bobRun, 'memory_update').author.id, 'bob');
+    assert.equal(toolValue(bobRun, 'memory_update').sourceRunId, bobRun.id);
+    assert.equal(toolValue(bobRun, 'memory_read', 1).text, final);
+    assert.equal(toolValue(bobRun, 'memory_update').id, toolValue(bobRun, 'memory_update', 1).id);
+    assert.equal(await bob.getByText(secret, { exact: false }).count(), 0);
+    const bobHttp = await observe(main.id, bobSession);
+    const bobSql = await observePostgres(main.id, bobSession);
+    assert.deepEqual(bobSql.runs, bobHttp.backend.runs);
+    assert.deepEqual(toolResults(bobHttp.backend.runs[0]), toolResults(bobRun));
+    const memory = await observeMemory(main.id, [aliceSession, bobSession]);
+    assert.equal(memory.entries.find(item => item.id === decision).author.id, 'bob');
+    assert.equal(memory.entries.find(item => item.id === decision).sourceRunId, bobRun.id);
+    assert.equal(memory.entries.find(item => item.id === decision).text, final);
+    assert.equal(memory.requests.filter(item => item.entryId === decision).length, 3);
+    assert.equal(memory.requests.filter(item => item.requestId === 'bob-update').length, 1);
+    assert.equal(memory.requests.find(item => item.requestId === 'alice-update').result.author.id, 'alice');
+    assert.equal(JSON.stringify(memory).includes(secret), false);
+    await homeFlow(alice, bob, aliceSession, bobSession);
+    anonymousContext = await edgeContext(join(profileRoot, 'c5-edge-flow-anonymous'));
+    const anonymous = anonymousContext.pages()[0] || await anonymousContext.newPage();
+    await denied(anonymous, `/sessions/${aliceSession}`);
+    assert.equal((await browserRequest(anonymous, `/api/sessions?search=${nonce}`)).status, 401);
+    const outsider = await anonymous.goto(`${origin}/auth/login?account=outsider`);
+    assert.equal(outsider.status(), 403);
+    await anonymous.getByText('Not admitted.', { exact: true }).waitFor();
+    assert.equal((await browserRequest(anonymous, `/api/sessions/${aliceSession}`)).status, 401);
+    await anonymousContext.close(); anonymousContext = undefined;
+    return { aliceSession, bobSession, decision, aliceTask, bobTask, aliceRun, bobRun, secret, note: sanitized(note), final };
+  } finally { await alice.close(); await bob.close(); }
+}
+async function flow4Recovery(flow) {
+  const alice = await context.newPage(); const bob = await bobContext.newPage();
+  try {
+    await alice.goto(`${origin}/sessions/${flow.aliceSession}`);
+    await bob.goto(`${origin}/sessions/${flow.bobSession}`);
+    await retry(flow.aliceSession, flow.aliceRun, alice, flow.aliceTask);
+    await retry(flow.bobSession, flow.bobRun, bob, flow.bobTask);
+    const readTask = fixtureTask([toolCall('memory_read', { id: flow.decision }), toolCall('session_read', { sessionId: flow.aliceSession })]);
+    const readSubmission = await submit(bob, readTask);
+    const readRun = await fixtureRun(bob, flow.bobSession, readSubmission);
+    assert.equal(toolValue(readRun, 'memory_read').text, flow.final);
+    assert.equal(toolValue(readRun, 'session_read').notes[0].text, flow.note);
+    const memory = await observeMemory(main.id, [flow.aliceSession, flow.bobSession]);
+    assert.equal(memory.entries.find(item => item.id === flow.decision).text, flow.final);
+    assert.equal(memory.requests.filter(item => item.entryId === flow.decision).length, 3);
+    const notes = await observePostgres(main.id, flow.aliceSession);
+    assert.equal(notes.notes.length, 1); assert.equal(notes.notes[0].text, flow.note);
+    assert.deepEqual(notes.notes, (await observe(main.id, flow.aliceSession)).backend.notes);
+    assert.equal(JSON.stringify(memory).includes(flow.secret), false);
+    await bob.locator('#runs').getByText(flow.final, { exact: false }).first().waitFor();
+  } finally { await alice.close(); await bob.close(); }
 }
 async function browserHistory(page, link, runs) {
   await page.goto(link); await page.reload();
@@ -373,6 +571,7 @@ async function sharedFlow() {
   validateRun(failed, 'fail', 'failed');
   assert.equal(failed.reason, 'Agent execution failed. Please retry with a new task.');
   await retry(session, failed, bob);
+  const flow = await flow4(session);
   const interrupted = await submit(bob, 'interrupt me');
   await bob.locator('article').filter({ hasText: 'interrupt me' }).getByText('Fixture progress 1', { exact: true }).waitFor();
   const originalPid = main.pid;
@@ -408,12 +607,19 @@ async function sharedFlow() {
   for (const run of expected) await retry(session, run, run.author.id === 'alice' ? page : bob);
   const history = await observe(main.id, session);
   assert.deepEqual(history.backend.runs, expected);
-  assert.deepEqual((await observePostgres(main.id, session)), history.backend);
+  const finalSql = await observePostgres(main.id, session);
+  const finalMetadata = await sqlDiscovery(session);
+  assert.deepEqual(history.backend.creator, { id: finalMetadata.creator_id, login: finalMetadata.creator_login });
+  assert.deepEqual(history.backend.participants, finalMetadata.participants);
+  assert.equal(history.backend.updatedAt, new Date(finalMetadata.updated_at).toISOString());
+  const { creator, participants, updatedAt, ...backend } = history.backend;
+  assert.deepEqual(finalSql, backend);
   assert.deepEqual(history.backend.turnHolder, { id: 'bob', login: 'Bob' });
   assert.equal(await page.getByRole('button', { name: 'Submit task' }).isEnabled(), false);
   assert.equal(await bob.getByRole('button', { name: 'Submit task' }).isEnabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Stop' }).count(), 0);
   assert.equal(await bob.getByRole('button', { name: 'Stop' }).count(), 0);
+  await flow4Recovery(flow);
   const finalStop = await stop(main.id);
   assert.equal(finalStop.pid, main.pid); assert.equal(finalStop.exited, true); assert.equal(finalStop.listener, false);
   assert.equal(await ready(), false); assert.equal(finalStop.database.listener, false);

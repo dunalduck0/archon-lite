@@ -103,13 +103,19 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
     if (!usable && mode === 'sdk') return { ...selected, unavailable: true };
     return { ...selected };
   }
-  function start(task, emit, author) {
+  function start(task, emit, author, tools) {
     let handle;
     let stopped = false;
     const send = event => { if (!stopped) emit(event); };
-    if (selected.mode === 'fixture') handle = fixtureStart(task, send, fixtureDelay, fixtureFail);
+    if (selected.mode === 'fixture') handle = fixtureStart(task, send, fixtureDelay, fixtureFail, tools);
     else {
       let session;
+      let deltas = '';
+      const flush = () => {
+        if (!deltas.trim()) { deltas = ''; return; }
+        const text = deltas; deltas = '';
+        send({ type: 'progress', text });
+      };
       (async () => {
         let execution;
         if (shared) {
@@ -124,17 +130,19 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
         if (stopped) return;
         try {
           session = await execution.createSession({
-            streaming: true, availableTools: [], excludedTools: ['builtin:*', 'mcp:*', 'custom:*'], onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
-            systemMessage: { mode: 'append', content: 'Respond only to the text prompt. Do not use tools, access repositories, or perform external actions.' }
+            streaming: true, availableTools: tools ? tools.map(tool => `custom:${tool.name}`) : [], excludedTools: tools ? ['builtin:*', 'mcp:*'] : ['builtin:*', 'mcp:*', 'custom:*'], ...(tools ? { tools } : {}), onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
+            systemMessage: { mode: 'append', content: tools ? `Use only the scoped tools: ${tools.map(tool => tool.name).join(', ')}. Do not access repositories or perform external actions.` : 'Respond only to the text prompt. Do not use tools, access repositories, or perform external actions.' }
           });
           if (stopped) { await session.abort?.(); return; }
           session.on?.(event => {
-            if (event.type === 'assistant.message_delta' && typeof event.data?.deltaContent === 'string' && event.data.deltaContent.trim()) send({ type: 'progress', text: event.data.deltaContent });
+            if (event.type === 'assistant.message_delta' && typeof event.data?.deltaContent === 'string') deltas += event.data.deltaContent;
+            if (event.type === 'assistant.message') flush();
             if (event.type === 'session.error') send({ type: 'failure', text: failure });
           });
           send({ type: 'progress', text: 'Copilot SDK is processing the task.' });
           const result = await session.sendAndWait({ prompt: task }, 60000);
           if (stopped) return;
+          flush();
           if (!result || typeof result.data?.content !== 'string' || !result.data.content.trim()) send({ type: 'failure', text: failure });
           else send({ type: 'result', text: result.data.content });
         } catch { if (!stopped) send({ type: 'failure', text: failure }); }

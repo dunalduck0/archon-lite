@@ -37,10 +37,19 @@ function renderRun(run, id) {
 }
 function renderSession(value) {
   const area = content.querySelector('#runs');
-  const snapshot = JSON.stringify([value.runs, value.turnHolder]);
+  const snapshot = JSON.stringify([value.runs, value.turnHolder, value.notes]);
   if (area.dataset.snapshot === snapshot) return;
   area.dataset.snapshot = snapshot;
   area.replaceChildren(...value.runs.map(run => renderRun(run, value.id)));
+  const notes = content.querySelector('#notes');
+  if (notes) {
+    const items = (value.notes || []).map(note => {
+      const article = node('article');
+      article.append(node('p', `Author: ${note.author?.login || note.author?.id || 'unknown'}`, 'muted'), node('pre', note.text));
+      return article;
+    });
+    notes.replaceChildren(node('h3', 'Notes'), ...items);
+  }
   const holder = content.querySelector('#turn');
   if (holder) holder.textContent = value.turnHolder ? `Turn holder: ${value.turnHolder.login || value.turnHolder.id}` : 'Turn holder: unclaimed';
   const claim = content.querySelector('#claim');
@@ -56,17 +65,76 @@ async function refresh() {
   catch (e) { if (shared && (e.status === 401 || e.status === 403)) { location.reload(); return; } showError(e.message); }
   finally { pending = false; }
 }
+const homeKeys = ['search', 'creator', 'participant', 'status', 'from', 'to', 'sort', 'direction'];
+function select(id, labelText, options, selected) {
+  const label = node('label', labelText); label.htmlFor = id;
+  const value = node('select'); value.id = id; value.name = id;
+  for (const [key, text] of options) { const option = node('option', text); option.value = key; value.append(option); }
+  if (selected && ![...value.options].some(option => option.value === selected)) { const option = node('option', selected); option.value = selected; value.append(option); }
+  value.value = selected || '';
+  return [label, value];
+}
+function homeParams() {
+  const url = new URL(location.href); const sort = url.searchParams.get('sort') || url.searchParams.get('sortBy') || 'activity';
+  return Object.fromEntries(homeKeys.map(key => [key, (key === 'search' ? url.searchParams.get('search') || url.searchParams.get('q') : key === 'sort' ? sort : key === 'direction' ? url.searchParams.get('direction') || url.searchParams.get('order') : url.searchParams.get(key)) || (key === 'sort' ? 'activity' : key === 'direction' ? (sort === 'title' ? 'asc' : 'desc') : '')]));
+}
+function homeUrl(form) {
+  const url = new URL(location.href);
+  for (const key of ['q', 'sortBy', 'order']) url.searchParams.delete(key);
+  for (const key of homeKeys) {
+    const value = form.elements.namedItem(key)?.value || '';
+    if (value && !(key === 'sort' && value === 'activity') && !(key === 'direction' && value === 'desc')) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+  }
+  return url;
+}
 async function home() {
   content.replaceChildren(node('h2', 'Sessions'));
   content.append(button('New session', async () => {
     try { const value = await api('/api/sessions', 'POST', {}); location.assign(`/sessions/${value.id}`); } catch (e) { showError(e.message); }
   }));
-  const list = node('ul'); content.append(list);
-  const data = await api('/api/sessions');
-  for (const session of data.sessions) {
-    const entry = node('li'); const link = node('a', `Session ${session.id}`); link.href = `/sessions/${session.id}`; entry.append(link); list.append(entry);
+  const params = homeParams();
+  const form = node('form'); form.id = 'discovery';
+  const searchLabel = node('label', 'Search'); searchLabel.htmlFor = 'search';
+  const search = node('input'); search.id = 'search'; search.name = 'search'; search.type = 'search'; search.value = params.search;
+  form.append(searchLabel, search);
+  const actors = [['', 'Anyone'], ['me', 'Me'], ...(shared ? identity.roster.map(actor => [actor.id, actor.login || actor.id]) : [])];
+  form.append(...select('creator', 'Creator', actors, params.creator), ...select('participant', 'Participant', actors, params.participant));
+  form.append(...select('status', 'Status', [['', 'Any status'], ['empty', 'Empty'], ['active', 'Active'], ['queued', 'Queued'], ['stopped', 'Stopped'], ['completed', 'Completed'], ['failed', 'Failed'], ['interrupted', 'Interrupted']], params.status));
+  for (const [id, label] of [['from', 'From'], ['to', 'To']]) {
+    const text = node('label', label); text.htmlFor = id;
+    const input = node('input'); input.id = id; input.name = id; input.type = 'date'; input.value = params[id]; form.append(text, input);
   }
-  if (!data.sessions.length) list.append(node('li', 'No sessions yet.'));
+  form.append(...select('sort', 'Sort', [['activity', 'Activity'], ['created', 'Created'], ['title', 'Title']], params.sort), ...select('direction', 'Direction', [['asc', 'Ascending'], ['desc', 'Descending']], params.direction));
+  const submit = node('button', 'Search'); submit.type = 'submit'; form.append(submit);
+  const list = node('ul'); content.append(form, list);
+  let timer;
+  let latest = 0;
+  const update = () => {
+    clearTimeout(timer);
+    const url = homeUrl(form);
+    if (url.href !== location.href) history.pushState({}, '', url);
+    return load();
+  };
+  async function load() {
+    const mark = ++latest;
+    try {
+      const query = new URL(location.href).searchParams;
+      const data = await api(`/api/sessions${query.size ? `?${query}` : ''}`);
+      if (mark !== latest) return;
+      list.replaceChildren();
+      for (const session of data.sessions) {
+        const entry = node('li'); const link = node('a', session.title === session.id ? `Session ${session.id}` : session.title);
+        link.href = `/sessions/${session.id}`; entry.append(link); list.append(entry);
+      }
+      if (!data.sessions.length) list.append(node('li', query.size ? 'No matching sessions.' : 'No sessions yet.'));
+      showError('');
+    } catch (e) { if (mark === latest) showError(e.message); }
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); update(); });
+  for (const field of form.querySelectorAll('select, input[type=date]')) field.addEventListener('change', update);
+  search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(update, 250); });
+  await load();
 }
 async function session(id) {
   current = id;
@@ -82,6 +150,7 @@ async function session(id) {
   const submit = node('button', 'Submit task'); submit.id = 'submit'; submit.type = 'submit';
   form.append(label, input, submit); content.append(form);
   const runs = node('section'); runs.id = 'runs'; content.append(runs);
+  const notes = node('section'); notes.id = 'notes'; content.append(notes);
   form.addEventListener('submit', async e => {
     e.preventDefault(); if (!input.value.trim()) { showError('Task must not be blank.'); return; }
     submit.disabled = true;
@@ -100,11 +169,14 @@ async function route() {
     if (!shared) document.querySelector('header p').textContent = 'Standalone operator mode';
     if (shared) {
       const header = document.querySelector('header');
+      header.querySelectorAll('[data-identity]').forEach(item => item.remove());
       const actor = node('p', `Actor: ${identity.actor.login || identity.actor.id}`);
       const roster = node('p', `Admitted roster: ${identity.roster.map(item => item.login || item.id).join(', ')}`);
-      header.append(actor, roster, button('Sign out', async () => {
+      const signout = button('Sign out', async () => {
         try { await api('/auth/logout', 'POST', {}); location.assign('/'); } catch (e) { showError(e.message); }
-      }));
+      });
+      for (const item of [actor, roster, signout]) item.dataset.identity = 'true';
+      header.append(actor, roster, signout);
     }
     if (match) await session(match[1]); else if (location.pathname === '/') await home(); else throw new Error('Not found.'); if (mark !== revision) return;
   }
@@ -115,3 +187,4 @@ setInterval(refresh, 500);
 window.addEventListener('online', refresh);
 window.addEventListener('focus', refresh);
 window.addEventListener('pageshow', refresh);
+window.addEventListener('popstate', route);

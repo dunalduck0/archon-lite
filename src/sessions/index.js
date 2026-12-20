@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { createStore, ServiceError, validId } from '../store/index.js';
+import { redact, sanitized, taskHash, publicRun, publicSession } from '../store/common.js';
 import { createAdapter } from '../agent/index.js';
+import { createAgentTools } from '../agent/tools/index.js';
 
 export { ServiceError } from '../store/index.js';
-export function createSessions({ backend, url, directory, agent, shared = false } = {}) {
-  return new Sessions(createStore({ backend, url, directory }), createAdapter({ ...agent, shared }), { shared });
+export function createSessions({ backend, url, directory, agent, shared = false, redactor } = {}) {
+  return new Sessions(createStore({ backend, url, directory, redactor }), createAdapter({ ...agent, shared }), { shared, redactor });
 }
 
 const failure = 'Agent execution failed. Please retry with a new task.';
@@ -18,10 +20,13 @@ const runFor = (session, id) => {
 const queue = session => session.runs.filter(run => run.state === 'queued').sort((a, b) => (a.queueOrder ?? 0) - (b.queueOrder ?? 0));
 const queueOrder = session => Math.max(0, ...session.runs.map(run => run.queueOrder || 0)) + 1;
 const cancel = handle => { try { handle?.cancel?.(); } catch {} };
+const standalone = { id: 'operator', login: 'Standalone operator' };
 
 export class Sessions {
-  constructor(store, adapter, { shared = false, identity } = {}) {
+  constructor(store, adapter, { shared = false, identity, redactor } = {}) {
     this.store = store; this.adapter = adapter; this.shared = shared || !!identity; this.identity = identity;
+    this.redactor = redactor || store?.redactor || redact;
+    if (store) store.redactor = this.redactor;
     if (identity && adapter) adapter.identity = identity;
     this.active = new Map(); this.draining = new Map();
   }
@@ -35,7 +40,12 @@ export class Sessions {
     if (this.shared) { actor = await this.actor(actor); }
     return this.store.create({ id: randomUUID(), ...(this.shared ? { actor } : {}) });
   }
-  async list() { return this.store.list(); }
+  async list(options = {}, actor) {
+    if (this.shared) actor = await this.actor(actor);
+    return this.store.list(options, actor);
+  }
+  async search(search, options = {}, actor) { return this.list({ ...options, search }, actor); }
+  async query(options = {}, actor) { return this.list(options, actor); }
   async load(id) {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session or run ID.');
     const value = await this.store.raw(id);
@@ -45,7 +55,7 @@ export class Sessions {
         handle.cancelled = true; cancel(handle); this.active.delete(key);
       }
     }
-    return value;
+    return publicSession(value);
   }
   async actor(actor) {
     const value = actorValue(actor);
@@ -58,26 +68,65 @@ export class Sessions {
     if (!actor || !run.author || run.author.id !== actor.id) throw new ServiceError(403, 'Only the original run author may control this run.');
     return run;
   }
+  async toolScope(id, runId, generation, actor) {
+    if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
+    if (this.shared) await this.actor(actor);
+    const value = await this.store.raw(id, true);
+    const run = runFor(value, runId);
+    if ((run.generation || 0) !== generation || run.state !== 'active' || (this.shared && run.author?.id !== actor?.id) || this.active.get(`${id}:${runId}`)?.generation !== generation) throw new ServiceError(409, 'Agent tool scope is stale.');
+    return actor;
+  }
+  async appendNote(id, runId, generation, actor, requestId, text) {
+    await this.toolScope(id, runId, generation, actor);
+    const hash = taskHash(text);
+    const safe = await sanitized(text, this.redactor);
+    let note;
+    await this.store.change(id, async (session, context) => {
+      if (this.shared) {
+        if (context?.admitted && this.identity?.store === this.store) {
+          if (!await context.admitted(actor?.id)) throw new ServiceError(403, 'Not admitted.');
+        } else await this.actor(actor);
+      }
+      const run = runFor(session, runId);
+      if ((run.generation || 0) !== generation || run.state !== 'active' || this.active.get(`${id}:${runId}`)?.generation !== generation) throw new ServiceError(409, 'Agent tool scope is stale.');
+      if (this.shared && run.author?.id !== actor?.id) throw new ServiceError(409, 'Agent tool scope is stale.');
+      const notes = session.notes || (session.notes = []);
+      const previous = notes.find(item => item.runId === runId && item.operation === 'append_note' && item.requestId === requestId);
+      if (previous) {
+        if (previous.contentHash !== hash || previous.author?.id !== actor?.id) throw new ServiceError(409, 'Request ID already belongs to a different actor or note.');
+        note = previous; return;
+      }
+      note = { id: randomUUID(), runId, operation: 'append_note', requestId, author: actor, text: safe, contentHash: hash, createdAt: new Date().toISOString() };
+      notes.push(note);
+    });
+    return note;
+  }
+  async memoryScope(id, runId, generation, actor) {
+    await this.toolScope(id, runId, generation, actor);
+    return { sessionId: id, runId, generation, actor, checkAdmission: !!(this.identity?.store === this.store && this.shared) };
+  }
   async claim(id, actor) {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session or run ID.');
     if (!this.shared) throw new ServiceError(404, 'Not found.');
     actor = await this.actor(actor);
     const value = await this.store.change(id, session => { session.turnHolder = actor; });
     await this.drain(id);
-    return value;
+    return publicSession(value);
   }
   async submit(id, task, requestId, actor) {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session or run ID.');
     if (typeof task !== 'string' || !task.trim() || task.length > 4000) throw new ServiceError(400, 'Task must contain 1–4000 characters.');
     if (requestId !== undefined && (typeof requestId !== 'string' || !validId(requestId))) throw new ServiceError(400, 'Invalid request ID.');
     if (this.shared) actor = await this.actor(actor);
+    const hash = taskHash(task);
+    const safeTask = await sanitized(task, this.redactor);
     if (requestId) {
-      const current = await this.load(id);
+      const current = await this.store.raw(id, true);
       const existing = current.runs.find(run => run.requestId === requestId);
-      if (existing) return this.duplicate(existing, task, actor);
+      if (existing) return this.duplicate(existing, hash, actor);
     }
     const selection = this.shared ? this.adapter.select() : await this.adapter.ready?.() || this.adapter.select();
-    const run = { id: randomUUID(), requestId, task, state: 'active', mode: selection.mode, reason: selection.reason, events: [], createdAt: new Date().toISOString(), ...(this.shared ? { author: actor } : {}) };
+    const run = { id: randomUUID(), requestId, task: safeTask, taskHash: hash, state: 'active', mode: selection.mode, reason: selection.reason, events: [], createdAt: new Date().toISOString(), ...(this.shared ? { author: actor } : {}) };
     if (selection.unavailable) { run.state = 'failed'; run.reason = selection.reason; }
     let accepted = false;
     let duplicate;
@@ -94,14 +143,14 @@ export class Sessions {
       session.runs.push(run);
       accepted = true;
     });
-    if (duplicate) return this.duplicate(value.runs.find(item => item.id === duplicate.id), task, actor);
+    if (duplicate) return this.duplicate(value.runs.find(item => item.id === duplicate.id), hash, actor);
     if (accepted && run.state === 'active') this.dispatch(id, run);
     else if (accepted && this.shared) await this.drain(id);
-    return run;
+    return publicRun(runFor(value, run.id));
   }
-  duplicate(run, task, actor) {
-    if (this.shared && (run.author?.id !== actor.id || run.task !== task)) throw new ServiceError(409, 'Request ID already belongs to a different actor or task.');
-    return run;
+  duplicate(run, hash, actor) {
+    if (this.shared && (run.author?.id !== actor.id || (run.taskHash || taskHash(run.task)) !== hash)) throw new ServiceError(409, 'Request ID already belongs to a different actor or task.');
+    return publicRun(run);
   }
   dispatch(id, run) {
     const key = `${id}:${run.id}`;
@@ -134,16 +183,20 @@ export class Sessions {
               current.state = 'failed'; current.reason = safe(event.text); terminal = true;
             } else return;
           });
-        } catch { return; }
+        } catch (error) {
+          if (error instanceof ServiceError && error.status === 503 && error.message === 'Content redaction unavailable.') throw error;
+          return;
+        }
         if (terminal && this.active.get(key) === placeholder) {
           this.active.delete(key);
           if (this.shared) await this.drain(id).catch(() => {});
         }
       };
       const pending = (placeholder.pending || Promise.resolve()).catch(() => {}).then(update);
+      pending.catch(() => {});
       placeholder.pending = pending;
       return pending;
-    }, this.shared ? run.author : undefined); }
+    }, this.shared ? run.author : undefined, createAgentTools({ sessions: this, sessionId: id, runId: run.id, generation, actor: this.shared ? run.author : standalone })); }
     catch {
       this.active.delete(key);
       this.store.change(id, session => {
@@ -205,7 +258,7 @@ export class Sessions {
     const handle = this.active.get(key);
     if (handle) { handle.cancelled = true; cancel(handle); this.active.delete(key); }
     await this.drain(id);
-    return runFor(value, runId);
+    return publicRun(runFor(value, runId));
   }
   async resume(id, runId, actor) {
     if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
@@ -227,7 +280,7 @@ export class Sessions {
     });
     if (dispatch) this.dispatch(id, dispatch);
     else if (changed) await this.drain(id);
-    return runFor(value, runId);
+    return publicRun(runFor(value, runId));
   }
   async close() {
     for (const handle of this.active.values()) cancel(handle);

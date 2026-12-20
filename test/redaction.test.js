@@ -1,0 +1,137 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Sessions } from '../src/sessions/index.js';
+import { Store } from '../src/store/index.js';
+import { createAdapter } from '../src/agent/index.js';
+import { listen } from '../src/web/index.js';
+import { request, temporary } from './helpers.js';
+
+const alice = { id: 'alice', login: 'Alice' };
+const bob = { id: 'bob', login: 'Bob' };
+const secret = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz';
+const other = 'ghp_abcdefghijklmnopqrstuvwxyz1234567890';
+const controlled = () => {
+  const calls = [];
+  return { calls, select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb) { calls.push({ task, cb }); return { cancel() {} }; } };
+};
+
+test('A-10 T-07 redacts disk/HTTP/legacy reads and preserves raw shared retry equality', async t => {
+  const directory = await temporary(t);
+  const store = new Store(directory);
+  const adapter = controlled();
+  const sessions = new Sessions(store, adapter, { shared: true, identity: { admitted: async () => true } });
+  const server = await listen({ sessions, host: '127.0.0.1', port: 0, ephemeral: true });
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const id = (await sessions.create(alice)).id;
+  const submitted = await sessions.submit(id, `first ${secret}`, 'same', alice);
+  assert.equal(submitted.task, 'first [REDACTED]');
+  assert.equal(submitted.taskHash, undefined);
+  assert.doesNotMatch(await readFile(join(directory, 'sessions', `${id}.json`), 'utf8'), /ghp_/);
+  assert.equal((await sessions.submit(id, `first ${secret}`, 'same', alice)).id, submitted.id);
+  await assert.rejects(sessions.submit(id, `first ${other}`, 'same', alice), e => e.status === 409);
+  await assert.rejects(sessions.submit(id, `first ${secret}`, 'same', bob), e => e.status === 409);
+  assert.equal(adapter.calls.length, 1);
+  assert.equal(adapter.calls[0].task, 'first [REDACTED]');
+  await adapter.calls[0].cb({ type: 'progress', text: `Bearer ${secret}` });
+  await adapter.calls[0].cb({ type: 'result', text: `url https://user:${other}@example.test/ password="private-value-123"` });
+  const visible = await request(origin, `/api/sessions/${id}`);
+  assert.equal(visible.status, 200);
+  assert.doesNotMatch(JSON.stringify(visible.body), /ghp_|private-value|user:/);
+  assert.match(visible.body.runs[0].events[0].text, /\[REDACTED\]/);
+  const legacy = await store.raw(id, true);
+  legacy.runs[0].task = `legacy ${other}`;
+  legacy.runs[0].events.push({ seq: 3, type: 'progress', text: `api_key=${secret}` });
+  legacy.runs[0].reason = `private ${secret}`;
+  delete legacy.runs[0].taskHash;
+  await writeFile(join(directory, 'sessions', `${id}.json`), JSON.stringify(legacy));
+  const raw = await readFile(join(directory, 'sessions', `${id}.json`), 'utf8');
+  assert.match(raw, /ghp_/);
+  const replay = await request(origin, `/api/sessions/${id}`);
+  assert.doesNotMatch(JSON.stringify(replay.body), /ghp_/);
+  assert.equal(replay.body.runs[0].task, 'legacy [REDACTED]');
+  assert.equal((await sessions.submit(id, `legacy ${other}`, 'same', alice)).id, submitted.id);
+  await assert.rejects(sessions.submit(id, `legacy ${secret}`, 'same', alice), e => e.status === 409);
+});
+
+test('A-10 T-07 failed redaction is 503 and never dispatches or commits unsafe content', async t => {
+  const directory = await temporary(t);
+  const store = new Store(directory);
+  const adapter = controlled();
+  let fail = false;
+  const redactor = async text => { if (fail) throw new Error(`private failure ${secret}`); return text; };
+  const sessions = new Sessions(store, adapter, { redactor });
+  const id = (await sessions.create()).id;
+  const server = await listen({ sessions, host: '127.0.0.1', port: 0, ephemeral: true });
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  fail = true;
+  const response = await request(origin, `/api/sessions/${id}/tasks`, 'POST', { task: `unsafe ${secret}`, requestId: 'r' });
+  assert.equal(response.status, 503);
+  assert.doesNotMatch(JSON.stringify(response.body), /ghp_|private/);
+  assert.equal(adapter.calls.length, 0);
+  assert.equal((await new Store(directory).raw(id)).runs.length, 0);
+  fail = false;
+  const run = await sessions.submit(id, 'safe', 'safe');
+  fail = true;
+  await assert.rejects(adapter.calls[0].cb({ type: 'progress', text: `unsafe ${secret}` }), error => error.status === 503);
+  const stored = await new Store(directory).raw(id);
+  assert.equal(stored.runs[0].id, run.id);
+  assert.equal(stored.runs[0].events.length, 0);
+  assert.equal(stored.runs[0].state, 'active');
+  assert.doesNotMatch(await readFile(join(directory, 'sessions', `${id}.json`), 'utf8'), /ghp_/);
+});
+
+test('A-10 T-07 SDK deltas are combined before redaction and never leak split secrets', async t => {
+  let config;
+  const sdk = { async start() {}, async createSession(value) {
+    config = value;
+    return { on(cb) { this.cb = cb; }, async sendAndWait() {
+      for (const text of ['safe ', 'gh', 'p_123456', '7890abcdefgh', 'ijklmnopqrstuvwxyz', '\nnext ', 'Bear', 'er ', 'private-value-123']) this.cb({ type: 'assistant.message_delta', data: { deltaContent: text } });
+      return { data: { content: 'final safe' } };
+    } };
+  } };
+  const adapter = createAdapter({ mode: 'sdk', sdk });
+  const events = [];
+  await new Promise(resolve => adapter.start('safe', event => { events.push(event); if (event.type === 'result') resolve(); }));
+  assert.equal(config.streaming, true);
+  assert.equal(events.some(event => event.type === 'progress' && event.text === 'safe '), false);
+  assert.equal(events.some(event => event.type === 'progress' && event.text === 'gh'), false);
+  assert.ok(events.some(event => event.type === 'progress' && event.text.includes('ghp_1234567890abcdefghijklmnopqrstuvwxyz')));
+  assert.ok(events.some(event => event.type === 'progress' && event.text.includes('Bearer private-value-123')));
+  const store = new Store(await temporary(t));
+  const sessions = new Sessions(store, adapter);
+  const id = (await sessions.create()).id;
+  await sessions.submit(id, 'safe');
+  const until = Date.now() + 3000;
+  while (Date.now() < until && (await sessions.load(id)).runs[0].state !== 'completed') await new Promise(resolve => setTimeout(resolve, 20));
+  const run = (await sessions.load(id)).runs[0];
+  assert.equal(run.state, 'completed');
+  assert.doesNotMatch(JSON.stringify(run), /ghp_|private-value/);
+  assert.ok(run.events.some(event => event.text.includes('[REDACTED]')));
+});
+
+test('A-10 T-07 store redactor survives Sessions wiring and JSON/response reasons are protected', async t => {
+  const directory = await temporary(t);
+  const store = new Store(directory, { redactor: text => text.replaceAll('custom-sensitive-value', '[REDACTED]') });
+  const adapter = controlled();
+  adapter.select = () => ({ mode: 'fixture', reason: 'custom-sensitive-value' });
+  const sessions = new Sessions(store, adapter);
+  const id = (await sessions.create()).id;
+  const run = await sessions.submit(id, 'custom-sensitive-value');
+  assert.equal(run.task, '[REDACTED]');
+  assert.equal(run.reason, '[REDACTED]');
+  await adapter.calls[0].cb({ type: 'progress', text: 'custom-sensitive-value' });
+  const stored = await readFile(join(directory, 'sessions', `${id}.json`), 'utf8');
+  assert.doesNotMatch(stored, /custom-sensitive-value/);
+  const value = await sessions.load(id);
+  assert.equal(value.runs[0].events[0].text, '[REDACTED]');
+  const json = '{"password": "my-super-secret-123", "api_key": "abc123456789", "client_secret": "xyz987654321"}';
+  const defaults = new Sessions(new Store(await temporary(t)), controlled());
+  const defaultsId = (await defaults.create()).id;
+  const safe = await defaults.submit(defaultsId, json);
+  assert.doesNotMatch(safe.task, /my-super-secret|abc123456789|xyz987654321/);
+  assert.deepEqual(JSON.parse(safe.task), { password: '[REDACTED]', api_key: '[REDACTED]', client_secret: '[REDACTED]' });
+});

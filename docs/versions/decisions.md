@@ -36,3 +36,6 @@ The user's explicit arena authorization makes this session the proxy for all des
 | 0.4 | What about HTTPS and real SDK? | No domain/sudo for real certificates; retain explicit LAN HTTP fixture verification and record real certificate/operator setup as outstanding. Ubuntu SDK auth remains outstanding. |
 | 0.4 | Is the v0.4 design approved? | Yes. The proxy approves full design and AGENTS: shared default requiring PostgreSQL, explicitly labeled standalone for old local behavior, FIFO queue, basic author-only Resume, and legacy unattributed history without invented controls. |
 | 0.4 | Is the implementation plan approved? | Yes. T-04 identity/admission, T-05 author/turn/queue/SDK isolation, T-06 shared Edge/SQL proof, in that order. |
+| 0.5 | Which boundary comes next? | Shared Memory plus agent tools and minimal UI search/list; defer artifact rendering/PR automation/dev containers if needed to stay focused. |
+| 0.5 | Is the v0.5 design approved? | Yes. The proxy approves shared PostgreSQL-only Memory, standalone session tools without Memory, idempotent attributed writes, redaction fail-closed and URL-backed home filters/sort. |
+| 0.5 | Is the v0.5 plan approved? | Yes. T-07 redaction, T-08 home search, T-09 runtime session tools, T-10 shared PostgreSQL Memory, T-11 real Edge/SSH SQL recovery; no PRs. |

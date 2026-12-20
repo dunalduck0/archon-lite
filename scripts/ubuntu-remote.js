@@ -33,7 +33,10 @@ const state = async () => { try { return JSON.parse(await readFile(statePath, 'u
 const dbState = async () => { try { return JSON.parse(await readFile(databasePath, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
 const socket = pid => {
   try { return readdir(`/proc/${pid}/fd`).then(async names => {
-    const links = await Promise.all(names.map(name => readlink(`/proc/${pid}/fd/${name}`)));
+    const links = await Promise.all(names.map(name => readlink(`/proc/${pid}/fd/${name}`).catch(error => {
+      if (error.code === 'ENOENT' || error.code === 'ESRCH') return null;
+      throw error;
+    })));
     return links.filter(Boolean);
   }); } catch { return Promise.resolve([]); }
 };
@@ -190,7 +193,7 @@ async function secret(value) {
 }
 async function sql(value, query, wrong = false) {
   const password = wrong ? 'invalid-authentication-probe' : await secret(value);
-  const result = await command('docker', psqlArgs(query), { input: `${password}\n`, timeout: 10000 });
+  const result = await command('docker', psqlArgs(query), { input: `${password}\n`, timeout: 10000, limit: 1000000 });
   if (result.code !== 0) {
     if (wrong && /password authentication failed/i.test(result.text)) fail('Database authentication failed as expected.');
     if (wrong && /no password supplied|fe_sendauth/i.test(result.text)) fail('Database authentication probe received no input.');

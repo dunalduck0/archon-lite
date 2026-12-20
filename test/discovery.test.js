@@ -1,0 +1,94 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Sessions } from '../src/sessions/index.js';
+import { Store } from '../src/store/index.js';
+import { ServiceError } from '../src/store/common.js';
+import { listen } from '../src/web/index.js';
+import { temporary } from './helpers.js';
+
+const alice = { id: 'alice', login: 'Alice' };
+const bob = { id: 'bob', login: 'Bob' };
+const adapter = () => ({ select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start() { return { cancel() {} }; } });
+const identity = { async admitted(id) { return ['alice', 'bob'].includes(id); } };
+
+test('A-05 A-07 A-09 A-10 T-08 protected discovery filters before limits and persists creator/participants', async t => {
+  const store = new Store(await temporary(t));
+  const sessions = new Sessions(store, adapter(), { shared: true, identity });
+  const first = (await sessions.create(alice)).id;
+  const second = (await sessions.create(bob)).id;
+  const empty = (await sessions.create(alice)).id;
+  await sessions.submit(first, 'Zulu decision ghp_1234567890abcdefghijklmnopqrstuvwxyz', 'first', alice);
+  await sessions.claim(first, bob);
+  await sessions.submit(first, 'Bob transcript', 'second', bob);
+  await sessions.submit(second, 'Alpha plan', 'third', bob);
+  await store.change(first, value => { value.runs[0].events.push({ seq: 1, type: 'progress', text: 'needle-in-transcript' }); });
+  const title = (await sessions.list({ search: 'Zulu' }, alice))[0];
+  assert.equal(title.id, first);
+  assert.equal(title.title, 'Zulu decision [REDACTED]');
+  assert.deepEqual(title.creator, alice);
+  assert.deepEqual(title.participants, [alice, bob]);
+  assert.equal(title.status, 'active');
+  assert.equal((await sessions.load(first)).creator.id, 'alice');
+  assert.equal((await sessions.list({ creator: 'me' }, bob))[0].id, second);
+  assert.deepEqual((await sessions.list({ participant: 'me' }, alice)).map(item => item.id).sort(), [first, empty].sort());
+  assert.deepEqual((await sessions.list({ participant: 'me' }, bob)).map(item => item.id).sort(), [first, second].sort());
+  assert.equal((await sessions.list({ search: 'needle-in-transcript', limit: 1 }, alice))[0].id, first);
+  assert.equal((await sessions.list({ search: 'ghp_', limit: 1 }, alice)).length, 0);
+  assert.equal((await sessions.list({ status: 'queued', limit: 1 }, alice))[0].id, first);
+  assert.equal((await sessions.list({ status: 'empty', limit: 1 }, alice))[0].id, empty);
+  assert.equal((await sessions.list({ status: 'empty' }, alice))[0].title, empty);
+  assert.equal((await sessions.list({ from: '2999-01-01' }, alice)).length, 0);
+  assert.equal((await sessions.list({ to: '2000-01-01' }, alice)).length, 0);
+  assert.equal((await sessions.list({ from: '2000-01-01', to: '2999-01-01' }, alice)).length, 3);
+  const ordered = await sessions.list({ sort: 'title', direction: 'asc' }, alice);
+  assert.deepEqual(ordered.map(item => item.title).sort((a, b) => a.localeCompare(b)), ordered.map(item => item.title));
+  assert.deepEqual((await sessions.list({ sort: 'title', direction: 'desc' }, alice)).map(item => item.id), ordered.map(item => item.id).reverse());
+  assert.equal((await sessions.search('needle', { limit: 1 }, alice))[0].id, first);
+  assert.equal((await sessions.query({ creator: 'bob' }, alice))[0].id, second);
+  await assert.rejects(sessions.list({ sort: 'bad' }, alice), error => error.status === 400);
+  await assert.rejects(sessions.list({ limit: 0 }, alice), error => error.status === 400);
+  await assert.rejects(sessions.list({ creator: 'me' }), error => error.status === 403);
+  await assert.rejects(sessions.search('needle', {}, { id: 'outsider' }), error => error.status === 403);
+  await assert.rejects(sessions.query({ participant: 'me' }), error => error.status === 403);
+  for (const options of [{ creator: ['alice', 'bob'] }, { participant: { id: 'alice' } }, { search: ['needle'] }, { status: ['active', {}] }]) await assert.rejects(sessions.list(options, alice), error => error.status === 400);
+});
+
+test('A-05 A-08 A-10 T-08 protected HTTP search never exposes titles to denied actors', async t => {
+  const store = new Store(await temporary(t));
+  const roster = [alice, bob];
+  const auth = { oauth: {}, async actor(value) { if (!value) throw new ServiceError(401, 'Sign in to continue.'); if (value === 'outsider') throw new ServiceError(403, 'Not admitted.'); return roster.find(item => item.id === value); }, async roster() { return roster; }, async admitted(id) { return roster.some(item => item.id === id); } };
+  const sessions = new Sessions(store, adapter(), { shared: true, identity: auth });
+  const server = await listen({ sessions, identity: auth, host: '127.0.0.1', port: 0, ephemeral: true });
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const id = (await sessions.create(alice)).id;
+  await sessions.submit(id, 'private-title-marker', 'r', alice);
+  for (const cookie of ['', 'outsider']) {
+    const response = await fetch(`${origin}/api/sessions?search=private-title-marker&creator=me`, { headers: cookie ? { cookie: `c5_session=${cookie}` } : {} });
+    assert.equal(response.status, cookie ? 403 : 401);
+    assert.doesNotMatch(await response.text(), /private-title-marker|sessions/);
+  }
+  const response = await fetch(`${origin}/api/sessions?search=private-title-marker&creator=me`, { headers: { cookie: 'c5_session=alice' } });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).sessions[0].id, id);
+  assert.equal((await fetch(`${origin}/api/sessions?sort=bad`, { headers: { cookie: 'c5_session=alice' } })).status, 400);
+});
+
+test('A-05 A-07 A-09 T-08 activity/creation ordering and legacy ownership never infer from claims', async t => {
+  const store = new Store(await temporary(t));
+  const sessions = new Sessions(store, adapter(), { shared: true, identity });
+  const a = (await sessions.create(alice)).id;
+  const b = (await sessions.create(bob)).id;
+  await store.change(a, value => { value.createdAt = '2020-01-01T00:00:00.000Z'; value.updatedAt = '2024-01-01T00:00:00.000Z'; });
+  await store.change(b, value => { value.createdAt = '2021-01-01T00:00:00.000Z'; value.updatedAt = '2023-01-01T00:00:00.000Z'; });
+  assert.deepEqual((await sessions.list({ sort: 'created', direction: 'asc' }, alice)).map(item => item.id), [a, b]);
+  assert.deepEqual((await sessions.list({ sort: 'created', direction: 'desc' }, alice)).map(item => item.id), [b, a]);
+  assert.deepEqual((await sessions.list({ sort: 'activity', direction: 'asc' }, alice)).map(item => item.id), [b, a]);
+  assert.deepEqual((await sessions.list({ sort: 'activity', direction: 'desc' }, alice)).map(item => item.id), [a, b]);
+  const legacy = (await store.create({ id: 'legacy' })).id;
+  await store.change(legacy, value => { value.turnHolder = bob; value.runs.push({ id: 'old-run', task: 'legacy', state: 'stopped', events: [], mode: 'fixture', createdAt: '2022-01-01T00:00:00.000Z' }); });
+  const restored = new Sessions(store, adapter(), { shared: true, identity });
+  assert.equal((await restored.load(legacy)).creator, undefined);
+  assert.deepEqual((await restored.list({ search: 'legacy' }, alice))[0].participants, []);
+  assert.equal((await restored.list({ creator: 'bob' }, alice)).some(item => item.id === legacy), false);
+});

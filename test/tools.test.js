@@ -1,0 +1,124 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Sessions } from '../src/sessions/index.js';
+import { Store } from '../src/store/index.js';
+import { createAdapter } from '../src/agent/index.js';
+import { temporary } from './helpers.js';
+
+const alice = { id: 'alice', login: 'Alice' };
+const bob = { id: 'bob', login: 'Bob' };
+const controlled = () => {
+  const calls = [];
+  return { calls, select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb, actor, tools) { calls.push({ task, cb, actor, tools }); return { cancel() {} }; } };
+};
+const handlers = tools => Object.fromEntries(tools.map(tool => [tool.name, tool.handler]));
+
+test('A-10 T-09 standalone scoped SDK handlers support search/query/read and attributed notes', async t => {
+  const store = new Store(await temporary(t));
+  const adapter = controlled();
+  const sessions = new Sessions(store, adapter);
+  const id = (await sessions.create()).id;
+  const run = await sessions.submit(id, 'find decision');
+  const tools = handlers(adapter.calls[0].tools);
+  assert.deepEqual(Object.keys(tools), ['session_search', 'session_query', 'session_read', 'session_note']);
+  assert.equal((await tools.session_search({ search: 'decision' }))[0].id, id);
+  assert.equal((await tools.session_query({ status: 'active' }))[0].id, id);
+  assert.equal((await tools.session_read({ limit: 1 })).runs[0].id, run.id);
+  const note = await tools.session_note({ requestId: 'r1', text: 'decision ghp_1234567890abcdefghijklmnopqrstuvwxyz' });
+  assert.equal(note.text, 'decision [REDACTED]');
+  assert.equal(note.author.id, 'operator');
+  assert.equal((await tools.session_note({ requestId: 'r1', text: 'decision ghp_1234567890abcdefghijklmnopqrstuvwxyz' })).id, note.id);
+  await assert.rejects(tools.session_note({ requestId: 'r1', text: 'decision ghp_abcdefghijklmnopqrstuvwxyz1234567890' }), error => error.status === 409);
+  assert.equal((await sessions.load(id)).notes.length, 1);
+  assert.equal((await tools.session_read({})).notes[0].id, note.id);
+  assert.equal((await tools.session_search({ search: 'decision' }))[0].matches.some(item => item.type === 'note'), true);
+  await assert.rejects(tools.session_note({ requestId: 'r2', text: 'bad', sessionId: 'other' }), error => error.status === 403);
+  await assert.rejects(tools.session_note({ requestId: 'r2', text: 'bad', actor: 'bob' }), error => error.status === 403);
+  await assert.rejects(tools.session_note({ requestId: 'r2', text: 'bad', sql: 'SELECT 1' }), error => error.status === 403);
+  await assert.rejects(tools.session_note({ requestId: 'r2', text: 'bad', operation: 'history' }), error => error.status === 403);
+  await assert.rejects(tools.session_read({ limit: 101 }), error => error.status === 400);
+});
+
+test('A-01 A-02 A-08 A-09 A-10 T-09 shared attribution, concurrent retries and stale generations', async t => {
+  const store = new Store(await temporary(t));
+  const adapter = controlled();
+  let admitted = true;
+  const sessions = new Sessions(store, adapter, { shared: true, identity: { admitted: async id => id === 'alice' || (id === 'bob' && admitted) } });
+  const a = (await sessions.create(alice)).id;
+  const b = (await sessions.create(bob)).id;
+  const run = await sessions.submit(a, 'Alice decision', 'r', alice);
+  const first = handlers(adapter.calls[0].tools);
+  const retries = await Promise.all([first.session_note({ requestId: 'same', text: 'safe decision' }), first.session_note({ requestId: 'same', text: 'safe decision' })]);
+  assert.equal(retries[0].id, retries[1].id);
+  assert.equal((await sessions.load(a)).notes.length, 1);
+  assert.deepEqual(retries[0].author, alice);
+  const bobRun = await sessions.submit(b, 'Bob reads', 'b', bob);
+  const bobTools = handlers(adapter.calls[1].tools);
+  assert.equal((await bobTools.session_read({ sessionId: a })).notes[0].text, 'safe decision');
+  await assert.rejects(bobTools.session_note({ sessionId: a, requestId: 'cross', text: 'bad' }), error => error.status === 403);
+  await sessions.stop(a, run.id, alice);
+  await assert.rejects(first.session_note({ requestId: 'stale', text: 'bad' }), error => error.status === 409);
+  await sessions.resume(a, run.id, alice);
+  const resumed = handlers(adapter.calls[2].tools);
+  await assert.rejects(first.session_note({ requestId: 'stale', text: 'bad' }), error => error.status === 409);
+  assert.equal((await resumed.session_note({ requestId: 'same', text: 'safe decision' })).id, retries[0].id);
+  assert.equal((await sessions.load(a)).notes.length, 1);
+  admitted = false;
+  await assert.rejects(bobTools.session_search({ search: 'Alice' }), error => error.status === 403);
+  await assert.rejects(bobTools.session_note({ requestId: 'revoked', text: 'bad' }), error => error.status === 403);
+  assert.equal(bobRun.author.id, 'bob');
+});
+
+test('A-08 A-09 A-10 T-09 legacy notes redact, failures close and restarts replay without mutation', async t => {
+  const directory = await temporary(t);
+  const store = new Store(directory);
+  const adapter = controlled();
+  let admitted = true;
+  const identity = { admitted: async () => admitted };
+  const sessions = new Sessions(store, adapter, { shared: true, identity });
+  const id = (await sessions.create(alice)).id;
+  const run = await sessions.submit(id, 'Alice', 'r', alice);
+  const tool = handlers(adapter.calls[0].tools).session_note;
+  const first = await tool({ requestId: 'r', text: 'safe ghp_1234567890abcdefghijklmnopqrstuvwxyz' });
+  assert.equal(first.text, 'safe [REDACTED]');
+  const restored = new Sessions(new Store(directory), adapter, { shared: true, identity });
+  await restored.init();
+  await assert.rejects(tool({ requestId: 'stale', text: 'no' }), error => error.status === 409);
+  await restored.store.change(id, session => { session.runs[0].state = 'stopped'; });
+  await restored.resume(id, run.id, alice);
+  const newTool = handlers(adapter.calls[1].tools).session_note;
+  assert.equal((await newTool({ requestId: 'r', text: 'safe ghp_1234567890abcdefghijklmnopqrstuvwxyz' })).id, first.id);
+  await restored.store.change(id, session => { session.notes.push({ id: 'legacy', runId: run.id, operation: 'append_note', requestId: 'legacy', author: alice, text: 'Bearer ghp_abcdefghijklmnopqrstuvwxyz1234567890', createdAt: new Date().toISOString() }); });
+  const legacy = (await restored.load(id)).notes[1];
+  assert.equal(legacy.text, 'Bearer [REDACTED]');
+  assert.equal(legacy.contentHash, undefined);
+  restored.redactor = async () => { throw new Error('private redactor failure'); };
+  restored.store.redactor = restored.redactor;
+  await assert.rejects(newTool({ requestId: 'failed', text: 'private failure' }), error => error.status === 503 && error.message === 'Content redaction unavailable.');
+  restored.store.redactor = undefined;
+  assert.equal((await restored.load(id)).notes.length, 2);
+});
+
+test('A-03 A-10 T-09 Fixture and injected SDK register and execute identical scoped handlers', async t => {
+  const store = new Store(await temporary(t));
+  let config;
+  const sdk = { async start() {}, async createSession(value) { config = value; return { async sendAndWait() {
+    const tools = handlers(config.tools);
+    const note = await tools.session_note({ requestId: 'sdk', text: 'sdk note' });
+    return { data: { content: note.text } };
+  } }; } };
+  const sessions = new Sessions(store, createAdapter({ mode: 'sdk', sdk }));
+  const id = (await sessions.create()).id;
+  await sessions.submit(id, 'sdk');
+  for (let attempt = 0; attempt < 100 && (await sessions.load(id)).runs[0].state !== 'completed'; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal((await sessions.load(id)).notes[0].text, 'sdk note');
+  assert.deepEqual(config.availableTools, ['custom:session_search', 'custom:session_query', 'custom:session_read', 'custom:session_note']);
+  assert.deepEqual(config.excludedTools, ['builtin:*', 'mcp:*']);
+  assert.equal(config.systemMessage.content.includes('session_note'), true);
+  const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixtureDelay: 60 }));
+  const fid = (await fixture.create()).id;
+  await fixture.submit(fid, 'fixture:tools [{"name":"session_note","args":{"requestId":"fixture","text":"fixture note"}},{"name":"session_read","args":{}}]');
+  for (let attempt = 0; attempt < 100 && (await fixture.load(fid)).runs[0].state !== 'completed'; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal((await fixture.load(fid)).notes[0].text, 'fixture note');
+  assert.match((await fixture.load(fid)).runs[0].events.at(-1).text, /fixture note/);
+});

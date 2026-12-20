@@ -56,4 +56,22 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - Design: 2,582 whitespace-delimited words; plan: 1,379 (prior append-only history linked from v0.3 snapshot). Natural word counts: design 2,689; plan 1,540.
 - T-06 verification: `npm ci`, `npm test` 15/15, `npm run typecheck`, `npm run test:browser`, default `npm run test:ubuntu` and expected forced failure passed. Parent independently reran shared default: nonce `c5-1a83e65f592c4a088cef47d5b9bd3a70`, session `26e0d306-2987-42f7-bbe1-cb9daed08ac2`, run `1f5fc19b-b650-4aa7-b941-87ed0caf9f88`; three disposable Edge profiles, independent Ubuntu HTTP and session-ID-only SSH SQL matched. Alice/Bob admission, claims/FIFO, forbidden controls, sign-out during execution, reopen, retries and Web/DB restarts passed. Forced failure and explicit standalone disk passed; no owned listener/staging remained.
 - Outstanding live proof: GitHub OAuth app/operator setup, real HTTPS certificate and Ubuntu SDK authentication. No live GitHub application write or credential transfer. Remote CI for this SHA is pending publication.
+- Remote CI: GitHub Actions run `50621888032` completed successfully on `4b38a807e9cc8c890adc00e8aa7a185e76d34c95`.
 - Deferred: memory, artifacts, dev containers and PR delivery.
+
+## Version 0.5
+
+- Start: 2026-12-20 03:56 Pacific.
+- Status: design and plan approved; implementation in progress.
+- Adds: shared PostgreSQL Memory and agent tools with minimal UI search/list.
+- Design: 2,771 whitespace-delimited words; plan: 1,143 before implementation history. The proxy approved both.
+- T-07: Windows 19/19 tests, typecheck, disposable local Edge and real Ubuntu PostgreSQL/Edge passed; independent nonce `c5-cf182c05677d4e54adc8a53a6f8a93e0`. Redaction protects disk/SQL/legacy/HTTP/SDK split deltas and fail-closed 503; differing raw retries that sanitize alike conflict.
+- T-08: Windows 22/22, typecheck, disposable Edge and real Ubuntu PostgreSQL/Edge passed. Protected search, Creator/Participant/Me/status/date filters, all six sorts and URL back/refresh restoration were implemented.
+- T-09: local 26/26 tests, typecheck and disposable Edge passed; scope-bound agent tools and current-session notes, attributed/idempotent writes, stale/revoked denial and inert browser notes. Parent started real Ubuntu verification.
+- T-09 real Ubuntu verification passed independently: nonce `c5-482ce91b89534c3ba873f6a097b2b49b`, session `8933c3fa-849d-4f06-af3e-2293d0319586`, run `83c1425b-217c-4bc8-9d02-d7b9ac5beed1`.
+- T-10: shared PostgreSQL Memory, attributed/idempotent create/update and search/query/read through scoped agent tools; standalone/disk never register Memory. Local 30/30 tests, typecheck and disposable Edge passed.
+- T-11: full real shared Edge/HTTP/PostgreSQL: nonce `c5-9a5cdb2ca9494cfbbe18854e6fcf00fe`, session `e78f2d75-e72c-463d-9b3e-994077df6e66`, run `3632c100-99b5-4257-98b2-2117d49e1e2e`; independent SQL, notes/Memory attribution and retries, Bob reads after Web/database restarts, home filters and cleanup passed. Forced failure after live Edge submission exited 1 and cleanup independently verified no resources; database-only timeout/cleanup passed. Final Windows 31/31 tests, typecheck and disposable Edge passed.
+- End: 2026-12-20 06:35 Pacific.
+- Status: implemented and verified; commit/push follows.
+- Final counts: design 2,771 whitespace/2,933 natural; plan 2,507 whitespace/2,772 natural (append-only v0.5 task history).
+- Deferred: artifact rendering, PR delivery, dev containers, live OAuth/operator setup, real HTTPS and Ubuntu SDK authentication. No live GitHub application write or credential transfer.

@@ -5,6 +5,218 @@ import { createStore } from '../src/store/index.js';
 import { Sessions } from '../src/sessions/index.js';
 import { GitHubOAuth, Identity, syntheticRoster } from '../src/identity/index.js';
 import { listen } from '../src/web/index.js';
+import { Memory } from '../src/memory/index.js';
+
+export async function memoryIntegration(url) {
+  const first = createStore({ backend: 'postgres', url });
+  const second = createStore({ backend: 'postgres', url });
+  const sql = new pg.Client({ connectionString: url });
+  const sessionsIds = []; const entries = [];
+  const calls = [];
+  const adapter = { select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb, actor, tools) { calls.push({ task, cb, actor, tools }); return { cancel() {} }; } };
+  const alice = { id: 'alice', login: 'Alice' };
+  const bob = { id: 'bob', login: 'Bob' };
+  const tool = (call, name) => call.tools.find(item => item.name === name).handler;
+  try {
+    await first.init(); await second.init(); await sql.connect();
+    await first.admit(alice); await first.admit(bob);
+    const identity = new Identity(first);
+    const sessions = new Sessions(first, adapter, { shared: true, identity });
+    const independent = new Sessions(second, adapter, { shared: true, identity: new Identity(second) });
+    const a = (await sessions.create(alice)).id; sessionsIds.push(a);
+    const b = (await independent.create(bob)).id; sessionsIds.push(b);
+    const run = await sessions.submit(a, 'T10 Alice', 't10-a', alice);
+    const bobRun = await independent.submit(b, 'T10 Bob', 't10-b', bob);
+    const aliceTool = calls[0]; const bobTool = calls[1];
+    for (let index = 0; index < 3; index++) {
+      const id = `t10-other-${index}`; entries.push(id);
+      await tool(aliceTool, 'memory_create')({ id, requestId: `other-${index}`, text: 'other' });
+    }
+    const secret = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz';
+    const other = 'ghp_abcdefghijklmnopqrstuvwxyz1234567890';
+    const decision = 't10-decision'; entries.push(decision);
+    const concurrent = await Promise.allSettled([
+      tool(aliceTool, 'memory_create')({ id: decision, requestId: 'create', text: `decision ${secret}` }),
+      new Memory(second).write('create', { id: decision, requestId: 'create', text: `decision ${secret}` }, { sessionId: a, runId: run.id, generation: 0, actor: alice, checkAdmission: true })
+    ]);
+    assert.equal(concurrent[0].status, 'fulfilled'); assert.equal(concurrent[1].status, 'fulfilled');
+    assert.deepEqual(concurrent[0].value, concurrent[1].value);
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_memory_entries WHERE id=$1', [decision])).rows[0].count, 1);
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_memory_requests WHERE run_id=$1 AND operation=$2 AND request_id=$3', [run.id, 'create', 'create'])).rows[0].count, 1);
+    const row = (await sql.query('SELECT text,author_id,source_run_id,content_hash FROM c5_memory_entries WHERE id=$1', [decision])).rows[0];
+    assert.deepEqual({ text: row.text, author: row.author_id, run: row.source_run_id }, { text: 'decision [REDACTED]', author: 'alice', run: run.id });
+    assert.match(row.content_hash, /^[a-f0-9]{64}$/);
+    assert.equal((await tool(bobTool, 'memory_search')({ search: 'decision', limit: 1 }))[0].id, decision);
+    assert.equal((await tool(bobTool, 'memory_query')({ author: 'alice', limit: 10 })).some(entry => entry.id === decision), true);
+    assert.equal((await tool(bobTool, 'memory_read')({ id: decision })).text, 'decision [REDACTED]');
+    await assert.rejects(tool(aliceTool, 'memory_create')({ id: decision, requestId: 'create', text: `decision ${other}` }), error => error.status === 409);
+    await assert.rejects(new Memory(second).write('create', { id: decision, requestId: 'create', text: `decision ${secret}` }, { sessionId: a, runId: run.id, generation: 0, actor: bob, checkAdmission: true }), error => error.status === 409);
+    await assert.rejects(tool(aliceTool, 'memory_update')({ id: decision, requestId: 'spoof', text: 'bad', actor: 'bob' }), error => error.status === 403);
+    await assert.rejects(tool(aliceTool, 'memory_update')({ id: decision, requestId: 'sql', text: 'bad', sql: 'SELECT 1' }), error => error.status === 403);
+    const updated = await tool(bobTool, 'memory_update')({ id: decision, requestId: 'update', text: 'Bob latest' });
+    assert.deepEqual(updated.author, bob); assert.equal(updated.sourceRunId, bobRun.id);
+    assert.equal((await tool(aliceTool, 'memory_create')({ id: decision, requestId: 'create', text: `decision ${secret}` })).text, 'decision [REDACTED]');
+    assert.equal((await tool(bobTool, 'memory_read')({ id: decision })).text, 'Bob latest');
+    assert.equal((await sql.query('SELECT author_id,source_run_id FROM c5_memory_entries WHERE id=$1', [decision])).rows[0].author_id, 'bob');
+    assert.equal((await tool(bobTool, 'memory_update')({ id: decision, requestId: 'update', text: 'Bob latest' })).id, decision);
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_memory_requests WHERE run_id=$1 AND operation=$2 AND request_id=$3', [bobRun.id, 'update', 'update'])).rows[0].count, 1);
+    await sql.query('UPDATE c5_memory_entries SET created_at=$2,updated_at=$3 WHERE id=$1', [decision, '2020-01-01T00:00:00Z', '2020-02-01T00:00:00Z']);
+    assert.equal((await tool(bobTool, 'memory_query')({ author: 'bob', dateField: 'created', from: '2020-01-01', to: '2020-01-01' })).some(entry => entry.id === decision), true);
+    assert.equal((await tool(bobTool, 'memory_query')({ author: 'bob', dateField: 'updated', from: '2020-03-01' })).some(entry => entry.id === decision), false);
+    const legacy = 't10-legacy'; entries.push(legacy);
+    await sql.query('INSERT INTO c5_memory_entries (id,text,author_id,source_run_id,created_at,updated_at) VALUES ($1,$2,$3,$4,now(),now())', [legacy, `legacy ${secret}`, 'alice', run.id]);
+    assert.equal((await tool(bobTool, 'memory_read')({ id: legacy })).text, 'legacy [REDACTED]');
+    const direct = 't10-direct'; entries.push(direct);
+    await second.memoryWrite({ sessionId: a, runId: run.id, generation: 0, actor: alice, checkAdmission: true }, 'create', 'direct', direct, `direct ${secret}`);
+    assert.equal((await sql.query('SELECT text FROM c5_memory_entries WHERE id=$1', [direct])).rows[0].text, 'direct [REDACTED]');
+    await sql.query(`CREATE FUNCTION c5_memory_rollback() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.request_id = 'rollback' THEN RAISE EXCEPTION 'private rollback detail'; END IF; RETURN NEW; END; $$; CREATE TRIGGER c5_memory_rollback AFTER INSERT ON c5_memory_requests FOR EACH ROW EXECUTE FUNCTION c5_memory_rollback()`);
+    const rollback = 't10-rollback'; entries.push(rollback);
+    await assert.rejects(tool(aliceTool, 'memory_create')({ id: rollback, requestId: 'rollback', text: 'rollback' }), error => error.status === 503 && error.message === 'Storage unavailable.');
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_memory_entries WHERE id=$1', [rollback])).rows[0].count, 0);
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_memory_requests WHERE request_id=$1', ['rollback'])).rows[0].count, 0);
+    await sql.query('DROP TRIGGER c5_memory_rollback ON c5_memory_requests; DROP FUNCTION c5_memory_rollback()');
+    sessions.redactor = async () => { throw new Error('private redactor failure'); };
+    await assert.rejects(tool(aliceTool, 'memory_create')({ id: 't10-redaction', requestId: 'redaction', text: 'private secret' }), error => error.status === 503 && error.message === 'Content redaction unavailable.');
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_memory_entries WHERE id=$1', ['t10-redaction'])).rows[0].count, 0);
+    await sessions.stop(a, run.id, alice);
+    await assert.rejects(tool(aliceTool, 'memory_update')({ id: decision, requestId: 'stale', text: 'bad' }), error => error.status === 409);
+    await sessions.resume(a, run.id, alice);
+    await assert.rejects(tool(aliceTool, 'memory_update')({ id: decision, requestId: 'stale', text: 'bad' }), error => error.status === 409);
+    assert.equal((await sql.query('SELECT text FROM c5_memory_entries WHERE id=$1', [decision])).rows[0].text, 'Bob latest');
+  } finally {
+    await sql.query('DROP TRIGGER IF EXISTS c5_memory_rollback ON c5_memory_requests; DROP FUNCTION IF EXISTS c5_memory_rollback()');
+    for (const id of entries) await sql.query('DELETE FROM c5_memory_entries WHERE id=$1', [id]);
+    for (const id of sessionsIds) await sql.query('DELETE FROM c5_memory_requests WHERE run_id IN (SELECT id FROM c5_runs WHERE session_id=$1)', [id]);
+    for (const id of sessionsIds) await sql.query('DELETE FROM c5_sessions WHERE id=$1', [id]);
+    await sql.end(); await first.close(); await second.close();
+  }
+}
+
+export async function toolsIntegration(url) {
+  const first = createStore({ backend: 'postgres', url });
+  const second = createStore({ backend: 'postgres', url });
+  const sql = new pg.Client({ connectionString: url });
+  const ids = [];
+  const calls = [];
+  const adapter = { select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb, actor, tools) { calls.push({ task, cb, actor, tools }); return { cancel() {} }; } };
+  const alice = { id: 'alice', login: 'Alice' };
+  const bob = { id: 'bob', login: 'Bob' };
+  try {
+    await first.init(); await second.init(); await sql.connect();
+    await first.admit(alice); await first.admit(bob);
+    const identity = new Identity(first);
+    const sessions = new Sessions(first, adapter, { shared: true, identity });
+    const independent = new Sessions(second, adapter, { shared: true, identity });
+    const a = (await sessions.create(alice)).id; ids.push(a);
+    const b = (await sessions.create(bob)).id; ids.push(b);
+    const run = await sessions.submit(a, 'T09 Alice', 't09-a', alice);
+    const tool = calls[0].tools.find(item => item.name === 'session_note');
+    const secret = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz';
+    const note = await tool.handler({ requestId: 'same', text: `safe ${secret}` });
+    const retries = await Promise.allSettled([tool.handler({ requestId: 'race', text: 'race' }), tool.handler({ requestId: 'race', text: 'race' })]);
+    assert.equal(retries[0].status, 'fulfilled'); assert.equal(retries[1].status, 'fulfilled');
+    assert.equal(retries[0].value.id, retries[1].value.id);
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_session_notes WHERE session_id=$1', [a])).rows[0].count, 2);
+    assert.equal((await sql.query('SELECT text,content_hash FROM c5_session_notes WHERE id=$1', [note.id])).rows[0].text, 'safe [REDACTED]');
+    assert.match((await sql.query('SELECT content_hash FROM c5_session_notes WHERE id=$1', [note.id])).rows[0].content_hash, /^[a-f0-9]{64}$/);
+    assert.equal((await independent.load(a)).notes[0].id, note.id);
+    await sessions.submit(b, 'T09 Bob', 't09-b', bob);
+    const bobRead = calls[1].tools.find(item => item.name === 'session_read');
+    assert.equal((await bobRead.handler({ sessionId: a })).notes[0].text, 'safe [REDACTED]');
+    await assert.rejects(tool.handler({ requestId: 'same', text: 'different' }), error => error.status === 409);
+    await assert.rejects(calls[1].tools.find(item => item.name === 'session_note').handler({ sessionId: a, requestId: 'cross', text: 'bad' }), error => error.status === 403);
+    await sessions.stop(a, run.id, alice);
+    await assert.rejects(tool.handler({ requestId: 'stale', text: 'bad' }), error => error.status === 409);
+    await sessions.resume(a, run.id, alice);
+    assert.equal((await calls[2].tools.find(item => item.name === 'session_note').handler({ requestId: 'same', text: `safe ${secret}` })).id, note.id);
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_session_notes WHERE session_id=$1', [a])).rows[0].count, 2);
+    const concurrent = [];
+    for (let index = 0; index < 8; index++) {
+      const id = (await sessions.create(alice)).id; ids.push(id);
+      await sessions.submit(id, `T09 concurrent ${index}`, `t09-pool-${index}`, alice);
+      concurrent.push(calls.at(-1).tools.find(item => item.name === 'session_note').handler({ requestId: 'parallel', text: 'parallel' }));
+    }
+    assert.equal((await Promise.all(concurrent)).length, 8);
+  } finally {
+    for (const id of ids) await sql.query('DELETE FROM c5_sessions WHERE id=$1', [id]);
+    await sql.end(); await first.close(); await second.close();
+  }
+}
+
+export async function discoveryIntegration(url) {
+  const first = createStore({ backend: 'postgres', url });
+  const second = createStore({ backend: 'postgres', url });
+  const sql = new pg.Client({ connectionString: url });
+  const ids = [];
+  const adapter = { select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start() { return { cancel() {} }; } };
+  const alice = { id: 'alice', login: 'Alice' };
+  const bob = { id: 'bob', login: 'Bob' };
+  const identity = { admitted: async () => true };
+  try {
+    await first.init(); await second.init(); await sql.connect();
+    const sessions = new Sessions(first, adapter, { shared: true, identity });
+    const independent = new Sessions(second, adapter, { shared: true, identity });
+    const a = (await sessions.create(alice)).id; ids.push(a);
+    const b = (await sessions.create(bob)).id; ids.push(b);
+    const empty = (await sessions.create(alice)).id; ids.push(empty);
+    await sessions.submit(a, 'T08 Zulu', 't08-a', alice);
+    await sessions.claim(a, bob);
+    await sessions.submit(a, 'T08 Bob', 't08-b', bob);
+    await sessions.submit(b, 'T08 Alpha', 't08-c', bob);
+    const sqlActor = (await sql.query('SELECT creator_id,turn_id FROM c5_sessions WHERE id=$1', [a])).rows[0];
+    assert.deepEqual(sqlActor, { creator_id: 'alice', turn_id: 'bob' });
+    assert.deepEqual((await sql.query('SELECT actor_id FROM c5_session_participants WHERE session_id=$1 ORDER BY ordinal', [a])).rows.map(row => row.actor_id), ['alice', 'bob']);
+    assert.deepEqual((await independent.list({ search: 'T08 Zulu' }, alice))[0].participants, [alice, bob]);
+    assert.equal((await independent.list({ search: 'T08 Zulu', creator: 'me' }, alice))[0].id, a);
+    assert.equal((await independent.list({ search: 'T08 Zulu', creator: 'me' }, bob)).length, 0);
+    assert.equal((await independent.list({ search: 'T08 Zulu', participant: 'me' }, bob))[0].id, a);
+    assert.equal((await independent.list({ search: 'T08', status: 'queued', limit: 1 }, alice))[0].id, a);
+    assert.deepEqual((await independent.list({ search: 'T08', sort: 'title', direction: 'asc' }, alice)).map(item => item.id), [b, a]);
+    assert.deepEqual((await independent.list({ search: 'T08', sort: 'title', direction: 'desc' }, alice)).map(item => item.id), [a, b]);
+    assert.equal((await independent.list({ creator: 'alice', status: 'empty', limit: 1 }, alice))[0].id, empty);
+    await sql.query('UPDATE c5_runs SET task=$2 WHERE session_id=$1 AND request_id=$3', [a, 'T08 Zulu ghp_1234567890abcdefghijklmnopqrstuvwxyz', 't08-a']);
+    assert.doesNotMatch(JSON.stringify(await independent.list({ search: 'T08 Zulu' }, alice)), /ghp_/);
+    await sql.query('UPDATE c5_sessions SET creator_id=NULL,creator_login=NULL WHERE id=$1', [empty]);
+    await sql.query('DELETE FROM c5_session_participants WHERE session_id=$1', [empty]);
+    assert.equal((await independent.load(empty)).creator, undefined);
+    assert.deepEqual((await independent.list({ search: empty }, alice))[0].participants, []);
+  } finally {
+    for (const id of ids) await sql.query('DELETE FROM c5_sessions WHERE id=$1', [id]);
+    await sql.end(); await first.close(); await second.close();
+  }
+}
+
+export async function redactionIntegration(url) {
+  const store = createStore({ backend: 'postgres', url });
+  const sql = new pg.Client({ connectionString: url });
+  const calls = [];
+  const adapter = { select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb) { calls.push({ task, cb }); return { cancel() {} }; } };
+  const sessions = new Sessions(store, adapter, { shared: true, identity: { admitted: async () => true } });
+  try {
+    await store.init(); await sql.connect();
+    const actor = { id: 'alice', login: 'Alice' };
+    const secret = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz';
+    const other = 'ghp_abcdefghijklmnopqrstuvwxyz1234567890';
+    const id = (await sessions.create(actor)).id;
+    const run = await sessions.submit(id, `safe ${secret}`, 'redaction', actor);
+    assert.equal(run.task, 'safe [REDACTED]');
+    assert.equal((await sql.query('SELECT task,task_hash FROM c5_runs WHERE id=$1', [run.id])).rows[0].task, 'safe [REDACTED]');
+    assert.match((await sql.query('SELECT task_hash FROM c5_runs WHERE id=$1', [run.id])).rows[0].task_hash, /^[a-f0-9]{64}$/);
+    assert.equal((await sessions.submit(id, `safe ${secret}`, 'redaction', actor)).id, run.id);
+    await assert.rejects(sessions.submit(id, `safe ${other}`, 'redaction', actor), error => error.status === 409);
+    await calls[0].cb({ type: 'progress', text: `password=${other}` });
+    assert.doesNotMatch((await sql.query('SELECT text FROM c5_events WHERE run_id=$1', [run.id])).rows[0].text, /ghp_/);
+    await sql.query('UPDATE c5_runs SET task=$2,task_hash=NULL WHERE id=$1', [run.id, `legacy ${secret}`]);
+    await sql.query('UPDATE c5_events SET text=$2 WHERE run_id=$1', [run.id, `Bearer ${other}`]);
+    const visible = await sessions.load(id);
+    assert.doesNotMatch(JSON.stringify(visible), /ghp_/);
+    assert.equal(visible.runs[0].task, 'legacy [REDACTED]');
+    assert.equal((await sessions.submit(id, `legacy ${secret}`, 'redaction', actor)).id, run.id);
+    await assert.rejects(sessions.submit(id, `legacy ${other}`, 'redaction', actor), error => error.status === 409);
+    assert.equal(calls.length, 1);
+    await sql.query('DELETE FROM c5_sessions WHERE id=$1', [id]);
+  } finally { await sql.end(); await store.close(); }
+}
 
 export async function identityIntegration(url, helper) {
   const first = createStore({ backend: 'postgres', url });
