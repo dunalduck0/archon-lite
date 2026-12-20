@@ -110,15 +110,6 @@ export function assertSafeBindHost(host: string): string {
   return normalized;
 }
 
-export interface StandinPrStateUpdateInput {
-  readonly repo: string;
-  readonly prNumber: number;
-  readonly status: "open" | "ci_failed" | "changes_requested" | "approved" | "merged" | "closed";
-  readonly feedbackSummary?: string;
-  readonly checksPassed?: boolean;
-  readonly reviewsApproved?: boolean;
-}
-
 export interface WebServerOptions {
   readonly identity: IdentityStore;
   readonly sessions: SessionStore;
@@ -127,7 +118,6 @@ export interface WebServerOptions {
   readonly tls?: WebServerTlsConfig;
   readonly sseAuthCheckIntervalMs?: number;
   readonly redactor?: Redactor;
-  readonly onStandinPrState?: (input: StandinPrStateUpdateInput) => Promise<unknown>;
 }
 
 export interface WebServerAddress {
@@ -527,7 +517,6 @@ export function createWebServer(options: WebServerOptions): WebServer {
         renderLoginPage({
           nonce,
           authMode: identity.authMode,
-          standinProfiles: identity.getStandinProfiles(),
           notAdmitted,
         }),
         nonce,
@@ -535,17 +524,30 @@ export function createWebServer(options: WebServerOptions): WebServer {
       return;
     }
 
-    // POST /auth/device/start — Begin GitHub OAuth Device Flow (device mode only)
+    // POST /auth/device/start — Begin GitHub OAuth Device Flow
     if (method === "POST" && pathname === "/auth/device/start") {
-      if (identity.authMode !== "device") {
-        sendJson(res, 404, { error: "Not found." });
-        return;
+      let grant: "signin" | "github" | "copilot" | "all" = "all";
+      const contentLength = Number(req.headers["content-length"] ?? "0");
+      if (contentLength > 0 || req.headers["transfer-encoding"] !== undefined) {
+        const body = await parseFormOrJson(req);
+        const rawGrant = (body.grant ?? "").trim().toLowerCase();
+        if (
+          rawGrant === "signin" ||
+          rawGrant === "github" ||
+          rawGrant === "copilot" ||
+          rawGrant === "all"
+        ) {
+          grant = rawGrant;
+        } else if (rawGrant.length > 0) {
+          throw new BadRequestError(`Unsupported grant "${rawGrant}".`);
+        }
       }
       const browserBinding = randomBytes(16).toString("base64url");
-      const started = await identity.startDeviceFlow(browserBinding);
+      const started = await identity.startDeviceFlow(browserBinding, grant);
       res.setHeader("Set-Cookie", buildDeviceFlowCookie(browserBinding, isTls));
       sendJson(res, 200, {
         flowId: started.flowId,
+        grant: started.grant,
         verificationUri: started.verificationUri,
         userCode: started.userCode,
         expiresIn: started.expiresIn,
@@ -554,12 +556,8 @@ export function createWebServer(options: WebServerOptions): WebServer {
       return;
     }
 
-    // POST /auth/device/poll — Poll GitHub OAuth Device Flow completion (device mode only)
+    // POST /auth/device/poll — Poll GitHub OAuth Device Flow completion
     if (method === "POST" && pathname === "/auth/device/poll") {
-      if (identity.authMode !== "device") {
-        sendJson(res, 404, { error: "Not found." });
-        return;
-      }
       const body = await parseFormOrJson(req);
       const flowId = (body.flowId ?? "").trim();
       if (flowId.length === 0) {
@@ -576,6 +574,9 @@ export function createWebServer(options: WebServerOptions): WebServer {
         sendJson(res, 200, {
           status: "authorized",
           member: result.session.member,
+          grant: result.grant,
+          githubGranted: result.githubGranted,
+          copilotGranted: result.copilotGranted,
           redirectTo: "/",
         });
         return;
@@ -592,67 +593,6 @@ export function createWebServer(options: WebServerOptions): WebServer {
       }
       sendJson(res, 200, { status: result.status, interval: result.interval });
       return;
-    }
-
-    // POST /auth/standin — Stand-in sign-in (disabled in live GitHub OAuth mode)
-    if (method === "POST" && pathname === "/auth/standin") {
-      if (identity.authMode !== "standin") {
-        if (acceptsJson(req)) {
-          sendJson(res, 404, { error: "Not found." });
-          return;
-        }
-        const nonce = createNonce();
-        sendHtml(
-          res,
-          404,
-          renderErrorPage({
-            status: 404,
-            title: "Not Found",
-            message: "Stand-in authentication is disabled.",
-            nonce,
-          }),
-          nonce,
-        );
-        return;
-      }
-
-      const body = await parseFormOrJson(req);
-      const account = body.account ?? body.githubId ?? body.code ?? "";
-      try {
-        const profile = await identity.verifyGitHubOAuthCode(account);
-        const { cookieValue, session } = await identity.createBrowserSession(profile);
-        if (acceptsJson(req)) {
-          res.setHeader("Set-Cookie", buildSessionCookie(cookieValue, isTls));
-          sendJson(res, 200, { member: session.member, csrfToken: session.csrfToken });
-          return;
-        }
-        applySecurityHeaders(res);
-        res.setHeader("Set-Cookie", buildSessionCookie(cookieValue, isTls));
-        res.statusCode = 303;
-        res.setHeader("Location", "/");
-        res.end();
-        return;
-      } catch (error) {
-        if (error instanceof NotAdmittedError) {
-          if (acceptsJson(req)) {
-            sendJson(res, 403, { error: "not admitted" });
-            return;
-          }
-          const nonce = createNonce();
-          sendHtml(
-            res,
-            403,
-            renderLoginPage({
-              nonce,
-              authMode: identity.authMode,
-              notAdmitted: true,
-            }),
-            nonce,
-          );
-          return;
-        }
-        throw error;
-      }
     }
 
     // All remaining routes require an authenticated, currently admitted member
@@ -699,55 +639,30 @@ export function createWebServer(options: WebServerOptions): WebServer {
       throw error;
     }
 
-    // POST /standin/github/pr-state — Stand-in PR state driver (only enabled in stand-in GitHub mode)
-    if (method === "POST" && pathname === "/standin/github/pr-state") {
-      if (options.onStandinPrState === undefined) {
-        sendJson(res, 404, { error: "Not found." });
-        return;
+    // GET /api/credentials — Independent credential presence for current user (boolean metadata only)
+    if (method === "GET" && pathname === "/api/credentials") {
+      const status = await identity.getCredentialStatus(auth.member.githubId);
+      sendJson(res, 200, { credentials: status });
+      return;
+    }
+
+    // POST /api/credentials/revoke — Independently revoke githubToken or copilotToken for current user
+    if (method === "POST" && pathname === "/api/credentials/revoke") {
+      const body = await parseFormOrJson(req);
+      const csrfToken =
+        typeof body._csrf === "string"
+          ? body._csrf
+          : typeof body.csrfToken === "string"
+            ? body.csrfToken
+            : getHeaderString(req.headers["x-csrf-token"]);
+      identity.verifyCsrfToken(auth, csrfToken);
+      const kind = (typeof body.kind === "string" ? body.kind : "").trim();
+      if (kind !== "githubToken" && kind !== "copilotToken") {
+        throw new BadRequestError('kind must be "githubToken" or "copilotToken".');
       }
-      const rawBody = await readBody(req);
-      let parsed: Record<string, unknown>;
-      try {
-        const val = JSON.parse(rawBody);
-        if (val === null || typeof val !== "object" || Array.isArray(val)) {
-          throw new BadRequestError("Request body must be a JSON object.");
-        }
-        parsed = val as Record<string, unknown>;
-      } catch (err) {
-        if (err instanceof BadRequestError) {
-          throw err;
-        }
-        throw new BadRequestError("Request body must be valid JSON.");
-      }
-      const repo = typeof parsed.repo === "string" ? parsed.repo.trim() : "";
-      const prNumber = typeof parsed.prNumber === "number" ? parsed.prNumber : Number(parsed.prNumber);
-      const status = typeof parsed.status === "string" ? parsed.status.trim() : "";
-      const validStatuses = new Set([
-        "open",
-        "ci_failed",
-        "changes_requested",
-        "approved",
-        "merged",
-        "closed",
-      ]);
-      if (repo.length === 0 || !Number.isInteger(prNumber) || prNumber <= 0 || !validStatuses.has(status)) {
-        throw new BadRequestError("Invalid stand-in PR state update payload.");
-      }
-      const updated = await options.onStandinPrState({
-        repo,
-        prNumber,
-        status: status as StandinPrStateUpdateInput["status"],
-        ...(typeof parsed.feedbackSummary === "string"
-          ? { feedbackSummary: parsed.feedbackSummary }
-          : {}),
-        ...(typeof parsed.checksPassed === "boolean"
-          ? { checksPassed: parsed.checksPassed }
-          : {}),
-        ...(typeof parsed.reviewsApproved === "boolean"
-          ? { reviewsApproved: parsed.reviewsApproved }
-          : {}),
-      });
-      sendJson(res, 200, { pullRequest: updated });
+      await identity.revokeCredential(auth.member.githubId, kind);
+      const status = await identity.getCredentialStatus(auth.member.githubId);
+      sendJson(res, 200, { revoked: kind, credentials: status });
       return;
     }
 

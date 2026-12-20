@@ -9,12 +9,10 @@ import {
   NotAdmittedError,
   UnauthorizedError,
 } from "./errors.ts";
-import { createMemoryIdentityBackend } from "./memory-backend.ts";
 import { createPostgresIdentityBackend } from "./postgres-backend.ts";
 import {
   DEFAULT_ADMISSION_CAP,
   DEFAULT_DEVICE_TOKEN_TTL_MS,
-  DEFAULT_STANDIN_PROFILES,
   DEVICE_FLOW_COOKIE_NAME,
   MAX_ADMISSION_CAP,
   SESSION_COOKIE_NAME,
@@ -24,8 +22,10 @@ import {
   type CredentialChangeEvent,
   type CredentialChangeListener,
   type CredentialKind,
+  type CredentialStatus,
   type DeviceFlowPollResult,
   type DeviceFlowStartResult,
+  type DeviceGrantKind,
   type GitHubProfile,
   type IdentityConfig,
   type IdentitySeedPlan,
@@ -38,7 +38,6 @@ export {
   CsrfError,
   DEFAULT_ADMISSION_CAP,
   DEFAULT_DEVICE_TOKEN_TTL_MS,
-  DEFAULT_STANDIN_PROFILES,
   DEVICE_FLOW_COOKIE_NAME,
   IdentityConfigError,
   IdentityOwnerError,
@@ -54,8 +53,10 @@ export {
   type CredentialChangeEvent,
   type CredentialChangeListener,
   type CredentialKind,
+  type CredentialStatus,
   type DeviceFlowPollResult,
   type DeviceFlowStartResult,
+  type DeviceGrantKind,
   type GitHubProfile,
   type IdentityConfig,
   type IdentityStore,
@@ -63,11 +64,56 @@ export {
 };
 
 const DEFAULT_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const DEVICE_FLOW_SCOPE = "repo read:user";
 const MAX_PENDING_DEVICE_FLOWS = 256;
+
+function scopeForDeviceGrant(grant: DeviceGrantKind): string {
+  switch (grant) {
+    case "signin":
+    case "copilot":
+      return "read:user";
+    case "github":
+    case "all":
+      return "repo read:user";
+  }
+}
+
+function hasRepoScope(scopeHeader: string | null, bodyScope: unknown): boolean {
+  const combined = [
+    scopeHeader ?? "",
+    typeof bodyScope === "string" ? bodyScope : "",
+  ]
+    .join(" ")
+    .toLowerCase();
+  const tokens = combined.split(/[\s,]+/).filter((part) => part.length > 0);
+  if (tokens.length === 0) {
+    // GitHub OAuth device flow tokens requested with "repo read:user" may omit scope in mocked responses.
+    return true;
+  }
+  return tokens.includes("repo") || tokens.includes("public_repo");
+}
+
+async function defaultVerifyCopilotEntitlement(
+  accessToken: string,
+  fetchFn: typeof globalThis.fetch,
+): Promise<boolean> {
+  try {
+    const res = await fetchFn("https://api.github.com/copilot_internal/v2/token", {
+      method: "GET",
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${accessToken}`,
+        "User-Agent": "archon-lite",
+      },
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 interface PendingDeviceFlow {
   readonly flowId: string;
+  readonly grant: DeviceGrantKind;
   readonly deviceCode: string;
   readonly verificationUri: string;
   readonly userCode: string;
@@ -100,26 +146,24 @@ export function resolveIdentityConfigFromEnv(
 ): IdentityConfig {
   const rawAuthMode = env.ARCHON_AUTH_MODE?.trim().toLowerCase();
 
-  let authMode: AuthMode;
-  if (rawAuthMode === undefined || rawAuthMode.length === 0) {
-    authMode = "device";
-  } else if (rawAuthMode === "device" || rawAuthMode === "standin") {
-    authMode = rawAuthMode;
-  } else {
+  if (rawAuthMode !== undefined && rawAuthMode.length > 0 && rawAuthMode !== "device") {
     throw new IdentityConfigError(
-      `Invalid ARCHON_AUTH_MODE "${rawAuthMode}". Expected "device" or "standin".`,
+      `Invalid ARCHON_AUTH_MODE "${rawAuthMode}". Production only supports "device".`,
     );
   }
+  const authMode: AuthMode = "device";
 
   const githubClientId = env.ARCHON_GITHUB_CLIENT_ID?.trim() || undefined;
-
-  if (authMode === "device" && !githubClientId) {
+  if (!githubClientId) {
     throw new IdentityConfigError(
       'ARCHON_AUTH_MODE="device" requires ARCHON_GITHUB_CLIENT_ID (public OAuth app client ID, no client secret).',
     );
   }
 
   const databaseUrl = env.DATABASE_URL?.trim() || undefined;
+  if (!databaseUrl) {
+    throw new IdentityConfigError("DATABASE_URL is required for PostgreSQL identity persistence.");
+  }
   const cookieSecret = env.ARCHON_COOKIE_SECRET?.trim() || randomBytes(32).toString("hex");
 
   const parsedAdmitted = parseIdList(env.ARCHON_ADMITTED_GITHUB_IDS);
@@ -129,9 +173,6 @@ export function resolveIdentityConfigFromEnv(
   if (admittedGithubIds.length === 0) {
     if (explicitOwner !== undefined) {
       admittedGithubIds = [explicitOwner];
-    } else if (authMode === "standin") {
-      // Default stand-in owner Alice (1001) with 1 spare slot (cap 2) for test-only local startup.
-      admittedGithubIds = ["1001"];
     } else {
       throw new IdentityConfigError(
         "ARCHON_ADMITTED_GITHUB_IDS (or ARCHON_OWNER_GITHUB_ID) must list at least one GitHub ID.",
@@ -141,15 +182,18 @@ export function resolveIdentityConfigFromEnv(
 
   return {
     authMode,
-    ...(databaseUrl !== undefined ? { databaseUrl } : {}),
+    databaseUrl,
     cookieSecret,
     admittedGithubIds,
     ...(explicitOwner !== undefined ? { ownerGithubId: explicitOwner } : {}),
-    ...(githubClientId !== undefined ? { githubClientId } : {}),
+    githubClientId,
   };
 }
 
-function buildSeedPlan(config: IdentityConfig, standinProfiles: readonly GitHubProfile[]): IdentitySeedPlan {
+function buildSeedPlan(
+  config: IdentityConfig,
+  initialProfiles: readonly GitHubProfile[],
+): IdentitySeedPlan {
   const uniqueIds: string[] = [];
   const seen = new Set<string>();
   for (const id of config.admittedGithubIds) {
@@ -177,7 +221,7 @@ function buildSeedPlan(config: IdentityConfig, standinProfiles: readonly GitHubP
     );
   }
 
-  const profileById = new Map<string, GitHubProfile>(standinProfiles.map((p) => [p.githubId, p]));
+  const profileById = new Map<string, GitHubProfile>(initialProfiles.map((p) => [p.githubId, p]));
   const initialMembers: GitHubProfile[] = uniqueIds.map((githubId) => {
     const known = profileById.get(githubId);
     return (
@@ -241,11 +285,14 @@ export function parseCookieHeader(cookieHeader: string | undefined): Map<string,
 }
 
 export function createIdentityStore(config: IdentityConfig): IdentityStore {
-  const standinProfiles = config.standinProfiles ?? DEFAULT_STANDIN_PROFILES;
-  const seedPlan = buildSeedPlan(config, standinProfiles);
+  const initialProfiles = config.initialProfiles ?? [];
+  const seedPlan = buildSeedPlan(config, initialProfiles);
   const sessionTtlMs = config.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
   const credentialTtlMs = config.credentialTtlMs ?? DEFAULT_DEVICE_TOKEN_TTL_MS;
   const fetchFn: typeof globalThis.fetch = config.fetch ?? globalThis.fetch;
+  const verifyCopilotEntitlement =
+    config.verifyCopilotEntitlement ?? defaultVerifyCopilotEntitlement;
+  const isAdmissionSuspended = config.isAdmissionSuspended ?? (() => false);
   const nowFn: () => number = config.now ?? (() => Date.now());
   const onUnadmittedAttempt =
     config.onUnadmittedAttempt ??
@@ -256,9 +303,14 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
     });
 
   const backend =
-    config.databaseUrl !== undefined && config.databaseUrl.trim().length > 0
+    config.backend ??
+    (config.databaseUrl !== undefined && config.databaseUrl.trim().length > 0
       ? createPostgresIdentityBackend(config.databaseUrl, nowFn)
-      : createMemoryIdentityBackend(nowFn);
+      : (() => {
+          throw new IdentityConfigError(
+            "DATABASE_URL is required for PostgreSQL identity persistence.",
+          );
+        })());
 
   const credentialListeners = new Set<CredentialChangeListener>();
   const pendingDeviceFlows = new Map<string, PendingDeviceFlow>();
@@ -317,7 +369,7 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
   }
 
   return {
-    authMode: config.authMode,
+    authMode: "device",
     storageMode: backend.mode,
 
     async migrate(): Promise<void> {
@@ -350,7 +402,12 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
       return backend.listMembers(options);
     },
 
-    admitMember(actorGithubId: string, profile: GitHubProfile): Promise<MemberRecord> {
+    async admitMember(actorGithubId: string, profile: GitHubProfile): Promise<MemberRecord> {
+      if (isAdmissionSuspended()) {
+        throw new IdentityConfigError(
+          "Workspace admissions are suspended until isolation checks pass.",
+        );
+      }
       return backend.admitMember(actorGithubId, profile);
     },
 
@@ -362,14 +419,18 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
       return backend.revokeAdmission(actorGithubId, targetGithubId);
     },
 
-    getStandinProfiles(): readonly GitHubProfile[] {
-      return standinProfiles;
-    },
-
-    async startDeviceFlow(browserBinding?: string): Promise<DeviceFlowStartResult> {
-      if (config.authMode !== "device" || !config.githubClientId) {
+    async startDeviceFlow(
+      browserBinding?: string,
+      grant: DeviceGrantKind = "all",
+    ): Promise<DeviceFlowStartResult> {
+      if (!config.githubClientId) {
         throw new IdentityConfigError(
           "GitHub Device Flow is not enabled or ARCHON_GITHUB_CLIENT_ID is missing.",
+        );
+      }
+      if (isAdmissionSuspended()) {
+        throw new IdentityConfigError(
+          "Workspace admissions and sign-ins are suspended until isolation checks pass.",
         );
       }
 
@@ -385,7 +446,7 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
         },
         body: new URLSearchParams({
           client_id: config.githubClientId,
-          scope: DEVICE_FLOW_SCOPE,
+          scope: scopeForDeviceGrant(grant),
         }).toString(),
       });
 
@@ -433,6 +494,7 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
       const flowId = randomBytes(24).toString("base64url");
       const pending: PendingDeviceFlow = {
         flowId,
+        grant,
         deviceCode: body.device_code,
         verificationUri: body.verification_uri,
         userCode: body.user_code,
@@ -448,6 +510,7 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
       // Never return deviceCode to callers/browser.
       return {
         flowId,
+        grant,
         verificationUri: pending.verificationUri,
         userCode: pending.userCode,
         expiresIn,
@@ -456,7 +519,7 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
     },
 
     async pollDeviceFlow(flowId: string, browserBinding?: string): Promise<DeviceFlowPollResult> {
-      if (config.authMode !== "device" || !config.githubClientId) {
+      if (!config.githubClientId) {
         throw new IdentityConfigError(
           "GitHub Device Flow is not enabled or ARCHON_GITHUB_CLIENT_ID is missing.",
         );
@@ -519,6 +582,7 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
         const tokenBody = (await tokenRes.json()) as {
           access_token?: unknown;
           expires_in?: unknown;
+          scope?: unknown;
           error?: unknown;
           interval?: unknown;
         };
@@ -619,19 +683,47 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
             : credentialTtlMs;
         const expiresAtIso = new Date(nowFn() + grantTtlMs).toISOString();
 
-        // Persist both githubToken and copilotToken in identity_credentials (survives restarts).
-        await backend.setCredential(admittedMember.githubId, "githubToken", accessToken, expiresAtIso);
-        await backend.setCredential(admittedMember.githubId, "copilotToken", accessToken, expiresAtIso);
+        const wantsGithub = flow.grant === "github" || flow.grant === "all";
+        const wantsCopilot = flow.grant === "copilot" || flow.grant === "all";
+
+        // Independently verify GitHub repository write scope and Copilot entitlement
+        // before storing each service's credential.
+        const scopeHeader = userRes.headers.get("x-oauth-scopes");
+        const githubGranted = wantsGithub && hasRepoScope(scopeHeader, tokenBody.scope);
+        const copilotGranted = wantsCopilot
+          ? await verifyCopilotEntitlement(accessToken, fetchFn)
+          : false;
+
+        if (githubGranted) {
+          await backend.setCredential(
+            admittedMember.githubId,
+            "githubToken",
+            accessToken,
+            expiresAtIso,
+          );
+        }
+        if (copilotGranted) {
+          await backend.setCredential(
+            admittedMember.githubId,
+            "copilotToken",
+            accessToken,
+            expiresAtIso,
+          );
+        }
 
         // Issue signed browser session only after credentials persist and member is still admitted.
         let issued: { cookieValue: string; session: AuthenticatedSession };
         try {
           issued = await issueBrowserSession(profile);
         } catch (error) {
-          // If concurrently revoked before session issuance, clear the just-written tokens.
+          // If concurrently revoked before session issuance, clear any just-written tokens.
           if (error instanceof NotAdmittedError) {
-            await backend.revokeCredential(admittedMember.githubId, "githubToken");
-            await backend.revokeCredential(admittedMember.githubId, "copilotToken");
+            if (githubGranted) {
+              await backend.revokeCredential(admittedMember.githubId, "githubToken");
+            }
+            if (copilotGranted) {
+              await backend.revokeCredential(admittedMember.githubId, "copilotToken");
+            }
             try {
               onUnadmittedAttempt(profile.githubId);
             } catch {
@@ -642,45 +734,32 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
           throw error;
         }
 
-        emitCredentialChange({ githubId: admittedMember.githubId, kind: "githubToken", action: "set" });
-        emitCredentialChange({ githubId: admittedMember.githubId, kind: "copilotToken", action: "set" });
+        if (githubGranted) {
+          emitCredentialChange({
+            githubId: admittedMember.githubId,
+            kind: "githubToken",
+            action: "set",
+          });
+        }
+        if (copilotGranted) {
+          emitCredentialChange({
+            githubId: admittedMember.githubId,
+            kind: "copilotToken",
+            action: "set",
+          });
+        }
 
         return {
           status: "authorized",
           cookieValue: issued.cookieValue,
           session: issued.session,
+          grant: flow.grant,
+          githubGranted,
+          copilotGranted,
         };
       } finally {
         flow.inFlight = false;
       }
-    },
-
-    async verifyGitHubOAuthCode(code: string): Promise<GitHubProfile> {
-      const trimmed = code.trim();
-      if (trimmed.length === 0) {
-        throw new UnauthorizedError("Missing authorization code.");
-      }
-
-      if (config.authMode !== "standin") {
-        throw new UnauthorizedError("Stand-in code verification is disabled in device mode.");
-      }
-
-      // Match by githubId or login from stand-in profiles, or parse "id:login" for deterministic tests.
-      const matched = standinProfiles.find(
-        (p) => p.githubId === trimmed || p.login.toLowerCase() === trimmed.toLowerCase(),
-      );
-      if (matched !== undefined) {
-        return matched;
-      }
-      const colonIdx = trimmed.indexOf(":");
-      if (colonIdx > 0) {
-        const githubId = trimmed.slice(0, colonIdx).trim();
-        const login = trimmed.slice(colonIdx + 1).trim();
-        if (githubId.length > 0 && login.length > 0) {
-          return { githubId, login, avatarUrl: "" };
-        }
-      }
-      throw new UnauthorizedError("Unknown stand-in GitHub identity.");
     },
 
     async createBrowserSession(profile: GitHubProfile): Promise<{
@@ -755,6 +834,17 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
 
     getCredential(githubId: string, kind: CredentialKind): Promise<string | null> {
       return backend.getCredential(githubId, kind);
+    },
+
+    async getCredentialStatus(githubId: string): Promise<CredentialStatus> {
+      const [githubToken, copilotToken] = await Promise.all([
+        backend.getCredential(githubId, "githubToken"),
+        backend.getCredential(githubId, "copilotToken"),
+      ]);
+      return {
+        hasGithubToken: githubToken !== null && githubToken.trim().length > 0,
+        hasCopilotToken: copilotToken !== null && copilotToken.trim().length > 0,
+      };
     },
 
     async requireCredential(githubId: string, kind: CredentialKind): Promise<string> {

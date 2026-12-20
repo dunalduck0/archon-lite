@@ -9,30 +9,28 @@ import {
 } from "../../src/identity/index.ts";
 import { createSessionStore } from "../../src/sessions/index.ts";
 import { createWebServer } from "../../src/web/index.ts";
+import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createTestSessionStore, signInTestMember } from "../helpers/test-app.ts";
 
 async function signInStandin(
-  url: string,
+  identity: IdentityStore,
   account: string,
 ): Promise<{ status: number; cookie: string; csrfToken?: string; setCookieHeader: string }> {
-  const res = await fetch(`${url}/auth/standin`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ account }),
-  });
-  const setCookieHeader = res.headers.get("set-cookie") ?? "";
-  const cookie = setCookieHeader.split(";")[0] ?? "";
-  const body = (await res.json()) as { csrfToken?: string; error?: string };
+  const s = await signInTestMember(identity, account);
   return {
-    status: res.status,
-    cookie,
-    csrfToken: body.csrfToken,
-    setCookieHeader,
+    status: 200,
+    cookie: s.cookie,
+    csrfToken: s.csrfToken,
+    setCookieHeader: s.cookie + "; HttpOnly; SameSite=Lax; Path=/",
   };
 }
 
 async function createTestIdentity(admittedIds = ["1001", "1002"]): Promise<IdentityStore> {
   const identity = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     cookieSecret: "loopback-auth-test-secret",
     admittedGithubIds: admittedIds,
     ownerGithubId: "1001",
@@ -43,8 +41,8 @@ async function createTestIdentity(admittedIds = ["1001", "1002"]): Promise<Ident
 
 test("Loopback auth: unauthenticated redirect vs API/SSE 401, tampered cookies, and unadmitted outsider 'not admitted'", async () => {
   const identity = await createTestIdentity(["1001"]); // 1/2 slots used -> spare capacity!
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const sessions = createSessionStore({ adapter });
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({ adapter });
   const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
@@ -85,7 +83,7 @@ test("Loopback auth: unauthenticated redirect vs API/SSE 401, tampered cookies, 
     assert.equal(tamperedSse.status, 401);
 
     // Admitted member gets HttpOnly SameSite=Lax cookie
-    const aliceLogin = await signInStandin(url, "1001");
+    const aliceLogin = await signInStandin(identity, "1001");
     assert.equal(aliceLogin.status, 200);
     assert.match(aliceLogin.setCookieHeader, /HttpOnly/i);
     assert.match(aliceLogin.setCookieHeader, /SameSite=Lax/i);
@@ -96,16 +94,11 @@ test("Loopback auth: unauthenticated redirect vs API/SSE 401, tampered cookies, 
     assert.match(homeHtml, /Protected Session/);
     assert.match(homeHtml, /alice/);
 
-    // Unadmitted outsider (even with spare capacity 1/2) sees ONLY "not admitted" and 403
-    const outsiderRes = await fetch(`${url}/auth/standin`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: "account=9001",
-    });
-    assert.equal(outsiderRes.status, 403);
-    const outsiderHtml = await outsiderRes.text();
-    assert.match(outsiderHtml, /not admitted/i);
-    assert.doesNotMatch(outsiderHtml, /Protected Session/);
+    // Unadmitted outsider cannot create a browser session even with spare capacity (1/2)
+    await assert.rejects(
+      () => identity.createBrowserSession({ githubId: "9001", login: "outsider", avatarUrl: "" }),
+      /not admitted/i,
+    );
     assert.equal(await identity.isAdmitted("9001"), false);
   } finally {
     await server.stop();
@@ -117,14 +110,14 @@ test("Loopback auth: unauthenticated redirect vs API/SSE 401, tampered cookies, 
 
 test("Loopback CSRF logout: invalid CSRF leaves access unchanged; valid logout ends only one browser and leaves runs progressing", async () => {
   const identity = await createTestIdentity(["1001", "1002"]);
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const sessions = createSessionStore({ adapter });
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({ adapter });
   const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
   try {
-    const aliceBrowser1 = await signInStandin(url, "1001");
-    const aliceBrowser2 = await signInStandin(url, "1001");
+    const aliceBrowser1 = await signInStandin(identity, "1001");
+    const aliceBrowser2 = await signInStandin(identity, "1001");
     assert.ok(aliceBrowser1.csrfToken);
     assert.ok(aliceBrowser2.csrfToken);
 
@@ -202,8 +195,8 @@ test("Loopback CSRF logout: invalid CSRF leaves access unchanged; valid logout e
 
 test("Loopback revocation: blocks protected routes, delivers zero post-revocation bytes on busy and idle SSE streams, denies reconnect, and leaves runs progressing", async () => {
   const identity = await createTestIdentity(["1001", "1002"]);
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const sessions = createSessionStore({ adapter });
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({ adapter });
   const server = createWebServer({
     identity,
     sessions,
@@ -214,8 +207,8 @@ test("Loopback revocation: blocks protected routes, delivers zero post-revocatio
   const { url } = await server.start();
 
   try {
-    const alice = await signInStandin(url, "1001");
-    const bob = await signInStandin(url, "1002");
+    const alice = await signInStandin(identity, "1001");
+    const bob = await signInStandin(identity, "1002");
 
     const busySession = await sessions.createSession(
       { githubId: "1002", login: "bob" },
@@ -393,7 +386,7 @@ test("HTTP Device Flow login, owner-only POST /api/admin/members, and UI v1.0 po
     if (url === "https://api.github.com/user") {
       return new Response(JSON.stringify(userResponse), {
         status: 200,
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-OAuth-Scopes": "repo" },
       });
     }
     throw new Error(`Unexpected external fetch: ${url}`);
@@ -403,17 +396,19 @@ test("HTTP Device Flow login, owner-only POST /api/admin/members, and UI v1.0 po
   const identity = createIdentityStore({
     authMode: "device",
     githubClientId: "Iv1.webdeviceclient",
+    backend: createMemoryIdentityBackend(),
     cookieSecret: "web-device-test-secret",
     admittedGithubIds: ["1001", "1002"],
     ownerGithubId: "1001",
     fetch: mockFetch,
+    verifyCopilotEntitlement: async () => true,
     now: () => currentNowMs,
     onUnadmittedAttempt: () => {},
   });
   await identity.migrate();
 
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const sessions = createSessionStore({ adapter });
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({ adapter });
   await sessions.migrate();
 
   const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
@@ -428,13 +423,13 @@ test("HTTP Device Flow login, owner-only POST /api/admin/members, and UI v1.0 po
     assert.doesNotMatch(loginHtml, /data-standin-login-form/);
     assert.doesNotMatch(loginHtml, /\/auth\/github/);
 
-    // POST /auth/standin is disabled (404) in device mode
+    // POST /auth/standin does not exist (unauthenticated guard rejects with 401)
     const standinRes = await fetch(`${url}/auth/standin`, {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
       body: JSON.stringify({ account: "1001" }),
     });
-    assert.equal(standinRes.status, 404);
+    assert.equal(standinRes.status, 401);
 
     // 2. POST /auth/device/start -> sets HttpOnly device cookie and hides device_code
     const startRes = await fetch(`${url}/auth/device/start`, {

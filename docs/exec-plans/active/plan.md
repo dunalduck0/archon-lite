@@ -1,8 +1,22 @@
-# Archon-Lite v1.2 implementation plan
+# Archon-Lite v1.3 implementation plan
 
 Status: completed
 
-**Goal:** Deliver the [v1.2 design](../../design-docs/design.md): run Copilot under each author's identity with bounded tools and shared results. Prove [Flows 1–6](../../design-docs/design.md#end-to-end-flows) on `homeserver-dev` against all nine [§6 scenarios](../../target/design-v1.0.md#6-user-scenarios) (numbered in row order) and the [Edge UI](../../target/ui-v1.0.md).
+**Goal:** Deliver the [v1.3 design](../../design-docs/design.md): eliminate all stand-ins and in-memory DB fallbacks from `src/` (enforced by `A-01-NO-STANDIN`), tighten `A-01-DB-BOUNDARY` so `github` has zero `pg` imports, separate and independently verify GitHub vs Copilot credentials, and implement host-capacity concurrency, checksummed backup/restore with reconciliation, and isolation-failure suspension.
+
+## M-18 — v1.3 Production Hardening & Zero Stand-Ins in `src/` (DONE)
+
+- **Removed all runtime stand-ins & in-memory DBs from `src/`:** Deleted `src/copilot-adapter/fixtures.ts`, `src/github/{memory,postgres}-backend.ts`, `src/identity/memory-backend.ts`, `src/memory/memory-backend.ts`, `/auth/standin`, and `/standin/github/pr-state`. Moved all test doubles to `test/helpers/` (`test-app.ts`, `copilot-fixtures.ts`, `standin-github.ts`, `standin-devcontainer.ts`, `memory-{identity,memory,sessions}-backend.ts`). Enforced via `A-01-NO-STANDIN` and tightened `A-01-DB-BOUNDARY` in `test/architecture/checker.ts`.
+- **Independent GitHub vs Copilot credentials:** Updated `src/identity/index.ts` and `src/web/index.ts` to verify GitHub `repo` scope and Copilot entitlement (`/copilot_internal/v2/token`) independently (`grant: "github" | "copilot" | "all"`), and added `GET /api/credentials` + CSRF-protected `POST /api/credentials/revoke`.
+- **§5 NFRs:** Implemented `src/sessions/capacity.ts` (host CPU/RAM measurement + host-wide `maxConcurrentRuns` semaphore in `src/sessions/index.ts`), `src/isolation-guard.ts` (startup/runtime isolation checks suspending admissions and workspace/GitHub writes with `503 IsolationSuspendedError`), and `src/backup-restore.ts` (checksummed `runBackup()`/`runRestore()` with mandatory reconciliation).
+- **Verification:** `npm run typecheck` (0 errors) and `npm test` (114/114 passing, including `test/architecture/` and `test/core/v13-nfr-and-credentials.test.ts`).
+
+---
+
+<details>
+<summary>Previous v1.2 plan (M-01–M-17)</summary>
+
+# Archon-Lite v1.2 implementation plan
 
 ## Execution policy
 

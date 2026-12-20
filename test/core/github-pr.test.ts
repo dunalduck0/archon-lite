@@ -4,7 +4,6 @@ import {
   AGENT_TOOL_NAMES,
   AgentToolScopeError,
   createAgentTools,
-  createStandinDevContainerRunner,
   type AgentRunContext,
 } from "../../src/agent-tools/index.ts";
 import type {
@@ -29,6 +28,11 @@ import {
   createSessionStore,
   type SessionEvent,
 } from "../../src/sessions/index.ts";
+import { createStandinDevContainerRunner } from "../helpers/standin-devcontainer.ts";
+import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createStandinGitHubAdapter } from "../helpers/memory-github-backend.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createTestApp, createTestMemoryStore, createTestSessionStore, signInTestMember } from "../helpers/test-app.ts";
 
 const ALICE = { githubId: "gh-alice", login: "alice" };
 const BOB = { githubId: "gh-bob", login: "bob" };
@@ -37,7 +41,7 @@ function createMockAdapter(
   handler: (input: RunPromptInput, callbacks: RunPromptCallbacks) => Promise<void>,
 ): CopilotAdapter {
   return {
-    mode: "offline",
+    mode: "live",
     async runPrompt(input: RunPromptInput, callbacks: RunPromptCallbacks): Promise<void> {
       await handler(input, callbacks);
       callbacks.onComplete?.();
@@ -65,7 +69,9 @@ async function waitFor<T>(
 
 async function createTestIdentity() {
   const identity = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     admittedGithubIds: [ALICE.githubId, BOB.githubId],
     ownerGithubId: ALICE.githubId,
     cookieSecret: "test-session-secret-0123456789abcdef",
@@ -81,25 +87,20 @@ async function createTestIdentity() {
 test("C-08 stand-in GitHub adapter: config, write/observation methods, 409 stale SHA, 401 auth, 404 not found, and C-07 redaction", async () => {
   assert.equal(resolveGitHubConfigFromEnv({}).mode, "live");
   assert.equal(resolveGitHubConfigFromEnv({ ARCHON_GITHUB_MODE: "live" }).mode, "live");
-  assert.equal(resolveGitHubConfigFromEnv({ ARCHON_GITHUB_MODE: "standin" }).mode, "standin");
   assert.throws(
-    () => resolveGitHubConfigFromEnv({ ARCHON_GITHUB_MODE: "invalid" }),
-    /Unsupported ARCHON_GITHUB_MODE/,
+    () => resolveGitHubConfigFromEnv({ ARCHON_GITHUB_MODE: "standin" }),
+    /Production only supports "live"/,
   );
   assert.throws(
-    () => createGitHubAdapter({ mode: "invalid" as "standin" }),
+    () => resolveGitHubConfigFromEnv({ ARCHON_GITHUB_MODE: "invalid" }),
+    /Production only supports "live"/,
+  );
+  assert.throws(
+    () => createGitHubAdapter({ mode: "invalid" as "live" }),
     GitHubAdapterError,
   );
 
-  // Unready PostgreSQL databaseUrl rejects migrate() without memory fallback
-  const badPgGithub = createGitHubAdapter({
-    mode: "standin",
-    databaseUrl: "postgres://invalid:invalid@127.0.0.1:1/archon_nonexistent",
-  });
-  await assert.rejects(() => badPgGithub.migrate());
-  await badPgGithub.dispose();
-
-  const github = createGitHubAdapter({ mode: "standin" });
+  const github = createStandinGitHubAdapter();
   await github.migrate();
 
   // Missing token -> 401 GitHubAuthError
@@ -252,7 +253,7 @@ test("C-08 stand-in GitHub adapter: config, write/observation methods, 409 stale
 
 test("C-02 + C-06 + C-08: pre-creation durable intent & crash/restart reconciliation via findPullRequestByIntent (zero duplicate PRs)", async () => {
   const identity = await createTestIdentity();
-  const github = createGitHubAdapter({ mode: "standin" });
+  const github = createStandinGitHubAdapter();
   await github.migrate();
 
   let runCount = 0;
@@ -287,14 +288,14 @@ test("C-02 + C-06 + C-08: pre-creation durable intent & crash/restart reconcilia
     cb.onDelta("Opened PR.");
   });
 
-  const sessions = createSessionStore({
+  const sessions = createTestSessionStore({
     adapter,
     identity,
     github,
     prPollIntervalMs: 10_000,
   });
   await sessions.migrate();
-  const memory = createMemoryStore();
+  const memory = createTestMemoryStore();
   await memory.migrate();
   agentTools = createAgentTools({
     sessions,
@@ -332,7 +333,7 @@ test("C-02 + C-06 + C-08: pre-creation durable intent & crash/restart reconcilia
 
   // Run recover(): reconciles unresolved intent via github.findPullRequestByIntent -> attaches PR #1, zero duplicates!
   const prEvents: SessionEvent[] = [];
-  const unsubscribe = sessions.subscribe(created.id, (ev) => {
+  const unsubscribe = sessions.subscribeAll((ev) => {
     if (ev.type === "pr.updated") {
       prEvents.push(ev);
     }
@@ -362,7 +363,7 @@ test("C-02 + C-06 + C-08: pre-creation durable intent & crash/restart reconcilia
 
 test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt repair budget across CI & reviews, deduplicated polls, and 4th failure -> blocked", async () => {
   const identity = await createTestIdentity();
-  const github = createGitHubAdapter({ mode: "standin" });
+  const github = createStandinGitHubAdapter();
   await github.migrate();
 
   let prRunInvocations = 0;
@@ -408,14 +409,14 @@ test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt r
     }
   });
 
-  const sessions = createSessionStore({
+  const sessions = createTestSessionStore({
     adapter,
     identity,
     github,
     prPollIntervalMs: 60_000, // drive polls deterministically via pollPullRequestOnce
   });
   await sessions.migrate();
-  const memory = createMemoryStore();
+  const memory = createTestMemoryStore();
   await memory.migrate();
   agentTools = createAgentTools({
     sessions,
@@ -542,7 +543,7 @@ test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt r
 
 test("C-02 + C-06 + C-08: approved PR triggers SHA-pinned merge, author-bound credentials survive turn handoff, revoked token/stale SHA/forged scope rejected", async () => {
   const identity = await createTestIdentity();
-  const github = createGitHubAdapter({ mode: "standin" });
+  const github = createStandinGitHubAdapter();
   await github.migrate();
 
   let agentTools!: ReturnType<typeof createAgentTools>;
@@ -624,14 +625,14 @@ test("C-02 + C-06 + C-08: approved PR triggers SHA-pinned merge, author-bound cr
     }
   });
 
-  const sessions = createSessionStore({
+  const sessions = createTestSessionStore({
     adapter,
     identity,
     github,
     prPollIntervalMs: 60_000,
   });
   await sessions.migrate();
-  const memory = createMemoryStore();
+  const memory = createTestMemoryStore();
   await memory.migrate();
   agentTools = createAgentTools({
     sessions,
@@ -705,31 +706,18 @@ test("C-02 + C-06 + C-08: approved PR triggers SHA-pinned merge, author-bound cr
 
 test("createApp end-to-end: [fixture:pr-workflow] emits live pr.updated SSE events over HTTP with C-07 redaction", async () => {
   const sseAlice = { githubId: "1001", login: "alice" };
-  const app = createApp({
+  const app = createTestApp({
     env: {
       HOST: "127.0.0.1",
       PORT: "0",
-      ARCHON_AUTH_MODE: "standin",
-      ARCHON_COPILOT_MODE: "offline",
-      ARCHON_GITHUB_MODE: "standin",
-      ARCHON_DEVCONTAINER_RUNNER: "standin",
-      ARCHON_ADMITTED_GITHUB_IDS: "1001,1002",
-      ARCHON_OWNER_GITHUB_ID: "1001",
       ARCHON_COOKIE_SECRET: "test-session-secret-0123456789abcdef",
     },
   });
 
   const address = await app.start();
   try {
-    // Log in as Alice via stand-in auth
-    const loginRes = await fetch(`${address.url}/auth/standin`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ account: "1001" }),
-      redirect: "manual",
-    });
-    assert.equal(loginRes.status, 200);
-    const cookie = loginRes.headers.get("set-cookie")?.split(";")[0];
+    const signedIn = await signInTestMember(app.identity, "1001");
+    const cookie = signedIn.cookie;
     assert.ok(cookie);
 
     const created = await app.sessions.createSession(sseAlice, {

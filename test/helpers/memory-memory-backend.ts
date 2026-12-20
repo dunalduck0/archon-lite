@@ -1,11 +1,11 @@
-import { DuplicateMemoryRequestConflictError } from "./errors.ts";
+import { DuplicateMemoryRequestConflictError } from "../../src/memory/errors.ts";
 import type {
   MemoryBackend,
   MemoryEntry,
   NormalizedMemoryQueryFilters,
   PreparedMemoryWrite,
   WriteMemoryResult,
-} from "./types.ts";
+} from "../../src/memory/types.ts";
 
 interface StoredMemoryEntry {
   readonly id: string;

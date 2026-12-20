@@ -8,9 +8,11 @@ import {
   createMemoryStore,
 } from "../../src/memory/index.ts";
 import { createRedactor } from "../../src/redaction/index.ts";
+import { createTestMemoryStore } from "../helpers/test-app.ts";
+import { createMemoryBackend } from "../helpers/memory-memory-backend.ts";
 
 test("C-05 memory store redacts secrets before storage, supports search/query/read, and applies filters before limit", async () => {
-  const memory = createMemoryStore();
+  const memory = createTestMemoryStore();
   assert.equal(memory.storageMode, "memory");
   await memory.migrate();
 
@@ -73,7 +75,7 @@ test("C-05 memory store redacts secrets before storage, supports search/query/re
 });
 
 test("C-05 memory store deduplicates concurrent retries and conflicts on changed raw secret even when redacted text matches", async () => {
-  const memory = createMemoryStore();
+  const memory = createTestMemoryStore();
   await memory.migrate();
 
   const [r1, r2, r3] = await Promise.all([
@@ -139,7 +141,10 @@ test("C-05 memory store validates inputs, fails closed on RedactionError, and re
       throw new Error("boom");
     },
   });
-  const failingMemory = createMemoryStore({ redactor: failingRedactor });
+  const failingMemory = createMemoryStore({
+    redactor: failingRedactor,
+    backend: createMemoryBackend(),
+  });
   await failingMemory.migrate();
 
   await assert.rejects(
@@ -155,7 +160,7 @@ test("C-05 memory store validates inputs, fails closed on RedactionError, and re
   assert.equal((await failingMemory.query()).length, 0);
   await failingMemory.dispose();
 
-  const memory = createMemoryStore();
+  const memory = createTestMemoryStore();
   await memory.migrate();
 
   await assert.rejects(() => memory.read("nonexistent-id"), MemoryNotFoundError);

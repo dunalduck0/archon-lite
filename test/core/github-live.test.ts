@@ -5,8 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   createAgentTools,
-  createStandinDevContainerRunner,
-} from "../../src/agent-tools/index.ts";
+  } from "../../src/agent-tools/index.ts";
 import { createCopilotAdapter } from "../../src/copilot-adapter/index.ts";
 import {
   GitHubAdapterError,
@@ -24,6 +23,11 @@ import { createIdentityStore } from "../../src/identity/index.ts";
 import { createMemoryStore } from "../../src/memory/index.ts";
 import { createSessionStore } from "../../src/sessions/index.ts";
 import { provisionRunWorktree } from "../../src/sessions/worktree.ts";
+import { createStandinDevContainerRunner } from "../helpers/standin-devcontainer.ts";
+import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createTestMemoryStore } from "../helpers/test-app.ts";
+import { createTestSessionStore } from "../helpers/test-app.ts";
 
 function jsonResponse(body: unknown, status = 200, headers?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -939,7 +943,9 @@ test("C-02 + C-06 + C-08 live end-to-end (offline bare remote + mock REST): remo
     };
 
     const identity = createIdentityStore({
-      authMode: "standin",
+      authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
       admittedGithubIds: ["1002"],
       ownerGithubId: "1002",
       cookieSecret: "test-cookie-secret",
@@ -954,9 +960,9 @@ test("C-02 + C-06 + C-08 live end-to-end (offline bare remote + mock REST): remo
       gitBaseUrl: bareRoot,
       fetchImpl: mockFetch,
     });
-    const adapter = createCopilotAdapter({ mode: "offline" });
-    const memory = createMemoryStore();
-    const sessions = createSessionStore({
+    const adapter = createOfflineCopilotAdapter();
+    const memory = createTestMemoryStore();
+    const sessions = createTestSessionStore({
       adapter,
       identity,
       github,

@@ -11,8 +11,7 @@ import {
   AgentToolScopeError,
   DevContainerStartupError,
   createAgentTools,
-  createStandinDevContainerRunner,
-} from "../../src/agent-tools/index.ts";
+  } from "../../src/agent-tools/index.ts";
 import {
   createCopilotAdapter,
   type ResumeSessionConfig,
@@ -30,6 +29,10 @@ import {
   type SessionActor,
   type SessionPersistence,
 } from "../../src/sessions/index.ts";
+import { createStandinDevContainerRunner } from "../helpers/standin-devcontainer.ts";
+import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createTestApp, createTestMemoryStore, createTestSessionStore } from "../helpers/test-app.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -103,9 +106,7 @@ test("C-02 + C-06 per-run Git worktrees: isolates runs from each other and sourc
     });
 
     let callIndex = 0;
-    const adapter = createCopilotAdapter({
-      mode: "offline",
-      offlineScript: () => {
+    const adapter = createOfflineCopilotAdapter({ offlineScript: () => {
         const idx = (callIndex += 1);
         return {
           chunks: ["working...\n"],
@@ -116,12 +117,12 @@ test("C-02 + C-06 per-run Git worktrees: isolates runs from each other and sourc
         };
       },
     });
-    const sessions = createSessionStore({
+    const sessions = createTestSessionStore({
       adapter,
       worktreesDir,
       repoPath: sourceRepo,
     });
-    const memory = createMemoryStore();
+    const memory = createTestMemoryStore();
     const runner = createStandinDevContainerRunner();
     const agentTools = createAgentTools({
       sessions,
@@ -378,7 +379,9 @@ test("C-06 + C-03 live SDK registration: registers all 11 tools on createSession
     };
 
     const identity = createIdentityStore({
-      authMode: "standin",
+      authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
       admittedGithubIds: ["1001", "1002"],
       ownerGithubId: "1001",
       cookieSecret: "sdk-m10-secret",
@@ -387,8 +390,8 @@ test("C-06 + C-03 live SDK registration: registers all 11 tools on createSession
     await identity.setCredential(BOB.githubId, "copilotToken", "bob-live-tok");
 
     const adapter = createCopilotAdapter({ mode: "live", clientFactory });
-    const sessions = createSessionStore({ adapter, identity, worktreesDir });
-    const memory = createMemoryStore();
+    const sessions = createTestSessionStore({ adapter, identity, worktreesDir });
+    const memory = createTestMemoryStore();
     const failingRunner = createStandinDevContainerRunner({
       failStartup: true,
       startupErrorMessage:
@@ -458,13 +461,10 @@ test("Bob §6 offline workflow (Stop -> container disposal -> Resume without rew
   await withTempRoot(async (rootDir) => {
     const worktreesDir = path.join(rootDir, "worktrees");
     const runner = createStandinDevContainerRunner();
-    const app = createApp({
+    const app = createTestApp({
       env: {
         HOST: "127.0.0.1",
         PORT: "0",
-        ARCHON_AUTH_MODE: "standin",
-        ARCHON_ADMITTED_GITHUB_IDS: "1001,1002",
-        ARCHON_OWNER_GITHUB_ID: "1001",
         ARCHON_WORKTREES_DIR: worktreesDir,
       },
       devContainerRunner: runner,
@@ -516,13 +516,10 @@ test("Bob §6 offline workflow (Stop -> container disposal -> Resume without rew
 
     // Separate app with failing startup runner: [fixture:workspace-startup-fail] -> blocked
     const failingRunner = createStandinDevContainerRunner({ failStartup: true });
-    const blockedApp = createApp({
+    const blockedApp = createTestApp({
       env: {
         HOST: "127.0.0.1",
         PORT: "0",
-        ARCHON_AUTH_MODE: "standin",
-        ARCHON_ADMITTED_GITHUB_IDS: "1001,1002",
-        ARCHON_OWNER_GITHUB_ID: "1001",
         ARCHON_WORKTREES_DIR: worktreesDir,
       },
       devContainerRunner: failingRunner,
@@ -566,13 +563,13 @@ test("C-02 worktreePath persistence round-trip, recovery without resetting edits
     };
 
     const runner1 = createStandinDevContainerRunner();
-    const adapter1 = createCopilotAdapter({ mode: "offline" });
-    const store1 = createSessionStore({
+    const adapter1 = createOfflineCopilotAdapter();
+    const store1 = createTestSessionStore({
       adapter: adapter1,
       persistence: mockPersistence,
       worktreesDir,
     });
-    const mem1 = createMemoryStore();
+    const mem1 = createTestMemoryStore();
     const tools1 = createAgentTools({
       sessions: store1,
       memory: mem1,
@@ -613,13 +610,13 @@ test("C-02 worktreePath persistence round-trip, recovery without resetting edits
 
     // Reopen on store2 and recover(): interrupted running run requeues with preserved worktreePath & edits
     const runner2 = createStandinDevContainerRunner();
-    const adapter2 = createCopilotAdapter({ mode: "offline" });
-    const store2 = createSessionStore({
+    const adapter2 = createOfflineCopilotAdapter();
+    const store2 = createTestSessionStore({
       adapter: adapter2,
       persistence: mockPersistence,
       worktreesDir,
     });
-    const mem2 = createMemoryStore();
+    const mem2 = createTestMemoryStore();
     const tools2 = createAgentTools({
       sessions: store2,
       memory: mem2,

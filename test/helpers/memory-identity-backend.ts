@@ -3,7 +3,7 @@ import {
   IdentityOwnerError,
   InvalidAdmissionCapError,
   NotAdmittedError,
-} from "./errors.ts";
+} from "../../src/identity/errors.ts";
 import {
   DEFAULT_ADMISSION_CAP,
   MAX_ADMISSION_CAP,
@@ -13,7 +13,7 @@ import {
   type IdentitySeedPlan,
   type IdentityStorageBackend,
   type MemberRecord,
-} from "./types.ts";
+} from "../../src/identity/types.ts";
 
 interface MutableMember {
   githubId: string;

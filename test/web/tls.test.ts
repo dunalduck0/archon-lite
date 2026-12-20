@@ -5,6 +5,7 @@ import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createTestApp, signInTestMember } from "../helpers/test-app.ts";
 import { createApp, resolveServerConfigFromEnv } from "../../src/index.ts";
 import { InvalidTlsConfigError } from "../../src/web/index.ts";
 
@@ -104,43 +105,28 @@ function getSetCookies(headers: Record<string, string | string[] | undefined>): 
   return Array.isArray(raw) ? raw : [raw];
 }
 
-test("TLS config: optional HTTPS startup with self-signed cert sets Secure cookies on login and logout while plain loopback HTTP omits Secure", async () => {
+test("TLS config: optional HTTPS startup with self-signed cert sets Secure cookies on logout while plain loopback HTTP omits Secure", async () => {
   const cert = generateSelfSignedCert("127.0.0.1");
 
   // 1. Plain loopback HTTP omits Secure attribute
-  const httpApp = createApp({
+  const httpApp = createTestApp({
     env: {
       HOST: "127.0.0.1",
       PORT: "0",
-      ARCHON_AUTH_MODE: "standin",
-      ARCHON_ADMITTED_GITHUB_IDS: "1001",
-      ARCHON_COOKIE_SECRET: "tls-test-secret",
     },
   });
   const httpAddr = await httpApp.start();
   try {
     assert.ok(httpAddr.url.startsWith("http://127.0.0.1:"), `Expected http URL, got ${httpAddr.url}`);
-    const loginRes = await fetch(`${httpAddr.url}/auth/standin`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ account: "1001" }),
-    });
-    assert.equal(loginRes.status, 200);
-    const httpCookie = loginRes.headers.get("set-cookie") ?? "";
-    assert.match(httpCookie, /HttpOnly/i);
-    assert.match(httpCookie, /SameSite=Lax/i);
-    assert.equal(/;\s*Secure\b/i.test(httpCookie), false, "Plain HTTP cookie must omit Secure attribute");
-
-    const loginJson = (await loginRes.json()) as { csrfToken: string };
-    const cookiePair = httpCookie.split(";")[0]!;
+    const httpSignedIn = await signInTestMember(httpApp.identity, "1001");
     const logoutRes = await fetch(`${httpAddr.url}/logout`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
-        Cookie: cookiePair,
+        Cookie: httpSignedIn.cookie,
       },
-      body: JSON.stringify({ csrfToken: loginJson.csrfToken }),
+      body: JSON.stringify({ csrfToken: httpSignedIn.csrfToken }),
     });
     assert.equal(logoutRes.status, 200);
     const clearCookie = logoutRes.headers.get("set-cookie") ?? "";
@@ -150,15 +136,12 @@ test("TLS config: optional HTTPS startup with self-signed cert sets Secure cooki
   }
 
   // 2. HTTPS with ARCHON_TLS_CERT + ARCHON_TLS_KEY serves TLS and sets Secure cookies
-  const httpsApp = createApp({
+  const httpsApp = createTestApp({
     env: {
       HOST: "127.0.0.1",
       PORT: "0",
       ARCHON_TLS_CERT: cert.certPath,
       ARCHON_TLS_KEY: cert.keyPath,
-      ARCHON_AUTH_MODE: "standin",
-      ARCHON_ADMITTED_GITHUB_IDS: "1001",
-      ARCHON_COOKIE_SECRET: "tls-test-secret",
     },
   });
   const httpsAddr = await httpsApp.start();
@@ -169,22 +152,9 @@ test("TLS config: optional HTTPS startup with self-signed cert sets Secure cooki
     assert.equal(loginPage.status, 200);
     assert.match(loginPage.body, /Sign in/i);
 
-    const signInRes = await httpsRequest(`${httpsAddr.url}/auth/standin`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ account: "1001" }),
-      ca: cert.certPem,
-    });
-    assert.equal(signInRes.status, 200);
-    const setCookies = getSetCookies(signInRes.headers);
-    assert.equal(setCookies.length, 1);
-    const sessionCookie = setCookies[0]!;
-    assert.match(sessionCookie, /HttpOnly/i);
-    assert.match(sessionCookie, /SameSite=Lax/i);
-    assert.match(sessionCookie, /;\s*Secure\b/i, "HTTPS session cookie must include Secure attribute");
-
-    const { csrfToken } = JSON.parse(signInRes.body) as { csrfToken: string };
-    const cookiePair = sessionCookie.split(";")[0]!;
+    const httpsSignedIn = await signInTestMember(httpsApp.identity, "1001");
+    const csrfToken = httpsSignedIn.csrfToken;
+    const cookiePair = httpsSignedIn.cookie;
 
     // Authenticated GET / over HTTPS succeeds
     const homeRes = await httpsRequest(`${httpsAddr.url}/`, {
@@ -270,11 +240,10 @@ test("TLS config: fail-fast on partial, unreadable, corrupt, or mismatched cert/
     // 3. Unreadable / missing cert or key file -> fail fast
     assert.throws(
       () =>
-        createApp({
+        createTestApp({
           env: {
             HOST: "127.0.0.1",
             PORT: "0",
-            ARCHON_AUTH_MODE: "standin",
             ARCHON_TLS_CERT: path.join(corruptDir, "does-not-exist.crt"),
             ARCHON_TLS_KEY: cert1.keyPath,
           },
@@ -284,11 +253,10 @@ test("TLS config: fail-fast on partial, unreadable, corrupt, or mismatched cert/
 
     assert.throws(
       () =>
-        createApp({
+        createTestApp({
           env: {
             HOST: "127.0.0.1",
             PORT: "0",
-            ARCHON_AUTH_MODE: "standin",
             ARCHON_TLS_CERT: cert1.certPath,
             ARCHON_TLS_KEY: path.join(corruptDir, "does-not-exist.key"),
           },
@@ -299,11 +267,10 @@ test("TLS config: fail-fast on partial, unreadable, corrupt, or mismatched cert/
     // 4. Corrupt key material -> fail fast and never disclose key bytes
     let corruptError: unknown;
     try {
-      const app = createApp({
+      const app = createTestApp({
         env: {
           HOST: "127.0.0.1",
           PORT: "0",
-          ARCHON_AUTH_MODE: "standin",
           ARCHON_TLS_CERT: cert1.certPath,
           ARCHON_TLS_KEY: corruptKeyPath,
         },
@@ -326,11 +293,10 @@ test("TLS config: fail-fast on partial, unreadable, corrupt, or mismatched cert/
     // 5. Mismatched cert and key -> fail fast without listening
     let mismatchError: unknown;
     try {
-      const app = createApp({
+      const app = createTestApp({
         env: {
           HOST: "127.0.0.1",
           PORT: "0",
-          ARCHON_AUTH_MODE: "standin",
           ARCHON_TLS_CERT: cert1.certPath,
           ARCHON_TLS_KEY: cert2.keyPath,
         },

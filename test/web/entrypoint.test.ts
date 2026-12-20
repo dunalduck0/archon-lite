@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createTestApp } from "../helpers/test-app.ts";
 import {
   createApp,
   resolveDevContainerRunnerFromEnv,
@@ -42,21 +43,17 @@ test("resolveServerConfigFromEnv defaults to 127.0.0.1:4301, validates HOST/PORT
   );
 });
 
-test("createApp selects offline adapter and memory storage by default and allows live mode with per-user credentials", async () => {
-  const app = createApp({
+test("createApp enforces production live/device/postgres defaults and rejects standin/offline env switches", async () => {
+  const testApp = createTestApp({
     env: {
       HOST: "127.0.0.1",
       PORT: "0",
-      ARCHON_AUTH_MODE: "standin",
-      ARCHON_COPILOT_TOKEN: "ghp_ignored_shared",
     },
   });
-  assert.equal(app.adapter.mode, "offline");
-  assert.equal(app.github.mode, "live");
-  assert.equal(app.identity.storageMode, "memory");
-  assert.equal(app.sessions.storageMode, "memory");
-  assert.equal(app.memory.storageMode, "memory");
-  const addr = await app.start();
+  assert.equal(testApp.identity.storageMode, "memory");
+  assert.equal(testApp.sessions.storageMode, "memory");
+  assert.equal(testApp.memory.storageMode, "memory");
+  const addr = await testApp.start();
   try {
     const loginRes = await fetch(`${addr.url}/login`);
     assert.equal(loginRes.status, 200);
@@ -64,41 +61,32 @@ test("createApp selects offline adapter and memory storage by default and allows
     assert.equal(homeRes.status, 302);
     assert.equal(homeRes.headers.get("location"), "/login");
   } finally {
-    await app.stop();
+    await testApp.stop();
   }
 
-  const liveApp = createApp({
-    env: { HOST: "127.0.0.1", PORT: "0", ARCHON_AUTH_MODE: "standin", ARCHON_COPILOT_MODE: "live" },
-  });
-  assert.equal(liveApp.adapter.mode, "live");
-  await liveApp.stop();
-
-  // Production device auth mode defaults ARCHON_COPILOT_MODE to "live"
-  const deviceDefaultApp = createApp({
-    env: {
-      HOST: "127.0.0.1",
-      PORT: "0",
-      ARCHON_AUTH_MODE: "device",
-      ARCHON_GITHUB_CLIENT_ID: "Ov23testclientid",
-      ARCHON_ADMITTED_GITHUB_IDS: "1001",
-    },
-  });
-  assert.equal(deviceDefaultApp.adapter.mode, "live");
-  await deviceDefaultApp.stop();
-
-  // Explicit ARCHON_COPILOT_MODE=offline overrides device default for tests
-  const deviceOfflineApp = createApp({
-    env: {
-      HOST: "127.0.0.1",
-      PORT: "0",
-      ARCHON_AUTH_MODE: "device",
-      ARCHON_GITHUB_CLIENT_ID: "Ov23testclientid",
-      ARCHON_ADMITTED_GITHUB_IDS: "1001",
-      ARCHON_COPILOT_MODE: "offline",
-    },
-  });
-  assert.equal(deviceOfflineApp.adapter.mode, "offline");
-  await deviceOfflineApp.stop();
+  // Production createApp requires device auth + live Copilot + live GitHub + DATABASE_URL
+  assert.throws(
+    () =>
+      createApp({
+        env: { HOST: "127.0.0.1", PORT: "0", ARCHON_AUTH_MODE: "standin" },
+      }),
+    /Production only supports "device"/,
+  );
+  assert.throws(
+    () =>
+      createApp({
+        env: {
+          HOST: "127.0.0.1",
+          PORT: "0",
+          ARCHON_AUTH_MODE: "device",
+          ARCHON_GITHUB_CLIENT_ID: "Ov23testclientid",
+          ARCHON_ADMITTED_GITHUB_IDS: "1001",
+          DATABASE_URL: "postgres://postgres:postgres@127.0.0.1:1/unready_db",
+          ARCHON_COPILOT_MODE: "offline",
+        },
+      }),
+    /Production only supports "live"/,
+  );
 });
 
 test("createApp wires DATABASE_URL to identity, sessions, and memory and fails startup when unready without memory fallback", async () => {
@@ -106,7 +94,9 @@ test("createApp wires DATABASE_URL to identity, sessions, and memory and fails s
     env: {
       HOST: "127.0.0.1",
       PORT: "0",
-      ARCHON_AUTH_MODE: "standin",
+      ARCHON_AUTH_MODE: "device",
+      ARCHON_GITHUB_CLIENT_ID: "Ov23testclientid",
+      ARCHON_ADMITTED_GITHUB_IDS: "1001",
       DATABASE_URL: "postgres://postgres:postgres@127.0.0.1:1/unready_db",
     },
   });
@@ -118,23 +108,22 @@ test("createApp wires DATABASE_URL to identity, sessions, and memory and fails s
   await app.stop();
 });
 
-test("resolveDevContainerRunnerFromEnv selects docker by default regardless of offline Copilot mode, accepts explicit standin, and runs orphan cleanup before recover", async () => {
-  const defaultRunner = resolveDevContainerRunnerFromEnv({ ARCHON_COPILOT_MODE: "offline" });
+test("resolveDevContainerRunnerFromEnv selects docker only in production and runs orphan cleanup before recover", async () => {
+  const defaultRunner = resolveDevContainerRunnerFromEnv({});
   assert.equal(defaultRunner.kind, "docker");
 
-  const standinRunner = resolveDevContainerRunnerFromEnv({
-    ARCHON_DEVCONTAINER_RUNNER: "standin",
-  });
-  assert.equal(standinRunner.kind, "standin");
-
+  assert.throws(
+    () => resolveDevContainerRunnerFromEnv({ ARCHON_DEVCONTAINER_RUNNER: "standin" }),
+    /ARCHON_DEVCONTAINER_RUNNER/,
+  );
   assert.throws(
     () => resolveDevContainerRunnerFromEnv({ ARCHON_DEVCONTAINER_RUNNER: "invalid" }),
     /ARCHON_DEVCONTAINER_RUNNER/,
   );
 
   let cleanupCalled = 0;
-  const app = createApp({
-    env: { HOST: "127.0.0.1", PORT: "0", ARCHON_AUTH_MODE: "standin" },
+  const app = createTestApp({
+    env: { HOST: "127.0.0.1", PORT: "0" },
     devContainerRunner: {
       kind: "standin",
       async runCommand() {

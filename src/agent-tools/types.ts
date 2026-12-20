@@ -69,6 +69,7 @@ export interface AgentToolsOptions {
   readonly redactor?: Redactor;
   readonly devContainerRunner?: DevContainerRunner;
   readonly maxCommandTimeoutMs?: number;
+  readonly assertWritable?: () => void;
 }
 
 export interface AgentTools {

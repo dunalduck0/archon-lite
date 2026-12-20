@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   createCopilotAdapter,
-  createDeterministicScript,
-} from "../../src/copilot-adapter/index.ts";
+  } from "../../src/copilot-adapter/index.ts";
 import {
   DEFAULT_SESSION_TITLE,
   InvalidPromptError,
@@ -12,6 +11,8 @@ import {
   type SessionActor,
   type SessionEvent,
 } from "../../src/sessions/index.ts";
+import { createDeterministicScript, createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createTestSessionStore } from "../helpers/test-app.ts";
 
 const ALICE: SessionActor = { githubId: "1001", login: "alice" };
 
@@ -43,8 +44,8 @@ function waitForRunTerminal(
 }
 
 test("createSession assigns default title for blank input and lists sessions safely", async () => {
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const store = createSessionStore({ adapter });
+  const adapter = createOfflineCopilotAdapter();
+  const store = createTestSessionStore({ adapter });
 
   const untitled1 = await store.createSession(ALICE);
   const untitled2 = await store.createSession(ALICE, { title: "   " });
@@ -62,8 +63,8 @@ test("createSession assigns default title for blank input and lists sessions saf
 });
 
 test("unknown session IDs and blank prompts fail with typed errors without mutation", async () => {
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const store = createSessionStore({ adapter });
+  const adapter = createOfflineCopilotAdapter();
+  const store = createTestSessionStore({ adapter });
 
   await assert.rejects(
     () => store.getSession("missing-id"),
@@ -91,9 +92,7 @@ test("unknown session IDs and blank prompts fail with typed errors without mutat
 
 test("multiple subscribers observe ordered deltas and final history matches", async () => {
   const gate = createDeferred();
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: createDeterministicScript([
+  const adapter = createOfflineCopilotAdapter({ offlineScript: createDeterministicScript([
       {
         chunks: ["Hello ", "**world**!"],
         beforeChunk: async (index) => {
@@ -104,7 +103,7 @@ test("multiple subscribers observe ordered deltas and final history matches", as
       },
     ]),
   });
-  const store = createSessionStore({ adapter });
+  const store = createTestSessionStore({ adapter });
   const session = await store.createSession(ALICE, { title: "Streaming test" });
 
   const eventsA: SessionEvent[] = [];
@@ -165,9 +164,7 @@ test("same-session FIFO queue advances after finished and redacted failed runs w
 
   try {
     const releaseFirst = createDeferred();
-    const adapter = createCopilotAdapter({
-      mode: "offline",
-      offlineScript: createDeterministicScript([
+    const adapter = createOfflineCopilotAdapter({ offlineScript: createDeterministicScript([
         {
           chunks: ["First partial "],
           beforeChunk: async () => {
@@ -183,7 +180,7 @@ test("same-session FIFO queue advances after finished and redacted failed runs w
       ]),
     });
 
-    const store = createSessionStore({ adapter });
+    const store = createTestSessionStore({ adapter });
     const session = await store.createSession(ALICE, { title: "FIFO recovery" });
     const order: string[] = [];
     store.subscribe(session.id, (event) => {
@@ -232,9 +229,7 @@ test("same-session FIFO queue advances after finished and redacted failed runs w
 
 test("another session progresses independently while a first session is blocked", async () => {
   const blockSessionA = createDeferred();
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: (input) => {
+  const adapter = createOfflineCopilotAdapter({ offlineScript: (input) => {
       if (input.prompt === "slow-A") {
         return {
           chunks: ["A done"],
@@ -247,7 +242,7 @@ test("another session progresses independently while a first session is blocked"
     },
   });
 
-  const store = createSessionStore({ adapter });
+  const store = createTestSessionStore({ adapter });
   const sessionA = await store.createSession(ALICE, { title: "Session A" });
   const sessionB = await store.createSession(ALICE, { title: "Session B" });
 

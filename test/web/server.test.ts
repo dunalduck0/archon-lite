@@ -2,11 +2,8 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 import {
-  HOSTILE_MARKDOWN_CHUNKS,
-  MID_RUN_FAILURE_FIXTURE,
   createCopilotAdapter,
-  createDeterministicScript,
-} from "../../src/copilot-adapter/index.ts";
+  } from "../../src/copilot-adapter/index.ts";
 import {
   SESSION_COOKIE_NAME,
   createIdentityStore,
@@ -14,10 +11,15 @@ import {
 } from "../../src/identity/index.ts";
 import { createSessionStore } from "../../src/sessions/index.ts";
 import { InvalidBindHostError, createWebServer } from "../../src/web/index.ts";
+import { HOSTILE_MARKDOWN_CHUNKS, MID_RUN_FAILURE_FIXTURE, createDeterministicScript, createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createTestSessionStore } from "../helpers/test-app.ts";
 
 async function createAuthedIdentity(): Promise<{ identity: IdentityStore; cookie: string }> {
   const identity = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     cookieSecret: "server-test-secret",
     admittedGithubIds: ["1001"],
     ownerGithubId: "1001",
@@ -138,8 +140,8 @@ function readSseStream(
 
 test("HTTP integration: 303 session creation, Home/Session rendering, and safe 400/404 responses", async () => {
   const { identity, cookie } = await createAuthedIdentity();
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const sessions = createSessionStore({ adapter });
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({ adapter });
   const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
@@ -218,15 +220,13 @@ test("HTTP integration: 303 session creation, Home/Session rendering, and safe 4
 
 test("SSE integration: streams live deltas before terminal status, handles failure + recovery, and cleans up disconnects", async () => {
   const { identity, cookie } = await createAuthedIdentity();
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: createDeterministicScript([
+  const adapter = createOfflineCopilotAdapter({ offlineScript: createDeterministicScript([
       { chunks: HOSTILE_MARKDOWN_CHUNKS, delayMs: 5 },
       MID_RUN_FAILURE_FIXTURE,
       { chunks: ["Recovered ", "cleanly."], delayMs: 5 },
     ]),
   });
-  const sessions = createSessionStore({ adapter });
+  const sessions = createTestSessionStore({ adapter });
   const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
@@ -390,8 +390,8 @@ test("HTTP integration: unexpected internal errors return safe 500 without leaki
 
 test("HTTP integration: createWebServer refuses 0.0.0.0 and :: bind addresses", async () => {
   const { identity } = await createAuthedIdentity();
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const sessions = createSessionStore({ adapter });
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({ adapter });
   try {
     assert.throws(
       () => createWebServer({ identity, sessions, host: "0.0.0.0", port: 0 }),
@@ -409,8 +409,8 @@ test("HTTP integration: createWebServer refuses 0.0.0.0 and :: bind addresses", 
 
 test("HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Resume/Answer routes", async () => {
   const { identity, cookie } = await createAuthedIdentity();
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const sessions = createSessionStore({ adapter });
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({ adapter });
   const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
@@ -559,14 +559,12 @@ test("HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Res
 
 test("SSE integration: Last-Event-ID strict replay, malformed cursor fallback, and evicted cursor snapshot fallback", async () => {
   const { identity, cookie } = await createAuthedIdentity();
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: () => ({
+  const adapter = createOfflineCopilotAdapter({ offlineScript: () => ({
       chunks: ["alpha ", "beta ", "gamma"],
       delayMs: 1,
     }),
   });
-  const sessions = createSessionStore({ adapter });
+  const sessions = createTestSessionStore({ adapter });
   const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
@@ -619,14 +617,12 @@ test("SSE integration: Last-Event-ID strict replay, malformed cursor fallback, a
     assert.equal(malformedEvents[0]?.event, "session.snapshot");
 
     // 3. Evicted Last-Event-ID (> 500 events) falls back to session.snapshot
-    const evictedAdapter = createCopilotAdapter({
-      mode: "offline",
-      offlineScript: () => ({
+    const evictedAdapter = createOfflineCopilotAdapter({ offlineScript: () => ({
         chunks: Array.from({ length: 120 }, (_, i) => `c${i} `),
         delayMs: 0,
       }),
     });
-    const evictedSessions = createSessionStore({ adapter: evictedAdapter });
+    const evictedSessions = createTestSessionStore({ adapter: evictedAdapter });
     const evictedServer = createWebServer({
       identity,
       sessions: evictedSessions,

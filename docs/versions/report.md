@@ -146,3 +146,14 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
     - Zero leaked `c3-dev-*` containers, zero tokens in any `.git/config`, all `c3-*` services/containers stopped cleanly on `homeserver-dev`.
 - **Deferred / outstanding:** Only a CA-signed TLS certificate (self-signed SAN `IP:192.168.1.55` cert used per environment rules because `homeserver-dev` has no domain or sudo).
 - **Blockers:** None — full Round 2 **v1.0 conformance** achieved and documented in `docs/versions/conformance.md`.
+
+## v1.3 — Zero Stand-Ins in `src/`, Strict PG Boundary, Distinct Credentials, and §5 NFRs
+
+- **What it adds:** Removes all env-switchable stand-ins and in-memory DB fallbacks from `src/` (`/auth/standin`, `/standin/github/pr-state`, `fixtures.ts`, `StandinDevContainerRunner`, in-memory DB backends) and relocates all test doubles to `test/helpers/` enforced by `A-01-NO-STANDIN`; removes `pg` from `src/github/` and tightens `A-01-DB-BOUNDARY` to `identity`, `sessions`, and `memory` only; independently verifies GitHub `repo` scope vs Copilot entitlement (`/copilot_internal/v2/token`) with separate `githubToken`/`copilotToken` grants and `GET /api/credentials` + CSRF-protected `POST /api/credentials/revoke`; adds `src/sessions/capacity.ts` (CPU/RAM-based host-wide `maxConcurrentRuns` semaphore across all sessions), `src/isolation-guard.ts` (suspends admissions and workspace/GitHub writes fail-closed on isolation failure), and `src/backup-restore.ts` (SHA-256 checksummed PostgreSQL + worktrees + keys backup/restore with mandatory reconciliation).
+- **Start / end time:** `2026-12-20T12:15:00-08:00` → `2026-12-20T13:05:00-08:00`
+- **Verification evidence:**
+  - `git diff --check` — pass (exit 0)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (114/114 offline architecture, core, v1.3 NFR/credential, and web/TLS tests)
+- **Next (v1.4):** Deploy v1.3 to Ubuntu `homeserver-dev` (`https://192.168.1.55:4343`), execute every remaining live scenario, GitHub edge case, NFR check, and UI check verbatim while reusing stored Alice/Bob grants, commit sanitized evidence under `docs/versions/evidence/`, update `docs/versions/conformance.md`, stop all `c3-*` services/containers, and resubmit to the coordinator.
+- **Blockers:** None.

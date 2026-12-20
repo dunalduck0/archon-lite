@@ -150,7 +150,6 @@ function renderLayout(options: {
 export function renderLoginPage(options: {
   nonce: string;
   authMode: AuthMode;
-  standinProfiles?: readonly GitHubProfile[];
   notAdmitted?: boolean;
 }): string {
   const bodyContent = options.notAdmitted
@@ -158,38 +157,21 @@ export function renderLoginPage(options: {
         <p class="not-admitted-message" role="alert" data-not-admitted-message>not admitted</p>
         <div class="login-theme-wrap">${renderThemeSwitcher()}</div>
       </div>`
-    : options.authMode === "standin"
-      ? `<div class="login-card card" data-login-view>
-          <h1 class="page-title">Archon-Lite</h1>
-          <form class="login-form" method="POST" action="/auth/standin" data-standin-login-form>
-            <label class="login-label" for="standin-account">GitHub account (stand-in)</label>
-            <select id="standin-account" class="text-input" name="account" data-standin-account>
-              ${(options.standinProfiles ?? [])
-                .map(
-                  (p) =>
-                    `<option value="${escapeHtml(p.githubId)}">${escapeHtml(p.login)} (${escapeHtml(p.githubId)})</option>`,
-                )
-                .join("")}
-            </select>
-            <button type="submit" class="btn btn-primary btn-block" data-github-signin>Sign in with GitHub</button>
-          </form>
-          <div class="login-theme-wrap">${renderThemeSwitcher()}</div>
-        </div>`
-      : `<div class="login-card card" data-login-view data-device-login>
-          <h1 class="page-title">Archon-Lite</h1>
-          <button type="button" class="btn btn-primary btn-block" data-github-signin data-device-start>Sign in with GitHub</button>
-          <div class="device-flow-panel" data-device-panel hidden>
-            <p class="device-flow-instructions">Open GitHub and enter this code to authorize:</p>
-            <div class="device-code-row">
-              <code class="device-user-code" data-device-user-code></code>
-              <button type="button" class="btn btn-secondary btn-sm" data-device-copy-code>Copy code</button>
-            </div>
-            <a class="btn btn-secondary btn-block" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer" data-device-verify-link>Open GitHub verification</a>
-            <p class="device-flow-status" role="status" data-device-status>Waiting for authorization...</p>
+    : `<div class="login-card card" data-login-view data-device-login>
+        <h1 class="page-title">Archon-Lite</h1>
+        <button type="button" class="btn btn-primary btn-block" data-github-signin data-device-start>Sign in with GitHub</button>
+        <div class="device-flow-panel" data-device-panel hidden>
+          <p class="device-flow-instructions">Open GitHub and enter this code to authorize:</p>
+          <div class="device-code-row">
+            <code class="device-user-code" data-device-user-code></code>
+            <button type="button" class="btn btn-secondary btn-sm" data-device-copy-code>Copy code</button>
           </div>
-          <p class="not-admitted-message" role="alert" data-device-error hidden></p>
-          <div class="login-theme-wrap">${renderThemeSwitcher()}</div>
-        </div>`;
+          <a class="btn btn-secondary btn-block" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer" data-device-verify-link>Open GitHub verification</a>
+          <p class="device-flow-status" role="status" data-device-status>Waiting for authorization...</p>
+        </div>
+        <p class="not-admitted-message" role="alert" data-device-error hidden></p>
+        <div class="login-theme-wrap">${renderThemeSwitcher()}</div>
+      </div>`;
 
   return `<!DOCTYPE html>
 <html lang="en">

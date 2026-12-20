@@ -4,22 +4,15 @@ import { createCopilotAdapter } from "../../src/copilot-adapter/index.ts";
 import { createIdentityStore } from "../../src/identity/index.ts";
 import { createSessionStore } from "../../src/sessions/index.ts";
 import { createWebServer } from "../../src/web/index.ts";
-
-async function signInStandin(baseUrl: string, account: string): Promise<{ cookie: string }> {
-  const res = await fetch(`${baseUrl}/auth/standin`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ account }),
-  });
-  assert.equal(res.status, 200);
-  const setCookie = res.headers.get("set-cookie");
-  assert.ok(setCookie);
-  return { cookie: setCookie.split(";")[0]! };
-}
+import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createTestSessionStore, signInTestMember } from "../helpers/test-app.ts";
 
 test("HTTP integration: turn ownership, forged author rejection (403), claimTurn handoff, submitter-only controls, and Home filter/sort URLs", async () => {
   const identity = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     admittedGithubIds: ["1001", "1002"],
     ownerGithubId: "1001",
     cookieSecret: "test-secret-m06-web-integration-32chars!",
@@ -28,14 +21,14 @@ test("HTTP integration: turn ownership, forged author rejection (403), claimTurn
   await identity.setCredential("1001", "copilotToken", "standin-alice");
   await identity.setCredential("1002", "copilotToken", "standin-bob");
 
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const sessions = createSessionStore({ adapter, identity });
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({ adapter, identity });
   const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
   const { url } = await server.start();
 
   try {
-    const alice = await signInStandin(url, "1001");
-    const bob = await signInStandin(url, "1002");
+    const alice = await signInTestMember(identity, "1001");
+    const bob = await signInTestMember(identity, "1002");
 
     // 1. Alice creates a session (forged creatorId/authorId in body is ignored; server uses cookie actor)
     const createRes = await fetch(`${url}/sessions`, {

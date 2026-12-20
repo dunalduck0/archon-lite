@@ -11,10 +11,8 @@ import {
   CopilotConfigurationError,
   CopilotDisposedError,
   CopilotSdkError,
-  HOSTILE_MARKDOWN_FIXTURE,
   buildIsolatedCopilotEnv,
   createCopilotAdapter,
-  createDeterministicScript,
   ensureUserCopilotHome,
   redactSensitiveText,
   resolveAdapterConfigFromEnv,
@@ -27,15 +25,13 @@ import {
 import { createIdentityStore } from "../../src/identity/index.ts";
 import { createMemoryStore } from "../../src/memory/index.ts";
 import { RunOwnershipError, createSessionStore } from "../../src/sessions/index.ts";
+import { HOSTILE_MARKDOWN_FIXTURE, createDeterministicScript, createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createTestMemoryStore } from "../helpers/test-app.ts";
+import { createTestSessionStore } from "../helpers/test-app.ts";
 
-test("default offline mode streams deterministic chunks without starting a live client", async () => {
-  let liveClientCreated = false;
-  const adapter = createCopilotAdapter({
-    clientFactory: () => {
-      liveClientCreated = true;
-      throw new Error("Live client must not be created in offline mode");
-    },
-  });
+test("offline test fixture adapter streams deterministic chunks without starting a live client", async () => {
+  const adapter = createOfflineCopilotAdapter();
 
   assert.equal(adapter.mode, "offline");
   const deltas: string[] = [];
@@ -57,7 +53,6 @@ test("default offline mode streams deterministic chunks without starting a live 
     },
   );
 
-  assert.equal(liveClientCreated, false);
   assert.equal(completed, true);
   assert.ok(deltas.length >= 2, "expected multiple streamed chunks");
   assert.match(deltas.join(""), /Hello Archon-Lite/);
@@ -66,7 +61,7 @@ test("default offline mode streams deterministic chunks without starting a live 
 });
 
 test("deterministic offline fixtures support hostile Markdown and mid-run failure", async () => {
-  const adapter = createCopilotAdapter({ mode: "offline" });
+  const adapter = createOfflineCopilotAdapter();
 
   const markdownDeltas: string[] = [];
   await adapter.runPrompt(
@@ -117,9 +112,7 @@ test("injected deterministic script controls chunks and timing", async () => {
   const script = createDeterministicScript([
     { chunks: ["Part 1 ", "Part 2"] },
   ]);
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: script,
+  const adapter = createOfflineCopilotAdapter({ offlineScript: script,
   });
 
   const deltas: string[] = [];
@@ -137,37 +130,18 @@ test("injected deterministic script controls chunks and timing", async () => {
   assert.deepEqual(deltas, ["Part 1 ", "Part 2"]);
 });
 
-test("resolveAdapterConfigFromEnv defaults to live under device auth and offline under standin without host token fallback", async () => {
+test("resolveAdapterConfigFromEnv requires live mode in production without host token fallback", async () => {
   assert.throws(
     () => resolveAdapterConfigFromEnv({ ARCHON_COPILOT_MODE: "invalid-mode" }),
     (err: unknown) => err instanceof CopilotConfigurationError && err.code === "INVALID_CONFIGURATION",
   );
-  // Default ARCHON_AUTH_MODE is "device" -> ARCHON_COPILOT_MODE defaults to "live"
+  assert.throws(
+    () => resolveAdapterConfigFromEnv({ ARCHON_COPILOT_MODE: "offline" }),
+    (err: unknown) => err instanceof CopilotConfigurationError && err.code === "INVALID_CONFIGURATION",
+  );
   assert.deepEqual(resolveAdapterConfigFromEnv({}), { mode: "live" });
   assert.deepEqual(resolveAdapterConfigFromEnv({ ARCHON_AUTH_MODE: "device" }), { mode: "live" });
-  // Standin auth mode defaults to offline even if host tokens are present
-  assert.deepEqual(
-    resolveAdapterConfigFromEnv({
-      ARCHON_AUTH_MODE: "standin",
-      GH_TOKEN: "ghp_host_token",
-      GITHUB_TOKEN: "ghp_host_token",
-      ARCHON_COPILOT_TOKEN: "ghp_legacy_shared_token",
-    }),
-    { mode: "offline" },
-  );
-  // Explicit ARCHON_COPILOT_MODE always wins
-  assert.deepEqual(
-    resolveAdapterConfigFromEnv({ ARCHON_AUTH_MODE: "device", ARCHON_COPILOT_MODE: "offline" }),
-    { mode: "offline" },
-  );
-  assert.deepEqual(
-    resolveAdapterConfigFromEnv({ ARCHON_AUTH_MODE: "standin", ARCHON_COPILOT_MODE: "live" }),
-    { mode: "live" },
-  );
-  assert.deepEqual(
-    resolveAdapterConfigFromEnv({ ARCHON_COPILOT_MODE: "offline" }),
-    { mode: "offline" },
-  );
+  assert.deepEqual(resolveAdapterConfigFromEnv({ ARCHON_COPILOT_MODE: "live" }), { mode: "live" });
 
   // Live mode fails with CopilotAuthError when per-user credential is missing or blank
   let factoryCalled = false;
@@ -447,7 +421,7 @@ test("redactSensitiveText scrubs GitHub tokens and bearer credentials", () => {
 });
 
 test("offline slow-stream is cancellable via AbortSignal and throws CopilotAbortedError", async () => {
-  const adapter = createCopilotAdapter({ mode: "offline" });
+  const adapter = createOfflineCopilotAdapter();
   const controller = new AbortController();
   const deltas: string[] = [];
   let completed = false;
@@ -512,7 +486,7 @@ test("offline slow-stream is cancellable via AbortSignal and throws CopilotAbort
 });
 
 test("offline waiting fixture emits a question via onQuestion and continues when answered", async () => {
-  const adapter = createCopilotAdapter({ mode: "offline" });
+  const adapter = createOfflineCopilotAdapter();
   const initialDeltas: string[] = [];
   const questions: string[] = [];
   let completedFirst = false;
@@ -950,7 +924,9 @@ test("T-03: live SessionConfig/ResumeSessionConfig enforce workingDirectory, 15 
   const sentPrompts: string[] = [];
 
   const identity = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     admittedGithubIds: ["1001", "1002"],
     ownerGithubId: "1001",
     cookieSecret: "t03-live-secret-0123456789abcdef",
@@ -1008,13 +984,13 @@ test("T-03: live SessionConfig/ResumeSessionConfig enforce workingDirectory, 15 
     }),
   });
 
-  const sessions = createSessionStore({
+  const sessions = createTestSessionStore({
     adapter,
     identity,
     worktreesDir,
     copilotHomesDir,
   });
-  const memory = createMemoryStore();
+  const memory = createTestMemoryStore();
   const agentTools = createAgentTools({ sessions, memory });
   adapter.setToolProvider?.(agentTools.createToolSet);
 

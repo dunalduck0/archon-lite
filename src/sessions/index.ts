@@ -40,6 +40,7 @@ import {
   type ArtifactResolutionOptions,
 } from "./artifacts.ts";
 import { createPostgresSessionPersistence } from "./postgres-backend.ts";
+import { measureHostCapacity, type HostCapacitySnapshot } from "./capacity.ts";
 import { provisionRunWorktree } from "./worktree.ts";
 import type {
   AppendAgentNoteInput,
@@ -103,8 +104,10 @@ export {
   SessionNotFoundError,
   StaleAttemptError,
   TurnOwnershipError,
+  measureHostCapacity,
 };
 export type {
+  HostCapacitySnapshot,
   AppendAgentNoteInput,
   AppendAgentNoteResult,
   ArtifactViewKind,
@@ -533,12 +536,19 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       ? options.gitBaseUrl.trim()
       : undefined;
   const databaseUrl = options.databaseUrl?.trim();
-  const persistence: SessionPersistence | undefined =
+  const persistence: SessionPersistence =
     options.persistence ??
     (databaseUrl && databaseUrl.length > 0
       ? createPostgresSessionPersistence(databaseUrl)
-      : undefined);
-  const storageMode: SessionStorageMode = persistence?.mode ?? "memory";
+      : (() => {
+          throw new Error("DATABASE_URL is required for PostgreSQL session persistence.");
+        })());
+  const storageMode: SessionStorageMode = persistence.mode;
+  const hostCapacity: HostCapacitySnapshot = measureHostCapacity({
+    ...(options.maxConcurrentRuns !== undefined
+      ? { explicitMaxConcurrentRuns: options.maxConcurrentRuns }
+      : {}),
+  });
 
   const sessions = new Map<string, InternalSession>();
   const globalListeners = new Set<SessionEventListener>();
@@ -702,6 +712,30 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     return history;
   }
 
+  function countActiveHostRuns(): number {
+    let active = 0;
+    for (const candidate of sessions.values()) {
+      if (candidate.activeRun !== undefined) {
+        active += 1;
+      }
+    }
+    return active;
+  }
+
+  function pumpAllQueuedSessions(): void {
+    if (disposed) {
+      return;
+    }
+    for (const candidate of sessions.values()) {
+      if (candidate.activeRun === undefined && candidate.queue.length > 0) {
+        if (countActiveHostRuns() >= hostCapacity.maxConcurrentRuns) {
+          break;
+        }
+        scheduleDispatch(candidate);
+      }
+    }
+  }
+
   function scheduleDispatch(session: InternalSession): void {
     if (disposed || session.dispatchScheduled || session.activeRun !== undefined || session.queue.length === 0) {
       return;
@@ -713,6 +747,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       inFlightRuns.add(runPromise);
       void runPromise.finally(() => {
         inFlightRuns.delete(runPromise);
+        pumpAllQueuedSessions();
       });
     });
   }
@@ -720,6 +755,9 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
   async function dispatchNext(session: InternalSession): Promise<void> {
     const claimed = await withSessionLock(session, async () => {
       if (disposed || session.activeRun !== undefined) {
+        return undefined;
+      }
+      if (countActiveHostRuns() >= hostCapacity.maxConcurrentRuns) {
         return undefined;
       }
       while (session.queue.length > 0) {
@@ -1838,6 +1876,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
 
   return {
     storageMode,
+    hostCapacity,
 
     async migrate(): Promise<void> {
       if (persistence !== undefined) {
@@ -3158,6 +3197,22 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         };
 
         sessions.set(session.id, session);
+        const reconciledEvents: SessionEvent[] = [];
+        for (const pr of modifiedPrs) {
+          const seq = (session.lastEventSeq += 1);
+          const ev: SessionEvent = {
+            seq,
+            type: "pr.updated",
+            sessionId: session.id,
+            runId: pr.runId,
+            pullRequest: clonePullRequest(pr),
+          };
+          session.events.push(ev);
+          if (session.events.length > MAX_RETAINED_EVENTS) {
+            session.events.splice(0, session.events.length - MAX_RETAINED_EVENTS);
+          }
+          reconciledEvents.push(ev);
+        }
         if (modifiedRuns.length > 0 || modifiedPrs.length > 0) {
           await persistence.saveSession(toPersistedRecord(session), {
             changedParticipants: [],
@@ -3165,6 +3220,22 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
             changedTurns: modifiedTurns.map(clonePersistedTurn),
             changedPullRequests: modifiedPrs.map(clonePullRequest),
           });
+        }
+        for (const ev of reconciledEvents) {
+          for (const listener of [...session.listeners]) {
+            try {
+              listener(ev);
+            } catch {
+              // Ignore listener errors during recovery.
+            }
+          }
+          for (const listener of [...globalListeners]) {
+            try {
+              listener(ev);
+            } catch {
+              // Ignore listener errors during recovery.
+            }
+          }
         }
         if (session.queue.length > 0) {
           sessionsToDispatch.push(session);

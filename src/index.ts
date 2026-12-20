@@ -5,7 +5,6 @@ import { pathToFileURL } from "node:url";
 import {
   createAgentTools,
   createDockerDevContainerRunner,
-  createStandinDevContainerRunner,
   type AgentTools,
   type DevContainerRunner,
 } from "./agent-tools/index.ts";
@@ -13,7 +12,6 @@ import {
   createCopilotAdapter,
   resolveAdapterConfigFromEnv,
   type CopilotAdapter,
-  type OfflineScript,
 } from "./copilot-adapter/index.ts";
 import {
   createGitHubAdapter,
@@ -25,9 +23,18 @@ import {
   resolveIdentityConfigFromEnv,
   type IdentityStore,
 } from "./identity/index.ts";
+import {
+  IsolationSuspendedError,
+  createIsolationGuard,
+  type IsolationGuard,
+} from "./isolation-guard.ts";
 import { createMemoryStore, type MemoryStore } from "./memory/index.ts";
 import { formatSafeErrorForLog } from "./redaction/index.ts";
-import { createSessionStore, type DurableSessionStore } from "./sessions/index.ts";
+import {
+  createSessionStore,
+  type DurableSessionStore,
+  type SessionPersistence,
+} from "./sessions/index.ts";
 import {
   InvalidTlsConfigError,
   assertSafeBindHost,
@@ -36,6 +43,9 @@ import {
   type WebServerAddress,
   type WebServerTlsConfig,
 } from "./web/index.ts";
+
+export { IsolationSuspendedError, createIsolationGuard };
+export type { IsolationGuard };
 
 export interface ServerTlsPaths {
   readonly certPath: string;
@@ -50,9 +60,14 @@ export interface ServerConfig {
 
 export interface CreateAppOptions {
   readonly env?: Record<string, string | undefined>;
-  readonly offlineScript?: OfflineScript;
-  readonly devContainerRunner?: DevContainerRunner;
+  readonly identity?: IdentityStore;
+  readonly adapter?: CopilotAdapter;
   readonly github?: GitHubAdapter;
+  readonly memory?: MemoryStore;
+  readonly sessionPersistence?: SessionPersistence;
+  readonly devContainerRunner?: DevContainerRunner;
+  readonly isolationGuard?: IsolationGuard;
+  readonly requireDockerRunner?: boolean;
 }
 
 export interface ArchonLiteApp {
@@ -63,6 +78,7 @@ export interface ArchonLiteApp {
   readonly memory: MemoryStore;
   readonly agentTools: AgentTools;
   readonly devContainerRunner: DevContainerRunner;
+  readonly isolationGuard: IsolationGuard;
   readonly web: WebServer;
   start(): Promise<WebServerAddress>;
   stop(): Promise<void>;
@@ -72,14 +88,9 @@ export function resolveDevContainerRunnerFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): DevContainerRunner {
   const rawRunner = env.ARCHON_DEVCONTAINER_RUNNER?.trim().toLowerCase();
-  if (rawRunner === "standin") {
-    return createStandinDevContainerRunner({
-      failStartup: env.ARCHON_DEVCONTAINER_STANDIN_FAIL === "1",
-    });
-  }
   if (rawRunner !== undefined && rawRunner !== "" && rawRunner !== "docker") {
     throw new Error(
-      `Invalid ARCHON_DEVCONTAINER_RUNNER "${rawRunner}". Expected "docker" or "standin".`,
+      `Invalid ARCHON_DEVCONTAINER_RUNNER "${rawRunner}". Production only supports "docker".`,
     );
   }
   return createDockerDevContainerRunner({
@@ -150,8 +161,7 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
   const serverConfig = resolveServerConfigFromEnv(env);
   const tlsConfig =
     serverConfig.tls !== undefined ? loadTlsConfigFromPaths(serverConfig.tls) : undefined;
-  const identityConfig = resolveIdentityConfigFromEnv(env);
-  const adapterConfig = resolveAdapterConfigFromEnv(env);
+  const isolationGuard = options.isolationGuard ?? createIsolationGuard();
   const devContainerRunner =
     options.devContainerRunner ?? resolveDevContainerRunnerFromEnv(env);
   const worktreesDir =
@@ -171,24 +181,21 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
       ? path.resolve(env.ARCHON_REPO_PATH.trim())
       : undefined;
 
-  const identity = createIdentityStore(identityConfig);
-  const adapter = createCopilotAdapter(
-    adapterConfig.mode === "live"
-      ? { mode: "live", copilotHomesDir }
-      : {
-          mode: "offline",
-          ...(options.offlineScript ? { offlineScript: options.offlineScript } : {}),
-        },
-  );
-  const githubConfig = resolveGitHubConfigFromEnv(env);
-  const github =
-    options.github ??
-    createGitHubAdapter({
-      ...githubConfig,
-      ...(identityConfig.databaseUrl !== undefined && githubConfig.databaseUrl === undefined
-        ? { databaseUrl: identityConfig.databaseUrl }
-        : {}),
+  const identityConfig = options.identity === undefined ? resolveIdentityConfigFromEnv(env) : undefined;
+  const identity =
+    options.identity ??
+    createIdentityStore({
+      ...identityConfig!,
+      isAdmissionSuspended: () => isolationGuard.isSuspended(),
     });
+  if (options.adapter === undefined) {
+    resolveAdapterConfigFromEnv(env);
+  }
+  const adapter =
+    options.adapter ?? createCopilotAdapter({ mode: "live", copilotHomesDir });
+  const githubConfig = options.github === undefined ? resolveGitHubConfigFromEnv(env) : undefined;
+  const github = options.github ?? createGitHubAdapter(githubConfig);
+  const databaseUrl = identityConfig?.databaseUrl ?? env.DATABASE_URL?.trim();
   const sessions = createSessionStore({
     adapter,
     identity,
@@ -197,21 +204,24 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
     copilotHomesDir,
     ...(artifactsDir !== undefined ? { artifactsDir } : {}),
     ...(repoPath !== undefined ? { repoPath } : {}),
-    ...(githubConfig.gitBaseUrl !== undefined ? { gitBaseUrl: githubConfig.gitBaseUrl } : {}),
-    ...(identityConfig.databaseUrl !== undefined
-      ? { databaseUrl: identityConfig.databaseUrl }
-      : {}),
+    ...(githubConfig?.gitBaseUrl !== undefined ? { gitBaseUrl: githubConfig.gitBaseUrl } : {}),
+    ...(options.sessionPersistence !== undefined
+      ? { persistence: options.sessionPersistence }
+      : databaseUrl !== undefined && databaseUrl.length > 0
+        ? { databaseUrl }
+        : {}),
   });
-  const memory = createMemoryStore({
-    ...(identityConfig.databaseUrl !== undefined
-      ? { databaseUrl: identityConfig.databaseUrl }
-      : {}),
-  });
+  const memory =
+    options.memory ??
+    createMemoryStore({
+      ...(databaseUrl !== undefined && databaseUrl.length > 0 ? { databaseUrl } : {}),
+    });
   const agentTools = createAgentTools({
     sessions,
     memory,
     github,
     devContainerRunner,
+    assertWritable: () => isolationGuard.assertWritable(),
   });
   adapter.setToolProvider?.(agentTools.createToolSet);
   const web = createWebServer({
@@ -220,11 +230,6 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
     host: serverConfig.host,
     port: serverConfig.port,
     ...(tlsConfig !== undefined ? { tls: tlsConfig } : {}),
-    ...(github.mode === "standin"
-      ? {
-          onStandinPrState: (input) => github.setPullRequestState(input),
-        }
-      : {}),
   });
 
   return {
@@ -235,37 +240,24 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
     memory,
     agentTools,
     devContainerRunner,
+    isolationGuard,
     web,
     async start(): Promise<WebServerAddress> {
+      const isolation = await isolationGuard.verifyStartupIsolation({
+        copilotHomesDir,
+        worktreesDir,
+        devContainerRunnerKind: devContainerRunner.kind,
+        ...(options.requireDockerRunner !== undefined
+          ? { requireDockerRunner: options.requireDockerRunner }
+          : {}),
+      });
+      if (!isolation.ok) {
+        throw new IsolationSuspendedError(isolation.failures.join("; "));
+      }
       await identity.migrate();
       await github.migrate();
       await sessions.migrate();
       await memory.migrate();
-      if (identity.authMode === "standin") {
-        const members = await identity.listMembers();
-        for (const member of members) {
-          if (adapter.mode === "offline") {
-            const existingCopilot = await identity.getCredential(member.githubId, "copilotToken");
-            if (existingCopilot === null) {
-              await identity.setCredential(
-                member.githubId,
-                "copilotToken",
-                `standin-copilot-token-${member.githubId}`,
-              );
-            }
-          }
-          if (github.mode === "standin") {
-            const existingGitHub = await identity.getCredential(member.githubId, "githubToken");
-            if (existingGitHub === null) {
-              await identity.setCredential(
-                member.githubId,
-                "githubToken",
-                `standin-github-token-${member.githubId}`,
-              );
-            }
-          }
-        }
-      }
       await devContainerRunner.cleanupOrphanContainers?.();
       await sessions.recover();
       return web.start();
@@ -326,8 +318,10 @@ if (isMainModule()) {
   void app
     .start()
     .then((address) => {
+      const cap = app.sessions.hostCapacity;
+      const ramMiB = cap !== undefined ? Math.round(cap.totalMemoryBytes / (1024 * 1024)) : "?";
       process.stdout.write(
-        `Archon-Lite listening on ${address.url} (adapter: ${app.adapter.mode})\n`,
+        `Archon-Lite listening on ${address.url} (adapter: ${app.adapter.mode}, maxConcurrentRuns: ${cap?.maxConcurrentRuns ?? "?"}, cpus: ${cap?.cpuCount ?? "?"}, ramMiB: ${ramMiB})\n`,
       );
     })
     .catch((error) => {

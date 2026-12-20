@@ -11,22 +11,6 @@ import {
   redactSensitiveText,
 } from "./errors.ts";
 import {
-  HOSTILE_MARKDOWN_CHUNKS,
-  HOSTILE_MARKDOWN_FIXTURE,
-  MID_RUN_FAILURE_FIXTURE,
-  createDeterministicScript,
-  resolveDefaultOfflineStep,
-  runOfflineStep,
-  type AgentRunContext,
-  type AgentToolDefinition,
-  type AgentToolProvider,
-  type ConversationMessage,
-  type DeterministicRunStep,
-  type OfflineScript,
-  type PrRepairContext,
-  type RunPromptInput,
-} from "./fixtures.ts";
-import {
   buildIsolatedCopilotEnv,
   createLiveSdkClient,
   ensureUserCopilotHome,
@@ -45,6 +29,14 @@ import {
   type UserInputRequest,
   type UserInputResponse,
 } from "./live-client.ts";
+import type {
+  AgentRunContext,
+  AgentToolDefinition,
+  AgentToolProvider,
+  ConversationMessage,
+  PrRepairContext,
+  RunPromptInput,
+} from "./types.ts";
 
 export {
   CopilotAbortedError,
@@ -54,11 +46,7 @@ export {
   CopilotCredentialError,
   CopilotDisposedError,
   CopilotSdkError,
-  HOSTILE_MARKDOWN_CHUNKS,
-  HOSTILE_MARKDOWN_FIXTURE,
-  MID_RUN_FAILURE_FIXTURE,
   buildIsolatedCopilotEnv,
-  createDeterministicScript,
   ensureUserCopilotHome,
   isSafeUserHomeSegment,
   redactSensitiveText,
@@ -68,9 +56,7 @@ export type {
   AgentToolDefinition,
   AgentToolProvider,
   ConversationMessage,
-  DeterministicRunStep,
   LiveSdkClientOptions,
-  OfflineScript,
   PermissionHandler,
   PermissionRequest,
   PermissionRequestResult,
@@ -87,7 +73,7 @@ export type {
   UserInputResponse,
 };
 
-export type CopilotAdapterMode = "offline" | "live";
+export type CopilotAdapterMode = "live";
 
 export interface RunPromptCallbacks {
   readonly onDelta: (delta: string) => void;
@@ -108,41 +94,25 @@ export interface CopilotAdapter {
 
 export interface CopilotAdapterOptions {
   readonly mode?: CopilotAdapterMode;
-  readonly offlineScript?: OfflineScript;
   readonly clientFactory?: SdkClientFactory;
   readonly toolProvider?: AgentToolProvider;
   readonly copilotHomesDir?: string;
   readonly baseEnv?: Record<string, string | undefined>;
 }
 
-export type ResolvedAdapterConfig =
-  | { readonly mode: "offline" }
-  | { readonly mode: "live" };
+export type ResolvedAdapterConfig = { readonly mode: "live" };
 
 export function resolveAdapterConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): ResolvedAdapterConfig {
   const rawMode = env.ARCHON_COPILOT_MODE?.trim().toLowerCase();
 
-  if (rawMode !== undefined && rawMode !== "" && rawMode !== "offline" && rawMode !== "live") {
+  if (rawMode !== undefined && rawMode !== "" && rawMode !== "live") {
     throw new CopilotConfigurationError(
-      `Invalid ARCHON_COPILOT_MODE "${rawMode}". Expected "offline" or "live".`,
+      `Invalid ARCHON_COPILOT_MODE "${rawMode}". Production only supports "live".`,
     );
   }
 
-  if (rawMode === "live") {
-    return { mode: "live" };
-  }
-  if (rawMode === "offline") {
-    return { mode: "offline" };
-  }
-
-  const rawAuthMode = env.ARCHON_AUTH_MODE?.trim().toLowerCase();
-  if (rawAuthMode === "standin") {
-    return { mode: "offline" };
-  }
-
-  // Default ARCHON_AUTH_MODE is "device" -> default ARCHON_COPILOT_MODE is "live".
   return { mode: "live" };
 }
 
@@ -282,84 +252,17 @@ function toSdkTools(
 }
 
 export function createCopilotAdapter(options: CopilotAdapterOptions = {}): CopilotAdapter {
-  const mode: CopilotAdapterMode = options.mode ?? "offline";
+  const mode: CopilotAdapterMode = options.mode ?? "live";
+  if (mode !== "live") {
+    throw new CopilotConfigurationError(
+      `Invalid Copilot adapter mode "${String(mode)}". Production only supports "live".`,
+    );
+  }
   let toolProvider: AgentToolProvider | undefined = options.toolProvider;
   let disposed = false;
 
   const resolveBoundTools = (input: RunPromptInput): readonly AgentToolDefinition[] =>
     toolProvider !== undefined ? toolProvider(buildRunContext(input)) : [];
-
-  if (mode === "offline") {
-    const script: OfflineScript = options.offlineScript ?? resolveDefaultOfflineStep;
-
-    return {
-      mode: "offline",
-      setToolProvider(provider: AgentToolProvider | undefined): void {
-        toolProvider = provider;
-      },
-      async runPrompt(input: RunPromptInput, callbacks: RunPromptCallbacks): Promise<void> {
-        if (disposed) {
-          const err = new CopilotDisposedError();
-          callbacks.onError?.(err);
-          throw err;
-        }
-        if (input.userId.trim().length === 0) {
-          const err = new CopilotAuthError("Copilot authorization failed");
-          callbacks.onError?.(err);
-          throw err;
-        }
-        if (input.credential !== undefined && input.credential.trim().length === 0) {
-          const err = new CopilotAuthError("Copilot authorization failed");
-          callbacks.onError?.(err);
-          throw err;
-        }
-        try {
-          const resolvedSdkSessionId =
-            input.sdkSessionId !== undefined && input.sdkSessionId.trim().length > 0
-              ? input.sdkSessionId.trim()
-              : `offline-sdk-${input.runId}`;
-          await callbacks.onSdkSessionId?.(resolvedSdkSessionId);
-          const resolvedInput: RunPromptInput = {
-            ...input,
-            sdkSessionId: resolvedSdkSessionId,
-          };
-          const step = script(resolvedInput);
-          const boundTools = resolveBoundTools(resolvedInput);
-          const outcome = await runOfflineStep(
-            step,
-            resolvedInput,
-            {
-              onDelta: callbacks.onDelta,
-              ...(callbacks.onQuestion
-                ? { onQuestion: (q: string) => void callbacks.onQuestion?.(q) }
-                : {}),
-              ...(callbacks.onBlocked ? { onBlocked: callbacks.onBlocked } : {}),
-            },
-            boundTools,
-          );
-          if (outcome.status === "completed") {
-            callbacks.onComplete?.();
-          }
-        } catch (error) {
-          const typed =
-            error instanceof CopilotAdapterError
-              ? error
-              : new CopilotSdkError(
-                  error instanceof Error ? error.message : "Offline adapter execution failed.",
-                  { cause: error },
-                );
-          callbacks.onError?.(typed);
-          throw typed;
-        }
-      },
-      async retireUserClient(_userId: string): Promise<void> {
-        // Offline stand-in holds no persistent SDK client processes.
-      },
-      async dispose(): Promise<void> {
-        disposed = true;
-      },
-    };
-  }
 
   const clientFactory: SdkClientFactory = options.clientFactory ?? createLiveSdkClient;
   const copilotHomesDir =

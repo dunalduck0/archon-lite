@@ -36,16 +36,11 @@ import {
   DEVCONTAINER_NAME_PATTERN,
   MAX_COMMAND_TIMEOUT_MS,
   createDockerDevContainerRunner,
-  createStandinDevContainerRunner,
   defaultDockerCliExecutor,
   type DockerCliExecOptions,
   type DockerCliExecResult,
   type DockerCliExecutor,
   type DockerDevContainerRunnerOptions,
-  type StandinDevContainerHandler,
-  type StandinDevContainerHandlerContext,
-  type StandinDevContainerRunner,
-  type StandinDevContainerRunnerOptions,
 } from "./devcontainer.ts";
 import {
   AgentToolInputError,
@@ -79,7 +74,6 @@ export {
   MAX_COMMAND_TIMEOUT_MS,
   RedactionError,
   createDockerDevContainerRunner,
-  createStandinDevContainerRunner,
   defaultDockerCliExecutor,
 };
 export type {
@@ -95,10 +89,6 @@ export type {
   DockerCliExecResult,
   DockerCliExecutor,
   DockerDevContainerRunnerOptions,
-  StandinDevContainerHandler,
-  StandinDevContainerHandlerContext,
-  StandinDevContainerRunner,
-  StandinDevContainerRunnerOptions,
 };
 
 export const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
@@ -986,6 +976,7 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       },
       handler: async (rawArgs) => {
         try {
+          options.assertWritable?.();
           const args = assertPlainArgs(rawArgs);
           assertAllowedKeys(
             args,
@@ -1142,6 +1133,7 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       },
       handler: async (rawArgs) => {
         try {
+          options.assertWritable?.();
           const args = assertPlainArgs(rawArgs);
           assertAllowedKeys(
             args,
@@ -1229,6 +1221,7 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       },
       handler: async (rawArgs) => {
         try {
+          options.assertWritable?.();
           const args = assertPlainArgs(rawArgs);
           assertAllowedKeys(
             args,
@@ -1332,6 +1325,7 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       },
       handler: async (rawArgs) => {
         try {
+          options.assertWritable?.();
           const args = assertPlainArgs(rawArgs);
           assertAllowedKeys(
             args,

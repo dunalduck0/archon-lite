@@ -4,27 +4,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createApp } from "../../src/index.ts";
+import { createTestApp, signInTestMember } from "../helpers/test-app.ts";
 import {
   HTML_SANDBOX_POLICY,
   HTML_SRCDOC_CSP,
   RAW_IMAGE_CSP,
 } from "../../src/web/viewer.ts";
-
-async function signInStandin(baseUrl: string, githubId: string): Promise<string> {
-  const res = await fetch(`${baseUrl}/auth/standin`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify({ account: githubId }),
-  });
-  assert.equal(res.status, 200, `Expected 200 sign-in for ${githubId}`);
-  const setCookie = res.headers.get("set-cookie");
-  assert.ok(setCookie, "Expected Set-Cookie header");
-  return setCookie.split(";")[0]!;
-}
 
 function rawHttpGet(
   host: string,
@@ -77,15 +62,10 @@ async function waitFor<T>(
 
 test("C-01 Files panel & safe new-tab viewer: admission, traversal 404, unredacted MD/HTML/code/image, sandbox & CSP", async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "archon-web-files-"));
-  const app = createApp({
+  const app = createTestApp({
     env: {
       HOST: "127.0.0.1",
       PORT: "0",
-      ARCHON_AUTH_MODE: "standin",
-      ARCHON_GITHUB_MODE: "standin",
-      ARCHON_ADMITTED_GITHUB_IDS: "1001,1002",
-      ARCHON_OWNER_GITHUB_ID: "1001",
-      ARCHON_DEVCONTAINER_RUNNER: "standin",
       ARCHON_WORKTREES_DIR: path.join(tmpRoot, "worktrees"),
       ARCHON_ARTIFACTS_DIR: path.join(tmpRoot, "artifacts"),
     },
@@ -93,8 +73,8 @@ test("C-01 Files panel & safe new-tab viewer: admission, traversal 404, unredact
 
   try {
     const address = await app.start();
-    const aliceCookie = await signInStandin(address.url, "1001");
-    const bobCookie = await signInStandin(address.url, "1002");
+    const aliceCookie = (await signInTestMember(app.identity, "1001")).cookie;
+    const bobCookie = (await signInTestMember(app.identity, "1002")).cookie;
 
     // Create session as Alice
     const alice = { githubId: "1001", login: "alice" };
@@ -298,23 +278,18 @@ test("C-01 Files panel & safe new-tab viewer: admission, traversal 404, unredact
 
 test("C-01 PRs (n) dropdown, worst-state dot, Home PR marks, and Home /events SSE + revocation", async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "archon-web-prs-"));
-  const app = createApp({
+  const app = createTestApp({
     env: {
       HOST: "127.0.0.1",
       PORT: "0",
-      ARCHON_AUTH_MODE: "standin",
-      ARCHON_GITHUB_MODE: "standin",
-      ARCHON_ADMITTED_GITHUB_IDS: "1001,1002",
-      ARCHON_OWNER_GITHUB_ID: "1001",
-      ARCHON_DEVCONTAINER_RUNNER: "standin",
       ARCHON_WORKTREES_DIR: path.join(tmpRoot, "worktrees"),
     },
   });
 
   try {
     const address = await app.start();
-    const aliceCookie = await signInStandin(address.url, "1001");
-    const bobCookie = await signInStandin(address.url, "1002");
+    const aliceCookie = (await signInTestMember(app.identity, "1001")).cookie;
+    const bobCookie = (await signInTestMember(app.identity, "1002")).cookie;
 
     const alice = { githubId: "1001", login: "alice" };
     const created = await app.sessions.createSession(alice, { title: "Multi-PR Session" });
@@ -374,24 +349,15 @@ test("C-01 PRs (n) dropdown, worst-state dot, Home PR marks, and Home /events SS
       return prs.find((p) => p.branch === "feat/pr-3" && p.prNumber !== null);
     });
 
-    // Drive 4 failures through the stand-in endpoint to exhaust the 3-attempt repair budget -> blocked
+    // Drive 4 failures via test-only standinGithub double to exhaust the 3-attempt repair budget -> blocked
     for (let attempt = 1; attempt <= 4; attempt += 1) {
-      const setFailRes = await fetch(`${address.url}/standin/github/pr-state`, {
-        method: "POST",
-        headers: {
-          Cookie: aliceCookie,
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          repo: "acme/demo",
-          prNumber: pr3.prNumber,
-          status: "ci_failed",
-          checksPassed: false,
-          feedbackSummary: `Unit tests failed attempt ${attempt}`,
-        }),
+      await app.standinGithub.setPullRequestState({
+        repo: "acme/demo",
+        prNumber: pr3.prNumber!,
+        status: "ci_failed",
+        checksPassed: false,
+        feedbackSummary: `Unit tests failed attempt ${attempt}`,
       });
-      assert.equal(setFailRes.status, 200);
       if (attempt < 4) {
         await waitFor(async () => {
           const prs = await app.sessions.listSessionPullRequests(created.id);

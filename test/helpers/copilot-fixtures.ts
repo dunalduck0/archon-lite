@@ -1,62 +1,32 @@
 import fs from "node:fs";
 import path from "node:path";
-import { CopilotAbortedError, CopilotSdkError } from "./errors.ts";
+import {
+  CopilotAbortedError,
+  CopilotAdapterError,
+  CopilotDisposedError,
+  CopilotSdkError,
+} from "../../src/copilot-adapter/errors.ts";
+import type {
+  AgentRunContext,
+  AgentToolDefinition,
+  AgentToolProvider,
+  ConversationMessage,
+  PrRepairContext,
+  RunPromptInput,
+} from "../../src/copilot-adapter/types.ts";
+import type {
+  CopilotAdapter,
+  RunPromptCallbacks,
+} from "../../src/copilot-adapter/index.ts";
 
-export interface AgentRunContext {
-  readonly sessionId: string;
-  readonly runId: string;
-  readonly attemptId: number;
-  readonly authorId: string;
-  readonly authorLogin: string;
-  readonly repository?: string | null;
-  readonly worktreePath?: string;
-  readonly signal?: AbortSignal;
-}
-
-export interface PrRepairContext {
-  readonly intentId: string;
-  readonly prNumber: number;
-  readonly repo: string;
-  readonly branch: string;
-  readonly headSha: string;
-  readonly status: string;
-  readonly feedback?: string;
-  readonly repairAttempt: number;
-}
-
-export interface AgentToolDefinition {
-  readonly name: string;
-  readonly description: string;
-  readonly parameters: Record<string, unknown>;
-  readonly handler: (args: Record<string, unknown>) => Promise<unknown>;
-}
-
-export type AgentToolProvider = (
-  context: AgentRunContext,
-) => readonly AgentToolDefinition[];
-
-export interface RunPromptInput {
-  userId: string;
-  authorLogin?: string;
-  credential?: string;
-  sessionId: string;
-  runId: string;
-  attemptId?: number;
-  repository?: string | null;
-  worktreePath?: string;
-  artifactsDir?: string;
-  sdkSessionId?: string;
-  prompt: string;
-  history: readonly ConversationMessage[];
-  answer?: string;
-  prRepairContext?: PrRepairContext;
-  signal?: AbortSignal;
-}
-
-export interface ConversationMessage {
-  role: "user" | "assistant";
-  content: string;
-}
+export type {
+  AgentRunContext,
+  AgentToolDefinition,
+  AgentToolProvider,
+  ConversationMessage,
+  PrRepairContext,
+  RunPromptInput,
+};
 
 export interface DeterministicRunStep {
   readonly chunks: readonly string[];
@@ -870,3 +840,76 @@ export async function runOfflineStep(
 
   return { status: "completed" };
 }
+
+export interface OfflineCopilotAdapterOptions {
+  readonly offlineScript?: OfflineScript;
+  readonly toolProvider?: AgentToolProvider;
+}
+
+export function createOfflineCopilotAdapter(
+  options: OfflineCopilotAdapterOptions = {},
+): CopilotAdapter {
+  let toolProvider = options.toolProvider;
+  let disposed = false;
+
+  return {
+    mode: "offline" as "live",
+    setToolProvider(provider: AgentToolProvider | undefined): void {
+      toolProvider = provider;
+    },
+    async retireUserClient(): Promise<void> {
+      // No-op in offline fixture adapter.
+    },
+    async dispose(): Promise<void> {
+      disposed = true;
+    },
+    async runPrompt(input: RunPromptInput, callbacks: RunPromptCallbacks): Promise<void> {
+      if (disposed) {
+        const err = new CopilotDisposedError();
+        callbacks.onError?.(err);
+        throw err;
+      }
+      const sdkSessionId = input.sdkSessionId ?? `offline-sdk-${input.runId}`;
+      callbacks.onSdkSessionId?.(sdkSessionId);
+      const effectiveInput: RunPromptInput = { ...input, sdkSessionId };
+      const step = options.offlineScript
+        ? options.offlineScript(effectiveInput)
+        : resolveDefaultOfflineStep(effectiveInput);
+      const runTools = toolProvider
+        ? toolProvider({
+            sessionId: input.sessionId,
+            runId: input.runId,
+            attemptId: input.attemptId ?? 1,
+            authorId: input.userId,
+            authorLogin: input.authorLogin ?? input.userId,
+            ...(input.repository !== undefined ? { repository: input.repository } : {}),
+            ...(input.worktreePath !== undefined ? { worktreePath: input.worktreePath } : {}),
+            ...(input.signal !== undefined ? { signal: input.signal } : {}),
+          })
+        : undefined;
+      try {
+        const outcome = await runOfflineStep(
+          step,
+          effectiveInput,
+          {
+            onDelta: callbacks.onDelta,
+            ...(callbacks.onQuestion !== undefined ? { onQuestion: callbacks.onQuestion } : {}),
+            ...(callbacks.onBlocked !== undefined ? { onBlocked: callbacks.onBlocked } : {}),
+          },
+          runTools,
+        );
+        if (outcome.status === "completed") {
+          callbacks.onComplete?.();
+        }
+      } catch (err) {
+        const wrapped =
+          err instanceof CopilotAdapterError
+            ? err
+            : new CopilotSdkError(err instanceof Error ? err.message : String(err), { cause: err });
+        callbacks.onError?.(wrapped);
+        throw wrapped;
+      }
+    },
+  };
+}
+

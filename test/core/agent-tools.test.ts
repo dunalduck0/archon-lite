@@ -25,6 +25,9 @@ import {
   type SessionActor,
   type SessionEvent,
 } from "../../src/sessions/index.ts";
+import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createTestApp, createTestMemoryStore, createTestSessionStore } from "../helpers/test-app.ts";
 
 const ALICE: SessionActor = {
   githubId: "1001",
@@ -94,7 +97,9 @@ test("C-06 + C-03 live SDK registration: registers all 8 tools on createSession 
   };
 
   const identity = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     admittedGithubIds: ["1001", "1002"],
     ownerGithubId: "1001",
     cookieSecret: "test-secret-sdk-tools",
@@ -104,8 +109,8 @@ test("C-06 + C-03 live SDK registration: registers all 8 tools on createSession 
   await identity.setCredential(BOB.githubId, "copilotToken", "bob-live-tok");
 
   const adapter = createCopilotAdapter({ mode: "live", clientFactory });
-  const sessions = createSessionStore({ adapter, identity });
-  const memory = createMemoryStore();
+  const sessions = createTestSessionStore({ adapter, identity });
+  const memory = createTestMemoryStore();
   await sessions.migrate();
   await memory.migrate();
 
@@ -166,17 +171,15 @@ test("C-06 scope & input enforcement: rejects malformed args, forged identity/sc
     releaseRun = resolve;
   });
 
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: () => ({
+  const adapter = createOfflineCopilotAdapter({ offlineScript: () => ({
       chunks: ["working..."],
       beforeChunk: async () => {
         await runBlocked;
       },
     }),
   });
-  const sessions = createSessionStore({ adapter });
-  const memory = createMemoryStore();
+  const sessions = createTestSessionStore({ adapter });
+  const memory = createTestMemoryStore();
   await sessions.migrate();
   await memory.migrate();
 
@@ -310,17 +313,15 @@ test("C-06 Stop race fence (A-05): stale handlers cannot commit sessions.write o
     releaseRun = resolve;
   });
 
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: () => ({
+  const adapter = createOfflineCopilotAdapter({ offlineScript: () => ({
       chunks: ["streaming..."],
       beforeChunk: async () => {
         await runBlocked;
       },
     }),
   });
-  const sessions = createSessionStore({ adapter });
-  const memory = createMemoryStore();
+  const sessions = createTestSessionStore({ adapter });
+  const memory = createTestMemoryStore();
   await sessions.migrate();
   await memory.migrate();
 
@@ -388,15 +389,10 @@ test("C-06 Stop race fence (A-05): stale handlers cannot commit sessions.write o
 });
 
 test("C-06 safe error redaction and createApp [fixture:tool-workflow] Alice §6 scenario", async () => {
-  const app = createApp({
+  const app = createTestApp({
     env: {
       HOST: "127.0.0.1",
       PORT: "0",
-      ARCHON_AUTH_MODE: "standin",
-      ARCHON_GITHUB_MODE: "standin",
-      ARCHON_ADMITTED_GITHUB_IDS: "1001,1002",
-      ARCHON_OWNER_GITHUB_ID: "1001",
-      ARCHON_COPILOT_MODE: "offline",
     },
   });
 
@@ -491,9 +487,7 @@ test("T-02: workspace.writeArtifact confines writes to <authorCopilotHome>/sessi
     releaseRun = resolve;
   });
 
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: () => ({
+  const adapter = createOfflineCopilotAdapter({ offlineScript: () => ({
       chunks: ["working..."],
       beforeChunk: async (index) => {
         if (index === 0) {
@@ -504,7 +498,9 @@ test("T-02: workspace.writeArtifact confines writes to <authorCopilotHome>/sessi
     }),
   });
   const identity = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     admittedGithubIds: [ALICE.githubId, BOB.githubId],
     ownerGithubId: ALICE.githubId,
     cookieSecret: "t02-artifact-secret-0123456789abcdef",
@@ -513,13 +509,13 @@ test("T-02: workspace.writeArtifact confines writes to <authorCopilotHome>/sessi
   await identity.setCredential(ALICE.githubId, "copilotToken", "alice-tok");
   await identity.setCredential(BOB.githubId, "copilotToken", "bob-tok");
 
-  const sessions = createSessionStore({
+  const sessions = createTestSessionStore({
     adapter,
     identity,
     worktreesDir,
     copilotHomesDir,
   });
-  const memory = createMemoryStore();
+  const memory = createTestMemoryStore();
   const agentTools = createAgentTools({ sessions, memory });
 
   try {

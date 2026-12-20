@@ -6,6 +6,9 @@ import test from "node:test";
 import { createCopilotAdapter } from "../../src/copilot-adapter/index.ts";
 import { createIdentityStore } from "../../src/identity/index.ts";
 import { createSessionStore } from "../../src/sessions/index.ts";
+import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createTestSessionStore } from "../helpers/test-app.ts";
 
 const ALICE = { githubId: "gh-alice", login: "alice" };
 const BOB = { githubId: "gh-bob", login: "bob" };
@@ -31,7 +34,9 @@ async function waitForRunStatus(
 
 async function createTestIdentity() {
   const identity = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     admittedGithubIds: [ALICE.githubId, BOB.githubId],
     ownerGithubId: ALICE.githubId,
     cookieSecret: "test-artifact-secret-0123456789abcdef",
@@ -51,8 +56,8 @@ test("C-02 artifacts: default <worktreesDir>/copilot-homes/<authorId>/session-st
   fs.writeFileSync(path.join(outsideDir, "secrets.txt"), "TOP_SECRET_OUTSIDE", "utf8");
 
   const identity = await createTestIdentity();
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const sessions = createSessionStore({
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({
     adapter,
     identity,
     worktreesDir,
@@ -207,8 +212,8 @@ test("C-02 artifacts: explicit ARCHON_ARTIFACTS_DIR override takes precedence ov
   fs.mkdirSync(artifactsDir, { recursive: true });
 
   const identity = await createTestIdentity();
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const sessions = createSessionStore({
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({
     adapter,
     identity,
     worktreesDir,

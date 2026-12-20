@@ -14,13 +14,19 @@ import {
   resolveIdentityConfigFromEnv,
   type CredentialChangeEvent,
 } from "../../src/identity/index.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
 
-test("resolveIdentityConfigFromEnv handles ARCHON_ADMITTED_GITHUB_IDS, explicit ARCHON_OWNER_GITHUB_ID, and first-seed fallback", async () => {
+test("resolveIdentityConfigFromEnv handles ARCHON_ADMITTED_GITHUB_IDS, explicit ARCHON_OWNER_GITHUB_ID, and rejects standin mode", async () => {
   const fallbackConfig = resolveIdentityConfigFromEnv({
-    ARCHON_AUTH_MODE: "standin",
+    ARCHON_AUTH_MODE: "device",
+    ARCHON_GITHUB_CLIENT_ID: "test-client-id",
     ARCHON_ADMITTED_GITHUB_IDS: "2001, 2002",
+    DATABASE_URL: "postgres://postgres:postgres@127.0.0.1:5432/archon",
   });
-  const fallbackStore = createIdentityStore(fallbackConfig);
+  const fallbackStore = createIdentityStore({
+    ...fallbackConfig,
+    backend: createMemoryIdentityBackend(),
+  });
   await fallbackStore.migrate();
   assert.equal(fallbackStore.storageMode, "memory");
   assert.equal(await fallbackStore.getOwnerGithubId(), "2001");
@@ -30,11 +36,16 @@ test("resolveIdentityConfigFromEnv handles ARCHON_ADMITTED_GITHUB_IDS, explicit 
   await fallbackStore.dispose();
 
   const explicitOwnerConfig = resolveIdentityConfigFromEnv({
-    ARCHON_AUTH_MODE: "standin",
+    ARCHON_AUTH_MODE: "device",
+    ARCHON_GITHUB_CLIENT_ID: "test-client-id",
     ARCHON_ADMITTED_GITHUB_IDS: "2001,2002",
     ARCHON_OWNER_GITHUB_ID: "2002",
+    DATABASE_URL: "postgres://postgres:postgres@127.0.0.1:5432/archon",
   });
-  const explicitOwnerStore = createIdentityStore(explicitOwnerConfig);
+  const explicitOwnerStore = createIdentityStore({
+    ...explicitOwnerConfig,
+    backend: createMemoryIdentityBackend(),
+  });
   await explicitOwnerStore.migrate();
   assert.equal(await explicitOwnerStore.getOwnerGithubId(), "2002");
   const members = await explicitOwnerStore.listMembers();
@@ -42,6 +53,10 @@ test("resolveIdentityConfigFromEnv handles ARCHON_ADMITTED_GITHUB_IDS, explicit 
   assert.equal(members.find((m) => m.githubId === "2001")?.role, "member");
   await explicitOwnerStore.dispose();
 
+  assert.throws(
+    () => resolveIdentityConfigFromEnv({ ARCHON_AUTH_MODE: "standin" }),
+    IdentityConfigError,
+  );
   assert.throws(
     () => resolveIdentityConfigFromEnv({ ARCHON_AUTH_MODE: "github" }),
     IdentityConfigError,
@@ -54,7 +69,9 @@ test("resolveIdentityConfigFromEnv handles ARCHON_ADMITTED_GITHUB_IDS, explicit 
 
 test("in-memory identity enforces race-safe admission cap at initial 2 and after expansion to 10, owner-only controls, and no self-revocation", async () => {
   const store = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     cookieSecret: "test-secret-key",
     admittedGithubIds: ["1001"],
     ownerGithubId: "1001",
@@ -138,7 +155,9 @@ test("in-memory identity enforces race-safe admission cap at initial 2 and after
 
 test("browser sessions, signed cookie tamper detection, CSRF checks, and independent credential grants", async () => {
   const store = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     cookieSecret: "super-secret-signing-key",
     admittedGithubIds: ["1001", "1002"],
     ownerGithubId: "1001",
@@ -146,7 +165,11 @@ test("browser sessions, signed cookie tamper detection, CSRF checks, and indepen
   await store.migrate();
 
   try {
-    const aliceProfile = await store.verifyGitHubOAuthCode("alice");
+    const aliceProfile = {
+      githubId: "1001",
+      login: "alice",
+      avatarUrl: "https://avatars.example.test/alice.png",
+    };
     assert.equal(aliceProfile.githubId, "1001");
 
     const browser1 = await store.createBrowserSession(aliceProfile);
@@ -205,7 +228,8 @@ test("browser sessions, signed cookie tamper detection, CSRF checks, and indepen
 
 test("unready PostgreSQL DATABASE_URL rejects migrate() and never falls back to memory", async () => {
   const store = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
     databaseUrl: "postgres://postgres:postgres@127.0.0.1:1/nonexistent_db",
     cookieSecret: "test-secret",
     admittedGithubIds: ["1001"],
@@ -260,6 +284,13 @@ test("GitHub OAuth Device Flow: startDeviceFlow, pollDeviceFlow states, token pe
     if (url === "https://api.github.com/user") {
       return new Response(JSON.stringify(userResponse), {
         status: 200,
+        headers: { "Content-Type": "application/json", "X-OAuth-Scopes": "repo" },
+      });
+    }
+
+    if (url === "https://api.github.com/copilot_internal/v2/token") {
+      return new Response(JSON.stringify({ token: "tid=mock-copilot-entitlement" }), {
+        status: 200,
         headers: { "Content-Type": "application/json" },
       });
     }
@@ -276,6 +307,7 @@ test("GitHub OAuth Device Flow: startDeviceFlow, pollDeviceFlow states, token pe
     ARCHON_GITHUB_CLIENT_ID: "Iv1.deviceclient123",
     ARCHON_ADMITTED_GITHUB_IDS: "1001,1002",
     ARCHON_OWNER_GITHUB_ID: "1001",
+    DATABASE_URL: "postgres://postgres:postgres@127.0.0.1:5432/archon",
   });
   assert.equal(deviceCfg.authMode, "device");
   assert.equal(deviceCfg.githubClientId, "Iv1.deviceclient123");
@@ -283,10 +315,12 @@ test("GitHub OAuth Device Flow: startDeviceFlow, pollDeviceFlow states, token pe
   const store = createIdentityStore({
     authMode: "device",
     githubClientId: "Iv1.deviceclient123",
+    backend: createMemoryIdentityBackend(() => currentNowMs),
     cookieSecret: "device-test-secret",
     admittedGithubIds: ["1001"],
     ownerGithubId: "1001",
     fetch: mockFetch,
+    verifyCopilotEntitlement: async () => true,
     now: () => currentNowMs,
     onUnadmittedAttempt: (id) => unadmittedAttempts.push(id),
   });

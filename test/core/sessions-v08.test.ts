@@ -11,6 +11,9 @@ import {
   type RunStatus,
   type SessionEvent,
 } from "../../src/sessions/index.ts";
+import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createTestMemoryStore } from "../helpers/test-app.ts";
+import { createTestSessionStore } from "../helpers/test-app.ts";
 
 const ALICE = { githubId: "1001", login: "alice" };
 const BOB = { githubId: "1002", login: "bob" };
@@ -48,9 +51,7 @@ async function waitForStatus(
 
 test("C-02 redacts split assistant deltas, prompts, questions, answers, errors, and interrupted streams", async () => {
   const stopGate = createDeferred();
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: (input) => {
+  const adapter = createOfflineCopilotAdapter({ offlineScript: (input) => {
       if (input.prompt.includes("split-stream")) {
         return {
           chunks: [
@@ -88,7 +89,7 @@ test("C-02 redacts split assistant deltas, prompts, questions, answers, errors, 
     },
   });
 
-  const store = createSessionStore({ adapter });
+  const store = createTestSessionStore({ adapter });
   await store.migrate();
 
   const session = await store.createSession(ALICE, {
@@ -177,11 +178,9 @@ test("C-02 fails closed on RedactionError without persisting or emitting raw con
     },
   });
 
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: () => ({ chunks: ["Safe ", "secret_trigger_chunk"] }),
+  const adapter = createOfflineCopilotAdapter({ offlineScript: () => ({ chunks: ["Safe ", "secret_trigger_chunk"] }),
   });
-  const store = createSessionStore({ adapter, redactor: flakyRedactor });
+  const store = createTestSessionStore({ adapter, redactor: flakyRedactor });
   await store.migrate();
 
   const session = await store.createSession(ALICE, { title: "Fail Closed Session" });
@@ -209,7 +208,7 @@ test("C-02 fails closed on RedactionError without persisting or emitting raw con
       return text;
     },
   });
-  const store2 = createSessionStore({ adapter, redactor: streamRedactor });
+  const store2 = createTestSessionStore({ adapter, redactor: streamRedactor });
   await store2.migrate();
   const s2 = await store2.createSession(ALICE, { title: "Stream Fail Closed" });
   const r = await store2.submitPrompt(s2.id, ALICE, "go");
@@ -227,11 +226,9 @@ test("C-02 fails closed on RedactionError without persisting or emitting raw con
 });
 
 test("C-02 searchSessions, querySessions (filters before limit), and readSessionSlice", async () => {
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: (input) => ({ chunks: [`Reply to ${input.prompt}`] }),
+  const adapter = createOfflineCopilotAdapter({ offlineScript: (input) => ({ chunks: [`Reply to ${input.prompt}`] }),
   });
-  const store = createSessionStore({ adapter });
+  const store = createTestSessionStore({ adapter });
   await store.migrate();
 
   // Early Alice session with repository
@@ -299,9 +296,7 @@ test("C-02 searchSessions, querySessions (filters before limit), and readSession
 
 test("C-02 appendAgentNote and withActiveAttemptGuard enforce attemptId fence, idempotency, and conflict detection", async () => {
   const runGate = createDeferred();
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: () => ({
+  const adapter = createOfflineCopilotAdapter({ offlineScript: () => ({
       chunks: ["Working... ", "Done."],
       beforeChunk: async (index) => {
         if (index === 1) {
@@ -310,8 +305,8 @@ test("C-02 appendAgentNote and withActiveAttemptGuard enforce attemptId fence, i
       },
     }),
   });
-  const store = createSessionStore({ adapter });
-  const memory = createMemoryStore();
+  const store = createTestSessionStore({ adapter });
+  const memory = createTestMemoryStore();
   await store.migrate();
   await memory.migrate();
 

@@ -10,19 +10,9 @@ import {
 } from "../../src/redaction/index.ts";
 import { createSessionStore } from "../../src/sessions/index.ts";
 import { createWebServer } from "../../src/web/index.ts";
-
-async function signInAndGetCookie(baseUrl: string, accountId: string): Promise<string> {
-  const res = await fetch(`${baseUrl}/auth/standin`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ account: accountId }).toString(),
-    redirect: "manual",
-  });
-  assert.equal(res.status, 303);
-  const setCookie = res.headers.get("set-cookie");
-  assert.ok(setCookie, "expected Set-Cookie on standin sign-in");
-  return setCookie.split(";")[0]!;
-}
+import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createTestMemoryStore, createTestSessionStore, signInTestMember } from "../helpers/test-app.ts";
 
 async function waitFor(
   predicate: () => Promise<boolean> | boolean,
@@ -40,7 +30,9 @@ async function waitFor(
 
 test("C-01 renders distinct attributed agent_note over HTTP and live SSE, and withholds display failures across HTML and SSE", async () => {
   const identity = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     admittedGithubIds: ["1001", "1002"],
     ownerGithubId: "1001",
     cookieSecret: "test-secret-notes-redaction",
@@ -49,9 +41,9 @@ test("C-01 renders distinct attributed agent_note over HTTP and live SSE, and wi
   await identity.setCredential("1001", "copilotToken", "alice-tok");
   await identity.setCredential("1002", "copilotToken", "bob-tok");
 
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const sessions = createSessionStore({ adapter, identity });
-  const memory = createMemoryStore();
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({ adapter, identity });
+  const memory = createTestMemoryStore();
   await sessions.migrate();
   await memory.migrate();
 
@@ -79,8 +71,8 @@ test("C-01 renders distinct attributed agent_note over HTTP and live SSE, and wi
 
   const addr = await web.start();
   try {
-    const aliceCookie = await signInAndGetCookie(addr.url, "1001");
-    const bobCookie = await signInAndGetCookie(addr.url, "1002");
+    const aliceCookie = (await signInTestMember(identity, "1001")).cookie;
+    const bobCookie = (await signInTestMember(identity, "1002")).cookie;
 
     // 1. Seed an earlier decision session
     const earlier = await sessions.createSession(

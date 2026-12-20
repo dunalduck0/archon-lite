@@ -381,6 +381,8 @@ export interface SessionPersistence {
   dispose(): Promise<void>;
 }
 
+import type { HostCapacitySnapshot } from "./capacity.ts";
+
 export interface SessionStoreOptions {
   readonly adapter: CopilotAdapter;
   readonly identity?: IdentityStore;
@@ -394,10 +396,12 @@ export interface SessionStoreOptions {
   readonly artifactsDir?: string;
   readonly repoPath?: string;
   readonly gitBaseUrl?: string;
+  readonly maxConcurrentRuns?: number;
 }
 
 export interface SessionStore {
   readonly storageMode?: SessionStorageMode;
+  readonly hostCapacity?: HostCapacitySnapshot;
   createSession(actor: SessionActor, input?: CreateSessionInput): Promise<SessionSummary>;
   listSessions(query?: ListSessionsQuery): Promise<SessionSummary[]>;
   getSession(sessionId: string): Promise<SessionSnapshot>;

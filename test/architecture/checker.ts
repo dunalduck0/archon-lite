@@ -5,6 +5,7 @@ export type ArchitectureRuleId =
   | "A-01-EDGE"
   | "A-01-CYCLE"
   | "A-01-DB-BOUNDARY"
+  | "A-01-NO-STANDIN"
   | "A-02-MANIFEST"
   | "A-02-IMPORT"
   | "A-04-SDK-BOUNDARY"
@@ -90,7 +91,7 @@ function isForbiddenPackage(specifier: string): boolean {
 
 function classifyComponent(srcRoot: string, filePath: string): ComponentName {
   const rel = path.relative(srcRoot, filePath).replace(/\\/g, "/");
-  if (rel === "index.ts") {
+  if (!rel.includes("/") && rel.endsWith(".ts")) {
     return "entrypoint";
   }
   const firstSegment = rel.split("/")[0];
@@ -415,8 +416,7 @@ export function checkArchitecture(rootDir: string): ArchitectureViolation[] {
         isPostgresDriverImport(imp.specifier) &&
         fromComponent !== "identity" &&
         fromComponent !== "sessions" &&
-        fromComponent !== "memory" &&
-        fromComponent !== "github"
+        fromComponent !== "memory"
       ) {
         violations.push({
           ruleId: "A-01-DB-BOUNDARY",
@@ -424,7 +424,7 @@ export function checkArchitecture(rootDir: string): ArchitectureViolation[] {
           line: imp.line,
           message: `Direct PostgreSQL driver import "${imp.specifier}" is forbidden in "${fromComponent}".`,
           remediation:
-            "Only src/identity/ (C-04), src/sessions/ (C-02), src/memory/ (C-05), and src/github/ (C-08) may import PostgreSQL drivers or query PostgreSQL (A-01).",
+            "Only src/identity/ (C-04), src/sessions/ (C-02), and src/memory/ (C-05) may import PostgreSQL drivers or query PostgreSQL (A-01).",
         });
       }
 
@@ -462,6 +462,20 @@ export function checkArchitecture(rootDir: string): ArchitectureViolation[] {
 
     if (fromComponent === "copilot-adapter") {
       checkCopilotClientOptions(stripped, relFile, violations);
+    }
+
+    const standinMatch = stripped.match(
+      /\/auth\/standin|\/standin\/github\/pr-state|createStandinDevContainerRunner|createMemoryIdentityBackend|createMemoryMemoryBackend|createMemoryGitHubBackend|createPostgresGitHubBackend/,
+    );
+    if (standinMatch) {
+      violations.push({
+        ruleId: "A-01-NO-STANDIN",
+        file: relFile,
+        line: 1,
+        message: `Test stand-in or in-memory DB symbol "${standinMatch[0]}" is forbidden in production src/.`,
+        remediation:
+          "Keep all test stand-ins, fake routes, and in-memory DB backends exclusively under test/helpers/.",
+      });
     }
   }
 

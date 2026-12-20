@@ -6,7 +6,6 @@ import {
   MemoryNotFoundError,
   RedactionError,
 } from "./errors.ts";
-import { createMemoryBackend } from "./memory-backend.ts";
 import { createPostgresMemoryBackend } from "./postgres-backend.ts";
 import type {
   MemoryBackend,
@@ -96,7 +95,11 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
     options.backend ??
     (databaseUrl && databaseUrl.length > 0
       ? createPostgresMemoryBackend(databaseUrl)
-      : createMemoryBackend());
+      : (() => {
+          throw new InvalidMemoryInputError(
+            "DATABASE_URL is required for PostgreSQL memory persistence.",
+          );
+        })());
 
   return {
     storageMode: backend.mode,

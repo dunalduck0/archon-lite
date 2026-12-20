@@ -16,6 +16,9 @@ import {
   type SessionEvent,
   type SessionPersistence,
 } from "../../src/sessions/index.ts";
+import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createTestSessionStore } from "../helpers/test-app.ts";
 
 const ALICE: SessionActor = { githubId: "1001", login: "alice" };
 const BOB: SessionActor = { githubId: "1002", login: "bob" };
@@ -77,9 +80,7 @@ async function waitForStatus(
 
 test("authored session tracks creator, turn holder, claimTurn handoff, participants, and submitter-only controls", async () => {
   const gateAlice = createDeferred();
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: (input) => {
+  const adapter = createOfflineCopilotAdapter({ offlineScript: (input) => {
       if (input.prompt === "alice-wait") {
         return {
           chunks: ["Alice asking..."],
@@ -102,7 +103,7 @@ test("authored session tracks creator, turn holder, claimTurn handoff, participa
       return { chunks: [`Reply to ${input.prompt}`] };
     },
   });
-  const store = createSessionStore({ adapter });
+  const store = createTestSessionStore({ adapter });
 
   const created = await store.createSession(ALICE, { title: "Shared Work" });
   assert.equal(created.creatorId, "1001");
@@ -191,8 +192,8 @@ test("authored session tracks creator, turn holder, claimTurn handoff, participa
 });
 
 test("listSessions supports creator/participant filters (excluding claim-only users) and sorting by updated/created/title", async () => {
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const store = createSessionStore({ adapter });
+  const adapter = createOfflineCopilotAdapter();
+  const store = createTestSessionStore({ adapter });
 
   const sBeta = await store.createSession(ALICE, { title: "Beta task" });
   await new Promise((r) => setTimeout(r, 15));
@@ -302,7 +303,9 @@ test("per-user credential isolation, copilotToken revocation, githubToken indepe
   };
 
   const identity = createIdentityStore({
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
+    backend: createMemoryIdentityBackend(),
     admittedGithubIds: ["1001", "1002"],
     ownerGithubId: "1001",
     cookieSecret: "test-secret-m06-isolation-key-32-chars!!",
@@ -313,7 +316,7 @@ test("per-user credential isolation, copilotToken revocation, githubToken indepe
   await identity.setCredential("1002", "copilotToken", "ghp_bob_copilot_v1");
 
   const adapter = createCopilotAdapter({ mode: "live", clientFactory: makeClientFactory() });
-  const store = createSessionStore({ adapter, identity, persistence });
+  const store = createTestSessionStore({ adapter, identity, persistence });
   await store.recover();
 
   const session = await store.createSession(ALICE, { title: "Credential Isolation" });
@@ -360,7 +363,7 @@ test("per-user credential isolation, copilotToken revocation, githubToken indepe
 
   // 5. Restart recovery preserves creator, turnHolder, participants, and run authors
   const adapter2 = createCopilotAdapter({ mode: "live", clientFactory: makeClientFactory() });
-  const store2 = createSessionStore({ adapter: adapter2, identity, persistence });
+  const store2 = createTestSessionStore({ adapter: adapter2, identity, persistence });
   await store2.recover();
 
   const recovered = await store2.getSession(session.id);

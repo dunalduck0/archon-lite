@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   createCopilotAdapter,
-  createDeterministicScript,
   type CopilotAdapter,
   type RunPromptCallbacks,
   type RunPromptInput,
@@ -19,6 +18,8 @@ import {
   type SessionEvent,
   type SessionPersistence,
 } from "../../src/sessions/index.ts";
+import { createDeterministicScript, createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createTestSessionStore } from "../helpers/test-app.ts";
 
 const ALICE: SessionActor = { githubId: "1001", login: "alice" };
 
@@ -87,8 +88,8 @@ async function waitForStatus(
 
 test("idempotent requestId returns original run even after reload, and changed content throws DuplicateRequestConflictError", async () => {
   const persistence = createMemoryPersistenceDouble();
-  const adapter1 = createCopilotAdapter({ mode: "offline" });
-  const store1 = createSessionStore({ adapter: adapter1, persistence });
+  const adapter1 = createOfflineCopilotAdapter();
+  const store1 = createTestSessionStore({ adapter: adapter1, persistence });
   await store1.recover();
 
   const session = await store1.createSession(ALICE, { title: "Idempotency" });
@@ -118,8 +119,8 @@ test("idempotent requestId returns original run even after reload, and changed c
   await store1.dispose();
 
   // Reload in a new store instance
-  const adapter2 = createCopilotAdapter({ mode: "offline" });
-  const store2 = createSessionStore({ adapter: adapter2, persistence });
+  const adapter2 = createOfflineCopilotAdapter();
+  const store2 = createTestSessionStore({ adapter: adapter2, persistence });
   await store2.recover();
 
   const retryAfterReload = await store2.submitPrompt(session.id, ALICE, "Deploy service A", {
@@ -140,8 +141,8 @@ test("idempotent requestId returns original run even after reload, and changed c
 });
 
 test("unknown runs, illegal transitions, and blank answers throw typed errors without mutation", async () => {
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const store = createSessionStore({ adapter });
+  const adapter = createOfflineCopilotAdapter();
+  const store = createTestSessionStore({ adapter });
   const session = await store.createSession(ALICE, { title: "Transitions" });
 
   await assert.rejects(
@@ -207,9 +208,7 @@ test("unknown runs, illegal transitions, and blank answers throw typed errors wi
 
 test("waiting yields capacity to FIFO, answer continues once, and resume cannot jump the queue", async () => {
   const gateB = createDeferred();
-  const adapter = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: (input) => {
+  const adapter = createOfflineCopilotAdapter({ offlineScript: (input) => {
       if (input.prompt === "task-A") {
         return {
           chunks: ["A asking... "],
@@ -233,7 +232,7 @@ test("waiting yields capacity to FIFO, answer continues once, and resume cannot 
     },
   });
 
-  const store = createSessionStore({ adapter });
+  const store = createTestSessionStore({ adapter });
   const session = await store.createSession(ALICE, { title: "Waiting & FIFO" });
 
   const runA = await store.submitPrompt(session.id, ALICE, "task-A");
@@ -292,7 +291,7 @@ test("execution generation fence (A-05) drops stale deltas, questions, completio
   }> = [];
 
   const manualAdapter: CopilotAdapter = {
-    mode: "offline",
+    mode: "live",
     runPrompt(input, callbacks) {
       return new Promise<void>((resolve, reject) => {
         capturedCallbacks.push({ input, callbacks, resolve, reject });
@@ -302,7 +301,7 @@ test("execution generation fence (A-05) drops stale deltas, questions, completio
     async dispose() {},
   };
 
-  const store = createSessionStore({ adapter: manualAdapter });
+  const store = createTestSessionStore({ adapter: manualAdapter });
   const session = await store.createSession(ALICE, { title: "Fence test" });
   const events: SessionEvent[] = [];
   store.subscribe(session.id, (e) => events.push(e));
@@ -363,9 +362,7 @@ test("execution generation fence (A-05) drops stale deltas, questions, completio
 test("recovery requeues interrupted running runs with fresh attemptId and preserves waiting/stopped/blocked/finished/failed", async () => {
   const persistence = createMemoryPersistenceDouble();
   const blockRunning = createDeferred();
-  const adapter1 = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: (input) => {
+  const adapter1 = createOfflineCopilotAdapter({ offlineScript: (input) => {
       if (input.prompt === "interrupted-run") {
         return {
           chunks: ["partial-before-crash ", "never-reached"],
@@ -389,7 +386,7 @@ test("recovery requeues interrupted running runs with fresh attemptId and preser
     },
   });
 
-  const store1 = createSessionStore({ adapter: adapter1, persistence });
+  const store1 = createTestSessionStore({ adapter: adapter1, persistence });
   await store1.recover();
 
   const session = await store1.createSession(ALICE, { title: "Recovery session" });
@@ -450,14 +447,12 @@ test("recovery requeues interrupted running runs with fresh attemptId and preser
 
   // Recover in a fresh store instance
   const executionOrder: string[] = [];
-  const adapter2 = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: (input) => {
+  const adapter2 = createOfflineCopilotAdapter({ offlineScript: (input) => {
       executionOrder.push(input.prompt);
       return { chunks: [`Recovered: ${input.prompt}`] };
     },
   });
-  const store2 = createSessionStore({ adapter: adapter2, persistence });
+  const store2 = createTestSessionStore({ adapter: adapter2, persistence });
   await store2.recover();
 
   await waitForStatus(store2, session.id, rRunning.run.id, ["finished"]);
@@ -487,8 +482,8 @@ test("recovery requeues interrupted running runs with fresh attemptId and preser
 test("failed persistence commit does not publish uncommitted progress or mutate committed state", async () => {
   const faultyPersistence = createMemoryPersistenceDouble();
 
-  const adapter = createCopilotAdapter({ mode: "offline" });
-  const store = createSessionStore({ adapter, persistence: faultyPersistence });
+  const adapter = createOfflineCopilotAdapter();
+  const store = createTestSessionStore({ adapter, persistence: faultyPersistence });
   const session = await store.createSession(ALICE, { title: "Faulty store" });
 
   const published: SessionEvent[] = [];
@@ -521,12 +516,10 @@ test("500-event replay log supports exact cursor replay, rollover eviction, malf
   const persistence = createMemoryPersistenceDouble();
   // Emit >500 events in one run (510 chunks => >510 events total)
   const manyChunks = Array.from({ length: 510 }, (_, i) => `c${i} `);
-  const adapter1 = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: createDeterministicScript([{ chunks: manyChunks }]),
+  const adapter1 = createOfflineCopilotAdapter({ offlineScript: createDeterministicScript([{ chunks: manyChunks }]),
   });
 
-  const store1 = createSessionStore({ adapter: adapter1, persistence });
+  const store1 = createTestSessionStore({ adapter: adapter1, persistence });
   await store1.recover();
   const session = await store1.createSession(ALICE, { title: "Replay rollover" });
   const run1 = await store1.submitPrompt(session.id, ALICE, "generate 510 chunks");
@@ -587,8 +580,8 @@ test("500-event replay log supports exact cursor replay, rollover eviction, malf
   await store1.dispose();
 
   // 4. Reload and verify retained cursor replay still works across restart
-  const adapter2 = createCopilotAdapter({ mode: "offline" });
-  const store2 = createSessionStore({ adapter: adapter2, persistence });
+  const adapter2 = createOfflineCopilotAdapter();
+  const store2 = createTestSessionStore({ adapter: adapter2, persistence });
   await store2.recover();
 
   const afterReload: SessionEvent[] = [];

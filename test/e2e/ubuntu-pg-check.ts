@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import pg from "pg";
 import {
   createAgentTools,
-  createStandinDevContainerRunner,
   type AgentRunContext,
 } from "../../src/agent-tools/index.ts";
 import {
@@ -37,6 +36,9 @@ import {
   type RunStatus,
   type SessionEvent,
 } from "../../src/sessions/index.ts";
+import { createStandinDevContainerRunner } from "../helpers/standin-devcontainer.ts";
+import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
+import { createStandinGitHubAdapter } from "../helpers/memory-github-backend.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
@@ -81,7 +83,8 @@ async function verifySessionPostgresPersistence(): Promise<void> {
   // Seed identity store with Alice & Bob having distinguishable Copilot credentials
   const identity1 = createIdentityStore({
     databaseUrl,
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
     cookieSecret: "ubuntu-pg-sessions-secret",
     ownerGithubId: "1001",
     admittedGithubIds: ["1001", "1002"],
@@ -91,9 +94,7 @@ async function verifySessionPostgresPersistence(): Promise<void> {
   await identity1.setCredential("1002", "copilotToken", "gho_pg_bob_token");
 
   const run3Gate = createDeferred();
-  const adapter1 = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: (input) => {
+  const adapter1 = createOfflineCopilotAdapter({ offlineScript: (input) => {
       if (input.prompt === "pg-waiting-1") {
         return {
           chunks: ["Wait1 start. "],
@@ -257,7 +258,8 @@ async function verifySessionPostgresPersistence(): Promise<void> {
   // Reopen PostgreSQL with brand-new instances and verify full recovery + per-author credentials!
   const identity2 = createIdentityStore({
     databaseUrl,
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
     cookieSecret: "ubuntu-pg-sessions-secret",
     ownerGithubId: "1001",
     admittedGithubIds: ["1001", "1002"],
@@ -265,9 +267,7 @@ async function verifySessionPostgresPersistence(): Promise<void> {
   await identity2.migrate();
 
   const executedRuns: Array<{ runId: string; userId: string; credential?: string; prompt: string }> = [];
-  const adapter2 = createCopilotAdapter({
-    mode: "offline",
-    offlineScript: (input) => {
+  const adapter2 = createOfflineCopilotAdapter({ offlineScript: (input) => {
       executedRuns.push({
         runId: input.runId,
         userId: input.userId,
@@ -504,9 +504,7 @@ async function verifyMemoryAndRedactedSessionsPostgres(): Promise<void> {
 
     // C-02 v0.4 on PostgreSQL: split-delta redaction, repository query, agent_note + active-attempt guard
     const noteGate = createDeferred();
-    const adapter1 = createCopilotAdapter({
-      mode: "offline",
-      offlineScript: () => ({
+    const adapter1 = createOfflineCopilotAdapter({ offlineScript: () => ({
         chunks: ["Split ", "ghp_pg_split_", "9999999999 ", "complete."],
         beforeChunk: async (index) => {
           if (index === 3) {
@@ -606,7 +604,7 @@ async function verifyMemoryAndRedactedSessionsPostgres(): Promise<void> {
 
   // 2. Reopen PostgreSQL with fresh MemoryStore + SessionStore and verify persistence + zero raw secrets in DB
   const memory2 = createMemoryStore({ databaseUrl });
-  const adapter2 = createCopilotAdapter({ mode: "offline" });
+  const adapter2 = createOfflineCopilotAdapter();
   const sessions2 = createSessionStore({ adapter: adapter2, databaseUrl });
   try {
     await memory2.migrate();
@@ -700,7 +698,7 @@ async function verifyWorktreePathMigrationAndPersistence(): Promise<void> {
     );
     assert.equal(beforeCol.rows.length, 0);
 
-    const adapter1 = createCopilotAdapter({ mode: "offline" });
+    const adapter1 = createOfflineCopilotAdapter();
     const sessions1 = createSessionStore({ adapter: adapter1, databaseUrl, worktreesDir });
     let runId = "";
     let sessionId = "";
@@ -733,7 +731,7 @@ async function verifyWorktreePathMigrationAndPersistence(): Promise<void> {
     }
 
     // Reopen fresh SessionStore against the same PG DB and verify worktreePath round-trips without resetting edits
-    const adapter2 = createCopilotAdapter({ mode: "offline" });
+    const adapter2 = createOfflineCopilotAdapter();
     const sessions2 = createSessionStore({ adapter: adapter2, databaseUrl, worktreesDir });
     try {
       await sessions2.migrate();
@@ -760,7 +758,8 @@ async function verifyGitHubPrAndReconciliationPostgres(): Promise<void> {
   const ALICE = { githubId: "1001", login: "alice" };
   const identity1 = createIdentityStore({
     databaseUrl,
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
     cookieSecret: "ubuntu-pg-pr-secret",
     ownerGithubId: "1001",
     admittedGithubIds: ["1001", "1002"],
@@ -769,7 +768,7 @@ async function verifyGitHubPrAndReconciliationPostgres(): Promise<void> {
   await identity1.setCredential("1001", "copilotToken", "gho_pg_pr_alice_copilot");
   await identity1.setCredential("1001", "githubToken", "gho_pg_pr_alice_github");
 
-  const github1 = createGitHubAdapter({ mode: "standin", databaseUrl });
+  const github1 = createStandinGitHubAdapter();
   await github1.migrate();
   const memory1 = createMemoryStore({ databaseUrl });
   await memory1.migrate();
@@ -779,7 +778,7 @@ async function verifyGitHubPrAndReconciliationPostgres(): Promise<void> {
   let firstOpenFailed = false;
 
   const mockAdapter1: CopilotAdapter = {
-    mode: "offline",
+    mode: "live",
     async runPrompt(req: RunPromptInput, cb: RunPromptCallbacks): Promise<void> {
       cb.onSdkSessionId?.("sdk-pg-reconcile-1");
       const ctx: AgentRunContext = {
@@ -867,20 +866,20 @@ async function verifyGitHubPrAndReconciliationPostgres(): Promise<void> {
   // Reopen fresh PostgreSQL stores and verify zero-duplicate intent reconciliation + 3-attempt repair cap + SHA-pinned merge!
   const identity2 = createIdentityStore({
     databaseUrl,
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
     cookieSecret: "ubuntu-pg-pr-secret",
     ownerGithubId: "1001",
     admittedGithubIds: ["1001", "1002"],
   });
   await identity2.migrate();
-  const github2 = createGitHubAdapter({ mode: "standin", databaseUrl });
-  await github2.migrate();
+  const github2 = github1;
   const memory2 = createMemoryStore({ databaseUrl });
   await memory2.migrate();
 
   let repairCounter = 0;
   const mockAdapter2: CopilotAdapter = {
-    mode: "offline",
+    mode: "live",
     async runPrompt(req: RunPromptInput, cb: RunPromptCallbacks): Promise<void> {
       const ctx: AgentRunContext = {
         sessionId: req.sessionId,
@@ -1029,7 +1028,8 @@ async function main(): Promise<void> {
   // 1. Fresh PostgreSQL identity store: initial cap 2, seeded owner 1001
   const store1 = createIdentityStore({
     databaseUrl,
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
     cookieSecret: "ubuntu-pg-check-secret",
     ownerGithubId: "1001",
     admittedGithubIds: ["1001"],
@@ -1136,7 +1136,8 @@ async function main(): Promise<void> {
   // 7. Reopen PostgreSQL with a brand-new IdentityStore instance and verify durable state
   const store2 = createIdentityStore({
     databaseUrl,
-    authMode: "standin",
+    authMode: "device",
+    githubClientId: "test-client-id",
     cookieSecret: "ubuntu-pg-check-secret",
     ownerGithubId: "1001",
     admittedGithubIds: ["1001"],
