@@ -44,6 +44,21 @@ export interface AgentUser {
   token: string;
 }
 
+/**
+ * A tool the agent may call (C-04, C-13): a name, a description, its arguments as a JSON Schema
+ * object, and what calling it does. `run` resolves with the text the model gets; an adapter turns
+ * a rejection into the fixed "Tool failed." and never passes the error on.
+ */
+export interface AgentTool {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  run(args: unknown): Promise<string>;
+}
+
+/** What the model gets when a tool's `run` rejects or returns something other than text. */
+export const TOOL_FAILED = "Tool failed.";
+
 export interface OpenOptions {
   /**
    * Continue this earlier conversation. If it cannot be continued for a reason other than
@@ -53,6 +68,13 @@ export interface OpenOptions {
   resumeId?: string;
   /** The conversation runs only on this user's client, made from this token. */
   user: AgentUser;
+  /**
+   * The only tools the agent has (A-02), registered again on every open, resumes included.
+   * Absent or empty: chat only, with no tool at all.
+   */
+  tools?: AgentTool[];
+  /** The most one turn of this conversation may take, tool calls included. Default: the adapter's turn timeout. */
+  turnLimitMs?: number;
 }
 
 export interface Agent {

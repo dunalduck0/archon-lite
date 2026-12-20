@@ -3,16 +3,22 @@
 // types; reaches Copilot only through the C-04 interface.
 import { randomUUID } from "node:crypto";
 import { AgentError, errorTypeName } from "../agent/agent.ts";
-import type { Agent, AgentErrorCategory, Conversation } from "../agent/agent.ts";
+import type { Agent, AgentErrorCategory, AgentTool, Conversation, OpenOptions } from "../agent/agent.ts";
 import type { Identity } from "../identity/identity.ts";
-import { SESSION_FORMAT_VERSION, isGithubId } from "../store/store.ts";
-import type { SessionStore, StoredMessage, StoredSession } from "../store/store.ts";
+import { SESSION_FORMAT_VERSION, cutToolText, isGithubId } from "../store/store.ts";
+import type { PendingTool, SessionStore, StoredMessage, StoredSession, ToolStatus } from "../store/store.ts";
+import type { ToolReport, Tools } from "../tools/tools.ts";
+import type { Workspaces } from "../workspaces/workspaces.ts";
 
 export type SessionState = "idle" | "running" | "failed";
 
 export interface Message {
-  role: "user" | "assistant" | "notice";
+  role: "user" | "assistant" | "notice" | "tool";
   text: string;
+  /** Tool entries only: the tool's name, a short summary of its arguments and how it ended. */
+  toolName?: string;
+  summary?: string;
+  status?: ToolStatus;
 }
 
 export interface SessionSummary {
@@ -28,6 +34,11 @@ export interface SessionView extends SessionSummary {
   partial: string | null;
   /** The fixed notice of the last turn if it failed; null otherwise. */
   notice: string | null;
+  /** Repository sessions only (null: chat-only): `owner/name` and its branch, fixed at creation. */
+  repository: string | null;
+  branch: string | null;
+  /** The tool call in progress while running; null otherwise. */
+  runningTool: PendingTool | null;
 }
 
 export type SendResult = "started" | "busy" | "not-found";
@@ -41,15 +52,22 @@ export type SessionEvent =
   | { type: "turn-failed"; id: string; partial: string | null; notice: string }
   /** A notice added to the history during a turn (the resume notice). */
   | { type: "notice"; id: string; text: string }
+  /** A tool call began; the session's runningTool. */
+  | { type: "tool-started"; id: string; toolName: string; summary: string }
+  /** A tool call ended; its entry (output cut to 4 KB) joined the history. */
+  | { type: "tool-finished"; id: string; toolName: string; summary: string; status: ToolStatus; text: string }
   | { type: "session-changed"; session: SessionSummary };
 
 /** "list": session-changed for every session. `{ id }`: every event for that session only. */
 export type Scope = "list" | { id: string };
 
 export interface Sessions {
-  /** Starts a session by this author (a numeric GitHub ID, C-10) with its first turn. */
+  /** Starts a chat-only session by this author (a numeric GitHub ID, C-10) with its first turn. */
   create(prompt: string, authorId: number): SessionSummary;
-  send(id: string, prompt: string): SendResult;
+  /** With a repository: bound to it for life, or "invalid-repository" and nothing made (C-03). */
+  create(prompt: string, authorId: number, repository: string | undefined): SessionSummary | "invalid-repository";
+  /** `senderId` is whose run the turn is (default: the session's author); tools refuse anyone else's run (A-25). */
+  send(id: string, prompt: string, senderId?: number): SendResult;
   list(): SessionSummary[];
   get(id: string): SessionView | undefined;
   /** Listeners are called synchronously; unsubscribing never affects a running turn. */
@@ -65,10 +83,14 @@ export interface SessionsOptions {
   log?: (line: string) => void;
   /** Least time between saves of a running turn's partial text. Default 5000. */
   checkpointMs?: number;
+  /** Prepares repository sessions' working copies (C-12). Without it and `tools`, repository turns end with `clone-failed`. */
+  workspaces?: Pick<Workspaces, "prepare">;
+  /** Agent tools (C-13) for repository turns. */
+  tools?: Tools;
 }
 
-/** Why a turn failed: an adapter category, or no token to run it on (C-03). */
-export type FailureKind = AgentErrorCategory | "no-credentials";
+/** Why a turn failed: an adapter category, no token to run it on, or its working copy (C-03). */
+export type FailureKind = AgentErrorCategory | "no-credentials" | "clone-failed" | "worktree-missing";
 
 export const NOTICES: Readonly<Record<FailureKind, string>> = {
   "no-credentials": "Your GitHub sign-in for Copilot is missing. Sign out, sign in again, then send again.",
@@ -76,7 +98,12 @@ export const NOTICES: Readonly<Record<FailureKind, string>> = {
   network: "Copilot could not be reached. Check the network connection, then send again.",
   model: "The Copilot model could not finish this reply. Send again to retry.",
   unavailable: "Copilot could not reply. Send again to retry.",
+  "clone-failed": "The repository could not be cloned. Check its name and your access to it, then send again.",
+  "worktree-missing": "This session's working copy is missing on the server, so its changes are lost.",
 };
+
+/** A repository turn may take this long, tool calls included (C-03). */
+export const REPOSITORY_TURN_LIMIT_MS = 60 * 60_000;
 
 /** Ends a turn that was cut off by a restart. */
 export const RESTART_NOTICE = "The server restarted during this reply. Send again.";
@@ -133,6 +160,8 @@ interface SessionRecord {
   branch: string | null;
   /** The prepared working copy, once known (C-12). */
   worktree: string | null;
+  /** Only while running: the tool call in progress, saved so a restart can record it (C-03). */
+  pendingTool: PendingTool | null;
   turn: number;
   /** The running save loop, if any; it saves again while `dirty`. */
   saving: Promise<void> | undefined;
@@ -140,16 +169,36 @@ interface SessionRecord {
   checkpoint: NodeJS.Timeout | undefined;
 }
 
-/** The author had no token that could be opened; nothing reached the adapter (A-21). */
+/** The author had no token (or, for a repository turn, no profile) to run on; nothing reached the adapter (A-21). */
 class MissingCredentials extends Error {}
+
+/** The author's grant expired, or GitHub refused it for a clone (401); nothing reached the adapter (C-03, C-10). */
+class NotSignedIn extends Error {}
+
+/** A repository turn's working copy could not be prepared (C-12). */
+class WorkingCopyFailure extends Error {
+  readonly kind: "clone-failed" | "worktree-missing";
+  constructor(kind: "clone-failed" | "worktree-missing") {
+    super(kind);
+    this.kind = kind;
+  }
+}
 
 /**
  * Sessions over the adapter, the store and Identity: every turn runs on its author's token from
- * `identity.tokenFor`, asked again each turn, so a new sign-in applies from the next turn.
+ * `identity.tokenFor`, asked again each turn, so a new sign-in applies from the next turn; an
+ * expired grant ends the turn with `not-signed-in`, never reaching the adapter.
+ * `profileFor` gives a repository turn's commit login; without it repository turns have no credentials.
  */
-export function createSessions(agent: Agent, store: SessionStore, identity: Pick<Identity, "tokenFor">, options: SessionsOptions = {}): Sessions {
+export function createSessions(
+  agent: Agent,
+  store: SessionStore,
+  identity: Pick<Identity, "tokenFor"> & Partial<Pick<Identity, "profileFor">>,
+  options: SessionsOptions = {},
+): Sessions {
   const log = options.log ?? ((line: string) => console.error(line));
   const checkpointMs = options.checkpointMs ?? 5000;
+  const { workspaces, tools } = options;
   const records = new Map<string, SessionRecord>();
   const subscribers = new Set<{ scope: Scope; listener: (event: SessionEvent) => void }>();
   let activity = 0;
@@ -170,6 +219,7 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
       repository: null,
       branch: null,
       worktree: null,
+      pendingTool: null,
       turn: 0,
       saving: undefined,
       dirty: false,
@@ -190,6 +240,7 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
       authorId: record.authorId,
       ...(record.repository !== null && record.branch !== null ? { repository: record.repository, branch: record.branch } : {}),
       ...(record.worktree !== null ? { worktree: record.worktree } : {}),
+      ...(record.state === "running" && record.pendingTool !== null ? { pendingTool: { ...record.pendingTool } } : {}),
     };
   }
 
@@ -253,28 +304,83 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
     emit(record.id, { type: "session-changed", session: summary(record) });
   }
 
-  function startTurn(record: SessionRecord, prompt: string): void {
+  function startTurn(record: SessionRecord, prompt: string, runAuthorId: number): void {
     const turn = ++record.turn;
     record.state = "running";
     record.messages.push({ role: "user", text: prompt });
     record.partial = "";
     record.notice = null;
+    record.pendingTool = null;
     emit(record.id, { type: "turn-started", id: record.id, prompt });
     touch(record);
     void persist(record);
-    void runTurn(record, turn, prompt);
+    void runTurn(record, turn, prompt, runAuthorId);
+  }
+
+  /** True while this turn of the record is the one running. */
+  function current(record: SessionRecord, turn: number): boolean {
+    return !stopped && record.turn === turn && record.state === "running";
+  }
+
+  /** A call's start becomes the pending tool (saved); its finish becomes a tool entry before the reply (C-03). */
+  function reportTool(record: SessionRecord, turn: number, event: ToolReport): void {
+    if (!current(record, turn)) return;
+    const { name: toolName, summary } = event;
+    if (event.phase === "started") {
+      record.pendingTool = { toolName, summary };
+      emit(record.id, { type: "tool-started", id: record.id, toolName, summary });
+    } else {
+      const text = cutToolText(event.output);
+      record.pendingTool = null;
+      record.messages.push({ role: "tool", text, toolName, summary, status: event.status });
+      emit(record.id, { type: "tool-finished", id: record.id, toolName, summary, status: event.status, text });
+    }
+    void persist(record);
+  }
+
+  /**
+   * A repository turn's working copy and tools: prepares the worktree with the author's token, then
+   * hands the tools a context that answers only while this turn runs (A-25).
+   */
+  async function repositoryTools(record: SessionRecord, turn: number, token: string, runAuthorId: number): Promise<AgentTool[] | undefined> {
+    const { repository, branch } = record;
+    if (repository === null || branch === null) return undefined;
+    const profile = identity.profileFor?.(record.authorId);
+    if (profile === undefined) throw new MissingCredentials();
+    if (!workspaces || !tools) throw new WorkingCopyFailure("clone-failed");
+    const prepared = await workspaces.prepare({ sessionId: record.id, repository, branch, token });
+    if (prepared === "unauthorized") throw new NotSignedIn();
+    if (prepared === "clone-failed") throw new WorkingCopyFailure("clone-failed");
+    if (prepared === "missing") throw new WorkingCopyFailure("worktree-missing");
+    if (record.worktree !== prepared.worktree) {
+      record.worktree = prepared.worktree;
+      await persist(record);
+    }
+    const { worktree } = prepared;
+    const login = profile.login;
+    const context = () => (current(record, turn) ? { authorId: record.authorId, runAuthorId, login, worktree } : undefined);
+    return tools.forSession(record.id, context, (event) => reportTool(record, turn, event));
   }
 
   /**
    * Opens the SDK conversation on the author's current token, resuming the saved one if any, and
-   * saves its ID before the first prompt. Never falls back to another login (A-21).
+   * saves its ID before the first prompt. Never falls back to another login (A-21). A repository
+   * turn first prepares its working copy and opens with the session's tools and the 60-minute limit.
    */
-  async function startConversation(record: SessionRecord): Promise<Conversation | undefined> {
+  async function startConversation(record: SessionRecord, turn: number, runAuthorId: number): Promise<Conversation | undefined> {
     const token = identity.tokenFor(record.authorId);
     if (token === undefined) throw new MissingCredentials();
+    if (token === "expired") throw new NotSignedIn();
+    const sessionTools = await repositoryTools(record, turn, token, runAuthorId);
+    if (stopped) return undefined;
     const resumeId = record.sdkSessionId ?? undefined;
-    const user = { githubId: record.authorId, token };
-    const conversation = await agent.openConversation(resumeId === undefined ? { user } : { resumeId, user });
+    const open: OpenOptions = { user: { githubId: record.authorId, token } };
+    if (resumeId !== undefined) open.resumeId = resumeId;
+    if (sessionTools !== undefined) {
+      open.tools = sessionTools;
+      open.turnLimitMs = REPOSITORY_TURN_LIMIT_MS;
+    }
+    const conversation = await agent.openConversation(open);
     if (stopped) return undefined;
     let changed = conversation.id !== record.sdkSessionId;
     record.sdkSessionId = conversation.id;
@@ -287,13 +393,13 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
     return conversation;
   }
 
-  async function runTurn(record: SessionRecord, turn: number, prompt: string): Promise<void> {
+  async function runTurn(record: SessionRecord, turn: number, prompt: string, runAuthorId: number): Promise<void> {
     let outcome: SessionEvent;
     try {
-      const conversation = await startConversation(record);
+      const conversation = await startConversation(record, turn, runAuthorId);
       if (!conversation || stopped) return;
       const final = await conversation.send(prompt, (text) => {
-        if (stopped || record.turn !== turn || record.state !== "running") return;
+        if (!current(record, turn)) return;
         record.partial += text;
         emit(record.id, { type: "reply-delta", id: record.id, text });
         scheduleCheckpoint(record, turn);
@@ -304,9 +410,9 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
       outcome = { type: "turn-finished", id: record.id, reply: final };
     } catch (error) {
       if (stopped) return;
-      const missing = error instanceof MissingCredentials;
-      const category: FailureKind = missing ? "no-credentials" : error instanceof AgentError ? error.category : "unavailable";
-      const typeName = missing ? "MissingCredentials" : error instanceof AgentError ? error.causeType : errorTypeName(error);
+      const { category, typeName } = failureOf(error);
+      // A call still running when the turn failed joins the history once, before the partial reply.
+      if (record.pendingTool !== null) record.messages.push({ role: "tool", text: "", ...record.pendingTool, status: "interrupted" });
       const partial = record.partial || null;
       if (partial) record.messages.push({ role: "assistant", text: partial });
       record.messages.push({ role: "notice", text: NOTICES[category], kind: category });
@@ -316,10 +422,20 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
       outcome = { type: "turn-failed", id: record.id, partial, notice: NOTICES[category] };
     }
     record.partial = null;
+    record.pendingTool = null;
     clearCheckpoint(record);
     emit(record.id, outcome);
     touch(record);
     void persist(record);
+  }
+
+  /** The failure's notice category and, for the log, a type name (never a message). */
+  function failureOf(error: unknown): { category: FailureKind; typeName: string } {
+    if (error instanceof MissingCredentials) return { category: "no-credentials", typeName: "MissingCredentials" };
+    if (error instanceof NotSignedIn) return { category: "not-signed-in", typeName: "NotSignedIn" };
+    if (error instanceof WorkingCopyFailure) return { category: error.kind, typeName: "Workspaces" };
+    if (error instanceof AgentError) return { category: error.category, typeName: error.causeType };
+    return { category: "unavailable", typeName: errorTypeName(error) };
   }
 
   /** Turns a saved session back into a record; one cut off mid-turn becomes failed with the restart notice. */
@@ -347,20 +463,29 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
     return record;
   }
 
-  return {
-    create(prompt, authorId) {
-      if (!isGithubId(authorId)) throw new TypeError("authorId must be a GitHub ID");
-      const record = newRecord(randomUUID(), titleOf(prompt), authorId);
-      records.set(record.id, record);
-      startTurn(record, prompt);
-      return summary(record);
-    },
+  function create(prompt: string, authorId: number): SessionSummary;
+  function create(prompt: string, authorId: number, repository: string | undefined): SessionSummary | "invalid-repository";
+  function create(prompt: string, authorId: number, repository?: string): SessionSummary | "invalid-repository" {
+    if (!isGithubId(authorId)) throw new TypeError("authorId must be a GitHub ID");
+    if (repository !== undefined && !isRepository(repository)) return "invalid-repository";
+    const record = newRecord(randomUUID(), titleOf(prompt), authorId);
+    if (repository !== undefined) {
+      record.repository = repository;
+      record.branch = branchFor(record.id);
+    }
+    records.set(record.id, record);
+    startTurn(record, prompt, authorId);
+    return summary(record);
+  }
 
-    send(id, prompt) {
+  return {
+    create,
+
+    send(id, prompt, senderId) {
       const record = records.get(id);
       if (!record) return "not-found";
       if (record.state === "running") return "busy";
-      startTurn(record, prompt);
+      startTurn(record, prompt, senderId ?? record.authorId);
       return "started";
     },
 
@@ -373,10 +498,15 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
       if (!record) return undefined;
       return {
         ...summary(record),
-        // Tool entries reach views with M-15's Web (C-02); until then views show the conversation only.
-        messages: record.messages.flatMap(({ role, text }) => (role === "tool" ? [] : [{ role, text }])),
+        // Notices keep their kind for the store only; tool entries show their name, summary and status (C-02).
+        messages: record.messages.map(({ role, text, toolName, summary, status }) =>
+          role === "tool" ? { role, text, toolName, summary, status } : { role, text },
+        ),
         partial: record.partial,
         notice: record.notice,
+        repository: record.repository,
+        branch: record.branch,
+        runningTool: record.state === "running" && record.pendingTool !== null ? { ...record.pendingTool } : null,
       };
     },
 

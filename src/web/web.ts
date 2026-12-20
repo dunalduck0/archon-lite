@@ -3,10 +3,26 @@
 // state comes from C-03 Sessions and sign-in decisions from C-10 Identity.
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { SESSION_LIFETIME_MS, SIGNIN_LIFETIME_MS } from "../identity/identity.ts";
+import { SESSION_LIFETIME_MS } from "../identity/identity.ts";
 import type { Identity, User } from "../identity/identity.ts";
 import type { SessionEvent, Sessions } from "../sessions/sessions.ts";
-import { AVATAR_ORIGIN, LOST_SESSION, PROMPT_LIMIT, SIGNIN_FAILED, errorPage, homePage, notAdmittedPage, notFoundPage, sessionPage, signinPage } from "./html.ts";
+import {
+  AVATAR_ORIGIN,
+  INVALID_REPOSITORY,
+  LOST_SESSION,
+  PROMPT_LIMIT,
+  SIGNIN_BUSY,
+  SIGNIN_DENIED,
+  SIGNIN_EXPIRED,
+  SIGNIN_FAILED,
+  devicePage,
+  errorPage,
+  homePage,
+  notAdmittedPage,
+  notFoundPage,
+  sessionPage,
+  signinPage,
+} from "./html.ts";
 import type { Account } from "./html.ts";
 
 export const CONTENT_SECURITY_POLICY = `default-src 'self'; img-src 'self' ${AVATAR_ORIGIN}`;
@@ -102,7 +118,7 @@ function cookieOf(req: IncomingMessage, name: string): string | undefined {
   return undefined;
 }
 
-/** `__Host-` cookies: Secure, Path=/ and no Domain; Lax so the callback, a cross-site navigation, carries them. */
+/** `__Host-` cookies: Secure, Path=/ and no Domain; Lax so following a link here from another site still carries them. */
 const setCookie = (name: string, value: string, maxAgeMs: number) =>
   `${name}=${value}; Path=/; Max-Age=${Math.floor(maxAgeMs / 1000)}; HttpOnly; Secure; SameSite=Lax`;
 const clearCookie = (name: string) => setCookie(name, "", 0);
@@ -191,11 +207,11 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     html(res, 404, notFoundPage(account, sessions.list(), LOST_SESSION));
   }
 
-  async function postMessage(req: IncomingMessage, res: ServerResponse, account: Account, id: string): Promise<void> {
+  async function postMessage(req: IncomingMessage, res: ServerResponse, account: Account, user: User, id: string): Promise<void> {
     if (!sessions.get(id)) return lost(res, account);
     const prompt = promptFrom(await readForm(req));
     const problem = promptProblem(prompt);
-    const result = problem ? undefined : sessions.send(id, prompt);
+    const result = problem ? undefined : sessions.send(id, prompt, user.githubId);
     if (result === "started") return redirect(res, `/sessions/${id}`);
     const view = sessions.get(id);
     if (!view || result === "not-found") return lost(res, account);
@@ -204,22 +220,43 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
   }
 
   async function postSession(req: IncomingMessage, res: ServerResponse, account: Account, user: User): Promise<void> {
-    const prompt = promptFrom(await readForm(req));
+    const form = await readForm(req);
+    const prompt = promptFrom(form);
     const problem = promptProblem(prompt);
     if (problem) return html(res, problem.status, homePage(account, sessions.list(), problem.message));
-    redirect(res, `/sessions/${sessions.create(prompt, user.githubId).id}`);
+    // An empty Repository field starts a chat-only session; Sessions checks any other value (C-03).
+    const repository = (form.get("repository") ?? "").trim() || undefined;
+    const created = sessions.create(prompt, user.githubId, repository);
+    if (created === "invalid-repository") return html(res, 400, homePage(account, sessions.list(), INVALID_REPOSITORY));
+    redirect(res, `/sessions/${created.id}`);
   }
 
-  /** Back from GitHub: a session cookie and home, the "not admitted" page, or the sign-in page with the fixed reason. */
-  async function callback(req: IncomingMessage, res: ServerResponse, query: URLSearchParams): Promise<void> {
-    const result = await identity.finish(query, cookieOf(req, SIGNIN_COOKIE));
+  /**
+   * The device sign-in page (C-02): the code while GitHub waits; once ready, the session cookie
+   * and home; else the "not admitted" page or the sign-in page with one fixed reason and Try again.
+   */
+  async function device(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const result = await identity.poll(cookieOf(req, SIGNIN_COOKIE));
+    if (result.status === "pending") return html(res, 200, devicePage(result.userCode, result.verificationUri));
     const cleared = clearCookie(SIGNIN_COOKIE);
-    if (result === "not-admitted") return send(res, 403, "text/html; charset=utf-8", notAdmittedPage(), { "Set-Cookie": cleared });
-    if (result === "failed") return send(res, 400, "text/html; charset=utf-8", signinPage(SIGNIN_FAILED), { "Set-Cookie": cleared });
-    send(res, 303, "text/plain; charset=utf-8", "", {
-      Location: "/",
-      "Set-Cookie": [cleared, setCookie(SESSION_COOKIE, result.sessionCookie, SESSION_LIFETIME_MS)],
-    });
+    if (result.status === "signed-in") {
+      return send(res, 303, "text/plain; charset=utf-8", "", {
+        Location: "/",
+        "Set-Cookie": [cleared, setCookie(SESSION_COOKIE, result.sessionCookie, SESSION_LIFETIME_MS)],
+      });
+    }
+    if (result.status === "not-admitted") return send(res, 403, "text/html; charset=utf-8", notAdmittedPage(), { "Set-Cookie": cleared });
+    const reason = result.status === "expired" ? SIGNIN_EXPIRED : result.status === "denied" ? SIGNIN_DENIED : SIGNIN_FAILED;
+    send(res, 400, "text/html; charset=utf-8", signinPage(reason, "Try again"), { "Set-Cookie": cleared });
+  }
+
+  /** Starts a device sign-in: its cookie for as long as the code lasts, then the device page. */
+  async function begin(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    req.resume();
+    const begun = await identity.begin();
+    if (begun === "busy") return html(res, 429, signinPage(SIGNIN_BUSY));
+    if (begun === "failed") return html(res, 502, signinPage(SIGNIN_FAILED, "Try again"));
+    send(res, 303, "text/plain; charset=utf-8", "", { Location: "/signin/device", "Set-Cookie": setCookie(SIGNIN_COOKIE, begun.signinCookie, begun.expiresInMs) });
   }
 
   /** Needs the form's anti-forgery token (the Origin was checked already); ends this browser's session only. */
@@ -243,12 +280,11 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     if (read && STATIC_FILES[path]) return send(res, 200, STATIC_FILES[path], await staticFile(path));
     const cookie = cookieOf(req, SESSION_COOKIE);
     if (read && path === "/signin") return identity.check(cookie) ? redirect(res, "/") : html(res, 200, signinPage());
-    if (method === "POST" && path === "/auth/github") {
-      req.resume();
-      const { authorizeUrl, signinCookie } = identity.begin();
-      return send(res, 303, "text/plain; charset=utf-8", "", { Location: authorizeUrl, "Set-Cookie": setCookie(SIGNIN_COOKIE, signinCookie, SIGNIN_LIFETIME_MS) });
+    if (method === "POST" && path === "/auth/github") return begin(req, res);
+    if (read && path === "/signin/device") return device(req, res);
+    if (read && path === "/signin/device/status") {
+      return send(res, 200, "application/json; charset=utf-8", JSON.stringify({ status: identity.peek(cookieOf(req, SIGNIN_COOKIE)) }));
     }
-    if (read && path === "/auth/github/callback") return callback(req, res, url.searchParams);
     const user = identity.check(cookie);
     if (!user || cookie === undefined) {
       req.resume();
@@ -289,7 +325,7 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     if (read && path.startsWith("/sessions/")) return lost(res, account);
     if (method === "POST" && path === "/sessions") return postSession(req, res, account, user);
     const messagesMatch = MESSAGES_PATH.exec(path);
-    if (method === "POST" && messagesMatch?.[1]) return postMessage(req, res, account, messagesMatch[1]);
+    if (method === "POST" && messagesMatch?.[1]) return postMessage(req, res, account, user, messagesMatch[1]);
     html(res, 404, notFoundPage(account, sessions.list(), "There is no page at this address."));
   }
 

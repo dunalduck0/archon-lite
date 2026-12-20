@@ -65,11 +65,19 @@ export interface DumbGitServer {
   close(): Promise<void>;
 }
 
-/** Serves the files under `root` read-only on 127.0.0.1, as git's dumb HTTP protocol expects. */
-export async function dumbGitServer(root: string): Promise<DumbGitServer> {
+/**
+ * Serves the files under `root` read-only on 127.0.0.1, as git's dumb HTTP protocol expects. With
+ * `accept`, any request whose Authorization header differs is answered 401 with a Basic challenge,
+ * as GitHub answers an expired or revoked token.
+ */
+export async function dumbGitServer(root: string, accept?: string): Promise<DumbGitServer> {
   const authorizations: Array<string | undefined> = [];
   const server: Server = createServer((request, response) => {
     authorizations.push(request.headers.authorization);
+    if (accept !== undefined && request.headers.authorization !== accept) {
+      response.writeHead(401, { "www-authenticate": 'Basic realm="GitHub"' }).end();
+      return;
+    }
     const path = normalize(join(root, decodeURIComponent(new URL(request.url ?? "/", "http://x").pathname)));
     if (!path.startsWith(root + sep)) {
       response.writeHead(404).end();

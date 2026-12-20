@@ -3,12 +3,46 @@
 // parsed as markup (A-03). Without this script the forms work on their own.
 "use strict";
 
+// The device sign-in page (C-02): asks the same-origin status route until the sign-in is no
+// longer pending, then reloads the page, which signs in or shows why not. Refresh does the same.
 (() => {
-  const ROLE_LABELS = { user: "You", assistant: "Copilot", notice: "Notice" };
-  const EVENTS = ["snapshot", "session-changed", "turn-started", "notice", "reply-delta", "turn-finished", "turn-failed"];
+  const page = document.querySelector("main[data-signin='device']");
+  if (!page) return;
+  const CHECK_MS = 1500;
+  async function check() {
+    try {
+      const response = await fetch("/signin/device/status", { credentials: "same-origin", cache: "no-store" });
+      const answer = response.ok ? await response.json() : null;
+      if (answer && answer.status !== "pending") {
+        location.replace("/signin/device");
+        return;
+      }
+    } catch {
+      // The server may be restarting: ask again.
+    }
+    setTimeout(check, CHECK_MS);
+  }
+  setTimeout(check, CHECK_MS);
+})();
+
+(() => {
+  const ROLE_LABELS = { user: "You", assistant: "Copilot", notice: "Notice", tool: "Tool" };
+  const EVENTS = [
+    "snapshot",
+    "session-changed",
+    "turn-started",
+    "notice",
+    "reply-delta",
+    "tool-started",
+    "tool-finished",
+    "turn-finished",
+    "turn-failed",
+  ];
   const SEND_FAILED = "The message could not be sent. Check that the server is running, then send again.";
 
   const main = document.querySelector("main");
+  // The device sign-in page has its own check above, and no streams.
+  if (main && main.dataset.signin !== undefined) return;
   const sessionId = main ? main.dataset.session : undefined;
   const sidebar = document.querySelector("nav.sidebar");
   const list = document.querySelector("ul.sessions");
@@ -76,7 +110,22 @@
 
   // Conversation ----------------------------------------------------------
 
+  /** "name · arguments · status", leaving out an empty summary, as the server renders it. */
+  function toolLabel(toolName, summary, status) {
+    return [toolName, summary, status].filter((part) => part).join(" · ");
+  }
+
+  /** A closed, expandable tool entry; its output is literal text. */
+  function toolEntry(toolName, summary, status, text) {
+    const item = el("li", "message tool tool-" + status);
+    const details = el("details");
+    details.append(el("summary", "", toolLabel(toolName || "", summary || "", status || "")), el("pre", "text", text || ""));
+    item.append(el("div", "role", "Tool"), details);
+    return item;
+  }
+
   function message(m) {
+    if (m.role === "tool") return toolEntry(m.toolName, m.summary, m.status, m.text);
     const item = el("li", "message " + m.role);
     if (m.role === "notice") item.setAttribute("role", "alert");
     item.append(el("div", "role", ROLE_LABELS[m.role] || ""), el("div", "text", m.text));
@@ -101,8 +150,19 @@
     if (!history || !view) return;
     if (heading) heading.textContent = view.title;
     document.title = view.title + " · Archon-Lite";
+    // Entries the reader opened stay open when the history is drawn again.
+    const opened = new Set();
+    history.querySelectorAll(":scope > li").forEach((item, index) => {
+      const details = item.querySelector("details");
+      if (details && details.open) opened.add(index);
+    });
     const items = view.messages.map(message);
+    if (view.state === "running" && view.runningTool) items.push(toolEntry(view.runningTool.toolName, view.runningTool.summary, "running", ""));
     if (view.state === "running") items.push(partial(view.partial || ""));
+    items.forEach((item, index) => {
+      const details = item.querySelector("details");
+      if (details && opened.has(index)) details.open = true;
+    });
     history.replaceChildren(...items);
     applyBusy();
   }
@@ -130,8 +190,15 @@
       view.state = "running";
       view.partial = "";
       view.notice = null;
+      view.runningTool = null;
     } else if (type === "notice") {
       view.messages.push({ role: "notice", text: data.text });
+    } else if (type === "tool-started") {
+      view.runningTool = { toolName: data.toolName, summary: data.summary };
+    } else if (type === "tool-finished") {
+      // The running entry becomes the finished one in the same place.
+      view.messages.push({ role: "tool", text: data.text, toolName: data.toolName, summary: data.summary, status: data.status });
+      view.runningTool = null;
     } else if (type === "reply-delta") {
       view.partial = (view.partial || "") + data.text;
       const text = history ? history.querySelector(".partial .text") : null;
@@ -143,12 +210,18 @@
       view.messages.push({ role: "assistant", text: data.reply });
       view.state = "idle";
       view.partial = null;
+      view.runningTool = null;
     } else if (type === "turn-failed") {
+      // As the server does: a call still running is kept as interrupted, before the partial reply.
+      if (view.runningTool) {
+        view.messages.push({ role: "tool", text: "", toolName: view.runningTool.toolName, summary: view.runningTool.summary, status: "interrupted" });
+      }
       if (data.partial) view.messages.push({ role: "assistant", text: data.partial });
       view.messages.push({ role: "notice", text: data.notice });
       view.state = "failed";
       view.partial = null;
       view.notice = data.notice;
+      view.runningTool = null;
     }
     renderSession();
   }

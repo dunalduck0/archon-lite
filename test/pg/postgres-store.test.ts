@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { openToken, sealToken } from "../../src/identity/identity.ts";
+import { openGrant, sealGrant } from "../../src/identity/identity.ts";
 import { openPostgresStore } from "../../src/store/postgres-store.ts";
 import type { PostgresStore } from "../../src/store/postgres-store.ts";
 import { StoreError } from "../../src/store/store.ts";
@@ -295,12 +295,13 @@ test("history keeps its order and notice kinds; partial text and SDK IDs round-t
   assert.deepEqual(rows, [{ n: 303, first: 0, last: 302 }]);
 });
 
-test("identity rows hold only the sealed token and the cookie's hash; expired browser sessions do not load (A-22, C-05)", async () => {
+test("identity rows hold only the sealed grant and the cookie's hash; expired browser sessions do not load (A-22, C-05)", async () => {
   await fresh();
   const { store: s } = await store();
   const key = randomBytes(32);
   const token = "gho_FAKE_identity_row_token_0001";
-  const sealed = sealToken(key, OWNER_ID, token);
+  const expiresAt = Date.parse("2026-12-20T18:00:00.000Z");
+  const sealed = sealGrant(key, OWNER_ID, { token, expiresAt });
   await s.saveUser({ githubId: OWNER_ID, login: "owner-octo", avatarUrl: "", sealedToken: sealed, updatedAt: "2026-12-20T10:00:00.000Z" });
   const cookie = "C".repeat(43);
   const hash = createHash("sha256").update(cookie).digest("hex");
@@ -312,8 +313,9 @@ test("identity rows hold only the sealed token and the cookie's hash; expired br
   assert.deepEqual(users.map((u) => u.github_id), [String(OWNER_ID)]);
   const raw = JSON.stringify(await db.query("SELECT * FROM users"));
   assert.ok(!raw.includes(token) && !raw.includes(token.slice(4, 20)), "no plaintext token in the row");
-  assert.equal(openToken(key, OWNER_ID, users[0]?.sealed_token ?? ""), token, "the row opens only with the key");
-  assert.equal(openToken(randomBytes(32), OWNER_ID, users[0]?.sealed_token ?? ""), undefined);
+  assert.ok(!raw.includes(String(expiresAt)) && !raw.includes("2026-12-20T18"), "no readable expiry in the row (A-29)");
+  assert.deepEqual(openGrant(key, OWNER_ID, users[0]?.sealed_token ?? ""), { token, expiresAt }, "the row opens only with the key");
+  assert.equal(openGrant(randomBytes(32), OWNER_ID, users[0]?.sealed_token ?? ""), undefined);
   const sessions = JSON.stringify(await db.query("SELECT * FROM browser_sessions"));
   assert.ok(!sessions.includes(cookie), "no cookie value in the rows");
   assert.deepEqual(await s.loadBrowserSessions(), [{ hash, githubId: OWNER_ID, expiresAt: now + 60_000 }], "the expired one does not load");

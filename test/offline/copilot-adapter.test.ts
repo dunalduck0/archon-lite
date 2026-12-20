@@ -1,13 +1,14 @@
 // C-04 real adapter over a scripted SDK boundary: A-02 settings and permission policy on new
 // and resumed sessions, the SDK home and working folder, resume and its fallbacks, lazy
 // retryable client, streaming, A-05 error mapping, and per-user clients on each user's own
-// token and home (A-21).
+// token and home (A-21); custom tools registered on create and every resume, the idle timer
+// paused during tool calls and the turn limit (C-04).
 import assert from "node:assert/strict";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { AgentError } from "../../src/agent/agent.ts";
-import type { Agent, AgentUser } from "../../src/agent/agent.ts";
+import { AgentError, TOOL_FAILED } from "../../src/agent/agent.ts";
+import type { Agent, AgentTool, AgentUser } from "../../src/agent/agent.ts";
 import { classifyError, clientOptions, createCopilotAgent, denyAllPermissions, userHome } from "../../src/agent/copilot.ts";
 import type { CopilotAgentOptions } from "../../src/agent/copilot.ts";
 import { FAKE_TOKEN, hostileError, leaks } from "../support/hostile.ts";
@@ -500,6 +501,172 @@ test("a token Copilot rejects fails as not-signed-in and nothing falls back to a
     await agent.openConversation({ user: ALICE });
     assert.equal(sdk.clients.at(-1)?.gitHubToken, ALICE.token);
   } finally {
+    await agent.close();
+  }
+});
+/** A tool that records its calls and answers with `answer(args)`. */
+function recordingTool(name: string, answer: (args: unknown) => unknown, calls: unknown[] = []): AgentTool & { calls: unknown[] } {
+  return {
+    name,
+    description: `The ${name} tool.`,
+    parameters: { type: "object", properties: { text: { type: "string" } }, additionalProperties: false },
+    calls,
+    async run(args) {
+      calls.push(args);
+      return (await answer(args)) as string;
+    },
+  };
+}
+
+test("tools are registered as exactly custom:<name> with skipPermission on create and every resume; chat-only opens get none (A-02, C-04)", async () => {
+  const calls: unknown[] = [];
+  const echo = recordingTool("read_file", (args) => `echo ${JSON.stringify(args)}`, calls);
+  const throwing = recordingTool("write_file", () => {
+    throw hostileError();
+  });
+  const notText = recordingTool("git_status", () => 42);
+  const { sdk, agent, dirs } = await setup({
+    turn: (prompt) =>
+      prompt === "use tools"
+        ? {
+            toolCalls: [{ name: "read_file", args: { text: "a" } }, { name: "write_file" }, { name: "git_status" }, { name: "bash", args: { command: "id" } }, { name: "view" }],
+            reply: { data: { content: "used" } },
+          }
+        : { reply: { data: { content: `Reply: ${prompt}` } } },
+  });
+  let id: string;
+  try {
+    const conversation = await agent.openConversation({ user: ALICE, tools: [echo, throwing, notText] });
+    id = conversation.id;
+    const [created] = sdk.sessionSettings;
+    assert.ok(created);
+    assert.deepEqual(created.availableTools, ["custom:read_file", "custom:write_file", "custom:git_status"], "no built-in or MCP tool exists");
+    assert.deepEqual(
+      created.tools.map((tool) => [tool.name, tool.description, tool.parameters, tool.skipPermission, tool.defer]),
+      [echo, throwing, notText].map((tool) => [tool.name, tool.description, tool.parameters, true, "never"]),
+    );
+    assert.equal(created.skipCustomInstructions, true);
+    assert.equal(created.workingDirectory, dirs.workingDirectory, "the SDK still runs in the empty workspace");
+    assert.equal(created.onPermissionRequest, denyAllPermissions);
+    assert.equal(await conversation.send("use tools", () => {}), "used");
+    assert.deepEqual(sdk.toolResults, [
+      { name: "read_file", available: true, result: 'echo {"text":"a"}' },
+      { name: "write_file", available: true, result: TOOL_FAILED },
+      { name: "git_status", available: true, result: TOOL_FAILED },
+      { name: "bash", available: false },
+      { name: "view", available: false },
+    ]);
+    assert.ok(!JSON.stringify(sdk.toolResults).includes(FAKE_TOKEN), "a tool's error never reaches the model");
+    assert.deepEqual(calls, [{ text: "a" }]);
+
+    // A chat-only conversation on the same client has no tools at all.
+    await agent.openConversation({ user: ALICE });
+    assert.deepEqual(sdk.sessionSettings[1]?.tools, []);
+    assert.deepEqual(sdk.sessionSettings[1]?.availableTools, []);
+  } finally {
+    await agent.close();
+  }
+
+  // After a restart the resumed session is registered again with the new open's tools.
+  const restarted = createCopilotAgent({ ...dirs, createClient: sdk.createClient });
+  try {
+    const fresh = recordingTool("read_file", () => "fresh run");
+    const resumed = await restarted.openConversation({ resumeId: id, user: ALICE, tools: [fresh] });
+    assert.equal(resumed.resumed, true);
+    assert.deepEqual(sdk.resumes, [id]);
+    assert.deepEqual(sdk.sessionSettings.at(-1)?.availableTools, ["custom:read_file"]);
+    assert.equal(sdk.sessionSettings.at(-1)?.tools[0]?.skipPermission, true);
+    sdk.toolResults.length = 0;
+    await resumed.send("use tools", () => {});
+    assert.deepEqual(sdk.toolResults.slice(0, 2), [
+      { name: "read_file", available: true, result: "fresh run" },
+      { name: "write_file", available: false },
+    ]);
+
+    // Reopening the live session with the same names reuses it with the new open's tools; other names resume to register again.
+    const newer = recordingTool("read_file", () => "newer run");
+    await restarted.openConversation({ resumeId: id, user: ALICE, tools: [newer] });
+    assert.deepEqual(sdk.resumes, [id], "same tool names: the live session is reused");
+    sdk.toolResults.length = 0;
+    await resumed.send("use tools", () => {});
+    assert.deepEqual(sdk.toolResults[0], { name: "read_file", available: true, result: "newer run" }, "calls reach the latest open's tools");
+    const chat = await restarted.openConversation({ resumeId: id, user: ALICE });
+    assert.deepEqual(sdk.resumes, [id, id], "different tools: resumed and registered again");
+    assert.deepEqual(sdk.sessionSettings.at(-1)?.availableTools, []);
+    sdk.toolResults.length = 0;
+    await chat.send("use tools", () => {});
+    assert.ok(sdk.toolResults.every((result) => !result.available), "a chat-only resume exposes no tool");
+  } finally {
+    await restarted.close();
+  }
+});
+
+test("malformed tools fail the open before any SDK session (C-04)", async () => {
+  const { sdk, agent } = await setup();
+  const good = recordingTool("read_file", () => "x");
+  const bad: unknown[] = [
+    [{ ...good, name: "custom:read_file" }],
+    [{ ...good, name: "" }],
+    [{ ...good, name: "a b" }],
+    [{ ...good, name: "x".repeat(65) }],
+    [good, { ...good }],
+    [{ ...good, run: "not a function" }],
+    [{ ...good, parameters: null }],
+    [{ ...good, description: 1 }],
+    [null],
+    "read_file",
+  ];
+  try {
+    for (const tools of bad) {
+      const error = await rejection(agent.openConversation({ user: ALICE, tools: tools as AgentTool[] }));
+      assert.equal(error.category, "unavailable");
+    }
+    assert.equal(sdk.sessionSettings.length, 0);
+    await agent.openConversation({ user: ALICE, tools: [good] });
+    assert.equal(sdk.sessionSettings.length, 1);
+  } finally {
+    await agent.close();
+  }
+});
+
+test("the idle timer pauses while a tool runs and restarts when it returns; the turn limit still ends the turn (C-04)", async () => {
+  const gate = createGate();
+  const slow = recordingTool("run_command", () => new Promise((resolve) => setTimeout(() => resolve("done"), 400)));
+  const quick = recordingTool("git_status", () => "clean");
+  const stuck = recordingTool("git_diff", async () => {
+    await gate.promise;
+    return "never seen";
+  });
+  const never = new Promise<void>(() => {});
+  const { sdk, agent } = await setup(
+    {
+      turn: (prompt) => {
+        if (prompt === "slow tool") return { toolCalls: [{ name: "run_command" }], events: [delta("after")], reply: { data: { content: "after the tool" } } };
+        if (prompt === "quiet after") return { toolCalls: [{ name: "git_status" }], hold: never };
+        return { toolCalls: [{ name: "git_diff" }], reply: { data: { content: "late" } } };
+      },
+    },
+    { idleTimeoutMs: 150 },
+  );
+  try {
+    const conversation = await agent.openConversation({ user: ALICE, tools: [slow, quick, stuck] });
+    assert.equal(await conversation.send("slow tool", () => {}), "after the tool", "a 400 ms tool call is progress, not idleness");
+    assert.equal(sdk.timeouts.at(-1), 10 * 60 * 1000, "without a limit the adapter's turn timeout applies");
+
+    const started = Date.now();
+    const idle = await rejection(conversation.send("quiet after", () => {}));
+    assert.equal(idle.causeType, "IdleTimeout", "the timer restarts once the tool returns");
+    assert.ok(Date.now() - started < 1000);
+
+    const limited = await agent.openConversation({ user: ALICE, tools: [slow, quick, stuck], turnLimitMs: 300 });
+    const at = Date.now();
+    const limit = await rejection(limited.send("stuck tool", () => {}));
+    assert.equal(limit.category, "unavailable");
+    assert.equal(limit.causeType, "TurnLimit", "a tool that never returns cannot outlast the turn limit");
+    assert.ok(Date.now() - at >= 250 && Date.now() - at < 2000, `${Date.now() - at} ms`);
+    assert.equal(sdk.timeouts.at(-1), 300, "the SDK gets the same limit");
+  } finally {
+    gate.release();
     await agent.close();
   }
 });

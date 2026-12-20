@@ -71,10 +71,9 @@ async function start(dataDir: string, port: number, extra: Record<string, string
 }
 
 /** A fake GitHub for a server on host:port, and the settings that point Main at it over HTTPS (A-20: off loopback needs TLS). */
-async function gitHubFor(port: number, host = OFF_LOOPBACK): Promise<{ github: FakeGitHub; env: Record<string, string>; ca: Buffer }> {
+async function gitHubFor(_port: number, host = OFF_LOOPBACK): Promise<{ github: FakeGitHub; env: Record<string, string>; ca: Buffer }> {
   const github = await startGitHub([OWNER, STRANGER]);
   removals.push(() => github.close());
-  github.redirectUri = `https://${host}:${port}/auth/github/callback`;
   const tls = await writeTestCertificate(await tempDir(), [host]);
   return {
     github,
@@ -96,7 +95,7 @@ async function signIn(port: number, github: FakeGitHub, io: FakeIo, ca: Buffer):
   fetchErrors.length = 0;
   const result = await signInFlow(port, github, {}, { address: OFF_LOOPBACK, ca });
   const calls = github.requests.map((r) => `${r.method} ${r.path}`).join(", ");
-  assert.ok(result.cookie, `signed in: ${result.callback.status}; server log: ${io.failed.join(" | ")}; GitHub saw: ${calls}; fetch errors: ${fetchErrors.join(" | ")}`);
+  assert.ok(result.cookie, `signed in: ${result.final.status}; server log: ${io.failed.join(" | ")}; GitHub saw: ${calls}; fetch errors: ${fetchErrors.join(" | ")}`);
   return { Cookie: sessionCookieHeader(result.cookie) };
 }
 

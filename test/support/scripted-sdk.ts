@@ -8,7 +8,22 @@ import { hostileError } from "./hostile.ts";
 import { assertTestFolder } from "./isolation.ts";
 import type { ScriptedAgentOptions, ScriptedReply } from "./scripted-agent.ts";
 
+/** A tool call the scripted model makes: the tool's name and its arguments. */
+export interface ScriptedToolCall {
+  name: string;
+  args?: unknown;
+}
+
+/** What one scripted tool call got: the handler's result, or `available: false` if the session had no such tool. */
+export interface ScriptedToolResult {
+  name: string;
+  available: boolean;
+  result?: unknown;
+}
+
 export interface ScriptedSdkTurn {
+  /** Tool calls made in order, each awaited, before the events (only tools in the session's availableTools exist). */
+  toolCalls?: ScriptedToolCall[];
   /** Events emitted, in order, before the turn settles. */
   events?: SdkEvent[];
   /** Pause before each event. */
@@ -59,6 +74,10 @@ export interface ScriptedSdk {
   resumes: string[];
   /** Prompts received, with the number of the SDK session (in open order, from 1) that received each. */
   sent: Array<{ conversation: number; prompt: string }>;
+  /** Every scripted tool call, in order. */
+  toolResults: ScriptedToolResult[];
+  /** The timeout passed to each sendAndWait, in order. */
+  timeouts: Array<number | undefined>;
 }
 
 /** What a missing session looks like from the runtime: a JSON-RPC error without structured data. */
@@ -81,6 +100,8 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
     sessionSettings: [],
     resumes: [],
     sent: [],
+    toolResults: [],
+    timeouts: [],
     createClient(settings) {
       assertTestFolder(settings.copilotHome);
       assertTestFolder(settings.workingDirectory);
@@ -102,14 +123,14 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
           const id = `00000000-0000-4000-8000-${String(++created).padStart(12, "0")}`;
           store.set(id, []);
           sdk.sessionSettings.push(settings);
-          return scriptedSession(id, store);
+          return scriptedSession(id, store, settings);
         },
         async resumeSession(sessionId, settings) {
           sdk.resumes.push(sessionId);
           options.resumeSession?.(++resumeAttempts, sessionId);
           if (!store.has(sessionId)) throw missingSessionError();
           sdk.sessionSettings.push(settings);
-          return scriptedSession(sessionId, store);
+          return scriptedSession(sessionId, store, settings);
         },
         async stop() {
           sdk.stops++;
@@ -120,7 +141,17 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
     },
   };
 
-  function scriptedSession(sessionId: string, store: Map<string, string[]>): SdkSession {
+  /** Calls a registered tool as the runtime would: only one listed as `custom:<name>` exists. */
+  async function callTool(settings: SdkSessionSettings, call: ScriptedToolCall): Promise<void> {
+    const tool = settings.availableTools.includes(`custom:${call.name}`) ? settings.tools.find((t) => t.name === call.name) : undefined;
+    if (!tool) {
+      sdk.toolResults.push({ name: call.name, available: false });
+      return;
+    }
+    sdk.toolResults.push({ name: call.name, available: true, result: await tool.handler(call.args ?? {}) });
+  }
+
+  function scriptedSession(sessionId: string, store: Map<string, string[]>, settings: SdkSessionSettings): SdkSession {
     const handlers = new Set<(event: SdkEvent) => void>();
     const conversation = ++opened;
     return {
@@ -129,13 +160,15 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
         handlers.add(handler);
         return () => handlers.delete(handler);
       },
-      async sendAndWait(prompt) {
+      async sendAndWait(prompt, timeout) {
         sdk.sent.push({ conversation, prompt });
+        sdk.timeouts.push(timeout);
         const history = store.get(sessionId) ?? [];
         const turn = options.turn
           ? options.turn(prompt, { sessionId, history: [...history] })
           : { reply: { data: { content: `Reply: ${prompt}` } } };
         history.push(prompt);
+        for (const call of turn.toolCalls ?? []) await callTool(settings, call);
         for (const event of turn.events ?? []) {
           if (turn.delayMs) await sleep(turn.delayMs);
           for (const handler of [...handlers]) handler(event);
@@ -187,7 +220,7 @@ export function sdkScript(script: ScriptedAgentOptions = {}): ScriptedSdkOptions
     turn(prompt) {
       const r = reply(prompt);
       const deltas = r.deltas ?? [];
-      const turn: ScriptedSdkTurn = { events: deltas.map((text) => delta(text)), delayMs: r.delayMs, hold: r.hold };
+      const turn: ScriptedSdkTurn = { toolCalls: r.toolCalls, events: deltas.map((text) => delta(text)), delayMs: r.delayMs, hold: r.hold };
       if (r.error) turn.error = rawSdkError(r.error);
       else turn.reply = { type: "assistant.message", data: { content: r.final ?? deltas.join("") } };
       return turn;

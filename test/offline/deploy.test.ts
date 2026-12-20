@@ -8,13 +8,19 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import { dbProblems, deploy, releaseName, releasesToPrune, remote, sanitizeLines } from "../../scripts/release.ts";
 import type { AppTarget, Commit, DbState, ReleaseOps, UnitState } from "../../scripts/release.ts";
-import { AUTHORS_SQL, PREDEPLOY_SQL, prepareScript, remoteScripts, startScript, testPgScript } from "../../scripts/release-ops.ts";
+import { AUTHORS_SQL, backupScript, PREDEPLOY_SQL, prepareScript, remoteScripts, sessionScript, startScript, testPgScript } from "../../scripts/release-ops.ts";
 import { CODE_WORD_PROMPT } from "../../scripts/remote-check.ts";
+import { CONTAINER_PREFIX, DEV_IMAGE as SRC_DEV_IMAGE, LIMITS } from "../../src/devcontainer/devcontainer.ts";
 import {
   ARENA,
+  ARENA_REPOSITORY,
   DB_IMAGE,
   DB_SERVICE_URL,
   DB_TEST_URL,
+  DEV_CONTAINER_NAME,
+  DEV_IMAGE,
+  DEV_LIMITS,
+  DEV_PREFIX,
   Failure,
   httpsHealthy,
   LEGACY_PORT,
@@ -23,9 +29,9 @@ import {
   SERVICE_PORT,
   SERVICE_URL,
   SSH_OPTIONS,
+  STANDIN_LEFTOVERS,
   STANDIN_PORT,
   STANDIN_UNIT,
-  STANDIN_URL,
   UNIT,
 } from "../../scripts/ubuntu.ts";
 import type { UnitName } from "../../scripts/ubuntu.ts";
@@ -35,7 +41,7 @@ const root = resolve(import.meta.dirname, "../..");
 
 const r = (n: number) => `2026122${n}T000000Z-aaaaaa${n}`;
 
-/** An in-memory host: the arena's app link, releases, scratch, lock, both units and the legacy port. */
+/** An in-memory host: the arena's app link, releases, scratch, lock, the unit, a leftover stand-in and the retired ports. */
 class FakeHost implements ReleaseOps {
   calls: string[] = [];
   printed: string[] = [];
@@ -45,16 +51,17 @@ class FakeHost implements ReleaseOps {
   lockOwner: string | null = null;
   /** c1-archon. */
   unit: "active" | "inactive" = "inactive";
+  /** A c1-oauth-standin left running by a pre-M-16 deploy. */
   standin: "active" | "inactive" = "inactive";
   /** Something still listens on v0.3's plain-HTTP port. */
   legacyOpen = false;
+  /** Something other than the stand-in unit still listens on 4144. */
+  standinPortOpen = false;
   dirtyTree = false;
   installResult = { ok: true, output: "added 3 packages" };
   failUpload = false;
   startOk = true;
-  standinStartOk = true;
   healthyAfterStart = true;
-  standinAnswersAfterStart = true;
   prepareRefusal: string | null = null;
   journalText = "Dec 20 c1-archon: https://192.168.1.55:4143";
   clock = new Date("2026-12-20T12:34:56Z");
@@ -122,7 +129,35 @@ class FakeHost implements ReleaseOps {
   async prepare(): Promise<string[]> {
     await this.tick("prepare");
     if (this.prepareRefusal !== null) throw new Failure(this.prepareRefusal);
-    return ["certificate=kept", "client_secret=kept", `owner=${OWNER_GITHUB_ID}`, "standin_token=refreshed"];
+    return ["git=2.53", "daemon=rootless", "dev_image=present", "certificate=kept", "certificate_expires=Mar 24 00:00:00 2029 GMT"];
+  }
+  /** The service's schema version; a started v0.5 release applies migration 003. */
+  schema = 2;
+  backups: string[] = [];
+  backupRefusal: string | null = null;
+  /** The withdrawn stand-in's files still on the host. */
+  leftovers = new Set<string>();
+  cleanupRefusal: string | null = null;
+  /** `docker ps --filter name=^c1-dc-` as the host answers it. */
+  runningDev: string[] = [];
+  async backup(stamp: string): Promise<string[]> {
+    await this.tick(`backup ${stamp}`);
+    assert.equal(this.unit, "inactive", "backups are made only with the service stopped");
+    if (this.backupRefusal !== null) throw new Failure(this.backupRefusal);
+    if (this.schema >= 3) return [`schema=${this.schema}`, "backup=not needed"];
+    this.backups.push(stamp);
+    return [`schema=${this.schema}`, `backup_data=backups/pre-003-data-${stamp}.tgz entries=42 mode=600`, `backup_db=backups/pre-003-archon-${stamp}.sql sessions=7 mode=600`];
+  }
+  async removeLeftovers(): Promise<string[]> {
+    await this.tick("removeLeftovers");
+    if (this.cleanupRefusal !== null) throw new Failure(this.cleanupRefusal);
+    const removed = [...this.leftovers].sort();
+    this.leftovers.clear();
+    return removed;
+  }
+  async devContainers(): Promise<string[]> {
+    await this.tick("devContainers");
+    return [...this.runningDev];
   }
   async moveLegacyAside(name: string): Promise<void> {
     await this.tick("moveLegacyAside");
@@ -136,25 +171,23 @@ class FakeHost implements ReleaseOps {
     assert.ok(this.releases.includes(release));
     this.app = { kind: "release", release };
   }
-  async start(unit: UnitName): Promise<boolean> {
-    await this.tick(`start ${unit}`);
-    const ok = unit === UNIT ? this.startOk : this.standinStartOk;
-    if (ok && unit === UNIT) this.unit = "active";
-    if (ok && unit === STANDIN_UNIT) this.standin = "active";
-    return ok;
+  async start(node: string): Promise<boolean> {
+    await this.tick(`start ${UNIT}`);
+    assert.equal(node, "/usr/local/bin/node");
+    if (this.startOk) {
+      this.unit = "active";
+      this.schema = Math.max(this.schema, 3);
+    }
+    return this.startOk;
   }
   async healthy(): Promise<boolean> {
     await this.tick("healthy");
     return this.unit === "active" && this.healthyAfterStart;
   }
-  async standinUp(): Promise<boolean> {
-    await this.tick("standinUp");
-    return this.standin === "active" && this.standinAnswersAfterStart;
-  }
   async portClosed(port: number): Promise<boolean> {
     await this.tick(`portClosed ${port}`);
     if (port === LEGACY_PORT) return !this.legacyOpen;
-    return port === STANDIN_PORT ? this.standin === "inactive" : this.unit === "inactive";
+    return port === STANDIN_PORT ? this.standin === "inactive" && !this.standinPortOpen : this.unit === "inactive";
   }
   async journal(lines: number, unit: UnitName): Promise<string> {
     await this.tick(`journal ${lines} ${unit}`);
@@ -230,7 +263,7 @@ async function failure(run: Promise<unknown>): Promise<Failure> {
   assert.fail("expected the command to fail");
 }
 
-test("arena constants: c1- units, HTTPS 4143 and the stand-in 4144 on the LAN address, BatchMode SSH without forwarding (A-01, A-13, A-20)", () => {
+test("arena constants: c1- units, HTTPS 4143 on the LAN address, the withdrawn stand-in's 4144, BatchMode SSH without forwarding (A-01, A-13, A-20)", () => {
   assert.equal(ARENA, "arena/c1");
   assert.match(UNIT, /^c1-/);
   assert.equal(STANDIN_UNIT, "c1-oauth-standin");
@@ -242,7 +275,6 @@ test("arena constants: c1- units, HTTPS 4143 and the stand-in 4144 on the LAN ad
   assert.equal(LEGACY_PORT, 4110);
   assert.equal(SERVICE_HOST, "192.168.1.55");
   assert.equal(SERVICE_URL, "https://192.168.1.55:4143");
-  assert.equal(STANDIN_URL, "http://192.168.1.55:4144");
   assert.match(OWNER_GITHUB_ID, /^[1-9]\d*$/);
   assert.ok(SSH_OPTIONS.includes("BatchMode=yes"));
   assert.ok(SSH_OPTIONS.includes("ClearAllForwardings=yes"), "no tunnels");
@@ -258,7 +290,8 @@ test("every remote step writes only under ~/arena/c1 and never installs units or
     }
     assert.ok(!/~\//.test(text.replace(/fail "[^"]*"/g, "")), `${name}: no ~ paths outside messages`);
     assert.doesNotMatch(text, /\bsudo\b|\.config\/systemd|systemctl --user (enable|link|daemon-reload)|0\.0\.0\.0|\b4190\b/, name);
-    assert.doesNotMatch(text, /(^|[\s"'=:])\/tmp\b/m, `${name}: no system temp folder`);
+    // HOME=/tmp is the dev container's own folder (as C-14's runner sets it), not the host's.
+    assert.doesNotMatch(text.replaceAll(" -e HOME=/tmp ", " "), /(^|[\s"'=:])\/tmp\b/m, `${name}: no system temp folder`);
     assert.doesNotMatch(text, /\r/, `${name}: no carriage returns`);
   }
 });
@@ -278,56 +311,165 @@ test("the unit runs the SSH-found Node with the design settings, Restart=on-fail
   assert.throws(() => startScript("node; rm -rf ~"), /unsafe/);
 });
 
-test("c1-archon serves HTTPS with the deployed pair, the owner and the stand-in; secrets only by file (C-07, C-10, A-20)", () => {
+test("c1-archon serves HTTPS with the deployed pair, the owner and the device-flow client ID; no secret, no stand-in (C-07, C-10, A-20, A-29)", () => {
   const text = startScript("/usr/local/bin/node").replace(/\\\n/g, " ");
   assert.match(text, /-E ARCHON_TLS_CERT_FILE="\$A\/data\/tls\/cert\.pem" /);
   assert.match(text, /-E ARCHON_TLS_KEY_FILE="\$A\/data\/tls\/key\.pem" /);
   assert.match(text, new RegExp(`-E ARCHON_OWNER_GITHUB_ID=${OWNER_GITHUB_ID} `));
-  assert.match(text, /-E ARCHON_GITHUB_CLIENT_ID=archon-lite-standin /);
-  assert.match(text, /-E ARCHON_GITHUB_CLIENT_SECRET_FILE="\$A\/data\/github-client-secret" /);
-  assert.match(text, /-E ARCHON_GITHUB_OAUTH_URL=http:\/\/192\.168\.1\.55:4144 /);
-  assert.match(text, /-E ARCHON_GITHUB_API_URL=https:\/\/api\.github\.com /);
-  assert.doesNotMatch(text, /ARCHON_ACCESS|standin-token|-E [A-Z_]*(SECRET|TOKEN)=/, "no secret value reaches the unit");
+  assert.match(text, /-E ARCHON_GITHUB_CLIENT_ID=Ov23lir7EqEd0valI9UY /);
+  assert.doesNotMatch(text, /CLIENT_SECRET|github-client-secret|ARCHON_GITHUB_OAUTH_URL|ARCHON_GITHUB_API_URL|4144|standin/, "no secret, default GitHub URLs, no stand-in");
+  assert.doesNotMatch(text, /ARCHON_ACCESS|ARCHON_GIT_OWNER_URLS|-E [A-Z_]*(SECRET|TOKEN)=/, "no secret value or test-only seam reaches the unit");
+  assert.match(text, /-E ARCHON_DEVCONTAINER=docker /, "run_command runs in the pinned dev container (C-14)");
+  assert.match(text, /-E DOCKER_HOST="unix:\/\/\/run\/user\/\$UID\/docker\.sock" /, "on the rootless daemon (A-28)");
 });
 
-test("the stand-in unit runs the release's stand-in on 4144 for the HTTPS callback, reading the token file (C-11)", () => {
-  const text = startScript("/usr/local/bin/node", STANDIN_UNIT).replace(/\\\n/g, " ");
-  assert.match(text, /^UNIT='c1-oauth-standin'$/m);
-  assert.match(text, /systemd-run --user --unit=c1-oauth-standin /);
-  assert.match(text, /-p Restart=on-failure/);
-  assert.match(text, /-p WorkingDirectory="\$A\/app"/);
-  assert.match(text, /-E STANDIN_HOST=192\.168\.1\.55 /);
-  assert.match(text, /-E STANDIN_PORT=4144 /);
-  assert.match(text, /-E STANDIN_CLIENT_ID=archon-lite-standin /);
-  assert.match(text, /-E STANDIN_CLIENT_SECRET_FILE="\$A\/data\/github-client-secret" /);
-  assert.match(text, /-E STANDIN_REDIRECT_URI=https:\/\/192\.168\.1\.55:4143\/auth\/github\/callback /);
-  assert.match(text, /-E STANDIN_TOKEN_FILE="\$A\/data\/standin-token" /);
-  assert.match(text, /"\$NODE" test\/standin\/oauth-standin\.ts$/m);
-  assert.doesNotMatch(text, /--setup/, "the deploy writes the token file; the unit never runs gh");
+test("only c1-archon is ever started; every remote step leaves the deleted stand-in and host credentials alone (C-07, A-29)", () => {
+  const scripts = remoteScripts();
+  for (const [name, text] of Object.entries(scripts)) {
+    // The cleanup names the stand-in's files only to remove them (checked below).
+    if (name !== "leftovers") assert.doesNotMatch(text, /oauth-standin\.ts|test\/standin|standin-token|\bgh (auth|api)\b|GH_TOKEN|COPILOT_GH_ACCOUNT/, name);
+    if (name !== "start") assert.doesNotMatch(text, /systemd-run/, `${name}: no other unit is created`);
+  }
+  assert.equal(scripts.stopStandin?.includes("UNIT='c1-oauth-standin'"), true, "a leftover stand-in is still stopped");
+  assert.equal((scripts.start ?? "").match(/systemd-run --user --unit=c1-archon /g)?.length, 1);
 });
 
-test("prepare makes the P-256 certificate and the client secret once, refreshes the token every time and guards the owner (C-07, A-19, A-20)", () => {
+test("the stand-in cleanup removes exactly its three paths under the arena, if present, and checks them gone (C-07)", () => {
+  assert.deepEqual([...STANDIN_LEFTOVERS], ["data/standin-token", "data/github-client-secret", "data/git-standin"]);
+  const text = remoteScripts().leftovers ?? "";
+  assert.match(text, /^for f in data\/standin-token data\/github-client-secret data\/git-standin; do$/m);
+  assert.deepEqual(text.match(/\brm\b[^\n]*/g), ['rm -rf "$A/$f"'], "the only removal is of those paths");
+  assert.match(text, /echo "error: could not remove \$f"; exit 3/);
+  assert.match(text, /echo "removed=\$f"/);
+  assert.doesNotMatch(text, /\bgh\b|GH_|secret-key|db-password|tls|\*/, "nothing else under data/");
+});
+
+test("the preflight checks git 2.31, the rootless daemon and the pinned image read-only before the certificate (C-07, A-13, A-28)", () => {
+  const text = prepareScript();
+  assert.ok(text.includes(`DEVIMG='${DEV_IMAGE}'`));
+  assert.match(text, /if \[ "\$1" -lt 2 \] \|\| \{ \[ "\$1" -eq 2 \] && \[ "\$2" -lt 31 \]; \}; then fail "git \$1\.\$2 is older than 2\.31 on the host"; fi/);
+  assert.match(text, /^export DOCKER_HOST="unix:\/\/\/run\/user\/\$UID\/docker\.sock"$/m);
+  assert.match(text, /\[ -S "\/run\/user\/\$UID\/docker\.sock" \] \|\| fail/);
+  assert.match(text, /docker info --format '\{\{json \.SecurityOptions\}\}' 2>\/dev\/null \| grep -q 'name=rootless' \|\| fail "Docker at [^"]+ is not rootless"/);
+  assert.match(text, /docker image inspect --format '\{\{\.Id\}\}' "\$DEVIMG" >\/dev\/null 2>&1 \|\| fail "the pinned node:24-alpine image is not on the host/);
+  assert.doesNotMatch(text, /docker (pull|tag|rmi|run|image (rm|pull|tag|prune))\b/, "the shared image is only inspected");
+  const order = ["git --version", "docker info", "docker image inspect", "openssl req"].map((s) => text.indexOf(s));
+  assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > (order[i - 1] ?? 0))), `preflight order ${order.join(",")}`);
+});
+
+test("the pre-003 backups: read-only version check, 0600 archive and dump under a 0700 backups/, verified before they are kept (C-07, A-13, A-15)", () => {
+  const text = remoteScripts().backup ?? "";
+  assert.match(text, /^STAMP='20261220T000000Z'$/m);
+  assert.match(text, /SELECT coalesce\(max\(version\), 0\) FROM schema_migrations/);
+  assert.match(text, /if \[ "\$version" -ge 3 \] \|\| \[ "\$version" -eq 0 \]; then echo "backup=not needed"; exit 0; fi/);
+  assert.match(text, /^B="\$A\/backups"$/m);
+  assert.match(text, /^chmod 700 "\$B"$/m);
+  assert.match(text, /^D="\$B\/pre-003-data-\$STAMP\.tgz"$/m);
+  assert.match(text, /^S="\$B\/pre-003-archon-\$STAMP\.sql"$/m);
+  assert.match(text, /if \[ -e "\$D" \] \|\| \[ -e "\$S" \]; then fail/, "never overwrites a backup");
+  assert.match(text, /trap 'rm -f "\$D\.partial" "\$S\.partial"' EXIT/);
+  assert.match(text, /tar -czf "\$D\.partial" -C "\$A" data \|\| fail/);
+  assert.match(text, /docker exec c1-pg pg_dump -U archon -d archon > "\$S\.partial" \|\| fail/);
+  assert.match(text, /chmod 600 "\$D\.partial" "\$S\.partial"/);
+  for (const check of ["tar -tzf", "dump complete", "CREATE TABLE public.schema_migrations", "CREATE TABLE public.sessions", "SELECT count(*) FROM sessions", "stat -c %a"]) {
+    assert.ok(text.indexOf(check) > 0 && text.indexOf(check) < text.indexOf('mv "$D.partial" "$D"'), `${check} is verified before the backup is kept`);
+  }
+  assert.deepEqual(text.match(/\brm\b[^\n']*/g), ['rm -f "$D.partial" "$S.partial"'], "removes only its own partial files");
+  assert.doesNotMatch(text, /\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|GRANT)\b/, "reads the database only");
+  assert.throws(() => backupScript("2026; rm -rf ~"), /unsafe/);
+});
+
+test("the dev-container checks use the pinned digest, exact c1-dc- names and fixed limits, the same as C-14's runner (A-13, A-28)", () => {
+  assert.equal(DEV_IMAGE, SRC_DEV_IMAGE);
+  assert.equal(DEV_PREFIX, CONTAINER_PREFIX);
+  assert.deepEqual([...DEV_LIMITS], [...LIMITS]);
+  for (const name of ["c1-dc-abcdef01-1734567890123", "c1-dc-abcdef01-verify"]) assert.match(name, DEV_CONTAINER_NAME);
+  for (const name of ["c1-dc-", "c1-dc-ABCDEF01-1", "c1-dcx-abcdef01-1", "c1-dc-abcdef01-1 x", "c1-pg", "c1-dc-abcdef01-other"]) assert.doesNotMatch(name, DEV_CONTAINER_NAME);
+  const scripts = remoteScripts();
+  assert.match(scripts.devPs ?? "", /^docker ps --filter 'name=\^c1-dc-' --format '\{\{\.Names\}\}'$/m);
+  assert.match(scripts.devPsAll ?? "", /^docker ps -a --filter 'name=\^c1-dc-' --format '\{\{\.Names\}\}'$/m);
+});
+
+test("Flow 4's session evidence: one checked session id, the session's own git dir and worktree, no host git config, hooks or credential (C-12, A-05, A-28)", () => {
+  const id = "abcdef01-2345-4678-9abc-def012345678";
+  for (const bad of ["", "abcdef01", "ABCDEF01-2345-4678-9ABC-DEF012345678", `${id}; rm -rf ~`, `../${id}`]) {
+    assert.throws(() => sessionScript("repository", bad), /unexpected session id/, bad);
+  }
+  const repository = sessionScript("repository", id);
+  assert.match(repository, /^ID='abcdef01-2345-4678-9abc-def012345678'$/m);
+  assert.match(repository, /^SHORT='abcdef01'$/m);
+  assert.ok(repository.includes(`REPO='${ARENA_REPOSITORY}'`));
+  assert.match(repository, /^G="\$A\/data\/gitdirs\/\$ID\.git"$/m);
+  assert.match(repository, /^W="\$A\/data\/worktrees\/\$ID"$/m);
+  assert.match(repository, /g\(\) \{ GIT_DIR="\$G" GIT_WORK_TREE="\$W" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=\/dev\/null git -c core\.hooksPath=\/dev\/null "\$@"; \}/);
+  assert.match(repository, /rev-list --count HEAD --not --remotes/, "commits no remote ref has");
+  assert.match(repository, /ls-tree --name-only HEAD -- c1-multiply\.js c1-multiply\.test\.js/);
+  // GitHub is asked anonymously: no credential helper, no prompt, no token in the URL.
+  assert.match(repository, /GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=\/dev\/null GIT_TERMINAL_PROMPT=0 timeout 60 git -c credential\.helper= ls-remote --heads "https:\/\/github\.com\/\$REPO\.git" "refs\/heads\/archon\/\$SHORT"/);
+  assert.match(repository, /find "\$G" "\$W" ! -user "\$\(id -un\)" \| wc -l/);
+  for (const kind of ["repository", "tokens", "verify", "removeVerify"] as const) {
+    const text = sessionScript(kind, id);
+    // The token scan's pattern names token prefixes (gh[opsur]_) only to count them.
+    assert.doesNotMatch(text.replace(/^P='[^\n]*$/m, ""), /\b(push|commit|reset|checkout|clean|gc|prune|fetch)\b|git config|\.git-credentials|\bgh\b|GH_|TOKEN=/, `${kind}: reads only, no host credential`);
+    assert.doesNotMatch(text, /(?<!--)\brm\b(?! -f "\$N")/, `${kind}: removes nothing but its own verification container`);
+  }
+});
+
+test("the token scan prints only counts: git dir, decompressed objects, worktree and the unit's journal (A-05)", () => {
+  const text = sessionScript("tokens", "abcdef01-2345-4678-9abc-def012345678");
+  assert.match(text, /^P='gh\[opsur\]_\[A-Za-z0-9\]\{36\}\|github_pat_\[A-Za-z0-9_\]\{22,\}\|eC1hY2Nlc3MtdG9rZW46'$/m);
+  assert.equal(Buffer.from("eC1hY2Nlc3MtdG9rZW46", "base64").toString(), "x-access-token:", "the clone's Basic header prefix");
+  for (const where of ["gitdir", "objects", "worktree", "journal"]) assert.match(text, new RegExp(`^echo "${where}=\\$\\(.*\\| wc -l\\)"$`, "m"), where);
+  assert.match(text, /cat-file --batch-all-objects --batch/);
+  assert.match(text, /journalctl --user -u "\$UNIT" --no-pager -o cat/);
+  const echoes = text.split("\n").filter((line) => /\becho\b/.test(line));
+  for (const line of echoes) assert.ok(/wc -l\)"$/.test(line) || /^if .*echo "error: /.test(line), `prints a count or a fixed error only: ${line}`);
+});
+
+test("Flow 4's verification container: c1-dc-<short-id>-verify, pinned image never pulled, C-14's limits, removed on every exit (C-14, A-13, A-28)", () => {
+  const id = "abcdef01-2345-4678-9abc-def012345678";
+  const verify = sessionScript("verify", id);
+  assert.match(verify, /^N="c1-dc-\$SHORT-verify"$/m);
+  assert.match("c1-dc-abcdef01-verify", DEV_CONTAINER_NAME);
+  assert.ok(verify.includes(`IMAGE='${DEV_IMAGE}'`));
+  assert.match(verify, /^trap 'docker rm -f "\$N" >\/dev\/null 2>&1 \|\| true' EXIT$/m);
+  assert.ok(verify.includes(`timeout 300 docker run --rm --pull never --name "$N" ${DEV_LIMITS.join(" ")} -v "$W:/workspace" -w /workspace -e HOME=/tmp "$IMAGE" sh -c 'npm test' 2>&1`));
+  assert.match(verify, /^echo "verify_exit=\$code"$/m);
+  assert.doesNotMatch(verify, /echo "\$out"|printf '%s\\n' "\$out"$/m, "the test output itself is never printed");
+  assert.doesNotMatch(verify, /docker (pull|tag|rmi|image)\b/);
+  const remove = sessionScript("removeVerify", id);
+  assert.deepEqual(remove.match(/^docker\b[^\n]*/gm), ['docker rm -f "$N" >/dev/null 2>&1 || true']);
+  assert.match(remove, /^N="c1-dc-\$SHORT-verify"$/m);
+  assert.match(remove, /^SHORT='abcdef01'$/m);
+});
+
+test("deploys and restarts keep the stored GitHub grant: the seal key, the users table and c1-pgdata are never touched (C-07, A-29)", () => {
+  const scripts = remoteScripts();
+  for (const [name, text] of Object.entries(scripts)) {
+    assert.doesNotMatch(text, /secret-key/, `${name}: the key sealing stored grants is never named`);
+    assert.doesNotMatch(text, /docker volume rm|volume prune|rm -rf "\$A\/data"|rm -rf "\$A"(\s|$)/, `${name}: data and c1-pgdata are kept`);
+    assert.doesNotMatch(text, /\b(DELETE FROM|TRUNCATE|DROP TABLE|UPDATE)\b/i, `${name}: no SQL write`);
+  }
+  assert.match(startScript("/usr/local/bin/node"), /-E ARCHON_DATA_DIR="\$A\/data"/, "the same data folder every release");
+  assert.match(remoteScripts().dbUp ?? "", /-v c1-pgdata:\/var\/lib\/postgresql\/data /, "the same database volume");
+});
+
+test("prepare makes the P-256 certificate once and reads no host credential (C-07, A-20, A-29)", () => {
   const text = prepareScript();
   assert.match(text, /^umask 077$/m);
   assert.match(text, /^HOST='192\.168\.1\.55'$/m);
-  assert.match(text, new RegExp(`^OWNER='${OWNER_GITHUB_ID}'$`, "m"));
+  assert.doesNotMatch(text, /OWNER|\bgh\b|GH_|TOKEN|SECRET|client_secret|standin/, "no owner guard, gh, token or client secret");
   assert.match(text, /openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 825 /);
   assert.match(text, /-addext "subjectAltName=IP:\$HOST"/);
   assert.match(text, /if \[ ! -e "\$CERT" \] && \[ ! -e "\$KEY" \]; then/, "the certificate is made only when neither file exists");
   assert.match(text, /chmod 600 "\$T\/\.new-key"/);
   assert.match(text, /stat -c %a "\$KEY"\)" = 600 \] \|\| fail/);
   assert.match(text, /-checkend 0/);
-  assert.match(text, /if \[ ! -e "\$SECRET" \] && \[ ! -L "\$SECRET" \]; then/, "the client secret is made only once");
-  assert.match(text, /stat -c %a "\$SECRET"\)" = 600 \] \|\| fail/);
-  assert.match(text, /gh auth token > "\$TOKEN\.new" 2>\/dev\/null/);
-  assert.match(text, /GH_TOKEN="\$\(cat "\$TOKEN\.new"\)" gh api user --jq \.id/, "the guard checks the very token handed out");
-  assert.match(text, /if \[ "\$id" != "\$OWNER" \]; then rm -f "\$TOKEN\.new"; fail "the host's gh login is GitHub ID \$id, not the owner \$OWNER"; fi/);
-  assert.ok(text.indexOf('fail "the host') < text.indexOf('mv "$TOKEN.new" "$TOKEN"'), "the token file is replaced only after the guard");
   // Nothing secret is ever printed: echo/printf print only fixed facts.
   for (const line of text.split("\n").filter((l) => /\b(echo|printf)\b/.test(l))) {
-    assert.doesNotMatch(line, /\$\(cat|\$TOKEN"?\s*$|gh auth token \|/, line);
+    assert.doesNotMatch(line, /\$\(cat/, line);
   }
-  assert.doesNotMatch(text, /cat "\$(KEY|SECRET|TOKEN)"/, "never prints a key, the secret or the token");
+  assert.doesNotMatch(text, /cat "\$KEY"/, "never prints the key");
 });
 
 test("read-only SQL: a READ ONLY transaction in c1-pg, quoted here-document, and the pre-deploy query matches the check's prompt (Flow 4)", () => {
@@ -415,13 +557,14 @@ test("a first deploy ships the commit, moves the v0.1 checkout aside after stopp
     "prepare",
     "stop c1-archon",
     "stop c1-oauth-standin",
+    "backup 20261220T123456Z",
+    "removeLeftovers",
     "moveLegacyAside",
     "switchTo",
-    "start c1-oauth-standin",
-    "standinUp",
     "start c1-archon",
     "healthy",
     "portClosed 4110",
+    "portClosed 4144",
     "unlock",
   ]);
   assert.deepEqual(host.movedAside, ["legacy-v0.1-20261220T123456Z"]);
@@ -429,31 +572,128 @@ test("a first deploy ships the commit, moves the v0.1 checkout aside after stopp
   assert.equal(host.lockOwner, null);
   assert.equal(host.partials.size, 0);
   assert.match(host.printed[0] ?? "", /0123456/);
-  assert.ok(host.printed.includes(`deploy: host owner=${OWNER_GITHUB_ID}`));
-  assert.ok(host.printed.includes("deploy: host standin_token=refreshed"));
+  assert.ok(host.printed.includes("deploy: host certificate=kept"));
+  assert.ok(!host.printed.some((l) => /owner=|standin_token|client_secret/.test(l)));
   assert.match(
     host.printed.at(-1) ?? "",
-    /0123456 is live at https:\/\/192\.168\.1\.55:4143 with the OAuth stand-in at http:\/\/192\.168\.1\.55:4144; 192\.168\.1\.55:4110 is closed/,
+    /0123456 is live at https:\/\/192\.168\.1\.55:4143; 192\.168\.1\.55:4110 and 192\.168\.1\.55:4144 are closed/,
   );
   assert.ok(!host.printed.some((l) => /uncommitted/.test(l)));
 });
 
-test("the owner guard or any other preparation refusal stops the deploy before a unit or the app link is touched (Flow 3, A-19)", async () => {
+test("a deploy over a running stand-in stops it and never starts it again (A-29)", async () => {
   const host = new FakeHost();
   host.releases = [r(1)];
   host.app = { kind: "release", release: r(1) };
   host.unit = "active";
   host.standin = "active";
-  host.prepareRefusal = "the host's gh login is GitHub ID 99, not the owner 51274745";
+  await deploy(host);
+  assert.equal(host.standin, "inactive");
+  assert.ok(host.calls.indexOf("stop c1-oauth-standin") < host.calls.indexOf("switchTo"));
+  assert.deepEqual(host.calls.filter((c) => c.startsWith("start ")), ["start c1-archon"]);
+
+  const lingering = new FakeHost();
+  lingering.standinPortOpen = true;
+  const error = await failure(deploy(lingering));
+  assert.match(error.message, /is live, but 192\.168\.1\.55:4144 still accepts connections; nothing of ours may listen there$/);
+  assert.ok(!lingering.calls.some((c) => c.startsWith("prune")));
+  assert.equal(lingering.lockOwner, null);
+});
+
+test("a preparation refusal stops the deploy before a unit or the app link is touched (Flow 3)", async () => {
+  const host = new FakeHost();
+  host.releases = [r(1)];
+  host.app = { kind: "release", release: r(1) };
+  host.unit = "active";
+  host.prepareRefusal = "the certificate does not match its key";
   const error = await failure(deploy(host));
-  assert.equal(error.message, "the host's gh login is GitHub ID 99, not the owner 51274745; app and the running service are unchanged");
+  assert.equal(error.message, "the certificate does not match its key; app and the running service are unchanged");
   assert.deepEqual(host.app, { kind: "release", release: r(1) });
   assert.equal(host.unit, "active");
-  assert.equal(host.standin, "active");
-  for (const call of ["stop c1-archon", "stop c1-oauth-standin", "switchTo", "start c1-archon", "start c1-oauth-standin"]) assert.ok(!host.calls.includes(call), call);
-  assert.ok(!host.calls.some((c) => c.startsWith("prune")));
+  for (const call of ["stop c1-archon", "stop c1-oauth-standin", "removeLeftovers", "switchTo", "start c1-archon"]) assert.ok(!host.calls.includes(call), call);
+  assert.ok(!host.calls.some((c) => c.startsWith("prune") || c.startsWith("backup")));
   assert.equal(host.lockOwner, null);
   assert.ok(host.calls.indexOf("prepare") > host.calls.indexOf("dbStatus"), "after the database is ready");
+});
+
+test("a failed preflight (old git, Docker not rootless, the pinned image missing) blocks activation with one line (C-07, A-13, A-28)", async () => {
+  for (const reason of [
+    "git 2.30 is older than 2.31 on the host",
+    "Docker at /run/user/1001/docker.sock is not rootless",
+    "the pinned node:24-alpine image is not on the host (it is only inspected by digest, never pulled)",
+  ]) {
+    const host = new FakeHost();
+    host.releases = [r(1)];
+    host.app = { kind: "release", release: r(1) };
+    host.unit = "active";
+    host.leftovers.add("data/standin-token");
+    host.prepareRefusal = reason;
+    const error = await failure(deploy(host));
+    assert.equal(error.message, `${reason}; app and the running service are unchanged`);
+    assert.deepEqual(error.details, []);
+    assert.equal(host.unit, "active");
+    assert.deepEqual(host.app, { kind: "release", release: r(1) });
+    assert.ok(host.leftovers.has("data/standin-token"), "nothing is removed before the preflight passes");
+    assert.ok(!host.calls.some((c) => /^(stop|backup|removeLeftovers|switchTo|start|prune)/.test(c)), host.calls.join(","));
+    assert.equal(host.lockOwner, null);
+  }
+});
+
+test("a failed backup or stand-in cleanup blocks activation with one safe line: app unchanged, c1-archon stopped, nothing pruned (C-07, A-05, A-15)", async () => {
+  for (const [setup, text] of [
+    [(host: FakeHost) => (host.backupRefusal = "the c1-pg dump holds 6 sessions, c1-pg 7"), "the c1-pg dump holds 6 sessions, c1-pg 7"],
+    [(host: FakeHost) => (host.cleanupRefusal = "could not remove data/git-standin"), "could not remove data/git-standin"],
+  ] as const) {
+    const host = new FakeHost();
+    host.releases = [r(1), r(2), r(3)];
+    host.app = { kind: "release", release: r(3) };
+    host.unit = "active";
+    host.leftovers.add("data/git-standin");
+    setup(host);
+    const error = await failure(deploy(host));
+    assert.equal(error.message, `${text}; app is unchanged and c1-archon is stopped; fix it and run npm run deploy again`);
+    assert.doesNotMatch(error.message, /\n/);
+    assert.deepEqual(error.details, []);
+    assert.deepEqual(host.app, { kind: "release", release: r(3) }, "the link is unchanged");
+    assert.equal(host.schema, 2, "migration 003 never ran");
+    assert.equal(host.unit, "inactive");
+    assert.ok(!host.calls.some((c) => /^(switchTo|start|moveLegacyAside|prune)/.test(c)), host.calls.join(","));
+    assert.equal(host.lockOwner, null);
+  }
+
+  // A cleanup is never attempted when the backup fails, so the archive keeps the v0.4 state.
+  const backupFirst = new FakeHost();
+  backupFirst.backupRefusal = "pg_dump of c1-pg failed";
+  backupFirst.leftovers.add("data/standin-token");
+  await failure(deploy(backupFirst));
+  assert.ok(!backupFirst.calls.includes("removeLeftovers"));
+  assert.ok(backupFirst.leftovers.has("data/standin-token"));
+});
+
+test("the first v0.5 deploy backs up before 003 and removes the stand-in's leftovers; a clean redeploy is idempotent (C-07, A-15)", async () => {
+  const host = new FakeHost();
+  host.releases = [r(1)];
+  host.app = { kind: "release", release: r(1) };
+  host.unit = "active";
+  for (const path of ["data/standin-token", "data/github-client-secret", "data/git-standin"]) host.leftovers.add(path);
+  await deploy(host);
+  assert.deepEqual(host.backups, ["20261220T123456Z"]);
+  assert.ok(host.calls.indexOf("backup 20261220T123456Z") < host.calls.indexOf("start c1-archon"), "backed up before the release can migrate");
+  assert.ok(host.calls.indexOf("backup 20261220T123456Z") < host.calls.indexOf("removeLeftovers"), "the archive holds the state before the cleanup");
+  assert.equal(host.schema, 3);
+  assert.equal(host.leftovers.size, 0);
+  assert.ok(host.printed.includes("deploy: backup_data=backups/pre-003-data-20261220T123456Z.tgz entries=42 mode=600"));
+  assert.ok(host.printed.includes("deploy: stand-in leftovers removed: data/git-standin, data/github-client-secret, data/standin-token"));
+  for (const line of ["deploy: host git=2.53", "deploy: host daemon=rootless", "deploy: host dev_image=present"]) assert.ok(host.printed.includes(line), line);
+
+  host.clock = new Date("2026-12-21T08:00:00Z");
+  host.printed = [];
+  await deploy(host);
+  assert.deepEqual(host.backups, ["20261220T123456Z"], "no second backup once 003 is applied");
+  assert.ok(host.printed.includes("deploy: backup=not needed"));
+  assert.ok(host.printed.includes("deploy: stand-in leftovers none"));
+  assert.equal(host.unit, "active");
+  assert.match(host.printed.at(-1) ?? "", /is live at https:\/\/192\.168\.1\.55:4143; 192\.168\.1\.55:4110 and 192\.168\.1\.55:4144 are closed/);
 });
 
 test("a deploy that leaves the plain-HTTP port open fails without pruning (A-20)", async () => {
@@ -481,7 +721,7 @@ test("a redeploy replaces the link and prunes to the current plus two previous o
   host.unit = "active";
   await deploy(host);
   const order = host.calls.slice(host.calls.indexOf("switchTo"));
-  assert.deepEqual(order, ["switchTo", "start c1-oauth-standin", "standinUp", "start c1-archon", "healthy", "portClosed 4110", `prune ${r(1)}`, "unlock"]);
+  assert.deepEqual(order, ["switchTo", "start c1-archon", "healthy", "portClosed 4110", "portClosed 4144", `prune ${r(1)}`, "unlock"]);
   assert.deepEqual(host.releases, [r(2), r(3), "20261220T123456Z-0123456"]);
   assert.ok(!host.calls.includes("moveLegacyAside"));
 });
@@ -583,21 +823,14 @@ test("a failed health check keeps the new and earlier releases, does not roll ba
   assert.equal(host.lockOwner, null);
 });
 
-test("a unit that fails to start is reported like a failed health check, the stand-in with its own journal", async () => {
+test("a unit that fails to start is reported like a failed health check", async () => {
   const host = new FakeHost();
   host.startOk = false;
   const error = await failure(deploy(host));
   assert.match(error.message, /did not return 200/);
   assert.ok(host.calls.includes("journal 20 c1-archon"));
   assert.ok(!host.calls.includes("healthy"));
-
-  const standin = new FakeHost();
-  standin.standinAnswersAfterStart = false;
-  const silent = await failure(deploy(standin));
-  assert.match(silent.message, /but http:\/\/192\.168\.1\.55:4144 did not answer within 30 s$/);
-  assert.ok(standin.calls.includes("journal 20 c1-oauth-standin"));
-  assert.ok(!standin.calls.includes("start c1-archon"), "Archon-Lite starts only after the stand-in answers");
-  assert.ok(silent.details.includes("last 20 journal lines of c1-oauth-standin:"));
+  assert.ok(!host.calls.includes("journal 20 c1-oauth-standin"));
 });
 
 test("an upload failure removes the scratch release and the lock", async () => {
@@ -633,33 +866,24 @@ test("overlapping deploys are rejected and the running deploy keeps its lock", a
   assert.equal(both.lockOwner, null);
 });
 
-test("remote stop takes the lock, stops both units and checks that both ports are closed", async () => {
+test("remote stop takes the lock, stops c1-archon and any leftover stand-in and checks that both ports are closed", async () => {
   const host = new FakeHost();
   host.unit = "active";
   host.standin = "active";
   await remote(["stop"], host);
   assert.deepEqual(host.calls, ["lock", "stop c1-archon", "stop c1-oauth-standin", "portClosed 4143", "portClosed 4144", "unlock"]);
-  assert.match(host.printed.at(-1) ?? "", /c1-archon and c1-oauth-standin stopped; 192\.168\.1\.55:4143 and 192\.168\.1\.55:4144 are closed/);
+  assert.match(host.printed.at(-1) ?? "", /c1-archon stopped; 192\.168\.1\.55:4143 and 192\.168\.1\.55:4144 are closed/);
 });
 
-test("remote restart recreates both units on the current release, the stand-in first, and waits for health", async () => {
+test("remote restart recreates only c1-archon on the current release, stopping any leftover stand-in, and waits for health", async () => {
   const host = new FakeHost();
   host.app = { kind: "release", release: r(2) };
   host.releases = [r(1), r(2)];
+  host.standin = "active";
   await remote(["restart"], host);
-  assert.deepEqual(host.calls, [
-    "remoteNode",
-    "lock",
-    "inspect",
-    "stop c1-archon",
-    "stop c1-oauth-standin",
-    "start c1-oauth-standin",
-    "standinUp",
-    "start c1-archon",
-    "healthy",
-    "unlock",
-  ]);
-  assert.match(host.printed.at(-1) ?? "", new RegExp(`restarted on release ${r(2)}; healthy at https://192\\.168\\.1\\.55:4143`));
+  assert.deepEqual(host.calls, ["remoteNode", "lock", "inspect", "stop c1-archon", "stop c1-oauth-standin", "start c1-archon", "healthy", "unlock"]);
+  assert.equal(host.standin, "inactive");
+  assert.match(host.printed.at(-1) ?? "", new RegExp(`^remote: c1-archon restarted on release ${r(2)}; healthy at https://192\\.168\\.1\\.55:4143$`));
 
   const none = new FakeHost();
   const error = await failure(remote(["restart"], none));
@@ -675,57 +899,55 @@ test("remote restart recreates both units on the current release, the stand-in f
   assert.ok(sick.calls.includes("journal 20 c1-archon"));
 });
 
-test("remote status reports both units, the release, pinned health, the stand-in and the closed plain-HTTP port; fails when either is down", async () => {
+test("remote status reports the units, the release, pinned health and the closed retired ports; fails when c1-archon is down or the stand-in lingers", async () => {
   const host = new FakeHost();
   host.app = { kind: "release", release: r(2) };
   host.releases = [r(1), r(2)];
   host.unit = "active";
-  host.standin = "active";
   await remote(["status"], host);
   const text = host.printed.join("\n");
-  assert.match(text, /c1-oauth-standin active\/running/);
+  assert.match(text, /c1-oauth-standin inactive\/dead/);
   assert.match(text, /c1-archon active\/running/);
   assert.match(text, new RegExp(`release ${r(2)}`));
   assert.match(text, /https:\/\/192\.168\.1\.55:4143\/healthz 200 ok \(deployed certificate\)/);
-  assert.match(text, /http:\/\/192\.168\.1\.55:4144 answering/);
   assert.match(text, /192\.168\.1\.55:4110 closed/);
+  assert.match(text, /192\.168\.1\.55:4144 closed/);
+  assert.match(text, /remote: dev containers running: none/);
+
+  const busy = new FakeHost();
+  busy.app = { kind: "release", release: r(2) };
+  busy.unit = "active";
+  busy.runningDev = ["c1-dc-abcdef01-1734567890123", "c1-dcx-abcdef01-1", "c1-dc-ABCDEF01-1", "c1-dc-abcdef01-1; rm -rf ~", "c2-dc-abcdef01-1", "c1-dc-12345678-verify"];
+  await remote(["status"], busy);
+  assert.ok(busy.calls.includes("devContainers"));
+  assert.ok(busy.printed.includes("remote: dev containers running: c1-dc-12345678-verify, c1-dc-abcdef01-1734567890123"), busy.printed.join("\n"));
 
   const down = new FakeHost();
   down.app = { kind: "release", release: r(2) };
-  down.standin = "active";
   const error = await failure(remote(["status"], down));
   assert.match(error.message, /^c1-archon is not running healthy/);
 
-  const noStandin = new FakeHost();
-  noStandin.app = { kind: "release", release: r(2) };
-  noStandin.unit = "active";
-  assert.match((await failure(remote(["status"], noStandin))).message, /^c1-oauth-standin is not running healthy/);
+  const lingering = new FakeHost();
+  lingering.app = { kind: "release", release: r(2) };
+  lingering.unit = "active";
+  lingering.standin = "active";
+  assert.match((await failure(remote(["status"], lingering))).message, /^the withdrawn c1-oauth-standin is still running; run npm run remote -- restart to stop it$/);
 
   const legacy = new FakeHost();
   legacy.app = { kind: "release", release: r(2) };
   legacy.unit = "active";
-  legacy.standin = "active";
   legacy.legacyOpen = true;
   assert.match((await failure(remote(["status"], legacy))).message, /192\.168\.1\.55:4110 still accepts connections/);
 });
 
-test("remote logs prints sanitized journal lines of both units; unknown commands are refused", async () => {
+test("remote logs prints sanitized journal lines of c1-archon; unknown commands are refused", async () => {
   const host = new FakeHost();
   host.journalText = "a\ntoken=ghp_abcdefghijklmnopqrstuvwxyz0123\nb";
   await remote(["logs"], host);
-  assert.deepEqual(host.calls, ["journal 50 c1-archon", "journal 50 c1-oauth-standin"]);
-  assert.deepEqual(host.printed, [
-    "remote: last 50 journal lines of c1-archon:",
-    "a",
-    "token=[redacted]",
-    "b",
-    "remote: last 50 journal lines of c1-oauth-standin:",
-    "a",
-    "token=[redacted]",
-    "b",
-  ]);
+  assert.deepEqual(host.calls, ["journal 50 c1-archon"]);
+  assert.deepEqual(host.printed, ["remote: last 50 journal lines of c1-archon:", "a", "token=[redacted]", "b"]);
   await remote(["logs", "5"], host);
-  assert.ok(host.calls.includes("journal 5 c1-oauth-standin"));
+  assert.ok(host.calls.includes("journal 5 c1-archon"));
   await failure(remote(["logs", "nope"], host));
   const error = await failure(remote(["reboot"], host));
   assert.match(error.message, /status\|stop\|logs\|restart/);
@@ -793,12 +1015,23 @@ test("remote db refuses unsafe or ineffective settings with one line and release
   assert.match(usage.message, /db up\|db status\|db stop/);
 });
 
+/** The only Docker commands not naming c1-pg/c1-pgdata: read-only checks of the daemon, the pinned image and c1-dc-* names (A-13, A-28). */
+const DEV_DOCKER_CALLS = [
+  /^docker info --format '\{\{json \.SecurityOptions\}\}' 2>\/dev\/null $/,
+  /^docker image inspect --format '\{\{\.Id\}\}' "\$DEVIMG" >\/dev\/null 2>$/,
+  /^docker ps (-a )?--filter 'name=\^c1-dc-' --format '\{\{\.Names\}\}'$/,
+  // Flow 4's verification container, named N="c1-dc-$SHORT-verify" (checked below).
+  new RegExp(`^docker run --rm --pull never --name "\\$N" ${DEV_LIMITS.join(" ")} -v "\\$W:/workspace" -w /workspace -e HOME=/tmp "\\$IMAGE" sh -c 'npm test' 2>$`),
+  /^docker rm -f "\$N" >\/dev\/null 2>$/,
+];
+
 test("db scripts name c1-pg or c1-pgdata in every Docker command, pin the image and never delete (A-13, A-16)", () => {
   const scripts = remoteScripts();
   for (const name of ["dbUp", "dbStatus", "dbStop", "testPg"]) assert.ok(name in scripts, name);
   for (const [name, text] of Object.entries(scripts)) {
-    for (const line of text.replace(/\\\n/g, " ").split("\n")) {
+    for (const line of text.replace(/\\\n/g, " ").replaceAll("/run/user/$UID/docker.sock", "SOCKET").replaceAll("ARCHON_DEVCONTAINER=docker ", "ARCHON_DEVCONTAINER=RUNNER ").split("\n")) {
       for (const call of line.matchAll(/\bdocker\b[^;|&)]*/g)) {
+        if (DEV_DOCKER_CALLS.some((allowed) => allowed.test(call[0]))) continue;
         assert.match(call[0], /\bc1-pg(data)?\b/, `${name}: ${call[0]}`);
         assert.doesNotMatch(call[0], /\bdocker\s+(rm|rmi|kill|prune|system|image|volume\s+rm|container\s+rm)\b|--rm\b/, `${name}: ${call[0]}`);
       }

@@ -5,6 +5,7 @@
 // including the data folder.
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { IncomingMessage, request as httpRequest } from "node:http";
 import type { IncomingHttpHeaders, Server, ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -19,11 +20,13 @@ import { openIdentity } from "../../src/identity/identity.ts";
 import { agentFolders, sessionsFolder, startServer } from "../../src/main.ts";
 import type { RunningServer } from "../../src/main.ts";
 import { createFileStore } from "../../src/store/file-store.ts";
+import { openWorkspaces } from "../../src/workspaces/workspaces.ts";
 import { createFakeRunner } from "./fake-runner.ts";
+import type { FakeRunner } from "./fake-runner.ts";
 import type { FakeGitHub, FakeGitHubUser } from "./fake-github.ts";
-import { inertWorkspaces } from "./git-fixture.ts";
+import { fileUrl, inertWorkspaces } from "./git-fixture.ts";
 import { testDataDir } from "./isolation.ts";
-import { OWNER, STRANGER, gitHubSettings, sessionCookieHeader, signInFlow, startGitHub } from "./sign-in.ts";
+import { FAST_POLL, OWNER, STRANGER, gitHubSettings, sessionCookieHeader, signInFlow, startGitHub } from "./sign-in.ts";
 import type { ScriptedAgentOptions } from "./scripted-agent.ts";
 import { createScriptedSdk, sdkScript } from "./scripted-sdk.ts";
 import type { ScriptedSdk, ScriptedSdkOptions } from "./scripted-sdk.ts";
@@ -206,6 +209,13 @@ export interface FixtureOptions extends ScriptedAgentOptions {
   users?: FakeGitHubUser[];
   /** Passed to the server: how often open streams recheck their browser session. */
   streamRecheckMs?: number;
+  /**
+   * Real Workspaces (C-12) whose owners clone from these local `file:` URLs (A-08); any other
+   * owner points at a missing local folder, so its clone fails. Default: inert Workspaces.
+   */
+  gitOwnerUrls?: Record<string, string>;
+  /** The command runner (C-14). Default: a fresh fake runner. */
+  runner?: FakeRunner;
 }
 
 /** Collects the sockets of event-stream requests to this port (Node's built-in HTTP diagnostics). */
@@ -248,9 +258,8 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
   let port: number;
   const launch = async (p: number): Promise<RunningServer> => {
     const log = (line: string) => void logs.push(line);
-    github.redirectUri = `${scheme}://${host}:${p}/auth/github/callback`;
     const store = createFileStore(sessionsFolder(data.dir), { ownerId, log });
-    const identity = await openIdentity({ dataDir: data.dir, store, github: gitHubSettings(github, host, p, scheme), ownerId, log });
+    const identity = await openIdentity({ dataDir: data.dir, store, github: gitHubSettings(github), ownerId, log, schedule: FAST_POLL });
     const adapter = createCopilotAgent({ ...folders, createClient: sdk.createClient });
     closed = false;
     const agent: Agent = {
@@ -261,8 +270,13 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
       },
     };
     try {
-      return await startServer({ host, port: p, tls: certificate, agent, dataDir: data.dir, store, identity, git: inertWorkspaces(), container: createFakeRunner(), log, checkpointMs: options.checkpointMs, streamRecheckMs: options.streamRecheckMs });
+      const git = options.gitOwnerUrls
+        ? await openWorkspaces({ dataDir: data.dir, baseUrl: fileUrl(join(data.dir, "no-github")), ownerUrls: options.gitOwnerUrls, log })
+        : inertWorkspaces();
+      const container = options.runner ?? createFakeRunner();
+      return await startServer({ host, port: p, tls: certificate, agent, dataDir: data.dir, store, identity, git, container, log, checkpointMs: options.checkpointMs, streamRecheckMs: options.streamRecheckMs });
     } catch (error) {
+      identity.close();
       await adapter.close();
       await store.close();
       throw error;
@@ -280,7 +294,7 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
   const streams = watchEventStreams(port);
   const signIn = async (): Promise<string> => {
     const result = await signInFlow(port, github, {}, { address: host, ca });
-    if (!result.cookie) throw new Error(`sign-in failed: ${result.callback.status}`);
+    if (!result.cookie) throw new Error(`sign-in failed: ${result.final.status}`);
     fixture.cookie = result.cookie;
     return result.cookie;
   };

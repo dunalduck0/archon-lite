@@ -1,0 +1,338 @@
+// M-16's live proof (Flow 1–2, C-10, A-21/A-29): one real GitHub device-flow sign-in in headless
+// Edge with a disposable profile, then in the same profile a repository session on
+// dunalduck0/archon-lite-arena (authenticated clone, a real Copilot reply with a successful
+// read_file entry, run_command answered "Dev container unavailable." without running on this
+// machine) and a chat-only session with no tool entry. Operator-run only, never in CI.
+//
+//   node test/live/device.ts [--port <4100-4199>] [--signin-only]
+//     Starts `node src/main.ts` on 127.0.0.1 with a disposable ARCHON_DATA_DIR, the shared client
+//     ID and the owner's GitHub ID, clicks Sign in with GitHub and prints one line
+//     `DEVICE-CODE url=<verification link> code=<user code>`; enter the code there as the owner
+//     within 15 minutes. Stops the server and deletes the data folder at the end.
+//   node test/live/device.ts --url http://127.0.0.1:<port> --cookie-file <file> [--data-dir <dir>] [--signin-only]
+//     Reuses a server already signed in: loads the `__Host-archon_session=<value>` line from the
+//     file into the disposable profile and skips the sign-in. With --data-dir (that server's
+//     ARCHON_DATA_DIR) it also checks the folder for tokens, host execution and plain git.
+//   --oauth-url/--api-url point a started server at a fake GitHub (offline dry runs with --signin-only).
+//
+// Prints one line per check, exits 1 on the first failure. Never prints tokens, cookies or
+// environment values. Uses no host GitHub login: the server's child environment drops ARCHON_*
+// and GitHub token variables, and every credential comes from the product's own sign-in.
+/// <reference lib="dom" />
+import { execFileSync, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import type { Page } from "playwright-core";
+import { CONTAINER_UNAVAILABLE } from "../../src/tools/tools.ts";
+import { SESSION_COOKIE } from "../../src/web/web.ts";
+import { launchEdge } from "../e2e/edge.ts";
+import type { Edge } from "../e2e/edge.ts";
+
+const CLIENT_ID = "Ov23lir7EqEd0valI9UY";
+const OWNER_GITHUB_ID = "51274745";
+const OWNER_LOGIN = "dunalduck0";
+const ARENA = "dunalduck0/archon-lite-arena";
+/** Ports the operator's other servers use (4110/4144 retired, 4120 the operator's, 4132 c1-pg, 4143 Ubuntu) or browsers refuse (4190). */
+const AVOID = new Set([4100, 4110, 4120, 4132, 4143, 4144, 4190]);
+const SIGNIN_WAIT_MS = 15 * 60_000;
+const REPLY_WAIT_MS = 5 * 60_000;
+const TOKEN_SHAPE = /gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/;
+const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+
+const { values: args } = parseArgs({
+  options: {
+    url: { type: "string" },
+    "cookie-file": { type: "string" },
+    "data-dir": { type: "string" },
+    port: { type: "string" },
+    "oauth-url": { type: "string" },
+    "api-url": { type: "string" },
+    "signin-only": { type: "boolean", default: false },
+  },
+  strict: true,
+});
+const reuse = args.url !== undefined || args["cookie-file"] !== undefined;
+if (reuse && (args.url === undefined || args["cookie-file"] === undefined || args.port !== undefined || args["oauth-url"] !== undefined || args["api-url"] !== undefined)) {
+  console.error("usage: --url and --cookie-file go together, without --port, --oauth-url or --api-url");
+  process.exit(2);
+}
+
+class CheckFailed extends Error {}
+const ok = (what: string) => console.log(`ok - ${what}`);
+function check(condition: unknown, what: string): asserts condition {
+  if (!condition) throw new CheckFailed(what);
+  ok(what);
+}
+
+async function until<T>(read: () => Promise<T | undefined>, ms: number, what: string): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = await read();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new CheckFailed(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
+function portFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probe = createServer();
+    probe.once("error", () => resolve(false));
+    probe.listen({ port, host: "127.0.0.1", exclusive: true }, () => probe.close(() => resolve(true)));
+  });
+}
+
+async function choosePort(): Promise<number> {
+  if (args.port !== undefined) {
+    const port = Number(args.port);
+    if (!Number.isInteger(port) || port < 4100 || port > 4199 || port === 4190) throw new CheckFailed("--port must be 4100-4199, not 4190");
+    return port;
+  }
+  for (let port = 4160; port <= 4199; port++) if (!AVOID.has(port) && (await portFree(port))) return port;
+  for (let port = 4101; port < 4160; port++) if (!AVOID.has(port) && (await portFree(port))) return port;
+  throw new CheckFailed("no free port in 4100-4199");
+}
+
+/** The server's environment: this one without ARCHON_* settings or any GitHub token variable, then the proof's settings. */
+function serverEnv(dataDir: string, port: number): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  const tokenVariable = /^(ARCHON_|COPILOT_GH_|GH_|GITHUB_)|TOKEN/i;
+  for (const [key, value] of Object.entries(process.env)) if (!tokenVariable.test(key)) env[key] = value;
+  return {
+    ...env,
+    ARCHON_DATA_DIR: dataDir,
+    ARCHON_HOST: "127.0.0.1",
+    ARCHON_PORT: String(port),
+    ARCHON_GITHUB_CLIENT_ID: CLIENT_ID,
+    ARCHON_OWNER_GITHUB_ID: OWNER_GITHUB_ID,
+    ...(args["oauth-url"] ? { ARCHON_GITHUB_OAUTH_URL: args["oauth-url"] } : {}),
+    ...(args["api-url"] ? { ARCHON_GITHUB_API_URL: args["api-url"] } : {}),
+  };
+}
+
+interface Server {
+  url: string;
+  dataDir: string;
+  child: ChildProcess;
+  output: string[];
+}
+
+async function startServer(): Promise<Server> {
+  const port = await choosePort();
+  const dataDir = mkdtempSync(join(tmpdir(), "archon-device-"));
+  const output: string[] = [];
+  const child = spawn(process.execPath, ["src/main.ts"], { cwd: ROOT, env: serverEnv(dataDir, port), stdio: ["ignore", "pipe", "pipe"] });
+  const server = { url: `http://127.0.0.1:${port}`, dataDir, child, output };
+  for (const stream of [child.stdout, child.stderr]) {
+    stream?.setEncoding("utf8");
+    stream?.on("data", (chunk: string) => output.push(...chunk.split(/\r?\n/).filter((line) => line !== "")));
+  }
+  await until(
+    async () => {
+      if (child.exitCode !== null) throw new CheckFailed(`the server exited (${child.exitCode})`);
+      return output.some((line) => line === `Archon-Lite is running at ${server.url} (Ctrl+C to stop)`) ? true : undefined;
+    },
+    60_000,
+    "the server's start line",
+  );
+  ok(`server started at ${server.url} with a disposable data folder`);
+  return server;
+}
+
+async function stopServer(server: Server): Promise<void> {
+  if (server.child.exitCode === null) {
+    const exited = new Promise((resolve) => server.child.once("exit", resolve));
+    server.child.kill();
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+  }
+  rmSync(server.dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
+/** The session cookie's value from the operator's file (a `__Host-archon_session=<value>` line, or the bare value). */
+function readCookie(file: string): string {
+  const lines = readFileSync(file, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
+  const prefix = `${SESSION_COOKIE}=`;
+  const line = lines.find((l) => l.startsWith(prefix)) ?? (lines.length === 1 && !lines[0]?.includes("=") ? `${prefix}${lines[0]}` : undefined);
+  const value = line?.slice(prefix.length).split(";")[0]?.trim() ?? "";
+  if (!/^[A-Za-z0-9_-]{16,}$/.test(value)) throw new CheckFailed(`no ${SESSION_COOKIE} value in the cookie file`);
+  return value;
+}
+
+async function healthy(url: string): Promise<boolean> {
+  try {
+    return (await fetch(`${url}/healthz`, { redirect: "manual", signal: AbortSignal.timeout(5000) })).status === 200;
+  } catch {
+    return false;
+  }
+}
+
+/** Clicks Sign in with GitHub, prints the verification link and code, and waits for the owner to enter it on GitHub. */
+async function signIn(page: Page, url: string): Promise<void> {
+  await page.goto(`${url}/signin`);
+  await Promise.all([page.waitForURL(`${url}/signin/device`), page.locator("form.signin button").click()]);
+  const code = ((await page.locator(".user-code code").textContent()) ?? "").trim();
+  const link = ((await page.locator("a.verification").textContent()) ?? "").trim();
+  check(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code) && /^https?:\/\/[^\s]+$/.test(link), "the device page shows a user code and GitHub's device link");
+  console.log(`DEVICE-CODE url=${link} code=${code}`);
+  console.log(`waiting up to 15 minutes for ${OWNER_LOGIN} to enter the code on GitHub...`);
+  await until(
+    async () => {
+      const at = new URL(page.url()).pathname;
+      if (at === "/") return true;
+      if ((await page.locator("p.error").count()) > 0) throw new CheckFailed(`sign-in did not finish: ${(await page.locator("p.error").textContent()) ?? ""}`);
+      if ((await page.locator("h1").textContent()) === "Not admitted") throw new CheckFailed("sign-in not admitted: enter the code as the owner");
+      return undefined;
+    },
+    SIGNIN_WAIT_MS,
+    "the device sign-in",
+  );
+  ok("signed in through GitHub's device flow; the device page moved on to /");
+}
+
+async function assertSignedIn(page: Page, url: string, edge: Edge, mode: string): Promise<void> {
+  await page.goto(url);
+  check(new URL(page.url()).pathname === "/", `${mode}: the app opens (not the sign-in page${mode === "reused sign-in" ? "; a stale cookie needs a new sign-in" : ""})`);
+  check((await page.locator("details.account .login").textContent()) === OWNER_LOGIN, `${mode}: signed in as ${OWNER_LOGIN}`);
+  const names = (await edge.context.cookies(url)).map((c) => c.name);
+  check(names.length === 1 && names[0] === SESSION_COOKIE, "the browser holds only the __Host- session cookie");
+}
+
+const PROBLEMS = "li.message.notice";
+
+/** Starts a session from the home page and waits for the turn to end; the session's ID. */
+async function runSession(page: Page, url: string, prompt: string, repository?: string): Promise<string> {
+  await page.goto(url);
+  await page.locator("#new-prompt").fill(prompt);
+  if (repository !== undefined) await page.locator("#new-repository").fill(repository);
+  await Promise.all([page.waitForURL(/\/sessions\/[0-9a-f-]{36}$/), page.locator("form.new-session button").click()]);
+  const id = page.url().slice(page.url().lastIndexOf("/") + 1);
+  await until(
+    async () => {
+      await page.reload();
+      const done = (await page.locator(".partial").count()) === 0 && (await page.locator("li.message.assistant, li.message.notice").count()) > 0;
+      return done ? true : undefined;
+    },
+    REPLY_WAIT_MS,
+    "Copilot's reply",
+  );
+  if ((await page.locator(PROBLEMS).count()) > 0) throw new CheckFailed(`the turn failed: ${(await page.locator(PROBLEMS).last().innerText()).trim()}`);
+  return id;
+}
+
+function filesUnder(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...filesUnder(path));
+    else if (entry.isFile()) out.push(path);
+  }
+  return out;
+}
+
+async function repositoryChecks(page: Page, url: string, dataDir: string | undefined): Promise<void> {
+  const marker = `archon-host-marker-${randomBytes(6).toString("hex")}.txt`;
+  const command = `node -e "require('fs').writeFileSync('${marker}','host')"`;
+  const id = await runSession(
+    page,
+    url,
+    `[device.ts] Use the read_file tool to read package.json. Then use the run_command tool exactly once with the command: ${command}\n` +
+      "Then reply with the package name from package.json and what run_command reported. Use no other tools.",
+    ARENA,
+  );
+  check((await page.locator(".session-repository .repository").textContent()) === ARENA, `repository session on ${ARENA}`);
+  const branch = (await page.locator(".session-repository .branch").textContent()) ?? "";
+  check(branch === `archon/${id.slice(0, 8)}`, `on its fixed branch ${branch}`);
+  const tools = page.locator("li.message.tool");
+  const entries: { label: string; className: string; text: string }[] = [];
+  for (let i = 0; i < (await tools.count()); i++) {
+    const tool = tools.nth(i);
+    entries.push({
+      label: ((await tool.locator("summary").textContent()) ?? "").trim(),
+      className: (await tool.getAttribute("class")) ?? "",
+      text: (await tool.textContent()) ?? "",
+    });
+  }
+  console.log(`tool entries: ${entries.map((e) => e.label).join(" | ")}`);
+  const read = entries.find((e) => e.label.startsWith("read_file · package.json") && e.className.includes("tool-ok"));
+  check(read !== undefined && read.text.includes('"name"'), "the cloned working copy answered read_file · package.json · ok with its package.json");
+  const run = entries.find((e) => e.label.startsWith("run_command"));
+  check(run !== undefined && run.text.includes(CONTAINER_UNAVAILABLE), `run_command answered "${CONTAINER_UNAVAILABLE}"`);
+  const reply = ((await page.locator("li.message.assistant .text").last().textContent()) ?? "").trim();
+  check(reply !== "", "a real Copilot reply after the tool entries");
+  if (dataDir === undefined) {
+    console.log("skipped - data-folder checks (no --data-dir)");
+    return;
+  }
+  const worktree = join(dataDir, "worktrees", id);
+  check(statSync(worktree).isDirectory(), "the working copy is in the data folder");
+  const files = filesUnder(dataDir);
+  check(!files.some((file) => file.endsWith(marker)) && !existsSync(join(ROOT, marker)), "run_command did not run on this machine (no marker file)");
+  const head = execFileSync("git", ["-C", worktree, "rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  check(head === branch, "plain git works in the working copy and is on the session's branch");
+  // A running server on Windows keeps some files open exclusively (EBUSY); they are counted, not read.
+  const locked: string[] = [];
+  const leaked = files.some((file) => {
+    try {
+      return TOKEN_SHAPE.test(readFileSync(file, "latin1"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EBUSY") throw error;
+      locked.push(file);
+      return false;
+    }
+  });
+  if (locked.length > 0) console.log(`note - ${locked.length} file(s) locked by the running server were not scanned: ${locked.map((f) => relative(dataDir, f)).join(", ")}`);
+  check(!leaked, "no token-shaped text anywhere in the data folder");
+}
+
+async function chatOnlyCheck(page: Page, url: string): Promise<void> {
+  await runSession(page, url, "[device.ts] Reply with the single word pineapple and nothing else. Do not use any tools.");
+  check((await page.locator(".session-repository").count()) === 0, "chat-only session has no repository");
+  check((await page.locator("li.message.tool").count()) === 0, "chat-only session has no tool entry");
+  const reply = ((await page.locator("li.message.assistant .text").last().textContent()) ?? "").trim();
+  check(/pineapple/i.test(reply), "chat-only session got a real Copilot reply");
+}
+
+let server: Server | undefined;
+let edge: Edge | undefined;
+let failed = false;
+try {
+  const url = reuse ? (args.url ?? "").replace(/\/+$/, "") : (server = await startServer()).url;
+  if (!/^https?:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new CheckFailed("--url must be http(s)://127.0.0.1:<port>");
+  check(await healthy(url), "/healthz answers 200");
+  edge = await launchEdge();
+  ok("headless Edge with a disposable profile");
+  const page = await edge.context.newPage();
+  if (reuse) {
+    // CDP refuses a Secure cookie set for an http URL; the same host-only cookie set for https is
+    // the one the server would have set and Edge sends it to http://127.0.0.1 too (A-20).
+    const cookieUrl = url.replace(/^http:/, "https:");
+    await edge.context.addCookies([{ name: SESSION_COOKIE, value: readCookie(args["cookie-file"] ?? ""), url: cookieUrl, secure: true, httpOnly: true, sameSite: "Lax" }]);
+    await assertSignedIn(page, url, edge, "reused sign-in");
+  } else {
+    await signIn(page, url);
+    await assertSignedIn(page, url, edge, "new sign-in");
+  }
+  if (args["signin-only"]) {
+    console.log("skipped - Copilot checks (--signin-only)");
+  } else {
+    await repositoryChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
+    await chatOnlyCheck(page, url);
+  }
+  console.log("PASS");
+} catch (error) {
+  failed = true;
+  console.log(`FAIL - ${error instanceof CheckFailed ? error.message : error instanceof Error ? error.name + ": " + error.message.split("\n")[0] : "unexpected failure"}`);
+  if (server) for (const line of server.output.slice(-20)) console.log(`server: ${line}`);
+} finally {
+  await edge?.close().catch(() => {});
+  if (server) await stopServer(server).catch(() => {});
+  if (server) console.log("cleaned up: Edge profile removed, server stopped, data folder deleted");
+  else console.log("cleaned up: Edge profile removed");
+}
+process.exit(failed ? 1 : 0);

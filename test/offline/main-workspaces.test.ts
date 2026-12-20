@@ -47,14 +47,14 @@ test("ARCHON_GIT_BASE_URL defaults to GitHub and takes only https: or file: URLs
   }
 });
 
-test("ARCHON_GIT_OWNER_URLS maps owners, each once in any letter case, to clone bases", () => {
+test("ARCHON_GIT_OWNER_URLS maps owners, each once in any letter case, to local file: clone bases only (tests; never a token-bearing remote)", () => {
   assert.deepEqual(parseOwnerUrls(undefined), {});
   assert.deepEqual(parseOwnerUrls(" "), {});
   assert.deepEqual(parseOwnerUrls("c1-fixture=file:///home/copilot-dev/arena/c1/data/git-standin/c1-fixture"), {
     "c1-fixture": "file:///home/copilot-dev/arena/c1/data/git-standin/c1-fixture",
   });
-  assert.deepEqual(parseOwnerUrls("a=file:///x/a/, B-2=https://git.example.com/b"), { a: "file:///x/a", "B-2": "https://git.example.com/b" });
-  for (const bad of ["c1-fixture", "=file:///x", "c1_fixture=file:///x", "a=http://x", "a=file:///x,A=file:///y", "a=https://u:p@x", "a=file:///x?y", "a=file:///x,", `${"a".repeat(40)}=file:///x`]) {
+  assert.deepEqual(parseOwnerUrls("a=file:///x/a/, B-2=file:///x/b"), { a: "file:///x/a", "B-2": "file:///x/b" });
+  for (const bad of ["c1-fixture", "=file:///x", "c1_fixture=file:///x", "a=http://x", "a=file:///x,A=file:///y", "a=https://u:p@x", "a=file:///x?y", "a=file:///x,", `${"a".repeat(40)}=file:///x`, "a=https://git.example.com/b", "a=file:///x,b=https://github.com"]) {
     assert.equal(parseOwnerUrls(bad), undefined, bad);
   }
 });
@@ -71,7 +71,7 @@ test("runCli refuses malformed git settings with one line before preparing anyth
   await assertRefused(
     owners,
     port,
-    "archon-lite: ARCHON_GIT_OWNER_URLS must be comma-separated owner=URL entries, each owner once, each URL https: or file: without credentials, query or fragment.",
+    "archon-lite: ARCHON_GIT_OWNER_URLS must be comma-separated owner=URL entries, each owner once, each URL file: without credentials, query or fragment.",
   );
   assert.deepEqual(await readdir(data.dir), [], "nothing was made");
   assert.equal(base.agents.length + owners.agents.length, 0);

@@ -2,11 +2,19 @@
 // deltas, delays, final text, resume and every error category, without any network or
 // Copilot login. Server fixtures use the real adapter over the scripted SDK instead.
 import { setTimeout as sleep } from "node:timers/promises";
-import { AgentError } from "../../src/agent/agent.ts";
+import { AgentError, TOOL_FAILED } from "../../src/agent/agent.ts";
 import type { Agent, AgentErrorCategory, AgentUser, Conversation } from "../../src/agent/agent.ts";
 import { FAKE_STACK_FRAME, FAKE_TOKEN } from "./hostile.ts";
 
+/** A tool call the scripted model makes before its reply: the tool's name and its arguments. */
+export interface ScriptedCall {
+  name: string;
+  args?: unknown;
+}
+
 export interface ScriptedReply {
+  /** Tool calls made in order, each awaited, before the deltas; only the open's tools exist. */
+  toolCalls?: ScriptedCall[];
   /** Reply pieces delivered in order through onDelta. */
   deltas?: string[];
   /** Pause before each delta. */
@@ -35,6 +43,10 @@ export interface ScriptedAgent extends Agent {
   users: AgentUser[];
   /** Prompts received, with the conversation number that received each. */
   sent: Array<{ conversation: number; prompt: string }>;
+  /** The tool names and turn limit of each openConversation attempt, in order. */
+  opened: Array<{ tools: string[]; turnLimitMs: number | undefined }>;
+  /** Every scripted tool call and what it returned (undefined: no such tool), in order. */
+  toolResults: Array<{ name: string; result: string | undefined }>;
   closed: boolean;
 }
 
@@ -55,8 +67,16 @@ export interface Gate {
 export const AUTHOR_TOKEN = "gho_author_fake_token_0001";
 
 /** Identity's `tokenFor` over a map a test can edit; unknown users get AUTHOR_TOKEN. */
-export function tokenStub(tokens = new Map<number, string | undefined>()) {
-  return { tokens, tokenFor: (githubId: number) => (tokens.has(githubId) ? tokens.get(githubId) : AUTHOR_TOKEN) };
+export function tokenStub(tokens = new Map<number, string | undefined>(), logins = new Map<number, string | undefined>()) {
+  return {
+    tokens,
+    logins,
+    tokenFor: (githubId: number) => (tokens.has(githubId) ? tokens.get(githubId) : AUTHOR_TOKEN),
+    profileFor: (githubId: number) => {
+      const login = logins.has(githubId) ? logins.get(githubId) : `user${githubId}`;
+      return login === undefined ? undefined : { login };
+    },
+  };
 }
 
 export function createGate(): Gate {
@@ -77,11 +97,15 @@ export function createScriptedAgent(options: ScriptedAgentOptions = {}): Scripte
     resumeIds: [],
     users: [],
     sent: [],
+    opened: [],
+    toolResults: [],
     closed: false,
     async openConversation(open): Promise<Conversation> {
       const attempt = ++agent.opens;
       agent.resumeIds.push(open.resumeId);
       agent.users.push({ ...open.user });
+      agent.opened.push({ tools: (open.tools ?? []).map((tool) => tool.name), turnLimitMs: open.turnLimitMs });
+      const tools = open.tools ?? [];
       const failure = options.openError?.(attempt);
       if (failure) throw hostileAgentError(failure);
       const earlier = open.resumeId === undefined ? undefined : known.get(open.resumeId);
@@ -94,6 +118,18 @@ export function createScriptedAgent(options: ScriptedAgentOptions = {}): Scripte
         async send(prompt, onDelta) {
           agent.sent.push({ conversation, prompt });
           const script = reply(prompt);
+          for (const call of script.toolCalls ?? []) {
+            const tool = tools.find((t) => t.name === call.name);
+            let result: string | undefined;
+            if (tool) {
+              try {
+                result = await tool.run(call.args ?? {});
+              } catch {
+                result = TOOL_FAILED;
+              }
+            }
+            agent.toolResults.push({ name: call.name, result });
+          }
           const deltas = script.deltas ?? [];
           for (const text of deltas) {
             if (script.delayMs) await sleep(script.delayMs);

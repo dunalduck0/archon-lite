@@ -4,9 +4,19 @@
 import type { Message, SessionSummary, SessionView } from "../sessions/sessions.ts";
 
 export const PROMPT_LIMIT = 20_000;
+/** The Repository field's length: owner (39), "/" and name (100). */
+export const REPOSITORY_FIELD_LIMIT = 140;
+/** Sessions refused the Repository field (C-02). */
+export const INVALID_REPOSITORY = "Enter the repository as owner/name.";
 /** The only avatar origin the content security policy allows (C-02). */
 export const AVATAR_ORIGIN = "https://avatars.githubusercontent.com";
 export const SIGNIN_FAILED = "Sign-in did not finish. Try again.";
+/** The device code ran out before it was entered (or GitHub said `expired_token`). */
+export const SIGNIN_EXPIRED = "The code expired before it was entered on GitHub.";
+/** The user cancelled on GitHub (`access_denied`). */
+export const SIGNIN_DENIED = "The sign-in was cancelled on GitHub.";
+/** Beyond 5 pending sign-ins server-wide (C-02). */
+export const SIGNIN_BUSY = "Too many sign-ins in progress. Try again in a few minutes.";
 
 /** The signed-in account shown in the sidebar's menu, with its sign-out form's anti-forgery token. */
 export interface Account {
@@ -82,6 +92,8 @@ function layout(
     `<form class="new-session" method="post" action="/sessions">` +
     `<label for="new-prompt">New session</label>` +
     `<textarea id="new-prompt" name="prompt" rows="3" maxlength="${PROMPT_LIMIT}" required></textarea>` +
+    `<label for="new-repository">Repository <span class="optional">(optional, owner/name)</span></label>` +
+    `<input id="new-repository" name="repository" type="text" maxlength="${REPOSITORY_FIELD_LIMIT}" autocomplete="off" spellcheck="false">` +
     (newError ? `<p class="error" role="alert">${escapeHtml(newError)}</p>` : "") +
     `<button type="submit">Start</button></form>` +
     `<ul class="sessions">${rows}</ul>` +
@@ -98,9 +110,24 @@ export function homePage(account: Account, sessions: SessionSummary[], newError?
   return layout(account, "Home", sessions, undefined, newError, `<h1>Archon-Lite</h1><p class="hint">${hint}</p>`);
 }
 
-const ROLE_LABELS: Record<Message["role"], string> = { user: "You", assistant: "Copilot", notice: "Notice" };
+const ROLE_LABELS: Record<Message["role"], string> = { user: "You", assistant: "Copilot", notice: "Notice", tool: "Tool" };
+
+/** "name · arguments · status", leaving out an empty summary (C-02). */
+export function toolLabel(toolName: string, summary: string, status: string): string {
+  return [toolName, summary, status].filter((part) => part !== "").join(" · ");
+}
+
+/** A closed, expandable tool entry whose body is the literal output (C-02, A-03). */
+function toolEntry(toolName: string, summary: string, status: string, text: string): string {
+  return (
+    `<li class="message tool tool-${escapeHtml(status)}"><div class="role">Tool</div>` +
+    `<details><summary>${escapeHtml(toolLabel(toolName, summary, status))}</summary>` +
+    `<pre class="text">${escapeHtml(text)}</pre></details></li>`
+  );
+}
 
 function message(m: Message): string {
+  if (m.role === "tool") return toolEntry(m.toolName ?? "", m.summary ?? "", m.status ?? "", m.text);
   const alert = m.role === "notice" ? ' role="alert"' : "";
   return (
     `<li class="message ${m.role}"${alert}><div class="role">${ROLE_LABELS[m.role]}</div>` +
@@ -110,15 +137,22 @@ function message(m: Message): string {
 
 export function sessionPage(account: Account, sessions: SessionSummary[], session: SessionView, replyError?: string): string {
   const running = session.state === "running";
+  const tool = running && session.runningTool ? toolEntry(session.runningTool.toolName, session.runningTool.summary, "running", "") : "";
   const partial = running
     ? `<li class="message assistant partial" aria-busy="true"><div class="role">Copilot</div>` +
       `<div class="text">${escapeHtml(session.partial ?? "")}</div>` +
       `<div class="status">Copilot is replying… Refresh to see the latest.</div></li>`
     : "";
   const disabled = running ? " disabled" : "";
+  const repository =
+    session.repository !== null && session.branch !== null
+      ? `<p class="session-repository"><span class="repository">${escapeHtml(session.repository)}</span>` +
+        ` · <span class="branch">${escapeHtml(session.branch)}</span></p>`
+      : "";
   const main =
     `<h1 class="session-title">${escapeHtml(session.title)}</h1>` +
-    `<ol class="history">${session.messages.map(message).join("")}${partial}</ol>` +
+    repository +
+    `<ol class="history">${session.messages.map(message).join("")}${tool}${partial}</ol>` +
     `<form class="reply" method="post" action="/sessions/${escapeHtml(session.id)}/messages">` +
     `<label for="reply-prompt">Message</label>` +
     `<textarea id="reply-prompt" name="prompt" rows="3" maxlength="${PROMPT_LIMIT}" required${disabled}></textarea>` +
@@ -134,23 +168,40 @@ export function notFoundPage(account: Account, sessions: SessionSummary[], text:
   return layout(account, "Not found", sessions, undefined, undefined, `<h1>Not found</h1><p class="hint">${escapeHtml(text)}</p>`);
 }
 
-/** A page outside the app: no sidebar and no script, since it is open without sign-in. */
-function standalone(title: string, main: string): string {
+/** A page outside the app: no sidebar, and no script unless asked (the device page's status check). */
+function standalone(title: string, main: string, attributes = ""): string {
   return (
     `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width, initial-scale=1">` +
     `<meta name="color-scheme" content="light dark"><title>${escapeHtml(title)} · Archon-Lite</title>` +
-    `<link rel="stylesheet" href="/static/style.css"></head><body><main class="standalone">${main}</main></body></html>`
+    `<link rel="stylesheet" href="/static/style.css">${attributes ? `<script src="/static/app.js" defer></script>` : ""}</head>` +
+    `<body><main class="standalone"${attributes}>${main}</main></body></html>`
   );
 }
 
-/** The sign-in page (C-02), with a fixed reason after a sign-in that did not finish. */
-export function signinPage(error?: string): string {
+/** The sign-in page (C-02), with a fixed reason after a sign-in that did not finish and then the button "Try again". */
+export function signinPage(error?: string, button = "Sign in with GitHub"): string {
   return standalone(
     "Sign in",
     `<h1>Sign in</h1><p class="hint">This Archon-Lite server admits only its owner's GitHub account.</p>` +
       (error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : "") +
-      `<form class="signin" method="post" action="/auth/github"><button type="submit">Sign in with GitHub</button></form>`,
+      `<form class="signin" method="post" action="/auth/github"><button type="submit">${escapeHtml(button)}</button></form>`,
+  );
+}
+
+/**
+ * The code to enter on GitHub (C-02): the user code in monospace and a link to GitHub's device
+ * page in a new tab. app.js asks the status route and moves on; without it, Refresh does.
+ */
+export function devicePage(userCode: string, verificationUri: string): string {
+  return standalone(
+    "Sign in",
+    `<h1>Sign in with GitHub</h1>` +
+      `<p class="hint">Enter this code on GitHub's device page, then come back here.</p>` +
+      `<p class="user-code"><code>${escapeHtml(userCode)}</code></p>` +
+      `<p><a class="verification" href="${escapeHtml(verificationUri)}" target="_blank" rel="noopener noreferrer">${escapeHtml(verificationUri)}</a></p>` +
+      `<p class="hint">This page moves on once GitHub has the code. <a class="refresh" href="/signin/device">Refresh</a></p>`,
+    ` data-signin="device"`,
   );
 }
 

@@ -79,15 +79,31 @@ export async function launchEdge(options: EdgeOptions = {}): Promise<Edge> {
 }
 
 /**
- * Signs this browser in as the owner of a server started by startFixture, through its fake
- * GitHub's authorize page, as a person would (C-10, C-11).
+ * Signs this browser in as the owner of a server started by startFixture through the device flow
+ * (C-10, C-11): Sign in with GitHub, the code read off the device page and approved on the fake
+ * GitHub, then the device page moves on by itself (app.js) or, with `script: false`, by Refresh.
  */
-export async function signInBrowser(context: BrowserContext, server: { url: string; port: number }): Promise<void> {
+export async function signInBrowser(
+  context: BrowserContext,
+  server: { url: string; github: { approve(userCode: string): boolean } },
+  options: { script?: boolean } = {},
+): Promise<void> {
   const page = await context.newPage();
   try {
     await page.goto(`${server.url}/signin`);
-    await Promise.all([page.waitForURL(/\/login\/oauth\/authorize\?/), page.locator("form.signin button").click()]);
-    await Promise.all([page.waitForURL(`${server.url}/`), page.getByRole("button", { name: "Authorize (stand-in)" }).click()]);
+    await Promise.all([page.waitForURL(`${server.url}/signin/device`), page.locator("form.signin button").click()]);
+    const userCode = (await page.locator(".user-code code").textContent()) ?? "";
+    if (!server.github.approve(userCode)) throw new Error("the fake GitHub did not know the device page's code");
+    if (options.script ?? true) {
+      await page.waitForURL(`${server.url}/`);
+      return;
+    }
+    const deadline = Date.now() + 10_000;
+    while (page.url() !== `${server.url}/`) {
+      if (Date.now() > deadline) throw new Error("the device page never moved on after Refresh");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await page.locator("a.refresh").click();
+    }
   } finally {
     await page.close();
   }

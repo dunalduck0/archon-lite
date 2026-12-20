@@ -211,6 +211,69 @@ test("a prepared worktree is reopened as it is, and a lost one is never cloned a
   assert.ok(existsSync(second));
 });
 
+test("a prepared worktree's .git names its final git dir, so plain git works there; a move cut short or a stale staging link is repaired (C-12, Flow 4)", async (t) => {
+  const fake = await setup(t);
+  fixture(fake.remotes);
+  const workspaces = await fake.open();
+  const worktree = await prepared(workspaces);
+  const folders = workspaceFolders(fake.dataDir);
+  const gitdir = join(folders.gitdirs, `${SESSION}.git`);
+  const staging = join(folders.gitdirs, `.staging-${SESSION}.git`);
+  const gitfile = join(worktree, ".git");
+  const plainGit = () => fixtureGit(["-C", worktree, "log", "-1", "--format=%s %D"]).trim();
+  const names = async (path: string) => {
+    const text = (await readFile(gitfile, "utf8")).trim();
+    assert.match(text, /^gitdir: /);
+    assert.equal(resolve(text.slice("gitdir: ".length)), resolve(path));
+  };
+  await names(gitdir);
+  assert.match(plainGit(), new RegExp(`^fixture HEAD -> ${BRANCH}`), "plain git in the worktree reads the session's history");
+
+  // A move cut short, its .git still naming the staging dir (as before the fix): finished and repaired.
+  const { rename } = await import("node:fs/promises");
+  await rename(gitdir, staging);
+  await writeFile(gitfile, `gitdir: ${staging}\n`);
+  assert.deepEqual(await (await fake.open()).prepare(request()), { worktree });
+  await names(gitdir);
+  assert.match(plainGit(), /^fixture HEAD -> /);
+
+  // A session prepared before the fix: git dir in place, .git naming the staging dir that is gone.
+  await writeFile(gitfile, `gitdir: ${staging}\n`);
+  assert.throws(plainGit, "broken before prepare");
+  assert.deepEqual(await (await fake.open()).prepare(request()), { worktree });
+  await names(gitdir);
+  assert.match(plainGit(), /^fixture HEAD -> /);
+
+  // Any other .git is left as it is; the product never reads it.
+  await writeFile(gitfile, "gitdir: ../elsewhere\n");
+  assert.deepEqual(await workspaces.prepare(request()), { worktree });
+  assert.equal(await readFile(gitfile, "utf8"), "gitdir: ../elsewhere\n");
+  assert.ok(typeof (await workspaces.status(worktree)) === "string", "Workspaces still names the git dir");
+
+  assert.deepEqual((await readdir(folders.gitdirs)).sort(), [`${SESSION}.git`], "no temporary file is left");
+  assert.equal(await workspaces.resolve(worktree, ".git"), "refused");
+  assert.equal(await workspaces.resolve(worktree, ".git/config"), "refused");
+});
+
+test("a clone that GitHub answers with 401 is unauthorized, leaves nothing, and the token is never logged (C-03, C-12)", async (t) => {
+  const fake = await setup(t);
+  const served = join(fake.root, "served");
+  bareRepo(served, "c1-fixture", "demo", { "README.md": "# demo\n" });
+  const server = await dumbGitServer(served, `Basic ${Buffer.from("x-access-token:a-newer-token").toString("base64")}`);
+  t.after(() => server.close());
+  const workspaces = await openWorkspaces({ ...fake.options, ownerUrls: { "c1-fixture": `${server.url}/c1-fixture` } });
+  assert.equal(await workspaces.prepare(request()), "unauthorized");
+  assert.ok(server.authorizations.length > 0 && server.authorizations.every((header) => header === `Basic ${ENCODED}`), "the expired token was offered");
+  const folders = workspaceFolders(fake.dataDir);
+  assert.deepEqual(await readdir(folders.worktrees), []);
+  assert.deepEqual(await readdir(folders.gitdirs), []);
+  assert.match(fake.lines.at(-1) ?? "", new RegExp(`^workspaces: the clone for session ${SESSION} failed \\(unauthorized\\)$`));
+  assert.ok(!fake.lines.join("\n").includes(TOKEN) && !fake.lines.join("\n").includes(ENCODED));
+
+  // A new sign-in's token clones.
+  assert.ok(typeof (await workspaces.prepare(request({ token: "a-newer-token" }))) === "object");
+});
+
 test("only the clone carries the token, as a Basic x-access-token header through GIT_CONFIG_COUNT; it is found nowhere afterwards (A-21, A-27)", async (t) => {
   const fake = await setup(t);
   const served = join(fake.root, "served");

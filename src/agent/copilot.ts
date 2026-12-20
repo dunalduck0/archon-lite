@@ -3,12 +3,25 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { CopilotClient } from "@github/copilot-sdk";
-import { AgentError, errorTypeName } from "./agent.ts";
-import type { Agent, AgentErrorCategory, AgentUser, Conversation, OpenOptions } from "./agent.ts";
+import { AgentError, TOOL_FAILED, errorTypeName } from "./agent.ts";
+import type { Agent, AgentErrorCategory, AgentTool, AgentUser, Conversation, OpenOptions } from "./agent.ts";
 
-/** Settings for every SDK session, new or resumed: chat only (A-02). */
+/** One of Archon's tools as the SDK takes it: no permission prompt, always loaded (never behind tool search). */
+export interface SdkTool {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  handler: (args: unknown) => Promise<string>;
+  skipPermission: true;
+  defer: "never";
+}
+
+/** Settings for every SDK session, new or resumed: only Archon's tools, if any (A-02). */
 export interface SdkSessionSettings {
   streaming: boolean;
+  /** Archon's tools for this session; empty for chat only. */
+  tools: SdkTool[];
+  /** Exactly `custom:<name>` for each of `tools`, so no built-in or MCP tool exists. */
   availableTools: string[];
   skipCustomInstructions: boolean;
   workingDirectory: string;
@@ -95,10 +108,11 @@ export function denyAllPermissions(_request: unknown): { kind: "reject" } {
   return { kind: "reject" };
 }
 
-export function sessionSettings(workingDirectory: string): SdkSessionSettings {
+export function sessionSettings(workingDirectory: string, tools: SdkTool[] = []): SdkSessionSettings {
   return {
     streaming: true,
-    availableTools: [],
+    tools,
+    availableTools: tools.map((tool) => `custom:${tool.name}`),
     skipCustomInstructions: true,
     workingDirectory,
     onPermissionRequest: denyAllPermissions,
@@ -178,6 +192,75 @@ const fingerprint = (token: string): string => createHash("sha256").update(token
 /** A token as the runtime would take it: one printable line. */
 const TOKEN = /^[\x21-\x7e]{1,4096}$/;
 
+/** A tool name the SDK takes as `custom:<name>`. */
+const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * What a live SDK session's tool handlers reach: the tools of the conversation that opened it
+ * last, and the running turn's idle-timer pause and resume. Handlers look tools up here at call
+ * time, so a reused live session always calls the current open's tools.
+ */
+interface ToolBinding {
+  tools: Map<string, AgentTool>;
+  /** A tool call started (the running turn pauses its idle timer) and returned (it restarts it). */
+  enter: () => void;
+  leave: () => void;
+}
+
+/** A live SDK session with its tool binding and the tool names it was registered with. */
+interface LiveSession {
+  readonly session: SdkSession;
+  readonly binding: ToolBinding;
+  readonly names: string;
+}
+
+/** Calls a tool through the binding; anything but text, and any rejection, becomes the fixed "Tool failed.". */
+async function callTool(binding: ToolBinding, name: string, args: unknown): Promise<string> {
+  binding.enter();
+  try {
+    const tool = binding.tools.get(name);
+    const result: unknown = tool ? await tool.run(args) : TOOL_FAILED;
+    return typeof result === "string" ? result : TOOL_FAILED;
+  } catch {
+    return TOOL_FAILED;
+  } finally {
+    binding.leave();
+  }
+}
+
+/** The SDK registrations for a binding's tools: each with skipPermission, never deferred (C-04). */
+function sdkTools(binding: ToolBinding): SdkTool[] {
+  return [...binding.tools.values()].map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+    handler: (args: unknown) => callTool(binding, tool.name, args),
+    skipPermission: true,
+    defer: "never",
+  }));
+}
+
+/** Checks the tools a caller passed; any bad name or shape fails the open. */
+function toolMap(tools: unknown): Map<string, AgentTool> {
+  const map = new Map<string, AgentTool>();
+  if (tools === undefined) return map;
+  if (!Array.isArray(tools)) throw new AgentError("unavailable", "Tools");
+  for (const tool of tools as unknown[]) {
+    const name = field(tool, "name");
+    const ok =
+      typeof name === "string" &&
+      TOOL_NAME.test(name) &&
+      !map.has(name) &&
+      typeof field(tool, "description") === "string" &&
+      typeof field(tool, "parameters") === "object" &&
+      field(tool, "parameters") !== null &&
+      typeof field(tool, "run") === "function";
+    if (!ok) throw new AgentError("unavailable", "Tools");
+    map.set(name, tool as AgentTool);
+  }
+  return map;
+}
+
 /** One user's client: made from one token, current until the token changes or the client fails. */
 interface UserClient {
   readonly githubId: number;
@@ -188,7 +271,7 @@ interface UserClient {
   busy: number;
   retired: boolean;
   /** Live SDK sessions on this client by ID, reused by later opens instead of a resume. */
-  readonly sessions: Map<string, SdkSession>;
+  readonly sessions: Map<string, LiveSession>;
 }
 
 export function createCopilotAgent(options: CopilotAgentOptions): Agent {
@@ -256,20 +339,26 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
     return entry;
   }
 
-  function remember(entry: UserClient, session: SdkSession): SdkSession {
-    if (!entry.sessions.has(session.sessionId) && onEvent) session.on((event) => onEvent(event.type));
-    entry.sessions.set(session.sessionId, session);
-    return session;
+  function remember(entry: UserClient, session: SdkSession, binding: ToolBinding): LiveSession {
+    if (entry.sessions.get(session.sessionId)?.session !== session && onEvent) session.on((event) => onEvent(event.type));
+    const live: LiveSession = { session, binding, names: [...binding.tools.keys()].join(" ") };
+    entry.sessions.set(session.sessionId, live);
+    return live;
   }
 
-  async function openSession(entry: UserClient, resumeId: string | undefined): Promise<{ session: SdkSession; resumed: boolean }> {
+  async function openSession(entry: UserClient, resumeId: string | undefined, tools: Map<string, AgentTool>): Promise<{ live: LiveSession; resumed: boolean }> {
     const sdk = await entry.started;
-    const settings = sessionSettings(workingDirectory);
+    const binding: ToolBinding = { tools, enter: ignore, leave: ignore };
+    const settings = () => sessionSettings(workingDirectory, sdkTools(binding));
     if (resumeId !== undefined && RESUME_ID.test(resumeId)) {
       const live = entry.sessions.get(resumeId);
-      if (live) return { session: live, resumed: true };
+      // A live session registered with the same tool names takes this open's tools; any other resumes to register again.
+      if (live && live.names === [...tools.keys()].join(" ")) {
+        live.binding.tools = tools;
+        return { live, resumed: true };
+      }
       try {
-        return { session: remember(entry, await sdk.resumeSession(resumeId, settings)), resumed: true };
+        return { live: remember(entry, await sdk.resumeSession(resumeId, settings()), binding), resumed: true };
       } catch (error) {
         const category = classifyError(error);
         if (category === "network") retire(entry);
@@ -279,7 +368,7 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
       }
     }
     try {
-      return { session: remember(entry, await sdk.createSession(settings)), resumed: false };
+      return { live: remember(entry, await sdk.createSession(settings()), binding), resumed: false };
     } catch (error) {
       const category = classifyError(error);
       if (category === "unavailable" || category === "network") retire(entry);
@@ -293,6 +382,9 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
       const user = open?.user;
       if (!user || !Number.isSafeInteger(user.githubId) || user.githubId <= 0) throw new AgentError("unavailable", "User");
       if (typeof user.token !== "string" || !TOKEN.test(user.token)) throw new AgentError("not-signed-in", "Credentials");
+      const tools = toolMap(open.tools);
+      const limit = open.turnLimitMs;
+      const turnLimitMs = typeof limit === "number" && Number.isFinite(limit) && limit > 0 ? limit : turnTimeoutMs;
       const entry = clientFor(user);
       // The conversation holds its client from the open until its first turn settles, then during each turn.
       entry.busy++;
@@ -303,14 +395,15 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
         entry.busy--;
         stopIfIdle(entry);
       };
-      let opened: { session: SdkSession; resumed: boolean };
+      let opened: { live: LiveSession; resumed: boolean };
       try {
-        opened = await openSession(entry, open.resumeId);
+        opened = await openSession(entry, open.resumeId, tools);
       } catch (error) {
         release();
         throw toAgentError(error);
       }
-      const { session, resumed } = opened;
+      const { live, resumed } = opened;
+      const { session, binding } = live;
       return {
         id: session.sessionId,
         resumed,
@@ -322,14 +415,29 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
           }
           let streamed = "";
           let idleTimer: ReturnType<typeof setTimeout> | undefined;
-          let failIdle: (error: AgentError) => void = ignore;
-          const idle = new Promise<never>((_, reject) => (failIdle = reject));
+          let failTurn: (error: AgentError) => void = ignore;
+          const timedOut = new Promise<never>((_, reject) => (failTurn = reject));
+          /** Tool calls running now; the idle timer is off while any runs. */
+          let running = 0;
           // Only new reply text from the main agent counts as progress: in a live stall other SDK
-          // events (usage, telemetry, retries) can go on until the turn timeout.
+          // events (usage, telemetry, retries) can go on until the turn timeout. A tool call is
+          // progress too: the timer pauses while it runs and restarts when it returns (C-04).
           const touch = () => {
             clearTimeout(idleTimer);
-            idleTimer = setTimeout(() => failIdle(new AgentError("unavailable", "IdleTimeout")), idleTimeoutMs);
+            if (running > 0) return;
+            idleTimer = setTimeout(() => failTurn(new AgentError("unavailable", "IdleTimeout")), idleTimeoutMs);
           };
+          const enter = () => {
+            running++;
+            clearTimeout(idleTimer);
+          };
+          const leave = () => {
+            running = Math.max(0, running - 1);
+            touch();
+          };
+          binding.enter = enter;
+          binding.leave = leave;
+          const limitTimer = setTimeout(() => failTurn(new AgentError("unavailable", "TurnLimit")), turnLimitMs);
           const off = session.on((event) => {
             if (event.agentId) return;
             if (TEXT_EVENT.test(event.type)) touch();
@@ -342,9 +450,9 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
           });
           try {
             touch();
-            const sending = session.sendAndWait(prompt, turnTimeoutMs);
+            const sending = session.sendAndWait(prompt, turnLimitMs);
             sending.catch(ignore);
-            const reply = await Promise.race([sending, idle]);
+            const reply = await Promise.race([sending, timedOut]);
             const content = field(field(reply, "data"), "content");
             return typeof content === "string" && content !== "" ? content : streamed;
           } catch (error) {
@@ -352,6 +460,11 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
             throw toAgentError(error);
           } finally {
             clearTimeout(idleTimer);
+            clearTimeout(limitTimer);
+            if (binding.enter === enter) {
+              binding.enter = ignore;
+              binding.leave = ignore;
+            }
             off();
             release();
           }

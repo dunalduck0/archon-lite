@@ -1,24 +1,35 @@
-// `npm run test:remote` (Flows 4–5, C-07): checks the deployed v0.4 service from this machine with
-// headless Edge in a disposable profile, the OAuth stand-in and the real SDK on the host. Requests
-// outside Edge trust only the deployed certificate, read over SSH. Keeps the session cookie and the
-// form token in memory only and never prints them; prints one sanitized line on failure (exit 1).
-// The only script that reaches outside scripts/: it reuses the e2e disposable Edge launcher.
-import { request } from "node:https";
+// `npm run test:remote [-- --sign-out]` (Flows 4–5, C-07): checks the deployed v0.5 service from
+// this machine with headless Edge in fresh disposable profiles that hold only the sign-in saved by
+// `npm run remote -- signin` (never a new device flow), the real SDK, the arena repository and dev
+// containers on the host. Requests outside Edge trust only the deployed certificate, read over SSH.
+// Keeps the session cookie and the form token in memory only and never prints them; prints one
+// sanitized line on failure (exit 1). Reaches outside scripts/ only for the e2e Edge launcher.
 import { launchEdge } from "../test/e2e/edge.ts";
 import type { Edge } from "../test/e2e/edge.ts";
 import { remote, sanitizeLines } from "./release.ts";
-import { createReleaseOps, readAuthors, readCertificate, readPreDeploySession } from "./release-ops.ts";
-import { codeWord, failureLine, runRemoteCheck } from "./remote-check.ts";
-import type { PageState, Probe, ProbeResult, RemoteBrowser, RemoteCheckOps, ShownMessage } from "./remote-check.ts";
-import { Failure, LEGACY_PORT, portClosed, SERVICE_HOST, SERVICE_PORT, SERVICE_URL, serviceHealthy, UNIT } from "./ubuntu.ts";
+import {
+  createReleaseOps,
+  listDevContainers,
+  readAuthors,
+  readCertificate,
+  readPreDeploySession,
+  readRepository,
+  readTokenCounts,
+  removeVerifyContainer,
+  runVerification,
+} from "./release-ops.ts";
+import { codeWord, failureLine, forgetRemoteSession, loadRemoteSession, RETIRED_PORTS, runRemoteCheck } from "./remote-check.ts";
+import type { PageState, RemoteBrowser, RemoteCheckOps, ShownMessage } from "./remote-check.ts";
+import { Failure, portClosed, SERVICE_HOST, SERVICE_URL, serviceHealthy, serviceProbe, SESSION_COOKIE, UNIT } from "./ubuntu.ts";
 
 type Page = Awaited<ReturnType<Edge["context"]["newPage"]>>;
 
 const NAVIGATION_TIMEOUT_MS = 30 * 1000;
+/** A repository session's first page waits for the clone (C-12). */
+const CLONE_TIMEOUT_MS = 3 * 60 * 1000;
 /** Enough of the unit's journal to hold the outage's failed saves (Flow 5). */
 const JOURNAL_LINES = 300;
 const SESSION_URL = /\/sessions\/[0-9a-f-]{36}$/;
-const SESSION_COOKIE = "__Host-archon_session";
 /** Playwright and Node debug switches could log the cookie or a form token (A-05). */
 const DEBUG_SWITCHES = ["DEBUG", "DEBUG_FILE", "PWDEBUG", "PW_TEST_DEBUG", "NODE_DEBUG"];
 
@@ -31,25 +42,37 @@ async function pageState(page: Page, status: number | null): Promise<PageState> 
   };
 }
 
-/** The shown history: role from each message's class, the partial row and a disabled reply box mean running. */
+/**
+ * The shown history: role from each message's class; a tool entry's name and status from its
+ * summary and class, its text the literal output. The partial row, a running tool entry and a
+ * disabled reply box mean running.
+ */
 async function history(page: Page): Promise<{ messages: ShownMessage[]; running: boolean }> {
   const rows = await page.locator("ol.history > li.message").evaluateAll((items) =>
     items.map((item) => ({
-      role: item.classList.contains("notice") ? "notice" : item.classList.contains("user") ? "user" : "assistant",
+      role: item.classList.contains("tool") ? "tool" : item.classList.contains("notice") ? "notice" : item.classList.contains("user") ? "user" : "assistant",
       partial: item.classList.contains("partial"),
+      status: [...item.classList].find((name) => name.startsWith("tool-"))?.slice("tool-".length) ?? "",
+      summary: item.querySelector("details > summary")?.textContent ?? "",
       text: item.querySelector(".text")?.textContent ?? "",
     })),
   );
   const disabled = (await page.locator("#reply-prompt").count()) > 0 && (await page.locator("#reply-prompt").isDisabled());
+  const toolRunning = (row: (typeof rows)[number]) => row.role === "tool" && row.status === "running";
   const messages: ShownMessage[] = rows
-    .filter((row) => !row.partial)
-    .map((row) => ({ role: row.role === "notice" ? "notice" : row.role === "user" ? "user" : "assistant", text: row.text }));
-  return { messages, running: disabled || rows.some((row) => row.partial) };
+    .filter((row) => !row.partial && !toolRunning(row))
+    .map((row): ShownMessage => {
+      if (row.role === "tool") return { role: "tool", text: row.text, tool: row.summary.split(" · ")[0] ?? "", status: row.status };
+      return { role: row.role === "notice" ? "notice" : row.role === "user" ? "user" : "assistant", text: row.text };
+    });
+  return { messages, running: disabled || rows.some((row) => row.partial || toolRunning(row)) };
 }
 
-async function openBrowser(print: (line: string) => void): Promise<RemoteBrowser> {
+/** Headless Edge in a fresh disposable profile that holds only the saved session cookie. */
+async function openBrowser(cookie: string): Promise<RemoteBrowser> {
   const edge = await launchEdge();
   try {
+    await edge.context.addCookies([{ name: SESSION_COOKIE, value: cookie, url: SERVICE_URL, secure: true, httpOnly: true, sameSite: "Lax" }]);
     const page = await edge.context.newPage();
     page.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
     return {
@@ -57,21 +80,6 @@ async function openBrowser(print: (line: string) => void): Promise<RemoteBrowser
         async open(url) {
           const response = await page.goto(url);
           return pageState(page, response?.status() ?? null);
-        },
-        async signIn() {
-          const authorize = page.getByRole("button", { name: "Authorize (stand-in)" });
-          // Chromium may warn before a form on an HTTPS page leads to the plain-HTTP stand-in.
-          const proceed = page.locator("#proceed-button");
-          await page.locator("form.signin button").click();
-          await authorize.or(proceed).first().waitFor({ state: "visible" });
-          if (await proceed.isVisible()) {
-            print("test:remote: Edge warned that the sign-in form leads to the plain-HTTP stand-in; sent anyway");
-            await proceed.click();
-            await authorize.waitFor({ state: "visible" });
-          }
-          if (!/\/login\/oauth\/authorize\?/.test(page.url())) throw new Failure("the sign-in button did not lead to the stand-in's authorize page");
-          await Promise.all([page.waitForURL(`${SERVICE_URL}/`), authorize.click()]);
-          return pageState(page, null);
         },
         async login() {
           return ((await page.locator("details.account .login").first().textContent()) ?? "").trim();
@@ -83,10 +91,17 @@ async function openBrowser(print: (line: string) => void): Promise<RemoteBrowser
           const hrefs = await page.locator("ul.sessions a").evaluateAll((links) => links.map((link) => link.getAttribute("href") ?? ""));
           return hrefs.flatMap((href) => /^\/sessions\/([0-9a-f-]{36})$/.exec(href)?.[1] ?? []);
         },
-        async startSession(prompt) {
+        async startSession(prompt, repository) {
           await page.locator("#new-prompt").fill(prompt);
-          await Promise.all([page.waitForURL(SESSION_URL), page.locator("form.new-session button").click()]);
+          if (repository !== undefined) await page.locator("#new-repository").fill(repository);
+          await Promise.all([page.waitForURL(SESSION_URL, { timeout: CLONE_TIMEOUT_MS }), page.locator("form.new-session button").click()]);
           return page.url();
+        },
+        async repository() {
+          const header = page.locator("p.session-repository");
+          if ((await header.count()) === 0) return null;
+          const text = async (selector: string) => ((await header.locator(selector).first().textContent()) ?? "").trim();
+          return { repository: await text(".repository"), branch: await text(".branch") };
         },
         async reply(prompt) {
           await page.locator("#reply-prompt").fill(prompt);
@@ -105,7 +120,7 @@ async function openBrowser(print: (line: string) => void): Promise<RemoteBrowser
       },
       async sessionCookie() {
         const cookies = await edge.context.cookies(SERVICE_URL);
-        return cookies.find((cookie) => cookie.name === SESSION_COOKIE)?.value ?? "";
+        return cookies.find((c) => c.name === SESSION_COOKIE)?.value ?? "";
       },
       close: () => edge.close(),
     };
@@ -113,31 +128,6 @@ async function openBrowser(print: (line: string) => void): Promise<RemoteBrowser
     await edge.close();
     throw error;
   }
-}
-
-/** One request outside Edge that trusts only the deployed certificate and follows no redirect. */
-function probe(ca: string, input: Probe): Promise<ProbeResult> {
-  const body = input.form === undefined ? undefined : new URLSearchParams(input.form).toString();
-  const headers: Record<string, string> = {};
-  if (input.cookie !== undefined) headers.Cookie = `${SESSION_COOKIE}=${input.cookie}`;
-  if (input.origin !== undefined) headers.Origin = input.origin;
-  if (body !== undefined) {
-    headers["Content-Type"] = "application/x-www-form-urlencoded";
-    headers["Content-Length"] = String(Buffer.byteLength(body));
-  }
-  return new Promise((done, fail) => {
-    const req = request(
-      { host: SERVICE_HOST, port: SERVICE_PORT, path: input.path, method: input.method, headers, ca, agent: false, timeout: 10_000 },
-      (res) => {
-        res.resume();
-        res.on("end", () => done({ status: res.statusCode ?? 0, location: String(res.headers.location ?? "") }));
-        res.on("error", () => fail(new Failure(`the ${input.method} ${input.path} request failed`)));
-      },
-    );
-    req.on("timeout", () => req.destroy());
-    req.on("error", () => fail(new Failure(`the ${input.method} ${input.path} request failed with the deployed certificate`)));
-    req.end(body);
-  });
 }
 
 const secrets: string[] = [];
@@ -148,11 +138,22 @@ async function realOps(): Promise<RemoteCheckOps> {
   const ca = await readCertificate();
   return {
     healthy: () => serviceHealthy(ca, 5000),
-    legacyClosed: () => portClosed(LEGACY_PORT, 3000),
+    async retiredOpen() {
+      const open: number[] = [];
+      for (const port of RETIRED_PORTS) if (!(await portClosed(port, 3000))) open.push(port);
+      return open;
+    },
+    savedSession: () => loadRemoteSession(),
+    forgetSession: () => forgetRemoteSession(),
     preDeploySession: readPreDeploySession,
     authors: readAuthors,
-    probe: (input) => probe(ca, input),
-    openBrowser: () => openBrowser(print),
+    probe: (input) => serviceProbe(ca, input),
+    openBrowser,
+    repository: readRepository,
+    verify: runVerification,
+    removeVerifyContainer,
+    devContainers: listDevContainers,
+    tokenScan: readTokenCounts,
     async instance() {
       const unit = await release.unitState(UNIT);
       return { active: unit.active, invocation: unit.invocation };
@@ -183,12 +184,16 @@ process.on("SIGTERM", onSignal);
 try {
   const switches = DEBUG_SWITCHES.filter((name) => (process.env[name] ?? "") !== "");
   if (switches.length > 0) throw new Failure(`unset ${switches.join(", ")}: debug logging could record the session cookie`);
-  const result = await runRemoteCheck(await realOps(), { cancelled });
+  const args = process.argv.slice(2);
+  if (args.some((arg) => arg !== "--sign-out")) throw new Failure("usage: npm run test:remote [-- --sign-out]");
+  const result = await runRemoteCheck(await realOps(), { cancelled, signOut: args.includes("--sign-out") });
   console.log(
-    `test:remote PASS — pinned HTTPS, ${SERVICE_HOST}:${LEGACY_PORT} closed, signed-out redirect, sign-in through the stand-in as ${result.login}, ` +
-      `${result.sessions} sessions authored by the owner, pre-deploy session ${result.preDeploy.slice(0, 8)} resumed, real reply, ` +
-      `restart (instance ${result.before.slice(0, 8)} -> ${result.after.slice(0, 8)}) with the same cookie and history, follow-up recalled the code word, ` +
-      `c1-pg stop under the running service and catch-up (${result.messages} messages in ${new URL(result.sessionUrl).pathname}), forged sign-outs refused, sign-out works`,
+    `test:remote PASS — pinned HTTPS, ${RETIRED_PORTS.map((port) => `${SERVICE_HOST}:${port}`).join(" and ")} closed, signed-out redirect, saved sign-in as ${result.login} in fresh Edge profiles, ` +
+      `${result.sessions} sessions authored by the owner, pre-deploy session ${result.preDeploy.slice(0, 8)} resumed, tool-free chat, real reply, ` +
+      `repository session ${result.repositorySession.slice(0, 8)} with ${result.commits} local commit(s) and ${result.verified} tests passing in its verification container, no container left, no token-shaped text, ` +
+      `restart (instance ${result.before.slice(0, 8)} -> ${result.after.slice(0, 8)}) with the same cookie and history, follow-up recalled the code word, resumed repository work, ` +
+      `c1-pg stop under the running service and catch-up (${result.messages} messages in ${new URL(result.sessionUrl).pathname}), forged sign-outs refused, ` +
+      (result.signedOut ? "sign-out works and the saved sign-in is deleted" : "real sign-out not run"),
   );
 } catch (error) {
   console.error(failureLine(error, secrets));

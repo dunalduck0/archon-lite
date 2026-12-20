@@ -1,15 +1,15 @@
 // C-02 Web behind C-10 Identity (A-01, A-19, A-23), LAN-independent: the real handler, real
-// Sessions over the stand-in agent and real Identity against the fake GitHub (C-11), served on
-// loopback but configured for a LAN address, so requests name that address in Host and Origin.
+// Sessions over the scripted agent and real Identity against the fake GitHub's device flow (C-11),
+// served on loopback but configured for a LAN address, so requests name that address in Host and Origin.
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { openIdentity } from "../../src/identity/identity.ts";
+import { PENDING_LIMIT, openIdentity } from "../../src/identity/identity.ts";
 import type { Identity } from "../../src/identity/identity.ts";
 import { createSessions } from "../../src/sessions/sessions.ts";
 import { createFileStore } from "../../src/store/file-store.ts";
-import { SIGNIN_FAILED } from "../../src/web/html.ts";
+import { SIGNIN_BUSY, SIGNIN_DENIED, SIGNIN_EXPIRED, SIGNIN_FAILED } from "../../src/web/html.ts";
 import { CONTENT_SECURITY_POLICY, SESSION_COOKIE, SIGNIN_COOKIE, SIGN_IN_FIRST, createWebHandler } from "../../src/web/web.ts";
 import type { FakeGitHub, FakeGitHubUser } from "../support/fake-github.ts";
 import { testDataDir } from "../support/isolation.ts";
@@ -18,14 +18,15 @@ import type { MemoryStore } from "../support/memory-store.ts";
 import { createScriptedAgent, tokenStub } from "../support/scripted-agent.ts";
 import { request, serveHandler } from "../support/server-fixture.ts";
 import type { HttpResult, RequestOptions } from "../support/server-fixture.ts";
-import { OWNER, STRANGER, gitHubSettings, sessionCookieHeader, setCookieOf, signInFlow, startGitHub } from "../support/sign-in.ts";
+import { FAST_POLL, OWNER, STRANGER, deviceCodeOf, gitHubSettings, sessionCookieHeader, setCookieOf, signInFlow, startGitHub, waitSettled } from "../support/sign-in.ts";
 import type { SignInOptions } from "../support/sign-in.ts";
 import { openEvents } from "../support/sse.ts";
 import { OWNER_ID } from "../support/store-records.ts";
 
 const LAN = "192.168.1.55";
 const COOKIE_FLAGS = "Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax";
-const SIGNIN_FLAGS = "Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax";
+/** The sign-in cookie lasts as long as GitHub's code (the fake's 900 seconds). */
+const SIGNIN_FLAGS = "Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax";
 const CLEARED = "Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax";
 
 interface Lan {
@@ -39,7 +40,7 @@ interface Lan {
   signIn(options?: SignInOptions): ReturnType<typeof signInFlow>;
 }
 
-const cleanups: Array<() => Promise<void>> = [];
+const cleanups: Array<() => Promise<void> | void> = [];
 after(async () => {
   for (const cleanup of cleanups.reverse()) await cleanup();
 });
@@ -58,9 +59,9 @@ async function lan(users: FakeGitHubUser[] = [OWNER, STRANGER], streamRecheckMs?
   let handler: ReturnType<typeof createWebHandler> | undefined;
   const server = await serveHandler((req, res) => handler?.(req, res));
   cleanups.push(() => server.close());
-  github.redirectUri = `http://${LAN}:${server.port}/auth/github/callback`;
   const store = createFileStore(join(data.dir, "sessions"), { ownerId: OWNER_ID, log });
-  const identity = await openIdentity({ dataDir: data.dir, store, github: gitHubSettings(github, LAN, server.port), ownerId: OWNER_ID, log });
+  const identity = await openIdentity({ dataDir: data.dir, store, github: gitHubSettings(github), ownerId: OWNER_ID, log, schedule: FAST_POLL });
+  cleanups.push(() => identity.close());
   handler = createWebHandler(sessions, { identity, host: LAN, log, ...(streamRecheckMs ? { streamRecheckMs } : {}) });
   return {
     port: server.port,
@@ -76,25 +77,27 @@ async function lan(users: FakeGitHubUser[] = [OWNER, STRANGER], streamRecheckMs?
 
 async function signedIn(l: Lan): Promise<{ cookie: string; headers: { Cookie: string } }> {
   const result = await l.signIn();
-  assert.ok(result.cookie, `signed in: ${result.callback.status}`);
+  assert.ok(result.cookie, `signed in: ${result.final.status}`);
   return { cookie: result.cookie, headers: { Cookie: `theme=dark; ${sessionCookieHeader(result.cookie)}` } };
 }
 
-function assertSignInPage(res: HttpResult, status: number, error?: string): void {
+function assertSignInPage(res: HttpResult, status: number, error?: string, button = "Sign in with GitHub"): void {
   assert.equal(res.status, status);
   assert.equal(res.headers["content-type"], "text/html; charset=utf-8");
   assert.equal(res.headers["content-security-policy"], CONTENT_SECURITY_POLICY);
-  assert.match(res.body, /<form class="signin" method="post" action="\/auth\/github"><button type="submit">Sign in with GitHub<\/button><\/form>/);
+  assert.ok(res.body.includes(`<form class="signin" method="post" action="/auth/github"><button type="submit">${button}</button></form>`), res.body);
   assert.ok(!/<script\b/i.test(res.body), "no script");
   assert.ok(!res.body.includes("sessions"), "no session list");
-  if (error) assert.ok(res.body.includes(`<p class="error" role="alert">${error}</p>`));
+  if (error) assert.ok(res.body.includes(`<p class="error" role="alert">${error}</p>`), res.body);
   else assert.ok(!res.body.includes('role="alert"'));
 }
+
+const signinCookieHeader = (value: string) => ({ Cookie: `${SIGNIN_COOKIE}=${value}` });
 
 test("off loopback, Host must name the configured address and port; localhost and loopback are foreign (A-01)", async () => {
   const l = await lan();
   for (const host of [`localhost:${l.port}`, `127.0.0.1:${l.port}`, `${LAN}:${l.port + 1}`, LAN, "evil.example"]) {
-    for (const path of ["/healthz", "/signin", "/", "/auth/github/callback"]) {
+    for (const path of ["/healthz", "/signin", "/", "/signin/device", "/signin/device/status"]) {
       const res = await l.get({ path, headers: { Host: host } });
       assert.equal(res.status, 400, `${host} ${path}`);
       assert.equal(res.body, "Bad request: unexpected Host.");
@@ -104,13 +107,14 @@ test("off loopback, Host must name the configured address and port; localhost an
     assert.equal(post.headers["set-cookie"], undefined);
   }
   assert.equal((await l.get({ path: "/healthz", headers: { Host: `${LAN.toUpperCase()}:${l.port}` } })).status, 200);
+  assert.equal(l.github.requests.length, 0, "nothing reached GitHub");
 });
 
 test("without a browser session, pages redirect to /signin, posts and streams get 401, and nothing reaches the agent (A-19)", async () => {
   const l = await lan();
   for (const path of ["/healthz", "/static/style.css", "/static/app.js"]) assert.equal((await l.get({ path })).status, 200, `${path} is open`);
   assertSignInPage(await l.get({ path: "/signin" }), 200);
-  for (const path of ["/", "/sessions/00000000-0000-4000-8000-000000000000", "/nowhere", "/healthz/x"]) {
+  for (const path of ["/", "/sessions/00000000-0000-4000-8000-000000000000", "/nowhere", "/healthz/x", "/auth/github/callback?code=x&state=y"]) {
     const res = await l.get({ path });
     assert.equal(res.status, 303, path);
     assert.equal(res.headers.location, "/signin");
@@ -138,24 +142,55 @@ test("without a browser session, pages redirect to /signin, posts and streams ge
   assert.deepEqual(l.logs, []);
 });
 
-test("sign-in: a Secure HttpOnly Lax sign-in cookie, then the owner's session cookie and home; the cookie opens pages, posts and streams", async () => {
+test("device sign-in: a Secure HttpOnly Lax sign-in cookie for the code's lifetime, the code page, its status route, then the owner's session cookie and home", async () => {
   const l = await lan();
-  const result = await l.signIn();
   const start = await l.get({ path: "/auth/github", form: {} });
   assert.equal(start.status, 303);
-  assert.ok(String(start.headers.location).startsWith(`${l.github.url}/login/oauth/authorize?`));
-  assert.equal(setCookieOf(start, SIGNIN_COOKIE)?.attributes, SIGNIN_FLAGS);
-  assert.equal(result.callback.status, 303);
-  assert.equal(result.callback.headers.location, "/");
-  assert.equal(setCookieOf(result.callback, SESSION_COOKIE)?.attributes, COOKIE_FLAGS);
-  assert.deepEqual(setCookieOf(result.callback, SIGNIN_COOKIE), { value: "", attributes: CLEARED }, "the sign-in cookie is cleared");
+  assert.equal(start.headers.location, "/signin/device");
+  const handed = setCookieOf(start, SIGNIN_COOKIE);
+  assert.equal(handed?.attributes, SIGNIN_FLAGS);
+  assert.match(handed?.value ?? "", /^[A-Za-z0-9_-]{43}$/);
+  const ask = l.github.requests.find((r) => r.path === "/login/device/code");
+  assert.deepEqual(ask?.fields, { client_id: "Iv1.test-client", scope: "repo read:org" });
 
-  const cookie = { Cookie: sessionCookieHeader(result.cookie ?? "") };
+  const status = async (headers: Record<string, string> = signinCookieHeader(handed?.value ?? "")) => {
+    const res = await l.get({ path: "/signin/device/status", headers });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers["content-type"], "application/json; charset=utf-8");
+    return JSON.parse(res.body) as unknown;
+  };
+  const page = await l.get({ path: "/signin/device", headers: signinCookieHeader(handed?.value ?? "") });
+  assert.equal(page.status, 200);
+  assert.equal(page.headers["content-security-policy"], CONTENT_SECURITY_POLICY);
+  const shown = deviceCodeOf(page.body);
+  assert.ok(shown);
+  assert.match(shown.userCode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  assert.equal(shown.verificationUri, `${l.github.url}/login/device`);
+  assert.ok(page.body.includes(`<a class="verification" href="${l.github.url}/login/device" target="_blank" rel="noopener noreferrer">`));
+  assert.ok(page.body.includes('<main class="standalone" data-signin="device">'));
+  assert.ok(page.body.includes('<script src="/static/app.js" defer></script>'), "the page script asks the status route");
+  assert.ok(page.body.includes('<a class="refresh" href="/signin/device">Refresh</a>'), "and without script, Refresh does");
+  for (const code of l.github.deviceCodes) assert.ok(!page.body.includes(code), "the device code never reaches the browser");
+  assert.deepEqual(await status(), { status: "pending" });
+  assert.deepEqual(await status({}), { status: "failed" }, "another browser learns nothing");
+  assert.equal((await l.get({ path: "/signin/device", headers: signinCookieHeader(handed?.value ?? "") })).status, 200, "Refresh while pending shows the code again");
+
+  assert.ok(l.github.approve(shown.userCode));
+  assert.equal(await waitSettled(l.port, handed?.value ?? "", { authority: LAN }), "ready");
+  const done = await l.get({ path: "/signin/device", headers: signinCookieHeader(handed?.value ?? "") });
+  assert.equal(done.status, 303);
+  assert.equal(done.headers.location, "/");
+  const session = setCookieOf(done, SESSION_COOKIE);
+  assert.equal(session?.attributes, COOKIE_FLAGS);
+  assert.deepEqual(setCookieOf(done, SIGNIN_COOKIE), { value: "", attributes: CLEARED }, "the sign-in cookie is cleared");
+  assert.deepEqual(await status(), { status: "failed" }, "the result was handed out once");
+
+  const cookie = { Cookie: sessionCookieHeader(session?.value ?? "") };
   const home = await l.get({ headers: cookie });
   assert.equal(home.status, 200);
   assert.match(home.body, /No sessions yet\./);
   assert.match(home.body, /<span class="login">owner-octo<\/span>/);
-  const formToken = l.identity.formToken(result.cookie ?? "");
+  const formToken = l.identity.formToken(session?.value ?? "");
   assert.ok(home.body.includes(`<input type="hidden" name="form_token" value="${formToken}">`));
   assert.equal((await l.get({ path: "/signin", headers: cookie })).headers.location, "/", "signed in: /signin goes home");
   const created = await l.get({ path: "/sessions", form: { prompt: "hello over the LAN" }, headers: cookie });
@@ -178,43 +213,71 @@ test("sign-in: a Secure HttpOnly Lax sign-in cookie, then the owner's session co
     assert.equal(begin.headers["set-cookie"], undefined);
     assert.equal((await l.get({ path: "/signout", form: { form_token: formToken }, headers: { ...cookie, Origin: origin } })).status, 403);
   }
-  assert.ok(l.identity.check(result.cookie), "still signed in");
+  assert.equal(l.github.requests.filter((r) => r.path === "/login/device/code").length, 1, "refused sign-ins asked GitHub nothing");
+  assert.ok(l.identity.check(session?.value), "still signed in");
   assert.deepEqual(l.sent(), ["hello over the LAN"]);
-  for (const line of l.logs) assert.ok(!line.includes(result.cookie ?? "-") && !l.github.issuedTokens.some((t) => line.includes(t)));
+  for (const line of l.logs) {
+    for (const secret of [session?.value ?? "-", handed?.value ?? "-", ...l.github.issuedTokens, ...l.github.deviceCodes]) assert.ok(!line.includes(secret));
+  }
 });
 
-test("a failed or refused callback clears the sign-in cookie: not admitted is 403, anything else 400 with one fixed reason (A-23)", async () => {
+test("a sign-in that does not finish clears the sign-in cookie: not admitted is 403; cancelled, expired or anything else is 400 with its reason and Try again (A-23)", async () => {
   const l = await lan();
-  l.github.approver = STRANGER.id;
-  const stranger = await l.signIn();
-  assert.equal(stranger.callback.status, 403);
-  assert.match(stranger.callback.body, /<h1>Not admitted<\/h1>/);
+  const stranger = await l.signIn({ as: STRANGER.id });
+  assert.equal(stranger.final.status, 403);
+  assert.match(stranger.final.body, /<h1>Not admitted<\/h1>/);
   assert.equal(stranger.cookie, undefined);
-  assert.deepEqual(setCookieOf(stranger.callback, SIGNIN_COOKIE), { value: "", attributes: CLEARED });
-  l.github.approver = OWNER.id;
-  const failures: SignInOptions[] = [
-    { deny: true },
-    { signinCookie: null },
-    { alter: (q) => q.set("state", "forged") },
-    { alter: (q) => q.delete("code") },
-  ];
-  for (const options of failures) {
-    const res = await l.signIn(options);
-    assertSignInPage(res.callback, 400, SIGNIN_FAILED);
-    assert.equal(res.cookie, undefined);
-    assert.equal(setCookieOf(res.callback, SIGNIN_COOKIE)?.value, "");
-  }
-  // A callback that arrives with no sign-in at all.
-  assertSignInPage(await l.get({ path: "/auth/github/callback?code=x&state=y" }), 400, SIGNIN_FAILED);
+  assert.deepEqual(setCookieOf(stranger.final, SIGNIN_COOKIE), { value: "", attributes: CLEARED });
+
+  const denied = await l.signIn({ deny: true });
+  assertSignInPage(denied.final, 400, SIGNIN_DENIED, "Try again");
+  assert.deepEqual(setCookieOf(denied.final, SIGNIN_COOKIE), { value: "", attributes: CLEARED });
+
+  l.github.script.push("expired_token");
+  const expiring = setCookieOf(await l.get({ path: "/auth/github", form: {} }), SIGNIN_COOKIE)?.value ?? "";
+  assert.equal(await waitSettled(l.port, expiring, { authority: LAN }), "failed");
+  const late = await l.get({ path: "/signin/device", headers: signinCookieHeader(expiring) });
+  assertSignInPage(late, 400, SIGNIN_EXPIRED, "Try again");
+  assert.deepEqual(setCookieOf(late, SIGNIN_COOKIE), { value: "", attributes: CLEARED });
+
+  const noCookie = await l.signIn({ signinCookie: null });
+  assertSignInPage(noCookie.final, 400, SIGNIN_FAILED, "Try again");
+  assert.equal(noCookie.cookie, undefined);
+  const replayed = await l.get({ path: "/signin/device", headers: signinCookieHeader(denied.signinCookie) });
+  assertSignInPage(replayed, 400, SIGNIN_FAILED, "Try again");
+
+  // Try again posts /auth/github afresh: a new code and a new sign-in cookie.
+  const again = await l.get({ path: "/auth/github", form: {} });
+  assert.equal(again.status, 303);
+  assert.notEqual(setCookieOf(again, SIGNIN_COOKIE)?.value, denied.signinCookie);
   assert.deepEqual(l.logs, [
     "sign-in not admitted",
     "sign-in failed: denied",
+    "sign-in failed: expired",
     "sign-in failed: no-pending-sign-in",
-    "sign-in failed: state-mismatch",
-    "sign-in failed: no-code",
     "sign-in failed: no-pending-sign-in",
   ]);
   assert.deepEqual(l.sent(), []);
+  assert.equal(l.saved.saved.size, 0);
+});
+
+test(`sign-in start: a ${PENDING_LIMIT + 1}th pending sign-in is 429; a GitHub that fails or sends an unsafe link is 502 with Try again and no cookie`, async () => {
+  const l = await lan();
+  for (let i = 0; i < PENDING_LIMIT; i++) assert.equal((await l.get({ path: "/auth/github", form: {} })).status, 303);
+  const busy = await l.get({ path: "/auth/github", form: {} });
+  assertSignInPage(busy, 429, SIGNIN_BUSY);
+  assert.equal(busy.headers["set-cookie"], undefined);
+
+  const other = await lan();
+  other.github.nextDeviceAnswer = { verification_uri: "https://evil.example/login/device" };
+  const unsafe = await other.get({ path: "/auth/github", form: {} });
+  assertSignInPage(unsafe, 502, SIGNIN_FAILED, "Try again");
+  assert.equal(unsafe.headers["set-cookie"], undefined);
+  assert.ok(!unsafe.body.includes("evil.example"));
+  await other.github.close();
+  const down = await other.get({ path: "/auth/github", form: {} });
+  assertSignInPage(down, 502, SIGNIN_FAILED, "Try again");
+  assert.deepEqual(other.logs, ["sign-in failed: device-code-unsafe", "sign-in failed: unreachable"]);
 });
 
 test("the account menu escapes the login and shows a GitHub avatar only from avatars.githubusercontent.com", async () => {

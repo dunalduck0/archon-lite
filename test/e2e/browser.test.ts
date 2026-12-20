@@ -2,10 +2,16 @@
 // the C-04 stand-in, driven by headless Edge in a disposable profile (Flows 1–4,
 // A-03–A-05/A-08/A-11). No Copilot login or live SDK run.
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright-core";
-import { NOTICES, RESTART_NOTICE, RESUME_NOTICE, titleOf } from "../../src/sessions/sessions.ts";
+import { NOTICES, RESTART_NOTICE, RESUME_NOTICE, branchFor, titleOf } from "../../src/sessions/sessions.ts";
+import { INVALID_REPOSITORY } from "../../src/web/html.ts";
+import { createFakeRunner } from "../support/fake-runner.ts";
+import { bareRepo, fileUrl } from "../support/git-fixture.ts";
 import { FAKE_TOKEN } from "../support/hostile.ts";
+import { testDataDir } from "../support/isolation.ts";
+import type { TestDataDir } from "../support/isolation.ts";
 import { createGate } from "../support/scripted-agent.ts";
 import type { Gate } from "../support/scripted-agent.ts";
 import { missingSessionError } from "../support/scripted-sdk.ts";
@@ -24,6 +30,7 @@ const INJECTED = "main img, main script, main b, main i, nav img, nav script, na
 let edge: Edge;
 const fixtures: Fixture[] = [];
 const gates: Gate[] = [];
+const remotes: TestDataDir[] = [];
 
 before(async () => {
   edge = await launchEdge();
@@ -33,6 +40,7 @@ after(async () => {
   for (const gate of gates) gate.release();
   await Promise.all(fixtures.map((f) => f.close()));
   await edge?.close();
+  await Promise.all(remotes.map((dir) => dir.remove()));
 });
 
 /** A server the shared browser is signed in to (each new fixture replaces the cookie for 127.0.0.1). */
@@ -320,11 +328,99 @@ test("an open page reconnects across a restart to the saved partial and one rest
   await page.close();
 });
 
+test("a repository session: validation copy, repository and branch, literal expandable tool outputs kept across reconnect and restart; chat and sign-out still work (Flow 2, A-03, A-11)", async () => {
+  const remote = await testDataDir();
+  remotes.push(remote);
+  bareRepo(remote.dir, "c1-fixture", "demo", { "README.md": "# demo <b>bold</b>\n" });
+  const hostileOutput = '<img src=x onerror="window.__pwned=4"><script>window.__pwned=5</script>\n  done';
+  const command = gate();
+  const runner = createFakeRunner([
+    async () => {
+      await command.promise;
+      return { exitCode: 0, output: hostileOutput, truncated: false };
+    },
+  ]);
+  const f = await fixture({
+    runner,
+    gitOwnerUrls: { "c1-fixture": fileUrl(join(remote.dir, "c1-fixture")) },
+    reply: (prompt) =>
+      prompt === "build"
+        ? {
+            toolCalls: [
+              { name: "read_file", args: { path: "README.md" } },
+              { name: "run_command", args: { command: "npm test <b>" } },
+            ],
+            deltas: ["Built <i>ok</i>."],
+          }
+        : { deltas: [`Reply to: ${prompt}`] },
+  });
+  const page = await tab();
+  await page.goto(f.url);
+  await page.locator("#new-prompt").fill("build");
+  await page.locator("#new-repository").fill("not a repository");
+  await page.locator("form.new-session button").click();
+  await until(async () => ((await page.locator("p.error").textContent()) ?? "") === INVALID_REPOSITORY, "the validation copy");
+  assert.equal(await page.locator("ul.sessions > li").count(), 0, "nothing was created");
+  assert.deepEqual(page.problems.splice(0), ["response: 400 /sessions"], "the refusal is a 400 page");
+
+  await page.goto(f.url);
+  await page.locator("#new-prompt").fill("build");
+  await page.locator("#new-repository").fill("c1-fixture/demo");
+  await Promise.all([page.waitForURL(UUID_URL), page.locator("form.new-session button").click()]);
+  const url = page.url();
+  const id = url.slice(url.lastIndexOf("/") + 1);
+  assert.equal(await page.locator(".session-repository .repository").textContent(), "c1-fixture/demo");
+  assert.equal(await page.locator(".session-repository .branch").textContent(), branchFor(id));
+
+  const readme = "tool tool-ok: # demo <b>bold</b>\n";
+  await until(async () => (await page.locator(".message.tool-running").count()) === 1, "the running command, live");
+  assert.deepEqual(await messages(page), ["user: build", readme, "tool tool-running: ", "assistant partial: "], "the running entry before the reply in progress");
+  assert.equal(await page.locator(".message.tool-running summary").textContent(), "run_command · npm test <b> · running");
+
+  // Drop the live connection while the command finishes; the reconnect shows each entry once.
+  await page.route("**/events", (route) => route.abort());
+  assert.equal(f.dropEventStreams(), 1, "one stream for the tab");
+  await until(async () => (await page.locator("p.live").count()) === 1, "the dropped connection");
+  command.release();
+  await until(async () => !(await f.request({ path: new URL(url).pathname })).body.includes("Copilot is replying"), "the turn to end");
+  await page.unroute("**/events");
+  await until(() => replied(page, 4), "the fresh snapshot");
+  const history = ["user: build", readme, `tool tool-ok: Exit code 0\n${hostileOutput}`, "assistant: Built <i>ok</i>."];
+  assert.deepEqual(await messages(page), history, "no duplicates");
+  assert.equal(await page.locator("details[open]").count(), 0, "entries start closed");
+  await page.locator(".message.tool summary").nth(1).click();
+  assert.equal(await page.locator(".message.tool details").nth(1).locator("pre").innerText(), `Exit code 0\n${hostileOutput}`, "literal output, whitespace kept");
+  await assertNoInjection(page);
+
+  await sendInPage(page, "chat");
+  await until(() => replied(page, 6), "a plain reply in the same session");
+  assert.deepEqual((await messages(page)).slice(4), ["user: chat", "assistant: Reply to: chat"]);
+  assert.equal(await page.locator(".message.tool details").nth(1).getAttribute("open"), "", "an opened entry stays open while the page updates");
+
+  await f.restart();
+  await page.reload();
+  assert.deepEqual(await messages(page), [...history, "user: chat", "assistant: Reply to: chat"], "the same history after a restart");
+  assert.equal(await page.locator(".session-repository .branch").textContent(), branchFor(id));
+  await assertNoInjection(page);
+
+  const chat = await startSession(page, f.url, "plain chat");
+  await until(() => replied(page, 2), "the chat-only reply");
+  assert.deepEqual(await messages(page), ["user: plain chat", "assistant: Reply to: plain chat"]);
+  assert.equal(await page.locator(".session-repository").count(), 0, "a chat-only session has no repository header");
+  assert.equal(runner.requests.length, 1, "only the one command ran");
+  await page.locator("details.account summary").click();
+  await Promise.all([page.waitForURL(`${f.url}/signin`), page.getByRole("button", { name: "Sign out" }).click()]);
+  await page.goto(chat);
+  assert.equal(page.url(), `${f.url}/signin`, "signed out");
+  assert.deepEqual(page.problems, []);
+  await page.close();
+});
+
 test("with script off the forms still work, text stays literal and the theme follows the OS (A-03)", async () => {
   const f = await fixture({ reply: () => ({ deltas: HOSTILE_DELTAS }) });
   const noScript = await launchEdge({ javaScriptEnabled: false });
   try {
-    await signInBrowser(noScript.context, f);
+    await signInBrowser(noScript.context, f, { script: false });
     const page = await tab(noScript.context);
     await page.emulateMedia({ colorScheme: "dark" });
     const url = await startSession(page, f.url, HOSTILE_PROMPT);

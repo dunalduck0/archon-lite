@@ -1,6 +1,5 @@
 // Main's command line under test: CLI I/O whose adapter is the real one over a scripted SDK,
 // ports in the test range, and stopping a running CLI as Ctrl+C would.
-import { rmSync } from "node:fs";
 import { createServer } from "node:net";
 import type { Server } from "node:net";
 import { createCopilotAgent } from "../../src/agent/copilot.ts";
@@ -8,21 +7,14 @@ import type { SdkClientFolders } from "../../src/agent/copilot.ts";
 import type { CliIo } from "../../src/main.ts";
 import { createScriptedSdk } from "./scripted-sdk.ts";
 import type { ScriptedSdk } from "./scripted-sdk.ts";
-import { testDataDir } from "./isolation.ts";
 import { assertPortReleased, onFreePort } from "./server-fixture.ts";
-import { CLIENT_ID, NO_GITHUB, writeClientSecret } from "./sign-in.ts";
+import { CLIENT_ID, NO_GITHUB } from "./sign-in.ts";
 import { OWNER_ID } from "./store-records.ts";
-
-const secretFolder = await testDataDir();
-process.once("exit", () => rmSync(secretFolder.dir, { recursive: true, force: true }));
-/** The client secret file every test CLI reads (a fake secret, in a disposable folder). */
-export const CLIENT_SECRET_FILE = await writeClientSecret(secretFolder.dir);
 
 /** The owner and GitHub settings runCli needs, pointing at no GitHub; tests override the URLs with a fake's. */
 export const GITHUB_ENV: Record<string, string> = {
   ARCHON_OWNER_GITHUB_ID: String(OWNER_ID),
   ARCHON_GITHUB_CLIENT_ID: CLIENT_ID,
-  ARCHON_GITHUB_CLIENT_SECRET_FILE: CLIENT_SECRET_FILE,
   ARCHON_GITHUB_OAUTH_URL: NO_GITHUB,
   ARCHON_GITHUB_API_URL: NO_GITHUB,
 };

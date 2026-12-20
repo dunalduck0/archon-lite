@@ -122,6 +122,34 @@ h1 { font-size: 1.3rem; margin: 0; overflow-wrap: anywhere; }
 
 .status { font-size: 0.85rem; color: var(--muted); margin-top: 6px; }
 
+input[type="text"] {
+  font: inherit;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.optional { font-weight: 400; color: var(--muted); }
+
+.session-repository { margin: -8px 0 0; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+
+.repository, .branch, .message.tool summary { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+
+.message.tool { padding: 6px 12px; }
+
+.message.tool summary { cursor: pointer; font-size: 0.85rem; overflow-wrap: anywhere; }
+
+.message.tool pre { margin: 6px 0 0; max-height: 400px; overflow: auto; font-size: 0.85rem; }
+
+.tool-failed summary, .tool-interrupted summary { color: var(--error); }
+
+.tool-refused summary { color: var(--muted); }
+
+.tool-running summary { color: var(--accent); }
+
 .account { margin-top: auto; }
 
 .account summary { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 6px; border-radius: 6px; }
@@ -141,3 +169,5 @@ h1 { font-size: 1.3rem; margin: 0; overflow-wrap: anywhere; }
 .standalone form { align-items: flex-start; }
 
 .standalone button { align-self: flex-start; }
+
+.user-code code { font-size: 1.6rem; letter-spacing: 0.12em; }

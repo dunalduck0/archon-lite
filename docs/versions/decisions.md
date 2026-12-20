@@ -102,3 +102,40 @@ Brief decisions (proxy): optional Repository (`owner/repo`) on new sessions, bou
 | Open | Private-repo clone with a real OAuth app needs the `repo` scope, which conflicts with v0.4's "no extra scope". | Proxy answer: request `repo` scope when the real OAuth app is registered (needed for v0.7 pushes anyway); the stand-in token already has it. Record as outstanding live proof. |
 | Gate | Approve design.md and AGENTS.md for v0.5? | Approved. |
 | Plan | M-14 workspaces + dev container (offline + Ubuntu runner proof), M-15 agent tools + repository turn + UI, M-16 deploy + remote proof. Approve? | PLAN APPROVED (user proxy). |
+
+## v0.5 amendment (round 2): device-flow sign-in and real repository
+
+Brief decisions (proxy, new user rules): stand-ins withdrawn (OAuth stand-in, `c1-oauth-standin` on 4144, `standin-token`, `github-client-secret`, `c1-fixture/demo`), fakes only inside tests, every requirement proven live; per-user credentials only via the product's sign-in (never `gh auth token` or `COPILOT_GH_ACCOUNT_*`; host gh only pushes the arena branch), so `smoke:live` and `scripts/smoke-ubuntu.ts` are retired; sign-in becomes GitHub's OAuth device flow with the shared public client ID `Ov23lir7EqEd0valI9UY` (no secret, scope `repo read:org`); token expiry sealed with the grant, no refresh, expiry or 401 → `not-signed-in`; real repository `dunalduck0/archon-lite-arena` (read-only, commits local); deploy stops setting `ARCHON_GIT_OWNER_URLS` (kept as a test-only seam) and removes stand-in leftovers; Flow 4 signs in once via `npm run remote -- signin` and reuses the saved cookie; real sign-out only with `--sign-out`; owner-only (Bob later); new invariant A-29.
+
+| # | Question or proposal (talk-feature) | Answer |
+|---|---|---|
+| Length | design.md is ~5,700 words, over the 3,000 ceiling; A) move contract detail to a linked file or B) allow exceeding. | B: exceed allowed for v0.5 (as v0.4); edit in place, keep additions tight. |
+| 1 | Seal new grants as `v2` (token + expiry); refuse `v1` grants (stand-in's host token) so the owner signs in once; no migration. | Accepted. |
+| 2 | Routes `POST /auth/github`, `GET /signin/device` (code or completion), `GET /signin/device/status`; Try again re-posts; callback removed. | Accepted. |
+| 3 | Server poller independent of the page; grant stored at once, browser session on next ask; sign-in cookie lasts as long as the code (≤ 15 min). | Accepted. |
+| 4 | At most 5 pending device sign-ins server-wide, fixed "Too many sign-ins in progress" message. | Accepted. |
+| 5 | Check GitHub's answers: verification link on the OAuth origin, user code `^[A-Z0-9-]{4,16}$`, interval 1–60 s (default 5). | Accepted. |
+| 6 | `tokenFor` → `"expired"`, shown as `not-signed-in`; a 401 clone is `unauthorized` → `not-signed-in`. | Accepted. |
+| 7 | `ARCHON_GIT_OWNER_URLS` only `file:`; deploy never sets it (deploy unit test). | Accepted. |
+| 8 | Flow 4 token scan by pattern `gh[opsu]_…`, counts only. | Accepted. |
+| 9 | Flow 4 chat-only session shows no tool entry (A-02's live evidence). | Accepted. |
+| 10 | `remote -- signin` accepts the self-signed cert; cookie in `data/remote-session` (operator-only); `--sign-out` deletes it. | Accepted. |
+| 11 | Deploy drops the host `gh api user` owner guard; `scripts/fixtures/demo/` deleted; cleanup runs every deploy (no-op when clean). | Accepted. |
+| 12 | Risk: device-code phishing; owner approves only codes from pages they opened. | Accepted. |
+| 13 | AGENTS.md: old Windows `standin-token`/`github-client-secret` unused, delete by hand. | Accepted. |
+| Sign-out | How does test:remote prove sign-out without a new code each run? | Forged sign-out every run; real sign-out only with `--sign-out` (then a new sign-in is needed); default reports "not run". Trade-off recorded. |
+| Open | Is `read:org` needed? | Record "verify live; drop if unnecessary". |
+| Open | Does Copilot accept this OAuth app's token? | Unproven assumption; proven by a local Windows sign-in, then Flow 4. |
+| Gate | Approve the amended design.md and AGENTS.md Environments? | Approved in advance by the proxy for exactly this content. |
+
+### v0.5 plan amendment (round 2)
+
+| # | Question (plan-feature) | Proxy answer |
+|---|---|---|
+| 1 | Flow 1, Flow 4 and the phishing rule conflict: may the operator start a device flow and relay the code? | Yes. Design amended (025da19): the owner approves codes from sign-ins the owner or the operator started on this product (4143 pages, the Windows loopback server, `remote -- signin`, the M-16 proof), relayed by the operator's agent. |
+| 2 | When may an agent start a live device flow? | Only after the proxy says the user is ready ("ready for Alice sign-in" first); codes last about 15 minutes. |
+| Note | Bob is live | Coordinator: Bob = dunalduck2, repository dunalduck2/archon-lite-arena-bob (public, no CI, no rules). Same per-author path as Alice; few live prompts (Copilot Free). Mock-Bob approval withdrawn. |
+
+## v0.5 completion (round 2)
+
+- **Q (coordinator rule, 11:31):** may live checks sign users out or start new device flows? **A:** no. Stored grants are reused; a new device flow only after GitHub returns 401 on the stored token or when a target scenario needs a fresh sign-in. `remote -- signin` reuses a working cookie; `test:remote` runs the real sign-out only with `--sign-out`.

@@ -1,20 +1,21 @@
-// C-11 fake GitHub for tests (A-08, A-24): the OAuth authorize page and token endpoint and the
-// API's GET /user, over plain HTTP. It refuses a wrong client, secret or redirect URI and a failed
-// PKCE (S256) check, returns `state` unchanged, and records every request so tests can show that
-// Archon-Lite makes no GitHub writes. Given `tokenFile` instead of `users` it is the OAuth
-// stand-in (test/standin/oauth-standin.ts): no GET /user, and the token endpoint hands out the
-// token in that file, read on each exchange and never logged. Node built-ins only; nothing in
-// src/ imports it.
-import { createHash, randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
+// C-11 fake GitHub for tests (A-08, A-24): the OAuth device flow (POST /login/device/code, a
+// device page where a test approves or cancels a code, and the device-code grant on
+// /login/oauth/access_token) and the API's GET /user, over plain HTTP. It refuses a wrong client
+// or grant type and unknown or used device codes, can script `authorization_pending`,
+// `slow_down`, `expired_token` and `access_denied` answers and a token with or without
+// `expires_in`, and records every request so tests can show that Archon-Lite makes no GitHub
+// writes and polls no faster than asked. Node built-ins only; nothing in src/ imports it.
+import { randomBytes, randomInt } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+
+export const DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
 
 export interface FakeGitHubUser {
   id: number;
   login: string;
   avatar_url?: string;
-  /** The token the token endpoint hands out for this user, which GET /user then knows. Default: a new fake one per sign-in. */
+  /** The token handed out for this user, which GET /user then knows. Default: a new fake one per sign-in. */
   token?: string;
 }
 
@@ -23,49 +24,56 @@ export interface FakeGitHubOptions {
   host?: string;
   port: number;
   clientId: string;
-  clientSecret: string;
-  /** The one callback URL it redirects to; may be changed later through the returned object. */
-  redirectUri: string;
-  /** The accounts it knows, served by GET /user. Exactly one of `users` and `tokenFile`. */
-  users?: FakeGitHubUser[];
-  /** Stand-in mode: the file holding the one real token to hand out (one line); no GET /user. */
-  tokenFile?: string;
-}
-
-/** A token as GitHub would hand it out: one printable line. */
-const TOKEN_TEXT = /^[\x21-\x7e]{1,4096}$/;
-
-/** The token in a stand-in token file, or undefined when the file is missing or not one token line. Never logged. */
-export async function readTokenFile(path: string): Promise<string | undefined> {
-  let text: string;
-  try {
-    text = await readFile(path, "utf8");
-  } catch {
-    return undefined;
-  }
-  const token = text.replace(/\r?\n$/, "");
-  return TOKEN_TEXT.test(token) ? token : undefined;
+  /** The accounts it knows, served by GET /user. */
+  users: FakeGitHubUser[];
 }
 
 export interface FakeRequest {
   method: string;
   /** The path without the query. */
   path: string;
+  /** When it arrived (Date.now()). */
+  at: number;
+  /** The form fields of a POST to the OAuth endpoints (device codes included: the fake is test-only). */
+  fields?: Record<string, string>;
 }
 
 export interface FakeGitHub {
   url: string;
   port: number;
-  redirectUri: string;
-  /** Who approves the next authorization: a user's ID. Default: the first user's. */
+  /** Who approves codes on the device page: a user's ID. Default: the first user's. */
   approver: number;
-  /** Delay before the token endpoint and /user answer (tests of the 10-second limit). */
+  /** Device-code answers' `interval` (seconds; undefined leaves it out). Default 1. */
+  interval: number | undefined;
+  /** Device-code answers' `expires_in` (seconds). Default 900. */
+  expiresIn: number;
+  /** Fields merged into the next device-code answer only (unsafe-answer tests); undefined values remove a field. */
+  nextDeviceAnswer: Record<string, unknown> | undefined;
+  /** Errors the token endpoint answers next, in order, before anything else (e.g. `slow_down`). */
+  readonly script: string[];
+  /** `expires_in` (seconds) on tokens handed out; undefined leaves it out. */
+  tokenExpiresIn: number | undefined;
+  /** Delay before the device-code, token and /user endpoints answer (tests of the 10-second limit). */
   delayMs: number;
   /** Every request so far. */
   readonly requests: FakeRequest[];
   /** Tokens handed out, so tests can look for them in logs, pages and records. */
   readonly issuedTokens: string[];
+  /** Device codes handed out, likewise. */
+  readonly deviceCodes: string[];
+  /** Approves (or with `deny` cancels) a user code as `as` (default `approver`); false for an unknown or settled code. */
+  approve(userCode: string, options?: { deny?: boolean; as?: number }): boolean;
   close(): Promise<void>;
+}
+
+interface DeviceGrant {
+  deviceCode: string;
+  userCode: string;
+  expiresAt: number;
+  /** The approving account once approved; "denied" once cancelled. */
+  decision: FakeGitHubUser | "denied" | undefined;
+  /** A token was handed out: the code is used up. */
+  used: boolean;
 }
 
 const escape = (text: string) =>
@@ -95,110 +103,134 @@ function reply(res: ServerResponse, status: number, type: string, text: string, 
 }
 
 const json = (res: ServerResponse, status: number, value: unknown) => reply(res, status, "application/json; charset=utf-8", JSON.stringify(value));
+const page = (res: ServerResponse, status: number, main: string) =>
+  reply(res, status, "text/html; charset=utf-8", `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fake GitHub</title></head><body>${main}</body></html>`);
 
-interface Grant {
-  /** The approving account; undefined in stand-in mode, where the token file decides. */
-  user: FakeGitHubUser | undefined;
-  challenge: string;
-  redirectUri: string;
-}
+const CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ0123456789";
+const userCodeOf = () => {
+  const pick = () => CODE_LETTERS[randomInt(CODE_LETTERS.length)];
+  return `${Array.from({ length: 4 }, pick).join("")}-${Array.from({ length: 4 }, pick).join("")}`;
+};
 
-/** Starts the fake GitHub (given `users`) or the OAuth stand-in (given `tokenFile`) on host:port. */
+/** Starts the fake GitHub on host:port. */
 export async function startFakeGitHub(options: FakeGitHubOptions): Promise<FakeGitHub> {
   const host = options.host ?? "127.0.0.1";
-  const { users, tokenFile } = options;
-  if ((users === undefined) === (tokenFile === undefined)) throw new TypeError("give exactly one of users and tokenFile");
-  const grants = new Map<string, Grant>();
+  const { users } = options;
+  const grants = new Map<string, DeviceGrant>();
   const tokens = new Map<string, FakeGitHubUser>();
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   const fake: FakeGitHub = {
     url: `http://${host}:${options.port}`,
     port: options.port,
-    redirectUri: options.redirectUri,
-    approver: users?.[0]?.id ?? 0,
+    approver: users[0]?.id ?? 0,
+    interval: 1,
+    expiresIn: 900,
+    nextDeviceAnswer: undefined,
+    script: [],
+    tokenExpiresIn: undefined,
     delayMs: 0,
     requests: [],
     issuedTokens: [],
+    deviceCodes: [],
+    approve(userCode, how = {}) {
+      const grant = [...grants.values()].find((g) => g.userCode === userCode.trim().toUpperCase());
+      if (!grant || grant.decision !== undefined || grant.expiresAt <= Date.now()) return false;
+      if (how.deny) {
+        grant.decision = "denied";
+        return true;
+      }
+      const user = users.find((u) => u.id === (how.as ?? fake.approver));
+      if (!user) return false;
+      grant.decision = user;
+      return true;
+    },
     close: async () => {},
   };
 
-  /** The authorization request's problem, if it is not this app's. */
-  function refusal(params: URLSearchParams): string | undefined {
-    if (params.get("client_id") !== options.clientId) return "unknown client";
-    if (params.get("redirect_uri") !== fake.redirectUri) return "redirect URI mismatch";
-    if (params.get("code_challenge_method") !== "S256" || !params.get("code_challenge")) return "PKCE S256 required";
-    return undefined;
+  function deviceCode(res: ServerResponse, params: URLSearchParams): void {
+    if (params.get("client_id") !== options.clientId) return json(res, 401, { error: "incorrect_client_credentials" });
+    const grant: DeviceGrant = {
+      deviceCode: randomBytes(20).toString("hex"),
+      userCode: userCodeOf(),
+      expiresAt: Date.now() + fake.expiresIn * 1000,
+      decision: undefined,
+      used: false,
+    };
+    grants.set(grant.deviceCode, grant);
+    fake.deviceCodes.push(grant.deviceCode);
+    const answer: Record<string, unknown> = {
+      device_code: grant.deviceCode,
+      user_code: grant.userCode,
+      verification_uri: `${fake.url}/login/device`,
+      expires_in: fake.expiresIn,
+      ...(fake.interval === undefined ? {} : { interval: fake.interval }),
+      ...fake.nextDeviceAnswer,
+    };
+    fake.nextDeviceAnswer = undefined;
+    for (const [key, value] of Object.entries(answer)) if (value === undefined) delete answer[key];
+    json(res, 200, answer);
   }
 
-  function redirectBack(res: ServerResponse, params: Record<string, string>): void {
-    const target = new URL(fake.redirectUri);
-    for (const [key, value] of Object.entries(params)) target.searchParams.set(key, value);
-    reply(res, 302, "text/plain; charset=utf-8", "", { Location: target.toString() });
+  function token(res: ServerResponse, params: URLSearchParams): void {
+    if (params.get("client_id") !== options.clientId) return json(res, 200, { error: "incorrect_client_credentials" });
+    if (params.get("grant_type") !== DEVICE_GRANT_TYPE) return json(res, 200, { error: "unsupported_grant_type" });
+    const grant = grants.get(params.get("device_code") ?? "");
+    if (!grant || grant.used) return json(res, 200, { error: "incorrect_device_code" });
+    const scripted = fake.script.shift();
+    if (scripted !== undefined) {
+      if (scripted === "slow_down") return json(res, 200, { error: scripted, interval: (fake.interval ?? 5) + 5 });
+      return json(res, 200, { error: scripted });
+    }
+    if (grant.expiresAt <= Date.now()) return json(res, 200, { error: "expired_token" });
+    if (grant.decision === undefined) return json(res, 200, { error: "authorization_pending" });
+    if (grant.decision === "denied") return json(res, 200, { error: "access_denied" });
+    grant.used = true;
+    const value = grant.decision.token ?? `gho_fake_${randomBytes(12).toString("hex")}`;
+    tokens.set(value, grant.decision);
+    fake.issuedTokens.push(value);
+    json(res, 200, { access_token: value, token_type: "bearer", scope: "repo,read:org", ...(fake.tokenExpiresIn === undefined ? {} : { expires_in: fake.tokenExpiresIn }) });
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = req.method ?? "GET";
     const url = new URL(req.url ?? "/", fake.url);
-    fake.requests.push({ method, path: url.pathname });
+    const record: FakeRequest = { method, path: url.pathname, at: Date.now() };
+    fake.requests.push(record);
 
-    if (url.pathname === "/login/oauth/authorize" && method === "GET") {
-      const problem = refusal(url.searchParams);
-      if (problem) return reply(res, 400, "text/plain; charset=utf-8", `refused: ${problem}`);
-      const fields = [...url.searchParams].map(([k, v]) => `<input type="hidden" name="${escape(k)}" value="${escape(v)}">`).join("");
-      return reply(
-        res,
-        200,
-        "text/html; charset=utf-8",
-        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fake GitHub</title></head><body>` +
-          `<h1>Authorize Archon-Lite</h1><form method="post" action="/login/oauth/authorize">${fields}` +
-          `<button type="submit">Authorize (stand-in)</button> <button type="submit" name="deny" value="1">Cancel</button></form></body></html>`,
-      );
-    }
-    if (url.pathname === "/login/oauth/authorize" && method === "POST") {
+    if (url.pathname === "/login/device/code" && method === "POST") {
       const params = await body(req);
-      const problem = refusal(params);
-      if (problem) return reply(res, 400, "text/plain; charset=utf-8", `refused: ${problem}`);
-      const state = params.get("state") ?? "";
-      if (params.get("deny")) return redirectBack(res, { error: "access_denied", state });
-      const user = users?.find((u) => u.id === fake.approver);
-      if (users && !user) return reply(res, 400, "text/plain; charset=utf-8", "refused: no such user");
-      const code = randomBytes(10).toString("hex");
-      grants.set(code, { user, challenge: params.get("code_challenge") ?? "", redirectUri: fake.redirectUri });
-      return redirectBack(res, { code, state });
+      record.fields = Object.fromEntries(params);
+      await sleep(fake.delayMs);
+      return deviceCode(res, params);
     }
     if (url.pathname === "/login/oauth/access_token" && method === "POST") {
       const params = await body(req);
+      record.fields = Object.fromEntries(params);
       await sleep(fake.delayMs);
-      if (params.get("client_id") !== options.clientId || params.get("client_secret") !== options.clientSecret) {
-        return json(res, 401, { error: "incorrect_client_credentials" });
-      }
-      const code = params.get("code") ?? "";
-      const grant = grants.get(code);
-      grants.delete(code); // single use
-      if (!grant) return json(res, 200, { error: "bad_verification_code" });
-      if (params.get("redirect_uri") !== grant.redirectUri) return json(res, 200, { error: "redirect_uri_mismatch" });
-      const verifier = params.get("code_verifier") ?? "";
-      if (createHash("sha256").update(verifier, "ascii").digest("base64url") !== grant.challenge) {
-        return json(res, 200, { error: "bad_verification_code", error_description: "PKCE check failed" });
-      }
-      if (!grant.user) {
-        // Stand-in mode: the real token in the file, read now so a refreshed file applies at once.
-        const token = tokenFile === undefined ? undefined : await readTokenFile(tokenFile);
-        if (token === undefined) return json(res, 503, { error: "temporarily_unavailable" });
-        return json(res, 200, { access_token: token, token_type: "bearer", scope: "" });
-      }
-      const token = grant.user.token ?? `gho_fake_${randomBytes(12).toString("hex")}`;
-      tokens.set(token, grant.user);
-      fake.issuedTokens.push(token);
-      return json(res, 200, { access_token: token, token_type: "bearer", scope: "" });
+      return token(res, params);
     }
-    if (url.pathname === "/user" && method === "GET" && users) {
+    if (url.pathname === "/login/device" && method === "GET") {
+      return page(
+        res,
+        200,
+        `<h1>Device activation</h1><form method="post" action="/login/device">` +
+          `<label for="user_code">Code</label> <input id="user_code" name="user_code" autocomplete="off">` +
+          ` <button type="submit" name="decision" value="authorize">Authorize (fake)</button>` +
+          ` <button type="submit" name="decision" value="deny">Cancel</button></form>`,
+      );
+    }
+    if (url.pathname === "/login/device" && method === "POST") {
+      const params = await body(req);
+      const code = params.get("user_code") ?? "";
+      const done = fake.approve(code, { deny: params.get("decision") === "deny" });
+      return page(res, done ? 200 : 400, done ? `<h1>Done</h1><p>${escape(code)} is ${params.get("decision") === "deny" ? "cancelled" : "authorized"}.</p>` : `<h1>Unknown code</h1>`);
+    }
+    if (url.pathname === "/user" && method === "GET") {
       await sleep(fake.delayMs);
       const auth = req.headers.authorization ?? "";
       const bearer = auth.startsWith("Bearer ") ? auth.slice(7) : undefined;
-      // A user's fixed token is known even if another server (the OAuth stand-in) handed it out.
-      const user = bearer === undefined ? undefined : (tokens.get(bearer) ?? users.find((u) => u.token === bearer));
+      const user = bearer === undefined ? undefined : tokens.get(bearer);
       if (!user) return json(res, 401, { message: "Bad credentials" });
       return json(res, 200, { id: user.id, login: user.login, avatar_url: user.avatar_url ?? "" });
     }

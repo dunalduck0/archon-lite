@@ -29,12 +29,12 @@ import {
 } from "../../src/main.ts";
 import { RESTART_NOTICE, RESUME_NOTICE } from "../../src/sessions/sessions.ts";
 import { OWNER_ID } from "../support/store-records.ts";
-import { CLIENT_SECRET_FILE, GITHUB_ENV, fakeIo, freePort, occupiedPort, stopCli } from "../support/cli.ts";
+import { GITHUB_ENV, fakeIo, freePort, occupiedPort, stopCli } from "../support/cli.ts";
 import type { FakeGitHub } from "../support/fake-github.ts";
 import { testDataDir } from "../support/isolation.ts";
 import { createScriptedAgent } from "../support/scripted-agent.ts";
 import { assertPortReleased, onFreePort, request } from "../support/server-fixture.ts";
-import { CLIENT_SECRET, OWNER, STRANGER, sessionCookieHeader, signInFlow, startGitHub, startTestServer } from "../support/sign-in.ts";
+import { OWNER, STRANGER, sessionCookieHeader, signInFlow, startGitHub, startTestServer } from "../support/sign-in.ts";
 import { writeTestCertificate } from "../support/tls.ts";
 
 const mainFile = resolve(import.meta.dirname, "../../src/main.ts");
@@ -45,8 +45,8 @@ const ABSENT_HOST = "192.0.2.1";
 /** A loopback-range address other than 127.0.0.1: off loopback for Archon-Lite, yet LAN-independent. */
 const OTHER_LOOPBACK = "127.0.0.2";
 
-/** A fake GitHub for a CLI server on host:port (never on the same port number), and the settings that point runCli at it. */
-async function gitHubFor(t: TestContext, port: number, host = "127.0.0.1", scheme = "http"): Promise<{ github: FakeGitHub; env: Record<string, string> }> {
+/** A fake GitHub for a CLI server (never on the same port number), and the settings that point runCli at it. */
+async function gitHubFor(t: TestContext, port: number): Promise<{ github: FakeGitHub; env: Record<string, string> }> {
   let github = await startGitHub([OWNER, STRANGER]);
   while (github.port === port) {
     const taken = github;
@@ -55,7 +55,6 @@ async function gitHubFor(t: TestContext, port: number, host = "127.0.0.1", schem
   }
   const started = github;
   t.after(() => started.close());
-  github.redirectUri = `${scheme}://${host}:${port}/auth/github/callback`;
   return { github, env: { ARCHON_GITHUB_OAUTH_URL: github.url, ARCHON_GITHUB_API_URL: github.url } };
 }
 
@@ -69,7 +68,7 @@ async function tlsFor(folder: string, address: string): Promise<{ env: Record<st
 /** Signs the owner in through the fake GitHub; the Cookie header for that browser session. */
 async function signedIn(port: number, github: FakeGitHub, address = "127.0.0.1", ca?: Buffer): Promise<{ Cookie: string }> {
   const result = await signInFlow(port, github, {}, { address, ca });
-  assert.ok(result.cookie, `signed in: ${result.callback.status} ${result.callback.body}`);
+  assert.ok(result.cookie, `signed in: ${result.final.status} ${result.final.body}`);
   return { Cookie: sessionCookieHeader(result.cookie) };
 }
 
@@ -595,14 +594,10 @@ test("ARCHON_OWNER_GITHUB_ID is a positive whole number; GitHub URLs are https, 
   }
 });
 
-test("runCli refuses missing or bad owner and GitHub settings with one line naming the setting, before anything is created, never echoing the secret", async (t) => {
+test("runCli refuses missing or bad owner and GitHub settings with one line naming the setting, before anything is created; no client secret is read", async (t) => {
   const data = await testDataDir();
   t.after(() => data.remove());
   const dataDir = join(data.dir, "unused");
-  const twoLines = join(data.dir, "two-lines");
-  await writeFile(twoLines, `${CLIENT_SECRET}\nsecond\n`);
-  const empty = join(data.dir, "empty");
-  await writeFile(empty, "\n");
   const urlLine = (name: string) => `archon-lite: ${name} must be an https URL (http only on 127.0.0.1 or ARCHON_HOST) without credentials, query or fragment.`;
   const cases: Array<[Record<string, string | undefined>, string | RegExp]> = [
     [{ ARCHON_OWNER_GITHUB_ID: undefined }, "archon-lite: ARCHON_OWNER_GITHUB_ID must be the owner's numeric GitHub ID."],
@@ -611,10 +606,6 @@ test("runCli refuses missing or bad owner and GitHub settings with one line nami
     [{ ARCHON_GITHUB_CLIENT_ID: "has space" }, "archon-lite: ARCHON_GITHUB_CLIENT_ID must be set to the GitHub app's client ID."],
     [{ ARCHON_GITHUB_OAUTH_URL: "http://github.com" }, urlLine("ARCHON_GITHUB_OAUTH_URL")],
     [{ ARCHON_GITHUB_API_URL: "https://token@api.github.com" }, urlLine("ARCHON_GITHUB_API_URL")],
-    [{ ARCHON_GITHUB_CLIENT_SECRET_FILE: undefined }, "archon-lite: ARCHON_GITHUB_CLIENT_SECRET_FILE must name the file holding the GitHub client secret."],
-    [{ ARCHON_GITHUB_CLIENT_SECRET_FILE: join(data.dir, "missing") }, `archon-lite: could not read the GitHub client secret file ${join(data.dir, "missing")} (ENOENT).`],
-    [{ ARCHON_GITHUB_CLIENT_SECRET_FILE: twoLines }, `archon-lite: the GitHub client secret file ${twoLines} must hold one line.`],
-    [{ ARCHON_GITHUB_CLIENT_SECRET_FILE: empty }, `archon-lite: the GitHub client secret file ${empty} must hold one line.`],
   ];
   for (const [env, line] of cases) {
     const io = fakeIo({ ARCHON_PORT: String(DEFAULT_PORT), ARCHON_DATA_DIR: dataDir, ...env });
@@ -623,17 +614,24 @@ test("runCli refuses missing or bad owner and GitHub settings with one line nami
     assert.deepEqual(io.exits, [1]);
     assert.deepEqual(io.printed, []);
     assert.equal(io.agents.length, 0);
-    assert.ok(!io.failed.join("").includes(CLIENT_SECRET), "the secret is never echoed");
     await assert.rejects(stat(dataDir), { code: "ENOENT" }, "no data folder is created");
   }
-  assert.equal((await readFile(CLIENT_SECRET_FILE, "utf8")).trim(), CLIENT_SECRET, "the shared test secret file is the fake one");
+  // A leftover client-secret setting from the web flow is ignored: the device flow has no secret (C-10).
+  const port = await freePort();
+  const leftover = fakeIo({ ARCHON_PORT: String(port), ARCHON_DATA_DIR: join(data.dir, "leftover"), ARCHON_GITHUB_CLIENT_SECRET_FILE: join(data.dir, "missing") });
+  t.after(() => stopCli(leftover));
+  await runCli(leftover);
+  assert.deepEqual(leftover.failed, []);
+  assert.deepEqual(leftover.printed, [`Archon-Lite is running at http://127.0.0.1:${port} (Ctrl+C to stop)`]);
+  await stopCli(leftover);
+  await assertPortReleased(port);
 });
 
 test("off loopback, runCli listens on ARCHON_HOST only; pages need the owner's sign-in, which survives a restart, and nothing secret is printed (A-01, A-19)", async (t) => {
   const data = await testDataDir();
   t.after(() => data.remove());
   const port = await freePort();
-  const { github, env: gitHubEnv } = await gitHubFor(t, port, OTHER_LOOPBACK, "https");
+  const { github, env: gitHubEnv } = await gitHubFor(t, port);
   const { env: tlsEnv, ca } = await tlsFor(join(data.dir, "tls"), OTHER_LOOPBACK);
   const env = { ARCHON_HOST: OTHER_LOOPBACK, ARCHON_PORT: String(port), ARCHON_DATA_DIR: data.dir, ...gitHubEnv, ...tlsEnv };
   const at = { address: OTHER_LOOPBACK, ca };
@@ -650,10 +648,8 @@ test("off loopback, runCli listens on ARCHON_HOST only; pages need the owner's s
   assert.equal((await request(port, { ...at, path: "/healthz" })).body, "ok");
   assert.equal((await request(port, at)).headers.location, "/signin", "pages need a sign-in");
   await assert.rejects(request(port, { path: "/healthz" }), "nothing listens on 127.0.0.1");
-  github.approver = STRANGER.id;
-  const stranger = await signInFlow(port, github, {}, at);
-  assert.equal(stranger.callback.status, 403, "only the owner is admitted");
-  github.approver = OWNER.id;
+  const stranger = await signInFlow(port, github, { as: STRANGER.id }, at);
+  assert.equal(stranger.final.status, 403, "only the owner is admitted");
   const cookie = await signedIn(port, github, OTHER_LOOPBACK, ca);
   assert.equal((await request(port, { ...at, headers: cookie })).status, 200);
   await stopCli(first);
@@ -672,7 +668,7 @@ test("off loopback, runCli listens on ARCHON_HOST only; pages need the owner's s
   } finally {
     await stopCli(second);
   }
-  const secrets = [key, cookie.Cookie.split("=")[1] ?? "-", CLIENT_SECRET, ...github.issuedTokens];
+  const secrets = [key, cookie.Cookie.split("=")[1] ?? "-", ...github.issuedTokens, ...github.deviceCodes];
   for (const line of [...first.printed, ...first.failed, ...second.printed, ...second.failed]) {
     assert.ok(!secrets.some((secret) => line.includes(secret)), `nothing secret printed: ${line}`);
   }
@@ -750,11 +746,11 @@ test("runCli needs both TLS files off 127.0.0.1, reads and checks them, and name
   );
 });
 
-test("on 127.0.0.1 a TLS pair is optional: with one, runCli serves HTTPS and the sign-in redirect is https", async (t) => {
+test("on 127.0.0.1 a TLS pair is optional: with one, runCli serves HTTPS and the device sign-in works over it", async (t) => {
   const data = await testDataDir();
   t.after(() => data.remove());
   const port = await freePort();
-  const { github, env: gitHubEnv } = await gitHubFor(t, port, "127.0.0.1", "https");
+  const { github, env: gitHubEnv } = await gitHubFor(t, port);
   const { env: tlsEnv, ca } = await tlsFor(join(data.dir, "tls"), "127.0.0.1");
   const io = fakeIo({ ARCHON_PORT: String(port), ARCHON_DATA_DIR: data.dir, ...gitHubEnv, ...tlsEnv });
   t.after(() => stopCli(io));
@@ -763,8 +759,7 @@ test("on 127.0.0.1 a TLS pair is optional: with one, runCli serves HTTPS and the
     assert.deepEqual(io.printed, [`Archon-Lite is running at https://127.0.0.1:${port} (Ctrl+C to stop)`]);
     assert.equal((await request(port, { ca, path: "/healthz" })).body, "ok");
     const start = await request(port, { ca, method: "POST", path: "/auth/github", form: {} });
-    const redirect = new URL(String(start.headers.location)).searchParams.get("redirect_uri");
-    assert.equal(redirect, `https://127.0.0.1:${port}/auth/github/callback`);
+    assert.equal(start.headers.location, "/signin/device", "no redirect URI: the device flow needs none");
     assert.ok(await signedIn(port, github, "127.0.0.1", ca));
   } finally {
     await stopCli(io);

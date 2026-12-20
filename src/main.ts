@@ -18,6 +18,7 @@ import { importFiles } from "./store/import.ts";
 import { DatabaseOpenError, openPostgresStore } from "./store/postgres-store.ts";
 import type { PostgresStore } from "./store/postgres-store.ts";
 import type { AppStore } from "./store/store.ts";
+import { createTools } from "./tools/tools.ts";
 import { LOOPBACK_HOST, createWebHandler } from "./web/web.ts";
 import { WorkspaceError, openWorkspaces, workspaceFolders } from "./workspaces/workspaces.ts";
 import type { Workspaces } from "./workspaces/workspaces.ts";
@@ -52,7 +53,7 @@ export interface ServerOptions {
   store: AppStore;
   /** The opened Identity (C-10), over the same store. */
   identity: Identity;
-  /** The opened Workspaces (C-12): repository sessions' working copies (wired into turns from M-15). */
+  /** The opened Workspaces (C-12): repository sessions' working copies, prepared by their turns. */
   git: Workspaces;
   /** The command runner (C-14); its cleanup runs before the server listens. */
   container: DevContainer;
@@ -93,7 +94,7 @@ export function sessionsFolder(dataDir: string): string {
  * caller closes the store and the adapter when this rejects.
  */
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
-  const { host = DEFAULT_HOST, port, tls, agent, store, identity, container, log, checkpointMs, streamRecheckMs } = options;
+  const { host = DEFAULT_HOST, port, tls, agent, store, identity, git, container, log, checkpointMs, streamRecheckMs } = options;
   if (!validHost(host)) throw new StartupProblem(HOST_PROBLEM);
   if (!tls && host !== LOOPBACK_HOST) throw new StartupProblem(tlsRequired(host));
   let removed: number;
@@ -105,7 +106,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     );
   }
   if (removed > 0) (log ?? ((line: string) => console.error(line)))(`dev container: removed ${removed} leftover container${removed === 1 ? "" : "s"}`);
-  const sessions = createSessions(agent, store, identity, { log, checkpointMs });
+  const sessions = createSessions(agent, store, identity, { log, checkpointMs, workspaces: git, tools: createTools({ workspaces: git, container, log }) });
   try {
     await sessions.load();
   } catch (error) {
@@ -140,6 +141,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
     url: `${tls ? "https" : "http"}://${host}:${bound}`,
     close() {
       closing ??= (async () => {
+        identity.close();
         const closed = new Promise<void>((resolve) => server.close(() => resolve()));
         await sessions.stop();
         server.closeAllConnections();
@@ -296,7 +298,6 @@ export function parseStore(value: string | undefined): "file" | "postgres" | und
 
 const OWNER_PROBLEM = "archon-lite: ARCHON_OWNER_GITHUB_ID must be the owner's numeric GitHub ID.";
 const CLIENT_ID_PROBLEM = "archon-lite: ARCHON_GITHUB_CLIENT_ID must be set to the GitHub app's client ID.";
-const SECRET_FILE_PROBLEM = "archon-lite: ARCHON_GITHUB_CLIENT_SECRET_FILE must name the file holding the GitHub client secret.";
 
 /** ARCHON_OWNER_GITHUB_ID: a positive whole number (GitHub IDs are numeric; logins never count, A-19). */
 export function parseOwnerId(value: string | undefined): number | undefined {
@@ -307,7 +308,7 @@ export function parseOwnerId(value: string | undefined): number | undefined {
 
 /**
  * A GitHub base URL, or `fallback` when unset: https, or http only on 127.0.0.1 or the configured
- * host (stand-ins, C-01); never with credentials, a query or a fragment. Undefined otherwise.
+ * host (test doubles such as the fake GitHub, C-01); never with credentials, a query or a fragment. Undefined otherwise.
  */
 export function parseGitHubUrl(value: string | undefined, fallback: string, host: string): string | undefined {
   if (value === undefined || value === "") return fallback;
@@ -343,8 +344,9 @@ export function parseGitBaseUrl(value: string | undefined): string | undefined {
 }
 
 /**
- * ARCHON_GIT_OWNER_URLS: comma-separated `owner=url` entries (owners as GitHub spells them, each
- * once in any letter case; URLs as for ARCHON_GIT_BASE_URL). Empty when unset; undefined when malformed.
+ * ARCHON_GIT_OWNER_URLS (tests only): comma-separated `owner=url` entries (owners as GitHub spells
+ * them, each once in any letter case; `file:` URLs only, without credentials, a query or a
+ * fragment). Empty when unset; undefined when malformed.
  */
 export function parseOwnerUrls(value: string | undefined): Record<string, string> | undefined {
   const owners: Record<string, string> = {};
@@ -353,7 +355,7 @@ export function parseOwnerUrls(value: string | undefined): Record<string, string
     const at = entry.indexOf("=");
     const owner = entry.slice(0, Math.max(at, 0)).trim();
     const url = parseGitUrl(entry.slice(at + 1).trim());
-    if (at < 0 || !/^[A-Za-z0-9-]{1,39}$/.test(owner) || url === undefined) return undefined;
+    if (at < 0 || !/^[A-Za-z0-9-]{1,39}$/.test(owner) || url === undefined || !url.startsWith("file:")) return undefined;
     if (Object.keys(owners).some((known) => known.toLowerCase() === owner.toLowerCase())) return undefined;
     owners[owner] = url;
   }
@@ -377,8 +379,8 @@ function workspacesProblem(error: unknown, dataDir: string): string {
   }
 }
 
-/** The owner and GitHub settings, reading the client secret from its file. Rejects with a StartupProblem naming the setting. */
-async function gitHubSettings(env: CliIo["env"], host: string, port: number, scheme: "http" | "https"): Promise<{ ownerId: number; github: GitHubSettings }> {
+/** The owner and GitHub settings (the public client ID; there is no client secret). Rejects with a StartupProblem naming the setting. */
+function gitHubSettings(env: CliIo["env"], host: string): { ownerId: number; github: GitHubSettings } {
   const ownerId = parseOwnerId(env.ARCHON_OWNER_GITHUB_ID);
   if (ownerId === undefined) throw new StartupProblem(OWNER_PROBLEM);
   const clientId = env.ARCHON_GITHUB_CLIENT_ID;
@@ -394,19 +396,7 @@ async function gitHubSettings(env: CliIo["env"], host: string, port: number, sch
     }
     return url;
   });
-  const secretFile = env.ARCHON_GITHUB_CLIENT_SECRET_FILE;
-  if (!secretFile) throw new StartupProblem(SECRET_FILE_PROBLEM);
-  const path = resolve(secretFile);
-  let text: string;
-  try {
-    text = await readFile(path, "utf8");
-  } catch (error) {
-    throw new StartupProblem(`archon-lite: could not read the GitHub client secret file ${path} (${safeCode(error)}).`);
-  }
-  const clientSecret = text.replace(/\r?\n$/, "");
-  if (clientSecret === "" || /[\r\n]/.test(clientSecret)) throw new StartupProblem(`archon-lite: the GitHub client secret file ${path} must hold one line.`);
-  const redirectUri = `${scheme}://${host}:${port}/auth/github/callback`;
-  return { ownerId, github: { clientId, clientSecret, oauthUrl: oauthUrl ?? DEFAULT_GITHUB_OAUTH_URL, apiUrl: apiUrl ?? DEFAULT_GITHUB_API_URL, redirectUri } };
+  return { ownerId, github: { clientId, oauthUrl: oauthUrl ?? DEFAULT_GITHUB_OAUTH_URL, apiUrl: apiUrl ?? DEFAULT_GITHUB_API_URL } };
 }
 
 /**
@@ -456,14 +446,14 @@ export async function runCli(io: CliIo): Promise<void> {
   }
   const ownerUrls = parseOwnerUrls(io.env.ARCHON_GIT_OWNER_URLS);
   if (ownerUrls === undefined) {
-    io.fail("archon-lite: ARCHON_GIT_OWNER_URLS must be comma-separated owner=URL entries, each owner once, each URL https: or file: without credentials, query or fragment.");
+    io.fail("archon-lite: ARCHON_GIT_OWNER_URLS must be comma-separated owner=URL entries, each owner once, each URL file: without credentials, query or fragment.");
     return io.exit(1);
   }
   let tls: TlsPair | undefined;
   let settings: { ownerId: number; github: GitHubSettings };
   try {
     tls = await tlsSettings(io.env, host);
-    settings = await gitHubSettings(io.env, host, port, tls ? "https" : "http");
+    settings = gitHubSettings(io.env, host);
   } catch (error) {
     io.fail(error instanceof StartupProblem ? error.message : "archon-lite: could not read the TLS or GitHub settings.");
     return io.exit(1);
@@ -514,6 +504,7 @@ export async function runCli(io: CliIo): Promise<void> {
   try {
     server = await startServer({ host, port, tls, agent, dataDir, store, identity, git, container, log: io.fail, sessionsFolder: storeKind === "file" ? folder : undefined });
   } catch (error) {
+    identity.close();
     await agent.close().catch(() => {});
     await store.close().catch(() => {});
     io.fail(error instanceof StartupProblem ? error.message : listenFailure(error, host, port));

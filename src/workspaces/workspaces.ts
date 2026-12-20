@@ -4,6 +4,7 @@
 // pager, external diff, textconv or fsmonitor, and the git dir always named, never found through
 // the worktree's `.git`. Only the clone sees the author's token, through its environment.
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, posix, resolve as resolvePath, sep, win32 } from "node:path";
 
@@ -15,6 +16,10 @@ export const CLONE_TIMEOUT_MS = 5 * 60_000;
 const GIT_TIMEOUT_MS = 60_000;
 /** The most stdout kept from status or diff; more fails with `too-large`. */
 const OUTPUT_LIMIT = 4 * 1024 * 1024;
+/** The most of git's messages kept for classifying a failed clone. */
+const STDERR_LIMIT = 8 * 1024;
+/** git's words when the server answered 401 and it could not prompt (GIT_TERMINAL_PROMPT=0, no helper). */
+const UNAUTHORIZED = /could not read (?:Username|Password)|Authentication failed|returned error: 401|HTTP 401/i;
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const OWNER = /^[A-Za-z0-9-]{1,39}$/;
@@ -41,7 +46,7 @@ export interface PrepareRequest {
   token: string;
 }
 
-export type PrepareResult = { worktree: string } | "clone-failed" | "missing";
+export type PrepareResult = { worktree: string } | "clone-failed" | "missing" | "unauthorized";
 
 export interface CommitAuthor {
   githubId: number;
@@ -182,6 +187,8 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
     code: number | null;
     stdout: string;
     tooLarge: boolean;
+    /** The start of git's messages (STDERR_LIMIT bytes): classified, never logged or returned, since they may name the URL. */
+    stderr: string;
   }
 
   function git(args: readonly string[], extraEnv: Record<string, string>, timeoutMs = GIT_TIMEOUT_MS): Promise<GitResult> {
@@ -196,7 +203,7 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
           windowsHide: true,
         });
       } catch {
-        return done({ code: null, stdout: "", tooLarge: false });
+        return done({ code: null, stdout: "", tooLarge: false, stderr: "" });
       }
       const chunks: Buffer[] = [];
       let size = 0;
@@ -208,16 +215,20 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
           child.kill("SIGKILL");
         } else chunks.push(chunk);
       });
-      // git's messages may name the URL; they are never kept.
-      child.stderr?.resume();
+      const errors: Buffer[] = [];
+      let errorSize = 0;
+      child.stderr?.on("data", (chunk: Buffer) => {
+        if (errorSize < STDERR_LIMIT) errors.push(chunk.subarray(0, STDERR_LIMIT - errorSize));
+        errorSize += chunk.length;
+      });
       const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
       child.once("error", () => {
         clearTimeout(timer);
-        done({ code: null, stdout: "", tooLarge });
+        done({ code: null, stdout: "", tooLarge, stderr: "" });
       });
       child.once("close", (code) => {
         clearTimeout(timer);
-        done({ code, stdout: Buffer.concat(chunks).toString("utf8"), tooLarge });
+        done({ code, stdout: Buffer.concat(chunks).toString("utf8"), tooLarge, stderr: Buffer.concat(errors).toString("utf8") });
       });
     });
   }
@@ -292,8 +303,10 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
     );
     if (cloned.code !== 0) {
       await removeStaging(sessionId);
-      log(`workspaces: the clone for session ${sessionId} failed (${cloned.code === null ? "stopped" : `exit ${cloned.code}`})`);
-      return "clone-failed";
+      // GitHub refused the token (expired or revoked): git asks for a username it may not prompt for.
+      const unauthorized = cloned.code !== null && UNAUTHORIZED.test(cloned.stderr);
+      log(`workspaces: the clone for session ${sessionId} failed (${cloned.code === null ? "stopped" : unauthorized ? "unauthorized" : `exit ${cloned.code}`})`);
+      return unauthorized ? "unauthorized" : "clone-failed";
     }
     const branched = await git(["checkout", "--quiet", "-b", request.branch], { GIT_DIR: stagingGitdir, GIT_WORK_TREE: stagingWorktree });
     const needles = [Buffer.from(token), Buffer.from(header.slice("Basic ".length))];
@@ -307,11 +320,40 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
       log(`workspaces: the clone for session ${sessionId} failed (${leaked ? "token-in-git-dir" : "branch"})`);
       return "clone-failed";
     }
-    // The worktree marks the session as prepared, so it moves first; prepare finishes a gitdir move cut short.
+    // The worktree marks the session as prepared, so it moves first; prepare finishes a gitdir move
+    // cut short. Its .git file names the final git dir before either move, so plain git works there.
+    await pointGitfile(stagingWorktree, gitdir);
     await rename(stagingWorktree, worktree);
     await rename(stagingGitdir, gitdir);
     log(`workspaces: cloned session ${sessionId}`);
     return { worktree };
+  }
+
+  /** Atomically (a temporary file in gitdirs/, then a rename) makes `<worktree>/.git` name `gitdir`. */
+  async function pointGitfile(worktree: string, gitdir: string): Promise<void> {
+    const temporary = join(folders.gitdirs, `.gitfile-${randomUUID()}`);
+    try {
+      await writeFile(temporary, `gitdir: ${isWindows ? gitdir.replaceAll("\\", "/") : gitdir}\n`, { flag: "wx" });
+      await rename(temporary, join(worktree, ".git"));
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  }
+
+  /**
+   * Repairs a prepared worktree whose .git file still names its staging git dir (a move cut
+   * short, or a session prepared before the file was rewritten). Anything but a regular file is
+   * left alone: Archon-Lite itself always names the git dir.
+   */
+  async function repairGitfile(sessionId: string): Promise<void> {
+    const { worktree, gitdir, stagingGitdir } = paths(sessionId);
+    const file = join(worktree, ".git");
+    const info = await lstat(file).catch(() => undefined);
+    if (info !== undefined && !info.isFile()) return;
+    const current = info === undefined ? "" : (await readFile(file, "utf8")).trim().replace(/^gitdir:\s*/, "");
+    const named = (path: string) => (isWindows ? path.replaceAll("\\", "/").toLowerCase() : path);
+    if (info !== undefined && named(current) !== named(stagingGitdir)) return;
+    await pointGitfile(worktree, gitdir);
   }
 
   async function prepareOnce(request: PrepareRequest): Promise<PrepareResult> {
@@ -321,7 +363,9 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
       if (await present(worktree)) {
         if (!(await isDirectory(worktree))) return "missing";
         if (!(await present(gitdir)) && (await isDirectory(stagingGitdir))) await rename(stagingGitdir, gitdir);
-        return (await isDirectory(gitdir)) ? { worktree } : "missing";
+        if (!(await isDirectory(gitdir))) return "missing";
+        await repairGitfile(request.sessionId);
+        return { worktree };
       }
       // A git dir without its worktree: the copy was made and later lost; never clone it again.
       if (await present(gitdir)) return "missing";

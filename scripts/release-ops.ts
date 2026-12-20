@@ -8,19 +8,24 @@ import { promisify } from "node:util";
 import { RELEASE_NAME, sanitizeLines, utcStamp } from "./release.ts";
 import type { AppTarget, Commit, DbState, ReleaseOps, RemoteState, UnitState } from "./release.ts";
 import { CODE_WORD_PROMPT } from "./remote-check.ts";
-import type { Authors, PreDeploySession } from "./remote-check.ts";
+import type { Authors, PreDeploySession, RepositoryEvidence, TokenCounts, Verification } from "./remote-check.ts";
 import {
   ARENA,
+  ARENA_REPOSITORY,
+  BACKUP_BEFORE_SCHEMA,
+  BACKUPS_DIR,
   bashCommand,
-  CALLBACK_URL,
-  CLIENT_SECRET_FILE,
   DB_IMAGE,
   DB_PASSWORD_FILE,
   DB_SERVICE_URL,
   DB_TEST_URL,
+  DEV_IMAGE,
+  DEV_LIMITS,
+  DEV_PREFIX,
   Failure,
-  GITHUB_API_URL,
+  GITDIRS_DIR,
   GITHUB_CLIENT_ID,
+  MIN_GIT,
   OWNER_GITHUB_ID,
   PEM_CERTIFICATE,
   portClosed,
@@ -31,18 +36,15 @@ import {
   serviceHealthy,
   ssh,
   SSH_HOST,
-  STANDIN_PORT,
-  STANDIN_TOKEN_FILE,
+  STANDIN_LEFTOVERS,
   STANDIN_UNIT,
-  STANDIN_URL,
-  standinAnswers,
   TLS_CERT_FILE,
   TLS_DAYS,
   TLS_KEY_FILE,
   UNIT,
   UNITS,
+  WORKTREES_DIR,
 } from "./ubuntu.ts";
-import type { UnitName } from "./ubuntu.ts";
 
 const run = promisify(execFile);
 const repoRoot = resolve(import.meta.dirname, "..");
@@ -50,6 +52,7 @@ const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const UPLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const DB_UP_TIMEOUT_MS = 5 * 60 * 1000;
 const DB_TEST_TIMEOUT_MS = 15 * 60 * 1000;
+const BACKUP_TIMEOUT_MS = 10 * 60 * 1000;
 const SAFE_VALUE = /^[A-Za-z0-9._/:@ -]*$/;
 const NODE_PATH = /^\/[A-Za-z0-9._/-]+$/;
 
@@ -110,18 +113,31 @@ systemctl --user stop "$UNIT" 2>/dev/null || true
 systemctl --user reset-failed "$UNIT" 2>/dev/null || true
 echo "state=$(systemctl --user show "$UNIT" -p ActiveState --value 2>/dev/null || true)"`;
 
+/** The rootless Docker daemon's socket, as the service and the checks address it (A-28). */
+const DOCKER_SOCKET = "/run/user/$UID/docker.sock";
+
 /**
- * Flow 3's host preparation (C-07, C-11, A-19, A-20), under umask 077 and before any unit stops.
- * The self-signed certificate (P-256, SAN IP, 825 days, key 0600) and the client secret are made
- * once and then only checked; the stand-in token is rewritten from \`gh auth token\` every time and
- * kept only if that very token belongs to the owner. Prints key=value facts, never a secret;
- * a refusal prints \`error: <reason>\` and exits 3.
+ * Flow 3's host preparation (C-07, A-13, A-20, A-28), under umask 077 and before the unit stops:
+ * git 2.31 or later, a rootless Docker daemon at the service's socket and
+ * the pinned node:24-alpine digest, only inspected (never pulled, tagged or removed). Then the
+ * self-signed certificate (P-256, SAN IP, 825 days, key 0600) is made once and then only checked.
+ * No host credential is read: per-user tokens come only from the product's sign-in (A-29). Prints
+ * key=value facts; a refusal prints \`error: <reason>\` and exits 3.
  */
 const PREPARE = `
 fail() { echo "error: $1"; exit 3; }
-export GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 NO_COLOR=1
+v=$(git --version 2>/dev/null | sed -n 's/^git version \\([0-9][0-9]*\\)\\.\\([0-9][0-9]*\\).*/\\1 \\2/p')
+[ -n "$v" ] || fail "git is not installed on the host"
+set -- $v
+if [ "$1" -lt ${MIN_GIT.major} ] || { [ "$1" -eq ${MIN_GIT.major} ] && [ "$2" -lt ${MIN_GIT.minor} ]; }; then fail "git $1.$2 is older than ${MIN_GIT.major}.${MIN_GIT.minor} on the host"; fi
+echo "git=$1.$2"
+export DOCKER_HOST="unix://${DOCKER_SOCKET}"
+[ -S "${DOCKER_SOCKET}" ] || fail "no rootless Docker socket at ${DOCKER_SOCKET}"
+docker info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -q 'name=rootless' || fail "Docker at ${DOCKER_SOCKET} is not rootless"
+echo "daemon=rootless"
+docker image inspect --format '{{.Id}}' "$DEVIMG" >/dev/null 2>&1 || fail "the pinned node:24-alpine image is not on the host (it is only inspected by digest, never pulled)"
+echo "dev_image=present"
 command -v openssl >/dev/null 2>&1 || fail "openssl is not installed on the host"
-command -v gh >/dev/null 2>&1 || fail "gh is not installed on the host"
 mkdir -p "$A/data/tls"
 chmod 700 "$A/data/tls"
 T="$A/data/tls"
@@ -147,31 +163,201 @@ fi
 openssl x509 -in "$CERT" -noout -checkend 0 >/dev/null 2>&1 || fail "the certificate has expired; remove ~/${ARENA}/data/tls and deploy again"
 openssl x509 -in "$CERT" -noout -ext subjectAltName 2>/dev/null | grep -q "IP Address:$HOST\\$" || fail "the certificate does not name IP $HOST"
 [ "$(openssl x509 -in "$CERT" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$KEY" -pubout 2>/dev/null)" ] || fail "the certificate does not match its key"
-echo "certificate_expires=$(openssl x509 -in "$CERT" -noout -enddate | sed 's/^notAfter=//')"
-SECRET="$A/${CLIENT_SECRET_FILE}"
-if [ ! -e "$SECRET" ] && [ ! -L "$SECRET" ]; then
-  rm -f "$SECRET.new"
-  openssl rand 32 | base64 -w0 | tr '+/' '-_' | tr -d '=' > "$SECRET.new"
-  echo >> "$SECRET.new"
-  chmod 600 "$SECRET.new"
-  mv "$SECRET.new" "$SECRET"
-  echo "client_secret=created"
-else
-  echo "client_secret=kept"
+echo "certificate_expires=$(openssl x509 -in "$CERT" -noout -enddate | sed 's/^notAfter=//')"`;
+
+/**
+ * The withdrawn stand-in's files (C-07): exactly these paths under the arena, removed if present
+ * and then checked gone. Prints `removed=<path>` for each; a refusal prints `error:` and exits 3.
+ */
+const LEFTOVERS = `
+for f in ${STANDIN_LEFTOVERS.join(" ")}; do
+  if [ -e "$A/$f" ] || [ -L "$A/$f" ]; then
+    rm -rf "$A/$f"
+    if [ -e "$A/$f" ] || [ -L "$A/$f" ]; then echo "error: could not remove $f"; exit 3; fi
+    echo "removed=$f"
+  fi
+done`;
+
+/**
+ * T-04's backups, with the service stopped (C-07, A-13, A-15): the schema version is read
+ * read-only; while it is older than 003 (and the database not empty) a tar.gz of data/ and a
+ * pg_dump of c1-pg are written as .partial files under the 0700 backups/ folder, verified (the
+ * archive lists the password file, the dump is complete, defines the tables and holds every
+ * session row, both 0600) and only then renamed. Existing backups are never touched. Prints
+ * key=value facts; a refusal prints `error: <reason>` and exits 3.
+ */
+const BACKUP = `
+fail() { echo "error: $1"; exit 3; }
+has=$(docker exec c1-pg psql -U archon -d archon -X -q -At -c "SELECT to_regclass('public.schema_migrations') IS NOT NULL") || fail "could not read the schema version from c1-pg"
+version=0
+if [ "$has" = t ]; then
+  version=$(docker exec c1-pg psql -U archon -d archon -X -q -At -c "SELECT coalesce(max(version), 0) FROM schema_migrations") || fail "could not read the schema version from c1-pg"
 fi
-if [ -L "$SECRET" ] || [ ! -s "$SECRET" ]; then fail "${CLIENT_SECRET_FILE} must be a non-empty regular file"; fi
-[ "$(stat -c %a "$SECRET")" = 600 ] || fail "${CLIENT_SECRET_FILE} must have mode 600"
-TOKEN="$A/${STANDIN_TOKEN_FILE}"
-rm -f "$TOKEN.new"
-gh auth token > "$TOKEN.new" 2>/dev/null || { rm -f "$TOKEN.new"; fail "gh auth token gave no token on the host; run gh auth login there"; }
-chmod 600 "$TOKEN.new"
-if [ "$(wc -l < "$TOKEN.new")" != 1 ] || [ ! -s "$TOKEN.new" ]; then rm -f "$TOKEN.new"; fail "gh auth token did not print one line"; fi
-id=$(GH_TOKEN="$(cat "$TOKEN.new")" gh api user --jq .id 2>/dev/null || true)
-case "$id" in ''|*[!0-9]*) rm -f "$TOKEN.new"; fail "the host's gh token could not read its GitHub user";; esac
-if [ "$id" != "$OWNER" ]; then rm -f "$TOKEN.new"; fail "the host's gh login is GitHub ID $id, not the owner $OWNER"; fi
-mv "$TOKEN.new" "$TOKEN"
-echo "owner=$id"
-echo "standin_token=refreshed"`;
+case "$version" in ''|*[!0-9]*) fail "c1-pg reported no schema version";; esac
+echo "schema=$version"
+if [ "$version" -ge ${BACKUP_BEFORE_SCHEMA} ] || [ "$version" -eq 0 ]; then echo "backup=not needed"; exit 0; fi
+B="$A/${BACKUPS_DIR}"
+mkdir -p "$B"
+chmod 700 "$B"
+D="$B/pre-003-data-$STAMP.tgz"
+S="$B/pre-003-archon-$STAMP.sql"
+if [ -e "$D" ] || [ -e "$S" ]; then fail "a backup named $STAMP already exists"; fi
+trap 'rm -f "$D.partial" "$S.partial"' EXIT
+tar -czf "$D.partial" -C "$A" data || fail "could not archive the data folder"
+docker exec c1-pg pg_dump -U archon -d archon > "$S.partial" || fail "pg_dump of c1-pg failed"
+chmod 600 "$D.partial" "$S.partial"
+listing=$(tar -tzf "$D.partial") || fail "the data archive cannot be read back"
+printf '%s\\n' "$listing" | grep -qx 'data/db-password' || fail "the data archive does not hold data/db-password"
+entries=$(printf '%s\\n' "$listing" | wc -l)
+tail -n 8 "$S.partial" | grep -q 'PostgreSQL database dump complete' || fail "the c1-pg dump is incomplete"
+grep -q '^CREATE TABLE public.schema_migrations ' "$S.partial" || fail "the c1-pg dump has no schema_migrations table"
+grep -q '^CREATE TABLE public.sessions ' "$S.partial" || fail "the c1-pg dump has no sessions table"
+live=$(docker exec c1-pg psql -U archon -d archon -X -q -At -c "SELECT count(*) FROM sessions") || fail "could not count the sessions in c1-pg"
+dumped=$(awk '/^COPY public\\.sessions /{f=1; next} f && $0 == "\\\\." {f=0} f {n++} END {print n+0}' "$S.partial")
+[ "$dumped" = "$live" ] || fail "the c1-pg dump holds $dumped sessions, c1-pg $live"
+[ "$(stat -c %a "$D.partial")" = 600 ] && [ "$(stat -c %a "$S.partial")" = 600 ] || fail "the backups must have mode 600"
+mv "$D.partial" "$D"
+mv "$S.partial" "$S"
+echo "backup_data=${BACKUPS_DIR}/\${D##*/} entries=$entries mode=600"
+echo "backup_db=${BACKUPS_DIR}/\${S##*/} sessions=$live mode=600"`;
+
+/** Containers named c1-dc-* on the service's daemon; `-a` also lists stopped ones. */
+function devPsScript(all: boolean): string {
+  return script(`
+export DOCKER_HOST="unix://${DOCKER_SOCKET}"
+docker ps ${all ? "-a " : ""}--filter 'name=^${DEV_PREFIX}' --format '{{.Names}}'`);
+}
+
+/** git on one session's git dir and worktree, without the host's own configuration, hooks or credentials. */
+const SESSION_GIT = `
+G="$A/${GITDIRS_DIR}/$ID.git"
+W="$A/${WORKTREES_DIR}/$ID"
+if [ ! -d "$G" ] || [ ! -d "$W" ]; then echo "error: session $SHORT has no workspace on the host"; exit 3; fi
+g() { GIT_DIR="$G" GIT_WORK_TREE="$W" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c core.hooksPath=/dev/null "$@"; }`;
+
+/**
+ * Flow 4's repository evidence, read-only (C-12, C-13, A-28): the branch, commits no remote ref has,
+ * the author, the two files in HEAD, archon/ refs among the remote-tracking refs and on GitHub (an
+ * anonymous ls-remote of the public repository, no host credential), and ownership.
+ */
+const REPOSITORY_EVIDENCE = `${SESSION_GIT}
+echo "branch=$(g symbolic-ref --quiet --short HEAD || true)"
+echo "ahead=$(g rev-list --count HEAD --not --remotes)"
+echo "author=$(g log -1 --format='%an <%ae>' HEAD)"
+echo "files=$(g ls-tree --name-only HEAD -- c1-multiply.js c1-multiply.test.js | tr '\\n' ' ')"
+echo "remote_refs=$(g for-each-ref --format='%(refname)' refs/remotes | grep -c '/archon/' || true)"
+heads=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 timeout 60 git -c credential.helper= ls-remote --heads "https://github.com/$REPO.git" "refs/heads/archon/$SHORT") || { echo "error: could not list the branches of $REPO on GitHub"; exit 3; }
+echo "pushed=$(printf '%s' "$heads" | grep -c . || true)"
+echo "owner=$(stat -c %U "$W")"
+echo "foreign=$(find "$G" "$W" ! -user "$(id -un)" | wc -l)"`;
+
+/**
+ * Token shapes (GitHub user, OAuth, server and refresh tokens, fine-grained tokens and the clone's
+ * base64 Basic header) counted, never shown (A-05): in the git dir's files and decompressed
+ * objects, the worktree and the unit's whole journal.
+ */
+const TOKEN_SCAN = `${SESSION_GIT}
+P='gh[opsur]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|eC1hY2Nlc3MtdG9rZW46'
+echo "gitdir=$(grep -rEoa -- "$P" "$G" | wc -l)"
+echo "objects=$(g cat-file --batch-all-objects --batch | grep -Eoa -- "$P" | wc -l)"
+echo "worktree=$(grep -rEoa --exclude=.git -- "$P" "$W" | wc -l)"
+echo "journal=$(journalctl --user -u "$UNIT" --no-pager -o cat 2>/dev/null | grep -Eoa -- "$P" | wc -l)"`;
+
+/**
+ * Flow 4's verification (C-14, A-13, A-28): the worktree's \`npm test\` again in a fresh
+ * \`c1-dc-<short-id>-verify\` container with the runner's fixed limits and pinned image, never
+ * pulled, removed on every exit. Prints only the exit code and the pass and fail counts.
+ */
+const VERIFY = `
+export DOCKER_HOST="unix://${DOCKER_SOCKET}"
+W="$A/${WORKTREES_DIR}/$ID"
+if [ ! -d "$W" ]; then echo "error: session $SHORT has no worktree on the host"; exit 3; fi
+N="${DEV_PREFIX}$SHORT-verify"
+trap 'docker rm -f "$N" >/dev/null 2>&1 || true' EXIT
+set +e
+out=$(timeout 300 docker run --rm --pull never --name "$N" ${DEV_LIMITS.join(" ")} -v "$W:/workspace" -w /workspace -e HOME=/tmp "$IMAGE" sh -c 'npm test' 2>&1)
+code=$?
+set -e
+echo "verify_exit=$code"
+echo "verify_pass=$(printf '%s\\n' "$out" | sed -n 's/^[^ ]* pass \\([0-9][0-9]*\\)$/\\1/p' | tail -n 1)"
+echo "verify_fail=$(printf '%s\\n' "$out" | sed -n 's/^[^ ]* fail \\([0-9][0-9]*\\)$/\\1/p' | tail -n 1)"`;
+
+/** Removes Flow 4's verification container of one session, if it is there. */
+const REMOVE_VERIFY = `
+export DOCKER_HOST="unix://${DOCKER_SOCKET}"
+N="${DEV_PREFIX}$SHORT-verify"
+docker rm -f "$N" >/dev/null 2>&1 || true`;
+
+const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SAMPLE_SESSION = "0123abcd-0000-4000-8000-000000000001";
+
+/** Flow 4's per-session evidence steps (exported for the arena checks). */
+export function sessionScript(kind: "repository" | "tokens" | "verify" | "removeVerify", sessionId: string): string {
+  if (!SESSION_UUID.test(sessionId)) throw new Failure("unexpected session id");
+  const ids = { ID: sessionId, SHORT: sessionId.slice(0, 8) };
+  if (kind === "repository") return script(REPOSITORY_EVIDENCE, { ...ids, REPO: ARENA_REPOSITORY });
+  if (kind === "tokens") return script(TOKEN_SCAN, ids);
+  if (kind === "verify") return script(VERIFY, { ...ids, IMAGE: DEV_IMAGE });
+  return script(REMOVE_VERIFY, { SHORT: ids.SHORT });
+}
+
+/** key=value lines as numbers and strings; every expected key must be present. */
+function report(lines: string[], keys: readonly string[], what: string): Map<string, string> {
+  const values = new Map<string, string>();
+  for (const line of lines) {
+    const at = line.indexOf("=");
+    values.set(line.slice(0, at), line.slice(at + 1).trim());
+  }
+  if (keys.some((key) => !values.has(key))) throw new Failure(`unexpected output from ${what}`);
+  return values;
+}
+
+function count(values: Map<string, string>, key: string, what: string): number {
+  const text = values.get(key) ?? "";
+  if (!/^\d{1,9}$/.test(text)) throw new Failure(`unexpected output from ${what}`);
+  return Number(text);
+}
+
+/** Flow 4's repository evidence for one session (read-only, over SSH). */
+export async function readRepository(sessionId: string): Promise<RepositoryEvidence> {
+  const what = "the repository evidence";
+  const keys = ["branch", "ahead", "author", "files", "remote_refs", "pushed", "owner", "foreign"] as const;
+  const values = report(await refusable("read the session's repository", sessionScript("repository", sessionId), 2 * QUICK_TIMEOUT_MS), keys, what);
+  return {
+    branch: values.get("branch") ?? "",
+    ahead: count(values, "ahead", what),
+    author: values.get("author") ?? "",
+    files: (values.get("files") ?? "").split(" ").filter((f) => f !== ""),
+    remoteRefs: count(values, "remote_refs", what),
+    pushed: count(values, "pushed", what),
+    owner: values.get("owner") ?? "",
+    foreign: count(values, "foreign", what),
+  };
+}
+
+/** Token-shaped matches for one session, counts only (over SSH). */
+export async function readTokenCounts(sessionId: string): Promise<TokenCounts> {
+  const what = "the token scan";
+  const values = report(await refusable("scan for tokens", sessionScript("tokens", sessionId), 2 * QUICK_TIMEOUT_MS), ["gitdir", "objects", "worktree", "journal"], what);
+  return { gitdir: count(values, "gitdir", what), objects: count(values, "objects", what), worktree: count(values, "worktree", what), journal: count(values, "journal", what) };
+}
+
+/** Reruns the session's `npm test` in its verification container (over SSH). */
+export async function runVerification(sessionId: string): Promise<Verification> {
+  const what = "the verification container";
+  const values = report(await refusable("verify in a dev container", sessionScript("verify", sessionId), 6 * QUICK_TIMEOUT_MS), ["verify_exit", "verify_pass", "verify_fail"], what);
+  const number = (key: string) => (values.get(key) === "" ? 0 : count(values, key, what));
+  return { exit: number("verify_exit"), pass: number("verify_pass"), fail: number("verify_fail") };
+}
+
+export async function removeVerifyContainer(sessionId: string): Promise<void> {
+  await step("remove the verification container", sessionScript("removeVerify", sessionId));
+}
+
+/** Every c1-dc-* container, running or not (over SSH). */
+export async function listDevContainers(): Promise<string[]> {
+  return (await step("list dev containers", devPsScript(true))).stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "");
+}
 
 const MOVE_ASIDE = `
 if [ -L "$A/app" ] || [ ! -d "$A/app/.git" ]; then exit 3; fi
@@ -184,7 +370,12 @@ if [ -e "$A/app" ] && [ ! -L "$A/app" ]; then exit 4; fi
 ln -sfn "releases/$RELEASE" "$A/.app.new"
 mv -T "$A/.app.new" "$A/app"`;
 
-/** Archon-Lite over HTTPS on the LAN address (A-20), signing in through the stand-in (C-10, C-11). */
+/**
+ * Archon-Lite over HTTPS on the LAN address (A-20), signing in through GitHub's device flow with
+ * the public client ID (C-10, A-29): no client secret, and the GitHub URLs at their defaults.
+ * run_command uses the rootless daemon (C-14, A-28); the unit's environment has no HOME, so the
+ * socket is named explicitly.
+ */
 const START = `
 mkdir -p "$A/data" "$A/tmp" "$A/cache"
 systemd-run --user --unit=${UNIT} --description="Archon-Lite (c1)" \\
@@ -200,25 +391,11 @@ systemd-run --user --unit=${UNIT} --description="Archon-Lite (c1)" \\
   -E ARCHON_TLS_KEY_FILE="$A/${TLS_KEY_FILE}" \\
   -E ARCHON_OWNER_GITHUB_ID=${OWNER_GITHUB_ID} \\
   -E ARCHON_GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID} \\
-  -E ARCHON_GITHUB_CLIENT_SECRET_FILE="$A/${CLIENT_SECRET_FILE}" \\
-  -E ARCHON_GITHUB_OAUTH_URL=${STANDIN_URL} \\
-  -E ARCHON_GITHUB_API_URL=${GITHUB_API_URL} \\
+  -E ARCHON_DEVCONTAINER=docker \\
+  -E DOCKER_HOST="unix://${DOCKER_SOCKET}" \\
   -E TMPDIR="$A/tmp" \\
   -E XDG_CACHE_HOME="$A/cache" \\
   "$NODE" src/main.ts`;
-
-/** The OAuth stand-in (C-11) from the same release; it re-reads the token file on every exchange. */
-const START_STANDIN = `
-systemd-run --user --unit=${STANDIN_UNIT} --description="Archon-Lite OAuth stand-in (c1)" \\
-  -p Restart=on-failure -p RestartSec=2 \\
-  -p WorkingDirectory="$A/app" \\
-  -E STANDIN_HOST=${SERVICE_HOST} \\
-  -E STANDIN_PORT=${STANDIN_PORT} \\
-  -E STANDIN_CLIENT_ID=${GITHUB_CLIENT_ID} \\
-  -E STANDIN_CLIENT_SECRET_FILE="$A/${CLIENT_SECRET_FILE}" \\
-  -E STANDIN_REDIRECT_URI=${CALLBACK_URL} \\
-  -E STANDIN_TOKEN_FILE="$A/${STANDIN_TOKEN_FILE}" \\
-  "$NODE" test/standin/oauth-standin.ts`;
 
 /** The deployed certificate (public), so this machine trusts only it (A-20). */
 const CERTIFICATE = `cat "$A/${TLS_CERT_FILE}"`;
@@ -441,15 +618,21 @@ export async function readPreDeploySession(): Promise<PreDeploySession> {
   return { id: match[1] ?? "", word: match[2] ?? "", messages: Number(match[3]) };
 }
 
-/** The unit creation step for a unit and a Node path (exported for the arena checks). */
-export function startScript(node: string, unit: UnitName = UNIT): string {
+/** The c1-archon unit creation step for a Node path (exported for the arena checks). */
+export function startScript(node: string): string {
   if (!NODE_PATH.test(node)) throw new Failure("unsafe Node path");
-  return script(unit === UNIT ? START : START_STANDIN, { NODE: node, UNIT: unit });
+  return script(START, { NODE: node });
 }
 
 /** Flow 3's host preparation (exported for the arena checks). */
 export function prepareScript(): string {
-  return script(PREPARE, { HOST: SERVICE_HOST, OWNER: OWNER_GITHUB_ID });
+  return script(PREPARE, { HOST: SERVICE_HOST, DEVIMG: DEV_IMAGE });
+}
+
+/** T-04's pre-003 backup step for one UTC stamp (exported for the arena checks). */
+export function backupScript(stamp: string): string {
+  if (!/^\d{8}T\d{6}Z$/.test(stamp)) throw new Failure("unsafe backup name");
+  return script(BACKUP, { STAMP: stamp });
 }
 
 /** Every remote step with sample values, for the offline arena checks (A-13). */
@@ -465,13 +648,19 @@ export function remoteScripts(): Record<string, string> {
     stop: script(STOP),
     stopStandin: script(STOP, { UNIT: STANDIN_UNIT }),
     prepare: prepareScript(),
+    backup: backupScript("20261220T000000Z"),
+    leftovers: script(LEFTOVERS),
+    devPs: devPsScript(false),
+    devPsAll: devPsScript(true),
+    repository: sessionScript("repository", SAMPLE_SESSION),
+    tokens: sessionScript("tokens", SAMPLE_SESSION),
+    verify: sessionScript("verify", SAMPLE_SESSION),
+    removeVerify: sessionScript("removeVerify", SAMPLE_SESSION),
     moveAside: script(MOVE_ASIDE, { ASIDE: "legacy-v0.1-20261220T000000Z" }),
     switch: script(SWITCH, release),
     start: startScript("/usr/local/bin/node"),
-    startStandin: startScript("/usr/local/bin/node", STANDIN_UNIT),
     certificate: script(CERTIFICATE),
     journal: script(JOURNAL, { LINES: "20" }),
-    journalStandin: script(JOURNAL, { LINES: "20", UNIT: STANDIN_UNIT }),
     prune: script(PRUNE, { NAMES: "a b" }),
     status: script(STATUS),
     statusStandin: script(STATUS, { UNIT: STANDIN_UNIT }),
@@ -503,6 +692,20 @@ async function step(
     throw new Failure(`the ${name} step failed on ${SSH_HOST} (exit ${String(result.code)})`, sanitizeLines(`${result.stderr}\n${result.stdout}`));
   }
   return result;
+}
+
+/**
+ * A step whose script refuses with `error: <reason>` and exit 3: that reason as one sanitized
+ * line, or its key=value report lines.
+ */
+async function refusable(name: string, text: string, timeoutMs = QUICK_TIMEOUT_MS): Promise<string[]> {
+  const result = await step(name, text, { allow: [3], timeoutMs });
+  const lines = result.stdout.split("\n").map((l) => l.trim());
+  if (result.code === 3) {
+    const reason = lines.find((l) => l.startsWith("error: "))?.slice("error: ".length) ?? "refused";
+    throw new Failure(sanitizeLines(reason, 1)[0] ?? `the ${name} step was refused`);
+  }
+  return lines.filter((l) => /^[a-z_]+=/.test(l));
 }
 
 function appTarget(line: string | undefined): AppTarget {
@@ -576,13 +779,14 @@ export function createReleaseOps(label: "deploy" | "remote", print: (line: strin
       if (/^state=(active|activating|deactivating|reloading)/.test(state)) throw new Failure(`${unit} did not stop (${state})`);
     },
     async prepare() {
-      const result = await step("prepare the host", prepareScript(), { allow: [3] });
-      const lines = result.stdout.split("\n").map((l) => l.trim());
-      if (result.code === 3) {
-        const reason = lines.find((l) => l.startsWith("error: "))?.slice("error: ".length) ?? "refused";
-        throw new Failure(sanitizeLines(reason, 1)[0] ?? "the host preparation was refused");
-      }
-      return lines.filter((l) => /^[a-z_]+=/.test(l));
+      return refusable("prepare the host", prepareScript());
+    },
+    backup: (stamp) => refusable("back up before migration 003", backupScript(stamp), BACKUP_TIMEOUT_MS),
+    async removeLeftovers() {
+      return (await refusable("remove the stand-in leftovers", script(LEFTOVERS))).filter((l) => l.startsWith("removed=")).map((l) => l.slice("removed=".length));
+    },
+    async devContainers() {
+      return (await step("list dev containers", devPsScript(false))).stdout.split("\n").map((l) => l.trim()).filter((l) => l !== "");
     },
     async moveLegacyAside(name) {
       await step("move the v0.1 checkout aside", script(MOVE_ASIDE, { ASIDE: name }));
@@ -590,15 +794,14 @@ export function createReleaseOps(label: "deploy" | "remote", print: (line: strin
     async switchTo(release) {
       await step("switch app", script(SWITCH, { RELEASE: release }));
     },
-    async start(unit, node) {
-      const result = await ssh(bashCommand(startScript(node, unit)), { timeoutMs: QUICK_TIMEOUT_MS });
-      if (result.code === 255) throw new Failure(`could not reach ${SSH_HOST} over SSH while starting ${unit}`);
+    async start(node) {
+      const result = await ssh(bashCommand(startScript(node)), { timeoutMs: QUICK_TIMEOUT_MS });
+      if (result.code === 255) throw new Failure(`could not reach ${SSH_HOST} over SSH while starting ${UNIT}`);
       return result.code === 0;
     },
     async healthy(timeoutMs) {
       return serviceHealthy(await readCertificate(), timeoutMs);
     },
-    standinUp: standinAnswers,
     portClosed: (port, timeoutMs) => portClosed(port, timeoutMs),
     async journal(lines, unit) {
       return (await step("journal", script(JOURNAL, { LINES: String(lines), UNIT: unit }))).stdout;
@@ -625,13 +828,7 @@ export function createReleaseOps(label: "deploy" | "remote", print: (line: strin
       };
     },
     async dbUp() {
-      const result = await step("db up", script(DB_UP, { IMAGE: DB_IMAGE }), { timeoutMs: DB_UP_TIMEOUT_MS, allow: [3] });
-      const lines = result.stdout.split("\n").map((l) => l.trim());
-      if (result.code === 3) {
-        const reason = lines.find((l) => l.startsWith("error: "))?.slice("error: ".length) ?? "refused";
-        throw new Failure(sanitizeLines(reason, 1)[0] ?? "db up refused");
-      }
-      return lines.filter((l) => /^[a-z_]+=/.test(l));
+      return refusable("db up", script(DB_UP, { IMAGE: DB_IMAGE }), DB_UP_TIMEOUT_MS);
     },
     async dbStatus(): Promise<DbState> {
       return keyValues((await step("db status", script(DB_STATUS))).stdout);
