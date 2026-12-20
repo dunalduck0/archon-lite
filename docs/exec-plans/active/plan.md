@@ -151,8 +151,10 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 
 - **Depends on:** M-04.
 - **Owns:** Identity, Web, DB, Shared.
-- **Work:** Reuse protected keys and revisions for separate Copilot and repository grants. Offer service-specific restoration when needed, not at sign-in. Suspend admissions and GitHub writes on isolation or attribution failure until fresh positive verification (§5).
-- **Done when:** Alice loses Copilot (INV-3, INV-7, INV-8), Ubuntu `npm run gate`: same-origin restoration succeeds; cross-site forgery changes nothing. Logout preserves grants; ordinary denial gives guidance without fallback or affecting Bob. Tampered ciphertext or swaps across users/kinds fail; restart alone cannot lift suspension. Missing or loosely protected OAuth client secret fails closed; no such secret reaches child environments or logs.
+- **Work:** Reuse protected keys and revisions for separate Copilot and repository grants. Offer service-specific restoration when needed, not at sign-in. Bind single-use OAuth state and PKCE to the browser session, member's GitHub user ID, configured origin and requested credential kind. Verify the token's GitHub account ID before storing. Suspend admissions and GitHub writes on isolation or attribution failure until fresh positive verification (§5).
+- **Done when:** Alice loses Copilot (INV-3, INV-7, INV-8), Ubuntu `npm run gate`:
+  - Same-origin restoration succeeds for the signed-in member. Reject cross-site forgery, replay, cross-browser or cross-origin callbacks and kind mismatches without changing credentials. If the verified account ID differs, discard the token and leave stored credentials unchanged.
+  - Logout preserves grants; ordinary denial gives guidance without fallback or affecting Bob. Tampered ciphertext or swaps across users/kinds fail; restart alone cannot lift suspension. Missing or loosely protected OAuth client secret fails closed; no such secret reaches child environments or logs.
 
 ### Execution
 
@@ -199,6 +201,7 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - **Owns:** Sessions, Web, DB, packages.
 - **Work:** For each recorded author/SDK-session pair of the requested session, confine listing and reads to `session-state/<sdk-session-id>/files/` inside that author's own Copilot home on the server (UI §6). Merge the trees and recheck admission and containment at open. Update Files live with hover attribution/time and real new-tab `/sessions/<id>/files/<path>` links. Reuse Markdown rendering, highlight text and show inert images.
 - **Done when:** Fresh Ubuntu, UI Bob's report and traversal (INV-1, INV-4, INV-8), Ubuntu `npm run gate`:
+  - A synthetic secret in the artifact body appears unchanged in the viewer but never raw in PostgreSQL, logs or conversation.
   - After rebuild and restart, bookmarks for `report.md` and `report-2.md` each return the original unredacted file. Cross-session links work; outsiders see neither tree nor bytes. Redact filenames, metadata and viewer errors in DB, logs, live updates and error responses; withhold on forced failure.
   - Files under the wrong author's home or outside `files/` never appear and return not found, including through replaced links. Directories, FIFOs, sockets and devices cannot be served or stall reads; verify bounded refusal of oversized files. Non-text non-images list without serving.
   - Direct URLs and Preview/Code escape raw HTML in Markdown and reject links outside `http`, `https`, `mailto`. No raw response can be sniffed into active content. HTML stays inert; SVG and HTML/SVG polyglots renamed `.png` or `.txt` neither execute nor load remote resources in either view or by direct URL.
@@ -223,8 +226,10 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 
 - **Depends on:** M-17.
 - **Owns:** Agent tools, Sessions, DB, `docker/workspace/`, `scripts/capacity/`, packages, `.github/workflows/ci.yml`.
-- **Work:** **First** prove resource/network isolation and measure safe rootless Docker concurrency for scheduling. Automate digest-pinned trusted image provisioning, readiness, bounded non-root builds/tests and disposal even on cancellation. Reuse verified inputs. Create the local commit and bind evidence to exactly what ran.
-- **Done when:** Bob resumes, failed CI (INV-4, INV-5, INV-6), Ubuntu `npm run test:integration -- sandbox` and real Docker in CI: replacement retains edits; all capabilities dropped, no privilege gain, process limit enforced. No credentials, control sockets, other trees or egress to loopback, Docker gateway, private LAN or link-local addresses. Reject repository configuration and missing, mismatched or revoked prepared-input approval. Forced startup failure blocks with **zero host build/test dispatches**. Failure or drift yields no publishable evidence.
+- **Work:** **First** prove resource/network isolation and measure safe rootless Docker concurrency for scheduling. Automate digest-pinned trusted image provisioning, readiness, bounded non-root builds/tests and disposal even on cancellation. Never expose `.git` or the worktree's host gitdir writable to the container. Reuse verified inputs. Create the local commit and bind evidence to exactly what ran.
+- **Done when:** Bob resumes, failed CI (INV-4, INV-5, INV-6), Ubuntu `npm run test:integration -- sandbox` and real Docker in CI:
+  - Replacement retains edits; all capabilities dropped, no privilege gain, process limit enforced. No credentials, control sockets, other trees or egress to loopback, Docker gateway, private LAN or link-local addresses. Reject repository configuration and missing, mismatched or revoked prepared-input approval. Forced startup failure blocks with **zero host build/test dispatches**. Failure or drift yields no publishable evidence.
+  - Builds and tests cannot write either Git metadata location. Any `.git` entry or out-of-tree symlink created or changed by the container blocks before commit. On M-17's malicious fixture, host Git status, diff and commit run no hooks, fsmonitor, clean or smudge filters, repository-local diff or signing helpers, or submodules.
 
 #### M-19 · Push once under the original identity
 
@@ -245,7 +250,7 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - **Depends on:** M-20.
 - **Owns:** Sessions, DB, Shared, Web.
 - **Work:** Adapt PR watches, observations and timers for background GitHub reads. Persist head-specific CI, reviews, threads, rules and PR metadata. Show pending work, restore waits, discard obsolete validation and provide current findings for continuation.
-- **Done when:** Required review, changed head (INV-3, INV-4, INV-5, INV-8), Ubuntu `npm run gate`: another session runs during waits; restart restores them. Stale green, non-required reviewer comments and late post-Stop results cannot satisfy required checks or approvals. Pending and failed look distinct. CI logs, PR titles, text and reviews are redacted or withheld on failure.
+- **Done when:** Required review, changed head (INV-3, INV-4, INV-5, INV-8), Ubuntu `npm run gate`: another session runs during waits; restart restores them. Stale green, non-required reviewer comments and late post-Stop results cannot satisfy required checks or approvals. Deliver failed CI and review feedback after Stop: the run stays stopped, with no continuation, repair attempt (M-23) or new write. Pending and failed look distinct. CI logs, PR titles, text and reviews are redacted or withheld on failure.
 
 #### M-22 · Show all session PRs
 
@@ -265,8 +270,8 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 
 - **Depends on:** M-21.
 - **Owns:** Agent tools, Sessions, DB, Web.
-- **Work:** Recheck CI, required approvals, blocking threads, branch rules and tested SHA at dispatch. Use M-19 recovery. Neither CI logs nor comments can change rules or target; a non-required reviewer's comment never substitutes for approval.
-- **Done when:** Changed head or lost response, approved PR (INV-3, INV-4, INV-5), Ubuntu `npm run gate`: race the merge against external head B. Observe a request pinned to tested A and **no remote merge of B**, even with green CI, until fresh container evidence for B and fresh GitHub validation agree. Eligible head merges without extra approval; changed rules or blocking threads prevent merge. Lost response confirms exact merged head or blocks without duplicate.
+- **Work:** When external head B replaces A, Sessions sends B through fresh container checks (M-18) and GitHub validation (M-21) before reconsidering merge. Recheck CI, required approvals, blocking threads, branch rules and tested SHA at dispatch. Use M-19 recovery. Neither CI logs nor comments can change rules or target; a non-required reviewer's comment never substitutes for approval.
+- **Done when:** Changed head or lost response, approved PR (INV-3, INV-4, INV-5), Ubuntu `npm run gate`: race the merge against external head B. Observe a request pinned to tested A and **no remote merge of untested B**, even with green CI. After fresh container and GitHub checks pass for eligible B, observe a request pinned to B and GitHub's confirmation that B merged without extra approval. Changed rules or blocking threads prevent merge. Lost response confirms exact merged head or blocks without duplicate.
 
 ### Operations
 
@@ -282,7 +287,7 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - **Depends on:** M-25, M-20.
 - **Owns:** `deploy/`, `scripts/restore/`, DB, Sessions, Identity, packages, `tests/operations/restore/`, `README.md`.
 - **Work:** Reuse lease recovery and key escrow. Automate protected backup and isolated restore of DB, essential worktrees, SDK state and deployment keys. Reconcile outstanding effects before lifting recovery restrictions; document interrupted restore and rollback.
-- **Done when:** Restart, lost response (INV-3, INV-4, INV-8), Ubuntu `npm run verify:restore`: restored work and queue retain authors, stopped stays stopped, confirmed PR is not repeated. Wrong keys, inconsistent tree or ambiguous intent prevent unsafe continuation.
+- **Done when:** Restart, lost response (INV-3, INV-4, INV-8), Ubuntu `npm run verify:restore`: restored work and queue retain authors, stopped stays stopped, confirmed PR is not repeated. Back up before dispatch, let the write succeed remotely, then restore that backup. Reconcile the existing effect before resuming writes or keep writes blocked if attribution is uncertain. Never send the write again. Wrong keys, inconsistent tree or ambiguous intent prevent unsafe continuation.
 
 #### M-27 · Establish live isolation before unattended writes
 
@@ -302,3 +307,4 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 
 - 2026-12-19 Initial plan from the saved design and UI design. No implementation milestones completed.
 - 2026-12-19 PLAN UPDATED IN PLACE — Applied the accepted review batch for 6307e67: staging, admission, retries, disclosure, rendering, isolation and delivery evidence.
+- 2026-12-19 PLAN UPDATED IN PLACE — Applied the authorized follow-up for 60db79d: D1–D4 and S1–S2.
