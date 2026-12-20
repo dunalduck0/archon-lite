@@ -18,7 +18,7 @@ hooks:
 
 # Implement one approved milestone or task
 
-You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map. Honor its inline rules and any review and PR lifecycle it links. Follow the PR creation practice authorized there or by the user. Without a policy, run both review rounds locally and require explicit permission for each action: pushing, opening a PR or merging. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
+You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map. Honor its inline rules and any review and PR lifecycle it links. Follow the PR creation practice authorized there or by the user. Without a policy, run local review and require explicit permission for each action: pushing, opening a PR or merging. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
 
 ## Establish the assignment before editing
 
@@ -53,20 +53,20 @@ Run every applicable `Done when` and `docs/verification.md` command and the plan
 
 ## Simplify once before independent review
 
-After initial verification of a substantive implementation (including tests, harness or configuration), run `simplify-code` **once** before Round 1. Skip only for no implementation change, wording-only edits or bookkeeping alone.
+After initial verification of a substantive implementation (including tests, harness or configuration), run `simplify-code` **once** before the first review round. Skip only for no implementation change, wording-only edits or bookkeeping alone.
 
 1. Identify every material author from runtime evidence. Stop before dispatch unless all author models are known and you can explicitly select a live reviewer from a **different family** than every author. A variant of the same family or unresolved Auto does not count.
 2. Invoke `simplify-code` in fresh context with that model. Supply a neutral brief of confirmed behavior, exclusions, ownership, safeguards and verification evidence, plus the exact base and verified head, complete changed-file list and readable diff (including deletions). The reviewer has no shell. Never forward transcripts or secrets.
-3. Verify complete review and the actual reviewer family from runtime evidence, not the requested ID. If any step fails, including identity checks before dispatch, preserve the work and follow the blocker procedure with `BLOCKER: simplification review blocked — <reason>`. Stop before Round 1, `DONE` or Ready. No default routing, self-review or substitute.
-4. Check suggestions against the code. Apply only proven net reductions within scope; keep useful test evidence and all required cases. No cuts is valid. Record verified model IDs and the outcome in the handoff. If you edit, commit and repeat **Verify the whole item** on the new head before Round 1. Never repeat simplification for revisions, review fixes or a Stop retry.
+3. Verify complete review and the actual reviewer family from runtime evidence, not the requested ID. If any step fails, including identity checks before dispatch, preserve the work and follow the blocker procedure with `BLOCKER: simplification review blocked — <reason>`. Stop before review, `DONE` or Ready. No default routing, self-review or substitute.
+4. Check suggestions against the code. Apply only proven net reductions within scope; keep useful test evidence and all required cases. No cuts is valid. Record verified model IDs and the outcome in the handoff. If you edit, commit and repeat **Verify the whole item** on the new head before review. Never repeat simplification for revisions, review fixes or a Stop retry.
 
 ## Review and deliver
 
 For PRs follow `docs/review-pr-lifecycle.md` when present or the repository's inline policy. Provide the assigned item, relevant specs, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
 
-- **Local-only fallback:** Without a repository policy, run `review-code-quality` and `review-code-security` independently in parallel on different live model families when selectable. Review the full change in both rounds and verify fixes and regressions in the second. No self-review, third round or proceeding without required reviewers.
+- **Local-only fallback:** Without a repository policy, run `review-code-quality` and `review-code-security` independently in parallel on different live model families when selectable. Run one round per head and review the full change in every round; after each fix commit, the new head's round also verifies fixes and regressions. No self-review, second round on the same head or proceeding without required reviewers.
 - **Closing only** (final milestone, integration or single-item plan): before `DONE`, confirm all earlier items and cross-plan dependencies have unsuperseded `DONE` entries and no open `BLOCKER:` remains (resolution requires a later `PLANNER RESOLVED` citing it). Verify owned wiring, full gate including build, applicable documented commands and positive/negative coverage for the entire active phase, not future linked phases.
-- Only after confirming scope, all applicable checks, both custom rounds and green Linux CI on the reviewed implementation SHA, append once: `- YYYY-MM-DD M-XX DONE — gate: pass — verified: <IDs> — commands: <summary> — notes: <reviewed SHA, CI URL, PR and decisions>`. Use the assigned ID. When closing, include the overall verification summary and set only the owning plan's `Status: completed`. Commit bookkeeping alone. Never include unreviewed changes.
+- Only after confirming scope, all applicable checks, the custom round and green Linux CI on the reviewed implementation SHA, append once: `- YYYY-MM-DD M-XX DONE — gate: pass — verified: <IDs> — commands: <summary> — notes: <reviewed SHA, CI URL, PR and decisions>`. Use the assigned ID. When closing, include the overall verification summary and set only the owning plan's `Status: completed`. Commit bookkeeping alone. Never include unreviewed changes.
 - For PR delivery, submit the bookkeeping commit through the same lifecycle as the implementation.
 
 **Only if required work is incomplete and cannot proceed**, report `blocked` with a reason on the PR first if present. Do not merge. Before `DONE`, record `BLOCKER:` locally in the approved owning log when available; no separate blocker commit. If delivery fails after provisional `DONE`, append `- YYYY-MM-DD M-XX BLOCKED — <reason>` (use the assigned ID) and `- BLOCKER: <reason>` without rewriting history, revert only closing status to `approved`, commit rollback and attempt the authorized non-force push on an active PR. Never roll back a confirmed merge. Stop your own processes and remove temporary files on exit.

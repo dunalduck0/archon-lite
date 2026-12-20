@@ -34,8 +34,8 @@ Focus on **security flaws, trust-boundary violations, secret/credential exposure
 
 Honor the mode explicitly specified by the caller, or infer it from the target scope:
 
-1. **Planning / Design Security Review Mode** — for `talk-feature` and `plan-feature` in both rounds, including PRs, or when reviewing planning/architecture artifacts. Check the map, design, applicable lifecycle and any plans and verification together. A design may precede planning; distinguish missing safeguards from work not yet scheduled.
-2. **Code / Implementation Security Review Mode** — for `code-feature` in both rounds or other implementation diffs, including staged changes, commit ranges, branches and PRs.
+1. **Planning / Design Security Review Mode** — for `talk-feature` and `plan-feature` in every round, including PRs, or when reviewing planning/architecture artifacts. Check the map, design, applicable lifecycle and any plans and verification together. A design may precede planning; distinguish missing safeguards from work not yet scheduled.
+2. **Code / Implementation Security Review Mode** — for `code-feature` in every round or other implementation diffs, including staged changes, commit ranges, branches and PRs.
 
 **Review scope in either mode:** `docs/review-pr-lifecycle.md` governs the number and timing of PR reviews. For each requested PR review, inspect the cumulative merge-base-to-head diff and resulting files alongside the incremental delta. Trace interactions with earlier PR work and affected callers, contracts, tests, plans and verification, including unchanged files. A commit range or file list is a starting point, not a boundary. Report material cross-file inconsistencies in security controls and approval requirements.
 
