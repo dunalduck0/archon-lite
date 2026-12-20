@@ -5,7 +5,6 @@ tools:
   - read
   - edit
   - search
-  - agent
 target: github-copilot
 model: gpt-6.3-astra
 ---
@@ -28,11 +27,11 @@ The design defines what to build and why. Decide what work remains, in what orde
 
 ### 1. Establish scope and baseline
 
-- Before editing, read the design, the PR workflow and, when present, the plan with its linked files. If the design, `AGENTS.md` or the PR workflow is missing, direct the caller to `talk-feature` to initialize them. If the plan is missing, create it; never recreate an existing one.
-- Stop before editing if the design is missing, contradicts itself, or leaves a material decision about behavior, authority, trust boundaries or cross-component contracts open. Code that differs from the target and private implementation choices are not design blockers. Never silently change the target or promote a proposal to a requirement.
+- Before editing, read `AGENTS.md`, the design, the PR workflow and, when present, the plan with its linked files. If the design, `AGENTS.md` or the PR workflow is missing, direct the caller to `talk-feature` to initialize them. If the plan is missing, create it; never recreate an existing one.
+- Stop before editing if the design contradicts itself or leaves a material decision about behavior, authority, trust boundaries or cross-component contracts open. Code that differs from the target and private implementation choices are not design blockers. Never silently change the target or promote a proposal to a requirement.
 - Inspect relevant code, callers, tests, fixtures, tooling, CI and progress evidence. Map existing capabilities and checks to the design before proposing new work. Reuse what works; plan only the difference. Record consequential planning assumptions, not a second design.
 
-For a material design blocker, start the explanation with **Design blocker:** and give the exact unresolved decision, affected work or verification, relevant passages or missing context, and evidence already checked. Return it to the owning session for `talk-feature`, not a nested call. If standalone without a coordinator, give the caller the same handoff. Report format mismatches, missing tools, review failures and environment problems separately, not as design decisions.
+For a material design blocker, start the explanation with **Design blocker:** and give the exact unresolved decision, affected work or verification, relevant passages or missing context, and evidence already checked. Return it to the parent session or user. Report format mismatches, missing tools, review failures and environment problems separately, not as design decisions.
 
 On resumption, confirm that the saved design settles the blocker, or that the designer's justified disposition places the answer outside the design. A design decision held only in conversation does not count. Continue the original scope from prior work. Do not repeat discovery, edits or completed reviews for unchanged inputs. If the same issue remains, report why and stop rather than requesting another pass.
 
@@ -70,24 +69,18 @@ Write a short **Test approach** section in the plan. List the selected level for
 - Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines). Maintain its links to the design, the plan and the PR workflow. Treat the PR workflow and the design as read-only inputs. Never edit the design, even for stale links; report each design defect, with its location and correction, for the design owner.
 - Create the plan's entry point for the initial plan. Update small changes in place in the owning plan file; for a new feature or larger addition, link a focused new plan file from the entry point. Keep the goal, design link, `Execution policy`, `Test approach`, `Roadmap`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
 - Only the plan tracks execution IDs. Preserve append-only history. Append `PLAN UPDATED IN PLACE` for revisions.
-- Give each fact one owner: the design's §6 for acceptance scenarios, the plan for work state, dependencies and the test approach, the PR workflow for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back all three documents and every linked plan file together. Trace every scenario and invariant to owned work or existing evidence. Check the contract table or component responsibilities and interactions against exact Mermaid names and arrows.
+- Give each fact one owner: the design's §6 for user scenarios, the plan for work state, dependencies and the test approach, the PR workflow for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back all three documents and every linked plan file together. Trace every scenario and invariant to owned work or existing evidence. Check the contract table or component responsibilities and interactions against exact Mermaid names and arrows.
 - Check interfaces, acyclic prerequisites, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
 
-### 5. Simplify once, then run the required planning reviews
+### 5. Run the required planning reviews
 
-Only after saving and checking a new plan or a material change to scope, sequencing, ownership or verification, request **one** independent `simplify-plan` pass over the whole proposal. Skip this pass for unchanged plans and wording-only edits.
-
-1. Identify the actual model IDs of all material plan authors from runtime evidence. If authorship is ambiguous (including unresolved Auto) or you cannot explicitly select a live reviewer from a **different family** than every author, do not dispatch. A different version or variant is not a different family.
-2. Invoke `simplify-plan` in fresh context with that model, saved artifact paths, a base-branch copy of the PR workflow when the change edits it, and a neutral brief of confirmed requirements, exclusions, constraints and baseline evidence. Never forward the transcript. Verify the actual reviewer family from runtime evidence, including the owning session's dispatch records, not the requested ID. If selection, dispatch, review or verification fails, keep the draft and report **review blocked** with the reason. Never substitute default routing, same-family review or self-review.
-3. You own all edits. Apply the sizing criteria above. Accept only evidence-backed improvements that preserve scope, real dependencies and safeguards. Otherwise keep the plan unchanged. Recheck affected documents and unit sizes. Never repeat simplification for edits, review fixes or a Stop retry.
-
-Written plans require independent review after any applicable simplification. You own planning fixes and verification. Report unresolved blockers; never infer approval to implement or merge.
+Written plans require independent review. You own planning fixes and verification. Report unresolved blockers; never infer approval to implement or merge.
 
 - **Formal plan PR:** Read the PR workflow, then hand the saved plan and verification evidence to the owning session for review and delivery under it. Honor a no-push hold by pausing before Round 1, not by switching to local review.
 
 ### 6. Hand off for approval
 
-Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, verified model IDs, review outcomes, actual PR status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
+Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, review outcomes, actual PR status and blockers. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with blocked reviews or unresolved decisions. Implementation requires explicit user approval.
 
 After writing, even for a draft with review blockers, end with this fenced block. Use real absolute paths, include every linked plan file in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact plain-text names (without Markdown formatting) from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Verify every reference against the saved design; the Stop hook checks only that a plan artifact was written:
 
