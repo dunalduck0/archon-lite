@@ -27,3 +27,8 @@ The user's explicit arena authorization makes this session the proxy for all des
 | 0.2 | Request IDs and SDK? | Use UUID via `crypto.getRandomValues` fallback on plain LAN HTTP; attempt real Ubuntu SDK separately and disclose fallback or failure. |
 | 0.2 | Is the implementation plan approved? | Yes. The proxy approves M-02 and its one integrated deployment/nonce/restart/cleanup milestone. |
 | 0.2 | How to handle Ubuntu SDK auth failure? | Record actual `Copilot SDK unavailable: usable credentials were not found.`; do not transfer or use fallback credentials. Fixture flow is explicitly separate. |
+| 0.3 | What should replace disk, and where? | Use real PostgreSQL in rootless Docker on Ubuntu, private `127.0.0.1:4502`, c5-prefixed owned resources; preserve Windows disk mode for compatibility. |
+| 0.3 | Must the real Ubuntu SDK work before database implementation? | No. Record Ubuntu credential unavailability separately; use explicitly labeled fixture for database-backed UI tests. |
+| 0.3 | Is the complete v0.3 design approved? | Yes. The proxy approves explicit PostgreSQL selection, disk default for standalone Windows, no automatic migration, SQL transaction/duplicate/rollback guarantees and owned cleanup. |
+| 0.3 | Which PostgreSQL 17 variant? | Ubuntu has `postgres:17-alpine` cached (digest `84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325`); use this standard PostgreSQL 17 variant. |
+| 0.3 | Is the implementation plan approved? | Yes. The proxy approves M-03 and ordered T-01 database ownership, T-02 transactional Store and T-03 integrated Edge/SQL verification. |

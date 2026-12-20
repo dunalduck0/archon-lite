@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { ServiceError, validId } from '../store/index.js';
+import { createStore, ServiceError, validId } from '../store/index.js';
+import { createAdapter } from '../agent/index.js';
+
+export { ServiceError } from '../store/index.js';
+export function createSessions({ backend, url, directory, agent } = {}) {
+  return new Sessions(createStore({ backend, url, directory }), createAdapter(agent));
+}
 
 const failure = 'Agent execution failed. Please retry with a new task.';
 const safe = value => value === 'Copilot SDK unavailable: runtime startup failed.' || value === 'Copilot SDK unavailable: usable credentials were not found.' || value === 'Copilot SDK unavailable: runtime startup timed out.' || value === 'Copilot SDK unavailable: package or runtime was not found.' ? value : failure;
@@ -13,9 +19,9 @@ export class Sessions {
     this.store = store;
     this.adapter = adapter;
     this.active = new Map();
-    this.queue = Promise.resolve();
   }
   async init() { await this.store.recover(); }
+  async health() { if (this.store.health) await this.store.health(); }
   async create() { return this.store.create({ id: randomUUID() }); }
   async list() { return this.store.list(); }
   async load(id) {
@@ -27,22 +33,29 @@ export class Sessions {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session or run ID.');
     if (typeof task !== 'string' || !task.trim() || task.length > 4000) throw new ServiceError(400, 'Task must contain 1–4000 characters.');
     if (requestId !== undefined && (typeof requestId !== 'string' || !validId(requestId))) throw new ServiceError(400, 'Invalid request ID.');
-    const operation = this.queue.catch(() => {}).then(async () => {
+    // The preliminary duplicate read avoids reselecting an adapter; the transaction remains authoritative.
+    if (requestId) {
       const current = await this.load(id);
+      const existing = current.runs.find(run => run.requestId === requestId);
+      if (existing) return existing;
+    }
+    const selection = await this.adapter.ready?.() || this.adapter.select();
+    const run = { id: randomUUID(), requestId, task, state: 'active', mode: selection.mode, reason: selection.reason, events: [], createdAt: new Date().toISOString() };
+    if (selection.unavailable) { run.state = 'failed'; run.reason = selection.reason; }
+    let accepted = false;
+    let duplicate;
+    const value = await this.store.change(id, session => {
       if (requestId) {
-        const existing = current.runs.find(run => run.requestId === requestId);
-        if (existing) return existing;
+        duplicate = session.runs.find(item => item.requestId === requestId);
+        if (duplicate) return;
       }
-      if (current.runs.some(run => run.state === 'active')) throw new ServiceError(409, 'A run is already active; stop it before submitting another task.');
-      const selection = await this.adapter.ready?.() || this.adapter.select();
-      const run = { id: randomUUID(), requestId, task, state: 'active', mode: selection.mode, reason: selection.reason, events: [], createdAt: new Date().toISOString() };
-      if (selection.unavailable) { run.state = 'failed'; run.reason = selection.reason; }
-      await this.store.change(id, session => { session.runs.push(run); });
-      if (run.state === 'active') this.dispatch(id, run);
-      return run;
+      if (session.runs.some(item => item.state === 'active')) throw new ServiceError(409, 'A run is already active; stop it before submitting another task.');
+      session.runs.push(run);
+      accepted = true;
     });
-    this.queue = operation;
-    return operation;
+    if (duplicate) return value.runs.find(item => item.id === duplicate.id);
+    if (accepted && run.state === 'active') this.dispatch(id, run);
+    return run;
   }
   dispatch(id, run) {
     const key = `${id}:${run.id}`;
@@ -91,5 +104,6 @@ export class Sessions {
     for (const handle of this.active.values()) handle.cancel?.();
     this.active.clear();
     await this.adapter.close?.();
+    await this.store.close?.();
   }
 }

@@ -16,9 +16,19 @@ const fresh = () => `c5-${randomUUID().replaceAll('-', '')}`;
 const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 const sshOptions = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10', '-o', 'PasswordAuthentication=no'];
 const safe = value => String(value || '').replace(/https?:\/\/[^\s]+/g, '[redacted]').replace(/(?:token|credential|password)[^\n]*/gi, '[redacted]');
-function command(executable, args, timeout = 30000) {
+const isDatabase = action => action.startsWith('db-');
+export function backendSelection(value = process.env.STORE_BACKEND, database = false) {
+  if (value !== undefined && value !== '' && !['disk', 'postgres'].includes(value)) throw new Error('STORE_BACKEND must be disk or postgres.');
+  if (database && value === 'disk') throw new Error('STORE_BACKEND=disk conflicts with --database.');
+  return database ? 'postgres' : value || 'postgres';
+}
+export function observationQuery(session) {
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(session || '')) throw new Error('Invalid observed session ID.');
+  return `SELECT jsonb_build_object('id',s.id,'createdAt',to_char(s.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'runs',COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',r.id,'requestId',r.request_id,'task',r.task,'state',r.state,'mode',r.mode,'reason',r.reason,'createdAt',to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'events',COALESCE((SELECT jsonb_agg(jsonb_build_object('seq',e.seq,'type',e.type,'text',e.text) ORDER BY e.seq) FROM c5_events e WHERE e.run_id=r.id),'[]'::jsonb))) ORDER BY r.ordinal) FROM c5_runs r WHERE r.session_id=s.id),'[]'::jsonb)) FROM c5_sessions s WHERE s.id='${session}';`;
+}
+function command(executable, args, timeout = 30000, input) {
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(executable, args, { stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true });
     let stdout = ''; let stderr = '';
     const capture = (value, chunk) => (value + chunk).slice(-12000);
     child.stdout.on('data', chunk => { stdout = capture(stdout, chunk); });
@@ -26,9 +36,10 @@ function command(executable, args, timeout = 30000) {
     const timer = setTimeout(() => { child.kill(); reject(new Error('Ubuntu transport timed out.')); }, timeout);
     child.once('error', error => { clearTimeout(timer); reject(error); });
     child.once('close', code => { clearTimeout(timer); if (code === 0) resolve(stdout); else reject(new Error(safe(stderr.trim() || stdout.trim() || 'Ubuntu command failed.'))); });
+    if (input !== undefined) { child.stdin.on('error', () => {}); child.stdin.end(input); }
   });
 }
-const ssh = (text, timeout) => command('ssh', [...sshOptions, '-T', host, text], timeout);
+const ssh = (text, timeout, input) => command('ssh', [...sshOptions, '-T', host, text], timeout, input);
 const scp = (local, remote) => command('scp', [...sshOptions, '-B', '-q', '-r', local, `${host}:${remote}`], 60000);
 const remote = (id, action, ...args) => `node ${base}/${id}/source/scripts/ubuntu-remote.js ${quote(action)} ${quote(id)}${args.map(value => ` ${quote(value)}`).join('')}`;
 function parse(output) {
@@ -38,7 +49,7 @@ function parse(output) {
 }
 async function invoke(id, action, ...args) {
   if (!valid(id)) throw new Error('Invalid deployment ID.');
-  return parse(await ssh(remote(id, action, ...args), action === 'install' ? 150000 : 40000));
+  return parse(await ssh(remote(id, action, ...args), action === 'install' ? 150000 : action === 'store-check' ? 110000 : isDatabase(action) ? 90000 : 40000));
 }
 export async function remoteExists(id) {
   if (!valid(id)) throw new Error('Invalid deployment ID.');
@@ -89,49 +100,59 @@ async function transfer(id, remoteRoot) {
   try { await scp(local.root, `${remoteRoot}/`); }
   finally { await rm(local.local, { recursive: true, force: true }); }
 }
-async function preflight(id) {
+async function preflight(id, kind) {
   const helper = join(worktree, 'scripts', 'ubuntu-remote.js');
   const text = await readFile(helper, 'utf8');
-  const encoded = Buffer.from(text).toString('base64');
-  return parse(await ssh(`set -e; mkdir -p ${base}; printf %s ${quote(encoded)} | base64 -d | node - preflight ${id}`));
+  return parse(await ssh(`set -e; mkdir -p ${base}; node - preflight ${id}${kind ? ` ${quote(kind)}` : ''}`, 30000, text));
 }
-export async function start({ id = fresh(), mode = 'fixture', delay = '900', fixture = '', track = true, reuse = false, incomplete = false } = {}) {
+async function prepare(id, kind, incomplete = false, onStaged = () => {}) {
+  if (await remoteExists(id)) throw new Error('Deployment ID already exists.');
+  const stagedRoot = await preflight(id, kind);
+  onStaged();
+  if (incomplete) {
+    const local = join(tmpdir(), `c5-transfer-${id}`);
+    await mkdir(join(local, 'source', 'scripts'), { recursive: true });
+    try {
+      await cp(join(worktree, 'scripts', 'ubuntu-remote.js'), join(local, 'source', 'scripts', 'ubuntu-remote.js'));
+      await scp(join(local, 'source'), `${stagedRoot.root}/`);
+    } finally { await rm(local, { recursive: true, force: true }); }
+  } else await transfer(id, stagedRoot.root);
+}
+export async function start({ id = fresh(), mode = 'fixture', delay = '900', fixture = '', track = true, reuse = false, incomplete = false, database = false, backend } = {}) {
   if (!valid(id)) throw new Error('Invalid deployment ID.');
+  const selection = backendSelection(backend, database);
+  database = selection === 'postgres';
   let staged = false;
   try {
     if (reuse) {
       if (!await remoteExists(id)) throw new Error('Deployment to restart does not exist.');
     } else {
       // Strict preflight checks occupancy before transfer; on conflict it never creates resources.
-      if (await remoteExists(id)) throw new Error('Deployment ID already exists.');
-      staged = true;
-      const stagedRoot = await preflight(id);
-      if (incomplete) {
-        const local = join(tmpdir(), `c5-transfer-${id}`);
-        await mkdir(join(local, 'source', 'scripts'), { recursive: true });
-        try {
-          await cp(join(worktree, 'scripts', 'ubuntu-remote.js'), join(local, 'source', 'scripts', 'ubuntu-remote.js'));
-          await scp(join(local, 'source'), `${stagedRoot.root}/`);
-        } finally { await rm(local, { recursive: true, force: true }); }
-      } else {
-        await transfer(id, stagedRoot.root);
+      await prepare(id, database ? 'database' : undefined, incomplete, () => { staged = true; });
+      if (!incomplete) {
         const installed = await invoke(id, 'install');
         if (!installed.bundledRuntime) throw new Error('Ubuntu bundled SDK runtime not verified.');
       }
     }
-    const result = await invoke(id, 'start', mode, delay, fixture);
+    if (database) {
+      if (reuse) {
+        if (!(await invoke(id, 'database-present')).present) throw new Error('Database ownership metadata missing for Web restart.');
+        if (!(await invoke(id, 'db-status')).ready) throw new Error('Owned PostgreSQL is not ready for Web restart.');
+      } else await invoke(id, 'db-start');
+    }
+    const result = await invoke(id, 'start', mode, delay, fixture, database ? 'postgres' : 'disk');
     await wait(localHealth);
     if (track) await remember(id);
     return { ...result, windowsHealth: true, bundledRuntime: true, origin };
   } catch (error) {
     if (staged) {
-      await cleanup(id).catch(() => {});
+      await cleanup(id).catch(cleanupError => { throw new Error(`${error.message} Cleanup failed: ${cleanupError.message}`); });
       await rm(join(tmpdir(), `c5-transfer-${id}`), { recursive: true, force: true });
     }
     throw error;
   }
 }
-export async function stop(id = null) {
+export async function stopWeb(id = null) {
   id ||= await current();
   if (!valid(id)) throw new Error('No owned deployment ID; use --id.');
   if (!await remoteExists(id)) {
@@ -141,21 +162,91 @@ export async function stop(id = null) {
   }
   const result = await invoke(id, 'stop');
   if (await localHealth()) throw new Error('LAN listener remains after owned stop.');
+  return result;
+}
+export async function stop(id = null) {
+  id ||= await current();
+  if (!valid(id)) throw new Error('No owned deployment ID; use --id.');
+  const result = await stopWeb(id);
+  const database = await invoke(id, 'database-present');
+  if (database.present) {
+    const stopped = await invoke(id, 'db-stop');
+    if (stopped.listener) throw new Error('Database listener remains after owned stop.');
+    result.database = { ...stopped, container: `c5-postgres-${id}`, volume: `c5-postgres-${id}-data`, volumePresent: stopped.volume };
+  }
   await forget(id);
   return result;
 }
 export async function restart(id, options = {}) {
   const tracked = await current() === id;
-  await stop(id);
+  const value = await status(id);
+  if (value.backend === 'postgres') await stopWeb(id);
+  else await stop(id);
+  if (value.backend) options = { backend: value.backend, ...options };
   return start({ ...options, id, reuse: true, track: tracked });
 }
-export async function status(id) { return invoke(id, 'status'); }
+export async function status(id) {
+  const value = await invoke(id, 'status');
+  if ((await invoke(id, 'database-present')).present) return { ...value, backend: 'postgres', database: await invoke(id, 'db-status') };
+  return value;
+}
 export async function observe(id, session) { return invoke(id, 'observe', session); }
+export async function observePostgres(id, session) {
+  const result = await databaseSql(id, observationQuery(session));
+  if (result.rows.length !== 1) throw new Error('Independent PostgreSQL session was not found.');
+  return JSON.parse(result.rows[0]);
+}
+export async function databaseStart({ id = fresh(), timeout = 30000 } = {}) {
+  if (!valid(id)) throw new Error('Invalid deployment ID.');
+  let staged = false;
+  try {
+    if (await remoteExists(id)) throw new Error('Deployment ID already exists.');
+    await prepare(id, 'database-only', false, () => { staged = true; });
+    const files = await invoke(id, 'verify');
+    if (!files.files) throw new Error('Incomplete database transfer.');
+    return await invoke(id, 'db-start', String(timeout));
+  } catch (error) {
+    if (staged && !/after allocation/i.test(error.message)) {
+      await databaseCleanup(id).catch(() => {});
+      await rm(join(tmpdir(), `c5-transfer-${id}`), { recursive: true, force: true });
+    }
+    throw error;
+  }
+}
+export async function databaseStatus(id, owner) { return invoke(id, 'db-status', ...(owner ? [owner] : [])); }
+export async function databaseRestart(id) { return invoke(id, 'db-restart'); }
+export async function databaseSql(id, query, wrong = false) { return invoke(id, 'db-sql', query, ...(wrong ? ['wrong'] : [])); }
+export async function databaseStore(id) {
+  const installed = await invoke(id, 'install');
+  if (!installed.bundledRuntime) throw new Error('Ubuntu bundled SDK runtime not verified.');
+  return invoke(id, 'store-check');
+}
+export async function databaseCleanup(id, owner) {
+  if (!valid(id)) throw new Error('Invalid deployment ID.');
+  if (!await remoteExists(id)) {
+    const absent = await databaseAbsent(id);
+    if (absent.container || absent.volume) throw new Error('Database allocation ownership mismatch; no takeover.');
+    return { id, removed: true, listener: absent.listener, container: false, volume: false };
+  }
+  const value = await invoke(id, 'db-cleanup', ...(owner ? [owner] : []));
+  if (owner && owner !== id) throw new Error('Database ownership mismatch.');
+  await cleanup(id);
+  const absent = await databaseAbsent(id);
+  if (absent.container || absent.volume || absent.staging || (value.listener === false && absent.listener)) throw new Error('Owned database cleanup incomplete.');
+  return value;
+}
+export async function databaseAbsent(id) {
+  if (!valid(id)) throw new Error('Invalid deployment ID.');
+  const name = `c5-postgres-${id}`;
+  const resource = (kind, target) => `out=$(docker ${kind} inspect ${quote(target)} 2>&1); code=$?; if [ "$code" -eq 0 ]; then ${kind}=true; elif printf '%s' "$out" | grep -qi 'No such'; then ${kind}=false; else printf 'Cannot inspect owned database resource.\\n' >&2; exit 1; fi`;
+  const text = `${resource('container', name)}; ${resource('volume', `${name}-data`)}; out=$(ss -H -ltn 'sport = :4502') || exit 1; if printf '%s' "$out" | grep -q .; then listener=true; else listener=false; fi; if [ -e ${base}/${id} ] || [ -e ${base}/${id}-data ]; then staging=true; else staging=false; fi; printf 'C5_JSON:{"container":%s,"volume":%s,"listener":%s,"staging":%s}\\n' "$container" "$volume" "$listener" "$staging"`;
+  return parse(await ssh(text));
+}
 export async function cleanup(id) {
   if (!valid(id)) throw new Error('Invalid deployment ID.');
   const root = `${base}/${id}`;
   const data = `${root}-data`;
-  const text = `if [ -f ${root}/source/scripts/ubuntu-remote.js ]; then node ${root}/source/scripts/ubuntu-remote.js cleanup ${id}; else if [ -e ${root}/state.json ]; then printf 'Owned state exists without its helper.\\n' >&2; exit 1; fi; if [ -e ${root} ] && [ ! -O ${root} ]; then exit 1; fi; if [ -e ${data} ] && [ ! -O ${data} ]; then exit 1; fi; rm -rf -- ${root} ${data}; if [ -e ${root} ] || [ -e ${data} ]; then exit 1; fi; printf 'C5_JSON:{"id":"${id}","removed":true,"listener":false}\\n'; fi`;
+  const text = `if [ -f ${root}/source/scripts/ubuntu-remote.js ]; then node ${root}/source/scripts/ubuntu-remote.js cleanup ${id}; else if [ -e ${root}/state.json ] || [ -e ${root}/database.json ]; then printf 'Owned state exists without its helper.\\n' >&2; exit 1; fi; if [ -e ${root} ] && [ ! -O ${root} ]; then exit 1; fi; if [ -e ${data} ] && [ ! -O ${data} ]; then exit 1; fi; rm -rf -- ${root} ${data}; if [ -e ${root} ] || [ -e ${data} ]; then exit 1; fi; printf 'C5_JSON:{"id":"${id}","removed":true,"listener":false}\\n'; fi`;
   const result = parse(await ssh(text));
   if (await remoteExists(id)) throw new Error('Owned Ubuntu cleanup incomplete.');
   await forget(id);
@@ -169,10 +260,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const index = args.indexOf('--id');
   const id = index >= 0 ? args[index + 1] : undefined;
   const mode = args.includes('--mode') ? args[args.indexOf('--mode') + 1] : undefined;
+  const database = args.includes('--database');
   try {
-    if (action === 'start') console.log(JSON.stringify(await start({ id, mode })));
+    if (action === 'start') console.log(JSON.stringify(await start({ id, mode, database })));
+    else if (action === 'database-start') console.log(JSON.stringify(await databaseStart({ id })));
+    else if (action === 'database-status') console.log(JSON.stringify(await databaseStatus(id)));
+    else if (action === 'database-restart') console.log(JSON.stringify(await databaseRestart(id)));
+    else if (action === 'database-stop') console.log(JSON.stringify(await invoke(id, 'db-stop')));
+    else if (action === 'database-cleanup') console.log(JSON.stringify(await databaseCleanup(id)));
     else if (action === 'stop') console.log(JSON.stringify(await stop(id)));
     else if (action === 'status') console.log(JSON.stringify(await status(id || await current())));
-    else throw new Error('Use start, stop or status (optional --id and --mode fixture|sdk).');
+    else throw new Error('Use start, stop, status or database-start/status/restart/stop/cleanup (optional --id, --mode fixture|sdk or --database; STORE_BACKEND=disk|postgres).');
   } catch (error) { console.error(safe(error.message)); process.exitCode = 1; }
 }

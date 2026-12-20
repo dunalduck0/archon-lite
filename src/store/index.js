@@ -1,12 +1,17 @@
 import { mkdir, readdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { PostgresStore } from './postgres/index.js';
+import { ServiceError, validId } from './common.js';
 
-export const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
-export class ServiceError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
-}
+export { ServiceError, validId } from './common.js';
 const idError = () => new ServiceError(400, 'Invalid session or run ID.');
 const missing = () => new ServiceError(404, 'Session or run not found.');
+
+export function createStore({ backend = 'disk', url, directory = 'c5-data', timeout } = {}) {
+  if (!['disk', 'postgres'].includes(backend)) throw new Error('STORE_BACKEND must be disk or postgres.');
+  if (backend === 'postgres') return new PostgresStore(url, { timeout });
+  return new Store(directory);
+}
 
 export class Store {
   constructor(directory, io = {}) {
@@ -16,6 +21,8 @@ export class Store {
     this.locks = new Map();
   }
   async init() { await this.io.mkdir(this.directory, { recursive: true }); }
+  async health() { try { await this.init(); } catch { throw new ServiceError(503, 'Storage unavailable.'); } }
+  async close() {}
   path(id) {
     if (!validId(id)) throw idError();
     return join(this.directory, `${id}.json`);
@@ -73,8 +80,9 @@ export class Store {
   async change(id, fn) {
     return this.lock(id, async () => {
       const value = await this.raw(id);
-      fn(value);
-      await this.commit(id, value);
+      const before = JSON.stringify(value);
+      await fn(value);
+      if (JSON.stringify(value) !== before) await this.commit(id, value);
       return structuredClone(value);
     });
   }

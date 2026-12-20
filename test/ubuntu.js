@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { edgeContext, temporary, waitFor } from './helpers.js';
-import { cleanup, fresh, observe, origin, ready, remoteExists, restart, start, status, stop } from '../scripts/ubuntu.js';
+import * as ubuntu from '../scripts/ubuntu.js';
+const { cleanup, databaseAbsent, databaseCleanup, databaseRestart, databaseSql, databaseStart, databaseStatus, databaseStore, fresh, observe, observePostgres, origin, ready, remoteExists, restart, start, status, stop, stopWeb } = ubuntu;
 
 const forced = process.argv.includes('--force-failure');
+const databaseOnly = process.argv.includes('--database-only');
+const storeOnly = process.argv.includes('--store-only');
+const selectionCheck = process.argv.includes('--selection-check');
+const sdkFlag = process.argv.includes('--sdk');
+const backend = databaseOnly || storeOnly || selectionCheck ? 'postgres' : ubuntu.backendSelection();
+const delay = '6000';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const nonce = `c5-${fresh().slice(3)}`;
 const ids = new Set();
@@ -14,6 +24,7 @@ let profileRoot;
 let main;
 let sdk;
 let completed = false;
+let originalDb;
 const close = async () => { if (context) await context.close().catch(() => {}); context = undefined; };
 async function open() { context = await edgeContext(join(profileRoot, 'c5-edge')); return context.pages()[0] || await context.newPage(); }
 async function request(path, method = 'GET', body) {
@@ -24,13 +35,29 @@ function validateRun(run, task, state) {
   assert.equal(run.task, task); assert.equal(run.state, state); assert.match(run.id, uuid);
 }
 async function correlated(session, run) {
-  const value = await observe(main.id, session);
-  assert.equal(value.disk.id, session); assert.equal(value.backend.id, session);
-  assert.deepEqual(value.disk, value.backend);
-  const diskRun = value.disk.runs.find(item => item.id === run);
-  const apiRun = value.backend.runs.find(item => item.id === run);
-  assert.ok(diskRun); assert.ok(apiRun); assert.deepEqual(diskRun, apiRun);
-  return diskRun;
+  let last;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const [value, postgres] = backend === 'postgres' ? await Promise.all([observe(main.id, session), observePostgres(main.id, session)]) : [await observe(main.id, session)];
+    assert.equal(value.backend.id, session);
+    const storage = backend === 'postgres' ? postgres : value.disk;
+    assert.equal(storage.id, session);
+    assert.equal(value.storage, backend);
+    const storedRun = storage.runs.find(item => item.id === run);
+    const httpRun = value.backend.runs.find(item => item.id === run);
+    assert.ok(storedRun); assert.ok(httpRun);
+    if (isDeepStrictEqual(storage, value.backend)) return storedRun;
+    last = { storage, backend: value.backend };
+    if (storedRun.state !== 'active' && httpRun.state !== 'active') { assert.deepEqual(storage, value.backend); }
+    if (attempt && storedRun.state === 'active' && httpRun.state === 'active') {
+      const withoutEvents = item => ({ ...item, runs: item.runs.map(entry => entry.id === run ? { ...entry, events: [] } : entry) });
+      const common = Math.min(storedRun.events.length, httpRun.events.length);
+      if (isDeepStrictEqual(withoutEvents(storage), withoutEvents(value.backend)) && isDeepStrictEqual(storedRun.events.slice(0, common), httpRun.events.slice(0, common))) return storedRun;
+    }
+    // A live fixture can commit between separate SSH invocations; retry to observe
+    // the same committed snapshot, never accept different ordered events as equal.
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.deepEqual(last.storage, last.backend);
 }
 async function submit(page, task) {
   await page.getByLabel('Task').fill(task);
@@ -47,21 +74,80 @@ async function submit(page, task) {
 async function assertClean(id) {
   await cleanup(id);
   assert.equal(await remoteExists(id), false);
+  assert.equal(existsSync(join(tmpdir(), `c5-transfer-${id}`)), false);
+}
+async function assertDatabaseClean(id) {
+  if (main?.id === id) await cleanup(id);
+  else await databaseCleanup(id);
+  const absent = await databaseAbsent(id);
+  assert.deepEqual(absent, { container: false, volume: false, listener: false, staging: false });
+  assert.equal(await remoteExists(id), false);
+  assert.equal(existsSync(join(tmpdir(), `c5-transfer-${id}`)), false);
+  if (main?.id === id) assert.equal(await ready(), false);
+  if (forced) console.log(`Cleanup: ${id} / container=false / volume=false / listener=false / staging=false`);
+}
+async function retry(session, expected) {
+  const value = await request(`/api/sessions/${session}/tasks`, 'POST', { task: expected.task, requestId: expected.requestId });
+  assert.equal(value.status, 201); assert.deepEqual(value.body, expected);
+  const history = await correlated(session, expected.id);
+  assert.deepEqual(history, expected);
+}
+async function browserHistory(page, link, runs) {
+  await page.goto(link); await page.reload();
+  for (const run of runs) {
+    const article = page.locator('article').filter({ hasText: run.task });
+    await article.getByText(run.state, { exact: true }).waitFor();
+    if (run.reason && run.state !== 'completed') await article.getByText(run.reason, { exact: true }).waitFor();
+    for (const event of run.events) await article.getByText(event.text, { exact: true }).waitFor();
+  }
+}
+async function cli(action, ...args) {
+  const command = process.env.npm_execpath ? [process.env.npm_execpath, 'run', 'deploy:ubuntu', '--', action, ...args] : ['scripts/ubuntu.js', action, ...args];
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, command, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let output = ''; let errors = '';
+    child.stdout.on('data', chunk => { output = (output + chunk).slice(-16000); });
+    child.stderr.on('data', chunk => { errors = (errors + chunk).slice(-4000); });
+    child.once('error', reject);
+    child.once('close', code => {
+      if (code !== 0) { reject(new Error(errors || output)); return; }
+      const line = output.split(/\r?\n/).findLast(value => value.startsWith('{'));
+      try { if (!line) throw new Error('CLI returned no structured state.'); resolve(JSON.parse(line)); } catch (error) { reject(error); }
+    });
+  });
+}
+async function smoke() {
+  const value = await cli('start'); ids.add(value.id);
+  assert.equal(value.backend, 'postgres'); assert.equal(value.health, true); assert.equal(value.windowsHealth, true);
+  const current = await cli('status');
+  assert.equal(current.id, value.id); assert.equal(current.pid, value.pid); assert.equal(current.listener, true);
+  assert.equal(current.backend, 'postgres'); assert.equal(current.database.container, `c5-postgres-${value.id}`);
+  assert.equal(current.database.volume, `c5-postgres-${value.id}-data`); assert.equal(current.database.ready, true);
+  const stopped = await cli('stop');
+  assert.equal(stopped.id, value.id); assert.equal(stopped.pid, value.pid); assert.equal(stopped.listener, false);
+  assert.equal(stopped.database.listener, false); assert.equal(stopped.database.container, current.database.container);
+  assert.equal(stopped.database.volume, current.database.volume); assert.equal(stopped.database.volumePresent, true);
+  assert.equal((await databaseStatus(value.id)).volumePresent, true);
+  assert.equal(await ready(), false);
+  await assertDatabaseClean(value.id);
+  ids.delete(value.id);
+  console.log(`PASS: npm deploy:ubuntu start/status/stop / ${value.id} / owned Web+PostgreSQL / cleanup`);
 }
 async function mismatch() {
   const id = fresh(); ids.add(id);
   // No remote helper is present for this ID: only scoped cleanup is permitted, not takeover.
-  await assert.rejects(start({ id, track: false }), /Port 4501 is occupied/);
+  await assert.rejects(start({ id, track: false, backend }), /Port 4501 is occupied/);
   await assert.rejects(stop(id), /Port 4501 is occupied without owned metadata/);
   assert.equal(await ready(), true);
   const current = await status(main.id);
   assert.equal(current.pid, main.pid);
   assert.equal(current.listener, true);
+  if (backend === 'postgres') { assert.equal(current.backend, 'postgres'); assert.equal(current.database.container, `c5-postgres-${main.id}`); assert.equal(current.database.ready, true); }
   await assertClean(id);
   ids.delete(id);
 }
 async function sdkAttempt() {
-  const value = await restart(main.id, { mode: 'sdk', track: false });
+  const value = await restart(main.id, { mode: 'sdk', track: false, backend });
   main = value;
   const session = (await request('/api/sessions', 'POST', {})).body.id;
   const submitted = await request(`/api/sessions/${session}/tasks`, 'POST', { task: 'Reply with hello only.', requestId: fresh() });
@@ -79,21 +165,113 @@ async function sdkAttempt() {
   sdk = { session, run: outcome.id, mode: outcome.mode, state: outcome.state, reason, result: outcome.state === 'completed' };
   console.log(`SDK Ubuntu: ${JSON.stringify(sdk)}`);
 }
+async function databaseCheck() {
+  assert.equal(typeof databaseStart, 'function', 'database-only lifecycle is not implemented');
+  const id = fresh(); ids.add(id);
+  const value = await databaseStart({ id });
+  assert.equal(value.id, id); assert.equal(value.container, `c5-postgres-${id}`);
+  assert.equal(value.volume, `c5-postgres-${id}-data`); assert.equal(value.database, 'c5-postgres');
+  assert.equal(value.version, 17); assert.equal(value.memory, 1073741824);
+  assert.deepEqual(value.bindings, ['127.0.0.1:4502']);
+  assert.equal(value.ready, true); assert.equal(value.authenticated, true);
+  assert.equal(value.docker, '29'); assert.equal(value.rootless, true);
+  assert.equal(value.image, 'sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325');
+  assert.equal(JSON.stringify(value).includes('password'), false);
+  const competitor = fresh(); ids.add(competitor);
+  await assert.rejects(databaseStart({ id: competitor }), /Port 4502 is occupied/);
+  await assert.rejects(databaseCleanup(id, competitor), /ownership mismatch/i);
+  const current = await databaseStatus(id);
+  assert.equal(current.containerId, value.containerId); assert.equal(current.volume, value.volume);
+  assert.equal(current.ready, true);
+  await assertClean(competitor); ids.delete(competitor);
+  const authentication = await databaseSql(id, "SELECT address, auth_method FROM pg_hba_file_rules WHERE type='host' AND (address='127.0.0.1' OR address='all') ORDER BY line_number;");
+  assert.ok(authentication.rows.includes('127.0.0.1|scram-sha-256'), `TCP authentication must require SCRAM: ${authentication.rows.join(',')}`);
+  await assert.rejects(databaseSql(id, 'SELECT 1', true), /authentication failed/i);
+  const table = 'c5_lifecycle';
+  assert.equal((await databaseSql(id, `CREATE TABLE ${table} (nonce text NOT NULL); INSERT INTO ${table} VALUES ('${nonce}');`)).ok, true);
+  assert.equal((await databaseSql(id, `SELECT nonce FROM ${table};`)).rows[0], nonce);
+  if (forced) {
+    console.log(`Forced: ${id} / nonce ${nonce} / database live`);
+    throw new Error('Forced failure after independent SQL nonce with owned database live.');
+  }
+  const restarted = await databaseRestart(id);
+  assert.equal(restarted.containerId, value.containerId);
+  assert.equal(restarted.volume, value.volume);
+  assert.equal(restarted.ready, true);
+  assert.equal((await databaseSql(id, `SELECT nonce FROM ${table};`)).rows[0], nonce);
+  const removal = await databaseCleanup(id);
+  assert.equal(removal.removed, true); assert.equal(removal.listener, false);
+  assert.equal(removal.container, false); assert.equal(removal.volume, false);
+  assert.equal(await remoteExists(id), false);
+  assert.deepEqual(await databaseAbsent(id), { container: false, volume: false, listener: false, staging: false });
+  ids.delete(id);
+  const timeout = fresh(); ids.add(timeout);
+  await assert.rejects(databaseStart({ id: timeout, timeout: 1 }), /Timed out.*after allocation/i);
+  const timed = await databaseStatus(timeout);
+  assert.equal(timed.allocated, true);
+  const timedCleanup = await databaseCleanup(timeout);
+  assert.equal(timedCleanup.removed, true); assert.equal(timedCleanup.listener, false);
+  assert.equal(timedCleanup.container, false); assert.equal(timedCleanup.volume, false);
+  assert.equal(await remoteExists(timeout), false);
+  assert.deepEqual(await databaseAbsent(timeout), { container: false, volume: false, listener: false, staging: false });
+  ids.delete(timeout);
+  console.log(`PASS: Ubuntu PostgreSQL ${nonce} / authenticated SQL / restart / competing allocation / mismatch / timeout / cleanup`);
+}
+async function storeCheck() {
+  const id = fresh(); ids.add(id);
+  const database = await databaseStart({ id });
+  assert.equal(database.ready, true);
+  const value = await databaseStore(id);
+  assert.equal(value.passed, true);
+  console.log(`PASS: Ubuntu real PostgreSQL Store / ${value.evidence}`);
+  await assertDatabaseClean(id);
+  ids.delete(id);
+}
+function selectionChecks() {
+  assert.equal(ubuntu.backendSelection(''), 'postgres');
+  assert.equal(ubuntu.backendSelection('disk'), 'disk');
+  assert.equal(ubuntu.backendSelection('postgres'), 'postgres');
+  assert.equal(ubuntu.backendSelection('', true), 'postgres');
+  assert.throws(() => ubuntu.backendSelection('disk', true), /conflicts/);
+  assert.throws(() => ubuntu.backendSelection('unknown'), /STORE_BACKEND/);
+  const id = '12345678-1234-4234-8234-123456789abc';
+  const query = ubuntu.observationQuery(id);
+  assert.ok(query.includes(id)); assert.ok(query.includes('c5_runs')); assert.ok(query.includes('c5_events')); assert.ok(!query.includes('nonce'));
+  assert.throws(() => ubuntu.observationQuery("x' OR true"), /session ID/);
+}
 try {
+  if (selectionCheck) {
+    selectionChecks();
+    console.log('PASS: Ubuntu backend selection / independent SQL session observation');
+  } else if (storeOnly) {
+    await storeCheck();
+    completed = true;
+  } else if (databaseOnly) {
+    await databaseCheck();
+    completed = true;
+  } else {
   profileRoot = await temporary();
   assert.equal(await ready(), false, 'Port 4501 is already occupied before this test.');
+  if (backend === 'postgres' && !forced) { await smoke(); await storeCheck(); }
   const incomplete = fresh(); ids.add(incomplete);
-  await assert.rejects(start({ id: incomplete, track: false, incomplete: true }), /Incomplete transfer/);
+  await assert.rejects(start({ id: incomplete, track: false, incomplete: true, backend }), /Incomplete transfer/);
   assert.equal(await ready(), false);
   assert.equal(await remoteExists(incomplete), false);
   ids.delete(incomplete);
-  main = await start({ mode: 'fixture', delay: '3000', track: false });
-  ids.add(main.id);
+  const mainId = fresh(); ids.add(mainId);
+  main = await start({ id: mainId, mode: 'fixture', delay, fixture: 'fail', track: false, backend });
   assert.equal(main.health, true); assert.equal(main.windowsHealth, true);
   assert.equal(main.bundledRuntime, true);
   assert.equal((await status(main.id)).pid, main.pid);
+  if (backend === 'postgres') {
+    assert.equal(main.backend, 'postgres');
+    const live = await status(main.id);
+    assert.equal(live.database.ready, true); assert.equal(live.database.volumePresent, true);
+    assert.deepEqual(live.database.bindings, ['127.0.0.1:4502']);
+    originalDb = live.database;
+  }
   await mismatch();
-  const page = await open();
+  let page = await open();
   await page.goto(origin);
   assert.equal(await page.evaluate(() => isSecureContext), false);
   assert.equal(await page.evaluate(() => typeof crypto.randomUUID), 'undefined');
@@ -103,6 +281,9 @@ try {
   const link = page.url(); const session = link.split('/').at(-1);
   assert.match(session, uuid);
   const first = await submit(page, nonce);
+  const active = await correlated(session, first.id);
+  assert.equal(active.requestId, first.requestId); assert.equal(active.task, nonce); assert.equal(active.mode, 'fixture');
+  assert.equal(active.state, 'active');
   await page.getByText('Fixture mode', { exact: false }).first().waitFor();
   await page.getByText('Fixture progress 1', { exact: true }).waitFor();
   await page.getByText('Fixture progress 2', { exact: true }).waitFor();
@@ -113,27 +294,28 @@ try {
   assert.deepEqual(independent.events.map(({ seq, type, text }) => ({ seq, type, text })), [
     { seq: 1, type: 'progress', text: 'Fixture progress 1' }, { seq: 2, type: 'progress', text: 'Fixture progress 2' }, { seq: 3, type: 'result', text: `Fixture response: ${nonce}` }
   ]);
-  if (forced) throw new Error('Forced failure after Edge nonce submission with owned resources live.');
+  const completedRun = independent;
+  if (forced) {
+    const live = await status(main.id);
+    assert.equal(live.listener, true); assert.equal(await ready(), true);
+    if (backend === 'postgres') assert.equal(live.database.ready, true);
+    console.log(`Forced: ${main.id} / nonce ${nonce} / session ${session} / run ${first.id} / Edge+HTTP+${backend} live`);
+    throw new Error('Forced failure after Edge nonce submission with owned resources live.');
+  }
+  await retry(session, completedRun);
   const stopped = await submit(page, 'stop me');
   const stoppedArticle = page.locator('article').filter({ hasText: 'stop me' });
   await stoppedArticle.getByText('Fixture progress 1', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Stop' }).click();
   await page.getByText('stopped', { exact: true }).waitFor();
-  await new Promise(resolve => setTimeout(resolve, 3200));
+  await new Promise(resolve => setTimeout(resolve, Number(delay) + 200));
   independent = await correlated(session, stopped.id);
   validateRun(independent, 'stop me', 'stopped');
   assert.equal(independent.events.length, 1);
   assert.equal(independent.events[0].seq, 1);
   assert.equal(independent.reason, 'Stopped by the operator.');
-  await sdkAttempt();
-  main = await restart(main.id, { mode: 'fixture', delay: '3000', fixture: 'fail', track: false });
-  assert.equal(main.mode, 'fixture');
-  await page.goto(link);
-  await page.reload();
-  await page.getByText(`Fixture response: ${nonce}`, { exact: true }).waitFor();
-  await page.getByText('stopped', { exact: true }).waitFor();
-  assert.equal((await correlated(session, first.id)).state, 'completed');
-  assert.equal((await correlated(session, stopped.id)).state, 'stopped');
+  const stoppedRun = independent;
+  await retry(session, stoppedRun);
   const failed = await submit(page, 'fail');
   await page.getByText('failed', { exact: true }).waitFor();
   await page.getByText('Agent execution failed. Please retry with a new task.', { exact: true }).waitFor();
@@ -141,25 +323,78 @@ try {
   validateRun(independent, 'fail', 'failed');
   assert.equal(independent.mode, 'fixture');
   assert.equal(independent.reason, 'Agent execution failed. Please retry with a new task.');
+  const failedRun = independent;
+  await retry(session, failedRun);
+  const interrupted = await submit(page, 'interrupt me');
+  await page.locator('article').filter({ hasText: 'interrupt me' }).getByText('Fixture progress 1', { exact: true }).waitFor();
+  const originalPid = main.pid;
+  if (backend === 'postgres') {
+    const web = await stopWeb(main.id);
+    assert.equal(web.pid, originalPid); assert.equal(web.listener, false);
+    independent = (await observePostgres(main.id, session)).runs.find(run => run.id === interrupted.id);
+    validateRun(independent, 'interrupt me', 'active');
+    assert.equal(independent.events[0].seq, 1);
+    main = await start({ id: main.id, mode: 'fixture', delay, fixture: 'fail', track: false, reuse: true, backend });
+  } else main = await restart(main.id, { mode: 'fixture', delay, fixture: 'fail', track: false, backend });
+  assert.notEqual(main.pid, originalPid); assert.equal(main.mode, 'fixture');
+  if (backend === 'postgres') {
+    const live = await status(main.id);
+    assert.equal(live.database.containerId, originalDb.containerId); assert.equal(live.database.ready, true);
+  }
+  independent = await correlated(session, interrupted.id);
+  validateRun(independent, 'interrupt me', 'interrupted');
+  assert.equal(independent.reason, 'Service restarted while this run was active; it was not retried.');
+  const interruptedRun = independent;
+  await close();
+  assert.equal(existsSync(join(profileRoot, 'c5-edge')), true);
+  page = await open();
+  const expected = [completedRun, stoppedRun, failedRun, interruptedRun];
+  await browserHistory(page, link, expected);
+  for (const run of expected) await retry(session, run);
+  if (backend === 'postgres') {
+    const stoppedService = await stopWeb(main.id);
+    assert.equal(stoppedService.pid, main.pid); assert.equal(stoppedService.exited, true); assert.equal(stoppedService.listener, false);
+    assert.equal(await ready(), false);
+    assert.equal((await databaseStatus(main.id)).ready, true);
+    assert.deepEqual((await observePostgres(main.id, session)).runs, expected);
+    const restarted = await databaseRestart(main.id);
+    assert.equal(restarted.containerId, originalDb.containerId); assert.equal(restarted.volume, originalDb.volume); assert.equal(restarted.ready, true);
+    assert.deepEqual((await observePostgres(main.id, session)).runs, expected);
+    main = await start({ id: main.id, mode: 'fixture', delay, fixture: 'fail', track: false, reuse: true, backend });
+    assert.equal(main.windowsHealth, true); assert.equal(main.backend, 'postgres');
+    assert.equal((await status(main.id)).database.containerId, originalDb.containerId);
+    await browserHistory(page, link, expected);
+    for (const run of expected) await retry(session, run);
+  }
   const history = await observe(main.id, session);
-  assert.equal(history.disk.runs.length, 3);
-  assert.deepEqual(history.disk.runs.map(run => run.state), ['completed', 'stopped', 'failed']);
-  assert.equal(history.disk.runs[0].task, nonce);
+  assert.deepEqual(history.backend.runs, expected);
+  if (backend === 'postgres') assert.deepEqual((await observePostgres(main.id, session)).runs, expected);
+  else assert.deepEqual(history.disk.runs, expected);
   assert.equal(await page.getByRole('button', { name: 'Submit task' }).isEnabled(), true);
   assert.equal(await page.getByRole('button', { name: 'Stop' }).count(), 0);
+  if (sdkFlag || backend === 'disk') await sdkAttempt();
   await close();
   const stoppedService = await stop(main.id);
   assert.equal(stoppedService.pid, main.pid); assert.equal(stoppedService.exited, true); assert.equal(stoppedService.listener, false);
   assert.equal(await ready(), false);
-  await assertClean(main.id);
+  if (backend === 'postgres') {
+    assert.equal(stoppedService.database.listener, false);
+    assert.equal(stoppedService.database.volume, `c5-postgres-${main.id}-data`);
+    assert.equal(stoppedService.database.volumePresent, true);
+    await assertDatabaseClean(main.id);
+  } else await assertClean(main.id);
   ids.delete(main.id);
   assert.equal(existsSync(join(profileRoot, 'c5-edge')), true);
   completed = true;
-  console.log(`PASS: Windows Edge / Ubuntu nonce ${nonce} / session ${session} / run ${first.id} / independent disk+backend / restart / Stop / fixture failure / cleanup`);
+  console.log(`PASS: Windows Edge / Ubuntu nonce ${nonce} / session ${session} / run ${first.id} / independent ${backend}+HTTP / Stop / failure / interruption / same-ID retries / restart / cleanup`);
+  }
 } finally {
   await close();
   for (const id of ids) {
-    try { await assertClean(id); } catch (error) { console.error(`Cleanup failed for ${id}: ${error.message}`); process.exitCode = 1; }
+    try {
+      if (databaseOnly || storeOnly || main?.id === id && backend === 'postgres') await assertDatabaseClean(id);
+      else await assertClean(id);
+    } catch (error) { console.error(`Cleanup failed for ${id}: ${error.message}`); process.exitCode = 1; }
   }
   if (profileRoot) await rm(profileRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   if (profileRoot && existsSync(profileRoot)) { console.error('Disposable Edge profile cleanup failed.'); process.exitCode = 1; }

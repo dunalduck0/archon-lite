@@ -1,7 +1,7 @@
 import express from 'express';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ServiceError } from '../store/index.js';
+import { ServiceError } from '../sessions/index.js';
 
 const web = fileURLToPath(new URL('../../web/', import.meta.url));
 const asyncRoute = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res)).catch(next);
@@ -15,7 +15,10 @@ export function createApp(sessions) {
     res.set('Cache-Control', 'no-store');
     next();
   });
-  app.get('/health', (req, res) => res.json({ ok: true }));
+  app.get('/health', asyncRoute(async (req, res) => {
+    await sessions.health?.();
+    res.json({ ok: true });
+  }));
   app.use('/assets', express.static(join(web, 'assets')));
   app.get('/', (req, res) => res.sendFile(join(web, 'index.html')));
   app.get('/sessions/:id', (req, res) => res.sendFile(join(web, 'index.html')));

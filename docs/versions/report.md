@@ -26,3 +26,18 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - Verification: `npm test` 7/7, `npm run typecheck`, `npm run test:browser`, `npm run test:ubuntu` passed. Independent Windows Edge nonce `c5-bd39ee783728465e96a31ae94e55770e`, session `0ca8b500-760a-4f9e-a447-d838b6f9888e`, run `1c0d7c43-17e0-4915-91f1-9a68672849b4`: SSH disk and backend matched; restart, Stop, fixture failure and owned cleanup passed. Forced failure exited 1 and independently verified no remaining listener/staging. Deployment manual start/status/stop passed.
 - Deferred: PostgreSQL, identity/admission, shared memory, artifacts and GitHub writes.
 - Outstanding live proof: Ubuntu bundled SDK runtime starts, but usable credentials were not found; SDK result on Ubuntu remains unproven. Fixture is explicitly separate. Remote CI for v0.2 is pending publication.
+- Remote CI: GitHub Actions run `50607731653` completed successfully on `f482ff06726593255e7612de4d4a4cd98f5203f8`.
+
+## Version 0.3
+
+- Start: 2026-12-20 01:29 Pacific.
+- Status: design in progress.
+- Adds: PostgreSQL durable sessions/runs on Ubuntu in rootless Docker; preserve local disk mode and v0.2 LAN behavior.
+- Design: 2,751 whitespace-delimited words; plan: 2,173 before implementation history. The proxy approved both.
+- T-01 verified: real rootless PostgreSQL 17 Alpine lifecycle, authenticated SQL, wrong-password rejection, same-volume restart durability, conflict and ownership checks, and cleanup after forced failure. Preserved v0.2 disk command also passed. Optional reviewer identity blocker was waived by parent proxy; version CI remains parent-owned.
+- T-02 verified: real pg 8.16.3 Store and Sessions integration; independent database clients, request deduplication/dispatch, active conflicts, SQL uniqueness and event sequence, rollback, outage/503, late Stop and restart recovery. Windows 9/9 tests and local Edge passed.
+- End: 2026-12-20 02:39 Pacific.
+- Status: implemented and verified; commit/push follows.
+- Design: 2,751 whitespace-delimited words; plan: 2,551 including preserved history. Natural word counts: design 2,867; plan 2,785.
+- T-03 verification: `npm ci`, `npm test` 9/9, `npm run typecheck`, `npm run test:browser`, `npm run test:ubuntu` all passed. Default PostgreSQL flow independently matched nonce `c5-fc520bf788a64c40b4a3e7cf44a8cfe6`, session `da61a204-f203-46a3-870f-12f4a71b5ad3`, run `783a6477-de38-4561-aeb5-b8879b1e96b1` across Edge POST, Ubuntu HTTP and independent PostgreSQL SQL. Web/database restarts, Stop, failure, interruption, same-ID retries and cleanup passed. Forced failure exited 1 and independently verified container/volume/listeners/staging removal. Explicit disk flow also passed.
+- Deferred: identity/admission, shared memory, artifacts, dev containers and PR delivery. Ubuntu real SDK authentication remains outstanding; no credentials were transferred. Remote CI for this SHA is pending publication.

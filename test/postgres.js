@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import pg from 'pg';
+import { createStore } from '../src/store/index.js';
+import { Sessions } from '../src/sessions/index.js';
+import { createAdapter } from '../src/agent/index.js';
+import { listen } from '../src/web/index.js';
+
+const url = process.env.DATABASE_URL;
+const deployment = process.env.C5_DEPLOYMENT_ID;
+process.on('uncaughtException', error => { console.error(error.message.replaceAll(url || '', '[redacted]')); process.exit(1); });
+assert.ok(url && deployment, 'Ubuntu database context is required.');
+const services = [];
+const servers = [];
+const makeStore = () => createStore({ backend: 'postgres', url });
+function controlled() {
+  const calls = [];
+  const sdk = {
+    async start() {},
+    async getAuthStatus() { return { isAuthenticated: true }; },
+    async createSession() {
+      const call = { aborted: 0, disconnected: 0 };
+      calls.push(call);
+      return {
+        on(fn) { call.listener = fn; },
+        async sendAndWait() { return new Promise(resolve => { call.finish = resolve; }); },
+        async abort() { call.aborted++; },
+        async disconnect() { call.disconnected++; }
+      };
+    },
+    async stop() {}
+  };
+  const adapter = createAdapter({ mode: 'sdk', sdk });
+  const start = adapter.start;
+  const callbacks = [];
+  adapter.start = (task, callback) => {
+    callbacks.push({ task, callback });
+    return start(task, callback);
+  };
+  return { adapter, calls, callbacks };
+}
+function service(store, fake) { const sessions = new Sessions(store, fake.adapter); services.push(sessions); return sessions; }
+async function web(sessions) {
+  const server = await listen({ sessions, host: '127.0.0.1', port: 0, ephemeral: true });
+  servers.push(server);
+  return `http://127.0.0.1:${server.address().port}`;
+}
+async function http(origin, path, method = 'GET', body) {
+  const response = await fetch(`${origin}${path}`, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+  return { status: response.status, body: await response.json() };
+}
+async function until(check) {
+  for (let i = 0; i < 100; i++) { const value = await check(); if (value) return value; await new Promise(resolve => setTimeout(resolve, 30)); }
+  throw new Error('Timed out waiting for controlled SDK dispatch.');
+}
+async function helper(action) {
+  const child = spawn(process.execPath, ['scripts/ubuntu-remote.js', action, deployment], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', data => { output += data; });
+  child.stderr.on('data', data => { output += data; });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, output.replaceAll(url, '[redacted]'));
+  assert.match(output, /C5_JSON:/);
+}
+const failure = 'private-value-123 https://private.example/path';
+const a = controlled(); const b = controlled();
+const first = makeStore(); const second = makeStore();
+await first.init(); await first.init();
+await second.init();
+const sa = service(first, a); const sb = service(second, b);
+const origin = await web(sa);
+assert.deepEqual(await http(origin, '/health'), { status: 200, body: { ok: true } });
+const created = await http(origin, '/api/sessions', 'POST', {});
+assert.equal(created.status, 201);
+const session = created.body.id;
+const other = (await sb.create()).id;
+assert.equal((await http(origin, '/api/sessions')).body.sessions.length, 2);
+assert.equal((await http(origin, '/api/sessions/bad%20id')).status, 400);
+assert.equal((await http(origin, '/api/sessions/missing')).status, 404);
+assert.equal((await http(origin, `/api/sessions/${session}/tasks`, 'POST', { task: '' })).status, 400);
+
+const both = await Promise.allSettled([sa.submit(session, 'same', 'shared'), sb.submit(session, 'same', 'shared')]);
+assert.ok(both.every(item => item.status === 'fulfilled'));
+const run = both[0].value;
+assert.equal(run.id, both[1].value.id);
+assert.equal(a.callbacks.length + b.callbacks.length, 1);
+const owner = a.callbacks.length ? { sessions: sa, fake: a } : { sessions: sb, fake: b };
+const competing = await Promise.allSettled([sa.submit(session, 'distinct-a', 'distinct-a'), sb.submit(session, 'distinct-b', 'distinct-b')]);
+assert.deepEqual(competing.map(item => item.status === 'rejected' ? item.reason.status : item.value.state), [409, 409]);
+assert.equal((await (owner.fake === a ? sb : sa).submit(session, 'discarded original response', 'shared')).id, run.id);
+assert.equal(a.callbacks.length + b.callbacks.length, 1);
+assert.equal((await sb.submit(other, 'another session', 'shared')).requestId, 'shared');
+await sb.stop(other, (await sb.load(other)).runs[0].id);
+await until(() => owner.fake.calls.length === 1);
+const callback = owner.fake.callbacks[0].callback;
+await until(async () => (await sa.load(session)).runs[0].events.length === 1);
+await callback({ type: 'progress', text: 'ordered-1' });
+await callback({ type: 'progress', text: 'ordered-2' });
+const ordered = (await http(origin, `/api/sessions/${session}`)).body.runs[0];
+assert.deepEqual(ordered.events, [{ seq: 1, type: 'progress', text: 'Copilot SDK is processing the task.' }, { seq: 2, type: 'progress', text: 'ordered-1' }, { seq: 3, type: 'progress', text: 'ordered-2' }]);
+const sql = new pg.Client({ connectionString: url });
+await sql.connect();
+await assert.rejects(sql.query('INSERT INTO c5_sessions (id,created_at) VALUES ($1,now())', [session]), error => error.code === '23505');
+await assert.rejects(sql.query('INSERT INTO c5_runs (id,session_id,ordinal,task,state,mode,created_at) VALUES ($1,$2,$3,$4,$5,$6,now())', [run.id, other, 1, 'bad', 'active', 'sdk']), error => error.code === '23505');
+await assert.rejects(sql.query('INSERT INTO c5_runs (id,session_id,ordinal,request_id,task,state,mode,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,now())', ['duplicate-request', session, 9, 'shared', 'bad', 'active', 'sdk']), error => error.code === '23505');
+await assert.rejects(sql.query('INSERT INTO c5_events (run_id,seq,type,text) VALUES ($1,$2,$3,$4)', [run.id, 1, 'progress', 'duplicate']), error => error.code === '23505');
+await sql.query(`CREATE FUNCTION c5_rollback() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.task = 'rollback' THEN RAISE EXCEPTION 'private rollback detail'; END IF; RETURN NEW; END; $$;
+CREATE TRIGGER c5_rollback AFTER INSERT ON c5_runs FOR EACH ROW EXECUTE FUNCTION c5_rollback()`);
+const rolled = (await sa.create()).id;
+await assert.rejects(sa.submit(rolled, 'rollback', 'rollback'), error => error.status === 503 && error.message === 'Storage unavailable.');
+assert.deepEqual((await sa.load(rolled)).runs, []);
+assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_runs WHERE session_id=$1', [rolled])).rows[0].count, 0);
+assert.equal(a.callbacks.length + b.callbacks.length, 2);
+await sql.query('DROP TRIGGER c5_rollback ON c5_runs; DROP FUNCTION c5_rollback()');
+await assert.rejects(sa.submit(session, 'invalid', 'bad id'), error => error.status === 400);
+await assert.rejects(sa.stop(session, 'missing'), error => error.status === 404);
+if (owner.fake === a) assert.equal((await http(origin, `/api/sessions/${session}/runs/${run.id}/stop`, 'POST', {})).status, 200);
+else await owner.sessions.stop(session, run.id);
+const stopped = (await sa.load(session)).runs[0];
+assert.equal(stopped.state, 'stopped');
+assert.equal(stopped.reason, 'Stopped by the operator.');
+await callback({ type: 'progress', text: 'late-progress' });
+await callback({ type: 'result', text: 'late-result' });
+owner.fake.calls[0].listener({ type: 'assistant.message_delta', data: { deltaContent: 'late-sdk' } });
+assert.deepEqual((await sa.load(session)).runs[0], stopped);
+assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_events WHERE run_id=$1', [run.id])).rows[0].count, 3);
+assert.equal((await http(origin, `/api/sessions/${session}/runs/${run.id}/stop`, 'POST', {})).status, 409);
+const failed = await sa.submit(session, 'fails', 'failed');
+await until(() => a.calls.length === (owner.fake === a ? 2 : 1));
+await a.callbacks.at(-1).callback({ type: 'failure', text: failure });
+assert.equal((await sa.load(session)).runs.at(-1).reason, 'Agent execution failed. Please retry with a new task.');
+assert.equal(JSON.stringify(await sa.load(session)).includes(failure), false);
+assert.equal((await sa.submit(session, 'retry', 'failed')).id, failed.id);
+const active = await sa.submit(session, 'interrupted', 'interrupt');
+await until(() => a.calls.length === (owner.fake === a ? 3 : 2));
+assert.equal((await sa.load(session)).runs.at(-1).state, 'active');
+
+await sql.end();
+await helper('db-stop');
+for (const [path, method, body] of [
+  ['/health', 'GET'], ['/api/sessions', 'GET'], [`/api/sessions/${session}`, 'GET'],
+  [`/api/sessions/${session}/tasks`, 'POST', { task: 'outage', requestId: 'outage' }],
+  [`/api/sessions/${session}/runs/${active.id}/stop`, 'POST', {}]
+]) {
+  const response = await http(origin, path, method, body);
+  assert.equal(response.status, 503, path);
+  assert.equal(response.body.error, 'Storage unavailable.');
+}
+await helper('db-restart');
+assert.equal((await http(origin, '/health')).status, 200);
+assert.deepEqual((await sa.load(session)).runs[0], stopped);
+assert.equal((await sa.load(session)).runs.at(-1).state, 'active');
+const restarted = makeStore();
+await restarted.recover();
+assert.equal((await restarted.raw(session)).runs.at(-1).state, 'interrupted');
+assert.equal((await restarted.raw(session)).runs.at(-1).reason, 'Service restarted while this run was active; it was not retried.');
+assert.deepEqual((await restarted.raw(session)).runs[0], stopped);
+assert.equal((await restarted.raw(session)).runs.at(-2).state, 'failed');
+assert.equal((await sa.submit(session, 'retry interruption', 'interrupt')).id, active.id);
+assert.equal(a.callbacks.length + b.callbacks.length, 4);
+assert.deepEqual((await first.raw(session)).runs[0], stopped);
+const ca = controlled(); const cb = controlled();
+const sa2 = service(makeStore(), ca); const sb2 = service(makeStore(), cb);
+const distinct = (await sa2.create()).id;
+const contentions = await Promise.allSettled([sa2.submit(distinct, 'distinct-a', 'a'), sb2.submit(distinct, 'distinct-b', 'b')]);
+assert.deepEqual(contentions.map(item => item.status === 'fulfilled' ? 201 : item.reason.status).sort(), [201, 409]);
+assert.equal(ca.callbacks.length + cb.callbacks.length, 1);
+const winner = contentions[0].status === 'fulfilled' ? sa2 : sb2;
+await winner.stop(distinct, (await winner.load(distinct)).runs[0].id);
+console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay');
+
+for (const server of servers) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); }
+for (const sessions of services) await sessions.close();
+await restarted.close();
