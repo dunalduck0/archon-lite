@@ -81,7 +81,7 @@ Write a short **Test approach** section in the plan. List the selected level for
 
 ### 5. Leave review and delivery to the caller
 
-The `/design` skill or the owning session opens the saved plan's PR and runs its independent review under the PR workflow. When review findings come back, you own the planning fixes and their verification. Report unresolved blockers; never infer approval to implement or merge.
+The `/design` skill or the owning session opens the saved plan's PR and runs its independent review under the PR workflow. If the PR workflow file is missing, report that the plan can't be published until it exists. When review findings come back, you own the planning fixes and their verification. Report unresolved blockers; never infer approval to implement or merge.
 
 ### 6. Hand off for approval
 
