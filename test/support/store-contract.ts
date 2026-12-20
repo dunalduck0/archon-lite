@@ -359,4 +359,20 @@ export const storeContract: ContractCase[] = [
       assert.deepEqual(await store.loadAll(), [done]);
     },
   },
+  {
+    name: "a newer execution's first save replaces what the older one saved after it loaded, history included (A-31, A-10)",
+    async run(store) {
+      const run = storedRun(1, { state: "running", outcome: undefined, endedAt: undefined });
+      const loaded = storedSession({ state: "running", partial: "", runs: [run], messages: [{ role: "user", text: "go", runId: run.id }] });
+      await store.save(loaded, { runId: run.id, epoch: 1 });
+      const late = storedSession({ ...loaded, partial: "late", eventSeq: 2, messages: [...loaded.messages, { role: "assistant", text: "LATE", runId: run.id }] });
+      assert.equal(await store.save(late, { runId: run.id, epoch: 1 }), "saved", "the older execution still holds the current epoch");
+      const recovered = storedSession({ ...loaded, eventSeq: 1, runs: [{ ...run, epoch: 2 }] });
+      assert.equal(await store.save(recovered, { runId: run.id, epoch: 2 }), "saved");
+      assert.deepEqual(await store.loadAll(), [recovered], "the newer record whole, without the late reply");
+      const next = storedSession({ ...recovered, eventSeq: 2, messages: [...recovered.messages, { role: "notice", text: "n", kind: "resume", runId: run.id }] });
+      assert.equal(await store.save(next, { runId: run.id, epoch: 2 }), "saved");
+      assert.deepEqual(await store.loadAll(), [next]);
+    },
+  },
 ];

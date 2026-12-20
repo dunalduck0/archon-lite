@@ -497,8 +497,11 @@ test("two stores, like an old and a new server process: the older execution's sa
     assert.equal(loaded?.title, "recovered", `round ${round}: the newer execution's session fields`);
     assert.deepEqual(loaded?.runs, recovered.runs, `round ${round}: the newer epoch`);
     assert.equal(loaded?.eventSeq, 2, `round ${round}`);
-    // The old execution's message may have landed only if it saved before the newer epoch did.
     assert.equal(await oldServer.save(late, { runId: run.id, epoch: 1 }), "fenced", `round ${round}: afterwards always fenced`);
+    // The newer execution's record replaced the history whole; what it appends next follows it.
+    const next = storedSession({ ...recovered, eventSeq: 3, messages: [...recovered.messages, { role: "assistant", text: "new", runId: run.id }] });
+    assert.equal(await newServer.save(next, { runId: run.id, epoch: 2 }), "saved");
+    assert.deepEqual((await oldServer.loadAll()).find((s) => s.id === id), next, `round ${round}: nothing of the older execution's late save remains`);
   }
   const rows = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM runs WHERE epoch <> 2");
   assert.deepEqual(rows, [{ n: 0 }], "no run went back to an older epoch");

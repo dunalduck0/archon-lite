@@ -116,8 +116,9 @@ function parseSession(value: unknown, id: string, ownerId: number): StoredSessio
   const partial = get("partial");
   const lastActivity = get("lastActivity");
   const sdkSessionId = get("sdkSessionId");
-  const authorId = get("authorId") ?? ownerId;
   const legacy = version === LEGACY_SESSION_FORMAT_VERSION;
+  // Only format 1 files can predate authors; a format 2 file without one is damaged.
+  const authorId = legacy ? (get("authorId") ?? ownerId) : get("authorId");
   if (!legacy && version !== SESSION_FORMAT_VERSION) return undefined;
   const messages = parseMessages(get("messages"), legacy);
   const runs = legacy ? (get("runs") === undefined ? [] : undefined) : parseRuns(get("runs"));

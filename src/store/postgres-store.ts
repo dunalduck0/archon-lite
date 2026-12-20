@@ -526,6 +526,7 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
            ON CONFLICT (id) DO NOTHING`,
           values,
         );
+        let takeover = false;
         if (inserted.rowCount !== 1) {
           await client.query("SELECT 1 FROM sessions WHERE id = $1 FOR UPDATE", [session.id]);
           const saved = (
@@ -537,6 +538,8 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
           const own = saved.filter((row) => row.session_id === session.id).map(savedRun);
           if (isFenced(own, session, fence)) return "fenced";
           if (own.length !== saved.length || savedRunsProblem(own, session)) throw new StoreError(RUNS_CHANGED);
+          const epochs = new Map(session.runs.map((run) => [run.id, run.epoch]));
+          takeover = own.some((run) => (epochs.get(run.id) ?? 0) > run.epoch);
           await client.query(
             `UPDATE sessions SET title = $2, state = $3, partial_text = $4, sdk_session_id = $5, updated_at = $6, author_github_id = $7,
                repository = $8, branch = $9, worktree = $10, pending_tool_name = $11, pending_tool_summary = $12, event_seq = $13
@@ -545,7 +548,10 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
           );
         }
         if (session.runs.length > 0) await saveRuns(client, session);
-        // Sessions only appends messages, so only those past the saved ones are new.
+        // A save that raises a saved run's epoch is a new execution taking over: its record
+        // replaces the history whole, dropping anything the older one appended after this record
+        // was loaded (A-10). Otherwise Sessions only appends, so only messages past the saved ones are new.
+        if (takeover) await client.query("DELETE FROM messages WHERE session_id = $1", [session.id]);
         const count = (await client.query<{ n: number }>("SELECT count(*)::int AS n FROM messages WHERE session_id = $1", [session.id])).rows[0]?.n ?? 0;
         const added = session.messages.slice(count);
         if (added.length === 0) return "saved";

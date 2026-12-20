@@ -276,7 +276,7 @@ test("saves write format 2 with runs and the event sequence; a format 1 file loa
   assert.deepEqual(logs, []);
 });
 
-test("format 1 files with run fields and format 2 files without them are wrong shape: skipped with one line, never rewritten (C-05, A-10)", async (t) => {
+test("format 1 files with run fields and format 2 files without them or without an author are wrong shape: skipped with one line, never rewritten (C-05, A-10)", async (t) => {
   const dir = await folder(t);
   await mkdir(dir, { recursive: true });
   const id = (n: number) => `0000000${n}-0000-4000-8000-00000000000b`;
@@ -285,6 +285,7 @@ test("format 1 files with run fields and format 2 files without them are wrong s
   const { runs: _r, ...noRuns } = storedSession({ id: id(1) });
   const { eventSeq: _e, ...noEventSeq } = storedSession({ id: id(2) });
   const bad: Array<Record<string, unknown>> = [
+    { ...storedSession({ id: id(0) }), authorId: null },
     noRuns,
     noEventSeq,
     { ...formatOne(storedSession({ id: id(3) })), runs: [] },
@@ -307,7 +308,7 @@ test("a save never replaces a damaged session file: it refuses with EBADSESSION 
   await mkdir(dir, { recursive: true });
   const record = storedSession();
   const file = join(dir, `${record.id}.json`);
-  for (const text of ["{ half", JSON.stringify({ ...record, version: 3 })]) {
+  for (const text of ["{ half", JSON.stringify({ ...record, version: 3 }), JSON.stringify({ ...record, authorId: undefined })]) {
     await writeFile(file, text);
     await assert.rejects(storeIn(dir).store.save(record), (error: unknown) => error instanceof StoreError && error.code === "EBADSESSION");
     assert.equal(await readFile(file, "utf8"), text);
