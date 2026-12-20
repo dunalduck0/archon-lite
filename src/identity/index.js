@@ -190,6 +190,12 @@ export const probeBranch = 'c2/v15-probe';
 export const probePath = 'c2/v15-probe.txt';
 export const probeBody = 'archon-lite c2 v1.5 probe\n';
 export const probeMessage = 'c2 v1.5 probe';
+export const probeHeads = Object.freeze({
+  'dunalduck0/archon-lite-arena': 'fd15aeb796cd86d3d15f318c400e66f5e8c3f569',
+  'dunalduck2/archon-lite-arena-bob': '18e519341cb1112a6d04952fffea2eff8637cf3d'
+});
+export const probePullTitle = 'c2 v1.6 probe';
+export const probePullBody = 'archon-lite c2 v1.6 probe';
 
 export async function authorProbe(row, repository, options = {}) {
   const denial = grantFailure(row, 'repository', repository);
@@ -277,6 +283,198 @@ export async function probeVerifiedAuthor(loadGrant, author, repository, options
   if (row && row.author !== undefined && String(row.author) !== String(author)) return denied;
   return authorProbe(row ? { login: row.login, token: row.token, revoked: row.revoked === true } : null, repository, {
     api: options.api
+  });
+}
+
+function pullOutcome(fields) {
+  return {
+    ok: false, denial: null, stopped: null, status: null, calls: 0, signIn: false,
+    number: null, blocker: false, observed: null, repository: null, ...fields
+  };
+}
+
+function classifyPulls(pulls, repository, expected) {
+  const matches = [];
+  let different = false;
+  for (const pull of pulls) {
+    if (!pull || typeof pull !== 'object') return { incomplete: true };
+    const ref = pull.head?.ref;
+    const sha = pull.head?.sha;
+    const repo = pull.head?.repo?.full_name;
+    if (ref !== probeBranch && sha !== expected) continue;
+    const match = ref === probeBranch && sha === expected && repo === repository &&
+      Number.isInteger(pull.number) && pull.number > 0;
+    if (match) matches.push(pull);
+    else different = true;
+  }
+  if (different) return { blocker: true, stopped: 'different-head' };
+  if (matches.length > 1) return { blocker: true, stopped: 'extra' };
+  return matches.length === 1 ? { match: matches[0] } : {};
+}
+
+export async function authorPull(row, repository, options = {}) {
+  const denial = grantFailure(row, 'repository', repository);
+  if (denial || !probeHeads[repository] || row?.admitted === false || row?.bound === false) {
+    return pullOutcome({ denial: 'Repository denied', repository });
+  }
+  const expected = probeHeads[repository];
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const api = (options.api ?? 'https://api.github.com').replace(/\/$/, '');
+  let calls = 0;
+  const stop = (stopped, status = null, extra = {}) => pullOutcome({
+    stopped, status, calls, signIn: status === 401, repository,
+    number: extra.number ?? null, blocker: extra.blocker === true, observed: extra.observed ?? null
+  });
+  const request = async (path, init = {}) => {
+    calls += 1;
+    let response;
+    try {
+      response = await fetchImpl(`${api}${path}`, {
+        ...init,
+        redirect: 'manual',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${row.token}`,
+          'User-Agent': 'archon-lite',
+          ...(init.headers ?? {})
+        }
+      });
+    } catch {
+      return { lost: true };
+    }
+    if (!response || typeof response.status !== 'number') return { lost: true };
+    const link = response.headers?.get?.('link') ?? response.headers?.link ?? '';
+    if (response.status === 0 || (response.status >= 300 && response.status < 400)) {
+      return { status: response.status || 302, body: null, link: String(link) };
+    }
+    if (response.status === 204) return { status: 204, body: null, link: String(link) };
+    let text = '';
+    try { text = await response.text(); }
+    catch {
+      return response.status >= 200 && response.status < 300
+        ? { lost: true, status: response.status }
+        : { status: response.status, body: null, link: String(link) };
+    }
+    if (!text) return { status: response.status, body: null, link: String(link) };
+    try { return { status: response.status, body: JSON.parse(text), link: String(link) }; }
+    catch {
+      return response.status >= 200 && response.status < 300
+        ? { lost: true, status: response.status }
+        : { status: response.status, body: null, link: String(link) };
+    }
+  };
+  const failed = result => result?.lost ? stop('response-lost', result.status ?? null) : stop('http', result?.status ?? null);
+  async function listed() {
+    const pulls = [];
+    for (let page = 1; page <= 20; page++) {
+      const result = await request(`/repos/${repository}/pulls?state=all&per_page=100&page=${page}`);
+      if (result.lost || result.status !== 200 || !Array.isArray(result.body)) return { failed: failed(result) };
+      if (result.body.some(pull => !pull || typeof pull !== 'object')) return { failed: stop('read-failed', result.status) };
+      pulls.push(...result.body);
+      const next = /rel="?next"?/.test(result.link ?? '');
+      if (next) continue;
+      if (result.body.length === 100) return { failed: stop('read-failed', 200) };
+      return { pulls };
+    }
+    return { failed: stop('read-failed', 200) };
+  }
+  async function remembered() {
+    if (typeof options.lookup !== 'function') return null;
+    try { return await options.lookup(expected); }
+    catch { return { failed: true }; }
+  }
+  async function remember(number) {
+    if (typeof options.finish !== 'function') return;
+    try { await options.finish(expected, number); }
+    catch { /* the attempt row still blocks another create */ }
+  }
+  const repo = await request(`/repos/${repository}`);
+  if (repo.lost || repo.status !== 200 || typeof repo.body?.default_branch !== 'string' || !repo.body.default_branch) {
+    return repo.lost || repo.status !== 200 ? failed(repo) : stop('read-failed', repo.status);
+  }
+  const base = repo.body.default_branch;
+  const ref = await request(`/repos/${repository}/git/ref/heads/${probeBranch}`);
+  if (ref.lost || ref.status !== 200) return ref.lost || ref.status !== 200 ? failed(ref) : stop('read-failed', ref.status);
+  if (ref.body?.object?.sha !== expected) return stop('different-head', 200, { blocker: true });
+  const found = await listed();
+  if (found.failed) return found.failed;
+  const classified = classifyPulls(found.pulls, repository, expected);
+  if (classified.incomplete) return stop('read-failed', 200);
+  if (classified.blocker) return stop(classified.stopped, 200, { blocker: true });
+  const prior = await remembered();
+  if (prior?.failed) return stop('read-failed');
+  if (classified.match) {
+    await remember(classified.match.number);
+    const reconciled = prior?.state === 'unresolved';
+    return pullOutcome({
+      ok: reconciled, calls, repository, number: classified.match.number,
+      observed: reconciled ? 'reconciled' : 'existing', stopped: reconciled ? null : 'exists', status: 200
+    });
+  }
+  if (prior?.state === 'accepted' && Number.isInteger(prior.number) && prior.number > 0) {
+    return pullOutcome({ ok: true, calls, repository, number: prior.number, observed: 'existing' });
+  }
+  if (options.listOnly === true) {
+    if (prior?.state === 'unresolved') return stop('outstanding', null, { observed: 'outstanding' });
+    return pullOutcome({ ok: true, calls, repository, observed: 'absent' });
+  }
+  if (prior) return stop('outstanding', null, { observed: 'outstanding' });
+  if (typeof options.claim !== 'function') return stop('read-failed');
+  let claim;
+  try { claim = await options.claim(expected); }
+  catch { return stop('read-failed'); }
+  if (!claim?.claimed) {
+    const again = await listed();
+    if (again.failed) return stop('outstanding', null, { observed: 'outstanding' });
+    const second = classifyPulls(again.pulls, repository, expected);
+    if (second.incomplete) return stop('outstanding', null, { observed: 'outstanding' });
+    if (second.blocker) return stop(second.stopped, 200, { blocker: true });
+    if (second.match) {
+      await remember(second.match.number);
+      return pullOutcome({ ok: true, calls, repository, number: second.match.number, observed: 'reconciled' });
+    }
+    return stop('outstanding', null, { observed: 'outstanding' });
+  }
+  const created = await request(`/repos/${repository}/pulls`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: probePullTitle,
+      body: probePullBody,
+      head: probeBranch,
+      base
+    })
+  });
+  if (created.lost || created.status == null) return stop('response-lost', created.status ?? null);
+  if (created.status !== 201) return stop('http', created.status);
+  const pull = created.body ?? {};
+  const number = pull.number;
+  if (pull.title !== probePullTitle || pull.body !== probePullBody || pull.head?.ref !== probeBranch ||
+      pull.head?.sha !== expected || pull.head?.repo?.full_name !== repository || pull.base?.ref !== base ||
+      !Number.isInteger(number) || number <= 0) {
+    return stop('mismatch', created.status, { blocker: true });
+  }
+  await remember(number);
+  return pullOutcome({ ok: true, calls, repository, number, observed: 'created' });
+}
+
+export async function pullVerifiedAuthor(load, author, repository, options = {}) {
+  const denied = pullOutcome({ denial: 'Repository denied', repository });
+  if (typeof load !== 'function' || !/^[1-9]\d{0,19}$/.test(String(author ?? ''))) return denied;
+  if (options.token || options.row || options.login) return denied;
+  let row;
+  try { row = await load(String(author)); }
+  catch { return denied; }
+  if (!row || String(row.author) !== String(author) || row.admitted !== true || row.bound !== true) return denied;
+  return authorPull({
+    login: row.login, token: row.token, revoked: row.revoked === true, admitted: true, bound: true
+  }, repository, {
+    api: options.api,
+    fetch: options.fetch,
+    listOnly: options.listOnly === true,
+    claim: options.claim,
+    finish: options.finish,
+    lookup: options.lookup
   });
 }
 

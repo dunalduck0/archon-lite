@@ -496,3 +496,191 @@ test('confined checked edit policy and fixed commands', async () => {
   assert.throws(() => edit({ path: 'value.txt', text: 'x', command: 'build' }));
   await assert.rejects(runCheck('c2-ab', 'override'), /Invalid/);
 });
+
+test('author pull opens once from the verified head and does not replay a lost create', async () => {
+  const identity = await import('../src/identity/index.js');
+  const { deviceDouble, pullProtocol } = await import('./device.js');
+  const { runProbePull } = await import('./probe-pr.js');
+  const source = readFileSync(new URL('../src/identity/index.js', import.meta.url), 'utf8');
+  const caller = readFileSync(new URL('./probe-pr.js', import.meta.url), 'utf8');
+  assert.equal(identity.probePullTitle, 'c2 v1.6 probe');
+  assert.equal(identity.probePullBody, 'archon-lite c2 v1.6 probe');
+  assert.equal(identity.probeHeads['dunalduck0/archon-lite-arena'], 'fd15aeb796cd86d3d15f318c400e66f5e8c3f569');
+  assert.equal(identity.probeHeads['dunalduck2/archon-lite-arena-bob'], '18e519341cb1112a6d04952fffea2eff8637cf3d');
+  assert.match(source, /options\.api \?\? 'https:\/\/api\.github\.com'/);
+  assert.equal(readFileSync(new URL('../src/sessions/index.js', import.meta.url), 'utf8').includes('authorPull'), false);
+  assert.equal(readFileSync(new URL('../src/web/index.js', import.meta.url), 'utf8').includes('probePull'), false);
+  assert.equal(caller.includes('authorProbe'), false);
+  assert.equal(caller.includes('fetch('), false);
+  const alice = { login: 'dunalduck0', token: 'alice-token', revoked: false };
+  const bob = { login: 'dunalduck2', token: 'bob-token', revoked: false };
+  const aliceRepo = 'dunalduck0/archon-lite-arena';
+  const bobRepo = 'dunalduck2/archon-lite-arena-bob';
+  const sha = {
+    [aliceRepo]: 'fd15aeb796cd86d3d15f318c400e66f5e8c3f569',
+    [bobRepo]: '18e519341cb1112a6d04952fffea2eff8637cf3d'
+  };
+  function attempts() {
+    const rows = new Map();
+    return {
+      rows,
+      async lookup(head) { return rows.get(head) ?? null; },
+      async claim(head) {
+        const existing = rows.get(head);
+        if (existing) return { claimed: false, state: existing.state, number: existing.number };
+        rows.set(head, { state: 'unresolved', number: null });
+        return { claimed: true };
+      },
+      async finish(head, number) { rows.set(head, { state: 'accepted', number }); }
+    };
+  }
+  function wire(repository, state, alter) {
+    const pulls = pullProtocol(state);
+    return request => {
+      const path = request.url.split('?')[0];
+      const forced = alter?.(request, path);
+      if (forced) return forced;
+      if (request.method === 'GET' && path === `/repos/${repository}`) {
+        return { body: JSON.stringify({ default_branch: state.defaultBranch ?? 'develop' }) };
+      }
+      if (request.method === 'GET' && path === `/repos/${repository}/git/ref/heads/c2/v15-probe`) {
+        return { body: JSON.stringify({ object: { sha: state.ref ?? sha[repository] } }) };
+      }
+      return pulls(request) ?? { status: 404, body: '{}' };
+    };
+  }
+  async function run(row, repository, state, alter) {
+    const doubled = deviceDouble(wire(repository, state, alter));
+    const base = await doubled.listen();
+    const memory = state.memory ?? attempts();
+    state.memory = memory;
+    try {
+      const result = await identity.authorPull(row, repository, {
+        api: base, claim: memory.claim, finish: memory.finish, lookup: memory.lookup, listOnly: state.listOnly === true
+      });
+      return { doubled, result, memory };
+    } finally { await doubled.close(); }
+  }
+  const denied = await run(alice, bobRepo, { sha });
+  assert.equal(denied.result.denial, 'Repository denied');
+  assert.equal(denied.result.calls, 0);
+  assert.equal(denied.doubled.requests.length, 0);
+  const revoked = await run({ ...bob, revoked: true }, bobRepo, { sha });
+  assert.equal(revoked.result.calls, 0);
+  assert.equal(revoked.doubled.requests.length, 0);
+  const opened = await run(alice, aliceRepo, { sha, defaultBranch: 'develop' });
+  assert.equal(opened.result.ok, true);
+  assert.equal(opened.result.observed, 'created');
+  assert.equal(opened.result.number, 1);
+  assert.equal(opened.result.signIn, false);
+  assert.deepEqual(opened.doubled.requests.map(item => [item.method, item.url]), [
+    ['GET', `/repos/${aliceRepo}`],
+    ['GET', `/repos/${aliceRepo}/git/ref/heads/c2/v15-probe`],
+    ['GET', `/repos/${aliceRepo}/pulls?state=all&per_page=100&page=1`],
+    ['POST', `/repos/${aliceRepo}/pulls`]
+  ]);
+  assert.equal(opened.doubled.requests.every(item => item.authorization === 'Bearer alice-token'), true);
+  assert.equal(opened.doubled.requests.at(-1).body, JSON.stringify({
+    title: 'c2 v1.6 probe', body: 'archon-lite c2 v1.6 probe', head: 'c2/v15-probe', base: 'develop'
+  }));
+  assert.equal(JSON.stringify(opened.result).includes('alice-token'), false);
+  const repeat = await run(alice, aliceRepo, { sha, defaultBranch: 'develop', pulls: opened.result && new Map([[aliceRepo, [{
+    number: 1, state: 'closed', title: 'c2 v1.6 probe', body: 'archon-lite c2 v1.6 probe',
+    head: { ref: 'c2/v15-probe', sha: sha[aliceRepo], repo: { full_name: aliceRepo } }, base: { ref: 'develop' }
+  }]]]), memory: attempts() });
+  assert.equal(repeat.result.stopped, 'exists');
+  assert.equal(repeat.result.number, 1);
+  assert.equal(repeat.doubled.requests.some(item => item.method === 'POST'), false);
+  const bobOpen = await run(bob, bobRepo, { sha, defaultBranch: 'trunk' });
+  assert.equal(bobOpen.result.observed, 'created');
+  assert.equal(bobOpen.doubled.requests.every(item => item.authorization === 'Bearer bob-token' && item.url.includes(bobRepo)), true);
+  assert.equal(JSON.parse(bobOpen.doubled.requests.at(-1).body).base, 'trunk');
+  const lost = await run(bob, bobRepo, { sha, drop: { method: 'POST' }, memory: attempts() });
+  assert.equal(lost.result.stopped, 'response-lost');
+  assert.equal(lost.result.signIn, false);
+  assert.equal(lost.doubled.requests.at(-1).method, 'POST');
+  assert.equal(lost.doubled.requests.filter(item => item.method === 'POST').length, 1);
+  const hidden = await run(bob, bobRepo, { sha, memory: lost.memory, pulls: new Map() });
+  assert.equal(hidden.result.stopped, 'outstanding');
+  assert.equal(hidden.result.observed, 'outstanding');
+  assert.equal(hidden.doubled.requests.some(item => item.method === 'POST'), false);
+  const revealed = await run(bob, bobRepo, {
+    sha, memory: lost.memory,
+    pulls: new Map([[bobRepo, [{
+      number: 9, state: 'closed', title: 'c2 v1.6 probe', body: 'archon-lite c2 v1.6 probe',
+      head: { ref: 'c2/v15-probe', sha: sha[bobRepo], repo: { full_name: bobRepo } }, base: { ref: 'develop' }
+    }]]])
+  });
+  assert.equal(revealed.result.ok, true);
+  assert.equal(revealed.result.observed, 'reconciled');
+  assert.equal(revealed.result.number, 9);
+  assert.equal(revealed.doubled.requests.some(item => item.method === 'POST'), false);
+  const wrong = await run(alice, aliceRepo, { sha, ref: '0'.repeat(40) });
+  assert.equal(wrong.result.stopped, 'different-head');
+  assert.equal(wrong.result.blocker, true);
+  assert.equal(wrong.doubled.requests.some(item => item.method !== 'GET'), false);
+  const extra = await run(alice, aliceRepo, { sha, pulls: new Map([[aliceRepo, [1, 2].map(number => ({
+    number, state: 'open', head: { ref: 'c2/v15-probe', sha: sha[aliceRepo], repo: { full_name: aliceRepo } }, base: { ref: 'develop' }
+  }))]]) });
+  assert.equal(extra.result.stopped, 'extra');
+  assert.equal(extra.result.blocker, true);
+  assert.equal(extra.doubled.requests.some(item => item.method === 'POST'), false);
+  for (const status of [401, 403, 404, 302]) {
+    const stopped = await run(alice, aliceRepo, { sha }, () => ({ status, body: '{}' }));
+    assert.equal(stopped.result.stopped, 'http');
+    assert.equal(stopped.result.status, status === 302 ? 302 : status);
+    assert.equal(stopped.result.signIn, status === 401);
+    assert.equal(stopped.doubled.requests.length, 1);
+    assert.equal(stopped.doubled.requests[0].method, 'GET');
+  }
+  const paged = await run(alice, aliceRepo, {
+    sha,
+    pages: new Map([[aliceRepo, [
+      [{ number: 3, head: { ref: 'other', sha: 'b'.repeat(40), repo: { full_name: aliceRepo } } }],
+      []
+    ]]])
+  });
+  assert.equal(paged.result.observed, 'created');
+  assert.equal(paged.doubled.requests.filter(item => item.url.includes('page=')).length, 2);
+  const incomplete = await run(alice, aliceRepo, { sha, incomplete: true });
+  assert.equal(incomplete.result.stopped, 'read-failed');
+  assert.equal(incomplete.result.signIn, false);
+  assert.equal(incomplete.doubled.requests.some(item => item.method === 'POST'), false);
+  const mismatched = await run(alice, aliceRepo, { sha: { ...sha, [aliceRepo]: 'c'.repeat(40) } });
+  assert.equal(mismatched.result.stopped, 'mismatch');
+  assert.equal(mismatched.result.blocker, true);
+  const replay = await run(alice, aliceRepo, { sha, memory: mismatched.memory, pulls: new Map() });
+  assert.equal(replay.result.stopped, 'outstanding');
+  assert.equal(replay.doubled.requests.some(item => item.method === 'POST'), false);
+  const load = author => author === '51274745'
+    ? { author, login: 'dunalduck0', token: 'stored-alice', revoked: false, admitted: true, bound: true }
+    : null;
+  const doubled = deviceDouble(wire(aliceRepo, { sha }));
+  const base = await doubled.listen();
+  try {
+    for (const [author, repository, extra] of [
+      ['51274745', bobRepo, {}],
+      ['9', aliceRepo, {}],
+      ['51274745', aliceRepo, { token: 'caller' }],
+      ['dunalduck0', aliceRepo, {}]
+    ]) {
+      const before = doubled.requests.length;
+      const result = await identity.pullVerifiedAuthor(load, author, repository, { api: base, ...extra });
+      assert.equal(result.denial, 'Repository denied');
+      assert.equal(result.calls, 0);
+      assert.equal(doubled.requests.length, before);
+    }
+    const unbound = await identity.pullVerifiedAuthor(
+      () => ({ author: '51274745', login: 'dunalduck0', token: 'stored-alice', revoked: false, admitted: false, bound: true }),
+      '51274745', aliceRepo, { api: base }
+    );
+    assert.equal(unbound.calls, 0);
+    assert.equal(doubled.requests.length, 0);
+  } finally { await doubled.close(); }
+  const unavailable = await runProbePull({
+    probePull() { throw Error('password secret'); },
+    listProbeAuthors() { throw Error('password secret'); }
+  }, { resolve() { throw Error('password secret'); } });
+  assert.equal(unavailable.reason, 'unavailable');
+  assert.equal(JSON.stringify(unavailable).includes('secret'), false);
+});

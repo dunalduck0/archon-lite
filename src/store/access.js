@@ -16,11 +16,63 @@ export const schema = `
   );
   CREATE TABLE IF NOT EXISTS github_denials (
     id text PRIMARY KEY, denied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+  );
+  CREATE TABLE IF NOT EXISTS github_probe_attempts (
+    author text NOT NULL, repository text NOT NULL, head text NOT NULL,
+    state text NOT NULL CHECK (state IN ('unresolved','accepted')), number integer,
+    PRIMARY KEY (author, repository, head)
   );`;
 
 export async function loadGithubGrant(one, author) {
   if (!/^[1-9]\d{0,19}$/.test(String(author ?? ''))) return null;
   return await one(`SELECT author, login, token, revoked FROM github_grants WHERE author=$1`, [String(author)]) ?? null;
+}
+
+export async function loadProbeGrant(one, author) {
+  if (!/^[1-9]\d{0,19}$/.test(String(author ?? ''))) return null;
+  return await one(`SELECT g.author, g.login, g.token, g.revoked,
+      (m.id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM github_denials d WHERE d.id=g.author)) AS admitted,
+      (a.id IS NOT NULL AND a.id=g.author) AS bound
+    FROM github_grants g
+    LEFT JOIN members m ON m.id=g.author
+    LEFT JOIN github_accounts a ON a.login=g.login
+    WHERE g.author=$1`, [String(author)]) ?? null;
+}
+
+function attemptHead(head) {
+  if (!/^[0-9a-f]{40}$/.test(head ?? '')) throw Error('Invalid');
+  return head;
+}
+
+export async function readProbeAttempt(one, author, repository, head) {
+  return await one(`SELECT state, number FROM github_probe_attempts
+    WHERE author=$1 AND repository=$2 AND head=$3`, [String(author), repository, attemptHead(head)]) ?? null;
+}
+
+export async function claimProbeAttempt(db, author, repository, head) {
+  const sha = attemptHead(head);
+  await db.query('BEGIN');
+  try {
+    const inserted = await db.query(`INSERT INTO github_probe_attempts(author, repository, head, state)
+      VALUES($1,$2,$3,'unresolved') ON CONFLICT DO NOTHING RETURNING state`, [String(author), repository, sha]);
+    const existing = inserted.rowCount ? null : (await db.query(`SELECT state, number FROM github_probe_attempts
+      WHERE author=$1 AND repository=$2 AND head=$3`, [String(author), repository, sha])).rows[0];
+    await db.query('COMMIT');
+    if (inserted.rowCount) return { claimed: true, state: 'unresolved', number: null };
+    return { claimed: false, state: existing?.state ?? 'unresolved', number: existing?.number ?? null };
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  }
+}
+
+export async function acceptProbeAttempt(db, author, repository, head, number) {
+  if (!Number.isInteger(number) || number <= 0) throw Error('Invalid');
+  await db.query(`INSERT INTO github_probe_attempts(author, repository, head, state, number)
+    VALUES($1,$2,$3,'accepted',$4)
+    ON CONFLICT (author, repository, head) DO UPDATE SET state='accepted', number=EXCLUDED.number
+    WHERE github_probe_attempts.number IS NULL OR github_probe_attempts.number=EXCLUDED.number`,
+  [String(author), repository, attemptHead(head), number]);
 }
 
 export async function bootstrap(db, policy) {

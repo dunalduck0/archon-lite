@@ -3,7 +3,7 @@ import { simulator } from './service.js';
 import { randomUUID } from 'node:crypto';
 import { act, schema } from './actions.js';
 import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
-import { accessStore, bootstrap, loadGithubGrant, schema as accessSchema } from './access.js';
+import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, loadGithubGrant, loadProbeGrant, readProbeAttempt, schema as accessSchema } from './access.js';
 
 const fields = `request_id AS "requestId", session_id AS "sessionId", author, text, status,
   reply, error, activity, version, questions, detached, target`;
@@ -218,6 +218,23 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     probeAuthor: (author, repository, options, resolve) => typeof resolve === 'function'
       ? resolve(id => loadGithubGrant(one, id), author, repository, options)
       : { ok: false, denial: 'Repository denied', calls: 0, signIn: false },
+    listProbeAuthors: () => serial(() => rows(`SELECT g.author, g.login FROM github_grants g
+      JOIN members m ON m.id=g.author
+      JOIN github_accounts a ON a.login=g.login AND a.id=g.author
+      WHERE g.revoked=false AND NOT EXISTS(SELECT 1 FROM github_denials d WHERE d.id=g.author)
+      ORDER BY g.login`)),
+    probePull: (author, repository, options, resolve) => serial(() => {
+      if (typeof resolve !== 'function' || options?.token || options?.row || options?.login || options?.claim) {
+        return { ok: false, denial: 'Repository denied', calls: 0, signIn: false, number: null, blocker: false };
+      }
+      return resolve(id => loadProbeGrant(one, id), author, repository, {
+        api: options?.api,
+        listOnly: options?.listOnly === true,
+        claim: head => claimProbeAttempt(db, author, repository, head),
+        finish: (head, number) => acceptProbeAttempt(db, author, repository, head, number),
+        lookup: head => readProbeAttempt(one, author, repository, head)
+      });
+    }),
     generation: (run, admit) => transaction(async () => {
       await authorize(run, admit);
       return authorGrant(run.author, 'copilot', null, 'generate');

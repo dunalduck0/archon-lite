@@ -769,9 +769,17 @@ async function recovery(command) {
 
 async function correlateDevice() {
   const { openStore } = await import('../src/store/index.js');
-  const { githubPolicy, githubSignIn, grantFailure, probeVerifiedAuthor, scratchRepositories } = await import('../src/identity/index.js');
-  const { deviceDouble } = await import('./device.js');
+  const { githubPolicy, githubSignIn, grantFailure, probeVerifiedAuthor, pullVerifiedAuthor, scratchRepositories } = await import('../src/identity/index.js');
+  const { deviceDouble, pullProtocol } = await import('./device.js');
+  const { runProbePull } = await import('./probe-pr.js');
   const probeState = { tip: 'tip', sha: 'probe-sha' };
+  const pullState = {
+    posts: [], pulls: new Map(), force: null,
+    sha: {
+      'dunalduck0/archon-lite-arena': 'fd15aeb796cd86d3d15f318c400e66f5e8c3f569',
+      'dunalduck2/archon-lite-arena-bob': '18e519341cb1112a6d04952fffea2eff8637cf3d'
+    }
+  };
   const digest = value => createHash('sha256').update(value).digest('hex');
   const users = [
     { login: 'dunalduck0', id: '5150', code: 'dc-alice', userCode: 'ALIC-0001', token: `gho_${randomUUID()}` },
@@ -781,7 +789,14 @@ async function correlateDevice() {
   ];
   let issued = 0;
   const protocol = probeProtocol(probeState);
-  const doubled = deviceDouble(request => protocol(request) ?? (({ method, url, body, headers }) => {
+  const pulls = pullProtocol(pullState);
+  const doubled = deviceDouble(request => {
+    if (pullState.force) {
+      const step = pullState.force;
+      pullState.force = null;
+      return step;
+    }
+    return pulls(request) ?? protocol(request) ?? (({ method, url, body, headers }) => {
     if (method === 'POST' && url === '/login/device/code') {
       const user = users[issued++];
       return { body: JSON.stringify({ device_code: user.code, user_code: user.userCode, expires_in: 900, interval: 1 }) };
@@ -798,7 +813,8 @@ async function correlateDevice() {
       return { body: JSON.stringify({ login: user.login, id: Number(user.id) }) };
     }
     return { status: 404, body: '{}' };
-  })(request));
+  })(request);
+  });
   stage = 'correlation store';
   const baseUrl = await doubled.listen();
   let store;
@@ -816,7 +832,7 @@ async function correlateDevice() {
   }
   await (await connect()).end();
   store = await ownedStore();
-  const flow = githubSignIn(store, { baseUrl, now: () => time });
+  let flow = githubSignIn(store, { baseUrl, now: () => time });
   async function signIn(index) {
     users[index].ready = false;
     const started = await flow.begin();
@@ -888,6 +904,84 @@ async function correlateDevice() {
     assert.equal(dropped.signIn, false);
     assert.equal(dropped.calls, 4);
     assert.equal((await store.access(digest(alice.sessionToken))).author, alice.author);
+    stage = 'probe pull';
+    probeState.refs.add(scratchRepositories.dunalduck0);
+    probeState.refs.add(scratchRepositories.dunalduck2);
+    probeState.tips = pullState.sha;
+    const quietPull = doubled.requests.length;
+    pullState.force = { status: 401, body: '{}' };
+    const unauthorized = await store.probePull(alice.author, scratchRepositories.dunalduck0, { api: baseUrl }, pullVerifiedAuthor);
+    assert.equal(unauthorized.signIn, true);
+    assert.equal(unauthorized.stopped, 'http');
+    assert.equal(unauthorized.calls, 1);
+    assert.equal((await store.access(digest(alice.sessionToken))).author, alice.author);
+    pullState.force = { status: 302, body: '' };
+    const redirected = await store.probePull(alice.author, scratchRepositories.dunalduck0, { api: baseUrl }, pullVerifiedAuthor);
+    assert.equal(redirected.signIn, false);
+    assert.equal(redirected.stopped, 'http');
+    const beforeDenial = doubled.requests.length;
+    await counts(`INSERT INTO github_denials(id) VALUES($1) ON CONFLICT DO NOTHING`, [alice.author]);
+    const absent = await store.probePull(alice.author, scratchRepositories.dunalduck0, { api: baseUrl }, pullVerifiedAuthor);
+    assert.equal(absent.denial, 'Repository denied');
+    assert.equal(absent.calls, 0);
+    await counts('DELETE FROM github_denials WHERE id=$1', [alice.author]);
+    await counts(`UPDATE github_accounts SET id='9999' WHERE login='dunalduck0'`, []);
+    const unbound = await store.probePull(alice.author, scratchRepositories.dunalduck0, { api: baseUrl }, pullVerifiedAuthor);
+    assert.equal(unbound.calls, 0);
+    await counts('UPDATE github_accounts SET id=$1 WHERE login=$2', [alice.author, 'dunalduck0']);
+    const crossPull = await store.probePull(alice.author, scratchRepositories.dunalduck2, { api: baseUrl }, pullVerifiedAuthor);
+    assert.equal(crossPull.denial, 'Repository denied');
+    assert.equal(crossPull.calls, 0);
+    assert.equal(doubled.requests.length, beforeDenial);
+    const preview = await runProbePull(store, { api: baseUrl, listOnly: true, resolve: pullVerifiedAuthor });
+    assert.equal(preview.ok, true, preview.reason);
+    assert.equal(preview.denialCalls, 0);
+    assert.equal(preview.results.every(item => item.observed === 'absent' && item.number === null), true, JSON.stringify(preview.results));
+    assert.equal(JSON.stringify(preview).includes(users[0].token), false);
+    pullState.delay = true;
+    pullState.drop = { method: 'POST' };
+    const lostPull = await store.probePull(bob.author, scratchRepositories.dunalduck2, { api: baseUrl }, pullVerifiedAuthor);
+    assert.equal(lostPull.stopped, 'response-lost');
+    assert.equal(lostPull.signIn, false);
+    assert.equal(pullState.posts.length, 1);
+    assert.equal(JSON.parse(pullState.posts[0]).title, 'c2 v1.6 probe');
+    assert.equal(JSON.parse(pullState.posts[0]).body, 'archon-lite c2 v1.6 probe');
+    assert.equal(JSON.parse(pullState.posts[0]).head, 'c2/v15-probe');
+    assert.equal(JSON.parse(pullState.posts[0]).base, 'main');
+    await store.close();
+    store = await ownedStore();
+    flow = githubSignIn(store, { baseUrl, now: () => time });
+    pullState.pulls = new Map();
+    const outstanding = await store.probePull(bob.author, scratchRepositories.dunalduck2, { api: baseUrl }, pullVerifiedAuthor);
+    assert.equal(outstanding.stopped, 'outstanding');
+    assert.equal(outstanding.observed, 'outstanding');
+    assert.equal(pullState.posts.length, 1);
+    pullState.pulls.set(scratchRepositories.dunalduck2, [{
+      number: 8, state: 'closed', title: 'c2 v1.6 probe', body: 'archon-lite c2 v1.6 probe',
+      head: { ref: 'c2/v15-probe', sha: pullState.sha[scratchRepositories.dunalduck2], repo: { full_name: scratchRepositories.dunalduck2 } },
+      base: { ref: 'main' }
+    }]);
+    const recorded = await store.probePull(bob.author, scratchRepositories.dunalduck2, { api: baseUrl }, pullVerifiedAuthor);
+    assert.equal(recorded.ok, true);
+    assert.equal(recorded.observed, 'reconciled');
+    assert.equal(recorded.number, 8);
+    assert.equal(pullState.posts.length, 1);
+    pullState.delay = false;
+    const [first, second] = await Promise.all([
+      store.probePull(alice.author, scratchRepositories.dunalduck0, { api: baseUrl }, pullVerifiedAuthor),
+      store.probePull(alice.author, scratchRepositories.dunalduck0, { api: baseUrl }, pullVerifiedAuthor)
+    ]);
+    assert.equal(pullState.posts.length, 2);
+    assert.equal([first, second].filter(item => item.observed === 'created').length, 1);
+    assert.equal([first, second].every(item => item.number > 0), true);
+    const caller = await runProbePull(store, { api: baseUrl, listOnly: false, resolve: pullVerifiedAuthor });
+    assert.equal(caller.ok, true);
+    assert.equal(caller.denialCalls, 0);
+    assert.equal(caller.results.every(item => item.number > 0), true);
+    assert.equal(pullState.posts.length, 2);
+    assert.equal(JSON.stringify(caller).includes(users[1].token), false);
+    assert.equal((await store.access(digest(alice.sessionToken))).author, alice.author);
+    assert.ok(doubled.requests.length > quietPull);
     stage = 'failed revoke';
     await assert.rejects(() => store.membership(aliceActor, 'revoke', alice.author), /Not owner/);
     assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants WHERE author=$1', [alice.author]))[0].n, 1);
@@ -899,6 +993,9 @@ async function correlateDevice() {
     const revokedProbe = await store.probeAuthor(bob.author, scratchRepositories.dunalduck2, { api: baseUrl }, probeVerifiedAuthor);
     assert.equal(revokedProbe.denial, 'Repository denied');
     assert.equal(revokedProbe.calls, 0);
+    const revokedPull = await store.probePull(bob.author, scratchRepositories.dunalduck2, { api: baseUrl }, pullVerifiedAuthor);
+    assert.equal(revokedPull.denial, 'Repository denied');
+    assert.equal(revokedPull.calls, 0);
     assert.equal(doubled.requests.length, afterRevoke);
     assert.equal((await store.access(digest(alice.sessionToken))).author, alice.author);
     assert.equal((await counts('SELECT count(*)::int AS n FROM members WHERE id=$1', [bob.author]))[0].n, 0);

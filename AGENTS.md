@@ -2,13 +2,17 @@
 
 ## Documents
 
-- [Active v1.5 design](docs/design-docs/design.md): author-bound scratch probe using the stored grant. Retain [v1.4 device-flow sign-in](docs/versions/design-v1.4.md), [v1.3 live text checks](docs/versions/design-v1.3.md), [v1.2 continuity](docs/versions/design-v1.2.md), [v1.1](docs/versions/design-v1.1.md), immutable targets and all earlier tests.
+- [Active v1.6 design](docs/design-docs/design.md): one probe pull request per author from the existing `c2/v15-probe` commit. Retain [v1.5 probe](docs/versions/design-v1.5.md), [v1.4 device-flow sign-in](docs/versions/design-v1.4.md), [v1.3 live text checks](docs/versions/design-v1.3.md), [v1.2 continuity](docs/versions/design-v1.2.md), [v1.1](docs/versions/design-v1.1.md), immutable targets and all earlier tests.
 - [v0.9 baseline](docs/versions/design-v0.9.md): retain flows 1–10, C-01–C-05, A-01–A-07 and prior modes subject to the measured capacity change below.
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress.
 - [PR workflow](docs/pr-workflow.md): local-only rules for this arena task.
 - [README](README.md): starting point and longer-term deployment goal.
 - [Target index](docs/target/README.md), [design](docs/target/design-v1.0.md) and [UI](docs/target/ui-v1.0.md): immutable v1.0 destination. [Sibling UI](docs/design-docs/ui-v1.0.md) accompanies the active design; use the immutable UI for its relative design and screenshot references.
 - [Edge probe](docs/design-docs/edge-ssh-probe.md): browser evidence and limits.
+
+## v1.6 scope
+
+After the existing probe commit, Identity opens one pull request per author from `c2/v15-probe` to that repository's default branch. Alice opens only in `dunalduck0/archon-lite-arena`. Bob opens only in `dunalduck2/archon-lite-arena-bob`. Alice cannot open a pull request in Bob's repository. Do not use `meiyang_microsoft/archon-lite-arena-bob`. Use only that author's stored grant. Do not issue a device code. A new sign-in is only for GitHub HTTP 401. Do not create another commit, force-push, request review, post a comment, read CI as a pass/fail product decision, or merge. Observing that GitHub accepted the pull request is enough. Record the number. If a pull request from that same head already exists, stop and do not open another. If the create response is lost, stop. Do not open another. A later list may find the same head and must not open another. If no pull request from that head is visible, record the result as outstanding, not a retry. A different head or an extra pull request is a blocker. Title `c2 v1.6 probe`. Body `archon-lite c2 v1.6 probe`. No secret. No new browser screen, live SDK tool call, `ask_user`, or token in the browser, logs, git, or evidence files. Product calls `https://api.github.com`. Tests may inject a base URL and a loopback double. That double is not a product option. Do not rewrite Alice `fd15aeb796cd86d3d15f318c400e66f5e8c3f569` or Bob `18e519341cb1112a6d04952fffea2eff8637cf3d`. Not full conformance.
 
 ## v1.5 scope
 
@@ -54,6 +58,8 @@ The destination describes the product, not permission to use live services. Expl
 - `test/` — offline checks, device-flow protocol double, SDK fixture, disposable PostgreSQL and container integration, SSH deployment, protected backup and restore commands, rollback and capacity measurements, remote Edge launchers, native-tab history and isolated live restart proof with in-memory SDK request and reply comparisons.
 
 ## Environments
+
+**v1.6 retains v1.5 and adds no new Edge proof.** Windows Node 24 and Ubuntu CI may inject a base URL for the same GitHub API paths against a test-only loopback double. That double must prove both authors open one pull request from `c2/v15-probe` to their default branch, and Alice's denial of Bob's repository. Product startup calls `https://api.github.com` and has no fake-GitHub option. Do not issue a device code. Do not rewrite the existing probe commits. Not full conformance. PostgreSQL stays on `127.0.0.1:4202`. Ports 4200–4299 and `c2-` names. No SSH tunnels.
 
 **v1.5 retains v1.4 and adds no new Edge proof.** Windows Node 24 and Ubuntu CI may inject a base URL for the same GitHub API paths against a test-only loopback double. That double must prove both author bindings and Alice's denial of Bob's repository. Product startup calls `https://api.github.com` and has no fake-GitHub option. Do not issue a device code. That single attempt already ran and must not be repeated. It is not full conformance. PostgreSQL stays on `127.0.0.1:4202`. Ports 4200–4299 and `c2-` names. No SSH tunnels.
 

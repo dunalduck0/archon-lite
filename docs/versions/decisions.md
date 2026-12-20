@@ -95,3 +95,9 @@
 - Live calls once grants exist? Both authors, each on their own scratch repository. Also prove Alice cannot write Bob's repository, on the double now and live when Alice's grant exists. Do not issue a device code for this. Do not claim the live call passed before it runs.
 - Fixed file? Yes. Path `c2/v15-probe.txt`, body `archon-lite c2 v1.5 probe` plus a newline, message `c2 v1.5 probe`. No secret and no other file.
 - Approve M-17 as written? Yes. Verify the single attempt. Do not issue another device code and do not repeat the live write.
+
+## v1.6
+
+- Approve one pull request per author from the existing `c2/v15-probe` head? Yes. Title `c2 v1.6 probe`. Body `archon-lite c2 v1.6 probe`. No new commit, force-push, review, comment, CI decision, or merge. If that head already has a pull request, stop.
+- If the create response is lost? Stop. Do not open another. A later list may find the same head and must not open another. If none is visible, the result is outstanding, not a retry. A different head or an extra pull request is a blocker.
+- Approve M-18 as written? Yes. Open once and reconcile without replay.

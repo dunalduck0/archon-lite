@@ -91,3 +91,11 @@ Continued from v1.4 at `52e228c`. Identity resolves the stored grant by verified
 The single live attempt used the stored grants and was not repeated. Alice targeting Bob's repository was denied with zero HTTP calls. Alice committed `fd15aeb796cd86d3d15f318c400e66f5e8c3f569` on `dunalduck0/archon-lite-arena` branch `c2/v15-probe`. Bob committed `18e519341cb1112a6d04952fffea2eff8637cf3d` on `dunalduck2/archon-lite-arena-bob`. Both commits are message `c2 v1.5 probe`, authored by that account, and change only `c2/v15-probe.txt`. A second run stopped at `branch-exists`. Independent unauthenticated reads match those heads and the 26-byte blob `e54175c4c18fe8d7ebb9375eb1bd5669d27c338a`. The public read alone does not prove grant use.
 
 Windows Node 24.24.0 `npm ci`, policy tests 16/16, and `npm test` 33/33 passed. Ubuntu `node test/probe-evidence.js` and `node test/browser.js device` passed. `c2-grants-db` stayed up. No new device code. No pull request, review, CI observation, merge, or live SDK tool call. This is not full conformance.
+
+## v1.6 | 12:33:49–13:11:02 | Probe pull request | 2966 design / 3309 plan words
+
+Continued from v1.5 at `fd1c66d`. Identity opens one pull request per author from the existing `c2/v15-probe` head. No new commit, review, comment, CI decision, or merge. A lost create stops and is not retried.
+
+The live open ran once. Read-only preview found no existing pull request. GitHub accepted Alice [dunalduck0/archon-lite-arena#8](https://github.com/dunalduck0/archon-lite-arena/pull/8) at `fd15aeb796cd86d3d15f318c400e66f5e8c3f569` and Bob [dunalduck2/archon-lite-arena-bob#2](https://github.com/dunalduck2/archon-lite-arena-bob/pull/2) at `18e519341cb1112a6d04952fffea2eff8637cf3d`. Both are open, titled `c2 v1.6 probe`, based on `main`. A public read confirmed those numbers. No second open.
+
+Windows Node 24.24.0 `npm ci`, policy tests 17/17, and `npm test` 34/34 passed. Ubuntu `node test/browser.js device` passed, including lost-create recovery with no second POST. Staged `node test/probe-pr.js --open-once` exited 0 and the stage was removed. `c2-grants-db` stayed up. No new device code. Simplification review stayed with the contestant. This is not full conformance.

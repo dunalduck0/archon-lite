@@ -1,16 +1,16 @@
-# Archon-Lite v1.5 — Author-bound scratch probe
+# Archon-Lite v1.6 — Probe pull request
 
-**Goal:** Verify [§6 author-bound scratch access](../../design-docs/design.md#6-user-scenarios) through Identity without repeating either reported write. Retain earlier behavior and tests.
+**Goal:** Open and record [§6's one pull request per author](../../design-docs/design.md#6-user-scenarios) through Identity from the existing commits, without replay after uncertainty. Retain earlier behavior and tests.
 
-Status: completed
+Status: approved. Live open recorded; do not open another.
 
 ## Execution policy
 
-One local `code-feature` handoff after explicit implementation approval, under [Environments](../../../AGENTS.md#environments) and the [proxy decisions](../../versions/decisions.md#v15). No Git or workflow actions, PRs, reviews, CI observation, merge, `ask_user`, live SDK tools, target/archive edits or new Edge proof. No live mutations or device codes. Keep grants on Ubuntu inside Identity; never print, transfer or commit them. Only GitHub HTTP 401 signals new sign-in; stop there. No refresh, host credentials, shared fallback or conformance claim.
+One local `code-feature` handoff after explicit implementation approval under [Environments](../../../AGENTS.md#environments) and [proxy decisions](../../versions/decisions.md#v16). No source-repository PR, Git or hosted workflow actions. Only the product may open the two §3 scratch PRs, once after offline proof. Never repeat the v1.5 write, change refs, review, comment, decide CI status, merge, invoke SDK tools or `ask_user`, or edit targets/archives. No new screen or Edge proof. No device code, refresh, fallback or host login. Never print, copy or commit grants. Leave `c2-grants-db` running on Ubuntu loopback 4202. No conformance claim.
 
 ## Test approach
 
-Offline Node: retain imports and policy regressions; exercise real Identity over HTTP with only GitHub substituted via a test-only loopback base URL. Integrate the same protocol with M-16's disposable Ubuntu PostgreSQL admission and revoke proof. Retain its device/token/user double and polling clock for earlier tests. Live: arena contestant owns the original Ubuntu run; `code-feature` reconciles its sanitized evidence with read-only public GitHub data. Neither simulated success nor public data alone proves grant use.
+Offline Node: retain import and behavior regressions; use real Identity and HTTP with only GitHub replaced by the loopback double via test base URL. Integration: reuse the device harness's disposable Ubuntu PostgreSQL, GitHub double and polling clock for admission, grant selection and recovery. Live: the arena contestant owns one Ubuntu product run for both authors. Neither the double nor public reads prove live grant use.
 
 ## Roadmap
 
@@ -20,9 +20,13 @@ flowchart TD
     M-16["M-16 GitHub device-flow sign-in · complete"]
   end
   subgraph Probe["Author-bound scratch access"]
-    M-17["M-17 Verify the single attempt"]
+    M-17["M-17 Verify the single attempt · complete"]
+  end
+  subgraph Pull["One pull request per existing head"]
+    M-18["M-18 Open once and reconcile without replay"]
   end
   M-16 --> M-17
+  M-17 --> M-18
 ```
 
 ## Milestones
@@ -49,7 +53,7 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - Edge (§6 anonymous denial and code, INV-1/7/8): pinned `https://192.168.1.55:4201` rejects missing key (403); exact-origin per-run `X-C2-Key` admits the page but not anonymous session reads or updates. One **Sign in with GitHub** button shows `https://github.com/login/device` and the double's code only in the initiating tab. No browser polling of GitHub, reusable expired/completed flow or provider token in browser, logs or evidence.
 - Same deployment (§6 admission, sign-out, restart and revoke, INV-1/3/4/7/8): correlate with private PostgreSQL without exporting grants. Outsider sees denial only, no session or grant; non-owner approval fails and a last-place race stops at ten. Admitted completion returns only an opaque session credential; repeat replaces just that author's grant. Sign-out ends only that session. Separate worker and database restarts preserve grants, not replaced-worker sessions. Revocation survives restart; failed persistence cannot trigger retirement, and retired clients cannot act.
 
-### M-17 — Verify the single attempt
+### M-17 — Verify the single attempt (complete)
 
 **Depends on:** M-16 (verified author and durable grant). Keep the binding, stop behavior and evidence together: a correct request body alone cannot establish who made the write.
 
@@ -66,6 +70,25 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - §6 scratch bindings and stop cases (INV-2/3/4/7/8): isolated Windows worktree root, Node 24, `npm ci`, `node --test test/policy.test.js`, `npm test` all pass. Both authors send only their own generated grant to their own repository. Read the advertised default tip, distinguish the absent probe ref (404) from other failures, create `refs/heads/c2/v15-probe` at that tip and PUT only `c2/v15-probe.txt` with `archon-lite c2 v1.5 probe\n` (one LF), message `c2 v1.5 probe`, no author or committer override. Existing branch stops before mutation; lost create or commit stops immediately. Matching readback never rewrites; differing content blocks. No retry, force update or alternate branch. Only 401 signals sign-in; 403 and other 404s stop without it. No provider secrets in results, errors or diagnostics.
 - §6 admitted access and denial (INV-1/3/7/8): same root, `node test/browser.js device` reuses M-16's protected launcher, readiness, offline Ubuntu suite and cleanup, not a new UI scenario. Use a fresh isolated stage and disposable database only; refuse occupied ports, never displace the live store. Both stored bindings work past the local cap. Alice targeting Bob, missing or revoked grants and unadmitted authors produce zero HTTP calls. A failed operation leaves browser access intact. Fail nonzero on wrong binding or leaks; close owned listeners on all exits, including dropped replies, and retain only safe stage/results.
 - §6 live scratch evidence (INV-3/4/7/8): planned `node test/probe-evidence.js` from a fresh `homeserver-dev` Node 24 stage under `~/arena/c2/c2-UUID/`, staged via trusted SSH from the isolated worktree, remove stage even on failure. Use unauthenticated GET only at `https://api.github.com` for the two fixed repositories. Compare branch heads, commit attribution, message, sole changed path and exact decoded bytes with §3 and the reported commits. Exit nonzero with safe reason on unavailable or conflicting evidence; exercise a mismatching response offline via the same loopback double. Record results alongside the original stored-grant, default-tip, denial and repeat-stop observations, distinguishing reported from independently checked facts. No live pass without all three original calls accounted for.
+
+### M-18 — Open once and reconcile without replay
+
+**Depends on:** M-17 (stored-author resolver and verified heads). Keep the write, no-replay protection and proof together: a separately shippable create without recovery could spend the sole attempt.
+
+**Owns:** `src/identity/index.js` (author-bound client and result), `src/store/access.js` and `src/store/index.js` (private admission, grant and attempt state), `test/device.js` (GitHub protocol), `test/policy.test.js` (offline checks), `test/database.js` (durable correlation), planned `test/probe-pr.js` (Ubuntu caller, not another client), and this progress log.
+
+**Work:**
+
+1. First prove the unverified recovery path on disposable PostgreSQL: reproduce a dropped create after the double observes it, restart the caller with the same data and an empty list, and show the check catches a second POST. Prove the planned caller can reach the same Identity operation with synthetic admitted accounts and fail safely on unavailable storage. Live connectivity, current heads, PR visibility and grant permissions remain unverified; establish the read-only prerequisites in the live step before any POST. Only GitHub acceptance proves creation.
+2. Identity → PostgreSQL (INV-3/7/8): reuse `probeAuthor`'s resolver boundary, `loadGithubGrant`, `grantFailure` and the verified-author checks, **not** `authorProbe`'s branch/file operation. Verify current admission and the original numeric author's binding, not just row existence. Keep `authorGrant` metadata-only. No caller-supplied grant/login, browser, Sessions, Memory or Agent tools token access. No new session entry point required.
+3. Identity → GitHub (INV-3/4/8): use `scratchRepositories`, `probeBranch`, the [§3 repository/SHA pairs and exact payload](../../design-docs/design.md#author-bound-probe-pull-request) and existing manual redirect protection. Fix product origin to `https://api.github.com`; no startup override. Read repository default, verify `c2/v15-probe` and list matching pulls across all states and pages before creation. Incomplete reads cannot authorize a write. Only a first eligible attempt may POST to `/repos/{owner}/{repo}/pulls` with that head, default base, title `c2 v1.6 probe` and body `archon-lite c2 v1.6 probe`. Check returned identity, head, base and number before reporting acceptance.
+4. Protect the single attempt across overlapping calls, process loss and later invocations using durable per-author/repository/head evidence before dispatch (INV-4/8). Keep confirmed numbers and unresolved attempts distinguishable. A lost or unreadable create stops immediately; later reconciliation is list-only, never a second create even if nothing appears. Report only sanitized status, binding, number if known and safe reason. No provider payloads or headers in diagnostics.
+
+**Done when:**
+
+- §6 both opens, denial, 401 and lost create (INV-2/3/4/7/8): isolated Windows Node 24 worktree root, `npm ci`, `node --test test/policy.test.js`, `npm test` pass. Observe both distinct grants and exact requests against independent wire expectations, including a non-`main` default. Alice → Bob, missing/revoked grants and wrong author make zero HTTP calls. Only 401 signals fresh sign-in and stops; 403, 404, redirects and failed reads stop without sign-in. Existing same head (even closed) stops; different head or extra matching PR blocks. Drop after receipt stops without follow-up; later one match records its number, none stays outstanding. No other writes or leaked generated values.
+- §6 stored access and recovery (INV-1/3/4/7/8): same root, `node test/browser.js device` reuses existing SSH staging, Ubuntu Node 24 `npm test --if-present` and device regression without new UI steps. Require ready isolated `c2-` PostgreSQL on free 4203–4299 while 4202 is occupied. Correlate both stored authors past local age, cross-repository denial, absent admission and revoke with request counts; failed authorization leaves browser controls intact. Concurrent first requests and restart after lost response permit at most one POST per binding even with delayed visibility. Fail nonzero on replay, leak or wrong binding. Close listeners and remove only owned fixtures, stage and containers even on failure.
+- §6 live numbers (INV-3/4/7/8): only after both checks pass, stage `src`, `test` and manifests via trusted SSH into fresh `~/arena/c2/c2-UUID/` on `homeserver-dev` (Ubuntu 26, Node 24). Run `npm ci --no-audit --no-fund`, then planned `node test/probe-pr.js --open-once` once. Require the existing local grant store, safe exclusive access without reset or worker displacement, both admitted bindings and Alice → Bob denial at zero calls. Verify both repositories read-only before opening. Use only Identity with the stored Ubuntu grants. Record each accepted number against its repository and unchanged §3 SHA; distinguish pre-existing observations from fresh success. On uncertainty stop; only planned `node test/probe-pr.js --list-only` may follow, from the same environment. Missing evidence stays outstanding, conflict blocks, neither authorizes repair or replay. Exit nonzero on incomplete or conflicting proof with safe stage only. Close owned connections and remove staging on every exit, preserving the store and attempt evidence.
 
 ## Progress log
 
@@ -86,3 +109,9 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - Reported stored-grant run, not re-executed: Alice targeting `dunalduck2/archon-lite-arena-bob` was `Repository denied` with 0 calls; Alice write `dunalduck0/archon-lite-arena` sha `fd15aeb796cd86d3d15f318c400e66f5e8c3f569` in 6 calls; Bob write `dunalduck2/archon-lite-arena-bob` sha `18e519341cb1112a6d04952fffea2eff8637cf3d` in 6 calls; repeat stopped `branch-exists` at 3 calls each.
 - Independent public read, not a new write: both branch heads equal those SHAs; message `c2 v1.5 probe`; GitHub author and committer are dunalduck0/51274745 and dunalduck2/371530974; sole file `added:c2/v15-probe.txt`; blob `e54175c4c18fe8d7ebb9375eb1bd5669d27c338a`, size 26, decoded `archon-lite c2 v1.5 probe\n`. Git display names were Mei and dunalduck2; the account objects match, so that is not a conflict. Public read alone does not prove grant use.
 - 2026-12-20 M-17 DONE — gate: pass — verified: INV-1, INV-2, INV-3, INV-4, INV-7, INV-8 — commands: Node 24.24.0 npm ci, node --test test/policy.test.js, npm test, node test/probe-evidence.js --offline, node test/probe-evidence.js, node test/browser.js device — notes: hosted CI not invoked per approved execution policy; no PR; review retained by the contestant; c2-grants-db untouched; write-capable probe not replayed.
+- 2026-12-20 — PLAN UPDATED IN PLACE. M-18 designed, not enforced. Verified by inspection: [v1.5 report](../../versions/report.md) and M-17 establish historical heads, not PRs. `probeAuthor` delegates to a resolver; `loadGithubGrant` reads by ID without checking admission. `deviceDouble` can drop replies; device mode already switches ports and exercises both grants and revoke. `npm test` includes policy and imports; Ubuntu CI uses `npm test --if-present`. Durable no-replay and current live access unverified; prove in M-18. No live open attempted.
+- 2026-12-20 M-18 STARTED — arena/c2-astra — baseline fd1c66d934efd20e3a0b323242ae5f184122fcde. Live grant store must stay on 127.0.0.1:4202. No authorProbe against api.github.com.
+- DECISION: a pull list stops after 20 pages or a full page without a next link; that incomplete read cannot authorize a create. The create body is title, body, head, then base. An unresolved `github_probe_attempts` row is committed before POST and is distinct from an accepted number.
+- 2026-12-20 M-18 verification — Red first: `authorPull` was not a function. Node 24.24.0 `npm ci`, `node --test test/policy.test.js` 17/17, and `npm test` 34/34. Ubuntu `node test/browser.js device` passed refused endpoint, probe-pull recovery, admission correlation, device-code screen, leak check, and owned cleanup. `c2-grants-db` stayed up on 127.0.0.1:4202. No device code issued. `authorProbe` was not called against api.github.com.
+- Live `node test/probe-pr.js --open-once` from a fresh `~/arena/c2/c2-UUID/` stage, removed after exit 0. Read-only preview was absent for both heads. Fresh acceptance: `dunalduck0/archon-lite-arena` `fd15aeb796cd86d3d15f318c400e66f5e8c3f569` number 8; `dunalduck2/archon-lite-arena-bob` `18e519341cb1112a6d04952fffea2eff8637cf3d` number 2. No list-only follow-up and no second open.
+- BLOCKER: simplification review blocked — author model family is unknown, so no different-family reviewer can be selected. Contestant retains that review, as on M-16. The verified open is the version evidence.
