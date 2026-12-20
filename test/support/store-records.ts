@@ -24,6 +24,24 @@ export function storedSession(overrides: Partial<StoredSession> = {}): StoredSes
   };
 }
 
+/** A repository session (C-05) with a prepared worktree and finished tool entries. */
+export function repositorySession(overrides: Partial<StoredSession> = {}): StoredSession {
+  return storedSession({
+    id: "1a2b3c4d-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    repository: "c1-fixture/demo",
+    branch: "archon/1a2b3c4d",
+    worktree: "/data/worktrees/1a2b3c4d-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    messages: [
+      { role: "user", text: "add multiply" },
+      { role: "tool", text: "1 file\n<b>src/math.js</b>", toolName: "list_files", summary: "src", status: "ok" },
+      { role: "tool", text: "Path refused.", toolName: "read_file", summary: "../secret", status: "refused" },
+      { role: "tool", text: "exit 1", toolName: "run_command", summary: "node --test", status: "failed" },
+      { role: "assistant", text: "done" },
+    ],
+    ...overrides,
+  });
+}
+
 /** Two versions of one record, about 2 MB each, so a write takes long enough to be interrupted. */
 export function writerRecords(): [StoredSession, StoredSession] {
   const version = (letter: string, state: StoredSession["state"]) =>

@@ -9,8 +9,10 @@ import { sessionsFolder, startServer } from "../../src/main.ts";
 import type { RunningServer, TlsPair } from "../../src/main.ts";
 import { createFileStore } from "../../src/store/file-store.ts";
 import { SESSION_COOKIE, SIGNIN_COOKIE } from "../../src/web/web.ts";
+import { createFakeRunner } from "./fake-runner.ts";
 import { startFakeGitHub } from "./fake-github.ts";
 import type { FakeGitHub, FakeGitHubUser } from "./fake-github.ts";
+import { inertWorkspaces } from "./git-fixture.ts";
 import { onFreePort, request } from "./server-fixture.ts";
 import type { HttpResult, RequestOptions } from "./server-fixture.ts";
 import { OWNER_ID } from "./store-records.ts";
@@ -68,7 +70,7 @@ export async function startTestServer(options: TestServerOptions): Promise<Runni
   const store = createFileStore(folder, { ownerId: OWNER_ID, log });
   try {
     const identity = await openIdentity({ dataDir: options.dataDir, store, github: gitHubSettings(options.github, host, options.port, scheme), ownerId: OWNER_ID, log });
-    return await startServer({ ...options, host, log, store, identity, sessionsFolder: folder });
+    return await startServer({ ...options, host, log, store, identity, git: inertWorkspaces(), container: createFakeRunner(), sessionsFolder: folder });
   } catch (error) {
     await store.close();
     throw error;

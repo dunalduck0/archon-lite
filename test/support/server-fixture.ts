@@ -19,7 +19,9 @@ import { openIdentity } from "../../src/identity/identity.ts";
 import { agentFolders, sessionsFolder, startServer } from "../../src/main.ts";
 import type { RunningServer } from "../../src/main.ts";
 import { createFileStore } from "../../src/store/file-store.ts";
+import { createFakeRunner } from "./fake-runner.ts";
 import type { FakeGitHub, FakeGitHubUser } from "./fake-github.ts";
+import { inertWorkspaces } from "./git-fixture.ts";
 import { testDataDir } from "./isolation.ts";
 import { OWNER, STRANGER, gitHubSettings, sessionCookieHeader, signInFlow, startGitHub } from "./sign-in.ts";
 import type { ScriptedAgentOptions } from "./scripted-agent.ts";
@@ -259,7 +261,7 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
       },
     };
     try {
-      return await startServer({ host, port: p, tls: certificate, agent, dataDir: data.dir, store, identity, log, checkpointMs: options.checkpointMs, streamRecheckMs: options.streamRecheckMs });
+      return await startServer({ host, port: p, tls: certificate, agent, dataDir: data.dir, store, identity, git: inertWorkspaces(), container: createFakeRunner(), log, checkpointMs: options.checkpointMs, streamRecheckMs: options.streamRecheckMs });
     } catch (error) {
       await adapter.close();
       await store.close();

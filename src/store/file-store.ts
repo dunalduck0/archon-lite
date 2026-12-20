@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { SESSION_FORMAT_VERSION, StoreError, assertBrowserSession, assertUser, isGithubId } from "./store.ts";
+import { SESSION_FORMAT_VERSION, StoreError, assertBrowserSession, assertSession, assertUser, isGithubId, sessionProblem } from "./store.ts";
 import type { AppStore, BrowserSessionEntry, StoredMessage, StoredSession, StoredUser } from "./store.ts";
 
 /** The identity file's name, next to the sessions folder in the data folder. */
@@ -43,7 +43,16 @@ function storeError(error: unknown): StoreError {
 }
 
 const isState = (value: unknown): value is StoredSession["state"] => value === "idle" || value === "running" || value === "failed";
-const isRole = (value: unknown): value is StoredMessage["role"] => value === "user" || value === "assistant" || value === "notice";
+const isRole = (value: unknown): value is StoredMessage["role"] => value === "user" || value === "assistant" || value === "notice" || value === "tool";
+
+/** Copies the optional fields that are present, so absent ones stay absent (no `undefined` keys). */
+function present<T extends object>(target: T, source: object, keys: readonly string[]): T {
+  for (const key of keys) {
+    const value: unknown = Reflect.get(source, key);
+    if (value !== undefined) Reflect.set(target, key, value);
+  }
+  return target;
+}
 
 function parseMessages(value: unknown): StoredMessage[] | undefined {
   if (!Array.isArray(value)) return undefined;
@@ -53,9 +62,8 @@ function parseMessages(value: unknown): StoredMessage[] | undefined {
     const role: unknown = Reflect.get(item, "role");
     const text: unknown = Reflect.get(item, "text");
     if (!isRole(role) || typeof text !== "string") return undefined;
-    const kind: unknown = Reflect.get(item, "kind");
-    if (kind !== undefined && (typeof kind !== "string" || role !== "notice")) return undefined;
-    messages.push(kind === undefined ? { role, text } : { role, text, kind });
+    // Shapes are checked by sessionProblem once the whole record is read.
+    messages.push(present<StoredMessage>({ role, text }, item, ["kind", "toolName", "summary", "status"]));
   }
   return messages;
 }
@@ -77,7 +85,17 @@ function parseSession(value: unknown, id: string, ownerId: number): StoredSessio
   if (typeof lastActivity !== "string" || Number.isNaN(Date.parse(lastActivity))) return undefined;
   if (sdkSessionId !== null && typeof sdkSessionId !== "string") return undefined;
   if (!messages || !isGithubId(authorId)) return undefined;
-  return { version, id, title, state, messages, partial, lastActivity, sdkSessionId, authorId };
+  const session = present<StoredSession>(
+    { version, id, title, state, messages, partial, lastActivity, sdkSessionId, authorId },
+    value,
+    ["repository", "branch", "worktree"],
+  );
+  const pending = get("pendingTool");
+  if (pending !== undefined) {
+    if (typeof pending !== "object" || pending === null) return undefined;
+    session.pendingTool = { toolName: Reflect.get(pending, "toolName"), summary: Reflect.get(pending, "summary") };
+  }
+  return sessionProblem(session) === undefined ? session : undefined;
 }
 
 /** The identity file's contents (C-05): users and browser sessions; anything malformed is dropped entry by entry. */
@@ -251,6 +269,7 @@ export function createFileStore(folder: string, options: FileStoreOptions): AppS
     async save(session) {
       if (!SESSION_ID.test(session.id)) throw new TypeError("not a session ID");
       if (!isGithubId(session.authorId)) throw new TypeError("not an author");
+      assertSession(session);
       const body = JSON.stringify(session);
       try {
         await mkdir(folder, { recursive: true, mode: 0o700 });

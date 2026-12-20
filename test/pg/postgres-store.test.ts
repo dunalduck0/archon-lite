@@ -13,7 +13,7 @@ import type { PostgresStore } from "../../src/store/postgres-store.ts";
 import { StoreError } from "../../src/store/store.ts";
 import { testDataDir } from "../support/isolation.ts";
 import { storeContract } from "../support/store-contract.ts";
-import { OWNER_ID, storedSession } from "../support/store-records.ts";
+import { OWNER_ID, repositorySession, storedSession } from "../support/store-records.ts";
 import { openTestDatabase, testSettings } from "./database.ts";
 import type { TestDatabase } from "./database.ts";
 
@@ -95,13 +95,14 @@ for (const contract of storeContract) {
 test("migrations run in order once, are recorded, and a reopen applies nothing again (A-15)", async () => {
   await fresh();
   const { logs: first } = await store();
-  assert.deepEqual(first, ["database schema migrated to version 2 (applied 001, 002)"]);
+  assert.deepEqual(first, ["database schema migrated to version 3 (applied 001, 002, 003)"]);
   const { logs: second } = await store();
   assert.deepEqual(second, []);
   const rows = await db.query<{ version: number; name: string }>("SELECT version, name FROM schema_migrations ORDER BY version");
   assert.deepEqual(rows, [
     { version: 1, name: "001-initial.sql" },
     { version: 2, name: "002-identity.sql" },
+    { version: 3, name: "003-repositories.sql" },
   ]);
   const tables = await db.query<{ t: string }>("SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY 1");
   assert.deepEqual(tables.map((r) => r.t), ["browser_sessions", "messages", "schema_migrations", "sessions", "users"]);
@@ -123,7 +124,7 @@ test("upgrading a v0.3 database applies 002 once: the owner becomes every sessio
   await db.query("INSERT INTO access_tokens (hash, expires_at) VALUES ($1, now() + interval '1 day')", ["0".repeat(64)]);
 
   const { store: upgraded, logs: upgrade } = await store();
-  assert.deepEqual(upgrade, ["database schema migrated to version 2 (applied 002)"]);
+  assert.deepEqual(upgrade, ["database schema migrated to version 3 (applied 002, 003)"]);
   const loaded = await upgraded.loadAll();
   assert.deepEqual(loaded.map((s) => [s.id, s.authorId, s.messages]).sort(), ids.map((id) => [id, OWNER_ID, [{ role: "user", text: "kept" }]]));
   assert.deepEqual(await db.query("SELECT 1 FROM sessions WHERE author_github_id IS DISTINCT FROM $1", [OWNER_ID]), [], "none without the owner as author");
@@ -158,21 +159,96 @@ test("numbered migration files apply in order, each once; a changed applied file
 test("two stores opening a fresh database at once share one migration history (A-15)", async () => {
   await fresh();
   const [a, b] = await Promise.all([store(), store()]);
-  assert.deepEqual([...a.logs, ...b.logs], ["database schema migrated to version 2 (applied 001, 002)"]);
-  assert.deepEqual(await db.query("SELECT version FROM schema_migrations ORDER BY version"), [{ version: 1 }, { version: 2 }]);
+  assert.deepEqual([...a.logs, ...b.logs], ["database schema migrated to version 3 (applied 001, 002, 003)"]);
+  assert.deepEqual(await db.query("SELECT version FROM schema_migrations ORDER BY version"), [{ version: 1 }, { version: 2 }, { version: 3 }]);
   await a.store.save(storedSession());
   assert.deepEqual(await b.store.loadAll(), [storedSession()]);
 });
 
+test("upgrading a populated v0.4 database applies 003 once while two stores open at once; old sessions stay chat-only (A-15, C-08)", async () => {
+  await fresh();
+  const v04 = join(await tempDir(), "migrations");
+  await mkdir(v04);
+  for (const name of ["001-initial.sql", "002-identity.sql"]) await copyFile(new URL(name, MIGRATIONS), join(v04, name));
+  const { store: old, logs } = await store({ migrationsDir: v04 });
+  assert.deepEqual(logs, ["database schema migrated to version 2 (applied 001, 002)"]);
+  await old.close();
+  const id = "aaaaaaaa-0000-4000-8000-000000000004";
+  await db.query(
+    "INSERT INTO sessions (id, title, state, partial_text, created_at, updated_at, author_github_id) VALUES ($1, 'v0.4', 'running', 'part', now(), now(), $2)",
+    [id, OWNER_ID],
+  );
+  await db.query("INSERT INTO messages (session_id, seq, role, text, notice_kind) VALUES ($1, 0, 'user', 'kept', NULL), ($1, 1, 'notice', 'n', 'restart')", [id]);
+
+  const [a, b] = await Promise.all([store(), store()]);
+  assert.deepEqual([...a.logs, ...b.logs], ["database schema migrated to version 3 (applied 003)"], "applied once");
+  assert.deepEqual(await db.query("SELECT version FROM schema_migrations ORDER BY version"), [{ version: 1 }, { version: 2 }, { version: 3 }]);
+  const [loaded] = await a.store.loadAll();
+  assert.deepEqual(loaded?.messages, [{ role: "user", text: "kept" }, { role: "notice", text: "n", kind: "restart" }]);
+  assert.equal(loaded?.partial, "part");
+  assert.ok(loaded && !("repository" in loaded) && !("branch" in loaded) && !("worktree" in loaded) && !("pendingTool" in loaded), "chat-only");
+  const bound = repositorySession();
+  await b.store.save(bound);
+  assert.deepEqual((await a.store.loadAll()).find((s) => s.id === bound.id), bound);
+});
+
+test("the database itself refuses inconsistent repository and tool rows (C-08)", async () => {
+  await fresh();
+  const { store: s } = await store();
+  await s.save(repositorySession());
+  const sid = repositorySession().id;
+  const session = (columns: string, values: string) =>
+    db.query(
+      `INSERT INTO sessions (id, title, state, created_at, updated_at, author_github_id, ${columns}) VALUES (gen_random_uuid(), 't', 'idle', now(), now(), 1, ${values})`,
+    );
+  const message = (columns: string, values: string, params: unknown[] = []) =>
+    db.query(`INSERT INTO messages (session_id, seq, role, text, ${columns}) VALUES ('${sid}', 99, ${values})`, params);
+  const refused = [
+    () => session("repository", "'o/n'"),
+    () => session("branch", "'archon/x'"),
+    () => session("worktree", "'/w'"),
+    () => session("repository, branch, pending_tool_name, pending_tool_summary", "'o/n', 'archon/x', 'run_command', 's'"),
+    () => db.query(
+      `INSERT INTO sessions (id, title, state, created_at, updated_at, author_github_id, repository, branch, pending_tool_name)
+       VALUES (gen_random_uuid(), 't', 'running', now(), now(), 1, 'o/n', 'archon/x', 'run_command')`,
+    ),
+    () => session("repository, branch", "'', 'archon/x'"),
+    () => message("notice_kind", "'system', 'x', NULL"),
+    () => message("tool_name, tool_summary", "'tool', 'x', 'read_file', 'a'"),
+    () => message("tool_name, tool_summary, tool_status", "'tool', 'x', 'read_file', 'a', 'done'"),
+    () => message("tool_name, tool_summary, tool_status", "'user', 'x', 'read_file', 'a', 'ok'"),
+    () => message("tool_status", "'assistant', 'x', 'ok'"),
+    () => message("tool_name, tool_summary, tool_status, notice_kind", "'tool', 'x', 'read_file', 'a', 'ok', 'restart'"),
+    () => message("tool_name, tool_summary, tool_status", "'tool', $1, 'read_file', 'a', 'ok'", [`${"x".repeat(4095)}é`]),
+  ];
+  for (const [index, attempt] of refused.entries()) {
+    await assert.rejects(attempt(), (error: unknown) => Reflect.get(error as object, "code") === "23514", `case ${index}`);
+  }
+  await message("tool_name, tool_summary, tool_status", "'tool', $1, 'read_file', 'a', 'interrupted'", ["x".repeat(4096)]);
+  await db.query("DELETE FROM messages WHERE seq = 99");
+  assert.deepEqual(await s.loadAll(), [repositorySession()], "the saved record is unchanged");
+});
+
+test("the C-09 import takes chat-only sessions only; a repository session or tool entry imports nothing (C-09, A-17)", async () => {
+  await fresh();
+  const { store: s } = await store();
+  const chat = storedSession();
+  await assert.rejects(s.importSessions([chat, repositorySession()]), (error: unknown) => error instanceof StoreError && error.code === "ENOTCHAT");
+  const tooled = storedSession({ id: "0f000000-0000-4000-8000-000000000000", messages: [{ role: "tool", text: "", toolName: "read_file", summary: "a", status: "ok" }] });
+  await assert.rejects(s.importSessions([tooled]), { code: "ENOTCHAT" });
+  assert.deepEqual(await s.loadAll(), [], "nothing was imported");
+  assert.deepEqual(await s.importSessions([chat]), { sessions: 1, messages: 2 });
+  assert.deepEqual(await s.loadAll(), [chat]);
+});
 test("a schema newer than the code stops opening with one line and leaves no connection (A-15)", async () => {
   await fresh();
   const { store: s } = await store();
   await s.close();
-  await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES (3, '003-future.sql', 'x')");
+  await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES (4, '004-future.sql', 'x')");
   const before = await db.storeConnections();
   assert.equal(before, 0);
   const message = await refusal(store());
-  assert.match(message, /^the database schema is at version 3, newer than this release knows \(2\)\. Deploy a newer release\.$/);
+  assert.match(message, /^the database schema is at version 4, newer than this release knows \(3\)\. Deploy a newer release\.$/);
   assert.equal(await db.storeConnections(), before, "the refused store closed its connections");
 });
 

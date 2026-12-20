@@ -1,0 +1,35 @@
+// A recording git client for the C-12 Workspaces tests: `node fake-git.ts <stateDir> <git args…>`.
+// Appends each call's arguments and environment to <stateDir>/calls.jsonl, then runs the real git
+// with exactly those (or answers as <stateDir>/script.json says), so tests see what Workspaces
+// hands git while git still does the work.
+import { spawn } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+export interface FakeGitScript {
+  /** Printed for `--version` instead of asking git. */
+  version?: string;
+  /** A clone that never finishes (until killed). */
+  hangOnClone?: boolean;
+}
+
+export interface FakeGitCall {
+  args: string[];
+  env: Record<string, string | undefined>;
+}
+
+const [stateDir, ...args] = process.argv.slice(2);
+if (stateDir !== undefined && import.meta.main) {
+  appendFileSync(join(stateDir, "calls.jsonl"), `${JSON.stringify({ args, env: { ...process.env } } satisfies FakeGitCall)}\n`);
+  const scriptFile = join(stateDir, "script.json");
+  const script = existsSync(scriptFile) ? (JSON.parse(readFileSync(scriptFile, "utf8")) as FakeGitScript) : {};
+  if (script.version !== undefined && args.includes("--version")) {
+    process.stdout.write(`${script.version}\n`);
+  } else if (script.hangOnClone && args.includes("clone")) {
+    setTimeout(() => {}, 600_000);
+  } else {
+    const child = spawn("git", args, { stdio: "inherit", env: process.env, windowsHide: true });
+    child.once("error", () => process.exit(127));
+    child.once("close", (code) => process.exit(code ?? 1));
+  }
+}

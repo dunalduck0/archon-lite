@@ -66,7 +66,8 @@ export interface FakeIo extends CliIo {
 /** CLI I/O whose adapter is the real one over a scripted SDK; GITHUB_ENV unless `env` overrides it. */
 export function fakeIo(env: Record<string, string | undefined>): FakeIo {
   const io: FakeIo = {
-    env: { ...GITHUB_ENV, ...env },
+    // PATH lets Main find git (C-12); everything else is the test's.
+    env: { PATH: process.env.PATH, ...GITHUB_ENV, ...env },
     printed: [],
     failed: [],
     exits: [],

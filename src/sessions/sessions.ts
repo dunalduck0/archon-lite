@@ -94,6 +94,20 @@ function saveErrorName(error: unknown): string {
 
 const TITLE_LENGTH = 80;
 
+const REPOSITORY = /^([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})$/;
+
+/** C-03: `owner/name` with owner `[A-Za-z0-9-]{1,39}` and name `[A-Za-z0-9._-]{1,100}`, never `.` or `..`. */
+export function isRepository(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const name = REPOSITORY.exec(value)?.[2];
+  return name !== undefined && name !== "." && name !== "..";
+}
+
+/** A repository session's working branch, fixed at creation: `archon/` and the ID's first 8 characters. */
+export function branchFor(sessionId: string): string {
+  return `archon/${sessionId.slice(0, 8)}`;
+}
+
 /** The first prompt with whitespace collapsed, cut to 80 characters ending in "…". */
 export function titleOf(prompt: string): string {
   const chars = [...prompt.replace(/\s+/g, " ").trim()];
@@ -114,6 +128,11 @@ interface SessionRecord {
   sdkSessionId: string | null;
   /** The author's GitHub ID, kept through checkpoints and restarts. */
   authorId: number;
+  /** Repository sessions only (null: chat-only): bound for life (A-25) and kept through checkpoints and restarts. */
+  repository: string | null;
+  branch: string | null;
+  /** The prepared working copy, once known (C-12). */
+  worktree: string | null;
   turn: number;
   /** The running save loop, if any; it saves again while `dirty`. */
   saving: Promise<void> | undefined;
@@ -148,6 +167,9 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
       order: 0,
       sdkSessionId: null,
       authorId,
+      repository: null,
+      branch: null,
+      worktree: null,
       turn: 0,
       saving: undefined,
       dirty: false,
@@ -166,6 +188,8 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
       lastActivity: record.lastActivity.toISOString(),
       sdkSessionId: record.sdkSessionId,
       authorId: record.authorId,
+      ...(record.repository !== null && record.branch !== null ? { repository: record.repository, branch: record.branch } : {}),
+      ...(record.worktree !== null ? { worktree: record.worktree } : {}),
     };
   }
 
@@ -305,7 +329,15 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
     record.lastActivity = new Date(saved.lastActivity);
     record.sdkSessionId = saved.sdkSessionId;
     record.state = saved.state;
+    record.repository = saved.repository ?? null;
+    record.branch = saved.branch ?? null;
+    record.worktree = saved.worktree ?? null;
     if (saved.state === "running") {
+      // A tool call cut off by the restart joins the history once, before the partial reply (C-03).
+      if (saved.pendingTool) {
+        const { toolName, summary } = saved.pendingTool;
+        record.messages.push({ role: "tool", text: "", toolName, summary, status: "interrupted" });
+      }
       if (saved.partial) record.messages.push({ role: "assistant", text: saved.partial });
       record.messages.push({ role: "notice", text: RESTART_NOTICE, kind: "restart" });
       record.state = "failed";
@@ -341,7 +373,8 @@ export function createSessions(agent: Agent, store: SessionStore, identity: Pick
       if (!record) return undefined;
       return {
         ...summary(record),
-        messages: record.messages.map(({ role, text }) => ({ role, text })),
+        // Tool entries reach views with M-15's Web (C-02); until then views show the conversation only.
+        messages: record.messages.flatMap(({ role, text }) => (role === "tool" ? [] : [{ role, text }])),
         partial: record.partial,
         notice: record.notice,
       };

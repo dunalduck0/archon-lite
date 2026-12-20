@@ -9,7 +9,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Pool } from "pg";
 import type { PoolClient } from "pg";
-import { SESSION_FORMAT_VERSION, StoreError, assertBrowserSession, assertUser, isGithubId } from "./store.ts";
+import { SESSION_FORMAT_VERSION, StoreError, TOOL_STATUSES, assertBrowserSession, assertSession, assertUser, isGithubId, sessionProblem } from "./store.ts";
 import type { AppStore, StoredMessage, StoredSession, StoredUser } from "./store.ts";
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -201,7 +201,7 @@ function openRefusal(error: unknown, target: Target): DatabaseOpenError {
 }
 
 const isState = (value: unknown): value is StoredSession["state"] => value === "idle" || value === "running" || value === "failed";
-const isRole = (value: unknown): value is StoredMessage["role"] => value === "user" || value === "assistant" || value === "notice";
+const isRole = (value: unknown): value is StoredMessage["role"] => value === "user" || value === "assistant" || value === "notice" || value === "tool";
 
 interface SessionRow {
   id: string;
@@ -212,6 +212,11 @@ interface SessionRow {
   updated_at: Date;
   /** bigint arrives as a string. */
   author_github_id: string;
+  repository: string | null;
+  branch: string | null;
+  worktree: string | null;
+  pending_tool_name: string | null;
+  pending_tool_summary: string | null;
 }
 
 interface MessageRow {
@@ -219,6 +224,9 @@ interface MessageRow {
   role: string;
   text: string;
   notice_kind: string | null;
+  tool_name: string | null;
+  tool_summary: string | null;
+  tool_status: string | null;
 }
 
 /** Opens the store: password file, connection and migrations, or one safe line (C-08). */
@@ -281,14 +289,24 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
       return transaction(async (client) => {
         await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
         const sessions = (
-          await client.query<SessionRow>("SELECT id, title, state, partial_text, sdk_session_id, updated_at, author_github_id FROM sessions ORDER BY updated_at, id")
+          await client.query<SessionRow>(
+            `SELECT id, title, state, partial_text, sdk_session_id, updated_at, author_github_id, repository, branch, worktree,
+                    pending_tool_name, pending_tool_summary
+               FROM sessions ORDER BY updated_at, id`,
+          )
         ).rows;
-        const messages = (await client.query<MessageRow>("SELECT session_id, role, text, notice_kind FROM messages ORDER BY session_id, seq")).rows;
+        const messages = (
+          await client.query<MessageRow>("SELECT session_id, role, text, notice_kind, tool_name, tool_summary, tool_status FROM messages ORDER BY session_id, seq")
+        ).rows;
         const bySession = new Map<string, StoredMessage[]>();
         for (const row of messages) {
           if (!isRole(row.role)) continue;
           const message: StoredMessage = { role: row.role, text: row.text };
           if (row.notice_kind !== null) message.kind = row.notice_kind;
+          if (row.tool_name !== null) message.toolName = row.tool_name;
+          if (row.tool_summary !== null) message.summary = row.tool_summary;
+          const status = TOOL_STATUSES.find((s) => s === row.tool_status);
+          if (status !== undefined) message.status = status;
           const list = bySession.get(row.session_id) ?? [];
           list.push(message);
           bySession.set(row.session_id, list);
@@ -300,7 +318,7 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
             log(`session row skipped: ${row.id} (wrong shape)`);
             continue;
           }
-          records.push({
+          const record: StoredSession = {
             version: SESSION_FORMAT_VERSION,
             id: row.id,
             title: row.title,
@@ -310,7 +328,16 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
             lastActivity: row.updated_at.toISOString(),
             sdkSessionId: row.sdk_session_id,
             authorId,
-          });
+          };
+          if (row.repository !== null) record.repository = row.repository;
+          if (row.branch !== null) record.branch = row.branch;
+          if (row.worktree !== null) record.worktree = row.worktree;
+          if (row.pending_tool_name !== null) record.pendingTool = { toolName: row.pending_tool_name, summary: row.pending_tool_summary ?? "" };
+          if (sessionProblem(record) !== undefined) {
+            log(`session row skipped: ${row.id} (wrong shape)`);
+            continue;
+          }
+          records.push(record);
         }
         return records;
       });
@@ -320,23 +347,50 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
       if (!SESSION_ID.test(session.id)) throw new TypeError("not a session ID");
       if (Number.isNaN(Date.parse(session.lastActivity))) throw new TypeError("not a time");
       if (!isGithubId(session.authorId)) throw new TypeError("not an author");
+      assertSession(session);
       await transaction(async (client) => {
         await client.query(
-          `INSERT INTO sessions (id, title, state, partial_text, sdk_session_id, created_at, updated_at, author_github_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $6, $7)
+          `INSERT INTO sessions (id, title, state, partial_text, sdk_session_id, created_at, updated_at, author_github_id,
+                                 repository, branch, worktree, pending_tool_name, pending_tool_summary)
+           VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, $11, $12)
            ON CONFLICT (id) DO UPDATE SET title = EXCLUDED.title, state = EXCLUDED.state, partial_text = EXCLUDED.partial_text,
-             sdk_session_id = EXCLUDED.sdk_session_id, updated_at = EXCLUDED.updated_at, author_github_id = EXCLUDED.author_github_id`,
-          [session.id, session.title, session.state, session.partial, session.sdkSessionId, session.lastActivity, session.authorId],
+             sdk_session_id = EXCLUDED.sdk_session_id, updated_at = EXCLUDED.updated_at, author_github_id = EXCLUDED.author_github_id,
+             repository = EXCLUDED.repository, branch = EXCLUDED.branch, worktree = EXCLUDED.worktree,
+             pending_tool_name = EXCLUDED.pending_tool_name, pending_tool_summary = EXCLUDED.pending_tool_summary`,
+          [
+            session.id,
+            session.title,
+            session.state,
+            session.partial,
+            session.sdkSessionId,
+            session.lastActivity,
+            session.authorId,
+            session.repository ?? null,
+            session.branch ?? null,
+            session.worktree ?? null,
+            session.pendingTool?.toolName ?? null,
+            session.pendingTool?.summary ?? null,
+          ],
         );
         // Sessions only appends messages, so only those past the saved ones are new.
         const saved = (await client.query<{ n: number }>("SELECT count(*)::int AS n FROM messages WHERE session_id = $1", [session.id])).rows[0]?.n ?? 0;
         const added = session.messages.slice(saved);
         if (added.length === 0) return;
         await client.query(
-          `INSERT INTO messages (session_id, seq, role, text, notice_kind)
-           SELECT $1, $2::int + m.ord - 1, m.role, m.text, m.kind
-             FROM unnest($3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS m(role, text, kind, ord)`,
-          [session.id, saved, added.map((m) => m.role), added.map((m) => m.text), added.map((m) => (m.role === "notice" ? (m.kind ?? null) : null))],
+          `INSERT INTO messages (session_id, seq, role, text, notice_kind, tool_name, tool_summary, tool_status)
+           SELECT $1, $2::int + m.ord - 1, m.role, m.text, m.kind, m.tool_name, m.tool_summary, m.tool_status
+             FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
+                  WITH ORDINALITY AS m(role, text, kind, tool_name, tool_summary, tool_status, ord)`,
+          [
+            session.id,
+            saved,
+            added.map((m) => m.role),
+            added.map((m) => m.text),
+            added.map((m) => (m.role === "notice" ? (m.kind ?? null) : null)),
+            added.map((m) => (m.role === "tool" ? (m.toolName ?? null) : null)),
+            added.map((m) => (m.role === "tool" ? (m.summary ?? null) : null)),
+            added.map((m) => (m.role === "tool" ? (m.status ?? null) : null)),
+          ],
         );
       });
     },
@@ -406,6 +460,8 @@ export async function openPostgresStore(options: PostgresStoreOptions): Promise<
         if (!SESSION_ID.test(session.id)) throw new TypeError("not a session ID");
         if (Number.isNaN(Date.parse(session.lastActivity))) throw new TypeError("not a time");
         if (!isGithubId(session.authorId)) throw new TypeError("not an author");
+        // C-09 imports v0.2's chat-only sessions; anything newer stays in its file.
+        if (session.repository !== undefined || session.messages.some((m) => m.role === "tool")) throw new StoreError("ENOTCHAT");
       }
       return transaction(async (client) => {
         await client.query("SELECT pg_advisory_xact_lock($1)", [IMPORT_LOCK]);

@@ -2,8 +2,9 @@
 // test:pg): the same records, saved the way Sessions saves them (messages only appended),
 // must load back whole and in order (A-10).
 import assert from "node:assert/strict";
+import { TOOL_TEXT_BYTES } from "../../src/store/store.ts";
 import type { IdentityStore, SessionStore, StoredSession, StoredUser } from "../../src/store/store.ts";
-import { OWNER_ID, storedSession } from "./store-records.ts";
+import { OWNER_ID, repositorySession, storedSession } from "./store-records.ts";
 
 export interface ContractCase {
   name: string;
@@ -146,6 +147,65 @@ export const storeContract: ContractCase[] = [
       await store.deleteBrowserSession(hash(1));
       await store.deleteBrowserSession(hash(9));
       assert.deepEqual(await store.loadBrowserSessions(), [live[1]]);
+    },
+  },
+  {
+    name: "repository sessions keep repository, branch and worktree; tool entries keep name, summary, status and up to 4 KB of text, appended in order (C-05)",
+    async run(store) {
+      const chat = storedSession({ id: "0e000000-0000-4000-8000-000000000000" });
+      const { worktree: _none, ...bound } = repositorySession();
+      await store.save(chat);
+      await store.save(bound);
+      assert.deepEqual(byId(await store.loadAll()), byId([chat, bound]), "chat-only stays without repository fields");
+      const running = repositorySession({
+        state: "running",
+        partial: "working",
+        pendingTool: { toolName: "run_command", summary: "node --test" },
+        messages: [...bound.messages, { role: "user", text: "again" }],
+      });
+      await store.save(running);
+      assert.deepEqual(byId(await store.loadAll()), byId([chat, running]), "the worktree and the call in progress are kept");
+      const full = "é".repeat(TOOL_TEXT_BYTES / 2);
+      const finished = repositorySession({
+        messages: [
+          ...running.messages,
+          { role: "tool", text: full, toolName: "run_command", summary: "node --test", status: "ok" },
+          { role: "tool", text: "", toolName: "git_commit", summary: "m", status: "interrupted" },
+          { role: "assistant", text: "all green" },
+        ],
+      });
+      await store.save(finished);
+      await store.save(finished);
+      assert.deepEqual(byId(await store.loadAll()), byId([chat, finished]), "the pending call is gone once it finished; nothing is duplicated");
+    },
+  },
+  {
+    name: "inconsistent records are refused before anything is saved (C-05, C-08)",
+    async run(store) {
+      const base = repositorySession();
+      await store.save(base);
+      const tool = { role: "tool" as const, text: "x", toolName: "read_file", summary: "a", status: "ok" as const };
+      const bad: StoredSession[] = [
+        repositorySession({ branch: undefined }),
+        storedSession({ branch: "archon/aaaaaaaa" }),
+        storedSession({ worktree: "/w" }),
+        repositorySession({ repository: "" }),
+        repositorySession({ pendingTool: { toolName: "run_command", summary: "x" } }),
+        storedSession({ state: "running", partial: "", pendingTool: { toolName: "run_command", summary: "x" } }),
+        repositorySession({ state: "running", partial: "", pendingTool: { toolName: "", summary: "x" } }),
+        repositorySession({ messages: [...base.messages, { role: "user", text: "u", toolName: "read_file" }] }),
+        repositorySession({ messages: [...base.messages, { ...tool, status: undefined }] }),
+        repositorySession({ messages: [...base.messages, { ...tool, status: "done" as never }] }),
+        repositorySession({ messages: [...base.messages, { ...tool, toolName: "" }] }),
+        repositorySession({ messages: [...base.messages, { ...tool, summary: undefined }] }),
+        repositorySession({ messages: [...base.messages, { ...tool, kind: "restart" }] }),
+        repositorySession({ messages: [...base.messages, { ...tool, text: "x".repeat(TOOL_TEXT_BYTES + 1) }] }),
+        repositorySession({ messages: [...base.messages, { ...tool, text: `${"x".repeat(TOOL_TEXT_BYTES - 1)}é` }] }),
+      ];
+      for (const [index, record] of bad.entries()) {
+        await assert.rejects(store.save(record), TypeError, `case ${index}`);
+      }
+      assert.deepEqual(await store.loadAll(), [base], "the saved record is unchanged");
     },
   },
 ];

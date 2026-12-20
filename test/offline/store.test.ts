@@ -8,11 +8,11 @@ import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { IDENTITY_FILE, createFileStore } from "../../src/store/file-store.ts";
-import { StoreError } from "../../src/store/store.ts";
+import { StoreError, TOOL_TEXT_BYTES, cutToolText } from "../../src/store/store.ts";
 import type { StoredSession } from "../../src/store/store.ts";
 import { testDataDir } from "../support/isolation.ts";
 import { storeContract, storedUser } from "../support/store-contract.ts";
-import { OWNER_ID, WRITER_ID, storedSession, writerRecords } from "../support/store-records.ts";
+import { OWNER_ID, WRITER_ID, repositorySession, storedSession, writerRecords } from "../support/store-records.ts";
 
 const writerFile = resolve(import.meta.dirname, "../support/store-writer.ts");
 
@@ -211,6 +211,38 @@ test("a failed save rejects with a code-only storage error and leaves no file; a
   assert.deepEqual(await readdir(data.dir), ["sessions"]);
 });
 
+test("v0.5 files keep format 1: inconsistent repository or tool fields are skipped with one line and left untouched (C-05, A-10)", async (t) => {
+  const dir = await folder(t);
+  await mkdir(dir, { recursive: true });
+  const good = repositorySession();
+  const id = (n: number) => `0000000${n}-0000-4000-8000-00000000000a`;
+  const tool = { role: "tool", text: "x", toolName: "read_file", summary: "a", status: "ok" };
+  const bad: Array<Record<string, unknown>> = [
+    { ...repositorySession({ id: id(1) }), branch: undefined },
+    { ...storedSession({ id: id(2) }), worktree: "/w" },
+    { ...repositorySession({ id: id(3) }), messages: [{ ...tool, status: "done" }] },
+    { ...repositorySession({ id: id(4) }), messages: [{ role: "user", text: "u", status: "ok" }] },
+    { ...repositorySession({ id: id(5) }), messages: [{ ...tool, text: "x".repeat(4097) }] },
+    { ...repositorySession({ id: id(6) }), pendingTool: { toolName: "run_command", summary: "x" } },
+    { ...repositorySession({ id: id(7), state: "running", partial: "" }), pendingTool: "run_command" },
+    { ...repositorySession({ id: id(8) }), repository: 42 },
+  ];
+  await writeFile(join(dir, `${good.id}.json`), JSON.stringify(good));
+  for (const record of bad) await writeFile(join(dir, `${String(record.id)}.json`), JSON.stringify(record));
+  const { store, logs } = storeIn(dir);
+  assert.deepEqual(await store.loadAll(), [good]);
+  assert.deepEqual(logs, bad.map((record) => `session file skipped: ${String(record.id)}.json (wrong shape)`));
+  for (const record of bad) assert.equal(await readFile(join(dir, `${String(record.id)}.json`), "utf8"), JSON.stringify(record), "never rewritten");
+});
+
+test("tool text is cut to 4 KB of UTF-8 without splitting a character (C-05)", () => {
+  assert.equal(cutToolText("short"), "short");
+  assert.equal(cutToolText("x".repeat(5000)), "x".repeat(TOOL_TEXT_BYTES));
+  const cut = cutToolText(`x${"é".repeat(3000)}`);
+  assert.equal(cut, `x${"é".repeat(2047)}`, "the last two-byte character that does not fit is dropped whole");
+  assert.ok(Buffer.byteLength(cutToolText("\u{1F600}".repeat(2000)), "utf8") <= TOOL_TEXT_BYTES);
+  assert.equal(cutToolText("\u{1F600}".repeat(2000)), "\u{1F600}".repeat(1024));
+});
 test("a v0.3 session file without an author loads as the owner's and is not rewritten (C-05)", async (t) => {
   const dir = await folder(t);
   await mkdir(dir, { recursive: true });

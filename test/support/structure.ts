@@ -30,14 +30,28 @@ const PG_STORE = "src/store/postgres-store.ts";
 const IMPORT = "src/store/import.ts";
 const DRIVER = "pg";
 
-type Component = "main" | "web" | "identity" | "sessions" | "agent-interface" | "adapter" | "store-interface" | "store" | "pg-store" | "import";
+type Component =
+  | "main"
+  | "web"
+  | "identity"
+  | "sessions"
+  | "workspaces"
+  | "devcontainer"
+  | "agent-interface"
+  | "adapter"
+  | "store-interface"
+  | "store"
+  | "pg-store"
+  | "import";
 
-/** C-01..C-10 of the design's component diagram; each interface file is its own node. */
+/** C-01..C-14 of the design's component diagram; each interface file is its own node. */
 function componentOf(path: string): Component | undefined {
   if (path === "src/main.ts") return "main";
   if (path.startsWith("src/web/")) return "web";
   if (path.startsWith("src/identity/")) return "identity";
   if (path.startsWith("src/sessions/")) return "sessions";
+  if (path.startsWith("src/workspaces/")) return "workspaces";
+  if (path.startsWith("src/devcontainer/")) return "devcontainer";
   if (path === "src/agent/agent.ts") return "agent-interface";
   if (path === ADAPTER) return "adapter";
   if (path === STORE_INTERFACE) return "store-interface";
@@ -48,10 +62,12 @@ function componentOf(path: string): Component | undefined {
 }
 
 const ALLOWED: Record<Component, readonly Component[]> = {
-  main: ["web", "identity", "sessions", "agent-interface", "adapter", "store-interface", "store", "pg-store", "import"],
+  main: ["web", "identity", "sessions", "workspaces", "devcontainer", "agent-interface", "adapter", "store-interface", "store", "pg-store", "import"],
   web: ["identity", "sessions"],
   identity: ["store-interface"],
-  sessions: ["agent-interface", "store-interface", "identity"],
+  sessions: ["agent-interface", "store-interface", "identity", "workspaces"],
+  workspaces: [],
+  devcontainer: [],
   adapter: ["agent-interface"],
   "agent-interface": [],
   store: ["store-interface"],
@@ -109,7 +125,7 @@ export function checkImports(files: SourceFile[]): Finding[] {
         file: file.path,
         line: 1,
         message: "source file is outside the component diagram.",
-        fix: "place it under src/web/, src/identity/, src/sessions/ or src/store/, or in the Main or SDK adapter files the design names.",
+        fix: "place it under src/web/, src/identity/, src/sessions/, src/workspaces/, src/devcontainer/ or src/store/, or in the Main or SDK adapter files the design names.",
       });
     }
     for (const { specifier, line } of importsOf(file.text)) {
@@ -262,25 +278,29 @@ const FILE_WRITE =
   /(?<![\w$.])(?:(?:fs|fsp|fsPromises|promises)\.)?((?:writeFile|appendFile|rename|unlink|rmdir|rm|copyFile|cp|truncate|ftruncate|open|createWriteStream|fsync)(?:Sync)?)\s*\(/g;
 const FILE_MODULE = /^(?:node:)?(?:fs|fs\/promises|path)$/;
 
+/** Owners of their own files: the stores, Identity's secret key (C-10) and Workspaces' clones and git folders (C-12). */
+const FILE_OWNERS = ["src/store/", "src/identity/", "src/workspaces/"];
+
 /**
  * A-09: outside src/store/, production code writes no files (folders and static reads are
- * fine), except that Identity (src/identity/) keeps its own secret-key file (C-10), and Main
- * may rename, for the one-time move of the old SDK home into the owner's folder (C-01); users
- * and browser sessions go through the store. Sessions does not reach the file system at all,
- * only the store and Identity interfaces.
+ * fine), except that Identity (src/identity/) keeps its own secret-key file (C-10),
+ * Workspaces (src/workspaces/) stages, moves and removes its clones and keeps the empty git
+ * config (C-12), and Main may rename, for the one-time move of the old SDK home into the
+ * owner's folder (C-01); users and browser sessions go through the store. Sessions does not
+ * reach the file system at all, only the store, Identity and Workspaces interfaces.
  */
 export function checkStorageOwnership(files: SourceFile[]): Finding[] {
   const findings: Finding[] = [];
   for (const file of files) {
-    if (!file.path.startsWith("src/") || file.path.startsWith("src/store/") || file.path.startsWith("src/identity/")) continue;
+    if (!file.path.startsWith("src/") || FILE_OWNERS.some((owner) => file.path.startsWith(owner))) continue;
     for (const match of file.text.matchAll(FILE_WRITE)) {
       if (file.path === "src/main.ts" && match[1] === "rename") continue;
       findings.push({
         rule: "ARCH-11",
         file: file.path,
         line: file.text.slice(0, match.index).split("\n").length,
-        message: `${match[1] ?? "a file"} call outside src/store/ and src/identity/ (A-09); only the stores and Identity's secret-key file write files.`,
-        fix: "save through the store interfaces (src/store/store.ts); Main may create folders only; only src/identity/ keeps its secret-key file.",
+        message: `${match[1] ?? "a file"} call outside src/store/, src/identity/ and src/workspaces/ (A-09); only the stores, Identity's secret-key file and Workspaces' clones write files.`,
+        fix: "save through the store interfaces (src/store/store.ts) and change worktrees through Workspaces (src/workspaces/); Main may create folders only; only src/identity/ keeps its secret-key file.",
       });
     }
     if (!file.path.startsWith("src/sessions/")) continue;
@@ -292,6 +312,74 @@ export function checkStorageOwnership(files: SourceFile[]): Finding[] {
         line,
         message: `Sessions imports "${specifier}" (A-09); it depends only on the SessionStore interface.`,
         fix: "reach saved sessions through the store passed to createSessions.",
+      });
+    }
+  }
+  return findings;
+}
+
+/** Written as patterns so this file does not match itself. */
+const CHILD_PROCESS = /^(?:node:)?child_process$/;
+const SHELL_LAUNCH = /(?<![\w$.])(exec|execSync|execFileSync|spawnSync|fork)\s*\(|\bshell\s*:\s*(?!false\b)[^,}\s]+/g;
+const PROCESS_OWNERS = ["src/workspaces/", "src/devcontainer/"];
+const DEVCONTAINER = "src/devcontainer/devcontainer.ts";
+const PINNED_IMAGE = /node:24-alpine@sha256:[0-9a-f]{64}/;
+const ARENA_CONSTANT = /c1-dc-|node:24-alpine/g;
+
+/**
+ * A-27/A-28: in production code only Workspaces (host git, C-12) and DevContainer (`docker
+ * run`, C-14) start processes, and never through a shell or a blocking call (ARCH-14). The
+ * dev container's arena constants, the `c1-dc-` prefix and the digest-pinned image, live only
+ * in DevContainer, which pins the image by digest (ARCH-15, A-13).
+ */
+export function checkProcessOwnership(files: SourceFile[]): Finding[] {
+  const findings: Finding[] = [];
+  const lineAt = (text: string, index: number) => text.slice(0, index).split("\n").length;
+  for (const file of files) {
+    if (!file.path.startsWith("src/")) continue;
+    const owner = PROCESS_OWNERS.some((prefix) => file.path.startsWith(prefix));
+    if (!owner) {
+      for (const { specifier, line } of importsOf(file.text)) {
+        if (!CHILD_PROCESS.test(specifier)) continue;
+        findings.push({
+          rule: "ARCH-14",
+          file: file.path,
+          line,
+          message: `imports "${specifier}" outside src/workspaces/ and src/devcontainer/ (A-27, A-28).`,
+          fix: "run git through Workspaces (src/workspaces/) and commands through DevContainer (src/devcontainer/).",
+        });
+      }
+    }
+    for (const match of file.text.matchAll(SHELL_LAUNCH)) {
+      findings.push({
+        rule: "ARCH-14",
+        file: file.path,
+        line: lineAt(file.text, match.index),
+        message: `${match[1] ?? "a shell option"} starts a process through a shell or blocks the server (A-27, A-28).`,
+        fix: "use spawn with an argument list and shell: false, inside src/workspaces/ or src/devcontainer/ only.",
+      });
+    }
+    if (file.path.startsWith("src/devcontainer/")) continue;
+    for (const match of file.text.matchAll(ARENA_CONSTANT)) {
+      findings.push({
+        rule: "ARCH-15",
+        file: file.path,
+        line: lineAt(file.text, match.index),
+        message: `names the dev container's ${match[0] === "c1-dc-" ? "container prefix" : "image"} outside src/devcontainer/ (A-13, A-28).`,
+        fix: "keep DEV_IMAGE and CONTAINER_PREFIX in src/devcontainer/devcontainer.ts and import them through DevContainer.",
+      });
+    }
+  }
+  const runner = files.find((f) => f.path === DEVCONTAINER);
+  if (runner) {
+    const unpinned = [...runner.text.matchAll(/(?<=["'`])node:24-alpine(?!@sha256:[0-9a-f]{64}["'`])/g)];
+    if (!PINNED_IMAGE.test(runner.text) || !runner.text.includes('"c1-dc-"') || unpinned.length > 0) {
+      findings.push({
+        rule: "ARCH-15",
+        file: DEVCONTAINER,
+        line: unpinned[0] ? lineAt(runner.text, unpinned[0].index) : 1,
+        message: "the dev container must run node:24-alpine only by its sha256 digest and name containers with the c1-dc- prefix (A-13, C-14).",
+        fix: 'define DEV_IMAGE = "node:24-alpine@sha256:<digest from docker image inspect>" and CONTAINER_PREFIX = "c1-dc-", and use only them.',
       });
     }
   }

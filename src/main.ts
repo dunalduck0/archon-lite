@@ -8,6 +8,8 @@ import { createSecureContext } from "node:tls";
 import { createCopilotAgent, userHome } from "./agent/copilot.ts";
 import type { SdkClientFolders } from "./agent/copilot.ts";
 import type { Agent } from "./agent/agent.ts";
+import { DevContainerError, createDockerRunner, createUnavailableRunner } from "./devcontainer/devcontainer.ts";
+import type { DevContainer } from "./devcontainer/devcontainer.ts";
 import { IdentityProblem, openIdentity } from "./identity/identity.ts";
 import type { GitHubSettings, Identity } from "./identity/identity.ts";
 import { createSessions } from "./sessions/sessions.ts";
@@ -17,12 +19,16 @@ import { DatabaseOpenError, openPostgresStore } from "./store/postgres-store.ts"
 import type { PostgresStore } from "./store/postgres-store.ts";
 import type { AppStore } from "./store/store.ts";
 import { LOOPBACK_HOST, createWebHandler } from "./web/web.ts";
+import { WorkspaceError, openWorkspaces, workspaceFolders } from "./workspaces/workspaces.ts";
+import type { Workspaces } from "./workspaces/workspaces.ts";
 
 export const DEFAULT_PORT = 4100;
 /** ARCHON_HOST's default: loopback. */
 export const DEFAULT_HOST = LOOPBACK_HOST;
 export const DEFAULT_GITHUB_OAUTH_URL = "https://github.com";
 export const DEFAULT_GITHUB_API_URL = "https://api.github.com";
+/** ARCHON_GIT_BASE_URL's default: repositories clone from GitHub. */
+export const DEFAULT_GIT_BASE_URL = "https://github.com";
 /** ARCHON_DATA_DIR's default, relative to the working folder (git-ignored). */
 export const DEFAULT_DATA_DIR = "data";
 
@@ -46,6 +52,10 @@ export interface ServerOptions {
   store: AppStore;
   /** The opened Identity (C-10), over the same store. */
   identity: Identity;
+  /** The opened Workspaces (C-12): repository sessions' working copies (wired into turns from M-15). */
+  git: Workspaces;
+  /** The command runner (C-14); its cleanup runs before the server listens. */
+  container: DevContainer;
   /** Receives console lines (IDs, categories, codes and type names only). Default: stderr. */
   log?: (line: string) => void;
   /** Least time between saves of a running reply's partial text. Default 5000. */
@@ -76,15 +86,25 @@ export function sessionsFolder(dataDir: string): string {
 }
 
 /**
- * Loads saved sessions, then listens on `host` only (A-01), every page behind Identity (A-19):
- * HTTPS with `tls`, plain HTTP only on 127.0.0.1 (A-20). Rejects with a StartupProblem for a bad
- * host, a missing or invalid TLS pair or unreadable saved sessions, else with the listen error,
- * e.g. EADDRINUSE or EADDRNOTAVAIL. The caller closes the store and the adapter when this rejects.
+ * Removes leftover dev containers, loads saved sessions, then listens on `host` only (A-01), every
+ * page behind Identity (A-19): HTTPS with `tls`, plain HTTP only on 127.0.0.1 (A-20). Rejects with
+ * a StartupProblem for a bad host, a missing or invalid TLS pair, a failed container cleanup or
+ * unreadable saved sessions, else with the listen error, e.g. EADDRINUSE or EADDRNOTAVAIL. The
+ * caller closes the store and the adapter when this rejects.
  */
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
-  const { host = DEFAULT_HOST, port, tls, agent, store, identity, log, checkpointMs, streamRecheckMs } = options;
+  const { host = DEFAULT_HOST, port, tls, agent, store, identity, container, log, checkpointMs, streamRecheckMs } = options;
   if (!validHost(host)) throw new StartupProblem(HOST_PROBLEM);
   if (!tls && host !== LOOPBACK_HOST) throw new StartupProblem(tlsRequired(host));
+  let removed: number;
+  try {
+    removed = await container.cleanUp();
+  } catch (error) {
+    throw new StartupProblem(
+      `archon-lite: could not remove leftover dev containers (${error instanceof DevContainerError ? error.code : safeCode(error)}). Check that rootless Docker is running, or unset ARCHON_DEVCONTAINER.`,
+    );
+  }
+  if (removed > 0) (log ?? ((line: string) => console.error(line)))(`dev container: removed ${removed} leftover container${removed === 1 ? "" : "s"}`);
   const sessions = createSessions(agent, store, identity, { log, checkpointMs });
   try {
     await sessions.load();
@@ -256,6 +276,8 @@ export interface CliIo {
   /** Registers the Ctrl+C / termination handler. */
   onStop(handler: () => void): void;
   exit(code: number): void;
+  /** The runner ARCHON_DEVCONTAINER=docker selects. Default: the real Docker runner over `env` (tests pass the fake). */
+  createDockerRunner?(): DevContainer;
 }
 
 function listenFailure(error: unknown, host: string, port: number): string {
@@ -299,6 +321,60 @@ export function parseGitHubUrl(value: string | undefined, fallback: string, host
   if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return undefined;
   if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" || value.includes("?") || value.includes("#")) return undefined;
   return value.replace(/\/+$/, "");
+}
+
+/** A clone base: an https: or file: URL without credentials, a query, a fragment, spaces or commas. Undefined otherwise. */
+function parseGitUrl(value: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "file:") return undefined;
+  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" || /[?#\s,]/.test(value)) return undefined;
+  return value.replace(/\/+$/, "");
+}
+
+/** ARCHON_GIT_BASE_URL, default https://github.com; undefined when it is not a valid clone base. */
+export function parseGitBaseUrl(value: string | undefined): string | undefined {
+  if (value === undefined || value === "") return DEFAULT_GIT_BASE_URL;
+  return parseGitUrl(value);
+}
+
+/**
+ * ARCHON_GIT_OWNER_URLS: comma-separated `owner=url` entries (owners as GitHub spells them, each
+ * once in any letter case; URLs as for ARCHON_GIT_BASE_URL). Empty when unset; undefined when malformed.
+ */
+export function parseOwnerUrls(value: string | undefined): Record<string, string> | undefined {
+  const owners: Record<string, string> = {};
+  if (value === undefined || value.trim() === "") return owners;
+  for (const entry of value.split(",")) {
+    const at = entry.indexOf("=");
+    const owner = entry.slice(0, Math.max(at, 0)).trim();
+    const url = parseGitUrl(entry.slice(at + 1).trim());
+    if (at < 0 || !/^[A-Za-z0-9-]{1,39}$/.test(owner) || url === undefined) return undefined;
+    if (Object.keys(owners).some((known) => known.toLowerCase() === owner.toLowerCase())) return undefined;
+    owners[owner] = url;
+  }
+  return owners;
+}
+
+/** One line for each way opening Workspaces can fail (C-01). */
+function workspacesProblem(error: unknown, dataDir: string): string {
+  const folders = workspaceFolders(dataDir);
+  switch (error instanceof WorkspaceError ? error.code : "") {
+    case "git-missing":
+      return "archon-lite: git was not found on PATH. Install git 2.31 or later.";
+    case "git-too-old":
+      return "archon-lite: git is older than 2.31. Install git 2.31 or later.";
+    case "hooks-not-empty":
+      return `archon-lite: ${folders.hooks} must be empty; host git uses it as its only hooks folder.`;
+    case "config-not-empty":
+      return `archon-lite: ${folders.config} must be empty; host git uses it as its only global config.`;
+    default:
+      return `archon-lite: could not prepare the git folders in ${dataDir}. Set ARCHON_DATA_DIR to a writable folder.`;
+  }
 }
 
 /** The owner and GitHub settings, reading the client secret from its file. Rejects with a StartupProblem naming the setting. */
@@ -373,6 +449,16 @@ export async function runCli(io: CliIo): Promise<void> {
     io.fail("archon-lite: ARCHON_STORE must be file or postgres.");
     return io.exit(1);
   }
+  const gitBaseUrl = parseGitBaseUrl(io.env.ARCHON_GIT_BASE_URL);
+  if (gitBaseUrl === undefined) {
+    io.fail("archon-lite: ARCHON_GIT_BASE_URL must be an https: or file: URL without credentials, query or fragment.");
+    return io.exit(1);
+  }
+  const ownerUrls = parseOwnerUrls(io.env.ARCHON_GIT_OWNER_URLS);
+  if (ownerUrls === undefined) {
+    io.fail("archon-lite: ARCHON_GIT_OWNER_URLS must be comma-separated owner=URL entries, each owner once, each URL https: or file: without credentials, query or fragment.");
+    return io.exit(1);
+  }
   let tls: TlsPair | undefined;
   let settings: { ownerId: number; github: GitHubSettings };
   try {
@@ -397,6 +483,15 @@ export async function runCli(io: CliIo): Promise<void> {
     io.fail(`archon-lite: could not move the Copilot home ${folders.copilotHome} into users/${ownerId} (${safeCode(error)}). Start again to finish the move.`);
     return io.exit(1);
   }
+  // Workspaces makes worktrees/, gitdirs/ and git/, and checks git and its empty hooks and config (C-12).
+  let git: Workspaces;
+  try {
+    git = await openWorkspaces({ dataDir, baseUrl: gitBaseUrl, ownerUrls, log: io.fail, env: io.env });
+  } catch (error) {
+    io.fail(workspacesProblem(error, dataDir));
+    return io.exit(1);
+  }
+  const container = io.env.ARCHON_DEVCONTAINER === "docker" ? (io.createDockerRunner?.() ?? createDockerRunner({ env: io.env })) : createUnavailableRunner();
   // The store and Identity are ready (the database has also imported) before the adapter starts.
   const folder = sessionsFolder(dataDir);
   let store: AppStore;
@@ -417,7 +512,7 @@ export async function runCli(io: CliIo): Promise<void> {
   const agent = io.createAgent(folders);
   let server: RunningServer;
   try {
-    server = await startServer({ host, port, tls, agent, dataDir, store, identity, log: io.fail, sessionsFolder: storeKind === "file" ? folder : undefined });
+    server = await startServer({ host, port, tls, agent, dataDir, store, identity, git, container, log: io.fail, sessionsFolder: storeKind === "file" ? folder : undefined });
   } catch (error) {
     await agent.close().catch(() => {});
     await store.close().catch(() => {});

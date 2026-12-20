@@ -154,9 +154,9 @@ test("two servers starting at once on an empty database both serve; the schema i
       assert.equal((await request(port, { path: "/healthz" })).body, "ok");
     }
     const migrations = await db.query<{ version: number }>("SELECT version FROM schema_migrations");
-    assert.deepEqual(migrations, [{ version: 1 }, { version: 2 }]);
+    assert.deepEqual(migrations, [{ version: 1 }, { version: 2 }, { version: 3 }]);
     const failed = [...(ios[0]?.failed ?? []), ...(ios[1]?.failed ?? [])];
-    assert.deepEqual(failed, ["database schema migrated to version 2 (applied 001, 002)"], "one server applied it");
+    assert.deepEqual(failed, ["database schema migrated to version 3 (applied 001, 002, 003)"], "one server applied it");
   } finally {
     for (const io of ios) await stopCli(io);
   }
@@ -172,9 +172,9 @@ test("a newer schema or a wrong password stops startup with one line, before the
   const port = await freePort();
   const first = await start(dataDir, port);
   await stopCli(first);
-  await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES (3, '003-future.sql', 'x')");
+  await db.query("INSERT INTO schema_migrations (version, name, checksum) VALUES (4, '004-future.sql', 'x')");
   const newer = await start(dataDir, port);
-  assert.deepEqual(newer.failed, ["archon-lite: the database schema is at version 3, newer than this release knows (2). Deploy a newer release."]);
+  assert.deepEqual(newer.failed, ["archon-lite: the database schema is at version 4, newer than this release knows (3). Deploy a newer release."]);
   assert.deepEqual(newer.exits, [1]);
   assert.equal(newer.agents.length, 0);
 
@@ -265,8 +265,9 @@ test("a failed import transaction stops startup with one line and leaves the dat
   const poison = v02Session({ id: "dddddddd-0000-4000-8000-000000000004", messages: [{ role: "user", text: "nul \u0000 here" }] });
   await writeFile(join(dataDir, "sessions", `${poison.id}.json`), JSON.stringify(poison));
   const listed = (await readdir(dataDir)).sort();
-  /** Main prepares the SDK home and workspace before it opens the store. */
-  const v02Names = async () => (await readdir(dataDir)).filter((name) => name !== "copilot" && name !== "workspace").sort();
+  /** Main prepares the SDK home, workspace and git folders before it opens the store. */
+  const prepared = new Set(["copilot", "workspace", "worktrees", "gitdirs", "git"]);
+  const v02Names = async () => (await readdir(dataDir)).filter((name) => !prepared.has(name)).sort();
   const port = await freePort();
   const io = await start(dataDir, port);
   const lines = io.failed.filter((l) => !l.startsWith("database schema") && !l.startsWith("session file skipped"));

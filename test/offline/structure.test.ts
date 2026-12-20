@@ -8,6 +8,7 @@ import {
   checkImports,
   checkLockfile,
   checkPackageScripts,
+  checkProcessOwnership,
   checkStorageOwnership,
   checkTestIsolation,
   checkTsconfig,
@@ -47,7 +48,12 @@ test("the repository follows the component diagram, .ts imports and offline sepa
   assert.deepEqual(checkImports(files).map(formatFinding), []);
   assert.deepEqual(checkTestIsolation(files).map(formatFinding), []);
   assert.deepEqual(checkStorageOwnership(files).map(formatFinding), []);
+  assert.deepEqual(checkProcessOwnership(files).map(formatFinding), []);
   assert.ok(files.some((f) => f.path === "src/store/file-store.ts"));
+  const processImporters = files
+    .filter((f) => f.path.startsWith("src/") && importsOf(f.text).some((r) => r.specifier === "node:child_process"))
+    .map((f) => f.path);
+  assert.deepEqual(processImporters, ["src/devcontainer/devcontainer.ts", "src/workspaces/workspaces.ts"], "only Workspaces and DevContainer start processes (A-27, A-28)");
   const sdkImporters = files
     .filter((f) => importsOf(f.text).some((r) => r.specifier === "@github/copilot-sdk"))
     .map((f) => f.path);
@@ -180,6 +186,87 @@ test("ARCH-11 leaves session files to src/store/ and keeps Sessions off the file
   }
   // Methods of other objects with the same names are not file writes.
   assert.deepEqual(checkStorageOwnership([code("src/web/web.ts", "res.write(text);", "server.open?.();", "promise.then(open);")]), []);
+});
+
+test("ARCH-01 places Workspaces and DevContainer in the diagram: Main reaches both, Sessions reaches Workspaces, and neither imports src/ (C-12, C-14)", () => {
+  assert.deepEqual(
+    checkImports([
+      file("src/main.ts", "./workspaces/workspaces.ts", "./devcontainer/devcontainer.ts"),
+      file("src/sessions/sessions.ts", "../workspaces/workspaces.ts", "../store/store.ts"),
+      file("src/workspaces/workspaces.ts", "node:child_process", "node:fs/promises"),
+      file("src/devcontainer/devcontainer.ts", "node:child_process"),
+    ]),
+    [],
+  );
+  only(checkImports([file("src/sessions/sessions.ts", "../devcontainer/devcontainer.ts")]), "ARCH-01", "src/sessions/sessions.ts", 2);
+  only(checkImports([file("src/web/web.ts", "../workspaces/workspaces.ts")]), "ARCH-01", "src/web/web.ts", 2);
+  only(checkImports([file("src/web/web.ts", "../devcontainer/devcontainer.ts")]), "ARCH-01", "src/web/web.ts", 2);
+  for (const target of ["../sessions/sessions.ts", "../store/store.ts", "../devcontainer/devcontainer.ts", "../main.ts", "../agent/agent.ts", "../identity/identity.ts"]) {
+    only(checkImports([file("src/workspaces/workspaces.ts", target)]), "ARCH-01", "src/workspaces/workspaces.ts", 2);
+  }
+  for (const target of ["../workspaces/workspaces.ts", "../sessions/sessions.ts", "../store/store.ts"]) {
+    only(checkImports([file("src/devcontainer/devcontainer.ts", target)]), "ARCH-01", "src/devcontainer/devcontainer.ts", 2);
+  }
+  only(checkImports([file("src/agent/copilot.ts", "./agent.ts", "../workspaces/workspaces.ts")]), "ARCH-01", "src/agent/copilot.ts", 3);
+  only(checkImports([file("src/workspaces/other.ts", "../../test/support/fake-git.ts")]), "ARCH-01", "src/workspaces/other.ts", 2);
+});
+
+test("ARCH-11 lets Workspaces stage, move and remove its clones; everyone else still may not (A-09, C-12)", () => {
+  const code = (path: string, ...lines: string[]): SourceFile => ({ path, text: ["// fixture", ...lines].join("\n") });
+  const call = (name: string, args: string) => `await ${name}(${args});`;
+  assert.deepEqual(
+    checkStorageOwnership([code("src/workspaces/workspaces.ts", call("rename", "staging, worktree"), call("rm", "staging, { recursive: true }"), call("writeFile", "config, \"\""))]),
+    [],
+  );
+  const finding = only(checkStorageOwnership([code("src/devcontainer/devcontainer.ts", call("writeFile", "a, b"))]), "ARCH-11", "src/devcontainer/devcontainer.ts", 2);
+  assert.match(finding.fix, /src\/workspaces\//);
+  only(checkStorageOwnership([code("src/sessions/sessions.ts", call("rm", "worktree"))]), "ARCH-11", "src/sessions/sessions.ts", 2);
+  only(checkStorageOwnership([code("src/web/web.ts", call("rename", "a, b"))]), "ARCH-11", "src/web/web.ts", 2);
+});
+
+test("ARCH-14 lets only Workspaces and DevContainer start processes, never through a shell (A-27, A-28)", () => {
+  const code = (path: string, ...lines: string[]): SourceFile => ({ path, text: ["// fixture", ...lines].join("\n") });
+  // Built at run time so this file does not contain the calls it describes.
+  const call = (name: string, args: string) => `${name}(${args});`;
+  assert.deepEqual(
+    checkProcessOwnership([
+      code("src/workspaces/workspaces.ts", importLine("node:child_process"), call("spawn", 'git, args, { shell: false, cwd }'), "const m = PATTERN.exec(text);"),
+      code("src/devcontainer/devcontainer.ts", importLine("node:child_process"), call("spawn", "docker, args, { env, shell: false }"), `const DEV_IMAGE = "node:24-alpine@sha256:${"a".repeat(64)}";`, 'const CONTAINER_PREFIX = "c1-dc-";'),
+      code("src/sessions/sessions.ts", "const name = REPOSITORY.exec(value);"),
+      code("scripts/smoke-ubuntu.ts", importLine("node:child_process"), call("execFileSync", "ssh, args")),
+      code("test/support/git-fixture.ts", importLine("node:child_process"), call("execFileSync", "git, args")),
+    ]),
+    [],
+  );
+  for (const path of ["src/main.ts", "src/sessions/sessions.ts", "src/web/web.ts", "src/agent/copilot.ts", "src/store/postgres-store.ts"]) {
+    for (const specifier of ["node:child_process", "child_process"]) {
+      const finding = only(checkProcessOwnership([code(path, importLine(specifier))]), "ARCH-14", path, 2);
+      assert.match(finding.fix, /src\/workspaces\/.*src\/devcontainer\//);
+    }
+  }
+  for (const launch of [call("exec", "command"), call("execSync", "command"), call("execFileSync", "git, args"), call("spawnSync", "git, args"), call("fork", "module"), call("spawn", "git, args, { shell: true }"), call("spawn", "docker, args, { shell: \"/bin/sh\" }")]) {
+    only(checkProcessOwnership([code("src/workspaces/workspaces.ts", "", launch)]), "ARCH-14", "src/workspaces/workspaces.ts", 3);
+    only(checkProcessOwnership([code("src/devcontainer/devcontainer.ts", `const DEV_IMAGE = "node:24-alpine@sha256:${"b".repeat(64)}"; const P = "c1-dc-";`, launch)]), "ARCH-14", "src/devcontainer/devcontainer.ts", 3);
+  }
+});
+
+test("ARCH-15 keeps the dev container's image digest and c1-dc- names inside DevContainer (A-13, C-14)", () => {
+  const code = (path: string, ...lines: string[]): SourceFile => ({ path, text: ["// fixture", ...lines].join("\n") });
+  const pinned = `const DEV_IMAGE = "node:24-alpine@sha256:${"c".repeat(64)}";`;
+  const prefix = 'const CONTAINER_PREFIX = "c1-dc-";';
+  assert.deepEqual(checkProcessOwnership([code("src/devcontainer/devcontainer.ts", pinned, prefix)]), []);
+  for (const path of ["src/main.ts", "src/workspaces/workspaces.ts", "src/sessions/sessions.ts"]) {
+    const name = only(checkProcessOwnership([code(path, "", 'const name = "c1-dc-x-1";')]), "ARCH-15", path, 3);
+    assert.match(name.message, /container prefix/);
+    const image = only(checkProcessOwnership([code(path, 'const image = "node:24-alpine";')]), "ARCH-15", path, 2);
+    assert.match(image.message, /image/);
+  }
+  only(checkProcessOwnership([code("src/devcontainer/devcontainer.ts", prefix, "", 'const DEV_IMAGE = "node:24-alpine";')]), "ARCH-15", "src/devcontainer/devcontainer.ts", 4);
+  only(checkProcessOwnership([code("src/devcontainer/devcontainer.ts", pinned, prefix, 'const OTHER = "node:24-alpine";')]), "ARCH-15", "src/devcontainer/devcontainer.ts", 4);
+  only(checkProcessOwnership([code("src/devcontainer/devcontainer.ts", `const DEV_IMAGE = "node:24-alpine@sha256:${"c".repeat(63)}";`, prefix)]), "ARCH-15", "src/devcontainer/devcontainer.ts", 2);
+  only(checkProcessOwnership([code("src/devcontainer/devcontainer.ts", pinned, 'const CONTAINER_PREFIX = "dc-";')]), "ARCH-15", "src/devcontainer/devcontainer.ts", 1);
+  // Test support may name both (the fake runner and fixtures).
+  assert.deepEqual(checkProcessOwnership([code("test/support/fake-runner.ts", 'const name = "c1-dc-x-1"; const image = "node:24-alpine";')]), []);
 });
 
 test("ARCH-12 keeps the pg driver inside the Postgres store, and npm test free of it (A-14, A-08)", () => {

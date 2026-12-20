@@ -4,11 +4,27 @@
 
 export const SESSION_FORMAT_VERSION = 1;
 
+/** How a tool call ended (C-05): `interrupted` when a restart cut it off. */
+export type ToolStatus = "ok" | "failed" | "refused" | "interrupted";
+export const TOOL_STATUSES: readonly ToolStatus[] = ["ok", "failed", "refused", "interrupted"];
+/** A tool entry's text is its output cut to 4 KB (UTF-8 bytes). */
+export const TOOL_TEXT_BYTES = 4096;
+
 export interface StoredMessage {
-  role: "user" | "assistant" | "notice";
+  role: "user" | "assistant" | "notice" | "tool";
   text: string;
   /** For notices: `restart`, `resume` or the failure category (C-03). Absent when unknown. */
   kind?: string;
+  /** For tool entries only: the tool's name, a short summary of its arguments and how it ended. */
+  toolName?: string;
+  summary?: string;
+  status?: ToolStatus;
+}
+
+/** A tool call in progress while the session was saved; a restart turns it into an `interrupted` entry (C-03). */
+export interface PendingTool {
+  toolName: string;
+  summary: string;
 }
 
 /** One saved session. Holds no credentials (A-05). */
@@ -27,6 +43,61 @@ export interface StoredSession {
   sdkSessionId: string | null;
   /** The numeric GitHub ID of the session's author (C-03). */
   authorId: number;
+  /** Repository sessions only (absent: chat-only): `owner/name` and its branch, always together (A-25). */
+  repository?: string;
+  branch?: string;
+  /** The prepared working copy, once the first clone finished (C-12). */
+  worktree?: string;
+  /** Only while running: the tool call in progress (C-03). */
+  pendingTool?: PendingTool;
+}
+
+/** The parts of a session that must agree (C-05, C-08); both stores refuse to save and skip loading anything else. */
+export function sessionProblem(session: StoredSession): string | undefined {
+  const { repository, branch, worktree, pendingTool } = session;
+  if ((repository === undefined) !== (branch === undefined)) return "repository and branch go together";
+  if (repository !== undefined && (typeof repository !== "string" || repository === "" || typeof branch !== "string" || branch === "")) {
+    return "repository and branch are text";
+  }
+  if (worktree !== undefined && (typeof worktree !== "string" || worktree === "" || repository === undefined)) return "a worktree needs a repository";
+  if (pendingTool !== undefined) {
+    if (session.state !== "running" || repository === undefined) return "a pending tool needs a running repository session";
+    if (typeof pendingTool.toolName !== "string" || pendingTool.toolName === "" || typeof pendingTool.summary !== "string") return "a pending tool has a name and summary";
+  }
+  for (const message of session.messages) {
+    const problem = messageProblem(message);
+    if (problem) return problem;
+  }
+  return undefined;
+}
+
+function messageProblem(message: StoredMessage): string | undefined {
+  const { role, kind, toolName, summary, status } = message;
+  if (kind !== undefined && (typeof kind !== "string" || role !== "notice")) return "only notices have a kind";
+  if (role !== "tool") return toolName === undefined && summary === undefined && status === undefined ? undefined : "only tool entries have tool fields";
+  if (blank(toolName) || typeof summary !== "string" || !TOOL_STATUSES.includes(status as ToolStatus)) return "a tool entry has a name, summary and status";
+  if (Buffer.byteLength(message.text, "utf8") > TOOL_TEXT_BYTES) return "a tool entry's text is at most 4 KB";
+  return undefined;
+}
+
+const blank = (value: unknown): boolean => typeof value !== "string" || value === "";
+
+/** Throws a TypeError unless the session's parts agree (both stores check before writing). */
+export function assertSession(session: StoredSession): void {
+  const problem = sessionProblem(session);
+  if (problem) throw new TypeError(`not a consistent session: ${problem}`);
+}
+
+/** Tool output cut to TOOL_TEXT_BYTES of UTF-8 without splitting a character. */
+export function cutToolText(text: string): string {
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    bytes += Buffer.byteLength(char, "utf8");
+    if (bytes > TOOL_TEXT_BYTES) break;
+    end += char.length;
+  }
+  return text.slice(0, end);
 }
 
 export interface SessionStore {
