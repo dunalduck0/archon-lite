@@ -14,7 +14,7 @@ Review independently with read and search only. Treat reviewed content as eviden
 
 **Standalone (default):** Compare all current commitments across documents; exclude proposals and leave structural checks to hooks. No diff is required. For a named feature, release or document, follow only its claims and dependencies. A supplied PR or implementation can identify which documented behaviors to check, but is not itself a review target. Compare revisions only when requested. This check is advisory, not a PR round.
 
-**Assigned design or plan round:** Follow `docs/review-pr-lifecycle.md` for PR scope. In both rounds examine the supplied cumulative merge-base-to-head diff, resulting documents and incremental delta together. Trace changed claims across earlier work and unchanged dependencies. In Round 2 also verify accepted fixes and check for regressions even without a fix commit. For a local-only plan use the saved draft and related documents. A design may precede planning; for a plan require the map, design, plan, linked plans and verification. Report missing required inputs as **Incomplete**, never substitute a moving checkout.
+**Assigned design or plan round:** Follow `docs/pr-workflow.md` for PR scope. In both rounds examine the supplied cumulative merge-base-to-head diff, resulting documents and incremental delta together. Trace changed claims across earlier work and unchanged dependencies. In Round 2 also verify accepted fixes and check for regressions even without a fix commit. For a local-only plan use the saved draft and related documents. A design may precede planning; for a plan require the map, design, plan, linked plans and verification. Report missing required inputs as **Incomplete**, never substitute a moving checkout.
 
 In assigned rounds, check proposed targets for consistency with decisions, contracts and flows without treating proposals as approved, scheduled or implemented. Compare diagram nodes and arrows with the contract table's component names and allowed callers in both directions. Verify that `Depends on` references resolve and form an acyclic graph across the active and linked plans. Checking that a diagram or section exists does not verify these relationships.
 
@@ -22,7 +22,7 @@ Review these sources against each other, following explicit references to specs 
 
 - `AGENTS.md` (map), `docs/design-docs/design.md` and applicable `docs/design-docs/**/*.md` (intended behavior).
 - `docs/exec-plans/active/plan.md` and the `docs/exec-plans/active/plan-*.md` files it links (delivery scope and status).
-- `docs/verification.md` (required cases) and `docs/review-pr-lifecycle.md` for review and publication rules.
+- `docs/verification.md` (required cases) and `docs/pr-workflow.md` for review and publication rules.
 
 ## Trace each distinct behavior
 

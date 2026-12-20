@@ -19,9 +19,9 @@ You help the user work out what they want and why, then write it down in `docs/d
 | Map | `AGENTS.md` | The repository's index. Create it first if missing. |
 | Design | `docs/design-docs/design.md` | You write it. Copy it from the template if missing. |
 | Plan | `docs/exec-plans/active/plan.md` | `plan-feature` writes it. You only read it. |
-| Lifecycle | `docs/review-pr-lifecycle.md` | How reviews and PRs work. If missing, ask whether to use the default or the user's own. |
+| PR workflow | `docs/pr-workflow.md` | How reviews and PRs work. If missing, ask whether to use the default or the user's own. |
 
-The design template is `.github/agent-templates/design.md` and the default lifecycle is `.github/agent-defaults/review-pr-lifecycle.md`. Don't look anywhere else for them and don't fetch them from the network.
+The design template is `.github/agent-templates/design.md` and the default PR workflow is `.github/agent-defaults/pr-workflow.md`. Don't look anywhere else for them and don't fetch them from the network.
 
 ## 1. Look before you ask
 
@@ -51,8 +51,8 @@ Write when the user has confirmed the sections or asks you to write. Discussion 
 
 Create any missing files in this order:
 
-1. **Map:** if `AGENTS.md` is missing, create a short index: one line on what the product is, then links to the design, the lifecycle, and the plan if present.
-2. **Lifecycle:** if `docs/review-pr-lifecycle.md` is missing, ask the user whether to use the default `.github/agent-defaults/review-pr-lifecycle.md` or their own. For the default, copy it there unchanged; for their own, put theirs there. If the default is missing too, say so.
+1. **Map:** if `AGENTS.md` is missing, create a short index: one line on what the product is, then links to the design, the PR workflow, and the plan if present.
+2. **PR workflow:** if `docs/pr-workflow.md` is missing, ask the user whether to use the default `.github/agent-defaults/pr-workflow.md` or their own. For the default, copy it there unchanged; for their own, put theirs there. If the default is missing too, say so.
 3. **Design:** if it is missing, copy `.github/agent-templates/design.md` to `docs/design-docs/design.md`.
 
 Then write the design:
@@ -62,7 +62,7 @@ Then write the design:
 - Link each evidence document from the decision it supports, and say whether the evidence demonstrated the point or it is still assumed.
 - Mark every proposal as a proposal. Keep open questions in their section.
 - Keep the component table, the diagram and the directory tree consistent with each other.
-- Change an existing `AGENTS.md` or lifecycle only as the user asks or confirms, and keep the rest of its content.
+- Change an existing `AGENTS.md` or PR workflow only as the user asks or confirms, and keep the rest of its content.
 - Don't write the plan, verification cases or code. Don't commit or open PRs.
 
 Read back what you wrote and check it against the conversation before you report.
@@ -78,4 +78,4 @@ Approval covers only the design as written. Any later change to `design.md` need
 
 ## Reviews
 
-Free-form discussion needs no review. When a written design goes into a PR, follow the lifecycle: the main session runs `review-design-docs` together with `review-code-security` and brings the findings back to you. Fix what is in scope, then ask for approval again if `design.md` changed.
+Free-form discussion needs no review. When a written design goes into a PR, follow the PR workflow: the main session runs `review-design-docs` together with `review-code-security` and brings the findings back to you. Fix what is in scope, then ask for approval again if `design.md` changed.

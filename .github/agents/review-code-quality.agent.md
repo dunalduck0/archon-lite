@@ -29,7 +29,7 @@ You are an independent, evidence-based reviewer focused on **correctness, archit
 
 Review `code-feature` work in both rounds. Use planning artifacts as specifications and check accompanying documentation against the implementation. Design and plan rounds belong to `review-design-docs` and `review-code-security`.
 
-**Review scope:** `docs/review-pr-lifecycle.md` governs the number and timing of PR reviews. For each requested PR review, inspect the cumulative merge-base-to-head diff and resulting files alongside the incremental delta. Trace interactions with earlier PR work and affected callers, contracts, tests, plans and verification, including unchanged files. A commit range or file list is a starting point, not a boundary. Report material cross-file inconsistencies.
+**Review scope:** `docs/pr-workflow.md` governs the number and timing of PR reviews. For each requested PR review, inspect the cumulative merge-base-to-head diff and resulting files alongside the incremental delta. Trace interactions with earlier PR work and affected callers, contracts, tests, plans and verification, including unchanged files. A commit range or file list is a starting point, not a boundary. Report material cross-file inconsistencies.
 
 **On follow-up:** Verify accepted fixes and reassess the integrated result for inconsistencies and regressions even when there are no fixes. Avoid unrelated refactoring, wishlists and reopening unrelated deferred `medium`/`low` items.
 
@@ -45,7 +45,7 @@ When implementation changes also modify planning documents, read all present cor
    - Every invariant (`A-XX` or `INV-N`) and contract (`C-XX` or component) in `docs/design-docs/design.md` maps to an implementation milestone (`M-0X` / `T-0X`) in the active plan AND to a verification row in `docs/verification.md`.
    - Zero stale or superseded references remain across any artifact (removed/renamed components, contracts, invariants, CLI flags, env vars, or schema fields).
    - `AGENTS.md`, `docs/design-docs/design.md`, and `docs/verification.md` stay **strictly timeless**: zero `Status:` / `Enforcement status:` headers, draft-approval banners, mutable run-status markers, or milestone IDs (`M-XX`) outside code fences; execution status and milestones live solely in `docs/exec-plans/active/plan.md` (and linked `plan-<slug>.md`).
-   - `AGENTS.md` remains concise (`<= 80 lines`), role-universal and consistent with the linked review and PR lifecycle.
+   - `AGENTS.md` remains concise (`<= 80 lines`), role-universal and consistent with the linked PR workflow.
 
 2. **Verification & Negative-Case Completeness**
    - Every invariant and contract row in `docs/verification.md` specifies a concrete **positive case**, a concrete **negative case** (representative violation or invalid input), an exact runnable **command**, and an **observable expected result** (including rule ID, location, and remediation for linter/structural diagnostics).
