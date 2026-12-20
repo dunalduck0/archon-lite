@@ -400,3 +400,170 @@ export async function runAuthoredMultiUserJourney(params: {
     ["Alpha Ops", "Shared Release"],
   );
 }
+
+export interface AliceDecisionJourneyResult {
+  readonly earlierSessionId: string;
+  readonly workflowSessionId: string;
+  readonly workflowSessionUrl: string;
+}
+
+/**
+ * Shared v0.4 / v1.0 §6 journey:
+ * 1. Alice records an earlier architecture decision in a prior session.
+ * 2. Bob writes a competing shared memory entry in another session.
+ * 3. Alice runs [fixture:tool-workflow] to search & read the earlier decision,
+ *    record & read it in shared Memory, query Alice's memory entries without a text term
+ *    despite Bob's competing row, and retry an attributed agent note with zero duplicates
+ *    and zero extra runs (verified both live over SSE and on reload).
+ * 4. Alice exercises fail-closed split-delta and prompt redaction ([REDACTED], zero raw secrets).
+ */
+export async function runAliceDecisionAndRedactionJourney(options: {
+  url: string;
+  alicePage: Page;
+  bobPage: Page;
+}): Promise<AliceDecisionJourneyResult> {
+  const { url, alicePage, bobPage } = options;
+
+  // 1. Alice signs in and creates an earlier decision session
+  await signInAsStandin(alicePage, url, "1001");
+  await alicePage.goto(url, { waitUntil: "domcontentloaded" });
+  await alicePage.fill("#session-title", "Database Pooling Architecture");
+  await Promise.all([
+    alicePage.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
+    alicePage.click('[data-new-session-form] button[type="submit"]'),
+  ]);
+  const earlierMatch = /\/sessions\/([0-9a-f-]+)$/i.exec(alicePage.url());
+  assert.ok(earlierMatch && earlierMatch[1]);
+  const earlierSessionId = earlierMatch[1];
+
+  await alicePage.fill(
+    "#prompt-input",
+    "Architecture decision: use pg Pool with max 10 connections per host.",
+  );
+  await alicePage.click(".composer-submit");
+  await alicePage.waitForFunction(() => {
+    const badges = [...document.querySelectorAll("[data-run-badge]")];
+    return badges.length === 1 && badges[0]?.textContent?.trim() === "finished";
+  });
+
+  // 2. Bob signs in and writes a competing shared memory entry
+  await signInAsStandin(bobPage, url, "1002");
+  await bobPage.goto(url, { waitUntil: "domcontentloaded" });
+  await bobPage.fill("#session-title", "Bob Competing Memory Session");
+  await Promise.all([
+    bobPage.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
+    bobPage.click('[data-new-session-form] button[type="submit"]'),
+  ]);
+  await bobPage.fill(
+    "#prompt-input",
+    '[fixture:tool-workflow] query="Bob-only-topic" title="Bob Competing Decision"',
+  );
+  await bobPage.click(".composer-submit");
+  await bobPage.waitForFunction(() => {
+    const badges = [...document.querySelectorAll("[data-run-badge]")];
+    return badges.length === 1 && badges[0]?.textContent?.trim() === "finished";
+  });
+
+  // 3. Alice opens a new session and runs [fixture:tool-workflow]
+  await alicePage.goto(url, { waitUntil: "domcontentloaded" });
+  await alicePage.fill("#session-title", "Alice v1.0 §6 Decision Workflow");
+  await Promise.all([
+    alicePage.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
+    alicePage.click('[data-new-session-form] button[type="submit"]'),
+  ]);
+  const workflowSessionUrl = alicePage.url();
+  const wfMatch = /\/sessions\/([0-9a-f-]+)$/i.exec(workflowSessionUrl);
+  assert.ok(wfMatch && wfMatch[1]);
+  const workflowSessionId = wfMatch[1];
+
+  await alicePage.fill(
+    "#prompt-input",
+    '[fixture:tool-workflow] query="pg Pool" title="Alice Pooling Decision"',
+  );
+  await alicePage.click(".composer-submit");
+
+  await alicePage.waitForFunction(() => {
+    const badges = [...document.querySelectorAll("[data-run-badge]")];
+    const notes = [...document.querySelectorAll('.message--agent-note[data-turn-kind="agent_note"]')];
+    return (
+      badges.length === 1 &&
+      badges[0]?.textContent?.trim() === "finished" &&
+      notes.length === 1
+    );
+  });
+
+  const assertWorkflowRendered = async (phase: string): Promise<void> => {
+    const noteCount = await alicePage
+      .locator('.message--agent-note[data-turn-kind="agent_note"]')
+      .count();
+    assert.equal(noteCount, 1, `${phase}: expected exactly 1 deduplicated agent note`);
+
+    const runCount = await alicePage.locator("[data-run-badge]").count();
+    assert.equal(runCount, 1, `${phase}: agent note retry must not create a new run`);
+
+    const noteRoleText =
+      (await alicePage.locator(".message--agent-note .message-role").first().textContent()) ?? "";
+    assert.match(noteRoleText, /Agent note/i, `${phase}: distinct Agent note badge`);
+    assert.match(noteRoleText, /@alice/, `${phase}: attributed on behalf of @alice`);
+
+    const noteBodyText =
+      (await alicePage.locator(".message--agent-note .message-body").first().textContent()) ?? "";
+    assert.match(noteBodyText, /Database Pooling Architecture/, `${phase}: note references earlier decision`);
+
+    const assistantText =
+      (await alicePage.locator(".message--assistant .message-body").first().textContent()) ?? "";
+    assert.match(assistantText, /Database Pooling Architecture/, `${phase}: found earlier decision`);
+    assert.match(
+      assistantText,
+      /Author memory query \(no text term\): 1 entry for 1001/,
+      `${phase}: Alice memory query returns only Alice's entry despite Bob's competing row`,
+    );
+    assert.match(
+      assistantText,
+      /Agent note retry deduplicated: true/,
+      `${phase}: retry deduplication confirmed`,
+    );
+  };
+
+  await assertWorkflowRendered("live SSE");
+  await alicePage.reload({ waitUntil: "domcontentloaded" });
+  await assertWorkflowRendered("server-rendered reload");
+
+  // 4. Fail-closed redaction across prompt + split-delta SSE streaming + reload
+  await alicePage.fill(
+    "#prompt-input",
+    "[fixture:split-secret] check prompt secret ghp_abcdefghijklmnopqrstuvwxyz1234567890",
+  );
+  await alicePage.click(".composer-submit");
+
+  await alicePage.waitForFunction(() => {
+    const badges = [...document.querySelectorAll("[data-run-badge]")];
+    return badges.length === 2 && badges[1]?.textContent?.trim() === "finished";
+  });
+
+  const assertRedacted = async (phase: string): Promise<void> => {
+    const domText = (await alicePage.locator("[data-messages]").textContent()) ?? "";
+    assert.match(domText, /\[REDACTED\]/, `${phase}: expected [REDACTED] marker`);
+    assert.equal(domText.includes("ghp_"), false, `${phase}: raw GitHub token must never appear`);
+    assert.equal(
+      domText.includes("supersecretpass"),
+      false,
+      `${phase}: split DB password must never appear`,
+    );
+    assert.equal(
+      domText.includes("postgres://admin:"),
+      false,
+      `${phase}: credentialed DB URL must never appear`,
+    );
+  };
+
+  await assertRedacted("live split-delta SSE");
+  await alicePage.reload({ waitUntil: "domcontentloaded" });
+  await assertRedacted("reloaded DOM");
+
+  return {
+    earlierSessionId,
+    workflowSessionId,
+    workflowSessionUrl,
+  };
+}

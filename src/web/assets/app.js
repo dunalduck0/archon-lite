@@ -245,6 +245,7 @@
       empty.remove();
     }
 
+    var isAgentNote = turn.kind === "agent_note";
     var turnAuthorId = (run && run.authorId) || turn.authorId || "";
     var turnAuthorLogin = (run && run.authorLogin) || turn.authorLogin || "member";
     var isAuthor = Boolean(currentUserId && turnAuthorId && currentUserId === turnAuthorId);
@@ -252,8 +253,11 @@
     var article = messagesEl.querySelector('[data-turn-id="' + CSS.escape(turn.id) + '"]');
     if (!article) {
       article = document.createElement("article");
-      article.className = "message message--" + turn.role;
+      article.className = isAgentNote
+        ? "message message--agent-note"
+        : "message message--" + turn.role;
       article.setAttribute("data-turn-id", turn.id);
+      article.setAttribute("data-turn-kind", isAgentNote ? "agent_note" : "message");
       if (turnAuthorId) {
         article.setAttribute("data-author-id", turnAuthorId);
       }
@@ -262,11 +266,23 @@
       }
 
       var roleEl = document.createElement("div");
-      roleEl.className = "message-role";
-      if (turn.role === "user") {
-        roleEl.textContent = turnAuthorLogin + (isAuthor ? " (You)" : "");
+      if (isAgentNote) {
+        roleEl.className = "message-role message-role--agent-note";
+        var noteBadge = document.createElement("span");
+        noteBadge.className = "agent-note-badge";
+        noteBadge.textContent = "Agent note";
+        roleEl.appendChild(noteBadge);
+        roleEl.appendChild(document.createTextNode(" on behalf of "));
+        var strongLogin = document.createElement("strong");
+        strongLogin.textContent = "@" + turnAuthorLogin;
+        roleEl.appendChild(strongLogin);
       } else {
-        roleEl.textContent = "Assistant · for " + turnAuthorLogin;
+        roleEl.className = "message-role";
+        if (turn.role === "user") {
+          roleEl.textContent = turnAuthorLogin + (isAuthor ? " (You)" : "");
+        } else {
+          roleEl.textContent = "Assistant · for " + turnAuthorLogin;
+        }
       }
       article.appendChild(roleEl);
 
@@ -275,7 +291,7 @@
       bodyEl.setAttribute("data-turn-content", turn.id);
       article.appendChild(bodyEl);
 
-      if (turn.role === "assistant" && turn.runId) {
+      if (!isAgentNote && turn.role === "assistant" && turn.runId) {
         var metaEl = document.createElement("div");
         metaEl.className = "run-meta";
         metaEl.setAttribute("data-run-meta", turn.runId);
@@ -318,7 +334,7 @@
 
     var contentEl = article.querySelector('[data-turn-content="' + CSS.escape(turn.id) + '"]');
     if (contentEl) {
-      if (turn.role === "assistant") {
+      if (isAgentNote || turn.role === "assistant") {
         var renderMd = typeof window.renderSafeMarkdown === "function" ? window.renderSafeMarkdown : null;
         if (renderMd) {
           contentEl.innerHTML = renderMd(turn.content || "");
@@ -333,7 +349,7 @@
       }
     }
 
-    if (run) {
+    if (!isAgentNote && run) {
       updateRunStatus(
         messagesEl,
         sessionId,
@@ -488,6 +504,15 @@
           } else {
             contentEl.textContent = payload.content || "";
           }
+        }
+      } catch (_) {}
+    });
+
+    eventSource.addEventListener("agent.note", function (event) {
+      try {
+        var payload = JSON.parse(event.data);
+        if (payload.turn) {
+          upsertTurn(messagesEl, sessionId, payload.turn, null, currentUserId);
         }
       } catch (_) {}
     });

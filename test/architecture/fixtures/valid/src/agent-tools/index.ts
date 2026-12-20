@@ -1,0 +1,9 @@
+import { initMemory } from "../memory/index.ts";
+import { redact } from "../redaction/index.ts";
+import { initSessions } from "../sessions/index.ts";
+
+export function createTools() {
+  initMemory();
+  initSessions("token");
+  return redact("tools");
+}

@@ -1,20 +1,20 @@
-# Archon-Lite v0.3 implementation plan
+# Archon-Lite v0.4 implementation plan
 
 Status: completed
 
-**Goal:** Share Sessions among explicitly admitted GitHub members without transferring run authority or credentials, and recover their work from PostgreSQL. References use the [design](../../design-docs/design.md)'s End-to-end flows and Architecture invariants.
+**Goal:** Let Alice retrieve a decision, share it in Memory and leave one attributed note without exposing secrets or transferring run authority. Use the [design](../../design-docs/design.md)'s End-to-end flows and Architecture invariants for the v0.4 scope of [v1.0 §6](../../target/design-v1.0.md#6-user-scenarios).
 
 ## Execution policy
 
 - After explicit approval, one PR per milestone through the owning session. Work in an isolated Windows worktree; each milestone owns this log and `AGENTS.md` Layout in sequence. Record actual results separately from planned checks.
-- **Verified by inspection:** `src/index.ts` wires `web` → `sessions` → `copilot-adapter`, recovers before listen and disposes sessions before adapter. C-01 calls synchronous C-02 operations; C-02 uses JSON or memory; C-03 caches one client behind `clientFactory`. Reuse the lifecycle, replay, Markdown parity, structural fixtures and both Edge harnesses. The [probe](../../design-docs/edge-ssh-probe.md) and M-04 log establish disposable profiles, SSH and LAN restart with JSON, not PostgreSQL.
-- **Unverified:** rootless Docker, updated Linux cache, private database and fixed app ports (M-05); isolated concurrent authors through the SDK seam (M-06); transactional replay and recovery on Ubuntu (M-07). Live GitHub OAuth remains an outstanding operator proof, not an automated gate.
+- **Verified:** M-07 results and `test/e2e/ubuntu-pg-check.ts` establish PostgreSQL rollback and reopen; `src/sessions/index.ts` serializes mutations with `withSessionLock` but appends raw deltas. `src/index.ts` migrates before recovery; C-03 currently creates streaming SDK sessions without tools. The architecture checker knows only four product components.
+- **Unverified:** split-secret and failure handling plus real memory migration/search (M-08); per-attempt SDK bindings, display withholding and the complete two-host workflow (M-09). Live GitHub OAuth remains outside these offline proofs.
 - **Every PR:** Windows worktree root `npm ci`, `npm run typecheck`, `npm test`; Ubuntu Node 24 [CI](../../../.github/workflows/ci.yml) checkout root after existing cache warm-up, with `npm_config_offline=true`: `npm ci --offline --no-audit --no-fund`, `npm run typecheck`, `npm test`. Require zero exits; missing offline dependencies fail without fetching. No browser, SSH, LAN or database service in `npm test`.
-- **Browser gates:** run both existing scripts from that Windows root. Serialize fixed endpoints, use fresh disposable headless `msedge.exe` profiles per browser session and isolated run directories. Even on timeout or forced failure close streams, profiles and owned processes, release ports and delete only run-owned data/resources; fail on leaks, verify clean rerun and retain only sanitized diagnostics. Do not publish the intermediate mixed-storage or incomplete authorization builds as v0.3.
+- **Edge gates:** from the same Windows root run `npm run test:e2e` (loopback, no `DATABASE_URL`) and `npm run test:e2e:ubuntu` (direct `http://192.168.1.55:4302`, no tunnel). Reuse harness launch of `node src/index.ts`, bounded `/login` readiness and fresh disposable headless `msedge.exe` profiles. Serialize fixed listeners and shared Ubuntu staging before copying; isolate databases and run directories under `~/arena/c3/` on `homeserver-dev` as `copilot-dev`. Retain private rootless `c3-postgres` (`--memory=1g`, `127.0.0.1:4332`). Even on forced failure close streams, profiles and owned processes, release ports and remove only owned resources; require clean rerun and sanitized diagnostics.
 
 ## Test approach
 
-Extend static import, cycle and dependency fixtures; use units for Markdown, identity and client isolation. Exercise real components in memory and over loopback HTTP/SSE; check transactions and reopen against real Ubuntu PostgreSQL. Share Playwright Edge journeys between Windows memory and direct LAN, with process restart on Ubuntu. Substitute only GitHub OAuth/profile responses (`ARCHON_AUTH_MODE=standin`) and the external Copilot SDK (`ARCHON_COPILOT_MODE=offline`, injected SDK client for boundary races). No external calls during tests, including avatar loads.
+Extend static import and cycle fixtures. Use offline units for redaction, queries and tool scope; integrate real stores, adapter, HTTP and SSE in memory. Use Ubuntu PostgreSQL for full-text search, commit races and restart; share Playwright Edge journeys across both hosts. Substitute only GitHub OAuth/profile responses (`ARCHON_AUTH_MODE=standin`) and the external Copilot SDK (`ARCHON_COPILOT_MODE=offline`, injected SDK client for registration). Use synthetic secrets and deterministic failure inputs, not replacement Archon-Lite components.
 
 ## Roadmap
 
@@ -32,14 +32,20 @@ flowchart LR
   subgraph Delivery["v0.2 Browser and deployment · complete"]
     M04["M-04 Edge controls and LAN recovery"]
   end
-  subgraph Access["v0.3 Workspace access"]
+  subgraph Access["v0.3 Workspace access · complete"]
     M05["M-05 Admitted browsers"]
   end
-  subgraph Sharing["v0.3 Shared execution"]
+  subgraph Sharing["v0.3 Shared execution · complete"]
     M06["M-06 Authored Sessions"]
   end
-  subgraph Recovery["v0.3 Durable workspace"]
+  subgraph Recovery["v0.3 Durable workspace · complete"]
     M07["M-07 PostgreSQL recovery"]
+  end
+  subgraph Storage["v0.4 Safe shared history"]
+    M08["M-08 Redacted Sessions and Memory"]
+  end
+  subgraph Tools["v0.4 Agent workflow"]
+    M09["M-09 Bounded tools and live notes"]
   end
   M01 --> M02
   M01 --> M03
@@ -48,6 +54,8 @@ flowchart LR
   M04 --> M05
   M05 --> M06
   M06 --> M07
+  M07 --> M08
+  M08 --> M09
 ```
 
 ## Milestones
@@ -55,6 +63,9 @@ flowchart LR
 Completed M-01 (offline session runs) and M-02 (local Sessions in Edge, depends on M-01) retain their original scope and gates in the [v0.1 plan](../../versions/plan-v0.1.md). The log below records delivery.
 
 Completed M-03 (recoverable session runs, depends on M-01) and M-04 (Edge controls and LAN recovery, depends on M-02 and M-03) retain their original scope in the [v0.2 plan](../../versions/plan-v0.2.md). The log records the actual Ubuntu command.
+
+<details>
+<summary>Completed v0.3 milestones M-05–M-07 (historical scope and flow numbers only)</summary>
 
 ### M-05 — Admitted browsers
 
@@ -108,6 +119,45 @@ Completed M-03 (recoverable session runs, depends on M-01) and M-04 (Edge contro
 - Ubuntu restart preserves roster, revocation, holder, participants and authors. Interrupted `running` requeues with fresh `attemptId` under its author; queued work finishes once in order, waiting remains answerable only by its author, stopped/blocked/finished/failed stay put. Use distinguishable author grants to expose wrong-client recovery.
 - Real failed writes expose no uncommitted state or events. After reopen identical retries return the original run, changed content conflicts; `Last-Event-ID` replays strictly later `id: <seq>` then live, missing/malformed/evicted cursors get `session.snapshot` then live. Failure during restart leaves no owned listener, profile or database after cleanup and permits immediate rerun.
 
+</details>
+
+### M-08 — Redacted Sessions and Memory
+
+**Depends on:** M-07.
+
+**Owns:** planned `src/redaction/`, `src/memory/`; `src/sessions/`, `src/copilot-adapter/errors.ts`, `src/index.ts`, `test/architecture/` including fixtures, `test/core/`, `test/web/entrypoint.test.ts`, `test/e2e/ubuntu-pg-check.ts`, `test/e2e/ubuntu-harness.ts`.
+
+**Work:**
+
+- First reproduce leakage with synthetic split deltas and exercise a redaction failure through real sinks. In the isolated Ubuntu check prove migration alongside v0.3 data, PostgreSQL full-text and substring-only matches, rollback and reopen before relying on C-05.
+- Deliver zero-dependency C-07 for every family in the design’s Fail-closed secret redaction decision. Replace adapter-only masking and guard startup/shutdown diagnostics. Apply `redactText`, `redactForStorage` and `redactForLog` before mutations or emission; provide `redactForDisplay` for M-09. Evaluate accumulated assistant content before releasing safe deltas, including interrupted streams. Cover prompts, answers, questions, run copies, turns, events and errors, not just final text.
+- Implement C-05 `migrate`/`dispose`, `search`, `query`, `read`, `write` in memory and on `memory_entries`; wire `DATABASE_URL` migration before recovery and disposal on exit. Preserve source, author and timestamps. Apply `authorId`, `createdAfter`/`createdBefore`, `sourceSessionId` before `limit` without requiring text. Deduplicate `(sourceRunId, requestId)` atomically without retaining raw secrets.
+- Extend C-02 with `searchSessions` passages, `querySessions` (`status`, `creatorId`, `participantId`, `createdAfter`/`createdBefore` and nullable `repository` before limit), `readSessionSlice` and `appendAgentNote`. Reuse serialized commit, rollback and replay for current-session `kind: 'agent_note'` attributed to the active run and author, fenced by `attemptId` and unique by `(runId, requestId)`. Provide the active-attempt guard M-09 needs through **both** write commits without importing memory into sessions.
+- Extend the checker and positive/negative fixtures for exactly the A-01 diagram and entrypoint wiring, including planned `agent-tools`, leaf isolation, forbidden reverse edges and cycles. A-01-DB-BOUNDARY allows `pg` only in `identity`, `sessions`, `memory`.
+
+**Done when:** Windows root and Linux CI `npm run typecheck`, `npm test` plus Windows root `npm run test:e2e:ubuntu` pass for Alice’s §6 decision and restart scenarios at the store boundary (Flows 2–5; A-01, A-02, A-04–A-07):
+
+- Invalid graphs fail the intended rule. Synthetic secrets become `[REDACTED]` without leaking fragments in rows, replay or logs. `RedactionError` leaves no failed write, publication or raw diagnostic; display failure yields `[CONTENT WITHHELD: REDACTION FAILED]`. Migration failure prevents listening.
+- Matching entries beyond nonmatching rows survive small limits. Invalid/missing inputs yield C-02/C-05 typed errors. Concurrent retries and reopen preserve one attributed entry per key; changed input conflicts even when masking would look identical. `StaleAttemptError` or failed commit leaves no note, extra event or run. Verify directly through stores, without registered tools.
+
+### M-09 — Bounded tools and live notes
+
+**Depends on:** M-08.
+
+**Owns:** planned `src/agent-tools/`; `src/index.ts`, `src/sessions/`, `src/copilot-adapter/`, `src/web/` including assets, `test/core/`, `test/web/`, `test/e2e/`, `README.md`.
+
+**Work:**
+
+- First capture creation and resumed registrations through the existing SDK client factory against locked types. Drive a display failure through real HTML/SSE and run the shared journey against the staged Ubuntu app to expose missing bindings, unsafe rendering or lost writes.
+- Wire C-06 at the entrypoint, not by reverse imports. C-02 supplies immutable `sessionId`, `runId`, `attemptId`, `authorId`, `authorLogin` to C-03 for each start, resume and recovery. Register `sessions.search`, `sessions.query`, `sessions.read`, `sessions.write`, `memory.search`, `memory.query`, `memory.read`, `memory.write` on the original author’s isolated client. Use M-08’s bounded reads, filters, retry keys and commit fence; return only redacted shared content, including safe errors.
+- Make `[fixture:tool-workflow]` invoke those same handlers and use actual results in Alice’s §6 journey. C-01 renders distinct agent notes on behalf of `@authorLogin`, never human turns. Apply C-07 before safe Markdown and SSE serialization, including legacy content, replay and snapshots. Keep C-04 admission checks on live delivery. Document offline launch, tool scope and failure markers.
+- Share the journey across Edge runners. Target Windows `127.0.0.1:4301` without inheriting `DATABASE_URL` (current harness selects 4310–4329; support the design endpoint and refuse collisions). Correlate Ubuntu browser IDs with real persisted entries and notes across process restart. Exercise withholding with controlled test inputs, never a production bypass.
+
+**Done when:** Windows root and Linux CI `npm run typecheck`, `npm test` and Windows root `npm run test:e2e`, `npm run test:e2e:ubuntu` pass for Flows 1–5, A-01–A-07, including §6 shared history, turn handoff, Stop, lost access, Alice’s decision and restart within v0.4:
+
+- Both Edge targets find and read an earlier decision, record and read it in Memory, list Alice’s entries without text despite competing rows, and retry a note with exactly one attributed live and reloaded note and no new run. Ubuntu retains one corresponding `memory_entries` row and note after restart. Streaming, reconnect and reload show the redaction or withholding marker, never a split secret or executable markup.
+- Offline SDK and HTTP/SSE checks reject malformed or forged scope (`AgentToolInputError`, `AgentToolScopeError`), cross-session writes and attempted control changes. Race Stop against both writes: stale handlers cannot commit or trigger actions, fresh bindings retain the author after handoff. No SQL, credentials or private records escape even on failure; revoked viewers receive no further events.
+
 ## Progress log
 
 - 2026-12-20 — Initial draft. No implementation or product verification yet.
@@ -127,3 +177,8 @@ Completed M-03 (recoverable session runs, depends on M-01) and M-04 (Edge contro
 - 2026-12-20 M-06 DONE — gate: pass — verified: C-01, C-02, C-03, A-01, A-02, A-03, A-04, A-05, A-06, Flow 1, Flow 2, Flow 3, Flow 4 — commands: npm ci --offline, npm run typecheck, npm test (57/57 pass), npm run test:e2e (7/7 pass) — notes: Windows local verification; replaced shared process Copilot token with per-user isolated SDK client pool (useLoggedInUser: false, credential rotation, retireUserClient, CopilotAuthError); added authored sessions (creator, participants excluding viewers/claim-only users, serialized claimTurn, TurnOwnershipError/RunOwnershipError 403, submitter-only Stop/Resume/Answer independent of turn holder, C-04 copilotToken resolution and onCredentialChange retirement independent of githubToken); added bookmarkable Home ?creator=&participant=&sort=&dir= filters/sorts and live turn-handoff SSE + actor-correct UI controls; verified multi-user Alice & Bob Edge E2E with two disposable profiles; arena local delivery (no commit/push/PR).
 - 2026-12-20 M-07 STARTED — dunalduck0-arena-c3-neon
 - 2026-12-20 M-07 DONE — gate: pass — verified: C-01, C-02, C-03, C-04, A-01, A-02, A-03, A-04, A-05, A-06, Flow 1, Flow 2, Flow 3, Flow 4 — commands: npm ci --offline --no-audit --no-fund, npm run typecheck, npm test (56/56 pass), npm run test:e2e (7/7 pass), npm run test:e2e:ubuntu (4/4 pass) — notes: Windows local verification + real Ubuntu LAN & rootless Docker PostgreSQL verification on homeserver-dev (c3-postgres postgres:16-alpine --memory=1g 127.0.0.1:4332, server 192.168.1.55:4302); migrated C-02 src/sessions/ to PostgreSQL (src/sessions/postgres-backend.ts owning sessions_sessions, sessions_participants, sessions_turns, sessions_runs, sessions_events; in-memory fallback when DATABASE_URL is omitted); retired ARCHON_DATA_DIR and deleted src/sessions/persistence.ts; adapted C-01/C-02/src/index.ts to serialized async transactional mutations preserving A-05 fencing and rollback; verified real PostgreSQL trigger rollback, reopen recovery across all 7 run statuses with distinguishable Alice/Bob credentials, idempotent requestId + 409 conflict, Last-Event-ID replay, multi-user Alice & Bob Ubuntu LAN restart recovery, and guaranteed cleanup of app process, port 4302, run DBs, Edge profiles, and c3-postgres; all v0.3 milestones (M-01..M-07) complete; arena local delivery (no commit/push/PR).
+- 2026-12-20 — PLAN UPDATED IN PLACE — v0.4 M-08 redacted Sessions and Memory, then M-09 bounded tools and live notes. No v0.4 implementation or gate results yet.
+- 2026-12-20 M-08 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-08 DONE — gate: pass — verified: C-02, C-03, C-05, C-07, A-01, A-02, A-04, A-05, A-07, Flow 5 (store boundary) — commands: npm ci --offline, npm run typecheck, npm test (71/71 pass), npm run test:e2e (7/7 pass), npm run test:e2e:ubuntu (4/4 pass) — notes: Windows local verification + real Ubuntu rootless Docker PostgreSQL verification on homeserver-dev (c3-postgres 127.0.0.1:4332, server 192.168.1.55:4302); extended A-01 architecture checker and fixtures for v0.4 redaction/memory/agent-tools graph and A-01-DB-BOUNDARY; implemented zero-dependency leaf C-07 src/redaction/ with fail-closed RedactionError, display withholding marker, formatSafeErrorForLog, and split-delta createStreamingRedactor; implemented C-05 src/memory/ (memory_entries PG + atomic in-memory, FTS + substring-only ILIKE search, filters before limit, SHA-256 raw-input requestFingerprint conflict detection, beforeCommit active-attempt rollback hook); extended C-02 src/sessions/ with nullable repository, fail-closed streaming/storage redaction, searchSessions/querySessions/readSessionSlice, appendAgentNote with idempotency/conflict/StaleAttemptError, and withActiveAttemptGuard; wired C-05 + C-07 into src/index.ts and C-03 errors; verified real Ubuntu PG migration alongside v0.3 data, PG FTS + substring-only matches, rollback, reopen, and zero raw secret fragments in memory_entries/sessions_turns/sessions_events; arena local delivery (no commit/push/PR).
+- 2026-12-20 M-09 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 M-09 DONE — gate: pass — verified: C-01, C-02, C-03, C-04, C-05, C-06, C-07, A-01, A-02, A-03, A-04, A-05, A-06, A-07, Flow 1, Flow 2, Flow 3, Flow 4, Flow 5 — commands: npm ci --offline, npm run typecheck, npm test (76/76 pass), npm run test:e2e (8/8 pass), npm run test:e2e:ubuntu (5/5 pass) — notes: Windows local verification + real Ubuntu LAN & rootless Docker PostgreSQL verification on homeserver-dev (c3-postgres 127.0.0.1:4332, server 192.168.1.55:4302); implemented C-06 src/agent-tools/ (8 bounded tools bound per attempt to frozen context, AgentToolInputError/AgentToolScopeError enforcement, active-attempt commit fencing on sessions.write and memory.write, safe error/output redaction); extended C-03 src/copilot-adapter/ with createSession/resumeSession tool registration via setToolProvider, [fixture:tool-workflow] invoking real handlers, and [fixture:split-secret]; wired C-06 acyclically at src/index.ts and supplied attemptId/authorLogin from C-02; updated C-01 src/web/ for distinct attributed agent_note rendering over HTTP and live SSE (agent.note) plus C-07 redactForDisplay before safe Markdown and SSE serialization (with [CONTENT WITHHELD: REDACTION FAILED] withholding and zero post-revocation bytes); updated E2E harness for 127.0.0.1:4301 default with collision refusal and stripped DATABASE_URL; verified Alice v1.0 §6 scenario on both Windows 127.0.0.1:4301 and Ubuntu 192.168.1.55:4302 with server restart, direct PostgreSQL correlation (1 Alice memory_entries row, 1 deduplicated agent_note, [REDACTED] stored, 0 raw secrets across memory_entries/sessions_turns/sessions_events), and guaranteed cleanup of app process, Edge profiles, and c3-postgres; all v0.4 milestones (M-01..M-09) complete; arena local delivery (no commit/push/PR).

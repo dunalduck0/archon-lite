@@ -4,6 +4,7 @@ import type {
   GitHubProfile,
   MemberRecord,
 } from "../identity/index.ts";
+import { defaultRedactor, type Redactor } from "../redaction/index.ts";
 import type {
   RunSnapshot,
   SessionSnapshot,
@@ -204,6 +205,7 @@ export function renderHomePage(options: {
   filters?: HomeFilterState;
   nonce: string;
   auth?: AuthenticatedSession;
+  redactor?: Redactor;
 }): string {
   const filters: HomeFilterState = options.filters ?? {
     creator: "",
@@ -378,12 +380,15 @@ function renderRunControls(
 function renderRunQuestion(
   sessionId: string,
   run: RunSnapshot,
+  redactor: Redactor,
   currentUserId?: string,
 ): string {
   const encodedSession = encodeURIComponent(sessionId);
   const encodedRun = encodeURIComponent(run.id);
   const isWaiting = run.status === "waiting" && run.pendingQuestion !== undefined;
-  const questionText = isWaiting ? run.pendingQuestion!.prompt : "";
+  const questionText = isWaiting
+    ? redactor.redactForDisplay(run.pendingQuestion!.prompt)
+    : "";
   const isAuthor = Boolean(currentUserId && currentUserId === run.authorId);
 
   const answerControls = isAuthor
@@ -405,8 +410,19 @@ function renderTurn(
   sessionId: string,
   turn: TurnSnapshot,
   runById: ReadonlyMap<string, RunSnapshot>,
+  redactor: Redactor,
   currentUserId?: string,
 ): string {
+  const safeContent = redactor.redactForDisplay(turn.content);
+
+  if (turn.kind === "agent_note") {
+    const bodyHtml = renderSafeMarkdown(safeContent);
+    return `<article class="message message--agent-note" data-turn-id="${escapeHtml(turn.id)}" data-turn-kind="agent_note" data-author-id="${escapeHtml(turn.authorId)}"${turn.runId ? ` data-run-id="${escapeHtml(turn.runId)}"` : ""}>
+    <div class="message-role message-role--agent-note"><span class="agent-note-badge">Agent note</span> on behalf of <strong>@${escapeHtml(turn.authorLogin)}</strong></div>
+    <div class="message-body markdown-body" data-turn-content="${escapeHtml(turn.id)}">${bodyHtml}</div>
+  </article>`;
+  }
+
   const run = turn.runId !== undefined ? runById.get(turn.runId) : undefined;
   const isOwnTurn = Boolean(currentUserId && currentUserId === turn.authorId);
   const roleLabel =
@@ -415,13 +431,14 @@ function renderTurn(
       : `Assistant · for ${escapeHtml(turn.authorLogin)}`;
   const bodyHtml =
     turn.role === "assistant"
-      ? renderSafeMarkdown(turn.content)
-      : `<p>${escapeHtml(turn.content).replace(/\r?\n/g, "<br>")}</p>`;
+      ? renderSafeMarkdown(safeContent)
+      : `<p>${escapeHtml(safeContent).replace(/\r?\n/g, "<br>")}</p>`;
 
   const showError =
     run !== undefined &&
     (run.status === "failed" || run.status === "blocked") &&
     Boolean(run.errorMessage);
+  const safeError = showError ? redactor.redactForDisplay(run.errorMessage!) : "";
 
   const runFooter =
     turn.role === "assistant" && run !== undefined
@@ -430,16 +447,16 @@ function renderTurn(
             <span class="status-pill status-pill--${escapeHtml(run.status)}" data-run-badge="${escapeHtml(run.id)}">${escapeHtml(run.status)}</span>
             <div class="run-controls" data-run-controls="${escapeHtml(run.id)}">${renderRunControls(sessionId, run, currentUserId)}</div>
           </div>
-          ${renderRunQuestion(sessionId, run, currentUserId)}
+          ${renderRunQuestion(sessionId, run, redactor, currentUserId)}
           ${
             showError
-              ? `<div class="run-error" role="alert" data-run-error="${escapeHtml(run.id)}">${escapeHtml(run.errorMessage!)}</div>`
+              ? `<div class="run-error" role="alert" data-run-error="${escapeHtml(run.id)}">${escapeHtml(safeError)}</div>`
               : `<div class="run-error" role="alert" data-run-error="${escapeHtml(run.id)}" hidden></div>`
           }
         </div>`
       : "";
 
-  return `<article class="message message--${turn.role}" data-turn-id="${escapeHtml(turn.id)}" data-author-id="${escapeHtml(turn.authorId)}"${turn.runId ? ` data-run-id="${escapeHtml(turn.runId)}"` : ""}>
+  return `<article class="message message--${turn.role}" data-turn-id="${escapeHtml(turn.id)}" data-turn-kind="${escapeHtml(turn.kind ?? "message")}" data-author-id="${escapeHtml(turn.authorId)}"${turn.runId ? ` data-run-id="${escapeHtml(turn.runId)}"` : ""}>
     <div class="message-role">${roleLabel}</div>
     <div class="message-body markdown-body" data-turn-content="${escapeHtml(turn.id)}">${bodyHtml}</div>
     ${runFooter}
@@ -452,8 +469,10 @@ export function renderSessionPage(options: {
   nonce: string;
   auth?: AuthenticatedSession;
   errorMessage?: string;
+  redactor?: Redactor;
 }): string {
   const { session } = options;
+  const redactor = options.redactor ?? defaultRedactor;
   const currentUserId = options.auth?.member.githubId ?? "";
   const isTurnHolder = currentUserId.length > 0 && currentUserId === session.turnHolderId;
   const runById = new Map<string, RunSnapshot>(session.runs.map((run) => [run.id, run]));
@@ -466,10 +485,15 @@ export function renderSessionPage(options: {
   const turnsHtml =
     session.turns.length === 0
       ? `<p class="empty-conversation" data-empty-conversation>Submit a prompt below to start streaming a response.</p>`
-      : session.turns.map((turn) => renderTurn(session.id, turn, runById, currentUserId)).join("\n");
+      : session.turns
+          .map((turn) => renderTurn(session.id, turn, runById, redactor, currentUserId))
+          .join("\n");
 
-  const errorBannerHtml = options.errorMessage
-    ? `<div class="form-error" role="alert" data-form-error>${escapeHtml(options.errorMessage)}</div>`
+  const safeErrorMessage = options.errorMessage
+    ? redactor.redactForDisplay(options.errorMessage)
+    : undefined;
+  const errorBannerHtml = safeErrorMessage
+    ? `<div class="form-error" role="alert" data-form-error>${escapeHtml(safeErrorMessage)}</div>`
     : `<div class="form-error" role="alert" data-form-error hidden></div>`;
 
   const claimTurnFormHtml = `<form class="inline-action-form" method="POST" action="/sessions/${encodeURIComponent(session.id)}/turn/claim" data-claim-turn-form${isTurnHolder ? " hidden" : ""}>

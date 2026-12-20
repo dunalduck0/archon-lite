@@ -11,6 +11,7 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
 const ENTRYPOINT = path.join(REPO_ROOT, "src", "index.ts");
 
 export const E2E_HOST = "127.0.0.1";
+export const E2E_DEFAULT_PORT = 4301;
 export const E2E_PORT_MIN = 4310;
 export const E2E_PORT_MAX = 4329;
 
@@ -42,9 +43,12 @@ export async function isPortFree(host: string, port: number): Promise<boolean> {
 
 export async function findAvailableE2ePort(preferred?: number): Promise<number> {
   if (preferred !== undefined) {
-    if (preferred < E2E_PORT_MIN || preferred > E2E_PORT_MAX) {
+    const allowed =
+      preferred === E2E_DEFAULT_PORT ||
+      (preferred >= E2E_PORT_MIN && preferred <= E2E_PORT_MAX);
+    if (!allowed) {
       throw new Error(
-        `E2E port ${preferred} is outside allowed range ${E2E_PORT_MIN}-${E2E_PORT_MAX}.`,
+        `E2E port ${preferred} is outside allowed ports (${E2E_DEFAULT_PORT} or ${E2E_PORT_MIN}-${E2E_PORT_MAX}).`,
       );
     }
     if (await isPortFree(E2E_HOST, preferred)) {
@@ -53,12 +57,18 @@ export async function findAvailableE2ePort(preferred?: number): Promise<number> 
     throw new Error(`Preferred E2E port ${preferred} is already in use.`);
   }
 
+  if (await isPortFree(E2E_HOST, E2E_DEFAULT_PORT)) {
+    return E2E_DEFAULT_PORT;
+  }
+
   for (let port = E2E_PORT_MIN; port <= E2E_PORT_MAX; port += 1) {
     if (await isPortFree(E2E_HOST, port)) {
       return port;
     }
   }
-  throw new Error(`No free port available in range ${E2E_PORT_MIN}-${E2E_PORT_MAX}.`);
+  throw new Error(
+    `No free port available on ${E2E_DEFAULT_PORT} or in range ${E2E_PORT_MIN}-${E2E_PORT_MAX}.`,
+  );
 }
 
 export function createVerifiedDisposableProfileDir(): string {
@@ -160,18 +170,21 @@ export async function runWithE2eHarness<T>(
   const profileDir = createVerifiedDisposableProfileDir();
   const stderrChunks: string[] = [];
 
+  const childEnv: Record<string, string | undefined> = {
+    ...process.env,
+    HOST: E2E_HOST,
+    PORT: String(port),
+    ARCHON_AUTH_MODE: "standin",
+    ARCHON_ADMITTED_GITHUB_IDS: options.admittedGithubIds ?? "1001",
+    ARCHON_OWNER_GITHUB_ID: "1001",
+    ARCHON_COPILOT_MODE: "offline",
+    ARCHON_COPILOT_TOKEN: "",
+  };
+  delete childEnv.DATABASE_URL;
+
   const child = spawn(process.execPath, [ENTRYPOINT], {
     cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      HOST: E2E_HOST,
-      PORT: String(port),
-      ARCHON_AUTH_MODE: "standin",
-      ARCHON_ADMITTED_GITHUB_IDS: options.admittedGithubIds ?? "1001",
-      ARCHON_OWNER_GITHUB_ID: "1001",
-      ARCHON_COPILOT_MODE: "offline",
-      ARCHON_COPILOT_TOKEN: "",
-    },
+    env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
 

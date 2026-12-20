@@ -1,3 +1,5 @@
+import { formatSafeErrorForLog, redactText } from "../redaction/index.ts";
+
 export type CopilotAdapterErrorCode =
   | "MISSING_CREDENTIALS"
   | "AUTH_ERROR"
@@ -6,19 +8,8 @@ export type CopilotAdapterErrorCode =
   | "ADAPTER_DISPOSED"
   | "ABORTED";
 
-const SECRET_PATTERNS: readonly RegExp[] = [
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{8,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{8,}\b/g,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi,
-  /\b(?:token|secret|password|apikey|api_key)\s*[=:]\s*\S+/gi,
-];
-
 export function redactSensitiveText(input: string): string {
-  let result = input;
-  for (const pattern of SECRET_PATTERNS) {
-    result = result.replace(pattern, "[REDACTED]");
-  }
-  return result;
+  return redactText(input);
 }
 
 export class CopilotAdapterError extends Error {
@@ -30,7 +21,10 @@ export class CopilotAdapterError extends Error {
     message: string,
     options?: { cause?: unknown; safeMessage?: string },
   ) {
-    const safe = redactSensitiveText(options?.safeMessage ?? message);
+    const safe = formatSafeErrorForLog(
+      options?.safeMessage ?? message,
+      "Copilot adapter error (diagnostic withheld).",
+    );
     super(safe, options?.cause !== undefined ? { cause: options.cause } : undefined);
     this.name = new.target.name;
     this.code = code;

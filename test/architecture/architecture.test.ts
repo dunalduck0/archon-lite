@@ -105,3 +105,50 @@ test("invalid-db-outside-storage fixture fails with A-01-DB-BOUNDARY, file, line
     line: 1,
   });
 });
+
+test("invalid-redaction-leaf fixture fails with A-01-EDGE, file, line, and remediation", () => {
+  const violations = checkArchitecture(path.join(fixturesRoot, "invalid-redaction-leaf"));
+  assertViolation(violations, {
+    ruleId: "A-01-EDGE",
+    fileSuffix: "src/redaction/bad.ts",
+    line: 1,
+  });
+});
+
+test("invalid-sessions-memory-edge fixture fails with A-01-EDGE, file, line, and remediation", () => {
+  const violations = checkArchitecture(path.join(fixturesRoot, "invalid-sessions-memory-edge"));
+  assertViolation(violations, {
+    ruleId: "A-01-EDGE",
+    fileSuffix: "src/sessions/bad.ts",
+    line: 1,
+  });
+});
+
+test("invalid-memory-sessions-edge fixture fails with A-01-EDGE, file, line, and remediation", () => {
+  const violations = checkArchitecture(path.join(fixturesRoot, "invalid-memory-sessions-edge"));
+  assertViolation(violations, {
+    ruleId: "A-01-EDGE",
+    fileSuffix: "src/memory/bad.ts",
+    line: 1,
+  });
+});
+
+test("invalid-agent-tools-reverse-edge fixture fails with A-01-EDGE, file, line, and remediation", () => {
+  const violations = checkArchitecture(
+    path.join(fixturesRoot, "invalid-agent-tools-reverse-edge"),
+  );
+  assertViolation(violations, {
+    ruleId: "A-01-EDGE",
+    fileSuffix: "src/copilot-adapter/bad.ts",
+    line: 1,
+  });
+});
+
+test("invalid-db-in-agent-tools fixture fails with A-01-DB-BOUNDARY, file, line, and remediation", () => {
+  const violations = checkArchitecture(path.join(fixturesRoot, "invalid-db-in-agent-tools"));
+  assertViolation(violations, {
+    ruleId: "A-01-DB-BOUNDARY",
+    fileSuffix: "src/agent-tools/bad-db.ts",
+    line: 1,
+  });
+});

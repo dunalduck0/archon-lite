@@ -1,4 +1,11 @@
-import { CopilotClient, type SessionConfig } from "@github/copilot-sdk";
+import {
+  CopilotClient,
+  type ResumeSessionConfig,
+  type SessionConfig,
+  type Tool,
+} from "@github/copilot-sdk";
+
+export type { ResumeSessionConfig, SessionConfig, Tool };
 
 export interface LiveSdkClientOptions {
   readonly gitHubToken: string;
@@ -42,9 +49,26 @@ export interface SdkClientLike {
   stop(): Promise<Error[]>;
   forceStop(): Promise<void>;
   createSession(config: SessionConfig): Promise<SdkSessionLike>;
+  resumeSession?(sessionId: string, config: ResumeSessionConfig): Promise<SdkSessionLike>;
 }
 
 export type SdkClientFactory = (options: LiveSdkClientOptions) => SdkClientLike;
+
+function wrapSdkSession(
+  session: Awaited<ReturnType<CopilotClient["createSession"]>>,
+): SdkSessionLike {
+  return {
+    on(eventType: "assistant.message_delta" | "session.error", handler: (event: never) => void) {
+      if (eventType === "assistant.message_delta") {
+        return session.on("assistant.message_delta", handler as (event: SdkDeltaEvent) => void);
+      }
+      return session.on("session.error", handler as (event: SdkErrorEvent) => void);
+    },
+    sendAndWait: (messageOptions: { prompt: string }) => session.sendAndWait(messageOptions),
+    abort: () => session.abort(),
+    disconnect: () => session.disconnect(),
+  };
+}
 
 export function createLiveSdkClient(options: LiveSdkClientOptions): SdkClientLike {
   const client = new CopilotClient({
@@ -58,17 +82,14 @@ export function createLiveSdkClient(options: LiveSdkClientOptions): SdkClientLik
     forceStop: () => client.forceStop(),
     createSession: async (config: SessionConfig): Promise<SdkSessionLike> => {
       const session = await client.createSession(config);
-      return {
-        on(eventType: "assistant.message_delta" | "session.error", handler: (event: never) => void) {
-          if (eventType === "assistant.message_delta") {
-            return session.on("assistant.message_delta", handler as (event: SdkDeltaEvent) => void);
-          }
-          return session.on("session.error", handler as (event: SdkErrorEvent) => void);
-        },
-        sendAndWait: (messageOptions: { prompt: string }) => session.sendAndWait(messageOptions),
-        abort: () => session.abort(),
-        disconnect: () => session.disconnect(),
-      };
+      return wrapSdkSession(session);
+    },
+    resumeSession: async (
+      sessionId: string,
+      config: ResumeSessionConfig,
+    ): Promise<SdkSessionLike> => {
+      const session = await client.resumeSession(sessionId, config);
+      return wrapSdkSession(session);
     },
   };
 }

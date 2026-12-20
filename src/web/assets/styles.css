@@ -544,6 +544,11 @@ body.sidebar-collapsed .sidebar {
   background: var(--bg-surface);
 }
 
+.message--agent-note {
+  background: var(--bg-surface);
+  border-left: 4px solid var(--accent);
+}
+
 .message-role {
   font-size: 12px;
   font-weight: 600;
@@ -551,6 +556,26 @@ body.sidebar-collapsed .sidebar {
   letter-spacing: 0.04em;
   color: var(--text-muted);
   margin-bottom: 6px;
+}
+
+.message-role--agent-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.agent-note-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--accent);
+  color: #ffffff;
 }
 
 .markdown-body > :first-child {

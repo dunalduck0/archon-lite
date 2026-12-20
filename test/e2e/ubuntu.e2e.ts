@@ -8,6 +8,7 @@ import {
 } from "./harness.ts";
 import {
   runAdmissionAndLoginJourney,
+  runAliceDecisionAndRedactionJourney,
   runDisconnectDurabilityJourney,
   runStopFifoAndResumeJourney,
   runWaitingAnswerAndConflictJourney,
@@ -180,6 +181,86 @@ test("Ubuntu LAN E2E: real server restart preserves PostgreSQL sessions/turns/ru
         } finally {
           await aliceRecovered.close();
           await bobRecovered.close();
+        }
+      } finally {
+        if (bobContext !== undefined) {
+          try {
+            await bobContext.close();
+          } catch {
+            // Ensure temporary profile is still removed.
+          }
+        }
+        await removeDirWithRetries(bobProfileDir);
+      }
+    },
+    { admittedGithubIds: "1001,1002" },
+  );
+});
+
+test("Ubuntu LAN E2E: M-09 Alice v1.0 §6 decision workflow, shared Memory, deduplicated agent note, split-secret redaction, and PostgreSQL persistence across server restart", async () => {
+  await runWithUbuntuHarness(
+    async ({ url, context, page: alicePage, dbName, restartServer }) => {
+      const bobProfileDir = createVerifiedDisposableProfileDir();
+      let bobContext: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
+
+      try {
+        bobContext = await chromium.launchPersistentContext(bobProfileDir, {
+          channel: "msedge",
+          headless: true,
+          viewport: { width: 1280, height: 800 },
+        });
+        const bobPage = bobContext.pages()[0] ?? (await bobContext.newPage());
+
+        const { workflowSessionId, workflowSessionUrl } =
+          await runAliceDecisionAndRedactionJourney({ url, alicePage, bobPage });
+
+        // Close browser tabs before restarting the actual Ubuntu Node server
+        await alicePage.close();
+        await bobPage.close();
+
+        await restartServer();
+
+        // Correlate persisted memory_entries, sessions_turns, and sessions_events directly in PostgreSQL
+        const pgCounts = await runSsh(
+          `docker exec ${UBUNTU_PG_CONTAINER} psql -U ${UBUNTU_PG_USER} -d ${dbName} -tAc "SELECT (SELECT COUNT(*) FROM memory_entries WHERE author_id = '1001' AND source_session_id = '${workflowSessionId}') || '|' || (SELECT COUNT(*) FROM sessions_turns WHERE session_id = '${workflowSessionId}' AND kind = 'agent_note' AND author_id = '1001') || '|' || (SELECT COUNT(*) FROM memory_entries WHERE content LIKE '%ghp_%' OR content LIKE '%supersecretpass%') || '|' || (SELECT COUNT(*) FROM sessions_turns WHERE content LIKE '%ghp_%' OR content LIKE '%supersecretpass%') || '|' || (SELECT COUNT(*) FROM sessions_events WHERE payload_json::text LIKE '%ghp_%' OR payload_json::text LIKE '%supersecretpass%') || '|' || (SELECT COUNT(*) FROM sessions_turns WHERE session_id = '${workflowSessionId}' AND content LIKE '%[REDACTED]%');"`,
+        );
+        const [
+          aliceMemCount,
+          aliceNoteCount,
+          rawMemSecrets,
+          rawTurnSecrets,
+          rawEventSecrets,
+          redactedTurnCount,
+        ] = pgCounts.trim().split("|");
+        assert.equal(aliceMemCount, "1", `expected 1 Alice memory_entries row, got ${pgCounts}`);
+        assert.equal(aliceNoteCount, "1", `expected 1 deduplicated Alice agent_note row, got ${pgCounts}`);
+        assert.equal(rawMemSecrets, "0", `raw secret leaked into memory_entries: ${pgCounts}`);
+        assert.equal(rawTurnSecrets, "0", `raw secret leaked into sessions_turns: ${pgCounts}`);
+        assert.equal(rawEventSecrets, "0", `raw secret leaked into sessions_events: ${pgCounts}`);
+        assert.ok(
+          Number(redactedTurnCount) >= 1,
+          `expected [REDACTED] persisted in sessions_turns, got ${pgCounts}`,
+        );
+
+        // Reopen Alice's session in Edge after restart and verify live UI persistence
+        const aliceAfterRestart = await context.newPage();
+        try {
+          await aliceAfterRestart.goto(workflowSessionUrl, { waitUntil: "domcontentloaded" });
+          assert.equal(
+            await aliceAfterRestart
+              .locator('.message--agent-note[data-turn-kind="agent_note"]')
+              .count(),
+            1,
+          );
+          const domText = (await aliceAfterRestart.locator("[data-messages]").textContent()) ?? "";
+          assert.match(domText, /Database Pooling Architecture/);
+          assert.match(domText, /Agent note/);
+          assert.match(domText, /@alice/);
+          assert.match(domText, /\[REDACTED\]/);
+          assert.equal(domText.includes("ghp_"), false);
+          assert.equal(domText.includes("supersecretpass"), false);
+        } finally {
+          await aliceAfterRestart.close();
         }
       } finally {
         if (bobContext !== undefined) {

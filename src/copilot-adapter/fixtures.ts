@@ -1,10 +1,32 @@
 import { CopilotAbortedError, CopilotSdkError } from "./errors.ts";
 
+export interface AgentRunContext {
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly attemptId: number;
+  readonly authorId: string;
+  readonly authorLogin: string;
+}
+
+export interface AgentToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: Record<string, unknown>;
+  readonly handler: (args: Record<string, unknown>) => Promise<unknown>;
+}
+
+export type AgentToolProvider = (
+  context: AgentRunContext,
+) => readonly AgentToolDefinition[];
+
 export interface RunPromptInput {
   userId: string;
+  authorLogin?: string;
   credential?: string;
   sessionId: string;
   runId: string;
+  attemptId?: number;
+  sdkSessionId?: string;
   prompt: string;
   history: readonly ConversationMessage[];
   answer?: string;
@@ -30,6 +52,11 @@ export interface DeterministicRunStep {
     readonly reason: string;
   };
   readonly beforeChunk?: (index: number, input: RunPromptInput) => Promise<void> | void;
+  readonly runWithTools?: (
+    tools: readonly AgentToolDefinition[],
+    input: RunPromptInput,
+    onDelta: (delta: string) => void,
+  ) => Promise<void>;
 }
 
 export type OfflineScript = (input: RunPromptInput) => DeterministicRunStep;
@@ -81,7 +108,152 @@ export function createDeterministicScript(
   };
 }
 
+function extractQuotedParam(prompt: string, key: string): string | undefined {
+  const re = new RegExp(`${key}\\s*=\\s*"([^"]+)"`, "i");
+  const match = re.exec(prompt);
+  return match?.[1]?.trim();
+}
+
+function findTool(
+  tools: readonly AgentToolDefinition[],
+  name: string,
+): AgentToolDefinition {
+  const tool = tools.find((t) => t.name === name);
+  if (tool === undefined) {
+    throw new CopilotSdkError(`Required agent tool "${name}" is not registered.`);
+  }
+  return tool;
+}
+
+function createToolWorkflowStep(): DeterministicRunStep {
+  return {
+    chunks: [],
+    delayMs: 2,
+    runWithTools: async (tools, input, onDelta) => {
+      const searchTool = findTool(tools, "sessions.search");
+      const readTool = findTool(tools, "sessions.read");
+      const memoryWriteTool = findTool(tools, "memory.write");
+      const memoryReadTool = findTool(tools, "memory.read");
+      const memoryQueryTool = findTool(tools, "memory.query");
+      const sessionsWriteTool = findTool(tools, "sessions.write");
+
+      const query = extractQuotedParam(input.prompt, "query") ?? "decision";
+      const customNote = extractQuotedParam(input.prompt, "note");
+      const customTitle = extractQuotedParam(input.prompt, "title") ?? "Recorded Decision";
+
+      // 1. Search earlier sessions for the decision
+      const searchResult = (await searchTool.handler({ query, limit: 10 })) as {
+        matches: Array<{
+          sessionId: string;
+          title: string;
+          excerpt: string;
+        }>;
+      };
+      const earlierMatch =
+        searchResult.matches.find((m) => m.sessionId !== input.sessionId) ??
+        searchResult.matches[0];
+
+      let foundTitle = "No prior session matched";
+      let foundExcerpt = "No earlier decision found.";
+      let readTurnCount = 0;
+
+      if (earlierMatch !== undefined) {
+        // 2. Read the bounded turn slice from the matched session
+        const slice = (await readTool.handler({
+          sessionId: earlierMatch.sessionId,
+          offset: 0,
+          limit: 10,
+        })) as {
+          session: { id: string; title: string };
+          turns: Array<{ content: string; role: string }>;
+        };
+        foundTitle = slice.session.title;
+        readTurnCount = slice.turns.length;
+        const matchingTurn =
+          slice.turns.find((t) =>
+            t.content.toLowerCase().includes(query.toLowerCase()),
+          ) ?? slice.turns[0];
+        foundExcerpt = matchingTurn?.content ?? earlierMatch.excerpt;
+      }
+
+      // 3. Record decision in shared Memory (with idempotent requestId)
+      const memRequestId = `mem-${input.runId}`;
+      const memContent = `Decision from "${foundTitle}": ${foundExcerpt}`;
+      const writeResult = (await memoryWriteTool.handler({
+        title: customTitle,
+        content: memContent,
+        requestId: memRequestId,
+      })) as {
+        entry: { id: string; title: string; content: string; authorId: string; authorLogin: string };
+        deduplicated: boolean;
+      };
+
+      // 4. Read back the recorded memory entry
+      const readBack = (await memoryReadTool.handler({
+        id: writeResult.entry.id,
+      })) as {
+        entry: { id: string; title: string; content: string; authorId: string; authorLogin: string };
+      };
+
+      // 5. List author's memory entries WITHOUT a text search term
+      const authorEntries = (await memoryQueryTool.handler({
+        authorId: input.userId,
+        limit: 10,
+      })) as {
+        entries: Array<{ id: string; authorId: string; title: string }>;
+      };
+
+      // 6. Append attributed agent note to current session AND retry with same requestId
+      const noteRequestId = `note-${input.runId}`;
+      const noteContent =
+        customNote ??
+        `Recorded decision from **${foundTitle}** in shared Memory (\`${readBack.entry.id}\`). Author memory entries: ${authorEntries.entries.length}.`;
+
+      const firstNote = (await sessionsWriteTool.handler({
+        content: noteContent,
+        requestId: noteRequestId,
+      })) as {
+        turn: { id: string; authorLogin: string; kind?: string };
+        deduplicated: boolean;
+      };
+      const retryNote = (await sessionsWriteTool.handler({
+        content: noteContent,
+        requestId: noteRequestId,
+      })) as {
+        turn: { id: string; authorLogin: string; kind?: string };
+        deduplicated: boolean;
+      };
+
+      onDelta(`### Tool Workflow Complete\n\n`);
+      onDelta(`- Earlier decision session: **${foundTitle}** (${readTurnCount} turns read)\n`);
+      onDelta(`- Shared Memory entry: \`${readBack.entry.id}\` by @${readBack.entry.authorLogin}\n`);
+      onDelta(
+        `- Author memory query (no text term): ${authorEntries.entries.length} entr${authorEntries.entries.length === 1 ? "y" : "ies"} for \`${input.userId}\`\n`,
+      );
+      onDelta(
+        `- Agent note retry deduplicated: \`${String(retryNote.deduplicated)}\` (note \`${firstNote.turn.id}\` === \`${retryNote.turn.id}\`)\n`,
+      );
+    },
+  };
+}
+
 export function resolveDefaultOfflineStep(input: RunPromptInput): DeterministicRunStep {
+  if (input.prompt.includes("[fixture:tool-workflow]")) {
+    return createToolWorkflowStep();
+  }
+  if (input.prompt.includes("[fixture:split-secret]")) {
+    return {
+      chunks: [
+        "Checking credentials across stream chunks...\n\n",
+        "Split GitHub token: ghp_1234567890",
+        "abcdefghijklmnop1234567890\n",
+        "Split DB URL: postgres://admin:super",
+        "secretpass@127.0.0.1:4332/appdb\n",
+        "Stream check complete.\n",
+      ],
+      delayMs: 10,
+    };
+  }
   if (input.prompt.includes("[fixture:hostile-markdown]")) {
     return {
       chunks: HOSTILE_MARKDOWN_CHUNKS,
@@ -204,6 +376,7 @@ export async function runOfflineStep(
     readonly onQuestion?: (question: string) => void;
     readonly onBlocked?: (reason: string) => void;
   },
+  tools: readonly AgentToolDefinition[] = [],
 ): Promise<OfflineStepOutcome> {
   const signal = input.signal;
   throwIfAborted(signal);
@@ -212,6 +385,11 @@ export async function runOfflineStep(
     step.waitForQuestion !== undefined &&
     input.answer !== undefined &&
     input.answer.trim().length > 0;
+
+  if (step.runWithTools !== undefined && !isAnsweredContinuation) {
+    await raceWithAbort(step.runWithTools(tools, input, callbacks.onDelta), signal);
+    throwIfAborted(signal);
+  }
 
   const chunks = isAnsweredContinuation
     ? (step.waitForQuestion.answeredChunks?.(input.answer!, input) ?? [

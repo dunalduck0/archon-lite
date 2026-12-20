@@ -43,3 +43,13 @@ Every question, proposal, and approval gate from `talk-feature` and `plan-featur
 ### `plan-feature` Approval
 - **Question / Gate:** Approve updated `docs/exec-plans/active/plan.md` with `M-05`, `M-06`, and `M-07`.
 - **Proxy Answer:** Approved. The three-milestone split keeps identity/auth, per-user SDK/turn ownership, and PostgreSQL session recovery cleanly testable at each step.
+
+## v0.4 — Shared Memory, Fail-Closed Redaction, and Agent Tools
+
+### `talk-feature` Approval
+- **Question / Gate:** Approve evolved `docs/design-docs/design.md` for v0.4 (`C-07` fail-closed redaction `INV-8`, `C-05` shared `memory` with PostgreSQL `memory_*`, `C-06` `agent-tools` for Sessions & Memory Search/Query/Read/Write with attributed idempotent agent notes, updated `A-01` + `A-01-DB-BOUNDARY`, and `A-07`).
+- **Proxy Answer:** Approved as written. Acyclic wiring via `src/index.ts` keeps `copilot-adapter`, `sessions`, `memory`, and `agent-tools` cleanly decoupled and independently testable.
+
+### `plan-feature` Approval
+- **Question / Gate:** Approve updated `docs/exec-plans/active/plan.md` with `M-08` and `M-09`.
+- **Proxy Answer:** Approved. Splitting storage/redaction/Memory (`M-08`) from bounded agent tools + SDK/Web/Ubuntu E2E (`M-09`) keeps each milestone focused and verifiable.

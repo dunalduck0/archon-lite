@@ -1,5 +1,6 @@
 import type { CopilotAdapter } from "../copilot-adapter/index.ts";
 import type { IdentityStore } from "../identity/index.ts";
+import type { Redactor } from "../redaction/index.ts";
 
 export type RunStatus =
   | "queued"
@@ -32,14 +33,22 @@ export interface ListSessionsQuery {
   readonly dir?: SessionSortDir;
 }
 
+export type TurnKind = "message" | "agent_note";
+
 export interface TurnSnapshot {
   id: string;
   role: "user" | "assistant";
+  kind?: TurnKind;
   content: string;
   authorId: string;
   authorLogin: string;
   runId?: string;
+  requestId?: string;
   createdAt: string;
+}
+
+export interface PersistedTurnRecord extends TurnSnapshot {
+  requestFingerprint?: string;
 }
 
 export interface PendingQuestion {
@@ -70,6 +79,7 @@ export interface RunSnapshot {
 export interface SessionSummary {
   id: string;
   title: string;
+  repository: string | null;
   creatorId: string;
   creatorLogin: string;
   turnHolderId: string;
@@ -84,6 +94,7 @@ export interface SessionSummary {
 export interface SessionSnapshot {
   id: string;
   title: string;
+  repository: string | null;
   creatorId: string;
   creatorLogin: string;
   turnHolderId: string;
@@ -98,6 +109,63 @@ export interface SessionSnapshot {
 
 export interface CreateSessionInput {
   title?: string;
+  repository?: string | null;
+}
+
+export interface SearchSessionsOptions {
+  readonly limit?: number;
+}
+
+export interface SessionSearchMatch {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly repository: string | null;
+  readonly turnId?: string;
+  readonly turnKind?: TurnKind;
+  readonly authorId: string;
+  readonly authorLogin: string;
+  readonly excerpt: string;
+  readonly createdAt: string;
+}
+
+export interface QuerySessionsFilters {
+  readonly status?: RunStatus;
+  readonly creatorId?: string;
+  readonly participantId?: string;
+  readonly createdAfter?: string;
+  readonly createdBefore?: string;
+  readonly repository?: string | null;
+}
+
+export interface QuerySessionsOptions {
+  readonly limit?: number;
+}
+
+export interface ReadSessionSliceOptions {
+  readonly offset?: number;
+  readonly limit?: number;
+}
+
+export interface SessionSlice {
+  readonly session: SessionSummary;
+  readonly totalTurns: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly hasMore: boolean;
+  readonly turns: TurnSnapshot[];
+}
+
+export interface AppendAgentNoteInput {
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly attemptId: number;
+  readonly content: string;
+  readonly requestId?: string;
+}
+
+export interface AppendAgentNoteResult {
+  readonly turn: TurnSnapshot;
+  readonly deduplicated: boolean;
 }
 
 export interface SubmitPromptOptions {
@@ -147,6 +215,13 @@ export type CommittedSessionEvent =
       turnId: string;
       delta: string;
       content: string;
+    }
+  | {
+      seq: number;
+      type: "agent.note";
+      sessionId: string;
+      runId: string;
+      turn: TurnSnapshot;
     };
 
 export type SessionEvent =
@@ -168,11 +243,13 @@ export type SessionStorageMode = "memory" | "postgres";
 
 export interface PersistedRunRecord extends RunSnapshot {
   queueOrder?: number;
+  promptFingerprint?: string;
 }
 
 export interface PersistedSessionRecord {
   id: string;
   title: string;
+  repository: string | null;
   creatorId: string;
   creatorLogin: string;
   turnHolderId: string;
@@ -184,14 +261,14 @@ export interface PersistedSessionRecord {
   lastEventSeq: number;
   lastQueueOrder?: number;
   requestIndex: Record<string, string>;
-  turns: TurnSnapshot[];
+  turns: PersistedTurnRecord[];
   runs: PersistedRunRecord[];
   events: CommittedSessionEvent[];
 }
 
 export interface SaveSessionOptions {
   readonly appendedEvent?: CommittedSessionEvent;
-  readonly changedTurns?: readonly TurnSnapshot[];
+  readonly changedTurns?: readonly PersistedTurnRecord[];
   readonly changedRuns?: readonly PersistedRunRecord[];
   readonly changedParticipants?: readonly SessionMemberInfo[];
 }
@@ -209,6 +286,7 @@ export interface SessionStoreOptions {
   readonly identity?: IdentityStore;
   readonly databaseUrl?: string;
   readonly persistence?: SessionPersistence;
+  readonly redactor?: Redactor;
 }
 
 export interface SessionStore {
@@ -216,6 +294,26 @@ export interface SessionStore {
   createSession(actor: SessionActor, input?: CreateSessionInput): Promise<SessionSummary>;
   listSessions(query?: ListSessionsQuery): Promise<SessionSummary[]>;
   getSession(sessionId: string): Promise<SessionSnapshot>;
+  searchSessions?(
+    query: string,
+    options?: SearchSessionsOptions,
+  ): Promise<SessionSearchMatch[]>;
+  querySessions?(
+    filters?: QuerySessionsFilters,
+    options?: QuerySessionsOptions,
+  ): Promise<SessionSummary[]>;
+  readSessionSlice?(
+    sessionId: string,
+    options?: ReadSessionSliceOptions,
+  ): Promise<SessionSlice>;
+  appendAgentNote?(input: AppendAgentNoteInput): Promise<AppendAgentNoteResult>;
+  assertActiveAttempt?(sessionId: string, runId: string, attemptId: number): void;
+  withActiveAttemptGuard?<T>(
+    sessionId: string,
+    runId: string,
+    attemptId: number,
+    fn: () => Promise<T>,
+  ): Promise<T>;
   claimTurn(sessionId: string, actor: SessionActor): Promise<SessionSnapshot>;
   submitPrompt(
     sessionId: string,
@@ -243,6 +341,26 @@ export interface SessionStore {
 
 export interface DurableSessionStore extends SessionStore {
   readonly storageMode: SessionStorageMode;
+  searchSessions(
+    query: string,
+    options?: SearchSessionsOptions,
+  ): Promise<SessionSearchMatch[]>;
+  querySessions(
+    filters?: QuerySessionsFilters,
+    options?: QuerySessionsOptions,
+  ): Promise<SessionSummary[]>;
+  readSessionSlice(
+    sessionId: string,
+    options?: ReadSessionSliceOptions,
+  ): Promise<SessionSlice>;
+  appendAgentNote(input: AppendAgentNoteInput): Promise<AppendAgentNoteResult>;
+  assertActiveAttempt(sessionId: string, runId: string, attemptId: number): void;
+  withActiveAttemptGuard<T>(
+    sessionId: string,
+    runId: string,
+    attemptId: number,
+    fn: () => Promise<T>,
+  ): Promise<T>;
   stopRun(sessionId: string, runId: string, actor: SessionActor): Promise<RunSnapshot>;
   resumeRun(sessionId: string, runId: string, actor: SessionActor): Promise<RunSnapshot>;
   answerRun(

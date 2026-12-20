@@ -18,15 +18,46 @@ export interface ArchitectureViolation {
   readonly remediation: string;
 }
 
-type ComponentName = "web" | "identity" | "sessions" | "copilot-adapter" | "entrypoint" | "other";
+type ComponentName =
+  | "web"
+  | "identity"
+  | "sessions"
+  | "copilot-adapter"
+  | "memory"
+  | "agent-tools"
+  | "redaction"
+  | "entrypoint"
+  | "other";
 
 const ALLOWED_EDGES: Record<ComponentName, ReadonlySet<ComponentName>> = {
-  entrypoint: new Set(["web", "identity", "sessions", "copilot-adapter", "entrypoint"]),
-  web: new Set(["web", "identity", "sessions"]),
-  sessions: new Set(["sessions", "identity", "copilot-adapter"]),
+  entrypoint: new Set([
+    "web",
+    "identity",
+    "sessions",
+    "copilot-adapter",
+    "memory",
+    "agent-tools",
+    "redaction",
+    "entrypoint",
+  ]),
+  web: new Set(["web", "identity", "sessions", "redaction"]),
+  sessions: new Set(["sessions", "identity", "copilot-adapter", "redaction"]),
   identity: new Set(["identity"]),
-  "copilot-adapter": new Set(["copilot-adapter"]),
-  other: new Set(["web", "identity", "sessions", "copilot-adapter", "entrypoint", "other"]),
+  "copilot-adapter": new Set(["copilot-adapter", "redaction"]),
+  memory: new Set(["memory", "redaction"]),
+  "agent-tools": new Set(["agent-tools", "sessions", "memory", "redaction"]),
+  redaction: new Set(["redaction"]),
+  other: new Set([
+    "web",
+    "identity",
+    "sessions",
+    "copilot-adapter",
+    "memory",
+    "agent-tools",
+    "redaction",
+    "entrypoint",
+    "other",
+  ]),
 };
 
 const POSTGRES_DRIVER_PATTERNS: readonly RegExp[] = [
@@ -63,7 +94,10 @@ function classifyComponent(srcRoot: string, filePath: string): ComponentName {
     firstSegment === "web" ||
     firstSegment === "identity" ||
     firstSegment === "sessions" ||
-    firstSegment === "copilot-adapter"
+    firstSegment === "copilot-adapter" ||
+    firstSegment === "memory" ||
+    firstSegment === "agent-tools" ||
+    firstSegment === "redaction"
   ) {
     return firstSegment;
   }
@@ -375,7 +409,8 @@ export function checkArchitecture(rootDir: string): ArchitectureViolation[] {
       if (
         isPostgresDriverImport(imp.specifier) &&
         fromComponent !== "identity" &&
-        fromComponent !== "sessions"
+        fromComponent !== "sessions" &&
+        fromComponent !== "memory"
       ) {
         violations.push({
           ruleId: "A-01-DB-BOUNDARY",
@@ -383,7 +418,18 @@ export function checkArchitecture(rootDir: string): ArchitectureViolation[] {
           line: imp.line,
           message: `Direct PostgreSQL driver import "${imp.specifier}" is forbidden in "${fromComponent}".`,
           remediation:
-            "Only src/identity/ (C-04) and src/sessions/ (C-02) may import PostgreSQL drivers or query PostgreSQL (A-01).",
+            "Only src/identity/ (C-04), src/sessions/ (C-02), and src/memory/ (C-05) may import PostgreSQL drivers or query PostgreSQL (A-01).",
+        });
+      }
+
+      if (fromComponent === "redaction" && !imp.specifier.startsWith(".")) {
+        violations.push({
+          ruleId: "A-01-EDGE",
+          file: relFile,
+          line: imp.line,
+          message: `Zero-dependency leaf component "redaction" must not import external module "${imp.specifier}".`,
+          remediation:
+            "Keep src/redaction/ (C-07) a zero-dependency leaf module with no external or cross-component imports (A-01).",
         });
       }
 
@@ -399,7 +445,7 @@ export function checkArchitecture(rootDir: string): ArchitectureViolation[] {
               line: imp.line,
               message: `Forbidden component dependency: "${fromComponent}" must not import "${toComponent}" (${imp.specifier}).`,
               remediation:
-                "Keep dependencies strictly one-way: web -> identity, web -> sessions, sessions -> identity, sessions -> copilot-adapter (A-01).",
+                "Keep dependencies strictly aligned with the A-01 diagram: web -> identity/sessions/redaction, sessions -> identity/copilot-adapter/redaction, memory -> redaction, agent-tools -> sessions/memory/redaction, copilot-adapter -> redaction, with identity and redaction as leaves (A-01).",
             });
           }
         }

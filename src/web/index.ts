@@ -13,6 +13,7 @@ import {
   type AuthenticatedSession,
   type IdentityStore,
 } from "../identity/index.ts";
+import { defaultRedactor, type Redactor } from "../redaction/index.ts";
 import {
   DuplicateRequestConflictError,
   InvalidPromptError,
@@ -21,10 +22,14 @@ import {
   RunOwnershipError,
   SessionNotFoundError,
   TurnOwnershipError,
+  type RunSnapshot,
   type SessionEvent,
+  type SessionSnapshot,
   type SessionSortDir,
   type SessionSortField,
   type SessionStore,
+  type SessionSummary,
+  type TurnSnapshot,
 } from "../sessions/index.ts";
 import {
   renderErrorPage,
@@ -63,6 +68,7 @@ export interface WebServerOptions {
   readonly host?: string;
   readonly port?: number;
   readonly sseAuthCheckIntervalMs?: number;
+  readonly redactor?: Redactor;
 }
 
 export interface WebServerAddress {
@@ -210,6 +216,110 @@ async function parseFormOrJson(req: IncomingMessage): Promise<Record<string, str
   return result;
 }
 
+function redactTurnForDisplay(turn: TurnSnapshot, redactor: Redactor): TurnSnapshot {
+  return {
+    ...turn,
+    content: redactor.redactForDisplay(turn.content),
+  };
+}
+
+function redactRunForDisplay(run: RunSnapshot, redactor: Redactor): RunSnapshot {
+  return {
+    ...run,
+    prompt: redactor.redactForDisplay(run.prompt),
+    ...(run.pendingQuestion !== undefined
+      ? {
+          pendingQuestion: {
+            ...run.pendingQuestion,
+            prompt: redactor.redactForDisplay(run.pendingQuestion.prompt),
+          },
+        }
+      : {}),
+    ...(run.answer !== undefined
+      ? { answer: redactor.redactForDisplay(run.answer) }
+      : {}),
+    ...(run.errorMessage !== undefined
+      ? { errorMessage: redactor.redactForDisplay(run.errorMessage) }
+      : {}),
+  };
+}
+
+function redactSessionSummaryForDisplay(
+  summary: SessionSummary,
+  redactor: Redactor,
+): SessionSummary {
+  return {
+    ...summary,
+    title: redactor.redactForDisplay(summary.title),
+    repository:
+      summary.repository !== null
+        ? redactor.redactForDisplay(summary.repository)
+        : null,
+  };
+}
+
+function redactSnapshotForDisplay(
+  snapshot: SessionSnapshot,
+  redactor: Redactor,
+): SessionSnapshot {
+  return {
+    ...snapshot,
+    title: redactor.redactForDisplay(snapshot.title),
+    repository:
+      snapshot.repository !== null
+        ? redactor.redactForDisplay(snapshot.repository)
+        : null,
+    turns: snapshot.turns.map((turn) => redactTurnForDisplay(turn, redactor)),
+    runs: snapshot.runs.map((run) => redactRunForDisplay(run, redactor)),
+  };
+}
+
+function redactEventForDisplay(event: SessionEvent, redactor: Redactor): SessionEvent {
+  switch (event.type) {
+    case "session.snapshot":
+      return {
+        ...event,
+        snapshot: redactSnapshotForDisplay(event.snapshot, redactor),
+      };
+    case "run.queued":
+      return {
+        ...event,
+        userTurn: redactTurnForDisplay(event.userTurn, redactor),
+        assistantTurn: redactTurnForDisplay(event.assistantTurn, redactor),
+        run: redactRunForDisplay(event.run, redactor),
+      };
+    case "run.status":
+      return {
+        ...event,
+        ...(event.errorMessage !== undefined
+          ? { errorMessage: redactor.redactForDisplay(event.errorMessage) }
+          : {}),
+        ...(event.pendingQuestion !== undefined
+          ? {
+              pendingQuestion: {
+                ...event.pendingQuestion,
+                prompt: redactor.redactForDisplay(event.pendingQuestion.prompt),
+              },
+            }
+          : {}),
+        run: redactRunForDisplay(event.run, redactor),
+      };
+    case "assistant.delta":
+      return {
+        ...event,
+        delta: redactor.redactForDisplay(event.delta),
+        content: redactor.redactForDisplay(event.content),
+      };
+    case "agent.note":
+      return {
+        ...event,
+        turn: redactTurnForDisplay(event.turn, redactor),
+      };
+    case "turn.claimed":
+      return event;
+  }
+}
+
 function writeSseEvent(
   res: ServerResponse,
   eventName: string,
@@ -238,6 +348,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
   const host = assertSafeBindHost(options.host ?? DEFAULT_HOST);
   const port = options.port ?? DEFAULT_PORT;
   const sseAuthCheckIntervalMs = options.sseAuthCheckIntervalMs ?? DEFAULT_SSE_AUTH_CHECK_MS;
+  const redactor: Redactor = options.redactor ?? defaultRedactor;
 
   const activeSseCleanups = new Set<() => void>();
   let server: Server | undefined;
@@ -542,12 +653,13 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
       const nonce = createNonce();
       const html = renderHomePage({
-        sessions: filteredSessions,
-        sidebarSessions,
+        sessions: filteredSessions.map((s) => redactSessionSummaryForDisplay(s, redactor)),
+        sidebarSessions: sidebarSessions.map((s) => redactSessionSummaryForDisplay(s, redactor)),
         members,
         filters: { creator, participant, sort, dir },
         nonce,
         auth,
+        redactor,
       });
       sendHtml(res, 200, html, nonce);
       return;
@@ -724,10 +836,13 @@ export function createWebServer(options: WebServerOptions): WebServer {
         const snapshot = await sessions.getSession(sessionId);
         const nonce = createNonce();
         const html = renderSessionPage({
-          session: snapshot,
-          sessions: await sessions.listSessions(),
+          session: redactSnapshotForDisplay(snapshot, redactor),
+          sessions: (await sessions.listSessions()).map((s) =>
+            redactSessionSummaryForDisplay(s, redactor),
+          ),
           nonce,
           auth,
+          redactor,
         });
         sendHtml(res, 200, html, nonce);
         return;
@@ -885,7 +1000,8 @@ export function createWebServer(options: WebServerOptions): WebServer {
               return;
             }
             if (!cleanedUp) {
-              writeSseEvent(res, event.type, event, event.seq);
+              const safeEvent = redactEventForDisplay(event, redactor);
+              writeSseEvent(res, safeEvent.type, safeEvent, safeEvent.seq);
             }
           });
         };

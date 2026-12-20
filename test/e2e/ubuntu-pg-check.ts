@@ -10,8 +10,15 @@ import {
 } from "../../src/identity/index.ts";
 import { createApp } from "../../src/index.ts";
 import {
+  DuplicateMemoryRequestConflictError,
+  InvalidMemoryInputError,
+  MemoryNotFoundError,
+  createMemoryStore,
+} from "../../src/memory/index.ts";
+import {
   DuplicateRequestConflictError,
   RunOwnershipError,
+  StaleAttemptError,
   createSessionStore,
   type RunStatus,
   type SessionEvent,
@@ -361,6 +368,308 @@ async function verifySessionPostgresPersistence(): Promise<void> {
   }
 }
 
+async function verifyMemoryAndRedactedSessionsPostgres(): Promise<void> {
+  const ALICE = { githubId: "1001", login: "alice" };
+  const BOB = { githubId: "1002", login: "bob" };
+
+  // 1. Migrate C-05 memory_entries alongside existing v0.3 identity_* and sessions_* data
+  const memory1 = createMemoryStore({ databaseUrl });
+  assert.equal(memory1.storageMode, "postgres");
+  await memory1.migrate();
+
+  let aliceEntryId = "";
+  let aliceSessionId = "";
+  let aliceRunId = "";
+  let aliceNoteId = "";
+
+  try {
+    // Write Alice's decision with concurrent retries + synthetic secret
+    const [m1, m2, m3] = await Promise.all([
+      memory1.write({
+        title: "Storage Decision ghp_pg_mem_secret_111111",
+        content:
+          "Alice decided to adopt PostgreSQL 16 for shared_v04_submatch_ref with token=pg_mem_tok_111.",
+        authorId: ALICE.githubId,
+        authorLogin: ALICE.login,
+        sourceSessionId: "sess-v04-decision",
+        sourceRunId: "run-v04-decision",
+        requestId: "pg-mem-req-1",
+      }),
+      memory1.write({
+        title: "Storage Decision ghp_pg_mem_secret_111111",
+        content:
+          "Alice decided to adopt PostgreSQL 16 for shared_v04_submatch_ref with token=pg_mem_tok_111.",
+        authorId: ALICE.githubId,
+        authorLogin: ALICE.login,
+        sourceSessionId: "sess-v04-decision",
+        sourceRunId: "run-v04-decision",
+        requestId: "pg-mem-req-1",
+      }),
+      memory1.write({
+        title: "Storage Decision ghp_pg_mem_secret_111111",
+        content:
+          "Alice decided to adopt PostgreSQL 16 for shared_v04_submatch_ref with token=pg_mem_tok_111.",
+        authorId: ALICE.githubId,
+        authorLogin: ALICE.login,
+        sourceSessionId: "sess-v04-decision",
+        sourceRunId: "run-v04-decision",
+        requestId: "pg-mem-req-1",
+      }),
+    ]);
+    assert.equal(m1.entry.id, m2.entry.id);
+    assert.equal(m2.entry.id, m3.entry.id);
+    aliceEntryId = m1.entry.id;
+    assert.doesNotMatch(m1.entry.title, /ghp_pg_mem_secret_111111/);
+    assert.doesNotMatch(m1.entry.content, /pg_mem_tok_111/);
+
+    // Changed raw secret with identical redacted output MUST conflict on PG
+    await assert.rejects(
+      () =>
+        memory1.write({
+          title: "Storage Decision ghp_pg_mem_secret_222222",
+          content:
+            "Alice decided to adopt PostgreSQL 16 for shared_v04_submatch_ref with token=pg_mem_tok_222.",
+          authorId: ALICE.githubId,
+          authorLogin: ALICE.login,
+          sourceSessionId: "sess-v04-decision",
+          sourceRunId: "run-v04-decision",
+          requestId: "pg-mem-req-1",
+        }),
+      DuplicateMemoryRequestConflictError,
+    );
+
+    // Bob writes 5 newer entries so Alice's entry is beyond limit=1 without filtering
+    for (let i = 0; i < 5; i += 1) {
+      await memory1.write({
+        title: `Bob PG Note ${i}`,
+        content: `Bob checklist item ${i}`,
+        authorId: BOB.githubId,
+        authorLogin: BOB.login,
+        sourceSessionId: "sess-bob-pg",
+      });
+    }
+
+    // Filters BEFORE limit (no text search)
+    const aliceFiltered = await memory1.query({ authorId: ALICE.githubId }, { limit: 1 });
+    assert.equal(aliceFiltered.length, 1);
+    assert.equal(aliceFiltered[0]?.id, aliceEntryId);
+
+    // PostgreSQL FTS stem match ("deciding" -> "decided") AND substring-only match ("v04_submatch")
+    const ftsHits = await memory1.search("deciding PostgreSQL", { limit: 5 });
+    assert.ok(ftsHits.some((e) => e.id === aliceEntryId), "expected PG FTS match");
+
+    const subHits = await memory1.search("v04_submatch", { limit: 5 });
+    assert.ok(subHits.some((e) => e.id === aliceEntryId), "expected PG substring-only match");
+
+    // Typed errors on invalid/missing inputs
+    await assert.rejects(() => memory1.read("missing-pg-entry"), MemoryNotFoundError);
+    await assert.rejects(() => memory1.search("   "), InvalidMemoryInputError);
+
+    // Rollback proof: beforeCommit throwing rolls back the PostgreSQL INSERT
+    await assert.rejects(
+      () =>
+        memory1.write(
+          {
+            title: "Rollback Me",
+            content: "Must not commit to PG",
+            authorId: ALICE.githubId,
+            authorLogin: ALICE.login,
+            sourceRunId: "run-rollback",
+            requestId: "req-rollback",
+          },
+          {
+            beforeCommit: () => {
+              throw new Error("PG_MEMORY_BEFORE_COMMIT_ABORT");
+            },
+          },
+        ),
+      /PG_MEMORY_BEFORE_COMMIT_ABORT/,
+    );
+    const afterRollback = await memory1.search("Must not commit to PG", { limit: 5 });
+    assert.equal(afterRollback.length, 0);
+
+    // C-02 v0.4 on PostgreSQL: split-delta redaction, repository query, agent_note + active-attempt guard
+    const noteGate = createDeferred();
+    const adapter1 = createCopilotAdapter({
+      mode: "offline",
+      offlineScript: () => ({
+        chunks: ["Split ", "ghp_pg_split_", "9999999999 ", "complete."],
+        beforeChunk: async (index) => {
+          if (index === 3) {
+            await noteGate.promise;
+          }
+        },
+      }),
+    });
+    const sessions1 = createSessionStore({ adapter: adapter1, databaseUrl });
+    await sessions1.migrate();
+    await sessions1.recover();
+
+    try {
+      const s = await sessions1.createSession(ALICE, {
+        title: "v0.4 PG Decision Session",
+        repository: "dunalduck0/archon-lite",
+      });
+      aliceSessionId = s.id;
+      const submitted = await sessions1.submitPrompt(
+        s.id,
+        ALICE,
+        "Record decision with postgres://user:pg_raw_pw@127.0.0.1:4332/app",
+      );
+      aliceRunId = submitted.run.id;
+      await waitForStatus(sessions1, s.id, aliceRunId, ["running"]);
+      const runningSnap = await sessions1.getSession(s.id);
+      const activeRun = runningSnap.runs.find((r) => r.id === aliceRunId)!;
+
+      const [n1, n2] = await Promise.all([
+        sessions1.appendAgentNote({
+          sessionId: s.id,
+          runId: activeRun.id,
+          attemptId: activeRun.attemptId,
+          content: "Agent note citing ghp_pg_note_secret_12345",
+          requestId: "pg-note-1",
+        }),
+        sessions1.appendAgentNote({
+          sessionId: s.id,
+          runId: activeRun.id,
+          attemptId: activeRun.attemptId,
+          content: "Agent note citing ghp_pg_note_secret_12345",
+          requestId: "pg-note-1",
+        }),
+      ]);
+      assert.equal(n1.turn.id, n2.turn.id);
+      aliceNoteId = n1.turn.id;
+      assert.doesNotMatch(n1.turn.content, /ghp_pg_note_secret_12345/);
+
+      await assert.rejects(
+        () =>
+          sessions1.appendAgentNote({
+            sessionId: s.id,
+            runId: activeRun.id,
+            attemptId: activeRun.attemptId,
+            content: "Agent note citing ghp_pg_note_secret_99999",
+            requestId: "pg-note-1",
+          }),
+        DuplicateRequestConflictError,
+      );
+
+      // Stop run -> stale agent_note and stale guarded memory.write MUST throw StaleAttemptError
+      await sessions1.stopRun(s.id, activeRun.id, ALICE);
+      noteGate.resolve();
+
+      await assert.rejects(
+        () =>
+          sessions1.appendAgentNote({
+            sessionId: s.id,
+            runId: activeRun.id,
+            attemptId: activeRun.attemptId,
+            content: "Stale PG note",
+            requestId: "pg-note-stale",
+          }),
+        StaleAttemptError,
+      );
+
+      await assert.rejects(
+        () =>
+          sessions1.withActiveAttemptGuard(s.id, activeRun.id, activeRun.attemptId, () =>
+            memory1.write({
+              title: "Stale PG Mem",
+              content: "Must not persist",
+              authorId: ALICE.githubId,
+              authorLogin: ALICE.login,
+            }),
+          ),
+        StaleAttemptError,
+      );
+    } finally {
+      noteGate.resolve();
+      await sessions1.dispose();
+      await adapter1.dispose();
+    }
+  } finally {
+    await memory1.dispose();
+  }
+
+  // 2. Reopen PostgreSQL with fresh MemoryStore + SessionStore and verify persistence + zero raw secrets in DB
+  const memory2 = createMemoryStore({ databaseUrl });
+  const adapter2 = createCopilotAdapter({ mode: "offline" });
+  const sessions2 = createSessionStore({ adapter: adapter2, databaseUrl });
+  try {
+    await memory2.migrate();
+    const reopened = await memory2.read(aliceEntryId);
+    assert.equal(reopened.authorId, ALICE.githubId);
+    assert.equal(reopened.authorLogin, ALICE.login);
+    assert.equal(reopened.sourceSessionId, "sess-v04-decision");
+
+    // Reopen retry still deduplicates, changed raw secret still conflicts
+    const retry = await memory2.write({
+      title: "Storage Decision ghp_pg_mem_secret_111111",
+      content:
+        "Alice decided to adopt PostgreSQL 16 for shared_v04_submatch_ref with token=pg_mem_tok_111.",
+      authorId: ALICE.githubId,
+      authorLogin: ALICE.login,
+      sourceSessionId: "sess-v04-decision",
+      sourceRunId: "run-v04-decision",
+      requestId: "pg-mem-req-1",
+    });
+    assert.equal(retry.deduplicated, true);
+    assert.equal(retry.entry.id, aliceEntryId);
+
+    await assert.rejects(
+      () =>
+        memory2.write({
+          title: "Storage Decision ghp_pg_mem_secret_333333",
+          content:
+            "Alice decided to adopt PostgreSQL 16 for shared_v04_submatch_ref with token=pg_mem_tok_333.",
+          authorId: ALICE.githubId,
+          authorLogin: ALICE.login,
+          sourceSessionId: "sess-v04-decision",
+          sourceRunId: "run-v04-decision",
+          requestId: "pg-mem-req-1",
+        }),
+      DuplicateMemoryRequestConflictError,
+    );
+
+    await sessions2.migrate();
+    await sessions2.recover();
+    const q = await sessions2.querySessions({ repository: "dunalduck0/archon-lite" }, { limit: 1 });
+    assert.equal(q.length, 1);
+    assert.equal(q[0]?.id, aliceSessionId);
+
+    const slice = await sessions2.readSessionSlice(aliceSessionId, { offset: 0, limit: 10 });
+    const note = slice.turns.find((t) => t.id === aliceNoteId);
+    assert.ok(note, "agent_note must survive PG reopen");
+    assert.equal(note.kind, "agent_note");
+    assert.equal(note.authorLogin, ALICE.login);
+
+    // Inspect raw PostgreSQL rows directly to prove zero secret fragments leaked into DB!
+    const pgClient = new pg.Client({ connectionString: databaseUrl });
+    await pgClient.connect();
+    try {
+      const leakedMem = await pgClient.query(
+        `SELECT id FROM memory_entries WHERE title LIKE '%ghp_pg_mem_secret%' OR content LIKE '%pg_mem_tok%'`,
+      );
+      assert.equal(leakedMem.rows.length, 0, "memory_entries must contain zero raw secrets");
+
+      const leakedTurns = await pgClient.query(
+        `SELECT id FROM sessions_turns WHERE content LIKE '%ghp_pg_split%' OR content LIKE '%pg_raw_pw%' OR content LIKE '%ghp_pg_note_secret%'`,
+      );
+      assert.equal(leakedTurns.rows.length, 0, "sessions_turns must contain zero raw secrets");
+
+      const leakedEvents = await pgClient.query(
+        `SELECT seq FROM sessions_events WHERE payload_json::text LIKE '%ghp_pg_split%' OR payload_json::text LIKE '%pg_raw_pw%' OR payload_json::text LIKE '%ghp_pg_note_secret%'`,
+      );
+      assert.equal(leakedEvents.rows.length, 0, "sessions_events must contain zero raw secrets");
+    } finally {
+      await pgClient.end();
+    }
+  } finally {
+    await sessions2.dispose();
+    await adapter2.dispose();
+    await memory2.dispose();
+  }
+}
+
 async function main(): Promise<void> {
   // 1. Fresh PostgreSQL identity store: initial cap 2, seeded owner 1001
   const store1 = createIdentityStore({
@@ -496,7 +805,10 @@ async function main(): Promise<void> {
   // 8. Verify C-02 PostgreSQL session persistence, rollback, recovery, and author grants
   await verifySessionPostgresPersistence();
 
-  // 9. Unready DB prevents startup and never falls back to memory
+  // 9. Verify C-05 memory_entries + C-02 v0.4 redaction, search/query/slice, agent_note, and reopen on PostgreSQL
+  await verifyMemoryAndRedactedSessionsPostgres();
+
+  // 10. Unready DB prevents startup and never falls back to memory
   const badApp = createApp({
     env: {
       HOST: "127.0.0.1",

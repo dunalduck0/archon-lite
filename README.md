@@ -36,6 +36,17 @@ Open `http://127.0.0.1:4301/login` in Microsoft Edge and sign in with an admitte
 - **Submitter-only run controls**: **Stop**, **Resume**, and **Answer** are enforced for the run's original submitter (`403` for other members) regardless of who currently holds the turn. Other members see read-only run status and pending-question notices.
 - **Bookmarkable Home filters & sorting**: Home (`GET /`) supports combinable `?creator=<id|me>`, `?participant=<id|me>`, `?sort=updated|created|title`, and `?dir=asc|desc` query parameters (default: `sort=updated&dir=desc`).
 
+### Bounded agent tools, shared Memory, live notes, and fail-closed redaction
+
+- **Bounded agent tools (`src/agent-tools/`, C-06):** Every agent run registers exactly 8 bounded tools on the original run author's isolated Copilot SDK client (`createSession` and `resumeSession`) bound to immutable run context (`sessionId`, `runId`, `attemptId`, `authorId`, `authorLogin`):
+  - `sessions.search`, `sessions.query`, `sessions.read`: bounded reads of shared redacted sessions and turn slices (filters applied before limits).
+  - `sessions.write`: appends one attributed `agent_note` turn (rendered distinctly with an `Agent note` badge on behalf of `@authorLogin`, never as a human turn and never spawning a new run) strictly to the active run's own `sessionId`, deduplicated by `(runId, requestId)` and fenced by `attemptId`.
+  - `memory.search`, `memory.query`, `memory.read`, `memory.write`: shared workspace Memory (`memory_entries` in PostgreSQL when `DATABASE_URL` is set, atomic in-memory otherwise) supporting full-text + substring search, metadata-only listing without a search term, idempotent `(sourceRunId, requestId)` writes, and active-attempt commit fencing (`StaleAttemptError` rolls back competing writes if Stop wins the race).
+  - Malformed inputs, forged author/session scope overrides, cross-session writes, and control-mutation attempts are rejected with typed errors (`AgentToolInputError`, `AgentToolScopeError`) and redacted error messages.
+- **Fail-closed secret redaction (`src/redaction/`, C-07):**
+  - Storage, logs, tool outputs, and streaming deltas scrub PEM private keys, credentialed database URLs, GitHub tokens, Bearer tokens, JWTs, AWS/API keys, and secret key-value pairs to `[REDACTED]` (including secrets split across chunk boundaries or interrupted mid-stream).
+  - Storage/log redaction fails closed with `RedactionError` without persisting or emitting raw content; display redaction (applied before safe Markdown rendering and SSE serialization, including snapshots and replay) fails closed to `[CONTENT WITHHELD: REDACTION FAILED]`.
+
 ### Deterministic offline fixture triggers
 
 When running in `"offline"` mode, prompts containing these markers exercise deterministic flows without live Copilot calls:
@@ -45,6 +56,8 @@ When running in `"offline"` mode, prompts containing these markers exercise dete
 - `[fixture:blocked]`: Transitions the run to `blocked` and yields FIFO capacity.
 - `[fixture:fail-mid-run]`: Emits partial chunks then fails with a redacted error message.
 - `[fixture:hostile-markdown]`: Emits raw `<script>`, inline handlers, and disallowed `javascript:`/`data:` links to verify safe Markdown rendering (A-03).
+- `[fixture:tool-workflow]`: Invokes the real registered C-06 tool handlers (`sessions.search`, `sessions.read`, `memory.write`, `memory.read`, `memory.query`, and two idempotent `sessions.write` calls with the same `requestId`) to exercise Alice's v1.0 §6 decision-and-note workflow offline.
+- `[fixture:split-secret]`: Streams synthetic GitHub tokens and credentialed database URLs split across adjacent chunks to verify fail-closed streaming and storage redaction to `[REDACTED]`.
 
 ## Development and verification commands
 
@@ -57,8 +70,8 @@ npm run test:e2e:ubuntu
 ```
 
 - `npm test` runs offline architecture, core, and loopback HTTP/SSE tests without launching a browser, SSH, or database service (matching `.github/workflows/ci.yml`).
-- `npm run test:e2e` launches Playwright headless Microsoft Edge (`channel: "msedge"`) with a fresh disposable user-data directory against a local loopback server (`npm start` without `DATABASE_URL`) on ports `4310–4329`.
-- `npm run test:e2e:ubuntu` (alias: `npm run test:e2e:lan`) verifies rootless Docker on `homeserver-dev`, provisions `c3-postgres` (`postgres:16-alpine`, `--memory=1g`, bound strictly to `127.0.0.1:4332`), deploys the current source via SSH/tar to `~/arena/c3/app`, runs remote PostgreSQL integration checks (C-04 identity + C-02 sessions migrations, trigger-induced rollback, reopen recovery with per-author grants, and unready DB rejection) against a fresh per-run database, starts the server bound strictly to `192.168.1.55:4302` with private `DATABASE_URL` and unique `~/arena/c3/runs/<runId>/` paths, runs Windows Playwright headless Edge directly against `http://192.168.1.55:4302` (Flow 1 admission/login/logout, Flow 3 disconnect/Waiting/Answer/Stop/FIFO/Resume, real Ubuntu multi-user Alice & Bob PostgreSQL restart recovery, and forced-failure cleanup), and always stops the remote server, drops per-run databases, removes run directories and Edge profiles, and stops/removes `c3-postgres` on exit.
+- `npm run test:e2e` launches Playwright headless Microsoft Edge (`channel: "msedge"`) with a fresh disposable user-data directory against a local loopback server (`npm start` without inheriting `DATABASE_URL`) on `127.0.0.1:4301` (with collision refusal) and fallback ports `4310–4329`, covering Flows 1–5 including Alice's v1.0 §6 decision workflow, shared Memory, deduplicated `agent_note`, and split-secret redaction.
+- `npm run test:e2e:ubuntu` (alias: `npm run test:e2e:lan`) verifies rootless Docker on `homeserver-dev`, provisions `c3-postgres` (`postgres:16-alpine`, `--memory=1g`, bound strictly to `127.0.0.1:4332`), deploys the current source via SSH/tar to `~/arena/c3/app`, runs remote PostgreSQL integration checks (C-04 identity + C-02 sessions + C-05 memory migrations, trigger-induced rollback, reopen recovery with per-author grants, and unready DB rejection) against a fresh per-run database, starts the server bound strictly to `192.168.1.55:4302` with private `DATABASE_URL` and unique `~/arena/c3/runs/<runId>/` paths, runs Windows Playwright headless Edge directly against `http://192.168.1.55:4302` (Flows 1–5 including Alice's v1.0 §6 workflow, direct PostgreSQL correlation of `memory_entries`/`sessions_turns`/`sessions_events` across real server restart, and forced-failure cleanup), and always stops the remote server, drops per-run databases, removes run directories and Edge profiles, and stops/removes `c3-postgres` on exit.
 
 To verify a clean offline install once your npm cache is populated:
 

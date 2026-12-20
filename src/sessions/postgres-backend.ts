@@ -4,11 +4,12 @@ import type {
   PendingQuestion,
   PersistedRunRecord,
   PersistedSessionRecord,
+  PersistedTurnRecord,
   RunStatus,
   SaveSessionOptions,
   SessionMemberInfo,
   SessionPersistence,
-  TurnSnapshot,
+  TurnKind,
 } from "./types.ts";
 
 const MAX_RETAINED_EVENTS = 500;
@@ -16,6 +17,7 @@ const MAX_RETAINED_EVENTS = 500;
 interface SessionRow {
   id: string;
   title: string;
+  repository: string | null;
   creator_id: string;
   creator_login: string;
   turn_holder_id: string;
@@ -39,10 +41,13 @@ interface TurnRow {
   id: string;
   session_id: string;
   role: "user" | "assistant";
+  kind: TurnKind;
   content: string;
   author_id: string;
   author_login: string;
   run_id: string | null;
+  request_id: string | null;
+  request_fingerprint: string | null;
   created_at: Date | string;
   position: number;
 }
@@ -53,6 +58,7 @@ interface RunRow {
   author_id: string;
   author_login: string;
   prompt: string;
+  prompt_fingerprint: string | null;
   request_id: string | null;
   user_turn_id: string;
   assistant_turn_id: string;
@@ -114,6 +120,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           CREATE TABLE IF NOT EXISTS sessions_sessions (
             id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
+            repository TEXT NULL,
             creator_id TEXT NOT NULL,
             creator_login TEXT NOT NULL,
             turn_holder_id TEXT NOT NULL,
@@ -124,6 +131,11 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
             last_event_seq INTEGER NOT NULL DEFAULT 0,
             last_queue_order INTEGER NOT NULL DEFAULT 0
           );
+        `);
+
+        await client.query(`
+          ALTER TABLE sessions_sessions
+            ADD COLUMN IF NOT EXISTS repository TEXT NULL;
         `);
 
         await client.query(`
@@ -142,18 +154,40 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
             id TEXT PRIMARY KEY,
             session_id TEXT NOT NULL REFERENCES sessions_sessions(id) ON DELETE CASCADE,
             role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+            kind TEXT NOT NULL DEFAULT 'message' CHECK (kind IN ('message', 'agent_note')),
             content TEXT NOT NULL,
             author_id TEXT NOT NULL,
             author_login TEXT NOT NULL,
             run_id TEXT NULL,
+            request_id TEXT NULL,
+            request_fingerprint TEXT NULL,
             created_at TIMESTAMPTZ NOT NULL,
             position INTEGER NOT NULL
           );
         `);
 
         await client.query(`
+          ALTER TABLE sessions_turns
+            ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'message';
+        `);
+        await client.query(`
+          ALTER TABLE sessions_turns
+            ADD COLUMN IF NOT EXISTS request_id TEXT NULL;
+        `);
+        await client.query(`
+          ALTER TABLE sessions_turns
+            ADD COLUMN IF NOT EXISTS request_fingerprint TEXT NULL;
+        `);
+
+        await client.query(`
           CREATE INDEX IF NOT EXISTS sessions_turns_session_pos_idx
             ON sessions_turns (session_id, position ASC);
+        `);
+
+        await client.query(`
+          CREATE UNIQUE INDEX IF NOT EXISTS sessions_turns_agent_note_run_request_uidx
+            ON sessions_turns (run_id, request_id)
+            WHERE kind = 'agent_note' AND run_id IS NOT NULL AND request_id IS NOT NULL;
         `);
 
         await client.query(`
@@ -163,6 +197,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
             author_id TEXT NOT NULL,
             author_login TEXT NOT NULL,
             prompt TEXT NOT NULL,
+            prompt_fingerprint TEXT NULL,
             request_id TEXT NULL,
             user_turn_id TEXT NOT NULL,
             assistant_turn_id TEXT NOT NULL,
@@ -177,6 +212,11 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
             position INTEGER NOT NULL,
             queue_order INTEGER NULL
           );
+        `);
+
+        await client.query(`
+          ALTER TABLE sessions_runs
+            ADD COLUMN IF NOT EXISTS prompt_fingerprint TEXT NULL;
         `);
 
         await client.query(`
@@ -204,7 +244,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
 
     async loadAll(): Promise<{ nextOrder: number; sessions: PersistedSessionRecord[] }> {
       const sessionsRes = await pool.query<SessionRow>(
-        `SELECT id, title, creator_id, creator_login, turn_holder_id, turn_holder_login,
+        `SELECT id, title, repository, creator_id, creator_login, turn_holder_id, turn_holder_login,
                 created_at, updated_at, sort_order, last_event_seq, last_queue_order
          FROM sessions_sessions
          ORDER BY sort_order ASC, id ASC`,
@@ -221,12 +261,13 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
            ORDER BY session_id ASC, position ASC`,
         ),
         pool.query<TurnRow>(
-          `SELECT id, session_id, role, content, author_id, author_login, run_id, created_at, position
+          `SELECT id, session_id, role, kind, content, author_id, author_login,
+                  run_id, request_id, request_fingerprint, created_at, position
            FROM sessions_turns
            ORDER BY session_id ASC, position ASC`,
         ),
         pool.query<RunRow>(
-          `SELECT id, session_id, author_id, author_login, prompt, request_id,
+          `SELECT id, session_id, author_id, author_login, prompt, prompt_fingerprint, request_id,
                   user_turn_id, assistant_turn_id, status, attempt_id,
                   pending_question_json, answer, error_message,
                   created_at, started_at, completed_at, position, queue_order
@@ -254,7 +295,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
         });
       }
 
-      const turnsBySession = new Map<string, TurnSnapshot[]>();
+      const turnsBySession = new Map<string, PersistedTurnRecord[]>();
       for (const row of turnsRes.rows) {
         let list = turnsBySession.get(row.session_id);
         if (!list) {
@@ -264,10 +305,15 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
         list.push({
           id: row.id,
           role: row.role,
+          ...(row.kind === "agent_note" ? { kind: "agent_note" as const } : {}),
           content: row.content,
           authorId: row.author_id,
           authorLogin: row.author_login,
           ...(row.run_id !== null ? { runId: row.run_id } : {}),
+          ...(row.request_id !== null ? { requestId: row.request_id } : {}),
+          ...(row.request_fingerprint !== null
+            ? { requestFingerprint: row.request_fingerprint }
+            : {}),
           createdAt: toIso(row.created_at),
         });
       }
@@ -286,6 +332,9 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           authorId: row.author_id,
           authorLogin: row.author_login,
           prompt: row.prompt,
+          ...(row.prompt_fingerprint !== null
+            ? { promptFingerprint: row.prompt_fingerprint }
+            : {}),
           ...(row.request_id !== null ? { requestId: row.request_id } : {}),
           userTurnId: row.user_turn_id,
           assistantTurnId: row.assistant_turn_id,
@@ -333,6 +382,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
         sessions.push({
           id: row.id,
           title: row.title,
+          repository: row.repository ?? null,
           creatorId: row.creator_id,
           creatorLogin: row.creator_login,
           turnHolderId: row.turn_holder_id,
@@ -362,12 +412,13 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
       await withTransaction(async (client) => {
         await client.query(
           `INSERT INTO sessions_sessions (
-             id, title, creator_id, creator_login, turn_holder_id, turn_holder_login,
+             id, title, repository, creator_id, creator_login, turn_holder_id, turn_holder_login,
              created_at, updated_at, sort_order, last_event_seq, last_queue_order
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
            ON CONFLICT (id) DO UPDATE SET
              title = EXCLUDED.title,
+             repository = EXCLUDED.repository,
              turn_holder_id = EXCLUDED.turn_holder_id,
              turn_holder_login = EXCLUDED.turn_holder_login,
              updated_at = EXCLUDED.updated_at,
@@ -377,6 +428,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           [
             session.id,
             session.title,
+            session.repository ?? null,
             session.creatorId,
             session.creatorLogin,
             session.turnHolderId,
@@ -415,19 +467,23 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           const position = session.turns.findIndex((t) => t.id === turn.id);
           await client.query(
             `INSERT INTO sessions_turns (
-               id, session_id, role, content, author_id, author_login, run_id, created_at, position
+               id, session_id, role, kind, content, author_id, author_login,
+               run_id, request_id, request_fingerprint, created_at, position
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              ON CONFLICT (id) DO UPDATE SET
                content = EXCLUDED.content`,
             [
               turn.id,
               session.id,
               turn.role,
+              turn.kind ?? "message",
               turn.content,
               turn.authorId,
               turn.authorLogin,
               turn.runId ?? null,
+              turn.requestId ?? null,
+              turn.requestFingerprint ?? null,
               turn.createdAt,
               position >= 0 ? position : 0,
             ],
@@ -439,12 +495,12 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           const position = session.runs.findIndex((r) => r.id === run.id);
           await client.query(
             `INSERT INTO sessions_runs (
-               id, session_id, author_id, author_login, prompt, request_id,
+               id, session_id, author_id, author_login, prompt, prompt_fingerprint, request_id,
                user_turn_id, assistant_turn_id, status, attempt_id,
                pending_question_json, answer, error_message,
                created_at, started_at, completed_at, position, queue_order
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
              ON CONFLICT (id) DO UPDATE SET
                status = EXCLUDED.status,
                attempt_id = EXCLUDED.attempt_id,
@@ -460,6 +516,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
               run.authorId,
               run.authorLogin,
               run.prompt,
+              run.promptFingerprint ?? null,
               run.requestId ?? null,
               run.userTurnId,
               run.assistantTurnId,

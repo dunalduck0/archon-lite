@@ -59,3 +59,20 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - Dev container execution isolation (`INV-6`) and per-run Git worktrees (v0.5).
   - PR lifecycle, 3-attempt repair budget, artifacts file tree & safe viewer, HTTPS (v0.6/v1.0).
 - **Blockers:** None.
+
+## v0.4 — Shared Memory, Fail-Closed Redaction, and Agent Tools
+
+- **What it adds:** Fail-closed secret redaction pipeline (`C-07`, `src/redaction/`, `INV-8`) applied before PostgreSQL persistence, logging, and conversation display (including split secrets and fail-closed withholding `[CONTENT WITHHELD: REDACTION FAILED]`); shared `memory` component (`C-05`, `src/memory/`, `memory_entries` PostgreSQL table with full-text search, author/date/session structured query without requiring search text, read, and idempotent redacted write); bounded `agent-tools` component (`C-06`, `src/agent-tools/`) exposing all 8 Sessions & Memory Search/Query/Read/Write tools bound to immutable `sessions`-supplied run context (`attemptId` fenced, no forged scope/impersonation/run-state mutation, idempotent attributed `agent_note` entries); acyclic SDK tool registration through `src/index.ts` and `copilot-adapter`; live SSE + server-rendered distinct `agent_note` UI; updated `A-01` & `A-01-DB-BOUNDARY` (`identity`, `sessions`, `memory` only) and `A-07`.
+- **Start / end time:** `2026-12-20T02:54:21-08:00` → `2026-12-20T03:41:50-08:00`
+- **Word counts:** Design: 2,676 words (`docs/versions/design-v0.4.md`); Plan: 3,782 words (`docs/versions/plan-v0.4.md`).
+- **Verification evidence:**
+  - `npm ci --offline` — pass (exit 0, 0 vulnerabilities)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (76/76 offline architecture, core, and loopback web tests)
+  - `npm run test:e2e` — pass (8/8 Windows Playwright headless Edge tests, including Alice's v1.0 §6 decision/Memory/deduplicated note/split-secret workflow)
+  - `npm run test:e2e:ubuntu` — pass (5/5 Ubuntu LAN `http://192.168.1.55:4302` + rootless Docker `c3-postgres` E2E tests, verifying Alice's workflow across real restart with direct SQL correlation: `1` Alice `memory_entries` row, `1` deduplicated `agent_note`, `0` raw secrets in `memory_entries`/`sessions_turns`/`sessions_events`, and clean teardown)
+- **Deferred (and outstanding live proof):**
+  - Live GitHub OAuth app sign-in and live `@github/copilot-sdk` network call with real credentials (outstanding live proof).
+  - Dev container execution isolation (`INV-6`) and per-run Git worktrees (v0.5).
+  - PR lifecycle, 3-attempt repair budget, artifacts file tree & safe viewer, HTTPS (v0.6/v1.0).
+- **Blockers:** None.

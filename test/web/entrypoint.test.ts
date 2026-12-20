@@ -43,6 +43,7 @@ test("createApp selects offline adapter and memory storage by default and allows
   assert.equal(app.adapter.mode, "offline");
   assert.equal(app.identity.storageMode, "memory");
   assert.equal(app.sessions.storageMode, "memory");
+  assert.equal(app.memory.storageMode, "memory");
   const addr = await app.start();
   try {
     const loginRes = await fetch(`${addr.url}/login`);
@@ -59,7 +60,7 @@ test("createApp selects offline adapter and memory storage by default and allows
   await liveApp.stop();
 });
 
-test("createApp wires DATABASE_URL to both identity and sessions and fails startup when unready without memory fallback", async () => {
+test("createApp wires DATABASE_URL to identity, sessions, and memory and fails startup when unready without memory fallback", async () => {
   const app = createApp({
     env: {
       HOST: "127.0.0.1",
@@ -69,6 +70,7 @@ test("createApp wires DATABASE_URL to both identity and sessions and fails start
   });
   assert.equal(app.identity.storageMode, "postgres");
   assert.equal(app.sessions.storageMode, "postgres");
+  assert.equal(app.memory.storageMode, "postgres");
   await assert.rejects(() => app.start());
   assert.equal(app.web.address(), undefined);
   await app.stop();

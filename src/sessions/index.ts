@@ -1,22 +1,33 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   CopilotAdapterError,
   CopilotAuthError,
-  redactSensitiveText,
   type ConversationMessage,
 } from "../copilot-adapter/index.ts";
+import {
+  RedactionError,
+  createStreamingRedactor,
+  defaultRedactor,
+  formatSafeErrorForLog,
+  type Redactor,
+  type StreamingRedactor,
+} from "../redaction/index.ts";
 import {
   DuplicateRequestConflictError,
   InvalidPromptError,
   InvalidRunTransitionError,
+  InvalidSessionQueryError,
   RunNotFoundError,
   RunOwnershipError,
   SessionNotFoundError,
+  StaleAttemptError,
   TurnOwnershipError,
   type RunTransitionAction,
 } from "./errors.ts";
 import { createPostgresSessionPersistence } from "./postgres-backend.ts";
 import type {
+  AppendAgentNoteInput,
+  AppendAgentNoteResult,
   CommittedSessionEvent,
   CreateSessionInput,
   DurableSessionStore,
@@ -24,14 +35,21 @@ import type {
   PendingQuestion,
   PersistedRunRecord,
   PersistedSessionRecord,
+  PersistedTurnRecord,
+  QuerySessionsFilters,
+  QuerySessionsOptions,
+  ReadSessionSliceOptions,
   RunSnapshot,
   RunStatus,
   SaveSessionOptions,
+  SearchSessionsOptions,
   SessionActor,
   SessionEvent,
   SessionEventListener,
   SessionMemberInfo,
   SessionPersistence,
+  SessionSearchMatch,
+  SessionSlice,
   SessionSnapshot,
   SessionSortDir,
   SessionSortField,
@@ -42,6 +60,7 @@ import type {
   SubmitPromptOptions,
   SubmitPromptResult,
   SubscribeOptions,
+  TurnKind,
   TurnSnapshot,
 } from "./types.ts";
 
@@ -52,12 +71,17 @@ export {
   DuplicateRequestConflictError,
   InvalidPromptError,
   InvalidRunTransitionError,
+  InvalidSessionQueryError,
+  RedactionError,
   RunNotFoundError,
   RunOwnershipError,
   SessionNotFoundError,
+  StaleAttemptError,
   TurnOwnershipError,
 };
 export type {
+  AppendAgentNoteInput,
+  AppendAgentNoteResult,
   CommittedSessionEvent,
   CreateSessionInput,
   DurableSessionStore,
@@ -65,15 +89,22 @@ export type {
   PendingQuestion,
   PersistedRunRecord,
   PersistedSessionRecord,
+  PersistedTurnRecord,
+  QuerySessionsFilters,
+  QuerySessionsOptions,
+  ReadSessionSliceOptions,
   RunSnapshot,
   RunStatus,
   RunTransitionAction,
   SaveSessionOptions,
+  SearchSessionsOptions,
   SessionActor,
   SessionEvent,
   SessionEventListener,
   SessionMemberInfo,
   SessionPersistence,
+  SessionSearchMatch,
+  SessionSlice,
   SessionSnapshot,
   SessionSortDir,
   SessionSortField,
@@ -84,16 +115,20 @@ export type {
   SubmitPromptOptions,
   SubmitPromptResult,
   SubscribeOptions,
+  TurnKind,
   TurnSnapshot,
 };
 
 interface InternalTurn {
   id: string;
   role: "user" | "assistant";
+  kind?: TurnKind;
   content: string;
   authorId: string;
   authorLogin: string;
   runId?: string;
+  requestId?: string;
+  requestFingerprint?: string;
   createdAt: string;
 }
 
@@ -103,6 +138,7 @@ interface InternalRun {
   authorId: string;
   authorLogin: string;
   prompt: string;
+  promptFingerprint?: string;
   requestId?: string;
   userTurnId: string;
   assistantTurnId: string;
@@ -121,11 +157,13 @@ interface ActiveRunExecution {
   runId: string;
   attemptId: number;
   controller: AbortController;
+  streamingRedactor: StreamingRedactor;
 }
 
 interface InternalSession {
   id: string;
   title: string;
+  repository: string | null;
   creatorId: string;
   creatorLogin: string;
   turnHolderId: string;
@@ -161,6 +199,20 @@ interface SessionCheckpoint {
   events: CommittedSessionEvent[];
 }
 
+const VALID_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
+  "queued",
+  "running",
+  "waiting",
+  "stopped",
+  "blocked",
+  "finished",
+  "failed",
+]);
+
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
 function toMemberInfo(actor: SessionActor): SessionMemberInfo {
   return {
     githubId: actor.githubId,
@@ -174,6 +226,11 @@ function cloneMemberInfo(member: SessionMemberInfo): SessionMemberInfo {
 }
 
 function cloneTurn(turn: InternalTurn): TurnSnapshot {
+  const { requestFingerprint: _requestFingerprint, ...rest } = turn;
+  return { ...rest };
+}
+
+function clonePersistedTurn(turn: InternalTurn): PersistedTurnRecord {
   return { ...turn };
 }
 
@@ -182,7 +239,7 @@ function clonePendingQuestion(question: PendingQuestion): PendingQuestion {
 }
 
 function cloneRun(run: InternalRun): RunSnapshot {
-  const { queueOrder: _queueOrder, ...rest } = run;
+  const { queueOrder: _queueOrder, promptFingerprint: _promptFingerprint, ...rest } = run;
   return {
     ...rest,
     ...(run.pendingQuestion ? { pendingQuestion: clonePendingQuestion(run.pendingQuestion) } : {}),
@@ -193,6 +250,7 @@ function clonePersistedRun(run: InternalRun): PersistedRunRecord {
   return {
     ...cloneRun(run),
     ...(run.queueOrder !== undefined ? { queueOrder: run.queueOrder } : {}),
+    ...(run.promptFingerprint !== undefined ? { promptFingerprint: run.promptFingerprint } : {}),
   };
 }
 
@@ -214,6 +272,12 @@ function cloneEvent(event: CommittedSessionEvent): CommittedSessionEvent {
       run: cloneRun(event.run),
     };
   }
+  if (event.type === "agent.note") {
+    return {
+      ...event,
+      turn: cloneTurn(event.turn),
+    };
+  }
   return { ...event };
 }
 
@@ -227,6 +291,7 @@ function toSummary(session: InternalSession): SessionSummary {
   return {
     id: session.id,
     title: session.title,
+    repository: session.repository,
     creatorId: session.creatorId,
     creatorLogin: session.creatorLogin,
     turnHolderId: session.turnHolderId,
@@ -243,6 +308,7 @@ function toSnapshot(session: InternalSession): SessionSnapshot {
   return {
     id: session.id,
     title: session.title,
+    repository: session.repository,
     creatorId: session.creatorId,
     creatorLogin: session.creatorLogin,
     turnHolderId: session.turnHolderId,
@@ -260,6 +326,7 @@ function toPersistedRecord(session: InternalSession): PersistedSessionRecord {
   return {
     id: session.id,
     title: session.title,
+    repository: session.repository,
     creatorId: session.creatorId,
     creatorLogin: session.creatorLogin,
     turnHolderId: session.turnHolderId,
@@ -271,20 +338,51 @@ function toPersistedRecord(session: InternalSession): PersistedSessionRecord {
     lastEventSeq: session.lastEventSeq,
     lastQueueOrder: session.lastQueueOrder,
     requestIndex: { ...session.requestIndex },
-    turns: session.turns.map(cloneTurn),
+    turns: session.turns.map(clonePersistedTurn),
     runs: session.runs.map(clonePersistedRun),
     events: session.events.map(cloneEvent),
   };
 }
 
-function toSafeErrorMessage(error: unknown): string {
+function toSafeErrorMessage(error: unknown, redactor: Redactor): string {
   if (error instanceof CopilotAdapterError) {
-    return error.safeMessage;
+    return formatSafeErrorForLog(
+      error.safeMessage,
+      "Assistant run failed due to an adapter error.",
+      redactor,
+    );
+  }
+  if (error instanceof RedactionError) {
+    return "Assistant run failed: content redaction failed.";
   }
   if (error instanceof Error) {
-    return redactSensitiveText(error.message);
+    return formatSafeErrorForLog(
+      error.message,
+      "Assistant run failed due to an unexpected error.",
+      redactor,
+    );
   }
   return "Assistant run failed due to an unexpected error.";
+}
+
+function buildExcerpt(content: string, query: string, maxLength = 200): string {
+  const lowerContent = content.toLowerCase();
+  const lowerQuery = query.toLowerCase();
+  let idx = lowerContent.indexOf(lowerQuery);
+  if (idx < 0) {
+    const firstTerm = lowerQuery.split(/\s+/).find((t) => t.length > 0);
+    if (firstTerm !== undefined) {
+      idx = lowerContent.indexOf(firstTerm);
+    }
+  }
+  if (idx < 0 || content.length <= maxLength) {
+    return content.slice(0, maxLength);
+  }
+  const start = Math.max(0, idx - 40);
+  const end = Math.min(content.length, start + maxLength);
+  const prefix = start > 0 ? "..." : "";
+  const suffix = end < content.length ? "..." : "";
+  return `${prefix}${content.slice(start, end)}${suffix}`;
 }
 
 function parseLastEventId(raw: string | number | null | undefined): number | undefined {
@@ -304,6 +402,7 @@ function parseLastEventId(raw: string | number | null | undefined): number | und
 
 export function createSessionStore(options: SessionStoreOptions): DurableSessionStore {
   const { adapter, identity } = options;
+  const redactor = options.redactor ?? defaultRedactor;
   const databaseUrl = options.databaseUrl?.trim();
   const persistence: SessionPersistence | undefined =
     options.persistence ??
@@ -362,7 +461,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       lastEventSeq: session.lastEventSeq,
       lastQueueOrder: session.lastQueueOrder,
       requestIndex: { ...session.requestIndex },
-      turns: session.turns.map(cloneTurn),
+      turns: session.turns.map(clonePersistedTurn),
       runs: session.runs.map((r) => ({ ...r, ...(r.pendingQuestion ? { pendingQuestion: clonePendingQuestion(r.pendingQuestion) } : {}) })),
       queueIds: session.queue.map((r) => r.id),
       events: session.events.map(cloneEvent),
@@ -422,7 +521,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       if (persistence !== undefined) {
         const saveOptions: SaveSessionOptions = {
           ...(event !== undefined ? { appendedEvent: event } : {}),
-          ...(changedTurns !== undefined ? { changedTurns: changedTurns.map(cloneTurn) } : { changedTurns: [] }),
+          ...(changedTurns !== undefined ? { changedTurns: changedTurns.map(clonePersistedTurn) } : { changedTurns: [] }),
           ...(changedRuns !== undefined ? { changedRuns: changedRuns.map(clonePersistedRun) } : { changedRuns: [] }),
           ...(changedParticipants !== undefined
             ? { changedParticipants: changedParticipants.map(cloneMemberInfo) }
@@ -483,11 +582,13 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           continue;
         }
         const controller = new AbortController();
+        const streamingRedactor = createStreamingRedactor(redactor);
         const attemptId = next.attemptId + 1;
         session.activeRun = {
           runId: next.id,
           attemptId,
           controller,
+          streamingRedactor,
         };
         try {
           await commitMutation(session, () => {
@@ -512,7 +613,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
               result: undefined,
             };
           });
-          return { run: next, assistantTurn, attemptId, controller };
+          return { run: next, assistantTurn, attemptId, controller, streamingRedactor };
         } catch {
           if (session.activeRun?.runId === next.id && session.activeRun?.attemptId === attemptId) {
             session.activeRun = undefined;
@@ -531,7 +632,75 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         claimed.assistantTurn,
         claimed.attemptId,
         claimed.controller,
+        claimed.streamingRedactor,
       );
+    }
+  }
+
+  async function commitRedactedDeltaLocked(
+    session: InternalSession,
+    run: InternalRun,
+    assistantTurn: InternalTurn,
+    safeDelta: string,
+  ): Promise<void> {
+    if (safeDelta.length === 0) {
+      return;
+    }
+    await commitMutation(session, () => {
+      assistantTurn.content += safeDelta;
+      session.updatedAt = new Date().toISOString();
+      const seq = (session.lastEventSeq += 1);
+      return {
+        changedTurns: [assistantTurn],
+        event: {
+          seq,
+          type: "assistant.delta",
+          sessionId: session.id,
+          runId: run.id,
+          turnId: assistantTurn.id,
+          delta: safeDelta,
+          content: assistantTurn.content,
+        },
+        result: undefined,
+      };
+    });
+  }
+
+  async function failRunForRedactionLocked(
+    session: InternalSession,
+    run: InternalRun,
+    controller: AbortController,
+  ): Promise<void> {
+    const previousActive = session.activeRun;
+    session.activeRun = undefined;
+    const safeError = "Assistant run failed: content redaction failed.";
+    try {
+      await commitMutation(session, () => {
+        const completedAt = new Date().toISOString();
+        run.attemptId += 1;
+        run.status = "failed";
+        run.errorMessage = safeError;
+        run.completedAt = completedAt;
+        session.updatedAt = completedAt;
+        const seq = (session.lastEventSeq += 1);
+        return {
+          changedRuns: [run],
+          event: {
+            seq,
+            type: "run.status",
+            sessionId: session.id,
+            runId: run.id,
+            status: "failed",
+            errorMessage: safeError,
+            run: cloneRun(run),
+          },
+          result: undefined,
+        };
+      });
+      controller.abort();
+      scheduleDispatch(session);
+    } catch {
+      session.activeRun = previousActive;
     }
   }
 
@@ -541,6 +710,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     assistantTurn: InternalTurn,
     attemptId: number,
     controller: AbortController,
+    streamingRedactor: StreamingRedactor,
   ): Promise<void> {
     const isCurrentAttempt = (): boolean =>
       !disposed &&
@@ -565,9 +735,11 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       await adapter.runPrompt(
         {
           userId: run.authorId,
+          authorLogin: run.authorLogin,
           ...(credential !== undefined ? { credential } : {}),
           sessionId: session.id,
           runId: run.id,
+          attemptId,
           prompt: run.prompt,
           history: buildHistoryBeforeRun(session, run.userTurnId),
           ...(run.answer !== undefined ? { answer: run.answer } : {}),
@@ -582,25 +754,17 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
               if (!isCurrentAttempt()) {
                 return;
               }
+              let safeDelta: string;
               try {
-                await commitMutation(session, () => {
-                  assistantTurn.content += delta;
-                  session.updatedAt = new Date().toISOString();
-                  const seq = (session.lastEventSeq += 1);
-                  return {
-                    changedTurns: [assistantTurn],
-                    event: {
-                      seq,
-                      type: "assistant.delta",
-                      sessionId: session.id,
-                      runId: run.id,
-                      turnId: assistantTurn.id,
-                      delta,
-                      content: assistantTurn.content,
-                    },
-                    result: undefined,
-                  };
-                });
+                safeDelta = streamingRedactor.push(delta);
+              } catch (err) {
+                if (err instanceof RedactionError) {
+                  await failRunForRedactionLocked(session, run, controller);
+                }
+                return;
+              }
+              try {
+                await commitRedactedDeltaLocked(session, run, assistantTurn, safeDelta);
               } catch {
                 // Drop uncommitted delta on persistence error.
               }
@@ -614,10 +778,26 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
               if (!isCurrentAttempt()) {
                 return;
               }
+              let flushed: string;
+              let safeQuestionPrompt: string;
+              try {
+                flushed = streamingRedactor.flush();
+                safeQuestionPrompt = redactor.redactForStorage(questionPrompt);
+              } catch (err) {
+                if (err instanceof RedactionError) {
+                  await failRunForRedactionLocked(session, run, controller);
+                }
+                return;
+              }
+              try {
+                await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+              } catch {
+                return;
+              }
               const now = new Date().toISOString();
               const pendingQuestion: PendingQuestion = {
                 id: randomUUID(),
-                prompt: questionPrompt,
+                prompt: safeQuestionPrompt,
                 askedAt: now,
               };
               const previousActive = session.activeRun;
@@ -657,8 +837,23 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
               if (!isCurrentAttempt()) {
                 return;
               }
+              let flushed: string;
+              let safeReason: string;
+              try {
+                flushed = streamingRedactor.flush();
+                safeReason = redactor.redactForStorage(reason);
+              } catch (err) {
+                if (err instanceof RedactionError) {
+                  await failRunForRedactionLocked(session, run, controller);
+                }
+                return;
+              }
+              try {
+                await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+              } catch {
+                return;
+              }
               const now = new Date().toISOString();
-              const safeReason = redactSensitiveText(reason);
               const previousActive = session.activeRun;
               session.activeRun = undefined;
               try {
@@ -695,6 +890,20 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         if (!isCurrentAttempt()) {
           return;
         }
+        let flushed: string;
+        try {
+          flushed = streamingRedactor.flush();
+        } catch (err) {
+          if (err instanceof RedactionError) {
+            await failRunForRedactionLocked(session, run, controller);
+          }
+          return;
+        }
+        try {
+          await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+        } catch {
+          return;
+        }
         const previousActive = session.activeRun;
         session.activeRun = undefined;
         try {
@@ -727,9 +936,15 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         if (!isCurrentAttempt()) {
           return;
         }
+        try {
+          const flushed = streamingRedactor.flush();
+          await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+        } catch {
+          // Fail closed: withhold unflushed content if redaction or persistence fails on error path.
+        }
         const previousActive = session.activeRun;
         session.activeRun = undefined;
-        const safeError = toSafeErrorMessage(error);
+        const safeError = toSafeErrorMessage(error, redactor);
         try {
           await commitMutation(session, () => {
             const completedAt = new Date().toISOString();
@@ -760,6 +975,24 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     }
   }
 
+  function assertActiveAttemptLocked(
+    session: InternalSession,
+    runId: string,
+    attemptId: number,
+  ): InternalRun {
+    const run = requireRun(session, runId);
+    if (
+      disposed ||
+      session.activeRun?.runId !== run.id ||
+      session.activeRun?.attemptId !== attemptId ||
+      run.attemptId !== attemptId ||
+      run.status !== "running"
+    ) {
+      throw new StaleAttemptError(session.id, run.id, attemptId, run.attemptId);
+    }
+    return run;
+  }
+
   return {
     storageMode,
 
@@ -772,13 +1005,24 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     async createSession(actor: SessionActor, input?: CreateSessionInput): Promise<SessionSummary> {
       const now = new Date().toISOString();
       const trimmedTitle = input?.title?.trim() ?? "";
-      const title = trimmedTitle.length > 0 ? trimmedTitle : DEFAULT_SESSION_TITLE;
+      const rawTitle = trimmedTitle.length > 0 ? trimmedTitle : DEFAULT_SESSION_TITLE;
+      const title = redactor.redactForStorage(rawTitle);
+
+      let repository: string | null = null;
+      if (input?.repository !== undefined && input.repository !== null) {
+        const trimmedRepo = input.repository.trim();
+        if (trimmedRepo.length > 0) {
+          repository = redactor.redactForStorage(trimmedRepo);
+        }
+      }
+
       const prevSequence = sequence;
       sequence += 1;
       const creator = toMemberInfo(actor);
       const session: InternalSession = {
         id: randomUUID(),
         title,
+        repository,
         creatorId: creator.githubId,
         creatorLogin: creator.login,
         turnHolderId: creator.githubId,
@@ -864,6 +1108,305 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       return toSnapshot(requireSession(sessionId));
     },
 
+    async searchSessions(
+      query: string,
+      searchOptions?: SearchSessionsOptions,
+    ): Promise<SessionSearchMatch[]> {
+      if (typeof query !== "string" || query.trim().length === 0) {
+        throw new InvalidSessionQueryError("Search query must not be empty.");
+      }
+      const limit = searchOptions?.limit ?? 20;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+        throw new InvalidSessionQueryError("Limit must be an integer between 1 and 100.");
+      }
+
+      const trimmedQuery = query.trim();
+      const needle = trimmedQuery.toLowerCase();
+      const terms = needle.split(/\s+/).filter((t) => t.length > 0);
+      const matches: Array<{ match: SessionSearchMatch; score: number; sortTime: string; order: number }> = [];
+
+      const textMatches = (text: string): { matched: boolean; exact: boolean } => {
+        const lower = text.toLowerCase();
+        const exact = lower.includes(needle);
+        if (exact) {
+          return { matched: true, exact: true };
+        }
+        const allTerms = terms.length > 0 && terms.every((term) => lower.includes(term));
+        return { matched: allTerms, exact: false };
+      };
+
+      for (const session of sessions.values()) {
+        let matchedTurn = false;
+        for (const turn of session.turns) {
+          if (turn.content.length === 0) {
+            continue;
+          }
+          const check = textMatches(turn.content);
+          if (check.matched) {
+            matchedTurn = true;
+            matches.push({
+              match: {
+                sessionId: session.id,
+                title: session.title,
+                repository: session.repository,
+                turnId: turn.id,
+                turnKind: turn.kind ?? "message",
+                authorId: turn.authorId,
+                authorLogin: turn.authorLogin,
+                excerpt: buildExcerpt(turn.content, trimmedQuery),
+                createdAt: turn.createdAt,
+              },
+              score: check.exact ? 3 : 2,
+              sortTime: turn.createdAt,
+              order: session.order,
+            });
+          }
+        }
+
+        const headerText = `${session.title} ${session.repository ?? ""}`;
+        const headerCheck = textMatches(headerText);
+        if (headerCheck.matched && !matchedTurn) {
+          matches.push({
+            match: {
+              sessionId: session.id,
+              title: session.title,
+              repository: session.repository,
+              authorId: session.creatorId,
+              authorLogin: session.creatorLogin,
+              excerpt: buildExcerpt(session.title, trimmedQuery),
+              createdAt: session.createdAt,
+            },
+            score: headerCheck.exact ? 2 : 1,
+            sortTime: session.updatedAt,
+            order: session.order,
+          });
+        }
+      }
+
+      matches.sort((a, b) => {
+        if (b.score !== a.score) {
+          return b.score - a.score;
+        }
+        const timeCmp = b.sortTime.localeCompare(a.sortTime);
+        if (timeCmp !== 0) {
+          return timeCmp;
+        }
+        return b.order - a.order;
+      });
+
+      return matches.slice(0, limit).map((m) => m.match);
+    },
+
+    async querySessions(
+      filters?: QuerySessionsFilters,
+      queryOptions?: QuerySessionsOptions,
+    ): Promise<SessionSummary[]> {
+      const limit = queryOptions?.limit ?? 20;
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+        throw new InvalidSessionQueryError("Limit must be an integer between 1 and 100.");
+      }
+
+      if (filters?.status !== undefined && !VALID_RUN_STATUSES.has(filters.status)) {
+        throw new InvalidSessionQueryError(`Invalid run status filter "${String(filters.status)}".`);
+      }
+
+      let afterMs: number | undefined;
+      if (filters?.createdAfter !== undefined) {
+        afterMs = Date.parse(filters.createdAfter);
+        if (!Number.isFinite(afterMs)) {
+          throw new InvalidSessionQueryError("createdAfter must be a valid ISO timestamp.");
+        }
+      }
+
+      let beforeMs: number | undefined;
+      if (filters?.createdBefore !== undefined) {
+        beforeMs = Date.parse(filters.createdBefore);
+        if (!Number.isFinite(beforeMs)) {
+          throw new InvalidSessionQueryError("createdBefore must be a valid ISO timestamp.");
+        }
+      }
+
+      const creatorId =
+        filters?.creatorId !== undefined && filters.creatorId.trim().length > 0
+          ? filters.creatorId.trim()
+          : undefined;
+      const participantId =
+        filters?.participantId !== undefined && filters.participantId.trim().length > 0
+          ? filters.participantId.trim()
+          : undefined;
+
+      const filtered: InternalSession[] = [];
+      for (const session of sessions.values()) {
+        if (creatorId !== undefined && session.creatorId !== creatorId) {
+          continue;
+        }
+        if (
+          participantId !== undefined &&
+          !session.participants.some((p) => p.githubId === participantId)
+        ) {
+          continue;
+        }
+        if (filters?.repository !== undefined) {
+          if (filters.repository === null) {
+            if (session.repository !== null) {
+              continue;
+            }
+          } else {
+            const trimmedRepo = filters.repository.trim();
+            if (session.repository !== trimmedRepo) {
+              continue;
+            }
+          }
+        }
+        if (filters?.status !== undefined) {
+          const summary = toSummary(session);
+          const effectiveStatus =
+            summary.activeRunStatus ??
+            (session.runs.length > 0 ? session.runs[session.runs.length - 1]!.status : undefined);
+          if (effectiveStatus !== filters.status) {
+            continue;
+          }
+        }
+        const createdMs = Date.parse(session.createdAt);
+        if (afterMs !== undefined && createdMs < afterMs) {
+          continue;
+        }
+        if (beforeMs !== undefined && createdMs > beforeMs) {
+          continue;
+        }
+        filtered.push(session);
+      }
+
+      filtered.sort((a, b) => {
+        const cmp = b.updatedAt.localeCompare(a.updatedAt);
+        if (cmp !== 0) {
+          return cmp;
+        }
+        return b.order - a.order;
+      });
+
+      return filtered.slice(0, limit).map(toSummary);
+    },
+
+    async readSessionSlice(
+      sessionId: string,
+      sliceOptions?: ReadSessionSliceOptions,
+    ): Promise<SessionSlice> {
+      const session = requireSession(sessionId);
+      const offset = sliceOptions?.offset ?? 0;
+      const limit = sliceOptions?.limit ?? 50;
+      if (!Number.isInteger(offset) || offset < 0) {
+        throw new InvalidSessionQueryError("Offset must be a non-negative integer.");
+      }
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+        throw new InvalidSessionQueryError("Limit must be an integer between 1 and 200.");
+      }
+
+      const totalTurns = session.turns.length;
+      const turns = session.turns.slice(offset, offset + limit).map(cloneTurn);
+      return {
+        session: toSummary(session),
+        totalTurns,
+        offset,
+        limit,
+        hasMore: offset + turns.length < totalTurns,
+        turns,
+      };
+    },
+
+    async appendAgentNote(input: AppendAgentNoteInput): Promise<AppendAgentNoteResult> {
+      const session = requireSession(input.sessionId);
+      return withSessionLock(session, async () => {
+        const run = assertActiveAttemptLocked(session, input.runId, input.attemptId);
+
+        if (typeof input.content !== "string" || input.content.trim().length === 0) {
+          throw new InvalidPromptError("Agent note content must not be empty.");
+        }
+        const trimmedContent = input.content.trim();
+        const requestFingerprint = sha256Hex(trimmedContent);
+
+        const rawRequestId = input.requestId?.trim();
+        const requestId = rawRequestId && rawRequestId.length > 0 ? rawRequestId : undefined;
+
+        // Fail-closed redaction before any mutation or commit.
+        const redactedContent = redactor.redactForStorage(trimmedContent);
+
+        if (requestId !== undefined) {
+          const existingNote = session.turns.find(
+            (t) =>
+              t.kind === "agent_note" &&
+              t.runId === run.id &&
+              t.requestId === requestId,
+          );
+          if (existingNote !== undefined) {
+            const matches =
+              existingNote.requestFingerprint !== undefined
+                ? existingNote.requestFingerprint === requestFingerprint
+                : existingNote.content === redactedContent;
+            if (!matches) {
+              throw new DuplicateRequestConflictError(session.id, requestId, run.id);
+            }
+            return {
+              turn: cloneTurn(existingNote),
+              deduplicated: true,
+            };
+          }
+        }
+
+        return commitMutation(session, () => {
+          const now = new Date().toISOString();
+          const noteTurn: InternalTurn = {
+            id: randomUUID(),
+            role: "assistant",
+            kind: "agent_note",
+            content: redactedContent,
+            authorId: run.authorId,
+            authorLogin: run.authorLogin,
+            runId: run.id,
+            ...(requestId !== undefined ? { requestId } : {}),
+            requestFingerprint,
+            createdAt: now,
+          };
+          session.turns.push(noteTurn);
+          session.updatedAt = now;
+          const seq = (session.lastEventSeq += 1);
+          const turnSnapshot = cloneTurn(noteTurn);
+          return {
+            changedTurns: [noteTurn],
+            event: {
+              seq,
+              type: "agent.note",
+              sessionId: session.id,
+              runId: run.id,
+              turn: turnSnapshot,
+            },
+            result: {
+              turn: turnSnapshot,
+              deduplicated: false,
+            },
+          };
+        });
+      });
+    },
+
+    assertActiveAttempt(sessionId: string, runId: string, attemptId: number): void {
+      const session = requireSession(sessionId);
+      assertActiveAttemptLocked(session, runId, attemptId);
+    },
+
+    async withActiveAttemptGuard<T>(
+      sessionId: string,
+      runId: string,
+      attemptId: number,
+      fn: () => Promise<T>,
+    ): Promise<T> {
+      const session = requireSession(sessionId);
+      return withSessionLock(session, async () => {
+        assertActiveAttemptLocked(session, runId, attemptId);
+        return fn();
+      });
+    },
+
     async claimTurn(sessionId: string, actor: SessionActor): Promise<SessionSnapshot> {
       const session = requireSession(sessionId);
       return withSessionLock(session, async () => {
@@ -906,6 +1449,9 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           throw new InvalidPromptError();
         }
 
+        const promptFingerprint = sha256Hex(trimmedPrompt);
+        const redactedPrompt = redactor.redactForStorage(trimmedPrompt);
+
         const rawRequestId = promptOptions?.requestId?.trim();
         const requestId = rawRequestId && rawRequestId.length > 0 ? rawRequestId : undefined;
 
@@ -914,7 +1460,11 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           if (existingRunId !== undefined) {
             const existingRun = session.runs.find((r) => r.id === existingRunId);
             if (existingRun !== undefined) {
-              if (existingRun.prompt !== trimmedPrompt || existingRun.authorId !== actor.githubId) {
+              const contentMatches =
+                existingRun.promptFingerprint !== undefined
+                  ? existingRun.promptFingerprint === promptFingerprint
+                  : existingRun.prompt === redactedPrompt;
+              if (!contentMatches || existingRun.authorId !== actor.githubId) {
                 throw new DuplicateRequestConflictError(session.id, requestId, existingRun.id);
               }
               const userTurn = session.turns.find((t) => t.id === existingRun.userTurnId);
@@ -937,7 +1487,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           const userTurn: InternalTurn = {
             id: randomUUID(),
             role: "user",
-            content: trimmedPrompt,
+            content: redactedPrompt,
             authorId: actor.githubId,
             authorLogin: actor.login,
             runId,
@@ -958,7 +1508,8 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
             sessionId: session.id,
             authorId: actor.githubId,
             authorLogin: actor.login,
-            prompt: trimmedPrompt,
+            prompt: redactedPrompt,
+            promptFingerprint,
             ...(requestId !== undefined ? { requestId } : {}),
             userTurnId: userTurn.id,
             assistantTurnId: assistantTurn.id,
@@ -1028,10 +1579,24 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
 
         const activeController =
           session.activeRun?.runId === run.id ? session.activeRun.controller : undefined;
+        const activeStreamingRedactor =
+          session.activeRun?.runId === run.id ? session.activeRun.streamingRedactor : undefined;
 
         const previousActiveRun = session.activeRun;
         if (session.activeRun?.runId === run.id) {
           session.activeRun = undefined;
+        }
+
+        if (activeStreamingRedactor !== undefined) {
+          const assistantTurn = session.turns.find((t) => t.id === run.assistantTurnId);
+          if (assistantTurn !== undefined) {
+            try {
+              const flushed = activeStreamingRedactor.flush();
+              await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+            } catch {
+              // Fail closed: withhold buffered content if redaction or persistence fails during Stop.
+            }
+          }
         }
 
         let stoppedRun: RunSnapshot;
@@ -1139,9 +1704,11 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           throw new InvalidRunTransitionError(session.id, run.id, "answer", run.status);
         }
 
+        const redactedAnswer = redactor.redactForStorage(trimmedAnswer);
+
         const queued = await commitMutation(session, () => {
           const now = new Date().toISOString();
-          run.answer = trimmedAnswer;
+          run.answer = redactedAnswer;
           delete run.pendingQuestion;
           run.status = "queued";
           session.lastQueueOrder += 1;
@@ -1237,7 +1804,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           attemptId: typeof r.attemptId === "number" ? r.attemptId : 0,
           ...(r.pendingQuestion ? { pendingQuestion: clonePendingQuestion(r.pendingQuestion) } : {}),
         }));
-        const turns: InternalTurn[] = record.turns.map(cloneTurn);
+        const turns: InternalTurn[] = record.turns.map(clonePersistedTurn);
         const events: CommittedSessionEvent[] = record.events
           .slice(-MAX_RETAINED_EVENTS)
           .map(cloneEvent);
@@ -1286,6 +1853,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         const session: InternalSession = {
           id: record.id,
           title: record.title,
+          repository: record.repository ?? null,
           creatorId,
           creatorLogin,
           turnHolderId,
@@ -1311,7 +1879,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           await persistence.saveSession(toPersistedRecord(session), {
             changedParticipants: [],
             changedRuns: modifiedRuns.map(clonePersistedRun),
-            changedTurns: modifiedTurns.map(cloneTurn),
+            changedTurns: modifiedTurns.map(clonePersistedTurn),
           });
         }
         if (session.queue.length > 0) {

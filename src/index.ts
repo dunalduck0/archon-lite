@@ -1,5 +1,6 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { createAgentTools, type AgentTools } from "./agent-tools/index.ts";
 import {
   createCopilotAdapter,
   resolveAdapterConfigFromEnv,
@@ -11,6 +12,8 @@ import {
   resolveIdentityConfigFromEnv,
   type IdentityStore,
 } from "./identity/index.ts";
+import { createMemoryStore, type MemoryStore } from "./memory/index.ts";
+import { formatSafeErrorForLog } from "./redaction/index.ts";
 import { createSessionStore, type DurableSessionStore } from "./sessions/index.ts";
 import {
   assertSafeBindHost,
@@ -33,6 +36,8 @@ export interface ArchonLiteApp {
   readonly identity: IdentityStore;
   readonly adapter: CopilotAdapter;
   readonly sessions: DurableSessionStore;
+  readonly memory: MemoryStore;
+  readonly agentTools: AgentTools;
   readonly web: WebServer;
   start(): Promise<WebServerAddress>;
   stop(): Promise<void>;
@@ -79,6 +84,16 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
       ? { databaseUrl: identityConfig.databaseUrl }
       : {}),
   });
+  const memory = createMemoryStore({
+    ...(identityConfig.databaseUrl !== undefined
+      ? { databaseUrl: identityConfig.databaseUrl }
+      : {}),
+  });
+  const agentTools = createAgentTools({
+    sessions,
+    memory,
+  });
+  adapter.setToolProvider?.(agentTools.createToolSet);
   const web = createWebServer({
     identity,
     sessions,
@@ -90,10 +105,13 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
     identity,
     adapter,
     sessions,
+    memory,
+    agentTools,
     web,
     async start(): Promise<WebServerAddress> {
       await identity.migrate();
       await sessions.migrate();
+      await memory.migrate();
       if (identity.authMode === "standin" && adapter.mode === "offline") {
         const members = await identity.listMembers();
         for (const member of members) {
@@ -114,6 +132,7 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
       await web.stop();
       await sessions.dispose();
       await adapter.dispose();
+      await memory.dispose();
       await identity.dispose();
     },
   };
@@ -144,7 +163,7 @@ if (isMainModule()) {
       })
       .catch((error) => {
         process.stderr.write(
-          `Shutdown error: ${error instanceof Error ? error.message : String(error)}\n`,
+          `Shutdown error: ${formatSafeErrorForLog(error, "Shutdown failed (diagnostic withheld).")}\n`,
         );
         process.exit(1);
       });
@@ -162,7 +181,7 @@ if (isMainModule()) {
     })
     .catch((error) => {
       process.stderr.write(
-        `Failed to start Archon-Lite: ${error instanceof Error ? error.message : String(error)}\n`,
+        `Failed to start Archon-Lite: ${formatSafeErrorForLog(error, "Startup failed (diagnostic withheld).")}\n`,
       );
       process.exit(1);
     });

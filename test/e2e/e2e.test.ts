@@ -6,6 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import {
+  E2E_DEFAULT_PORT,
   E2E_HOST,
   createVerifiedDisposableProfileDir,
   findAvailableE2ePort,
@@ -15,6 +16,7 @@ import {
 } from "./harness.ts";
 import {
   runAdmissionAndLoginJourney,
+  runAliceDecisionAndRedactionJourney,
   runAuthoredMultiUserJourney,
   runDisconnectDurabilityJourney,
   runStopFifoAndResumeJourney,
@@ -317,6 +319,35 @@ test("Edge E2E: M-06 multi-user Alice & Bob turn handoff, live SSE, actor-correc
       }
     },
     { admittedGithubIds: "1001,1002" },
+  );
+});
+
+test("Edge E2E: M-09 Alice v1.0 §6 decision workflow, shared Memory, deduplicated agent note, and split-secret redaction on 127.0.0.1:4301", async () => {
+  await runWithE2eHarness(
+    async ({ url, port, page: alicePage }) => {
+      assert.equal(port, E2E_DEFAULT_PORT, "must bind to design endpoint 127.0.0.1:4301");
+      const bobProfileDir = createVerifiedDisposableProfileDir();
+      let bobContext;
+      try {
+        bobContext = await chromium.launchPersistentContext(bobProfileDir, {
+          channel: "msedge",
+          headless: true,
+          viewport: { width: 1280, height: 800 },
+        });
+        const bobPage = bobContext.pages()[0] ?? (await bobContext.newPage());
+        await runAliceDecisionAndRedactionJourney({ url, alicePage, bobPage });
+      } finally {
+        if (bobContext !== undefined) {
+          try {
+            await bobContext.close();
+          } catch {
+            // Ensure temporary profile is still removed.
+          }
+        }
+        await removeDirWithRetries(bobProfileDir);
+      }
+    },
+    { port: E2E_DEFAULT_PORT, admittedGithubIds: "1001,1002" },
   );
 });
 

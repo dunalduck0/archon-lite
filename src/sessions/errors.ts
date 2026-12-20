@@ -1,5 +1,7 @@
 import type { RunStatus } from "./types.ts";
 
+export { RedactionError } from "../redaction/index.ts";
+
 export class SessionNotFoundError extends Error {
   readonly sessionId: string;
 
@@ -105,5 +107,30 @@ export class RunOwnershipError extends Error {
     this.action = action;
     this.actorId = actorId;
     this.authorId = authorId;
+  }
+}
+
+export class StaleAttemptError extends Error {
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly attemptId: number;
+  readonly currentAttemptId: number;
+
+  constructor(sessionId: string, runId: string, attemptId: number, currentAttemptId: number) {
+    super(
+      `Attempt ${attemptId} for run "${runId}" in session "${sessionId}" is stale (current attempt: ${currentAttemptId}).`,
+    );
+    this.name = "StaleAttemptError";
+    this.sessionId = sessionId;
+    this.runId = runId;
+    this.attemptId = attemptId;
+    this.currentAttemptId = currentAttemptId;
+  }
+}
+
+export class InvalidSessionQueryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidSessionQueryError";
   }
 }

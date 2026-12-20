@@ -15,6 +15,9 @@ import {
   createDeterministicScript,
   resolveDefaultOfflineStep,
   runOfflineStep,
+  type AgentRunContext,
+  type AgentToolDefinition,
+  type AgentToolProvider,
   type ConversationMessage,
   type DeterministicRunStep,
   type OfflineScript,
@@ -23,9 +26,12 @@ import {
 import {
   createLiveSdkClient,
   type LiveSdkClientOptions,
+  type ResumeSessionConfig,
   type SdkClientFactory,
   type SdkClientLike,
   type SdkSessionLike,
+  type SessionConfig,
+  type Tool,
 } from "./live-client.ts";
 
 export {
@@ -43,14 +49,20 @@ export {
   redactSensitiveText,
 };
 export type {
+  AgentRunContext,
+  AgentToolDefinition,
+  AgentToolProvider,
   ConversationMessage,
   DeterministicRunStep,
   LiveSdkClientOptions,
   OfflineScript,
+  ResumeSessionConfig,
   RunPromptInput,
   SdkClientFactory,
   SdkClientLike,
   SdkSessionLike,
+  SessionConfig,
+  Tool,
 };
 
 export type CopilotAdapterMode = "offline" | "live";
@@ -66,6 +78,7 @@ export interface RunPromptCallbacks {
 export interface CopilotAdapter {
   readonly mode: CopilotAdapterMode;
   runPrompt(input: RunPromptInput, callbacks: RunPromptCallbacks): Promise<void>;
+  setToolProvider?(provider: AgentToolProvider | undefined): void;
   retireUserClient(userId: string): Promise<void>;
   dispose(): Promise<void>;
 }
@@ -74,6 +87,7 @@ export interface CopilotAdapterOptions {
   readonly mode?: CopilotAdapterMode;
   readonly offlineScript?: OfflineScript;
   readonly clientFactory?: SdkClientFactory;
+  readonly toolProvider?: AgentToolProvider;
 }
 
 export type ResolvedAdapterConfig =
@@ -121,15 +135,44 @@ async function stopSdkClientSafely(client: SdkClientLike): Promise<void> {
   }
 }
 
+function buildRunContext(input: RunPromptInput): AgentRunContext {
+  return Object.freeze({
+    sessionId: input.sessionId,
+    runId: input.runId,
+    attemptId: input.attemptId ?? 1,
+    authorId: input.userId,
+    authorLogin: input.authorLogin ?? input.userId,
+  });
+}
+
+function toSdkTools(
+  tools: readonly AgentToolDefinition[],
+): Tool<Record<string, unknown>>[] {
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+    handler: async (args: Record<string, unknown>) =>
+      tool.handler((args ?? {}) as Record<string, unknown>),
+  }));
+}
+
 export function createCopilotAdapter(options: CopilotAdapterOptions = {}): CopilotAdapter {
   const mode: CopilotAdapterMode = options.mode ?? "offline";
+  let toolProvider: AgentToolProvider | undefined = options.toolProvider;
   let disposed = false;
+
+  const resolveBoundTools = (input: RunPromptInput): readonly AgentToolDefinition[] =>
+    toolProvider !== undefined ? toolProvider(buildRunContext(input)) : [];
 
   if (mode === "offline") {
     const script: OfflineScript = options.offlineScript ?? resolveDefaultOfflineStep;
 
     return {
       mode: "offline",
+      setToolProvider(provider: AgentToolProvider | undefined): void {
+        toolProvider = provider;
+      },
       async runPrompt(input: RunPromptInput, callbacks: RunPromptCallbacks): Promise<void> {
         if (disposed) {
           const err = new CopilotDisposedError();
@@ -148,11 +191,17 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
         }
         try {
           const step = script(input);
-          const outcome = await runOfflineStep(step, input, {
-            onDelta: callbacks.onDelta,
-            ...(callbacks.onQuestion ? { onQuestion: callbacks.onQuestion } : {}),
-            ...(callbacks.onBlocked ? { onBlocked: callbacks.onBlocked } : {}),
-          });
+          const boundTools = resolveBoundTools(input);
+          const outcome = await runOfflineStep(
+            step,
+            input,
+            {
+              onDelta: callbacks.onDelta,
+              ...(callbacks.onQuestion ? { onQuestion: callbacks.onQuestion } : {}),
+              ...(callbacks.onBlocked ? { onBlocked: callbacks.onBlocked } : {}),
+            },
+            boundTools,
+          );
           if (outcome.status === "completed") {
             callbacks.onComplete?.();
           }
@@ -282,6 +331,9 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
 
   return {
     mode: "live",
+    setToolProvider(provider: AgentToolProvider | undefined): void {
+      toolProvider = provider;
+    },
     async runPrompt(input: RunPromptInput, callbacks: RunPromptCallbacks): Promise<void> {
       if (disposed) {
         const err = new CopilotDisposedError();
@@ -315,7 +367,26 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
           throw new CopilotAbortedError();
         }
 
-        session = await activeClient.createSession({ streaming: true });
+        const boundTools = resolveBoundTools(input);
+        const sdkTools = boundTools.length > 0 ? toSdkTools(boundTools) : undefined;
+        const sessionConfig: SessionConfig = {
+          streaming: true,
+          ...(sdkTools !== undefined ? { tools: sdkTools } : {}),
+        };
+
+        if (
+          input.sdkSessionId !== undefined &&
+          input.sdkSessionId.trim().length > 0 &&
+          typeof activeClient.resumeSession === "function"
+        ) {
+          const resumeConfig: ResumeSessionConfig = {
+            streaming: true,
+            ...(sdkTools !== undefined ? { tools: sdkTools } : {}),
+          };
+          session = await activeClient.resumeSession(input.sdkSessionId.trim(), resumeConfig);
+        } else {
+          session = await activeClient.createSession(sessionConfig);
+        }
         if (signal?.aborted) {
           throw new CopilotAbortedError();
         }
