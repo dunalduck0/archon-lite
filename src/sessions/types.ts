@@ -390,6 +390,7 @@ export interface SessionStoreOptions {
   readonly persistence?: SessionPersistence;
   readonly redactor?: Redactor;
   readonly worktreesDir?: string;
+  readonly copilotHomesDir?: string;
   readonly artifactsDir?: string;
   readonly repoPath?: string;
   readonly gitBaseUrl?: string;
@@ -434,6 +435,11 @@ export interface SessionStore {
     sessionId: string,
     virtualPath: string,
   ): Promise<ResolvedSessionArtifact | null>;
+  resolveRunArtifactsDir?(
+    sessionId: string,
+    runId: string,
+    attemptId: number,
+  ): Promise<string>;
   subscribeAll?(listener: SessionEventListener): () => void;
   resolveRunGitHubContext?(
     sessionId: string,
@@ -502,6 +508,11 @@ export interface DurableSessionStore extends SessionStore {
     sessionId: string,
     virtualPath: string,
   ): Promise<ResolvedSessionArtifact | null>;
+  resolveRunArtifactsDir(
+    sessionId: string,
+    runId: string,
+    attemptId: number,
+  ): Promise<string>;
   subscribeAll(listener: SessionEventListener): () => void;
   resolveRunGitHubContext(
     sessionId: string,

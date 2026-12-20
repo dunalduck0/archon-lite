@@ -1,15 +1,157 @@
+import fs from "node:fs";
+import path from "node:path";
 import {
   CopilotClient,
+  type PermissionHandler,
+  type PermissionRequest,
+  type PermissionRequestResult,
   type ResumeSessionConfig,
   type SessionConfig,
   type Tool,
 } from "@github/copilot-sdk";
+import { CopilotConfigurationError } from "./errors.ts";
 
-export type { ResumeSessionConfig, SessionConfig, Tool };
+export type UserInputHandler = NonNullable<SessionConfig["onUserInputRequest"]>;
+export type UserInputRequest = Parameters<UserInputHandler>[0];
+export type UserInputResponse = Awaited<ReturnType<UserInputHandler>>;
+
+export type {
+  PermissionHandler,
+  PermissionRequest,
+  PermissionRequestResult,
+  ResumeSessionConfig,
+  SessionConfig,
+  Tool,
+};
 
 export interface LiveSdkClientOptions {
   readonly gitHubToken: string;
   readonly useLoggedInUser: false;
+  readonly copilotHome: string;
+  readonly env: Record<string, string>;
+}
+
+const STRIPPED_HOST_ENV_EXACT = new Set([
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "GITHUB_PAT",
+  "COPILOT_GITHUB_TOKEN",
+  "GH_ENTERPRISE_TOKEN",
+  "GITHUB_ENTERPRISE_TOKEN",
+  "GH_CONFIG_DIR",
+  "XDG_CONFIG_HOME",
+  "COPILOT_HOME",
+  "ARCHON_COPILOT_TOKEN",
+]);
+
+const STRIPPED_HOST_ENV_PREFIXES = [
+  "COPILOT_GH_ACCOUNT_",
+  "COPILOT_TOKEN",
+  "GITHUB_OAUTH_",
+];
+
+export function isSafeUserHomeSegment(userId: string): boolean {
+  const trimmed = userId.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("\0") ||
+    trimmed.includes(":") ||
+    trimmed.includes("..")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isInsideRealDir(rootReal: string, candidateReal: string): boolean {
+  const rel = path.relative(rootReal, candidateReal);
+  return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+export function ensureUserCopilotHome(
+  copilotHomesDir: string,
+  userId: string,
+): string {
+  const trimmedId = userId.trim();
+  if (!isSafeUserHomeSegment(trimmedId)) {
+    throw new CopilotConfigurationError(
+      "Unsafe user identifier for per-user Copilot home directory.",
+    );
+  }
+  const resolvedRoot = path.resolve(copilotHomesDir);
+  try {
+    if (fs.existsSync(resolvedRoot)) {
+      const rootLstat = fs.lstatSync(resolvedRoot);
+      if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
+        throw new CopilotConfigurationError(
+          "Copilot homes root must be a real directory, not a file or symbolic link.",
+        );
+      }
+    } else {
+      fs.mkdirSync(resolvedRoot, { recursive: true, mode: 0o700 });
+    }
+    if (process.platform !== "win32") {
+      fs.chmodSync(resolvedRoot, 0o700);
+    }
+    const rootReal = fs.realpathSync(resolvedRoot);
+    const userHome = path.join(rootReal, trimmedId);
+
+    if (fs.existsSync(userHome)) {
+      const userLstat = fs.lstatSync(userHome);
+      if (userLstat.isSymbolicLink() || !userLstat.isDirectory()) {
+        throw new CopilotConfigurationError(
+          "Per-user Copilot home must be a real directory, not a file or symbolic link.",
+        );
+      }
+    } else {
+      fs.mkdirSync(userHome, { recursive: true, mode: 0o700 });
+    }
+    if (process.platform !== "win32") {
+      fs.chmodSync(userHome, 0o700);
+    }
+    const userReal = fs.realpathSync(userHome);
+    if (!isInsideRealDir(rootReal, userReal)) {
+      throw new CopilotConfigurationError(
+        "Per-user Copilot home resolved outside the configured copilot homes root.",
+      );
+    }
+    return userReal;
+  } catch (error) {
+    if (error instanceof CopilotConfigurationError) {
+      throw error;
+    }
+    throw new CopilotConfigurationError(
+      "Failed to provision isolated per-user Copilot home directory.",
+      { cause: error },
+    );
+  }
+}
+
+export function buildIsolatedCopilotEnv(
+  userCopilotHome: string,
+  baseEnv: Record<string, string | undefined> = process.env,
+): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) {
+      continue;
+    }
+    const upper = key.toUpperCase();
+    if (STRIPPED_HOST_ENV_EXACT.has(upper)) {
+      continue;
+    }
+    if (STRIPPED_HOST_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) {
+      continue;
+    }
+    clean[key] = value;
+  }
+  clean.COPILOT_HOME = userCopilotHome;
+  clean.HOME = userCopilotHome;
+  return clean;
 }
 
 export interface SdkDeltaEvent {
@@ -80,6 +222,8 @@ export function createLiveSdkClient(options: LiveSdkClientOptions): SdkClientLik
   const client = new CopilotClient({
     gitHubToken: options.gitHubToken,
     useLoggedInUser: false,
+    baseDirectory: options.copilotHome,
+    env: options.env,
   });
 
   return {

@@ -34,8 +34,10 @@ import {
 import {
   buildSessionArtifactMap,
   readMappedArtifactUnredacted,
-  resolveArtifactsRoot,
+  resolveRunArtifactFilesDir,
+  resolveRunSessionStateRoot,
   validateVirtualArtifactPath,
+  type ArtifactResolutionOptions,
 } from "./artifacts.ts";
 import { createPostgresSessionPersistence } from "./postgres-backend.ts";
 import { provisionRunWorktree } from "./worktree.ts";
@@ -503,7 +505,7 @@ function parseLastEventId(raw: string | number | null | undefined): number | und
 
 export function createSessionStore(options: SessionStoreOptions): DurableSessionStore {
   const { adapter, identity, github } = options;
-  const prPollIntervalMs = options.prPollIntervalMs ?? 250;
+  const prPollIntervalMs = options.prPollIntervalMs ?? (github?.mode === "live" ? 10_000 : 250);
   const redactor = options.redactor ?? defaultRedactor;
   const prPollers = new Map<string, ReturnType<typeof setInterval>>();
   const inFlightPrPolls = new Set<string>();
@@ -511,10 +513,17 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     options.worktreesDir !== undefined && options.worktreesDir.trim().length > 0
       ? options.worktreesDir.trim()
       : undefined;
-  const artifactsRoot = resolveArtifactsRoot({
-    ...(options.artifactsDir !== undefined ? { artifactsDir: options.artifactsDir } : {}),
+  const copilotHomesDir =
+    options.copilotHomesDir !== undefined && options.copilotHomesDir.trim().length > 0
+      ? options.copilotHomesDir.trim()
+      : undefined;
+  const artifactResolutionOptions: ArtifactResolutionOptions = {
+    ...(options.artifactsDir !== undefined && options.artifactsDir.trim().length > 0
+      ? { artifactsDir: options.artifactsDir.trim() }
+      : {}),
+    ...(copilotHomesDir !== undefined ? { copilotHomesDir } : {}),
     ...(worktreesDir !== undefined ? { worktreesDir } : {}),
-  });
+  };
   const repoPath =
     options.repoPath !== undefined && options.repoPath.trim().length > 0
       ? options.repoPath.trim()
@@ -947,6 +956,11 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       const pendingPrRepairContext = run.pendingPrRepairContext;
       delete run.pendingPrRepairContext;
 
+      const runSessionStateRoot = resolveRunSessionStateRoot(
+        run.authorId,
+        artifactResolutionOptions,
+      );
+
       await adapter.runPrompt(
         {
           userId: run.authorId,
@@ -957,7 +971,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           attemptId,
           repository: session.repository,
           ...(run.worktreePath !== undefined ? { worktreePath: run.worktreePath } : {}),
-          ...(artifactsRoot !== undefined ? { artifactsDir: artifactsRoot } : {}),
+          ...(runSessionStateRoot !== undefined ? { artifactsDir: runSessionStateRoot } : {}),
           ...(run.sdkSessionId !== undefined ? { sdkSessionId: run.sdkSessionId } : {}),
           prompt: run.prompt,
           history: buildHistoryBeforeRun(session, run.userTurnId),
@@ -973,7 +987,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
             if (!isCurrentAttempt() || normalized.length === 0 || run.sdkSessionId === normalized) {
               return;
             }
-            void withSessionLock(session, async () => {
+            return withSessionLock(session, async () => {
               if (!isCurrentAttempt() || run.sdkSessionId === normalized) {
                 return;
               }
@@ -1018,7 +1032,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
             if (!isCurrentAttempt()) {
               return;
             }
-            void withSessionLock(session, async () => {
+            return withSessionLock(session, async () => {
               if (!isCurrentAttempt()) {
                 return;
               }
@@ -2424,7 +2438,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
 
     async listSessionArtifacts(sessionId: string): Promise<SessionArtifactEntry[]> {
       const session = requireSession(sessionId);
-      const map = buildSessionArtifactMap(session.runs, artifactsRoot);
+      const map = buildSessionArtifactMap(session.runs, artifactResolutionOptions);
       return [...map.values()].map((mapped) => ({ ...mapped.entry }));
     },
 
@@ -2437,12 +2451,28 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       if (normalized === null) {
         return null;
       }
-      const map = buildSessionArtifactMap(session.runs, artifactsRoot);
+      const map = buildSessionArtifactMap(session.runs, artifactResolutionOptions);
       const mapped = map.get(normalized);
       if (mapped === undefined) {
         return null;
       }
       return readMappedArtifactUnredacted(mapped);
+    },
+
+    async resolveRunArtifactsDir(
+      sessionId: string,
+      runId: string,
+      attemptId: number,
+    ): Promise<string> {
+      const session = requireSession(sessionId);
+      const run = assertActiveAttemptLocked(session, runId, attemptId);
+      const resolved = resolveRunArtifactFilesDir(run, artifactResolutionOptions);
+      if (resolved === null) {
+        throw new InvalidSessionQueryError(
+          "Artifact directory is unavailable because this run has no bound SDK session ID or artifact root.",
+        );
+      }
+      return resolved.filesDir;
     },
 
     subscribeAll(listener: SessionEventListener): () => void {

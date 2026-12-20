@@ -158,6 +158,10 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
     env.ARCHON_WORKTREES_DIR !== undefined && env.ARCHON_WORKTREES_DIR.trim().length > 0
       ? path.resolve(env.ARCHON_WORKTREES_DIR.trim())
       : path.join(os.tmpdir(), "archon-lite-worktrees");
+  const copilotHomesDir =
+    env.ARCHON_COPILOT_HOMES_DIR !== undefined && env.ARCHON_COPILOT_HOMES_DIR.trim().length > 0
+      ? path.resolve(env.ARCHON_COPILOT_HOMES_DIR.trim())
+      : path.join(worktreesDir, "copilot-homes");
   const artifactsDir =
     env.ARCHON_ARTIFACTS_DIR !== undefined && env.ARCHON_ARTIFACTS_DIR.trim().length > 0
       ? path.resolve(env.ARCHON_ARTIFACTS_DIR.trim())
@@ -170,7 +174,7 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
   const identity = createIdentityStore(identityConfig);
   const adapter = createCopilotAdapter(
     adapterConfig.mode === "live"
-      ? { mode: "live" }
+      ? { mode: "live", copilotHomesDir }
       : {
           mode: "offline",
           ...(options.offlineScript ? { offlineScript: options.offlineScript } : {}),
@@ -190,6 +194,7 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
     identity,
     github,
     worktreesDir,
+    copilotHomesDir,
     ...(artifactsDir !== undefined ? { artifactsDir } : {}),
     ...(repoPath !== undefined ? { repoPath } : {}),
     ...(githubConfig.gitBaseUrl !== undefined ? { gitBaseUrl: githubConfig.gitBaseUrl } : {}),

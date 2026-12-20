@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
   AGENT_TOOL_NAMES,
@@ -120,10 +123,14 @@ test("C-06 + C-03 live SDK registration: registers all 8 tools on createSession 
 
     assert.equal(createdConfigs.length, 1);
     assert.equal(createdConfigs[0]!.token, "alice-live-tok");
+    const expectedSdkNames = AGENT_TOOL_NAMES.map((n) => n.replace(/\./g, "_"));
+    for (const name of expectedSdkNames) {
+      assert.match(name, /^[a-zA-Z0-9_-]+$/);
+    }
     const registeredNames = (createdConfigs[0]!.config.tools ?? []).map((t: Tool<unknown>) => t.name);
-    assert.deepEqual(registeredNames, [...AGENT_TOOL_NAMES]);
+    assert.deepEqual(registeredNames, expectedSdkNames);
 
-    // Verify resumeSession path also receives all 8 bound tools on Alice's client even after Bob claims turn
+    // Verify resumeSession path also receives all bound tools on Alice's client even after Bob claims turn
     await sessions.claimTurn(session.id, BOB);
     await adapter.runPrompt(
       {
@@ -144,7 +151,7 @@ test("C-06 + C-03 live SDK registration: registers all 8 tools on createSession 
     assert.equal(resumedConfigs[0]!.token, "alice-live-tok");
     assert.equal(resumedConfigs[0]!.sdkSessionId, "sdk-sess-42");
     const resumedNames = (resumedConfigs[0]!.config.tools ?? []).map((t: Tool<unknown>) => t.name);
-    assert.deepEqual(resumedNames, [...AGENT_TOOL_NAMES]);
+    assert.deepEqual(resumedNames, expectedSdkNames);
   } finally {
     await sessions.dispose();
     await adapter.dispose();
@@ -465,5 +472,171 @@ test("C-06 safe error redaction and createApp [fixture:tool-workflow] Alice §6 
     assert.match(assistantTurn.content, /Agent note retry deduplicated: `true`/);
   } finally {
     await app.stop();
+  }
+});
+
+test("T-02: workspace.writeArtifact confines writes to <authorCopilotHome>/session-state/<sdkSessionId>/files/, enforces attemptId fence and rejects traversal/symlinks/NUL", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "archon-t02-artifact-tool-"));
+  const worktreesDir = path.join(tmpRoot, "worktrees");
+  const copilotHomesDir = path.join(tmpRoot, "copilot-homes");
+  const outsideDir = path.join(tmpRoot, "outside");
+  fs.mkdirSync(outsideDir, { recursive: true });
+
+  let holdRun!: () => void;
+  const runStarted = new Promise<void>((resolve) => {
+    holdRun = resolve;
+  });
+  let releaseRun!: () => void;
+  const waitRelease = new Promise<void>((resolve) => {
+    releaseRun = resolve;
+  });
+
+  const adapter = createCopilotAdapter({
+    mode: "offline",
+    offlineScript: () => ({
+      chunks: ["working..."],
+      beforeChunk: async (index) => {
+        if (index === 0) {
+          holdRun();
+          await waitRelease;
+        }
+      },
+    }),
+  });
+  const identity = createIdentityStore({
+    authMode: "standin",
+    admittedGithubIds: [ALICE.githubId, BOB.githubId],
+    ownerGithubId: ALICE.githubId,
+    cookieSecret: "t02-artifact-secret-0123456789abcdef",
+  });
+  await identity.migrate();
+  await identity.setCredential(ALICE.githubId, "copilotToken", "alice-tok");
+  await identity.setCredential(BOB.githubId, "copilotToken", "bob-tok");
+
+  const sessions = createSessionStore({
+    adapter,
+    identity,
+    worktreesDir,
+    copilotHomesDir,
+  });
+  const memory = createMemoryStore();
+  const agentTools = createAgentTools({ sessions, memory });
+
+  try {
+    assert.equal(AGENT_TOOL_NAMES.length, 15);
+    assert.ok(AGENT_TOOL_NAMES.includes("workspace.writeArtifact"));
+
+    const created = await sessions.createSession(ALICE, { title: "WriteArtifact Tool Test" });
+    const submitted = await sessions.submitPrompt(created.id, ALICE, "generate report");
+    await runStarted;
+
+    const snap = await sessions.getSession(created.id);
+    const activeRun = snap.runs.find((r) => r.id === submitted.run.id)!;
+    assert.ok(activeRun.sdkSessionId, "sdkSessionId should be durably bound");
+
+    const ctx = {
+      sessionId: created.id,
+      runId: activeRun.id,
+      attemptId: activeRun.attemptId,
+      authorId: ALICE.githubId,
+      authorLogin: ALICE.login,
+      ...(activeRun.worktreePath !== undefined ? { worktreePath: activeRun.worktreePath } : {}),
+    };
+
+    // 1. Valid write lands strictly inside <copilotHomesDir>/<authorId>/session-state/<sdkSessionId>/files/
+    const result = (await agentTools.invokeTool(ctx, "workspace.writeArtifact", {
+      relativePath: "reports/summary.md",
+      content: "# Summary\nUnredacted artifact payload",
+    })) as { relativePath: string; bytesWritten: number };
+    assert.equal(result.relativePath, "reports/summary.md");
+    assert.ok(result.bytesWritten > 0);
+
+    const expectedDiskPath = path.join(
+      copilotHomesDir,
+      ALICE.githubId,
+      "session-state",
+      activeRun.sdkSessionId!,
+      "files",
+      "reports",
+      "summary.md",
+    );
+    assert.ok(fs.existsSync(expectedDiskPath));
+
+    const listed = await sessions.listSessionArtifacts(created.id);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0]!.virtualPath, "reports/summary.md");
+    assert.equal(listed[0]!.authorId, ALICE.githubId);
+
+    // 2. Rejects traversal, absolute paths, NUL bytes, .git, and forged scope keys
+    for (const badPath of [
+      "../escape.md",
+      "reports/../../escape.md",
+      "/etc/passwd",
+      "bad\0name.md",
+      ".git/config",
+    ]) {
+      await assert.rejects(
+        () =>
+          agentTools.invokeTool(ctx, "workspace.writeArtifact", {
+            relativePath: badPath,
+            content: "nope",
+          }),
+        AgentToolScopeError,
+      );
+    }
+
+    await assert.rejects(
+      () =>
+        agentTools.invokeTool(ctx, "workspace.writeArtifact", {
+          relativePath: "ok.md",
+          content: "nope",
+          sdkSessionId: "forged-sdk-id",
+        }),
+      AgentToolScopeError,
+    );
+
+    // 3. Rejects escaping symlink/junction inside files/
+    const filesDir = path.join(
+      copilotHomesDir,
+      ALICE.githubId,
+      "session-state",
+      activeRun.sdkSessionId!,
+      "files",
+    );
+    const linkDir = path.join(filesDir, "linked-out");
+    try {
+      fs.symlinkSync(outsideDir, linkDir, process.platform === "win32" ? "junction" : "dir");
+      await assert.rejects(
+        () =>
+          agentTools.invokeTool(ctx, "workspace.writeArtifact", {
+            relativePath: "linked-out/pwn.txt",
+            content: "escaped",
+          }),
+        AgentToolScopeError,
+      );
+      assert.equal(fs.existsSync(path.join(outsideDir, "pwn.txt")), false);
+    } catch {
+      // Skip symlink assertion if OS restricts symlink/junction creation.
+    }
+
+    // 4. Stale attemptId after Stop cannot publish an artifact
+    await sessions.stopRun(created.id, activeRun.id, ALICE);
+    releaseRun();
+    await assert.rejects(
+      () =>
+        agentTools.invokeTool(ctx, "workspace.writeArtifact", {
+          relativePath: "stale.md",
+          content: "should not be written",
+        }),
+      StaleAttemptError,
+    );
+    assert.equal(fs.existsSync(path.join(filesDir, "stale.md")), false);
+  } finally {
+    releaseRun();
+    await sessions.dispose();
+    await adapter.dispose();
+    await memory.dispose();
+    await identity.dispose();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

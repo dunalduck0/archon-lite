@@ -39,10 +39,13 @@ export class CopilotCredentialError extends CopilotAdapterError {
 }
 
 export class CopilotAuthError extends CopilotAdapterError {
-  constructor(message = "Copilot authorization failed", options?: { cause?: unknown }) {
+  constructor(
+    message = "Copilot authorization failed",
+    options?: { cause?: unknown; safeMessage?: string },
+  ) {
     super("AUTH_ERROR", message, {
       ...options,
-      safeMessage: "Copilot authorization failed",
+      safeMessage: options?.safeMessage ?? "Copilot authorization failed",
     });
   }
 }

@@ -235,3 +235,43 @@ export async function writeConfinedWorkspaceFile(
 
   return { path: relPath, bytesWritten: bytes };
 }
+
+export async function writeConfinedArtifactFile(
+  artifactFilesDir: string | undefined,
+  rawRelPath: string,
+  content: string,
+): Promise<{ readonly relativePath: string; readonly bytesWritten: number }> {
+  if (typeof artifactFilesDir !== "string" || artifactFilesDir.trim().length === 0) {
+    throw new AgentToolScopeError("Run artifact directory is not provisioned for this attempt.");
+  }
+  const relPath = normalizeWorkspaceRelativePath(rawRelPath);
+  if (relPath.split("/").some((segment) => segment === ".git")) {
+    throw new AgentToolScopeError('Artifact path must not target ".git" directories.');
+  }
+
+  const resolvedFilesDir = path.resolve(artifactFilesDir.trim());
+  const sdkSessionDir = path.dirname(resolvedFilesDir);
+
+  try {
+    await fs.promises.mkdir(resolvedFilesDir, { recursive: true });
+    const sdkSessionLstat = await fs.promises.lstat(sdkSessionDir);
+    if (sdkSessionLstat.isSymbolicLink() || !sdkSessionLstat.isDirectory()) {
+      throw new AgentToolScopeError("Artifact SDK session root must be a real directory.");
+    }
+    const filesDirLstat = await fs.promises.lstat(resolvedFilesDir);
+    if (filesDirLstat.isSymbolicLink() || !filesDirLstat.isDirectory()) {
+      throw new AgentToolScopeError("Artifact files root must be a real directory.");
+    }
+  } catch (error) {
+    if (error instanceof AgentToolScopeError || error instanceof AgentToolInputError) {
+      throw error;
+    }
+    throw new AgentToolScopeError("Failed to prepare confined artifact directory.");
+  }
+
+  const written = await writeConfinedWorkspaceFile(resolvedFilesDir, relPath, content);
+  return {
+    relativePath: written.path,
+    bytesWritten: written.bytesWritten,
+  };
+}

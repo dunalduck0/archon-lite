@@ -42,7 +42,7 @@ async function createTestIdentity() {
   return identity;
 }
 
-test("C-02 artifacts: default <worktreesDir>/session-state root, collision renaming, hover metadata, classification, unredacted reads, and strict confinement", async () => {
+test("C-02 artifacts: default <worktreesDir>/copilot-homes/<authorId>/session-state root, collision renaming, hover metadata, classification, unredacted reads, and strict confinement", async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "archon-artifacts-default-"));
   const worktreesDir = path.join(tmpRoot, "worktrees");
   const outsideDir = path.join(tmpRoot, "outside-secret");
@@ -92,13 +92,25 @@ test("C-02 artifacts: default <worktreesDir>/session-state root, collision renam
       );
     }
 
-    // Plant an escaping directory junction / symlink AND a .git directory inside Alice's SDK files dir
+    // Plant an escaping directory junction / symlink AND a .git directory inside Alice's per-author SDK files dir
     const aliceFilesDir = path.join(
       worktreesDir,
+      "copilot-homes",
+      ALICE.githubId,
       "session-state",
       aliceRun.sdkSessionId!,
       "files",
     );
+    const bobFilesDir = path.join(
+      worktreesDir,
+      "copilot-homes",
+      BOB.githubId,
+      "session-state",
+      bobRun.sdkSessionId!,
+      "files",
+    );
+    assert.ok(fs.existsSync(path.join(aliceFilesDir, "report.md")));
+    assert.ok(fs.existsSync(path.join(bobFilesDir, "report.md")));
     fs.mkdirSync(path.join(aliceFilesDir, ".git"), { recursive: true });
     fs.writeFileSync(path.join(aliceFilesDir, ".git", "HEAD"), "ref: refs/heads/main\n", "utf8");
 

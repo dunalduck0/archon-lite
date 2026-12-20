@@ -87,3 +87,17 @@ Every question, proposal, and approval gate from `talk-feature` and `plan-featur
 ### `plan-feature` Approval
 - **Question / Gate:** Approve updated `docs/exec-plans/active/plan.md` with `M-15` (real GitHub OAuth Device Flow, persistent PG credentials, owner admission API, UI v1.0 polish) and `M-16` (live GitHub REST & Git adapter, remote worktree clone/push, PR reconciliation/polling/SHA-pinned merge, Windows Edge E2E).
 - **Proxy Answer:** Approved. Proceed to `code-feature` for `M-15` and `M-16`.
+
+## v1.2 — Real Live Copilot SDK Per-User Clients, Per-User `COPILOT_HOME` Artifacts & Live Tool Isolation
+
+### `talk-feature` Approval
+- **Question / Gate:** Approve evolved `docs/design-docs/design.md` (v1.2) and `AGENTS.md` for per-user `COPILOT_HOME` (`<ARCHON_COPILOT_HOMES_DIR>/<githubId>/`, `0700`, stripped host credential env vars), live `SessionConfig`/`ResumeSessionConfig` (`workingDirectory`, `configDirectory`, `availableTools` + `onPermissionRequest` blocking built-in host shell tools for `INV-6`, `onUserInputRequest` → `waiting`, `workspace.writeArtifact` scoped to `<authorCopilotHome>/session-state/<sdkSessionId>/files/`), `ARCHON_COPILOT_MODE=live` default in `device` mode, and `CopilotAuthError` per-user isolation.
+- **Proxy Answer:** Approved as written with zero unconfirmed proposals. Proceed to `plan-feature`.
+
+### `plan-feature` Design Blocker — `ask_user` in `availableTools`
+- **Question / Blocker:** `@github/copilot-sdk@1.0.34` exposes `onUserInputRequest` via the built-in `ask_user` tool; may `availableTools` include `ask_user` as the sole additional built-in tool alongside the 15 bounded custom tools while denying all host shell/filesystem tools?
+- **Proxy Answer:** Yes — updated `docs/design-docs/design.md` to allow `ask_user` as the sole built-in tool in `availableTools` alongside the 15 bounded custom tools, with `onPermissionRequest` continuing to deny all built-in host shell/filesystem tools (`INV-6`).
+
+### `plan-feature` Approval
+- **Question / Gate:** Approve updated `docs/exec-plans/active/plan.md` with `M-17` (`T-01` per-user SDK clients & auth isolation, `T-02` bounded `workspace.writeArtifact` & per-author `Files`, `T-03` live tool enforcement & `onUserInputRequest` questions, `T-04` live Alice/Bob Ubuntu deployment verification).
+- **Proxy Answer:** Approved. Implement `T-01`..`T-03` via `code-feature` first, then run live Ubuntu deployment & Device Flow sign-in coordination for `T-04`.

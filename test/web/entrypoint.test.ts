@@ -72,6 +72,33 @@ test("createApp selects offline adapter and memory storage by default and allows
   });
   assert.equal(liveApp.adapter.mode, "live");
   await liveApp.stop();
+
+  // Production device auth mode defaults ARCHON_COPILOT_MODE to "live"
+  const deviceDefaultApp = createApp({
+    env: {
+      HOST: "127.0.0.1",
+      PORT: "0",
+      ARCHON_AUTH_MODE: "device",
+      ARCHON_GITHUB_CLIENT_ID: "Ov23testclientid",
+      ARCHON_ADMITTED_GITHUB_IDS: "1001",
+    },
+  });
+  assert.equal(deviceDefaultApp.adapter.mode, "live");
+  await deviceDefaultApp.stop();
+
+  // Explicit ARCHON_COPILOT_MODE=offline overrides device default for tests
+  const deviceOfflineApp = createApp({
+    env: {
+      HOST: "127.0.0.1",
+      PORT: "0",
+      ARCHON_AUTH_MODE: "device",
+      ARCHON_GITHUB_CLIENT_ID: "Ov23testclientid",
+      ARCHON_ADMITTED_GITHUB_IDS: "1001",
+      ARCHON_COPILOT_MODE: "offline",
+    },
+  });
+  assert.equal(deviceOfflineApp.adapter.mode, "offline");
+  await deviceOfflineApp.stop();
 });
 
 test("createApp wires DATABASE_URL to identity, sessions, and memory and fails startup when unready without memory fallback", async () => {

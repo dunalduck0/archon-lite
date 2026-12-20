@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { AGENT_TOOL_NAMES, createAgentTools } from "../../src/agent-tools/index.ts";
 import {
   CopilotAbortedError,
   CopilotAdapterError,
@@ -8,14 +12,21 @@ import {
   CopilotDisposedError,
   CopilotSdkError,
   HOSTILE_MARKDOWN_FIXTURE,
+  buildIsolatedCopilotEnv,
   createCopilotAdapter,
   createDeterministicScript,
+  ensureUserCopilotHome,
   redactSensitiveText,
   resolveAdapterConfigFromEnv,
   type LiveSdkClientOptions,
+  type ResumeSessionConfig,
   type SdkClientLike,
   type SdkSessionLike,
+  type SessionConfig,
 } from "../../src/copilot-adapter/index.ts";
+import { createIdentityStore } from "../../src/identity/index.ts";
+import { createMemoryStore } from "../../src/memory/index.ts";
+import { RunOwnershipError, createSessionStore } from "../../src/sessions/index.ts";
 
 test("default offline mode streams deterministic chunks without starting a live client", async () => {
   let liveClientCreated = false;
@@ -126,22 +137,31 @@ test("injected deterministic script controls chunks and timing", async () => {
   assert.deepEqual(deltas, ["Part 1 ", "Part 2"]);
 });
 
-test("resolveAdapterConfigFromEnv selects mode without shared process token or host login fallback", async () => {
+test("resolveAdapterConfigFromEnv defaults to live under device auth and offline under standin without host token fallback", async () => {
   assert.throws(
     () => resolveAdapterConfigFromEnv({ ARCHON_COPILOT_MODE: "invalid-mode" }),
     (err: unknown) => err instanceof CopilotConfigurationError && err.code === "INVALID_CONFIGURATION",
   );
-  // Host tokens or legacy process tokens in env must NOT silently enable live mode
+  // Default ARCHON_AUTH_MODE is "device" -> ARCHON_COPILOT_MODE defaults to "live"
+  assert.deepEqual(resolveAdapterConfigFromEnv({}), { mode: "live" });
+  assert.deepEqual(resolveAdapterConfigFromEnv({ ARCHON_AUTH_MODE: "device" }), { mode: "live" });
+  // Standin auth mode defaults to offline even if host tokens are present
   assert.deepEqual(
     resolveAdapterConfigFromEnv({
+      ARCHON_AUTH_MODE: "standin",
       GH_TOKEN: "ghp_host_token",
       GITHUB_TOKEN: "ghp_host_token",
       ARCHON_COPILOT_TOKEN: "ghp_legacy_shared_token",
     }),
     { mode: "offline" },
   );
+  // Explicit ARCHON_COPILOT_MODE always wins
   assert.deepEqual(
-    resolveAdapterConfigFromEnv({ ARCHON_COPILOT_MODE: "live" }),
+    resolveAdapterConfigFromEnv({ ARCHON_AUTH_MODE: "device", ARCHON_COPILOT_MODE: "offline" }),
+    { mode: "offline" },
+  );
+  assert.deepEqual(
+    resolveAdapterConfigFromEnv({ ARCHON_AUTH_MODE: "standin", ARCHON_COPILOT_MODE: "live" }),
     { mode: "live" },
   );
   assert.deepEqual(
@@ -606,4 +626,583 @@ test("live mode forwards AbortSignal cancellation to session.abort() and disconn
   assert.equal(abortCalled, 1);
   assert.equal(disconnected, 1);
   await adapter.dispose();
+});
+
+test("T-01: per-user COPILOT_HOME isolation, stripped host env, configDirectory, and fail-closed unsafe homes", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "archon-t01-homes-"));
+  const copilotHomesDir = path.join(tmpRoot, "copilot-homes");
+  const createdClientOpts: LiveSdkClientOptions[] = [];
+  const createdSessionConfigs: SessionConfig[] = [];
+  const resumedSessionConfigs: ResumeSessionConfig[] = [];
+
+  const adapter = createCopilotAdapter({
+    mode: "live",
+    copilotHomesDir,
+    baseEnv: {
+      PATH: process.env.PATH ?? "/usr/bin",
+      GH_TOKEN: "ghp_host_secret_must_strip",
+      GITHUB_TOKEN: "ghp_host_secret_2_must_strip",
+      GITHUB_PAT: "github_pat_host_must_strip",
+      COPILOT_GITHUB_TOKEN: "gho_host_must_strip",
+      COPILOT_GH_ACCOUNT_PRIMARY: "host-account",
+      ARCHON_COPILOT_TOKEN: "ghp_legacy_shared",
+      SAFE_KEEP: "keep-me",
+    },
+    clientFactory: (opts) => {
+      createdClientOpts.push(opts);
+      return {
+        async start() {},
+        async stop() {
+          return [];
+        },
+        async forceStop() {},
+        async createSession(config) {
+          createdSessionConfigs.push(config);
+          return {
+            sessionId: `sdk-sess-${createdSessionConfigs.length}`,
+            on() {
+              return () => {};
+            },
+            async sendAndWait() {
+              return { data: { content: "ok" } };
+            },
+            async abort() {},
+            async disconnect() {},
+          };
+        },
+        async resumeSession(_sessionId, config) {
+          resumedSessionConfigs.push(config);
+          return {
+            sessionId: _sessionId,
+            on() {
+              return () => {};
+            },
+            async sendAndWait() {
+              return { data: { content: "resumed ok" } };
+            },
+            async abort() {},
+            async disconnect() {},
+          };
+        },
+      };
+    },
+  });
+
+  try {
+    await adapter.runPrompt(
+      {
+        userId: "1001",
+        credential: "gho_alice_live_token_111111",
+        sessionId: "s-1",
+        runId: "r-1",
+        worktreePath: path.join(tmpRoot, "wt-alice"),
+        prompt: "hello alice",
+        history: [],
+      },
+      { onDelta: () => {} },
+    );
+
+    await adapter.runPrompt(
+      {
+        userId: "1002",
+        credential: "gho_bob_live_token_222222",
+        sessionId: "s-1",
+        runId: "r-2",
+        sdkSessionId: "sdk-sess-bob",
+        worktreePath: path.join(tmpRoot, "wt-bob"),
+        prompt: "hello bob",
+        history: [],
+      },
+      { onDelta: () => {} },
+    );
+
+    assert.equal(createdClientOpts.length, 2);
+    const aliceOpts = createdClientOpts[0]!;
+    const bobOpts = createdClientOpts[1]!;
+
+    assert.equal(aliceOpts.useLoggedInUser, false);
+    assert.equal(bobOpts.useLoggedInUser, false);
+    assert.equal(aliceOpts.gitHubToken, "gho_alice_live_token_111111");
+    assert.equal(bobOpts.gitHubToken, "gho_bob_live_token_222222");
+    assert.notEqual(aliceOpts.copilotHome, bobOpts.copilotHome);
+    assert.equal(path.basename(aliceOpts.copilotHome), "1001");
+    assert.equal(path.basename(bobOpts.copilotHome), "1002");
+    assert.ok(fs.existsSync(aliceOpts.copilotHome));
+    assert.ok(fs.existsSync(bobOpts.copilotHome));
+
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(aliceOpts.copilotHome).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(bobOpts.copilotHome).mode & 0o777, 0o700);
+    }
+
+    // Clean env checks
+    for (const opts of [aliceOpts, bobOpts]) {
+      assert.equal(opts.env.COPILOT_HOME, opts.copilotHome);
+      assert.equal(opts.env.HOME, opts.copilotHome);
+      assert.equal(opts.env.SAFE_KEEP, "keep-me");
+      assert.equal(opts.env.GH_TOKEN, undefined);
+      assert.equal(opts.env.GITHUB_TOKEN, undefined);
+      assert.equal(opts.env.GITHUB_PAT, undefined);
+      assert.equal(opts.env.COPILOT_GITHUB_TOKEN, undefined);
+      assert.equal(opts.env.COPILOT_GH_ACCOUNT_PRIMARY, undefined);
+      assert.equal(opts.env.ARCHON_COPILOT_TOKEN, undefined);
+    }
+
+    // configDirectory passed on both createSession and resumeSession
+    assert.equal(createdSessionConfigs[0]!.configDirectory, aliceOpts.copilotHome);
+    assert.equal(resumedSessionConfigs[0]!.configDirectory, bobOpts.copilotHome);
+
+    // Unsafe home setups fail closed
+    assert.throws(
+      () => ensureUserCopilotHome(copilotHomesDir, "../escape"),
+      CopilotConfigurationError,
+    );
+    const badFileHome = path.join(copilotHomesDir, "9999");
+    fs.writeFileSync(badFileHome, "not-a-directory", "utf8");
+    assert.throws(
+      () => ensureUserCopilotHome(copilotHomesDir, "9999"),
+      CopilotConfigurationError,
+    );
+
+    const directEnv = buildIsolatedCopilotEnv(aliceOpts.copilotHome, {
+      GH_TOKEN: "secret",
+      COPILOT_GH_ACCOUNT_TEST: "secret",
+      KEEP_VAR: "yes",
+    });
+    assert.equal(directEnv.GH_TOKEN, undefined);
+    assert.equal(directEnv.COPILOT_GH_ACCOUNT_TEST, undefined);
+    assert.equal(directEnv.KEEP_VAR, "yes");
+    assert.equal(directEnv.COPILOT_HOME, aliceOpts.copilotHome);
+  } finally {
+    await adapter.dispose();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("T-01: live 401/403/expired errors map to redacted CopilotAuthError, retire only that user, and allow replacement token while Bob keeps working", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "archon-t01-auth-"));
+  const stopCounts = new Map<string, number>();
+  let aliceFailMode: "none" | "401" | "session_error_403" = "none";
+  let bobClientCreates = 0;
+
+  const adapter = createCopilotAdapter({
+    mode: "live",
+    copilotHomesDir: path.join(tmpRoot, "copilot-homes"),
+    clientFactory: (opts) => {
+      const token = opts.gitHubToken;
+      if (token.includes("bob")) {
+        bobClientCreates += 1;
+      }
+      return {
+        async start() {},
+        async stop() {
+          stopCounts.set(token, (stopCounts.get(token) ?? 0) + 1);
+          return [];
+        },
+        async forceStop() {},
+        async createSession() {
+          let errorHandler: ((ev: { data: { message: string } }) => void) | undefined;
+          return {
+            sessionId: `sdk-${token.slice(-6)}`,
+            on(type: string, handler: unknown) {
+              if (type === "session.error") {
+                errorHandler = handler as (ev: { data: { message: string } }) => void;
+              }
+              return () => {};
+            },
+            async sendAndWait() {
+              if (token.includes("alice") && aliceFailMode === "401") {
+                throw Object.assign(
+                  new Error(`HTTP 401 Unauthorized for token ${token}`),
+                  { status: 401 },
+                );
+              }
+              if (token.includes("alice") && aliceFailMode === "session_error_403") {
+                errorHandler?.({
+                  data: { message: `403 Forbidden: token expired (${token})` },
+                });
+                return undefined;
+              }
+              return { data: { content: `ok:${token.slice(0, 9)}` } };
+            },
+            async abort() {},
+            async disconnect() {},
+          };
+        },
+      };
+    },
+  });
+
+  try {
+    // Both Alice and Bob start healthy
+    await adapter.runPrompt(
+      {
+        userId: "1001",
+        credential: "gho_alice_v1_token_111111",
+        sessionId: "s-1",
+        runId: "r-a1",
+        prompt: "hi",
+        history: [],
+      },
+      { onDelta: () => {} },
+    );
+    await adapter.runPrompt(
+      {
+        userId: "1002",
+        credential: "gho_bob_v1_token_222222",
+        sessionId: "s-1",
+        runId: "r-b1",
+        prompt: "hi",
+        history: [],
+      },
+      { onDelta: () => {} },
+    );
+
+    // Alice hits 401 -> redacted CopilotAuthError + only Alice's client retired
+    aliceFailMode = "401";
+    await assert.rejects(
+      () =>
+        adapter.runPrompt(
+          {
+            userId: "1001",
+            credential: "gho_alice_v1_token_111111",
+            sessionId: "s-1",
+            runId: "r-a2",
+            prompt: "hi",
+            history: [],
+          },
+          { onDelta: () => {} },
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof CopilotAuthError);
+        assert.equal(err.code, "AUTH_ERROR");
+        assert.match(err.safeMessage, /Copilot/i);
+        assert.match(err.safeMessage, /sign in/i);
+        assert.doesNotMatch(err.safeMessage, /gho_alice/);
+        return true;
+      },
+    );
+    assert.equal(stopCounts.get("gho_alice_v1_token_111111"), 1);
+    assert.equal(stopCounts.get("gho_bob_v1_token_222222"), undefined);
+
+    // Bob's existing client keeps working without recreating
+    const bobDeltas: string[] = [];
+    await adapter.runPrompt(
+      {
+        userId: "1002",
+        credential: "gho_bob_v1_token_222222",
+        sessionId: "s-1",
+        runId: "r-b2",
+        prompt: "still working",
+        history: [],
+      },
+      { onDelta: (d) => bobDeltas.push(d) },
+    );
+    assert.equal(bobClientCreates, 1);
+    assert.equal(bobDeltas.join(""), "ok:gho_bob_v");
+
+    // Alice hits session.error 403 -> also maps to redacted CopilotAuthError & retires only Alice
+    aliceFailMode = "session_error_403";
+    await assert.rejects(
+      () =>
+        adapter.runPrompt(
+          {
+            userId: "1001",
+            credential: "gho_alice_v2_token_333333",
+            sessionId: "s-1",
+            runId: "r-a3",
+            prompt: "hi",
+            history: [],
+          },
+          { onDelta: () => {} },
+        ),
+      (err: unknown) => err instanceof CopilotAuthError && !err.safeMessage.includes("gho_alice"),
+    );
+    assert.equal(stopCounts.get("gho_alice_v2_token_333333"), 1);
+
+    // Alice signs in again with a fresh replacement token -> succeeds!
+    aliceFailMode = "none";
+    const aliceDeltas: string[] = [];
+    await adapter.runPrompt(
+      {
+        userId: "1001",
+        credential: "gho_alice_v3_token_444444",
+        sessionId: "s-1",
+        runId: "r-a4",
+        prompt: "recovered",
+        history: [],
+      },
+      { onDelta: (d) => aliceDeltas.push(d) },
+    );
+    assert.equal(aliceDeltas.join(""), "ok:gho_alice");
+  } finally {
+    await adapter.dispose();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("T-03: live SessionConfig/ResumeSessionConfig enforce workingDirectory, 15 tools + ask_user, onPermissionRequest, and onUserInputRequest question lifecycle", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "archon-t03-live-"));
+  const worktreesDir = path.join(tmpRoot, "worktrees");
+  const copilotHomesDir = path.join(tmpRoot, "copilot-homes");
+  const createdConfigs: SessionConfig[] = [];
+  const resumedConfigs: ResumeSessionConfig[] = [];
+  const sentPrompts: string[] = [];
+
+  const identity = createIdentityStore({
+    authMode: "standin",
+    admittedGithubIds: ["1001", "1002"],
+    ownerGithubId: "1001",
+    cookieSecret: "t03-live-secret-0123456789abcdef",
+  });
+  await identity.migrate();
+  await identity.setCredential("1001", "copilotToken", "gho_alice_t03_token");
+  await identity.setCredential("1002", "copilotToken", "gho_bob_t03_token");
+
+  const adapter = createCopilotAdapter({
+    mode: "live",
+    copilotHomesDir,
+    clientFactory: (opts) => ({
+      async start() {},
+      async stop() {
+        return [];
+      },
+      async forceStop() {},
+      async createSession(config) {
+        createdConfigs.push(config);
+        return {
+          sessionId: opts.gitHubToken.includes("alice") ? "sdk-alice-q1" : "sdk-bob-1",
+          on() {
+            return () => {};
+          },
+          async sendAndWait({ prompt }) {
+            sentPrompts.push(prompt);
+            if (opts.gitHubToken.includes("alice") && prompt.includes("ask-me")) {
+              // Trigger live onUserInputRequest
+              await config.onUserInputRequest?.(
+                { question: "Which target environment?", choices: ["staging", "prod"] },
+                { sessionId: "sdk-alice-q1" },
+              );
+            }
+            return { data: { content: `completed:${prompt}` } };
+          },
+          async abort() {},
+          async disconnect() {},
+        };
+      },
+      async resumeSession(sessionId, config) {
+        resumedConfigs.push(config);
+        return {
+          sessionId,
+          on() {
+            return () => {};
+          },
+          async sendAndWait({ prompt }) {
+            sentPrompts.push(prompt);
+            return { data: { content: `resumed:${prompt}` } };
+          },
+          async abort() {},
+          async disconnect() {},
+        };
+      },
+    }),
+  });
+
+  const sessions = createSessionStore({
+    adapter,
+    identity,
+    worktreesDir,
+    copilotHomesDir,
+  });
+  const memory = createMemoryStore();
+  const agentTools = createAgentTools({ sessions, memory });
+  adapter.setToolProvider?.(agentTools.createToolSet);
+
+  const waitForStatus = async (sessionId: string, runId: string, expected: string) => {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const snap = await sessions.getSession(sessionId);
+      const run = snap.runs.find((r) => r.id === runId);
+      if (run?.status === expected) {
+        return run;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error(`Timed out waiting for run ${runId} -> ${expected}`);
+  };
+
+  try {
+    const ALICE = { githubId: "1001", login: "alice" };
+    const BOB = { githubId: "1002", login: "bob" };
+    const created = await sessions.createSession(ALICE, { title: "Live Tool & Question Test" });
+
+    // 1. Alice submits a prompt that triggers onUserInputRequest -> transitions to waiting & releases slot
+    const aliceRun = await sessions.submitPrompt(created.id, ALICE, "Please ask-me before deploy");
+    const waitingRun = await waitForStatus(created.id, aliceRun.run.id, "waiting");
+    assert.ok(waitingRun.pendingQuestion);
+    assert.match(waitingRun.pendingQuestion.prompt, /Which target environment\?/);
+    assert.match(waitingRun.pendingQuestion.prompt, /staging, prod/);
+
+    // 2. While Alice is waiting, Bob claims turn and runs immediately (slot was released!)
+    await sessions.claimTurn(created.id, BOB);
+    const bobRun = await sessions.submitPrompt(created.id, BOB, "Bob independent task");
+    const bobFinished = await waitForStatus(created.id, bobRun.run.id, "finished");
+    assert.equal(bobFinished.status, "finished");
+
+    // 3. Bob cannot answer Alice's waiting run (403 RunOwnershipError)
+    await assert.rejects(
+      () => sessions.answerRun(created.id, aliceRun.run.id, BOB, "prod"),
+      RunOwnershipError,
+    );
+
+    // 4. Alice answers her own run -> resumes via resumeSession and finishes
+    await sessions.answerRun(created.id, aliceRun.run.id, ALICE, "staging");
+    const aliceFinished = await waitForStatus(created.id, aliceRun.run.id, "finished");
+    assert.equal(aliceFinished.status, "finished");
+    assert.ok(sentPrompts.some((p) => p.includes("User answer: staging")));
+
+    // 5. Verify both SessionConfig (createSession) and ResumeSessionConfig (resumeSession)
+    assert.ok(createdConfigs.length >= 2);
+    assert.equal(resumedConfigs.length, 1);
+
+    const expectedSdkNames = AGENT_TOOL_NAMES.map((n) => n.replace(/\./g, "_"));
+    for (const cfg of [createdConfigs[0]!, resumedConfigs[0]!]) {
+      assert.equal(cfg.workingDirectory, aliceFinished.worktreePath);
+      assert.equal(path.basename(cfg.configDirectory!), "1001");
+      assert.equal(cfg.tools?.length, 15);
+      for (const tool of cfg.tools ?? []) {
+        assert.match(tool.name, /^[a-zA-Z0-9_-]+$/);
+      }
+      assert.deepEqual(cfg.availableTools, [...expectedSdkNames, "ask_user"]);
+
+      // onPermissionRequest approves ONLY our 15 registered custom tools + ask_user, denies all built-ins
+      const handler = cfg.onPermissionRequest!;
+      assert.equal(typeof handler, "function");
+
+      const customAllowed = await handler(
+        { kind: "custom-tool", toolName: "workspace_runCommand", toolDescription: "run" },
+        { sessionId: "sdk-alice-q1" },
+      );
+      assert.equal((customAllowed as { kind: string }).kind, "approved");
+
+      const writeArtifactAllowed = await handler(
+        { kind: "custom-tool", toolName: "workspace_writeArtifact", toolDescription: "write" },
+        { sessionId: "sdk-alice-q1" },
+      );
+      assert.equal((writeArtifactAllowed as { kind: string }).kind, "approved");
+
+      const customUnknown = await handler(
+        { kind: "custom-tool", toolName: "unregistered.hostExec", toolDescription: "bad" },
+        { sessionId: "sdk-alice-q1" },
+      );
+      assert.equal((customUnknown as { kind: string }).kind, "denied-by-rules");
+
+      for (const deniedKind of ["shell", "read", "write", "url", "mcp", "memory", "hook", "workflow"] as const) {
+        const res = await handler(
+          { kind: deniedKind } as never,
+          { sessionId: "sdk-alice-q1" },
+        );
+        assert.equal(
+          (res as { kind: string }).kind,
+          "denied-by-rules",
+          `built-in permission kind "${deniedKind}" must be denied`,
+        );
+      }
+    }
+  } finally {
+    await sessions.dispose();
+    await adapter.dispose();
+    await memory.dispose();
+    await identity.dispose();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("live mode formats prRepairContext prompts for approved merge and changes_requested repair", async () => {
+  const sentPrompts: string[] = [];
+  const fakeClient: SdkClientLike = {
+    async start() {},
+    async stop() {
+      return [];
+    },
+    async forceStop() {},
+    async createSession() {
+      let onDelta: ((event: { data: { deltaContent?: string } }) => void) | undefined;
+      return {
+        on(eventType: string, fn: (event: never) => void) {
+          if (eventType === "assistant.message_delta") {
+            onDelta = fn as unknown as typeof onDelta;
+          }
+          return () => {
+            onDelta = undefined;
+          };
+        },
+        async sendAndWait(options) {
+          sentPrompts.push(options.prompt);
+          onDelta?.({ data: { deltaContent: "done" } });
+        },
+        async abort() {},
+        async disconnect() {},
+      };
+    },
+  };
+
+  const adapter = createCopilotAdapter({
+    mode: "live",
+    clientFactory: () => fakeClient,
+  });
+
+  try {
+    await adapter.runPrompt(
+      {
+        userId: "1001",
+        credential: "gho_alice_pr_token_111111",
+        sessionId: "s-pr",
+        runId: "r-pr-1",
+        prompt: "Original prompt",
+        history: [],
+        prRepairContext: {
+          intentId: "intent-1",
+          prNumber: 4,
+          repo: "dunalduck0/archon-lite-arena",
+          branch: "c3/live-pr",
+          headSha: "40b3295f71abc",
+          status: "approved",
+          repairAttempt: 0,
+        },
+      },
+      { onDelta: () => {} },
+    );
+
+    await adapter.runPrompt(
+      {
+        userId: "1001",
+        credential: "gho_alice_pr_token_111111",
+        sessionId: "s-pr",
+        runId: "r-pr-2",
+        prompt: "Original prompt",
+        history: [],
+        prRepairContext: {
+          intentId: "intent-1",
+          prNumber: 4,
+          repo: "dunalduck0/archon-lite-arena",
+          branch: "c3/live-pr",
+          headSha: "93cc5c73e3abc",
+          status: "changes_requested",
+          feedback: "Please add JSDoc.",
+          repairAttempt: 1,
+        },
+      },
+      { onDelta: () => {} },
+    );
+
+    assert.equal(sentPrompts.length, 2);
+    assert.match(sentPrompts[0]!, /github_mergePullRequest/);
+    assert.match(sentPrompts[0]!, /40b3295f71abc/);
+    assert.match(sentPrompts[1]!, /github_pushBranch/);
+    assert.match(sentPrompts[1]!, /Please add JSDoc\./);
+    assert.match(sentPrompts[1]!, /repair attempt 1 of 3/);
+  } finally {
+    await adapter.dispose();
+  }
 });

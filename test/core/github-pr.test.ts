@@ -323,7 +323,7 @@ test("C-02 + C-06 + C-08: pre-creation durable intent & crash/restart reconcilia
   });
 
   assert.equal(capturedTools.length, AGENT_TOOL_NAMES.length);
-  assert.equal(AGENT_TOOL_NAMES.length, 14);
+  assert.equal(AGENT_TOOL_NAMES.length, 15);
 
   const beforeRecover = await sessions.listSessionPullRequests(created.id);
   assert.equal(beforeRecover.length, 1);

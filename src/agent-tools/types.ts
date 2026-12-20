@@ -14,6 +14,7 @@ export type AgentToolName =
   | "memory.write"
   | "workspace.readFile"
   | "workspace.writeFile"
+  | "workspace.writeArtifact"
   | "workspace.runCommand"
   | "github.pushBranch"
   | "github.openPullRequest"

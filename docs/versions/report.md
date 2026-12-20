@@ -124,3 +124,25 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - `npm run test:e2e` — pass (12/12 Windows Playwright headless Edge tests covering updated sidebar/avatar menu, New session repository input, and PR entry format)
 - **Next (v1.2):** Real live `@github/copilot-sdk` per-user clients (`COPILOT_HOME` per user, custom tool enforcement for `INV-6`, live `onUserInputRequest` questions), followed by full live Ubuntu deployment (`https://192.168.1.55:4343`) and live Device Flow sign-in for Alice (`@dunalduck0`) and Bob (`@dunalduck2`) to prove all 9 §6 scenarios and `ui-v1.0.md` live.
 - **Blockers:** None.
+
+## v1.2 — Live Per-Author `@github/copilot-sdk`, Bounded `workspace.writeArtifact`, and Full Live Ubuntu Proof
+
+- **What it adds:** Real live `@github/copilot-sdk` execution (`ARCHON_COPILOT_MODE=live` default under `ARCHON_AUTH_MODE=device`; isolated per-user `0700` `<ARCHON_COPILOT_HOMES_DIR>/<githubId>/` homes with stripped host `GH_TOKEN`/`GITHUB_TOKEN`/`COPILOT_GH_ACCOUNT_*` env, `useLoggedInUser: false`, `configDirectory`, `workingDirectory: run.worktreePath`, `toSdkToolName` underscore normalization for SDK regex compliance, all 15 custom tools + `ask_user` sole built-in via `availableTools`, fail-closed `onPermissionRequest` denying host shell/FS/URL/MCP/memory/hook/workflow tools, `onUserInputRequest` wired through durable `waiting`/Answer/AbortSignal, live `401`/`403`/expired `CopilotAuthError` retiring only the affected user's client, and live `prRepairContext` continuation prompts for approved merge and CI/review repair); 15th bounded tool `workspace.writeArtifact` confined to `<authorCopilotHome>/session-state/<sdkSessionId>/files/` via durable `onSdkSessionId` binding; live Ubuntu `homeserver-dev` (`https://192.168.1.55:4343`) proof with real GitHub OAuth Device Flow, real `@github/copilot-sdk`, real rootless Docker 29 `c3-dev-*` containers, real `c3-postgres`, and real GitHub PRs merged by both Alice (`@dunalduck0`) and Bob (`@dunalduck2`); full `docs/versions/conformance.md` matrix.
+- **Start / end time:** `2026-12-20T10:23:00-08:00` → `2026-12-20T11:52:11-08:00`
+- **Word counts:** Design: 2,734 words (`docs/versions/design-v1.2.md`); Plan: 10,551 words (`docs/versions/plan-v1.2.md`).
+- **Verification evidence:**
+  - `git diff --check` — pass (exit 0)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (110/110 offline architecture, core, live-GitHub/Device-Flow, live-Copilot-SDK, and web/TLS tests)
+  - `npm run test:e2e` — pass (12/12 Windows Playwright headless Edge tests)
+  - `npm run test:e2e:ubuntu` — pass (9/9 Ubuntu LAN HTTPS + `c3-postgres` + rootless Docker 29 `c3-dev-*` E2E tests)
+  - **Live Ubuntu deployment (`https://192.168.1.55:4343`):**
+    - Real GitHub OAuth Device Flow sign-in for Alice (`@dunalduck0`, ID `51274745`) and Bob (`@dunalduck2`, ID `371530974`), persisted in `c3-postgres` (`identity_credentials`, `has_copilot = t`, `has_github = t`) with isolated `0700` Copilot homes (`~/arena/c3/live/copilot-homes/{51274745,371530974}`).
+    - Live Edge UI/Auth smoke: OS dark/light live theme switch without reload, unauthenticated `/events` `401`, `/` → `/login` redirect.
+    - Live Core Scenarios (`session 9710bf0b-7f84-44e3-bab7-cf54ae90572a`): real Copilot SDK invoked `memory_write`, `memory_query` (author filter without search term), `sessions_write` (distinct `agent_note`), `workspace_writeArtifact` (`reports/live-report.md`, `reports/live-preview.html`); INV-8 redacted synthetic `ghp_` token → `[REDACTED]`; Bob opened shared session, viewed MD & sandboxed HTML in new tabs, got `404` on `../../secrets`, and claimed turn.
+    - Live Alice PR + CI + `REQUEST_CHANGES` Auto-Repair + `APPROVE` + SHA-Pinned Squash Merge (`session 51574bcf-5989-4c64-81a6-66f5125e9fb4`, `dunalduck0/archon-lite-arena#4`): real `c3-dev-*` `node --test`, pushed `c3/live-pr-1797795380104` (`93cc5c73e3`), `gh workflow run review` `REQUEST_CHANGES`, live server restart recovery + automatic repair commit (`40b3295f71`), `APPROVE` + CI pass → automatic SHA-pinned squash merge (`mergeCommit 8c2e2df25b6fd2e67dfb86cacce598794645635b`, run `finished`).
+    - Live Bob Per-Author Repo PR + Auto-Merge (`session def7d3a8-5d4b-4261-890f-1b3c683725e8`, `dunalduck2/archon-lite-arena-bob#1`): real `c3-dev-*` `node -v`, pushed `c3/bob-live-1797795465248` (`cf58b947f5`), automatic no-CI/no-review squash merge (`mergeCommit f7a433d71a8a21d1769fa8e7efea1d050eae6859`, run `finished`).
+    - Live Stop + FIFO Queue + Resume + Browser Close/Reopen + Submitter-Only Control Isolation (`session 5012331f-b25b-4d84-a669-f93f38e963d4`) + Home PR marks & `PRs (1)` dropdown verified in Playwright Edge.
+    - Zero leaked `c3-dev-*` containers, zero tokens in any `.git/config`, all `c3-*` services/containers stopped cleanly on `homeserver-dev`.
+- **Deferred / outstanding:** Only a CA-signed TLS certificate (self-signed SAN `IP:192.168.1.55` cert used per environment rules because `homeserver-dev` has no domain or sudo).
+- **Blockers:** None — full Round 2 **v1.0 conformance** achieved and documented in `docs/versions/conformance.md`.

@@ -343,12 +343,12 @@ test("C-06 + C-03 live SDK registration: registers all 11 tools on createSession
             },
             async sendAndWait() {
               if (mode === "edit") {
-                const writeTool = tools.find((t) => t.name === "workspace.writeFile")!;
+                const writeTool = tools.find((t) => t.name === "workspace_writeFile")!;
                 await writeTool.handler!({ path: "app.txt", content: "from-sdk-v1" }, {} as never);
                 return { data: { content: "SDK edited app.txt" } };
               }
-              // Invoke workspace.runCommand and SWALLOW DevContainerStartupError inside SDK!
-              const runCmdTool = tools.find((t) => t.name === "workspace.runCommand")!;
+              // Invoke workspace_runCommand and SWALLOW DevContainerStartupError inside SDK!
+              const runCmdTool = tools.find((t) => t.name === "workspace_runCommand")!;
               try {
                 await runCmdTool.handler!({ command: "node", args: ["-v"] }, {} as never);
               } catch (err) {
@@ -404,11 +404,12 @@ test("C-06 + C-03 live SDK registration: registers all 11 tools on createSession
     try {
       const s = await sessions.createSession(BOB, { title: "SDK Workspace" });
 
-      // 1. Create session registers all 11 tools and writes file into worktree
+      const expectedSdkNames = AGENT_TOOL_NAMES.map((n) => n.replace(/\./g, "_"));
+      // 1. Create session registers all tools and writes file into worktree
       mode = "edit";
       const sub1 = await sessions.submitPrompt(s.id, BOB, "Edit app.txt");
       await waitFor(async () => (await sessions.getSession(s.id)).runs[0]?.status === "finished");
-      assert.deepEqual(createdToolNames[0], [...AGENT_TOOL_NAMES]);
+      assert.deepEqual(createdToolNames[0], expectedSdkNames);
       const snap1 = await sessions.getSession(s.id);
       assert.equal(
         await fs.promises.readFile(path.join(snap1.runs[0]!.worktreePath!, "app.txt"), "utf8"),
@@ -431,7 +432,7 @@ test("C-06 + C-03 live SDK registration: registers all 11 tools on createSession
         },
         { onDelta: () => {} },
       );
-      assert.deepEqual(resumedToolNames[0], [...AGENT_TOOL_NAMES]);
+      assert.deepEqual(resumedToolNames[0], expectedSdkNames);
 
       // 3. Startup failure consumed by SDK MUST still leave run `blocked` with redacted guidance
       mode = "startup-fail-swallowed";

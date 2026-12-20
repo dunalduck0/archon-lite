@@ -1,20 +1,20 @@
-# Archon-Lite v1.1 implementation plan
+# Archon-Lite v1.2 implementation plan
 
 Status: completed
 
-**Goal:** Deliver the [v1.1 design](../../design-docs/design.md): admit verified GitHub users, finish the shared Edge UI and carry each author's credentials through remote Git and recoverable PR delivery. Flow numbers refer to [v1.1](../../design-docs/design.md#end-to-end-flows); scenarios to [§6](../../target/design-v1.0.md#6-user-scenarios) and [UI §9](../../target/ui-v1.0.md#9-user-scenarios). Live Copilot SDK verification remains v1.2.
+**Goal:** Deliver the [v1.2 design](../../design-docs/design.md): run Copilot under each author's identity with bounded tools and shared results. Prove [Flows 1–6](../../design-docs/design.md#end-to-end-flows) on `homeserver-dev` against all nine [§6 scenarios](../../target/design-v1.0.md#6-user-scenarios) (numbered in row order) and the [Edge UI](../../target/ui-v1.0.md).
 
 ## Execution policy
 
 - After explicit approval, deliver one independently verifiable change per milestone in an isolated Windows worktree. Local delivery here: no PRs, optional local review. Each milestone owns this log and `AGENTS.md` Layout in sequence. Record results separately from planned checks.
-- **Verified baseline:** M-05–M-14 results and current stores, handlers and journeys show C-04 roster, cookies and independent grants but callback OAuth; C-02 nullable repository, local worktrees, SDK binding, fenced PR recovery and SSE; C-06 registered writes but C-08 stand-in only. Retain A-01–A-04 graph/driver negatives, dependency, Markdown and SDK checks and §6 waiting Stop, lost Copilot access and Alice's decision regressions (C-03/C-05/C-07). M-14 proved the LAN harness, not live GitHub.
-- **Unverified:** Device grant persistence (M-15), authenticated remote Git and current-head REST decisions (M-16). Prove the local boundaries first. When live credentials are supplied, the workspace owner authorizes Device Flow and disposable arena writes/reviews; run the planned opt-in journeys below. No live writes to the project. Record unavailable live evidence as unverified, never as a stand-in pass.
+- **Verified baseline:** M-01–M-16 DONE. M-15/M-16 delivered Device Flow and live Git/REST code, not live proof. `src/copilot-adapter/` pools clients and registers tools on create/resume but defaults offline and lacks isolated environments and input/permission handlers. Installed SDK `dist/types.d.ts` and `client.js` support session filters and callbacks on both paths. C-02 binds SDK IDs but reads one artifact root; C-06 lists 14 tools. M-14 LAN evidence used substitutes; `ubuntu-harness.ts` still pins them.
+- **Unverified:** Actual SDK subprocess isolation and callback behavior, current LAN/PG/Docker readiness, real grants after restart, Copilot access and arena permissions/rules. T-04 owns these proofs. Missing access or incomplete evidence blocks M-17, never counts as a pass. No project writes; arena changes require separate owner consent.
 - **Every milestone:** Windows worktree root `npm ci`, `git diff --check`, `npm run typecheck`, `npm test`, `npm run test:e2e`; Ubuntu Node 24 [CI](../../../.github/workflows/ci.yml) checkout root after cache warm-up with `npm_config_offline=true`: `npm ci --offline --no-audit --no-fund`, `npm run typecheck`, `npm test`. Require zero exits; no external network, browser, SSH, LAN, Docker or database service in `npm test`.
 - **Harness policy:** from the Windows root reuse `node src/index.ts`, bounded `/login` readiness and fresh disposable headless Edge profiles. Windows `127.0.0.1:4301` omits `DATABASE_URL`; Ubuntu via `copilot-dev@homeserver-dev` uses private rootless `c3-postgres` (`--memory=1g`, `127.0.0.1:4332`). Serialize shared staging, ports and Docker namespace before deployment; refuse conflicts, isolate databases, worktrees and artifacts per run under temporary roots (`~/arena/c3/runs/` remotely). Even on forced failure close streams, processes and profiles, release ports, remove only owned resources and require a clean rerun. Retain only sanitized failure evidence.
 
 ## Test approach
 
-Reuse structural fixtures. Unit-check OAuth timing and PR decisions with injected GitHub `fetch` responses and clock. Integrate real identity, sessions, registered tools, HTTP/SSE, TLS and Git against temporary bare remotes. Use synthetic secrets and reject unexpected requests. Explicitly select test-only auth/GitHub stand-ins for existing offline journeys, offline Copilot or injected SDK client, and offline Docker CLI/runner substitutes. Share Edge journeys; use Ubuntu for real PostgreSQL reopen, Docker and HTTPS restart. Opt-in live runs replace only the relevant GitHub substitutes.
+Reuse architecture fixtures for import, driver and SDK ownership. Unit-check configuration and permission decisions; integrate real stores, adapter, tools, temporary files, Git and HTTP/SSE with synthetic secrets. Offline substitutes: SDK client or offline Copilot, GitHub Device/REST responses or stand-ins, bare remote, clock and Docker runner. Reuse Windows Edge journeys and Ubuntu HTTPS/PostgreSQL/rootless Docker recovery tests. One separately authorized Edge run with real services proves live behavior; Alice and Bob complete their own grants and human reviews.
 
 ## Roadmap
 
@@ -62,11 +62,14 @@ flowchart LR
   subgraph LAN["v1.0 Private deployment · complete"]
     M14["M-14 HTTPS and recovery in Edge"]
   end
-  subgraph SignIn["v1.1 Admitted workspace"]
+  subgraph SignIn["v1.1 Admitted workspace · complete"]
     M15["M-15 Device Flow and shared UI"]
   end
-  subgraph Remote["v1.1 Author-bound delivery"]
+  subgraph Remote["v1.1 Author-bound delivery · complete"]
     M16["M-16 Live GitHub and Edge"]
+  end
+  subgraph Live["v1.2 Live execution"]
+    M17["M-17 Per-author Copilot in Edge"]
   end
   M01 --> M02
   M01 --> M03
@@ -84,6 +87,7 @@ flowchart LR
   M13 --> M14
   M14 --> M15
   M15 --> M16
+  M16 --> M17
 ```
 
 ## Milestones
@@ -289,6 +293,9 @@ Completed M-03 (recoverable session runs, depends on M-01) and M-04 (Edge contro
 
 </details>
 
+<details>
+<summary>Completed v1.1 milestones M-15–M-16 (historical scope; actual gates in log)</summary>
+
 ### M-15 — Real GitHub OAuth Device Flow and UI v1.0 completeness polish
 
 **Depends on:** M-14 (TLS cookies, shared UI and PostgreSQL restart harness).
@@ -326,6 +333,64 @@ Completed M-03 (recoverable session runs, depends on M-01) and M-04 (Edge contro
 
 - Bare remote shows actual author and pushed SHA after handoff; conflicts, invalid scope, stale attempts and missing grants cannot publish. No synthetic credential in persistent Git metadata, diagnostics, SSE or containers. `401`/`403` produce redacted `GitHubAuthError` directing only the author to sign in again; Bob continues. Offline suite makes zero external calls.
 - Restart recovers one PR or blocks ambiguity. Old green checks never qualify a new head; pending review frees capacity, duplicate polls cost nothing, three shared repairs survive restart, fourth required fix blocks. Both repository profiles merge only the verified head; `409`/`405` yield `GitHubConflictError`, uncertain outcomes reconcile or block without duplicate writes. Edge reflects correct author, CI, state and isolated link through replay/reload; existing Docker isolation and forced-failure cleanup pass.
+
+</details>
+
+### M-17 — Per-author live Copilot in Edge
+
+**Depends on:** M-16 (author-bound repositories, Git/REST and Edge journeys).
+
+**Owns:** T-01–T-04 below, plus the log and Layout per policy. One local delivery; serialize shared files. Keep live activation behind the complete tool boundary, and use one pair of grants for the integrated proof.
+
+**Work:** Connect C-04 grants to C-03 and C-02, expose C-06 through entrypoint injection only, and prove the resulting C-01 experience with C-05/C-07/C-08 intact. Follow the [contracts](../../design-docs/design.md#components-and-contracts) and [decisions](../../design-docs/design.md#decisions); reuse A-01 including A-01-DB-BOUNDARY and A-02 checks throughout.
+
+**Done when:** Every-milestone commands and T-04's two Ubuntu commands from the Windows worktree root pass. All §6 rows 1–9, UI §§2–9, A-01–A-09 and INV-1–INV-8 require the outcomes below. A skipped live run, fallback to substitutes, unsafe write or resource leak prevents DONE.
+
+#### T-01 — Isolate live clients and failures
+
+**Depends on:** M-16.
+
+**Owns:** `src/index.ts`, `src/copilot-adapter/`, `src/sessions/index.ts`, `src/sessions/types.ts`, `test/core/copilot-adapter.test.ts`, `test/core/sessions-v06.test.ts`, `test/web/entrypoint.test.ts`.
+
+**Work:** In explicit live mode, carry C-02's original `authorId` and current C-04 `copilotToken` through the existing pool to `createLiveSdkClient` as SDK `gitHubToken`, not the Git grant. Resolve `ARCHON_COPILOT_HOMES_DIR` (default `<ARCHON_WORKTREES_DIR>/copilot-homes/`) consistently for later Files access. Enforce A-04's `0700` numeric GitHub ID directory, clean child `env`, `COPILOT_HOME` and matching `HOME` or session `configDirectory`. Apply C-07 to startup, session events and rejected calls; reuse rotation and `retireUserClient`.
+
+**Done when:** Windows root `npm run typecheck` and `npm test` pass for §6 rows 2, 4, 6 (A-04–A-07; INV-3/4/8). Two clients have distinct homes, no inherited `GH_TOKEN`, `GITHUB_TOKEN` or `COPILOT_GH_ACCOUNT_*`; unsafe home setup fails closed. Missing/revoked credentials or SDK 401/403/unauthorized/expired errors yield safe `CopilotAuthError` with re-sign-in guidance, no fallback or effect on Bob; replacement grant works.
+
+#### T-02 — Publish bounded artifacts to shared Files
+
+**Depends on:** T-01 (author home resolution).
+
+**Owns:** `src/index.ts`, `src/sessions/`, `src/agent-tools/`, `src/copilot-adapter/`, `src/web/assets/app.js` for Files refresh, `test/core/` artifact and tool checks, `test/web/pr-and-files.test.ts`, `test/e2e/journeys.ts`, `test/e2e/ubuntu-pg-check.ts`.
+
+**Work:** Add C-06 `workspace.writeArtifact(relativePath, content)` through the existing tool provider. Registration precedes SDK ID discovery: require trusted, durable C-02 `onSdkSessionId` binding for the current attempt before publication, never a model-supplied ID. Fence writes through Stop/recovery. Use the same per-run `<authorCopilotHome>/session-state/<sdkSessionId>/files/` for writes, `listSessionArtifacts` and `resolveSessionArtifact`; allow only explicit test `ARCHON_ARTIFACTS_DIR` fallback. Replace shared-root expectations and exercise the tool from offline fixtures. Preserve stable collision names and C-01's unredacted, admitted-only viewer while redacting tool output.
+
+**Done when:** Windows root `npm test` and `npm run test:e2e` pass for §6 rows 1, 2, 6 and UI §§6–9 (A-03/05/06/07/09; INV-1/3/4/8). Two authors' same-name files appear without reload with correct metadata and distinct safe links. Missing binding, stale attempts, traversal and symlink/junction escapes publish nothing; binary/escaping reads return 404, HTML cannot execute or load remote resources.
+
+#### T-03 — Enable live execution with bounded questions and commands
+
+**Depends on:** T-02 (complete 15-tool registry and attempt binding).
+
+**Owns:** `src/index.ts`, `src/copilot-adapter/`, `src/sessions/index.ts`, `src/sessions/types.ts`, `test/core/` adapter, tool and lifecycle checks, `test/web/` launch configuration, `test/e2e/` offline launchers.
+
+**Work:** Replace the offline default under `device` with `live`; select `ARCHON_COPILOT_MODE=offline` explicitly in offline tests/CI launch paths. For both `SessionConfig` and `ResumeSessionConfig` set `workingDirectory: run.worktreePath`, register exactly 15 custom tools, and set `availableTools` to those names plus `ask_user` as the sole built-in. `onPermissionRequest` approves only those registered custom tools and `ask_user`; deny host shell/FS and unknown requests. Route `onUserInputRequest` through `onQuestion`, C-02's durable question wait and author Answer, releasing capacity and respecting `AbortSignal`, SDK resume and FIFO. Keep PR waits separate. Reuse `DevContainerRunner` exclusively for commands.
+
+**Done when:** Windows root `npm run typecheck`, `npm test`, `npm run test:e2e` pass for §6 rows 2–7 (A-04–A-08; INV-1/3/4/6/8). Exercise both captured SDK configs and callbacks: no other built-in or host side effect, only author answers once, Bob gets 403 on Alice's controls, Stop releases Bob and late input cannot mutate the next attempt. Startup failure blocks without host execution.
+
+#### T-04 — Run both authors through the live deployment
+
+**Depends on:** T-03 (safe production defaults and callbacks).
+
+**Owns:** `test/e2e/` including planned `live.ubuntu.e2e.ts`, `README.md` launch and cleanup instructions; `src/web/` and `test/web/` for demonstrated UI §§2–9 gaps.
+
+**Work:** First extend the Ubuntu harness to preflight SSH, exclusive staging/port, private PG, Docker limits/image and direct LAN TLS. Under the [live settings](../../design-docs/design.md#decisions), verify both Device grants, PG reopen, actual SDK startup with isolated `0700` homes, bounded question/tool round-trip on create/resume and denied host access using harmless requests. Check author permissions and CI/review profiles before enabling writes. Stop on mismatch. Alice (`@dunalduck0`) owns authorization for the run and `dunalduck0/archon-lite-arena`; Bob (`@dunalduck2`) authorizes `dunalduck2/archon-lite-arena-bob`. Keep codes and credentials out of logs, traces and arguments.
+
+Extend shared journeys with live prompts and observable outcomes, not fixture markers or exact model prose. Run separate Edge profiles against `https://192.168.1.55:4343`. Coordinate real review decisions, controlled loss of Alice's Copilot access and a changed-head race only with consent. Use unique branches and the harness policy even on interruption: close owned outstanding PRs, remove owned branches, temporary homes and grants, report merged SHAs without rewriting history. Verify forced-failure cleanup and clean rerun before live writes.
+
+**Done when:** Windows root `npm run test:e2e:ubuntu` (real infrastructure regression) and planned `node --test test/e2e/live.ubuntu.e2e.ts` (explicit live run, never CI) pass for Flows 1–6:
+
+- §6 rows 1–4, 6 (A-01–A-06; INV-1–4/7): shared history, nonmember HTTP/SSE refusal, turn handoff, waiting Stop/Resume and isolated access loss work across disconnect/restart. PG retains grants, authors, queue and questions; stopped runs stay stopped. Verify UI navigation, mobile layout, contrast, URL filters, cross-tab theme without flash and CSRF logout without stopping work.
+- Rows 5–7 (A-05/07/08/09; INV-1/4/6/8): both tool domains find and record Alice's decision without duplicate notes; secrets withheld across storage, logs and streams. Files survive restart with viewer protections. Bob's edits survive container replacement; observe A-08 limits and isolation, blocked startup and zero leaked containers.
+- Rows 2, 8–9 (A-05/06/09; INV-3–5): real author updates after restart, pending review frees capacity, same-PR CI/review repair and permitted squash on both profiles, fourth repair blocked. Show live worst-state **PRs (3)** and Home updates. Changed head cannot merge on stale results. Retain offline lost-response and PG intent-reconciliation regressions: confirm remote outcome or block, never duplicate.
 
 ## Progress log
 
@@ -368,3 +433,13 @@ Completed M-03 (recoverable session runs, depends on M-01) and M-04 (Edge contro
 - 2026-12-20 M-15 DONE — gate: pass — verified: C-01, C-02, C-04, C-08, A-01, A-02, A-03, A-04, A-06, A-07, A-09, Flows 1–2, 5–6, INV-7 — commands: git diff --check, npm run typecheck, npm test (99/99 pass), npm run test:e2e (12/12 pass) — notes: Implemented real GitHub OAuth Device Flow in C-04 src/identity/ (default ARCHON_AUTH_MODE=device requiring ARCHON_GITHUB_CLIENT_ID with scope repo read:user and no client secret, startDeviceFlow/pollDeviceFlow with server-only opaque flow map, browser binding cookie, polling interval/slow_down/expired_token/access_denied/single-completion handling, verified numeric GitHub ID admission check, per-user githubToken & copilotToken persistence in identity_credentials with ~8h expiry, unadmitted numeric ID server log with zero token retention, and standin auth preserved strictly for tests); added owner-only CSRF-protected POST /api/admin/members (admit, revoke, setCap with 2..10 INV-7 enforcement, 403 for non-owners/invalid CSRF); updated C-01 /login Device Flow UI (single Sign in with GitHub button + theme toggle, verification URL target="_blank" rel="noopener noreferrer", copyable user_code, automatic polling) and completed ui-v1.0.md §§2–6 polish (collapsible sidebar + mobile toggle + bottom GitHub avatar menu with login/Theme/CSRF Sign out, Home New session optional validated owner/repo repository input, participant avatars, PRs (n) dropdown with owner/repo#number, title, state draft/open/merged/closed, CI status, run author login, and Open link); added offline unit/HTTP tests in test/core/identity.test.ts and test/web/auth-access.test.ts; arena local delivery (no commit/push/PR).
 - 2026-12-20 M-16 STARTED — dunalduck0-arena-c3-neon
 - 2026-12-20 M-16 DONE — gate: pass — verified: C-01, C-02, C-03, C-06, C-07, C-08, A-01, A-02, A-04, A-05, A-06, A-07, A-08, A-09, Flows 2–6 — commands: git diff --check, npm run typecheck, npm test (105/105 pass), npm run test:e2e (12/12 pass) — notes: Implemented real live GitHub REST & Git adapter in src/github/live-backend.ts (default ARCHON_GITHUB_MODE=live, injectable fetch/apiBaseUrl/gitBaseUrl for offline tests, standin strictly test-only); implemented ephemeral command-scoped Git auth (GIT_CONFIG_COUNT/http.extraheader Basic x-access-token:<token>, credential.helper="", disabled hooks/redirects, protocol lock, zero token persistence in .git/config or logs, zero host gh fallback) shared with remote per-run worktree cloning in src/sessions/worktree.ts (preserving local repoPath/git init fallback); implemented live pushBranch (author commit, fetch/rebase onto moved origin/main with conflict abort, push HEAD:refs/heads/<branch>, real headSha propagation), openPullRequest (<!-- archon-intent:<intentId> --> marker), paginated findPullRequestByIntent (marker or unambiguous open PR match, GitHubConflictError on ambiguity), getPullRequestStatus (strictly current head.sha check-runs + commit status + latest reviews per reviewer supporting both CI+reviews and no-CI/no-review repo profiles), mergePullRequest (rechecks headSha/checks/reviews, PUT /merge { sha, merge_method: "squash" }, 409/405 -> GitHubConflictError, uncertain network/5xx remote merged inspection), and 401/403 -> redacted GitHubAuthError; wired live context/credentials through src/index.ts, src/sessions/index.ts, src/agent-tools/index.ts, and src/copilot-adapter/fixtures.ts; added offline bare-remote + injectable-fetch suite test/core/github-live.test.ts and updated Windows Edge E2E (test/e2e/e2e.test.ts, test/e2e/journeys.ts, test/e2e/harness.ts) for avatar menu/theme/logout, New session repository input persistence, and PR entry format (owner/repo#number, CI status, author, Open link); updated AGENTS.md Layout; all v1.1 milestones (M-15..M-16) complete; arena local delivery (no commit/push/PR; live GitHub arena writes remain opt-in unverified until live credentials are supplied).
+- 2026-12-20 — PLAN UPDATED IN PLACE — v1.2 M-17 planned after M-16. M-01–M-16 remain DONE. Ready for approval; no implementation or live verification yet.
+- 2026-12-20 T-01 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 T-01 DONE — gate: pass — verified: C-03, C-04, C-07, A-01, A-02, A-04, A-05, A-06, A-07, INV-3, INV-4, INV-8 — commands: git diff --check, npm run typecheck, npm test (109/109 pass), npm run test:e2e (12/12 pass) — notes: Implemented per-user isolated Copilot homes (<ARCHON_COPILOT_HOMES_DIR>/<githubId>/, default <ARCHON_WORKTREES_DIR>/copilot-homes/<githubId>/, 0700 permissions, fail-closed on symlinks/non-directory/unsafe segments) and clean child env (COPILOT_HOME/HOME set, host GH_TOKEN/GITHUB_TOKEN/GITHUB_PAT/COPILOT_GH_ACCOUNT_*/GH_CONFIG_DIR/XDG_CONFIG_HOME stripped) in src/copilot-adapter/live-client.ts and src/copilot-adapter/index.ts; passed useLoggedInUser: false, explicit gitHubToken, baseDirectory, env, and SessionConfig/ResumeSessionConfig configDirectory; defaulted ARCHON_COPILOT_MODE=live under ARCHON_AUTH_MODE=device (offline test-only when explicit or under standin); mapped live 401/403/unauthorized/expired errors to redacted CopilotAuthError retiring only that user's client while other users keep working; wired ARCHON_COPILOT_HOMES_DIR in src/index.ts; added offline tests in test/core/copilot-adapter.test.ts and test/web/entrypoint.test.ts; arena local delivery (no commit/push/PR; T-04 and M-17 remain PENDING for live Alice/Bob Ubuntu verification).
+- 2026-12-20 T-02 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 T-02 DONE — gate: pass — verified: C-01, C-02, C-03, C-06, C-07, A-01, A-03, A-05, A-06, A-07, A-09, INV-1, INV-3, INV-4, INV-8 — commands: git diff --check, npm run typecheck, npm test (109/109 pass), npm run test:e2e (12/12 pass) — notes: Added bounded workspace.writeArtifact(relativePath, content) tool to C-06 src/agent-tools/ (15 tools total), strictly confined to <authorCopilotHome>/session-state/<sdkSessionId>/files/ via durable attempt-fenced sessions.resolveRunArtifactsDir (requiring persisted onSdkSessionId, rejecting model-supplied IDs, traversal, NUL bytes, .git, symlinks/junctions, and stale attempts); updated src/sessions/artifacts.ts to resolve each run's SDK artifacts from its author's own Copilot home (<ARCHON_COPILOT_HOMES_DIR>/<authorGithubId>/session-state/<sdkSessionId>/files/, keeping explicit ARCHON_ARTIFACTS_DIR/<sdkSessionId>/files/ test override); updated [fixture:artifacts] in src/copilot-adapter/fixtures.ts to invoke workspace.writeArtifact; added offline tests in test/core/agent-tools.test.ts and test/core/artifacts.test.ts; arena local delivery (no commit/push/PR; T-04 and M-17 remain PENDING for live Alice/Bob Ubuntu verification).
+- 2026-12-20 T-03 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 T-03 DONE — gate: pass — verified: C-02, C-03, C-06, C-07, A-01, A-04, A-05, A-06, A-07, A-08, INV-1, INV-3, INV-4, INV-6, INV-8 — commands: git diff --check, npm run typecheck, npm test (109/109 pass), npm run test:e2e (12/12 pass) — notes: Configured live SessionConfig and ResumeSessionConfig in src/copilot-adapter/index.ts with workingDirectory: run.worktreePath, availableTools restricted to our 15 bounded custom tools + ask_user (sole allowed built-in), and onPermissionRequest approving only registered custom tools and ask_user while denying all built-in host shell/filesystem/url/mcp/memory/hook/workflow tools (INV-6); wired onUserInputRequest through callbacks.onQuestion to transition runs cleanly to waiting, release FIFO execution slot, resume on author answer, and respect AbortSignal/Stop cancellation; updated AGENTS.md Layout; added offline tests in test/core/copilot-adapter.test.ts; arena local delivery (no commit/push/PR; T-04 and M-17 remain PENDING for live Alice/Bob Ubuntu verification).
+- 2026-12-20 T-04 STARTED — dunalduck0-arena-c3-neon
+- 2026-12-20 T-04 DONE — gate: pass — verified: C-01..C-08, A-01..A-09, INV-1..INV-8, Flows 1–6, design-v1.0.md §6 scenarios 1–9, ui-v1.0.md §§1–10 — commands: npm run typecheck, npm test (110/110 pass), npm run test:e2e (12/12 pass), npm run test:e2e:ubuntu (9/9 pass), live Playwright Edge against https://192.168.1.55:4343 with real Alice (@dunalduck0, dunalduck0/archon-lite-arena) and real Bob (@dunalduck2, dunalduck2/archon-lite-arena-bob) — notes: Deployed live v1.2 on homeserver-dev (https://192.168.1.55:4343, c3-postgres 127.0.0.1:4332 --memory=1g, rootless Docker 29 node:24-alpine c3-dev-* containers, per-user 0700 COPILOT_HOME directories); caught and fixed two real live issues during live runs (SDK tool-name regex requiring underscore names via toSdkToolName, and live prRepairContext prompt formatting for approved/changes_requested/ci_failed PR continuations); completed real GitHub OAuth Device Flow sign-in for both Alice and Bob persisted in c3-postgres; proved live Copilot SDK custom tool execution (memory_write, memory_query, sessions_write, workspace_readFile, workspace_writeFile, workspace_writeArtifact, workspace_runCommand, github_pushBranch, github_openPullRequest, github_mergePullRequest), INV-8 redaction, safe Files viewer + traversal 404, real c3-dev-* container execution with zero leaked containers and zero tokens in .git/config, real server restart recovery, live Stop/FIFO queue/Resume & browser close/reopen, live REQUEST_CHANGES -> automatic repair commit (93cc5c73e3 -> 40b3295f71) -> APPROVE -> CI pass -> SHA-pinned squash merge on dunalduck0/archon-lite-arena#4 (mergeCommit 8c2e2df25b6fd2e67dfb86cacce598794645635b), and live per-author no-CI/no-review squash merge on dunalduck2/archon-lite-arena-bob#1 (mergeCommit f7a433d71a8a21d1769fa8e7efea1d050eae6859); stopped all c3-* processes and containers cleanly after verification.
+- 2026-12-20 M-17 DONE — gate: pass — verified: Full Round 2 v1.0 conformance across design-v1.0.md and ui-v1.0.md recorded in docs/versions/conformance.md.

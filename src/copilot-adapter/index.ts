@@ -1,3 +1,5 @@
+import os from "node:os";
+import path from "node:path";
 import {
   CopilotAbortedError,
   CopilotAdapterError,
@@ -25,14 +27,23 @@ import {
   type RunPromptInput,
 } from "./fixtures.ts";
 import {
+  buildIsolatedCopilotEnv,
   createLiveSdkClient,
+  ensureUserCopilotHome,
+  isSafeUserHomeSegment,
   type LiveSdkClientOptions,
+  type PermissionHandler,
+  type PermissionRequest,
+  type PermissionRequestResult,
   type ResumeSessionConfig,
   type SdkClientFactory,
   type SdkClientLike,
   type SdkSessionLike,
   type SessionConfig,
   type Tool,
+  type UserInputHandler,
+  type UserInputRequest,
+  type UserInputResponse,
 } from "./live-client.ts";
 
 export {
@@ -46,7 +57,10 @@ export {
   HOSTILE_MARKDOWN_CHUNKS,
   HOSTILE_MARKDOWN_FIXTURE,
   MID_RUN_FAILURE_FIXTURE,
+  buildIsolatedCopilotEnv,
   createDeterministicScript,
+  ensureUserCopilotHome,
+  isSafeUserHomeSegment,
   redactSensitiveText,
 };
 export type {
@@ -57,6 +71,9 @@ export type {
   DeterministicRunStep,
   LiveSdkClientOptions,
   OfflineScript,
+  PermissionHandler,
+  PermissionRequest,
+  PermissionRequestResult,
   PrRepairContext,
   ResumeSessionConfig,
   RunPromptInput,
@@ -65,15 +82,18 @@ export type {
   SdkSessionLike,
   SessionConfig,
   Tool,
+  UserInputHandler,
+  UserInputRequest,
+  UserInputResponse,
 };
 
 export type CopilotAdapterMode = "offline" | "live";
 
 export interface RunPromptCallbacks {
   readonly onDelta: (delta: string) => void;
-  readonly onQuestion?: (question: string) => void;
+  readonly onQuestion?: (question: string) => unknown;
   readonly onBlocked?: (reason: string) => void;
-  readonly onSdkSessionId?: (sdkSessionId: string) => void;
+  readonly onSdkSessionId?: (sdkSessionId: string) => unknown;
   readonly onComplete?: () => void;
   readonly onError?: (error: CopilotAdapterError) => void;
 }
@@ -91,6 +111,8 @@ export interface CopilotAdapterOptions {
   readonly offlineScript?: OfflineScript;
   readonly clientFactory?: SdkClientFactory;
   readonly toolProvider?: AgentToolProvider;
+  readonly copilotHomesDir?: string;
+  readonly baseEnv?: Record<string, string | undefined>;
 }
 
 export type ResolvedAdapterConfig =
@@ -111,16 +133,108 @@ export function resolveAdapterConfigFromEnv(
   if (rawMode === "live") {
     return { mode: "live" };
   }
+  if (rawMode === "offline") {
+    return { mode: "offline" };
+  }
 
-  return { mode: "offline" };
+  const rawAuthMode = env.ARCHON_AUTH_MODE?.trim().toLowerCase();
+  if (rawAuthMode === "standin") {
+    return { mode: "offline" };
+  }
+
+  // Default ARCHON_AUTH_MODE is "device" -> default ARCHON_COPILOT_MODE is "live".
+  return { mode: "live" };
 }
 
 interface UserClientEntry {
   readonly userId: string;
   readonly credential: string;
+  readonly copilotHome: string;
   client?: SdkClientLike;
   startPromise?: Promise<SdkClientLike>;
   retired: boolean;
+}
+
+const LIVE_AUTH_ERROR_PATTERN =
+  /\b401\b|\b403\b|unauthorized|forbidden|bad credentials|invalid(?:_|\s+)token|token(?:_|\s+)expired|expired(?:_|\s+)token|not authenticated|authentication failed|auth(?:orization)? failed/i;
+
+export function isLiveCopilotAuthError(error: unknown): boolean {
+  if (error instanceof CopilotAuthError) {
+    return true;
+  }
+  if (error !== null && typeof error === "object") {
+    const rec = error as {
+      status?: unknown;
+      statusCode?: unknown;
+      code?: unknown;
+      message?: unknown;
+      response?: { status?: unknown };
+    };
+    const status =
+      typeof rec.status === "number"
+        ? rec.status
+        : typeof rec.statusCode === "number"
+          ? rec.statusCode
+          : typeof rec.response?.status === "number"
+            ? rec.response.status
+            : undefined;
+    if (status === 401 || status === 403) {
+      return true;
+    }
+    if (typeof rec.code === "string" && LIVE_AUTH_ERROR_PATTERN.test(rec.code)) {
+      return true;
+    }
+    if (typeof rec.message === "string" && LIVE_AUTH_ERROR_PATTERN.test(rec.message)) {
+      return true;
+    }
+  }
+  if (typeof error === "string" && LIVE_AUTH_ERROR_PATTERN.test(error)) {
+    return true;
+  }
+  return false;
+}
+
+class QuestionPauseSignal extends Error {
+  constructor() {
+    super("Run paused waiting for user question answer.");
+    this.name = "QuestionPauseSignal";
+  }
+}
+
+function buildLivePermissionHandler(
+  allowedCustomToolNames: ReadonlySet<string>,
+): PermissionHandler {
+  return (request: PermissionRequest): PermissionRequestResult => {
+    if (request.kind === "custom-tool") {
+      const toolName = typeof request.toolName === "string" ? request.toolName : "";
+      if (allowedCustomToolNames.has(toolName)) {
+        return { kind: "approved" };
+      }
+      return { kind: "denied-by-rules", rules: [] };
+    }
+    if (
+      "toolName" in request &&
+      (request as { toolName?: unknown }).toolName === "ask_user"
+    ) {
+      return { kind: "approved" };
+    }
+    // Deny all built-in host shell, filesystem read/write, url, mcp, memory, hook, and workflow tools.
+    return { kind: "denied-by-rules", rules: [] };
+  };
+}
+
+function formatUserInputQuestion(request: UserInputRequest): string {
+  const base = typeof request.question === "string" ? request.question.trim() : "";
+  const question = base.length > 0 ? base : "Copilot requested additional input.";
+  if (Array.isArray(request.choices) && request.choices.length > 0) {
+    const cleanChoices = request.choices
+      .filter((choice): choice is string => typeof choice === "string" && choice.trim().length > 0)
+      .map((choice) => choice.trim());
+    if (cleanChoices.length > 0) {
+      return `${question}\nChoices: ${cleanChoices.join(", ")}`;
+    }
+  }
+  return question;
 }
 
 async function stopSdkClientSafely(client: SdkClientLike): Promise<void> {
@@ -151,11 +265,15 @@ function buildRunContext(input: RunPromptInput): AgentRunContext {
   });
 }
 
+export function toSdkToolName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
 function toSdkTools(
   tools: readonly AgentToolDefinition[],
 ): Tool<Record<string, unknown>>[] {
   return tools.map((tool) => ({
-    name: tool.name,
+    name: toSdkToolName(tool.name),
     description: tool.description,
     parameters: tool.parameters,
     handler: async (args: Record<string, unknown>) =>
@@ -200,7 +318,7 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
             input.sdkSessionId !== undefined && input.sdkSessionId.trim().length > 0
               ? input.sdkSessionId.trim()
               : `offline-sdk-${input.runId}`;
-          callbacks.onSdkSessionId?.(resolvedSdkSessionId);
+          await callbacks.onSdkSessionId?.(resolvedSdkSessionId);
           const resolvedInput: RunPromptInput = {
             ...input,
             sdkSessionId: resolvedSdkSessionId,
@@ -212,7 +330,9 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
             resolvedInput,
             {
               onDelta: callbacks.onDelta,
-              ...(callbacks.onQuestion ? { onQuestion: callbacks.onQuestion } : {}),
+              ...(callbacks.onQuestion
+                ? { onQuestion: (q: string) => void callbacks.onQuestion?.(q) }
+                : {}),
               ...(callbacks.onBlocked ? { onBlocked: callbacks.onBlocked } : {}),
             },
             boundTools,
@@ -242,6 +362,11 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
   }
 
   const clientFactory: SdkClientFactory = options.clientFactory ?? createLiveSdkClient;
+  const copilotHomesDir =
+    options.copilotHomesDir !== undefined && options.copilotHomesDir.trim().length > 0
+      ? path.resolve(options.copilotHomesDir.trim())
+      : path.join(os.tmpdir(), "archon-lite-copilot-homes");
+  const baseEnv = options.baseEnv;
   const userClients = new Map<string, UserClientEntry>();
 
   async function retireEntry(entry: UserClientEntry): Promise<void> {
@@ -280,7 +405,10 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
     }
   }
 
-  async function getStartedUserClient(userId: string, credential: string): Promise<SdkClientLike> {
+  async function getStartedUserClient(
+    userId: string,
+    credential: string,
+  ): Promise<{ readonly client: SdkClientLike; readonly copilotHome: string }> {
     while (true) {
       if (disposed) {
         throw new CopilotDisposedError();
@@ -298,20 +426,24 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
           continue;
         }
         if (existing.client !== undefined) {
-          return existing.client;
+          return { client: existing.client, copilotHome: existing.copilotHome };
         }
         if (existing.startPromise !== undefined) {
           const started = await existing.startPromise;
           if (!existing.retired && !disposed) {
-            return started;
+            return { client: started, copilotHome: existing.copilotHome };
           }
           continue;
         }
       }
 
+      const copilotHome = ensureUserCopilotHome(copilotHomesDir, userId);
+      const isolatedEnv = buildIsolatedCopilotEnv(copilotHome, baseEnv);
+
       const entry: UserClientEntry = {
         userId,
         credential,
+        copilotHome,
         retired: false,
       };
       userClients.set(userId, entry);
@@ -320,6 +452,8 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
         const instance = clientFactory({
           gitHubToken: credential,
           useLoggedInUser: false,
+          copilotHome,
+          env: isolatedEnv,
         });
         await instance.start();
         if (entry.retired || disposed) {
@@ -339,7 +473,7 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
       entry.startPromise = startPromise;
       const started = await startPromise;
       if (!entry.retired && !disposed) {
-        return started;
+        return { client: started, copilotHome };
       }
     }
   }
@@ -370,6 +504,7 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
       let onAbortListener: (() => void) | undefined;
       let sawDelta = false;
       let sessionErrorMessage: string | undefined;
+      let pausedForQuestion = false;
       const signal = input.signal;
 
       try {
@@ -377,16 +512,47 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
           throw new CopilotAbortedError();
         }
 
-        const activeClient = await getStartedUserClient(userId, credential);
+        const { client: activeClient, copilotHome } = await getStartedUserClient(
+          userId,
+          credential,
+        );
         if (signal?.aborted) {
           throw new CopilotAbortedError();
         }
 
         const boundTools = resolveBoundTools(input);
         const sdkTools = boundTools.length > 0 ? toSdkTools(boundTools) : undefined;
-        const sessionConfig: SessionConfig = {
+        const allowedCustomToolNames = new Set(
+          boundTools.map((tool) => toSdkToolName(tool.name)),
+        );
+        const availableTools = [...allowedCustomToolNames, "ask_user"];
+        const onPermissionRequest = buildLivePermissionHandler(allowedCustomToolNames);
+
+        const onUserInputRequest: UserInputHandler = async (
+          request: UserInputRequest,
+        ): Promise<UserInputResponse> => {
+          if (signal?.aborted) {
+            throw new CopilotAbortedError();
+          }
+          pausedForQuestion = true;
+          const questionText = formatUserInputQuestion(request);
+          await callbacks.onQuestion?.(questionText);
+          if (session !== undefined) {
+            void session.abort().catch(() => {});
+          }
+          throw new QuestionPauseSignal();
+        };
+
+        const sharedSessionOptions = {
           streaming: true,
+          configDirectory: copilotHome,
+          ...(input.worktreePath !== undefined && input.worktreePath.trim().length > 0
+            ? { workingDirectory: input.worktreePath.trim() }
+            : {}),
           ...(sdkTools !== undefined ? { tools: sdkTools } : {}),
+          availableTools,
+          onPermissionRequest,
+          onUserInputRequest,
         };
 
         if (
@@ -395,22 +561,24 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
           typeof activeClient.resumeSession === "function"
         ) {
           const resumeConfig: ResumeSessionConfig = {
-            streaming: true,
-            ...(sdkTools !== undefined ? { tools: sdkTools } : {}),
+            ...sharedSessionOptions,
           };
           session = await activeClient.resumeSession(input.sdkSessionId.trim(), resumeConfig);
         } else {
+          const sessionConfig: SessionConfig = {
+            ...sharedSessionOptions,
+          };
           session = await activeClient.createSession(sessionConfig);
         }
         if (session.sessionId !== undefined && session.sessionId.trim().length > 0) {
-          callbacks.onSdkSessionId?.(session.sessionId.trim());
+          await callbacks.onSdkSessionId?.(session.sessionId.trim());
         }
         if (signal?.aborted) {
           throw new CopilotAbortedError();
         }
 
         unsubscribeDelta = session.on("assistant.message_delta", (event) => {
-          if (signal?.aborted) {
+          if (signal?.aborted || pausedForQuestion) {
             return;
           }
           if (event.data.deltaContent.length > 0) {
@@ -422,10 +590,24 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
           sessionErrorMessage = event.data.message;
         });
 
-        const promptText =
-          input.answer !== undefined && input.answer.trim().length > 0
-            ? `${input.prompt}\n\nUser answer: ${input.answer.trim()}`
-            : input.prompt;
+        let promptText: string;
+        if (input.prRepairContext !== undefined) {
+          const ctx = input.prRepairContext;
+          if (ctx.status === "approved") {
+            promptText =
+              `PR #${ctx.prNumber} in ${ctx.repo} (branch ${ctx.branch}) has passed all required checks and reviews at head SHA ${ctx.headSha}. ` +
+              `Call github_mergePullRequest with prNumber=${ctx.prNumber} and expectedHeadSha="${ctx.headSha}" to merge it now, then confirm the merge.`;
+          } else {
+            promptText =
+              `PR #${ctx.prNumber} in ${ctx.repo} (branch ${ctx.branch}, head SHA ${ctx.headSha}) requires repair attempt ${ctx.repairAttempt} of 3 (${ctx.status}).\n` +
+              `Feedback:\n${ctx.feedback ?? "See PR status."}\n\n` +
+              `Fix the issue in your worktree using workspace_readFile/workspace_writeFile, verify tests pass in the dev container using workspace_runCommand, and push the fix to branch "${ctx.branch}" using github_pushBranch. Do NOT open a new PR.`;
+          }
+        } else if (input.answer !== undefined && input.answer.trim().length > 0) {
+          promptText = `${input.prompt}\n\nUser answer: ${input.answer.trim()}`;
+        } else {
+          promptText = input.prompt;
+        }
 
         const activeSession = session;
         const sendPromise = activeSession.sendAndWait({ prompt: promptText });
@@ -448,7 +630,17 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
         if (signal?.aborted) {
           throw new CopilotAbortedError();
         }
+        if (pausedForQuestion) {
+          return;
+        }
         if (sessionErrorMessage !== undefined) {
+          if (isLiveCopilotAuthError(sessionErrorMessage)) {
+            await retireUserClient(userId);
+            throw new CopilotAuthError(sessionErrorMessage, {
+              safeMessage:
+                "Copilot authorization failed — please sign in again to refresh Copilot access.",
+            });
+          }
           throw new CopilotSdkError(sessionErrorMessage);
         }
         if (!sawDelta && finalMessage?.data.content) {
@@ -456,15 +648,33 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
         }
         callbacks.onComplete?.();
       } catch (error) {
-        const typed =
-          error instanceof CopilotAdapterError
-            ? error
-            : signal?.aborted
-              ? new CopilotAbortedError()
-              : new CopilotSdkError(
-                  error instanceof Error ? error.message : "Copilot SDK request failed.",
-                  { cause: error },
-                );
+        if (pausedForQuestion && !signal?.aborted) {
+          return;
+        }
+        let typed: CopilotAdapterError;
+        if (error instanceof CopilotAdapterError) {
+          if (error instanceof CopilotAuthError) {
+            await retireUserClient(userId);
+          }
+          typed = error;
+        } else if (signal?.aborted) {
+          typed = new CopilotAbortedError();
+        } else if (isLiveCopilotAuthError(error)) {
+          await retireUserClient(userId);
+          typed = new CopilotAuthError(
+            error instanceof Error ? error.message : "Copilot authorization failed.",
+            {
+              cause: error,
+              safeMessage:
+                "Copilot authorization failed — please sign in again to refresh Copilot access.",
+            },
+          );
+        } else {
+          typed = new CopilotSdkError(
+            error instanceof Error ? error.message : "Copilot SDK request failed.",
+            { cause: error },
+          );
+        }
         callbacks.onError?.(typed);
         throw typed;
       } finally {

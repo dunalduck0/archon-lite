@@ -129,6 +129,25 @@ const TEXT_CODE_EXTENSIONS = new Set([
 
 const TEXT_BASENAMES = new Set(["makefile", "dockerfile", "readme", "license"]);
 
+export interface ArtifactResolutionOptions {
+  readonly artifactsDir?: string;
+  readonly copilotHomesDir?: string;
+  readonly worktreesDir?: string;
+}
+
+export function resolveCopilotHomesDir(options: {
+  readonly copilotHomesDir?: string;
+  readonly worktreesDir?: string;
+}): string | undefined {
+  if (options.copilotHomesDir !== undefined && options.copilotHomesDir.trim().length > 0) {
+    return path.resolve(options.copilotHomesDir.trim());
+  }
+  if (options.worktreesDir !== undefined && options.worktreesDir.trim().length > 0) {
+    return path.join(path.resolve(options.worktreesDir.trim()), "copilot-homes");
+  }
+  return undefined;
+}
+
 export function resolveArtifactsRoot(options: {
   readonly artifactsDir?: string;
   readonly worktreesDir?: string;
@@ -140,6 +159,42 @@ export function resolveArtifactsRoot(options: {
     return path.join(path.resolve(options.worktreesDir.trim()), "session-state");
   }
   return undefined;
+}
+
+export function resolveRunSessionStateRoot(
+  authorId: string,
+  options: ArtifactResolutionOptions,
+): string | undefined {
+  if (options.artifactsDir !== undefined && options.artifactsDir.trim().length > 0) {
+    return path.resolve(options.artifactsDir.trim());
+  }
+  const trimmedAuthor = authorId.trim();
+  if (!isSafeSdkSessionId(trimmedAuthor)) {
+    return undefined;
+  }
+  const copilotHomesDir = resolveCopilotHomesDir(options);
+  if (copilotHomesDir === undefined) {
+    return undefined;
+  }
+  return path.join(copilotHomesDir, trimmedAuthor, "session-state");
+}
+
+export function resolveRunArtifactFilesDir(
+  run: Pick<ArtifactRunSource, "authorId" | "sdkSessionId">,
+  options: ArtifactResolutionOptions,
+): { readonly rootDir: string; readonly filesDir: string } | null {
+  const sdkSessionId = run.sdkSessionId?.trim();
+  if (sdkSessionId === undefined || !isSafeSdkSessionId(sdkSessionId)) {
+    return null;
+  }
+  const rootDir = resolveRunSessionStateRoot(run.authorId, options);
+  if (rootDir === undefined) {
+    return null;
+  }
+  return {
+    rootDir,
+    filesDir: path.join(rootDir, sdkSessionId, "files"),
+  };
 }
 
 export function isSafeSdkSessionId(sdkSessionId: string): boolean {
@@ -292,31 +347,38 @@ function assignDeterministicVirtualPath(
 
 export function buildSessionArtifactMap(
   runs: readonly ArtifactRunSource[],
-  artifactsRoot: string | undefined,
+  artifactsOptions: string | ArtifactResolutionOptions | undefined,
 ): Map<string, MappedArtifact> {
   const virtualMap = new Map<string, MappedArtifact>();
-  if (artifactsRoot === undefined || artifactsRoot.trim().length === 0) {
+  if (artifactsOptions === undefined) {
     return virtualMap;
   }
 
-  let rootReal: string;
-  try {
-    rootReal = fs.realpathSync(artifactsRoot);
-  } catch {
-    return virtualMap;
-  }
+  const resolvedOptions: ArtifactResolutionOptions =
+    typeof artifactsOptions === "string"
+      ? { artifactsDir: artifactsOptions }
+      : artifactsOptions;
 
-  const seenSdkIds = new Set<string>();
+  const seenRunKeys = new Set<string>();
 
   for (const run of runs) {
-    const sdkSessionId = run.sdkSessionId?.trim();
-    if (sdkSessionId === undefined || !isSafeSdkSessionId(sdkSessionId)) {
+    const resolved = resolveRunArtifactFilesDir(run, resolvedOptions);
+    if (resolved === null) {
       continue;
     }
-    if (seenSdkIds.has(sdkSessionId)) {
+    const sdkSessionId = run.sdkSessionId!.trim();
+    const runKey = `${resolved.rootDir}::${sdkSessionId}`;
+    if (seenRunKeys.has(runKey)) {
       continue;
     }
-    seenSdkIds.add(sdkSessionId);
+    seenRunKeys.add(runKey);
+
+    let rootReal: string;
+    try {
+      rootReal = fs.realpathSync(resolved.rootDir);
+    } catch {
+      continue;
+    }
 
     const filesDir = path.join(rootReal, sdkSessionId, "files");
     let filesDirLstat: fs.Stats;

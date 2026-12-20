@@ -545,7 +545,7 @@ function createArtifactsFixtureStep(): DeterministicRunStep {
   return {
     chunks: [],
     delayMs: 2,
-    runWithTools: async (_tools, input, onDelta) => {
+    runWithTools: async (tools, input, onDelta) => {
       const artifactsRoot = input.artifactsDir;
       const sdkSessionId = input.sdkSessionId ?? `offline-sdk-${input.runId}`;
       if (artifactsRoot === undefined || artifactsRoot.trim().length === 0) {
@@ -554,6 +554,17 @@ function createArtifactsFixtureStep(): DeterministicRunStep {
       const filesDir = path.join(artifactsRoot, sdkSessionId, "files");
       fs.mkdirSync(filesDir, { recursive: true });
 
+      const writeArtifactTool = tools.find((t) => t.name === "workspace.writeArtifact");
+      const writeTextArtifact = async (relativePath: string, content: string): Promise<void> => {
+        if (writeArtifactTool !== undefined) {
+          await writeArtifactTool.handler({ relativePath, content });
+          return;
+        }
+        const target = path.join(filesDir, ...relativePath.split("/"));
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, content, "utf8");
+      };
+
       const setName = extractQuotedParam(input.prompt, "set") ?? "alice";
       const probeUrl =
         extractQuotedParam(input.prompt, "probeUrl") ?? "http://127.0.0.1:1/blocked-remote.png";
@@ -561,8 +572,8 @@ function createArtifactsFixtureStep(): DeterministicRunStep {
         extractQuotedParam(input.prompt, "linkTarget") ?? "https://example.com/artifact-link";
 
       if (setName === "bob" || setName === "collision") {
-        fs.writeFileSync(
-          path.join(filesDir, "report.md"),
+        await writeTextArtifact(
+          "report.md",
           [
             "# Bob Report (Collision)",
             "",
@@ -570,20 +581,18 @@ function createArtifactsFixtureStep(): DeterministicRunStep {
             "",
             "Unredacted synthetic marker: token=BOB_UNREDACTED_ARTIFACT_SECRET",
           ].join("\n"),
-          "utf8",
         );
-        fs.writeFileSync(
-          path.join(filesDir, "notes.txt"),
+        await writeTextArtifact(
+          "notes.txt",
           "Bob plain text note with unredacted secret: ghp_BOBARTIFACTUNREDACTED1234567890ABCD\n",
-          "utf8",
         );
         onDelta(`Generated Bob artifact set in SDK session \`${sdkSessionId}\`.\n`);
         return;
       }
 
       // Default "alice" artifact set covering Markdown, HTML, code, PNG, SVG, and binary .bin
-      fs.writeFileSync(
-        path.join(filesDir, "report.md"),
+      await writeTextArtifact(
+        "report.md",
         [
           "# Alice Release Report",
           "",
@@ -592,11 +601,10 @@ function createArtifactsFixtureStep(): DeterministicRunStep {
           'Hostile inline script: <script>window.__mdViewerXss = true;</script>',
           'Allowed link: [Release Docs](https://example.com/docs)',
         ].join("\n"),
-        "utf8",
       );
 
-      fs.writeFileSync(
-        path.join(filesDir, "preview.html"),
+      await writeTextArtifact(
+        "preview.html",
         [
           "<!DOCTYPE html>",
           "<html>",
@@ -617,12 +625,10 @@ function createArtifactsFixtureStep(): DeterministicRunStep {
           "</body>",
           "</html>",
         ].join("\n"),
-        "utf8",
       );
 
-      fs.mkdirSync(path.join(filesDir, "src"), { recursive: true });
-      fs.writeFileSync(
-        path.join(filesDir, "src", "example.ts"),
+      await writeTextArtifact(
+        "src/example.ts",
         [
           "// Example TypeScript artifact with hostile angle brackets",
           'export const greeting = "<script>window.__codeXss = true;</script>";',
@@ -630,7 +636,6 @@ function createArtifactsFixtureStep(): DeterministicRunStep {
           "  return a + b;",
           "}",
         ].join("\n"),
-        "utf8",
       );
 
       fs.writeFileSync(
@@ -638,10 +643,9 @@ function createArtifactsFixtureStep(): DeterministicRunStep {
         Buffer.from(MINIMAL_PNG_BASE64, "base64"),
       );
 
-      fs.writeFileSync(
-        path.join(filesDir, "diagram.svg"),
+      await writeTextArtifact(
+        "diagram.svg",
         '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><script>window.__svgXss=true;</script><rect width="32" height="32" fill="#2563eb"/></svg>',
-        "utf8",
       );
 
       fs.writeFileSync(

@@ -64,6 +64,7 @@ import type {
 } from "./types.ts";
 import {
   readConfinedWorkspaceFile,
+  writeConfinedArtifactFile,
   writeConfinedWorkspaceFile,
 } from "./workspace-fs.ts";
 
@@ -111,6 +112,7 @@ export const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
   "memory.write",
   "workspace.readFile",
   "workspace.writeFile",
+  "workspace.writeArtifact",
   "workspace.runCommand",
   "github.pushBranch",
   "github.openPullRequest",
@@ -896,6 +898,70 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       },
     };
 
+    const workspaceWriteArtifactTool: BoundAgentTool = {
+      name: "workspace.writeArtifact",
+      description:
+        "Write a UTF-8 session artifact strictly inside the active run's own <authorCopilotHome>/session-state/<sdkSessionId>/files/ directory. Fenced by active attemptId and durable sdkSessionId binding; rejects absolute paths, traversal, NUL bytes, and symlinks.",
+      parameters: {
+        type: "object",
+        properties: {
+          relativePath: {
+            type: "string",
+            description: "Relative file path inside the run's session artifacts files/ directory.",
+          },
+          content: {
+            type: "string",
+            description: "UTF-8 artifact file contents to write.",
+          },
+        },
+        required: ["relativePath", "content"],
+        additionalProperties: false,
+      },
+      handler: async (rawArgs) => {
+        try {
+          const args = assertPlainArgs(rawArgs);
+          assertAllowedKeys(
+            args,
+            new Set(["relativePath", "content"]),
+            new Set([
+              "sdkSessionId",
+              "authorId",
+              "authorLogin",
+              "sessionId",
+              "root",
+              "cwd",
+              "dir",
+              "artifactsDir",
+              "copilotHome",
+            ]),
+          );
+          const relPath = requireNonEmptyString(args, "relativePath");
+          if (typeof args.content !== "string") {
+            throw new AgentToolInputError('Argument "content" must be a string.');
+          }
+          const content = args.content;
+
+          return await withRunWorkspaceLock(ctx.runId, async () =>
+            sessions.withActiveAttemptGuard(
+              ctx.sessionId,
+              ctx.runId,
+              ctx.attemptId,
+              async () => {
+                const filesDir = await sessions.resolveRunArtifactsDir(
+                  ctx.sessionId,
+                  ctx.runId,
+                  ctx.attemptId,
+                );
+                return writeConfinedArtifactFile(filesDir, relPath, content);
+              },
+            ),
+          );
+        } catch (error) {
+          mapToolError(error, redactor);
+        }
+      },
+    };
+
     const workspaceRunCommandTool: BoundAgentTool = {
       name: "workspace.runCommand",
       description:
@@ -1353,6 +1419,7 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       memoryWriteTool,
       workspaceReadFileTool,
       workspaceWriteFileTool,
+      workspaceWriteArtifactTool,
       workspaceRunCommandTool,
       githubPushBranchTool,
       githubOpenPullRequestTool,
