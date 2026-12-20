@@ -1,10 +1,15 @@
-# Archon-Lite arena c4 v0.12 design
+# Archon-Lite arena c4 v0.13 design
 
 ## Scope and assumptions
 
-An arena operator prepares a real Git worktree and tests a reviewed local edit in a disposable container, then replaces the container and tests the same edit again. Unverified inputs, isolation or cleanup block the run; nothing executes on the host as a fallback. OAuth integration is a later slice. Alice and Bob see no product or browser changes.
+Alice and Bob each sign in to a separate OAuth-only deployment with their own GitHub account and read the same provisioned Session. An admitted browser can explicitly recover after an app or database restart without another consent. Unverified identity, authorization or storage never unlocks Sessions.
 
 ### Decisions
+
+- **Start from published v0.12 `ceb4cda`.** The [v0.12 report](../versions/report.md#v012--retained-worktree-validation) demonstrates real worktree isolation and controlled fixture regression, not live OAuth or authenticated model use. Round 2 still forbids using `copilot-dev` for product chat. Windows localhost, legacy hosted modes, CI, snapshots and the no-PR workflow are unchanged.
+- **Provision explicitly and separately.** Use a fresh, marked OAuth-only private PostgreSQL provision with one shared Session and distinct account actors for Alice (`51274745`, `dunalduck0`) and Bob (`371530974`, `dunalduck2`). Admit by verified numeric ID, never by login name, fixture alias or fallback. Reuse only existing Sessions reads. No model or tool access, workspace mutations, repository writes or GitHub content writes.
+
+The following decisions describe released v0.12 operator validation, not OAuth evidence.
 
 - **Continue Round 2 from published `3e3ac18` toward actual v1.0, in the same no-PR cycle.** The [v0.11 report](../versions/report.md#v011--fixed-rootless-node-validation) demonstrates fixed-workload isolation and exact cleanup, not real repository execution or conformance. The [v1.0 target](../target/design-v1.0.md) remains immutable. No new stand-ins; author/grant and Sessions integration remain, and no Bob/private-repo work before the grant.
 - **Allow only the real public `dunalduck0/archon-lite-arena` at a verified exact main commit.** Credential-free, read-only remote Git preparation; no arbitrary repos or commands, remote writes, model access or offensive/security workloads. Only the operator can invoke it. Snapshots stay immutable. Preserve applicable gates and released controlled cases on the exact candidate; no `copilot-dev` login for Round 2 product chat.
@@ -28,6 +33,8 @@ Keep the [released trust and confinement boundaries](../versions/design-v0.9.md#
 
 The operator boundaries trust reviewed source and edit, the operator, local rootless daemon, Ubuntu kernel and pinned image provenance. They do not qualify arbitrary or hostile code or production isolation. No container receives the daemon socket.
 
+OAuth trusts the fixed GitHub HTTPS endpoints for account proof and the private provision for local membership. Browser input, display names and ambient credentials are not identity proof. The provider grant authorizes identity checks, not Copilot or repository access.
+
 ## Component dependency diagram
 
 ```mermaid
@@ -38,6 +45,8 @@ flowchart TD
   local-web --> conversation
   local-web --> workspace-store
   local-web --> delivery-fixture
+  local-web --> oauth-admission
+  oauth-admission --> oauth-grant-store
   conversation --> model-adapter
   conversation --> workspace-store
   transcript-import --> workspace-store
@@ -62,12 +71,16 @@ The browser edge remains same-origin. The fixture remains injected, never import
 | C-09 | delivery-fixture | `tests/`; interface in `src/server/` | local-web by injection; isolated test harness | Released bounded read-only snapshot keyed by verified Session ID. **Proposal:** optional typed evidence on existing rows: owner from the admitted actor roster, bounded `demo-head-` plus 1–8 digits, a bounded evidence generation, and separate head-tagged check, approval and thread summaries. Use fixed enums, no arbitrary text or extra fields. No mutation or fault controls over HTTP. |
 | C-10 | node-validation | **Proposal:** `tests/`, included by the existing candidate manifest | Operator only; no source importers | Fixed run with no workload or target arguments. Emits bounded sanitized stage results, candidate and image identities, isolation and cleanup outcomes. Any missing proof or failed cleanup makes the run fail; no host execution or substitution. |
 | C-11 | worktree-validation | **Proposal:** `tests/`, covered by candidate manifest | Operator only; no product importers | Fixed target and test; accepts only owned run identity for replacement or cleanup. Reports bounded candidate, commit, test and cleanup outcomes; refuses unverified inputs. |
+| C-12 | oauth-admission | **Proposal:** `src/server/` | local-web | OAuth-only device attempts, account proof, app sessions and explicit recovery. Returns a verified account actor or denial/unavailable; never returns provider credentials. |
+| C-13 | oauth-grant-store | **Proposal:** `src/conversation/` | oauth-admission | Stores one encrypted grant per account and hashed browser recovery records. Commits grant and recovery together; separates definitive invalidity from unreadability. |
 
 ### Why these boundaries
 
 Retain the [released separation](../versions/design-v0.9.md#why-these-boundaries). The fixture knows only the verified Session ID and supplies synthetic facts. The server alone decides authorization, projects validated evidence, and records the receipt. The browser cannot select a source, assert evidence or write a result on a read.
 
 Both operator boundaries are independent of the product and browser regressions; neither exposes execution hooks to the app.
+
+OAuth admission owns provider exchanges and browser binding. Only the grant boundary handles persistence using standard-library AEAD and a server-only key outside PostgreSQL. The workspace read boundary still owns membership checks.
 
 ## End-to-end flows
 
@@ -105,19 +118,11 @@ Keep the [released status flow](../versions/design-v0.9.md#8-read-synthetic-deli
 
 ### 9. Confirm simulated delivery and reconcile
 
-1. **Proposal:** For an open row, readiness requires both `build` and `test` passed on the current head, approval for that head and explicitly clean threads for that head. Missing, pending, mismatched or unverified evidence is not ready. The reference is bounded and server-bound to process lifetime, immutable Session ID, row, head and evidence generation; generations are not reused for changed evidence. No reference is issued for an already recorded row.
-2. **Proposal:** From that status read Alice clicks “Simulate delivery,” then confirms the specific Session, row and head in a prompt that says “No actual PR updated.” Only that confirmation sends one `POST /api/sessions/:id/delivery-simulation` with the exact tuple fields from C-02. Cancel sends nothing. Clear eligibility on failed reads, navigation or uncertain mutation outcomes; ignore late results for a different view.
-3. **Proposal:** Deny inactive mode before lookup. Enforce exact authority and Origin, bounded input with no query or extra fields, current browser session and joint Session/member lookup. Unknown Session and nonmember get the same coarse denial. After any await, recheck admission and storage before accessing the fixture. Check fixture owner against the admitted actor, resolve the reference only within the requested Session/row, and independently reread and validate the latest evidence against the requested head and reference. Revalidation and conditional receipt insertion happen synchronously with no intervening await. No receipt on refusal and no diagnostic or rejected-input echo.
-4. **Proposal:** A valid confirmation records one deterministic receipt identifying the Session, row and head: “Simulated delivery recorded — no actual PR updated.” Concurrent or later identical confirmations that still pass all guards return that receipt; a stale request is refused even if it once succeeded. A different eligible head cannot replace an existing receipt. No synthetic PR status or workspace state changes. Receipt slots are bounded by the configured fixture rows, with no eviction that would permit reuse.
-5. **Proposal:** On stale refusal or missing acknowledgment, show the outcome as refused or unknown respectively, not success. Disable confirmation until a fresh, explicit status read. A receipt resolves the uncertainty for its exact head; if none is recorded and current evidence is ready, show a new confirmation, never replay the POST. After app restart, disclose that earlier receipts cannot be recovered; fresh sign-in and evidence support only a new explicit simulation for that process.
+Keep the [full historical flow in the immutable v0.12 snapshot](../versions/design-v0.12.md#9-confirm-simulated-delivery-and-reconcile).
 
 ### 10. Validate fixed Node work in a rootless container
 
-1. **Proposal:** Record the exact candidate digest using the existing manifest. Confirm the local daemon is rootless and the required controls are supported before running. Resolve `docker.io/library/node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f` locally for explicit `linux/amd64`. Before create, require the selected platform image ID to match the independently verified official metadata: `sha256:315dfd2667ee8871f17e3ff68ceb3712a85c42f50356853103d1d341e7b5fb70`. Create with that exact index reference, `--platform=linux/amd64` and `--pull=never`, not the platform ID or a tag. **Proposal:** Create a fresh c4-scoped container and capture its exact ID and ownership. Refuse a collision; never adopt or clean up by name pattern.
-2. Before start, use `docker container inspect` on the exact recorded owned container. Require `.Image` to equal the pinned OCI index digest from step 1, `.ImageManifestDescriptor.digest` to equal the independently verified child digest from step 1, `.ImageManifestDescriptor.platform.os` to equal `linux`, and `.ImageManifestDescriptor.platform.architecture` to equal `amd64`. If any value is missing, unverifiable or mismatched, fail without starting; remove only the recorded owned container and verify removal. **Proposal:** Also before start, check the exact container's effective config: dedicated numeric nonzero UID/GID, read-only root, network mode `none`, no published ports, no credential environment or inputs, no host bind mounts, volumes, devices or sockets, no host namespace sharing, no privileged mode, no extra capabilities and no privilege escalation. Allow only necessary Docker-managed system mounts and bounded in-memory scratch, including bounded shared memory. Use a fixed Node entrypoint and only known-safe environment settings; never forward the operator environment.
-3. **Proposal:** Inside the container, prove nonroot UID/GID and read back effective resource limits; verify a root write is refused and scratch is writable with the configured capacity. Confirm only loopback is present and no external route exists through local namespace observations, without external DNS or traffic. Then run fixed embedded Node source: a smoke assertion, a deterministic tiny build that writes a known artifact only to scratch, and a test of that artifact. No package install, shell payload or repository input.
-4. **Proposal:** Start with one CPU, 256 MiB memory (no additional swap allowance), 64 PIDs, 16 MiB workload scratch, 16 MiB shared memory and a 30-second workload deadline. Require an Ubuntu-side deadline and cleanup that do not depend on the SSH session staying open. On error, timeout or disconnect, stop and remove only the recorded owned ID and verify removal. Report incomplete cleanup as a failure; keep only bounded sanitized evidence, not raw environment or daemon dumps.
-5. On the same candidate digest, separately rerun the released controlled fixture and authenticated Ubuntu/Windows Edge regressions in their existing modes. Credential use in the released live app regression is not allowed in the container check. Neither regression can substitute for the container proof.
+Keep the [full historical flow in the immutable v0.12 snapshot](../versions/design-v0.12.md#10-validate-fixed-node-work-in-a-rootless-container).
 
 ### 11. Prepare and test a real worktree
 
@@ -127,6 +132,17 @@ Keep the [released status flow](../versions/design-v0.9.md#8-read-synthetic-deli
 
 Flow 10 is historical; its authenticated regression does not authorize `copilot-dev` chat in Round 2.
 
+### 12. Sign in with GitHub and read the shared Session
+
+1. A same-origin browser POST starts device authorization with client ID `Ov23lir7EqEd0valI9UY` and no requested scope. Use only `https://github.com/login/device/code`, `https://github.com/login/oauth/access_token`, `https://github.com/login/device` for the user's code entry, and `https://api.github.com/user` for account proof; never follow redirects in server requests. Only after the POST show the user code. The device code stays server-side, bound to an opaque Secure, HttpOnly cookie. Never log codes, tokens or cookies.
+2. Allow one live attempt per browser and at most 16 globally. Honor provider interval and `slow_down`, and back off on transport failure. Time out bounded attempts and fence late results after timeout, replacement, logout or restart so they cannot grant admission. Reject any broader grant; `/user` must verify the authoritative numeric ID before admission.
+3. Check current roster and workspace membership, then atomically commit the encrypted account grant and the browser's hashed recovery record before issuing an eight-hour in-memory app session and a separate seven-day opaque recovery cookie. Both users can list and open the one provisioned shared Session, without edit or execution controls.
+
+### 13. Recover or sign out of this browser
+
+1. After an app or database restart, require explicit recovery from the same browser and revalidate the stored grant with GitHub before issuing a new app session, without duplicate consent. A fresh profile cannot recover by username or ambient credentials.
+2. Definitive provider rejection or expiry disables only the affected grant generation. An outage or unreadable storage is unavailability, not revocation; it does not mint a session or authorize stale reads. Logout clears only this browser's session and recovery cookies and invalidates its recovery record; it does not revoke the GitHub account grant.
+
 ## Architecture invariants
 
 Keep [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) for released behavior; A-09 still requires read-only status GETs. The only fixture write is the new process-local receipt.
@@ -135,8 +151,10 @@ Keep [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) for relea
 - **A-11 — One result and honest recovery.** **Proposal:** In the pinned two-profile setup, prove cancel sends nothing, Alice's explicit confirmation records once, Bob can read but not confirm, duplicate confirmations share the same receipt, and a harness-dropped acknowledgment reconciles by read without a second POST. Prove process restart clears receipts without replay or SQL changes. Confirm no background delivery traffic, external calls, model opens or active controls/routes in previous arena mode. Keep controlled evidence separate from the parent’s same-candidate live arena regression.
 - **A-12 — Fixed execution, enforced isolation.** Require the locally selected platform image ID check before create and exact index, child digest, OS and architecture readback on the owned container before start, as specified in flow 10. **Proposal:** Structurally verify there is no product caller, variable workload, credential transfer, fetch or host fallback. Require actual daemon and container readback, local namespace observations, all three workload stage results and exact-object cleanup for a pass. Unsupported limits, missing or mismatched image proof, ownership conflict, timeout or incomplete evidence fail closed.
 - **A-13 — Exact source and per-run scope.** **Proposal:** Require actual Git and Docker evidence for the pinned main commit, read-only mount, exact cleanup and retained edit across replacement. Test results are not admission, grant or Sessions evidence.
+- **A-14 — OAuth authorization stays current.** Every protected request checks the current roster of at most ten verified numeric IDs and workspace membership, failing closed. Provider proof is at most five minutes old; refresh before granting access if older. Reject ambiguous or stale browser bindings. Structurally verify OAuth mode cannot dispatch model, tool, repository, GitHub content or workspace writes.
+- **A-15 — Live proof is separate.** In two fresh disposable Edge profiles on the same candidate, prove real distinct GitHub accounts, shared read-only Sessions, restart recovery and browser-local logout. Run negative cases and the legacy fixture regression separately. Neither substitutes for live OAuth, and no authenticated model evidence is claimed.
 
 ## Open questions and risks
 
-- No open product decisions for this slice. Exact arena commit, stated package shape, effective mount masking and two-run proof are unverified. Missing prerequisites block affected evidence without weakening controls. Record any authenticated gate blocked by Round 2 policy; do not substitute a fixture for it.
+- No open product decisions. Live device-flow enablement, scope refusal and same-browser recovery are not yet demonstrated. Missing prerequisites block the affected evidence without weakening controls. The previous authenticated model gate is prohibited by Round 2 and is not claimed.
 - The [released simulation risks](../versions/design-v0.10.md#open-questions-and-risks) still apply: restart loses receipts, and neither the fixture nor separate live chat establishes GitHub integration or production readiness.

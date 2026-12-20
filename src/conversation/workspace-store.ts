@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import pg from 'pg';
 import { runProjection, workspaceQueue, type QueueSummary, type RunStatus } from './queue-store.ts';
 import { notesMarker, workspaceNotes } from './note-store.ts';
 import { artifactMarker, workspaceArtifacts } from './artifact-store.ts';
@@ -8,6 +9,13 @@ export const admittedActors = ['alice', 'bob'] as const;
 export const sessionIdPattern = /^[A-Za-z0-9_-]{24}$/;
 export const workspaceUnavailable = () => new Error('Private workspace storage unavailable');
 const nextSessionId = () => randomBytes(18).toString('base64url');
+const member = `EXISTS (SELECT 1 FROM public.c4_membership WHERE workspace_id = 1 AND actor = $1)`;
+const sessionColumns = 's.id, s.title, s.claimant';
+
+export function oauthAccountActor(accountId: number) {
+  if (!Number.isSafeInteger(accountId) || accountId <= 0) throw workspaceUnavailable();
+  return `github-${accountId}`;
+}
 
 export type SessionSummary = { id: string; title: string; claimant: string };
 export type TurnFailure = 'model_unavailable' | 'timeout' | 'model_failure' | 'interrupted';
@@ -199,7 +207,7 @@ export async function workspaceState(writer: Writer, offline = false) {
 }
 
 // Caller owns the writer and the transaction; this must not commit on its own.
-export async function createWorkspaceBase(writer: Writer) {
+export async function createWorkspaceBase(writer: Writer, actors: readonly string[] = admittedActors) {
   await writer.query(`CREATE TABLE public.c4_workspace (
     id integer PRIMARY KEY CHECK (id = 1),
     version integer NOT NULL CHECK (version = 1)
@@ -249,7 +257,82 @@ export async function createWorkspaceBase(writer: Writer) {
     FOREIGN KEY (workspace_id, session_id) REFERENCES public.c4_session(workspace_id, id)
   );
   INSERT INTO public.c4_workspace VALUES (1, 1)`);
-  await writer.query(`INSERT INTO public.c4_membership SELECT 1, unnest($1::text[])`, [admittedActors]);
+  await writer.query(`INSERT INTO public.c4_membership SELECT 1, unnest($1::text[])`, [actors]);
+}
+
+// Offline provisioning only; the caller owns the transaction and pristine check.
+export async function seedOAuthWorkspace(writer: Writer) {
+  const actors = [51274745, 371530974].map(oauthAccountActor);
+  await createWorkspaceBase(writer, actors);
+  await writer.query(`INSERT INTO public.c4_session (id, workspace_id, title, claimant)
+    VALUES ($1, 1, 'Shared Session', $2)`, [nextSessionId(), actors[0]]);
+  await writer.query(`CREATE TABLE public.c4_oauth_provision (
+    mode text PRIMARY KEY CHECK (mode = 'oauth-only'),
+    version integer NOT NULL CHECK (version = 1)
+  ); INSERT INTO public.c4_oauth_provision VALUES ('oauth-only', 1)`);
+}
+
+export async function requireOAuthWorkspace(connection: Pick<Writer, 'query'>) {
+  const { rows } = await connection.query<{ valid: boolean }>(`SELECT
+    (SELECT count(*) = 1 AND bool_and(mode = 'oauth-only' AND version = 1) FROM public.c4_oauth_provision)
+    AND (SELECT count(*) = 1 AND bool_and(id = 1 AND version = 1) FROM public.c4_workspace)
+    AND EXISTS (SELECT FROM pg_class WHERE oid = to_regclass('public.c4_oauth_provision')
+      AND relkind = 'r' AND relpersistence = 'p')
+    AND to_regclass('public.c4_transcript') IS NULL
+    AND to_regclass('public.c4_queue_upgrade') IS NULL
+    AND to_regclass('public.c4_notes_upgrade') IS NULL
+    AND to_regclass('public.c4_artifact_upgrade') IS NULL AS valid`);
+  if (rows[0]?.valid !== true) throw workspaceUnavailable();
+}
+
+// Deliberately exposes no writer/queue/recovery initialization or workspace writes.
+export async function openOAuthWorkspaceReads(settings: DatabaseSettings) {
+  async function readOnly<T>(action: (connection: Pick<Writer, 'query'>) => Promise<T>) {
+    const client = new pg.Client({
+      ...settings, host: '127.0.0.1', ssl: false, application_name: 'c4-oauth-workspace-reader',
+      options: '-c search_path=pg_catalog -c client_encoding=UTF8',
+      connectionTimeoutMillis: 3_000, query_timeout: 3_000, statement_timeout: 2_500,
+    });
+    client.on('error', () => {});
+    try {
+      await client.connect();
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      await requireOAuthWorkspace(client);
+      const result = await action(client);
+      if ((await client.query('COMMIT')).command !== 'COMMIT') throw workspaceUnavailable();
+      return result;
+    } catch {
+      throw workspaceUnavailable();
+    } finally {
+      await client.end().catch(() => {});
+    }
+  }
+  await readOnly(async () => {});
+  const summaries = `SELECT ${sessionColumns} FROM public.c4_session s WHERE s.workspace_id = 1 AND ${member}`;
+  return {
+    isMember(actor: string) {
+      return readOnly(connection => isWorkspaceMember(connection, actor));
+    },
+    list(actor: string) {
+      return readOnly(async connection => {
+        if (!await isWorkspaceMember(connection, actor)) return undefined;
+        return (await connection.query<SessionSummary>(`${summaries} ORDER BY s.id`, [actor])).rows;
+      });
+    },
+    read(actor: string, id: string) {
+      return readOnly(async connection => {
+        const row = (await connection.query<SessionSummary>(`${summaries} AND s.id = $2`, [actor, id])).rows[0];
+        if (!row) return undefined;
+        const turns = (await connection.query<Turn>(`SELECT position, author, prompt, reply, status, failure,
+          context_lost AS "contextLost", legacy FROM public.c4_turn WHERE session_id = $1 ORDER BY position`, [id])).rows;
+        return { ...row, turns };
+      });
+    },
+  };
+}
+
+async function isWorkspaceMember(connection: Pick<Writer, 'query'>, actor: string) {
+  return (await connection.query<{ admitted: boolean }>(`SELECT ${member} AS admitted`, [actor])).rows[0]?.admitted === true;
 }
 
 // Caller owns the writer and transaction.
@@ -359,15 +442,13 @@ export async function openWorkspaceStore(settings: DatabaseSettings) {
       .finally(() => { probing = false; });
   }, 1_000).unref();
   writer.onLoss(() => clearInterval(heartbeat));
-  const member = `EXISTS (SELECT 1 FROM public.c4_membership WHERE workspace_id = 1 AND actor = $1)`;
-  const isMember = async (actor: string) =>
-    (await writer.query<{ admitted: boolean }>(`SELECT ${member} AS admitted`, [actor])).rows[0]?.admitted === true;
+  const isMember = (actor: string) => isWorkspaceMember(writer, actor);
   const run = <T>(action: () => Promise<T>, guard?: { allowed: () => boolean; denied: T }) =>
     enqueue(() => transaction(action, guard));
   const session = async (actor: string, id: string) => (await writer.query<SessionSummary>(`SELECT id, title, claimant
     FROM public.c4_session WHERE workspace_id = 1 AND id = $2 AND ${member}`, [actor, id])).rows[0];
   const queue = workspaceQueue(writer, run, session);
-  const summaries = `SELECT s.id, s.title, s.claimant, e.blocked, e.fence,
+  const summaries = `SELECT ${sessionColumns}, e.blocked, e.fence,
     (SELECT count(*)::int FROM public.c4_attempt a WHERE a.session_id = s.id AND a.state = 'queued') AS waiting,
     CASE WHEN active.session_id = s.id THEN active.state END AS active
     FROM public.c4_session s JOIN public.c4_execution e USING (workspace_id)

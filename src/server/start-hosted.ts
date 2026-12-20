@@ -1,9 +1,11 @@
-import { bindHostedModel, createHostedWorkspace } from '../conversation/index.ts';
-import { privateDir, readRetirementConfirmation } from '../conversation/private-input.ts';
-import { listenHosted } from './http.ts';
-import { hostedConfig } from './hosted-config.ts';
+import { selectHostedMode } from './hosted-config.ts';
 
-try {
+async function startLegacy() {
+  const [{ bindHostedModel, createHostedWorkspace }, { privateDir, readRetirementConfirmation },
+    { listenHosted }, { hostedConfig }] = await Promise.all([
+    import('../conversation/index.ts'), import('../conversation/private-input.ts'),
+    import('./http.ts'), import('./hosted-config.ts'),
+  ]);
   const { database, authSource, ...access } = await hostedConfig();
   const confirmation = await readRetirementConfirmation(await privateDir('C4_RUNTIME_DIR'));
   const bindings = access.identity.mode === 'arena' ? bindHostedModel(authSource) : undefined;
@@ -24,6 +26,12 @@ try {
     await workspace.close();
     throw error;
   }
+}
+
+try {
+  if (selectHostedMode(process.env, false) === 'oauth') {
+    await (await import('./start-oauth.ts')).startOAuth();
+  } else await startLegacy();
 } catch {
   console.error('Hosted chat could not start (private inputs, storage, retirement confirmation, TLS or fixed LAN bind).');
   process.exitCode = 1;

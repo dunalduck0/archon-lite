@@ -1,0 +1,205 @@
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { privateFile } from './private-input.ts';
+import { acquireWriter, type DatabaseSettings, type Writer } from './snapshot-store.ts';
+import { requireOAuthWorkspace } from './workspace-store.ts';
+
+const unavailable = () => new Error('Private OAuth storage unavailable');
+const recoveryLifetime = 7 * 24 * 60 * 60 * 1000;
+const validAccount = (id: number) => Number.isSafeInteger(id) && id > 0;
+const validGrant = (token: string) => typeof token === 'string' && /^[!-~]{1,8192}$/.test(token);
+const digestSecret = (secret: string) => createHash('sha256').update(secret).digest();
+const validSecret = (secret: string) => typeof secret === 'string' && /^[A-Za-z0-9_-]{43}$/.test(secret);
+
+type GrantRow = { generation: string; disabled: boolean; expires_ms: string | null; nonce: Buffer; tag: Buffer; ciphertext: Buffer };
+type RecoveryRow = { account_id: string; expires_ms: string; verifier: Buffer };
+const subkey = (key: Buffer, label: string) => Buffer.from(hkdfSync('sha256', key, '', label, 32));
+const keyCheck = (key: Buffer) => subkey(key, 'c4-oauth-key-check-v1');
+
+// Used only inside the explicit pristine-database provision transaction.
+export async function installOAuthGrantSchema(writer: Writer, key: Buffer) {
+  await writer.query(`CREATE TABLE public.c4_oauth_grant (
+    account_id bigint PRIMARY KEY CHECK (account_id BETWEEN 1 AND 9007199254740991),
+    generation uuid NOT NULL,
+    disabled boolean NOT NULL,
+    expires_ms bigint CHECK (expires_ms BETWEEN 1 AND 9007199254740991),
+    nonce bytea NOT NULL CHECK (octet_length(nonce) = 12),
+    tag bytea NOT NULL CHECK (octet_length(tag) = 16),
+    ciphertext bytea NOT NULL CHECK (octet_length(ciphertext) BETWEEN 1 AND 8192)
+  ); CREATE TABLE public.c4_oauth_recovery (
+    digest bytea PRIMARY KEY CHECK (octet_length(digest) = 32),
+    account_id bigint NOT NULL REFERENCES public.c4_oauth_grant(account_id),
+    expires_ms bigint NOT NULL CHECK (expires_ms BETWEEN 1 AND 9007199254740991),
+    verifier bytea NOT NULL CHECK (octet_length(verifier) = 32)
+  ); CREATE TABLE public.c4_oauth_key_check (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    verifier bytea NOT NULL CHECK (octet_length(verifier) = 32)
+  )`);
+  await writer.query('INSERT INTO public.c4_oauth_key_check VALUES (true, $1)', [keyCheck(key)]);
+}
+
+export async function readOAuthGrantKey() {
+  try {
+    const key = await privateFile('C4_OAUTH_KEY_FILE', 32);
+    if (key.length !== 32) throw unavailable();
+    return key;
+  } catch {
+    throw unavailable();
+  }
+}
+
+const aad = (accountId: number, generation: string, disabled: boolean, expiresAt: number | null) =>
+  Buffer.from(JSON.stringify(['c4-oauth-grant-v1', accountId, generation, disabled, expiresAt]));
+
+export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffer) {
+  if (!Buffer.isBuffer(key) || key.length !== 32) throw unavailable();
+  const encryption = subkey(key, 'c4-oauth-grant-v1');
+  const verification = subkey(key, 'c4-oauth-recovery-v1');
+  const expectedKeyCheck = keyCheck(key);
+  const verifier = (digest: Buffer, accountId: number, expiresAt: number) =>
+    createHmac('sha256', verification).update(digest).update(JSON.stringify([accountId, expiresAt])).digest();
+  const seal = (accountId: number, generation: string, disabled: boolean, token: string, expiresAt: number | null) => {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', encryption, nonce);
+    cipher.setAAD(aad(accountId, generation, disabled, expiresAt));
+    const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
+    return { nonce, tag: cipher.getAuthTag(), ciphertext };
+  };
+  const unseal = (accountId: number, row: GrantRow) => {
+    const decipher = createDecipheriv('aes-256-gcm', encryption, row.nonce, { authTagLength: 16 });
+    decipher.setAAD(aad(accountId, row.generation, row.disabled, grantExpiry(row)));
+    decipher.setAuthTag(row.tag);
+    const token = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat([
+      decipher.update(row.ciphertext), decipher.final(),
+    ]));
+    if (!validGrant(token)) throw unavailable();
+    return token;
+  };
+  const grantExpiry = (row: GrantRow) => row.expires_ms === null ? null : Number(row.expires_ms);
+
+  const writer = await acquireWriter(settings).catch(() => { throw unavailable(); });
+  let tail: Promise<unknown> = Promise.resolve();
+  let stopping = false;
+  function run<T>(action: () => Promise<T>) {
+    const result = tail.then(async () => {
+      if (stopping) throw unavailable();
+      let committing = false;
+      try {
+        await writer.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await requireOAuthWorkspace(writer);
+        const { rows } = await writer.query<{ verifier: Buffer }>('SELECT verifier FROM public.c4_oauth_key_check WHERE singleton');
+        const check = rows[0]?.verifier;
+        if (rows.length !== 1 || !Buffer.isBuffer(check) || check.length !== 32 ||
+            !timingSafeEqual(check, expectedKeyCheck)) throw unavailable();
+        const value = await action();
+        committing = true;
+        if ((await writer.query('COMMIT')).command !== 'COMMIT') throw unavailable();
+        return value;
+      } catch {
+        // Never reconcile an unknown COMMIT into authority. On a confirmed
+        // rollback the connection may still serve other, independent records.
+        if (committing || (await writer.query('ROLLBACK').catch(() => undefined))?.command !== 'ROLLBACK') {
+          writer.lose();
+          await writer.close();
+        }
+        throw unavailable();
+      }
+    });
+    tail = result.catch(() => {});
+    return result;
+  }
+
+  const grant = async (id: number) => (await writer.query<GrantRow>(`SELECT generation, disabled, expires_ms, nonce, tag, ciphertext
+    FROM public.c4_oauth_grant WHERE account_id = $1 FOR UPDATE`, [id])).rows[0];
+  async function recovery(digest: Buffer) {
+    const row = (await writer.query<RecoveryRow>(`SELECT account_id, expires_ms, verifier FROM public.c4_oauth_recovery
+      WHERE digest = $1 FOR UPDATE`, [digest])).rows[0];
+    if (!row) return undefined;
+    const accountId = Number(row.account_id);
+    const expiresAt = Number(row.expires_ms);
+    if (!validAccount(accountId) || !Number.isSafeInteger(expiresAt) || expiresAt <= 0 ||
+        !Buffer.isBuffer(row.verifier) || row.verifier.length !== 32 ||
+        !timingSafeEqual(row.verifier, verifier(digest, accountId, expiresAt))) throw unavailable();
+    return { accountId, expiresAt };
+  }
+
+  async function disableRow(accountId: number, row: GrantRow, token: string) {
+    const { generation } = row;
+    const { nonce, tag, ciphertext } = seal(accountId, generation, true, token, grantExpiry(row));
+    const result = await writer.query(`UPDATE public.c4_oauth_grant SET disabled = true, nonce = $3, tag = $4, ciphertext = $5
+      WHERE account_id = $1 AND generation = $2`, [accountId, generation, nonce, tag, ciphertext]);
+    if (result.rowCount !== 1) throw unavailable();
+  }
+
+  try {
+    await run(async () => {
+      await writer.query('SELECT account_id, generation, disabled, expires_ms, nonce, tag, ciphertext FROM public.c4_oauth_grant LIMIT 0');
+      await writer.query('SELECT digest, account_id, expires_ms, verifier FROM public.c4_oauth_recovery LIMIT 0');
+    });
+  } catch {
+    await writer.close();
+    throw unavailable();
+  }
+  return {
+    async commit(accountId: number, token: string, grantExpiresAt: number | null = null) {
+      if (!validAccount(accountId) || !validGrant(token) ||
+          (grantExpiresAt !== null && (!Number.isSafeInteger(grantExpiresAt) || grantExpiresAt <= Date.now()))) throw unavailable();
+      return run(async () => {
+        const previous = await grant(accountId);
+        if (previous) unseal(accountId, previous);
+        const generation = randomUUID();
+        const { nonce, tag, ciphertext } = seal(accountId, generation, false, token, grantExpiresAt);
+        const secret = randomBytes(32).toString('base64url');
+        const digest = digestSecret(secret);
+        const expiresAt = Date.now() + recoveryLifetime;
+        const inserted = await writer.query(`INSERT INTO public.c4_oauth_grant VALUES ($1, $2, false, $3, $4, $5, $6)
+          ON CONFLICT (account_id) DO UPDATE SET generation = excluded.generation, disabled = false,
+          expires_ms = excluded.expires_ms, nonce = excluded.nonce, tag = excluded.tag, ciphertext = excluded.ciphertext`,
+        [accountId, generation, grantExpiresAt, nonce, tag, ciphertext]);
+        const bound = await writer.query(`INSERT INTO public.c4_oauth_recovery VALUES ($1, $2, $3, $4)`,
+          [digest, accountId, expiresAt, verifier(digest, accountId, expiresAt)]);
+        if (inserted.rowCount !== 1 || bound.rowCount !== 1) throw unavailable();
+        return { generation, secret, expiresAt };
+      });
+    },
+    async recover(secret: string) {
+      if (!validSecret(secret)) return undefined;
+      return run(async () => {
+        const binding = await recovery(digestSecret(secret));
+        if (!binding) return undefined;
+        const row = await grant(binding.accountId);
+        if (!row) throw unavailable();
+        const token = unseal(binding.accountId, row);
+        if (row.disabled || binding.expiresAt <= Date.now()) return undefined;
+        const expiry = grantExpiry(row);
+        if (expiry !== null && expiry <= Date.now()) {
+          await disableRow(binding.accountId, row, token);
+          return undefined;
+        }
+        return { ...binding, generation: row.generation, token };
+      });
+    },
+    async disable(accountId: number, generation: string) {
+      if (!validAccount(accountId)) throw unavailable();
+      return run(async () => {
+        const row = await grant(accountId);
+        if (!row || row.generation !== generation) return false;
+        const token = unseal(accountId, row);
+        if (row.disabled) return false;
+        await disableRow(accountId, row, token);
+        return true;
+      });
+    },
+    async invalidate(secret: string) {
+      if (!validSecret(secret)) return;
+      return run(async () => {
+        const digest = digestSecret(secret);
+        if (await recovery(digest)) await writer.query('DELETE FROM public.c4_oauth_recovery WHERE digest = $1', [digest]);
+      });
+    },
+    async close() {
+      stopping = true;
+      await tail;
+      await writer.close();
+    },
+  };
+}

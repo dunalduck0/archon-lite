@@ -106,3 +106,12 @@
 | --- | --- |
 | Which real capability can be proved independently of per-user grants? | Run the designated public scratch repository's tests in a disposable, isolated container on an actual Git worktree. Prove a benign edit survives container replacement without exposing another run's files or Git metadata. This does not prove Sessions integration or per-user authorization. |
 | Approve the saved design and M-12 plan? | Yes. Use credential-free remote reads only, a reviewed pinned commit and fixed test entry, and actual Ubuntu isolation and cleanup. The OAuth app is registered for a later version; do not use the historical operator login for product chat. |
+
+## v0.13
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| Which part of real GitHub access should land first? | Verify both real GitHub accounts by numeric ID, admit them to one read-only Sessions workspace, and recover the same browser without a second consent. Leave Copilot and repository permissions for separate milestones. |
+| Which GitHub account and scopes should be used? | Alice `51274745` and live Bob `371530974`, using their own app grants and no requested scope. Refuse broader returned grants. Do not retain or use the withdrawn Bob stand-in. |
+| How far does recovery extend? | Only the same browser with an explicit recovery action and a stored, revalidated grant. Do not revive stale app sessions or infer identity from historic fixture rows. Outage is not revocation. |
+| Approve the v0.13 design and plan? | Yes. Preserve prior flows by linking the immutable v0.12 snapshot where historical detail was shortened. Use fresh OAuth-only provisioning and prove the candidate with controlled gates before requesting live consent. |

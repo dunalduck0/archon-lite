@@ -88,6 +88,31 @@ Before starting the hosted writer, validate through a separate private SQL conne
 
 Never start an older runtime against upgraded storage. To roll back, stop the app/CLI, preserve the upgraded database, and restore the verified pre-upgrade backup into a separate private database for the matching earlier runtime. That older database lacks changes made since the backup; there is no downgrade command. `npm run test:cutover`, `node --test tests/c4-notes.ts` and `node --test tests/c4-artifacts.ts` use disposable Ubuntu PostgreSQL.
 
+### Provision a fresh OAuth-only database
+
+On Ubuntu, create a **separate, empty** private PostgreSQL database using the rootless settings above. Do not initialize it with the legacy Sessions importer. Set `C4_DATABASE_FILE` to its private settings file. Set `C4_OAUTH_KEY_FILE` to a new file under `~/arena/c4`, outside the checkout, owned by the operator at mode `0600`. Generate exactly 32 random **binary** bytes directly into the new file without printing them; for example, in a fresh private directory with the path already set:
+
+```sh
+node -e "require('node:fs').writeFileSync(process.env.C4_OAUTH_KEY_FILE, require('node:crypto').randomBytes(32), { flag: 'wx', mode: 0o600 })"
+node src/server/oauth-provision.ts
+```
+
+The offline command seeds one shared Session for GitHub numeric accounts `51274745` and `371530974`, marks it OAuth-only, and creates empty grant and recovery tables. It does not start HTTPS, exchange codes, or contact GitHub. It refuses to reinitialize or convert any nonempty database. Keep the same key private and available separately from SQL across restarts. A lost key or unconfirmed database operation does not authorize recovery; do not generate a replacement key or rerun provisioning against the existing database.
+
+### Start OAuth-only Sessions
+
+Use the provisioned OAuth database, the same private key file, and the private TLS cert and key files for `192.168.1.55`. Set `C4_HOSTED_MODE=oauth`, `C4_DATABASE_FILE`, `C4_OAUTH_KEY_FILE`, `C4_TLS_CERT_FILE` and `C4_TLS_KEY_FILE`, then run `node src/server/start-hosted.ts` on Ubuntu. Do not set legacy arena credentials or fixture controls. The app binds only to `https://192.168.1.55:4434`; a failure does not start another listener or mode.
+
+Opening the sign-in page does not contact GitHub. After the operator confirms the user is ready, use **Sign in with GitHub** in that user's browser profile and enter the displayed code at GitHub. Never put a code or an authorization response in a URL, log, or evidence file. The app verifies the numeric account before admitting the browser. OAuth-only Sessions are read-only and have no model or delivery controls. After a restart, use **Continue in this browser** in the same profile to revalidate the existing grant; this does not request another device code. **Sign out** removes that browser's recovery permission, not the grant at GitHub.
+
+For the separate controlled pairing, use matching candidate digests and fresh private TLS files. With both fixed ports free, run `node tests/c4-oauth-supervisor.ts --controlled "$C4_TLS_DIR"` on Ubuntu. Set `C4_OAUTH_RUN_ID` and `C4_TLS_SPKI` from its readiness line on Windows, then run `node tests\c4-oauth-edge.ts --controlled`. Both runners must pass and release their owned resources. This injects provider replies only in the verification harness and never contacts GitHub.
+
+For live acceptance, use fresh roots and `--live` on both runners only with the operator and both users ready for private authorization. At the explicit pre-issuance pause, continue only after both users agree. The runner displays each code privately for that account; do not capture its dialog. Leave the paused run without issuing codes if approval is absent. The live supervisor stops PostgreSQL but preserves any admitted users' encrypted grants and the private inputs on Ubuntu; don't delete or reinitialize this state as if it were the disposable controlled run. Live and controlled results are separate; neither demonstrates model access or repository permissions.
+
+If the coordinator explicitly requests a private relay and confirms both users are ready, the live test runner accepts `C4_OAUTH_COORDINATOR_READY=both`. It starts the two browser attempts together and displays only the labeled human entry codes and fixed GitHub verification URL for that relay. Do not retain them as evidence, and never relay browser cookies, device codes, or provider tokens.
+
+On Ubuntu, run `node --test tests/c4-oauth-store.ts` with ports 4434 and 4435 free to verify the offline command and durable storage against disposable PostgreSQL. No live credentials are needed.
+
 ### Share session artifacts
 
 Open a session, enter a synthetic plain-text title and body, then select **Save artifact**. Members can read artifacts in that session, independently of claimant or model binding. The title (120 UTF-8 bytes) and body (8,192 bytes) are stored exactly; only body tab and newline controls are allowed. Artifacts are immutable, limited to 50 per session and 1,000 per workspace, and never enter chat context. There is no file upload, fetch, deletion or retention/erasure guarantee. Never enter secrets; shape-based refusal does not detect every credential.

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Archon-Lite</title>
+  <script src="/oauth.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Archon-Lite</h1>
+    <section id="sign-in" hidden>
+      <button id="start" type="button">Sign in with GitHub</button>
+      <button id="recover" type="button">Continue in this browser</button>
+      <p id="device" hidden>Enter <strong id="code"></strong> at
+        <a href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">GitHub</a>.
+        <button id="cancel" type="button">Cancel</button>
+      </p>
+    </section>
+    <section id="workspace" hidden>
+      <p id="viewer"></p>
+      <button id="logout" type="button">Sign out</button>
+      <h2 id="title">Sessions</h2>
+      <a id="back" href="/" hidden>All Sessions</a>
+      <ul id="sessions"></ul>
+      <ol id="turns"></ol>
+    </section>
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>
