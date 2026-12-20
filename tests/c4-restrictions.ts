@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { denyPermission, qualifyRestrictions } from '../src/model/copilot.ts';
+import { denyPermission, qualifyHostedLogin, qualifyRestrictions } from '../src/model/copilot.ts';
 import { ModelUnavailable } from '../src/model/contract.ts';
 
 try {
@@ -14,6 +14,10 @@ try {
   console.log('The production authentication check rejected the isolated runtime without login.');
   console.log(`Local session event log count before any message: ${qualification.localEventLogs}. No model call.`);
   console.log('Permission callback verified directly, not through a permission event from the CLI.');
+  if (process.platform === 'linux' && process.argv.includes('--authenticated')) {
+    await qualifyHostedLogin(AbortSignal.timeout(45_000));
+    console.log('Explicit Linux operator login and authenticated restricted session preflight passed. No model call.');
+  }
 } catch (error) {
   const stage = error instanceof ModelUnavailable ? error.message : '';
   console.error(`Restriction verification failed (${stage || 'preflight'}). No prompt sent.`);

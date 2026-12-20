@@ -8,11 +8,16 @@
   },
   "scripts": {
     "start": "node src/server/start.ts",
-    "gate": "npm test && node --check src/web/chat.js",
-    "test": "npm run typecheck && node --test tests/c4-conversation.test.ts tests/c4-http.test.ts",
+    "start:hosted": "node src/server/start-hosted.ts",
+    "gate": "npm test && node --check src/web/chat.js && node --check src/web/login.js",
+    "test": "npm run typecheck && node --test tests/c4-conversation.test.ts tests/c4-http.test.ts tests/c4-hosted-*.test.mjs",
     "test:edge": "node tests/c4-edge.ts",
+    "test:hosted": "node --test tests/c4-hosted.ts",
+    "candidate:id": "node tests/c4-candidate-id.ts",
     "typecheck": "tsc --noEmit",
     "verify:restrictions": "node tests/c4-restrictions.ts",
+    "verify:restart:hosted": "node tests/c4-restart-hosted.ts",
+    "verify:hosted": "node tests/c4-verify-hosted.ts",
     "verify:live": "node tests/c4-live.ts"
   },
   "dependencies": {

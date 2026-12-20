@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sign in · Archon-Lite</title>
+    <script src="/login.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>Sign in to Archon-Lite</h1>
+      <form id="login" method="post" autocomplete="off">
+        <label for="secret">Operator secret</label>
+        <input id="secret" type="password" required maxlength="512" autocomplete="off">
+        <button type="submit" disabled>Sign in</button>
+      </form>
+      <p id="login-status" role="status"></p>
+    </main>
+  </body>
+</html>

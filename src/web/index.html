@@ -9,7 +9,9 @@
   <body>
     <main>
       <h1>Archon-Lite</h1>
+      <button id="logout" type="button" hidden>Sign out</button>
       <ol id="messages" aria-label="Conversation"></ol>
+      <p id="history-only" hidden>Earlier history is not part of the current Copilot context. It will not be replayed.</p>
       <p id="status" role="status">Loading conversation…</p>
       <form id="chat">
         <label for="prompt">Message</label>

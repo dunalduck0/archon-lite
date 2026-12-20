@@ -12,3 +12,14 @@
 | Can implementation change the version pair after the installed CLI and stable SDK disagree on the protocol? | Yes. Try official prereleases or a contestant-local pinned CLI without changing the installed CLI. Do not bypass the protocol guard or relax the tool restrictions. |
 | Does the independent no-tools verification qualify v0.1? | Yes. The actual CLI's empty tool/MCP catalog and non-repo context are the primary evidence; the deny-all callback is tested directly as defense in depth. A CLI-originated callback was not observed; do not add an available tool to production to elicit one. |
 | Do the production-oriented reviewer and named CI gates block this arena release? | No. The arena made independent reviews optional and the base lacks the named Docker/Postgres CI job. Record the isolated Linux and exact integrated Windows results as such, not as hosted CI. |
+
+## v0.2
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| How should Edge reach Ubuntu if SSH forwarding is disabled? | Use direct LAN HTTPS on `192.168.1.55:4434`. Bind that address only, keep forwarding disabled, and pin the self-signed certificate's SPKI in disposable Edge. A trusted deployment certificate remains outstanding. |
+| Approve the v0.2 design, including login and private disk behavior? | Yes. Use an in-memory opaque browser session and a private atomic disk snapshot. Persist admission before model send and settlement before reporting success. On restart retain history, mark pending turns interrupted, and never replay or restore model context. Invalid state blocks startup. |
+| Approve M-02 as one milestone? | Yes. Test the exact candidate code on real Ubuntu and Windows Edge; preserve the Windows localhost path. No interim pushes or PRs. |
+| Can the scoped Ubuntu Copilot authorization be substituted with a fake? | Initially considered as an operator-only stand-in, then superseded by the explicit proxy decision to use `copilot-dev`'s existing authorized login in place for the arena. Do not obtain, move or export the token or fall back. A real authenticated turn and restart in Edge are required; dedicated scoped production login and per-user credentials remain outstanding. |
+| Do the updated design and plan match that authorization? | Yes. Existing-login use is explicit and limited to the arena, keeps the no-tools gate, and does not authorize off-arena runtime state or other GitHub writes. |
+| Can the official Copilot CLI itself access the existing `gh` provider? | Yes, in place only, with SDK provider readback and no application token handling. The app does not invoke `gh auth token`. Keep the process write restrictions and disposable CLI state. |

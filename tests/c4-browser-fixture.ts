@@ -31,6 +31,7 @@ export async function withBrowser(
     version: string;
   }) => Promise<void>,
   chat?: Parameters<typeof listenConversation>[0],
+  hosted?: { origin: string; spki: string },
 ) {
   if (process.platform !== 'win32') throw new Error('Edge acceptance requires Windows');
   signal.throwIfAborted();
@@ -45,10 +46,11 @@ export async function withBrowser(
   });
   const interrupt = () => { void close().catch(() => {}); };
   try {
-    server = await listenConversation(chat);
-    const { origin } = server;
+    if (!hosted) server = await listenConversation(chat);
+    const origin = hosted?.origin ?? server?.origin;
+    if (!origin) throw new Error('Endpoint unavailable');
     phase = 'readiness';
-    await waitForOwnEndpoint(origin, signal);
+    if (!hosted) await waitForOwnEndpoint(origin, signal);
     phase = 'profile';
     await mkdir(profile);
     if ((await readdir(profile)).length !== 0) throw new Error('Edge profile is not fresh');
@@ -56,7 +58,8 @@ export async function withBrowser(
     context = await chromium.launchPersistentContext(profile, {
       channel: 'msedge', headless: true, timeout: 15_000, artifactsDir: root,
       env: { ...process.env, TMP: root, TEMP: root },
-      args: ['--enable-automation', '--disable-background-networking', '--no-first-run'],
+      args: ['--enable-automation', '--disable-background-networking', '--no-first-run',
+        ...(hosted ? [`--ignore-certificate-errors-spki-list=${hosted.spki}`, '--no-proxy-server'] : [])],
       serviceWorkers: 'block',
     });
     await context.route('**/*', route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
@@ -68,7 +71,10 @@ export async function withBrowser(
     const { arguments: browserArguments } = await session.send('Browser.getBrowserCommandLine');
     await session.detach();
     if (!browserArguments.includes(`--user-data-dir=${profile}`) ||
-        !browserArguments.some(argument => /^--headless(?:=|$)/.test(argument))) {
+        !browserArguments.some(argument => /^--headless(?:=|$)/.test(argument)) ||
+        browserArguments.some(argument => /^(--ignore-certificate-errors|--allow-insecure-localhost)(=|$)/.test(argument)) ||
+        (hosted && browserArguments.filter(arg => arg.startsWith('--ignore-certificate-errors-spki-list=')).join() !==
+          `--ignore-certificate-errors-spki-list=${hosted.spki}`)) {
       throw new Error('Disposable headless profile not confirmed');
     }
     const version = /^[\w -]+\/(\d+(?:\.\d+)+)$/.exec(product)?.[1];

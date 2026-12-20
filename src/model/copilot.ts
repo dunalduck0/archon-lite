@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative } from 'node:path';
+import { access, lstat, mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { CopilotClient, RuntimeConnection, type CopilotSession, type CreateSessionOptions, type PermissionHandler } from '@microsoft/copilot-sdk';
 import { ModelUnavailable, type ModelAdapter } from './contract.ts';
 
@@ -9,15 +10,85 @@ export const denyPermission: PermissionHandler = () => ({ kind: 'denied-by-rules
 
 class ModelCleanupFailed extends ModelUnavailable {}
 
-function runtimeEnv(root: string) {
+function runtimeEnv(root: string, authHome?: string) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     /^(comspec|localappdata|path|pathext|systemroot|windir|userprofile|appdata)$/i.test(key)));
   return {
     ...env, TEMP: root, TMP: root, GH_CONFIG_DIR: join(root, 'gh'),
+    ...(process.platform === 'linux' ? {
+      HOME: root, TMPDIR: root, COPILOT_HOME: authHome ?? join(root, 'state'),
+      NODE_DISABLE_COMPILE_CACHE: '1',
+      XDG_CONFIG_HOME: join(root, 'config'), XDG_CACHE_HOME: join(root, 'cache'),
+      XDG_DATA_HOME: join(root, 'data'), XDG_STATE_HOME: join(root, 'xdg-state'),
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+    } : {}),
     COPILOT_CACHE_HOME: join(root, 'cache'), COPILOT_MCP_TOOL_CACHE: 'false',
     COPILOT_TELEMETRY_DISABLED: 'true', USE_TGREP: 'false',
   };
 }
+
+function inside(parent: string, child: string) {
+  const path = relative(parent, child);
+  return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`);
+}
+
+async function linuxRuntime(authenticate: boolean) {
+  const arena = await realpath(join(homedir(), 'arena/c4'));
+  const installed = await realpath(join(arena, 'c4-tools'));
+  const path = await realpath(join(installed, 'node_modules/.bin/copilot'));
+  const scratch = process.env.C4_RUNTIME_DIR;
+  if (!scratch || !isAbsolute(scratch) || !inside(arena, installed) || !inside(installed, path)) {
+    throw new ModelUnavailable();
+  }
+  await access(path, constants.X_OK);
+  async function privateDirectory(input: string) {
+    if (!isAbsolute(input)) throw new ModelUnavailable();
+    const dir = await realpath(input);
+    const info = await stat(dir);
+    if (dir === arena || !inside(arena, dir) || !info.isDirectory() ||
+        info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o700) throw new ModelUnavailable();
+    return dir;
+  }
+  const parent = await privateDirectory(scratch);
+  if (!authenticate) return { parent, path, authHome: undefined };
+  const source = process.env.C4_COPILOT_AUTH_SOURCE ?? 'scoped';
+  const login = process.env.C4_COPILOT_LOGIN_DIR;
+  if (source === 'arena-existing') {
+    const account = userInfo();
+    if (login !== undefined || account.username !== 'copilot-dev' ||
+        await realpath(account.homedir) !== await realpath(homedir())) throw new ModelUnavailable('authentication configuration');
+    const ghConfig = join(await realpath(account.homedir), '.config/gh');
+    const [ghDirectory, ghIndex, ghExecutable] = await Promise.all([
+      lstat(ghConfig), lstat(join(ghConfig, 'hosts.yml')), lstat('/usr/bin/gh'),
+    ]);
+    if (await realpath(ghConfig) !== ghConfig || !ghDirectory.isDirectory() ||
+        ghDirectory.uid !== account.uid || ghDirectory.gid !== account.gid || (ghDirectory.mode & 0o002) !== 0 ||
+        !ghIndex.isFile() || ghIndex.uid !== account.uid || (ghIndex.mode & 0o7777) !== 0o600 ||
+        !ghExecutable.isFile() || ghExecutable.uid !== 0 || (ghExecutable.mode & 0o022) !== 0) {
+      throw new ModelUnavailable('authentication configuration');
+    }
+    const sessionRuntime = `/run/user/${account.uid}`;
+    const socket = join(sessionRuntime, 'bus');
+    const address = `unix:path=${socket}`;
+    if (process.env.XDG_RUNTIME_DIR !== sessionRuntime || process.env.DBUS_SESSION_BUS_ADDRESS !== address) {
+      throw new ModelUnavailable('authentication configuration');
+    }
+    const [sessionInfo, socketInfo] = await Promise.all([lstat(sessionRuntime), lstat(socket)]);
+    if (!sessionInfo.isDirectory() || sessionInfo.uid !== account.uid || (sessionInfo.mode & 0o7777) !== 0o700 ||
+        !socketInfo.isSocket() || socketInfo.uid !== account.uid) throw new ModelUnavailable('authentication configuration');
+    const node = await realpath(process.execPath);
+    const loader = await realpath('/lib64/ld-linux-x86-64.so.2');
+    return { parent, path, authHome: undefined, guard: { installed, node, loader, provider: {
+      GH_CONFIG_DIR: ghConfig, XDG_RUNTIME_DIR: sessionRuntime, DBUS_SESSION_BUS_ADDRESS: address,
+    } } };
+  }
+  if (source !== 'scoped' || !login) throw new ModelUnavailable('authentication configuration');
+  const authHome = await privateDirectory(login);
+  if (inside(parent, authHome) || inside(authHome, parent)) throw new ModelUnavailable('authentication configuration');
+  return { parent, path, authHome };
+}
+
+const restrictedWrites = 'write-file,remove-dir,remove-file,make-char,make-dir,make-reg,make-sock,make-fifo,make-block,make-sym,refer,truncate';
 
 let diagnosticUsers = 0;
 let restoreDiagnostics: (() => void) | undefined;
@@ -74,16 +145,19 @@ function sessionOptions(workspace: string, state: string): CreateSessionOptions 
   };
 }
 
-async function requireSignIn(client: CopilotClient) {
-  if ((await client.getAuthStatus()).isAuthenticated !== true) throw new ModelUnavailable();
+async function requireSignIn(client: CopilotClient, expected?: 'gh-cli') {
+  const status = await client.getAuthStatus();
+  if (status.isAuthenticated !== true || (expected && status.authType !== expected)) throw new ModelUnavailable();
 }
 
 async function openRestricted(authenticate: boolean, signal: AbortSignal) {
-  if (process.platform !== 'win32') throw new ModelUnavailable();
-  const parent = await realpath(tmpdir());
+  if (process.platform !== 'win32' && process.platform !== 'linux') throw new ModelUnavailable();
+  const linux = process.platform === 'linux' ? await linuxRuntime(authenticate).catch(error => {
+    throw error instanceof ModelUnavailable ? error : new ModelUnavailable('Linux CLI or private runtime setup');
+  }) : undefined;
+  const parent = linux?.parent ?? await realpath(tmpdir());
   const checkout = await realpath(process.cwd());
-  const tempFromCheckout = relative(checkout, parent);
-  if (!isAbsolute(tempFromCheckout) && tempFromCheckout !== '..' && !tempFromCheckout.startsWith('..\\')) {
+  if (inside(checkout, parent) || (linux?.authHome && inside(checkout, linux.authHome))) {
     throw new ModelUnavailable();
   }
   const root = await mkdtemp(join(parent, 'c4-model-'));
@@ -108,17 +182,37 @@ async function openRestricted(authenticate: boolean, signal: AbortSignal) {
   const onAbort = () => { void retire().catch(() => {}); };
   try {
     await mkdir(workspace);
-    const lookup = spawnSync('where.exe', ['copilot.exe'], {
+    const lookup = linux ? undefined : spawnSync('where.exe', ['copilot.exe'], {
       cwd: workspace, encoding: 'utf8', timeout: 5_000, windowsHide: true,
     });
-    const path = lookup.stdout?.trim().split(/\r?\n/, 1)[0];
-    if (lookup.status !== 0 || !path || !isAbsolute(path)) throw new ModelUnavailable();
+    const path = linux?.path ?? lookup?.stdout?.trim().split(/\r?\n/, 1)[0];
+    if ((lookup && lookup.status !== 0) || !path || !isAbsolute(path)) throw new ModelUnavailable();
     signal.throwIfAborted();
+    const guard = linux && 'guard' in linux ? linux.guard : undefined;
+    const args = ['--disable-builtin-mcps', '--no-custom-instructions', '--no-ask-user', '--sync-session=off',
+      ...(linux ? ['--log-dir', join(root, 'logs')] : [])];
     client = new CopilotClient({
       mode: 'empty', github: { useLoggedInUser: authenticate }, observability: { logLevel: 'none' },
       runtime: RuntimeConnection.forSpawnedStdio({
-        path, workingDirectory: workspace, baseDirectory: state, env: runtimeEnv(root),
-        args: ['--disable-builtin-mcps', '--no-custom-instructions', '--no-ask-user', '--sync-session=off'],
+        // The SDK chooses COPILOT_HOME from baseDirectory. Session and log
+        // paths are explicitly separate from this operator login directory.
+        path: guard ? '/usr/bin/setpriv' : path, workingDirectory: workspace,
+        baseDirectory: linux?.authHome ?? state,
+        env: { ...runtimeEnv(root, linux?.authHome), ...(guard ? {
+          ...guard.provider, PATH: '/usr/bin',
+        } : {}) },
+        // The arena credential is read in place. The CLI and its descendants
+        // cannot use path-based filesystem writes beyond this disposable root.
+        args: guard ? [
+          '--no-new-privs', '--landlock-access', `fs:${restrictedWrites},execute`,
+          '--landlock-rule', `path-beneath:${restrictedWrites}:${root}`,
+          '--landlock-rule', 'path-beneath:write-file:/dev/null',
+          '--landlock-rule', `path-beneath:execute:${guard.installed}`,
+          '--landlock-rule', `path-beneath:execute:${guard.node}`,
+          '--landlock-rule', `path-beneath:execute:${guard.loader}`,
+          '--landlock-rule', 'path-beneath:execute:/usr/bin/gh',
+          '--', guard.node, path, ...args,
+        ] : args,
       }),
     });
     signal.addEventListener('abort', onAbort, { once: true });
@@ -127,7 +221,7 @@ async function openRestricted(authenticate: boolean, signal: AbortSignal) {
     const status = await client.getStatus();
     if (status.version !== '1.0.129' || status.protocolVersion !== 4) throw new ModelUnavailable();
     stage = 'authentication';
-    if (authenticate) await requireSignIn(client);
+    if (authenticate) await requireSignIn(client, guard ? 'gh-cli' : undefined);
     stage = 'session creation';
     const session = await client.createSession(sessionOptions(workspace, state));
     stage = 'effective restrictions';
@@ -197,4 +291,10 @@ export async function qualifyRestrictions(signal: AbortSignal) {
   } finally {
     await restricted.retire();
   }
+}
+
+export async function qualifyHostedLogin(signal: AbortSignal) {
+  if (process.platform !== 'linux') throw new ModelUnavailable();
+  const restricted = await openRestricted(true, signal);
+  await restricted.retire();
 }
