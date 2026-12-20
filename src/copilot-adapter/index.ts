@@ -1,4 +1,5 @@
 import {
+  CopilotAbortedError,
   CopilotAdapterError,
   CopilotConfigurationError,
   CopilotCredentialError,
@@ -27,6 +28,7 @@ import {
 } from "./live-client.ts";
 
 export {
+  CopilotAbortedError,
   CopilotAdapterError,
   CopilotConfigurationError,
   CopilotCredentialError,
@@ -53,6 +55,8 @@ export type CopilotAdapterMode = "offline" | "live";
 
 export interface RunPromptCallbacks {
   readonly onDelta: (delta: string) => void;
+  readonly onQuestion?: (question: string) => void;
+  readonly onBlocked?: (reason: string) => void;
   readonly onComplete?: () => void;
   readonly onError?: (error: CopilotAdapterError) => void;
 }
@@ -132,8 +136,14 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
         }
         try {
           const step = script(input);
-          await runOfflineStep(step, input, callbacks.onDelta);
-          callbacks.onComplete?.();
+          const outcome = await runOfflineStep(step, input, {
+            onDelta: callbacks.onDelta,
+            ...(callbacks.onQuestion ? { onQuestion: callbacks.onQuestion } : {}),
+            ...(callbacks.onBlocked ? { onBlocked: callbacks.onBlocked } : {}),
+          });
+          if (outcome.status === "completed") {
+            callbacks.onComplete?.();
+          }
         } catch (error) {
           const typed =
             error instanceof CopilotAdapterError
@@ -189,14 +199,30 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
       let session: SdkSessionLike | undefined;
       let unsubscribeDelta: (() => void) | undefined;
       let unsubscribeError: (() => void) | undefined;
+      let onAbortListener: (() => void) | undefined;
       let sawDelta = false;
       let sessionErrorMessage: string | undefined;
+      const signal = input.signal;
 
       try {
+        if (signal?.aborted) {
+          throw new CopilotAbortedError();
+        }
+
         const activeClient = await getStartedClient();
+        if (signal?.aborted) {
+          throw new CopilotAbortedError();
+        }
+
         session = await activeClient.createSession({ streaming: true });
+        if (signal?.aborted) {
+          throw new CopilotAbortedError();
+        }
 
         unsubscribeDelta = session.on("assistant.message_delta", (event) => {
+          if (signal?.aborted) {
+            return;
+          }
           if (event.data.deltaContent.length > 0) {
             sawDelta = true;
             callbacks.onDelta(event.data.deltaContent);
@@ -206,7 +232,32 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
           sessionErrorMessage = event.data.message;
         });
 
-        const finalMessage = await session.sendAndWait({ prompt: input.prompt });
+        const promptText =
+          input.answer !== undefined && input.answer.trim().length > 0
+            ? `${input.prompt}\n\nUser answer: ${input.answer.trim()}`
+            : input.prompt;
+
+        const activeSession = session;
+        const sendPromise = activeSession.sendAndWait({ prompt: promptText });
+
+        const finalMessage = await (signal !== undefined
+          ? new Promise<Awaited<typeof sendPromise>>((resolve, reject) => {
+              onAbortListener = () => {
+                void activeSession.abort().catch(() => {});
+                reject(new CopilotAbortedError());
+              };
+              if (signal.aborted) {
+                onAbortListener();
+                return;
+              }
+              signal.addEventListener("abort", onAbortListener, { once: true });
+              sendPromise.then(resolve, reject);
+            })
+          : sendPromise);
+
+        if (signal?.aborted) {
+          throw new CopilotAbortedError();
+        }
         if (sessionErrorMessage !== undefined) {
           throw new CopilotSdkError(sessionErrorMessage);
         }
@@ -218,13 +269,18 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
         const typed =
           error instanceof CopilotAdapterError
             ? error
-            : new CopilotSdkError(
-                error instanceof Error ? error.message : "Copilot SDK request failed.",
-                { cause: error },
-              );
+            : signal?.aborted
+              ? new CopilotAbortedError()
+              : new CopilotSdkError(
+                  error instanceof Error ? error.message : "Copilot SDK request failed.",
+                  { cause: error },
+                );
         callbacks.onError?.(typed);
         throw typed;
       } finally {
+        if (signal !== undefined && onAbortListener !== undefined) {
+          signal.removeEventListener("abort", onAbortListener);
+        }
         unsubscribeDelta?.();
         unsubscribeError?.();
         if (session !== undefined) {

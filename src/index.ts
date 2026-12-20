@@ -6,12 +6,18 @@ import {
   type CopilotAdapter,
   type OfflineScript,
 } from "./copilot-adapter/index.ts";
-import { createSessionStore, type SessionStore } from "./sessions/index.ts";
-import { createWebServer, type WebServer, type WebServerAddress } from "./web/index.ts";
+import { createSessionStore, type DurableSessionStore } from "./sessions/index.ts";
+import {
+  assertSafeBindHost,
+  createWebServer,
+  type WebServer,
+  type WebServerAddress,
+} from "./web/index.ts";
 
 export interface ServerConfig {
   readonly host: string;
   readonly port: number;
+  readonly dataDir?: string;
 }
 
 export interface CreateAppOptions {
@@ -21,7 +27,7 @@ export interface CreateAppOptions {
 
 export interface ArchonLiteApp {
   readonly adapter: CopilotAdapter;
-  readonly sessions: SessionStore;
+  readonly sessions: DurableSessionStore;
   readonly web: WebServer;
   start(): Promise<WebServerAddress>;
   stop(): Promise<void>;
@@ -30,10 +36,13 @@ export interface ArchonLiteApp {
 export function resolveServerConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): ServerConfig {
-  const host = env.HOST?.trim() || "127.0.0.1";
+  const host = assertSafeBindHost(env.HOST?.trim() || "127.0.0.1");
+  const rawDataDir = env.ARCHON_DATA_DIR?.trim();
+  const dataDir = rawDataDir && rawDataDir.length > 0 ? rawDataDir : undefined;
+
   const rawPort = env.PORT?.trim();
   if (rawPort === undefined || rawPort.length === 0) {
-    return { host, port: 4301 };
+    return { host, port: 4301, ...(dataDir !== undefined ? { dataDir } : {}) };
   }
   if (!/^\d+$/.test(rawPort)) {
     throw new Error(`Invalid PORT "${rawPort}". Expected an integer between 0 and 65535.`);
@@ -42,7 +51,7 @@ export function resolveServerConfigFromEnv(
   if (port < 0 || port > 65535) {
     throw new Error(`Invalid PORT "${rawPort}". Expected an integer between 0 and 65535.`);
   }
-  return { host, port };
+  return { host, port, ...(dataDir !== undefined ? { dataDir } : {}) };
 }
 
 export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
@@ -58,7 +67,10 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
           ...(options.offlineScript ? { offlineScript: options.offlineScript } : {}),
         },
   );
-  const sessions = createSessionStore({ adapter });
+  const sessions = createSessionStore({
+    adapter,
+    ...(serverConfig.dataDir !== undefined ? { dataDir: serverConfig.dataDir } : {}),
+  });
   const web = createWebServer({
     sessions,
     host: serverConfig.host,
@@ -70,10 +82,12 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
     sessions,
     web,
     async start(): Promise<WebServerAddress> {
+      await sessions.recover();
       return web.start();
     },
     async stop(): Promise<void> {
       await web.stop();
+      await sessions.dispose();
       await adapter.dispose();
     },
   };

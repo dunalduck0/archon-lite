@@ -100,7 +100,97 @@
     badge.textContent = status;
   }
 
-  function upsertTurn(messagesEl, turn, run) {
+  function canStopRun(status) {
+    return status === "running" || status === "waiting" || status === "blocked";
+  }
+
+  function buildRunControls(controlsEl, sessionId, runId, status) {
+    controlsEl.textContent = "";
+    var encodedSession = encodeURIComponent(sessionId);
+    var encodedRun = encodeURIComponent(runId);
+
+    if (canStopRun(status)) {
+      var stopForm = document.createElement("form");
+      stopForm.className = "inline-action-form";
+      stopForm.method = "POST";
+      stopForm.action = "/sessions/" + encodedSession + "/runs/" + encodedRun + "/stop";
+      stopForm.setAttribute("data-run-action", "stop");
+      stopForm.setAttribute("data-run-id", runId);
+
+      var stopBtn = document.createElement("button");
+      stopBtn.type = "submit";
+      stopBtn.className = "btn btn-danger btn-sm";
+      stopBtn.setAttribute("data-stop-run", runId);
+      stopBtn.textContent = "Stop";
+      stopForm.appendChild(stopBtn);
+      controlsEl.appendChild(stopForm);
+    }
+
+    if (status === "stopped") {
+      var resumeForm = document.createElement("form");
+      resumeForm.className = "inline-action-form";
+      resumeForm.method = "POST";
+      resumeForm.action = "/sessions/" + encodedSession + "/runs/" + encodedRun + "/resume";
+      resumeForm.setAttribute("data-run-action", "resume");
+      resumeForm.setAttribute("data-run-id", runId);
+
+      var resumeBtn = document.createElement("button");
+      resumeBtn.type = "submit";
+      resumeBtn.className = "btn btn-secondary btn-sm";
+      resumeBtn.setAttribute("data-resume-run", runId);
+      resumeBtn.textContent = "Resume";
+      resumeForm.appendChild(resumeBtn);
+      controlsEl.appendChild(resumeForm);
+    }
+  }
+
+  function createRunQuestionElement(sessionId, runId) {
+    var encodedSession = encodeURIComponent(sessionId);
+    var encodedRun = encodeURIComponent(runId);
+
+    var wrap = document.createElement("div");
+    wrap.className = "run-question";
+    wrap.setAttribute("data-run-question", runId);
+    wrap.hidden = true;
+
+    var label = document.createElement("div");
+    label.className = "run-question-label";
+    label.textContent = "Question from assistant";
+    wrap.appendChild(label);
+
+    var promptP = document.createElement("p");
+    promptP.className = "run-question-prompt";
+    promptP.setAttribute("data-run-question-text", runId);
+    wrap.appendChild(promptP);
+
+    var form = document.createElement("form");
+    form.className = "answer-form";
+    form.method = "POST";
+    form.action = "/sessions/" + encodedSession + "/runs/" + encodedRun + "/answer";
+    form.setAttribute("data-run-action", "answer");
+    form.setAttribute("data-run-id", runId);
+
+    var input = document.createElement("input");
+    input.type = "text";
+    input.name = "answer";
+    input.className = "text-input answer-input";
+    input.placeholder = "Type your answer...";
+    input.autocomplete = "off";
+    input.setAttribute("data-answer-input", runId);
+    form.appendChild(input);
+
+    var submitBtn = document.createElement("button");
+    submitBtn.type = "submit";
+    submitBtn.className = "btn btn-primary btn-sm";
+    submitBtn.setAttribute("data-answer-submit", runId);
+    submitBtn.textContent = "Answer";
+    form.appendChild(submitBtn);
+
+    wrap.appendChild(form);
+    return wrap;
+  }
+
+  function upsertTurn(messagesEl, sessionId, turn, run) {
     var empty = messagesEl.querySelector("[data-empty-conversation]");
     if (empty) {
       empty.remove();
@@ -130,11 +220,22 @@
         metaEl.className = "run-meta";
         metaEl.setAttribute("data-run-meta", turn.runId);
 
+        var rowEl = document.createElement("div");
+        rowEl.className = "run-meta-row";
+
         var badgeEl = document.createElement("span");
         badgeEl.className = "status-pill status-pill--" + (run ? run.status : "queued");
         badgeEl.setAttribute("data-run-badge", turn.runId);
         badgeEl.textContent = run ? run.status : "queued";
-        metaEl.appendChild(badgeEl);
+        rowEl.appendChild(badgeEl);
+
+        var controlsEl = document.createElement("div");
+        controlsEl.className = "run-controls";
+        controlsEl.setAttribute("data-run-controls", turn.runId);
+        rowEl.appendChild(controlsEl);
+
+        metaEl.appendChild(rowEl);
+        metaEl.appendChild(createRunQuestionElement(sessionId, turn.runId));
 
         var errEl = document.createElement("div");
         errEl.className = "run-error";
@@ -167,27 +268,88 @@
     }
 
     if (run) {
-      updateRunStatus(messagesEl, run.id, run.status, run.errorMessage);
+      updateRunStatus(
+        messagesEl,
+        sessionId,
+        run.id,
+        run.status,
+        run.errorMessage,
+        run.pendingQuestion,
+      );
     }
   }
 
-  function updateRunStatus(messagesEl, runId, status, errorMessage) {
-    var badge = messagesEl.querySelector('[data-run-badge="' + CSS.escape(runId) + '"]');
+  function showRunError(messagesEl, runId, message) {
+    var errEl = messagesEl.querySelector('[data-run-error="' + CSS.escape(runId) + '"]');
+    if (errEl) {
+      errEl.textContent = message;
+      errEl.hidden = false;
+    }
+  }
+
+  function updateRunStatus(messagesEl, sessionId, runId, status, errorMessage, pendingQuestion) {
+    var escapedId = CSS.escape(runId);
+    var badge = messagesEl.querySelector('[data-run-badge="' + escapedId + '"]');
     if (badge) {
       badge.className = "status-pill status-pill--" + status;
       badge.textContent = status;
     }
-    var errEl = messagesEl.querySelector('[data-run-error="' + CSS.escape(runId) + '"]');
+
+    var controlsEl = messagesEl.querySelector('[data-run-controls="' + escapedId + '"]');
+    if (controlsEl) {
+      buildRunControls(controlsEl, sessionId, runId, status);
+    }
+
+    var questionEl = messagesEl.querySelector('[data-run-question="' + escapedId + '"]');
+    var questionTextEl = messagesEl.querySelector('[data-run-question-text="' + escapedId + '"]');
+    if (questionEl) {
+      if (status === "waiting" && pendingQuestion && pendingQuestion.prompt) {
+        if (questionTextEl) {
+          questionTextEl.textContent = pendingQuestion.prompt;
+        }
+        questionEl.hidden = false;
+      } else {
+        if (questionTextEl) {
+          questionTextEl.textContent = "";
+        }
+        questionEl.hidden = true;
+      }
+    }
+
+    var errEl = messagesEl.querySelector('[data-run-error="' + escapedId + '"]');
     if (errEl) {
-      if (status === "failed" && errorMessage) {
+      if ((status === "failed" || status === "blocked") && errorMessage) {
         errEl.textContent = errorMessage;
         errEl.hidden = false;
-      } else if (status !== "failed") {
+      } else if (status !== "failed" && status !== "blocked") {
         errEl.textContent = "";
         errEl.hidden = true;
       }
     }
     setHeaderStatus(status);
+  }
+
+  function applySessionSnapshot(messagesEl, sessionId, snapshot) {
+    if (!snapshot || typeof snapshot !== "object") {
+      return;
+    }
+    var runById = {};
+    if (Array.isArray(snapshot.runs)) {
+      for (var r = 0; r < snapshot.runs.length; r += 1) {
+        runById[snapshot.runs[r].id] = snapshot.runs[r];
+      }
+    }
+    if (Array.isArray(snapshot.turns)) {
+      for (var t = 0; t < snapshot.turns.length; t += 1) {
+        var turn = snapshot.turns[t];
+        upsertTurn(messagesEl, sessionId, turn, turn.runId ? runById[turn.runId] : null);
+      }
+    }
+    if (Array.isArray(snapshot.runs) && snapshot.runs.length > 0) {
+      setHeaderStatus(snapshot.runs[snapshot.runs.length - 1].status);
+    } else {
+      setHeaderStatus("idle");
+    }
   }
 
   function initSessionStream() {
@@ -202,21 +364,10 @@
 
     var eventSource = new EventSource("/sessions/" + encodeURIComponent(sessionId) + "/events");
 
-    eventSource.addEventListener("snapshot", function (event) {
+    eventSource.addEventListener("session.snapshot", function (event) {
       try {
-        var snapshot = JSON.parse(event.data);
-        var runById = {};
-        if (Array.isArray(snapshot.runs)) {
-          for (var r = 0; r < snapshot.runs.length; r += 1) {
-            runById[snapshot.runs[r].id] = snapshot.runs[r];
-          }
-        }
-        if (Array.isArray(snapshot.turns)) {
-          for (var t = 0; t < snapshot.turns.length; t += 1) {
-            var turn = snapshot.turns[t];
-            upsertTurn(messagesEl, turn, turn.runId ? runById[turn.runId] : null);
-          }
-        }
+        var payload = JSON.parse(event.data);
+        applySessionSnapshot(messagesEl, sessionId, payload.snapshot || payload);
       } catch (_) {}
     });
 
@@ -224,10 +375,10 @@
       try {
         var payload = JSON.parse(event.data);
         if (payload.userTurn) {
-          upsertTurn(messagesEl, payload.userTurn, payload.run);
+          upsertTurn(messagesEl, sessionId, payload.userTurn, payload.run);
         }
         if (payload.assistantTurn) {
-          upsertTurn(messagesEl, payload.assistantTurn, payload.run);
+          upsertTurn(messagesEl, sessionId, payload.assistantTurn, payload.run);
         }
       } catch (_) {}
     });
@@ -252,7 +403,15 @@
     eventSource.addEventListener("run.status", function (event) {
       try {
         var payload = JSON.parse(event.data);
-        updateRunStatus(messagesEl, payload.runId, payload.status, payload.errorMessage);
+        var run = payload.run || {};
+        updateRunStatus(
+          messagesEl,
+          sessionId,
+          payload.runId,
+          payload.status,
+          payload.errorMessage !== undefined ? payload.errorMessage : run.errorMessage,
+          payload.pendingQuestion !== undefined ? payload.pendingQuestion : run.pendingQuestion,
+        );
       } catch (_) {}
     });
 
@@ -261,6 +420,68 @@
     };
     window.addEventListener("beforeunload", closeStream);
     window.addEventListener("pagehide", closeStream);
+
+    // Delegate Stop / Resume / Answer form submissions
+    messagesEl.addEventListener("submit", function (event) {
+      var target = event.target;
+      if (!target || typeof target.getAttribute !== "function") {
+        return;
+      }
+      var action = target.getAttribute("data-run-action");
+      var runId = target.getAttribute("data-run-id");
+      if (!action || !runId) {
+        return;
+      }
+      event.preventDefault();
+
+      var payloadBody = {};
+      var answerInput = null;
+      if (action === "answer") {
+        answerInput = target.querySelector("[data-answer-input]");
+        payloadBody = { answer: answerInput ? answerInput.value : "" };
+      }
+
+      fetch(target.action, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(payloadBody),
+      })
+        .then(function (res) {
+          return res.json().then(function (body) {
+            return { status: res.status, body: body };
+          });
+        })
+        .then(function (result) {
+          if (result.status >= 400) {
+            showRunError(
+              messagesEl,
+              runId,
+              (result.body && result.body.error) || "Action could not be completed.",
+            );
+            return;
+          }
+          if (answerInput) {
+            answerInput.value = "";
+          }
+          if (result.body && result.body.run) {
+            var updated = result.body.run;
+            updateRunStatus(
+              messagesEl,
+              sessionId,
+              updated.id,
+              updated.status,
+              updated.errorMessage,
+              updated.pendingQuestion,
+            );
+          }
+        })
+        .catch(function () {
+          showRunError(messagesEl, runId, "Unable to reach the server.");
+        });
+    });
 
     var form = document.querySelector("[data-prompt-form]");
     var input = document.getElementById("prompt-input");
@@ -305,7 +526,7 @@
           })
           .catch(function () {
             if (errorEl) {
-              errorEl.textContent = "Unable to reach the local server.";
+              errorEl.textContent = "Unable to reach the server.";
               errorEl.hidden = false;
             }
             if (input.value === "" && promptValue.trim().length > 0) {

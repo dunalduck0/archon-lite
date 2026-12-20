@@ -127,7 +127,51 @@ export function renderHomePage(options: {
   });
 }
 
-function renderTurn(turn: TurnSnapshot, runById: ReadonlyMap<string, RunSnapshot>): string {
+function canStopRun(status: RunSnapshot["status"]): boolean {
+  return status === "running" || status === "waiting" || status === "blocked";
+}
+
+function renderRunControls(sessionId: string, run: RunSnapshot): string {
+  const encodedSession = encodeURIComponent(sessionId);
+  const encodedRun = encodeURIComponent(run.id);
+  const parts: string[] = [];
+
+  if (canStopRun(run.status)) {
+    parts.push(
+      `<form class="inline-action-form" method="POST" action="/sessions/${encodedSession}/runs/${encodedRun}/stop" data-run-action="stop" data-run-id="${escapeHtml(run.id)}"><button type="submit" class="btn btn-danger btn-sm" data-stop-run="${escapeHtml(run.id)}">Stop</button></form>`,
+    );
+  }
+  if (run.status === "stopped") {
+    parts.push(
+      `<form class="inline-action-form" method="POST" action="/sessions/${encodedSession}/runs/${encodedRun}/resume" data-run-action="resume" data-run-id="${escapeHtml(run.id)}"><button type="submit" class="btn btn-secondary btn-sm" data-resume-run="${escapeHtml(run.id)}">Resume</button></form>`,
+    );
+  }
+
+  return parts.join("");
+}
+
+function renderRunQuestion(sessionId: string, run: RunSnapshot): string {
+  const encodedSession = encodeURIComponent(sessionId);
+  const encodedRun = encodeURIComponent(run.id);
+  const isWaiting = run.status === "waiting" && run.pendingQuestion !== undefined;
+  const questionText = isWaiting ? run.pendingQuestion!.prompt : "";
+
+  return `<div class="run-question" data-run-question="${escapeHtml(run.id)}"${isWaiting ? "" : " hidden"}>
+    <div class="run-question-label">Question from assistant</div>
+    <p class="run-question-prompt" data-run-question-text="${escapeHtml(run.id)}">${escapeHtml(questionText)}</p>
+    <form class="answer-form" method="POST" action="/sessions/${encodedSession}/runs/${encodedRun}/answer" data-run-action="answer" data-run-id="${escapeHtml(run.id)}">
+      <label class="sr-only" for="answer-${escapeHtml(run.id)}">Answer</label>
+      <input id="answer-${escapeHtml(run.id)}" class="text-input answer-input" type="text" name="answer" placeholder="Type your answer..." autocomplete="off" data-answer-input="${escapeHtml(run.id)}">
+      <button type="submit" class="btn btn-primary btn-sm" data-answer-submit="${escapeHtml(run.id)}">Answer</button>
+    </form>
+  </div>`;
+}
+
+function renderTurn(
+  sessionId: string,
+  turn: TurnSnapshot,
+  runById: ReadonlyMap<string, RunSnapshot>,
+): string {
   const run = turn.runId !== undefined ? runById.get(turn.runId) : undefined;
   const roleLabel = turn.role === "user" ? "You" : "Assistant";
   const bodyHtml =
@@ -135,13 +179,22 @@ function renderTurn(turn: TurnSnapshot, runById: ReadonlyMap<string, RunSnapshot
       ? renderSafeMarkdown(turn.content)
       : `<p>${escapeHtml(turn.content).replace(/\r?\n/g, "<br>")}</p>`;
 
+  const showError =
+    run !== undefined &&
+    (run.status === "failed" || run.status === "blocked") &&
+    Boolean(run.errorMessage);
+
   const runFooter =
     turn.role === "assistant" && run !== undefined
       ? `<div class="run-meta" data-run-meta="${escapeHtml(run.id)}">
-          <span class="status-pill status-pill--${escapeHtml(run.status)}" data-run-badge="${escapeHtml(run.id)}">${escapeHtml(run.status)}</span>
+          <div class="run-meta-row">
+            <span class="status-pill status-pill--${escapeHtml(run.status)}" data-run-badge="${escapeHtml(run.id)}">${escapeHtml(run.status)}</span>
+            <div class="run-controls" data-run-controls="${escapeHtml(run.id)}">${renderRunControls(sessionId, run)}</div>
+          </div>
+          ${renderRunQuestion(sessionId, run)}
           ${
-            run.status === "failed" && run.errorMessage
-              ? `<div class="run-error" role="alert" data-run-error="${escapeHtml(run.id)}">${escapeHtml(run.errorMessage)}</div>`
+            showError
+              ? `<div class="run-error" role="alert" data-run-error="${escapeHtml(run.id)}">${escapeHtml(run.errorMessage!)}</div>`
               : `<div class="run-error" role="alert" data-run-error="${escapeHtml(run.id)}" hidden></div>`
           }
         </div>`
@@ -171,7 +224,7 @@ export function renderSessionPage(options: {
   const turnsHtml =
     session.turns.length === 0
       ? `<p class="empty-conversation" data-empty-conversation>Submit a prompt below to start streaming a response.</p>`
-      : session.turns.map((turn) => renderTurn(turn, runById)).join("\n");
+      : session.turns.map((turn) => renderTurn(session.id, turn, runById)).join("\n");
 
   const errorBannerHtml = options.errorMessage
     ? `<div class="form-error" role="alert" data-form-error>${escapeHtml(options.errorMessage)}</div>`

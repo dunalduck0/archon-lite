@@ -8,9 +8,10 @@ import {
   createDeterministicScript,
 } from "../../src/copilot-adapter/index.ts";
 import { createSessionStore } from "../../src/sessions/index.ts";
-import { createWebServer } from "../../src/web/index.ts";
+import { InvalidBindHostError, createWebServer } from "../../src/web/index.ts";
 
 interface SseMessage {
+  id?: string;
   event: string;
   data: unknown;
 }
@@ -18,9 +19,15 @@ interface SseMessage {
 function readSseStream(
   url: string,
   stopWhen: (events: SseMessage[]) => boolean,
-  timeoutMs = 5000,
+  options: { timeoutMs?: number; lastEventId?: string } = {},
 ): { promise: Promise<SseMessage[]>; abort: () => void } {
+  const timeoutMs = options.timeoutMs ?? 5000;
   const controller = new AbortController();
+  const headers: Record<string, string> = {};
+  if (options.lastEventId !== undefined) {
+    headers["Last-Event-ID"] = options.lastEventId;
+  }
+
   const promise = new Promise<SseMessage[]>((resolve, reject) => {
     const timer = setTimeout(() => {
       controller.abort();
@@ -28,7 +35,7 @@ function readSseStream(
     }, timeoutMs);
 
     const events: SseMessage[] = [];
-    const req = http.get(url, { signal: controller.signal }, (res) => {
+    const req = http.get(url, { signal: controller.signal, headers }, (res) => {
       if (res.statusCode !== 200) {
         clearTimeout(timer);
         reject(new Error(`Unexpected SSE status ${res.statusCode}`));
@@ -44,9 +51,12 @@ function readSseStream(
           buffer = buffer.slice(boundary + 2);
           if (!frame.startsWith(":") && frame.trim().length > 0) {
             let eventName = "message";
+            let eventId: string | undefined;
             const dataLines: string[] = [];
             for (const line of frame.split("\n")) {
-              if (line.startsWith("event:")) {
+              if (line.startsWith("id:")) {
+                eventId = line.slice("id:".length).trim();
+              } else if (line.startsWith("event:")) {
                 eventName = line.slice("event:".length).trim();
               } else if (line.startsWith("data:")) {
                 dataLines.push(line.slice("data:".length).trim());
@@ -59,7 +69,11 @@ function readSseStream(
             } catch {
               // Keep raw text if not JSON.
             }
-            events.push({ event: eventName, data: parsed });
+            events.push({
+              ...(eventId !== undefined ? { id: eventId } : {}),
+              event: eventName,
+              data: parsed,
+            });
             if (stopWhen(events)) {
               clearTimeout(timer);
               req.destroy();
@@ -183,12 +197,12 @@ test("SSE integration: streams live deltas before terminal status, handles failu
   try {
     const created = sessions.createSession({ title: "SSE Test" });
 
-    // Connect SSE stream and wait until we observe snapshot + finished for run 1
+    // Connect SSE stream and wait until we observe session.snapshot + finished for run 1
     let sawSnapshot = false;
     const sse1 = readSseStream(
       `${url}/sessions/${created.id}/events`,
       (events) => {
-        if (events.some((e) => e.event === "snapshot")) {
+        if (events.some((e) => e.event === "session.snapshot")) {
           sawSnapshot = true;
         }
         return events.some(
@@ -212,10 +226,11 @@ test("SSE integration: streams live deltas before terminal status, handles failu
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ prompt: "run hostile markdown" }),
     });
-    assert.equal(submit1.status, 202);
+    assert.equal(submit1.status, 201);
 
     const events1 = await sse1.promise;
     assert.equal(sawSnapshot, true);
+    assert.ok(events1.every((e) => e.id !== undefined && /^\d+$/.test(e.id)), "every SSE event must carry numeric id");
 
     const firstDeltaIdx = events1.findIndex((e) => e.event === "assistant.delta");
     const finishedIdx = events1.findIndex(
@@ -259,14 +274,14 @@ test("SSE integration: streams live deltas before terminal status, handles failu
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ prompt: "trigger failure" }),
     });
-    assert.equal(failSubmit.status, 202);
+    assert.equal(failSubmit.status, 201);
 
     const recoverySubmit = await fetch(`${url}/sessions/${created.id}/prompts`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ prompt: "recover after failure" }),
     });
-    assert.equal(recoverySubmit.status, 202);
+    assert.equal(recoverySubmit.status, 201);
 
     const events2 = await sse2.promise;
     const failedEvent = events2.find(
@@ -320,5 +335,265 @@ test("HTTP integration: unexpected internal errors return safe 500 without leaki
     assert.doesNotMatch(body, /at Object\./);
   } finally {
     await server.stop();
+  }
+});
+
+test("HTTP integration: createWebServer refuses 0.0.0.0 and :: bind addresses", () => {
+  const adapter = createCopilotAdapter({ mode: "offline" });
+  const sessions = createSessionStore({ adapter });
+  assert.throws(
+    () => createWebServer({ sessions, host: "0.0.0.0", port: 0 }),
+    InvalidBindHostError,
+  );
+  assert.throws(
+    () => createWebServer({ sessions, host: "::", port: 0 }),
+    InvalidBindHostError,
+  );
+});
+
+test("HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Resume/Answer routes", async () => {
+  const adapter = createCopilotAdapter({ mode: "offline" });
+  const sessions = createSessionStore({ adapter });
+  const server = createWebServer({ sessions, host: "127.0.0.1", port: 0 });
+  const { url } = await server.start();
+
+  try {
+    const created = sessions.createSession({ title: "v0.2 Controls" });
+
+    // 1. Idempotent prompt submission
+    const first = await fetch(`${url}/sessions/${created.id}/prompts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ prompt: "[fixture:waiting] deploy check", requestId: "req-1" }),
+    });
+    assert.equal(first.status, 201);
+    const firstBody = (await first.json()) as { run: { id: string }; deduplicated?: boolean };
+    assert.equal(firstBody.deduplicated, false);
+
+    // Identical retry -> 200 with same runId
+    const retry = await fetch(`${url}/sessions/${created.id}/prompts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ prompt: "[fixture:waiting] deploy check", requestId: "req-1" }),
+    });
+    assert.equal(retry.status, 200);
+    const retryBody = (await retry.json()) as { run: { id: string }; deduplicated?: boolean };
+    assert.equal(retryBody.run.id, firstBody.run.id);
+    assert.equal(retryBody.deduplicated, true);
+
+    // Same requestId with different content -> 409 Conflict
+    const conflict = await fetch(`${url}/sessions/${created.id}/prompts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ prompt: "changed prompt content", requestId: "req-1" }),
+    });
+    assert.equal(conflict.status, 409);
+
+    // Wait for run to enter waiting state
+    for (let i = 0; i < 60; i += 1) {
+      if (sessions.getSession(created.id).runs[0]?.status === "waiting") {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(sessions.getSession(created.id).runs[0]?.status, "waiting");
+
+    // Blank answer -> 400
+    const blankAns = await fetch(
+      `${url}/sessions/${created.id}/runs/${firstBody.run.id}/answer`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ answer: "   " }),
+      },
+    );
+    assert.equal(blankAns.status, 400);
+
+    // Unknown run -> 404
+    const missingRun = await fetch(
+      `${url}/sessions/${created.id}/runs/no-such-run/stop`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+      },
+    );
+    assert.equal(missingRun.status, 404);
+
+    // Resume while waiting -> 409 InvalidRunTransitionError
+    const badResume = await fetch(
+      `${url}/sessions/${created.id}/runs/${firstBody.run.id}/resume`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+      },
+    );
+    assert.equal(badResume.status, 409);
+
+    // Stop waiting run -> 200
+    const stopRes = await fetch(
+      `${url}/sessions/${created.id}/runs/${firstBody.run.id}/stop`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+      },
+    );
+    assert.equal(stopRes.status, 200);
+    const stopBody = (await stopRes.json()) as { run: { status: string } };
+    assert.equal(stopBody.run.status, "stopped");
+
+    // Late answer after Stop -> 409 InvalidRunTransitionError
+    const lateAnswer = await fetch(
+      `${url}/sessions/${created.id}/runs/${firstBody.run.id}/answer`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ answer: "production" }),
+      },
+    );
+    assert.equal(lateAnswer.status, 409);
+
+    // Resume stopped run -> 200 -> re-enters waiting -> Answer -> finished
+    const resumeRes = await fetch(
+      `${url}/sessions/${created.id}/runs/${firstBody.run.id}/resume`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+      },
+    );
+    assert.equal(resumeRes.status, 200);
+
+    for (let i = 0; i < 60; i += 1) {
+      if (sessions.getSession(created.id).runs[0]?.status === "waiting") {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(sessions.getSession(created.id).runs[0]?.status, "waiting");
+
+    const answerRes = await fetch(
+      `${url}/sessions/${created.id}/runs/${firstBody.run.id}/answer`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ answer: "staging" }),
+      },
+    );
+    assert.equal(answerRes.status, 200);
+
+    for (let i = 0; i < 60; i += 1) {
+      if (sessions.getSession(created.id).runs[0]?.status === "finished") {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const finalSnap = sessions.getSession(created.id);
+    assert.equal(finalSnap.runs[0]?.status, "finished");
+    assert.match(finalSnap.turns[1]?.content ?? "", /staging/);
+  } finally {
+    await server.stop();
+    await sessions.dispose();
+    await adapter.dispose();
+  }
+});
+
+test("SSE integration: Last-Event-ID strict replay, malformed cursor fallback, and evicted cursor snapshot fallback", async () => {
+  const adapter = createCopilotAdapter({
+    mode: "offline",
+    offlineScript: () => ({
+      chunks: ["alpha ", "beta ", "gamma"],
+      delayMs: 1,
+    }),
+  });
+  const sessions = createSessionStore({ adapter });
+  const server = createWebServer({ sessions, host: "127.0.0.1", port: 0 });
+  const { url } = await server.start();
+
+  try {
+    const created = sessions.createSession({ title: "SSE Replay" });
+    sessions.submitPrompt(created.id, "first prompt");
+
+    for (let i = 0; i < 60; i += 1) {
+      if (sessions.getSession(created.id).runs[0]?.status === "finished") {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const snapAfter1 = sessions.getSession(created.id);
+    assert.ok(snapAfter1.lastEventSeq >= 5);
+
+    // 1. Valid Last-Event-ID replays strictly events > cursor (no session.snapshot)
+    const cursor = 2;
+    const replayStream = readSseStream(
+      `${url}/sessions/${created.id}/events`,
+      (events) =>
+        events.some(
+          (e) =>
+            e.event === "run.status" &&
+            (e.data as { status?: string }).status === "finished",
+        ),
+      { lastEventId: String(cursor) },
+    );
+    const replayed = await replayStream.promise;
+    assert.equal(
+      replayed.some((e) => e.event === "session.snapshot"),
+      false,
+      "retained cursor must replay incremental events without snapshot",
+    );
+    const replayedIds = replayed.map((e) => Number(e.id));
+    assert.ok(replayedIds.every((id) => id > cursor), "replayed IDs must be strictly > cursor");
+    assert.equal(replayedIds[0], cursor + 1);
+    assert.equal(replayedIds.at(-1), snapAfter1.lastEventSeq);
+
+    // 2. Malformed Last-Event-ID falls back to session.snapshot
+    const malformedStream = readSseStream(
+      `${url}/sessions/${created.id}/events`,
+      (events) => events.length >= 1,
+      { lastEventId: "not-a-number" },
+    );
+    const malformedEvents = await malformedStream.promise;
+    assert.equal(malformedEvents[0]?.event, "session.snapshot");
+
+    // 3. Evicted Last-Event-ID (> 500 events) falls back to session.snapshot
+    const evictedAdapter = createCopilotAdapter({
+      mode: "offline",
+      offlineScript: () => ({
+        chunks: Array.from({ length: 120 }, (_, i) => `c${i} `),
+        delayMs: 0,
+      }),
+    });
+    const evictedSessions = createSessionStore({ adapter: evictedAdapter });
+    const evictedServer = createWebServer({ sessions: evictedSessions, host: "127.0.0.1", port: 0 });
+    const { url: evictedUrl } = await evictedServer.start();
+    try {
+      const s2 = evictedSessions.createSession({ title: "Eviction Test" });
+      for (let r = 0; r < 5; r += 1) {
+        evictedSessions.submitPrompt(s2.id, `batch ${r}`);
+      }
+      for (let i = 0; i < 200; i += 1) {
+        const snap = evictedSessions.getSession(s2.id);
+        if (snap.runs.length === 5 && snap.runs.every((r) => r.status === "finished")) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      const evictedSnap = evictedSessions.getSession(s2.id);
+      assert.ok(evictedSnap.lastEventSeq > 500, "expected > 500 events to trigger rollover");
+
+      const evictedStream = readSseStream(
+        `${evictedUrl}/sessions/${s2.id}/events`,
+        (events) => events.length >= 1,
+        { lastEventId: "1" },
+      );
+      const evictedEvents = await evictedStream.promise;
+      assert.equal(evictedEvents[0]?.event, "session.snapshot");
+    } finally {
+      await evictedServer.stop();
+      await evictedSessions.dispose();
+      await evictedAdapter.dispose();
+    }
+  } finally {
+    await server.stop();
+    await sessions.dispose();
+    await adapter.dispose();
   }
 });

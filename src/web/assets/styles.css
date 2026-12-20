@@ -312,6 +312,22 @@ body.sidebar-collapsed .sidebar {
   background: var(--bg-hover);
 }
 
+.btn-danger {
+  background: var(--status-err-bg);
+  color: var(--status-err-text);
+  border-color: transparent;
+}
+
+.btn-danger:hover {
+  filter: brightness(0.95);
+}
+
+.btn-sm {
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
 .btn-block {
   width: 100%;
 }
@@ -440,6 +456,31 @@ body.sidebar-collapsed .sidebar {
   color: var(--status-warn-text);
 }
 
+.status-pill--waiting {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+[data-theme="dark"] .status-pill--waiting {
+  background: #1e3a8a;
+  color: #bfdbfe;
+}
+
+.status-pill--stopped {
+  background: var(--status-idle-bg);
+  color: var(--status-idle-text);
+}
+
+.status-pill--blocked {
+  background: #ffedd5;
+  color: #9a3412;
+}
+
+[data-theme="dark"] .status-pill--blocked {
+  background: #7c2d12;
+  color: #fed7aa;
+}
+
 .status-pill--failed {
   background: var(--status-err-bg);
   color: var(--status-err-text);
@@ -552,8 +593,68 @@ body.sidebar-collapsed .sidebar {
   margin-top: 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   align-items: flex-start;
+}
+
+.run-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.run-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-action-form {
+  display: inline-flex;
+  margin: 0;
+}
+
+.run-question {
+  width: 100%;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.run-question[hidden] {
+  display: none;
+}
+
+.run-question-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+
+.run-question-prompt {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.answer-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.answer-input {
+  min-width: 180px;
+  padding: 6px 10px;
+  font-size: 13px;
 }
 
 .run-error,

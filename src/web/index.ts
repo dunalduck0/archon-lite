@@ -5,7 +5,10 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DuplicateRequestConflictError,
   InvalidPromptError,
+  InvalidRunTransitionError,
+  RunNotFoundError,
   SessionNotFoundError,
   type SessionEvent,
   type SessionStore,
@@ -13,6 +16,28 @@ import {
 import { renderErrorPage, renderHomePage, renderSessionPage } from "./templates.ts";
 
 export { escapeHtml, renderSafeMarkdown, sanitizeLinkUrl } from "./markdown.ts";
+
+const FORBIDDEN_BIND_HOSTS = new Set(["0.0.0.0", "::", "[::]", "::0", "0:0:0:0:0:0:0:0"]);
+
+export class InvalidBindHostError extends Error {
+  readonly host: string;
+
+  constructor(host: string) {
+    super(
+      `Refusing to bind to wildcard or unsafe host "${host}". Bind to an explicit loopback (127.0.0.1) or private LAN IP address instead.`,
+    );
+    this.name = "InvalidBindHostError";
+    this.host = host;
+  }
+}
+
+export function assertSafeBindHost(host: string): string {
+  const normalized = host.trim();
+  if (normalized.length === 0 || FORBIDDEN_BIND_HOSTS.has(normalized.toLowerCase())) {
+    throw new InvalidBindHostError(host);
+  }
+  return normalized;
+}
 
 export interface WebServerOptions {
   readonly sessions: SessionStore;
@@ -155,16 +180,32 @@ async function parseFormOrJson(req: IncomingMessage): Promise<Record<string, str
   return result;
 }
 
-function writeSseEvent(res: ServerResponse, eventName: string, data: unknown): void {
+function writeSseEvent(
+  res: ServerResponse,
+  eventName: string,
+  data: unknown,
+  id?: number,
+): void {
   if (res.writableEnded || res.destroyed) {
     return;
   }
-  res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+  const idPrefix = id !== undefined ? `id: ${id}\n` : "";
+  res.write(`${idPrefix}event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+function getHeaderString(value: string | string[] | undefined): string | undefined {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value[0];
+  }
+  return undefined;
 }
 
 export function createWebServer(options: WebServerOptions): WebServer {
   const { sessions } = options;
-  const host = options.host ?? DEFAULT_HOST;
+  const host = assertSafeBindHost(options.host ?? DEFAULT_HOST);
   const port = options.port ?? DEFAULT_PORT;
 
   const activeSseCleanups = new Set<() => void>();
@@ -227,6 +268,99 @@ export function createWebServer(options: WebServerOptions): WebServer {
       return;
     }
 
+    // Match /sessions/:id/runs/:runId/(stop|resume|answer)
+    const runActionMatch = /^\/sessions\/([^/]+)\/runs\/([^/]+)\/(stop|resume|answer)$/.exec(
+      pathname,
+    );
+    if (runActionMatch !== null && method === "POST") {
+      let sessionId: string;
+      let runId: string;
+      try {
+        sessionId = decodeURIComponent(runActionMatch[1]!);
+        runId = decodeURIComponent(runActionMatch[2]!);
+      } catch {
+        throw new BadRequestError("Malformed session or run identifier.");
+      }
+      const action = runActionMatch[3] as "stop" | "resume" | "answer";
+
+      try {
+        let updatedRun;
+        if (action === "stop") {
+          if (typeof sessions.stopRun !== "function") {
+            throw new Error("Session store does not support stopRun.");
+          }
+          updatedRun = sessions.stopRun(sessionId, runId);
+        } else if (action === "resume") {
+          if (typeof sessions.resumeRun !== "function") {
+            throw new Error("Session store does not support resumeRun.");
+          }
+          updatedRun = sessions.resumeRun(sessionId, runId);
+        } else {
+          if (typeof sessions.answerRun !== "function") {
+            throw new Error("Session store does not support answerRun.");
+          }
+          const body = await parseFormOrJson(req);
+          updatedRun = sessions.answerRun(sessionId, runId, body.answer ?? "");
+        }
+
+        if (acceptsJson(req)) {
+          sendJson(res, 200, { run: updatedRun });
+        } else {
+          applySecurityHeaders(res);
+          res.statusCode = 303;
+          res.setHeader("Location", `/sessions/${encodeURIComponent(sessionId)}`);
+          res.end();
+        }
+        return;
+      } catch (error) {
+        if (error instanceof InvalidPromptError) {
+          if (acceptsJson(req)) {
+            sendJson(res, 400, { error: error.message });
+            return;
+          }
+          const snapshot = sessions.getSession(sessionId);
+          const nonce = createNonce();
+          sendHtml(
+            res,
+            400,
+            renderSessionPage({
+              session: snapshot,
+              sessions: sessions.listSessions(),
+              nonce,
+              errorMessage: error.message,
+            }),
+            nonce,
+          );
+          return;
+        }
+        if (error instanceof InvalidRunTransitionError) {
+          if (acceptsJson(req)) {
+            sendJson(res, 409, {
+              error: error.message,
+              code: "INVALID_RUN_TRANSITION",
+              currentStatus: error.currentStatus,
+            });
+            return;
+          }
+          const snapshot = sessions.getSession(sessionId);
+          const nonce = createNonce();
+          sendHtml(
+            res,
+            409,
+            renderSessionPage({
+              session: snapshot,
+              sessions: sessions.listSessions(),
+              nonce,
+              errorMessage: error.message,
+            }),
+            nonce,
+          );
+          return;
+        }
+        throw error;
+      }
+    }
+
     // Match /sessions/:id, /sessions/:id/prompts, /sessions/:id/events
     const sessionMatch = /^\/sessions\/([^/]+)(\/prompts|\/events)?$/.exec(pathname);
     if (sessionMatch !== null) {
@@ -251,14 +385,19 @@ export function createWebServer(options: WebServerOptions): WebServer {
         return;
       }
 
-      // POST /sessions/:id/prompts — Submit prompt
+      // POST /sessions/:id/prompts — Submit prompt (optional requestId)
       if (method === "POST" && subRoute === "/prompts") {
         const body = await parseFormOrJson(req);
         const prompt = body.prompt ?? "";
+        const requestId = body.requestId;
         try {
-          const result = sessions.submitPrompt(sessionId, prompt);
+          const result = sessions.submitPrompt(
+            sessionId,
+            prompt,
+            requestId !== undefined ? { requestId } : undefined,
+          );
           if (acceptsJson(req)) {
-            sendJson(res, 202, result);
+            sendJson(res, result.deduplicated ? 200 : 201, result);
           } else {
             applySecurityHeaders(res);
             res.statusCode = 303;
@@ -287,13 +426,41 @@ export function createWebServer(options: WebServerOptions): WebServer {
             );
             return;
           }
+          if (error instanceof DuplicateRequestConflictError) {
+            if (acceptsJson(req)) {
+              sendJson(res, 409, {
+                error: error.message,
+                code: "DUPLICATE_REQUEST_CONFLICT",
+                requestId: error.requestId,
+                existingRunId: error.existingRunId,
+              });
+              return;
+            }
+            const snapshot = sessions.getSession(sessionId);
+            const nonce = createNonce();
+            sendHtml(
+              res,
+              409,
+              renderSessionPage({
+                session: snapshot,
+                sessions: sessions.listSessions(),
+                nonce,
+                errorMessage: error.message,
+              }),
+              nonce,
+            );
+            return;
+          }
           throw error;
         }
       }
 
-      // GET /sessions/:id/events — SSE stream
+      // GET /sessions/:id/events — SSE stream with Last-Event-ID replay and session.snapshot fallback
       if (method === "GET" && subRoute === "/events") {
-        const snapshot = sessions.getSession(sessionId);
+        // Validate session existence before flushing SSE headers so unknown sessions return 404.
+        sessions.getSession(sessionId);
+        const lastEventId = getHeaderString(req.headers["last-event-id"]);
+
         applySecurityHeaders(res);
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
@@ -302,11 +469,13 @@ export function createWebServer(options: WebServerOptions): WebServer {
         res.setHeader("X-Accel-Buffering", "no");
         res.flushHeaders();
 
-        writeSseEvent(res, "snapshot", snapshot);
-
-        const unsubscribe = sessions.subscribe(sessionId, (event: SessionEvent) => {
-          writeSseEvent(res, event.type, event);
-        });
+        const unsubscribe = sessions.subscribe(
+          sessionId,
+          (event: SessionEvent) => {
+            writeSseEvent(res, event.type, event, event.seq);
+          },
+          { lastEventId },
+        );
 
         const heartbeat = setInterval(() => {
           if (!res.writableEnded && !res.destroyed) {
@@ -384,7 +553,50 @@ export function createWebServer(options: WebServerOptions): WebServer {
               renderErrorPage({
                 status: 404,
                 title: "Session Not Found",
-                message: "The requested session does not exist in memory.",
+                message: "The requested session does not exist.",
+                nonce,
+              }),
+              nonce,
+            );
+            return;
+          }
+
+          if (error instanceof RunNotFoundError) {
+            if (acceptsJson(req)) {
+              sendJson(res, 404, { error: "Run not found." });
+              return;
+            }
+            const nonce = createNonce();
+            sendHtml(
+              res,
+              404,
+              renderErrorPage({
+                status: 404,
+                title: "Run Not Found",
+                message: "The requested run does not exist.",
+                nonce,
+              }),
+              nonce,
+            );
+            return;
+          }
+
+          if (
+            error instanceof DuplicateRequestConflictError ||
+            error instanceof InvalidRunTransitionError
+          ) {
+            if (acceptsJson(req)) {
+              sendJson(res, 409, { error: error.message });
+              return;
+            }
+            const nonce = createNonce();
+            sendHtml(
+              res,
+              409,
+              renderErrorPage({
+                status: 409,
+                title: "Conflict",
+                message: error.message,
                 nonce,
               }),
               nonce,

@@ -18,14 +18,16 @@ export interface E2eSession {
   readonly url: string;
   readonly port: number;
   readonly profileDir: string;
+  readonly dataDir: string;
   readonly context: BrowserContext;
   readonly page: Page;
 }
 
 export interface RunWithE2eOptions {
   readonly port?: number;
+  readonly dataDir?: string;
   readonly readinessTimeoutMs?: number;
-  readonly onReady?: (info: { port: number; profileDir: string; url: string }) => void;
+  readonly onReady?: (info: { port: number; profileDir: string; dataDir: string; url: string }) => void;
 }
 
 export async function isPortFree(host: string, port: number): Promise<boolean> {
@@ -60,7 +62,7 @@ export async function findAvailableE2ePort(preferred?: number): Promise<number> 
   throw new Error(`No free port available in range ${E2E_PORT_MIN}-${E2E_PORT_MAX}.`);
 }
 
-function createVerifiedDisposableProfileDir(): string {
+export function createVerifiedDisposableProfileDir(): string {
   const tmpRoot = path.resolve(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(tmpRoot, "archon-lite-msedge-"));
   const resolved = path.resolve(dir);
@@ -80,7 +82,7 @@ function createVerifiedDisposableProfileDir(): string {
   return resolved;
 }
 
-async function removeDirWithRetries(dirPath: string, attempts = 20): Promise<void> {
+export async function removeDirWithRetries(dirPath: string, attempts = 20): Promise<void> {
   for (let i = 0; i < attempts; i += 1) {
     if (!fs.existsSync(dirPath)) {
       return;
@@ -157,6 +159,9 @@ export async function runWithE2eHarness<T>(
   const port = await findAvailableE2ePort(options.port);
   const url = `http://${E2E_HOST}:${port}`;
   const profileDir = createVerifiedDisposableProfileDir();
+  const ownsDataDir = options.dataDir === undefined;
+  const dataDir =
+    options.dataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "archon-lite-data-"));
   const stderrChunks: string[] = [];
 
   const child = spawn(process.execPath, [ENTRYPOINT], {
@@ -165,6 +170,7 @@ export async function runWithE2eHarness<T>(
       ...process.env,
       HOST: E2E_HOST,
       PORT: String(port),
+      ARCHON_DATA_DIR: dataDir,
       ARCHON_COPILOT_MODE: "offline",
       ARCHON_COPILOT_TOKEN: "",
     },
@@ -187,9 +193,9 @@ export async function runWithE2eHarness<T>(
     });
 
     const page = context.pages()[0] ?? (await context.newPage());
-    options.onReady?.({ port, profileDir, url });
+    options.onReady?.({ port, profileDir, dataDir, url });
 
-    return await fn({ url, port, profileDir, context, page });
+    return await fn({ url, port, profileDir, dataDir, context, page });
   } finally {
     if (context !== undefined) {
       try {
@@ -200,5 +206,8 @@ export async function runWithE2eHarness<T>(
     }
     await stopChildProcess(child);
     await removeDirWithRetries(profileDir);
+    if (ownsDataDir) {
+      await removeDirWithRetries(dataDir);
+    }
   }
 }

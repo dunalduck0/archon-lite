@@ -33,6 +33,7 @@ export interface SdkSessionLike {
     handler: (event: SdkErrorEvent) => void,
   ): () => void;
   sendAndWait(options: { prompt: string }): Promise<SdkAssistantMessageResult | undefined>;
+  abort(): Promise<void>;
   disconnect(): Promise<void>;
 }
 
@@ -65,6 +66,7 @@ export function createLiveSdkClient(options: LiveSdkClientOptions): SdkClientLik
           return session.on("session.error", handler as (event: SdkErrorEvent) => void);
         },
         sendAndWait: (messageOptions: { prompt: string }) => session.sendAndWait(messageOptions),
+        abort: () => session.abort(),
         disconnect: () => session.disconnect(),
       };
     },

@@ -10,6 +10,11 @@ import {
   isPortFree,
   runWithE2eHarness,
 } from "./harness.ts";
+import {
+  runDisconnectDurabilityJourney,
+  runStopFifoAndResumeJourney,
+  runWaitingAnswerAndConflictJourney,
+} from "./journeys.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FORCED_FAILURE_PROBE = path.join(__dirname, "forced-failure-probe.ts");
@@ -260,6 +265,14 @@ test("Edge E2E: theme System OS reactivity, Light/Dark persistence, and cross-ta
     );
 
     await tab2.close();
+  });
+});
+
+test("Edge E2E: v0.2 disconnect durability, Waiting/Answer + stale conflict, and Stop/FIFO/Resume", async () => {
+  await runWithE2eHarness(async ({ url, context, page }) => {
+    await runDisconnectDurabilityJourney({ url, context, page });
+    await runWaitingAnswerAndConflictJourney({ url, context, page });
+    await runStopFifoAndResumeJourney({ url, context, page });
   });
 });
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CopilotAbortedError,
   CopilotAdapterError,
   CopilotConfigurationError,
   CopilotCredentialError,
@@ -189,6 +190,7 @@ test("live mode configures useLoggedInUser: false, streams deltas, wraps SDK err
           }
           return undefined;
         },
+        async abort() {},
         async disconnect() {
           disconnected += 1;
         },
@@ -260,4 +262,181 @@ test("redactSensitiveText scrubs GitHub tokens and bearer credentials", () => {
   assert.doesNotMatch(redacted, /ghp_/);
   assert.doesNotMatch(redacted, /github_pat_/);
   assert.match(redacted, /\[REDACTED\]/);
+});
+
+test("offline slow-stream is cancellable via AbortSignal and throws CopilotAbortedError", async () => {
+  const adapter = createCopilotAdapter({ mode: "offline" });
+  const controller = new AbortController();
+  const deltas: string[] = [];
+  let completed = false;
+  let capturedError: CopilotAdapterError | undefined;
+
+  const startedAt = Date.now();
+  await assert.rejects(
+    () =>
+      adapter.runPrompt(
+        {
+          sessionId: "s-cancel",
+          runId: "r-cancel",
+          prompt: "[fixture:slow-stream] stop me",
+          history: [],
+          signal: controller.signal,
+        },
+        {
+          onDelta: (delta) => {
+            deltas.push(delta);
+            if (deltas.length === 1) {
+              controller.abort();
+            }
+          },
+          onComplete: () => {
+            completed = true;
+          },
+          onError: (err) => {
+            capturedError = err;
+          },
+        },
+      ),
+    (err: unknown) => err instanceof CopilotAbortedError && err.code === "ABORTED",
+  );
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(deltas.length, 1);
+  assert.equal(completed, false);
+  assert.ok(capturedError instanceof CopilotAbortedError);
+  assert.ok(elapsedMs < 400, `expected prompt cancellation, got ${elapsedMs}ms`);
+
+  // Pre-aborted signal fails immediately without emitting chunks
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const preDeltas: string[] = [];
+  await assert.rejects(
+    () =>
+      adapter.runPrompt(
+        {
+          sessionId: "s-cancel",
+          runId: "r-pre",
+          prompt: "hello",
+          history: [],
+          signal: preAborted.signal,
+        },
+        { onDelta: (d) => preDeltas.push(d) },
+      ),
+    (err: unknown) => err instanceof CopilotAbortedError && err.code === "ABORTED",
+  );
+  assert.equal(preDeltas.length, 0);
+});
+
+test("offline waiting fixture emits a question via onQuestion and continues when answered", async () => {
+  const adapter = createCopilotAdapter({ mode: "offline" });
+  const initialDeltas: string[] = [];
+  const questions: string[] = [];
+  let completedFirst = false;
+
+  await adapter.runPrompt(
+    {
+      sessionId: "s-wait",
+      runId: "r-wait",
+      prompt: "[fixture:waiting] deploy release",
+      history: [],
+    },
+    {
+      onDelta: (d) => initialDeltas.push(d),
+      onQuestion: (q) => questions.push(q),
+      onComplete: () => {
+        completedFirst = true;
+      },
+    },
+  );
+
+  assert.ok(initialDeltas.length >= 1);
+  assert.equal(questions.length, 1);
+  assert.ok(questions[0]!.length > 0);
+  assert.equal(completedFirst, false);
+
+  const continuationDeltas: string[] = [];
+  let completedSecond = false;
+  await adapter.runPrompt(
+    {
+      sessionId: "s-wait",
+      runId: "r-wait",
+      prompt: "[fixture:waiting] deploy release",
+      history: [],
+      answer: "staging",
+    },
+    {
+      onDelta: (d) => continuationDeltas.push(d),
+      onQuestion: () => {
+        assert.fail("should not ask again once answered");
+      },
+      onComplete: () => {
+        completedSecond = true;
+      },
+    },
+  );
+
+  assert.equal(completedSecond, true);
+  assert.match(continuationDeltas.join(""), /staging/);
+});
+
+test("live mode forwards AbortSignal cancellation to session.abort() and disconnects", async () => {
+  let abortCalled = 0;
+  let disconnected = 0;
+
+  const fakeClient: SdkClientLike = {
+    async start() {},
+    async stop() {
+      return [];
+    },
+    async forceStop() {},
+    async createSession() {
+      let rejectSend!: (err: Error) => void;
+      const session: SdkSessionLike = {
+        on() {
+          return () => {};
+        },
+        sendAndWait() {
+          return new Promise((_resolve, reject) => {
+            rejectSend = reject;
+          });
+        },
+        async abort() {
+          abortCalled += 1;
+          rejectSend(new Error("aborted by sdk"));
+        },
+        async disconnect() {
+          disconnected += 1;
+        },
+      };
+      return session;
+    },
+  };
+
+  const adapter = createCopilotAdapter({
+    mode: "live",
+    token: "ghp_explicit_test_token",
+    clientFactory: () => fakeClient,
+  });
+
+  const controller = new AbortController();
+  const runPromise = adapter.runPrompt(
+    {
+      sessionId: "s-live-abort",
+      runId: "r-live-abort",
+      prompt: "long work",
+      history: [],
+      signal: controller.signal,
+    },
+    { onDelta: () => {} },
+  );
+
+  setTimeout(() => controller.abort(), 15);
+
+  await assert.rejects(
+    () => runPromise,
+    (err: unknown) => err instanceof CopilotAbortedError && err.code === "ABORTED",
+  );
+  assert.equal(abortCalled, 1);
+  assert.equal(disconnected, 1);
+  await adapter.dispose();
 });

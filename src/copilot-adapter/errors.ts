@@ -2,7 +2,8 @@ export type CopilotAdapterErrorCode =
   | "MISSING_CREDENTIALS"
   | "INVALID_CONFIGURATION"
   | "SDK_ERROR"
-  | "ADAPTER_DISPOSED";
+  | "ADAPTER_DISPOSED"
+  | "ABORTED";
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{8,}\b/g,
@@ -57,5 +58,11 @@ export class CopilotSdkError extends CopilotAdapterError {
 export class CopilotDisposedError extends CopilotAdapterError {
   constructor(message = "Copilot adapter has already been disposed.") {
     super("ADAPTER_DISPOSED", message);
+  }
+}
+
+export class CopilotAbortedError extends CopilotAdapterError {
+  constructor(message = "Copilot run was aborted.") {
+    super("ABORTED", message);
   }
 }

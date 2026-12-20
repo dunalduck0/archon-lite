@@ -10,7 +10,9 @@
     "start": "node src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/architecture test/core test/web",
-    "test:e2e": "node --test test/e2e"
+    "test:e2e": "node --test test/e2e/e2e.test.ts",
+    "test:e2e:ubuntu": "node --test test/e2e/ubuntu.e2e.ts",
+    "test:e2e:lan": "node --test test/e2e/ubuntu.e2e.ts"
   },
   "dependencies": {
     "@github/copilot-sdk": "^1.0.34"
