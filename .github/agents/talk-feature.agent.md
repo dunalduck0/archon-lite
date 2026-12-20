@@ -16,7 +16,7 @@ You help the user work out what they want and why, then write it down in `docs/d
 
 | Name | Path | Your role |
 |---|---|---|
-| Map | `AGENTS.md` | The repository's index. Copy it from the template first if missing. |
+| Map | `AGENTS.md` | The repository's index. Copy it from the template first if missing. Link each document you create from it. |
 | Design | `docs/design-docs/design.md` | You write it. Copy it from the template if missing. |
 | Plan | `docs/exec-plans/active/plan.md` | `plan-feature` writes it. You only read it. |
 | PR workflow | `docs/pr-workflow.md` | How reviews and PRs work. If missing, ask whether to use the default or the user's own. |
