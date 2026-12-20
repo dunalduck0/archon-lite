@@ -85,6 +85,21 @@ async function controller(run) {
   }
   async function command(line) {
     stage = 'control';
+    if (['blocked', 'stopped', 'waiting', 'answered'].includes(line)) {
+      const { rows: [run] } = await db.query(`SELECT status, version, questions, author, holder, reply
+        FROM runs JOIN sessions USING(session_id) WHERE text='pause'`);
+      assert.equal(run.author, '101');
+      assert.equal(run.holder, '102');
+      assert.equal(run.status, line === 'answered' ? 'finished' : line);
+      assert.equal(run.version, { blocked: 2, stopped: 3, waiting: 6, answered: 9 }[line]);
+      if (line === 'waiting' || line === 'answered') {
+        assert.equal(run.questions.length, 1);
+        assert.equal(run.questions[0].question, 'Which detail?');
+        assert.equal(run.questions[0].answer, line === 'answered' ? '<u>blue</u>' : undefined);
+      }
+      if (line === 'answered') assert.equal(run.reply, '101: <u>blue</u>');
+      return 'verified';
+    }
     if (line === 'authors') {
       const { rows } = await db.query('SELECT text, author FROM runs ORDER BY seq');
       assert.deepEqual(rows.slice(1).map(row => [row.text, row.author]),
@@ -159,10 +174,11 @@ async function recovery(command) {
   const initial = await metadata();
   assert.equal(initial.creator, '101');
   assert.equal(initial.holder, '101');
-  const history = async () => (await fetch(`${api}/${sessionId}`, { headers: { cookie } })).json();
-  async function until(index, status) {
+  const history = async (id = sessionId) => (await fetch(`${api}/${id}`, { headers: { cookie } })).json();
+  async function until(index, status, id) {
     for (let i = 0; i < 100; i++) {
-      if ((await history())[index]?.status === status) return;
+      const row = (await history(id))[index];
+      if (row?.status === status) return row;
       await wait(50);
     }
     throw Error('Timed out');
@@ -178,18 +194,53 @@ async function recovery(command) {
   assert.equal((await fetch(origin + '/claim', { method: 'POST',
     headers: { origin, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }) })).status, 200);
   await submit({ sessionId, text: 'queued2', requestId: randomUUID() });
+  async function control({ requestId, version }, action, extra = {}) {
+    const res = await fetch(origin + '/control', { method: 'POST',
+      headers: { origin, cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ requestId, version, action, ...extra }) });
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+  stage = 'two durable questions';
+  const ask = async number => {
+    cookie = await login(`member-${number}`);
+    const run = await submit({ text: 'ordinary task', requestId: randomUUID() });
+    return until(0, 'waiting', run.sessionId);
+  };
+  const pending = await ask(6);
+  const ready = await ask(4);
+  cookie = await login('member-1');
+  const other = await submit({ text: 'pause', requestId: randomUUID() });
+  await until(0, 'running', other.sessionId);
+  await fetch(origin + '/claim', { method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionId: ready.sessionId }) });
+  await submit({ text: 'follower', sessionId: ready.sessionId, requestId: randomUUID() });
+  cookie = await login('member-4');
+  const answered = await control(ready, 'answer', { questionId: ready.questions[0].id, answer: 'blue' });
+  assert.equal(answered.status, 'waiting');
   assert.equal(await command('restart'), 'restarted');
   cookie = await login('member-1');
+  const blocked = await until(1, 'blocked');
+  assert.equal((await history())[2].status, 'queued');
+  assert.equal((await until(1, 'finished', ready.sessionId)).reply, '101 follower: 1 after 104: blue');
+  const continued = (await history(ready.sessionId))[0];
+  assert.equal(continued.version, answered.version + 2);
+  assert.deepEqual(continued.questions, answered.questions);
+  assert.deepEqual((await history(pending.sessionId))[0], pending);
+  await control(blocked, 'stop');
   await until(3, 'finished');
   const saved = await history();
-  assert.deepEqual(saved.map(row => row.status), ['finished', 'interrupted', 'finished', 'finished']);
+  assert.deepEqual(saved.map(row => row.status), ['finished', 'stopped', 'finished', 'finished']);
   assert.deepEqual(saved.map(row => row.author), ['101', '101', '101', '102']);
   assert.equal(saved[3].reply, '102 queued2: 2 after 101 queued1: 1 after <b>saved</b>');
   await command('restart');
   cookie = await login('member-1');
   assert.equal((await submit(first)).sessionId, sessionId);
   assert.deepEqual(await history(), saved);
-  const restored = await metadata();
+  assert.deepEqual((await history(pending.sessionId))[0], pending);
+  assert.deepEqual((await history(ready.sessionId))[0], continued);
+  assert.equal((await history(other.sessionId))[0].version, 2);
+  const restored = (await (await fetch(api, { headers: { cookie } })).json()).find(r => r.sessionId === sessionId);
   assert.equal(restored.creator, initial.creator);
   assert.equal(restored.created, initial.created);
   assert.equal(restored.holder, '102');

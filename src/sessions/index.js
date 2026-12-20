@@ -2,6 +2,7 @@ import { openStore } from '../store/index.js';
 import { generate, liveClient, standin } from '../model/index.js';
 
 const validId = value => typeof value === 'string' && /^[\w-]{1,100}$/.test(value);
+const validText = value => typeof value === 'string' && value.trim() && value.isWellFormed() && !value.includes('\0');
 
 export function shared(env = process.env, factory = standin) {
   const members = (env.C2_IDS ?? '').split(',');
@@ -10,36 +11,54 @@ export function shared(env = process.env, factory = standin) {
       members.some(id => !/^[1-9]\d{0,19}$/.test(id))) {
     throw Error('Configure both stand-ins and ten distinct GitHub IDs.');
   }
-  return { members, clients: new Map(members.map(id => [id, factory(id)])) };
+  const questions = env.C2_QUESTIONS === 'fixture';
+  return { members, questions, clients: new Map(members.map(id => [id, factory(id, questions)])) };
 }
 
 export function singleUserSmoke() {
   return { members: ['live'], clients: new Map([['live', liveClient]]), single: true };
 }
 
-export async function sessions({ members, clients, single }, onLoss = () => {}) {
+export async function sessions({ members, clients, single, questions }, onLoss = () => {}) {
   function admit(id) {
     if (!members.includes(id)) throw Error('Unauthorized');
     return id;
   }
   let closing = false, active, pending = false;
+  const calls = new Map();
+  function cancelAll() {
+    closing = true;
+    for (const controller of calls.values()) controller.abort();
+    calls.clear();
+  }
   function stop() {
     if (closing) return;
-    closing = true;
+    cancelAll();
     onLoss();
   }
   const store = await openStore(stop);
 
+  async function execute(run, history) {
+    const key = `${run.requestId}:${run.version}`;
+    const controller = new AbortController();
+    calls.set(key, controller);
+    try {
+      const result = await generate(history, run.text, clients, run.author, {
+        signal: controller.signal, questions, answers: run.questions
+      }).catch(() => ({ error: 'Copilot cleanup failed. Check local access and retry.' }));
+      if (!closing && await store.finish(run, result)) wake();
+    } finally {
+      calls.delete(key);
+    }
+  }
   async function drain() {
     while (!closing) {
       pending = false;
       const run = await store.claim();
       if (!run || closing) return;
-      const history = await store.context(run.sessionId);
-      if (closing) return;
-      const result = await generate(history, run.text, clients, run.author)
-        .catch(() => ({ error: 'Copilot cleanup failed. Check local access and retry.' }));
-      if (!closing) await store.finish(run.requestId, result);
+      await store.dispatch(run, history => {
+        if (!closing) execute(run, history).catch(stop);
+      });
     }
   }
   function wake() {
@@ -77,16 +96,32 @@ export async function sessions({ members, clients, single }, onLoss = () => {}) 
     async submit(author, input) {
       admit(author);
       if (!validId(input?.requestId) || Object.keys(input).some(k => !['requestId', 'sessionId', 'text'].includes(k)) ||
-          typeof input.text !== 'string' || !input.text.trim() ||
-          !input.text.isWellFormed() || input.text.includes('\0') ||
+          !validText(input.text) ||
           (input.sessionId !== undefined && !validId(input.sessionId))) throw Error('Invalid');
       if (closing) throw Error('Unavailable');
       const run = await store.accept({ ...input, author });
       wake();
       return run;
     },
+    async control(author, input) {
+      admit(author);
+      const { requestId, version, action, questionId, answer } = input ?? {};
+      const answering = action === 'answer';
+      if (!validId(requestId) || !Number.isSafeInteger(version) || version < 0 ||
+          !['stop', 'resume', 'answer'].includes(action) ||
+          Object.keys(input).length !== (answering ? 5 : 3) ||
+          (answering && (!validId(questionId) || !validText(answer)))) throw Error('Invalid');
+      const saved = await store.control(author, input);
+      if (action === 'stop') {
+        const key = `${requestId}:${version}`;
+        calls.get(key)?.abort();
+        calls.delete(key);
+      }
+      wake();
+      return saved;
+    },
     async close() {
-      closing = true;
+      cancelAll();
       await store.close();
     }
   };

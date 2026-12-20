@@ -161,6 +161,9 @@ async function demonstrate(context, page, command, peer) {
   await peer.locator('#claim').click();
   await submit(peer, 'queued turn');
   await page.locator('article').nth(2).getByText('queued', { exact: true }).waitFor();
+  await page.getByText('Queue · 1', { exact: true }).waitFor({ timeout: 5000 });
+  await page.getByRole('button', { name: 'Stop' }).waitFor();
+  assert.equal(await peer.locator('article button').count(), 0);
   assert.ok(await page.locator('textarea').isDisabled());
   assert.equal(await command('authors'), 'verified');
   stage = 'sign-out during polling';
@@ -178,13 +181,38 @@ async function demonstrate(context, page, command, peer) {
   await open(page);
   await login(page, 1);
   await login(peer, 2);
-  stage = 'drain and deliberate retry';
+  stage = 'blocker and author-only stop';
   await page.getByRole('link', { name: title }).click();
-  assert.equal(await answer(page, 3), '102 queued turn: 1 after <b>saved</b>');
   await peer.getByRole('link', { name: title }).click();
+  for (const profile of [page, peer]) {
+    await profile.getByText(/Last confirmed step: task accepted/).waitFor();
+    await profile.getByText(/result unknown. Stop to release/).waitFor();
+    await profile.getByText('Queue · 1', { exact: true }).waitFor();
+  }
+  assert.equal(await command('blocked'), 'verified');
+  assert.equal(await peer.locator('article button').count(), 0);
+  await page.getByRole('button', { name: 'Stop' }).click();
+  assert.equal(await answer(page, 3), '102 queued turn: 1 after <b>saved</b>');
+  assert.equal(await command('stopped'), 'verified');
+  stage = 'author-only resume';
+  await peer.getByText('stopped', { exact: true }).waitFor();
+  assert.equal(await peer.locator('article button').count(), 0);
+  await page.getByRole('button', { name: 'Resume' }).click();
+  await peer.getByText('Which detail?', { exact: true }).waitFor();
+  assert.equal(await command('waiting'), 'verified');
+  stage = 'reconnect to shared question';
+  await page.reload();
+  await peer.reload();
+  for (const profile of [page, peer]) await profile.getByText('Which detail?', { exact: true }).waitFor();
+  assert.equal(await peer.locator('article button, article input').count(), 0);
+  await page.getByLabel('Your answer').fill('<u>blue</u>');
+  await page.getByRole('button', { name: 'Answer', exact: true }).click();
+  assert.equal(await answer(peer, 2), '101: <u>blue</u>');
+  await peer.getByText('Answer: <u>blue</u>', { exact: true }).waitFor();
+  assert.equal(await peer.locator('article u').count(), 0);
+  assert.equal(await command('answered'), 'verified');
   await submit(peer, 'fresh');
-  assert.equal(await answer(page, 4), '102 fresh: 2 after 102 queued turn: 1 after <b>saved</b>');
-  assert.equal(await page.getByText('interrupted', { exact: true }).count(), 1);
+  assert.equal(await answer(page, 4), '102 fresh: 3 after 102 queued turn: 1 after <b>saved</b>');
   assert.equal(await page.locator('article').count(), 4);
   await home(page, title);
 }

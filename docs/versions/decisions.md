@@ -21,3 +21,8 @@
 - How to test identity? Explicit OAuth and per-author SDK stand-ins only. Keep the real single-user smoke separate. Start fresh rather than invent authors for anonymous data.
 - What stays? PostgreSQL recovery and pinned LAN HTTPS. Approve design and map? Yes, including System theme and newest activity defaults.
 - Approve two-profile proof first and both directions for activity, creation and title? Yes. Manifest and publication ownership? Contestant, after local code handoff. Independent review remains optional.
+
+## v0.4
+
+- Approve design and map? Yes. Which fences and scheduling? Monotonic versions, oldest eligible work, two distinct sessions, author-only controls. Keep saved answers waiting for capacity. Resume with fresh question IDs; preserve historical interruptions as detached blockers.
+- Approve single M-04 and existing proofs? Yes, direct Ubuntu and Edge, contestant publication and optional review.

@@ -100,7 +100,7 @@ test('admission, racing handoff, revocation and saved clients', async t => {
   assert.deepEqual(calls, [['101', 'initial'], ...(race.ok ? [['101', 'race']] : []), ['102', 'peer']]);
 });
 
-test('concurrent new sessions drain once each without overlapping generation', async t => {
+test('concurrent new sessions fill exactly two slots and drain once each', async t => {
   let active = 0, peak = 0;
   const calls = [];
   const stop = await launch(fake(async ({ text }) => {
@@ -122,8 +122,116 @@ test('concurrent new sessions drain once each without overlapping generation', a
     const finished = (await read()).filter(row => ids.includes(row.sessionId) && row.status === 'finished');
     assert.equal(finished.length, ids.length);
   });
-  assert.equal(peak, 1);
+  assert.equal(peak, 2);
   assert.deepEqual(calls.sort(), texts);
+});
+
+test.describe('author controls', () => {
+  test('Stop cancels; old callback after same-run Resume cannot write or release a follower', async t => {
+    const calls = [];
+    let canceled = 0;
+    const stop = await launch(fake(({ text }) => {
+      const gate = Promise.withResolvers();
+      calls.push({ text, ...gate });
+      return gate.promise;
+    }, [], () => canceled++));
+    t.after(async () => { await stop(); for (const call of calls) call.resolve('cleanup'); });
+    const { sessionId } = await (await post({ text: 'hold', requestId: 'fence' })).json();
+    const history = () => read('/' + sessionId);
+    await t.waitFor(() => assert.equal(calls.length, 1));
+    const [run] = await history();
+    const peer = await login('member-2');
+    const control = (action, version, cookie) => post({ action, version, requestId: 'fence' }, origin, cookie, '/control');
+    assert.equal((await control('stop', run.version, peer)).status, 403);
+    assert.equal((await control('stop', run.version - 1)).status, 409);
+    const stopped = await (await control('stop', run.version)).json();
+    assert.equal(stopped.status, 'stopped');
+    await t.waitFor(() => assert.equal(canceled, 1));
+    assert.equal((await control('stop', run.version)).status, 409);
+    assert.equal((await control('resume', stopped.version, peer)).status, 403);
+    assert.equal((await control('resume', stopped.version)).status, 200);
+    assert.equal((await control('resume', stopped.version)).status, 409);
+    await t.waitFor(() => assert.equal(calls.length, 2));
+    await post({ sessionId, text: 'next', requestId: 'after-fence' });
+    const before = await history();
+    calls[0].resolve('late');
+    await wait(100);
+    assert.deepEqual(await history(), before);
+    assert.equal(calls.length, 2);
+    calls[1].resolve('current');
+    await t.waitFor(() => assert.equal(calls.length, 3));
+    calls[2].resolve('done');
+    await t.waitFor(async () => assert.deepEqual((await history()).map(row => row.reply), ['current', 'done']));
+  });
+
+  test('author answers once; fresh question after Stop; saturated slots preserve confirmed progress', async t => {
+    const calls = [];
+    const config = shared({ ...process.env, C2_QUESTIONS: 'fixture' }, author => fake(input => {
+      const gate = Promise.withResolvers();
+      calls.push({ author, ...input, ...gate });
+      return gate.promise;
+    }));
+    const stop = await start(config);
+    t.after(async () => { await stop(); for (const call of calls) call.resolve('cleanup'); });
+    current = await login();
+    const peer = await login('member-2');
+    const create = async (text, sessionId, cookie) =>
+      (await post({ text, requestId: text, sessionId }, origin, cookie)).json();
+    const first = await create('question');
+    const state = async run => (await read('/' + run.sessionId))[0];
+    const count = n => t.waitFor(() => assert.equal(calls.length, n));
+    const control = (run, action, extra = {}, cookie) => post({
+      requestId: run.requestId, version: run.version, action, ...extra
+    }, origin, cookie, '/control');
+    await count(1);
+    await create('slot');
+    await count(2);
+    await create('oldest');
+    await create('youngest');
+    calls[0].resolve({ question: 'Which?' });
+    await count(3);
+    assert.equal(calls[2].text, 'oldest');
+    const waiting = await state(first);
+    assert.equal(waiting.status, 'waiting');
+    assert.equal((await post({ sessionId: first.sessionId }, origin, peer, '/claim')).status, 200);
+    const old = { questionId: waiting.questions[0].id, answer: 'red' };
+    assert.equal((await control(waiting, 'answer', old, peer)).status, 403);
+    assert.equal((await control(waiting, 'answer', old, '')).status, 401);
+    assert.equal((await control(waiting, 'answer', { ...old, answer: '  ' })).status, 400);
+    assert.equal((await control(waiting, 'answer', { ...old, author: '101' })).status, 400);
+    const stopped = await (await control(waiting, 'stop')).json();
+    assert.equal((await control(waiting, 'answer', old)).status, 409);
+    const reissued = await (await control(stopped, 'resume')).json();
+    assert.notEqual(reissued.questions[0].id, old.questionId);
+    assert.equal((await control(reissued, 'answer', old)).status, 409);
+    const valid = { questionId: reissued.questions[0].id, answer: 'blue' };
+    const results = await Promise.all([control(reissued, 'answer', valid), control(reissued, 'answer', valid)]);
+    assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+    const saved = await state(first);
+    assert.equal(saved.status, 'waiting');
+    assert.equal((await control(saved, 'answer', valid)).status, 409);
+    const paused = await (await control(saved, 'stop')).json();
+    assert.equal(paused.status, 'stopped');
+    assert.equal((await control(paused, 'resume')).status, 200);
+    await create('following', first.sessionId, peer);
+    assert.equal(calls.length, 3);
+    calls[2].reject(Error('private'));
+    await count(4);
+    assert.equal(calls[3].text, 'question');
+    assert.equal(calls[3].author, '101');
+    assert.deepEqual(calls[3].answers, saved.questions);
+    calls[3].resolve('confirmed');
+    await count(5);
+    assert.equal(calls[4].text, 'youngest');
+    calls[1].resolve('done');
+    await count(6);
+    assert.equal(calls[5].text, 'following');
+    assert.equal(calls[5].author, '102');
+    assert.deepEqual(calls[5].history, [{ text: 'question', reply: 'confirmed', questions: saved.questions }]);
+    calls[4].resolve('done');
+    calls[5].resolve('done');
+    await t.waitFor(async () => assert.equal((await read()).filter(row => row.status === 'running').length, 0));
+  });
 });
 
 test('uncertain commit is not acknowledged and retry reconciles by ID', async t => {
@@ -153,25 +261,31 @@ test('connection loss stops Web; late generation cannot replace recovery', async
   await db.connect();
   t.after(() => db.end());
   const hold = Promise.withResolvers();
-  const started = Promise.withResolvers();
+  let started = 0, canceled = 0;
   const stop = await launch(fake(async () => {
-    started.resolve();
+    started++;
     return hold.promise;
-  }));
+  }, [], () => canceled++));
   t.after(async () => { hold.resolve('late'); await stop(); });
   const { sessionId } = await (await post({ requestId: 'lost', text: 'lose' })).json();
-  await started.promise;
+  await post({ requestId: 'lost-two', text: 'also running' });
+  const queued = await (await post({ requestId: 'lost-three', text: 'queued' })).json();
+  await t.waitFor(() => assert.equal(started, 2));
   const killed = await db.query(`SELECT pg_terminate_backend(pid) FROM pg_locks
     WHERE locktype='advisory' AND objid=4201 AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`);
   assert.equal(killed.rowCount, 1);
   await t.waitFor(() => assert.rejects(fetch(api)));
-  const restart = await launch(fake(() => 'unexpected'));
+  await t.waitFor(() => assert.equal(canceled, 2));
+  assert.equal((await db.query("SELECT status FROM runs WHERE request_id='lost-three'")).rows[0].status, 'queued');
+  const restart = await launch(fake(() => 'fresh startup'));
   t.after(restart);
   hold.resolve('late');
   await stop();
   const [run] = await read('/' + sessionId);
-  assert.equal(run.status, 'interrupted');
+  assert.equal(run.status, 'blocked');
   assert.equal(run.reply, null);
+  await t.waitFor(async () => assert.equal((await read('/' + queued.sessionId))[0].reply, 'fresh startup'));
+  assert.equal(started, 2);
 });
 
 test('Web rejects unsafe requests, commits once, serializes sessions and preserves context', async t => {
@@ -235,7 +349,7 @@ test('Web rejects unsafe requests, commits once, serializes sessions and preserv
     { requestId: 'three', sessionId, text: 'bad' },
     { requestId: 'four', sessionId, text: 'next' }
   ]) assert.equal((await post(body)).status, 202);
-  assert.equal(calls.length, 1);
+  await t.waitFor(() => assert.equal(calls.length, 2));
   assert.equal((await read('/' + sessionId))[0].status, 'running');
   hold.resolve();
   await t.waitFor(async () => assert.equal((await read('/' + sessionId)).at(-1).status, 'finished'));

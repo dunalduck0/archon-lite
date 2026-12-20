@@ -20,7 +20,9 @@ time, nav small { display: block; }
 button, .new { background: #105f57; color: white; border: none; font: inherit; }
 button:disabled { opacity: .5; }
 main { width: min(100%, 50rem); min-width: 0; margin: 0 auto; padding: 2rem; }
-p { white-space: pre-wrap; overflow-wrap: anywhere; }
+p, li { white-space: pre-wrap; overflow-wrap: anywhere; }
+article input { width: 100%; padding: .6rem; font: inherit; }
+article button { display: inline-block; margin: .6rem .6rem 0 0; }
 .prompt { padding: 1rem; background: light-dark(#e9f4f2,#203a37); border-radius: 1rem; margin: 1rem 0 .4rem 10%; }
 article { margin-bottom: 2rem; }
 article small { display: block; text-align: right; }

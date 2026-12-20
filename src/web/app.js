@@ -21,12 +21,52 @@ function recent(row) {
   return link;
 }
 
-function turn(row) {
+function turn(row, occupied) {
   const card = document.createElement('article');
   card.append(element('small', `Author ${row.author}`), element('p', row.text, 'prompt'), element('small', row.status));
+  for (const item of row.questions) {
+    card.append(element('p', item.question));
+    if (item.answer) card.append(element('p', `Answer: ${item.answer}`));
+  }
+  const last = row.questions.at(-1);
+  if (row.status === 'blocked') {
+    card.append(element('p', `Last confirmed step: ${last?.answer ? 'answer saved' : 'task accepted'}`));
+  }
+  if (row.status === 'waiting' && last.answer) card.append(element('p', 'Answer saved; awaiting capacity'));
   if (row.reply) card.append(element('p', row.reply, 'reply'));
   if (row.error) card.append(element('p', row.error, 'error'));
+  if (row.author !== user) return card;
+  function action(label, extra = () => ({})) {
+    const button = element('button', label);
+    button.onclick = () => write('/control', {
+      requestId: row.requestId, version: row.version, action: label.toLowerCase(), ...extra()
+    });
+    card.append(button);
+  }
+  if (row.status === 'waiting' && !last.answer) {
+    const input = element('input', '');
+    input.setAttribute('aria-label', 'Your answer');
+    input.placeholder = 'Your answer';
+    card.append(input);
+    action('Answer', () => ({ questionId: last.id, answer: input.value }));
+  }
+  if (['running', 'waiting', 'blocked'].includes(row.status)) action('Stop');
+  if (row.status === 'stopped' && !occupied) action('Resume');
   return card;
+}
+
+function conversation(turns) {
+  const head = turns.find(row => !row.detached && ['running', 'waiting', 'blocked'].includes(row.status));
+  const queue = turns.filter(row => row.status === 'queued');
+  const nodes = [];
+  if (head) nodes.push(element('h3', `Active · ${head.status}`), element('p', `${head.author} · ${head.text}`));
+  if (queue.length) {
+    const order = element('ol', '');
+    for (const row of queue) order.append(element('li', `${row.author} · ${row.text}`));
+    nodes.push(element('h3', `Queue · ${queue.length}`), order);
+  }
+  if (turns.length) nodes.push(element('h3', 'History'));
+  $('section').replaceChildren(...nodes, ...turns.map(row => turn(row, head || queue.length)));
 }
 
 function renderList() {
@@ -72,6 +112,7 @@ function controls() {
   $('#holder').textContent = row ? `Holder ${row.holder}` : '';
   $('#claim').hidden = !row || mine;
   $('#claim').disabled = busy;
+  for (const button of document.querySelectorAll('article button')) button.disabled = busy;
   $('form button').disabled = $('textarea').disabled = busy || !mine;
 }
 
@@ -111,9 +152,11 @@ async function refresh() {
     if (current !== revision || id !== selected()) return;
     user = me;
     $('#connection').textContent = '';
-    const snapshot = JSON.stringify([id, rows, turns]);
-    if (snapshot === previous) return;
-    previous = snapshot;
+    const history = JSON.stringify([id, turns]);
+    const recent = JSON.stringify(rows);
+    const changed = history !== previous?.history;
+    if (!changed && previous.recent === recent) return;
+    previous = { history, recent };
     list = rows;
     $('#login').hidden = true;
     $('#home').hidden = $('main').hidden = false;
@@ -121,7 +164,7 @@ async function refresh() {
     $('#logout').hidden = user === 'live';
     $('#notice').textContent = user === 'live' ? 'Text sent to Copilot' : 'Shared · Stand-in replies';
     renderList();
-    $('section').replaceChildren(...turns.map(turn));
+    if (changed) conversation(turns);
     $('#heading').textContent = id ? 'Conversation' : 'New task';
     $('textarea').placeholder = id ? 'Add a follow-up…' : 'Write a message…';
     controls();

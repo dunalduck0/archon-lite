@@ -19,3 +19,7 @@ SSH forwarding was prohibited, resolved with coordinator-approved direct LAN bin
 Added a fixed ten-ID roster, browser sign-out, claim and author-bound retries, filters, sorting, themes and responsive layout. Offline 7/7 on both machines; PostgreSQL 9/9 plus two restarts. Two disposable Edge profiles passed direct Ubuntu HTTPS handoff, author/nonce verification, six orders, combined filters, themes, narrow and wide views after forced cleanup. Separate live single-user SDK recall passed.
 
 No release blocker. Fresh shared data; anonymous history not migrated. OAuth and per-author clients are stand-ins, not production authorization. Dynamic admission, run controls and repository workflows deferred.
+
+## v0.4 | 01:10:27–01:21:11 | Author controls | 1261 design / 1020 plan words
+
+Two concurrent sessions, FIFO per session, fenced Stop/Resume, durable questions and blocked recovery. Offline 9/9 on both machines, PostgreSQL 12/12 plus two restarts, forced cleanup and two-profile headless Edge control proof against Ubuntu with database checks passed. Separate real SDK recall passed. No release blocker. Questions use explicit fixtures; live multi-user credentials, memory, artifacts and repository actions remain outstanding.

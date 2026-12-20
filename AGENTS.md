@@ -1,6 +1,6 @@
 # Repository map
 
-Archon-Lite v0.3 shares durable PostgreSQL-backed Sessions among ten GitHub accounts. Shared mode uses deterministic OAuth and per-author SDK stand-ins only.
+Archon-Lite v0.4 design: ten GitHub accounts share durable PostgreSQL Sessions. Authors control accepted runs across handoffs. Shared mode uses deterministic OAuth and per-author SDK stand-ins only.
 
 ## Documents
 
@@ -24,6 +24,6 @@ Archon-Lite v0.3 shares durable PostgreSQL-backed Sessions among ten GitHub acco
 ## Environments
 
 - Deployment and proof: only `homeserver-dev`, Ubuntu 26, Node.js 24. Stage `src`, `test` and package manifests via trusted SSH under fresh `~/arena/c2/c2-UUID/`. Ports 4200–4299, `c2-` names. Rootless Docker PostgreSQL on loopback 4202, ≤1 GB memory, fresh synthetic data. Web on loopback for backend tests or direct LAN HTTPS only at `192.168.1.55:4201`. Pin the temporary certificate and require a random per-run `X-C2-Key` header delivered via SSH on every LAN request. No tunnels or live GitHub writes.
-- Ubuntu proof: explicitly select both shared stand-ins. Check admission, claims, author-bound retries, missing credentials without host fallback, serial execution, second-worker refusal and recovery across app and database restarts. Independently confirm browser submissions in PostgreSQL. Keep the v0.2 single-user real SDK smoke separate.
-- Windows development: Node.js 24 and headless Edge directly against protected Ubuntu HTTPS. Use separate profiles to show sign-in/out, shared history and handoff, URL filters, sorting, themes and narrow/wide layouts. Stop all owned services after proof.
+- Ubuntu proof: retain both explicit shared stand-ins, admission, claims, author-bound retries, missing credentials without fallback and second-worker refusal. Explicitly enable the shared SDK test fixture for questions. Show per-session FIFO, two concurrent Sessions, freed slots, fenced stale callbacks and durable waits, stops and blockers across app and database restarts. Confirm browser submissions and controls independently in PostgreSQL. Keep the v0.2 single-user real SDK smoke separate.
+- Windows development: Node.js 24 and headless Edge directly against protected Ubuntu HTTPS. Use separate profiles to show sign-in/out, shared history and handoff, author-only Stop/Resume and answers after reconnect, visible queues and blockers, URL filters, sorting, themes and narrow/wide layouts. Stop all owned services after proof.
 - Existing Ubuntu CI: Node.js 24, `npm ci` and `npm test --if-present`, deterministic database-independent checks without live credentials. CI alone does not prove deployment or SDK access.

@@ -1,46 +1,47 @@
-# Shared Sessions v0.3
+# Shared Sessions v0.4
 
-**Goal:** Prove the [three design flows](../../design-docs/design.md#end-to-end-flows) across two members, handoff and restart without changing who owns accepted work.
+**Goal:** Prove the [four design flows](../../design-docs/design.md#end-to-end-flows): two Sessions can progress while authors retain control across handoff and restart.
 
 ## Execution policy
 
-One release after explicit implementation approval: admission, durable authorship and execution must agree before sharing history. Follow [Environments](../../../AGENTS.md#environments); use Node 24 and `npm ci` at each isolated root. Commands exist; shared behavior is planned.
+After explicit implementation approval, deliver one local change: dispatch, controls and recovery must share the same fence. Follow [Environments](../../../AGENTS.md#environments). Direct Ubuntu gates, optional review; contestant owns release and publication after local handoff.
 
 ## Test approach
 
-Keep import and Model checks offline in CI. Exercise real HTTP, workers and PostgreSQL on homeserver-dev; drive protected HTTPS from Windows Edge. Substitute only deterministic OAuth and per-author SDK clients, both explicitly selected. Keep `npm run live` separate; single-user recall cannot prove shared authorization.
+Reuse offline import and Model checks, real Ubuntu HTTP/worker/PostgreSQL integration and Windows Edge over pinned HTTPS. Substitute only deterministic OAuth and per-author SDK clients, explicitly enabling the shared SDK test fixture for questions. Keep single-user `npm run live` separate.
 
 ## Roadmap
 
 ```mermaid
 flowchart TD
-  subgraph Release["Shared release"]
-    M-03["M-03 Shared Sessions and turn handoff"]
+  subgraph Release["Durable execution"]
+    M-04["M-04 Concurrent Sessions and author controls"]
   end
 ```
 
 ## Milestones
 
-### M-03 — Shared Sessions and turn handoff
+### M-04 — Concurrent Sessions and author controls
 
-**Depends on:** [M-02 delivered](../../versions/plan-v0.2.md#progress-log).
+**Depends on:** [M-03 delivered](../../versions/plan-v0.3.md#progress-log).
 
 **Owns:** `src/web/`, `src/sessions/`, `src/store/`, `src/model/`, `test/` including launchers and fixtures, `README.md`.
 
 **Work:**
 
-1. First verify two simultaneous disposable Edge profiles against the staged Ubuntu fixture: both reach pinned HTTPS with the per-run header, neither inherits the other's browser state, and missing headers fail. Reuse SSH staging and readiness checks; refuse occupied ports and always clean up owned profiles, processes, containers and temporary files, retaining sanitized stage/outcome only.
-2. C-01/C-02, A-01/A-03: document and exercise shared `npm start` with ten distinct GitHub IDs and both stand-ins. Replace anonymous access with verified sign-in and admission on every protected operation. Sign-out revokes access and clears data despite polling, not accepted work.
-3. C-02/C-03, A-02/A-03: allow every admitted member to read all Sessions. Extend locked PostgreSQL transactions for creation with creator as holder, turn claims and holder-checked acceptance. Reconcile exact author-bound retries before checking current holder. Persist immutable creator, creation time and turn authors separately from holder and activity.
-4. C-02/C-04, A-01–A-03: keep serial drain and guarded recovery; pass the committed author and full successful context at execution to Model. Replace implicit shared SDK defaults with author-specific selection or actionable failure.
-5. C-01/C-02, A-03: extend linked history and polling with authored turns, claims and flow 1 home metadata, themes and URL filters. Apply approved participant semantics (accepted prompts only) and [home sorts](../../target/ui-v1.0.md#5-home-page): title, creation date and last activity both ways, newest activity first by default.
+1. First demonstrate overlapping, independently releasable SDK calls and a delayed callback after cancellation through the Ubuntu harness. Replace serial-only expectations, not the real scheduler. Reuse isolated SSH staging, `npm ci`, `npm start` checks, readiness and restart controls; document fixture selection and cleanup. Refuse occupied ports and always remove owned processes, profiles, storage and staging; retain sanitized outcomes only.
+2. C-02/C-03, A-02: keep serialized mutations on the dedicated lock connection. Replace global serial drain with two distinct Session slots, oldest eligible FIFO heads first. Advance PostgreSQL run version on every transition; compare run, state and version for controls, dispatch and every callback. Recover under lock per flow 3, detaching legacy interrupted blockers from newer work.
+3. C-02–C-04, A-01–A-03: pass saved author, full successful context, task and saved answers to cancellable generation. Commit reply with success, actionable failure or structured wait atomically. Apply flow 4 author checks and invalidation; keep answered waits stoppable (“Answer saved; awaiting capacity”) ahead of followers. Resume preserves progress but replaces unanswered question IDs.
+4. C-01/C-02, A-02/A-03: extend authenticated polling with separate head and queue, shared question/answer history, blocker step, reason and next action. Submit author-only controls with observed version and applicable question ID; rebuild from committed state after reconnect.
 
 **Done when:**
 
-- Execute and recover, A-01: Ubuntu CI `npm test --if-present` preserves import boundaries and tool/permission denial; unsafe configuration and input over 16 KiB fail without truncation.
-- Flows 1–2, A-01–A-03: Windows `npm run remote -- postgres` runs `npm run test:postgres` on homeserver-dev. Missing stand-ins prevent shared startup. Deny unknown or signed-out access, forged authorship, foreign hosts, cross-origin writes, blanks and missing Sessions. Race claims and submissions: stale writes fail; identical retries survive handoff and uncertain commits without duplicate runs or premature acknowledgment. Changed inputs or authors conflict.
-- Flow 3, same command, A-01–A-03: pause generation through handoff and sign-out; saved authors execute serially, missing credentials never fall back. A second worker loses on lock contention without mutation. Ownership loss stops service and late writes. Across two app/database restarts on the same data, preserve replies, IDs and identities, interrupt once without replay, finish queued work oldest first once and recall only successes on fresh follow-up.
-- Flows 1–3, A-02/A-03: Windows `npm run edge -- --force-failure` exits nonzero and cleans up, then `npm run edge` passes. Two profiles sign in, share literal history, claim, submit, sign out and reconnect after restart; independently match browser prompts and authors in PostgreSQL. Distinguish all six orders on differing data, restore combined Creator AND Participant filters on reload/Back, exclude mere claimants and readers, and exercise system/light/dark and narrow/wide controls.
+From a fresh Windows worktree root after `npm ci`, use existing launchers; new outcomes are planned.
+
+- Flows 1–4, A-01–A-03: `npm run remote -- postgres` runs `npm test --if-present` then `npm run test:postgres` on homeserver-dev. Retain import, permission/tool denial, 16 KiB, explicit stand-in, admission, unsafe write, claim and author-bound retry checks. No uncertain acknowledgment, credential fallback or questions from ordinary text.
+- Same gate, flows 3–4, A-02/A-03: show two overlapping Sessions, never three or same-Session overlap. Wait, Stop, failure and success free slots; waits and blockers hold followers until released. Reject nonauthor, stale, duplicate, blank and busy Resume writes. Stop cancels; late results cannot write or dispatch even after same-run Resume. Competitor exits unchanged; lock loss stops serving and dispatch, cancels calls and requires fresh startup.
+- Same gate, flows 3–4, A-02/A-03: across repeated app/database restarts preserve identities, outcomes, queues, questions and stops; continue saved answers once before followers. Block uncertain runs once without replay. Verify legacy migration leaves newer heads intact and Stop then free-Session Resume restores confirmed progress under fresh fences.
+- Flows 1–4, A-02/A-03: `npm run edge -- --force-failure` fails cleanly then `npm run edge` passes. Retain two-profile admission, sign-out, literal history, URL filters, sorting, themes and narrow/wide checks. After claim and reconnect show queue and blocker guidance; only the author can answer or Stop/Resume. Independently match submissions and controls in PostgreSQL.
 
 ## Progress log
 
@@ -53,3 +54,9 @@ flowchart TD
 - 2026-12-20 M-03 local handoff — baseline 4bb073530fcf6d0e68e784853e29431d415c5ce7 Ubuntu offline 5/5. C-01–C-04, A-01–A-03: Windows and Ubuntu offline 7/7; npm run remote -- postgres 9/9 plus two app/database restarts; npm run edge -- --force-failure exited 1 at forced cleanup; npm run edge passed. Both profiles removed, disposable database removed and ports released. No live calls or publication.
 - BLOCKER: simplification review blocked — author model identity unavailable for independent family verification. Local handoff only; contestant owns reviews and publication.
 - M-03 DONE under arena policy: independent review optional and not claimed. Separate live single-user SDK recall passed on Ubuntu after manifest alignment.
+- 2026-12-20 — PLAN UPDATED IN PLACE. M-04 designed, not enforced. Verified in M-03 evidence and source: two profiles, restart harness and advisory lock exist; drain is serial and recovery marks running rows interrupted. Independent overlapping fixture calls and delayed cancellation callbacks unverified; prove first.
+- 2026-12-20 M-04 STARTED — arena/c2-astra
+- DECISION: Use C2_QUESTIONS=fixture only with shared stand-ins so ordinary text never selects question behavior. Submit versioned answer/stop/resume actions to POST /control and build the head, queue and controls from one ordered history snapshot.
+- 2026-12-20 M-04 local handoff — baseline 097a4ac463e82ece824666011129e6f0e884b533 Ubuntu offline 7/7. C-01–C-04, A-01–A-03: Windows and Ubuntu offline 9/9; npm run remote -- postgres 12/12 plus two app/database restarts. npm run edge -- --force-failure exited 1 at forced cleanup; npm run edge passed with two profiles and independent PostgreSQL checks. Owned services stopped, disposable storage removed and ports released. No live calls or publication.
+- BLOCKER: simplification review blocked — runtime author model identity unavailable for independent family verification. Local handoff only; contestant owns optional reviews, manifest bump and publication.
+- M-04 DONE: optional review waived under arena policy. Separate real SDK recall passed on Ubuntu.

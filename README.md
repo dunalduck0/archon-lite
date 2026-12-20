@@ -32,11 +32,15 @@ Open **http://127.0.0.1:4201** on the same host. Member 1 maps to the first conf
 
 Recent defaults to latest activity first. Sort by title, creation or activity in either direction. Creator and Participant filters combine in the URL. Participants have submitted at least one accepted prompt; reading or claiming alone does not count.
 
-Stop the app with Ctrl+C, then `docker stop "$PGDATABASE"`. To restart, restore `PGDATABASE`, `PGUSER` and `PGPASSWORD` in the same directory, run `docker start "$PGDATABASE"`, check readiness and run `npm start`. Only one worker can own the database. Losing its connection stops serving; restart explicitly. Queued tasks continue, while interrupted messages must be resubmitted deliberately. A previously dispatched SDK request may still have run.
+Two Sessions can run at once. Each follows its own FIFO queue. A waiting or blocked task holds its Session but frees a slot for other Sessions. Only the accepted author can answer or Stop, even after someone else claims the turn. Stop frees the Session. Once the queue and active task are gone, the author can Resume the same task with saved answers. An unanswered question gets a new ID.
+
+For a synthetic question on each new task, set `C2_QUESTIONS=fixture` before `npm start` with both shared stand-ins enabled. Unset it for ordinary replies. No message text selects this behavior. The 16 KiB limit includes saved answers. “Answer saved; awaiting capacity” means the answer is committed and will continue ahead of followers without another submission.
+
+Stop the app with Ctrl+C, then `docker stop "$PGDATABASE"`. To restart, restore `PGDATABASE`, `PGUSER` and `PGPASSWORD` in the same directory, run `docker start "$PGDATABASE"`, check readiness and run `npm start`. Only one worker can own the database. Losing its connection stops serving and cancels local calls; restart explicitly. Queues and waits survive. A previously dispatched SDK request may still have run. Uncertain work is blocked, not replayed: inspect it, Stop to release followers, then Resume deliberately when free. Older interrupted records are shown as historical blockers without displacing newer work.
 
 ## Checks
 
-Stop the persistent app and database first. Use synthetic data only. The remote launchers require trusted batch SSH to `homeserver-dev`, rootless Docker and free ports 4201 and 4202. They stage fresh sources under `~/arena/c2/` and remove their disposable database on exit.
+Stop the persistent app and database first. Use synthetic data only. The remote launchers require trusted batch SSH to `homeserver-dev`, rootless Docker and free ports 4201 and 4202. They stage fresh sources under `~/arena/c2/`, explicitly select scripted shared questions for recovery checks and clean up their own app, container, volume, certificates, staging directory and temporary browser profiles on exit, including forced failure.
 
 - `npm test` — offline architecture and SDK boundary checks.
 - `npm run remote -- postgres` — stage from Windows and run `npm ci`, offline checks and `npm run test:postgres` on Ubuntu. Exercises real PostgreSQL, loopback HTTP, competing workers, ownership loss and restart recovery with deterministic replies.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export function fake(reply, offered = []) {
+export function fake(reply, offered = [], abort = () => {}) {
   return options => ({
     async createSession(config) {
       assert.equal(options.mode, 'empty');
@@ -18,8 +18,10 @@ export function fake(reply, offered = []) {
           async getCurrentMetadata() { return { tools: offered }; }
         } },
         on(listener) { emit = listener; },
+        abort,
         async sendAndWait({ prompt }) {
-          return { data: { content: await reply(JSON.parse(prompt), emit) } };
+          const content = await reply(JSON.parse(prompt), emit);
+          return typeof content === 'string' ? { data: { content } } : content;
         }
       };
     },

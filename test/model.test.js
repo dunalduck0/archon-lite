@@ -6,13 +6,46 @@ import * as service from '../src/sessions/index.js';
 
 const generate = (history, text, client) => run(history, text, new Map([['101', client]]), '101');
 
-test('shared startup requires explicit stand-ins and ten distinct numeric IDs', () => {
+test('independent SDK calls overlap, abort one and deliver its delayed callback last', async t => {
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  const started = [], canceled = [];
+  const controller = new AbortController();
+  const calls = gates.map(({ promise }, i) => run([], 'task', new Map([['101', fake(() => {
+    started.push(i);
+    return promise;
+  }, [], () => canceled.push(i))]]), '101', { signal: i ? undefined : controller.signal }));
+  await t.waitFor(() => assert.deepEqual(started, [0, 1]));
+  controller.abort();
+  gates[1].resolve('second');
+  assert.deepEqual(await calls[1], { reply: 'second' });
+  gates[0].resolve('late');
+  await calls[0];
+  assert.deepEqual(canceled, [0]);
+});
+
+test('only explicit fixture questions, saved answers count toward serialized limit', async () => {
+  const clients = new Map([['101', fake(() => ({ question: 'Which?' }))]]);
+  assert.ok((await run([], 'ask', clients, '101')).error);
+  assert.deepEqual(await run([], 'task', clients, '101', { questions: true }), { question: 'Which?' });
+  assert.deepEqual(await generate([], 'ask', fake(() => '{"question":"Which?"}')), { reply: '{"question":"Which?"}' });
+  assert.match((await run([], 'task', clients, '101', { answers: ['x'.repeat(16384)] })).error, /shorter/);
+});
+
+test('shared startup requires explicit stand-ins and ten distinct numeric IDs', async () => {
   const env = { C2_OAUTH: 'standin', C2_SDK: 'standin', C2_IDS: '1,2,3,4,5,6,7,8,9,10' };
   for (const change of [{ C2_OAUTH: '' }, { C2_SDK: 'live' }, { C2_IDS: '1,2,3,4,5,6,7,8,9,1' },
     { C2_IDS: '1,2,3,4,5,6,7,8,9,name' }, { C2_IDS: '1' }]) {
     assert.throws(() => service.shared({ ...env, ...change }), /stand-ins/);
   }
-  assert.equal(service.shared(env).members.length, 10);
+  const ordinary = service.shared(env);
+  assert.equal(ordinary.members.length, 10);
+  const text = 'ask a question?';
+  assert.match((await run([], text, ordinary.clients, '1', ordinary)).reply, /ask a question/);
+  const fixture = service.shared({ ...env, C2_QUESTIONS: 'fixture' });
+  const { question } = await run([], text, fixture.clients, '1', fixture);
+  assert.ok(question);
+  const result = await run([], text, fixture.clients, '1', { ...fixture, answers: [{ question, answer: 'blue' }] });
+  assert.match(result.reply, /blue/);
 });
 
 test('deny permissions and tools, preserve complete text history', async () => {
@@ -30,6 +63,7 @@ test('missing saved author cannot select another client', async () => {
 });
 
 test('unsafe configuration, access failure and overflow fail closed', async () => {
+  assert.match((await generate([], 'x', fake(() => 'bad\0reply'))).error, /sign-in/);
   let calls = 0;
   const count = () => { calls++; return 'unexpected'; };
   for (const offered of [null, ['shell']]) {

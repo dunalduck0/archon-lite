@@ -1,7 +1,10 @@
 import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 
-const fields = 'request_id AS "requestId", session_id AS "sessionId", author, text, status, reply, error, activity';
+const fields = `request_id AS "requestId", session_id AS "sessionId", author, text, status,
+  reply, error, activity, version, questions, detached`;
+const occupied = `NOT detached AND status IN ('queued','running','waiting','blocked')`;
+const advance = 'version=version+1, activity=clock_timestamp()';
 
 export async function openStore(onLoss = () => {}) {
   const db = new pg.Client({ host: '127.0.0.1', port: 4202, connectionTimeoutMillis: 5000 });
@@ -31,8 +34,12 @@ export async function openStore(onLoss = () => {}) {
       );
       CREATE INDEX IF NOT EXISTS turns ON runs(session_id, seq);
       SELECT author FROM runs LIMIT 0;
-      UPDATE runs SET status='interrupted', activity=CURRENT_TIMESTAMP,
-        error='Interrupted by restart. Submit again to retry.' WHERE status='running';
+      ALTER TABLE runs ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS questions JSONB NOT NULL DEFAULT '[]',
+        ADD COLUMN IF NOT EXISTS detached BOOLEAN NOT NULL DEFAULT false;
+      UPDATE runs SET status='blocked', detached=(status='interrupted'), ${advance},
+        error='Execution interrupted; result unknown. Stop to release, then Resume when free.'
+        WHERE status IN ('running','interrupted');
     `);
   } catch (error) {
     closed = true;
@@ -63,6 +70,11 @@ export async function openStore(onLoss = () => {}) {
       }
     });
   }
+  async function context(id) {
+    const turns = await rows(`SELECT text, reply, questions FROM runs
+      WHERE session_id=$1 AND status='finished' ORDER BY seq`, [id]);
+    return turns.map(({ questions, ...turn }) => questions.length ? { ...turn, questions } : turn);
+  }
   return {
     async close() {
       closed = true;
@@ -70,15 +82,16 @@ export async function openStore(onLoss = () => {}) {
       await db.end();
     },
     list: () => serial(() => rows(`
-      SELECT session_id AS "sessionId", status, creator, holder, created,
+      SELECT session_id AS "sessionId", (SELECT status FROM runs WHERE session_id=r.session_id
+        ORDER BY (${occupied}) DESC, CASE WHEN ${occupied} THEN seq END, activity DESC LIMIT 1) AS status,
+        creator, holder, created,
         ARRAY(SELECT DISTINCT author FROM runs WHERE session_id=r.session_id ORDER BY author) AS participants,
         (SELECT text FROM runs WHERE session_id=r.session_id ORDER BY seq LIMIT 1) AS title,
         (SELECT max(activity) FROM runs WHERE session_id=r.session_id) AS activity
       FROM runs r JOIN sessions USING(session_id) WHERE seq IN (SELECT max(seq) FROM runs GROUP BY session_id)
       ORDER BY activity DESC, seq DESC`)),
     history: id => serial(() => rows(`SELECT ${fields} FROM runs WHERE session_id=$1 ORDER BY seq`, [id])),
-    context: id => serial(() => rows(`SELECT text, reply FROM runs
-      WHERE session_id=$1 AND status='finished' ORDER BY seq`, [id])),
+    context: id => serial(() => context(id)),
     transfer: (id, author) => transaction(async () => {
       const row = await one('UPDATE sessions SET holder=$2 WHERE session_id=$1 RETURNING holder', [id, author]);
       if (!row) throw Error('Missing');
@@ -102,12 +115,51 @@ export async function openStore(onLoss = () => {}) {
       return one(`INSERT INTO runs(request_id,session_id,requested_session,text,author)
         VALUES($1,$2,$3,$4,$5) RETURNING ${fields}`, [requestId, id, sessionId, text, author]);
     }),
-    claim: () => serial(() => one(`UPDATE runs SET status='running', activity=CURRENT_TIMESTAMP
-      WHERE seq=(SELECT min(seq) FROM runs WHERE status='queued')
-      AND NOT EXISTS (SELECT 1 FROM runs WHERE status='running') RETURNING ${fields}`)),
-    finish: (id, { reply = null, error = null }) => serial(async () =>
-      (await db.query(`UPDATE runs SET status=$1, reply=$2, error=$3,
-        activity=CURRENT_TIMESTAMP WHERE request_id=$4 AND status='running'`,
-      [error ? 'failed' : 'finished', reply, error, id])).rowCount === 1)
+    claim: () => serial(() => one(`WITH heads AS (
+        SELECT DISTINCT ON (session_id) seq, status, version, questions FROM runs
+        WHERE ${occupied} ORDER BY session_id, seq
+      )
+      UPDATE runs SET status='running', ${advance}
+      WHERE (seq,status,version)=(SELECT seq,status,version FROM heads
+        WHERE status='queued' OR (status='waiting' AND questions->-1 ? 'answer')
+        ORDER BY seq LIMIT 1)
+      AND (SELECT count(*) FROM runs WHERE status='running') < 2 RETURNING ${fields}`)),
+    dispatch: (run, start) => serial(async () => {
+      const history = await context(run.sessionId);
+      const current = await one(`SELECT 1 FROM runs WHERE request_id=$1 AND version=$2 AND status='running'`,
+        [run.requestId, run.version]);
+      if (current && !closed) start(history);
+    }),
+    finish: ({ requestId, version }, { reply = null, error = null, question }) => serial(async () =>
+      (await db.query(`UPDATE runs SET status=$1, reply=$2, error=$3, questions=questions || $6::jsonb,
+        ${advance} WHERE request_id=$4 AND version=$5 AND status='running'`,
+      [question ? 'waiting' : error ? 'failed' : 'finished', reply, error, requestId, version,
+        JSON.stringify(question ? [{ id: randomUUID(), question }] : [])])).rowCount === 1),
+    control: (author, { requestId, version, action, questionId, answer }) => transaction(async () => {
+      const run = await one(`SELECT ${fields} FROM runs WHERE request_id=$1 FOR UPDATE`, [requestId]);
+      if (!run) throw Error('Missing');
+      if (run.author !== author) throw Error('Not author');
+      if (run.version !== version) throw Error('Conflict');
+      const last = run.questions.at(-1);
+      let next;
+      if (action === 'answer' && run.status === 'waiting' && last?.id === questionId && !last.answer) {
+        last.answer = answer;
+        next = 'waiting';
+      } else if (action === 'stop' && ['running', 'waiting', 'blocked'].includes(run.status)) {
+        next = 'stopped';
+      } else if (action === 'resume' && run.status === 'stopped') {
+        if (await one(`SELECT 1 FROM runs WHERE session_id=$1 AND ${occupied}`, [run.sessionId])) throw Error('Conflict');
+        next = 'queued';
+        if (last && !last.answer) {
+          last.id = randomUUID();
+          next = 'waiting';
+        }
+      } else throw Error('Conflict');
+      const saved = await one(`UPDATE runs SET status=$1, questions=$2, detached=false, error=NULL, ${advance}
+        WHERE request_id=$3 AND version=$4 AND status=$5 AND author=$6 RETURNING ${fields}`,
+      [next, JSON.stringify(run.questions), requestId, version, run.status, author]);
+      if (!saved) throw Error('Conflict');
+      return saved;
+    })
   };
 }
