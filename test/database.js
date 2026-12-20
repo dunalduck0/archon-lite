@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 import pg from 'pg';
@@ -63,20 +64,45 @@ function certificate(key, cert) {
 }
 
 async function controller(run) {
+  const homes = resolve(name);
+  const reports = [];
   const key = `${name}.key`, cert = `${name}.crt`;
   const token = randomBytes(32).toString('hex');
-  let child, exited, db;
+  let child, exited, db, snapshot;
+  let leaked = false;
+  const records = async () => {
+    const saved = [];
+    for (const table of ['sessions', 'runs', 'sdk_sources', 'artifacts', 'notes', 'memory', 'receipts']) {
+      const { rows } = await db.query(`SELECT to_jsonb(t) AS entry FROM ${table} t ORDER BY 1`);
+      assert.ok(!JSON.stringify(rows).includes('fileCanary'));
+      if (table !== 'artifacts') saved.push(rows);
+    }
+    assert.ok(!leaked);
+    return saved;
+  };
   async function send(message) {
     const response = once(child, 'message');
     child.send(message);
     const [value] = await Promise.race([response, exited]);
+    if (message.author) {
+      assert.match(value, /^[\da-f-]{36}$/);
+      return value;
+    }
     assert.equal(value, message === 'release' ? 'released' : 'ready');
   }
   async function launch(restarted = false) {
     db = await connect();
-    child = fork('test/fixture.js', [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    child = fork('test/fixture.js', [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    for (const stream of [child.stdout, child.stderr]) {
+      let tail = '';
+      stream.on('data', chunk => {
+        tail += chunk;
+        leaked ||= tail.includes('fileCanary');
+        tail = tail.slice(-10);
+      });
+    }
     exited = once(child, 'exit');
-    await send({ mode, token, key, cert, restarted });
+    await send({ mode, token, key, cert, restarted, homes });
   }
   async function stop() {
     if (child?.connected) child.disconnect();
@@ -85,7 +111,61 @@ async function controller(run) {
   }
   async function command(line) {
     stage = 'control';
-    if (line === 'decisions') {
+    if (line === 'snapshot') {
+      snapshot = await records();
+      return 'saved';
+    }
+    if (line === 'unchanged') {
+      assert.deepEqual(await records(), snapshot);
+      const { rows } = await db.query(`SELECT r.author,a.display FROM runs r JOIN sdk_sources s USING(request_id)
+        JOIN artifacts a ON a.source=s.seq WHERE r.text LIKE '<i>first%' OR r.text='queued turn' ORDER BY r.seq`);
+      assert.ok(rows.some(row => row.author === '101' && row.display === 'report.md'));
+      assert.ok(rows.some(row => row.author === '102' && row.display === 'report-2.md'));
+      return 'verified';
+    }
+    if (line === 'remove') {
+      rmSync(reports[0].path);
+      return 'removed';
+    }
+    if (line === 'replace') {
+      const root = dirname(reports[0].path);
+      rmSync(resolve(root, 'docs/example.js'));
+      symlinkSync(reports[0].path, resolve(root, 'docs/example.js'));
+      rmSync(resolve(root, 'picture.png'));
+      symlinkSync(reports[0].path, resolve(root, 'picture.png'));
+      return 'replaced';
+    }
+    if (/^files 10[12]$/.test(line)) {
+      const author = line.slice(6);
+      const sdk = await send({ author });
+      const root = resolve(homes, author, 'session-state', sdk, 'files');
+      mkdirSync(resolve(root, 'docs'), { recursive: true });
+      const path = resolve(root, 'report.md');
+      const body = `# Report ${author}\n\npassword=fileCanary${author}`;
+      writeFileSync(path, body);
+      reports.push({ path, body });
+      if (reports.length === 1) {
+        writeFileSync(resolve(root, 'docs/example.js'), 'const answer = 42;');
+        writeFileSync(resolve(root, 'opaque.bin'), Buffer.from([0, 255]));
+        writeFileSync(resolve(root, 'invalid.png'), Buffer.from([0, 255]));
+        writeFileSync(resolve(root, 'token=fileCanary.md'), 'excluded');
+        writeFileSync(resolve(root, 'picture.png'), Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+        symlinkSync(dirname(root), resolve(root, 'outside'));
+      }
+      if (mode === 'edge' && reports.length === 3) {
+        const { rows: [other] } = await db.query("SELECT session_id FROM runs WHERE text='Zulu'");
+        writeFileSync(resolve(root, 'page.html'), `<h2>Static</h2>
+          <script>parent.document.title='changed';fetch('/claim')</script>
+          <form action="/control"><input></form><a href="/logout">action</a>
+          <img src="https://image.invalid/"><link rel="stylesheet" href="https://style.invalid/">
+          <meta http-equiv="refresh" content="0;url=https://refresh.invalid/">
+          <a href="/sessions/${other.session_id}/files/report.md">Across</a>
+          <a href="https://public.invalid/">Public</a>`);
+      }
+      return 'added';
+    }
+    if (line === 'decisions' || line === 'revoke') {
       await send(line);
       return 'ready';
     }
@@ -134,6 +214,8 @@ async function controller(run) {
       await stop();
       docker('restart', id);
       await launch(true);
+      for (const report of reports) assert.ok(readFileSync(report.path, 'utf8') === report.body);
+      if (reports.length > 1) assert.notEqual(reports[0].body, reports[1].body);
       return 'restarted';
     }
     if (line === 'finished') {
@@ -165,6 +247,7 @@ async function controller(run) {
     finally {
       rmSync(key, { force: true });
       rmSync(cert, { force: true });
+      rmSync(homes, { recursive: true, force: true });
     }
   }
 }
@@ -189,6 +272,15 @@ async function recovery(command) {
   const nonce = randomUUID();
   const first = { requestId: nonce, text: `<i>first</i> ${nonce}` };
   const { sessionId } = await submit(first);
+  const tree = origin + `/sessions/${sessionId}/files`;
+  const get = (suffix = '', auth = cookie) => fetch(tree + suffix, { headers: { cookie: auth } });
+  const files = async () => {
+    const response = await get();
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  stage = 'empty shared tree';
+  assert.deepEqual(await files(), []);
   const metadata = async () => (await (await fetch(api, { headers: { cookie } })).json())[0];
   const initial = await metadata();
   assert.equal(initial.creator, '101');
@@ -203,6 +295,39 @@ async function recovery(command) {
     throw Error('Timed out');
   }
   assert.equal(await command(`verify ${nonce}`), 'verified');
+  assert.equal(await command('files 101'), 'added');
+  stage = 'live mapped report';
+  const original = await files();
+  assert.deepEqual(original.map(entry => entry.path).sort(), ['docs/example.js', 'invalid.png', 'opaque.bin', 'picture.png', 'report.md']);
+  assert.equal(original.find(entry => entry.path === 'invalid.png').supported, false);
+  assert.equal(original.find(entry => entry.path === 'opaque.bin').supported, false);
+  const missing = async suffix => {
+    const res = await get(suffix);
+    assert.equal(res.status, 404);
+    assert.equal(await res.json(), 'not found');
+  };
+  for (const path of ['/unknown', '/outside/files/report.md', '/..%2freport.md', '/opaque.bin']) await missing(path);
+  const verifyReport = async (suffix, author) => {
+    const response = await get(suffix);
+    assert.equal(response.status, 200);
+    assert.ok((await response.text()).includes(`fileCanary${author}`));
+  };
+  await verifyReport('/report.md', '101');
+  await command('replace');
+  await missing('/docs/example.js');
+  await missing('/picture.png');
+  const revoked = await login('member-10');
+  await command('revoke');
+  const loggedOut = await login('member-2');
+  await fetch(origin + '/logout', { method: 'POST', headers: { origin, cookie: loggedOut,
+    'content-type': 'application/json' }, body: '{}' });
+  assert.equal((await fetch(origin + '/login', { method: 'POST', headers: { origin,
+    'content-type': 'application/json' }, body: '{"account":"outsider"}' })).status, 401);
+  for (const auth of ['', revoked, loggedOut, 'c2=outsider']) {
+    for (const suffix of ['', '/report.md']) assert.equal((await get(suffix, auth)).status, 401);
+    assert.equal((await fetch(`${api}/${sessionId}?markdown`, { headers: { cookie: auth } })).status, 401);
+  }
+  console.log('Admission, revocation, unmapped, escaped, binary and replaced files: pass');
   assert.equal(await command('release'), 'released');
   assert.equal(await command('finished'), 'finished');
   for (const text of ['pause', 'queued1']) {
@@ -266,8 +391,20 @@ async function recovery(command) {
   assert.deepEqual(saved.map(row => row.status), ['finished', 'stopped', 'finished', 'finished']);
   assert.deepEqual(saved.map(row => row.author), ['101', '101', '101', '102']);
   assert.equal(saved[3].reply, '102 queued2: 2 after 101 queued1: 1 after <b>saved</b>');
+  assert.equal(await command('files 102'), 'added');
+  stage = 'simultaneous shared polls';
+  const polls = await Promise.all([files(), files(), files()]);
+  for (const poll of polls) assert.deepEqual(poll, polls[0]);
+  await verifyReport('/report.md', '101');
+  await verifyReport('/report-2.md', '102');
   await command('restart');
+  console.log('Distinct synthetic SDK homes survived restart: pass');
   cookie = await login('member-1');
+  stage = 'stable mapped names';
+  await verifyReport('/report.md', '101');
+  await verifyReport('/report-2.md', '102');
+  await command('remove');
+  await missing('/report.md');
   assert.equal((await submit(first)).sessionId, sessionId);
   assert.deepEqual(await history(), saved);
   assert.deepEqual((await history(pending.sessionId))[0], pending);
@@ -282,6 +419,15 @@ async function recovery(command) {
   await submit({ sessionId, text: 'fresh', requestId: randomUUID() });
   await until(4, 'finished');
   assert.equal((await history())[4].reply, `102 fresh: 3 after ${saved[3].reply}`);
+  assert.equal(await command('files 102'), 'added');
+  await missing('/report-3.md');
+  await files();
+  await missing('/report.md');
+  await verifyReport('/report-2.md', '102');
+  await verifyReport('/report-3.md', '102');
+  assert.ok(!JSON.stringify(await history()).includes('fileCanary'));
+  await command('snapshot');
+  console.log('Stable collisions, removed names, dedicated originals and clean records: pass');
   console.log('nonce, release, completion, two app/database restarts and ordered recovery: pass');
 }
 

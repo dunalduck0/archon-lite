@@ -27,3 +27,7 @@ Two concurrent sessions, FIFO per session, fenced Stop/Resume, durable questions
 ## v0.5 | 01:21:29–01:31:04 | Shared memory | 1813 design / 1579 plan words
 
 Bounded session and memory tools, attributed notes, transactional receipts, versioned updates and fail-closed content checking. Offline 13/13 on both machines. PostgreSQL 14/14 including uncertain tool commit and handoff plus restart checks. Ubuntu HTTPS two-profile Edge proof passed after forced cleanup; separate live text recall passed. No release blocker. Tool invocations remain deterministic SDK fixtures; arbitrary unlabeled secrets, artifacts and repository delivery are not proven.
+
+## v0.6 | 01:31:24–01:46:40 | Artifact browser | 2161 design / 967 plan words
+
+Merged per-author artifact trees, stable filenames, Markdown, static HTML, code and image views. Windows and Ubuntu offline 15/15; PostgreSQL 14/14 plus restart and artifact checks. Two-profile Edge passed isolated previews, cross-session links and sign-out after forced failure cleanup. Separate live text recall passed. No release blocker. File producers are synthetic SDK fixtures; real multi-user SDK files and repository work remain outstanding.

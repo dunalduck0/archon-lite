@@ -21,20 +21,27 @@ function recent(row) {
   return link;
 }
 
+// Only sanitized fields of the checked Markdown response enter this sink.
+function formatted(html, className, prefix = '') {
+  const node = element('div', prefix, className);
+  node.insertAdjacentHTML('beforeend', html);
+  return node;
+}
+
 function turn(row, occupied) {
   const card = document.createElement('article');
-  card.append(element('small', `Author ${row.author}`), element('p', row.text, 'prompt'), element('small', row.status));
+  card.append(element('small', `Author ${row.author}`), formatted(row.prompt, 'prompt'), element('small', row.status));
   for (const item of row.questions) {
-    card.append(element('p', item.question));
-    if (item.answer) card.append(element('p', `Answer: ${item.answer}`));
+    card.append(formatted(item.question));
+    if (item.answer) card.append(formatted(item.answer, 'answer', 'Answer: '));
   }
   const last = row.questions.at(-1);
   if (row.status === 'blocked') {
     card.append(element('p', `Last confirmed step: ${last?.answer ? 'answer saved' : 'task accepted'}`));
   }
   if (row.status === 'waiting' && last.answer) card.append(element('p', 'Answer saved; awaiting capacity'));
-  for (const note of row.notes) card.append(element('p', `Agent note · ${row.author}: ${note}`, 'note'));
-  if (row.reply) card.append(element('p', row.reply, 'reply'));
+  for (const note of row.notes) card.append(formatted(note, 'note', `Agent note · ${row.author}: `));
+  if (row.reply) card.append(formatted(row.reply, 'reply'));
   if (row.error) card.append(element('p', row.error, 'error'));
   if (row.author !== user) return card;
   function action(label, extra = () => ({})) {
@@ -111,13 +118,58 @@ function controls() {
   const row = list.find(item => item.sessionId === id);
   const mine = !id || row?.holder === user;
   $('#holder').textContent = row ? `Holder ${row.holder}` : '';
+  $('#files').hidden = !row || user === 'live';
   $('#claim').hidden = !row || mine;
   $('#claim').disabled = busy;
   for (const button of document.querySelectorAll('article button')) button.disabled = busy;
   $('form button').disabled = $('textarea').disabled = busy || !mine;
 }
 
+function resetTree() {
+  $('#tree').hidden = true;
+  $('#tree').replaceChildren();
+  $('#files').setAttribute('aria-expanded', 'false');
+}
+$('#files').onclick = () => {
+  $('#tree').hidden = !$('#tree').hidden;
+  $('#files').setAttribute('aria-expanded', String(!$('#tree').hidden));
+  refresh();
+};
+
+function tree(id, entries) {
+  const open = new Set(Array.from(document.querySelectorAll('#tree details[open]'), node => node.dataset.path));
+  const root = document.createDocumentFragment();
+  const folders = new Map();
+  for (const { path, author, modified, supported } of entries) {
+    const parts = path.split('/');
+    const name = parts.pop();
+    let parent = root, key = '';
+    for (const part of parts) {
+      key += '/' + part;
+      if (!folders.has(key)) {
+        const folder = element('details', '');
+        folder.dataset.path = key;
+        folder.open = open.has(key);
+        folder.append(element('summary', part));
+        folders.set(key, folder);
+        parent.append(folder);
+      }
+      parent = folders.get(key);
+    }
+    const leaf = element(supported ? 'a' : 'span', name);
+    leaf.title = `Author ${author} · ${modified}`;
+    if (supported) {
+      leaf.href = `/sessions/${id}/files/` + path.split('/').map(encodeURIComponent).join('/');
+      leaf.target = '_blank';
+      leaf.rel = 'noopener noreferrer';
+    }
+    parent.append(leaf);
+  }
+  $('#tree').replaceChildren(root);
+}
+
 function clear() {
+  resetTree();
   epoch++;
   revision++;
   user = previous = pending = undefined;
@@ -147,17 +199,20 @@ async function refresh() {
     const me = await request('/me');
     if (current !== revision) return;
     if (user && user !== me) return clear();
-    const [rows, turns] = await Promise.all([
-      request('/runs'), id ? request('/runs/' + encodeURIComponent(id)) : []
+    const [rows, turns, entries] = await Promise.all([
+      request('/runs'), id ? request('/runs/' + encodeURIComponent(id) + '?markdown') : [],
+      id && !$('#tree').hidden ? request(`/sessions/${encodeURIComponent(id)}/files`) : []
     ]);
     if (current !== revision || id !== selected()) return;
     user = me;
     $('#connection').textContent = '';
     const history = JSON.stringify([id, turns]);
     const recent = JSON.stringify(rows);
+    const files = JSON.stringify([id, entries]);
+    if (files !== previous?.files) tree(id, entries);
     const changed = history !== previous?.history;
-    if (!changed && previous.recent === recent) return;
-    previous = { history, recent };
+    if (!changed && previous.recent === recent && files === previous.files) return;
+    previous = { history, recent, files };
     list = rows;
     $('#login').hidden = true;
     $('#home').hidden = $('main').hidden = false;
@@ -201,6 +256,7 @@ $('#logout').onclick = async () => {
 };
 
 window.addEventListener('popstate', () => {
+  resetTree();
   if (!user) return;
   renderList();
   previous = undefined;

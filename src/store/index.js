@@ -34,6 +34,16 @@ export async function openStore(onLoss = () => {}) {
         activity TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
       CREATE INDEX IF NOT EXISTS turns ON runs(session_id, seq);
+      CREATE TABLE IF NOT EXISTS sdk_sources (
+        seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        request_id TEXT NOT NULL REFERENCES runs(request_id), author TEXT NOT NULL, sdk TEXT NOT NULL,
+        UNIQUE(author,sdk)
+      );
+      CREATE TABLE IF NOT EXISTS artifacts (
+        session_id TEXT NOT NULL REFERENCES sessions, source BIGINT NOT NULL REFERENCES sdk_sources,
+        original TEXT NOT NULL, display TEXT NOT NULL,
+        PRIMARY KEY(session_id,display), UNIQUE(source,original)
+      );
       SELECT author FROM runs LIMIT 0;
       ALTER TABLE runs ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 0,
         ADD COLUMN IF NOT EXISTS questions JSONB NOT NULL DEFAULT '[]',
@@ -109,6 +119,25 @@ export async function openStore(onLoss = () => {}) {
       return act(rows, run, call, bound);
     }),
     confirm: (run, admit) => serial(() => authorize(run, admit)),
+    bind: (run, admit, sdk) => transaction(async () => {
+      await authorize(run, admit);
+      await db.query('INSERT INTO sdk_sources(request_id,author,sdk) VALUES($1,$2,$3)',
+        [run.requestId, run.author, sdk]);
+    }),
+    sources: id => serial(() => rows(`SELECT s.seq AS source,s.author,s.sdk FROM sdk_sources s
+      JOIN runs r USING(request_id) WHERE r.session_id=$1 ORDER BY s.seq`, [id])),
+    source: (id, display) => serial(() => one(`SELECT s.author,s.sdk,a.original FROM artifacts a
+      JOIN sdk_sources s ON s.seq=a.source JOIN runs r USING(request_id)
+      WHERE a.session_id=$1 AND r.session_id=$1 AND a.display=$2`, [id, display])),
+    reserve: (id, entries, assign) => transaction(async () => {
+      const saved = await rows('SELECT source,original,display FROM artifacts WHERE session_id=$1', [id]);
+      const { additions, tree } = assign(entries, saved);
+      for (const { source, original, display } of additions) {
+        await db.query('INSERT INTO artifacts(session_id,source,original,display) VALUES($1,$2,$3,$4)',
+          [id, source, original, display]);
+      }
+      return tree;
+    }),
     context: id => serial(() => context(id)),
     transfer: (id, author) => transaction(async () => {
       const row = await one('UPDATE sessions SET holder=$2 WHERE session_id=$1 RETURNING holder', [id, author]);

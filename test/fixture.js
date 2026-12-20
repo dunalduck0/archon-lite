@@ -6,7 +6,11 @@ import { readFileSync } from 'node:fs';
 
 const release = Promise.withResolvers();
 let decisions = false;
-const fixture = author => fake(async ({ text, history, answers }, emit, invoke) => {
+const latest = new Map();
+const fixture = author => fake(async (input, emit, invoke, sdk) => {
+  if (JSON.stringify(input).includes('fileCanary')) throw Error('Unexpected context');
+  latest.set(author, sdk);
+  const { text, history, answers } = input;
   if (mode === 'test' && author === '107') {
     const saved = await invoke('stable', 'note.append', { text: 'decision token=canaryFirst' });
     const changed = await invoke('stable', 'note.append', { text: 'decision token=canaryOther' });
@@ -37,13 +41,19 @@ const fixture = author => fake(async ({ text, history, answers }, emit, invoke) 
   if (history.some(turn => turn.text === 'pause' && !turn.questions?.[0]?.answer)) throw Error('Unexpected replay');
   return `${author} ${text}: ${history.length} after ${history.at(-1).reply}`;
 });
-const [{ mode, token, key, cert, restarted }] = await once(process, 'message');
+const [{ mode, token, key, cert, restarted, homes }] = await once(process, 'message');
 const lan = mode === 'test' ? undefined : {
   token: Buffer.from(token), tls: { key: readFileSync(key), cert: readFileSync(cert) }
 };
-const close = await start(mode === 'live' ? singleUserSmoke() :
-  shared({ ...process.env, C2_QUESTIONS: 'fixture', C2_TOOLS: 'fixture' }, fixture), lan);
+const config = mode === 'live' ? singleUserSmoke() :
+  shared({ ...process.env, C2_QUESTIONS: 'fixture', C2_TOOLS: 'fixture', C2_FILES: 'fixture' }, fixture, homes);
+const close = await start(config, lan);
 process.on('message', message => {
+  if (message === 'revoke') {
+    config.members.pop();
+    process.send('ready');
+  }
+  if (message.author) process.send(latest.get(message.author) ?? 'missing');
   if (message === 'decisions') {
     decisions = true;
     process.send('ready');

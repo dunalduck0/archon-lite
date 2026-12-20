@@ -1,11 +1,12 @@
 import { openStore } from '../store/index.js';
 import { generate, liveClient, standin } from '../model/index.js';
 import { bounded, checked, contentPolicy, parseCall, validId } from './content.js';
+import { artifacts } from './files.js';
 export { contentPolicy };
 
 const validText = value => typeof value === 'string' && value.trim() && !value.includes('\0');
 
-export function shared(env = process.env, factory = standin) {
+export function shared(env = process.env, factory = standin, homes) {
   const members = (env.C2_IDS ?? '').split(',');
   if (env.C2_OAUTH !== 'standin' || env.C2_SDK !== 'standin' ||
       members.length !== 10 || new Set(members).size !== 10 ||
@@ -14,6 +15,7 @@ export function shared(env = process.env, factory = standin) {
   }
   const questions = env.C2_QUESTIONS === 'fixture';
   return { members, questions, policy: contentPolicy(env), toolsFixture: env.C2_TOOLS === 'fixture',
+    homes: factory !== standin && env.C2_FILES === 'fixture' ? homes : undefined,
     clients: new Map(members.map(id => [id, factory(id, questions)])) };
 }
 
@@ -21,7 +23,7 @@ export function singleUserSmoke() {
   return { members: ['live'], clients: new Map([['live', liveClient]]), single: true, policy: contentPolicy(process.env) };
 }
 
-export async function sessions({ members, clients, single, questions, policy, toolsFixture }, onLoss = () => {}) {
+export async function sessions({ members, clients, single, questions, policy, toolsFixture, homes }, onLoss = () => {}) {
   const { check, fingerprint } = policy;
   const safe = value => checked(check, value);
   const identifier = value => validId(value) && check(value) === value;
@@ -42,6 +44,7 @@ export async function sessions({ members, clients, single, questions, policy, to
     onLoss();
   }
   const store = await openStore(stop);
+  const files = artifacts(single ? undefined : homes, check);
 
   async function execute(run, history) {
     const key = `${run.requestId}:${run.version}`;
@@ -77,7 +80,11 @@ export async function sessions({ members, clients, single, questions, policy, to
       let result;
       try {
         result = safe(await generate(safe(history), check(run.text), clients, admit(run.author), {
-          signal: controller.signal, questions, answers: safe(run.questions), toolsFixture: !single && toolsFixture, invoke
+          signal: controller.signal, questions, answers: safe(run.questions), toolsFixture: !single && toolsFixture, invoke,
+          bind: files && (async sdk => {
+            if (!identifier(sdk)) throw Error('Invalid');
+            await store.bind(run, admit, sdk);
+          })
         }).catch(() => ({ error: 'Copilot cleanup failed. Check local access and retry.' })));
       } catch {
         result = { error: 'Content withheld' };
@@ -110,6 +117,18 @@ export async function sessions({ members, clients, single, questions, policy, to
   return {
     single,
     admit,
+    async files(author, id, path) {
+      admit(author);
+      if (!identifier(id)) throw Error('Missing');
+      if (!files) return path === undefined ? [] : null;
+      if (path !== undefined) {
+        if (!path || path.includes('\0') || check(path) !== path) return null;
+        const source = await store.source(id, path);
+        return source && files.read(source);
+      }
+      const entries = await files.scan(await store.sources(id));
+      return safe(await store.reserve(id, entries, files.assign));
+    },
     login(account) {
       const index = members.findIndex((_, i) => account === `member-${i + 1}`);
       return admit(members[index]);

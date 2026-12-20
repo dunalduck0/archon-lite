@@ -1,0 +1,24 @@
+const [preview, code] = document.querySelectorAll('button');
+if (preview) {
+  for (const button of [preview, code]) button.onclick = () => {
+    document.querySelector('section').hidden = button === code;
+    document.querySelector('pre').hidden = button === preview;
+  };
+}
+function clear() {
+  document.title = 'Signed out';
+  document.body.replaceChildren();
+}
+async function verify() {
+  try {
+    const response = await fetch('/me');
+    if (!response.ok || await response.json() !== document.body.dataset.author) return clear();
+    setTimeout(verify, 650);
+  } catch { clear(); }
+}
+if (document.body.dataset.author) {
+  window.addEventListener('pagehide', clear);
+  verify();
+} else if ((await fetch('/me')).ok) {
+  location.reload();
+}

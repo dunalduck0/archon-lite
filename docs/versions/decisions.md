@@ -32,3 +32,8 @@
 - Which secrets? Configured literals, GitHub tokens, labeled passwords/tokens/keys, authorization headers and PEM private keys. No promise to recognize arbitrary unlabeled secrets. Save scope before planning? Yes, flow 6 updated.
 - Approve design, map and limits? Yes: 16 distinct calls per run, 4 KiB requests, 20 items and 8 KiB results, stable keyed fingerprints, version-checked updates and explicit fixture calls.
 - Approve M-05? Yes. Who checks delivery? Contestant performs direct Ubuntu and Edge checks after source handoff, not a nonexistent hosted gate.
+
+## v0.6
+
+- Approve both documents and boundaries? Yes. Model binds synthetic author roots, Sessions confines reads, Store reserves display names. Keep raw file bodies out of PostgreSQL, logs and model context. Sanitize rendered previews.
+- Plan questions? None. Approve M-06 and established rendering libraries; point the prior handoff at its archive.

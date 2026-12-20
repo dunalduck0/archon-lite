@@ -1,4 +1,4 @@
-# Archon-Lite v0.5 design
+# Archon-Lite v0.6 design
 
 ## Scope and assumptions
 
@@ -6,11 +6,12 @@ Alice asks the agent to save a decision. Bob later asks in another Session what 
 
 ### Decisions
 
+- Adopt [UI §§6–8](../target/ui-v1.0.md#6-session-page) for [shared artifacts and Markdown](#7-shared-artifacts-and-markdown), excluding PRs. Bob can inspect Alice’s report even after another author adds a report at the same path. The [v0.5 report](../versions/report.md) demonstrated shared tools and redaction, not artifact handling.
 - Admit only a roster of ten distinct GitHub account IDs, not display names. All admitted members can read all Sessions. Only the current turn holder can submit new work.
 - Follow the [target lifecycle](../target/design-v1.0.md) for text tasks. Only the author can answer, Stop or Resume, regardless of holder. Keep one exclusive PostgreSQL worker but run two distinct Sessions concurrently, FIFO within each. The [v0.3 log](../versions/plan-v0.3.md#progress-log) demonstrated shared handoff and serial recovery, not concurrent execution or fencing.
 - Keep Sessions responsive in Edge. The [target lifecycle](../target/design-v1.0.md) and [UI](../target/ui-v1.0.md) are guidance. The [Edge probe](edge-ssh-probe.md) demonstrated synthetic rendering only.
 - Shared mode requires explicitly selected deterministic OAuth and per-author SDK stand-ins. Never use live OAuth, another account or host credentials there. Keep the v0.2 single-user real SDK smoke separate.
-- Adopt the [shared Session and memory tools](../target/design-v1.0.md#agent-tools) only through explicit per-author SDK stand-in calls. Bound, fence and attribute actions; make retries idempotent. Redact secrets before persistence, logging or display, without override. The [v0.4 handoff](../exec-plans/active/plan.md#progress-log) demonstrated concurrent runs, controls and recovery, not these tool or redaction guarantees.
+- Adopt the [shared Session and memory tools](../target/design-v1.0.md#agent-tools) only through explicit per-author SDK stand-in calls. Bound, fence and attribute actions; make retries idempotent. Redact secrets before persistence, logging or display, without override. The [v0.4 handoff](../versions/plan-v0.4.md#progress-log) demonstrated concurrent runs, controls and recovery, not these tool or redaction guarantees.
 
 ### Assumptions and boundaries
 
@@ -29,7 +30,7 @@ flowchart TD
 
 | Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
 |---|---|---|---|---|
-| C-01 | Web | `src/web/` | Entry point | Handle sign-in/out and pass verified identity, never browser-supplied authorship. Reject foreign hosts, cross-origin writes and blank text. Render safe text literally; distinguish agent notes from human turns. |
+| C-01 | Web | `src/web/` | Entry point | Handle sign-in/out and pass verified identity, never browser-supplied authorship. Reject foreign hosts, cross-origin writes and blank text. Render safe text literally except for flow 7; distinguish agent notes from human turns. |
 | C-02 | Sessions | `src/sessions/` | Web | Check admission for list, history, claim, submission (request ID, optional Session ID, text) and run controls (run, observed version, question ID and answer where applicable). Reject missing targets, unauthorized or stale writes and conflicting IDs. Schedule only while exclusive. |
 | C-03 | Store | `src/store/` | Sessions | Acquire exclusive ownership or refuse startup. Atomically check rights and state on writes and tool actions. Persist creator, holder, ordered authored turns, queue, execution fences, questions, answers, outcomes, notes, shared memory and action receipts. Never acknowledge uncertain commits. |
 | C-04 | Model | `src/model/` | Sessions | Saved author, successful context, task and saved answers yield a reply, safe error or explicit shared SDK test fixture question. Only the shared stand-in may invoke a Sessions-supplied handler with call ID, operation and arguments for a safe result or denial. Support cancellation. Missing author credentials fail closed without substitution. |
@@ -90,13 +91,24 @@ Check prompts, answers, questions, replies, notes, memory, tool inputs and outpu
 
 Use one content policy for configured literals, GitHub token formats, labeled password/token/key values, authorization headers and PEM private keys. Check complete values before truncation so snippets cannot bypass it. Keep diagnostics to fixed event codes.
 
+### 7. Shared artifacts and Markdown
+
+1. Only an explicit synthetic shared SDK fixture populates `session-state/<sdk-session-id>/files/` under each accepted author’s own server-side Copilot home. No prompt triggers, live SDK permissions or new tools. Sessions merges every SDK session used by this Session’s runs.
+2. Files opens a side panel containing only a collapsible tree. Update as files appear; show author and modification time on hover. Keep assigned paths stable across updates and restarts. A second `report.md` becomes `report-2.md` if free.
+3. Web checks admission on every page, file request and update. Open text and images in new tabs at `/sessions/<id>/files/<path>`. Allow links across shared Sessions. Resolve only mapped files confined to the destination Session’s artifact folders. Return “not found” otherwise, including for unsupported binaries, which remain listed without links.
+4. Show artifacts as written, without redaction. Offer Preview/Code for Markdown and static HTML, syntax highlighting for other text and pictures for images. Apply the same Markdown rendering to checked conversation content. Sanitize Markdown, escape embedded HTML and allow only `http`, `https` and `mailto` links.
+5. Sandbox HTML in an iframe without scripts, forms or same-origin access. Block automatic remote loads with content security policy. Open user-followed artifact and public links in separate tabs. Rendering untrusted files must never trigger actions.
+
+Proposal: Model supplies trusted author/SDK session bindings; Sessions lists and opens confined regular files, rejecting symlinks. Store reserves each source’s unique display path transactionally, even after removal, so old links never switch authors. Keep file bodies out of PostgreSQL, logs and model context.
+
 ## Architecture invariants
 
 - **A-01 — Isolation (structural and behavioral).** Only Model imports the SDK. Allow only flow 5 callbacks in shared stand-ins. Keep live tools disabled and deny permission requests in every mode. Fail closed if denial cannot be enforced or required stand-ins are absent.
 - **A-02 — Ordering (behavioral).** One owner, one active head per Session, at most two running Sessions. Identical submission retries return the original run. PostgreSQL fences every execution; superseded work cannot write or trigger another action.
 - **A-03 — Identity (behavioral).** Creator and accepted author IDs never change. Claims, sign-out and recovery cannot redirect execution to another account.
 - **A-04 — Tool effects (behavioral).** Every action is bounded, attributed and fenced. One logical write has at most one committed effect across retries and restarts.
-- **A-05 — Redaction (behavioral).** No unchecked content reaches persistence, logs or display. Failed checks have no bypass.
+- **A-05 — Redaction (behavioral).** No unchecked content reaches persistence, logs or display except the original SDK files and their dedicated artifact views in flow 7. Failed checks have no bypass. Storage of application records, logs and conversations remains subject to flow 6.
+- **A-06 — Artifact safety (behavioral).** Only admitted members can browse confined files. Stable names cannot redirect to another source. Previewing content grants no execution or action authority.
 
 ## Open questions and risks
 

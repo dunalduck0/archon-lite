@@ -46,11 +46,19 @@ Provision a separate random 32-byte key as 64 hex digits in an operator secret s
 
 Only the scripted per-author clients in the shared checks select `C2_TOOLS=fixture` and make explicit calls. Ordinary `npm start` replies, prompts, browser requests and the live smoke cannot select actions. The fixture searches Session titles by text/status, searches passages, reads Session history, appends literal agent notes to the current Session, and searches, reads, creates or version-updates shared memory. Results identify the source. A run has 16 distinct admitted calls across continuations, 4 KiB per request and 20 items/8 KiB per result (`incomplete` signals truncation). Identical call IDs and arguments reuse committed results, including after Stop/Resume; changed inputs conflict. Stop does not undo a saved note.
 
+## Shared files and Markdown
+
+Only the shared test controller selects `C2_FILES=fixture` with injected SDK clients and a fresh staging root. Its explicit commands populate `<root>/<author>/session-state/<sdk-session-id>/files/`; prompts, ordinary `npm start` and the live smoke do not. Wait for the fixture's `ready` and the PostgreSQL nonce check before adding the first files. The same homes and disposable volume survive controller restarts, then are removed on exit.
+
+Open **Files** in a Session to follow its tree. Names stay reserved even after removal. Admitted readers can open original, **unredacted** UTF-8 text or PNG, JPEG, GIF and WebP pictures in separate tabs. Unsupported binaries have no link. Use synthetic files only. The Ubuntu reader uses `/proc/self/fd` and refuses symlinks. Markdown in history is checked before rendering; embedded HTML stays literal. Static HTML previews strip active content and automatic loads; follow links explicitly. The sandbox cannot send the Strict cookie, so a user-opened destination checks sign-in again before loading the file.
+
 ## Checks
 
 Stop the persistent app and database first. Use synthetic data only. The remote launchers require trusted batch SSH to `homeserver-dev`, rootless Docker and free ports 4201 and 4202. They stage fresh sources under `~/arena/c2/`, explicitly select scripted shared questions for recovery checks and clean up their own app, container, volume, certificates, staging directory and temporary browser profiles on exit, including forced failure.
 
-- `npm test` — offline architecture, content, bounds and SDK boundary checks.
+Run `npm ci` on Windows Node 24, then run the PostgreSQL launcher, `npm run edge -- --force-failure` (expect nonzero at forced cleanup), then the normal Edge launcher, serially. Check for released ports after each run. Edge intercepts public destinations without contacting them.
+
+- `npm test` — offline architecture, content, bounds, naming, rendering and SDK boundary checks.
 - `npm run remote -- postgres` — stage from Windows and run `npm ci`, offline checks and `npm run test:postgres` on Ubuntu. Exercises real PostgreSQL, loopback HTTP, competing workers, ownership loss and restart recovery with deterministic replies.
 - `npm run edge` — two disposable Windows Edge profiles and a disposable database, shared turn handoff, recovery, filters, sorting, themes, layouts, a literal note and a sourced decision in another Session. The controller generates a disposable fingerprint key and retains it through app/database restarts, as in the PostgreSQL checks.
 - `npm run live` — separate single-user smoke only, not shared verification. Windows Edge with the real SDK on Ubuntu using existing operator authentication. Sends only a generated synthetic label and a recall question. No simulated fallback.

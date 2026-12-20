@@ -17,6 +17,7 @@ function lint(path, source) {
   for (const { specifier } of new SourceTextModule(source).moduleRequests) {
     if (specifier.startsWith('node:') && specifier !== 'node:module') continue;
     if (specifier === 'pg' && owner === 'store') continue;
+    if (owner === 'web' && ['markdown-it', 'sanitize-html', 'highlight.js'].includes(specifier)) continue;
     if (specifier === '@github/copilot-sdk' && owner === 'model') continue;
     if (specifier.startsWith('.') && !/[\\%?#]/.test(specifier)) {
       const [root, target] = posix.join(posix.dirname(path), specifier).split('/');
@@ -38,6 +39,10 @@ test('A-01 production edges', () => {
 test('A-01 valid and forbidden fixtures carry line and remediation', () => {
   lint('src/model/ok.js', `import { CopilotClient } from '@github/copilot-sdk'`);
   lint('src/web/ok.js', `import '../sessions/index.js'`);
+  for (const lib of ['markdown-it', 'sanitize-html', 'highlight.js']) {
+    lint('src/web/render.js', `import '${lib}'`);
+    assert.throws(() => lint('src/model/bad.js', `import '${lib}'`), /A-01 src\/model\/bad.js:1 .*Web/);
+  }
   lint('src/store/ok.js', `import pg from 'pg'`);
   assert.throws(() => lint('src/sessions/bad.js', `import 'pg'`), /A-01 src\/sessions\/bad.js:1 .*Store/);
   for (const snippet of [

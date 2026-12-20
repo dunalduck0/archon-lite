@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 
 export function fake(reply, offered = [], abort = () => {}) {
   return options => ({
@@ -12,7 +13,7 @@ export function fake(reply, offered = [], abort = () => {}) {
       assert.equal(config.hooks.onPreToolUse({}).permissionDecision, 'deny');
       let emit;
       return {
-        sessionId: 'synthetic',
+        sessionId: randomUUID(),
         rpc: { tools: {
           async initializeAndValidate() {},
           async getCurrentMetadata() { return { tools: offered }; }
@@ -20,7 +21,7 @@ export function fake(reply, offered = [], abort = () => {}) {
         on(listener) { emit = listener; },
         abort,
         async sendAndWait({ prompt, invoke }) {
-          const content = await reply(JSON.parse(prompt), emit, invoke);
+          const content = await reply(JSON.parse(prompt), emit, invoke, this.sessionId);
           return typeof content === 'string' ? { data: { content } } : content;
         }
       };

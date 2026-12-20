@@ -6,6 +6,9 @@ import { withEdge } from './profile.js';
 const url = 'https://192.168.1.55:4201';
 const live = process.argv[2] === 'live';
 let stage = 'Ubuntu startup';
+const attempts = [];
+let watching = false;
+let writes = 0;
 
 async function open(page) {
   stage = 'Sessions readiness';
@@ -14,12 +17,12 @@ async function open(page) {
   await page.getByRole('heading', { name: 'Sessions', exact: true }).waitFor();
 }
 
-async function submit(page, text) {
+async function submit(page, text, displayed = text) {
   await page.locator('textarea').fill(text);
   const response = page.waitForResponse(r => r.request().method() === 'POST');
   await page.getByRole('button', { name: 'Send' }).click();
   assert.equal((await response).status(), 202);
-  await page.locator('article .prompt').filter({ hasText: text }).last().waitFor();
+  await page.locator('article .prompt').filter({ hasText: displayed }).last().waitFor();
 }
 
 async function answer(page, count) {
@@ -38,7 +41,11 @@ async function protect(context, page, key) {
   assert.equal((await page.goto(url)).status(), 403);
   await context.route('**/*', route => {
     const request = route.request();
-    if (new URL(request.url()).origin !== url) return route.abort();
+    if (watching && request.method() !== 'GET') writes++;
+    if (new URL(request.url()).origin !== url) {
+      attempts.push([request.url(), Object.hasOwn(request.headers(), 'x-c2-key')]);
+      return route.abort();
+    }
     return route.continue({ headers: { ...request.headers(), 'x-c2-key': key } });
   });
   await open(page);
@@ -48,6 +55,76 @@ async function login(page, number) {
   await page.locator('#account').selectOption(`member-${number}`, { timeout: 5000 });
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByText(`Signed in as ${100 + number}`, { exact: true }).waitFor();
+}
+
+async function checkTrees(profiles) {
+  async function tab(page, link) {
+    const opened = page.context().waitForEvent('page', { timeout: 6000 });
+    await link.click();
+    const result = await opened;
+    await result.waitForLoadState();
+    return result;
+  }
+
+  async function inspect(page) {
+    const tree = page.locator('#tree');
+    const link = name => tree.getByRole('link', { name, exact: true });
+    stage = 'tree metadata';
+    await link('report-2.md').waitFor();
+    assert.match(await link('report.md').getAttribute('title'), /^Author 101 · \d{4}-.*Z$/);
+    assert.match(await link('report-2.md').getAttribute('title'), /^Author 102 · \d{4}-.*Z$/);
+    assert.equal(await tree.locator('span').getByText('opaque.bin').count(), 1);
+    assert.equal(await link('opaque.bin').count(), 0);
+    assert.equal(await tree.locator(':scope > :not(details,a,span)').count(), 0);
+    assert.equal(await link('example.js').isVisible(), false);
+    await tree.locator('summary').click();
+    stage = 'highlighted text';
+    const js = await tab(page, link('example.js'));
+    assert.equal(await js.locator('.hljs-keyword').textContent(), 'const');
+    await js.close();
+    stage = 'picture';
+    const image = await tab(page, link('picture.png'));
+    assert.equal(await image.locator('img').evaluate(node => node.naturalWidth), 1);
+    await image.close();
+    stage = 'Markdown preview and code';
+    const report = await tab(page, link('report.md'));
+    assert.equal(report.url(), `${url}/sessions/${new URL(page.url()).hash.slice(1)}/files/report.md`);
+    assert.equal(await report.locator('section h1').textContent(), 'Report 101');
+    await report.getByText('Code', { exact: true }).click();
+    assert.ok((await report.locator('pre').innerText()).includes('password=fileCanary101'));
+    await report.getByText('Preview', { exact: true }).click();
+    assert.ok(await report.locator('section').isVisible());
+    await report.close();
+    stage = 'static preview isolation';
+    const html = await tab(page, link('page.html'));
+    const frame = html.frameLocator('iframe');
+    assert.equal(await frame.locator('h2').textContent(), 'Static');
+    assert.equal(await frame.locator('script,form,input,img,link,meta[http-equiv=refresh]').count(), 0);
+    assert.equal(await frame.locator('a').count(), 2);
+    assert.ok(await html.locator('iframe').evaluate(node => node.contentDocument === null &&
+      !['allow-scripts', 'allow-forms', 'allow-same-origin'].some(value => node.sandbox.contains(value))));
+    assert.match(await frame.locator('meta').getAttribute('content'), /default-src 'none'/);
+    await html.getByText('Code', { exact: true }).click();
+    assert.ok((await html.locator('pre').innerText()).includes('<script>'));
+    await html.getByText('Preview', { exact: true }).click();
+    assert.deepEqual(attempts, []);
+    stage = 'cross-Session preview tab';
+    const cross = await tab(html, frame.getByText('Across'));
+    stage = 'cross-Session address';
+    assert.equal(cross.url(), url + await frame.getByText('Across').getAttribute('href'));
+    stage = 'cross-Session destination';
+    await cross.locator('section h1').filter({ hasText: 'Report 102' }).waitFor({ timeout: 4000 });
+    await cross.close();
+    stage = 'deliberate public navigation';
+    const publicTab = await tab(html, frame.getByText('Public'));
+    assert.deepEqual(attempts.splice(0), [['https://public.invalid/', false]]);
+    await publicTab.close();
+    await html.close();
+  }
+  for (const profile of profiles) {
+    await inspect(profile);
+    await profile.locator('#files').click();
+  }
 }
 
 async function home(page, title) {
@@ -105,6 +182,17 @@ async function demonstrate(context, page, command, peer) {
     stage = 'forced cleanup';
     throw Error();
   }
+  if (!live) {
+    stage = 'popup and foreign request control';
+    const popup = context.waitForEvent('page');
+    await page.evaluate(() => window.open('about:blank', '_blank', 'noopener'));
+    await (await popup).close();
+    const probe = await context.newPage();
+    await probe.goto('https://control.invalid/').catch(() => {});
+    await probe.close();
+    assert.deepEqual(attempts.splice(0), [['https://control.invalid/', false]]);
+    console.log('Popup and aborted request without key: pass');
+  }
   if (live) {
     const token = 'mint-' + randomUUID().slice(0, 8);
     stage = 'SDK first reply';
@@ -127,8 +215,12 @@ async function demonstrate(context, page, command, peer) {
   stage = 'peer reads literal title';
   await peer.getByRole('link', { name: title }).click();
   await peer.getByText('Author 101', { exact: true }).waitFor();
-  await page.close();
+  stage = 'live tree while running';
+  for (const profile of [page, peer]) await profile.locator('#files').click();
   assert.equal(await command('verify ' + nonce), 'verified');
+  assert.equal(await command('files 101'), 'added');
+  for (const profile of [page, peer]) await profile.locator('#tree').getByText('report.md').waitFor();
+  await page.close();
   assert.equal(await command('release'), 'released');
   stage = 'completion with author disconnected';
   assert.equal(await command('finished'), 'finished');
@@ -148,6 +240,11 @@ async function demonstrate(context, page, command, peer) {
     await owner.locator('.new').click();
     await submit(owner, text);
     await answer(owner, 1);
+    if (text === 'Zulu') {
+      assert.equal(await command('files 102'), 'added');
+      await owner.locator('#files').click();
+      await owner.locator('#tree').getByText('report.md').waitFor();
+    }
   }
   stage = 'claim without submission';
   await peer.getByRole('link', { name: 'Mike' }).click();
@@ -167,12 +264,20 @@ async function demonstrate(context, page, command, peer) {
   assert.ok(await page.locator('textarea').isDisabled());
   assert.equal(await command('authors'), 'verified');
   stage = 'sign-out during polling';
+  await peer.locator('#files').click();
+  const [openReport] = await Promise.all([
+    peer.context().waitForEvent('page'),
+    peer.locator('#tree').getByText('report.md').click()
+  ]);
+  await openReport.locator('section h1').waitFor();
   const logout = peer.waitForResponse(response => response.url() === url + '/logout');
   await peer.locator('#logout').click();
   assert.equal((await logout).status(), 200);
   await peer.locator('#account').waitFor();
   await peer.waitForTimeout(900);
-  assert.equal(await peer.locator('article, nav a').count(), 0);
+  assert.equal(await peer.locator('article, nav a, #tree *').count(), 0);
+  await openReport.locator('main').waitFor({ state: 'detached', timeout: 5000 });
+  await openReport.close();
   assert.equal(await peer.evaluate(async () => (await fetch('/runs')).status), 401);
   await page.close();
   stage = 'restart';
@@ -194,6 +299,18 @@ async function demonstrate(context, page, command, peer) {
   await page.getByRole('button', { name: 'Stop' }).click();
   assert.equal(await answer(page, 3), '102 queued turn: 1 after <b>saved</b>');
   assert.equal(await command('stopped'), 'verified');
+  stage = 'merged live tree after recovery';
+  for (const profile of [page, peer]) await profile.locator('#files').click();
+  stage = 'add second report';
+  assert.equal(await command('files 102'), 'added');
+  stage = 'snapshot';
+  assert.equal(await command('snapshot'), 'saved');
+  watching = true;
+  await checkTrees([page, peer]);
+  watching = false;
+  assert.equal(writes, 0);
+  assert.equal(await command('unchanged'), 'verified');
+  console.log('Two live trees, isolated previews, tabs and unchanged PostgreSQL records: pass');
   stage = 'author-only resume';
   await peer.getByText('stopped', { exact: true }).waitFor();
   assert.equal(await peer.locator('article button').count(), 0);
@@ -237,6 +354,16 @@ async function demonstrate(context, page, command, peer) {
   await peer.reload();
   assert.equal(await answer(peer, 1), `<b>Blue</b> token=[redacted] by 101 from ${source}`);
   assert.equal(await command('sourced'), 'verified');
+  stage = 'checked conversation Markdown';
+  await peer.locator('.new').click();
+  await submit(peer, '**Checked** token=canaryFirst', 'Checked token=[redacted]');
+  await peer.locator('.prompt strong').waitFor({ timeout: 3000 });
+  stage = 'peer Markdown after reconnect';
+  await page.goto(peer.url());
+  for (const profile of [page, peer]) {
+    await profile.locator('.prompt strong').waitFor();
+    assert.ok(!(await profile.locator('body').innerText()).includes('canaryFirst'));
+  }
 }
 
 try {
@@ -267,7 +394,9 @@ try {
 } catch (error) {
   const reason = error.name === 'TimeoutError' ? 'timeout' :
     error.code === 'ERR_ASSERTION' ? 'assertion' :
-    error.message.includes('strict mode violation') ? 'ambiguous locator' : 'failed';
+    error.message.includes('strict mode violation') ? 'ambiguous locator' :
+    error.message.includes('closed') ? 'closed' :
+    error.message.includes('not defined') ? 'undefined name' : 'failed';
   console.error(`${stage}: ${reason}`);
   process.exitCode = 1;
 }

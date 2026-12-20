@@ -3,6 +3,7 @@
 ## Documents
 
 - [Design](docs/design-docs/design.md): what the product must do and why, its components, contracts and flows. Written by `talk-feature`.
+- [v0.6 artifacts and Markdown](docs/design-docs/design.md#7-shared-artifacts-and-markdown): adopts target UI §§6–8 for files and conversation rendering only. No PR lifecycle.
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress.
 - [PR workflow](docs/pr-workflow.md): local-only rules for this arena task.
 - [README](README.md): starting point and longer-term deployment goal.
@@ -13,10 +14,10 @@
 
 <!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
 
-- `src/web/` — loopback HTTP, protected LAN HTTPS for browser checks, and Sessions UI.
-- `src/sessions/` — submission validation, queue and conversation context.
-- `src/store/` — PostgreSQL ownership, persistence and restart recovery.
-- `src/model/` — text-only Copilot SDK boundary.
+- `src/web/` — loopback HTTP, protected LAN HTTPS, Sessions UI, checked Markdown and isolated file views.
+- `src/sessions/` — submission validation, queue, conversation context and confined shared files.
+- `src/store/` — PostgreSQL ownership, persistence, SDK bindings, reserved paths and restart recovery.
+- `src/model/` — text-only Copilot SDK boundary and shared fixture session identity.
 - `test/` — offline checks, SDK fixture, disposable PostgreSQL integration and remote Edge launchers.
 
 ## Environments
@@ -25,4 +26,5 @@
 - Ubuntu proof: retain both explicit shared stand-ins, admission, claims, author-bound retries, missing credentials without fallback and second-worker refusal. Explicitly enable the shared SDK test fixture for questions. Show per-session FIFO, two concurrent Sessions, freed slots, fenced stale callbacks and durable waits, stops and blockers across app and database restarts. Confirm browser submissions and controls independently in PostgreSQL. Keep the v0.2 single-user real SDK smoke separate.
 - Windows development: Node.js 24 and headless Edge directly against protected Ubuntu HTTPS. Use separate profiles to show sign-in/out, shared history and handoff, author-only Stop/Resume and answers after reconnect, visible queues and blockers, URL filters, sorting, themes and narrow/wide layouts. Stop all owned services after proof.
 - Existing Ubuntu CI: Node.js 24, `npm ci` and `npm test --if-present`, deterministic database-independent checks without live credentials. CI alone does not prove deployment or SDK access.
-- [Shared tools and redaction proof](docs/exec-plans/active/plan.md#milestones): Ubuntu integration and Windows Edge commands and expected outcomes.
+- [Artifact and Markdown proof](docs/exec-plans/active/plan.md#milestones): Ubuntu integration and Windows Edge commands and expected outcomes.
+- v0.6 proof: on Ubuntu use explicit synthetic per-author SDK folders to show admission, file confinement and stable merged names through restart. In both Windows Edge profiles show live tree updates, new tabs, inert previews and checked conversation Markdown. Keep offline naming and rendering checks in Ubuntu CI.

@@ -4,6 +4,8 @@ import { generate as run } from '../src/model/index.js';
 import { fake } from './fake.js';
 import * as service from '../src/sessions/index.js';
 import * as tools from '../src/sessions/content.js';
+import { uniquePath } from '../src/sessions/files.js';
+import { markdown, staticHtml } from '../src/web/render.js';
 
 test('strict calls, canonical equality, byte caps and complete checks before snippets', () => {
   const policy = service.contentPolicy({ C2_FINGERPRINT_KEY: 'a'.repeat(64) });
@@ -189,4 +191,20 @@ test('a tool execution or SDK session error invalidates any partial answer', asy
     assert.ok(result.error);
     assert.equal(result.reply, undefined);
   }
+});
+
+test('A-06 occupied suffixes remain reserved', () => {
+  assert.equal(uniquePath('docs/report.md', new Set(['docs/report.md', 'docs/report-2.md'])), 'docs/report-3.md');
+});
+
+test('A-05/A-06 inert Markdown and static HTML', () => {
+  const html = markdown('<script>evil</script> ![no](https://image.invalid) [bad](javascript:evil) [file](file:///a) [no](/claim) [a](http://a.test) [b](https://b.test) [c](mailto:c@example.org)');
+  assert.match(html, /&lt;script&gt;/);
+  assert.doesNotMatch(html, /<script|<img|href="(?!https?:|mailto:)/);
+  assert.equal(html.match(/target="_blank"/g).length, 3);
+  const preview = staticHtml('<meta http-equiv="refresh"><form><input></form><a href="/claim">x</a><script>evil</script>');
+  assert.doesNotMatch(preview, /<meta|<form|<input|href|<script/);
+  const links = staticHtml('<a href="report.md">report</a><a href="../../../logout">bad</a>', '/sessions/a/files/index.html');
+  assert.match(links, /href="\/sessions\/a\/files\/report.md"/);
+  assert.doesNotMatch(links, /logout/);
 });

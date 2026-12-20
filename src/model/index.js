@@ -34,7 +34,7 @@ export function standin(author, questions = false) {
   });
 }
 
-export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture, invoke } = {}) {
+export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture, invoke, bind } = {}) {
   const createClient = clients.get(author);
   if (!createClient) return { error: 'Missing author credentials. Restore access for this author and retry.' };
   const prompt = JSON.stringify({ history, text, answers: answers.length ? answers : undefined });
@@ -78,6 +78,10 @@ export async function generate(history, text, clients, author, { signal, questio
     validating = false;
     if (failure) return { error: failure };
     signal?.throwIfAborted();
+    if (bind && createClient !== liveClient) {
+      await bind(session.sessionId);
+      signal.throwIfAborted();
+    }
     const request = { prompt };
     let active = true;
     if (toolsFixture && createClient !== liveClient && invoke) {

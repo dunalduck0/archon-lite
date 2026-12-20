@@ -206,6 +206,8 @@ test('npm start rejects missing selections and serves only stand-in replies', as
     current = await login();
     const { sessionId } = await (await post({ requestId: 'startup', text: 'hello' })).json();
     await t.waitFor(async () => assert.match((await read('/' + sessionId))[0].reply, /Stand-in 101/));
+    const files = await fetch(`${origin}/sessions/${sessionId}/files`, { headers: { cookie: current } });
+    assert.deepEqual(await files.json(), []);
   } finally {
     if (child.exitCode === null) process.kill(-child.pid, 'SIGTERM');
     await done;

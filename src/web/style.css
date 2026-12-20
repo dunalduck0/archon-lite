@@ -30,6 +30,22 @@ form { padding: 1rem; border-radius: 1rem; border: 1px solid #92afac; }
 textarea { width: 100%; resize: vertical; border: none; font: inherit; color: inherit; }
 footer { display: flex; align-items: center; justify-content: space-between; }
 .error, [role=alert], #connection { color: light-dark(#993314,#ffae94); }
+#files { float: right; }
+#tree { float: right; clear: right; width: min(16rem,100%); padding: 1rem; margin: .5rem 0 1rem 1rem;
+  background: Canvas; border: 1px solid #92afac; border-radius: .7rem; overflow-wrap: anywhere; }
+#tree details, #tree span, #tree a { display: block; padding: .3rem .6rem; }
+#tree summary { cursor: pointer; }
+article a, .file a, #tree a { color: LinkText; text-decoration: underline; }
+article a, .file a { display: inline; padding: 0; }
+article, .file { overflow-wrap: anywhere; }
+.note p:first-child, .answer p:first-child { display: inline; }
+body.file { display: block; }
+.file button { display: inline-block; }
+.file iframe { width: 100%; height: 70vh; background: white; border: 0; }
+.file img { max-width: 100%; }
+pre { overflow: auto; padding: 1rem; background: light-dark(#eff5f3,#122725); }
+.hljs-keyword, .hljs-name, .hljs-number { color: light-dark(#903884,#ecabdf); }
+.hljs-string, .hljs-attr, .hljs-title { color: light-dark(#105f57,#6fe6ca); }
 @media (max-width: 700px) {
   body { display: block; }
   aside { position: static; height: auto; max-height: 40vh; }
