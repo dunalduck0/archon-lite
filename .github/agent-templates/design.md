@@ -14,10 +14,6 @@
 
 <!-- Who is trusted and who is not, what the design assumes without proof, and what is deliberately deferred. -->
 
-### Environments
-
-<!-- Each environment where the product is developed, run or tested, what differs between them, and what each one must show. -->
-
 ## Target directory tree
 
 <!-- The intended layout, one line per component with its responsibility and any existing code it reuses. -->

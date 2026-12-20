@@ -8,6 +8,10 @@
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress. Written by `plan-feature`.
 - [PR workflow](docs/pr-workflow.md): how reviews and PRs work.
 
+## Environments
+
+<!-- Each environment where the product is developed, run or tested, what differs between them, and what each one must show. -->
+
 ## Design and planning handoff
 
 The parent session calls `talk-feature` and `plan-feature` in turn; they don't call each other. For "design and plan", run `talk-feature`, then `plan-feature` once the user approves the design. For planning alone, start with `plan-feature`.

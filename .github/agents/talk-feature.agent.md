@@ -38,7 +38,7 @@ Keep it a conversation, not a questionnaire or a chain of approvals.
 - **Options once you know why.** When a decision has real choices, sketch two or three with their tradeoffs, recommend one and say why.
 - **Keep three lists straight:** what the user decided, what you propose, and what is still open. Never invent scope; if they didn't ask for it, at most note it in one line.
 - **Plain language.** Match the user's words. No process jargon.
-- **Where it runs and is tested.** Find out every environment the product is developed, run and tested in (for example a developer machine, a server and CI) and what each one must show. Check the repository first and ask only what it doesn't answer.
+- **Where it runs and is tested.** Find out every environment the product is developed, run and tested in (for example a developer machine, a server and CI) and what each one must show. Check the repository first and ask only what it doesn't answer. Record them in the Environments section of `AGENTS.md`, not in the design.
 
 Use the sections of the design template, `.github/agent-templates/design.md`, as the ground to cover. The comment under each heading says what that section must capture; that is what to learn from the user. Don't read the comments out as questions. Cover only the sections the idea touches; a small change may need one.
 
