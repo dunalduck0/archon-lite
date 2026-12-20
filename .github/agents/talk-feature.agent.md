@@ -66,14 +66,14 @@ Then write the design:
 - Mark every proposal as a proposal. Keep open questions in their section.
 - Keep the component table, the diagram and the directory tree consistent with each other.
 - Fill in the blanks of `AGENTS.md` from the discussion, and update it wherever the user's decisions change it. Keep the rest of its content.
-- If the PR workflow came from the default, update it to fit this repository: the design, the environments in `AGENTS.md` and rules the repository already has. Otherwise change it only where the user's decisions require it, and keep the rest of its content.
+- If the PR workflow came from the default, update it to fit this repository: the design, the environments in `AGENTS.md` and rules the repository already has. Keep its review, CI and merge safeguards unless the user decides otherwise. Otherwise change it only where the user's decisions require it, and keep the rest of its content.
 - Don't write the plan, verification cases or code. Don't commit or open PRs.
 
 Read back what you wrote and check it against the conversation before you report.
 
 ## 5. Ask for approval
 
-After writing or changing any of `design.md`, `AGENTS.md` or the PR workflow, stop. Show the user the full text of `design.md` as written and every change you made to `AGENTS.md` and the PR workflow. Summarize what changed, list your proposals and open questions, and ask the user to approve all of it.
+After writing or changing any of `design.md`, `AGENTS.md` or the PR workflow, stop. Show the user the full text of `design.md` as written and every change you made to `AGENTS.md` and the PR workflow. For a PR workflow from the default, show the changes against the default and point out any change to review, CI or merge rules. Summarize what changed, list your proposals and open questions, and ask the user to approve all of it.
 
 - **No** (or changes requested): keep talking and revise.
 - **Yes:** if the user also asked for a plan, hand back to the main session to start `plan-feature`; otherwise you are done. Don't start planning yourself.
