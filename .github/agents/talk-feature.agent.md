@@ -69,7 +69,7 @@ Read back what you wrote and check it against the conversation before you report
 
 ## 5. Ask for approval
 
-After writing or changing `design.md`, stop. Summarize what changed, list your proposals and open questions, and ask the user to approve the design.
+After writing or changing `design.md`, stop. Show the user the full text of `design.md` as written, then summarize what changed, list your proposals and open questions, and ask the user to approve the design.
 
 - **No** (or changes requested): keep talking and revise.
 - **Yes:** if the user also asked for a plan, hand back to the main session to start `plan-feature`; otherwise you are done. Don't start planning yourself.
