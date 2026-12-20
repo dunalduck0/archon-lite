@@ -4,13 +4,13 @@
 
 **Written designs, plans and implementations follow the same process.** Discussion and no-write responses require neither reviews nor a PR. After committing the saved design, plan or assigned implementation, the working session checks that it can push the feature branch and create or reuse the PR. If either permission is missing, stop before publishing and report which permission is needed. Otherwise push the branch and automatically open a draft PR to the default branch (`gh pr create --draft --base <default-branch>`, no Agent assessment block) or reuse the matching draft.
 
-Before dispatching or counting each local round, run `gh pr view <number> --json state,baseRefName,baseRefOid,headRefName,headRefOid,isDraft`. Verify an open draft from that branch to the default branch at the expected head SHA. On a changed head, follow the reset rule below. If verification cannot be established, stop and report why. Reviewing a local diff alone does not count toward either PR round.
+Before dispatching or counting each local round, run `gh pr view <number> --json state,baseRefName,baseRefOid,headRefName,headRefOid,isDraft`. Verify an open draft from that branch to the default branch at the expected head SHA. On a changed head, follow the reset rule below. If verification cannot be established, stop and report why. Reviewing a local diff alone does not count as a PR round.
 
 The session or authorized automation can coordinate reviews, post results and handle delivery. The same gates apply to both. Neither PR creation nor automation grants merge authority.
 
 ## Independent local review
 
-For formal PRs, this PR workflow takes precedence over caller defaults for review scope, round limits and dispatch. A request to verify Round 1 fixes never replaces the integrated review below. Use the author's pair in **both rounds**; choose by assignment, not file extension.
+For formal PRs, this PR workflow takes precedence over caller defaults for review scope, round limits and dispatch. A request to verify earlier fixes never replaces the integrated review below. Use the author's pair in **every round**; choose by assignment, not file extension.
 
 | Author | Independent reviewers | Security mode | Finding IDs |
 |---|---|---|---|
@@ -18,26 +18,27 @@ For formal PRs, this PR workflow takes precedence over caller defaults for revie
 | `plan-feature` (written plan) | `review-design-docs` and `review-code-security` | Planning / Design | `D1`, `S1`, ... |
 | `code-feature` (implementation) | `review-code-quality` and `review-code-security` | Code / Implementation | `Q1`, `S1`, ... |
 
-All reviewers are **read-only**. They report findings without editing files, changing Git or PR state, spawning Docker containers or starting persistent daemons. The author handles fixes and verification. The author's independent simplification pass, when applicable, comes before Round 1 and is not a review round. A standalone document check never counts toward a PR.
+All reviewers are **read-only**. They report findings without editing files, changing Git or PR state, spawning Docker containers or starting persistent daemons. The author handles fixes and verification. The author's independent simplification pass, when applicable, comes before the first round and is not a review round. A standalone document check never counts toward a PR.
 
 Require a verdict from each reviewer based on the most severe finding: `BLOCK` for `critical`, `REQUEST_CHANGES` for `high`, `APPROVE_WITH_NOTES` for `medium` or `low`, `APPROVE` for none. An incomplete review is not a verdict and cannot count. Resolve `critical` and `high` findings before advancing.
 
 ### Count rounds per PR head
 
-**Every new commit pushed to the same PR resets the local round count to 0** for the new head, without human intervention. This includes review fixes, native fixes and bookkeeping, even after two completed rounds. Allow at most two rounds per head; require both on the head that advances to Ready. Prior results are history, not approval of the new head. A retry, CI rerun or duplicate event for the same SHA resumes existing progress; never start a third round or repeat completed work.
+**Run exactly one local round per PR head.** **Every new commit pushed to the same PR resets the local round count to 0** for the new head, without human intervention. This includes review fixes, native fixes and bookkeeping. Repeated rounds come only from new commits, never from a second round on the same head. Require one posted round on the head that advances to Ready. Prior results are history, not approval of the new head. A retry, CI rerun or duplicate event for the same SHA resumes existing progress; never start a second round on that head or repeat completed work.
 
-Start Round 1 only after every commit planned for the assignment, including queued follow-ups, is pushed. Do not review intermediate pushes. A new commit immediately cancels in-progress reviewer requests on the old head: stop them, discard their results and do not post them. Close a finished reviewer job after its result is recorded or when the result is superseded. The reset-on-new-head rule and two-round limit still apply.
+Start the round only after every commit planned for the assignment, including queued follow-ups, is pushed. Do not review intermediate pushes. A new commit immediately cancels in-progress reviewer requests on the old head: stop them, discard their results and do not post them. Close a finished reviewer job after its result is recorded or when the result is superseded. The reset-on-new-head rule and one-round limit still apply.
 
-Keep the PR in draft through local review. Before pushing to a Ready PR, return it to draft (`gh pr ready <number> --undo`) and verify. On any head change, suspend delivery, retire outstanding requests and reconcile the new head with the assigned work. Restore draft if necessary and restart at Round 1 on the latest verified head without waiting for superseded jobs. Never adopt an unexpected head without verification.
+Keep the PR in draft through local review. Before pushing to a Ready PR, return it to draft (`gh pr ready <number> --undo`) and verify. On any head change, suspend delivery, retire outstanding requests and reconcile the new head with the assigned work. Restore draft if necessary and restart the round on the latest verified head without waiting for superseded jobs. Never adopt an unexpected head without verification.
 
-### Review the integrated PR in both rounds
+### Review the integrated PR in every round
 
-New commits are a **starting point, not a review boundary**. Give each reviewer the cumulative PR diff (merge base to current head), resulting files at that head and the incremental delta in **both rounds**. Trace interactions with earlier PR work and affected callers, contracts, tests, plans and verification, even where files did not change. Report material cross-file inconsistencies; avoid unrelated re-audits, wishlists and reopening unrelated deferred nits.
+New commits are a **starting point, not a review boundary**. Give each reviewer the cumulative PR diff (merge base to current head), resulting files at that head and the incremental delta in **every round**. Trace interactions with earlier PR work and affected callers, contracts, tests, plans and verification, even where files did not change. Report material cross-file inconsistencies; avoid unrelated re-audits, wishlists and reopening unrelated deferred nits.
 
 For designs and plans check the map, design, applicable evidence and PR workflow together with existing plans and linked plans. Plans require `AGENTS.md`, `docs/design-docs/design.md`, `docs/exec-plans/active/plan.md` and this PR workflow; a design need not have a plan yet. Retain readable historical snapshots only when needed to review a deletion or replacement. Supply pinned snapshots and diffs to `review-design-docs` (read/search only); it reviews documented claims across the integrated change, using code and tests as evidence.
 
-- **Round 1:** Initially review the full PR. For subsequent heads start with all changes since the last ancestor with a verified, posted Round 1 pair, including intervening pushes, outstanding findings and fixes. If coverage is uncertain, use the full PR as the delta. Address `critical`/`high` findings; `medium`/`low` fixes are optional.
-- **Round 2:** After posting Round 1 on this SHA, verify accepted fixes, including those carried into this head. Independently check the integrated PR for inconsistencies and regressions even if there is no fix commit. Address `critical`/`high` findings.
+- **First head:** Review the full PR.
+- **Subsequent heads:** Start with all changes since the last ancestor with a verified, posted round, including intervening pushes, outstanding findings and fixes. If coverage is uncertain, use the full PR as the delta. Verify accepted fixes, including those carried into this head, and independently check the integrated PR for inconsistencies and regressions.
+- **Every round:** Address `critical`/`high` findings; `medium`/`low` fixes are optional. A fix is a new commit, so the next head's round verifies it.
 
 After each local or native review, the working session compares findings and verification evidence across rounds and commits by underlying problem, not file. Refine the approach when failing cases demonstrably narrow. If the same defect persists or returns, patches oscillate, or complexity grows without meaningful progress, stop patching symptoms. Revisit the root cause and choose a materially different, preferably simpler, in-scope approach.
 
@@ -56,7 +57,7 @@ The owning PR session or authorized automation coordinates the cycle and resumes
 
 ### Publish reviews on open PRs
 
-The owning session or its authorized automation publishes on behalf of the read-only reviewers under its own authenticated account. The same procedure applies to **draft and regular (Ready) PRs**. An explicitly requested review on a regular PR is advisory: it cannot count toward the two draft rounds, trigger a third formal round or replace native Copilot review. Use `COMMENT` only, never GitHub approval or a change request, even when reporting a local verdict.
+The owning session or its authorized automation publishes on behalf of the read-only reviewers under its own authenticated account. The same procedure applies to **draft and regular (Ready) PRs**. An explicitly requested review on a regular PR is advisory: it cannot count as the draft round, trigger another formal round or replace native Copilot review. Use `COMMENT` only, never GitHub approval or a change request, even when reporting a local verdict.
 
 1. **Verify before writing.** Confirm permission to write PR reviews and recheck the open PR, repository, base and head branches, intended draft/Ready state and pinned head SHA. Stop on missing permission or unexpected state. Before publishing or retrying, reconcile all pages of submitted reviews, pending work and threads with the coordinator's records. Key each publication by repository, PR, head and formal round or advisory request ID. Reuse a verified matching publication from the expected account; never duplicate a review or thread after an uncertain write.
 2. **Prepare the review.** Include the publication key, scope, head, merge base, delta baseline, reviewer roles, request IDs, models, verdicts, accepted fixes and deferrals in the body, even for a clean round. Never invent findings to create threads.
@@ -67,7 +68,7 @@ The owning session or its authorized automation publishes on behalf of the read-
 
 ## Ready and native review
 
-After both rounds are posted for the current head, require no review blockers, all applicable completion checks and a green required CI gate on the reviewed SHA. Then mark it Ready without waiting for Agent merge or native review. A keep-draft or do-not-mark-Ready instruction holds only this transition and the native review and merge that need it, never posting rounds, CI or any earlier step. Under that hold, verify the PR is still a draft at the expected head and report draft delivery complete.
+After the round is posted for the current head, require no review blockers, all applicable completion checks and a green required CI gate on the reviewed SHA. Then mark it Ready without waiting for Agent merge or native review. A keep-draft or do-not-mark-Ready instruction holds only this transition and the native review and merge that need it, never posting rounds, CI or any earlier step. Under that hold, verify the PR is still a draft at the expected head and report draft delivery complete.
 
 Without a hold, check `gh pr view <number> --json headRefOid,isDraft` against the expected local head. If still draft, run `gh pr ready <number>`. Verify `headRefOid == expected_local_head` and `isDraft == false` before proceeding.
 
@@ -80,6 +81,6 @@ Without a hold, check `gh pr view <number> --json headRefOid,isDraft` against th
 
 ## Merge and outcome
 
-Run `gh pr merge --squash --match-head-commit <verified_head_sha>` only with separate merge authority, `headRefOid == expected_local_head`, both local rounds posted and Ready verified on that head, the required CI gate green on that exact PR head, native review satisfied or explicitly unavailable, zero unaddressed `critical`/`high` findings (custom and native) and zero unresolved threads.
+Run `gh pr merge --squash --match-head-commit <verified_head_sha>` only with separate merge authority, `headRefOid == expected_local_head`, the local round posted and Ready verified on that head, the required CI gate green on that exact PR head, native review satisfied or explicitly unavailable, zero unaddressed `critical`/`high` findings (custom and native) and zero unresolved threads.
 
 Report the actual outcome. A completed review or confirmed merge is not blocked. If merge authority is absent, leave the PR open for human action. Only when required work is incomplete and cannot proceed (for example, a timeout or unexpected head), stop and report **Blocked: <reason>** on the PR first if one exists. Do not merge. For `action_required`, request approval immediately with the workflow run URL.
