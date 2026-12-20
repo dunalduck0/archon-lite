@@ -42,7 +42,7 @@ export async function superviseFixture(tls: string | undefined) {
       C4_HOSTED_MODE: 'fixture', C4_DATABASE_FILE: fixture.settingsFile, C4_FIXTURE_CONTROL_DIR: control };
     const execute = promisify(execFile);
     const releaseId = await execute(process.execPath, ['tests/c4-candidate-id.ts'], { cwd: released, env, signal });
-    assert.equal(releaseId.stdout.trim(), '58 files: 48a161d23a03c22dd333869a637bec0c755aa01bf6855989e2bfe446f0857aa5');
+    assert.equal(releaseId.stdout.trim(), '64 files: c30697d3340a084ccd02879f6147e59584057110b19c7732a5691ee8ee48b055');
     await sql(fixture.settings, client => seedReleased(client, true));
     const migrated = await execute(process.execPath, ['src/conversation/transcript-import.ts'],
       { cwd: released, env, signal, timeout: 12_000 });
@@ -50,6 +50,7 @@ export async function superviseFixture(tls: string | undefined) {
     assert.equal(migrated.stdout.trim(), 'Hosted workspace upgraded.');
     await sql(fixture.settings, async client => {
       await client.query('BEGIN');
+      assert.equal((await client.query('SELECT version FROM public.c4_workspace')).rows[0]?.version, 4);
       const note = await client.query(`INSERT INTO public.c4_note (workspace_id, creator, request_id, revision)
         VALUES (1, 'alice', gen_random_uuid(), 1) RETURNING id`);
       await client.query(`INSERT INTO public.c4_note_revision (note_id, revision, actor, title, body)

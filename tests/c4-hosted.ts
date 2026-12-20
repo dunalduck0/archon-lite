@@ -28,13 +28,31 @@ test('Linux fixture HTTPS checks navigation, ambiguity and actual membership bef
         C4_IMPORT_OWNER_FILE: undefined }, encoding: 'utf8', timeout: 12_000,
     });
     assert.equal(migration.status, 0, 'initialize the released schema');
-    const workspace = await createHostedWorkspace(db.settings);
+    const model = syntheticProvider('alice');
+    const workspace = await createHostedWorkspace(db.settings, new Map([['alice', model.provider]]));
     let server;
     try {
       let next: FixtureResult | undefined;
+      let time = Date.now();
+      let throwing = false;
+      let snapshot: unknown = { rows: [{ id: 'demo-pr-1', state: 'draft', checks: [{ name: 'test', state: 'pending' }] }] };
+      const reads: string[][] = [];
+      const lookups: string[][] = [];
+      let hold: (() => Promise<void>) | undefined;
       const { provider } = scriptedProvider(() => next);
-      server = await listenHosted(workspace, { cert: tls, key: await readFile(join(root, 'key.pem')),
-        identity: provisionFixtureIdentity(provider) });
+      const inputs = { cert: tls, key: await readFile(join(root, 'key.pem')),
+        identity: provisionFixtureIdentity(provider, () => time),
+        delivery: (...args: string[]) => {
+          reads.push(args);
+          if (throwing) throw new Error('synthetic fixture diagnostics');
+          return snapshot;
+        } };
+      server = await listenHosted({ ...workspace, async read(actor, id) {
+        lookups.push([actor, id]);
+        const result = await workspace.read(actor, id);
+        await hold?.();
+        return result;
+      } }, inputs);
       const call = http(tls, t.signal);
       const startPath = '/auth/fixture/start';
       const sessions = `/api/sessions/${nativeId}`;
@@ -88,11 +106,79 @@ test('Linux fixture HTTPS checks navigation, ambiguity and actual membership bef
       const auth = cookieFrom(good);
       assert.ok(auth);
       assert.equal((await call(sessions, { cookie: auth })).code, 200);
+      const delivery = `${sessions}/delivery-status`;
+      const status = () => call(delivery, { cookie: auth });
+      lookups.length = 0;
+      const before = await inspectWorkspace(db.settings);
+      const valid = await status();
+      assert.equal(valid.code, 200, 'authenticated member can read injected status');
+      assert.equal(valid.headers['cache-control'], 'no-store');
+      assert.deepEqual(JSON.parse(valid.text), snapshot);
+      assert.deepEqual(lookups, [['alice', nativeId]]);
+      assert.deepEqual(reads, [[nativeId]]);
+      snapshot = { rows: [...(JSON.parse(valid.text).rows), { id: '<synthetic bad row>' }] };
+      const invalid = await status();
+      assert.equal(invalid.code, 503);
+      assert.deepEqual(JSON.parse(invalid.text), { error: { code: 'delivery_unavailable' } });
+      assert.deepEqual(await inspectWorkspace(db.settings), before);
+      snapshot = undefined;
+      assert.equal((await status()).text, invalid.text);
+      throwing = true;
+      assert.equal((await status()).text, invalid.text);
+      throwing = false;
+      const bStart = await start({ subject: 'fixture-bob' });
+      const bobAuth = cookieFrom(await getReturn(bStart.path, bStart.correlation));
+      assert.ok(bobAuth);
+      const expires = await start({ subject: 'fixture-alice' });
+      const expiryCookie = cookieFrom(await getReturn(expires.path, expires.correlation));
+      assert.ok(expiryCookie);
+      const unknownStatus = await call(`/api/sessions/${'x'.repeat(24)}/delivery-status`, { cookie: auth });
+      assert.equal(unknownStatus.code, 403);
+      reads.length = lookups.length = 0;
+      const rejected: [string, NonNullable<Parameters<typeof call>[1]>, number][] = [
+        [delivery, {}, 401],
+        [delivery, { cookie: auth, method: 'POST' }, 404],
+        [delivery, { cookie: auth, method: 'HEAD' }, 404],
+        [delivery, { cookie: auth, body: 'synthetic' }, 400],
+        [delivery, { cookie: auth, headers: ['Host', authority, 'Transfer-Encoding', 'chunked'] }, 400],
+        [`${delivery}?synthetic=input`, { cookie: auth }, 404],
+        [`${delivery}/extra`, { cookie: auth }, 404],
+        ['/api/sessions/invalid/delivery-status', { cookie: auth }, 404],
+        [delivery, { cookie: auth, headers: ['Host', 'invalid'] }, 403],
+        [delivery, { cookie: auth, headers: ['Host', authority, 'Host', authority] }, 403],
+        [delivery, { cookie: auth, headers: ['Host', authority, 'Origin', 'https://example.invalid'] }, 403],
+        [delivery, { cookie: auth, headers: ['Host', authority, 'Origin', origin, 'Origin', origin] }, 403],
+        [delivery, { cookie: auth, headers: ['Host', authority, 'X-Forwarded-Host', authority] }, 403],
+      ];
+      for (const [path, options, code] of rejected) {
+        const result = await call(path, options);
+        assert.equal(result.code, code);
+        assert.equal(result.headers['cache-control'], 'no-store');
+        assert.ok(!result.text.includes('synthetic'));
+      }
+      assert.deepEqual(lookups, []);
+      assert.deepEqual(reads, []);
+      time += 8 * 60 * 60 * 1000;
+      assert.equal((await call(delivery, { cookie: expiryCookie })).code, 401);
+      time -= 8 * 60 * 60 * 1000;
       assert.equal((await call('/api/logout', { ...form, cookie: `${auth}; ${auth}`, body: '{}' })).code, 401);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      hold = async () => { entered.resolve(); await release.promise; };
+      const delayed = status();
+      void delayed.catch(() => {});
+      await Promise.race([entered.promise, delay(2_000, undefined, { signal: t.signal }).then(() => {
+        throw new Error('Session lookup did not enter');
+      })]);
       const logout = await call('/api/logout', { ...form, cookie: auth, body: '{}' });
+      release.resolve();
+      hold = undefined;
       assert.equal(logout.code, 200);
       assert.deepEqual(logout.headers['set-cookie']?.map(value => value.split(';')[0]), ['__Host-c4=', '__Host-c4-flow=']);
       assert.equal((await call(sessions, { cookie: auth })).code, 401);
+      assert.equal((await delayed).code, 401);
+      assert.equal((await status()).code, 401);
+      assert.deepEqual(reads, []);
       refused(await getReturn(a.path, a.correlation));
       const unknown = await start({ subject: 'not-rostered' });
       refused(await getReturn(unknown.path, unknown.correlation));
@@ -106,6 +192,35 @@ test('Linux fixture HTTPS checks navigation, ambiguity and actual membership bef
         DELETE FROM public.c4_membership WHERE actor = 'bob'`));
       const b = await start({ subject: 'fixture-bob' });
       refused(await getReturn(b.path, b.correlation));
+      const nonmember = await call(delivery, { cookie: bobAuth });
+      assert.deepEqual([nonmember.code, nonmember.text], [unknownStatus.code, unknownStatus.text]);
+      assert.deepEqual(reads, []);
+      const writerAuthStart = await start({ subject: 'fixture-alice' });
+      const writerAuth = cookieFrom(await getReturn(writerAuthStart.path, writerAuthStart.correlation));
+      assert.ok(writerAuth);
+      const lookup = Promise.withResolvers<void>();
+      const resumeLookup = Promise.withResolvers<void>();
+      const lost = Promise.withResolvers<void>();
+      workspace.onLoss(lost.resolve);
+      hold = async () => { lookup.resolve(); await resumeLookup.promise; };
+      const duringLoss = call(delivery, { cookie: writerAuth });
+      void duringLoss.catch(() => {});
+      const wait = (promise: Promise<void>) => Promise.race([promise, delay(2_000, undefined, {
+        signal: t.signal, ref: false,
+      }).then(() => { throw new Error('Status fence checkpoint unavailable'); })]);
+      try {
+        await wait(lookup.promise);
+        db.stop();
+        await wait(lost.promise);
+      } finally {
+        resumeLookup.resolve();
+        hold = undefined;
+      }
+      const blocked = await duringLoss;
+      assert.equal(blocked.code, 503);
+      assert.deepEqual(JSON.parse(blocked.text), { error: { code: 'storage_unavailable' } });
+      assert.deepEqual(reads, []);
+      assert.deepEqual(model.events, []);
     } finally {
       if (server) await server.close();
       else await workspace.close();
@@ -228,6 +343,10 @@ test('Linux LAN HTTPS: private provisioning, preserved history, delayed authoriz
 
     const alice = token(await login(offlineBrowserSecrets.alice));
     const bob = token(await login(offlineBrowserSecrets.bob));
+    const inactiveDelivery = await get(`${read}/delivery-status`, alice);
+    assert.equal(inactiveDelivery.code, 404);
+    assert.deepEqual(JSON.parse(inactiveDelivery.text), { error: { code: 'invalid_request' } });
+    assert.equal(JSON.parse((await get(read, alice)).text).deliveryStatus, undefined);
     await t.test('member-only operations, historical disposition and keyed-only hosted writer', async () => {
       const before = await inspectWorkspace(settings);
       assert.match((await get(`/sessions/${nativeId}`)).text, /Sign in to Archon-Lite/);

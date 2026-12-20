@@ -10,6 +10,7 @@ import { seedArtifact, seedNote } from './c4-identity-supervisor.ts';
 import { nativeId } from './c4-upgrade-v04.ts';
 import { artifactRequest } from './c4-artifact-browser.ts';
 import { noteRequest } from './c4-note-browser.ts';
+import { deliveryPath, verifyDelivery } from './c4-delivery-browser.ts';
 
 export async function verifyFixture(origin: string, spki: string, signal: AbortSignal) {
   const runId = process.env.C4_FIXTURE_RUN_ID;
@@ -28,10 +29,10 @@ export async function verifyFixture(origin: string, spki: string, signal: AbortS
     assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite === 'Strict' && cookie.path === '/');
     return cookie;
   };
-  const accessSession = (page: Page) => page.evaluate(async path => {
+  const accessSession = (page: Page, path = known) => page.evaluate(async path => {
     const response = await fetch(path, { signal: AbortSignal.timeout(1_000) });
     return { status: response.status, data: await response.json() };
-  }, known);
+  }, path);
   const logout = (page: Page) => page.evaluate(async () => (await fetch('/api/logout', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(1_000),
   })).status);
@@ -132,6 +133,8 @@ export async function verifyFixture(origin: string, spki: string, signal: AbortS
         await success(b);
         stage = 'shared original attribution';
         await original();
+        stage = 'fixture-only status, poll isolation, refresh and failure';
+        await verifyDelivery(a, b, origin, true);
 
         stage = 'rotation, replay and cross-browser binding';
         const prior = await captureSession(aContext);
@@ -142,6 +145,7 @@ export async function verifyFixture(origin: string, spki: string, signal: AbortS
         await aContext.addCookies([prior]);
         await a.goto(login);
         assert.equal((await accessSession(a)).status, 401);
+        assert.equal((await accessSession(a, deliveryPath(nativeId))).status, 401);
         await aContext.addCookies([fresh]);
         const cross = await stopped(a);
         const flow = (await aContext.cookies(origin)).find(item => item.name === '__Host-c4-flow');
@@ -241,6 +245,7 @@ export async function verifyFixture(origin: string, spki: string, signal: AbortS
         }
         await b.goto(login);
         assert.equal((await accessSession(b)).status, 401);
+        assert.equal((await accessSession(b, deliveryPath(nativeId))).status, 401);
         await returned(a, stale);
         await refused(a);
         assert.equal((await accessSession(a)).status, 401);
@@ -251,6 +256,8 @@ export async function verifyFixture(origin: string, spki: string, signal: AbortS
         await start(b);
         await success(b);
         await original();
+        stage = 'identical synthetic status after reauthentication and same-volume restart';
+        await verifyDelivery(a, b, origin, false);
         assert.ok(!external && !callbackLeak, 'only the fixed origin, and no callback referrer');
       }, undefined, options);
     }, undefined, options);

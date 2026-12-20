@@ -8,6 +8,7 @@ let busy = false;
 let unconfirmed;
 let list = [];
 let detail;
+let invalidateDelivery;
 let readUntil = 0;
 let nextRead = 0;
 let timer;
@@ -145,7 +146,67 @@ function renderSession(session) {
   }
   detail = session;
   field('selected').hidden = false;
+  if (!invalidateDelivery && session.deliveryStatus === true) invalidateDelivery = sessionDelivery();
   renderList();
+}
+
+function sessionDelivery() {
+  const section = document.createElement('section');
+  section.id = 'delivery-status';
+  const heading = document.createElement('h3');
+  heading.textContent = 'Synthetic PR status — fixture only';
+  const refresh = document.createElement('button');
+  refresh.type = 'button';
+  refresh.textContent = 'Refresh status';
+  const notice = document.createElement('p');
+  notice.setAttribute('role', 'status');
+  const rows = document.createElement('ul');
+  section.append(heading, refresh, notice, rows);
+  field('selected').append(section);
+  const unavailable = 'Synthetic PR status unavailable';
+  let active;
+
+  function invalidate() {
+    active?.abort();
+    active = undefined;
+    rows.replaceChildren();
+    notice.textContent = unavailable;
+    refresh.disabled = false;
+  }
+
+  async function read() {
+    if (active) return;
+    const request = active = new AbortController();
+    rows.replaceChildren();
+    notice.textContent = 'Reading synthetic PR status…';
+    refresh.disabled = true;
+    try {
+      const response = await fetch(`${selected}/delivery-status`, {
+        redirect: 'error', signal: AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]),
+      });
+      if (!response.ok) throw new Error(unavailable);
+      const snapshot = await response.json();
+      if (request.signal.aborted) return;
+      rows.replaceChildren(...snapshot.rows.map(({ id, state, checks }) => {
+        const row = document.createElement('li');
+        row.textContent = [`${id} — ${state}`, ...checks.map(check => `${check.name}: ${check.state}`)].join(' · ');
+        return row;
+      }));
+      notice.textContent = snapshot.rows.length ? '' : 'No synthetic PR status for this Session.';
+    } catch {
+      if (!request.signal.aborted) notice.textContent = unavailable;
+    } finally {
+      if (active === request) {
+        active = undefined;
+        refresh.disabled = false;
+      }
+    }
+  }
+
+  refresh.addEventListener('click', read);
+  window.addEventListener('pagehide', invalidate);
+  void read();
+  return invalidate;
 }
 
 function schedule() {
@@ -176,6 +237,7 @@ function schedule() {
       readStatus.textContent = '';
       if (status.textContent === 'Loading sessions…' && (!id || detail)) status.textContent = 'Ready';
     } catch (error) {
+      if (readDetail) invalidateDelivery?.();
       readStatus.textContent = error instanceof SessionFailure ? error.message : 'Read unavailable. Use Refresh to check saved status.';
       return;
     } finally {

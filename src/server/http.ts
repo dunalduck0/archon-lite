@@ -5,6 +5,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import { createConversation, sessionIdPattern, validSessionTitle, type createHostedWorkspace } from '../conversation/index.ts';
 import { noteActions, type NoteFailure } from '../conversation/note-store.ts';
 import { artifactActions, type ArtifactFailure } from '../conversation/artifact-store.ts';
+import { readDelivery, type DeliveryFixture } from './delivery-status.ts';
 import {
   browserCookie, correlationCookie, fixtureCallback, fixtureField, unambiguousBrowserCookies,
   type provisionBrowserIdentity, type provisionFixtureIdentity,
@@ -13,7 +14,7 @@ import {
 type Conversation = ReturnType<typeof createConversation>;
 type Workspace = Awaited<ReturnType<typeof createHostedWorkspace>>;
 type Hosted = { cert: Buffer; key: Buffer; identity: ReturnType<typeof provisionBrowserIdentity> |
-  ReturnType<typeof provisionFixtureIdentity> };
+  ReturnType<typeof provisionFixtureIdentity>; delivery?: DeliveryFixture };
 export const hostedAddress = '192.168.1.55';
 export const hostedPort = 4434;
 const ports = [...Array.from({ length: 99 }, (_, index) => 4401 + index), 4400];
@@ -226,6 +227,33 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
         [cleared(browserCookie('')), cleared(correlationCookie(''))] : cleared(browserCookie('')));
       return json(res, 200, { ok: true });
     }
+    if (page?.length === 5 && page[0] === '' && page[1] === 'api' && page[2] === 'sessions' &&
+        sessionIdPattern.test(page[3]) && page[4] === 'delivery-status') {
+      if (identity.mode !== 'fixture' || req.method !== 'GET') return failure(res, 404, 'invalid_request');
+      if (!actor) return failure(res, 401, 'unauthorized');
+      const lengths = req.headersDistinct['content-length'] ?? [];
+      if (lengths.length > 1 || (lengths.length && lengths[0] !== '0') ||
+          req.headersDistinct['transfer-encoding'] || req.headersDistinct['content-encoding']) {
+        return failure(res, 400, 'invalid_request');
+      }
+      const current = () => identity.actor(cookies) === actor;
+      if (storageBlocked) return failure(res, 503, 'storage_unavailable');
+      const id = page[3];
+      let session;
+      try {
+        session = await workspace.read(actor, id);
+      } catch {
+        return current() ? failure(res, 503, 'storage_unavailable') : failure(res, 401, 'unauthorized');
+      }
+      if (res.destroyed) return;
+      if (!current()) return failure(res, 401, 'unauthorized');
+      if (storageBlocked) return failure(res, 503, 'storage_unavailable');
+      if (session?.id !== id) return failure(res, 403, 'forbidden');
+      const snapshot = readDelivery(hosted.delivery, session.id);
+      if (!current()) return failure(res, 401, 'unauthorized');
+      if (storageBlocked) return failure(res, 503, 'storage_unavailable');
+      return snapshot ? json(res, 200, snapshot) : failure(res, 503, 'delivery_unavailable');
+    }
     if (!actor) return failure(res, 401, 'unauthorized');
     const note = noteActions.find(action => req.url === `/api/notes/${action}`);
     const artifact = artifactActions.find(action => req.url === `/api/artifacts/${action}`);
@@ -298,7 +326,9 @@ async function listen(mode: { chat: Conversation } | { workspace: Workspace; hos
       return failure(res, httpStatus, code);
     }
     if (!result) return failure(res, 403, 'forbidden');
-    if (req.method === 'GET' && id && !action && !control) return json(res, status, { ...result, viewer: actor });
+    if (req.method === 'GET' && id && !action && !control) {
+      return json(res, status, { ...result, viewer: actor, ...(identity.mode === 'fixture' ? { deliveryStatus: true } : {}) });
+    }
     return json(res, status, result);
   }
   async function route(req: IncomingMessage, res: ServerResponse) {

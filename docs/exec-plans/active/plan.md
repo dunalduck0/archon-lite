@@ -1,16 +1,16 @@
 # Archon-Lite arena c4
 
-**Goal:** Extend released v0.7 `f633937` to [v0.8](../../design-docs/design.md): local provider-fixture admission to the existing workspace, separate from previous arena mode. No migration or Windows localhost change.
+**Goal:** Extend released v0.8 `6930220` to [v0.9](../../design-docs/design.md): read-only local synthetic PR status on fixture-mode Session detail, with manual refresh. No schema change, GitHub integration, autonomous actions or Windows localhost change.
 
 ## Execution policy
 
-Proxy approved the saved design and map including proposals. Await explicit implementation dispatch. Use one isolated worktree and one turn for [fixture sign-in](identity.md). Implementation owns private staging, fixtures, controlled proofs and fixes; parent contestant owns exact-candidate live acceptance. Record digests and results in the milestone log. No commits, pushes, PRs or mandatory independent reviews. Scenario and invariant references mean End-to-end flows and Architecture invariants.
+Proxy approved the saved design, map and safe defaults. Await explicit implementation dispatch. Use one isolated worktree and one turn for [synthetic status](delivery.md). Implementation independently stages release and candidate, owns fixtures, controlled proofs and fixes; parent contestant owns exact-candidate live acceptance. Record digests and results in the milestone log. No commits, pushes, PRs or mandatory independent reviews. Scenario and invariant references mean End-to-end flows and Architecture invariants.
 
 Use exact-candidate arena evidence, not production named CI or review gates. [Existing CI](../../../.github/workflows/ci.yml) selects Linux Node 24 and package tests only; no hosted CI claim. Leave `docs/target/` and `docs/versions/` untouched.
 
 ## Test approach
 
-Offline: type, syntax, loopback, mode selection and identity transitions; inspect imports against the diagram. Integration: direct Ubuntu HTTPS and actual Docker PostgreSQL for membership, persistence and existing recovery checks; pinned Windows Edge pairs for fixture lifecycle and released controlled workspace behavior. Keep app components real; substitute only the external provider (in-process fixture), clock, delivery timing and distinct Alice/Bob SDK clients. Keep Windows regression and restriction qualification separate. Parent contestant alone runs live contextual checks, hosted only in previous mode under the [arena exception](../../design-docs/design.md#decisions).
+Offline: type, syntax, snapshot validation and projection, identity and loopback; inspect import direction against the diagram. Integration: Ubuntu HTTPS and real Docker PostgreSQL for scope, delayed authorization and recovery; pinned Windows Edge pairs for fixture lifecycle, rendering, request counts and restart. Use real app components and the injected local delivery fixture; substitute only the identity provider, clock, transport timing and distinct Alice/Bob SDK clients. Parent contestant alone runs live contextual checks, hosted only in arena mode under the [arena exception](../../design-docs/design.md#decisions), separately from restriction qualification.
 
 ## Roadmap
 
@@ -37,8 +37,11 @@ flowchart TD
   subgraph Artifacts["Session artifacts · released"]
     M07["M-07 Immutable session text"]
   end
-  subgraph Identity["Fixture admission"]
+  subgraph Identity["Fixture admission · released"]
     M08["M-08 Browser-bound fixture sign-in"]
+  end
+  subgraph Delivery["Fixture status"]
+    M09["M-09 Read synthetic Session status"]
   end
   M01 --> M02
   M02 --> M03
@@ -47,6 +50,7 @@ flowchart TD
   M05 --> M06
   M06 --> M07
   M07 --> M08
+  M08 --> M09
 ```
 
 ## Milestones
@@ -59,6 +63,7 @@ flowchart TD
 - M-06 — [Attributed notes in Sessions](notes.md#milestones), complete; depends only on [M-05](queue.md#milestones).
 - M-07 — [Immutable session text](artifacts.md#milestones), complete; depends only on [M-06](notes.md#milestones).
 - M-08 — [Browser-bound fixture sign-in](identity.md#milestones), complete; depends only on [M-07](artifacts.md#milestones).
+- M-09 — [Read synthetic Session status](delivery.md#milestones), complete; depends only on [M-08](identity.md#milestones).
 
 ## Progress log
 
@@ -86,3 +91,4 @@ flowchart TD
 - 2026-12-20 — M-06 passed controlled notes and live chat acceptance on the same Windows and Ubuntu candidate.
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-06 DONE at `fe899a7` ([release evidence](../../versions/report.md#v06--shared-attributed-notes)). Added M-07; no v0.7 implementation or acceptance claimed.
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-07 DONE at `f633937` ([release evidence](../../versions/report.md#v07--immutable-session-text-artifacts)). Added M-08; v0.8 not implemented or verified.
+- 2026-12-20 — PLAN UPDATED IN PLACE. M-08 DONE at `6930220` ([release evidence](../../versions/report.md#v08--browser-bound-fixture-sign-in)). Added M-09; v0.9 not implemented or verified.

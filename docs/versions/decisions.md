@@ -76,3 +76,10 @@
 | Approve the design and map as written? | Yes. Add an explicitly selected, labelled local OAuth-shaped fixture. Fixed callback, browser-bound one-use challenges, fixed roster mapping, bounded state and exchange, rotation, logout and no fallback. Do not call GitHub, expose provider tokens or use the arena model login in fixture mode. |
 | Does v0.8 need a data migration or a second live provider credential? | No. Reuse released v0.7 PostgreSQL and actor IDs. The arena password and Alice’s authorized provider remain in a separate explicitly selected mode for regression only. |
 | Approve M-08 implementation and release gates? | Yes. Prove callback races and authority, run controlled paired Edge against actual Ubuntu PostgreSQL, and prove the prior live arena mode separately on the same candidate. |
+
+## v0.9
+
+| Question or gate | Proxy answer |
+| --- | --- |
+| Approve the design and map? | Yes. Show bounded, inert synthetic delivery status only for an existing Session and admitted fixture-mode viewer. Distinguish empty from unavailable. No schema change, live GitHub, repository access, external links or fetching, background actions, or model tools. |
+| Approve M-09 and its proofs? | Yes. Independently stage exact inputs and prove authorization, projection and manual reads in the controlled Ubuntu PostgreSQL and two-profile Edge path. Confirm that arena mode lacks the feature, and run the prior live chat regression separately before release. |

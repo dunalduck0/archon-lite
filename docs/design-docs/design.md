@@ -1,12 +1,14 @@
-# Archon-Lite arena c4 v0.8 design
+# Archon-Lite arena c4 v0.9 design
 
 ## Scope and assumptions
 
-Alice and Bob sign into the same hosted workspace from separate browsers using a clearly labelled local sign-in fixture. Each returns to the arena as their existing member identity; neither can choose who they become. An abandoned or rejected return gives no new access: start again. Their shared Sessions, notes, artifacts and original authorship survive a restart; their sign-ins do not.
+Alice and Bob sign into the same hosted workspace from separate browsers using the released local sign-in fixture. In Session detail they can see the same clearly labelled synthetic delivery/PR status and checks for that Session. No fixture rows and a failed read look different; neither changes the Session. Arena mode has no status view.
 
 ### Decisions
 
-- **Extend released v0.7 (`f633937`), which built on v0.6 (`fe899a7`).** Keep the [released decisions](../versions/design-v0.7.md#decisions) except for the explicit hosted mode split below. [v0.7 evidence](../versions/report.md#v07--immutable-session-text-artifacts) demonstrates artifact persistence, restart and separate live chat on matching inputs, not the new sign-in lifecycle. Leave snapshots and targets untouched; Windows localhost chat is unchanged.
+- **Extend published v0.8 (`6930220`).** Keep the [released decisions](../versions/design-v0.8.md#decisions). [v0.8 evidence](../versions/report.md#v08--browser-bound-fixture-sign-in) demonstrates fixture admission, restart and separate live arena behavior on the same candidate, not v0.9 status. Leave snapshots and targets untouched; Windows localhost chat is unchanged.
+- **Read-only synthetic status in fixture auth mode only.** Take only status visibility from the [target design](../target/design-v1.0.md#pull-request-lifecycle) and [target UI](../target/ui-v1.0.md#pr-drop-down). They are direction, not evidence. No real repositories, PRs, commits or secrets in this feature; no GitHub calls, direct file reads, network source or fetches beyond the browser's same-origin status read, arbitrary URLs or paths, tools, code execution, model context, polling, repair or actions. No arena default or fallback.
+- **Bind to existing IDs.** Read a bounded typed snapshot from an injected read-only source keyed only by the server-validated immutable Session ID after browser and membership checks. Synthetic row IDs stay stable; no target chosen by the client. **Proposal:** no schema change; restart stability comes only from the harness supplying the same fixture against preserved Session IDs, not durable PR tracking.
 - **Artifacts are explicit member-authored text, not files or model output.** Borrow session-local browsing from the [target UI](../target/ui-v1.0.md#files), not its file tree, SDK files or active rendering. No file upload/download; no host, repository or model files, credentials or binaries; no path or URL fetching, clickable external links, model context, tools, access or automation. No edit or delete.
 - **Hosted modes are exclusive and explicitly selected at startup.** Provider fixture mode exercises a GitHub OAuth-shaped redirect and server exchange, not GitHub authentication. No live OAuth app, provider website or provider credentials. The previous arena mode alone retains the v0.7 browser fixture password path and original Alice live provider exception. Neither mode exposes the other's sign-in routes or acts as fallback; no live model binding in provider fixture mode. **Proposal:** refuse absent, unknown or conflicting mode configuration rather than select a default.
 - **Two admitted identities, one shared workspace.** Map only immutable fixture subjects on an explicit Alice/Bob roster to existing actor IDs. A display name, claim or browser input never selects identity or model binding. Membership remains a separate check. Keep direct HTTPS at `192.168.1.55:4434`, exact authority and applicable Origin checks, no forwarding or plaintext fallback.
@@ -29,6 +31,7 @@ flowchart TD
   identity-gate --> provider-fixture
   local-web --> conversation
   local-web --> workspace-store
+  local-web --> delivery-fixture
   conversation --> model-adapter
   conversation --> workspace-store
   transcript-import --> workspace-store
@@ -40,18 +43,21 @@ The browser edge is same-origin HTTP over the configured transport. The fixture 
 
 | Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
 |---|---|---|---|---|
-| C-01 | chat-ui | `src/web/` | Browser; no source importer | Sessions list, create/title, link, transcript, claimant and run status. Author-only Stop and confirmed Resume controls. Bounded reads; no automatic POST retry. Distinguish saved history from live context. Show notes and session artifacts as DOM text only. |
-| C-02 | local-web | `src/server/` | chat-ui (same-origin requests only) | Mode-specific sign-in and existing workspace operations. Validate transport, authority, applicable Origin, browser session and input. Check membership before fixture session issuance and on protected operations; recheck caller after body read and before delayed protected responses. Return coarse errors without echoing rejected input. |
+| C-01 | chat-ui | `src/web/` | Browser; no source importer | Sessions list, create/title, link, transcript, claimant and run status. Author-only Stop and confirmed Resume controls. Bounded reads; no automatic POST retry. Distinguish saved history from live context. Show notes, artifacts and fixture status as DOM text only. |
+| C-02 | local-web | `src/server/` | chat-ui (same-origin requests only) | Mode-specific sign-in, workspace operations and fixture-only status reads. Validate transport, authority, applicable Origin, browser session and input. Check membership before fixture session issuance and on protected operations; recheck caller after body read and before delayed protected responses. Return coarse errors without echoing rejected input. |
 | C-03 | conversation | `src/conversation/` | local-web | Authorizes queue admission and run control, dispatches independently of reads, fences current attempts and owns abort and retirement. |
 | C-04 | model-adapter | `src/model/` | conversation | Opens a restricted context for the original author's explicit binding; sends only the current input, returns a complete reply or coarse failure, and confirms or fails local/CLI retirement. No transcript, browser secret or tool interface crosses this boundary. |
-| C-05 | workspace-store | `src/conversation/` | conversation, transcript-import, local-web (membership, notes and artifacts) | Private versioned PostgreSQL: membership, claims, transcript, queue order, idempotency, run/attempt state and execution fences. Atomic conditional writes, exclusive writer, no SDK IDs, context or credentials. Notes retain member reads and author-only updates; artifacts retain session-scoped member reads and immutable keyed inserts. |
+| C-05 | workspace-store | `src/conversation/` | conversation, transcript-import, local-web (membership, Session lookup, notes and artifacts) | Private versioned PostgreSQL: membership, claims, transcript, queue order, idempotency, run/attempt state and execution fences. Atomic conditional writes, exclusive writer, no SDK IDs, context or credentials. Notes retain member reads and author-only updates; artifacts retain session-scoped member reads and immutable keyed inserts. The status lookup uses only the existing Session and membership; the store does not hold snapshots. |
 | C-06 | transcript-import | `src/conversation/` | Operator only; no runtime importer | Released offline migration only; v0.8 adds none. |
 | C-07 | identity-gate | `src/server/` | local-web | Starts, consumes and expires browser-bound challenges; exchanges codes and maps allowlisted subjects to existing actor IDs. Issues, rotates, validates and revokes opaque browser sessions. Previous mode instead validates the released fixture secrets. No membership grant or model login. |
 | C-08 | provider-fixture | `tests/` (proposal) | identity-gate (injected fixture interface); isolated test harness (setup only) | Fixed callback, synthetic authorization result and bounded server-side code exchange returning only an immutable fixture subject or failure. No network endpoint selection, browser tokens or registration controls on product routes. |
+| C-09 | delivery-fixture | `tests/` (proposal; interface in `src/server/`) | local-web (injected interface); isolated test harness (setup only) | **Proposal:** synchronous in-memory lookup of immutable Session ID → readonly rows or unavailable. At most 3 unique IDs matching `demo-pr-[0-9]{1,3}`; state `draft`, `open`, `merged` or `closed`; 0–2 unique checks named `build` or `test`, each `pending`, `passed` or `failed`. No free text, extra fields or other inputs. Empty rows are a successful empty snapshot. |
 
 ### Why these boundaries
 
 The gate owns browser identity; the stand-in owns synthetic code issuance and exchange. Neither controls model access. Conversation owns run lifetime, the store owns durable changes, and only the adapter handles model authentication and CLI/SDK restrictions. The UI displays committed state, not SDK internals.
+
+The server owns access and validation; the delivery fixture knows only the verified Session ID, never the actor, transcript or model state. Missing injection never loads a replacement source.
 
 ## End-to-end flows
 
@@ -87,6 +93,12 @@ Preserve the [released artifact flow](../versions/design-v0.7.md#6-share-a-sessi
 
 The [released v0.6-to-v0.7 upgrade](../versions/design-v0.7.md#7-upgrade-released-v06-to-v07) is historical. v0.8 starts directly on the released v0.7 schema.
 
+### 8. Read synthetic delivery status
+
+1. **Proposal:** Render “Synthetic PR status — fixture only” on fixture-mode Session detail, enabled by the server's mode selection. Read once after existing detail loads and again only on explicit “Refresh status,” outside the existing Sessions poller. No status UI or request in arena mode or Sessions home.
+2. **Proposal:** Use a dedicated no-store `GET /api/sessions/:id/delivery-status`; accept only the existing Session ID, no body or query. Deny inactive mode before lookup. Check current browser session and check existing Session and membership together using the store's existing lookup rules. Recheck browser session and storage availability after the lookup and before responding. Unknown Session and nonmember get the same coarse denial. Never call the fixture on denied access.
+3. **Proposal:** Validate the entire snapshot against C-09 before sending it. Empty shows “No synthetic PR status for this Session.” Absent source, thrown error or invalid snapshot shows “Synthetic PR status unavailable” without stale rows or fixture diagnostics. Render only literal text, with no links or actions. Reads do not change workspace or execution state.
+
 ## Architecture invariants
 
 - **A-01 — No model tools or writes.** Independently read back the qualified Ubuntu catalog, active/configured MCP, permission posture and non-repo context; exercise the denial callback directly. Check missing or wrong provider and local write confinement separately from reply evidence. No repository or GitHub writes.
@@ -97,8 +109,10 @@ The [released v0.6-to-v0.7 upgrade](../versions/design-v0.7.md#7-upgrade-release
 - **A-06 — Notes stay in Sessions.** On actual Ubuntu Node/PostgreSQL, use two controlled Edge profiles for create/update/filter/read/full attributed history across restart. Verify lost create acknowledgment, duplicate/conflicting keys, stale edits, caps, direct Bob update denial, stale sessions, literal search, inert text and generic synthetic secret refusal. Rerun live v0.5 on the same candidate.
 - **A-07 — Artifact scope and persistence.** In controlled Alice/Bob Edge, verify member create/read, stable attribution after claim, wrong-session IDs/cursors, unauthenticated/nonmember and revoked-session denial, caps, lost acknowledgment reconciliation, and literal markup/URL/path previews without fetches or model calls. Check generic refusal with synthetic secret shapes. Verify migration preservation and app/database restart persistence with reauthentication and no replay. Separately rerun real prior live behavior on the matching candidate digest.
 - **A-08 — Fixture-only lifecycle.** In two fresh pinned Edge profiles with actual PostgreSQL, prove independent Alice/Bob admission, shared reads with original attribution, rotation and logout; aborted, expired, replayed and cross-browser callbacks grant no access. Verify logout during exchange, timeout, unknown subject, caps and app restart with pending callbacks and active sessions, including preserved workspace after app/database restart and fresh sign-in. Check fixed destinations, no external provider calls, no browser provider tokens, and inactive-mode route denial. Run the released live v0.7 regression separately in previous mode on the same candidate digest; fixture evidence proves no GitHub or live Copilot integration.
+- **A-09 — Isolated status read.** In the released controlled Edge pair, verify identical status for Alice and Bob, isolation across Sessions, empty versus unavailable, and stable IDs after app/database restart and fresh sign-in with the same harness data. Target expired, revoked, unauthenticated and nonmember access, unknown IDs, extra inputs and malformed snapshots. Verify no polling, writes, file/network source or model invocation. Separately rerun existing live arena-mode behavior on the same candidate and confirm no status UI or route access even when authenticated.
 
 ## Open questions and risks
 
 - Earlier queue proposals are historical; retain the [released v0.5 decisions](../versions/decisions.md#v05). The [release evidence](../versions/report.md#v05--durable-queue-and-author-controls) demonstrates fail-closed retirement recovery, not automatic proof after app death. No guarantee about remote cancellation or service retention.
-- Note and artifact secret matching recognizes shapes, not all secrets; it cannot prove absence or erase persisted copies. v0.8 acceptance is unproven. The same-origin stand-in does not establish real cross-site provider behavior or production readiness.
+- Note and artifact secret matching recognizes shapes, not all secrets; it cannot prove absence or erase persisted copies. The same-origin stand-in does not establish real cross-site provider behavior or production readiness.
+- No open v0.9 product decisions. Acceptance is unproven; harness restart stability does not demonstrate durable or live PR tracking.
