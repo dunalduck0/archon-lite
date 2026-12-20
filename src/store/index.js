@@ -1,62 +1,91 @@
-import { DatabaseSync } from 'node:sqlite';
+import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 
-export function openStore(path) {
-  const db = new DatabaseSync(path);
-  const sql = query => db.prepare(query);
+const fields = 'request_id AS "requestId", session_id AS "sessionId", text, status, reply, error, activity';
+
+export async function openStore(onLoss = () => {}) {
+  const db = new pg.Client({ host: '127.0.0.1', port: 4202, connectionTimeoutMillis: 5000 });
+  let closed = false;
+  function lost() {
+    if (closed) return;
+    closed = true;
+    onLoss();
+  }
+  db.on('error', lost);
+  db.on('end', lost);
+  const rows = async (sql, args) => (await db.query(sql, args)).rows;
+  const one = async (sql, args) => (await rows(sql, args))[0];
   try {
-    db.exec(`
+    await db.connect();
+    if (!(await one('SELECT pg_try_advisory_lock(4201) AS held')).held) throw Error('Sessions already owned');
+    await db.query(`
       CREATE TABLE IF NOT EXISTS runs (
-        seq INTEGER PRIMARY KEY, requestId TEXT UNIQUE NOT NULL,
-        sessionId TEXT NOT NULL, requestedSession TEXT, text TEXT NOT NULL,
+        seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, request_id TEXT UNIQUE NOT NULL,
+        session_id TEXT NOT NULL, requested_session TEXT, text TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'queued', reply TEXT, error TEXT,
-        activity TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        activity TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
-      CREATE INDEX IF NOT EXISTS turns ON runs(sessionId, seq);
+      CREATE INDEX IF NOT EXISTS turns ON runs(session_id, seq);
       UPDATE runs SET status='interrupted', activity=CURRENT_TIMESTAMP,
-        error='Interrupted by restart. Submit again to retry.'
-        WHERE status='running';
+        error='Interrupted by restart. Submit again to retry.' WHERE status='running';
     `);
   } catch (error) {
-    db.close();
+    closed = true;
+    await db.end();
     throw error;
   }
-  const fields = 'requestId, sessionId, text, status, reply, error, activity';
+
+  // Keep reads and worker statements outside any in-flight acceptance transaction.
+  let tail = Promise.resolve();
+  function serial(work) {
+    const result = tail.then(() => {
+      if (closed) throw Error('Unavailable');
+      return work();
+    });
+    tail = result.catch(() => {});
+    return result;
+  }
   return {
-    close: () => db.close(),
-    list: () => sql(`
-      SELECT sessionId, status,
-        (SELECT text FROM runs WHERE sessionId=r.sessionId ORDER BY seq LIMIT 1) AS title,
-        (SELECT max(activity) FROM runs WHERE sessionId=r.sessionId) AS activity
-      FROM runs r WHERE seq IN (SELECT max(seq) FROM runs GROUP BY sessionId)
-      ORDER BY activity DESC, seq DESC`).all(),
-    history: id => sql(`SELECT ${fields} FROM runs WHERE sessionId=? ORDER BY seq`).all(id),
-    context: id => sql(`SELECT text, reply FROM runs
-      WHERE sessionId=? AND status='finished' ORDER BY seq`).all(id).map(row => ({ ...row })),
-    accept({ requestId, sessionId = null, text }) {
-      db.exec('BEGIN IMMEDIATE');
+    async close() {
+      closed = true;
+      await tail;
+      await db.end();
+    },
+    list: () => serial(() => rows(`
+      SELECT session_id AS "sessionId", status,
+        (SELECT text FROM runs WHERE session_id=r.session_id ORDER BY seq LIMIT 1) AS title,
+        (SELECT max(activity) FROM runs WHERE session_id=r.session_id) AS activity
+      FROM runs r WHERE seq IN (SELECT max(seq) FROM runs GROUP BY session_id)
+      ORDER BY activity DESC, seq DESC`)),
+    history: id => serial(() => rows(`SELECT ${fields} FROM runs WHERE session_id=$1 ORDER BY seq`, [id])),
+    context: id => serial(() => rows(`SELECT text, reply FROM runs
+      WHERE session_id=$1 AND status='finished' ORDER BY seq`, [id])),
+    accept: ({ requestId, sessionId = null, text }) => serial(async () => {
+      await db.query('BEGIN');
       try {
-        const prior = sql(`SELECT ${fields}, requestedSession FROM runs WHERE requestId=?`).get(requestId);
-        if (prior && (prior.requestedSession !== sessionId || prior.text !== text)) throw Error('Conflict');
-        if (sessionId !== null && !sql('SELECT 1 FROM runs WHERE sessionId=?').get(sessionId)) {
+        const prior = await one('SELECT requested_session, text FROM runs WHERE request_id=$1', [requestId]);
+        if (prior && (prior.requested_session !== sessionId || prior.text !== text)) throw Error('Conflict');
+        if (sessionId !== null && !await one('SELECT 1 FROM runs WHERE session_id=$1', [sessionId])) {
           throw Error('Missing');
         }
         if (!prior) {
-          sql('INSERT INTO runs(requestId, sessionId, requestedSession, text) VALUES(?,?,?,?)')
-            .run(requestId, sessionId ?? randomUUID(), sessionId, text);
+          await db.query('INSERT INTO runs(request_id, session_id, requested_session, text) VALUES($1,$2,$3,$4)',
+            [requestId, sessionId ?? randomUUID(), sessionId, text]);
         }
-        const saved = sql(`SELECT ${fields} FROM runs WHERE requestId=?`).get(requestId);
-        db.exec('COMMIT');
+        const saved = await one(`SELECT ${fields} FROM runs WHERE request_id=$1`, [requestId]);
+        await db.query('COMMIT');
         return saved;
       } catch (error) {
-        db.exec('ROLLBACK');
+        await db.query('ROLLBACK').catch(lost);
         throw error;
       }
-    },
-    claim: () => sql(`UPDATE runs SET status='running', activity=CURRENT_TIMESTAMP
-      WHERE seq=(SELECT min(seq) FROM runs WHERE status='queued') RETURNING ${fields}`).get(),
-    finish: (id, { reply = null, error = null }) => sql(`UPDATE runs SET status=?, reply=?, error=?,
-      activity=CURRENT_TIMESTAMP WHERE requestId=? AND status='running'`)
-      .run(error ? 'failed' : 'finished', reply, error, id).changes === 1
+    }),
+    claim: () => serial(() => one(`UPDATE runs SET status='running', activity=CURRENT_TIMESTAMP
+      WHERE seq=(SELECT min(seq) FROM runs WHERE status='queued')
+      AND NOT EXISTS (SELECT 1 FROM runs WHERE status='running') RETURNING ${fields}`)),
+    finish: (id, { reply = null, error = null }) => serial(async () =>
+      (await db.query(`UPDATE runs SET status=$1, reply=$2, error=$3,
+        activity=CURRENT_TIMESTAMP WHERE request_id=$4 AND status='running'`,
+      [error ? 'failed' : 'finished', reply, error, id])).rowCount === 1)
   };
 }

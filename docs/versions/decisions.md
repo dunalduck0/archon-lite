@@ -7,3 +7,10 @@
 - How to use Copilot? Real SDK, text only, all tools denied, full successful context or explicit overflow. How to isolate tests? Explicit deterministic adapter, never fallback.
 - Exclusions? Shared access, deployment, Stop/Resume and repository automation. Publication? Agents edit locally; contestant pushes only the arena branch.
 - Approve design, map and workflow? Yes, including the four components and SDK verification risk. Plan questions? None; approve M-01 with direct Ubuntu tests instead of hosted CI.
+
+## v0.2
+
+- Preserve SQLite data? No, run fresh synthetic PostgreSQL on Ubuntu, leaving the previous data untouched. Worker exclusion? One dedicated connection with a session advisory lock, fail closed on loss.
+- Ports and Windows support? Approve Web 4201 and database 4202. Prefer Windows Edge to a second app deployment. CI? Keep credential-free checks separate from remote integration.
+- Approve design, map and M-02? Yes. Plan questions? None. Attempt the real server SDK separately and record missing operator authorization as outstanding.
+- SSH rejected forwarding. Change policy? No. Coordinator chose direct LAN on 192.168.1.55 only. Supersede tunnel assumptions with ephemeral HTTPS, pinned test certificate, per-run access header and loopback-only PostgreSQL. Require a browser submission independently observed in PostgreSQL.

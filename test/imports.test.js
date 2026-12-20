@@ -10,12 +10,13 @@ function lint(path, source) {
   const owner = path.split('/')[1];
   const reject = offset => {
     const line = source.slice(0, offset).split('\n').length;
-    throw Error(`A-01 ${path}:${line} use static imports along Web → Sessions → Model/Store; SDK only in Model`);
+    throw Error(`A-01 ${path}:${line} use static imports along Web → Sessions → Model/Store; SDK only in Model, pg only in Store`);
   };
   const dynamic = /\b(?:import|require)\s*(?:\/\*[\s\S]*?\*\/\s*)?\(/.exec(source);
   if (dynamic) reject(dynamic.index);
   for (const { specifier } of new SourceTextModule(source).moduleRequests) {
     if (specifier.startsWith('node:') && specifier !== 'node:module') continue;
+    if (specifier === 'pg' && owner === 'store') continue;
     if (specifier === '@github/copilot-sdk' && owner === 'model') continue;
     if (specifier.startsWith('.') && !/[\\%?#]/.test(specifier)) {
       const [root, target] = posix.join(posix.dirname(path), specifier).split('/');
@@ -37,7 +38,10 @@ test('A-01 production edges', () => {
 test('A-01 valid and forbidden fixtures carry line and remediation', () => {
   lint('src/model/ok.js', `import { CopilotClient } from '@github/copilot-sdk'`);
   lint('src/web/ok.js', `import '../sessions/index.js'`);
+  lint('src/store/ok.js', `import pg from 'pg'`);
+  assert.throws(() => lint('src/sessions/bad.js', `import 'pg'`), /A-01 src\/sessions\/bad.js:1 .*Store/);
   for (const snippet of [
+    `import 'pg'`,
     `import '@github/copilot-sdk'`,
     `export * from '../store/index.js'`,
     `import '../model/index.js'`,

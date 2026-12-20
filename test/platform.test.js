@@ -1,20 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import pg from 'pg';
+import { openStore } from '../src/store/index.js';
 
-test('SQLite survives reopen', t => {
-  const root = mkdtempSync(join(tmpdir(), 'c2-store-'));
-  const path = join(root, 'probe.db');
-  let db = new DatabaseSync(path);
-  t.after(() => {
-    if (db.isOpen) db.close();
-    rmSync(root, { recursive: true });
-  });
-  db.exec('CREATE TABLE probe(n INTEGER); INSERT INTO probe VALUES(42)');
-  db.close();
-  db = new DatabaseSync(path);
-  assert.equal(db.prepare('SELECT n FROM probe').get().n, 42);
+assert.match(process.env.C2_DISPOSABLE, /^c2-[a-f0-9-]{36}$/);
+assert.equal(process.env.PGDATABASE, process.env.C2_DISPOSABLE);
+
+test('Store holds the PostgreSQL session lock until shutdown', async t => {
+  const db = new pg.Client();
+  await db.connect();
+  t.after(() => db.end());
+  const held = async () => (await db.query('SELECT pg_try_advisory_lock(4201) AS held')).rows[0].held;
+  const store = await openStore();
+  try {
+    assert.equal(await held(), false);
+  } finally { await store.close(); }
+  await t.waitFor(async () => assert.equal(await held(), true));
 });

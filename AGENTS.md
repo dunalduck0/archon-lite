@@ -1,6 +1,6 @@
 # Repository map
 
-Archon-Lite v0.1 is a single-user Sessions app for durable text conversations with Copilot.
+Archon-Lite v0.2 is a single-user Sessions app for durable text conversations with Copilot, backed by PostgreSQL.
 
 ## Documents
 
@@ -15,13 +15,14 @@ Archon-Lite v0.1 is a single-user Sessions app for durable text conversations wi
 
 <!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
 
-- `src/web/` — loopback HTTP entry point and Sessions browser UI.
+- `src/web/` — loopback HTTP, protected LAN HTTPS for browser checks, and Sessions UI.
 - `src/sessions/` — submission validation, queue and conversation context.
-- `src/store/` — SQLite persistence and restart recovery.
+- `src/store/` — PostgreSQL ownership, persistence and restart recovery.
 - `src/model/` — text-only Copilot SDK boundary.
-- `test/` — offline checks, SDK fixture and disposable Edge launchers.
+- `test/` — offline checks, SDK fixture, disposable PostgreSQL integration and remote Edge launchers.
 
 ## Environments
 
-- Windows development and runtime: Node.js 24, Edge at `http://127.0.0.1:4201` only. Show the full session flow and restart persistence with isolated deterministic data, then separately demonstrate real text and follow-up with locally authenticated Copilot.
-- Existing Ubuntu CI: Node.js 24; once packaged, `npm ci` and `npm test --if-present`. Use deterministic tests without Copilot credentials. CI does not demonstrate Edge or live SDK behavior. No server deployment in v0.1.
+- Deployment and proof: only `homeserver-dev`, Ubuntu 26, Node.js 24, under `~/arena/c2/`. Ports 4200–4299, `c2-` resource names. Use rootless Docker for PostgreSQL on loopback 4202 with a memory limit ≤1 GB. Web on loopback for backend tests or exclusively `192.168.1.55:4201` for direct LAN HTTPS with temporary access control. No tunnels. Use fresh synthetic data. Show both flows, second-worker refusal and recovery across app and database restarts. No live GitHub writes.
+- Windows development: Node.js 24 and headless Edge directly against the protected Ubuntu LAN address. Stop all owned services after proof.
+- Existing Ubuntu CI: Node.js 24, `npm ci` and `npm test --if-present`, deterministic checks without Copilot credentials. Proposal: keep database-independent checks here; require real PostgreSQL proof on the approved host separately. CI alone does not prove deployment or SDK access.

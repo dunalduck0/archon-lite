@@ -1,32 +1,11 @@
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { setTimeout as wait } from 'node:timers/promises';
-import { start } from '../src/web/index.js';
+import { remote } from './remote.js';
 import { withEdge } from './profile.js';
 
-const url = 'http://127.0.0.1:4201';
+const url = 'https://192.168.1.55:4201';
 const live = process.argv[2] === 'live';
-const root = mkdtempSync(join(tmpdir(), 'c2-app-'));
-const path = join(root, 'data.sqlite');
-let stage = 'bind', child, close;
-
-async function launchFixture() {
-  child = fork(new URL('./fixture.js', import.meta.url), [path], {
-    stdio: 'ignore', env: { ...process.env, TEMP: root, TMP: root }
-  });
-  const exited = once(child, 'exit');
-  close = async () => {
-    if (child.exitCode === null && !child.signalCode) child.kill();
-    await exited;
-  };
-  const [msg] = await Promise.race([once(child, 'message'), exited]);
-  assert.equal(msg, 'ready');
-}
+let stage = 'Ubuntu startup';
 
 async function open(page) {
   stage = 'Sessions readiness';
@@ -55,7 +34,13 @@ async function answer(page, count) {
   return turn.locator('.reply').textContent();
 }
 
-async function demonstrate(context, page) {
+async function demonstrate(context, page, command, key) {
+  assert.equal((await page.goto(url)).status(), 403);
+  await context.route('**/*', route => {
+    const request = route.request();
+    if (new URL(request.url()).origin !== url) return route.abort();
+    return route.continue({ headers: { ...request.headers(), 'x-c2-key': key } });
+  });
   await open(page);
   if (process.argv.includes('--force-failure')) {
     stage = 'forced cleanup';
@@ -73,19 +58,17 @@ async function demonstrate(context, page) {
     return;
   }
   stage = 'literal task and status';
-  const title = '<i>first</i>';
+  const nonce = randomUUID();
+  const title = `<i>first</i> ${nonce}`;
   await submit(page, title);
   await page.getByText('running', { exact: true }).first().waitFor();
   await page.locator('nav time').waitFor();
   assert.equal(await page.locator('article i').count(), 0);
   await page.close();
-  child.send('release');
+  assert.equal(await command('verify ' + nonce), 'verified');
+  assert.equal(await command('release'), 'released');
   stage = 'completion with no page open';
-  const deadline = Date.now() + 10000;
-  while ((await (await fetch(url + '/runs')).json())[0]?.status !== 'finished') {
-    assert.ok(Date.now() < deadline);
-    await wait(50);
-  }
+  assert.equal(await command('finished'), 'finished');
   page = await context.newPage();
   await open(page);
   stage = 'return to saved reply';
@@ -98,9 +81,8 @@ async function demonstrate(context, page) {
   await submit(page, 'queued turn');
   await page.locator('article').nth(2).getByText('queued', { exact: true }).waitFor();
   await page.close();
-  await close();
   stage = 'restart';
-  await launchFixture();
+  assert.equal(await command('restart'), 'restarted');
   page = await context.newPage();
   await open(page);
   stage = 'drain and deliberate retry';
@@ -113,15 +95,16 @@ async function demonstrate(context, page) {
 }
 
 try {
-  try {
-    if (live) close = await start(path);
-    else await launchFixture();
+  await remote(live ? 'live' : 'edge', async ({ send, receive }) => {
+    const [state, key, pin] = (await receive()).split(' ');
+    assert.ok(state === 'ready' && key?.length >= 32);
+    function command(line) {
+      send(line);
+      return receive();
+    }
     stage = 'disposable profile';
-    await withEdge(demonstrate);
-  } finally {
-    try { await close?.(); }
-    finally { rmSync(root, { recursive: true, maxRetries: 10 }); }
-  }
+    await withEdge((context, page) => demonstrate(context, page, command, key), pin);
+  });
   console.log(live ? 'SDK recall: pass' : 'Edge return and recovery: pass');
 } catch {
   console.error(`${stage}: failed`);
