@@ -71,6 +71,8 @@ Write a short **Test approach** section in the plan. List the selected level for
 - Only the plan tracks execution IDs. Preserve append-only history. Append `PLAN UPDATED IN PLACE` for revisions.
 - Give each fact one owner: the design's §6 for user scenarios, the plan for work state, dependencies and the test approach, the PR workflow for review and delivery, map for navigation. Check the map's links and any entry points; link rather than copy. Read back all three documents and every linked plan file together. Trace every scenario and invariant to owned work or existing evidence. Check the contract table or component responsibilities and interactions against exact Mermaid names and arrows.
 - Check interfaces, acyclic prerequisites, links and commands against the checkout and CI. Label future paths and commands as planned. Remove stale references outside history, duplicated guidance and placeholders. Mechanical document consistency belongs in authoring hooks, not product tasks or application lint. Report missing hook coverage separately; still check the documents yourself. Fix planning issues in place; surface design conflicts rather than resolving them yourself.
+- Each Work and Done when entry must state something the coding agent couldn't decide alone. Replace vague lines such as 'handle errors', 'add tests' or 'update docs as needed' with the specific outcome, or delete them.
+- If the plan is longer than the design, remove detail the coding agent can decide: table columns, function bodies, step-by-step code instructions.
 
 ### 5. Run the required planning reviews
 
