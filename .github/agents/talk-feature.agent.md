@@ -62,7 +62,7 @@ Then write the design:
 - Link each evidence document from the decision it supports, and say whether the evidence demonstrated the point or it is still assumed.
 - Mark every proposal as a proposal. Keep open questions in their section.
 - Keep the component table, the diagram and the directory tree consistent with each other.
-- Never overwrite or rewrite an existing `AGENTS.md`, lifecycle or other policy document. You may add a missing link to `AGENTS.md`.
+- Change an existing `AGENTS.md` or lifecycle only as the user asks or confirms, and keep the rest of its content.
 - Don't write the plan, verification cases or code. Don't commit or open PRs.
 
 Read back what you wrote and check it against the conversation before you report.
