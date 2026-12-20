@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createApp, resolveServerConfigFromEnv } from "../../src/index.ts";
+import {
+  createApp,
+  resolveDevContainerRunnerFromEnv,
+  resolveServerConfigFromEnv,
+} from "../../src/index.ts";
 import { InvalidBindHostError } from "../../src/web/index.ts";
 
 test("resolveServerConfigFromEnv defaults to 127.0.0.1:4301, validates HOST/PORT, and rejects 0.0.0.0/::", () => {
@@ -74,4 +78,40 @@ test("createApp wires DATABASE_URL to identity, sessions, and memory and fails s
   await assert.rejects(() => app.start());
   assert.equal(app.web.address(), undefined);
   await app.stop();
+});
+
+test("resolveDevContainerRunnerFromEnv selects docker by default regardless of offline Copilot mode, accepts explicit standin, and runs orphan cleanup before recover", async () => {
+  const defaultRunner = resolveDevContainerRunnerFromEnv({ ARCHON_COPILOT_MODE: "offline" });
+  assert.equal(defaultRunner.kind, "docker");
+
+  const standinRunner = resolveDevContainerRunnerFromEnv({
+    ARCHON_DEVCONTAINER_RUNNER: "standin",
+  });
+  assert.equal(standinRunner.kind, "standin");
+
+  assert.throws(
+    () => resolveDevContainerRunnerFromEnv({ ARCHON_DEVCONTAINER_RUNNER: "invalid" }),
+    /ARCHON_DEVCONTAINER_RUNNER/,
+  );
+
+  let cleanupCalled = 0;
+  const app = createApp({
+    env: { HOST: "127.0.0.1", PORT: "0" },
+    devContainerRunner: {
+      kind: "standin",
+      async runCommand() {
+        throw new Error("not used");
+      },
+      async cleanupOrphanContainers() {
+        cleanupCalled += 1;
+        return [];
+      },
+    },
+  });
+  await app.start();
+  try {
+    assert.equal(cleanupCalled, 1);
+  } finally {
+    await app.stop();
+  }
 });

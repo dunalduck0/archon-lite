@@ -68,6 +68,7 @@ export interface RunSnapshot {
   assistantTurnId: string;
   status: RunStatus;
   attemptId: number;
+  worktreePath?: string;
   pendingQuestion?: PendingQuestion;
   answer?: string;
   errorMessage?: string;
@@ -287,6 +288,8 @@ export interface SessionStoreOptions {
   readonly databaseUrl?: string;
   readonly persistence?: SessionPersistence;
   readonly redactor?: Redactor;
+  readonly worktreesDir?: string;
+  readonly repoPath?: string;
 }
 
 export interface SessionStore {
@@ -314,6 +317,12 @@ export interface SessionStore {
     attemptId: number,
     fn: () => Promise<T>,
   ): Promise<T>;
+  blockRunForAttempt?(
+    sessionId: string,
+    runId: string,
+    attemptId: number,
+    reason: string,
+  ): Promise<boolean>;
   claimTurn(sessionId: string, actor: SessionActor): Promise<SessionSnapshot>;
   submitPrompt(
     sessionId: string,
@@ -361,6 +370,12 @@ export interface DurableSessionStore extends SessionStore {
     attemptId: number,
     fn: () => Promise<T>,
   ): Promise<T>;
+  blockRunForAttempt(
+    sessionId: string,
+    runId: string,
+    attemptId: number,
+    reason: string,
+  ): Promise<boolean>;
   stopRun(sessionId: string, runId: string, actor: SessionActor): Promise<RunSnapshot>;
   resumeRun(sessionId: string, runId: string, actor: SessionActor): Promise<RunSnapshot>;
   answerRun(

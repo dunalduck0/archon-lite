@@ -64,6 +64,7 @@ interface RunRow {
   assistant_turn_id: string;
   status: RunStatus;
   attempt_id: number;
+  worktree_path: string | null;
   pending_question_json: PendingQuestion | null;
   answer: string | null;
   error_message: string | null;
@@ -203,6 +204,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
             assistant_turn_id TEXT NOT NULL,
             status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'waiting', 'stopped', 'blocked', 'finished', 'failed')),
             attempt_id INTEGER NOT NULL DEFAULT 0,
+            worktree_path TEXT NULL,
             pending_question_json JSONB NULL,
             answer TEXT NULL,
             error_message TEXT NULL,
@@ -217,6 +219,11 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
         await client.query(`
           ALTER TABLE sessions_runs
             ADD COLUMN IF NOT EXISTS prompt_fingerprint TEXT NULL;
+        `);
+
+        await client.query(`
+          ALTER TABLE sessions_runs
+            ADD COLUMN IF NOT EXISTS worktree_path TEXT NULL;
         `);
 
         await client.query(`
@@ -268,7 +275,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
         ),
         pool.query<RunRow>(
           `SELECT id, session_id, author_id, author_login, prompt, prompt_fingerprint, request_id,
-                  user_turn_id, assistant_turn_id, status, attempt_id,
+                  user_turn_id, assistant_turn_id, status, attempt_id, worktree_path,
                   pending_question_json, answer, error_message,
                   created_at, started_at, completed_at, position, queue_order
            FROM sessions_runs
@@ -340,6 +347,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           assistantTurnId: row.assistant_turn_id,
           status: row.status,
           attemptId: row.attempt_id,
+          ...(row.worktree_path !== null ? { worktreePath: row.worktree_path } : {}),
           ...(row.pending_question_json !== null
             ? { pendingQuestion: row.pending_question_json }
             : {}),
@@ -496,14 +504,15 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           await client.query(
             `INSERT INTO sessions_runs (
                id, session_id, author_id, author_login, prompt, prompt_fingerprint, request_id,
-               user_turn_id, assistant_turn_id, status, attempt_id,
+               user_turn_id, assistant_turn_id, status, attempt_id, worktree_path,
                pending_question_json, answer, error_message,
                created_at, started_at, completed_at, position, queue_order
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
              ON CONFLICT (id) DO UPDATE SET
                status = EXCLUDED.status,
                attempt_id = EXCLUDED.attempt_id,
+               worktree_path = EXCLUDED.worktree_path,
                pending_question_json = EXCLUDED.pending_question_json,
                answer = EXCLUDED.answer,
                error_message = EXCLUDED.error_message,
@@ -522,6 +531,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
               run.assistantTurnId,
               run.status,
               run.attemptId,
+              run.worktreePath ?? null,
               run.pendingQuestion ? JSON.stringify(run.pendingQuestion) : null,
               run.answer ?? null,
               run.errorMessage ?? null,

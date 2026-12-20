@@ -142,6 +142,8 @@ function buildRunContext(input: RunPromptInput): AgentRunContext {
     attemptId: input.attemptId ?? 1,
     authorId: input.userId,
     authorLogin: input.authorLogin ?? input.userId,
+    ...(input.worktreePath !== undefined ? { worktreePath: input.worktreePath } : {}),
+    ...(input.signal !== undefined ? { signal: input.signal } : {}),
   });
 }
 

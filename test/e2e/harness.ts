@@ -19,6 +19,7 @@ export interface E2eSession {
   readonly url: string;
   readonly port: number;
   readonly profileDir: string;
+  readonly worktreesDir: string;
   readonly context: BrowserContext;
   readonly page: Page;
 }
@@ -26,8 +27,11 @@ export interface E2eSession {
 export interface RunWithE2eOptions {
   readonly port?: number;
   readonly admittedGithubIds?: string;
+  readonly devContainerRunner?: "standin" | "docker";
+  readonly devContainerStandinFail?: boolean;
+  readonly repoPath?: string;
   readonly readinessTimeoutMs?: number;
-  readonly onReady?: (info: { port: number; profileDir: string; url: string }) => void;
+  readonly onReady?: (info: { port: number; profileDir: string; worktreesDir: string; url: string }) => void;
 }
 
 export async function isPortFree(host: string, port: number): Promise<boolean> {
@@ -168,6 +172,7 @@ export async function runWithE2eHarness<T>(
   const port = await findAvailableE2ePort(options.port);
   const url = `http://${E2E_HOST}:${port}`;
   const profileDir = createVerifiedDisposableProfileDir();
+  const worktreesDir = fs.mkdtempSync(path.join(os.tmpdir(), "archon-lite-e2e-worktrees-"));
   const stderrChunks: string[] = [];
 
   const childEnv: Record<string, string | undefined> = {
@@ -179,8 +184,15 @@ export async function runWithE2eHarness<T>(
     ARCHON_OWNER_GITHUB_ID: "1001",
     ARCHON_COPILOT_MODE: "offline",
     ARCHON_COPILOT_TOKEN: "",
+    ARCHON_WORKTREES_DIR: worktreesDir,
+    ARCHON_DEVCONTAINER_RUNNER: options.devContainerRunner ?? "standin",
+    ...(options.devContainerStandinFail ? { ARCHON_DEVCONTAINER_STANDIN_FAIL: "1" } : {}),
+    ...(options.repoPath ? { ARCHON_REPO_PATH: options.repoPath } : {}),
   };
   delete childEnv.DATABASE_URL;
+  if (!options.devContainerStandinFail) {
+    delete childEnv.ARCHON_DEVCONTAINER_STANDIN_FAIL;
+  }
 
   const child = spawn(process.execPath, [ENTRYPOINT], {
     cwd: REPO_ROOT,
@@ -204,9 +216,9 @@ export async function runWithE2eHarness<T>(
     });
 
     const page = context.pages()[0] ?? (await context.newPage());
-    options.onReady?.({ port, profileDir, url });
+    options.onReady?.({ port, profileDir, worktreesDir, url });
 
-    return await fn({ url, port, profileDir, context, page });
+    return await fn({ url, port, profileDir, worktreesDir, context, page });
   } finally {
     if (context !== undefined) {
       try {
@@ -217,5 +229,6 @@ export async function runWithE2eHarness<T>(
     }
     await stopChildProcess(child);
     await removeDirWithRetries(profileDir);
+    await removeDirWithRetries(worktreesDir);
   }
 }

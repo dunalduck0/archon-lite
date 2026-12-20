@@ -6,6 +6,8 @@ export interface AgentRunContext {
   readonly attemptId: number;
   readonly authorId: string;
   readonly authorLogin: string;
+  readonly worktreePath?: string;
+  readonly signal?: AbortSignal;
 }
 
 export interface AgentToolDefinition {
@@ -26,6 +28,7 @@ export interface RunPromptInput {
   sessionId: string;
   runId: string;
   attemptId?: number;
+  worktreePath?: string;
   sdkSessionId?: string;
   prompt: string;
   history: readonly ConversationMessage[];
@@ -237,7 +240,203 @@ function createToolWorkflowStep(): DeterministicRunStep {
   };
 }
 
+function createWorkspaceEditAndRunStep(): DeterministicRunStep {
+  return {
+    chunks: [],
+    delayMs: 2,
+    runWithTools: async (tools, input, onDelta) => {
+      const writeFile = findTool(tools, "workspace.writeFile");
+      const readFile = findTool(tools, "workspace.readFile");
+      const runCommand = findTool(tools, "workspace.runCommand");
+
+      const filePath = extractQuotedParam(input.prompt, "path") ?? "notes/bob-edit.txt";
+      const fileContent = extractQuotedParam(input.prompt, "content") ?? "bob-edit-v1";
+      const command = extractQuotedParam(input.prompt, "cmd") ?? "test-file";
+
+      await writeFile.handler({ path: filePath, content: fileContent });
+      const readBack = (await readFile.handler({ path: filePath })) as {
+        path: string;
+        content: string;
+      };
+      const cmdArgs =
+        command === "test-file"
+          ? [filePath, fileContent]
+          : command === "node"
+            ? ["-e", `const fs=require('fs'); console.log('PASS', fs.readFileSync('/workspace/${filePath}', 'utf8'));`]
+            : [filePath];
+      const cmdResult = (await runCommand.handler({
+        command,
+        args: cmdArgs,
+      })) as {
+        containerName: string;
+        exitCode: number;
+        stdout: string;
+        stderr: string;
+      };
+
+      onDelta(`### Workspace Edit & Run\n\n`);
+      onDelta(`- Wrote \`${readBack.path}\`: \`${readBack.content}\`\n`);
+      onDelta(`- Container \`${cmdResult.containerName}\` exited with code ${cmdResult.exitCode}\n`);
+      if (cmdResult.stdout.trim().length > 0) {
+        onDelta(`\`\`\`\n${cmdResult.stdout.trim()}\n\`\`\`\n`);
+      }
+      if (cmdResult.stderr.trim().length > 0) {
+        onDelta(`stderr:\n\`\`\`\n${cmdResult.stderr.trim()}\n\`\`\`\n`);
+      }
+    },
+  };
+}
+
+function createWorkspaceInterruptibleStep(): DeterministicRunStep {
+  return {
+    chunks: [],
+    delayMs: 2,
+    runWithTools: async (tools, input, onDelta) => {
+      const writeFile = findTool(tools, "workspace.writeFile");
+      const readFile = findTool(tools, "workspace.readFile");
+      const runCommand = findTool(tools, "workspace.runCommand");
+
+      const filePath = extractQuotedParam(input.prompt, "path") ?? "notes/bob-edit.txt";
+      const fileContent = extractQuotedParam(input.prompt, "content") ?? "bob-edit-v1";
+      const testCommand = extractQuotedParam(input.prompt, "testCmd") ?? "test-file";
+
+      // Check whether the edit already exists from a prior attempt before Stop/Resume or restart.
+      let existingContent: string | undefined;
+      try {
+        const readExisting = (await readFile.handler({ path: filePath })) as {
+          path: string;
+          content: string;
+        };
+        existingContent = readExisting.content;
+      } catch {
+        existingContent = undefined;
+      }
+
+      if (existingContent === undefined) {
+        await writeFile.handler({ path: filePath, content: fileContent });
+        onDelta(`Wrote edit to \`${filePath}\`. Starting interruptible command...\n`);
+        const sleepCommand = extractQuotedParam(input.prompt, "sleepCmd") ?? "sleep";
+        const sleepArgs =
+          sleepCommand === "node"
+            ? ["-e", "setTimeout(() => console.log('done'), 15000)"]
+            : ["15000"];
+        const res = (await runCommand.handler({
+          command: sleepCommand,
+          args: sleepArgs,
+        })) as {
+          containerName: string;
+          exitCode: number;
+          stdout: string;
+        };
+        onDelta(`Command finished in \`${res.containerName}\` (exit ${res.exitCode}).\n`);
+        return;
+      }
+
+      // Resumed / recovered attempt: do NOT rewrite the file; verify the surviving edit directly.
+      onDelta(`Resumed without rewriting \`${filePath}\`. Running verification test...\n`);
+      const testArgs =
+        testCommand === "test-file"
+          ? [filePath, fileContent]
+          : testCommand === "node"
+            ? [
+                "-e",
+                `const fs=require('fs'); const data=fs.readFileSync('/workspace/${filePath}','utf8'); if(!data.includes(${JSON.stringify(fileContent)})) process.exit(1); console.log('VERIFIED', data);`,
+              ]
+            : [filePath];
+      const testRes = (await runCommand.handler({
+        command: testCommand,
+        args: testArgs,
+      })) as {
+        containerName: string;
+        exitCode: number;
+        stdout: string;
+        stderr: string;
+      };
+      onDelta(`- Verified \`${filePath}\` in fresh container \`${testRes.containerName}\` (exit ${testRes.exitCode})\n`);
+      if (testRes.stdout.trim().length > 0) {
+        onDelta(`\`\`\`\n${testRes.stdout.trim()}\n\`\`\`\n`);
+      }
+      if (testRes.stderr.trim().length > 0) {
+        onDelta(`stderr:\n\`\`\`\n${testRes.stderr.trim()}\n\`\`\`\n`);
+      }
+    },
+  };
+}
+
+function createWorkspaceResumeTestStep(): DeterministicRunStep {
+  return {
+    chunks: [],
+    delayMs: 2,
+    runWithTools: async (tools, input, onDelta) => {
+      const readFile = findTool(tools, "workspace.readFile");
+      const runCommand = findTool(tools, "workspace.runCommand");
+
+      const filePath = extractQuotedParam(input.prompt, "path") ?? "notes/bob-edit.txt";
+      const expected = extractQuotedParam(input.prompt, "expected") ?? "bob-edit-v1";
+      const testCommand = extractQuotedParam(input.prompt, "testCmd") ?? "test-file";
+
+      const readBack = (await readFile.handler({ path: filePath })) as {
+        path: string;
+        content: string;
+      };
+      const testArgs =
+        testCommand === "test-file"
+          ? [filePath, expected]
+          : testCommand === "node"
+            ? [
+                "-e",
+                `const fs=require('fs'); const data=fs.readFileSync('/workspace/${filePath}','utf8'); if(!data.includes(${JSON.stringify(expected)})) process.exit(1); console.log('VERIFIED', data);`,
+              ]
+            : [filePath];
+      const res = (await runCommand.handler({
+        command: testCommand,
+        args: testArgs,
+      })) as {
+        containerName: string;
+        exitCode: number;
+        stdout: string;
+        stderr: string;
+      };
+
+      onDelta(`### Resumed Verification (No Rewrite)\n\n`);
+      onDelta(`- Read \`${readBack.path}\`: \`${readBack.content}\`\n`);
+      onDelta(`- Container \`${res.containerName}\` exit ${res.exitCode}\n`);
+      if (res.stdout.trim().length > 0) {
+        onDelta(`\`\`\`\n${res.stdout.trim()}\n\`\`\`\n`);
+      }
+    },
+  };
+}
+
+function createWorkspaceStartupFailStep(): DeterministicRunStep {
+  return {
+    chunks: [],
+    delayMs: 2,
+    runWithTools: async (tools, _input, onDelta) => {
+      const runCommand = findTool(tools, "workspace.runCommand");
+      onDelta("Attempting isolated dev container build...\n");
+      try {
+        await runCommand.handler({ command: "node", args: ["-v"] });
+      } catch {
+        // Even if the model/SDK swallows the startup error, C-02 has already fenced and blocked the run.
+      }
+    },
+  };
+}
+
 export function resolveDefaultOfflineStep(input: RunPromptInput): DeterministicRunStep {
+  if (input.prompt.includes("[fixture:workspace-edit-and-run]")) {
+    return createWorkspaceEditAndRunStep();
+  }
+  if (input.prompt.includes("[fixture:workspace-interruptible]")) {
+    return createWorkspaceInterruptibleStep();
+  }
+  if (input.prompt.includes("[fixture:workspace-resume-test]")) {
+    return createWorkspaceResumeTestStep();
+  }
+  if (input.prompt.includes("[fixture:workspace-startup-fail]")) {
+    return createWorkspaceStartupFailStep();
+  }
   if (input.prompt.includes("[fixture:tool-workflow]")) {
     return createToolWorkflowStep();
   }

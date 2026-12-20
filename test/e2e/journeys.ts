@@ -567,3 +567,203 @@ export async function runAliceDecisionAndRedactionJourney(options: {
     workflowSessionUrl,
   };
 }
+
+export interface BobWorkspaceJourneyResult {
+  readonly sessionId: string;
+  readonly sessionUrl: string;
+  readonly runId: string;
+}
+
+export async function runBobWorkspaceSurvivesStopAndResumeJourney(params: {
+  readonly url: string;
+  readonly bobPage: Page;
+  readonly sleepCmd: "sleep" | "node";
+  readonly testCmd: "test-file" | "node";
+  readonly editPath?: string;
+  readonly editContent?: string;
+  readonly onWhileRunning?: (info: {
+    readonly sessionId: string;
+    readonly sessionUrl: string;
+    readonly runId: string;
+  }) => Promise<void>;
+  readonly onAfterStoppedBeforeResume?: (info: {
+    readonly sessionId: string;
+    readonly sessionUrl: string;
+    readonly runId: string;
+    readonly bobPage: Page;
+  }) => Promise<Page | void>;
+}): Promise<BobWorkspaceJourneyResult> {
+  const { url, sleepCmd, testCmd } = params;
+  let { bobPage } = params;
+  const editPath = params.editPath ?? "notes/bob-edit.txt";
+  const editContent = params.editContent ?? "bob-surviving-edit-v1";
+
+  await signInAsStandin(bobPage, url, "1002");
+  await bobPage.goto(url, { waitUntil: "domcontentloaded" });
+  await bobPage.fill("#session-title", "Bob Workspace Persistence");
+  await Promise.all([
+    bobPage.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
+    bobPage.click('[data-new-session-form] button[type="submit"]'),
+  ]);
+
+  const sessionUrl = bobPage.url();
+  const match = /\/sessions\/([0-9a-f-]+)$/i.exec(sessionUrl);
+  assert.ok(match && match[1], `expected session ID in ${sessionUrl}`);
+  const sessionId = match[1];
+
+  // Submit Bob's interruptible workspace prompt: writes edit then starts a long container command.
+  const prompt = `[fixture:workspace-interruptible] path="${editPath}" content="${editContent}" sleepCmd="${sleepCmd}" testCmd="${testCmd}"`;
+  await bobPage.fill("#prompt-input", prompt);
+  await bobPage.click(".composer-submit");
+
+  // Wait until the edit is written and the interruptible container command is running.
+  await bobPage.waitForFunction(
+    () => {
+      const badge = document.querySelector("[data-run-badge]");
+      const body = document.querySelector(".message--assistant .message-body");
+      return (
+        badge?.textContent?.trim() === "running" &&
+        (body?.textContent ?? "").includes("Starting interruptible command")
+      );
+    },
+    undefined,
+    { timeout: 15_000 },
+  );
+
+  const runId = await bobPage.locator("[data-run-badge]").first().getAttribute("data-run-badge");
+  assert.ok(runId && runId.length > 0, "expected data-run-badge attribute with runId");
+
+  if (params.onWhileRunning) {
+    await params.onWhileRunning({ sessionId, sessionUrl, runId });
+  }
+
+  // Bob clicks Stop -> aborts container and removes it.
+  await bobPage.locator(`[data-stop-run="${runId}"]`).click();
+  await bobPage.waitForFunction(
+    (id) => {
+      const badge = document.querySelector(`[data-run-badge="${id}"]`);
+      return badge?.textContent?.trim() === "stopped";
+    },
+    runId,
+    { timeout: 15_000 },
+  );
+
+  if (params.onAfterStoppedBeforeResume) {
+    const replacementPage = await params.onAfterStoppedBeforeResume({
+      sessionId,
+      sessionUrl,
+      runId,
+      bobPage,
+    });
+    if (replacementPage) {
+      bobPage = replacementPage;
+    }
+  }
+
+  // Bob clicks Resume -> fresh container verifies surviving edit WITHOUT rewriting.
+  await bobPage.locator(`[data-resume-run="${runId}"]`).waitFor({ state: "visible", timeout: 15_000 });
+  await bobPage.locator(`[data-resume-run="${runId}"]`).click();
+
+  try {
+    await bobPage.waitForFunction(
+      (id) => {
+        const badge = document.querySelector(`[data-run-badge="${id}"]`);
+        const text = badge?.textContent?.trim();
+        const body = document.querySelector(".message--assistant .message-body")?.textContent ?? "";
+        return (
+          text === "finished" ||
+          text === "failed" ||
+          text === "blocked" ||
+          (body.includes("Resumed without rewriting") && body.includes("(exit 0)"))
+        );
+      },
+      runId,
+      { timeout: 25_000 },
+    );
+  } catch (err) {
+    const diag = await bobPage.evaluate((id) => ({
+      badge: document.querySelector(`[data-run-badge="${id}"]`)?.textContent?.trim(),
+      error: document.querySelector(`[data-run-error="${id}"]`)?.textContent?.trim(),
+      body: document.querySelector(".message--assistant .message-body")?.textContent?.trim(),
+      formError: document.querySelector("[data-form-error]")?.textContent?.trim(),
+    }), runId);
+    throw new Error(`Timed out waiting for resumed run ${runId}: ${JSON.stringify(diag)}`, { cause: err });
+  }
+  const liveStatus = (await bobPage.locator(`[data-run-badge="${runId}"]`).textContent())?.trim();
+  const liveErr = (await bobPage.locator(`[data-run-error="${runId}"]`).textContent())?.trim() ?? "";
+  assert.notEqual(liveStatus, "failed", `resumed run failed: ${liveErr}`);
+  assert.notEqual(liveStatus, "blocked", `resumed run blocked: ${liveErr}`);
+
+  const assertResumedOutput = async (phase: string): Promise<void> => {
+    const bodyText =
+      (await bobPage.locator(".message--assistant .message-body").first().textContent()) ?? "";
+    assert.match(bodyText, /Resumed without rewriting/, `${phase}: must not rewrite edit on resume`);
+    assert.match(bodyText, /Verified .* in fresh container c3-dev-/, `${phase}: must run in fresh c3-dev-* container`);
+    assert.match(bodyText, /exit 0/, `${phase}: verification test must exit 0`);
+    assert.match(bodyText, /bob-surviving-edit-v1/, `${phase}: surviving edit content must be verified`);
+    assert.match(bodyText, /\[REDACTED\]/, `${phase}: secret in container stdout must be redacted`);
+    assert.equal(bodyText.includes("ghp_9999888877776666"), false, `${phase}: raw secret must never appear in UI`);
+  };
+
+  await assertResumedOutput("live SSE after Resume");
+  await bobPage.reload({ waitUntil: "domcontentloaded" });
+  assert.equal(
+    (await bobPage.locator(`[data-run-badge="${runId}"]`).textContent())?.trim(),
+    "finished",
+  );
+  await assertResumedOutput("reloaded DOM after Resume");
+
+  return { sessionId, sessionUrl, runId };
+}
+
+export async function runWorkspaceStartupFailureJourney(params: {
+  readonly url: string;
+  readonly bobPage: Page;
+}): Promise<{ readonly sessionId: string; readonly runId: string }> {
+  const { url, bobPage } = params;
+
+  await signInAsStandin(bobPage, url, "1002");
+  await bobPage.goto(url, { waitUntil: "domcontentloaded" });
+  await bobPage.fill("#session-title", "DevContainer Startup Failure");
+  await Promise.all([
+    bobPage.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
+    bobPage.click('[data-new-session-form] button[type="submit"]'),
+  ]);
+
+  const sessionUrl = bobPage.url();
+  const match = /\/sessions\/([0-9a-f-]+)$/i.exec(sessionUrl);
+  assert.ok(match && match[1]);
+  const sessionId = match[1];
+
+  await bobPage.fill("#prompt-input", "[fixture:workspace-startup-fail] run isolated build");
+  await bobPage.click(".composer-submit");
+
+  await bobPage.waitForFunction(
+    () => {
+      const badge = document.querySelector("[data-run-badge]");
+      return badge?.textContent?.trim() === "blocked";
+    },
+    undefined,
+    { timeout: 20_000 },
+  );
+
+  const runId = await bobPage.locator("[data-run-badge]").first().getAttribute("data-run-badge");
+  assert.ok(runId && runId.length > 0);
+
+  const assertBlockedGuidance = async (phase: string): Promise<void> => {
+    assert.equal(
+      (await bobPage.locator(`[data-run-badge="${runId}"]`).textContent())?.trim(),
+      "blocked",
+      `${phase}: run must be blocked`,
+    );
+    const errorText = (await bobPage.locator(`[data-run-error="${runId}"]`).textContent()) ?? "";
+    assert.match(errorText, /Dev container|startup|Docker/i, `${phase}: blocked guidance must explain container failure`);
+    assert.match(errorText, /Next action:/i, `${phase}: blocked guidance must include safe next action`);
+  };
+
+  await assertBlockedGuidance("live SSE blocked");
+  await bobPage.reload({ waitUntil: "domcontentloaded" });
+  await assertBlockedGuidance("reloaded DOM blocked");
+
+  return { sessionId, runId };
+}

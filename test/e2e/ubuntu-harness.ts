@@ -25,6 +25,7 @@ export const UBUNTU_RUNS_DIR = "$HOME/arena/c3/runs";
 
 export const UBUNTU_PG_CONTAINER = "c3-postgres";
 export const UBUNTU_PG_IMAGE = "postgres:16-alpine";
+export const UBUNTU_DEVCONTAINER_IMAGE = "node:24-alpine";
 export const UBUNTU_PG_HOST = "127.0.0.1";
 export const UBUNTU_PG_PORT = 4332;
 export const UBUNTU_PG_USER = "archon";
@@ -217,6 +218,80 @@ export async function stopUbuntuPostgres(): Promise<void> {
   await runSsh(`docker rm -f ${UBUNTU_PG_CONTAINER} >/dev/null 2>&1 || true`);
 }
 
+export async function listUbuntuDevContainers(): Promise<string[]> {
+  const out = await runSsh(
+    `docker ps -a --filter 'name=^/c3-dev-' --format '{{.Names}}' || true`,
+  );
+  return out
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+export async function listUbuntuC3Containers(): Promise<string[]> {
+  const out = await runSsh(
+    `docker ps -a --filter 'name=^/c3-' --format '{{.Names}}' || true`,
+  );
+  return out
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+export async function removeOwnedUbuntuDevContainers(): Promise<void> {
+  // Never run docker system prune and never touch non-c3-dev-* containers!
+  const names = await listUbuntuDevContainers();
+  for (const name of names) {
+    if (/^c3-dev-[a-zA-Z0-9_.-]+$/.test(name)) {
+      await runSsh(`docker rm -f ${name} >/dev/null 2>&1 || true`);
+    }
+  }
+}
+
+export async function listUbuntuC3Processes(): Promise<string[]> {
+  const out = await runSsh(
+    `ps -eo pid,args | grep -E 'node src/index\\.ts|arena/c3' | grep -v grep || true`,
+  );
+  return out
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+let devContainerPrereqsVerified = false;
+
+export async function ensureUbuntuDevContainerPrereqs(): Promise<void> {
+  if (!devContainerPrereqsVerified) {
+    // 1. Verify Git is installed
+    const gitVer = await runSsh(`git --version`);
+    if (!gitVer.toLowerCase().includes("git version")) {
+      throw new Error(`Expected git on ${UBUNTU_SSH_HOST}, got: "${gitVer}"`);
+    }
+
+    // 2. Verify rootless Docker
+    const secOpts = await runSsh(`docker info --format '{{.SecurityOptions}}'`);
+    if (!secOpts.includes("rootless")) {
+      throw new Error(`Expected rootless Docker on ${UBUNTU_SSH_HOST}, got SecurityOptions: "${secOpts}"`);
+    }
+
+    // 3. Ensure node:24-alpine is available locally on homeserver-dev
+    await runSsh(
+      `docker image inspect ${UBUNTU_DEVCONTAINER_IMAGE} >/dev/null 2>&1 || docker pull ${UBUNTU_DEVCONTAINER_IMAGE}`,
+      180_000,
+    );
+
+    devContainerPrereqsVerified = true;
+  }
+
+  // Always refuse pre-existing c3-dev-* container conflicts before starting a new run
+  const existing = await listUbuntuDevContainers();
+  if (existing.length > 0) {
+    throw new Error(
+      `Refusing to start Ubuntu E2E: pre-existing c3-dev-* containers found on ${UBUNTU_SSH_HOST}: ${existing.join(", ")}`,
+    );
+  }
+}
+
 export async function createRunDatabase(runId: string): Promise<string> {
   const dbName = `c3_run_${runId.replace(/[^a-z0-9]/gi, "").toLowerCase()}`;
   await runSsh(
@@ -263,11 +338,13 @@ export async function isUbuntuPortListening(): Promise<boolean> {
 interface UbuntuRunPaths {
   readonly runId: string;
   readonly runDir: string;
+  readonly worktreesDir: string;
   readonly pidFile: string;
   readonly logFile: string;
   readonly dbName: string;
   readonly databaseUrl: string;
   readonly admittedGithubIds: string;
+  readonly devContainerImage?: string;
 }
 
 async function waitForUbuntuLoginReady(logFile: string, timeoutMs = 15_000): Promise<void> {
@@ -288,8 +365,12 @@ async function waitForUbuntuLoginReady(logFile: string, timeoutMs = 15_000): Pro
 }
 
 export async function startUbuntuServer(paths: UbuntuRunPaths): Promise<number> {
+  const imageEnv =
+    paths.devContainerImage !== undefined
+      ? ` ARCHON_DEVCONTAINER_IMAGE='${paths.devContainerImage}'`
+      : ` ARCHON_DEVCONTAINER_IMAGE='${UBUNTU_DEVCONTAINER_IMAGE}'`;
   const pidStr = await runSsh(
-    `set -e; if ss -tln | grep -q ':${UBUNTU_LAN_PORT} '; then echo "PORT_IN_USE" >&2; exit 2; fi; cd ${UBUNTU_APP_DIR}; HOST=${UBUNTU_LAN_HOST} PORT=${UBUNTU_LAN_PORT} DATABASE_URL='${paths.databaseUrl}' ARCHON_COPILOT_MODE=offline ARCHON_COPILOT_TOKEN="" ARCHON_AUTH_MODE=standin ARCHON_ADMITTED_GITHUB_IDS='${paths.admittedGithubIds}' ARCHON_OWNER_GITHUB_ID=1001 ARCHON_COOKIE_SECRET=ubuntu-e2e-secret nohup node src/index.ts </dev/null >${paths.logFile} 2>&1 & PID=$!; echo $PID > ${paths.pidFile}; echo $PID`,
+    `set -e; if ss -tln | grep -q ':${UBUNTU_LAN_PORT} '; then echo "PORT_IN_USE" >&2; exit 2; fi; cd ${UBUNTU_APP_DIR}; HOST=${UBUNTU_LAN_HOST} PORT=${UBUNTU_LAN_PORT} DATABASE_URL='${paths.databaseUrl}' ARCHON_COPILOT_MODE=offline ARCHON_COPILOT_TOKEN="" ARCHON_AUTH_MODE=standin ARCHON_ADMITTED_GITHUB_IDS='${paths.admittedGithubIds}' ARCHON_OWNER_GITHUB_ID=1001 ARCHON_COOKIE_SECRET=ubuntu-e2e-secret ARCHON_WORKTREES_DIR="${paths.worktreesDir}" ARCHON_DEVCONTAINER_RUNNER=docker${imageEnv} nohup node src/index.ts </dev/null >${paths.logFile} 2>&1 & PID=$!; echo $PID > ${paths.pidFile}; echo $PID`,
   );
   const pid = Number.parseInt(pidStr, 10);
   if (!Number.isFinite(pid) || pid <= 0) {
@@ -340,6 +421,9 @@ export interface UbuntuE2eSession {
   readonly url: string;
   readonly profileDir: string;
   readonly dbName: string;
+  readonly runDir: string;
+  readonly worktreesDir: string;
+  readonly logFile: string;
   readonly context: BrowserContext;
   readonly page: Page;
   restartServer(): Promise<number>;
@@ -349,28 +433,35 @@ export async function runWithUbuntuHarness<T>(
   fn: (session: UbuntuE2eSession) => Promise<T>,
   options: {
     readonly admittedGithubIds?: string;
+    readonly devContainerImage?: string;
     readonly onReady?: (info: { profileDir: string; pid: number; dbName: string }) => void;
   } = {},
 ): Promise<T> {
   await deployAppToUbuntu();
   await ensureUbuntuPostgres();
+  await ensureUbuntuDevContainerPrereqs();
 
   const runId = crypto.randomBytes(6).toString("hex");
   const runDir = `${UBUNTU_RUNS_DIR}/${runId}`;
+  const worktreesDir = `${runDir}/worktrees`;
   const pidFile = `${runDir}/server.pid`;
   const logFile = `${runDir}/server.log`;
   const dbName = await createRunDatabase(runId);
   const paths: UbuntuRunPaths = {
     runId,
     runDir,
+    worktreesDir,
     pidFile,
     logFile,
     dbName,
     databaseUrl: buildUbuntuDatabaseUrl(dbName),
     admittedGithubIds: options.admittedGithubIds ?? "1001",
+    ...(options.devContainerImage !== undefined
+      ? { devContainerImage: options.devContainerImage }
+      : {}),
   };
 
-  await runSsh(`mkdir -p ${runDir}`);
+  await runSsh(`mkdir -p ${worktreesDir}`);
 
   const profileDir = createVerifiedDisposableProfileDir();
   let currentPid: number | undefined;
@@ -393,6 +484,9 @@ export async function runWithUbuntuHarness<T>(
       url: UBUNTU_URL,
       profileDir,
       dbName,
+      runDir,
+      worktreesDir,
+      logFile,
       context,
       page,
       async restartServer(): Promise<number> {
@@ -412,6 +506,11 @@ export async function runWithUbuntuHarness<T>(
     }
     try {
       await stopUbuntuServer(paths, currentPid, { removeRunDir: true });
+    } catch (err) {
+      cleanupError = cleanupError ?? err;
+    }
+    try {
+      await removeOwnedUbuntuDevContainers();
     } catch (err) {
       cleanupError = cleanupError ?? err;
     }

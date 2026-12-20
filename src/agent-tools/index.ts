@@ -22,22 +22,75 @@ import {
   type SessionSummary,
   type TurnSnapshot,
 } from "../sessions/index.ts";
-import { AgentToolInputError, AgentToolScopeError } from "./errors.ts";
+import {
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  DEFAULT_DEVCONTAINER_IMAGE,
+  DEFAULT_DEVCONTAINER_USER,
+  DEVCONTAINER_NAME_PATTERN,
+  MAX_COMMAND_TIMEOUT_MS,
+  createDockerDevContainerRunner,
+  createStandinDevContainerRunner,
+  defaultDockerCliExecutor,
+  type DockerCliExecOptions,
+  type DockerCliExecResult,
+  type DockerCliExecutor,
+  type DockerDevContainerRunnerOptions,
+  type StandinDevContainerHandler,
+  type StandinDevContainerHandlerContext,
+  type StandinDevContainerRunner,
+  type StandinDevContainerRunnerOptions,
+} from "./devcontainer.ts";
+import {
+  AgentToolInputError,
+  AgentToolScopeError,
+  DevContainerStartupError,
+} from "./errors.ts";
 import type {
   AgentRunContext,
   AgentToolName,
   AgentTools,
   AgentToolsOptions,
   BoundAgentTool,
+  DevContainerRunRequest,
+  DevContainerRunResult,
+  DevContainerRunner,
 } from "./types.ts";
+import {
+  readConfinedWorkspaceFile,
+  writeConfinedWorkspaceFile,
+} from "./workspace-fs.ts";
 
-export { AgentToolInputError, AgentToolScopeError, RedactionError };
+export {
+  AgentToolInputError,
+  AgentToolScopeError,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+  DEFAULT_DEVCONTAINER_IMAGE,
+  DEFAULT_DEVCONTAINER_USER,
+  DEVCONTAINER_NAME_PATTERN,
+  DevContainerStartupError,
+  MAX_COMMAND_TIMEOUT_MS,
+  RedactionError,
+  createDockerDevContainerRunner,
+  createStandinDevContainerRunner,
+  defaultDockerCliExecutor,
+};
 export type {
   AgentRunContext,
   AgentToolName,
   AgentTools,
   AgentToolsOptions,
   BoundAgentTool,
+  DevContainerRunRequest,
+  DevContainerRunResult,
+  DevContainerRunner,
+  DockerCliExecOptions,
+  DockerCliExecResult,
+  DockerCliExecutor,
+  DockerDevContainerRunnerOptions,
+  StandinDevContainerHandler,
+  StandinDevContainerHandlerContext,
+  StandinDevContainerRunner,
+  StandinDevContainerRunnerOptions,
 };
 
 export const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
@@ -49,6 +102,9 @@ export const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
   "memory.query",
   "memory.read",
   "memory.write",
+  "workspace.readFile",
+  "workspace.writeFile",
+  "workspace.runCommand",
 ];
 
 const GLOBAL_FORBIDDEN_CONTROL_KEYS: ReadonlySet<string> = new Set([
@@ -71,6 +127,18 @@ const GLOBAL_FORBIDDEN_CONTROL_KEYS: ReadonlySet<string> = new Set([
   "credential",
   "copilotToken",
   "githubToken",
+  "worktreePath",
+  "image",
+  "dockerfile",
+  "devcontainer",
+  "network",
+  "mounts",
+  "volumes",
+  "dockerArgs",
+  "privileged",
+  "capAdd",
+  "socket",
+  "hostFallback",
 ]);
 
 const VALID_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
@@ -106,12 +174,19 @@ function freezeContext(raw: AgentRunContext): AgentRunContext {
     );
   }
 
+  const worktreePath =
+    typeof raw.worktreePath === "string" && raw.worktreePath.trim().length > 0
+      ? raw.worktreePath.trim()
+      : undefined;
+
   return Object.freeze({
     sessionId,
     runId,
     attemptId,
     authorId,
     authorLogin,
+    ...(worktreePath !== undefined ? { worktreePath } : {}),
+    ...(raw.signal !== undefined ? { signal: raw.signal } : {}),
   });
 }
 
@@ -315,6 +390,7 @@ function mapToolError(error: unknown, redactor: Redactor): never {
   if (
     error instanceof AgentToolInputError ||
     error instanceof AgentToolScopeError ||
+    error instanceof DevContainerStartupError ||
     error instanceof RedactionError ||
     error instanceof StaleAttemptError ||
     error instanceof DuplicateRequestConflictError ||
@@ -341,6 +417,34 @@ function mapToolError(error: unknown, redactor: Redactor): never {
 export function createAgentTools(options: AgentToolsOptions): AgentTools {
   const { sessions, memory } = options;
   const redactor = options.redactor ?? defaultRedactor;
+  const devContainerRunner = options.devContainerRunner;
+  const maxCommandTimeoutMs = Math.min(
+    Math.max(1_000, options.maxCommandTimeoutMs ?? MAX_COMMAND_TIMEOUT_MS),
+    MAX_COMMAND_TIMEOUT_MS,
+  );
+  const runWorkspaceLocks = new Map<string, Promise<void>>();
+
+  async function withRunWorkspaceLock<T>(
+    runId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const prev = runWorkspaceLocks.get(runId) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => next);
+    runWorkspaceLocks.set(runId, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (runWorkspaceLocks.get(runId) === tail) {
+        runWorkspaceLocks.delete(runId);
+      }
+    }
+  }
 
   function createToolSet(rawContext: AgentRunContext): readonly BoundAgentTool[] {
     const ctx = freezeContext(rawContext);
@@ -711,6 +815,205 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       },
     };
 
+    const workspaceReadFileTool: BoundAgentTool = {
+      name: "workspace.readFile",
+      description:
+        "Read a UTF-8 file strictly inside the active run's own Git worktree. Rejects absolute paths, traversal, and escaping symlinks; returns redacted content without host paths.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Relative file path inside /workspace." },
+        },
+        required: ["path"],
+        additionalProperties: false,
+      },
+      handler: async (rawArgs) => {
+        try {
+          const args = assertPlainArgs(rawArgs);
+          assertAllowedKeys(args, new Set(["path"]), new Set(["root", "cwd", "dir"]));
+          const relPath = requireNonEmptyString(args, "path");
+          sessions.assertActiveAttempt(ctx.sessionId, ctx.runId, ctx.attemptId);
+          const file = await readConfinedWorkspaceFile(ctx.worktreePath, relPath);
+          const safeContent = redactor.redactText(file.content);
+          return {
+            path: file.path,
+            content: safeContent,
+          };
+        } catch (error) {
+          mapToolError(error, redactor);
+        }
+      },
+    };
+
+    const workspaceWriteFileTool: BoundAgentTool = {
+      name: "workspace.writeFile",
+      description:
+        "Write a UTF-8 file strictly inside the active run's own Git worktree. Fenced by active attemptId; rejects absolute paths, traversal, and symlinks.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Relative file path inside /workspace." },
+          content: { type: "string", description: "UTF-8 file contents to write." },
+        },
+        required: ["path", "content"],
+        additionalProperties: false,
+      },
+      handler: async (rawArgs) => {
+        try {
+          const args = assertPlainArgs(rawArgs);
+          assertAllowedKeys(args, new Set(["path", "content"]), new Set(["root", "cwd", "dir"]));
+          const relPath = requireNonEmptyString(args, "path");
+          if (typeof args.content !== "string") {
+            throw new AgentToolInputError('Argument "content" must be a string.');
+          }
+          const content = args.content;
+
+          return await withRunWorkspaceLock(ctx.runId, async () =>
+            sessions.withActiveAttemptGuard(
+              ctx.sessionId,
+              ctx.runId,
+              ctx.attemptId,
+              async () => writeConfinedWorkspaceFile(ctx.worktreePath, relPath, content),
+            ),
+          );
+        } catch (error) {
+          mapToolError(error, redactor);
+        }
+      },
+    };
+
+    const workspaceRunCommandTool: BoundAgentTool = {
+      name: "workspace.runCommand",
+      description:
+        "Run a build or test command exclusively inside a disposable non-root dev container mounted only to the active run's worktree. Fails closed on startup errors with zero host fallback.",
+      parameters: {
+        type: "object",
+        properties: {
+          command: { type: "string", description: "Executable name inside the container." },
+          args: {
+            type: "array",
+            items: { type: "string" },
+            description: "Command arguments.",
+          },
+          timeoutMs: {
+            type: "integer",
+            minimum: 100,
+            maximum: MAX_COMMAND_TIMEOUT_MS,
+          },
+        },
+        required: ["command"],
+        additionalProperties: false,
+      },
+      handler: async (rawArgs) => {
+        try {
+          const args = assertPlainArgs(rawArgs);
+          assertAllowedKeys(
+            args,
+            new Set(["command", "args", "timeoutMs"]),
+            new Set(["root", "cwd", "dir", "env", "user", "shell"]),
+          );
+          const command = requireNonEmptyString(args, "command");
+          let cmdArgs: string[] = [];
+          if (args.args !== undefined) {
+            if (
+              !Array.isArray(args.args) ||
+              !args.args.every((item) => typeof item === "string")
+            ) {
+              throw new AgentToolInputError(
+                'Argument "args" must be an array of strings.',
+              );
+            }
+            cmdArgs = args.args as string[];
+          }
+          let timeoutMs: number | undefined;
+          if (args.timeoutMs !== undefined) {
+            if (
+              typeof args.timeoutMs !== "number" ||
+              !Number.isInteger(args.timeoutMs) ||
+              args.timeoutMs < 100 ||
+              args.timeoutMs > maxCommandTimeoutMs
+            ) {
+              throw new AgentToolInputError(
+                `Argument "timeoutMs" must be an integer between 100 and ${maxCommandTimeoutMs}.`,
+              );
+            }
+            timeoutMs = args.timeoutMs;
+          }
+
+          sessions.assertActiveAttempt(ctx.sessionId, ctx.runId, ctx.attemptId);
+          if (ctx.worktreePath === undefined || ctx.worktreePath.trim().length === 0) {
+            throw new AgentToolScopeError(
+              "Run workspace root is not provisioned for this attempt.",
+            );
+          }
+          const worktreePath = ctx.worktreePath;
+
+          return await withRunWorkspaceLock(ctx.runId, async () => {
+            sessions.assertActiveAttempt(ctx.sessionId, ctx.runId, ctx.attemptId);
+            if (devContainerRunner === undefined) {
+              const startupErr = new DevContainerStartupError(
+                "No DevContainerRunner is configured for workspace command execution.",
+              );
+              const safeBlockMessage = redactor.redactForStorage(
+                `${startupErr.message} Next action: ${startupErr.nextAction}`,
+              );
+              await sessions.blockRunForAttempt(
+                ctx.sessionId,
+                ctx.runId,
+                ctx.attemptId,
+                safeBlockMessage,
+              );
+              throw new DevContainerStartupError(safeBlockMessage, {
+                nextAction: startupErr.nextAction,
+              });
+            }
+
+            try {
+              const result = await devContainerRunner.runCommand({
+                runId: ctx.runId,
+                worktreePath,
+                command,
+                args: cmdArgs,
+                ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+                ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
+              });
+              return {
+                containerName: result.containerName,
+                exitCode: result.exitCode,
+                stdout: redactor.redactText(result.stdout),
+                stderr: redactor.redactText(result.stderr),
+                timedOut: result.timedOut,
+                aborted: result.aborted,
+              };
+            } catch (error) {
+              if (error instanceof DevContainerStartupError) {
+                const safeDetail = formatSafeErrorForLog(
+                  error,
+                  "Dev container failed to start.",
+                  redactor,
+                );
+                const safeBlockMessage = redactor.redactForStorage(
+                  `${safeDetail} Next action: ${error.nextAction}`,
+                );
+                await sessions.blockRunForAttempt(
+                  ctx.sessionId,
+                  ctx.runId,
+                  ctx.attemptId,
+                  safeBlockMessage,
+                );
+                throw new DevContainerStartupError(safeBlockMessage, {
+                  nextAction: error.nextAction,
+                });
+              }
+              throw error;
+            }
+          });
+        } catch (error) {
+          mapToolError(error, redactor);
+        }
+      },
+    };
+
     return [
       sessionsSearchTool,
       sessionsQueryTool,
@@ -720,6 +1023,9 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       memoryQueryTool,
       memoryReadTool,
       memoryWriteTool,
+      workspaceReadFileTool,
+      workspaceWriteFileTool,
+      workspaceRunCommandTool,
     ];
   }
 

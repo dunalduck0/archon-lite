@@ -9,15 +9,20 @@ import {
 import {
   runAdmissionAndLoginJourney,
   runAliceDecisionAndRedactionJourney,
+  runBobWorkspaceSurvivesStopAndResumeJourney,
   runDisconnectDurabilityJourney,
   runStopFifoAndResumeJourney,
   runWaitingAnswerAndConflictJourney,
+  runWorkspaceStartupFailureJourney,
   signInAsStandin,
 } from "./journeys.ts";
 import {
   UBUNTU_PG_CONTAINER,
   UBUNTU_PG_USER,
   isUbuntuPortListening,
+  listUbuntuC3Containers,
+  listUbuntuC3Processes,
+  listUbuntuDevContainers,
   runDatabaseExists,
   runSsh,
   runUbuntuPostgresIntegrationCheck,
@@ -27,6 +32,18 @@ import {
 
 after(async () => {
   await stopUbuntuPostgres();
+  const remainingContainers = await listUbuntuC3Containers();
+  assert.deepEqual(
+    remainingContainers,
+    [],
+    `Expected zero c3-dev-* or c3-postgres containers after teardown, found: ${remainingContainers.join(", ")}`,
+  );
+  const remainingProcesses = await listUbuntuC3Processes();
+  assert.deepEqual(
+    remainingProcesses,
+    [],
+    `Expected zero c3 processes on homeserver-dev after teardown, found: ${remainingProcesses.join("; ")}`,
+  );
 });
 
 test("Ubuntu PostgreSQL integration: identity + C-02 sessions persistence, rollback, recovery, author grants, and unready DB rejection", async () => {
@@ -277,6 +294,283 @@ test("Ubuntu LAN E2E: M-09 Alice v1.0 §6 decision workflow, shared Memory, dedu
   );
 });
 
+test("Ubuntu LAN E2E: M-11 real rootless Docker 29 c3-dev-* containers — Bob worktree edit survives container removal + Stop/Resume + real server restart, isolation inside live container, and stdout secret redaction", async () => {
+  await runWithUbuntuHarness(
+    async ({ url, context, page: bobPage, dbName, logFile, restartServer }) => {
+      const aliceProfileDir = createVerifiedDisposableProfileDir();
+      let aliceContext: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
+
+      try {
+        // 1. Alice creates a sibling run with a private worktree file on homeserver-dev
+        aliceContext = await chromium.launchPersistentContext(aliceProfileDir, {
+          channel: "msedge",
+          headless: true,
+          viewport: { width: 1280, height: 800 },
+        });
+        const alicePage = aliceContext.pages()[0] ?? (await aliceContext.newPage());
+        await signInAsStandin(alicePage, url, "1001");
+        await alicePage.goto(url, { waitUntil: "domcontentloaded" });
+        await alicePage.fill("#session-title", "Alice Sibling Worktree");
+        await Promise.all([
+          alicePage.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
+          alicePage.click('[data-new-session-form] button[type="submit"]'),
+        ]);
+        await alicePage.fill(
+          "#prompt-input",
+          '[fixture:workspace-edit-and-run] path="alice-secret.txt" content="alice-private-sentinel-999" cmd="node"',
+        );
+        await alicePage.click(".composer-submit");
+        await alicePage.waitForFunction(
+          () => {
+            const badge = document.querySelector("[data-run-badge]");
+            return badge?.textContent?.trim() === "finished";
+          },
+          undefined,
+          { timeout: 25_000 },
+        );
+        const aliceRunId = await alicePage.locator("[data-run-badge]").first().getAttribute("data-run-badge");
+        assert.ok(aliceRunId && aliceRunId.length > 0);
+        const aliceWorktreePath = (
+          await runSsh(
+            `docker exec ${UBUNTU_PG_CONTAINER} psql -U ${UBUNTU_PG_USER} -d ${dbName} -tAc "SELECT worktree_path FROM sessions_runs WHERE id = '${aliceRunId}';"`,
+          )
+        ).trim();
+        assert.ok(aliceWorktreePath.length > 0, "Alice's worktree_path must be persisted in PostgreSQL");
+        await alicePage.close();
+
+        // Ensure Alice's container was already cleaned up before Bob starts
+        assert.deepEqual(await listUbuntuDevContainers(), [], "Alice's c3-dev-* container must be removed after exit");
+
+        let bobWorktreePath = "";
+        let firstContainerId = "";
+
+        // 2. Bob's workspace journey on real rootless Docker 29 (node:24-alpine, --network=none, --memory=512m)
+        const { sessionId, sessionUrl, runId } = await runBobWorkspaceSurvivesStopAndResumeJourney({
+          url,
+          bobPage,
+          sleepCmd: "node",
+          testCmd: "node",
+          onWhileRunning: async ({ runId: activeRunId }) => {
+            const containerPrefix = `c3-dev-${activeRunId.replace(/[^a-zA-Z0-9_.-]/g, "-").slice(0, 48)}-`;
+
+            // Wait for the live c3-dev-* container to appear on homeserver-dev
+            let liveContainerName: string | undefined;
+            let runningContainers: string[] = [];
+            const deadline = Date.now() + 15_000;
+            while (Date.now() < deadline) {
+              runningContainers = await listUbuntuDevContainers();
+              liveContainerName = runningContainers.find((name) => name.startsWith(containerPrefix));
+              if (liveContainerName !== undefined) {
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 200));
+            }
+            assert.ok(
+              liveContainerName !== undefined,
+              `Expected live container with prefix ${containerPrefix}, found: ${runningContainers.join(", ")}`,
+            );
+
+            // Correlate PostgreSQL sessions_runs.worktree_path with the live container mount
+            bobWorktreePath = (
+              await runSsh(
+                `docker exec ${UBUNTU_PG_CONTAINER} psql -U ${UBUNTU_PG_USER} -d ${dbName} -tAc "SELECT worktree_path FROM sessions_runs WHERE id = '${activeRunId}';"`,
+              )
+            ).trim();
+            assert.ok(bobWorktreePath.length > 0, "Bob's worktree_path must be persisted in PostgreSQL");
+            assert.notEqual(bobWorktreePath, aliceWorktreePath, "Bob and Alice must have isolated worktrees");
+
+            // Inspect the live c3-dev-* container profile
+            const inspectRaw = await runSsh(`docker inspect --format '{{json .}}' ${liveContainerName}`);
+            const inspected = JSON.parse(inspectRaw) as {
+              Id: string;
+              Config: { Image: string; User: string; Env?: string[] };
+              HostConfig: {
+                NetworkMode: string;
+                Memory: number;
+                NanoCpus: number;
+                PidsLimit: number;
+              };
+              Mounts: Array<{ Source: string; Destination: string; RW: boolean }>;
+            };
+            firstContainerId = inspected.Id;
+            assert.equal(inspected.Config.Image, "node:24-alpine");
+            assert.equal(inspected.Config.User, "node");
+            assert.equal(inspected.HostConfig.NetworkMode, "none");
+            assert.equal(inspected.HostConfig.Memory, 512 * 1024 * 1024);
+            assert.equal(inspected.HostConfig.NanoCpus, 1_000_000_000);
+            assert.equal(inspected.HostConfig.PidsLimit, 128);
+            assert.equal(inspected.Mounts.length, 1, "Container must have strictly one mount (/workspace)");
+            assert.equal(inspected.Mounts[0]?.Destination, "/workspace");
+            assert.equal(inspected.Mounts[0]?.Source, bobWorktreePath);
+            assert.equal(inspected.Mounts[0]?.RW, true);
+            const envList = inspected.Config.Env ?? [];
+            assert.equal(
+              envList.some((e) => e.startsWith("DATABASE_URL=") || e.startsWith("ARCHON_COOKIE_SECRET=")),
+              false,
+              "Server secrets must never be injected into container env",
+            );
+
+            // Execute isolation probe INSIDE the live c3-dev-* container
+            const probeScript = `
+              const fs = require("fs");
+              const net = require("net");
+              function tryConnect(host, port) {
+                return new Promise((resolve) => {
+                  const s = net.createConnection({ host, port });
+                  const timer = setTimeout(() => { s.destroy(); resolve({ blocked: true, reason: "timeout" }); }, 1500);
+                  s.once("connect", () => { clearTimeout(timer); s.destroy(); resolve({ blocked: false }); });
+                  s.once("error", (err) => { clearTimeout(timer); resolve({ blocked: true, reason: err.code || err.message }); });
+                });
+              }
+              (async () => {
+                const pg = await tryConnect("127.0.0.1", 4332);
+                const lan = await tryConnect("192.168.1.55", 4302);
+                const result = {
+                  uid: process.getuid(),
+                  editOk: fs.readFileSync("/workspace/notes/bob-edit.txt", "utf8").includes("bob-surviving-edit-v1"),
+                  pgBlocked: pg.blocked,
+                  lanBlocked: lan.blocked,
+                  dockerSockVisible: fs.existsSync("/var/run/docker.sock"),
+                  hostCredsVisible: ["/root/.ssh", "/root/.copilot", "/home/node/.ssh", "/home/node/.copilot", "/home/copilot-dev"].some((p) => fs.existsSync(p)),
+                  aliceWorktreeVisible: fs.existsSync(${JSON.stringify(aliceWorktreePath)}),
+                  serverEnvLeaked: Boolean(process.env.DATABASE_URL || process.env.ARCHON_COOKIE_SECRET),
+                };
+                console.log(JSON.stringify(result));
+              })().catch((e) => { console.error(e); process.exit(1); });
+            `;
+            const b64 = Buffer.from(probeScript, "utf8").toString("base64");
+            const probeOut = await runSsh(
+              `docker exec ${liveContainerName} node -e "eval(Buffer.from('${b64}','base64').toString('utf8'))"`,
+            );
+            const probe = JSON.parse(probeOut) as {
+              uid: number;
+              editOk: boolean;
+              pgBlocked: boolean;
+              lanBlocked: boolean;
+              dockerSockVisible: boolean;
+              hostCredsVisible: boolean;
+              aliceWorktreeVisible: boolean;
+              serverEnvLeaked: boolean;
+            };
+            assert.notEqual(probe.uid, 0, "Container must run as non-root (id -u != 0)");
+            assert.equal(probe.editOk, true, "Bob's edit must be visible in /workspace");
+            assert.equal(probe.pgBlocked, true, "--network=none must block reaching private Postgres 127.0.0.1:4332");
+            assert.equal(probe.lanBlocked, true, "--network=none must block reaching LAN 192.168.1.55:4302");
+            assert.equal(probe.dockerSockVisible, false, "Docker socket must not be visible inside container");
+            assert.equal(probe.hostCredsVisible, false, "Host ~/.ssh and ~/.copilot must not be visible inside container");
+            assert.equal(probe.aliceWorktreeVisible, false, "Alice's worktree must not be visible inside Bob's container");
+            assert.equal(probe.serverEnvLeaked, false, "Server env secrets must not be visible inside container");
+          },
+          onAfterStoppedBeforeResume: async ({ runId: stoppedRunId, sessionUrl: urlToReopen, bobPage: oldPage }) => {
+            // 1. Verify container was removed by Stop (zero c3-dev-* containers remaining)
+            const deadline = Date.now() + 10_000;
+            let remaining = await listUbuntuDevContainers();
+            while (remaining.length > 0 && Date.now() < deadline) {
+              await new Promise((r) => setTimeout(r, 200));
+              remaining = await listUbuntuDevContainers();
+            }
+            assert.deepEqual(
+              remaining,
+              [],
+              `Expected zero c3-dev-* containers after Stop, found: ${remaining.join(", ")}`,
+            );
+
+            // 2. Append a raw synthetic secret to Bob's persisted worktree file so the resumed container stdout proves C-07 redaction
+            await runSsh(
+              `printf '\\nruntime_secret=ghp_999988887777666655554444333322221111\\n' >> '${bobWorktreePath}/notes/bob-edit.txt'`,
+            );
+
+            // 3. Close Bob's page and perform a REAL Ubuntu server restart over the same PostgreSQL DB and worktrees root
+            await oldPage.close();
+            await restartServer();
+
+            // 4. Verify directly in PostgreSQL that Bob's stopped run did NOT wake and worktree_path persisted
+            const pgRow = (
+              await runSsh(
+                `docker exec ${UBUNTU_PG_CONTAINER} psql -U ${UBUNTU_PG_USER} -d ${dbName} -tAc "SELECT status || '|' || worktree_path FROM sessions_runs WHERE id = '${stoppedRunId}';"`,
+              )
+            ).trim();
+            assert.equal(
+              pgRow,
+              `stopped|${bobWorktreePath}`,
+              "Stopped run and worktree_path must survive real server restart without waking",
+            );
+
+            // 5. Reopen Bob's session in Edge against the restarted Ubuntu server before clicking Resume
+            const bobAfterRestart = await context.newPage();
+            await bobAfterRestart.goto(urlToReopen, { waitUntil: "domcontentloaded" });
+            return bobAfterRestart;
+          },
+        });
+
+        assert.ok(firstContainerId.length > 0, "Expected to inspect live container ID before Stop");
+        assert.ok(sessionId.length > 0 && sessionUrl.length > 0 && runId.length > 0);
+
+        // 3. Verify zero c3-dev-* containers remain BEFORE harness teardown
+        assert.deepEqual(
+          await listUbuntuDevContainers(),
+          [],
+          "Expected zero c3-dev-* containers after resumed build/test finished",
+        );
+
+        // 4. Verify zero raw secrets leaked into PostgreSQL turns/events or server.log, and [REDACTED] is persisted
+        const pgSecretCheck = (
+          await runSsh(
+            `docker exec ${UBUNTU_PG_CONTAINER} psql -U ${UBUNTU_PG_USER} -d ${dbName} -tAc "SELECT (SELECT COUNT(*) FROM sessions_turns WHERE session_id = '${sessionId}' AND content LIKE '%ghp_9999888877776666%') || '|' || (SELECT COUNT(*) FROM sessions_events WHERE session_id = '${sessionId}' AND payload_json::text LIKE '%ghp_9999888877776666%') || '|' || (SELECT COUNT(*) FROM sessions_turns WHERE session_id = '${sessionId}' AND content LIKE '%[REDACTED]%');"`,
+          )
+        ).trim();
+        const [leakedTurns, leakedEvents, redactedTurns] = pgSecretCheck.split("|");
+        assert.equal(leakedTurns, "0", `Raw container stdout secret leaked into sessions_turns: ${pgSecretCheck}`);
+        assert.equal(leakedEvents, "0", `Raw container stdout secret leaked into sessions_events: ${pgSecretCheck}`);
+        assert.ok(Number(redactedTurns) >= 1, `Expected [REDACTED] persisted in sessions_turns: ${pgSecretCheck}`);
+
+        const logSecretCount = (
+          await runSsh(`grep -c 'ghp_9999888877776666' ${logFile} 2>/dev/null || true`)
+        ).trim();
+        assert.equal(logSecretCount === "" || logSecretCount === "0", true, "Raw secret must never appear in server.log");
+      } finally {
+        if (aliceContext !== undefined) {
+          try {
+            await aliceContext.close();
+          } catch {
+            // Ensure temporary profile is still removed.
+          }
+        }
+        await removeDirWithRetries(aliceProfileDir);
+      }
+    },
+    { admittedGithubIds: "1001,1002" },
+  );
+});
+
+test("Ubuntu LAN E2E: M-11 container startup failure (invalid fixed image) transitions run to blocked in Edge UI with zero host fallback", async () => {
+  await runWithUbuntuHarness(
+    async ({ url, page, dbName }) => {
+      const { runId } = await runWorkspaceStartupFailureJourney({ url, bobPage: page });
+
+      // Correlate blocked status and redacted next action directly in PostgreSQL
+      const pgRow = (
+        await runSsh(
+          `docker exec ${UBUNTU_PG_CONTAINER} psql -U ${UBUNTU_PG_USER} -d ${dbName} -tAc "SELECT status || '|' || COALESCE(error_message, '') FROM sessions_runs WHERE id = '${runId}';"`,
+        )
+      ).trim();
+      assert.ok(pgRow.startsWith("blocked|"), `Expected blocked run in PostgreSQL, got: ${pgRow}`);
+      assert.match(pgRow, /Next action:/i);
+
+      // Verify zero c3-dev-* containers remain BEFORE harness teardown
+      assert.deepEqual(
+        await listUbuntuDevContainers(),
+        [],
+        "Failed container startup must not leave behind any c3-dev-* container",
+      );
+    },
+    {
+      admittedGithubIds: "1001,1002",
+      devContainerImage: "nonexistent.invalid/archon-missing:never",
+    },
+  );
+});
+
 test("Ubuntu LAN E2E: forced failure cleans up Ubuntu server process, port 4302, run database, and Windows Edge profile, permitting clean rerun", async () => {
   let capturedProfileDir = "";
   let capturedDbName = "";
@@ -303,6 +597,7 @@ test("Ubuntu LAN E2E: forced failure cleans up Ubuntu server process, port 4302,
   assert.equal(fs.existsSync(capturedProfileDir), false, "temporary Edge profile must be deleted on failure");
   assert.equal(await isUbuntuPortListening(), false, "Ubuntu port 4302 must be released on failure");
   assert.equal(await runDatabaseExists(capturedDbName), false, "temporary run database must be dropped on failure");
+  assert.deepEqual(await listUbuntuDevContainers(), [], "zero c3-dev-* containers must remain after forced failure");
 
   // Clean rerun must immediately succeed
   await runWithUbuntuHarness(async ({ url, page }) => {

@@ -10,7 +10,10 @@ export type AgentToolName =
   | "memory.search"
   | "memory.query"
   | "memory.read"
-  | "memory.write";
+  | "memory.write"
+  | "workspace.readFile"
+  | "workspace.writeFile"
+  | "workspace.runCommand";
 
 export interface AgentRunContext {
   readonly sessionId: string;
@@ -18,6 +21,32 @@ export interface AgentRunContext {
   readonly attemptId: number;
   readonly authorId: string;
   readonly authorLogin: string;
+  readonly worktreePath?: string;
+  readonly signal?: AbortSignal;
+}
+
+export interface DevContainerRunRequest {
+  readonly runId: string;
+  readonly worktreePath: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface DevContainerRunResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly timedOut: boolean;
+  readonly aborted: boolean;
+  readonly containerName: string;
+}
+
+export interface DevContainerRunner {
+  readonly kind: "docker" | "standin";
+  runCommand(request: DevContainerRunRequest): Promise<DevContainerRunResult>;
+  cleanupOrphanContainers?(): Promise<readonly string[]>;
 }
 
 export interface BoundAgentTool {
@@ -31,6 +60,8 @@ export interface AgentToolsOptions {
   readonly sessions: DurableSessionStore;
   readonly memory: MemoryStore;
   readonly redactor?: Redactor;
+  readonly devContainerRunner?: DevContainerRunner;
+  readonly maxCommandTimeoutMs?: number;
 }
 
 export interface AgentTools {

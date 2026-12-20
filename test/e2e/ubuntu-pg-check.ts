@@ -670,6 +670,78 @@ async function verifyMemoryAndRedactedSessionsPostgres(): Promise<void> {
   }
 }
 
+async function verifyWorktreePathMigrationAndPersistence(): Promise<void> {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const alice = { githubId: "1001", login: "alice" };
+  const worktreesDir = fs.mkdtempSync(path.join(os.tmpdir(), "c3-pg-worktrees-"));
+  const pgClient = new pg.Client({ connectionString: databaseUrl });
+  await pgClient.connect();
+  try {
+    // Simulate a pre-v0.5 database without sessions_runs.worktree_path, then prove migrate() adds it cleanly.
+    await pgClient.query(`ALTER TABLE sessions_runs DROP COLUMN IF EXISTS worktree_path`);
+    const beforeCol = await pgClient.query(
+      `SELECT column_name FROM information_schema.columns WHERE table_name = 'sessions_runs' AND column_name = 'worktree_path'`,
+    );
+    assert.equal(beforeCol.rows.length, 0);
+
+    const adapter1 = createCopilotAdapter({ mode: "offline" });
+    const sessions1 = createSessionStore({ adapter: adapter1, databaseUrl, worktreesDir });
+    let runId = "";
+    let sessionId = "";
+    let savedWorktreePath = "";
+    try {
+      await sessions1.migrate();
+      const afterCol = await pgClient.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_name = 'sessions_runs' AND column_name = 'worktree_path'`,
+      );
+      assert.equal(afterCol.rows.length, 1, "migrate() must add worktree_path to existing sessions_runs");
+
+      const s = await sessions1.createSession(alice, { title: "PG Worktree Persistence" });
+      sessionId = s.id;
+      const submitted = await sessions1.submitPrompt(s.id, alice, "Create worktree row");
+      runId = submitted.run.id;
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const snap = await sessions1.getSession(s.id);
+        if (snap.runs[0]?.status === "finished") {
+          savedWorktreePath = snap.runs[0].worktreePath ?? "";
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.ok(savedWorktreePath.length > 0, "worktreePath must be provisioned and persisted");
+      fs.writeFileSync(path.join(savedWorktreePath, "persisted.txt"), "pg-survives-reopen", "utf8");
+    } finally {
+      await sessions1.dispose();
+      await adapter1.dispose();
+    }
+
+    // Reopen fresh SessionStore against the same PG DB and verify worktreePath round-trips without resetting edits
+    const adapter2 = createCopilotAdapter({ mode: "offline" });
+    const sessions2 = createSessionStore({ adapter: adapter2, databaseUrl, worktreesDir });
+    try {
+      await sessions2.migrate();
+      await sessions2.recover();
+      const snap = await sessions2.getSession(sessionId);
+      const run = snap.runs.find((r) => r.id === runId);
+      assert.ok(run, "run must survive PG reopen");
+      assert.equal(run.worktreePath, savedWorktreePath, "worktreePath must round-trip through PostgreSQL");
+      assert.equal(
+        fs.readFileSync(path.join(savedWorktreePath, "persisted.txt"), "utf8"),
+        "pg-survives-reopen",
+      );
+    } finally {
+      await sessions2.dispose();
+      await adapter2.dispose();
+    }
+  } finally {
+    await pgClient.end();
+    fs.rmSync(worktreesDir, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
   // 1. Fresh PostgreSQL identity store: initial cap 2, seeded owner 1001
   const store1 = createIdentityStore({
@@ -807,6 +879,9 @@ async function main(): Promise<void> {
 
   // 9. Verify C-05 memory_entries + C-02 v0.4 redaction, search/query/slice, agent_note, and reopen on PostgreSQL
   await verifyMemoryAndRedactedSessionsPostgres();
+
+  // 9b. Verify M-11 sessions_runs.worktree_path pre-column migration + round-trip persistence across PG reopen
+  await verifyWorktreePathMigrationAndPersistence();
 
   // 10. Unready DB prevents startup and never falls back to memory
   const badApp = createApp({

@@ -1,6 +1,13 @@
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { createAgentTools, type AgentTools } from "./agent-tools/index.ts";
+import {
+  createAgentTools,
+  createDockerDevContainerRunner,
+  createStandinDevContainerRunner,
+  type AgentTools,
+  type DevContainerRunner,
+} from "./agent-tools/index.ts";
 import {
   createCopilotAdapter,
   resolveAdapterConfigFromEnv,
@@ -30,6 +37,7 @@ export interface ServerConfig {
 export interface CreateAppOptions {
   readonly env?: Record<string, string | undefined>;
   readonly offlineScript?: OfflineScript;
+  readonly devContainerRunner?: DevContainerRunner;
 }
 
 export interface ArchonLiteApp {
@@ -38,9 +46,36 @@ export interface ArchonLiteApp {
   readonly sessions: DurableSessionStore;
   readonly memory: MemoryStore;
   readonly agentTools: AgentTools;
+  readonly devContainerRunner: DevContainerRunner;
   readonly web: WebServer;
   start(): Promise<WebServerAddress>;
   stop(): Promise<void>;
+}
+
+export function resolveDevContainerRunnerFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): DevContainerRunner {
+  const rawRunner = env.ARCHON_DEVCONTAINER_RUNNER?.trim().toLowerCase();
+  if (rawRunner === "standin") {
+    return createStandinDevContainerRunner({
+      failStartup: env.ARCHON_DEVCONTAINER_STANDIN_FAIL === "1",
+    });
+  }
+  if (rawRunner !== undefined && rawRunner !== "" && rawRunner !== "docker") {
+    throw new Error(
+      `Invalid ARCHON_DEVCONTAINER_RUNNER "${rawRunner}". Expected "docker" or "standin".`,
+    );
+  }
+  return createDockerDevContainerRunner({
+    ...(env.ARCHON_DEVCONTAINER_IMAGE !== undefined &&
+    env.ARCHON_DEVCONTAINER_IMAGE.trim().length > 0
+      ? { image: env.ARCHON_DEVCONTAINER_IMAGE.trim() }
+      : {}),
+    ...(env.ARCHON_DEVCONTAINER_USER !== undefined &&
+    env.ARCHON_DEVCONTAINER_USER.trim().length > 0
+      ? { user: env.ARCHON_DEVCONTAINER_USER.trim() }
+      : {}),
+  });
 }
 
 export function resolveServerConfigFromEnv(
@@ -67,6 +102,16 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
   const serverConfig = resolveServerConfigFromEnv(env);
   const identityConfig = resolveIdentityConfigFromEnv(env);
   const adapterConfig = resolveAdapterConfigFromEnv(env);
+  const devContainerRunner =
+    options.devContainerRunner ?? resolveDevContainerRunnerFromEnv(env);
+  const worktreesDir =
+    env.ARCHON_WORKTREES_DIR !== undefined && env.ARCHON_WORKTREES_DIR.trim().length > 0
+      ? path.resolve(env.ARCHON_WORKTREES_DIR.trim())
+      : path.join(os.tmpdir(), "archon-lite-worktrees");
+  const repoPath =
+    env.ARCHON_REPO_PATH !== undefined && env.ARCHON_REPO_PATH.trim().length > 0
+      ? path.resolve(env.ARCHON_REPO_PATH.trim())
+      : undefined;
 
   const identity = createIdentityStore(identityConfig);
   const adapter = createCopilotAdapter(
@@ -80,6 +125,8 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
   const sessions = createSessionStore({
     adapter,
     identity,
+    worktreesDir,
+    ...(repoPath !== undefined ? { repoPath } : {}),
     ...(identityConfig.databaseUrl !== undefined
       ? { databaseUrl: identityConfig.databaseUrl }
       : {}),
@@ -92,6 +139,7 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
   const agentTools = createAgentTools({
     sessions,
     memory,
+    devContainerRunner,
   });
   adapter.setToolProvider?.(agentTools.createToolSet);
   const web = createWebServer({
@@ -107,6 +155,7 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
     sessions,
     memory,
     agentTools,
+    devContainerRunner,
     web,
     async start(): Promise<WebServerAddress> {
       await identity.migrate();
@@ -125,6 +174,7 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
           }
         }
       }
+      await devContainerRunner.cleanupOrphanContainers?.();
       await sessions.recover();
       return web.start();
     },

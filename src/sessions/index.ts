@@ -25,6 +25,7 @@ import {
   type RunTransitionAction,
 } from "./errors.ts";
 import { createPostgresSessionPersistence } from "./postgres-backend.ts";
+import { provisionRunWorktree } from "./worktree.ts";
 import type {
   AppendAgentNoteInput,
   AppendAgentNoteResult,
@@ -144,6 +145,7 @@ interface InternalRun {
   assistantTurnId: string;
   status: RunStatus;
   attemptId: number;
+  worktreePath?: string;
   pendingQuestion?: PendingQuestion;
   answer?: string;
   errorMessage?: string;
@@ -403,6 +405,14 @@ function parseLastEventId(raw: string | number | null | undefined): number | und
 export function createSessionStore(options: SessionStoreOptions): DurableSessionStore {
   const { adapter, identity } = options;
   const redactor = options.redactor ?? defaultRedactor;
+  const worktreesDir =
+    options.worktreesDir !== undefined && options.worktreesDir.trim().length > 0
+      ? options.worktreesDir.trim()
+      : undefined;
+  const repoPath =
+    options.repoPath !== undefined && options.repoPath.trim().length > 0
+      ? options.repoPath.trim()
+      : undefined;
   const databaseUrl = options.databaseUrl?.trim();
   const persistence: SessionPersistence | undefined =
     options.persistence ??
@@ -590,11 +600,57 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           controller,
           streamingRedactor,
         };
+        let provisionedWorktreePath = next.worktreePath;
+        if (worktreesDir !== undefined) {
+          try {
+            provisionedWorktreePath = await provisionRunWorktree({
+              worktreesDir,
+              runId: next.id,
+              ...(repoPath !== undefined ? { repoPath } : {}),
+              ...(next.worktreePath !== undefined
+                ? { existingWorktreePath: next.worktreePath }
+                : {}),
+            });
+          } catch (error) {
+            session.activeRun = undefined;
+            const safeError = toSafeErrorMessage(error, redactor);
+            try {
+              await commitMutation(session, () => {
+                const completedAt = new Date().toISOString();
+                next.attemptId = attemptId;
+                next.status = "failed";
+                next.errorMessage = safeError;
+                next.completedAt = completedAt;
+                session.updatedAt = completedAt;
+                const seq = (session.lastEventSeq += 1);
+                return {
+                  changedRuns: [next],
+                  event: {
+                    seq,
+                    type: "run.status",
+                    sessionId: session.id,
+                    runId: next.id,
+                    status: "failed",
+                    errorMessage: safeError,
+                    run: cloneRun(next),
+                  },
+                  result: undefined,
+                };
+              });
+            } catch {
+              // Ignore secondary persistence error when recording worktree failure.
+            }
+            continue;
+          }
+        }
         try {
           await commitMutation(session, () => {
             const startedAt = new Date().toISOString();
             next.attemptId = attemptId;
             next.status = "running";
+            if (provisionedWorktreePath !== undefined) {
+              next.worktreePath = provisionedWorktreePath;
+            }
             next.startedAt = startedAt;
             delete next.completedAt;
             delete next.errorMessage;
@@ -740,6 +796,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           sessionId: session.id,
           runId: run.id,
           attemptId,
+          ...(run.worktreePath !== undefined ? { worktreePath: run.worktreePath } : {}),
           prompt: run.prompt,
           history: buildHistoryBeforeRun(session, run.userTurnId),
           ...(run.answer !== undefined ? { answer: run.answer } : {}),
@@ -1404,6 +1461,78 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       return withSessionLock(session, async () => {
         assertActiveAttemptLocked(session, runId, attemptId);
         return fn();
+      });
+    },
+
+    async blockRunForAttempt(
+      sessionId: string,
+      runId: string,
+      attemptId: number,
+      reason: string,
+    ): Promise<boolean> {
+      const session = requireSession(sessionId);
+      return withSessionLock(session, async () => {
+        const run = requireRun(session, runId);
+        if (
+          disposed ||
+          session.activeRun?.runId !== run.id ||
+          session.activeRun?.attemptId !== attemptId ||
+          run.attemptId !== attemptId ||
+          run.status !== "running"
+        ) {
+          return false;
+        }
+        const active = session.activeRun;
+        const assistantTurn = session.turns.find((t) => t.id === run.assistantTurnId);
+        let flushed = "";
+        let safeReason: string;
+        try {
+          flushed = active.streamingRedactor.flush();
+          safeReason = redactor.redactForStorage(reason);
+        } catch (err) {
+          if (err instanceof RedactionError) {
+            await failRunForRedactionLocked(session, run, active.controller);
+          }
+          return false;
+        }
+        if (assistantTurn !== undefined && flushed.length > 0) {
+          try {
+            await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+          } catch {
+            return false;
+          }
+        }
+        const now = new Date().toISOString();
+        const previousActive = session.activeRun;
+        session.activeRun = undefined;
+        try {
+          await commitMutation(session, () => {
+            run.attemptId = attemptId + 1;
+            run.status = "blocked";
+            run.errorMessage = safeReason;
+            session.updatedAt = now;
+            const seq = (session.lastEventSeq += 1);
+            return {
+              changedRuns: [run],
+              event: {
+                seq,
+                type: "run.status",
+                sessionId: session.id,
+                runId: run.id,
+                status: "blocked",
+                errorMessage: safeReason,
+                run: cloneRun(run),
+              },
+              result: undefined,
+            };
+          });
+          active.controller.abort();
+          scheduleDispatch(session);
+          return true;
+        } catch {
+          session.activeRun = previousActive;
+          return false;
+        }
       });
     },
 

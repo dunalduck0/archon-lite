@@ -18,9 +18,11 @@ import {
   runAdmissionAndLoginJourney,
   runAliceDecisionAndRedactionJourney,
   runAuthoredMultiUserJourney,
+  runBobWorkspaceSurvivesStopAndResumeJourney,
   runDisconnectDurabilityJourney,
   runStopFifoAndResumeJourney,
   runWaitingAnswerAndConflictJourney,
+  runWorkspaceStartupFailureJourney,
   signInAsStandin,
 } from "./journeys.ts";
 
@@ -348,6 +350,65 @@ test("Edge E2E: M-09 Alice v1.0 §6 decision workflow, shared Memory, deduplicat
       }
     },
     { port: E2E_DEFAULT_PORT, admittedGithubIds: "1001,1002" },
+  );
+});
+
+test("Edge E2E: M-11 Bob worktree edit survives Stop/Resume + simulated container removal with redacted stdout (ARCHON_DEVCONTAINER_RUNNER=standin)", async () => {
+  await runWithE2eHarness(
+    async ({ url, worktreesDir, page }) => {
+      const { runId } = await runBobWorkspaceSurvivesStopAndResumeJourney({
+        url,
+        bobPage: page,
+        sleepCmd: "sleep",
+        testCmd: "test-file",
+        onWhileRunning: async ({ runId: activeRunId }) => {
+          const editFile = path.join(worktreesDir, activeRunId, "notes", "bob-edit.txt");
+          assert.equal(fs.existsSync(editFile), true, "Bob's worktree edit must exist on disk while running");
+          const diskContent = fs.readFileSync(editFile, "utf8");
+          assert.match(diskContent, /bob-surviving-edit-v1/);
+        },
+        onAfterStoppedBeforeResume: async ({ runId: stoppedRunId }) => {
+          // Verify edit survives Stop and simulated container disposal before Resume,
+          // and append a raw synthetic secret so the resumed container's stdout proves C-07 redaction.
+          const editFile = path.join(worktreesDir, stoppedRunId, "notes", "bob-edit.txt");
+          assert.equal(fs.existsSync(editFile), true, "Bob's worktree edit must survive Stop before Resume");
+          fs.appendFileSync(
+            editFile,
+            "\nruntime_secret=ghp_999988887777666655554444333322221111\n",
+            "utf8",
+          );
+        },
+      });
+
+      // Verify resumed run used a fresh container (seq 2 after seq 1 was removed on Stop)
+      const bodyText = (await page.locator(".message--assistant .message-body").first().textContent()) ?? "";
+      assert.match(
+        bodyText,
+        new RegExp(`c3-dev-${runId.replace(/[^a-zA-Z0-9_.-]/g, "-").slice(0, 48)}-2`),
+        "resumed test must run in a fresh container instance (-2) after container -1 removal",
+      );
+    },
+    { admittedGithubIds: "1001,1002", devContainerRunner: "standin" },
+  );
+});
+
+test("Edge E2E: M-11 dev container startup failure transitions run to blocked in UI with zero host fallback (ARCHON_DEVCONTAINER_RUNNER=standin)", async () => {
+  await runWithE2eHarness(
+    async ({ url, worktreesDir, page }) => {
+      const { runId } = await runWorkspaceStartupFailureJourney({ url, bobPage: page });
+      // Confirm no fallback marker or unexpected execution occurred inside the run worktree
+      const worktreeDir = path.join(worktreesDir, runId);
+      assert.equal(
+        fs.existsSync(path.join(worktreeDir, "host-fallback-marker.txt")),
+        false,
+        "host fallback must never execute",
+      );
+    },
+    {
+      admittedGithubIds: "1001,1002",
+      devContainerRunner: "standin",
+      devContainerStandinFail: true,
+    },
   );
 });
 

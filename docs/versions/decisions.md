@@ -53,3 +53,13 @@ Every question, proposal, and approval gate from `talk-feature` and `plan-featur
 ### `plan-feature` Approval
 - **Question / Gate:** Approve updated `docs/exec-plans/active/plan.md` with `M-08` and `M-09`.
 - **Proxy Answer:** Approved. Splitting storage/redaction/Memory (`M-08`) from bounded agent tools + SDK/Web/Ubuntu E2E (`M-09`) keeps each milestone focused and verifiable.
+
+## v0.5 — Dev Container Execution Isolation & Per-Run Git Worktrees
+
+### `talk-feature` Approval
+- **Question / Gate:** Approve evolved `docs/design-docs/design.md` (v0.5, 2,761 words) and `AGENTS.md` for per-run Git worktrees (`sessions_runs.worktree_path`), `workspace.{readFile,writeFile,runCommand}`, disposable non-root `c3-dev-*` Docker dev containers from a fixed trusted image (`ARCHON_DEVCONTAINER_IMAGE`), `--network=none`, bounded resources, single-worktree mount, fail-closed `blocked` transition on startup failure (`A-08`/`INV-6`), and real Ubuntu rootless Docker 29 E2E.
+- **Proxy Answer:** Approved as written with zero unconfirmed proposals. Offline tests use an injectable `DevContainerRunner` stand-in while Ubuntu `homeserver-dev` exercises real rootless Docker 29 `c3-dev-*` containers.
+
+### `plan-feature` Approval
+- **Question / Gate:** Approve updated `docs/exec-plans/active/plan.md` with `M-10` (worktrees, workspace tools, `DevContainerRunner`, fail-closed `INV-6` offline tests) and `M-11` (Windows Edge + real Ubuntu rootless Docker 29 E2E).
+- **Proxy Answer:** Approved. Splitting offline core/runner verification (`M-10`) from Windows/Ubuntu Edge + real Docker E2E (`M-11`) gives clean verification gates on both hosts.

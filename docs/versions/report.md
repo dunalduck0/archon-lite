@@ -76,3 +76,19 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - Dev container execution isolation (`INV-6`) and per-run Git worktrees (v0.5).
   - PR lifecycle, 3-attempt repair budget, artifacts file tree & safe viewer, HTTPS (v0.6/v1.0).
 - **Blockers:** None.
+
+## v0.5 — Dev Container Execution Isolation & Per-Run Git Worktrees
+
+- **What it adds:** Per-run isolated Git worktrees (`src/sessions/worktree.ts`, `sessions_runs.worktree_path` migration, `<ARCHON_WORKTREES_DIR>/<runId>/`) preserving edits across Stop, Resume, container removal, and server restarts; bounded workspace tools (`workspace.readFile`, `workspace.writeFile` with strict worktree confinement & symlink/traversal rejection, and `workspace.runCommand`) wired through `agent-tools` (`C-06`) and `copilot-adapter` (`C-03`); real `DockerDevContainerRunner` (`c3-dev-<runId>-<seq>`, fixed operator-configured `ARCHON_DEVCONTAINER_IMAGE` default `node:24-alpine` ignoring repo `.devcontainer/devcontainer.json` and model overrides, non-root `--user node`, `--network=none`, `--memory=512m`, `--cpus=1`, `--pids-limit=128`, `--cap-drop=ALL`, single `/workspace` mount, `docker rm -f` cleanup, streaming `C-07` stdout/stderr redaction); fail-closed `INV-6` (`A-08`) transitioning runs to `blocked` on `DevContainerStartupError` with zero host fallback; deterministic stand-in runner for Windows/offline CI and real rootless Docker 29 `c3-dev-*` E2E verification on Ubuntu `homeserver-dev`.
+- **Start / end time:** `2026-12-20T03:41:50-08:00` → `2026-12-20T04:23:14-08:00`
+- **Word counts:** Design: 2,761 words (`docs/versions/design-v0.5.md`); Plan: 5,280 words (`docs/versions/plan-v0.5.md`).
+- **Verification evidence:**
+  - `git diff --check` — pass
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (84/84 offline architecture, core, and loopback web tests)
+  - `npm run test:e2e` — pass (10/10 Windows Playwright headless Edge tests, including Bob's worktree edit surviving Stop/Resume + simulated container removal, secret redaction, and fail-closed `blocked` startup failure)
+  - `npm run test:e2e:ubuntu` — pass (7/7 Ubuntu LAN `http://192.168.1.55:4302` + rootless Docker 29 `c3-postgres` & `c3-dev-*` E2E tests, verifying live `docker inspect` & in-container `docker exec` non-root/no-network/no-credentials/no-socket/no-sibling-worktree isolation, edit persistence across container removal + Stop/Resume + server restart, invalid-image fail-closed `blocked` UI without host fallback, and zero leaked `c3-*` containers/processes after teardown)
+- **Deferred (and outstanding live proof):**
+  - Live GitHub OAuth app sign-in and live `@github/copilot-sdk` network call with real credentials (outstanding live proof).
+  - PR lifecycle, 3-attempt repair budget, artifacts file tree & safe viewer, and self-signed HTTPS on Ubuntu (v0.6/v1.0).
+- **Blockers:** None.
