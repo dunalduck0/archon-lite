@@ -1,3 +1,4 @@
+import type { GitHubWriteClient } from "../github/index.ts";
 import type { MemoryStore } from "../memory/index.ts";
 import type { Redactor } from "../redaction/index.ts";
 import type { DurableSessionStore } from "../sessions/index.ts";
@@ -13,7 +14,10 @@ export type AgentToolName =
   | "memory.write"
   | "workspace.readFile"
   | "workspace.writeFile"
-  | "workspace.runCommand";
+  | "workspace.runCommand"
+  | "github.pushBranch"
+  | "github.openPullRequest"
+  | "github.mergePullRequest";
 
 export interface AgentRunContext {
   readonly sessionId: string;
@@ -21,6 +25,7 @@ export interface AgentRunContext {
   readonly attemptId: number;
   readonly authorId: string;
   readonly authorLogin: string;
+  readonly repository?: string | null;
   readonly worktreePath?: string;
   readonly signal?: AbortSignal;
 }
@@ -59,6 +64,7 @@ export interface BoundAgentTool {
 export interface AgentToolsOptions {
   readonly sessions: DurableSessionStore;
   readonly memory: MemoryStore;
+  readonly github?: GitHubWriteClient;
   readonly redactor?: Redactor;
   readonly devContainerRunner?: DevContainerRunner;
   readonly maxCommandTimeoutMs?: number;

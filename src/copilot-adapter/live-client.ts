@@ -31,6 +31,7 @@ export interface SdkAssistantMessageResult {
 }
 
 export interface SdkSessionLike {
+  readonly sessionId?: string;
   on(
     eventType: "assistant.message_delta",
     handler: (event: SdkDeltaEvent) => void,
@@ -57,7 +58,12 @@ export type SdkClientFactory = (options: LiveSdkClientOptions) => SdkClientLike;
 function wrapSdkSession(
   session: Awaited<ReturnType<CopilotClient["createSession"]>>,
 ): SdkSessionLike {
+  const sdkSessionId =
+    typeof (session as { sessionId?: unknown }).sessionId === "string"
+      ? (session as { sessionId: string }).sessionId
+      : undefined;
   return {
+    ...(sdkSessionId !== undefined && sdkSessionId.length > 0 ? { sessionId: sdkSessionId } : {}),
     on(eventType: "assistant.message_delta" | "session.error", handler: (event: never) => void) {
       if (eventType === "assistant.message_delta") {
         return session.on("assistant.message_delta", handler as (event: SdkDeltaEvent) => void);

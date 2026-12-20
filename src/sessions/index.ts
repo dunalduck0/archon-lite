@@ -3,7 +3,13 @@ import {
   CopilotAdapterError,
   CopilotAuthError,
   type ConversationMessage,
+  type PrRepairContext,
 } from "../copilot-adapter/index.ts";
+import {
+  GitHubAuthError,
+  type GitHubObservationClient,
+  type PullRequestStatus,
+} from "../github/index.ts";
 import {
   RedactionError,
   createStreamingRedactor,
@@ -24,11 +30,18 @@ import {
   TurnOwnershipError,
   type RunTransitionAction,
 } from "./errors.ts";
+import {
+  buildSessionArtifactMap,
+  readMappedArtifactUnredacted,
+  resolveArtifactsRoot,
+  validateVirtualArtifactPath,
+} from "./artifacts.ts";
 import { createPostgresSessionPersistence } from "./postgres-backend.ts";
 import { provisionRunWorktree } from "./worktree.ts";
 import type {
   AppendAgentNoteInput,
   AppendAgentNoteResult,
+  ArtifactViewKind,
   CommittedSessionEvent,
   CreateSessionInput,
   DurableSessionStore,
@@ -37,14 +50,19 @@ import type {
   PersistedRunRecord,
   PersistedSessionRecord,
   PersistedTurnRecord,
+  PullRequestRecord,
   QuerySessionsFilters,
   QuerySessionsOptions,
   ReadSessionSliceOptions,
+  RecordPrIntentInput,
+  ResolvedSessionArtifact,
+  RunGitHubContext,
   RunSnapshot,
   RunStatus,
   SaveSessionOptions,
   SearchSessionsOptions,
   SessionActor,
+  SessionArtifactEntry,
   SessionEvent,
   SessionEventListener,
   SessionMemberInfo,
@@ -63,10 +81,13 @@ import type {
   SubscribeOptions,
   TurnKind,
   TurnSnapshot,
+  UpdatePrIntentInput,
+  WaitingReason,
 } from "./types.ts";
 
 export const DEFAULT_SESSION_TITLE = "Untitled session";
 export const MAX_RETAINED_EVENTS = 500;
+export const MAX_AUTOMATIC_PR_REPAIR_ATTEMPTS = 3;
 
 export {
   DuplicateRequestConflictError,
@@ -83,6 +104,7 @@ export {
 export type {
   AppendAgentNoteInput,
   AppendAgentNoteResult,
+  ArtifactViewKind,
   CommittedSessionEvent,
   CreateSessionInput,
   DurableSessionStore,
@@ -91,15 +113,20 @@ export type {
   PersistedRunRecord,
   PersistedSessionRecord,
   PersistedTurnRecord,
+  PullRequestRecord,
   QuerySessionsFilters,
   QuerySessionsOptions,
   ReadSessionSliceOptions,
+  RecordPrIntentInput,
+  ResolvedSessionArtifact,
+  RunGitHubContext,
   RunSnapshot,
   RunStatus,
   RunTransitionAction,
   SaveSessionOptions,
   SearchSessionsOptions,
   SessionActor,
+  SessionArtifactEntry,
   SessionEvent,
   SessionEventListener,
   SessionMemberInfo,
@@ -118,6 +145,8 @@ export type {
   SubscribeOptions,
   TurnKind,
   TurnSnapshot,
+  UpdatePrIntentInput,
+  WaitingReason,
 };
 
 interface InternalTurn {
@@ -146,6 +175,10 @@ interface InternalRun {
   status: RunStatus;
   attemptId: number;
   worktreePath?: string;
+  sdkSessionId?: string;
+  waitingReason?: WaitingReason;
+  waitingPrIntentId?: string;
+  pendingPrRepairContext?: PrRepairContext;
   pendingQuestion?: PendingQuestion;
   answer?: string;
   errorMessage?: string;
@@ -179,6 +212,7 @@ interface InternalSession {
   requestIndex: Record<string, string>;
   turns: InternalTurn[];
   runs: InternalRun[];
+  pullRequests: PullRequestRecord[];
   queue: InternalRun[];
   events: CommittedSessionEvent[];
   activeRun?: ActiveRunExecution;
@@ -197,6 +231,7 @@ interface SessionCheckpoint {
   requestIndex: Record<string, string>;
   turns: InternalTurn[];
   runs: InternalRun[];
+  pullRequests: PullRequestRecord[];
   queueIds: string[];
   events: CommittedSessionEvent[];
 }
@@ -240,8 +275,17 @@ function clonePendingQuestion(question: PendingQuestion): PendingQuestion {
   return { ...question };
 }
 
+function clonePullRequest(pr: PullRequestRecord): PullRequestRecord {
+  return { ...pr };
+}
+
 function cloneRun(run: InternalRun): RunSnapshot {
-  const { queueOrder: _queueOrder, promptFingerprint: _promptFingerprint, ...rest } = run;
+  const {
+    queueOrder: _queueOrder,
+    promptFingerprint: _promptFingerprint,
+    pendingPrRepairContext: _pendingPrRepairContext,
+    ...rest
+  } = run;
   return {
     ...rest,
     ...(run.pendingQuestion ? { pendingQuestion: clonePendingQuestion(run.pendingQuestion) } : {}),
@@ -280,6 +324,12 @@ function cloneEvent(event: CommittedSessionEvent): CommittedSessionEvent {
       turn: cloneTurn(event.turn),
     };
   }
+  if (event.type === "pr.updated") {
+    return {
+      ...event,
+      pullRequest: clonePullRequest(event.pullRequest),
+    };
+  }
   return { ...event };
 }
 
@@ -303,6 +353,7 @@ function toSummary(session: InternalSession): SessionSummary {
     updatedAt: session.updatedAt,
     turnCount: session.turns.length,
     ...(activeRun ? { activeRunStatus: activeRun.status } : {}),
+    pullRequests: session.pullRequests.map(clonePullRequest),
   };
 }
 
@@ -321,6 +372,7 @@ function toSnapshot(session: InternalSession): SessionSnapshot {
     lastEventSeq: session.lastEventSeq,
     turns: session.turns.map(cloneTurn),
     runs: session.runs.map(cloneRun),
+    pullRequests: session.pullRequests.map(clonePullRequest),
   };
 }
 
@@ -342,6 +394,7 @@ function toPersistedRecord(session: InternalSession): PersistedSessionRecord {
     requestIndex: { ...session.requestIndex },
     turns: session.turns.map(clonePersistedTurn),
     runs: session.runs.map(clonePersistedRun),
+    pullRequests: session.pullRequests.map(clonePullRequest),
     events: session.events.map(cloneEvent),
   };
 }
@@ -403,12 +456,19 @@ function parseLastEventId(raw: string | number | null | undefined): number | und
 }
 
 export function createSessionStore(options: SessionStoreOptions): DurableSessionStore {
-  const { adapter, identity } = options;
+  const { adapter, identity, github } = options;
+  const prPollIntervalMs = options.prPollIntervalMs ?? 250;
   const redactor = options.redactor ?? defaultRedactor;
+  const prPollers = new Map<string, ReturnType<typeof setInterval>>();
+  const inFlightPrPolls = new Set<string>();
   const worktreesDir =
     options.worktreesDir !== undefined && options.worktreesDir.trim().length > 0
       ? options.worktreesDir.trim()
       : undefined;
+  const artifactsRoot = resolveArtifactsRoot({
+    ...(options.artifactsDir !== undefined ? { artifactsDir: options.artifactsDir } : {}),
+    ...(worktreesDir !== undefined ? { worktreesDir } : {}),
+  });
   const repoPath =
     options.repoPath !== undefined && options.repoPath.trim().length > 0
       ? options.repoPath.trim()
@@ -422,6 +482,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
   const storageMode: SessionStorageMode = persistence?.mode ?? "memory";
 
   const sessions = new Map<string, InternalSession>();
+  const globalListeners = new Set<SessionEventListener>();
   const inFlightRuns = new Set<Promise<void>>();
   let sequence = 0;
   let disposed = false;
@@ -473,6 +534,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       requestIndex: { ...session.requestIndex },
       turns: session.turns.map(clonePersistedTurn),
       runs: session.runs.map((r) => ({ ...r, ...(r.pendingQuestion ? { pendingQuestion: clonePendingQuestion(r.pendingQuestion) } : {}) })),
+      pullRequests: session.pullRequests.map(clonePullRequest),
       queueIds: session.queue.map((r) => r.id),
       events: session.events.map(cloneEvent),
     };
@@ -488,6 +550,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     session.requestIndex = checkpoint.requestIndex;
     session.turns = checkpoint.turns;
     session.runs = checkpoint.runs;
+    session.pullRequests = checkpoint.pullRequests;
     const runById = new Map(session.runs.map((r) => [r.id, r]));
     session.queue = checkpoint.queueIds
       .map((id) => runById.get(id))
@@ -501,6 +564,13 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         listener(event);
       } catch {
         // Isolate subscriber errors so other subscribers and the run queue keep progressing.
+      }
+    }
+    for (const listener of [...globalListeners]) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate global subscriber errors.
       }
     }
   }
@@ -519,12 +589,20 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       changedTurns?: readonly InternalTurn[];
       changedRuns?: readonly InternalRun[];
       changedParticipants?: readonly SessionMemberInfo[];
+      changedPullRequests?: readonly PullRequestRecord[];
       result: T;
     },
   ): Promise<T> {
     const checkpoint = persistence !== undefined ? createCheckpoint(session) : undefined;
     try {
-      const { event, changedTurns, changedRuns, changedParticipants, result } = mutate();
+      const {
+        event,
+        changedTurns,
+        changedRuns,
+        changedParticipants,
+        changedPullRequests,
+        result,
+      } = mutate();
       if (event !== undefined) {
         appendEvent(session, event);
       }
@@ -536,6 +614,9 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           ...(changedParticipants !== undefined
             ? { changedParticipants: changedParticipants.map(cloneMemberInfo) }
             : { changedParticipants: [] }),
+          ...(changedPullRequests !== undefined
+            ? { changedPullRequests: changedPullRequests.map(clonePullRequest) }
+            : { changedPullRequests: [] }),
         };
         await persistence.saveSession(toPersistedRecord(session), saveOptions);
       }
@@ -788,6 +869,9 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         credential = resolvedToken;
       }
 
+      const pendingPrRepairContext = run.pendingPrRepairContext;
+      delete run.pendingPrRepairContext;
+
       await adapter.runPrompt(
         {
           userId: run.authorId,
@@ -796,13 +880,41 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           sessionId: session.id,
           runId: run.id,
           attemptId,
+          repository: session.repository,
           ...(run.worktreePath !== undefined ? { worktreePath: run.worktreePath } : {}),
+          ...(artifactsRoot !== undefined ? { artifactsDir: artifactsRoot } : {}),
+          ...(run.sdkSessionId !== undefined ? { sdkSessionId: run.sdkSessionId } : {}),
           prompt: run.prompt,
           history: buildHistoryBeforeRun(session, run.userTurnId),
           ...(run.answer !== undefined ? { answer: run.answer } : {}),
+          ...(pendingPrRepairContext !== undefined
+            ? { prRepairContext: pendingPrRepairContext }
+            : {}),
           signal: controller.signal,
         },
         {
+          onSdkSessionId: (sdkSessionId: string) => {
+            const normalized = sdkSessionId.trim();
+            if (!isCurrentAttempt() || normalized.length === 0 || run.sdkSessionId === normalized) {
+              return;
+            }
+            void withSessionLock(session, async () => {
+              if (!isCurrentAttempt() || run.sdkSessionId === normalized) {
+                return;
+              }
+              try {
+                await commitMutation(session, () => {
+                  run.sdkSessionId = normalized;
+                  return {
+                    changedRuns: [run],
+                    result: undefined,
+                  };
+                });
+              } catch {
+                // Ignore persistence error on sdkSessionId binding.
+              }
+            });
+          },
           onDelta: (delta: string) => {
             if (!isCurrentAttempt() || delta.length === 0) {
               return;
@@ -863,6 +975,8 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
                 await commitMutation(session, () => {
                   run.attemptId = attemptId + 1;
                   run.status = "waiting";
+                  run.waitingReason = "question";
+                  delete run.waitingPrIntentId;
                   run.pendingQuestion = pendingQuestion;
                   session.updatedAt = now;
                   const seq = (session.lastEventSeq += 1);
@@ -963,10 +1077,50 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         }
         const previousActive = session.activeRun;
         session.activeRun = undefined;
+        const activePrForRun = session.pullRequests.find(
+          (pr) =>
+            pr.runId === run.id &&
+            pr.prNumber !== null &&
+            pr.status !== "merged" &&
+            pr.status !== "closed",
+        );
+        if (activePrForRun !== undefined) {
+          try {
+            await commitMutation(session, () => {
+              const now = new Date().toISOString();
+              run.attemptId = attemptId + 1;
+              run.status = "waiting";
+              run.waitingReason = "pr";
+              run.waitingPrIntentId = activePrForRun.intentId;
+              delete run.pendingQuestion;
+              session.updatedAt = now;
+              const seq = (session.lastEventSeq += 1);
+              return {
+                changedRuns: [run],
+                event: {
+                  seq,
+                  type: "run.status",
+                  sessionId: session.id,
+                  runId: run.id,
+                  status: "waiting",
+                  run: cloneRun(run),
+                },
+                result: undefined,
+              };
+            });
+            startPrPoller(session, run, activePrForRun.intentId);
+            scheduleDispatch(session);
+          } catch {
+            session.activeRun = previousActive;
+          }
+          return;
+        }
         try {
           await commitMutation(session, () => {
             const completedAt = new Date().toISOString();
             run.status = "finished";
+            delete run.waitingReason;
+            delete run.waitingPrIntentId;
             run.completedAt = completedAt;
             session.updatedAt = completedAt;
             const seq = (session.lastEventSeq += 1);
@@ -1032,6 +1186,465 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     }
   }
 
+  function prPollerKey(sessionId: string, intentId: string): string {
+    return `${sessionId}::${intentId}`;
+  }
+
+  function stopPrPoller(sessionId: string, intentId: string): void {
+    const key = prPollerKey(sessionId, intentId);
+    const timer = prPollers.get(key);
+    if (timer !== undefined) {
+      clearInterval(timer);
+      prPollers.delete(key);
+    }
+  }
+
+  function stopAllPrPollersForRun(sessionId: string, runId: string): void {
+    const session = sessions.get(sessionId);
+    if (session === undefined) {
+      return;
+    }
+    for (const pr of session.pullRequests) {
+      if (pr.runId === runId) {
+        stopPrPoller(sessionId, pr.intentId);
+      }
+    }
+  }
+
+  function stopAllPrPollers(): void {
+    for (const timer of prPollers.values()) {
+      clearInterval(timer);
+    }
+    prPollers.clear();
+  }
+
+  function startPrPoller(session: InternalSession, run: InternalRun, intentId: string): void {
+    if (disposed || github === undefined) {
+      return;
+    }
+    if (
+      run.status !== "waiting" ||
+      run.waitingReason !== "pr" ||
+      run.waitingPrIntentId !== intentId
+    ) {
+      return;
+    }
+    const key = prPollerKey(session.id, intentId);
+    stopPrPoller(session.id, intentId);
+    const timer = setInterval(() => {
+      if (disposed) {
+        stopPrPoller(session.id, intentId);
+        return;
+      }
+      const pollPromise = pollPullRequestOnceInternal(session.id, intentId).catch(() => null);
+      inFlightRuns.add(pollPromise as Promise<unknown> as Promise<void>);
+      void pollPromise.finally(() => {
+        inFlightRuns.delete(pollPromise as Promise<unknown> as Promise<void>);
+      });
+    }, prPollIntervalMs);
+    timer.unref?.();
+    prPollers.set(key, timer);
+  }
+
+  async function pollPullRequestOnceInternal(
+    sessionId: string,
+    intentId: string,
+  ): Promise<PullRequestRecord | null> {
+    if (disposed || github === undefined) {
+      stopPrPoller(sessionId, intentId);
+      return null;
+    }
+    const key = prPollerKey(sessionId, intentId);
+    if (inFlightPrPolls.has(key)) {
+      return null;
+    }
+    const session = sessions.get(sessionId);
+    if (session === undefined) {
+      stopPrPoller(sessionId, intentId);
+      return null;
+    }
+    const initialPr = session.pullRequests.find((p) => p.intentId === intentId);
+    if (initialPr === undefined || initialPr.prNumber === null) {
+      stopPrPoller(sessionId, intentId);
+      return null;
+    }
+    const initialRun = session.runs.find((r) => r.id === initialPr.runId);
+    if (
+      initialRun === undefined ||
+      initialRun.status !== "waiting" ||
+      initialRun.waitingReason !== "pr" ||
+      initialRun.waitingPrIntentId !== intentId
+    ) {
+      stopPrPoller(sessionId, intentId);
+      return null;
+    }
+
+    const expectedAttemptId = initialRun.attemptId;
+    const repo = initialPr.repo;
+    const prNumber = initialPr.prNumber;
+    inFlightPrPolls.add(key);
+
+    try {
+      const obs = await github.getPullRequestStatus({ repo, prNumber });
+      if (disposed) {
+        stopPrPoller(sessionId, intentId);
+        return null;
+      }
+
+      return await withSessionLock(session, async () => {
+        const pr = session.pullRequests.find((p) => p.intentId === intentId);
+        const run = pr !== undefined ? session.runs.find((r) => r.id === pr.runId) : undefined;
+        if (
+          disposed ||
+          pr === undefined ||
+          pr.prNumber === null ||
+          run === undefined ||
+          run.status !== "waiting" ||
+          run.waitingReason !== "pr" ||
+          run.waitingPrIntentId !== intentId ||
+          run.attemptId !== expectedAttemptId
+        ) {
+          stopPrPoller(sessionId, intentId);
+          return null;
+        }
+
+        const now = new Date().toISOString();
+
+        if (obs.status === "open") {
+          if (pr.status !== obs.status || pr.headSha !== obs.headSha) {
+            await commitMutation(session, () => {
+              pr.status = obs.status;
+              pr.headSha = obs.headSha;
+              pr.updatedAt = now;
+              session.updatedAt = now;
+              const seq = (session.lastEventSeq += 1);
+              return {
+                changedPullRequests: [pr],
+                event: {
+                  seq,
+                  type: "pr.updated",
+                  sessionId: session.id,
+                  runId: run.id,
+                  pullRequest: clonePullRequest(pr),
+                },
+                result: undefined,
+              };
+            });
+          }
+          return clonePullRequest(pr);
+        }
+
+        if (obs.status === "merged") {
+          stopPrPoller(sessionId, intentId);
+          await commitMutation(session, () => {
+            pr.status = "merged";
+            pr.headSha = obs.headSha;
+            pr.updatedAt = now;
+            session.updatedAt = now;
+            const seq = (session.lastEventSeq += 1);
+            return {
+              changedPullRequests: [pr],
+              event: {
+                seq,
+                type: "pr.updated",
+                sessionId: session.id,
+                runId: run.id,
+                pullRequest: clonePullRequest(pr),
+              },
+              result: undefined,
+            };
+          });
+          await commitMutation(session, () => {
+            run.status = "finished";
+            delete run.waitingReason;
+            delete run.waitingPrIntentId;
+            run.completedAt = now;
+            session.updatedAt = now;
+            const seq = (session.lastEventSeq += 1);
+            return {
+              changedRuns: [run],
+              event: {
+                seq,
+                type: "run.status",
+                sessionId: session.id,
+                runId: run.id,
+                status: "finished",
+                run: cloneRun(run),
+              },
+              result: undefined,
+            };
+          });
+          scheduleDispatch(session);
+          return clonePullRequest(pr);
+        }
+
+        if (obs.status === "closed") {
+          stopPrPoller(sessionId, intentId);
+          const closedReason = redactor.redactForStorage(
+            `Pull request #${pr.prNumber} was closed before merge. Next action: open a new pull request or start a new run.`,
+          );
+          await commitMutation(session, () => {
+            pr.status = "closed";
+            pr.headSha = obs.headSha;
+            pr.updatedAt = now;
+            session.updatedAt = now;
+            const seq = (session.lastEventSeq += 1);
+            return {
+              changedPullRequests: [pr],
+              event: {
+                seq,
+                type: "pr.updated",
+                sessionId: session.id,
+                runId: run.id,
+                pullRequest: clonePullRequest(pr),
+              },
+              result: undefined,
+            };
+          });
+          await commitMutation(session, () => {
+            run.status = "blocked";
+            delete run.waitingReason;
+            delete run.waitingPrIntentId;
+            run.errorMessage = closedReason;
+            session.updatedAt = now;
+            const seq = (session.lastEventSeq += 1);
+            return {
+              changedRuns: [run],
+              event: {
+                seq,
+                type: "run.status",
+                sessionId: session.id,
+                runId: run.id,
+                status: "blocked",
+                errorMessage: closedReason,
+                run: cloneRun(run),
+              },
+              result: undefined,
+            };
+          });
+          scheduleDispatch(session);
+          return clonePullRequest(pr);
+        }
+
+        if (obs.status === "approved") {
+          const readyToMerge =
+            obs.checksPassed &&
+            obs.reviewsApproved &&
+            obs.unresolvedReviewThreads === 0 &&
+            obs.branchProtectionSatisfied;
+          if (!readyToMerge) {
+            if (pr.status !== obs.status || pr.headSha !== obs.headSha) {
+              await commitMutation(session, () => {
+                pr.status = obs.status;
+                pr.headSha = obs.headSha;
+                pr.updatedAt = now;
+                session.updatedAt = now;
+                const seq = (session.lastEventSeq += 1);
+                return {
+                  changedPullRequests: [pr],
+                  event: {
+                    seq,
+                    type: "pr.updated",
+                    sessionId: session.id,
+                    runId: run.id,
+                    pullRequest: clonePullRequest(pr),
+                  },
+                  result: undefined,
+                };
+              });
+            }
+            return clonePullRequest(pr);
+          }
+
+          const approvedKey = `approved:${obs.headSha}`;
+          if (pr.lastFeedbackKey === approvedKey) {
+            return clonePullRequest(pr);
+          }
+          stopPrPoller(sessionId, intentId);
+          await commitMutation(session, () => {
+            pr.status = "approved";
+            pr.headSha = obs.headSha;
+            pr.lastFeedbackKey = approvedKey;
+            pr.updatedAt = now;
+            session.updatedAt = now;
+            const seq = (session.lastEventSeq += 1);
+            return {
+              changedPullRequests: [pr],
+              event: {
+                seq,
+                type: "pr.updated",
+                sessionId: session.id,
+                runId: run.id,
+                pullRequest: clonePullRequest(pr),
+              },
+              result: undefined,
+            };
+          });
+          await commitMutation(session, () => {
+            run.status = "queued";
+            delete run.waitingReason;
+            delete run.waitingPrIntentId;
+            run.pendingPrRepairContext = {
+              intentId: pr.intentId,
+              prNumber: pr.prNumber!,
+              repo: pr.repo,
+              branch: pr.branch,
+              headSha: obs.headSha,
+              status: "approved",
+              repairAttempt: pr.repairAttempts,
+            };
+            session.lastQueueOrder += 1;
+            run.queueOrder = session.lastQueueOrder;
+            session.updatedAt = now;
+            if (!session.queue.some((q) => q.id === run.id)) {
+              session.queue.push(run);
+            }
+            const seq = (session.lastEventSeq += 1);
+            return {
+              changedRuns: [run],
+              event: {
+                seq,
+                type: "run.status",
+                sessionId: session.id,
+                runId: run.id,
+                status: "queued",
+                run: cloneRun(run),
+              },
+              result: undefined,
+            };
+          });
+          scheduleDispatch(session);
+          return clonePullRequest(pr);
+        }
+
+        // ci_failed or changes_requested
+        const feedbackKey = `${obs.status}:${obs.headSha}:${obs.feedbackSummary ?? ""}`;
+        if (pr.lastFeedbackKey === feedbackKey) {
+          return clonePullRequest(pr);
+        }
+
+        const safeFeedback =
+          obs.feedbackSummary !== undefined && obs.feedbackSummary.trim().length > 0
+            ? redactor.redactForStorage(obs.feedbackSummary.trim())
+            : undefined;
+
+        if (pr.repairAttempts < MAX_AUTOMATIC_PR_REPAIR_ATTEMPTS) {
+          stopPrPoller(sessionId, intentId);
+          await commitMutation(session, () => {
+            pr.status = obs.status;
+            pr.headSha = obs.headSha;
+            pr.repairAttempts += 1;
+            pr.lastFeedbackKey = feedbackKey;
+            pr.updatedAt = now;
+            session.updatedAt = now;
+            const seq = (session.lastEventSeq += 1);
+            return {
+              changedPullRequests: [pr],
+              event: {
+                seq,
+                type: "pr.updated",
+                sessionId: session.id,
+                runId: run.id,
+                pullRequest: clonePullRequest(pr),
+              },
+              result: undefined,
+            };
+          });
+          await commitMutation(session, () => {
+            run.status = "queued";
+            delete run.waitingReason;
+            delete run.waitingPrIntentId;
+            run.pendingPrRepairContext = {
+              intentId: pr.intentId,
+              prNumber: pr.prNumber!,
+              repo: pr.repo,
+              branch: pr.branch,
+              headSha: obs.headSha,
+              status: obs.status,
+              ...(safeFeedback !== undefined ? { feedback: safeFeedback } : {}),
+              repairAttempt: pr.repairAttempts,
+            };
+            session.lastQueueOrder += 1;
+            run.queueOrder = session.lastQueueOrder;
+            session.updatedAt = now;
+            if (!session.queue.some((q) => q.id === run.id)) {
+              session.queue.push(run);
+            }
+            const seq = (session.lastEventSeq += 1);
+            return {
+              changedRuns: [run],
+              event: {
+                seq,
+                type: "run.status",
+                sessionId: session.id,
+                runId: run.id,
+                status: "queued",
+                run: cloneRun(run),
+              },
+              result: undefined,
+            };
+          });
+          scheduleDispatch(session);
+          return clonePullRequest(pr);
+        }
+
+        // 4th failure (repairAttempts >= 3): transition to blocked without a 4th repair.
+        stopPrPoller(sessionId, intentId);
+        const reasonLabel =
+          obs.status === "ci_failed" ? "CI checks failed" : "review changes were requested";
+        const detail = safeFeedback !== undefined ? ` (${safeFeedback})` : "";
+        const blockedReason = redactor.redactForStorage(
+          `Automatic PR repair budget exhausted (3/3 attempts used) after ${reasonLabel} on PR #${pr.prNumber}${detail}. Next action: inspect the PR feedback and push a manual fix or start a new run.`,
+        );
+
+        await commitMutation(session, () => {
+          pr.status = obs.status;
+          pr.headSha = obs.headSha;
+          pr.lastFeedbackKey = feedbackKey;
+          pr.updatedAt = now;
+          session.updatedAt = now;
+          const seq = (session.lastEventSeq += 1);
+          return {
+            changedPullRequests: [pr],
+            event: {
+              seq,
+              type: "pr.updated",
+              sessionId: session.id,
+              runId: run.id,
+              pullRequest: clonePullRequest(pr),
+            },
+            result: undefined,
+          };
+        });
+        await commitMutation(session, () => {
+          run.status = "blocked";
+          delete run.waitingReason;
+          delete run.waitingPrIntentId;
+          run.errorMessage = blockedReason;
+          session.updatedAt = now;
+          const seq = (session.lastEventSeq += 1);
+          return {
+            changedRuns: [run],
+            event: {
+              seq,
+              type: "run.status",
+              sessionId: session.id,
+              runId: run.id,
+              status: "blocked",
+              errorMessage: blockedReason,
+              run: cloneRun(run),
+            },
+            result: undefined,
+          };
+        });
+        scheduleDispatch(session);
+        return clonePullRequest(pr);
+      });
+    } finally {
+      inFlightPrPolls.delete(key);
+    }
+  }
+
   function assertActiveAttemptLocked(
     session: InternalSession,
     runId: string,
@@ -1093,6 +1706,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         requestIndex: {},
         turns: [],
         runs: [],
+        pullRequests: [],
         queue: [],
         events: [],
         dispatchScheduled: false,
@@ -1536,6 +2150,177 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       });
     },
 
+    async recordPrIntent(input: RecordPrIntentInput): Promise<PullRequestRecord> {
+      const session = requireSession(input.sessionId);
+      return withSessionLock(session, async () => {
+        const run = assertActiveAttemptLocked(session, input.runId, input.attemptId);
+        const intentId = input.intentId.trim();
+        if (intentId.length === 0) {
+          throw new InvalidSessionQueryError("PR intentId must not be empty.");
+        }
+        const existing = session.pullRequests.find((p) => p.intentId === intentId);
+        if (existing !== undefined) {
+          if (existing.runId !== run.id) {
+            throw new DuplicateRequestConflictError(session.id, intentId, existing.runId);
+          }
+          return clonePullRequest(existing);
+        }
+
+        const safeTitle = redactor.redactForStorage(input.title.trim());
+        const now = new Date().toISOString();
+        const record: PullRequestRecord = {
+          intentId,
+          sessionId: session.id,
+          runId: run.id,
+          repo: input.repo.trim(),
+          branch: input.branch.trim(),
+          prNumber: null,
+          url: null,
+          title: safeTitle,
+          headSha: input.headSha.trim().toLowerCase(),
+          status: "open",
+          repairAttempts: 0,
+          createdByGithubId: run.authorId,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        return commitMutation(session, () => {
+          session.pullRequests.push(record);
+          session.updatedAt = now;
+          return {
+            changedPullRequests: [record],
+            result: clonePullRequest(record),
+          };
+        });
+      });
+    },
+
+    async updatePrIntent(input: UpdatePrIntentInput): Promise<PullRequestRecord> {
+      const session = requireSession(input.sessionId);
+      return withSessionLock(session, async () => {
+        const run = requireRun(session, input.runId);
+        const pr = session.pullRequests.find(
+          (p) => p.intentId === input.intentId.trim() && p.runId === run.id,
+        );
+        if (pr === undefined) {
+          throw new InvalidSessionQueryError(
+            `Pull request intent "${input.intentId}" was not found for run "${run.id}".`,
+          );
+        }
+        // If this is a new update (not confirming an already-dispatched creation), enforce active attempt.
+        const isConfirmingUnresolvedIntent = pr.prNumber === null && input.prNumber !== undefined && input.prNumber !== null;
+        if (!isConfirmingUnresolvedIntent) {
+          assertActiveAttemptLocked(session, input.runId, input.attemptId);
+        }
+
+        const safeTitle =
+          input.title !== undefined ? redactor.redactForStorage(input.title.trim()) : undefined;
+        const now = new Date().toISOString();
+
+        return commitMutation(session, () => {
+          if (input.prNumber !== undefined) {
+            pr.prNumber = input.prNumber;
+          }
+          if (input.url !== undefined) {
+            pr.url = input.url;
+          }
+          if (safeTitle !== undefined) {
+            pr.title = safeTitle;
+          }
+          if (input.headSha !== undefined) {
+            pr.headSha = input.headSha.trim().toLowerCase();
+          }
+          if (input.status !== undefined) {
+            pr.status = input.status;
+          }
+          pr.updatedAt = now;
+          session.updatedAt = now;
+          const seq = (session.lastEventSeq += 1);
+          const snapshot = clonePullRequest(pr);
+          return {
+            changedPullRequests: [pr],
+            event: {
+              seq,
+              type: "pr.updated",
+              sessionId: session.id,
+              runId: run.id,
+              pullRequest: snapshot,
+            },
+            result: snapshot,
+          };
+        });
+      });
+    },
+
+    async listSessionPullRequests(sessionId: string): Promise<PullRequestRecord[]> {
+      const session = requireSession(sessionId);
+      return session.pullRequests.map(clonePullRequest);
+    },
+
+    async listSessionArtifacts(sessionId: string): Promise<SessionArtifactEntry[]> {
+      const session = requireSession(sessionId);
+      const map = buildSessionArtifactMap(session.runs, artifactsRoot);
+      return [...map.values()].map((mapped) => ({ ...mapped.entry }));
+    },
+
+    async resolveSessionArtifact(
+      sessionId: string,
+      virtualPath: string,
+    ): Promise<ResolvedSessionArtifact | null> {
+      const session = requireSession(sessionId);
+      const normalized = validateVirtualArtifactPath(virtualPath);
+      if (normalized === null) {
+        return null;
+      }
+      const map = buildSessionArtifactMap(session.runs, artifactsRoot);
+      const mapped = map.get(normalized);
+      if (mapped === undefined) {
+        return null;
+      }
+      return readMappedArtifactUnredacted(mapped);
+    },
+
+    subscribeAll(listener: SessionEventListener): () => void {
+      globalListeners.add(listener);
+      return () => {
+        globalListeners.delete(listener);
+      };
+    },
+
+    async resolveRunGitHubContext(
+      sessionId: string,
+      runId: string,
+      attemptId: number,
+    ): Promise<RunGitHubContext> {
+      const session = requireSession(sessionId);
+      const run = assertActiveAttemptLocked(session, runId, attemptId);
+      if (identity === undefined) {
+        throw new GitHubAuthError("GitHub authorization failed: identity store unavailable.");
+      }
+      const token = await identity.getCredential(run.authorId, "githubToken");
+      if (token === null || token.trim().length === 0) {
+        throw new GitHubAuthError(
+          `GitHub authorization failed: author "${run.authorLogin}" has no active GitHub token.`,
+        );
+      }
+      // Re-verify attempt after async credential lookup.
+      assertActiveAttemptLocked(session, runId, attemptId);
+      return {
+        authorId: run.authorId,
+        authorLogin: run.authorLogin,
+        githubToken: token,
+        repository: session.repository,
+      };
+    },
+
+    async pollPullRequestOnce(
+      sessionId: string,
+      intentId: string,
+    ): Promise<PullRequestRecord | null> {
+      return pollPullRequestOnceInternal(sessionId, intentId);
+    },
+
     async claimTurn(sessionId: string, actor: SessionActor): Promise<SessionSnapshot> {
       const session = requireSession(sessionId);
       return withSessionLock(session, async () => {
@@ -1735,6 +2520,9 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
             run.attemptId += 1;
             run.status = "stopped";
             delete run.pendingQuestion;
+            delete run.waitingReason;
+            delete run.waitingPrIntentId;
+            delete run.pendingPrRepairContext;
             run.completedAt = now;
             session.updatedAt = now;
             const seq = (session.lastEventSeq += 1);
@@ -1759,6 +2547,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           throw error;
         }
 
+        stopAllPrPollersForRun(session.id, run.id);
         activeController?.abort();
         scheduleDispatch(session);
         return stoppedRun;
@@ -1829,7 +2618,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           throw new InvalidPromptError("Answer must not be empty.");
         }
 
-        if (run.status !== "waiting") {
+        if (run.status !== "waiting" || run.waitingReason === "pr") {
           throw new InvalidRunTransitionError(session.id, run.id, "answer", run.status);
         }
 
@@ -1839,6 +2628,8 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           const now = new Date().toISOString();
           run.answer = redactedAnswer;
           delete run.pendingQuestion;
+          delete run.waitingReason;
+          delete run.waitingPrIntentId;
           run.status = "queued";
           session.lastQueueOrder += 1;
           run.queueOrder = session.lastQueueOrder;
@@ -1917,6 +2708,40 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
 
     async recover(): Promise<void> {
       if (persistence === undefined) {
+        if (github !== undefined) {
+          for (const session of sessions.values()) {
+            for (const pr of session.pullRequests) {
+              if (pr.prNumber !== null) {
+                continue;
+              }
+              const found = await github.findPullRequestByIntent(pr.intentId);
+              if (found === null) {
+                continue;
+              }
+              const now = new Date().toISOString();
+              await commitMutation(session, () => {
+                pr.prNumber = found.prNumber;
+                pr.url = found.url;
+                pr.headSha = found.headSha;
+                pr.status = found.status;
+                pr.updatedAt = now;
+                session.updatedAt = now;
+                const seq = (session.lastEventSeq += 1);
+                return {
+                  changedPullRequests: [pr],
+                  event: {
+                    seq,
+                    type: "pr.updated",
+                    sessionId: session.id,
+                    runId: pr.runId,
+                    pullRequest: clonePullRequest(pr),
+                  },
+                  result: undefined,
+                };
+              });
+            }
+          }
+        }
         return;
       }
 
@@ -1926,6 +2751,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       sequence = loaded.nextOrder;
 
       const sessionsToDispatch: InternalSession[] = [];
+      const pollersToStart: Array<{ session: InternalSession; run: InternalRun; intentId: string }> = [];
 
       for (const record of loaded.sessions) {
         const runs: InternalRun[] = record.runs.map((r) => ({
@@ -1934,6 +2760,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           ...(r.pendingQuestion ? { pendingQuestion: clonePendingQuestion(r.pendingQuestion) } : {}),
         }));
         const turns: InternalTurn[] = record.turns.map(clonePersistedTurn);
+        const pullRequests: PullRequestRecord[] = (record.pullRequests ?? []).map(clonePullRequest);
         const events: CommittedSessionEvent[] = record.events
           .slice(-MAX_RETAINED_EVENTS)
           .map(cloneEvent);
@@ -1942,11 +2769,61 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         const queuedRuns: InternalRun[] = [];
         const modifiedRuns: InternalRun[] = [];
         const modifiedTurns: InternalTurn[] = [];
+        const modifiedPrs: PullRequestRecord[] = [];
+        const reconciledRunIds = new Set<string>();
         let maxQueueOrder = record.lastQueueOrder ?? 0;
+
+        // Reconcile unresolved PR intents before deciding whether interrupted runs must requeue.
+        if (github !== undefined) {
+          for (const pr of pullRequests) {
+            if (pr.prNumber !== null) {
+              continue;
+            }
+            const found = await github.findPullRequestByIntent(pr.intentId);
+            if (found === null) {
+              continue;
+            }
+            const now = new Date().toISOString();
+            pr.prNumber = found.prNumber;
+            pr.url = found.url;
+            pr.headSha = found.headSha;
+            pr.status = found.status;
+            pr.updatedAt = now;
+            modifiedPrs.push(pr);
+
+            const run = runs.find((r) => r.id === pr.runId);
+            if (run !== undefined && run.status === "running") {
+              reconciledRunIds.add(run.id);
+              run.attemptId += 1;
+              if (found.status === "merged") {
+                run.status = "finished";
+                run.completedAt = now;
+                delete run.waitingReason;
+                delete run.waitingPrIntentId;
+              } else if (found.status === "closed") {
+                run.status = "blocked";
+                run.errorMessage = redactor.redactForStorage(
+                  `Pull request #${found.prNumber} was closed before merge. Next action: open a new pull request or start a new run.`,
+                );
+                delete run.waitingReason;
+                delete run.waitingPrIntentId;
+              } else {
+                run.status = "waiting";
+                run.waitingReason = "pr";
+                run.waitingPrIntentId = pr.intentId;
+                delete run.pendingQuestion;
+              }
+              modifiedRuns.push(run);
+            }
+          }
+        }
 
         for (const run of runs) {
           if (run.queueOrder !== undefined && run.queueOrder > maxQueueOrder) {
             maxQueueOrder = run.queueOrder;
+          }
+          if (reconciledRunIds.has(run.id)) {
+            continue;
           }
           if (run.status === "running") {
             run.attemptId += 1;
@@ -1996,6 +2873,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           requestIndex: { ...record.requestIndex },
           turns,
           runs,
+          pullRequests,
           queue: [...interruptedRuns, ...queuedRuns],
           events,
           dispatchScheduled: false,
@@ -2004,20 +2882,33 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         };
 
         sessions.set(session.id, session);
-        if (modifiedRuns.length > 0) {
+        if (modifiedRuns.length > 0 || modifiedPrs.length > 0) {
           await persistence.saveSession(toPersistedRecord(session), {
             changedParticipants: [],
             changedRuns: modifiedRuns.map(clonePersistedRun),
             changedTurns: modifiedTurns.map(clonePersistedTurn),
+            changedPullRequests: modifiedPrs.map(clonePullRequest),
           });
         }
         if (session.queue.length > 0) {
           sessionsToDispatch.push(session);
         }
+        for (const run of session.runs) {
+          if (
+            run.status === "waiting" &&
+            run.waitingReason === "pr" &&
+            run.waitingPrIntentId !== undefined
+          ) {
+            pollersToStart.push({ session, run, intentId: run.waitingPrIntentId });
+          }
+        }
       }
 
       for (const session of sessionsToDispatch) {
         scheduleDispatch(session);
+      }
+      for (const entry of pollersToStart) {
+        startPrPoller(entry.session, entry.run, entry.intentId);
       }
     },
 
@@ -2026,6 +2917,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         return;
       }
       disposed = true;
+      stopAllPrPollers();
       unsubscribeCredentialChanges?.();
 
       const lockTails: Promise<void>[] = [];

@@ -319,6 +319,13 @@
           createRunQuestionElement(sessionId, turn.runId, isAuthor, turnAuthorLogin),
         );
 
+        var prWaitEl = document.createElement("div");
+        prWaitEl.className = "run-pr-waiting";
+        prWaitEl.setAttribute("data-run-pr-waiting", turn.runId);
+        prWaitEl.textContent = "Waiting for pull request checks and review...";
+        prWaitEl.hidden = true;
+        metaEl.appendChild(prWaitEl);
+
         var errEl = document.createElement("div");
         errEl.className = "run-error";
         errEl.setAttribute("role", "alert");
@@ -359,6 +366,7 @@
         run.pendingQuestion,
         currentUserId,
         run.authorId,
+        run.waitingReason,
       );
     }
   }
@@ -380,6 +388,7 @@
     pendingQuestion,
     currentUserId,
     runAuthorId,
+    waitingReason,
   ) {
     var escapedId = CSS.escape(runId);
     var metaEl = messagesEl.querySelector('[data-run-meta="' + escapedId + '"]');
@@ -399,8 +408,9 @@
 
     var questionEl = messagesEl.querySelector('[data-run-question="' + escapedId + '"]');
     var questionTextEl = messagesEl.querySelector('[data-run-question-text="' + escapedId + '"]');
+    var isWaitingPr = status === "waiting" && waitingReason === "pr";
     if (questionEl) {
-      if (status === "waiting" && pendingQuestion && pendingQuestion.prompt) {
+      if (status === "waiting" && !isWaitingPr && pendingQuestion && pendingQuestion.prompt) {
         if (questionTextEl) {
           questionTextEl.textContent = pendingQuestion.prompt;
         }
@@ -411,6 +421,11 @@
         }
         questionEl.hidden = true;
       }
+    }
+
+    var prWaitEl = messagesEl.querySelector('[data-run-pr-waiting="' + escapedId + '"]');
+    if (prWaitEl) {
+      prWaitEl.hidden = !isWaitingPr;
     }
 
     var errEl = messagesEl.querySelector('[data-run-error="' + escapedId + '"]');
@@ -424,6 +439,360 @@
       }
     }
     setHeaderStatus(status);
+  }
+
+  function computeWorstPrState(prs) {
+    for (var i = 0; i < prs.length; i += 1) {
+      if (prs[i].status === "ci_failed") {
+        return { status: "ci_failed", color: "red" };
+      }
+    }
+    for (var i = 0; i < prs.length; i += 1) {
+      if (prs[i].status === "changes_requested") {
+        return { status: "changes_requested", color: "red" };
+      }
+    }
+    for (var i = 0; i < prs.length; i += 1) {
+      if (prs[i].status === "open") {
+        return { status: "open", color: "yellow" };
+      }
+    }
+    for (var i = 0; i < prs.length; i += 1) {
+      if (prs[i].status === "approved") {
+        return { status: "approved", color: "green" };
+      }
+    }
+    for (var i = 0; i < prs.length; i += 1) {
+      if (prs[i].status === "merged") {
+        return { status: "merged", color: "purple" };
+      }
+    }
+    return { status: "closed", color: "gray" };
+  }
+
+  function isSafeExternalHttpUrl(url) {
+    if (typeof url !== "string") {
+      return false;
+    }
+    var trimmed = url.trim().toLowerCase();
+    return trimmed.indexOf("https://") === 0 || trimmed.indexOf("http://") === 0;
+  }
+
+  function renderPrDropdownDom(prs) {
+    var dropdown = document.querySelector("[data-pr-dropdown]");
+    if (!dropdown) {
+      return;
+    }
+    dropdown.hidden = prs.length === 0;
+    var labelEl = dropdown.querySelector("[data-pr-dropdown-label]");
+    if (labelEl) {
+      labelEl.textContent = "PRs (" + prs.length + ")";
+    }
+    var dotEl = dropdown.querySelector("[data-pr-worst-dot]");
+    if (dotEl) {
+      var worst = computeWorstPrState(prs);
+      dotEl.className = "pr-dot pr-dot--" + worst.color;
+      dotEl.setAttribute("data-pr-worst-state", worst.status);
+      dotEl.setAttribute("data-pr-dot-color", worst.color);
+    }
+    var listEl = dropdown.querySelector("[data-pr-list]");
+    if (!listEl) {
+      return;
+    }
+    listEl.textContent = "";
+    for (var i = 0; i < prs.length; i += 1) {
+      var pr = prs[i];
+      var li = document.createElement("li");
+      li.className = "pr-item";
+      li.setAttribute("data-pr-item", pr.intentId);
+      li.setAttribute("data-pr-status", pr.status);
+
+      var mainRow = document.createElement("div");
+      mainRow.className = "pr-item-main";
+      var refSpan = document.createElement("span");
+      refSpan.className = "pr-item-ref";
+      refSpan.textContent =
+        pr.prNumber !== null && pr.prNumber !== undefined
+          ? pr.repo + "#" + pr.prNumber
+          : pr.repo + " (" + pr.branch + ")";
+      mainRow.appendChild(refSpan);
+
+      var badgeSpan = document.createElement("span");
+      badgeSpan.className = "pr-badge pr-badge--" + pr.status;
+      badgeSpan.setAttribute("data-pr-badge", pr.intentId);
+      badgeSpan.textContent = pr.status;
+      mainRow.appendChild(badgeSpan);
+      li.appendChild(mainRow);
+
+      var titleDiv = document.createElement("div");
+      titleDiv.className = "pr-item-title";
+      titleDiv.textContent = pr.title || "";
+      li.appendChild(titleDiv);
+
+      var footerDiv = document.createElement("div");
+      footerDiv.className = "pr-item-footer";
+      var authorSpan = document.createElement("span");
+      authorSpan.className = "pr-item-author";
+      authorSpan.textContent = "by " + (pr.createdByGithubId || "");
+      footerDiv.appendChild(authorSpan);
+
+      if (pr.url && isSafeExternalHttpUrl(pr.url)) {
+        var openLink = document.createElement("a");
+        openLink.className = "btn btn-secondary btn-sm pr-open-link";
+        openLink.href = pr.url;
+        openLink.target = "_blank";
+        openLink.rel = "noopener noreferrer";
+        openLink.setAttribute("data-pr-link", pr.intentId);
+        openLink.textContent = "Open";
+        footerDiv.appendChild(openLink);
+      }
+      li.appendChild(footerDiv);
+      listEl.appendChild(li);
+    }
+  }
+
+  function encodeArtifactPath(virtualPath) {
+    var segments = String(virtualPath || "").split("/");
+    var encoded = [];
+    for (var i = 0; i < segments.length; i += 1) {
+      encoded.push(encodeURIComponent(segments[i]));
+    }
+    return encoded.join("/");
+  }
+
+  function buildArtifactTreeDom(sessionId, node) {
+    var ul = document.createElement("ul");
+    ul.className = "file-tree-list";
+    var encodedSession = encodeURIComponent(sessionId);
+
+    var dirNames = Object.keys(node.dirs).sort();
+    for (var d = 0; d < dirNames.length; d += 1) {
+      var dirName = dirNames[d];
+      var dirLi = document.createElement("li");
+      dirLi.className = "file-tree-folder";
+      var details = document.createElement("details");
+      details.open = true;
+      var summary = document.createElement("summary");
+      summary.className = "file-tree-dir-name";
+      summary.textContent = dirName + "/";
+      details.appendChild(summary);
+      details.appendChild(buildArtifactTreeDom(sessionId, node.dirs[dirName]));
+      dirLi.appendChild(details);
+      ul.appendChild(dirLi);
+    }
+
+    var files = node.files.slice().sort(function (a, b) {
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+    for (var f = 0; f < files.length; f += 1) {
+      var file = files[f];
+      var fileLi = document.createElement("li");
+      fileLi.className = "file-tree-item";
+      var hoverTitle =
+        "Run: " + file.runId + " · Author: " + file.authorLogin + " · Modified: " + file.modifiedAt;
+      if (file.viewable) {
+        var a = document.createElement("a");
+        a.className = "file-tree-link";
+        a.href = "/sessions/" + encodedSession + "/files/" + encodeArtifactPath(file.virtualPath);
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.setAttribute("data-artifact-link", file.virtualPath);
+        a.setAttribute("data-artifact-path", file.virtualPath);
+        a.setAttribute("data-artifact-kind", file.kind);
+        a.setAttribute("data-artifact-run", file.runId);
+        a.setAttribute("data-artifact-author", file.authorLogin);
+        a.setAttribute("data-artifact-mtime", file.modifiedAt);
+        a.title = hoverTitle;
+        a.textContent = file.name;
+        fileLi.appendChild(a);
+      } else {
+        var span = document.createElement("span");
+        span.className = "file-tree-unlinked";
+        span.setAttribute("data-artifact-unlinked", file.virtualPath);
+        span.setAttribute("data-artifact-path", file.virtualPath);
+        span.setAttribute("data-artifact-kind", file.kind);
+        span.setAttribute("data-artifact-run", file.runId);
+        span.setAttribute("data-artifact-author", file.authorLogin);
+        span.setAttribute("data-artifact-mtime", file.modifiedAt);
+        span.title = hoverTitle;
+        span.textContent = file.name;
+        fileLi.appendChild(span);
+      }
+      ul.appendChild(fileLi);
+    }
+
+    return ul;
+  }
+
+  function renderFilesPanelDom(sessionId, artifacts) {
+    var countEl = document.querySelector("[data-files-count]");
+    if (countEl) {
+      countEl.textContent = String(artifacts.length);
+    }
+    var bodyEl = document.querySelector("[data-files-panel-body]");
+    if (!bodyEl) {
+      return;
+    }
+    bodyEl.textContent = "";
+    if (!artifacts || artifacts.length === 0) {
+      var emptyP = document.createElement("p");
+      emptyP.className = "files-empty";
+      emptyP.setAttribute("data-files-empty", "");
+      emptyP.textContent = "No session artifacts yet.";
+      bodyEl.appendChild(emptyP);
+      return;
+    }
+    var root = { dirs: {}, files: [] };
+    for (var i = 0; i < artifacts.length; i += 1) {
+      var entry = artifacts[i];
+      var segs = String(entry.virtualPath || "").split("/");
+      var current = root;
+      for (var s = 0; s < segs.length - 1; s += 1) {
+        if (!current.dirs[segs[s]]) {
+          current.dirs[segs[s]] = { dirs: {}, files: [] };
+        }
+        current = current.dirs[segs[s]];
+      }
+      current.files.push(entry);
+    }
+    var treeUl = buildArtifactTreeDom(sessionId, root);
+    treeUl.classList.add("file-tree-root");
+    treeUl.setAttribute("data-files-tree", "");
+    bodyEl.appendChild(treeUl);
+  }
+
+  function refreshFilesPanel(sessionId) {
+    fetch("/sessions/" + encodeURIComponent(sessionId) + "/files", {
+      headers: { Accept: "application/json" },
+    })
+      .then(function (res) {
+        if (!res.ok) {
+          return null;
+        }
+        return res.json();
+      })
+      .then(function (data) {
+        if (data && Array.isArray(data.artifacts)) {
+          renderFilesPanelDom(sessionId, data.artifacts);
+        }
+      })
+      .catch(function () {});
+  }
+
+  function initFilesPanelToggle() {
+    var panel = document.querySelector("[data-files-panel]");
+    if (!panel) {
+      return;
+    }
+    var toggles = document.querySelectorAll("[data-files-toggle]");
+    var syncExpanded = function () {
+      var expanded = !panel.hidden;
+      for (var i = 0; i < toggles.length; i += 1) {
+        toggles[i].setAttribute("aria-expanded", expanded ? "true" : "false");
+      }
+    };
+    for (var i = 0; i < toggles.length; i += 1) {
+      toggles[i].addEventListener("click", function () {
+        panel.hidden = !panel.hidden;
+        syncExpanded();
+      });
+    }
+    syncExpanded();
+  }
+
+  function initArtifactViewer() {
+    var tabs = document.querySelectorAll("[data-viewer-tab]");
+    if (tabs.length === 0) {
+      return;
+    }
+    var panels = document.querySelectorAll("[data-viewer-panel]");
+    for (var i = 0; i < tabs.length; i += 1) {
+      tabs[i].addEventListener("click", function (event) {
+        var targetMode = event.currentTarget.getAttribute("data-viewer-tab");
+        for (var j = 0; j < tabs.length; j += 1) {
+          var isSelected = tabs[j].getAttribute("data-viewer-tab") === targetMode;
+          tabs[j].setAttribute("aria-selected", isSelected ? "true" : "false");
+          tabs[j].classList.toggle("is-active", isSelected);
+        }
+        for (var k = 0; k < panels.length; k += 1) {
+          panels[k].hidden = panels[k].getAttribute("data-viewer-panel") !== targetMode;
+        }
+      });
+    }
+  }
+
+  function initHomeStream() {
+    var homeStreamEl = document.querySelector("[data-home-stream]");
+    if (!homeStreamEl) {
+      return;
+    }
+    var eventSource = new EventSource("/events");
+
+    eventSource.addEventListener("pr.updated", function (event) {
+      try {
+        var payload = JSON.parse(event.data);
+        var pr = payload.pullRequest;
+        if (!pr || !payload.sessionId) {
+          return;
+        }
+        var row = document.querySelector(
+          '[data-session-row="' + CSS.escape(payload.sessionId) + '"]',
+        );
+        if (!row) {
+          return;
+        }
+        var marksContainer = row.querySelector("[data-session-pr-marks]");
+        if (!marksContainer) {
+          return;
+        }
+        var existing = marksContainer.querySelector(
+          '[data-pr-mark="' + CSS.escape(pr.intentId) + '"]',
+        );
+        if (!existing) {
+          existing = document.createElement("span");
+          existing.setAttribute("data-pr-mark", pr.intentId);
+          marksContainer.appendChild(existing);
+        }
+        existing.className = "pr-mark pr-mark--" + pr.status;
+        existing.setAttribute("data-pr-status", pr.status);
+        var label = pr.prNumber !== null && pr.prNumber !== undefined ? "#" + pr.prNumber : pr.branch;
+        existing.textContent = label + " " + pr.status;
+        existing.title =
+          pr.repo +
+          (pr.prNumber !== null && pr.prNumber !== undefined ? "#" + pr.prNumber : "") +
+          ": " +
+          (pr.title || "") +
+          " (" +
+          pr.status +
+          ")";
+      } catch (_) {}
+    });
+
+    eventSource.addEventListener("run.status", function (event) {
+      try {
+        var payload = JSON.parse(event.data);
+        if (!payload.sessionId || !payload.status) {
+          return;
+        }
+        var row = document.querySelector(
+          '[data-session-row="' + CSS.escape(payload.sessionId) + '"]',
+        );
+        if (!row) {
+          return;
+        }
+        var statusEl = row.querySelector("[data-session-row-status]");
+        if (statusEl) {
+          statusEl.className = "status-pill status-pill--" + payload.status;
+          statusEl.textContent = payload.status;
+        }
+      } catch (_) {}
+    });
+
+    var closeStream = function () {
+      eventSource.close();
+    };
+    window.addEventListener("beforeunload", closeStream);
+    window.addEventListener("pagehide", closeStream);
   }
 
   function applySessionSnapshot(messagesEl, sessionId, snapshot, currentUserId) {
@@ -450,6 +819,9 @@
     } else {
       setHeaderStatus("idle");
     }
+    if (Array.isArray(snapshot.pullRequests)) {
+      renderPrDropdownDom(snapshot.pullRequests);
+    }
   }
 
   function initSessionStream() {
@@ -463,18 +835,96 @@
       return;
     }
 
+    // Track latest SSE sequence per run to prevent stale action fetch responses from overwriting newer state (M-11 race).
+    var lastSeenSseSeq = 0;
+    var lastRunSseSeq = {};
+
+    // Maintain live PR list seeded from initial DOM items.
+    var prList = [];
+    var prByIntent = {};
+    var initialPrNodes = document.querySelectorAll("[data-pr-item]");
+    for (var i = 0; i < initialPrNodes.length; i += 1) {
+      var node = initialPrNodes[i];
+      var intentId = node.getAttribute("data-pr-item");
+      var refText = (node.querySelector(".pr-item-ref") || {}).textContent || "";
+      var hashIdx = refText.indexOf("#");
+      var repoPart = hashIdx >= 0 ? refText.slice(0, hashIdx) : refText;
+      var numPart = hashIdx >= 0 ? Number(refText.slice(hashIdx + 1)) : null;
+      var linkEl = node.querySelector("[data-pr-link]");
+      var authorText = ((node.querySelector(".pr-item-author") || {}).textContent || "").replace(/^by\s+/, "");
+      if (intentId) {
+        var seededPr = {
+          intentId: intentId,
+          repo: repoPart,
+          branch: "",
+          prNumber: Number.isFinite(numPart) ? numPart : null,
+          url: linkEl ? linkEl.getAttribute("href") : null,
+          title: (node.querySelector(".pr-item-title") || {}).textContent || "",
+          status: node.getAttribute("data-pr-status") || "open",
+          createdByGithubId: authorText,
+        };
+        prByIntent[intentId] = seededPr;
+        prList.push(seededPr);
+      }
+    }
+
+    function upsertPr(pr) {
+      if (!pr || !pr.intentId) {
+        return;
+      }
+      if (prByIntent[pr.intentId]) {
+        for (var idx = 0; idx < prList.length; idx += 1) {
+          if (prList[idx].intentId === pr.intentId) {
+            prList[idx] = pr;
+            break;
+          }
+        }
+      } else {
+        prList.push(pr);
+      }
+      prByIntent[pr.intentId] = pr;
+      renderPrDropdownDom(prList);
+    }
+
     var eventSource = new EventSource("/sessions/" + encodeURIComponent(sessionId) + "/events");
 
     eventSource.addEventListener("session.snapshot", function (event) {
       try {
         var payload = JSON.parse(event.data);
-        applySessionSnapshot(messagesEl, sessionId, payload.snapshot || payload, currentUserId);
+        var snap = payload.snapshot || payload;
+        if (typeof payload.seq === "number" && payload.seq > lastSeenSseSeq) {
+          lastSeenSseSeq = payload.seq;
+        }
+        applySessionSnapshot(messagesEl, sessionId, snap, currentUserId);
+        if (snap && Array.isArray(snap.pullRequests)) {
+          prList = snap.pullRequests.slice();
+          prByIntent = {};
+          for (var p = 0; p < prList.length; p += 1) {
+            prByIntent[prList[p].intentId] = prList[p];
+          }
+        }
+        refreshFilesPanel(sessionId);
+      } catch (_) {}
+    });
+
+    eventSource.addEventListener("pr.updated", function (event) {
+      try {
+        var payload = JSON.parse(event.data);
+        if (typeof payload.seq === "number" && payload.seq > lastSeenSseSeq) {
+          lastSeenSseSeq = payload.seq;
+        }
+        if (payload.pullRequest) {
+          upsertPr(payload.pullRequest);
+        }
       } catch (_) {}
     });
 
     eventSource.addEventListener("turn.claimed", function (event) {
       try {
         var payload = JSON.parse(event.data);
+        if (typeof payload.seq === "number" && payload.seq > lastSeenSseSeq) {
+          lastSeenSseSeq = payload.seq;
+        }
         applyTurnHolder(messagesEl, payload.turnHolderId, payload.turnHolderLogin, currentUserId);
       } catch (_) {}
     });
@@ -482,6 +932,12 @@
     eventSource.addEventListener("run.queued", function (event) {
       try {
         var payload = JSON.parse(event.data);
+        if (typeof payload.seq === "number" && payload.seq > lastSeenSseSeq) {
+          lastSeenSseSeq = payload.seq;
+        }
+        if (payload.runId) {
+          lastRunSseSeq[payload.runId] = lastSeenSseSeq;
+        }
         if (payload.userTurn) {
           upsertTurn(messagesEl, sessionId, payload.userTurn, payload.run, currentUserId);
         }
@@ -520,6 +976,12 @@
     eventSource.addEventListener("run.status", function (event) {
       try {
         var payload = JSON.parse(event.data);
+        if (typeof payload.seq === "number" && payload.seq > lastSeenSseSeq) {
+          lastSeenSseSeq = payload.seq;
+        }
+        if (payload.runId) {
+          lastRunSseSeq[payload.runId] = lastSeenSseSeq;
+        }
         var run = payload.run || {};
         updateRunStatus(
           messagesEl,
@@ -530,7 +992,15 @@
           payload.pendingQuestion !== undefined ? payload.pendingQuestion : run.pendingQuestion,
           currentUserId,
           run.authorId,
+          run.waitingReason,
         );
+        if (
+          payload.status === "finished" ||
+          payload.status === "waiting" ||
+          payload.status === "blocked"
+        ) {
+          refreshFilesPanel(sessionId);
+        }
       } catch (_) {}
     });
 
@@ -592,6 +1062,8 @@
         payloadBody = { answer: answerInput ? answerInput.value : "" };
       }
 
+      var seqBeforeAction = lastSeenSseSeq;
+
       fetch(target.action, {
         method: "POST",
         headers: {
@@ -618,6 +1090,10 @@
             answerInput.value = "";
           }
           if (result.body && result.body.run) {
+            // Do not overwrite newer SSE state delivered while fetch was in flight.
+            if ((lastRunSseSeq[runId] || 0) > seqBeforeAction) {
+              return;
+            }
             var updated = result.body.run;
             updateRunStatus(
               messagesEl,
@@ -628,6 +1104,7 @@
               updated.pendingQuestion,
               currentUserId,
               updated.authorId,
+              updated.waitingReason,
             );
           }
         })
@@ -693,6 +1170,9 @@
   document.addEventListener("DOMContentLoaded", function () {
     initTheme();
     initSidebar();
+    initFilesPanelToggle();
+    initArtifactViewer();
+    initHomeStream();
     initSessionStream();
   });
 })();

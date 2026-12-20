@@ -767,3 +767,419 @@ export async function runWorkspaceStartupFailureJourney(params: {
 
   return { sessionId, runId };
 }
+
+export async function runPrLifecycleAndDropdownJourney(params: {
+  readonly url: string;
+  readonly alicePage: Page;
+  readonly bobContext: BrowserContext;
+  readonly bobPage: Page;
+}): Promise<{ readonly sessionId: string; readonly sessionUrl: string }> {
+  const { url, alicePage, bobContext, bobPage } = params;
+
+  await signInAsStandin(alicePage, url, "1001");
+  await signInAsStandin(bobPage, url, "1002");
+
+  // Alice creates a session
+  await alicePage.goto(url, { waitUntil: "domcontentloaded" });
+  await alicePage.fill("#session-title", "M13 Shared PR Session");
+  await Promise.all([
+    alicePage.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
+    alicePage.click('[data-new-session-form] button[type="submit"]'),
+  ]);
+  const sessionUrl = alicePage.url();
+  const match = /\/sessions\/([0-9a-f-]+)$/i.exec(sessionUrl);
+  assert.ok(match && match[1]);
+  const sessionId = match[1];
+
+  // 0 PRs hides the PRs dropdown
+  assert.equal(await alicePage.locator("[data-pr-dropdown]").isHidden(), true);
+
+  // Bob keeps Home open with a URL filter (?sort=updated) and opens a second tab for the session
+  await bobPage.goto(`${url}/?sort=updated`, { waitUntil: "domcontentloaded" });
+  const bobSessionPage = await bobContext.newPage();
+  try {
+    await bobSessionPage.goto(sessionUrl, { waitUntil: "domcontentloaded" });
+
+    const submitPrPrompt = async (branch: string, title: string, sha: string, stopAfterOpen: boolean): Promise<void> => {
+      await alicePage.fill(
+        "#prompt-input",
+        `[fixture:pr-workflow] repo="acme/e2e" branch="${branch}" title="${title}" sha="${sha}"`,
+      );
+      await alicePage.click(".composer-submit");
+      await alicePage.waitForFunction(
+        (expectedTitle) => {
+          const items = [...document.querySelectorAll("[data-pr-item]")];
+          return items.some((el) => (el.textContent ?? "").includes(expectedTitle));
+        },
+        title,
+        { timeout: 15_000 },
+      );
+      if (stopAfterOpen) {
+        const stopBtn = alicePage.locator("[data-stop-run]:not([hidden])").last();
+        if ((await stopBtn.count()) > 0) {
+          await stopBtn.click();
+          await alicePage.waitForFunction(
+            () => {
+              const badges = [...document.querySelectorAll("[data-run-badge]")];
+              const last = badges[badges.length - 1];
+              return last?.textContent?.trim() === "stopped";
+            },
+            undefined,
+            { timeout: 10_000 },
+          );
+        }
+      }
+    };
+
+    // Open 3 PRs in this session
+    await submitPrPrompt("feat/e2e-pr-1", "First E2E PR", "1111111111111111111111111111111111111111", true);
+    await submitPrPrompt("feat/e2e-pr-2", "Second E2E PR", "2222222222222222222222222222222222222222", true);
+    await submitPrPrompt("feat/e2e-pr-3", "Third E2E PR", "3333333333333333333333333333333333333333", false);
+
+    // Wait for run 3 to be waiting on PR review/CI (no Answer form!)
+    await alicePage.waitForFunction(
+      () => {
+        const badges = [...document.querySelectorAll("[data-run-badge]")];
+        const last = badges[badges.length - 1];
+        return last?.textContent?.trim() === "waiting";
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+    assert.equal(await alicePage.locator("[data-answer-form]:visible").count(), 0, "PR-waiting run must not show Answer form");
+    await alicePage.locator("[data-run-pr-waiting]").last().waitFor({ state: "visible" });
+
+    // Both Alice and Bob see PRs (3) live in session header
+    for (const p of [alicePage, bobSessionPage]) {
+      await p.waitForFunction(
+        () => document.querySelector("[data-pr-dropdown-label]")?.textContent?.trim() === "PRs (3)",
+        undefined,
+        { timeout: 15_000 },
+      );
+      await p.locator("[data-pr-dropdown-trigger]").click();
+      const links = p.locator("[data-pr-list] a[data-pr-link]");
+      assert.equal(await links.count(), 3);
+      for (let i = 0; i < 3; i += 1) {
+        assert.equal(await links.nth(i).getAttribute("target"), "_blank");
+        assert.equal(await links.nth(i).getAttribute("rel"), "noopener noreferrer");
+      }
+    }
+
+    // Bob's filtered Home tab updated live with PR marks while preserving ?sort=updated
+    try {
+      await bobPage.waitForFunction(
+        (sid) => {
+          const row = document.querySelector(`[data-session-row="${sid}"] [data-session-pr-marks]`);
+          return row !== null && (row.textContent ?? "").includes("#3");
+        },
+        sessionId,
+        { timeout: 15_000 },
+      );
+    } catch (err) {
+      const diag = await bobPage.evaluate((sid) => ({
+        url: location.href,
+        hasHomeStream: Boolean(document.querySelector("[data-home-stream]")),
+        rowHtml: document.querySelector(`[data-session-row="${sid}"]`)?.innerHTML ?? null,
+        allRows: [...document.querySelectorAll("[data-session-row]")].map((r) => r.getAttribute("data-session-row")),
+      }), sessionId);
+      throw new Error(`Bob Home PR marks timeout: ${JSON.stringify(diag)}`, { cause: err });
+    }
+    assert.equal(new URL(bobPage.url()).searchParams.get("sort"), "updated");
+
+    // Drive 3 automatic repairs + 4th failure -> blocked on PR #3 via stand-in endpoint
+    const triggerPrState = async (status: "ci_failed" | "changes_requested", feedback: string) => {
+      const ok = await alicePage.evaluate(
+        async (payload) => {
+          const res = await fetch("/standin/github/pr-state", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify(payload),
+          });
+          return res.ok;
+        },
+        {
+          repo: "acme/e2e",
+          prNumber: 3,
+          status,
+          checksPassed: status !== "ci_failed",
+          reviewsApproved: false,
+          unresolvedReviewThreads: status === "changes_requested" ? 1 : 0,
+          feedbackSummary: feedback,
+        },
+      );
+      assert.equal(ok, true, "stand-in PR state update must succeed");
+    };
+
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      const status = attempt % 2 === 1 ? "ci_failed" : "changes_requested";
+      await triggerPrState(status, `Failure attempt ${attempt}`);
+      if (attempt < 4) {
+        await alicePage.waitForFunction(
+          (expectedAttempt) => {
+            const bodies = [...document.querySelectorAll(".message--assistant .message-body")];
+            return bodies.some((el) =>
+              (el.textContent ?? "").includes(`Applied automatic repair #${expectedAttempt}`),
+            );
+          },
+          attempt,
+          { timeout: 15_000 },
+        );
+        // Wait for PR #3 to return to open before triggering the next failure
+        await alicePage.waitForFunction(
+          () => {
+            const items = [...document.querySelectorAll("[data-pr-item]")];
+            const pr3 = items.find((el) => (el.textContent ?? "").includes("Third E2E PR"));
+            return pr3?.getAttribute("data-pr-status") === "open";
+          },
+          undefined,
+          { timeout: 10_000 },
+        );
+      }
+    }
+
+    // 4th failure transitions run 3 to blocked with actionable guidance and red worst-state dot on PRs (3)
+    await alicePage.waitForFunction(
+      () => {
+        const badges = [...document.querySelectorAll("[data-run-badge]")];
+        const last = badges[badges.length - 1];
+        return last?.textContent?.trim() === "blocked";
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+
+    const blockedErr = (await alicePage.locator("[data-run-error]").last().textContent()) ?? "";
+    assert.match(blockedErr, /Automatic PR repair budget exhausted \(3\/3 attempts used\)/);
+
+    for (const p of [alicePage, bobSessionPage]) {
+      await p.waitForFunction(
+        () => document.querySelector("[data-pr-worst-dot]")?.getAttribute("data-pr-dot-color") === "red",
+        undefined,
+        { timeout: 10_000 },
+      );
+    }
+
+    // Bob's filtered Home tab reflects #3 changes_requested live
+    await bobPage.waitForFunction(
+      (sid) => {
+        const row = document.querySelector(`[data-session-row="${sid}"] [data-session-pr-marks]`);
+        return row !== null && (row.textContent ?? "").includes("#3 changes_requested");
+      },
+      sessionId,
+      { timeout: 10_000 },
+    );
+    assert.equal(new URL(bobPage.url()).searchParams.get("sort"), "updated");
+  } finally {
+    await bobSessionPage.close();
+  }
+
+  return { sessionId, sessionUrl };
+}
+
+export async function runFilesPanelAndSafeViewerJourney(params: {
+  readonly url: string;
+  readonly alicePage: Page;
+  readonly bobContext: BrowserContext;
+  readonly bobPage: Page;
+  readonly probeUrl: string;
+  readonly linkTargetUrl: string;
+  readonly getProbeHits: () => readonly string[];
+}): Promise<{ readonly sessionId: string; readonly sessionUrl: string }> {
+  const { url, alicePage, bobContext, bobPage, probeUrl, linkTargetUrl, getProbeHits } = params;
+
+  await signInAsStandin(alicePage, url, "1001");
+  await signInAsStandin(bobPage, url, "1002");
+
+  // Alice creates a session and runs the Alice artifact fixture
+  await alicePage.goto(url, { waitUntil: "domcontentloaded" });
+  await alicePage.fill("#session-title", "M13 Safe Files Session");
+  await Promise.all([
+    alicePage.waitForURL(/\/sessions\/[0-9a-f-]+$/i),
+    alicePage.click('[data-new-session-form] button[type="submit"]'),
+  ]);
+  const sessionUrl = alicePage.url();
+  const match = /\/sessions\/([0-9a-f-]+)$/i.exec(sessionUrl);
+  assert.ok(match && match[1]);
+  const sessionId = match[1];
+
+  await alicePage.fill(
+    "#prompt-input",
+    `[fixture:artifacts] set="alice" probeUrl="${probeUrl}" linkTarget="${linkTargetUrl}"`,
+  );
+  await alicePage.click(".composer-submit");
+  await alicePage.waitForFunction(
+    () => document.querySelector("[data-run-badge]")?.textContent?.trim() === "finished",
+    undefined,
+    { timeout: 15_000 },
+  );
+
+  // Bob opens the session, claims turn, and runs the Bob colliding artifact fixture
+  await bobPage.goto(sessionUrl, { waitUntil: "domcontentloaded" });
+  await bobPage.locator("[data-claim-turn-button]").click();
+  await bobPage.waitForFunction(
+    () => !document.querySelector("#prompt-input")?.hasAttribute("disabled"),
+    undefined,
+    { timeout: 10_000 },
+  );
+  await bobPage.fill("#prompt-input", '[fixture:artifacts] set="bob"');
+  await bobPage.click(".composer-submit");
+  await bobPage.waitForFunction(
+    () => {
+      const badges = [...document.querySelectorAll("[data-run-badge]")];
+      return badges.length >= 2 && badges[badges.length - 1]?.textContent?.trim() === "finished";
+    },
+    undefined,
+    { timeout: 15_000 },
+  );
+
+  // Open collapsible Files panel and verify merged virtual tree with collision renaming, hover metadata, and unlinked .bin
+  await bobPage.locator("[data-files-toggle]").first().click();
+  await bobPage.locator("[data-files-panel]").waitFor({ state: "visible" });
+  await bobPage.waitForFunction(
+    () =>
+      document.querySelector('[data-artifact-link="report.md"]') !== null &&
+      document.querySelector('[data-artifact-link="report-2.md"]') !== null &&
+      document.querySelector('[data-artifact-unlinked="archive.bin"]') !== null,
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  const report1Link = bobPage.locator('[data-artifact-link="report.md"]');
+  const report2Link = bobPage.locator('[data-artifact-link="report-2.md"]');
+  assert.equal(await report1Link.getAttribute("target"), "_blank");
+  assert.equal(await report1Link.getAttribute("rel"), "noopener noreferrer");
+  assert.equal(await report1Link.getAttribute("data-artifact-author"), "alice");
+  assert.equal(await report2Link.getAttribute("data-artifact-author"), "bob");
+  assert.ok(((await report1Link.getAttribute("title")) ?? "").includes("alice"));
+  assert.ok(((await report2Link.getAttribute("title")) ?? "").includes("bob"));
+  assert.equal(await bobPage.locator('a[data-artifact-link="archive.bin"]').count(), 0);
+
+  // Helper to click a file link and return the opened new tab
+  const openArtifactTab = async (virtualPath: string): Promise<Page> => {
+    const [tab] = await Promise.all([
+      bobContext.waitForEvent("page"),
+      bobPage.locator(`[data-artifact-link="${virtualPath}"]`).click(),
+    ]);
+    await tab.waitForLoadState("domcontentloaded");
+    return tab;
+  };
+
+  // 1. Markdown viewer: unredacted secret, A-03 safe Markdown, Preview/Code toggle
+  const mdTab = await openArtifactTab("report.md");
+  try {
+    const previewText = (await mdTab.locator('[data-viewer-panel="preview"]').textContent()) ?? "";
+    assert.ok(previewText.includes("ghp_ALICEARTIFACTUNREDACTED1234567890AB"));
+    const xssFlag = await mdTab.evaluate(() => (window as unknown as Record<string, unknown>).__mdViewerXss);
+    assert.equal(xssFlag, undefined, "Markdown viewer must never execute scripts");
+    await mdTab.locator('[data-viewer-tab="code"]').click();
+    await mdTab.locator('[data-viewer-panel="code"]').waitFor({ state: "visible" });
+    const rawCode = (await mdTab.locator('[data-viewer-panel="code"]').textContent()) ?? "";
+    assert.ok(rawCode.includes("# Alice Release Report"));
+  } finally {
+    await mdTab.close();
+  }
+
+  // 2. HTML viewer: strict sandbox, zero automatic remote loads, zero script execution, new-tab link with no opener/referrer, Code toggle
+  const htmlTab = await openArtifactTab("preview.html");
+  try {
+    const iframe = htmlTab.locator("[data-html-preview-frame]");
+    await iframe.waitFor({ state: "visible" });
+    const sandboxAttr = await iframe.getAttribute("sandbox");
+    assert.equal(sandboxAttr, "allow-popups allow-popups-to-escape-sandbox");
+
+    // Wait briefly to verify no remote <img>, <link>, <script>, or fetch() fired against probe server
+    await new Promise((r) => setTimeout(r, 400));
+    assert.deepEqual(getProbeHits(), [], "Sandboxed HTML preview must trigger zero remote requests");
+    const escapeFlag = await htmlTab.evaluate(
+      () => (window as unknown as Record<string, unknown>).__htmlSandboxEscape,
+    );
+    assert.equal(escapeFlag, undefined);
+    assert.ok(htmlTab.url().includes(`/sessions/${sessionId}/files/preview.html`));
+
+    // Clicking the form submit button inside the sandboxed HTML must be blocked (no allow-forms)
+    const frameLocator = htmlTab.frameLocator("[data-html-preview-frame]");
+    await frameLocator.locator("#submit-btn").click();
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(getProbeHits(), [], "Sandboxed HTML preview must block form submission");
+
+    // Clicking a link inside the sandboxed HTML opens a new tab with no opener and no referrer
+    const [extTab] = await Promise.all([
+      bobContext.waitForEvent("page"),
+      frameLocator.locator("#ext-link").click(),
+    ]);
+    try {
+      await extTab.waitForLoadState("domcontentloaded");
+      const extInfo = await extTab.evaluate(() => ({
+        opener: window.opener === null ? "null" : "present",
+        referrer: document.referrer,
+      }));
+      assert.equal(extInfo.opener, "null");
+      assert.equal(extInfo.referrer, "");
+    } finally {
+      await extTab.close();
+    }
+
+    // Switch to Code tab
+    await htmlTab.locator('[data-viewer-tab="code"]').click();
+    await htmlTab.locator('[data-viewer-panel="code"]').waitFor({ state: "visible" });
+    const htmlCode = (await htmlTab.locator('[data-viewer-panel="code"]').textContent()) ?? "";
+    assert.ok(htmlCode.includes("<!DOCTYPE html>"));
+  } finally {
+    await htmlTab.close();
+  }
+
+  // 3. Code viewer: escaped syntax highlighting
+  const codeTab = await openArtifactTab("src/example.ts");
+  try {
+    assert.ok((await codeTab.locator(".code-viewer .hl-kw").count()) > 0);
+    const codeXss = await codeTab.evaluate(() => (window as unknown as Record<string, unknown>).__codeXss);
+    assert.equal(codeXss, undefined);
+  } finally {
+    await codeTab.close();
+  }
+
+  // 4. Image viewers (PNG and SVG): inline preview + ?raw=1 headers
+  for (const imgPath of ["pixel.png", "diagram.svg"]) {
+    const imgTab = await openArtifactTab(imgPath);
+    try {
+      await imgTab.waitForFunction(() => {
+        const img = document.querySelector("[data-image-preview]") as HTMLImageElement | null;
+        return img !== null && img.complete && img.naturalWidth > 0;
+      });
+      const rawHeaders = await imgTab.evaluate(async (p) => {
+        const res = await fetch(`${p}?raw=1`);
+        return {
+          status: res.status,
+          csp: res.headers.get("content-security-policy"),
+          nosniff: res.headers.get("x-content-type-options"),
+        };
+      }, `/sessions/${sessionId}/files/${imgPath}`);
+      assert.equal(rawHeaders.status, 200);
+      assert.equal(rawHeaders.csp, "default-src 'none'; sandbox");
+      assert.equal(rawHeaders.nosniff, "nosniff");
+    } finally {
+      await imgTab.close();
+    }
+  }
+
+  // 5. Direct navigation/fetch for .bin and traversal returns 404
+  const badStatuses = await bobPage.evaluate(async (sid) => {
+    const paths = [
+      `/sessions/${sid}/files/archive.bin`,
+      `/sessions/${sid}/files/%2e%2e/secrets`,
+      `/sessions/${sid}/files/.git/HEAD`,
+      `/sessions/${sid}/files/report.md?raw=1`,
+    ];
+    const results: Record<string, number> = {};
+    for (const p of paths) {
+      const res = await fetch(p);
+      results[p] = res.status;
+    }
+    return results;
+  }, sessionId);
+  for (const [p, status] of Object.entries(badStatuses)) {
+    assert.equal(status, 404, `Expected 404 for ${p}`);
+  }
+
+  return { sessionId, sessionUrl };
+}

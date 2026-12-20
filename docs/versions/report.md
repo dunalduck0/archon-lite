@@ -92,3 +92,22 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - Live GitHub OAuth app sign-in and live `@github/copilot-sdk` network call with real credentials (outstanding live proof).
   - PR lifecycle, 3-attempt repair budget, artifacts file tree & safe viewer, and self-signed HTTPS on Ubuntu (v0.6/v1.0).
 - **Blockers:** None.
+
+## v1.0 — PR Lifecycle, 3-Attempt Repair Budget, Artifacts Tree & Safe Viewer, and Self-Signed HTTPS
+
+- **What it adds:** GitHub stand-in adapter (`C-08`, `src/github/`, `ARCHON_GITHUB_MODE=standin` backed by in-memory + PostgreSQL `github_branches`/`github_pull_requests`) with author-bound writes (`pushBranch`, `openPullRequest`, `mergePullRequest` strictly pinning `expectedHeadSha` with `409` on stale SHA) and observation methods; durable `sessions_pull_requests` pre-creation intent recording & crash/restart intent reconciliation (zero duplicate PRs); `waiting` slot release while polling CI/review status; persisted shared 3-attempt automatic repair budget across CI failures and review change requests (4th failure transitions run to `blocked` without starting another repair); **PRs (n)** session header dropdown (status dot, `#number`, title, status badge, external link, live `pr.updated` SSE) + Home row PR marks (live over admitted `/events` SSE); SDK-only collapsible **Files** artifact tree (`src/sessions/artifacts.ts`, scoped exclusively to `session-state/<sdkSessionId>/files/`, deterministic collision renaming `report.md` → `report-2.md`, hover metadata, unlinked non-text/binary entries); safe new-tab viewer (`GET /sessions/<id>/files/<path>`, `src/web/viewer.ts`, Markdown Preview/Code, static HTML `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox">` + strict CSP blocking scripts/remote loads with new-tab links, escaped syntax-highlighted code, sandboxed `?raw=1` inline images, `404` on path traversal & non-text/non-image files, unredacted artifacts); optional TLS (`ARCHON_TLS_CERT`/`ARCHON_TLS_KEY`, `node:https`, automatic `Secure` cookies, fail-fast on invalid/partial TLS config); updated `A-01`/`A-01-DB-BOUNDARY` and `A-09`.
+- **Start / end time:** `2026-12-20T04:23:14-08:00` → `2026-12-20T05:35:56-08:00`
+- **Word counts:** Design: 2,876 words (`docs/versions/design-v1.0.md`); Plan: 7,239 words (`docs/versions/plan-v1.0.md`).
+- **Verification evidence:**
+  - `git diff --check` — pass (exit 0)
+  - `npm ci --offline` — pass (exit 0)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (97/97 offline architecture, core, and loopback web/TLS tests)
+  - `npm run test:e2e` — pass (12/12 Windows Playwright headless Edge tests covering full PR lifecycle UI, 3-attempt repair budget + 4th-failure `blocked`, merged Files tree with collision renaming, safe new-tab viewer, HTML sandbox/CSP blocking scripts & remote loads, unlinked `.bin` + traversal `404`, and unredacted artifacts)
+  - `npm run test:e2e:ubuntu` — pass (9/9 Ubuntu LAN HTTPS `https://192.168.1.55:4343` + `Secure` cookies + real PostgreSQL `c3-postgres` + real rootless Docker 29 `c3-dev-*` E2E tests covering PR crash/restart intent reconciliation, persisted 3-attempt repair cap, head-SHA pinned merge, Files tree & safe viewer over HTTPS + restart persistence, and zero remaining `c3-*` containers or `c3` processes after teardown)
+- **Outstanding live proofs (operator/live-write stand-ins per arena rules):**
+  - Live `@github/copilot-sdk` network call with real user credentials.
+  - Live GitHub OAuth app sign-in (`ARCHON_AUTH_MODE=standin` used).
+  - Live GitHub PR/push/merge writes (`ARCHON_GITHUB_MODE=standin` used).
+  - Real CA-signed HTTPS certificate and public/private DNS domain (ephemeral self-signed SAN `IP:192.168.1.55` cert used on Ubuntu `https://192.168.1.55:4343`).
+- **Blockers:** None — reached full **v1.0**.

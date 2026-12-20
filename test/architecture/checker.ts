@@ -25,6 +25,7 @@ type ComponentName =
   | "copilot-adapter"
   | "memory"
   | "agent-tools"
+  | "github"
   | "redaction"
   | "entrypoint"
   | "other";
@@ -37,15 +38,17 @@ const ALLOWED_EDGES: Record<ComponentName, ReadonlySet<ComponentName>> = {
     "copilot-adapter",
     "memory",
     "agent-tools",
+    "github",
     "redaction",
     "entrypoint",
   ]),
   web: new Set(["web", "identity", "sessions", "redaction"]),
-  sessions: new Set(["sessions", "identity", "copilot-adapter", "redaction"]),
+  sessions: new Set(["sessions", "identity", "copilot-adapter", "github", "redaction"]),
   identity: new Set(["identity"]),
   "copilot-adapter": new Set(["copilot-adapter", "redaction"]),
   memory: new Set(["memory", "redaction"]),
-  "agent-tools": new Set(["agent-tools", "sessions", "memory", "redaction"]),
+  "agent-tools": new Set(["agent-tools", "sessions", "memory", "github", "redaction"]),
+  github: new Set(["github", "redaction"]),
   redaction: new Set(["redaction"]),
   other: new Set([
     "web",
@@ -54,6 +57,7 @@ const ALLOWED_EDGES: Record<ComponentName, ReadonlySet<ComponentName>> = {
     "copilot-adapter",
     "memory",
     "agent-tools",
+    "github",
     "redaction",
     "entrypoint",
     "other",
@@ -97,6 +101,7 @@ function classifyComponent(srcRoot: string, filePath: string): ComponentName {
     firstSegment === "copilot-adapter" ||
     firstSegment === "memory" ||
     firstSegment === "agent-tools" ||
+    firstSegment === "github" ||
     firstSegment === "redaction"
   ) {
     return firstSegment;
@@ -410,7 +415,8 @@ export function checkArchitecture(rootDir: string): ArchitectureViolation[] {
         isPostgresDriverImport(imp.specifier) &&
         fromComponent !== "identity" &&
         fromComponent !== "sessions" &&
-        fromComponent !== "memory"
+        fromComponent !== "memory" &&
+        fromComponent !== "github"
       ) {
         violations.push({
           ruleId: "A-01-DB-BOUNDARY",
@@ -418,7 +424,7 @@ export function checkArchitecture(rootDir: string): ArchitectureViolation[] {
           line: imp.line,
           message: `Direct PostgreSQL driver import "${imp.specifier}" is forbidden in "${fromComponent}".`,
           remediation:
-            "Only src/identity/ (C-04), src/sessions/ (C-02), and src/memory/ (C-05) may import PostgreSQL drivers or query PostgreSQL (A-01).",
+            "Only src/identity/ (C-04), src/sessions/ (C-02), src/memory/ (C-05), and src/github/ (C-08) may import PostgreSQL drivers or query PostgreSQL (A-01).",
         });
       }
 
@@ -445,7 +451,7 @@ export function checkArchitecture(rootDir: string): ArchitectureViolation[] {
               line: imp.line,
               message: `Forbidden component dependency: "${fromComponent}" must not import "${toComponent}" (${imp.specifier}).`,
               remediation:
-                "Keep dependencies strictly aligned with the A-01 diagram: web -> identity/sessions/redaction, sessions -> identity/copilot-adapter/redaction, memory -> redaction, agent-tools -> sessions/memory/redaction, copilot-adapter -> redaction, with identity and redaction as leaves (A-01).",
+                "Keep dependencies strictly aligned with the A-01 diagram: web -> identity/sessions/redaction, sessions -> identity/copilot-adapter/github/redaction, memory -> redaction, agent-tools -> sessions/memory/github/redaction, copilot-adapter -> redaction, github -> redaction, with identity and redaction as leaves (A-01).",
             });
           }
         }

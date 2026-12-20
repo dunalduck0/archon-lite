@@ -1,0 +1,215 @@
+import type { Redactor } from "../redaction/index.ts";
+
+export type GitHubMode = "standin";
+export type GitHubStorageMode = "memory" | "postgres";
+
+export type PullRequestStatus =
+  | "open"
+  | "ci_failed"
+  | "changes_requested"
+  | "approved"
+  | "merged"
+  | "closed";
+
+export interface GitHubBranchRecord {
+  readonly repo: string;
+  readonly branch: string;
+  readonly headSha: string;
+  readonly pushedByGithubId: string;
+  readonly pushedByLogin: string;
+  readonly updatedAt: string;
+}
+
+export interface GitHubPullRequest {
+  readonly intentId: string;
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly repo: string;
+  readonly branch: string;
+  readonly baseBranch: string;
+  readonly prNumber: number;
+  readonly url: string;
+  readonly title: string;
+  readonly body: string;
+  readonly headSha: string;
+  readonly status: PullRequestStatus;
+  readonly createdByGithubId: string;
+  readonly createdByLogin: string;
+  readonly checksPassed: boolean;
+  readonly reviewsApproved: boolean;
+  readonly unresolvedReviewThreads: number;
+  readonly branchProtectionSatisfied: boolean;
+  readonly feedbackSummary?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly mergedAt?: string;
+}
+
+export interface PullRequestStatusObservation {
+  readonly intentId: string;
+  readonly repo: string;
+  readonly branch: string;
+  readonly prNumber: number;
+  readonly url: string;
+  readonly title: string;
+  readonly headSha: string;
+  readonly status: PullRequestStatus;
+  readonly checksPassed: boolean;
+  readonly reviewsApproved: boolean;
+  readonly unresolvedReviewThreads: number;
+  readonly branchProtectionSatisfied: boolean;
+  readonly feedbackSummary?: string;
+  readonly updatedAt: string;
+}
+
+export interface PushBranchInput {
+  readonly repo: string;
+  readonly branch: string;
+  readonly headSha: string;
+  readonly authorId: string;
+  readonly authorLogin: string;
+  readonly githubToken: string;
+  readonly commitMessage?: string;
+}
+
+export interface PushBranchResult {
+  readonly repo: string;
+  readonly branch: string;
+  readonly headSha: string;
+  readonly pushedByGithubId: string;
+  readonly pushedAt: string;
+}
+
+export interface OpenPullRequestInput {
+  readonly intentId: string;
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly repo: string;
+  readonly branch: string;
+  readonly baseBranch?: string;
+  readonly title: string;
+  readonly body?: string;
+  readonly headSha: string;
+  readonly authorId: string;
+  readonly authorLogin: string;
+  readonly githubToken: string;
+}
+
+export type MergeMethod = "merge" | "squash" | "rebase";
+
+export interface MergePullRequestInput {
+  readonly repo: string;
+  readonly prNumber: number;
+  readonly expectedHeadSha: string;
+  readonly authorId: string;
+  readonly authorLogin: string;
+  readonly githubToken: string;
+  readonly mergeMethod?: MergeMethod;
+}
+
+export interface GetPullRequestStatusInput {
+  readonly repo: string;
+  readonly prNumber: number;
+}
+
+export interface SetStandinPullRequestStateInput {
+  readonly repo: string;
+  readonly prNumber: number;
+  readonly status?: PullRequestStatus;
+  readonly headSha?: string;
+  readonly checksPassed?: boolean;
+  readonly reviewsApproved?: boolean;
+  readonly unresolvedReviewThreads?: number;
+  readonly branchProtectionSatisfied?: boolean;
+  readonly feedbackSummary?: string | null;
+}
+
+export interface GitHubWriteClient {
+  pushBranch(input: PushBranchInput): Promise<PushBranchResult>;
+  openPullRequest(input: OpenPullRequestInput): Promise<GitHubPullRequest>;
+  mergePullRequest(input: MergePullRequestInput): Promise<GitHubPullRequest>;
+}
+
+export interface GitHubObservationClient {
+  getPullRequestStatus(input: GetPullRequestStatusInput): Promise<PullRequestStatusObservation>;
+  findPullRequestByIntent(intentId: string): Promise<GitHubPullRequest | null>;
+  listSessionPullRequests(sessionId: string): Promise<GitHubPullRequest[]>;
+}
+
+export interface GitHubStorageBackend {
+  readonly mode: GitHubStorageMode;
+  migrate(): Promise<void>;
+  dispose(): Promise<void>;
+  upsertBranch(record: GitHubBranchRecord): Promise<GitHubBranchRecord>;
+  getBranch(repo: string, branch: string): Promise<GitHubBranchRecord | null>;
+  createPullRequest(input: {
+    readonly intentId: string;
+    readonly sessionId: string;
+    readonly runId: string;
+    readonly repo: string;
+    readonly branch: string;
+    readonly baseBranch: string;
+    readonly title: string;
+    readonly body: string;
+    readonly headSha: string;
+    readonly createdByGithubId: string;
+    readonly createdByLogin: string;
+    readonly now: string;
+  }): Promise<GitHubPullRequest>;
+  getPullRequest(repo: string, prNumber: number): Promise<GitHubPullRequest | null>;
+  findPullRequestByIntent(intentId: string): Promise<GitHubPullRequest | null>;
+  listSessionPullRequests(sessionId: string): Promise<GitHubPullRequest[]>;
+  updateOpenPullRequestsForBranch(
+    repo: string,
+    branch: string,
+    headSha: string,
+    now: string,
+  ): Promise<GitHubPullRequest[]>;
+  updatePullRequestState(
+    repo: string,
+    prNumber: number,
+    patch: {
+      readonly status?: PullRequestStatus;
+      readonly headSha?: string;
+      readonly checksPassed?: boolean;
+      readonly reviewsApproved?: boolean;
+      readonly unresolvedReviewThreads?: number;
+      readonly branchProtectionSatisfied?: boolean;
+      readonly feedbackSummary?: string | null;
+      readonly mergedAt?: string;
+      readonly now: string;
+    },
+  ): Promise<GitHubPullRequest | null>;
+  mergePullRequestAtomic(input: {
+    readonly repo: string;
+    readonly prNumber: number;
+    readonly expectedHeadSha: string;
+    readonly now: string;
+  }): Promise<
+    | { readonly outcome: "merged"; readonly pr: GitHubPullRequest }
+    | { readonly outcome: "not_found" }
+    | {
+        readonly outcome: "sha_mismatch";
+        readonly expectedHeadSha: string;
+        readonly actualHeadSha: string;
+      }
+    | { readonly outcome: "not_mergeable"; readonly reason: string; readonly actualHeadSha: string }
+  >;
+}
+
+export interface GitHubConfig {
+  readonly mode?: GitHubMode;
+  readonly databaseUrl?: string;
+  readonly redactor?: Redactor;
+  readonly backend?: GitHubStorageBackend;
+}
+
+export interface GitHubAdapter extends GitHubWriteClient, GitHubObservationClient {
+  readonly mode: GitHubMode;
+  readonly storageMode: GitHubStorageMode;
+  migrate(): Promise<void>;
+  dispose(): Promise<void>;
+  setPullRequestState(input: SetStandinPullRequestStateInput): Promise<GitHubPullRequest>;
+  failNextOpenAfterCommit(intentId?: string): void;
+  clearOpenFailureInjection(): void;
+}

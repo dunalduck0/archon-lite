@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,8 @@ import {
   runAuthoredMultiUserJourney,
   runBobWorkspaceSurvivesStopAndResumeJourney,
   runDisconnectDurabilityJourney,
+  runFilesPanelAndSafeViewerJourney,
+  runPrLifecycleAndDropdownJourney,
   runStopFifoAndResumeJourney,
   runWaitingAnswerAndConflictJourney,
   runWorkspaceStartupFailureJourney,
@@ -454,4 +457,105 @@ test("Edge E2E: forced harness failure exits nonzero, leaves zero leaked resourc
     },
     { port },
   );
+});
+
+test("Edge E2E: M-13 PR lifecycle UI (PRs dropdown, red worst-state dot, filtered Home SSE, 3-attempt repair budget + 4th-failure blocked)", async () => {
+  await runWithE2eHarness(
+    async ({ url, page: alicePage }) => {
+      const bobProfileDir = createVerifiedDisposableProfileDir();
+      const bobContext = await chromium.launchPersistentContext(bobProfileDir, {
+        channel: "msedge",
+        headless: true,
+        viewport: { width: 1280, height: 800 },
+      });
+      try {
+        const bobPage = bobContext.pages()[0] ?? (await bobContext.newPage());
+        await runPrLifecycleAndDropdownJourney({
+          url,
+          alicePage,
+          bobContext,
+          bobPage,
+        });
+      } finally {
+        await bobContext.close();
+        await removeDirWithRetries(bobProfileDir);
+      }
+    },
+    { admittedGithubIds: "1001,1002", devContainerRunner: "standin" },
+  );
+});
+
+test("Edge E2E: M-13 Files panel & safe new-tab viewer (collision renaming, MD/HTML/code/image, sandbox zero remote loads + new-tab link, .bin/traversal 404)", async () => {
+  // Start a local HTTP request observer on loopback to verify HTML sandbox blocks ALL automatic remote loads
+  // and that clicked links open in a new tab with no opener and no referrer.
+  const probeHits: string[] = [];
+  const probeServer = http.createServer((req, res) => {
+    const reqUrl = req.url ?? "/";
+    if (reqUrl.startsWith("/external-target")) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><html><body><p id=\"ext-ok\">External Target OK</p></body></html>");
+      return;
+    }
+    probeHits.push(reqUrl);
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("probe-hit");
+  });
+
+  await new Promise<void>((resolve) => probeServer.listen(0, E2E_HOST, () => resolve()));
+  const probeAddr = probeServer.address();
+  assert.ok(probeAddr && typeof probeAddr !== "string");
+  const probeBaseUrl = `http://${E2E_HOST}:${probeAddr.port}`;
+
+  try {
+    await runWithE2eHarness(
+      async ({ url, port, page: alicePage }) => {
+        const bobProfileDir = createVerifiedDisposableProfileDir();
+        const bobContext = await chromium.launchPersistentContext(bobProfileDir, {
+          channel: "msedge",
+          headless: true,
+          viewport: { width: 1280, height: 800 },
+        });
+        try {
+          const bobPage = bobContext.pages()[0] ?? (await bobContext.newPage());
+          const { sessionId } = await runFilesPanelAndSafeViewerJourney({
+            url,
+            alicePage,
+            bobContext,
+            bobPage,
+            probeUrl: `${probeBaseUrl}/probe`,
+            linkTargetUrl: `${probeBaseUrl}/external-target`,
+            getProbeHits: () => [...probeHits],
+          });
+
+          // Also verify raw un-normalized literal ../../secrets over HTTP returns 404
+          const cookies = await bobContext.cookies(url);
+          const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+          const rawTraversalStatus = await new Promise<number>((resolve, reject) => {
+            const req = http.request(
+              {
+                host: E2E_HOST,
+                port,
+                method: "GET",
+                path: `/sessions/${sessionId}/files/../../secrets`,
+                headers: { Cookie: cookieHeader },
+              },
+              (res) => {
+                res.resume();
+                res.on("end", () => resolve(res.statusCode ?? 0));
+              },
+            );
+            req.on("error", reject);
+            req.end();
+          });
+          assert.equal(rawTraversalStatus, 404, "Literal ../../secrets must return 404");
+        } finally {
+          await bobContext.close();
+          await removeDirWithRetries(bobProfileDir);
+        }
+      },
+      { admittedGithubIds: "1001,1002", devContainerRunner: "standin" },
+    );
+  } finally {
+    await new Promise<void>((resolve) => probeServer.close(() => resolve()));
+  }
 });

@@ -1,4 +1,5 @@
 import type { CopilotAdapter } from "../copilot-adapter/index.ts";
+import type { GitHubObservationClient, PullRequestStatus } from "../github/index.ts";
 import type { IdentityStore } from "../identity/index.ts";
 import type { Redactor } from "../redaction/index.ts";
 
@@ -57,6 +58,56 @@ export interface PendingQuestion {
   askedAt: string;
 }
 
+export type WaitingReason = "question" | "pr";
+
+export interface PullRequestRecord {
+  intentId: string;
+  sessionId: string;
+  runId: string;
+  repo: string;
+  branch: string;
+  prNumber: number | null;
+  url: string | null;
+  title: string;
+  headSha: string;
+  status: PullRequestStatus;
+  repairAttempts: number;
+  createdByGithubId: string;
+  lastFeedbackKey?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RecordPrIntentInput {
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly attemptId: number;
+  readonly intentId: string;
+  readonly repo: string;
+  readonly branch: string;
+  readonly title: string;
+  readonly headSha: string;
+}
+
+export interface UpdatePrIntentInput {
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly attemptId: number;
+  readonly intentId: string;
+  readonly prNumber?: number | null;
+  readonly url?: string | null;
+  readonly title?: string;
+  readonly headSha?: string;
+  readonly status?: PullRequestStatus;
+}
+
+export interface RunGitHubContext {
+  readonly authorId: string;
+  readonly authorLogin: string;
+  readonly githubToken: string;
+  readonly repository: string | null;
+}
+
 export interface RunSnapshot {
   id: string;
   sessionId: string;
@@ -69,12 +120,38 @@ export interface RunSnapshot {
   status: RunStatus;
   attemptId: number;
   worktreePath?: string;
+  sdkSessionId?: string;
+  waitingReason?: WaitingReason;
+  waitingPrIntentId?: string;
   pendingQuestion?: PendingQuestion;
   answer?: string;
   errorMessage?: string;
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
+}
+
+export type ArtifactViewKind = "markdown" | "html" | "code" | "image" | "other";
+
+export interface SessionArtifactEntry {
+  readonly virtualPath: string;
+  readonly originalPath: string;
+  readonly name: string;
+  readonly kind: ArtifactViewKind;
+  readonly viewable: boolean;
+  readonly contentType: string;
+  readonly size: number;
+  readonly runId: string;
+  readonly sdkSessionId: string;
+  readonly authorId: string;
+  readonly authorLogin: string;
+  readonly modifiedAt: string;
+}
+
+export interface ResolvedSessionArtifact {
+  readonly entry: SessionArtifactEntry;
+  readonly content: Buffer;
+  readonly text?: string;
 }
 
 export interface SessionSummary {
@@ -90,6 +167,7 @@ export interface SessionSummary {
   updatedAt: string;
   turnCount: number;
   activeRunStatus?: RunStatus;
+  pullRequests?: PullRequestRecord[];
 }
 
 export interface SessionSnapshot {
@@ -106,6 +184,7 @@ export interface SessionSnapshot {
   lastEventSeq: number;
   turns: TurnSnapshot[];
   runs: RunSnapshot[];
+  pullRequests?: PullRequestRecord[];
 }
 
 export interface CreateSessionInput {
@@ -223,6 +302,13 @@ export type CommittedSessionEvent =
       sessionId: string;
       runId: string;
       turn: TurnSnapshot;
+    }
+  | {
+      seq: number;
+      type: "pr.updated";
+      sessionId: string;
+      runId: string;
+      pullRequest: PullRequestRecord;
     };
 
 export type SessionEvent =
@@ -264,6 +350,7 @@ export interface PersistedSessionRecord {
   requestIndex: Record<string, string>;
   turns: PersistedTurnRecord[];
   runs: PersistedRunRecord[];
+  pullRequests?: PullRequestRecord[];
   events: CommittedSessionEvent[];
 }
 
@@ -272,6 +359,7 @@ export interface SaveSessionOptions {
   readonly changedTurns?: readonly PersistedTurnRecord[];
   readonly changedRuns?: readonly PersistedRunRecord[];
   readonly changedParticipants?: readonly SessionMemberInfo[];
+  readonly changedPullRequests?: readonly PullRequestRecord[];
 }
 
 export interface SessionPersistence {
@@ -285,10 +373,13 @@ export interface SessionPersistence {
 export interface SessionStoreOptions {
   readonly adapter: CopilotAdapter;
   readonly identity?: IdentityStore;
+  readonly github?: GitHubObservationClient;
+  readonly prPollIntervalMs?: number;
   readonly databaseUrl?: string;
   readonly persistence?: SessionPersistence;
   readonly redactor?: Redactor;
   readonly worktreesDir?: string;
+  readonly artifactsDir?: string;
   readonly repoPath?: string;
 }
 
@@ -323,6 +414,21 @@ export interface SessionStore {
     attemptId: number,
     reason: string,
   ): Promise<boolean>;
+  recordPrIntent?(input: RecordPrIntentInput): Promise<PullRequestRecord>;
+  updatePrIntent?(input: UpdatePrIntentInput): Promise<PullRequestRecord>;
+  listSessionPullRequests?(sessionId: string): Promise<PullRequestRecord[]>;
+  listSessionArtifacts?(sessionId: string): Promise<SessionArtifactEntry[]>;
+  resolveSessionArtifact?(
+    sessionId: string,
+    virtualPath: string,
+  ): Promise<ResolvedSessionArtifact | null>;
+  subscribeAll?(listener: SessionEventListener): () => void;
+  resolveRunGitHubContext?(
+    sessionId: string,
+    runId: string,
+    attemptId: number,
+  ): Promise<RunGitHubContext>;
+  pollPullRequestOnce?(sessionId: string, intentId: string): Promise<PullRequestRecord | null>;
   claimTurn(sessionId: string, actor: SessionActor): Promise<SessionSnapshot>;
   submitPrompt(
     sessionId: string,
@@ -376,6 +482,21 @@ export interface DurableSessionStore extends SessionStore {
     attemptId: number,
     reason: string,
   ): Promise<boolean>;
+  recordPrIntent(input: RecordPrIntentInput): Promise<PullRequestRecord>;
+  updatePrIntent(input: UpdatePrIntentInput): Promise<PullRequestRecord>;
+  listSessionPullRequests(sessionId: string): Promise<PullRequestRecord[]>;
+  listSessionArtifacts(sessionId: string): Promise<SessionArtifactEntry[]>;
+  resolveSessionArtifact(
+    sessionId: string,
+    virtualPath: string,
+  ): Promise<ResolvedSessionArtifact | null>;
+  subscribeAll(listener: SessionEventListener): () => void;
+  resolveRunGitHubContext(
+    sessionId: string,
+    runId: string,
+    attemptId: number,
+  ): Promise<RunGitHubContext>;
+  pollPullRequestOnce(sessionId: string, intentId: string): Promise<PullRequestRecord | null>;
   stopRun(sessionId: string, runId: string, actor: SessionActor): Promise<RunSnapshot>;
   resumeRun(sessionId: string, runId: string, actor: SessionActor): Promise<RunSnapshot>;
   answerRun(

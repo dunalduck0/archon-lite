@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import pg from "pg";
-import { createCopilotAdapter } from "../../src/copilot-adapter/index.ts";
+import {
+  createAgentTools,
+  createStandinDevContainerRunner,
+  type AgentRunContext,
+} from "../../src/agent-tools/index.ts";
+import {
+  createCopilotAdapter,
+  type CopilotAdapter,
+  type RunPromptCallbacks,
+  type RunPromptInput,
+} from "../../src/copilot-adapter/index.ts";
+import {
+  GitHubConflictError,
+  createGitHubAdapter,
+} from "../../src/github/index.ts";
 import {
   AdmissionLimitError,
   IdentityOwnerError,
@@ -742,6 +756,275 @@ async function verifyWorktreePathMigrationAndPersistence(): Promise<void> {
   }
 }
 
+async function verifyGitHubPrAndReconciliationPostgres(): Promise<void> {
+  const ALICE = { githubId: "1001", login: "alice" };
+  const identity1 = createIdentityStore({
+    databaseUrl,
+    authMode: "standin",
+    cookieSecret: "ubuntu-pg-pr-secret",
+    ownerGithubId: "1001",
+    admittedGithubIds: ["1001", "1002"],
+  });
+  await identity1.migrate();
+  await identity1.setCredential("1001", "copilotToken", "gho_pg_pr_alice_copilot");
+  await identity1.setCredential("1001", "githubToken", "gho_pg_pr_alice_github");
+
+  const github1 = createGitHubAdapter({ mode: "standin", databaseUrl });
+  await github1.migrate();
+  const memory1 = createMemoryStore({ databaseUrl });
+  await memory1.migrate();
+
+  let sessionId = "";
+  let runId = "";
+  let firstOpenFailed = false;
+
+  const mockAdapter1: CopilotAdapter = {
+    mode: "offline",
+    async runPrompt(req: RunPromptInput, cb: RunPromptCallbacks): Promise<void> {
+      cb.onSdkSessionId?.("sdk-pg-reconcile-1");
+      const ctx: AgentRunContext = {
+        sessionId: req.sessionId,
+        runId: req.runId,
+        attemptId: req.attemptId ?? 1,
+        authorId: req.userId,
+        authorLogin: req.authorLogin ?? ALICE.login,
+        repository: req.repository ?? null,
+        ...(req.signal !== undefined ? { signal: req.signal } : {}),
+      };
+      const tools = agentTools1.createToolSet(ctx);
+      const pushTool = tools.find((t) => t.name === "github.pushBranch")!;
+      const openTool = tools.find((t) => t.name === "github.openPullRequest")!;
+
+      await pushTool.handler({
+        repo: "acme/pg-reconcile",
+        branch: "feat/pg-crash-intent",
+        headSha: "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+      });
+
+      // Inject post-commit failure so PR commits in PG github_pull_requests before sessions confirms intent
+      github1.failNextOpenAfterCommit();
+      try {
+        await openTool.handler({
+          repo: "acme/pg-reconcile",
+          branch: "feat/pg-crash-intent",
+          title: "PG Crash Intent PR ghp_pg_pr_secret_1234567890",
+          headSha: "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+        });
+      } catch {
+        firstOpenFailed = true;
+      }
+      // Keep run in-flight until dispose simulates crash before completion
+      await new Promise<void>((resolve) => {
+        if (req.signal?.aborted) {
+          resolve();
+          return;
+        }
+        req.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+    },
+    async retireUserClient(): Promise<void> {},
+    async dispose(): Promise<void> {},
+  };
+
+  const sessions1 = createSessionStore({
+    adapter: mockAdapter1,
+    identity: identity1,
+    github: github1,
+    databaseUrl,
+    prPollIntervalMs: 50,
+  });
+  await sessions1.migrate();
+  await sessions1.recover();
+  const agentTools1 = createAgentTools({
+    sessions: sessions1,
+    memory: memory1,
+    github: github1,
+    devContainerRunner: createStandinDevContainerRunner(),
+  });
+
+  try {
+    const s = await sessions1.createSession(ALICE, {
+      title: "PG PR Reconciliation Session",
+      repository: "acme/pg-reconcile",
+    });
+    sessionId = s.id;
+    const submitted = await sessions1.submitPrompt(s.id, ALICE, "Open PR with crash");
+    runId = submitted.run.id;
+
+    // Wait until post-commit failure happened
+    const deadline = Date.now() + 5000;
+    while (!firstOpenFailed && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(firstOpenFailed, true, "Expected failNextOpenAfterCommit to fire");
+  } finally {
+    await sessions1.dispose();
+    await github1.dispose();
+    await memory1.dispose();
+    await identity1.dispose();
+  }
+
+  // Reopen fresh PostgreSQL stores and verify zero-duplicate intent reconciliation + 3-attempt repair cap + SHA-pinned merge!
+  const identity2 = createIdentityStore({
+    databaseUrl,
+    authMode: "standin",
+    cookieSecret: "ubuntu-pg-pr-secret",
+    ownerGithubId: "1001",
+    admittedGithubIds: ["1001", "1002"],
+  });
+  await identity2.migrate();
+  const github2 = createGitHubAdapter({ mode: "standin", databaseUrl });
+  await github2.migrate();
+  const memory2 = createMemoryStore({ databaseUrl });
+  await memory2.migrate();
+
+  let repairCounter = 0;
+  const mockAdapter2: CopilotAdapter = {
+    mode: "offline",
+    async runPrompt(req: RunPromptInput, cb: RunPromptCallbacks): Promise<void> {
+      const ctx: AgentRunContext = {
+        sessionId: req.sessionId,
+        runId: req.runId,
+        attemptId: req.attemptId ?? 1,
+        authorId: req.userId,
+        authorLogin: req.authorLogin ?? ALICE.login,
+        repository: req.repository ?? null,
+        ...(req.signal !== undefined ? { signal: req.signal } : {}),
+      };
+      const tools = agentTools2.createToolSet(ctx);
+      if (req.prRepairContext !== undefined) {
+        repairCounter += 1;
+        const pushTool = tools.find((t) => t.name === "github.pushBranch")!;
+        await pushTool.handler({
+          repo: req.prRepairContext.repo,
+          branch: req.prRepairContext.branch,
+          headSha: `bbbb000${repairCounter}bbbb000${repairCounter}bbbb000${repairCounter}bbbb000${repairCounter}bbbb000${repairCounter}`,
+        });
+        cb.onDelta?.(`Repaired attempt #${repairCounter}`);
+      }
+      cb.onComplete?.();
+    },
+    async retireUserClient(): Promise<void> {},
+    async dispose(): Promise<void> {},
+  };
+
+  const sessions2 = createSessionStore({
+    adapter: mockAdapter2,
+    identity: identity2,
+    github: github2,
+    databaseUrl,
+    prPollIntervalMs: 40,
+  });
+  const agentTools2 = createAgentTools({
+    sessions: sessions2,
+    memory: memory2,
+    github: github2,
+    devContainerRunner: createStandinDevContainerRunner(),
+  });
+
+  try {
+    await sessions2.migrate();
+    await sessions2.recover();
+
+    // Verify reconciliation produced strictly ONE PR (zero duplicates) and run entered waiting
+    const prsAfterRecover = await sessions2.listSessionPullRequests(sessionId);
+    assert.equal(prsAfterRecover.length, 1, "Reconciliation must produce strictly 1 PR without duplicates");
+    assert.equal(prsAfterRecover[0]?.prNumber, 1);
+    assert.equal(prsAfterRecover[0]?.createdByGithubId, "1001");
+    assert.equal(prsAfterRecover[0]?.title.includes("ghp_pg_pr_secret"), false, "PR title must be C-07 redacted");
+
+    await waitForStatus(sessions2, sessionId, runId, ["waiting"]);
+
+    // Drive 3 automatic repairs (alternating ci_failed and changes_requested)
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      await github2.setPullRequestState({
+        repo: "acme/pg-reconcile",
+        prNumber: 1,
+        status: attempt % 2 === 1 ? "ci_failed" : "changes_requested",
+        checksPassed: attempt % 2 === 0,
+        reviewsApproved: false,
+        unresolvedReviewThreads: attempt % 2 === 0 ? 1 : 0,
+        feedbackSummary: `PG feedback #${attempt}`,
+      });
+      const waitDeadline = Date.now() + 5000;
+      while (repairCounter < attempt && Date.now() < waitDeadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(repairCounter, attempt, `Expected repair attempt ${attempt} to execute`);
+      await waitForStatus(sessions2, sessionId, runId, ["waiting"]);
+    }
+
+    // 4th failure MUST transition run to blocked without executing a 4th repair
+    await github2.setPullRequestState({
+      repo: "acme/pg-reconcile",
+      prNumber: 1,
+      status: "ci_failed",
+      checksPassed: false,
+      reviewsApproved: false,
+      feedbackSummary: "PG 4th failure exceeds cap",
+    });
+    await waitForStatus(sessions2, sessionId, runId, ["blocked"]);
+    assert.equal(repairCounter, 3, "Repair count must be capped at 3");
+
+    // Verify SHA-pinned merge on real PostgreSQL github_pull_requests: stale SHA -> 409, exact SHA -> merged
+    const currentPr = (await sessions2.listSessionPullRequests(sessionId))[0]!;
+    assert.equal(currentPr.repairAttempts, 3);
+    await github2.setPullRequestState({
+      repo: "acme/pg-reconcile",
+      prNumber: 1,
+      status: "approved",
+      checksPassed: true,
+      reviewsApproved: true,
+      unresolvedReviewThreads: 0,
+      branchProtectionSatisfied: true,
+    });
+    await assert.rejects(
+      () =>
+        github2.mergePullRequest({
+          repo: "acme/pg-reconcile",
+          prNumber: 1,
+          expectedHeadSha: "0000000000000000000000000000000000000000",
+          authorId: ALICE.githubId,
+          authorLogin: ALICE.login,
+          githubToken: "gho_pg_pr_alice_github",
+        }),
+      (err: unknown) => err instanceof GitHubConflictError && err.statusCode === 409,
+    );
+    const merged = await github2.mergePullRequest({
+      repo: "acme/pg-reconcile",
+      prNumber: 1,
+      expectedHeadSha: currentPr.headSha,
+      authorId: ALICE.githubId,
+      authorLogin: ALICE.login,
+      githubToken: "gho_pg_pr_alice_github",
+    });
+    assert.equal(merged.status, "merged");
+
+    // Verify directly in PostgreSQL: 1 PR row, repair_attempts = 3, zero raw secrets
+    const pgClient = new pg.Client({ connectionString: databaseUrl });
+    await pgClient.connect();
+    try {
+      const counts = await pgClient.query<{ pr_cnt: string; gh_cnt: string; leaked: string }>(
+        `SELECT
+          (SELECT COUNT(*)::text FROM sessions_pull_requests WHERE session_id = $1) AS pr_cnt,
+          (SELECT COUNT(*)::text FROM github_pull_requests WHERE repo = 'acme/pg-reconcile') AS gh_cnt,
+          (SELECT COUNT(*)::text FROM github_pull_requests WHERE title LIKE '%ghp_pg_pr_secret%') AS leaked`,
+        [sessionId],
+      );
+      assert.equal(counts.rows[0]?.pr_cnt, "1");
+      assert.equal(counts.rows[0]?.gh_cnt, "1");
+      assert.equal(counts.rows[0]?.leaked, "0");
+    } finally {
+      await pgClient.end();
+    }
+  } finally {
+    await sessions2.dispose();
+    await github2.dispose();
+    await memory2.dispose();
+    await identity2.dispose();
+  }
+}
+
 async function main(): Promise<void> {
   // 1. Fresh PostgreSQL identity store: initial cap 2, seeded owner 1001
   const store1 = createIdentityStore({
@@ -882,6 +1165,9 @@ async function main(): Promise<void> {
 
   // 9b. Verify M-11 sessions_runs.worktree_path pre-column migration + round-trip persistence across PG reopen
   await verifyWorktreePathMigrationAndPersistence();
+
+  // 9c. Verify M-14 C-08 GitHub stand-in + C-02 sessions_pull_requests crash/restart reconciliation, 3-attempt repair cap, and SHA-pinned merge on PG
+  await verifyGitHubPrAndReconciliationPostgres();
 
   // 10. Unready DB prevents startup and never falls back to memory
   const badApp = createApp({

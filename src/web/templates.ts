@@ -6,14 +6,17 @@ import type {
 } from "../identity/index.ts";
 import { defaultRedactor, type Redactor } from "../redaction/index.ts";
 import type {
+  PullRequestRecord,
   RunSnapshot,
+  SessionArtifactEntry,
   SessionSnapshot,
   SessionSortDir,
   SessionSortField,
   SessionSummary,
   TurnSnapshot,
 } from "../sessions/index.ts";
-import { escapeHtml, renderSafeMarkdown } from "./markdown.ts";
+import { escapeHtml, renderSafeMarkdown, sanitizeLinkUrl } from "./markdown.ts";
+import { encodeArtifactPathForUrl } from "./viewer.ts";
 
 const THEME_BOOTSTRAP_JS = `(function(){var k="archon-lite-theme";var p="system";try{var s=window.localStorage.getItem(k);if(s==="light"||s==="dark"||s==="system"){p=s;}}catch(_){}var r=p;if(p==="system"){var d=typeof window.matchMedia==="function"&&window.matchMedia("(prefers-color-scheme: dark)").matches;r=d?"dark":"light";}var el=document.documentElement;el.dataset.themePref=p;el.dataset.theme=r;})();`;
 
@@ -198,6 +201,147 @@ function formatActivityTime(iso: string): string {
   return trimmed;
 }
 
+export type WorstPrDotColor = "red" | "yellow" | "green" | "purple" | "gray";
+
+export function computeWorstPrState(prs: readonly PullRequestRecord[]): {
+  status: string;
+  color: WorstPrDotColor;
+} {
+  if (prs.some((pr) => pr.status === "ci_failed")) {
+    return { status: "ci_failed", color: "red" };
+  }
+  if (prs.some((pr) => pr.status === "changes_requested")) {
+    return { status: "changes_requested", color: "red" };
+  }
+  if (prs.some((pr) => pr.status === "open")) {
+    return { status: "open", color: "yellow" };
+  }
+  if (prs.some((pr) => pr.status === "approved")) {
+    return { status: "approved", color: "green" };
+  }
+  if (prs.some((pr) => pr.status === "merged")) {
+    return { status: "merged", color: "purple" };
+  }
+  return { status: "closed", color: "gray" };
+}
+
+function renderHomePrMarks(prs: readonly PullRequestRecord[] | undefined): string {
+  if (!prs || prs.length === 0) {
+    return `<span class="session-pr-marks" data-session-pr-marks></span>`;
+  }
+  const marks = prs
+    .map((pr) => {
+      const label = pr.prNumber !== null ? `#${pr.prNumber}` : pr.branch;
+      return `<span class="pr-mark pr-mark--${escapeHtml(pr.status)}" data-pr-mark="${escapeHtml(pr.intentId)}" data-pr-status="${escapeHtml(pr.status)}" title="${escapeHtml(`${pr.repo}${pr.prNumber !== null ? `#${pr.prNumber}` : ""}: ${pr.title} (${pr.status})`)}">${escapeHtml(label)} ${escapeHtml(pr.status)}</span>`;
+    })
+    .join("");
+  return `<span class="session-pr-marks" data-session-pr-marks>${marks}</span>`;
+}
+
+function renderPrDropdown(prs: readonly PullRequestRecord[]): string {
+  const count = prs.length;
+  const worst = computeWorstPrState(prs);
+  const itemsHtml = prs
+    .map((pr) => {
+      const refLabel = pr.prNumber !== null ? `${pr.repo}#${pr.prNumber}` : `${pr.repo} (${pr.branch})`;
+      const safeHref = pr.url !== null ? sanitizeLinkUrl(pr.url) : null;
+      const openLink =
+        safeHref !== null
+          ? `<a class="btn btn-secondary btn-sm pr-open-link" href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer" data-pr-link="${escapeHtml(pr.intentId)}">Open</a>`
+          : "";
+      return `<li class="pr-item" data-pr-item="${escapeHtml(pr.intentId)}" data-pr-status="${escapeHtml(pr.status)}">
+        <div class="pr-item-main">
+          <span class="pr-item-ref">${escapeHtml(refLabel)}</span>
+          <span class="pr-badge pr-badge--${escapeHtml(pr.status)}" data-pr-badge="${escapeHtml(pr.intentId)}">${escapeHtml(pr.status)}</span>
+        </div>
+        <div class="pr-item-title">${escapeHtml(pr.title)}</div>
+        <div class="pr-item-footer">
+          <span class="pr-item-author">by ${escapeHtml(pr.createdByGithubId)}</span>
+          ${openLink}
+        </div>
+      </li>`;
+    })
+    .join("");
+
+  return `<details class="pr-dropdown" data-pr-dropdown${count === 0 ? " hidden" : ""}>
+    <summary class="btn btn-secondary btn-sm pr-dropdown-trigger" data-pr-dropdown-trigger>
+      <span class="pr-dot pr-dot--${escapeHtml(worst.color)}" data-pr-worst-dot data-pr-worst-state="${escapeHtml(worst.status)}" data-pr-dot-color="${escapeHtml(worst.color)}" aria-hidden="true"></span>
+      <span data-pr-dropdown-label>PRs (${count})</span>
+    </summary>
+    <div class="pr-dropdown-menu" data-pr-dropdown-menu>
+      <ul class="pr-list" data-pr-list>${itemsHtml}</ul>
+    </div>
+  </details>`;
+}
+
+interface ArtifactTreeNode {
+  readonly name: string;
+  readonly dirs: Map<string, ArtifactTreeNode>;
+  readonly files: SessionArtifactEntry[];
+}
+
+function renderArtifactTreeNodes(
+  sessionId: string,
+  node: ArtifactTreeNode,
+): string {
+  const encodedSession = encodeURIComponent(sessionId);
+  const parts: string[] = [];
+
+  const sortedDirs = [...node.dirs.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [dirName, child] of sortedDirs) {
+    parts.push(
+      `<li class="file-tree-folder"><details open><summary class="file-tree-dir-name">${escapeHtml(dirName)}/</summary><ul class="file-tree-list">${renderArtifactTreeNodes(sessionId, child)}</ul></details></li>`,
+    );
+  }
+
+  const sortedFiles = [...node.files].sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+  for (const file of sortedFiles) {
+    const hoverTitle = `Run: ${file.runId} · Author: ${file.authorLogin} · Modified: ${formatActivityTime(file.modifiedAt)}`;
+    const metaAttrs = `title="${escapeHtml(hoverTitle)}" data-artifact-path="${escapeHtml(file.virtualPath)}" data-artifact-kind="${escapeHtml(file.kind)}" data-artifact-run="${escapeHtml(file.runId)}" data-artifact-author="${escapeHtml(file.authorLogin)}" data-artifact-mtime="${escapeHtml(file.modifiedAt)}"`;
+    if (file.viewable) {
+      const href = `/sessions/${encodedSession}/files/${encodeArtifactPathForUrl(file.virtualPath)}`;
+      parts.push(
+        `<li class="file-tree-item"><a class="file-tree-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" data-artifact-link="${escapeHtml(file.virtualPath)}" ${metaAttrs}>${escapeHtml(file.name)}</a></li>`,
+      );
+    } else {
+      parts.push(
+        `<li class="file-tree-item"><span class="file-tree-unlinked" data-artifact-unlinked="${escapeHtml(file.virtualPath)}" ${metaAttrs}>${escapeHtml(file.name)}</span></li>`,
+      );
+    }
+  }
+
+  return parts.join("");
+}
+
+function renderFilesTreeHtml(
+  sessionId: string,
+  artifacts: readonly SessionArtifactEntry[],
+): string {
+  if (artifacts.length === 0) {
+    return `<p class="files-empty" data-files-empty>No session artifacts yet.</p>`;
+  }
+
+  const root: ArtifactTreeNode = { name: "", dirs: new Map(), files: [] };
+  for (const entry of artifacts) {
+    const segments = entry.virtualPath.split("/");
+    let current = root;
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      const seg = segments[i]!;
+      let next = current.dirs.get(seg);
+      if (next === undefined) {
+        next = { name: seg, dirs: new Map(), files: [] };
+        current.dirs.set(seg, next);
+      }
+      current = next;
+    }
+    current.files.push(entry);
+  }
+
+  return `<ul class="file-tree-list file-tree-root" data-files-tree>${renderArtifactTreeNodes(sessionId, root)}</ul>`;
+}
+
 export function renderHomePage(options: {
   sessions: readonly SessionSummary[];
   sidebarSessions?: readonly SessionSummary[];
@@ -306,7 +450,10 @@ export function renderHomePage(options: {
               <a class="session-link" href="/sessions/${encodeURIComponent(session.id)}">
                 <div class="session-row-main">
                   <span class="session-row-title">${escapeHtml(session.title)}</span>
-                  ${statusPill}
+                  <div class="session-row-badges">
+                    ${renderHomePrMarks(session.pullRequests)}
+                    ${statusPill}
+                  </div>
                 </div>
                 <div class="session-row-meta">
                   <span class="session-creator" data-session-creator="${escapeHtml(session.creatorId)}">Creator: <strong>${escapeHtml(session.creatorLogin)}</strong></span>
@@ -331,7 +478,7 @@ export function renderHomePage(options: {
 
       ${filterBarHtml}
 
-      <section class="sessions-section" aria-labelledby="sessions-list-heading">
+      <section class="sessions-section" aria-labelledby="sessions-list-heading" data-home-stream>
         <h2 id="sessions-list-heading" class="section-title">Shared sessions</h2>
         ${listHtml}
       </section>
@@ -385,8 +532,12 @@ function renderRunQuestion(
 ): string {
   const encodedSession = encodeURIComponent(sessionId);
   const encodedRun = encodeURIComponent(run.id);
-  const isWaiting = run.status === "waiting" && run.pendingQuestion !== undefined;
-  const questionText = isWaiting
+  const isWaitingQuestion =
+    run.status === "waiting" &&
+    run.waitingReason !== "pr" &&
+    run.pendingQuestion !== undefined;
+  const isWaitingPr = run.status === "waiting" && run.waitingReason === "pr";
+  const questionText = isWaitingQuestion
     ? redactor.redactForDisplay(run.pendingQuestion!.prompt)
     : "";
   const isAuthor = Boolean(currentUserId && currentUserId === run.authorId);
@@ -399,10 +550,13 @@ function renderRunQuestion(
     </form>`
     : `<p class="run-question-readonly" data-run-question-readonly="${escapeHtml(run.id)}">Waiting for ${escapeHtml(run.authorLogin)} to answer.</p>`;
 
-  return `<div class="run-question" data-run-question="${escapeHtml(run.id)}"${isWaiting ? "" : " hidden"}>
+  return `<div class="run-question" data-run-question="${escapeHtml(run.id)}"${isWaitingQuestion ? "" : " hidden"}>
     <div class="run-question-label">Question from assistant</div>
     <p class="run-question-prompt" data-run-question-text="${escapeHtml(run.id)}">${escapeHtml(questionText)}</p>
     ${answerControls}
+  </div>
+  <div class="run-pr-waiting" data-run-pr-waiting="${escapeHtml(run.id)}"${isWaitingPr ? "" : " hidden"}>
+    Waiting for pull request checks and review...
   </div>`;
 }
 
@@ -466,12 +620,15 @@ function renderTurn(
 export function renderSessionPage(options: {
   session: SessionSnapshot;
   sessions: readonly SessionSummary[];
+  artifacts?: readonly SessionArtifactEntry[];
   nonce: string;
   auth?: AuthenticatedSession;
   errorMessage?: string;
   redactor?: Redactor;
 }): string {
   const { session } = options;
+  const artifacts = options.artifacts ?? [];
+  const pullRequests = session.pullRequests ?? [];
   const redactor = options.redactor ?? defaultRedactor;
   const currentUserId = options.auth?.member.githubId ?? "";
   const isTurnHolder = currentUserId.length > 0 && currentUserId === session.turnHolderId;
@@ -501,36 +658,50 @@ export function renderSessionPage(options: {
         </form>`;
 
   const mainHtml = `
-    <div class="session-container">
-      <header class="session-header">
-        <div class="session-header-info">
-          <h1 class="session-title">${escapeHtml(session.title)}</h1>
-          <code class="session-id">${escapeHtml(session.id)}</code>
-        </div>
-        <div class="session-header-status">
-          <div class="turn-bar" data-turn-bar>
-            <span class="turn-holder-label">Turn: <strong data-turn-holder-login>${escapeHtml(session.turnHolderLogin)}</strong></span>
-            ${claimTurnFormHtml}
+    <div class="session-workspace">
+      <div class="session-container">
+        <header class="session-header">
+          <div class="session-header-info">
+            <h1 class="session-title">${escapeHtml(session.title)}</h1>
+            <code class="session-id">${escapeHtml(session.id)}</code>
           </div>
-          ${headerStatus}
-        </div>
-      </header>
+          <div class="session-header-status">
+            ${renderPrDropdown(pullRequests)}
+            <button type="button" class="btn btn-secondary btn-sm" data-files-toggle aria-controls="files-panel" aria-expanded="false">Files (<span data-files-count>${artifacts.length}</span>)</button>
+            <div class="turn-bar" data-turn-bar>
+              <span class="turn-holder-label">Turn: <strong data-turn-holder-login>${escapeHtml(session.turnHolderLogin)}</strong></span>
+              ${claimTurnFormHtml}
+            </div>
+            ${headerStatus}
+          </div>
+        </header>
 
-      <section id="messages" class="messages" aria-label="Conversation history" data-messages data-session-id="${escapeHtml(session.id)}" data-current-user-id="${escapeHtml(currentUserId)}" data-turn-holder-id="${escapeHtml(session.turnHolderId)}">
-        ${turnsHtml}
-      </section>
+        <section id="messages" class="messages" aria-label="Conversation history" data-messages data-session-id="${escapeHtml(session.id)}" data-current-user-id="${escapeHtml(currentUserId)}" data-turn-holder-id="${escapeHtml(session.turnHolderId)}">
+          ${turnsHtml}
+        </section>
 
-      <form id="prompt-form" class="composer" method="POST" action="/sessions/${encodeURIComponent(session.id)}/prompts" data-prompt-form>
-        ${errorBannerHtml}
-        <div class="turn-lock-notice" data-turn-lock-notice${isTurnHolder ? " hidden" : ""}>
-          ${escapeHtml(session.turnHolderLogin)} currently holds the turn. Click <strong>Claim turn</strong> to submit prompts.
+        <form id="prompt-form" class="composer" method="POST" action="/sessions/${encodeURIComponent(session.id)}/prompts" data-prompt-form>
+          ${errorBannerHtml}
+          <div class="turn-lock-notice" data-turn-lock-notice${isTurnHolder ? " hidden" : ""}>
+            ${escapeHtml(session.turnHolderLogin)} currently holds the turn. Click <strong>Claim turn</strong> to submit prompts.
+          </div>
+          <label class="sr-only" for="prompt-input">Prompt</label>
+          <div class="composer-row">
+            <textarea id="prompt-input" class="composer-input" name="prompt" rows="3" placeholder="${isTurnHolder ? "Send a prompt..." : "Claim turn to submit a prompt..."}"${isTurnHolder ? "" : " disabled"}></textarea>
+            <button type="submit" class="btn btn-primary composer-submit"${isTurnHolder ? "" : " disabled"}>Send</button>
+          </div>
+        </form>
+      </div>
+
+      <aside id="files-panel" class="files-panel" aria-label="Session artifacts" data-files-panel hidden>
+        <div class="files-panel-header">
+          <h2 class="files-panel-title">Files</h2>
+          <button type="button" class="icon-btn" data-files-toggle aria-controls="files-panel" aria-expanded="false" aria-label="Close files panel">×</button>
         </div>
-        <label class="sr-only" for="prompt-input">Prompt</label>
-        <div class="composer-row">
-          <textarea id="prompt-input" class="composer-input" name="prompt" rows="3" placeholder="${isTurnHolder ? "Send a prompt..." : "Claim turn to submit a prompt..."}"${isTurnHolder ? "" : " disabled"}></textarea>
-          <button type="submit" class="btn btn-primary composer-submit"${isTurnHolder ? "" : " disabled"}>Send</button>
+        <div class="files-panel-body" data-files-panel-body>
+          ${renderFilesTreeHtml(session.id, artifacts)}
         </div>
-      </form>
+      </aside>
     </div>
   `;
 

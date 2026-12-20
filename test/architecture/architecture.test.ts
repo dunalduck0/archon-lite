@@ -152,3 +152,21 @@ test("invalid-db-in-agent-tools fixture fails with A-01-DB-BOUNDARY, file, line,
     line: 1,
   });
 });
+
+test("invalid-github-reverse-edge fixture fails with A-01-EDGE, file, line, and remediation", () => {
+  const violations = checkArchitecture(path.join(fixturesRoot, "invalid-github-reverse-edge"));
+  assertViolation(violations, {
+    ruleId: "A-01-EDGE",
+    fileSuffix: "src/github/bad.ts",
+    line: 1,
+  });
+});
+
+test("invalid-web-github-edge fixture fails with A-01-EDGE, file, line, and remediation", () => {
+  const violations = checkArchitecture(path.join(fixturesRoot, "invalid-web-github-edge"));
+  assertViolation(violations, {
+    ruleId: "A-01-EDGE",
+    fileSuffix: "src/web/bad.ts",
+    line: 1,
+  });
+});

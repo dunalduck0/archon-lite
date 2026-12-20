@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import test, { after } from "node:test";
 import { chromium } from "playwright-core";
 import {
@@ -11,12 +13,16 @@ import {
   runAliceDecisionAndRedactionJourney,
   runBobWorkspaceSurvivesStopAndResumeJourney,
   runDisconnectDurabilityJourney,
+  runFilesPanelAndSafeViewerJourney,
+  runPrLifecycleAndDropdownJourney,
   runStopFifoAndResumeJourney,
   runWaitingAnswerAndConflictJourney,
   runWorkspaceStartupFailureJourney,
   signInAsStandin,
 } from "./journeys.ts";
 import {
+  UBUNTU_LAN_HOST,
+  UBUNTU_LAN_PORT,
   UBUNTU_PG_CONTAINER,
   UBUNTU_PG_USER,
   isUbuntuPortListening,
@@ -28,6 +34,7 @@ import {
   runUbuntuPostgresIntegrationCheck,
   runWithUbuntuHarness,
   stopUbuntuPostgres,
+  ubuntuRunDirExists,
 } from "./ubuntu-harness.ts";
 
 after(async () => {
@@ -50,9 +57,24 @@ test("Ubuntu PostgreSQL integration: identity + C-02 sessions persistence, rollb
   await runUbuntuPostgresIntegrationCheck();
 });
 
-test("Ubuntu LAN E2E: Flow 1 admission/login/logout + Flow 3 disconnect, Waiting/Answer + conflict, and Stop/FIFO/Resume over 192.168.1.55:4302", async () => {
+test("Ubuntu LAN HTTPS E2E: Flow 1 admission/login/logout + Secure cookie over HTTPS + Flow 3 disconnect, Waiting/Answer + conflict, and Stop/FIFO/Resume over https://192.168.1.55:4343", async () => {
   await runWithUbuntuHarness(async ({ url, context, page }) => {
+    assert.ok(url.startsWith(`https://${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}`));
+
+    // Plain HTTP request against the HTTPS port must fail (no plaintext listener/downgrade)
+    await assert.rejects(() => fetch(`http://${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}/login`));
+
     await runAdmissionAndLoginJourney({ url, context, page });
+
+    // Verify Secure + HttpOnly + SameSite=Lax session cookie under HTTPS
+    await signInAsStandin(page, url, "1001");
+    const cookies = await context.cookies(url);
+    const sessionCookie = cookies.find((c) => c.name === "archon_session");
+    assert.ok(sessionCookie, "Expected archon_session cookie after HTTPS sign-in");
+    assert.equal(sessionCookie.secure, true, "archon_session cookie must have Secure=true over HTTPS");
+    assert.equal(sessionCookie.httpOnly, true, "archon_session cookie must have HttpOnly=true");
+    assert.equal(sessionCookie.sameSite, "Lax", "archon_session cookie must have SameSite=Lax");
+
     await runDisconnectDurabilityJourney({ url, context, page });
     await runWaitingAnswerAndConflictJourney({ url, context, page });
     await runStopFifoAndResumeJourney({ url, context, page });
@@ -113,6 +135,7 @@ test("Ubuntu LAN E2E: real server restart preserves PostgreSQL sessions/turns/ru
         bobContext = await chromium.launchPersistentContext(bobProfileDir, {
           channel: "msedge",
           headless: true,
+          ignoreHTTPSErrors: true,
           viewport: { width: 1280, height: 800 },
         });
         const bobPage = bobContext.pages()[0] ?? (await bobContext.newPage());
@@ -224,6 +247,7 @@ test("Ubuntu LAN E2E: M-09 Alice v1.0 §6 decision workflow, shared Memory, dedu
         bobContext = await chromium.launchPersistentContext(bobProfileDir, {
           channel: "msedge",
           headless: true,
+          ignoreHTTPSErrors: true,
           viewport: { width: 1280, height: 800 },
         });
         const bobPage = bobContext.pages()[0] ?? (await bobContext.newPage());
@@ -305,6 +329,7 @@ test("Ubuntu LAN E2E: M-11 real rootless Docker 29 c3-dev-* containers — Bob w
         aliceContext = await chromium.launchPersistentContext(aliceProfileDir, {
           channel: "msedge",
           headless: true,
+          ignoreHTTPSErrors: true,
           viewport: { width: 1280, height: 800 },
         });
         const alicePage = aliceContext.pages()[0] ?? (await aliceContext.newPage());
@@ -424,7 +449,7 @@ test("Ubuntu LAN E2E: M-11 real rootless Docker 29 c3-dev-* containers — Bob w
               }
               (async () => {
                 const pg = await tryConnect("127.0.0.1", 4332);
-                const lan = await tryConnect("192.168.1.55", 4302);
+                const lan = await tryConnect("${UBUNTU_LAN_HOST}", ${UBUNTU_LAN_PORT});
                 const result = {
                   uid: process.getuid(),
                   editOk: fs.readFileSync("/workspace/notes/bob-edit.txt", "utf8").includes("bob-surviving-edit-v1"),
@@ -571,9 +596,213 @@ test("Ubuntu LAN E2E: M-11 container startup failure (invalid fixed image) trans
   );
 });
 
-test("Ubuntu LAN E2E: forced failure cleans up Ubuntu server process, port 4302, run database, and Windows Edge profile, permitting clean rerun", async () => {
+test("Ubuntu LAN HTTPS E2E: M-14 PR lifecycle, 3-attempt repair cap -> blocked, PRs (n) dropdown & Home PR marks over HTTPS SSE, PostgreSQL restart recovery, and head-SHA pinned merge", async () => {
+  await runWithUbuntuHarness(
+    async ({ url, context, page: alicePage, dbName, restartServer }) => {
+      const bobProfileDir = createVerifiedDisposableProfileDir();
+      let bobContext: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
+
+      try {
+        bobContext = await chromium.launchPersistentContext(bobProfileDir, {
+          channel: "msedge",
+          headless: true,
+          ignoreHTTPSErrors: true,
+          viewport: { width: 1280, height: 800 },
+        });
+        const bobPage = bobContext.pages()[0] ?? (await bobContext.newPage());
+
+        // 1. Run shared PR lifecycle, 3-attempt repair cap -> blocked, PRs (3) dropdown & Home PR marks over HTTPS SSE
+        const { sessionId, sessionUrl } = await runPrLifecycleAndDropdownJourney({
+          url,
+          alicePage,
+          bobContext,
+          bobPage,
+        });
+
+        // 2. Close pages and perform a REAL Ubuntu HTTPS server restart over the same PostgreSQL database
+        await alicePage.close();
+        await bobPage.close();
+        await restartServer();
+
+        // 3. Correlate PostgreSQL sessions_pull_requests + github_pull_requests directly:
+        //    strictly 3 PRs (zero duplicates), PR #3 has repair_attempts=3, status=changes_requested, run 3=blocked
+        const pgPrCheck = (
+          await runSsh(
+            `docker exec ${UBUNTU_PG_CONTAINER} psql -U ${UBUNTU_PG_USER} -d ${dbName} -tAc "SELECT (SELECT COUNT(*) FROM sessions_pull_requests WHERE session_id = '${sessionId}') || '|' || (SELECT COUNT(*) FROM github_pull_requests WHERE repo = 'acme/e2e') || '|' || (SELECT repair_attempts || ':' || status || ':' || created_by_github_id FROM sessions_pull_requests WHERE session_id = '${sessionId}' AND pr_number = 3);"`,
+          )
+        ).trim();
+        assert.equal(
+          pgPrCheck,
+          "3|3|3:changes_requested:1001",
+          `Expected 3 PRs and PR #3 at 3/3 changes_requested by 1001 in PG, got: ${pgPrCheck}`,
+        );
+
+        // 4. Reopen over HTTPS after restart and verify persisted PRs (3) dropdown, red dot, and blocked run 3,
+        //    then open PR #4 and verify approved -> SHA-pinned merge -> merged persisted in PostgreSQL!
+        const aliceRecovered = await context.newPage();
+        try {
+          await aliceRecovered.goto(sessionUrl, { waitUntil: "domcontentloaded" });
+          await aliceRecovered.waitForFunction(
+            () =>
+              document.querySelector("[data-pr-dropdown-label]")?.textContent?.trim() === "PRs (3)" &&
+              document.querySelector("[data-pr-worst-dot]")?.getAttribute("data-pr-dot-color") === "red",
+            undefined,
+            { timeout: 10_000 },
+          );
+          const blockedBadges = await aliceRecovered.locator("[data-run-badge]").allTextContents();
+          assert.equal(blockedBadges[blockedBadges.length - 1]?.trim(), "blocked");
+
+          // Open PR #4 and approve it -> head-SHA pinned merge -> finished + merged in PG
+          await aliceRecovered.fill(
+            "#prompt-input",
+            '[fixture:pr-workflow] repo="acme/e2e" branch="feat/e2e-pr-merge" title="Fourth Merge PR" sha="4444444444444444444444444444444444444444"',
+          );
+          await aliceRecovered.click(".composer-submit");
+          await aliceRecovered.waitForFunction(
+            () => document.querySelector("[data-pr-dropdown-label]")?.textContent?.trim() === "PRs (4)",
+            undefined,
+            { timeout: 15_000 },
+          );
+          await aliceRecovered.waitForFunction(
+            () => {
+              const badges = [...document.querySelectorAll("[data-run-badge]")];
+              return badges[badges.length - 1]?.textContent?.trim() === "waiting";
+            },
+            undefined,
+            { timeout: 15_000 },
+          );
+
+          const approveOk = await aliceRecovered.evaluate(async () => {
+            const res = await fetch("/standin/github/pr-state", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Accept: "application/json" },
+              body: JSON.stringify({
+                repo: "acme/e2e",
+                prNumber: 4,
+                status: "approved",
+                checksPassed: true,
+                reviewsApproved: true,
+                unresolvedReviewThreads: 0,
+                branchProtectionSatisfied: true,
+              }),
+            });
+            return res.ok;
+          });
+          assert.equal(approveOk, true);
+
+          await aliceRecovered.waitForFunction(
+            () => {
+              const badges = [...document.querySelectorAll("[data-run-badge]")];
+              return badges[badges.length - 1]?.textContent?.trim() === "finished";
+            },
+            undefined,
+            { timeout: 15_000 },
+          );
+
+          const pgMerged = (
+            await runSsh(
+              `docker exec ${UBUNTU_PG_CONTAINER} psql -U ${UBUNTU_PG_USER} -d ${dbName} -tAc "SELECT sp.status || '|' || gp.status FROM sessions_pull_requests sp JOIN github_pull_requests gp ON gp.repo = sp.repo AND gp.pr_number = sp.pr_number WHERE sp.session_id = '${sessionId}' AND sp.pr_number = 4;"`,
+            )
+          ).trim();
+          assert.equal(pgMerged, "merged|merged", `Expected PR #4 merged in both PG tables, got: ${pgMerged}`);
+        } finally {
+          await aliceRecovered.close();
+        }
+      } finally {
+        if (bobContext !== undefined) {
+          try {
+            await bobContext.close();
+          } catch {
+            // Ensure temporary profile is still removed.
+          }
+        }
+        await removeDirWithRetries(bobProfileDir);
+      }
+    },
+    { admittedGithubIds: "1001,1002" },
+  );
+});
+
+test("Ubuntu LAN HTTPS E2E: M-14 Files merged SDK-only artifact tree & safe new-tab viewer (MD/sandboxed HTML/code/images/unlinked .bin/traversal 404) over HTTPS + restart persistence", async () => {
+  const probeHits: string[] = [];
+  const probeServer = http.createServer((req, res) => {
+    const reqUrl = req.url ?? "/";
+    if (reqUrl.startsWith("/probe")) {
+      probeHits.push(reqUrl);
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("probe-hit");
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><title>External Target</title><p>ok</p>");
+  });
+  await new Promise<void>((resolve) => probeServer.listen(0, "127.0.0.1", () => resolve()));
+  const probeAddr = probeServer.address() as AddressInfo;
+  const probeBaseUrl = `http://127.0.0.1:${probeAddr.port}`;
+
+  try {
+    await runWithUbuntuHarness(
+      async ({ url, context, page: alicePage, restartServer }) => {
+        const bobProfileDir = createVerifiedDisposableProfileDir();
+        let bobContext: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
+
+        try {
+          bobContext = await chromium.launchPersistentContext(bobProfileDir, {
+            channel: "msedge",
+            headless: true,
+            ignoreHTTPSErrors: true,
+            viewport: { width: 1280, height: 800 },
+          });
+          const bobPage = bobContext.pages()[0] ?? (await bobContext.newPage());
+
+          const { sessionUrl } = await runFilesPanelAndSafeViewerJourney({
+            url,
+            alicePage,
+            bobContext,
+            bobPage,
+            probeUrl: `${probeBaseUrl}/probe-remote`,
+            linkTargetUrl: `${probeBaseUrl}/external-target`,
+            getProbeHits: () => probeHits,
+          });
+
+          // Restart Ubuntu HTTPS server and verify SDK-only artifacts remain accessible over HTTPS
+          await alicePage.close();
+          await bobPage.close();
+          await restartServer();
+
+          const aliceAfterRestart = await context.newPage();
+          try {
+            await aliceAfterRestart.goto(sessionUrl, { waitUntil: "domcontentloaded" });
+            await aliceAfterRestart.locator("[data-files-toggle]").first().click();
+            await aliceAfterRestart.locator("[data-files-panel]").waitFor({ state: "visible" });
+            await aliceAfterRestart.locator('[data-artifact-link="report.md"]').waitFor({ state: "visible" });
+            await aliceAfterRestart.locator('[data-artifact-link="report-2.md"]').waitFor({ state: "visible" });
+            await aliceAfterRestart.locator('[data-artifact-unlinked="archive.bin"]').waitFor({ state: "visible" });
+          } finally {
+            await aliceAfterRestart.close();
+          }
+        } finally {
+          if (bobContext !== undefined) {
+            try {
+              await bobContext.close();
+            } catch {
+              // Ensure temporary profile is still removed.
+            }
+          }
+          await removeDirWithRetries(bobProfileDir);
+        }
+      },
+      { admittedGithubIds: "1001,1002" },
+    );
+  } finally {
+    await new Promise<void>((resolve) => probeServer.close(() => resolve()));
+  }
+});
+
+test("Ubuntu LAN HTTPS E2E: forced failure cleans up Ubuntu HTTPS server process, port 4343, ephemeral TLS certs, run database, and Windows Edge profile, permitting clean rerun", async () => {
   let capturedProfileDir = "";
   let capturedDbName = "";
+  let capturedRunDir = "";
 
   await assert.rejects(
     () =>
@@ -583,9 +812,10 @@ test("Ubuntu LAN E2E: forced failure cleans up Ubuntu server process, port 4302,
           throw new Error("FORCED_UBUNTU_E2E_FAILURE");
         },
         {
-          onReady: ({ profileDir, dbName }) => {
+          onReady: ({ profileDir, dbName, runDir }) => {
             capturedProfileDir = profileDir;
             capturedDbName = dbName;
+            capturedRunDir = runDir;
           },
         },
       ),
@@ -594,12 +824,14 @@ test("Ubuntu LAN E2E: forced failure cleans up Ubuntu server process, port 4302,
 
   assert.ok(capturedProfileDir.length > 0);
   assert.ok(capturedDbName.length > 0);
+  assert.ok(capturedRunDir.length > 0);
   assert.equal(fs.existsSync(capturedProfileDir), false, "temporary Edge profile must be deleted on failure");
-  assert.equal(await isUbuntuPortListening(), false, "Ubuntu port 4302 must be released on failure");
+  assert.equal(await isUbuntuPortListening(), false, `Ubuntu port ${UBUNTU_LAN_PORT} must be released on failure`);
+  assert.equal(await ubuntuRunDirExists(capturedRunDir), false, "temporary runDir including TLS cert/key must be deleted on failure");
   assert.equal(await runDatabaseExists(capturedDbName), false, "temporary run database must be dropped on failure");
   assert.deepEqual(await listUbuntuDevContainers(), [], "zero c3-dev-* containers must remain after forced failure");
 
-  // Clean rerun must immediately succeed
+  // Clean rerun over HTTPS must immediately succeed
   await runWithUbuntuHarness(async ({ url, page }) => {
     await signInAsStandin(page, url, "1001");
     assert.equal(await page.locator("#new-session-heading").textContent(), "Sessions");

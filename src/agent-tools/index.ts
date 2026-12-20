@@ -1,4 +1,11 @@
 import {
+  GitHubAdapterError,
+  GitHubAuthError,
+  GitHubConflictError,
+  GitHubNotFoundError,
+  type MergeMethod,
+} from "../github/index.ts";
+import {
   DuplicateMemoryRequestConflictError,
   InvalidMemoryInputError,
   MemoryNotFoundError,
@@ -105,6 +112,9 @@ export const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
   "workspace.readFile",
   "workspace.writeFile",
   "workspace.runCommand",
+  "github.pushBranch",
+  "github.openPullRequest",
+  "github.mergePullRequest",
 ];
 
 const GLOBAL_FORBIDDEN_CONTROL_KEYS: ReadonlySet<string> = new Set([
@@ -391,6 +401,10 @@ function mapToolError(error: unknown, redactor: Redactor): never {
     error instanceof AgentToolInputError ||
     error instanceof AgentToolScopeError ||
     error instanceof DevContainerStartupError ||
+    error instanceof GitHubAuthError ||
+    error instanceof GitHubConflictError ||
+    error instanceof GitHubNotFoundError ||
+    error instanceof GitHubAdapterError ||
     error instanceof RedactionError ||
     error instanceof StaleAttemptError ||
     error instanceof DuplicateRequestConflictError ||
@@ -415,7 +429,7 @@ function mapToolError(error: unknown, redactor: Redactor): never {
 }
 
 export function createAgentTools(options: AgentToolsOptions): AgentTools {
-  const { sessions, memory } = options;
+  const { sessions, memory, github } = options;
   const redactor = options.redactor ?? defaultRedactor;
   const devContainerRunner = options.devContainerRunner;
   const maxCommandTimeoutMs = Math.min(
@@ -1014,6 +1028,318 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       },
     };
 
+    function resolveScopedRepo(
+      requestedRepo: string | undefined,
+      sessionRepo: string | null,
+    ): string {
+      if (sessionRepo !== null && sessionRepo.trim().length > 0) {
+        const boundRepo = sessionRepo.trim();
+        if (requestedRepo !== undefined && requestedRepo !== boundRepo) {
+          throw new AgentToolScopeError(
+            `Repository "${requestedRepo}" does not match session repository "${boundRepo}".`,
+          );
+        }
+        return boundRepo;
+      }
+      if (requestedRepo !== undefined && requestedRepo.length > 0) {
+        return requestedRepo;
+      }
+      throw new AgentToolInputError(
+        'Argument "repo" is required when the session is not bound to a repository.',
+      );
+    }
+
+    const githubForbiddenKeys = new Set([
+      "authorId",
+      "authorLogin",
+      "userId",
+      "createdByGithubId",
+      "sessionId",
+      "token",
+      "authorization",
+    ]);
+
+    const githubPushBranchTool: BoundAgentTool = {
+      name: "github.pushBranch",
+      description:
+        "Push a tested commit SHA to a branch on GitHub using the active run's original author credentials.",
+      parameters: {
+        type: "object",
+        properties: {
+          repo: { type: "string" },
+          branch: { type: "string" },
+          headSha: { type: "string" },
+          commitMessage: { type: "string" },
+        },
+        required: ["branch", "headSha"],
+        additionalProperties: false,
+      },
+      handler: async (rawArgs) => {
+        try {
+          const args = assertPlainArgs(rawArgs);
+          assertAllowedKeys(
+            args,
+            new Set(["repo", "branch", "headSha", "commitMessage"]),
+            githubForbiddenKeys,
+          );
+          if (github === undefined) {
+            throw new GitHubAdapterError("GitHub adapter is not configured.", { statusCode: 503 });
+          }
+          const requestedRepo = optionalString(args, "repo");
+          const branch = requireNonEmptyString(args, "branch");
+          const headSha = requireNonEmptyString(args, "headSha");
+          const commitMessage = optionalString(args, "commitMessage");
+
+          const ghCtx = await sessions.resolveRunGitHubContext(
+            ctx.sessionId,
+            ctx.runId,
+            ctx.attemptId,
+          );
+          const repo = resolveScopedRepo(requestedRepo, ghCtx.repository);
+
+          const pushed = await github.pushBranch({
+            repo,
+            branch,
+            headSha,
+            authorId: ghCtx.authorId,
+            authorLogin: ghCtx.authorLogin,
+            githubToken: ghCtx.githubToken,
+            ...(commitMessage !== undefined ? { commitMessage } : {}),
+          });
+
+          // If this run already has an open PR on this repo/branch, update its tracked headSha.
+          const existingPrs = await sessions.listSessionPullRequests(ctx.sessionId);
+          const matchingPr = existingPrs.find(
+            (pr) =>
+              pr.runId === ctx.runId &&
+              pr.repo === repo &&
+              pr.branch === branch &&
+              pr.status !== "merged" &&
+              pr.status !== "closed",
+          );
+          if (matchingPr !== undefined) {
+            await sessions.updatePrIntent({
+              sessionId: ctx.sessionId,
+              runId: ctx.runId,
+              attemptId: ctx.attemptId,
+              intentId: matchingPr.intentId,
+              headSha: pushed.headSha,
+              status: "open",
+            });
+          }
+
+          return {
+            repo: pushed.repo,
+            branch: pushed.branch,
+            headSha: pushed.headSha,
+            pushedByGithubId: pushed.pushedByGithubId,
+            pushedAt: pushed.pushedAt,
+          };
+        } catch (error) {
+          mapToolError(error, redactor);
+        }
+      },
+    };
+
+    const githubOpenPullRequestTool: BoundAgentTool = {
+      name: "github.openPullRequest",
+      description:
+        "Record a durable PR intent and open a pull request on GitHub using the active run's original author credentials.",
+      parameters: {
+        type: "object",
+        properties: {
+          repo: { type: "string" },
+          branch: { type: "string" },
+          baseBranch: { type: "string" },
+          title: { type: "string" },
+          body: { type: "string" },
+          headSha: { type: "string" },
+          intentId: { type: "string" },
+        },
+        required: ["branch", "title", "headSha"],
+        additionalProperties: false,
+      },
+      handler: async (rawArgs) => {
+        try {
+          const args = assertPlainArgs(rawArgs);
+          assertAllowedKeys(
+            args,
+            new Set(["repo", "branch", "baseBranch", "title", "body", "headSha", "intentId"]),
+            githubForbiddenKeys,
+          );
+          if (github === undefined) {
+            throw new GitHubAdapterError("GitHub adapter is not configured.", { statusCode: 503 });
+          }
+          const requestedRepo = optionalString(args, "repo");
+          const branch = requireNonEmptyString(args, "branch");
+          const baseBranch = optionalString(args, "baseBranch");
+          const title = requireNonEmptyString(args, "title");
+          const body = optionalString(args, "body");
+          const headSha = requireNonEmptyString(args, "headSha");
+          const requestedIntentId = optionalString(args, "intentId");
+
+          const ghCtx = await sessions.resolveRunGitHubContext(
+            ctx.sessionId,
+            ctx.runId,
+            ctx.attemptId,
+          );
+          const repo = resolveScopedRepo(requestedRepo, ghCtx.repository);
+          const intentId =
+            requestedIntentId !== undefined && requestedIntentId.length > 0
+              ? requestedIntentId
+              : `pr-intent-${ctx.runId}-${repo.replace(/[^a-zA-Z0-9._-]/g, "_")}-${branch.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+
+          // 1. Persist durable intent BEFORE external GitHub write (INV-4).
+          await sessions.recordPrIntent({
+            sessionId: ctx.sessionId,
+            runId: ctx.runId,
+            attemptId: ctx.attemptId,
+            intentId,
+            repo,
+            branch,
+            title,
+            headSha,
+          });
+
+          // 2. Dispatch external PR creation using author's GitHub credentials (INV-3).
+          const created = await github.openPullRequest({
+            intentId,
+            sessionId: ctx.sessionId,
+            runId: ctx.runId,
+            repo,
+            branch,
+            ...(baseBranch !== undefined ? { baseBranch } : {}),
+            title,
+            ...(body !== undefined ? { body } : {}),
+            headSha,
+            authorId: ghCtx.authorId,
+            authorLogin: ghCtx.authorLogin,
+            githubToken: ghCtx.githubToken,
+          });
+
+          // 3. Persist confirmed PR metadata and emit pr.updated.
+          const updated = await sessions.updatePrIntent({
+            sessionId: ctx.sessionId,
+            runId: ctx.runId,
+            attemptId: ctx.attemptId,
+            intentId,
+            prNumber: created.prNumber,
+            url: created.url,
+            title: created.title,
+            headSha: created.headSha,
+            status: created.status,
+          });
+
+          return {
+            intentId: updated.intentId,
+            repo: updated.repo,
+            branch: updated.branch,
+            prNumber: updated.prNumber,
+            url: updated.url,
+            title: redactor.redactText(updated.title),
+            headSha: updated.headSha,
+            status: updated.status,
+            createdByGithubId: updated.createdByGithubId,
+          };
+        } catch (error) {
+          mapToolError(error, redactor);
+        }
+      },
+    };
+
+    const githubMergePullRequestTool: BoundAgentTool = {
+      name: "github.mergePullRequest",
+      description:
+        "Merge an approved pull request pinned strictly to expectedHeadSha (409 conflict on stale SHA) using the original author's credentials.",
+      parameters: {
+        type: "object",
+        properties: {
+          repo: { type: "string" },
+          prNumber: { type: "integer", minimum: 1 },
+          expectedHeadSha: { type: "string" },
+          mergeMethod: { type: "string", enum: ["merge", "squash", "rebase"] },
+        },
+        required: ["prNumber", "expectedHeadSha"],
+        additionalProperties: false,
+      },
+      handler: async (rawArgs) => {
+        try {
+          const args = assertPlainArgs(rawArgs);
+          assertAllowedKeys(
+            args,
+            new Set(["repo", "prNumber", "expectedHeadSha", "mergeMethod"]),
+            githubForbiddenKeys,
+          );
+          if (github === undefined) {
+            throw new GitHubAdapterError("GitHub adapter is not configured.", { statusCode: 503 });
+          }
+          const requestedRepo = optionalString(args, "repo");
+          const prNumber = args.prNumber;
+          if (typeof prNumber !== "number" || !Number.isInteger(prNumber) || prNumber < 1) {
+            throw new AgentToolInputError('Argument "prNumber" must be a positive integer.');
+          }
+          const expectedHeadSha = requireNonEmptyString(args, "expectedHeadSha");
+          const rawMergeMethod = optionalString(args, "mergeMethod");
+          let mergeMethod: MergeMethod | undefined;
+          if (rawMergeMethod !== undefined) {
+            if (
+              rawMergeMethod !== "merge" &&
+              rawMergeMethod !== "squash" &&
+              rawMergeMethod !== "rebase"
+            ) {
+              throw new AgentToolInputError(
+                'Argument "mergeMethod" must be "merge", "squash", or "rebase".',
+              );
+            }
+            mergeMethod = rawMergeMethod;
+          }
+
+          const ghCtx = await sessions.resolveRunGitHubContext(
+            ctx.sessionId,
+            ctx.runId,
+            ctx.attemptId,
+          );
+          const repo = resolveScopedRepo(requestedRepo, ghCtx.repository);
+
+          const merged = await github.mergePullRequest({
+            repo,
+            prNumber,
+            expectedHeadSha,
+            authorId: ghCtx.authorId,
+            authorLogin: ghCtx.authorLogin,
+            githubToken: ghCtx.githubToken,
+            ...(mergeMethod !== undefined ? { mergeMethod } : {}),
+          });
+
+          const existingPrs = await sessions.listSessionPullRequests(ctx.sessionId);
+          const matchingPr = existingPrs.find(
+            (pr) => pr.runId === ctx.runId && pr.repo === repo && pr.prNumber === prNumber,
+          );
+          if (matchingPr !== undefined) {
+            await sessions.updatePrIntent({
+              sessionId: ctx.sessionId,
+              runId: ctx.runId,
+              attemptId: ctx.attemptId,
+              intentId: matchingPr.intentId,
+              headSha: merged.headSha,
+              status: "merged",
+            });
+          }
+
+          return {
+            repo: merged.repo,
+            prNumber: merged.prNumber,
+            url: merged.url,
+            headSha: merged.headSha,
+            status: merged.status,
+            mergedAt: merged.mergedAt,
+          };
+        } catch (error) {
+          mapToolError(error, redactor);
+        }
+      },
+    };
+
     return [
       sessionsSearchTool,
       sessionsQueryTool,
@@ -1026,6 +1352,9 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       workspaceReadFileTool,
       workspaceWriteFileTool,
       workspaceRunCommandTool,
+      githubPushBranchTool,
+      githubOpenPullRequestTool,
+      githubMergePullRequestTool,
     ];
   }
 

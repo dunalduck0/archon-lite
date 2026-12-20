@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import https from "node:https";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -17,8 +18,8 @@ const REPO_ROOT = path.resolve(__dirname, "../..");
 
 export const UBUNTU_SSH_HOST = "homeserver-dev";
 export const UBUNTU_LAN_HOST = "192.168.1.55";
-export const UBUNTU_LAN_PORT = 4302;
-export const UBUNTU_URL = `http://${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}`;
+export const UBUNTU_LAN_PORT = 4343;
+export const UBUNTU_URL = `https://${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}`;
 export const UBUNTU_BASE_DIR = "$HOME/arena/c3";
 export const UBUNTU_APP_DIR = "$HOME/arena/c3/app";
 export const UBUNTU_RUNS_DIR = "$HOME/arena/c3/runs";
@@ -335,10 +336,19 @@ export async function isUbuntuPortListening(): Promise<boolean> {
   return out.length > 0;
 }
 
+export async function ubuntuRunDirExists(runDir: string): Promise<boolean> {
+  const out = await runSsh(`test -e ${runDir} && echo EXISTS || echo GONE`);
+  return out.trim() === "EXISTS";
+}
+
 interface UbuntuRunPaths {
   readonly runId: string;
   readonly runDir: string;
   readonly worktreesDir: string;
+  readonly tlsDir: string;
+  readonly certFile: string;
+  readonly keyFile: string;
+  readonly certPem: string;
   readonly pidFile: string;
   readonly logFile: string;
   readonly dbName: string;
@@ -347,12 +357,56 @@ interface UbuntuRunPaths {
   readonly devContainerImage?: string;
 }
 
-async function waitForUbuntuLoginReady(logFile: string, timeoutMs = 15_000): Promise<void> {
+function httpsGetStatus(urlStr: string, caPem: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlStr);
+    const req = https.request(
+      {
+        hostname: u.hostname,
+        port: u.port,
+        path: `${u.pathname}${u.search}`,
+        method: "GET",
+        ca: caPem,
+        timeout: 3_000,
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("HTTPS readiness probe timed out"));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function generateUbuntuEphemeralTlsCert(
+  tlsDir: string,
+  certFile: string,
+  keyFile: string,
+): Promise<string> {
+  await runSsh(
+    `set -e; mkdir -p ${tlsDir}; chmod 700 ${tlsDir}; openssl req -x509 -newkey rsa:2048 -keyout ${keyFile} -out ${certFile} -days 1 -nodes -subj "/CN=${UBUNTU_LAN_HOST}" -addext "subjectAltName=IP:${UBUNTU_LAN_HOST}" >/dev/null 2>&1; chmod 600 ${keyFile}; chmod 644 ${certFile}`,
+    30_000,
+  );
+  const certPem = await runSsh(`cat ${certFile}`);
+  if (!certPem.includes("BEGIN CERTIFICATE")) {
+    throw new Error("Failed to generate ephemeral self-signed certificate on homeserver-dev.");
+  }
+  return certPem;
+}
+
+async function waitForUbuntuLoginReady(
+  paths: UbuntuRunPaths,
+  timeoutMs = 15_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`${UBUNTU_URL}/login`, { redirect: "manual" });
-      if (res.status === 200) {
+      const status = await httpsGetStatus(`${UBUNTU_URL}/login`, paths.certPem);
+      if (status === 200) {
         return;
       }
     } catch {
@@ -360,8 +414,8 @@ async function waitForUbuntuLoginReady(logFile: string, timeoutMs = 15_000): Pro
     }
     await new Promise((r) => setTimeout(r, 150));
   }
-  const logTail = await runSsh(`tail -n 30 ${logFile} 2>/dev/null || true`);
-  throw new Error(`Timed out waiting for Ubuntu server at ${UBUNTU_URL}/login. Log:\n${logTail}`);
+  const logTail = await runSsh(`tail -n 30 ${paths.logFile} 2>/dev/null || true`);
+  throw new Error(`Timed out waiting for Ubuntu HTTPS server at ${UBUNTU_URL}/login. Log:\n${logTail}`);
 }
 
 export async function startUbuntuServer(paths: UbuntuRunPaths): Promise<number> {
@@ -370,20 +424,27 @@ export async function startUbuntuServer(paths: UbuntuRunPaths): Promise<number> 
       ? ` ARCHON_DEVCONTAINER_IMAGE='${paths.devContainerImage}'`
       : ` ARCHON_DEVCONTAINER_IMAGE='${UBUNTU_DEVCONTAINER_IMAGE}'`;
   const pidStr = await runSsh(
-    `set -e; if ss -tln | grep -q ':${UBUNTU_LAN_PORT} '; then echo "PORT_IN_USE" >&2; exit 2; fi; cd ${UBUNTU_APP_DIR}; HOST=${UBUNTU_LAN_HOST} PORT=${UBUNTU_LAN_PORT} DATABASE_URL='${paths.databaseUrl}' ARCHON_COPILOT_MODE=offline ARCHON_COPILOT_TOKEN="" ARCHON_AUTH_MODE=standin ARCHON_ADMITTED_GITHUB_IDS='${paths.admittedGithubIds}' ARCHON_OWNER_GITHUB_ID=1001 ARCHON_COOKIE_SECRET=ubuntu-e2e-secret ARCHON_WORKTREES_DIR="${paths.worktreesDir}" ARCHON_DEVCONTAINER_RUNNER=docker${imageEnv} nohup node src/index.ts </dev/null >${paths.logFile} 2>&1 & PID=$!; echo $PID > ${paths.pidFile}; echo $PID`,
+    `set -e; if ss -tln | grep -q ':${UBUNTU_LAN_PORT} '; then echo "PORT_IN_USE" >&2; exit 2; fi; cd ${UBUNTU_APP_DIR}; HOST=${UBUNTU_LAN_HOST} PORT=${UBUNTU_LAN_PORT} ARCHON_TLS_CERT="${paths.certFile}" ARCHON_TLS_KEY="${paths.keyFile}" DATABASE_URL='${paths.databaseUrl}' ARCHON_COPILOT_MODE=offline ARCHON_COPILOT_TOKEN="" ARCHON_AUTH_MODE=standin ARCHON_GITHUB_MODE=standin ARCHON_ADMITTED_GITHUB_IDS='${paths.admittedGithubIds}' ARCHON_OWNER_GITHUB_ID=1001 ARCHON_COOKIE_SECRET=ubuntu-e2e-secret ARCHON_WORKTREES_DIR="${paths.worktreesDir}" ARCHON_DEVCONTAINER_RUNNER=docker${imageEnv} nohup node src/index.ts </dev/null >${paths.logFile} 2>&1 & PID=$!; echo $PID > ${paths.pidFile}; echo $PID`,
   );
   const pid = Number.parseInt(pidStr, 10);
   if (!Number.isFinite(pid) || pid <= 0) {
     throw new Error(`Failed to capture valid remote PID: "${pidStr}"`);
   }
 
-  await waitForUbuntuLoginReady(paths.logFile);
+  await waitForUbuntuLoginReady(paths);
 
   // Verify exact LAN listener (never 0.0.0.0)
-  const listener = await runSsh(`ss -tln | grep '${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}' || true`);
-  if (!listener.includes(`${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}`)) {
+  const listener = await runSsh(`ss -tln | grep ':${UBUNTU_LAN_PORT} ' || true`);
+  const listenerLines = listener
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (
+    listenerLines.length === 0 ||
+    listenerLines.some((line) => !line.includes(`${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}`))
+  ) {
     await stopUbuntuServer(paths, pid);
-    throw new Error(`Expected listener on ${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}, got: "${listener}"`);
+    throw new Error(`Expected exclusive listener on ${UBUNTU_LAN_HOST}:${UBUNTU_LAN_PORT}, got: "${listener}"`);
   }
 
   return pid;
@@ -423,6 +484,8 @@ export interface UbuntuE2eSession {
   readonly dbName: string;
   readonly runDir: string;
   readonly worktreesDir: string;
+  readonly tlsDir: string;
+  readonly certPem: string;
   readonly logFile: string;
   readonly context: BrowserContext;
   readonly page: Page;
@@ -434,7 +497,7 @@ export async function runWithUbuntuHarness<T>(
   options: {
     readonly admittedGithubIds?: string;
     readonly devContainerImage?: string;
-    readonly onReady?: (info: { profileDir: string; pid: number; dbName: string }) => void;
+    readonly onReady?: (info: { profileDir: string; pid: number; dbName: string; runDir: string }) => void;
   } = {},
 ): Promise<T> {
   await deployAppToUbuntu();
@@ -444,13 +507,24 @@ export async function runWithUbuntuHarness<T>(
   const runId = crypto.randomBytes(6).toString("hex");
   const runDir = `${UBUNTU_RUNS_DIR}/${runId}`;
   const worktreesDir = `${runDir}/worktrees`;
+  const tlsDir = `${runDir}/tls`;
+  const certFile = `${tlsDir}/server.crt`;
+  const keyFile = `${tlsDir}/server.key`;
   const pidFile = `${runDir}/server.pid`;
   const logFile = `${runDir}/server.log`;
   const dbName = await createRunDatabase(runId);
+
+  await runSsh(`mkdir -p ${worktreesDir}`);
+  const certPem = await generateUbuntuEphemeralTlsCert(tlsDir, certFile, keyFile);
+
   const paths: UbuntuRunPaths = {
     runId,
     runDir,
     worktreesDir,
+    tlsDir,
+    certFile,
+    keyFile,
+    certPem,
     pidFile,
     logFile,
     dbName,
@@ -460,8 +534,6 @@ export async function runWithUbuntuHarness<T>(
       ? { devContainerImage: options.devContainerImage }
       : {}),
   };
-
-  await runSsh(`mkdir -p ${worktreesDir}`);
 
   const profileDir = createVerifiedDisposableProfileDir();
   let currentPid: number | undefined;
@@ -474,11 +546,12 @@ export async function runWithUbuntuHarness<T>(
     context = await chromium.launchPersistentContext(profileDir, {
       channel: "msedge",
       headless: true,
+      ignoreHTTPSErrors: true,
       viewport: { width: 1280, height: 800 },
     });
 
     const page = context.pages()[0] ?? (await context.newPage());
-    options.onReady?.({ profileDir, pid: currentPid, dbName });
+    options.onReady?.({ profileDir, pid: currentPid, dbName, runDir });
 
     return await fn({
       url: UBUNTU_URL,
@@ -486,6 +559,8 @@ export async function runWithUbuntuHarness<T>(
       dbName,
       runDir,
       worktreesDir,
+      tlsDir,
+      certPem,
       logFile,
       context,
       page,

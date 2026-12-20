@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { CopilotAbortedError, CopilotSdkError } from "./errors.ts";
 
 export interface AgentRunContext {
@@ -6,8 +8,20 @@ export interface AgentRunContext {
   readonly attemptId: number;
   readonly authorId: string;
   readonly authorLogin: string;
+  readonly repository?: string | null;
   readonly worktreePath?: string;
   readonly signal?: AbortSignal;
+}
+
+export interface PrRepairContext {
+  readonly intentId: string;
+  readonly prNumber: number;
+  readonly repo: string;
+  readonly branch: string;
+  readonly headSha: string;
+  readonly status: string;
+  readonly feedback?: string;
+  readonly repairAttempt: number;
 }
 
 export interface AgentToolDefinition {
@@ -28,11 +42,14 @@ export interface RunPromptInput {
   sessionId: string;
   runId: string;
   attemptId?: number;
+  repository?: string | null;
   worktreePath?: string;
+  artifactsDir?: string;
   sdkSessionId?: string;
   prompt: string;
   history: readonly ConversationMessage[];
   answer?: string;
+  prRepairContext?: PrRepairContext;
   signal?: AbortSignal;
 }
 
@@ -424,7 +441,222 @@ function createWorkspaceStartupFailStep(): DeterministicRunStep {
   };
 }
 
+function createPrWorkflowStep(): DeterministicRunStep {
+  return {
+    chunks: [],
+    delayMs: 2,
+    runWithTools: async (tools, input, onDelta) => {
+      const pushBranch = findTool(tools, "github.pushBranch");
+      const openPr = findTool(tools, "github.openPullRequest");
+      const mergePr = findTool(tools, "github.mergePullRequest");
+
+      const repo =
+        extractQuotedParam(input.prompt, "repo") ??
+        input.repository ??
+        "acme/archon-demo";
+      const branch =
+        extractQuotedParam(input.prompt, "branch") ?? `feat/${input.runId.slice(0, 8)}`;
+      const title =
+        extractQuotedParam(input.prompt, "title") ?? "Automated PR workflow";
+      const initialSha =
+        extractQuotedParam(input.prompt, "sha") ?? "1111111111111111111111111111111111111111";
+
+      if (input.prRepairContext !== undefined) {
+        const ctx = input.prRepairContext;
+        if (ctx.status === "approved") {
+          const merged = (await mergePr.handler({
+            repo: ctx.repo,
+            prNumber: ctx.prNumber,
+            expectedHeadSha: ctx.headSha,
+          })) as { prNumber: number; headSha: string; status: string };
+          onDelta(`Merged PR #${merged.prNumber} at \`${merged.headSha}\`.\n`);
+          return;
+        }
+
+        const nextSha = `${String(ctx.repairAttempt + 1).repeat(8)}${ctx.headSha.slice(8)}`.slice(
+          0,
+          40,
+        );
+        if (input.worktreePath !== undefined) {
+          const writeFile = tools.find((t) => t.name === "workspace.writeFile");
+          const runCommand = tools.find((t) => t.name === "workspace.runCommand");
+          if (writeFile !== undefined) {
+            await writeFile.handler({
+              path: "pr-repair.txt",
+              content: `repair-${ctx.repairAttempt}-${nextSha}`,
+            });
+          }
+          if (runCommand !== undefined) {
+            await runCommand.handler({
+              command: "test-file",
+              args: ["pr-repair.txt", `repair-${ctx.repairAttempt}-${nextSha}`],
+            });
+          }
+        }
+        await pushBranch.handler({
+          repo: ctx.repo,
+          branch: ctx.branch,
+          headSha: nextSha,
+        });
+        onDelta(
+          `Applied automatic repair #${ctx.repairAttempt} for PR #${ctx.prNumber} and pushed \`${nextSha}\`.\n`,
+        );
+        return;
+      }
+
+      if (input.worktreePath !== undefined) {
+        const writeFile = tools.find((t) => t.name === "workspace.writeFile");
+        const runCommand = tools.find((t) => t.name === "workspace.runCommand");
+        if (writeFile !== undefined) {
+          await writeFile.handler({
+            path: "pr-change.txt",
+            content: `initial-${initialSha}`,
+          });
+        }
+        if (runCommand !== undefined) {
+          await runCommand.handler({
+            command: "test-file",
+            args: ["pr-change.txt", `initial-${initialSha}`],
+          });
+        }
+      }
+
+      await pushBranch.handler({ repo, branch, headSha: initialSha });
+      const opened = (await openPr.handler({
+        repo,
+        branch,
+        title,
+        headSha: initialSha,
+      })) as { prNumber: number; url: string; headSha: string };
+      onDelta(`Opened PR #${opened.prNumber} (${opened.url}) at \`${opened.headSha}\`.\n`);
+    },
+  };
+}
+
+// 1x1 transparent PNG
+const MINIMAL_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+function createArtifactsFixtureStep(): DeterministicRunStep {
+  return {
+    chunks: [],
+    delayMs: 2,
+    runWithTools: async (_tools, input, onDelta) => {
+      const artifactsRoot = input.artifactsDir;
+      const sdkSessionId = input.sdkSessionId ?? `offline-sdk-${input.runId}`;
+      if (artifactsRoot === undefined || artifactsRoot.trim().length === 0) {
+        throw new CopilotSdkError("Artifacts root is not configured for [fixture:artifacts].");
+      }
+      const filesDir = path.join(artifactsRoot, sdkSessionId, "files");
+      fs.mkdirSync(filesDir, { recursive: true });
+
+      const setName = extractQuotedParam(input.prompt, "set") ?? "alice";
+      const probeUrl =
+        extractQuotedParam(input.prompt, "probeUrl") ?? "http://127.0.0.1:1/blocked-remote.png";
+      const linkTarget =
+        extractQuotedParam(input.prompt, "linkTarget") ?? "https://example.com/artifact-link";
+
+      if (setName === "bob" || setName === "collision") {
+        fs.writeFileSync(
+          path.join(filesDir, "report.md"),
+          [
+            "# Bob Report (Collision)",
+            "",
+            "This file collides with Alice's report.md and should become report-2.md.",
+            "",
+            "Unredacted synthetic marker: token=BOB_UNREDACTED_ARTIFACT_SECRET",
+          ].join("\n"),
+          "utf8",
+        );
+        fs.writeFileSync(
+          path.join(filesDir, "notes.txt"),
+          "Bob plain text note with unredacted secret: ghp_BOBARTIFACTUNREDACTED1234567890ABCD\n",
+          "utf8",
+        );
+        onDelta(`Generated Bob artifact set in SDK session \`${sdkSessionId}\`.\n`);
+        return;
+      }
+
+      // Default "alice" artifact set covering Markdown, HTML, code, PNG, SVG, and binary .bin
+      fs.writeFileSync(
+        path.join(filesDir, "report.md"),
+        [
+          "# Alice Release Report",
+          "",
+          "Unredacted synthetic artifact token: `ghp_ALICEARTIFACTUNREDACTED1234567890AB`",
+          "",
+          'Hostile inline script: <script>window.__mdViewerXss = true;</script>',
+          'Allowed link: [Release Docs](https://example.com/docs)',
+        ].join("\n"),
+        "utf8",
+      );
+
+      fs.writeFileSync(
+        path.join(filesDir, "preview.html"),
+        [
+          "<!DOCTYPE html>",
+          "<html>",
+          "<head><title>Preview Report</title><style>body { font-family: sans-serif; color: #222; }</style></head>",
+          "<body>",
+          "  <h1>Sandboxed HTML Artifact</h1>",
+          `  <img src="${probeUrl}" alt="remote probe">`,
+          `  <link rel="stylesheet" href="${probeUrl}?css=1">`,
+          `  <form id="probe-form" action="${probeUrl}?form=1" method="POST"><button id="submit-btn" type="submit">Submit</button></form>`,
+          `  <a id="ext-link" href="${linkTarget}">Open External Reference</a>`,
+          "  <script>",
+          "    window.__htmlArtifactExecuted = true;",
+          "    document.documentElement.dataset.scriptRan = 'yes';",
+          `    fetch(${JSON.stringify(probeUrl + "?fetch=1")}).catch(function(){});`,
+          "    try { window.top.location = 'about:blank'; } catch (_) {}",
+          "    try { window.parent.__sameOriginHit = true; } catch (_) {}",
+          "  </script>",
+          "</body>",
+          "</html>",
+        ].join("\n"),
+        "utf8",
+      );
+
+      fs.mkdirSync(path.join(filesDir, "src"), { recursive: true });
+      fs.writeFileSync(
+        path.join(filesDir, "src", "example.ts"),
+        [
+          "// Example TypeScript artifact with hostile angle brackets",
+          'export const greeting = "<script>window.__codeXss = true;</script>";',
+          "export function add(a: number, b: number): number {",
+          "  return a + b;",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      fs.writeFileSync(
+        path.join(filesDir, "pixel.png"),
+        Buffer.from(MINIMAL_PNG_BASE64, "base64"),
+      );
+
+      fs.writeFileSync(
+        path.join(filesDir, "diagram.svg"),
+        '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><script>window.__svgXss=true;</script><rect width="32" height="32" fill="#2563eb"/></svg>',
+        "utf8",
+      );
+
+      fs.writeFileSync(
+        path.join(filesDir, "archive.bin"),
+        Buffer.from([0x00, 0x01, 0x02, 0x03, 0x42, 0x49, 0x4e]),
+      );
+
+      onDelta(`Generated Alice artifact set in SDK session \`${sdkSessionId}\`.\n`);
+    },
+  };
+}
+
 export function resolveDefaultOfflineStep(input: RunPromptInput): DeterministicRunStep {
+  if (input.prompt.includes("[fixture:artifacts]")) {
+    return createArtifactsFixtureStep();
+  }
+  if (input.prompt.includes("[fixture:pr-workflow]")) {
+    return createPrWorkflowStep();
+  }
   if (input.prompt.includes("[fixture:workspace-edit-and-run]")) {
     return createWorkspaceEditAndRunStep();
   }

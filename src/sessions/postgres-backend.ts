@@ -1,15 +1,18 @@
 import { Pool, type PoolClient } from "pg";
+import type { PullRequestStatus } from "../github/index.ts";
 import type {
   CommittedSessionEvent,
   PendingQuestion,
   PersistedRunRecord,
   PersistedSessionRecord,
   PersistedTurnRecord,
+  PullRequestRecord,
   RunStatus,
   SaveSessionOptions,
   SessionMemberInfo,
   SessionPersistence,
   TurnKind,
+  WaitingReason,
 } from "./types.ts";
 
 const MAX_RETAINED_EVENTS = 500;
@@ -65,6 +68,9 @@ interface RunRow {
   status: RunStatus;
   attempt_id: number;
   worktree_path: string | null;
+  sdk_session_id: string | null;
+  waiting_reason: WaitingReason | null;
+  waiting_pr_intent_id: string | null;
   pending_question_json: PendingQuestion | null;
   answer: string | null;
   error_message: string | null;
@@ -73,6 +79,24 @@ interface RunRow {
   completed_at: Date | string | null;
   position: number;
   queue_order: number | null;
+}
+
+interface PullRequestRow {
+  intent_id: string;
+  session_id: string;
+  run_id: string;
+  repo: string;
+  branch: string;
+  pr_number: number | null;
+  url: string | null;
+  title: string;
+  head_sha: string;
+  status: PullRequestStatus;
+  repair_attempts: number;
+  created_by_github_id: string;
+  last_feedback_key: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
 }
 
 interface EventRow {
@@ -227,6 +251,21 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
         `);
 
         await client.query(`
+          ALTER TABLE sessions_runs
+            ADD COLUMN IF NOT EXISTS sdk_session_id TEXT NULL;
+        `);
+
+        await client.query(`
+          ALTER TABLE sessions_runs
+            ADD COLUMN IF NOT EXISTS waiting_reason TEXT NULL;
+        `);
+
+        await client.query(`
+          ALTER TABLE sessions_runs
+            ADD COLUMN IF NOT EXISTS waiting_pr_intent_id TEXT NULL;
+        `);
+
+        await client.query(`
           CREATE UNIQUE INDEX IF NOT EXISTS sessions_runs_session_request_uidx
             ON sessions_runs (session_id, request_id)
             WHERE request_id IS NOT NULL;
@@ -235,6 +274,36 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
         await client.query(`
           CREATE INDEX IF NOT EXISTS sessions_runs_session_pos_idx
             ON sessions_runs (session_id, position ASC);
+        `);
+
+        await client.query(`
+          CREATE TABLE IF NOT EXISTS sessions_pull_requests (
+            intent_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES sessions_sessions(id) ON DELETE CASCADE,
+            run_id TEXT NOT NULL,
+            repo TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            pr_number INTEGER NULL,
+            url TEXT NULL,
+            title TEXT NOT NULL,
+            head_sha TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('open', 'ci_failed', 'changes_requested', 'approved', 'merged', 'closed')),
+            repair_attempts INTEGER NOT NULL DEFAULT 0,
+            created_by_github_id TEXT NOT NULL,
+            last_feedback_key TEXT NULL,
+            created_at TIMESTAMPTZ NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL
+          );
+        `);
+
+        await client.query(`
+          CREATE INDEX IF NOT EXISTS sessions_pull_requests_session_idx
+            ON sessions_pull_requests (session_id, created_at ASC);
+        `);
+
+        await client.query(`
+          CREATE INDEX IF NOT EXISTS sessions_pull_requests_run_idx
+            ON sessions_pull_requests (run_id);
         `);
 
         await client.query(`
@@ -261,7 +330,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
         return { nextOrder: 0, sessions: [] };
       }
 
-      const [participantsRes, turnsRes, runsRes, eventsRes] = await Promise.all([
+      const [participantsRes, turnsRes, runsRes, prsRes, eventsRes] = await Promise.all([
         pool.query<ParticipantRow>(
           `SELECT session_id, github_id, login, avatar_url, position
            FROM sessions_participants
@@ -276,10 +345,18 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
         pool.query<RunRow>(
           `SELECT id, session_id, author_id, author_login, prompt, prompt_fingerprint, request_id,
                   user_turn_id, assistant_turn_id, status, attempt_id, worktree_path,
+                  sdk_session_id, waiting_reason, waiting_pr_intent_id,
                   pending_question_json, answer, error_message,
                   created_at, started_at, completed_at, position, queue_order
            FROM sessions_runs
            ORDER BY session_id ASC, position ASC`,
+        ),
+        pool.query<PullRequestRow>(
+          `SELECT intent_id, session_id, run_id, repo, branch, pr_number, url, title,
+                  head_sha, status, repair_attempts, created_by_github_id,
+                  last_feedback_key, created_at, updated_at
+           FROM sessions_pull_requests
+           ORDER BY session_id ASC, created_at ASC, intent_id ASC`,
         ),
         pool.query<EventRow>(
           `SELECT session_id, seq, payload_json
@@ -348,6 +425,11 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           status: row.status,
           attemptId: row.attempt_id,
           ...(row.worktree_path !== null ? { worktreePath: row.worktree_path } : {}),
+          ...(row.sdk_session_id !== null ? { sdkSessionId: row.sdk_session_id } : {}),
+          ...(row.waiting_reason !== null ? { waitingReason: row.waiting_reason } : {}),
+          ...(row.waiting_pr_intent_id !== null
+            ? { waitingPrIntentId: row.waiting_pr_intent_id }
+            : {}),
           ...(row.pending_question_json !== null
             ? { pendingQuestion: row.pending_question_json }
             : {}),
@@ -368,6 +450,32 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           }
           reqIndex[row.request_id] = row.id;
         }
+      }
+
+      const prsBySession = new Map<string, PullRequestRecord[]>();
+      for (const row of prsRes.rows) {
+        let list = prsBySession.get(row.session_id);
+        if (!list) {
+          list = [];
+          prsBySession.set(row.session_id, list);
+        }
+        list.push({
+          intentId: row.intent_id,
+          sessionId: row.session_id,
+          runId: row.run_id,
+          repo: row.repo,
+          branch: row.branch,
+          prNumber: row.pr_number,
+          url: row.url,
+          title: row.title,
+          headSha: row.head_sha,
+          status: row.status,
+          repairAttempts: row.repair_attempts,
+          createdByGithubId: row.created_by_github_id,
+          ...(row.last_feedback_key !== null ? { lastFeedbackKey: row.last_feedback_key } : {}),
+          createdAt: toIso(row.created_at),
+          updatedAt: toIso(row.updated_at),
+        });
       }
 
       const eventsBySession = new Map<string, CommittedSessionEvent[]>();
@@ -406,6 +514,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           requestIndex: requestIndexBySession.get(row.id) ?? {},
           turns: turnsBySession.get(row.id) ?? [],
           runs: runsBySession.get(row.id) ?? [],
+          pullRequests: prsBySession.get(row.id) ?? [],
           events: events.slice(-MAX_RETAINED_EVENTS),
         });
       }
@@ -505,14 +614,18 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
             `INSERT INTO sessions_runs (
                id, session_id, author_id, author_login, prompt, prompt_fingerprint, request_id,
                user_turn_id, assistant_turn_id, status, attempt_id, worktree_path,
+               sdk_session_id, waiting_reason, waiting_pr_intent_id,
                pending_question_json, answer, error_message,
                created_at, started_at, completed_at, position, queue_order
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
              ON CONFLICT (id) DO UPDATE SET
                status = EXCLUDED.status,
                attempt_id = EXCLUDED.attempt_id,
                worktree_path = EXCLUDED.worktree_path,
+               sdk_session_id = EXCLUDED.sdk_session_id,
+               waiting_reason = EXCLUDED.waiting_reason,
+               waiting_pr_intent_id = EXCLUDED.waiting_pr_intent_id,
                pending_question_json = EXCLUDED.pending_question_json,
                answer = EXCLUDED.answer,
                error_message = EXCLUDED.error_message,
@@ -532,6 +645,9 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
               run.status,
               run.attemptId,
               run.worktreePath ?? null,
+              run.sdkSessionId ?? null,
+              run.waitingReason ?? null,
+              run.waitingPrIntentId ?? null,
               run.pendingQuestion ? JSON.stringify(run.pendingQuestion) : null,
               run.answer ?? null,
               run.errorMessage ?? null,
@@ -540,6 +656,44 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
               run.completedAt ?? null,
               position >= 0 ? position : 0,
               run.queueOrder ?? null,
+            ],
+          );
+        }
+
+        const prsToWrite = options?.changedPullRequests ?? session.pullRequests ?? [];
+        for (const pr of prsToWrite) {
+          await client.query(
+            `INSERT INTO sessions_pull_requests (
+               intent_id, session_id, run_id, repo, branch, pr_number, url, title,
+               head_sha, status, repair_attempts, created_by_github_id,
+               last_feedback_key, created_at, updated_at
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+             ON CONFLICT (intent_id) DO UPDATE SET
+               pr_number = EXCLUDED.pr_number,
+               url = EXCLUDED.url,
+               title = EXCLUDED.title,
+               head_sha = EXCLUDED.head_sha,
+               status = EXCLUDED.status,
+               repair_attempts = EXCLUDED.repair_attempts,
+               last_feedback_key = EXCLUDED.last_feedback_key,
+               updated_at = EXCLUDED.updated_at`,
+            [
+              pr.intentId,
+              session.id,
+              pr.runId,
+              pr.repo,
+              pr.branch,
+              pr.prNumber,
+              pr.url,
+              pr.title,
+              pr.headSha,
+              pr.status,
+              pr.repairAttempts,
+              pr.createdByGithubId,
+              pr.lastFeedbackKey ?? null,
+              pr.createdAt,
+              pr.updatedAt,
             ],
           );
         }

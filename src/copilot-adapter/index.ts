@@ -21,6 +21,7 @@ import {
   type ConversationMessage,
   type DeterministicRunStep,
   type OfflineScript,
+  type PrRepairContext,
   type RunPromptInput,
 } from "./fixtures.ts";
 import {
@@ -56,6 +57,7 @@ export type {
   DeterministicRunStep,
   LiveSdkClientOptions,
   OfflineScript,
+  PrRepairContext,
   ResumeSessionConfig,
   RunPromptInput,
   SdkClientFactory,
@@ -71,6 +73,7 @@ export interface RunPromptCallbacks {
   readonly onDelta: (delta: string) => void;
   readonly onQuestion?: (question: string) => void;
   readonly onBlocked?: (reason: string) => void;
+  readonly onSdkSessionId?: (sdkSessionId: string) => void;
   readonly onComplete?: () => void;
   readonly onError?: (error: CopilotAdapterError) => void;
 }
@@ -142,6 +145,7 @@ function buildRunContext(input: RunPromptInput): AgentRunContext {
     attemptId: input.attemptId ?? 1,
     authorId: input.userId,
     authorLogin: input.authorLogin ?? input.userId,
+    ...(input.repository !== undefined ? { repository: input.repository } : {}),
     ...(input.worktreePath !== undefined ? { worktreePath: input.worktreePath } : {}),
     ...(input.signal !== undefined ? { signal: input.signal } : {}),
   });
@@ -192,11 +196,20 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
           throw err;
         }
         try {
-          const step = script(input);
-          const boundTools = resolveBoundTools(input);
+          const resolvedSdkSessionId =
+            input.sdkSessionId !== undefined && input.sdkSessionId.trim().length > 0
+              ? input.sdkSessionId.trim()
+              : `offline-sdk-${input.runId}`;
+          callbacks.onSdkSessionId?.(resolvedSdkSessionId);
+          const resolvedInput: RunPromptInput = {
+            ...input,
+            sdkSessionId: resolvedSdkSessionId,
+          };
+          const step = script(resolvedInput);
+          const boundTools = resolveBoundTools(resolvedInput);
           const outcome = await runOfflineStep(
             step,
-            input,
+            resolvedInput,
             {
               onDelta: callbacks.onDelta,
               ...(callbacks.onQuestion ? { onQuestion: callbacks.onQuestion } : {}),
@@ -388,6 +401,9 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
           session = await activeClient.resumeSession(input.sdkSessionId.trim(), resumeConfig);
         } else {
           session = await activeClient.createSession(sessionConfig);
+        }
+        if (session.sessionId !== undefined && session.sessionId.trim().length > 0) {
+          callbacks.onSdkSessionId?.(session.sessionId.trim());
         }
         if (signal?.aborted) {
           throw new CopilotAbortedError();
