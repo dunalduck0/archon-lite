@@ -126,3 +126,10 @@
 | Approve the saved design and plan? | Yes. Link prior decisions rather than deleting released behavior. Implement T-14 through T-17 in order; preserve exact-candidate arena gates, unchanged CI and the no-PR boundary. |
 | Is the host's piped crash collector a release blocker? | No; coordinator accepts the residual host risk. `homeserver-dev` runs Apport via `core_pattern` with `suid_dumpable=2`. The shell soft core limit is zero; start the credentialed runtime with both soft and hard limits zero. Apport receives the crashed process limit via `%c` and normally ignores executables outside Ubuntu packages, including the arena-installed Node and Copilot CLI. This is not a guarantee against process-memory collection or later host-policy changes. Do not change shared kernel settings. Credential binding, no credentials in the dev container, and redaction before storage, logging and display remain required. |
 | How should later live acceptance avoid churning the shared OAuth app? | Preserve valid grants and browser recovery authority. Do not log out real acceptance users or request new device consent unless GitHub rejects the stored grant with HTTP 401 or a named target scenario requires fresh sign-in. Keep live browser sessions usable for a day unless the design says otherwise. Tell the coordinator before any future private device dialog appears; do not put codes in chat or logs. |
+
+## v0.15
+
+| Question | Arena proxy decision |
+|---|---|
+| Is a recorded target enough, or must this increment prove GitHub repository permission? | A fixed recorded repository is enough. Select the corresponding scratch repository server-side for each verified author. Record its numeric ID and name; do not fetch contents, request scopes, or claim permission proof. |
+| Approve the saved design and repository map? | Yes. Keep one serial execution slot shared with the probe. Prove both authors' bindings in controlled tests, then at most one live Alice prompt under existing authority. Bob's live queued work remains outstanding. Do not obtain fresh consent in this increment or turn a retained grant into browser authority. |

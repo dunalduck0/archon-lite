@@ -15,6 +15,24 @@ type RecoveryRow = { account_id: string; expires_ms: string; verifier: Buffer };
 const subkey = (key: Buffer, label: string) => Buffer.from(hkdfSync('sha256', key, '', label, 32));
 const keyCheck = (key: Buffer) => subkey(key, 'c4-oauth-key-check-v1');
 
+async function verifyKey(writer: Writer, expected: Buffer) {
+  const { rows } = await writer.query<{ verifier: Buffer }>('SELECT verifier FROM public.c4_oauth_key_check WHERE singleton');
+  const check = rows[0]?.verifier;
+  if (rows.length !== 1 || !Buffer.isBuffer(check) || check.length !== 32 ||
+      !timingSafeEqual(check, expected)) throw unavailable();
+}
+
+async function requireGrantTables(writer: Writer) {
+  await writer.query('SELECT account_id, generation, disabled, expires_ms, nonce, tag, ciphertext FROM public.c4_oauth_grant LIMIT 0');
+  await writer.query('SELECT digest, account_id, expires_ms, verifier FROM public.c4_oauth_recovery LIMIT 0');
+}
+
+// Offline upgrade, inside its already-owned writer transaction.
+export async function requireOAuthGrantSchema(writer: Writer, key: Buffer) {
+  await verifyKey(writer, keyCheck(key));
+  await requireGrantTables(writer);
+}
+
 // Used only inside the explicit pristine-database provision transaction.
 export async function installOAuthGrantSchema(writer: Writer, key: Buffer) {
   await writer.query(`CREATE TABLE public.c4_oauth_grant (
@@ -86,10 +104,7 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
       try {
         await writer.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
         await requireOAuthWorkspace(writer);
-        const { rows } = await writer.query<{ verifier: Buffer }>('SELECT verifier FROM public.c4_oauth_key_check WHERE singleton');
-        const check = rows[0]?.verifier;
-        if (rows.length !== 1 || !Buffer.isBuffer(check) || check.length !== 32 ||
-            !timingSafeEqual(check, expectedKeyCheck)) throw unavailable();
+        await verifyKey(writer, expectedKeyCheck);
         const value = await action();
         committing = true;
         if ((await writer.query('COMMIT')).command !== 'COMMIT') throw unavailable();
@@ -130,16 +145,41 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
     if (result.rowCount !== 1) throw unavailable();
   }
 
+  async function exactGrant(accountId: number, generation: string) {
+    const row = await grant(accountId);
+    if (!row || row.generation !== generation) return undefined;
+    const token = unseal(accountId, row);
+    if (row.disabled) return undefined;
+    const expiry = grantExpiry(row);
+    if (expiry !== null && expiry <= Date.now()) {
+      await disableRow(accountId, row, token);
+      return undefined;
+    }
+    return { token };
+  }
+
   try {
-    await run(async () => {
-      await writer.query('SELECT account_id, generation, disabled, expires_ms, nonce, tag, ciphertext FROM public.c4_oauth_grant LIMIT 0');
-      await writer.query('SELECT digest, account_id, expires_ms, verifier FROM public.c4_oauth_recovery LIMIT 0');
-    });
+    await run(() => requireGrantTables(writer));
   } catch {
     await writer.close();
     throw unavailable();
   }
   return {
+    selectGeneration(accountId: number, generation: string) {
+      if (!validAccount(accountId)) throw unavailable();
+      return run(() => exactGrant(accountId, generation));
+    },
+    // For C-15 persistence only. The callback shares the writer and transaction,
+    // but receives neither grant plaintext nor transaction/lifecycle methods.
+    validationTransaction<T>(action: (transaction: {
+      query: Writer['query'];
+      hasGeneration(accountId: number, generation: string): Promise<boolean>;
+    }) => Promise<T>) {
+      return run(() => action({
+        query: writer.query,
+        hasGeneration: async (accountId, generation) => !!await exactGrant(accountId, generation),
+      }));
+    },
     async commit(accountId: number, token: string, grantExpiresAt: number | null = null) {
       if (!validAccount(accountId) || !validGrant(token) ||
           (grantExpiresAt !== null && (!Number.isSafeInteger(grantExpiresAt) || grantExpiresAt <= Date.now()))) throw unavailable();

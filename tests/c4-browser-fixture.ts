@@ -29,6 +29,8 @@ export async function withBrowser(
     context: Awaited<ReturnType<typeof chromium.launchPersistentContext>>;
     root: string;
     version: string;
+    closeBrowser: () => Promise<void>;
+    reopenBrowser: () => ReturnType<typeof chromium.launchPersistentContext>;
   }) => Promise<void>,
   chat?: Parameters<typeof listenConversation>[0],
   hosted?: { origin: string; spki: string },
@@ -54,33 +56,53 @@ export async function withBrowser(
     phase = 'profile';
     await mkdir(profile);
     if ((await readdir(profile)).length !== 0) throw new Error('Edge profile is not fresh');
-    phase = 'Edge launch';
-    context = await chromium.launchPersistentContext(profile, {
-      channel: 'msedge', headless: true, timeout: 15_000, artifactsDir: root,
-      env: { ...process.env, TMP: root, TEMP: root },
-      args: ['--enable-automation', '--disable-background-networking', '--no-first-run',
-        ...(hosted ? [`--ignore-certificate-errors-spki-list=${hosted.spki}`, '--no-proxy-server'] : [])],
-      serviceWorkers: 'block',
-    });
-    await context.route('**/*', route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
+    const launchBrowser = async () => {
+      phase = 'Edge launch';
+      const launched = context = await chromium.launchPersistentContext(profile, {
+        channel: 'msedge', headless: true, timeout: 15_000, artifactsDir: root,
+        env: { ...process.env, TMP: root, TEMP: root },
+        args: ['--enable-automation', '--disable-background-networking', '--no-first-run',
+          ...(hosted ? [`--ignore-certificate-errors-spki-list=${hosted.spki}`, '--no-proxy-server'] : [])],
+        serviceWorkers: 'block',
+      });
+      if (signal.aborted) {
+        await launched.close();
+        signal.throwIfAborted();
+      }
+      await launched.route('**/*', route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
+      signal.throwIfAborted();
+      phase = 'profile attestation';
+      const session = await launched.newCDPSession(launched.pages()[0]);
+      const { product } = await session.send('Browser.getVersion');
+      const { arguments: browserArguments } = await session.send('Browser.getBrowserCommandLine');
+      await session.detach();
+      if (!browserArguments.includes(`--user-data-dir=${profile}`) ||
+          !browserArguments.some(argument => /^--headless(?:=|$)/.test(argument)) ||
+          browserArguments.some(argument => /^(--ignore-certificate-errors|--allow-insecure-localhost)(=|$)/.test(argument)) ||
+          (hosted && browserArguments.filter(arg => arg.startsWith('--ignore-certificate-errors-spki-list=')).join() !==
+            `--ignore-certificate-errors-spki-list=${hosted.spki}`)) {
+        throw new Error('Disposable headless profile not confirmed');
+      }
+      const version = /^[\w -]+\/(\d+(?:\.\d+)+)$/.exec(product)?.[1];
+      if (!version) throw new Error('Edge version unavailable');
+      phase = 'fixture';
+      return { context: launched, version };
+    };
+    const launched = await launchBrowser();
     signal.addEventListener('abort', interrupt, { once: true });
-    signal.throwIfAborted();
-    phase = 'profile attestation';
-    const session = await context.newCDPSession(context.pages()[0]);
-    const { product } = await session.send('Browser.getVersion');
-    const { arguments: browserArguments } = await session.send('Browser.getBrowserCommandLine');
-    await session.detach();
-    if (!browserArguments.includes(`--user-data-dir=${profile}`) ||
-        !browserArguments.some(argument => /^--headless(?:=|$)/.test(argument)) ||
-        browserArguments.some(argument => /^(--ignore-certificate-errors|--allow-insecure-localhost)(=|$)/.test(argument)) ||
-        (hosted && browserArguments.filter(arg => arg.startsWith('--ignore-certificate-errors-spki-list=')).join() !==
-          `--ignore-certificate-errors-spki-list=${hosted.spki}`)) {
-      throw new Error('Disposable headless profile not confirmed');
-    }
-    const version = /^[\w -]+\/(\d+(?:\.\d+)+)$/.exec(product)?.[1];
-    if (!version) throw new Error('Edge version unavailable');
-    phase = 'fixture';
-    await run({ origin, context, root, version });
+    await run({ origin, ...launched, root,
+      async closeBrowser() {
+        if (!context) throw new Error('Edge profile not open');
+        // Closing a persistent context waits for its owned browser to exit.
+        await context.close();
+        context = undefined;
+      },
+      async reopenBrowser() {
+        if (context) throw new Error('Edge profile still open');
+        signal.throwIfAborted();
+        return (await launchBrowser()).context;
+      },
+    });
     signal.throwIfAborted();
   } catch (error) {
     if (signal.aborted) signal.throwIfAborted();

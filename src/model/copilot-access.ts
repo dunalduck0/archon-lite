@@ -52,6 +52,8 @@ export type AccessAttempt = {
   login: string;
   signal: AbortSignal;
   isCurrent(signal: AbortSignal): Promise<boolean>;
+  // Only queued validation supplies this. True means its exact intent committed.
+  confirmSendIntent?(signal: AbortSignal): Promise<boolean>;
 };
 export type AccessResult =
   | { status: 'completed'; retirement: 'confirmed' }
@@ -130,7 +132,7 @@ export function createCopilotAccessRunner(
   createClient: (options: CopilotClientOptions) => Client,
   { attemptMs = 75_000, retirementMs = 8_000 } = {},
 ) {
-  return async ({ token, login, signal: authority, isCurrent }: AccessAttempt): Promise<AccessResult> => {
+  return async ({ token, login, signal: authority, isCurrent, confirmSendIntent }: AccessAttempt): Promise<AccessResult> => {
     if (!/^[A-Za-z0-9_]{1,2048}$/.test(token) || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login) ||
         authority.aborted) return { status: 'denied' };
     const signal = AbortSignal.any([authority, AbortSignal.timeout(attemptMs)]);
@@ -147,7 +149,8 @@ export function createCopilotAccessRunner(
       if (runtime.sdkVersion !== '2.0.13-preview.3') return { status: 'runtime-unqualified' };
       fence = join(runtime.parent, fenceName);
       signal.throwIfAborted();
-      await until(signal, mkdir(fence, { mode: 0o700 }));
+      // Do not return while the filesystem may still create a fence.
+      await mkdir(fence, { mode: 0o700 });
     } catch (error) {
       return { status: exists(error) ? 'fenced' : authority.aborted ? 'denied' : 'unavailable' };
     }
@@ -211,6 +214,11 @@ export function createCopilotAccessRunner(
       }
       if (!await until(signal, restricted(session, workspace, signal))) return 'unsafe-runtime';
       if (!await current()) return 'denied';
+      if (confirmSendIntent) {
+        signal.throwIfAborted();
+        if (await until(signal, confirmSendIntent(signal)) !== true) return 'unavailable';
+        if (!await current()) return 'denied';
+      }
       signal.throwIfAborted();
       const reply = await until(signal, session.sendAndWait({ prompt }, replyTimeout));
       const tools = reply?.data?.toolRequests;
@@ -238,7 +246,8 @@ export function createCopilotAccessRunner(
         await Promise.all([root, control].map(path => rm(path, { recursive: true, force: true })));
       })());
       // A late cleanup after a deadline cannot reopen the fence.
-      await until(retirement, rmdir(fence));
+      retirement.throwIfAborted();
+      await rmdir(fence);
     } catch {
       return { status: 'retirement-unconfirmed' };
     }

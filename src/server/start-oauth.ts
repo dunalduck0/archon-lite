@@ -1,9 +1,31 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { openOAuthGrantStore, readOAuthGrantKey } from '../conversation/oauth-grant-store.ts';
 import { privateFile, readDatabaseSettings } from '../conversation/private-input.ts';
-import { openOAuthWorkspaceReads } from '../conversation/workspace-store.ts';
+import { oauthAccountActor, openOAuthWorkspaceReads } from '../conversation/workspace-store.ts';
 import { oauthAdmission } from './oauth-admission.ts';
 import { listenOAuth, oauthOrigin } from './oauth-http.ts';
 import { githubOAuth } from './oauth-provider.ts';
+import { createOAuthValidationQueue } from './oauth-validation-queue.ts';
+import { createOAuthValidationSlot } from './oauth-validation-slot.ts';
+import { createOAuthValidationStore } from './oauth-validation-store.ts';
+
+const recordedRepositories = new Map([
+  [51274745, { repositoryId: 1504639944, repository: 'dunalduck0/archon-lite-arena' }],
+  [371530974, { repositoryId: 1504658988, repository: 'dunalduck2/archon-lite-arena-bob' }],
+]);
+
+export function oauthValidationRoutes(queue: Pick<ReturnType<typeof createOAuthValidationQueue>, 'submit'>,
+  store: Pick<ReturnType<typeof createOAuthValidationStore>, 'lookup' | 'status'>) {
+  return {
+    lookup: store.lookup,
+    status: store.status,
+    async submit(input: Omit<Parameters<typeof queue.submit>[0], 'repositoryId' | 'repository'>) {
+      const recorded = recordedRepositories.get(input.accountId);
+      return recorded ? queue.submit({ ...input, ...recorded }) : 'forbidden' as const;
+    },
+  };
+}
 
 export async function startOAuth() {
   if (process.platform !== 'linux') throw new Error('Hosted OAuth requires Linux');
@@ -13,24 +35,46 @@ export async function startOAuth() {
   const reads = await openOAuthWorkspaceReads(database);
   const grants = await openOAuthGrantStore(database, grantKey);
   const { C4_OAUTH_ACCESS_DIR: runtimeDirectory, C4_OAUTH_ACCESS_CLI: cliExecutable } = process.env;
-  const runtime = runtimeDirectory && cliExecutable ? { runtimeDirectory, cliExecutable } : undefined;
-  const identity = oauthAdmission(githubOAuth(), grants, [51274745, 371530974], reads.isMember, undefined, {
-    runtime,
+  const slot = runtimeDirectory && cliExecutable ?
+    createOAuthValidationSlot(join(homedir(), 'arena/c4'), async attempt => {
+      const { createCopilotAccessRuntime } = await import('../model/copilot-access.ts');
+      return createCopilotAccessRuntime({ runtimeDirectory, cliExecutable })(attempt);
+    }) : undefined;
+  const provider = githubOAuth();
+  const roster = [51274745, 371530974];
+  const store = createOAuthValidationStore(grants);
+  const queue = slot && createOAuthValidationQueue({
+    store,
+    grants,
+    account: provider.account,
+    slot,
+    async isAllowed(accountId, sessionId) {
+      return roster.includes(accountId) && !!await reads.read(oauthAccountActor(accountId), sessionId);
+    },
+    observe: stage => console.log(`OAuth Copilot validation: ${stage}`),
+  });
+  const identity = oauthAdmission(provider, grants, roster, reads.isMember, undefined, {
+    slot,
     observe: stage => console.log(`OAuth Copilot access: ${stage}`),
   });
   try {
-    const server = await listenOAuth(reads, identity, cert, key);
+    const server = await listenOAuth(reads, identity, cert, key, queue && oauthValidationRoutes(queue, store));
     const stop = () => {
-      void server.close().finally(() => grants.close()).catch(() => {
+      const drained = queue?.close();
+      void server.close().finally(async () => {
+        try { await drained; } finally { await grants.close(); }
+      }).catch(() => {
         console.error('Hosted OAuth shutdown could not be confirmed.');
         process.exitCode = 1;
       });
     };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
+    void queue?.start();
     console.log(oauthOrigin);
   } catch (error) {
     identity.close();
+    await queue?.close();
     await grants.close();
     throw error;
   }

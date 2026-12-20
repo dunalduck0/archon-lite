@@ -264,6 +264,7 @@ test('released workspace cannot be opened or reprovisioned as OAuth', { timeout:
     await assert.rejects(openOAuthWorkspaceReads(db.settings), workspaceUnavailable);
     await assert.rejects(openOAuthGrantStore(db.settings, randomBytes(32)), grantUnavailable);
     assert.deepEqual(provision(db.settingsFile, keyFile), refused);
+    assert.deepEqual(offline(db.settingsFile, ['src/server/oauth-provision.ts', '--upgrade-validation'], keyFile), refused);
     assert.deepEqual(await inspectWorkspace(db.settings), before);
     await sql(db.settings, async client => {
       assert.equal((await client.query("SELECT to_regclass('public.c4_oauth_provision') AS marker")).rows[0].marker, null);

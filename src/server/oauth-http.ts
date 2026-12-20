@@ -5,12 +5,19 @@ import { createServer } from 'node:https';
 import type { Duplex } from 'node:stream';
 import { type openOAuthWorkspaceReads, sessionIdPattern } from '../conversation/workspace-store.ts';
 import { clearOAuthCookies, newOAuthBrowser, oauthCookies, oauthSessionCookies, type oauthAdmission } from './oauth-admission.ts';
+import { fixedValidationContent, type createOAuthValidationStore } from './oauth-validation-store.ts';
 
 type Reads = Awaited<ReturnType<typeof openOAuthWorkspaceReads>>;
+type Store = ReturnType<typeof createOAuthValidationStore>;
+type Validation = Pick<Store, 'lookup' | 'status'> & {
+  submit(input: Parameters<Store['lookup']>[0] & { generation: string }): ReturnType<Store['submit']>;
+};
 export const oauthOrigin = 'https://192.168.1.55:4434';
 const authority = new URL(oauthOrigin);
 const detail = /^\/(api\/)?sessions\/([A-Za-z0-9_-]{24})$/;
 const copilotAccess = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-access$/;
+const copilotValidation = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-validation(\/reconcile)?$/;
+const maxValidationBytes = 256;
 const headers = {
   'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
@@ -23,7 +30,27 @@ function json(res: ServerResponse, status: number, body: object) {
 }
 const fail = (res: ServerResponse, status: number, code: string) => json(res, status, { error: { code } });
 
-export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oauthAdmission>, cert: Buffer, key: Buffer) {
+async function validationInput(req: IncomingMessage, length: number) {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    if (!Buffer.isBuffer(chunk) || (size += chunk.length) > length) return;
+    chunks.push(chunk);
+  }
+  if (size !== length) return;
+  // Exactly two literal keys and ASCII strings; no escapes, duplicate keys,
+  // selectors, or other JSON shapes. Compare content only; never execute it.
+  const pair = String.raw`"(requestId|content)"[ \t\r\n]*:[ \t\r\n]*"([\x21\x23-\x5b\x5d-\x7e]{1,64})"`;
+  const match = new RegExp(String.raw`^[ \t\r\n]*\{[ \t\r\n]*${pair}[ \t\r\n]*,[ \t\r\n]*${pair}[ \t\r\n]*\}[ \t\r\n]*$`)
+    .exec(Buffer.concat(chunks).toString('utf8'));
+  if (!match || match[1] === match[3]) return;
+  const [requestId, content] = match[1] === 'requestId' ? [match[2], match[4]] : [match[4], match[2]];
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestId)) return;
+  return { requestId, content };
+}
+
+export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oauthAdmission>, cert: Buffer, key: Buffer,
+  validation?: Validation) {
   const certificate = new X509Certificate(cert);
   if (!certificate.checkIP(authority.hostname) || !certificate.checkIssued(certificate) ||
       !certificate.verify(certificate.publicKey) || Date.now() < Date.parse(certificate.validFrom) ||
@@ -40,8 +67,14 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
         Object.keys(request).some(name => name === 'forwarded' || name.startsWith('x-forwarded-'))) {
       return fail(res, 403, 'forbidden');
     }
-    if (request['transfer-encoding'] || request['content-encoding'] ||
-        (request['content-length'] && request['content-length'].join() !== '0')) return fail(res, 400, 'invalid_request');
+    const queued = copilotValidation.exec(path);
+    const queuedPost = queued && method === 'POST';
+    const lengths = request['content-length'] ?? [];
+    const bytes = queuedPost ? Number(lengths[0]) : 0;
+    if (request['transfer-encoding'] || request['content-encoding'] || (queuedPost
+      ? lengths.length !== 1 || !/^[1-9]\d{0,2}$/.test(lengths[0]) || bytes > maxValidationBytes ||
+        request['content-type']?.length !== 1 || request['content-type'][0] !== 'application/json'
+      : lengths.length > 0 && lengths.join() !== '0')) return fail(res, 400, 'invalid_request');
     const state = oauthCookies(request.cookie ?? []);
     if (!state) return fail(res, 401, 'unauthorized');
     if (method === 'GET' && path === '/oauth.js') {
@@ -82,14 +115,17 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
       return json(res, 200, { ok: true });
     }
     const accessId = method === 'POST' ? copilotAccess.exec(path)?.[1] : undefined;
-    if (!accessId && (method !== 'GET' || (path !== '/api/sessions' && (!match?.[1] || !id || !sessionIdPattern.test(id))))) {
+    const validationId = queued && (queuedPost || (method === 'GET' && !queued[2])) ? queued[1] : undefined;
+    if (!accessId && !validationId &&
+        (method !== 'GET' || (path !== '/api/sessions' && (!match?.[1] || !id || !sessionIdPattern.test(id))))) {
       return fail(res, 404, 'invalid_request');
     }
     if (!state.session) return fail(res, 401, 'unauthorized');
+    const session = state.session;
     const abort = new AbortController();
     res.once('close', () => abort.abort());
     if (accessId) {
-      const result = await identity.testAccess(browser, state.session,
+      const result = await identity.testAccess(browser, session,
         async actor => !!await reads.read(actor, accessId), abort.signal);
       if (res.destroyed) return;
       if (result.status === 'unavailable') return fail(res, 503, 'access_unavailable');
@@ -97,10 +133,43 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
       if (result.status !== 'completed' || !result.current()) return fail(res, 403, 'access_denied');
       return json(res, 200, { status: 'completed' });
     }
-    const result = await identity.authorize(browser, state.session, abort.signal);
+    const input = queuedPost ? await validationInput(req, bytes) : undefined;
+    if (res.destroyed) return;
+    if (queuedPost && !input) return fail(res, 400, 'invalid_request');
+    const authorize = () => identity.authorize(browser, session, abort.signal);
+    const result = await authorize();
     if (res.destroyed) return;
     if (result.status === 'unavailable') return fail(res, 503, 'identity_unavailable');
     if (result.status !== 'verified') return fail(res, 401, 'unauthorized');
+    if (validationId) {
+      if (!await reads.read(result.actor, validationId)) return fail(res, 403, 'forbidden');
+      const checked = await authorize();
+      if (res.destroyed) return;
+      if (checked.status === 'unavailable') return fail(res, 503, 'identity_unavailable');
+      if (checked.status !== 'verified' || !checked.current()) return fail(res, 401, 'unauthorized');
+      if (!validation) return fail(res, 503, 'validation_unavailable');
+      const { accountId, generation } = checked.binding;
+      const submitting = input?.content === fixedValidationContent && !queued?.[2];
+      // Only a fixed explicit submission enters the queue. An alternate
+      // bounded action token is compared against an existing request only.
+      const request = input && { ...input, accountId, sessionId: validationId };
+      const value = !request ? await validation.status(accountId, validationId) : submitting
+        ? await validation.submit({ ...request, generation }) : await validation.lookup(request);
+      if (res.destroyed) return;
+      const refreshed = await authorize();
+      if (res.destroyed) return;
+      if (refreshed.status === 'unavailable') return fail(res, 503, 'identity_unavailable');
+      if (refreshed.status !== 'verified') return fail(res, 401, 'unauthorized');
+      const readable = await reads.read(refreshed.actor, validationId);
+      if (res.destroyed) return;
+      if (!refreshed.current()) return fail(res, 401, 'unauthorized');
+      if (!readable) return fail(res, 403, 'forbidden');
+      if (value === 'forbidden') return fail(res, 403, 'forbidden');
+      if (value === 'conflict') return fail(res, 409, 'request_conflict');
+      if (value === 'invalid' || (value === 'missing' && !queued?.[2])) return fail(res, 400, 'invalid_request');
+      if (value === 'missing') return fail(res, 404, 'request_unknown');
+      return Array.isArray(value) ? json(res, 200, { validations: value }) : json(res, submitting ? 202 : 200, value);
+    }
     const data = id ? await reads.read(result.actor, id) : await reads.list(result.actor);
     if (res.destroyed) return;
     if (!result.current()) return fail(res, 401, 'unauthorized');

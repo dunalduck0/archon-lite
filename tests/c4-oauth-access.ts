@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { request, type RequestOptions } from 'node:https';
 import { dirname, join } from 'node:path';
@@ -8,10 +8,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { openOAuthGrantStore } from '../src/conversation/oauth-grant-store.ts';
 import { openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
-import { createCopilotAccessRunner } from '../src/model/copilot-access.ts';
+import { createCopilotAccessRunner, createCopilotAccessRuntime } from '../src/model/copilot-access.ts';
 import { oauthAdmission } from '../src/server/oauth-admission.ts';
 import { listenOAuth, oauthOrigin } from '../src/server/oauth-http.ts';
 import { githubOAuth } from '../src/server/oauth-provider.ts';
+import { createOAuthValidationSlot } from '../src/server/oauth-validation-slot.ts';
+import { createOAuthValidationStore, fixedValidationContent } from '../src/server/oauth-validation-store.ts';
 import { arenaScratch, assertFree, disposablePostgres, inspectWorkspace, sql } from './c4-postgres.ts';
 
 const alice = { id: 51274745, login: 'test-alice', token: 'synthetic_author_first' };
@@ -117,7 +119,9 @@ test('real OAuth HTTPS and PostgreSQL fence the explicit, synthetic Copilot acti
 
     // The production factory must reject a deliberately missing native executable. No SDK substitute here.
     app = await listenOAuth(reads, oauthAdmission(provider, store, [alice.id, bob.id], reads.isMember, timing, {
-      runtime: { runtimeDirectory, cliExecutable: join(root, 'missing-executable') }, observe,
+      slot: createOAuthValidationSlot(root, createCopilotAccessRuntime({
+        runtimeDirectory, cliExecutable: join(root, 'missing-executable'),
+      })), observe,
     }), cert, tlsKey);
     const refusedBrowser = await recover(aliceRecovery);
     assert.equal((await read(refusedBrowser)).status, 200);
@@ -178,7 +182,8 @@ test('real OAuth HTTPS and PostgreSQL fence the explicit, synthetic Copilot acti
         },
       };
     });
-    app = await listenOAuth(reads, oauthAdmission(provider, store, [alice.id, bob.id], reads.isMember, timing, { run, observe }),
+    const slot = createOAuthValidationSlot(root, run);
+    app = await listenOAuth(reads, oauthAdmission(provider, store, [alice.id, bob.id], reads.isMember, timing, { slot, observe }),
       cert, tlsKey);
     let aliceBrowser = await recover(aliceRecovery);
     let bobBrowser = await recover(bobRecovery);
@@ -230,11 +235,29 @@ test('real OAuth HTTPS and PostgreSQL fence the explicit, synthetic Copilot acti
     };
     const retirement = hold();
     beforeRetirement = () => retirement.promise;
+    const validation = createOAuthValidationStore(store);
+    const record = await store.recover(bobRecovery);
+    assert.ok(record);
+    const binding = { accountId: bob.id, generation: record.generation, requestId: randomUUID(), sessionId: workspaceId,
+      repositoryId: 123, repository: 'controlled/fixed', content: fixedValidationContent };
+    assert.deepEqual(await validation.submit(binding), { status: 'queued' });
+    const queued = await validation.next();
+    assert.ok(queued);
+    let intent: Awaited<ReturnType<typeof validation.intent>>;
+    const validationAttempt = {
+      token: bob.token, login: bob.login, signal: new AbortController().signal, isCurrent: async () => true,
+      async confirmSendIntent() {
+        intent = await validation.intent(queued.ordinal);
+        return !!intent;
+      },
+    };
     let completed = false;
     const first = post(action, aliceBrowser).done.then(result => { completed = true; return result; });
     await waitFor(() => retires === 2, 'successful SDK reply enters retirement');
     assert.equal(completed, false);
     assert.equal((await post(action, bobBrowser).done).status, 409);
+    assert.deepEqual(await slot.runValidation(validationAttempt), { status: 'busy' });
+    assert.deepEqual(await validation.lookup(binding), { status: 'queued' });
     assert.equal((await read(bobBrowser)).status, 200);
     retirement.resolve();
     const result = await first;
@@ -243,17 +266,35 @@ test('real OAuth HTTPS and PostgreSQL fence the explicit, synthetic Copilot acti
     assert.deepEqual(stages.splice(0), ['account-verified', 'runtime-completed']);
     assert.ok(await rows() === unchanged, 'successful and model-failed attempts did not write grant or recovery rows');
     assert.deepEqual(await inspectWorkspace(settings), workspace);
+
+    const queueRetirement = hold();
+    beforeRetirement = () => queueRetirement.promise;
+    beforeReply = async () => {
+      // Separate PostgreSQL connection: an uncommitted write cannot pass.
+      assert.equal((await query('SELECT state FROM public.c4_oauth_validation')).rows[0]?.state, 'send_intent');
+    };
+    assert.equal((await provider.account(bob.token, validationAttempt.signal)).status, 'verified');
+    const queuedResult = slot.runValidation(validationAttempt);
+    await waitFor(() => retires === 3, 'queued synthetic send enters retirement');
+    assert.equal((await post(action, aliceBrowser).done).status, 409);
+    assert.equal(sends, 2);
+    queueRetirement.resolve();
+    assert.deepEqual(await queuedResult, { status: 'completed', retirement: 'confirmed' });
+    assert.ok(intent);
+    assert.equal(await intent.settle({ replyReceived: true, retirementConfirmed: true }), true);
+    beforeReply = async () => {};
+    stages.length = 0;
     beforeRetirement = async () => {};
 
     const opening = hold();
     beforeStart = () => opening.promise;
     const lostOpen = post(action, aliceBrowser).done;
-    await waitFor(() => starts === 3, 'replacement during SDK open');
+    await waitFor(() => starts === 4, 'replacement during SDK open');
     const newAliceRecovery = await seed(alice);
     assert.equal((await lostOpen).status, 403);
     opening.resolve();
     beforeStart = async () => {};
-    assert.equal(sends, 1);
+    assert.equal(sends, 2);
     assert.equal((await post(action, aliceBrowser).done).status, 403);
     aliceBrowser = await recover(newAliceRecovery);
 

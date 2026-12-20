@@ -1,16 +1,16 @@
 # Archon-Lite arena c4
 
-**Goal:** From published v0.13 `8679aa7`, deliver [Test Copilot access](../../design-docs/design.md#14-test-copilot-access-for-this-author) for each author without changing shared reads or authorizing general chat.
+**Goal:** From published v0.14 `572d146`, deliver [fixed queued Copilot validation](../../design-docs/design.md#15-queue-fixed-copilot-validation-and-check-its-status) alongside the separate browser-bound probe.
 
 ## Execution policy
 
-Proxy approved the saved Round 2 design and faithful planning scope. Await explicit implementation dispatch. One isolated worktree, one sequential [Copilot access milestone](copilot-access.md#milestones); finish controlled verification before coordinating real consent. No commits, pushes, PRs or remote repository writes in this slice. No milestone review gate; independent review only at final v1.0. Released assignments are historical. Scenario and invariant references mean End-to-end flows and Architecture invariants.
+[Proxy approval](../../versions/decisions.md#v015) covers design and planning. Await explicit approval for `code-feature` in one isolated worktree. One [queue milestone](oauth-validation.md#milestones), controlled work first; live release gate separate. No outreach, fresh consent, product PRs, CI or reviewer gate. No Git writes or remote mutation by these assignments; one eventual release commit reserved to the contestant. Released assignments are historical. Scenario and invariant references mean End-to-end flows and Architecture invariants.
 
 Use exact-candidate arena evidence, not production named CI or review gates. [Existing CI](../../../.github/workflows/ci.yml) selects Linux Node 24 and package tests only; no hosted CI claim. Leave `docs/target/` and `docs/versions/` untouched.
 
 ## Test approach
 
-Offline: package gates, import/route inspection and controlled failures using only GitHub HTTPS transport, external SDK client events and time as stand-ins. Integration: real pinned SDK/CLI without provider traffic, then real Ubuntu PostgreSQL, direct HTTPS and disposable Windows Edge under [Environments](../../../AGENTS.md#environments). Retain separate Windows loopback and released fixture regression with its synthetic provider, evidence, SDK clients, clock and transport faults. Live: arena coordinator owns one serial Alice/Bob pair on the controlled digest; no stand-ins or operator grants.
+Offline: package checks and import/route inspection. Integration: network-denied pinned SDK/CLI, actual Ubuntu PostgreSQL with transport faults, direct HTTPS and Windows Edge under [Environments](../../../AGENTS.md#environments). Substitute only GitHub transport, external SDK client/events and clock for controlled OAuth; retain separate Windows loopback and released synthetic provider/delivery fixture regression. Live: arena coordinator, same digest, existing authority only, no doubles. See [assignments and limits](oauth-validation.md#milestones).
 
 ## Roadmap
 
@@ -55,8 +55,11 @@ flowchart TD
   subgraph OAuth["Round 2 · read-only Sessions · released"]
     M13["M-13 GitHub admission and browser recovery"]
   end
-  subgraph Access["Round 2 · author access"]
+  subgraph Access["Round 2 · author access · released"]
     M14["M-14 Test Copilot access for this author"]
+  end
+  subgraph QueuedValidation["Round 2 · durable OAuth validation"]
+    M15["M-15 Queue fixed validation and check status"]
   end
   M01 --> M02
   M02 --> M03
@@ -71,6 +74,7 @@ flowchart TD
   M11 --> M12
   M12 --> M13
   M13 --> M14
+  M14 --> M15
 ```
 
 ## Milestones
@@ -88,7 +92,8 @@ flowchart TD
 - M-11 — [Fixed Node smoke/build/test](node-validation.md#milestones), complete; depends only on [M-10](simulation.md#milestones).
 - M-12 — [Test a retained edit across isolated containers](worktree-validation.md#milestones), done for the arena; depends only on [M-11](node-validation.md#milestones).
 - M-13 — [GitHub admission and browser recovery](oauth.md#milestones), live acceptance passed; depends only on [M-12](worktree-validation.md#milestones).
-- M-14 — [Test Copilot access for this author](copilot-access.md#milestones), planned; depends only on [M-13](oauth.md#milestones).
+- M-14 — [Test Copilot access for this author](copilot-access.md#milestones), complete; depends only on [M-13](oauth.md#milestones).
+- M-15 — [Queue fixed validation and check status](oauth-validation.md#milestones), controlled correction and candidate requalification next; live blocked. Depends only on [M-14](copilot-access.md#milestones).
 
 ## Progress log
 
@@ -124,3 +129,5 @@ flowchart TD
 - 2026-12-20 — PLAN UPDATED IN PLACE. Published `ceb4cda` is the baseline. Added M-13; controlled and per-user live evidence pending separately.
 - 2026-12-20 — M-13 verified both live GitHub users and encrypted grant persistence in [the OAuth evidence log](oauth.md#progress-log). Neither grant has been qualified for Copilot access or repository writes.
 - 2026-12-20 — PLAN UPDATED IN PLACE. Added M-14 from `8679aa7`; runtime qualification, controlled checks and both live results pending.
+- 2026-12-20 — PLAN UPDATED IN PLACE. M-14 DONE at `572d146` per [report](../../versions/report.md#v014--live-per-author-copilot-access) and [exact acceptance](../../versions/plan-v0.14.md#progress-log). M-15 planned; no queue evidence or surviving browser authority established.
+- 2026-12-20 — PLAN UPDATED IN PLACE. [M-15 corrective assignment and live hold](oauth-validation.md#milestones) synchronized; milestone dependencies unchanged.

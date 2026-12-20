@@ -184,6 +184,73 @@ test('wrong pins and incomplete or conflicting sources and capabilities stop bef
   }
 });
 
+test('queued intent is confirmed after restrictions and observed at the only SDK send', async t => {
+  const f = await fixture(t);
+  let restricted = false;
+  let committed = false;
+  let intents = 0;
+  f.control.tools = () => { restricted = true; return []; };
+  f.control.answer = async () => {
+    assert.equal(committed, true);
+    return reply;
+  };
+  const result = await f.make()({
+    ...f.attempt,
+    async confirmSendIntent() {
+      assert.equal(restricted, true);
+      assert.equal(f.calls.send, 0);
+      intents++;
+      committed = true;
+      return true;
+    },
+  });
+  assert.deepEqual(result, { status: 'completed', retirement: 'confirmed' });
+  assert.equal(intents, 1);
+  assert.equal(f.calls.send, 1);
+});
+
+test('unconfirmed intent, stale authority or abort across the commit gap never sends', async t => {
+  for (const reason of ['absent', 'uncertain', 'stale', 'aborted', 'unsafe'] as const) {
+    const f = await fixture(t);
+    let current = true;
+    let intents = 0;
+    if (reason === 'unsafe') f.control.tools = () => null;
+    const result = await f.make()({
+      ...f.attempt,
+      isCurrent: async () => current,
+      async confirmSendIntent() {
+        intents++;
+        if (reason === 'uncertain') throw new Error('synthetic lost commit acknowledgment');
+        if (reason === 'stale') current = false;
+        if (reason === 'aborted') f.abort.abort();
+        return reason !== 'absent';
+      },
+    });
+    assert.notEqual(result.status, 'completed', reason);
+    assert.equal(f.calls.send, 0, reason);
+    assert.equal(intents, reason === 'unsafe' ? 0 : 1, reason);
+    assert.equal(f.calls.retire, 1, reason);
+    assert.deepEqual(await readdir(f.parent), [], reason);
+  }
+});
+
+test('a late successful intent after cancellation cannot send', async t => {
+  const f = await fixture(t);
+  const writing = Promise.withResolvers<void>();
+  const committed = Promise.withResolvers<boolean>();
+  const result = f.make()({
+    ...f.attempt,
+    confirmSendIntent() { writing.resolve(); return committed.promise; },
+  });
+  await writing.promise;
+  f.abort.abort();
+  assert.deepEqual(await result, { status: 'denied' });
+  committed.resolve(true);
+  await delay(0);
+  assert.equal(f.calls.send, 0);
+  assert.equal(f.calls.retire, 1);
+});
+
 test('cancellation during session creation cannot send after a late session; stale completion is suppressed', async t => {
   const f = await fixture(t);
   const creating = Promise.withResolvers<void>();

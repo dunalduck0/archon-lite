@@ -1,9 +1,14 @@
 const field = id => document.getElementById(id);
 let timer;
 let revision = 0;
+let displayedCode;
+let copyAttempt = 0;
 let accessAttempt;
 const accessButton = field('copilot-access');
 const detail = /^\/sessions\/([A-Za-z0-9_-]{24})$/.exec(location.pathname);
+const validationPath = detail && `/api/sessions/${detail[1]}/copilot-validation`;
+const validationLifetime = new AbortController();
+let submission;
 const post = { method: 'POST' };
 const messages = {
   denied: 'Not admitted.',
@@ -23,9 +28,35 @@ function message(value) {
   field('status').textContent = value;
 }
 
+function clearCode() {
+  displayedCode = undefined;
+  field('device').hidden = true;
+  field('code').textContent = '';
+  field('copy-code').disabled = true;
+  field('copy-status').textContent = '';
+}
+
+async function copyCode() {
+  const current = displayedCode;
+  if (!current || field('device').hidden || current.generation !== revision) return;
+  const copy = ++copyAttempt;
+  let notice = 'Could not copy. Select and copy the code manually.';
+  try {
+    await navigator.clipboard.writeText(current.value);
+    notice = 'Code copied.';
+  } catch {
+    // The displayed user code is still selectable when copying is unavailable.
+  }
+  if (displayedCode === current && current.generation === revision && copy === copyAttempt) {
+    field('copy-status').textContent = notice;
+  }
+}
+
+field('copy-code').addEventListener('click', () => void copyCode());
+
 function pending(active) {
   field('device').hidden = !active;
-  if (!active) field('code').textContent = '';
+  if (!active) clearCode();
   field('start').disabled = active;
   field('recover').disabled = active;
 }
@@ -56,6 +87,7 @@ async function load() {
       field('turns').append(item);
     }
     accessButton.hidden = false;
+    field('validation').hidden = false;
   } else {
     for (const session of data) {
       const item = document.createElement('li');
@@ -71,9 +103,98 @@ async function load() {
 function leave() {
   ++revision;
   clearTimeout(timer);
+  clearCode();
   accessButton.hidden = true;
   accessAttempt?.abort();
+  clearValidation();
 }
+
+const validationLabels = {
+  queued: 'Queued',
+  send_unconfirmed: 'Send not yet confirmed',
+  complete: 'Complete',
+  failed: 'Failed',
+  blocked: 'Blocked',
+};
+const validationVisible = () => validationPath && !field('validation').hidden && !validationLifetime.signal.aborted;
+const knownStatus = value => typeof value?.status === 'string' && Object.hasOwn(validationLabels, value.status);
+
+function clearValidation() {
+  validationLifetime.abort();
+  submission = undefined;
+  field('validation').hidden = true;
+  for (const id of ['validation-results', 'validation-submission', 'validation-summary']) field(id).textContent = '';
+}
+
+function validationDenied(status) {
+  if (status !== 401 && status !== 403) return false;
+  clearValidation();
+  message('Reload to check your sign-in and Session access.');
+  return true;
+}
+
+async function refreshValidation() {
+  const button = field('refresh-validation');
+  if (!validationVisible() || button.disabled) return;
+  const list = field('validation-results');
+  const summary = field('validation-summary');
+  button.disabled = true;
+  list.textContent = '';
+  summary.textContent = 'Checking validation status…';
+  try {
+    const { status, body } = await request(validationPath, { signal: validationLifetime.signal });
+    if (!validationVisible() || validationDenied(status)) return;
+    if (status !== 200 || !Array.isArray(body.validations) || !body.validations.every(knownStatus)) throw new Error();
+    for (const { status } of body.validations) {
+      const item = document.createElement('li');
+      item.textContent = validationLabels[status];
+      list.append(item);
+    }
+    summary.textContent = body.validations.length ? '' : 'No validations recorded.';
+  } catch {
+    if (validationVisible()) summary.textContent = 'Validation status unavailable.';
+  } finally { button.disabled = false; }
+}
+
+async function sendValidation(reconcile) {
+  const queue = field('queue-validation');
+  const check = field('check-validation');
+  if (!validationVisible() || check.disabled || (reconcile ? check.hidden || !submission : queue.disabled)) return;
+  if (!reconcile) submission = JSON.stringify({ requestId: crypto.randomUUID(), content: 'copilot-validation-v1' });
+  queue.disabled = true;
+  check.disabled = true;
+  const notice = field('validation-submission');
+  notice.textContent = reconcile ? 'Checking this submission…' : 'Submitting validation…';
+  let outcome = 'Submission not confirmed. Check this submission; do not send it again.';
+  try {
+    const { status, body } = await request(reconcile ? `${validationPath}/reconcile` : validationPath, {
+      ...post, signal: validationLifetime.signal, headers: { 'Content-Type': 'application/json' }, body: submission,
+    });
+    if (!validationVisible() || validationDenied(status)) return;
+    if (status === (reconcile ? 200 : 202) && knownStatus(body)) {
+      submission = undefined;
+      outcome = reconcile ? 'Original submission found.' : 'Validation accepted.';
+      void refreshValidation();
+    } else if (reconcile && status === 404) {
+      outcome = 'No matching submission confirmed. Do not send it again.';
+    } else if (status === 409) {
+      outcome = 'Submission conflicts with the saved request. Do not send it again.';
+    }
+  } catch {
+    // Transport failure never authorizes another POST to the submission route.
+  } finally {
+    if (validationVisible()) {
+      notice.textContent = outcome;
+      check.hidden = !submission;
+      check.disabled = false;
+      queue.disabled = !!submission;
+    }
+  }
+}
+
+field('queue-validation').addEventListener('click', () => void sendValidation(false));
+field('check-validation').addEventListener('click', () => void sendValidation(true));
+field('refresh-validation').addEventListener('click', () => void refreshValidation());
 
 accessButton.addEventListener('click', async () => {
   if (!detail || accessButton.hidden || accessButton.disabled || accessAttempt) return;
@@ -108,10 +229,20 @@ async function attempt(path, options, generation) {
   try {
     const { body } = await request(path, options);
     if (revision !== generation) return;
-    if (body.status === 'signed_in') return location.replace(detail ? location.pathname : '/');
+    if (body.status === 'signed_in') {
+      clearCode();
+      return location.replace(detail ? location.pathname : '/');
+    }
     if (body.status === 'pending') {
-      field('code').textContent = body.code;
+      if (typeof body.code !== 'string' || !body.code) throw new Error();
       pending(true);
+      if (displayedCode?.value !== body.code || displayedCode.generation !== generation) {
+        displayedCode = { value: body.code, generation };
+        field('code').textContent = body.code;
+        field('copy-code').disabled = false;
+        field('copy-status').textContent = '';
+        void copyCode();
+      }
       message('Waiting for GitHub authorization.');
       timer = setTimeout(() => void attempt('/auth/device/status', undefined, generation), 1500);
     } else {
@@ -137,6 +268,7 @@ for (const [id, action] of [['start', 'start'], ['recover', 'recover']]) {
 field('cancel').addEventListener('click', async () => {
   clearTimeout(timer);
   ++revision;
+  clearCode();
   try {
     if ((await request('/auth/device/cancel', post)).status !== 200) throw new Error();
     pending(false);

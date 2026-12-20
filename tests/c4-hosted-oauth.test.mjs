@@ -144,6 +144,29 @@ test('access proves the exact grant again and logout cancels the active attempt 
   }
 });
 
+test('authorization grants a server binding only while membership and provider proof stay current', async () => {
+  let afterProof = () => {};
+  const f = harness({ async account() {
+    afterProof();
+    return { status: 'verified', id: alice, login: 'test-author' };
+  } });
+  const gate = f.create();
+  try {
+    await gate.start('a');
+    await f.tick(1000);
+    const signed = gate.status('a');
+    assert.equal(signed.status, 'signed_in');
+    const verified = await gate.authorize('a', signed.session, signal);
+    assert.deepEqual(verified.binding, { accountId: alice, generation: `${alice}:0` });
+    f.advance(5 * 60_000);
+    assert.equal(verified.current(), false);
+    afterProof = f.revokeMember;
+    assert.equal((await gate.authorize('a', signed.session, signal)).status, 'denied');
+  } finally {
+    await gate.close();
+  }
+});
+
 test('only an authorized detail exposes the opt-in action and the browser discards a late result on logout', async () => {
   const script = await readFile(new URL('../src/web/oauth.js', import.meta.url), 'utf8');
   const id = 'abcdefghijklmnopqrstuvwx';
@@ -196,6 +219,81 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   assert.notEqual(view.status.textContent, 'Copilot access confirmed.');
   view.logout.resolve(Response.json({ ok: true }));
   await leave;
+});
+
+test('OAuth code copy follows the visible code and never lets stale results replace the current notice', async () => {
+  const [script, html] = await Promise.all(['js', 'html'].map(ext =>
+    readFile(new URL(`../src/web/oauth.${ext}`, import.meta.url), 'utf8')));
+  const demo = ['ABCD-EFGH', 'IJKL-MNOP'];
+  const setup = async writeText => {
+    const fields = new Map(), timers = new Map();
+    const field = id => {
+      if (!fields.has(id)) fields.set(id, { hidden: true, disabled: false, textContent: '',
+        addEventListener(_name, listen) { this.click = listen; } });
+      return fields.get(id);
+    };
+    let response = { status: 'pending', code: demo[0] };
+    let nextTimer = 0;
+    runInNewContext(script, {
+      document: { getElementById: field }, location: { pathname: '/', replace() {} }, addEventListener() {},
+      navigator: writeText ? { clipboard: { writeText } } : {}, AbortController,
+      setTimeout(run) { timers.set(++nextTimer, run); return nextTimer; },
+      clearTimeout(id) { timers.delete(id); },
+      async fetch(path) {
+        if (path === '/api/sessions') return new Response('{}', { status: 401 });
+        return Response.json(response);
+      },
+    });
+    await setImmediate();
+    return { field, async start() { field('start').click(); await setImmediate(); },
+      async poll(next = response) {
+        response = next;
+        const [id, run] = timers.entries().next().value;
+        timers.delete(id);
+        run();
+        await setImmediate();
+      } };
+  };
+  const writes = [];
+  const page = await setup(code => {
+    const result = Promise.withResolvers();
+    writes.push({ code, ...result });
+    return result.promise;
+  });
+  await page.start();
+  assert.deepEqual(writes.map(item => item.code), [demo[0]], 'auto-copy must happen on first display');
+  assert.match(html, /<button id="copy-code" type="button">Copy code<\/button>/);
+  await page.poll();
+  assert.equal(writes.length, 1, 'polling must not copy again');
+  page.field('copy-code').click();
+  assert.deepEqual(writes.map(item => item.code), [demo[0], demo[0]]);
+  writes[1].resolve();
+  await setImmediate();
+  assert.match(page.field('copy-status').textContent, /copied/i);
+  writes[0].reject(new Error('clipboard denied'));
+  await setImmediate();
+  assert.match(page.field('copy-status').textContent, /copied/i);
+  await page.poll({ status: 'pending', code: demo[1] });
+  assert.deepEqual(writes.map(item => item.code), [demo[0], demo[0], demo[1]]);
+  await page.field('cancel').click();
+  writes[2].resolve();
+  await setImmediate();
+  page.field('copy-code').click();
+  assert.equal(writes.length, 3);
+  assert.equal(page.field('copy-status').textContent, '');
+  assert.equal(page.field('code').textContent, '');
+  const allowed = await setup(async () => {});
+  await allowed.start();
+  assert.equal(allowed.field('copy-status').textContent, 'Code copied.');
+  for (const clipboard of [undefined, async () => { throw new Error('clipboard denied'); }]) {
+    const denied = await setup(clipboard);
+    await denied.start();
+    assert.match(denied.field('copy-status').textContent, /manually/i);
+    assert.equal(denied.field('code').textContent, demo[0]);
+    await denied.poll({ status: 'expired' });
+    assert.equal(denied.field('code').textContent, '');
+    assert.equal(denied.field('copy-status').textContent, '');
+  }
 });
 
 test('status does not poll; provider cadence, slowdown and backoff precede atomic admission', async () => {

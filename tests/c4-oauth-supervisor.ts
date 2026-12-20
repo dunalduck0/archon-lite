@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
-import { lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { privateFile } from '../src/conversation/private-input.ts';
+import { privateDir, privateFile, readDatabaseSettings } from '../src/conversation/private-input.ts';
 import { openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
 import { http, origin } from './c4-hosted-support.ts';
@@ -17,6 +17,9 @@ import { arenaScratch, assertFree, disposablePostgres, sql } from './c4-postgres
 const command = promisify(execFile);
 const [mode, tls, ...extra] = process.argv.slice(2);
 const controlled = mode === '--controlled';
+const existingOnly = mode === '--queue-existing';
+const rehearsal = process.env.C4_OAUTH_REHEARSAL;
+const profileReopen = rehearsal === 'profile-reopen';
 const cancel = new AbortController();
 const stop = () => cancel.abort();
 process.once('SIGINT', stop);
@@ -63,27 +66,23 @@ function launch(args: string[], env: NodeJS.ProcessEnv) {
         child.kill('SIGKILL');
         await exit;
       }
-      assert.equal(result, 0);
+      assert.equal(result, 0, 'Child did not exit cleanly');
       lines();
     },
   };
 }
 
 const accessStage = (stage: string) => `OAuth Copilot access: ${stage}`;
-const proof = (account: number, count: number) => `Controlled OAuth identity ${account} ${count}.`;
-const sdk = (stage: string, account: number) => `Controlled SDK ${stage} ${account}.`;
 const [aliceID, bobID] = [51274745, 371530974];
-const runtimeSequence = (account: number, complete: boolean) => [
-  accessStage('account-verified'), sdk('started', account), ...(complete ? [sdk('sent', account)] : []),
-  sdk('disposed', account), sdk('retired', account),
-  accessStage(complete ? 'runtime-completed' : 'runtime-credential-source-unproven'),
-];
+const runtimeSequence = (path: 'queue' | 'probe', account: number) =>
+  ['started', 'sent', 'disposed', 'retired'].map(stage => `Controlled SDK ${path} ${stage} ${account}.`);
 const liveSequence = [accessStage('account-verified'), accessStage('runtime-completed')];
 const checkpoints = ['ready', 'paused', 'paused-ok', 'admitted', 'restarted', 'recovered',
   'access-ready', 'access-alice', 'access-alice-ok', 'access-bob', 'access-bob-ok', 'done', 'abort'];
 
 try {
-  assert.ok(process.platform === 'linux' && (controlled || mode === '--live') && tls && !extra.length);
+  assert.ok(process.platform === 'linux' && (controlled || existingOnly || mode === '--live') && tls && !extra.length);
+  assert.ok(rehearsal === undefined || (controlled && ['existing', 'existing-abort', 'profile-reopen'].includes(rehearsal)));
   assert.ok(!process.env.NODE_DEBUG);
   const cli = process.env.C4_OAUTH_ACCESS_CLI;
   assert.ok(controlled || (cli && isAbsolute(cli)));
@@ -101,7 +100,7 @@ try {
   root = await arenaScratch('oauth-pair');
   const control = root;
   const runtime = join(control, 'runtime');
-  if (!controlled) await mkdir(runtime, { mode: 0o700 });
+  if (!controlled && !existingOnly) await mkdir(runtime, { mode: 0o700 });
   const put = (name: string, value = '') => writeFile(join(control, name), value, { flag: 'wx', mode: 0o600 });
   async function waitFor(name: string) {
     for (;;) {
@@ -120,6 +119,51 @@ try {
     return digest;
   };
   const digest = await candidate();
+  async function bound(child: ReturnType<typeof launch>) {
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+    while (!child.bound()) {
+      const stopped = await Promise.race([child.exit.then(() => true), delay(100, false, { signal: bounded })]);
+      assert.ok(!stopped);
+    }
+    return child;
+  }
+  if (existingOnly) {
+    stage = 'approved digest and retained browser eligibility';
+    assert.ok(process.env.C4_OAUTH_EXPECTED_CANDIDATE === digest);
+    await put('ready', `${mode}\n${digest}\n${spki}\n`);
+    console.log(`OAuth existing browser preflight; ${digest}; run ID ${basename(control)}; SPKI ${spki}.`);
+    await waitFor('eligible');
+    stage = 'start existing-only service without provisioning';
+    assert.equal(await candidate(), digest);
+    const originalRuntime = await privateDir('C4_OAUTH_ACCESS_DIR');
+    const settings = await readDatabaseSettings([originalRuntime, control]);
+    assert.equal(settings.port, 4435);
+    confidential.push(settings.password);
+    const reads = await openOAuthWorkspaceReads(settings);
+    const sessions = await reads.list('github-51274745');
+    assert.ok(sessions?.length === 1);
+    const childEnv = { ...env, C4_DATABASE_FILE: process.env.C4_DATABASE_FILE,
+      C4_OAUTH_KEY_FILE: process.env.C4_OAUTH_KEY_FILE, C4_OAUTH_ACCESS_DIR: originalRuntime,
+      C4_OAUTH_ACCESS_CLI: cli, C4_OAUTH_EXISTING_CONTROL_DIR: control };
+    app = launch(['tests/c4-oauth-controlled.ts', 'queue-existing', originalRuntime], childEnv);
+    await bound(app);
+    await put('restarted');
+    console.log('OAuth direct HTTPS ready for same-browser recovery only.');
+    stage = 'one confirmed Alice validation, exact binding and retirement';
+    await waitFor('done');
+    await app.close();
+    assert.deepEqual(app.lines(), ['Existing-state runtime completed.']);
+    app = undefined;
+    await assertFree(hostedAddress, hostedPort);
+    const rows = await sql(settings, async connection => (await connection.query(
+      `SELECT account_id::text, session_id, repository_id::text, repository, content, state
+       FROM public.c4_oauth_validation ORDER BY ordinal`)).rows);
+    assert.deepEqual(rows, [{
+      account_id: String(aliceID), session_id: sessions[0].id, repository_id: '1504639944',
+      repository: 'dunalduck0/archon-lite-arena', content: 'copilot-validation-v1', state: 'complete',
+    }]);
+    assert.ok(await candidate() === digest);
+  } else {
   stage = 'authenticated PostgreSQL and verified separate provision';
   const fixture = db = await disposablePostgres();
   const key = randomBytes(32);
@@ -155,12 +199,7 @@ try {
   async function begin(phase: string) {
     const child = app = launch(controlled ? ['tests/c4-oauth-controlled.ts', phase, runtime] : ['src/server/start-hosted.ts'],
       controlled ? childEnv : { ...childEnv, C4_OAUTH_ACCESS_CLI: cli, C4_OAUTH_ACCESS_DIR: runtime });
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
-    while (!child.bound()) {
-      const stopped = await Promise.race([child.exit.then(() => true), delay(100, false, { signal: bounded })]);
-      assert.ok(!stopped);
-    }
-    return child;
+    return bound(child);
   }
   async function ready() {
     const call = http(cert, signal);
@@ -171,66 +210,220 @@ try {
   }
 
   stage = 'direct HTTPS readiness';
-  app = await begin('before');
-  await ready();
-  await put('ready', `${mode}\n${digest}\n${spki}\n`);
-  console.log(`OAuth direct HTTPS ready on ${origin}; ${digest}; run ID ${basename(control)}; SPKI ${spki}.`);
-  stage = 'paired pause and admission';
-  await waitFor('paused');
-  assert.ok(app.lines().length === 0);
-  assert.equal((await grantState()).accounts.length, 0);
-  await put('paused-ok');
-  await waitFor('admitted');
-  stage = 'verify initial durable admissions';
-  const admitted = await grantState();
-  assert.deepEqual(admitted.accounts, ['51274745', '371530974']);
-  assert.ok(admitted.active && admitted.bindings === 2);
-  assert.ok(await snapshot() === before);
-  stage = 'initial app shutdown';
-  const expectedBefore = controlled ? [
-    'Controlled OAuth begin 1.', 'Controlled OAuth begin 2.', 'Controlled OAuth exchange 1.', proof(aliceID, 1),
-    'Controlled OAuth begin 3.', 'Controlled OAuth exchange 2.', proof(bobID, 1), proof(bobID, 2),
-    ...runtimeSequence(bobID, false),
-  ] : [];
-  await app.close();
-  assert.ok(JSON.stringify(app.lines()) === JSON.stringify(expectedBefore));
-  app = undefined;
-
-  stage = 'owned app and same-volume database restart';
-  await fixture.restart();
-  const stored = await grantState();
-  assert.ok(JSON.stringify(stored) === JSON.stringify(admitted) && await snapshot() === before);
-  app = await begin('after');
-  await ready();
-  await put('restarted');
-  stage = 'recovery without implicit access';
-  await waitFor('recovered');
-  const expected = controlled ? [proof(aliceID, 1), proof(bobID, 1)] : [];
-  const match = () => assert.ok(JSON.stringify(app?.lines()) === JSON.stringify(expected));
-  match();
-  await put('access-ready');
-  for (const [label, account] of [['alice', aliceID], ['bob', bobID]] as const) {
-    stage = `serial access and confirmed retirement for ${account}`;
-    await waitFor(`access-${label}`);
-    expected.push(...(controlled ? [proof(account, 2), ...runtimeSequence(account, true)] : liveSequence));
-    match();
-    assert.ok((await readdir(runtime)).length === 0);
-    if (!controlled) console.log(`OAuth Copilot access ${account}: exact account, explicit-source gate, completed, locally retired.`);
-    await put(`access-${label}-ok`);
+  app = await begin(profileReopen ? 'profile-sign-in' : rehearsal ? 'existing-seed' : 'before');
+  if (!rehearsal || profileReopen) await ready();
+  if (rehearsal && !profileReopen) {
+    const ticket = await readFile(join(control, 'seed-ticket'), 'utf8');
+    assert.match(ticket, /^[A-Za-z0-9_-]{43}$/);
+    confidential.push(ticket);
+  } else if (controlled && !profileReopen) {
+    for (const name of ['alice-fixture', 'bob-fixture']) {
+      const secret = await readFile(join(control, name), 'utf8');
+      assert.match(secret, /^[A-Za-z0-9_-]{43}$/);
+      confidential.push(secret);
+    }
   }
-  stage = 'explicit recovery, peer continuity and browser logout';
-  await waitFor('done');
-  const signedOut = await grantState();
-  assert.ok(signedOut.active && signedOut.bindings === 0 &&
-    JSON.stringify(signedOut.accounts) === JSON.stringify(admitted.accounts) &&
-    JSON.stringify(signedOut.generations) === JSON.stringify(admitted.generations));
-  assert.ok(await snapshot() === before && await candidate() === digest);
-  await app.close();
-  match();
-  app = undefined;
+  await put('ready', `${mode}\n${digest}\n${spki}\n${rehearsal ? `${rehearsal}\n` : ''}`);
+  console.log(`OAuth direct HTTPS ready on ${origin}; ${digest}; run ID ${basename(control)}; SPKI ${spki}.`);
+  if (profileReopen) {
+    const counts = () => sql(fixture.settings, async client => (await client.query(
+      `SELECT (SELECT count(*)::int FROM public.c4_oauth_grant WHERE NOT disabled) AS grants,
+        (SELECT count(*)::int FROM public.c4_oauth_recovery WHERE expires_ms > $1) AS valid,
+        (SELECT count(*)::int FROM public.c4_oauth_validation) AS validations`, [Date.now()])).rows[0]);
+    stage = 'product sign-in, persistent recovery issuance and browser exit';
+    await waitFor('profile-closed');
+    await app.close();
+    assert.deepEqual(app.lines().filter(line => line !== 'Profile membership allowed.'), [
+      'Profile device started.', 'Profile device exchanged.', `Controlled OAuth identity ${aliceID} 1.`,
+    ]);
+    app = undefined;
+    const stored = { grants: 1, valid: 1, validations: 0 };
+    assert.deepEqual(await counts(), stored);
+    console.log('Product sign-in issued one active grant and one unexpired recovery; browser closed.');
+    stage = 'restart against same provision and refuse implicit admission';
+    app = await begin('profile-reopened');
+    await ready();
+    assert.deepEqual(await counts(), stored);
+    await put('restarted');
+    await waitFor('profile-unauthorized');
+    assert.deepEqual(app.lines(), []);
+    await put('profile-recovery-ready');
+    stage = 'explicit recovery with fresh account and membership proof';
+    await waitFor('recovered');
+    const lines = app.lines();
+    const membership = 'Profile membership allowed.';
+    assert.deepEqual(lines.slice(0, 3), [membership, `Controlled OAuth identity ${aliceID} 1.`, membership]);
+    assert.ok(lines.slice(3).every(line => line === membership));
+    assert.deepEqual(await counts(), stored);
+    console.log('Explicit recovery reached fresh account proof and allowed membership; zero validations or sends.');
+    await put('profile-recovery-ok');
+    await waitFor('done');
+    await app.close();
+    assert.ok(app.lines().slice(3).every(line => line === membership));
+    app = undefined;
+    assert.deepEqual(await counts(), { grants: 1, valid: 0, validations: 0 });
+    assert.equal(await snapshot(), before);
+    assert.equal(await candidate(), digest);
+  } else if (rehearsal) {
+    const rows = () => sql(fixture.settings, async connection => (await connection.query(
+      `SELECT account_id::text, session_id, generation::text, repository_id::text, repository, content, state
+       FROM public.c4_oauth_validation ORDER BY ordinal`)).rows);
+    stage = 'retain only Alice synthetic recovery and restart the same provision';
+    await waitFor('seeded');
+    await app.close();
+    assert.deepEqual(app.lines(), []);
+    app = undefined;
+    await rm(join(control, 'seed-ticket'));
+    const stored = await grantState();
+    assert.deepEqual(stored.accounts, [String(aliceID)]);
+    assert.ok(stored.active && stored.bindings === 1);
+    await fixture.restart();
+    assert.deepEqual(await grantState(), stored);
+    assert.deepEqual(await rows(), []);
+    app = await begin('existing');
+    await ready();
+    await put('restarted');
+    stage = 'verify absent recovery did not dispatch to the provider';
+    await waitFor('existing-absent');
+    assert.deepEqual(app.lines(), []);
+    assert.deepEqual(await rows(), []);
+    await put('absent-ok');
+    if (rehearsal === 'existing-abort') {
+      await waitFor('existing-stop');
+      assert.deepEqual(app.lines(), []);
+      assert.deepEqual(await rows(), []);
+    } else {
+      stage = 'one explicit Alice submission with an ambiguous acknowledgment';
+      await waitFor('existing-result');
+      assert.deepEqual(await rows(), [{
+        account_id: String(aliceID), session_id: sessionId, generation: stored.generations[0],
+        repository_id: '1504639944', repository: 'dunalduck0/archon-lite-arena',
+        content: 'copilot-validation-v1', state: 'complete',
+      }]);
+      assert.deepEqual(app.lines().filter(line => line.startsWith('Controlled SDK ')), runtimeSequence('queue', aliceID));
+      assert.ok(app.lines().every(line => runtimeSequence('queue', aliceID).includes(line) ||
+        /^Controlled OAuth identity 51274745 [1-9]\d*\.$/.test(line)));
+    }
+    await waitFor('done');
+    await app.close();
+    app = undefined;
+    assert.deepEqual(await grantState(), stored);
+    assert.ok(await snapshot() === before && await candidate() === digest);
+    assert.ok(!await exists(join(control, 'copilot-access-ownership')));
+    console.log(rehearsal === 'existing-abort' ? 'Existing-state abort: zero provider calls, validation rows and sends.'
+      : 'Existing-state rehearsal: absent recovery made zero provider calls; one Alice row, send and retirement; Bob absent.');
+  } else if (controlled) {
+    const accounts = [String(aliceID), String(bobID)];
+    const sdkLines = (lines: string[]) => lines.filter(line => line.startsWith('Controlled SDK '));
+    const onlyExpectedCalls = (lines: string[]) => assert.ok(lines.every(line =>
+      /^Controlled (?:OAuth identity \d+ \d+|SDK (?:queue|probe) (?:started|sent|disposed|retired) \d+)\.$/.test(line) ||
+      ['account-verified', 'runtime-completed', 'runtime-credential-source-unproven'].some(state => line === accessStage(state))));
+    const validations = () => sql(fixture.settings, async connection => (await connection.query(
+      `SELECT account_id::text, session_id, generation::text, repository_id::text, repository, content, state
+       FROM public.c4_oauth_validation ORDER BY ordinal`)).rows);
+    stage = 'synthetic browser admission with no implicit send';
+    await waitFor('admitted');
+    const admitted = await grantState();
+    assert.deepEqual(admitted.accounts, accounts);
+    assert.ok(admitted.active && admitted.bindings === 2);
+    assert.deepEqual(await validations(), []);
+    assert.deepEqual(sdkLines(app.lines()), []);
+    const recoveryLifetimes = await sql(fixture.settings, async connection => (await connection.query<{ remaining: number }>(
+      'SELECT (expires_ms - $1)::float8 AS remaining FROM public.c4_oauth_recovery', [Date.now()])).rows);
+    assert.ok(recoveryLifetimes.length === 2 && recoveryLifetimes.every(({ remaining }) =>
+      remaining <= 7 * 86_400_000 && remaining > 7 * 86_400_000 - 240_000));
+    await Promise.all(['alice-fixture', 'bob-fixture'].map(name => rm(join(control, name))));
+    await put('access-ready');
+    stage = 'both accepted bindings, probe exclusion and confirmed retirement';
+    await waitFor('validations-complete');
+    const expected = [[aliceID, 1504639944, 'dunalduck0/archon-lite-arena'],
+      [bobID, 1504658988, 'dunalduck2/archon-lite-arena-bob']].map(([account, repository, name], i) => ({
+      account_id: String(account), session_id: sessionId, generation: admitted.generations[i],
+      repository_id: String(repository), repository: name, content: 'copilot-validation-v1', state: 'complete',
+    }));
+    assert.deepEqual(await validations(), expected);
+    const calls = [...runtimeSequence('probe', bobID).filter(line => !line.includes(' sent ')),
+      ...runtimeSequence('queue', aliceID), ...runtimeSequence('probe', aliceID),
+      ...runtimeSequence('queue', bobID)];
+    assert.deepEqual(sdkLines(app.lines()), calls);
+    onlyExpectedCalls(app.lines());
+    assert.ok((await readdir(runtime)).length === 0 && !await exists(join(control, 'copilot-access-ownership')));
+    await app.close();
+    assert.deepEqual(sdkLines(app.lines()), calls);
+    onlyExpectedCalls(app.lines());
+    app = undefined;
+
+    stage = 'same-volume PostgreSQL and application restart';
+    await fixture.restart();
+    assert.deepEqual(await validations(), expected);
+    app = await begin('after');
+    await ready();
+    await put('restarted');
+    stage = 'recovery at restart, eight hours and 24 hours, with no replay';
+    await waitFor('done');
+    assert.deepEqual(app.lines(), [1, 2, 3].map(count => `Controlled OAuth identity ${aliceID} ${count}.`));
+    assert.deepEqual(await validations(), expected);
+    const signedOut = await grantState();
+    assert.deepEqual(signedOut, { ...admitted, bindings: 0 });
+    assert.ok(await snapshot() === before && await candidate() === digest);
+    await app.close();
+    assert.deepEqual(app.lines(), [1, 2, 3].map(count => `Controlled OAuth identity ${aliceID} ${count}.`));
+    app = undefined;
+  } else {
+    stage = 'paired pause and admission';
+    await waitFor('paused');
+    assert.ok(app.lines().length === 0);
+    assert.equal((await grantState()).accounts.length, 0);
+    await put('paused-ok');
+    await waitFor('admitted');
+    stage = 'verify initial durable admissions';
+    const admitted = await grantState();
+    assert.deepEqual(admitted.accounts, ['51274745', '371530974']);
+    assert.ok(admitted.active && admitted.bindings === 2);
+    assert.ok(await snapshot() === before);
+    stage = 'initial app shutdown';
+    await app.close();
+    assert.deepEqual(app.lines(), []);
+    app = undefined;
+
+    stage = 'owned app and same-volume database restart';
+    await fixture.restart();
+    const stored = await grantState();
+    assert.ok(JSON.stringify(stored) === JSON.stringify(admitted) && await snapshot() === before);
+    app = await begin('after');
+    await ready();
+    await put('restarted');
+    stage = 'recovery without implicit access';
+    await waitFor('recovered');
+    const expected: string[] = [];
+    const match = () => assert.ok(JSON.stringify(app?.lines()) === JSON.stringify(expected));
+    match();
+    await put('access-ready');
+    for (const [label, account] of [['alice', aliceID], ['bob', bobID]] as const) {
+      stage = `serial access and confirmed retirement for ${account}`;
+      await waitFor(`access-${label}`);
+      expected.push(...liveSequence);
+      match();
+      assert.ok((await readdir(runtime)).length === 0);
+      console.log(`OAuth Copilot access ${account}: exact account, explicit-source gate, completed, locally retired.`);
+      await put(`access-${label}-ok`);
+    }
+    stage = 'explicit recovery, peer continuity and browser logout';
+    await waitFor('done');
+    const signedOut = await grantState();
+    assert.ok(signedOut.active && signedOut.bindings === 0 &&
+      JSON.stringify(signedOut.accounts) === JSON.stringify(admitted.accounts) &&
+      JSON.stringify(signedOut.generations) === JSON.stringify(admitted.generations));
+    assert.ok(await snapshot() === before && await candidate() === digest);
+    await app.close();
+    match();
+    app = undefined;
+  }
+  }
 } catch (error) {
   const where = error instanceof Error ? /c4-(?:oauth-supervisor|hosted-support)\.ts:\d+/.exec(error.stack ?? '')?.[0] : undefined;
-  console.error(`OAuth supervisor failed or stopped pending at ${stage}${where ? ` (${where})` : ''}.`);
+  const reason = error instanceof Error && error.message === 'Child did not exit cleanly' ? ' Child did not exit cleanly.' : '';
+  console.error(`OAuth supervisor failed or stopped pending at ${stage}${where ? ` (${where})` : ''}.${reason}`);
   process.exitCode = 1;
 } finally {
   try {
@@ -270,6 +463,9 @@ try {
       for (const file of checkpoints) {
         await rm(join(root, file), { force: true });
       }
+    } else if (root && controlled && await exists(join(root, 'copilot-access-ownership'))) {
+      console.error('OAuth controlled ownership remains fenced; private run retained.');
+      process.exitCode = 1;
     } else if (root) {
       await rm(root, { force: true, recursive: true });
       assert.ok(!await exists(root));
@@ -281,6 +477,6 @@ try {
   process.removeListener('SIGINT', stop);
   process.removeListener('SIGTERM', stop);
 }
-if (!process.exitCode) console.log(retain
+if (!process.exitCode) console.log(existingOnly ? 'OAuth existing-only supervisor passed; original PostgreSQL and recovery preserved.' : retain
   ? 'OAuth supervisor passed; app stopped and private grant state preserved on Ubuntu.'
   : 'OAuth supervisor passed; owned app, database, volume and private run removed.');

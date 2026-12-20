@@ -1,13 +1,25 @@
 import assert from 'node:assert/strict';
-import { mkdir, readdir, rmdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, rmdir, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:https';
+import type { Duplex } from 'node:stream';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { openOAuthGrantStore, readOAuthGrantKey } from '../src/conversation/oauth-grant-store.ts';
-import { privateFile, readDatabaseSettings } from '../src/conversation/private-input.ts';
-import { openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
+import { privateDir, privateFile, readDatabaseSettings } from '../src/conversation/private-input.ts';
+import { oauthAccountActor, openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
 import { oauthAdmission } from '../src/server/oauth-admission.ts';
 import { listenOAuth, oauthOrigin } from '../src/server/oauth-http.ts';
-import { githubOAuth, verificationUrl } from '../src/server/oauth-provider.ts';
-import { createCopilotAccessRunner } from '../src/model/copilot-access.ts';
+import { hostedAddress, hostedPort } from '../src/server/http.ts';
+import { githubOAuth } from '../src/server/oauth-provider.ts';
+import { createCopilotAccessRunner, createCopilotAccessRuntime } from '../src/model/copilot-access.ts';
+import { createOAuthValidationQueue } from '../src/server/oauth-validation-queue.ts';
+import { createOAuthValidationSlot } from '../src/server/oauth-validation-slot.ts';
+import { createOAuthValidationStore } from '../src/server/oauth-validation-store.ts';
+import { oauthValidationRoutes } from '../src/server/start-oauth.ts';
+import { sql } from './c4-postgres.ts';
 
 const accounts = [51274745, 371530974];
 const marker = (account: number) => `c4_synthetic_oauth_placeholder_${account}`;
@@ -15,73 +27,117 @@ const login = (account: number) => `fixture-${account}`;
 
 async function main() {
   const [phase, runtime] = process.argv.slice(2);
-  if (process.platform !== 'linux' || !['before', 'after'].includes(phase) || !runtime || process.argv.length !== 4) {
+  const liveExisting = phase === 'queue-existing';
+  const profileReopen = phase === 'profile-sign-in' || phase === 'profile-reopened';
+  if (process.platform !== 'linux' || (!profileReopen && !['before', 'after', 'existing-seed', 'existing', 'queue-existing'].includes(phase)) ||
+      !runtime || process.argv.length !== 4) {
     throw new Error('Invalid controlled invocation');
+  }
+  const control = liveExisting ? await privateDir('C4_OAUTH_EXISTING_CONTROL_DIR') : dirname(runtime);
+  const marked = (name: string) => existsSync(join(control, name));
+  const ownership = liveExisting ? join(homedir(), 'arena/c4') : control;
+  const cli = process.env.C4_OAUTH_ACCESS_CLI;
+  if (liveExisting) {
+    assert.ok(marked('eligible') && !marked('abort') && cli && isAbsolute(cli));
+    assert.equal(await privateDir('C4_OAUTH_ACCESS_DIR'), runtime);
+    assert.deepEqual(await readdir(runtime), []);
+    assert.ok(!existsSync(join(ownership, 'copilot-access-ownership')));
   }
   const [settings, key, cert, tlsKey] = await Promise.all([
     readDatabaseSettings(), readOAuthGrantKey(), privateFile('C4_TLS_CERT_FILE'), privateFile('C4_TLS_KEY_FILE'),
   ]);
-  let begins = 0, exchanges = 0;
+  const mark = (name: string, value = '') => writeFile(join(control, name), value, { flag: 'wx', mode: 0o600 });
+  if (phase === 'existing-seed') {
+    // Synthetic provisioning only. The one-use setup ticket is not a cookie or
+    // grant. Only the pinned Alice profile receives a Set-Cookie; no cookie is exported.
+    const ticket = randomBytes(32).toString('base64url');
+    const grants = await openOAuthGrantStore(settings, key);
+    const { secret } = await grants.commit(accounts[0], marker(accounts[0])).finally(() => grants.close());
+    await mark('seed-ticket', ticket);
+    let available = true;
+    const server = createServer({ cert, key: tlsKey }, (request, response) => {
+      response.setHeader('Cache-Control', 'no-store');
+      if (request.method === 'GET' && request.url === '/') response.writeHead(200).end();
+      else if (available && request.method === 'POST' && request.url === '/fixture/retain' &&
+          request.headers.origin === oauthOrigin && request.headers['x-c4-fixture'] === ticket) {
+        available = false;
+        response.writeHead(204, { 'Set-Cookie':
+          `__Host-c4-oauth-recovery=${secret}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=604800` }).end();
+      } else response.writeHead(404).end();
+    });
+    const connections = new Set<Duplex>();
+    server.on('connection', socket => {
+      connections.add(socket);
+      socket.once('close', () => connections.delete(socket));
+    });
+    const close = () => {
+      server.close();
+      for (const socket of connections) socket.destroy();
+    };
+    process.once('SIGINT', close);
+    process.once('SIGTERM', close);
+    server.listen(hostedPort, hostedAddress, () => console.log(oauthOrigin));
+    return;
+  }
+  const stopping = new AbortController();
   const proofs = new Map<number, number>();
-  let proved: number | undefined;
   let active: number | undefined;
-  await mkdir(runtime, { mode: 0o700 });
+  let path: 'probe' | 'queue' | undefined;
+  if (!liveExisting) await mkdir(runtime, { mode: 0o700 });
   const reads = await openOAuthWorkspaceReads(settings);
   const grants = await openOAuthGrantStore(settings, key);
-  const response = (body: object) => Response.json(body);
-  const provider = githubOAuth(async (url, init) => {
-    const form = init?.body;
-    if (url === 'https://github.com/login/device/code' && phase === 'before' && begins < 3 &&
-        init?.method === 'POST' && form instanceof URLSearchParams && !form.has('scope')) {
-      const step = ++begins;
-      console.log(`Controlled OAuth begin ${step}.`);
-      // The first attempt is explicitly cancelled before its first poll.
-      return response({ user_code: `C4QA-000${step}`, device_code: `c4-controlled-${step}`,
-        interval: step === 1 ? 60 : 1, expires_in: 120, verification_uri: verificationUrl });
-    }
-    if (url === 'https://github.com/login/oauth/access_token' && phase === 'before' && exchanges < 2 &&
-        init?.method === 'POST' && form instanceof URLSearchParams &&
-        form.get('device_code') === `c4-controlled-${exchanges + 2}` && begins === exchanges + 2) {
-      const account = accounts[exchanges++];
-      console.log(`Controlled OAuth exchange ${exchanges}.`);
-      return response({ access_token: marker(account), scope: '', token_type: 'bearer' });
+  const provider = liveExisting ? githubOAuth() : githubOAuth(async (url, init) => {
+    if (phase === 'profile-sign-in' && init?.method === 'POST' && init.redirect === 'error') {
+      if (url === 'https://github.com/login/device/code') {
+        console.log('Profile device started.');
+        return Response.json({ device_code: 'c4-profile-device', user_code: 'C4SY-TEST', interval: 1,
+          expires_in: 60, verification_uri: 'https://github.com/login/device' });
+      }
+      if (url === 'https://github.com/login/oauth/access_token' && init.body instanceof URLSearchParams &&
+          init.body.get('device_code') === 'c4-profile-device') {
+        if (!marked('profile-authorize')) return Response.json({ error: 'authorization_pending' });
+        console.log('Profile device exchanged.');
+        return Response.json({ access_token: marker(accounts[0]), token_type: 'bearer', scope: '' });
+      }
     }
     if (url === 'https://api.github.com/user' && init?.method === 'GET' && init.redirect === 'error') {
       const bearer = new Headers(init.headers).get('authorization');
       const account = accounts.find(value => bearer === `Bearer ${marker(value)}`);
       if (account) {
-        proved = account;
         const count = (proofs.get(account) ?? 0) + 1;
         proofs.set(account, count);
         console.log(`Controlled OAuth identity ${account} ${count}.`);
-        return response({ id: account, login: login(account) });
+        return Response.json({ id: account, login: login(account) });
       }
     }
     console.log('Unexpected controlled OAuth call.');
     return new Response(null, { status: 500 });
   });
-  const run = createCopilotAccessRunner(async () => ({
+  const run = liveExisting && cli ? createCopilotAccessRuntime({ runtimeDirectory: runtime, cliExecutable: cli }) :
+    createCopilotAccessRunner(async () => ({
     parent: runtime, sdkVersion: '2.0.13-preview.3',
     async supervise(_control, _root, args) {
       return { path: '/synthetic/not-executed', args, async retire() {
-        assert.ok(active === proved && active !== undefined);
-        console.log(`Controlled SDK retired ${active}.`);
+        assert.ok(active !== undefined && path);
+        console.log(`Controlled SDK ${path} retired ${active}.`);
         active = undefined;
       } };
     },
   }), options => {
     const account = accounts.find(id => options.github?.token === marker(id));
-    assert.ok(account && account === proved && active === undefined &&
+    assert.ok(account && proofs.has(account) && active === undefined && path &&
       options.mode === 'empty' && options.github?.useLoggedInUser === false);
     active = account;
     const profile = { host: 'github.com', login: login(account) };
     return {
-      async start() { console.log(`Controlled SDK started ${account}.`); },
-      async stop() { console.log(`Controlled SDK disposed ${account}.`); return []; },
+      async start() { console.log(`Controlled SDK ${path} started ${account}.`); },
+      async stop() { console.log(`Controlled SDK ${path} disposed ${account}.`); return []; },
       async getStatus() { return { version: '1.0.129', protocolVersion: 4 }; },
-      async getAuthStatus() { return { ...profile, authType: 'env', isAuthenticated: phase === 'after' }; },
+      async getAuthStatus() {
+        return { ...profile, authType: 'env', isAuthenticated: path !== 'probe' || account !== accounts[1] };
+      },
       async createSession(session) {
-        assert.ok(session.github?.token === marker(account) && proved === account && active === account);
+        assert.ok(session.github?.token === marker(account) && active === account);
         return {
           permissionModeResult: { success: true, mode: 'manual' },
           rpc: {
@@ -101,8 +157,20 @@ async function main() {
             },
           },
           async sendAndWait({ prompt }) {
-            assert.ok(prompt === 'Reply with the single word OK.' && active === account && proved === account);
-            console.log(`Controlled SDK sent ${account}.`);
+            assert.ok(prompt === 'Reply with the single word OK.' && active === account && path &&
+              (phase === 'before' || (phase === 'existing' && path === 'queue' && account === accounts[0])));
+            if (path === 'queue') {
+              const { rows } = await sql(settings, connection => connection.query<{ state: string }>(
+                'SELECT state FROM public.c4_oauth_validation WHERE account_id = $1', [account]));
+              assert.deepEqual(rows, [{ state: 'send_intent' }]);
+            }
+            console.log(`Controlled SDK ${path} sent ${account}.`);
+            if (path === 'probe' || account === accounts[0]) {
+              const hold = path === 'probe' ? 'probe' : 'alice';
+              await mark(`${hold}-sending`);
+              const signal = AbortSignal.any([stopping.signal, AbortSignal.timeout(45_000)]);
+              while (!marked(`release-${hold}`)) await delay(50, undefined, { signal });
+            }
             return { id: 'fixture', timestamp: '', parentId: null, type: 'assistant.message',
               data: { messageId: 'fixture', content: 'synthetic pairing reply must not escape' } };
           },
@@ -110,15 +178,70 @@ async function main() {
       },
     };
   });
-  const identity = oauthAdmission(provider, grants, accounts, reads.isMember, undefined, {
-    run, observe: stage => console.log(`OAuth Copilot access: ${stage}`),
+  const slot = createOAuthValidationSlot(ownership, async attempt => {
+    assert.equal(path, undefined);
+    path = attempt.confirmSendIntent ? 'queue' : 'probe';
+    try {
+      const result = await run(attempt);
+      if (liveExisting) console.log(`Existing-state runtime ${result.status}.`);
+      return result;
+    } finally { path = undefined; }
+  });
+  const store = createOAuthValidationStore(grants);
+  const queue = createOAuthValidationQueue({
+    store, grants, slot, account: provider.account,
+    isAllowed: async (account, session) => accounts.includes(account) && !!await reads.read(oauthAccountActor(account), session),
+    observe: stage => console.log(`Unexpected controlled queue outcome: ${stage}.`),
+  });
+  const hour = 60 * 60_000;
+  const existing = phase === 'existing' || liveExisting;
+  const identity = oauthAdmission(existing ? {
+    account: provider.account,
+    async begin() { throw new Error('Existing-state device start refused'); },
+    async exchange() { throw new Error('Existing-state device exchange refused'); },
+  } : provider, grants, accounts, async actor => {
+    const allowed = await reads.isMember(actor);
+    if (profileReopen) console.log(allowed ? 'Profile membership allowed.' : 'Profile membership denied.');
+    return allowed;
+  }, {
+    now: () => Date.now() + (marked('age-day') ? 24 * hour : marked('age-eight') ? 8 * hour + 60_000 : 0),
+    pause: (ms, signal) => delay(ms, undefined, { signal }),
+  }, {
+    slot: existing ? undefined : slot, observe: stage => console.log(`OAuth Copilot access: ${stage}`),
   });
   try {
-    const app = await listenOAuth(reads, identity, cert, tlsKey);
+    if (existing) {
+      // The gate is for the initial validation, never startup dispatch or replay.
+      // Check with the same writer held for the rest of the child lifetime.
+      await grants.validationTransaction(async ({ query }) => {
+        const { rows } = await query('SELECT 1 FROM public.c4_oauth_validation LIMIT 1');
+        assert.deepEqual(rows, []);
+      });
+    }
+    if (phase === 'before') {
+      for (const [i, account] of accounts.entries()) {
+        const { secret } = await grants.commit(account, marker(account));
+        await mark(i === 0 ? 'alice-fixture' : 'bob-fixture', secret);
+      }
+    }
+    const routes = oauthValidationRoutes(queue, store);
+    let submitted = false;
+    const app = await listenOAuth(reads, identity, cert, tlsKey, existing ? {
+      ...routes,
+      async submit(input) {
+        if (input.accountId !== accounts[0] || submitted || marked('abort') || !marked('existing-authorized')) return 'forbidden';
+        submitted = true;
+        return routes.submit(input);
+      },
+    } : routes);
     const stop = () => {
-      void app.close().finally(() => grants.close()).then(async () => {
+      stopping.abort();
+      const drained = queue.close();
+      void app.close().finally(async () => {
+        try { await drained; } finally { await grants.close(); }
+      }).then(async () => {
         assert.ok(active === undefined && (await readdir(runtime)).length === 0);
-        await rmdir(runtime);
+        if (!liveExisting) await rmdir(runtime);
       }).catch(() => {
         console.error('Controlled OAuth shutdown failed.');
         process.exitCode = 1;
@@ -126,9 +249,11 @@ async function main() {
     };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
+    if (!existing) void queue.start();
     console.log(oauthOrigin);
   } catch {
     identity.close();
+    await queue.close();
     await grants.close();
     throw new Error('Controlled OAuth startup failed');
   }

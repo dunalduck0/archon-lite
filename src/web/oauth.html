@@ -14,7 +14,9 @@
       <button id="recover" type="button">Continue in this browser</button>
       <p id="device" hidden>Enter <strong id="code"></strong> at
         <a href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">GitHub</a>.
+        <button id="copy-code" type="button">Copy code</button>
         <button id="cancel" type="button">Cancel</button>
+        <span id="copy-status" role="status"></span>
       </p>
     </section>
     <section id="workspace" hidden>
@@ -23,6 +25,16 @@
       <h2 id="title">Sessions</h2>
       <a id="back" href="/" hidden>All Sessions</a>
       <button id="copilot-access" type="button" hidden>Test Copilot access</button>
+      <section id="validation" aria-labelledby="validation-heading" hidden>
+        <h3 id="validation-heading">Copilot validation</h3>
+        <p>Queue a fixed validation for this Session. The work continues after you leave.</p>
+        <button id="queue-validation" type="button">Queue Copilot validation</button>
+        <button id="check-validation" type="button" hidden>Check my submission</button>
+        <p id="validation-submission" role="status"></p>
+        <button id="refresh-validation" type="button">Refresh validation status</button>
+        <p id="validation-summary" role="status"></p>
+        <ul id="validation-results" aria-label="Shared validation status" aria-live="polite"></ul>
+      </section>
       <ul id="sessions"></ul>
       <ol id="turns"></ol>
     </section>

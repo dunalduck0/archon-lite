@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { lstat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import type { BrowserContext, Page } from 'playwright';
+import { chromium, type BrowserContext, type Page } from 'playwright';
 import { interruption, withBrowser } from './c4-browser-fixture.ts';
 import { origin } from './c4-hosted-support.ts';
 
@@ -19,6 +19,8 @@ import { origin } from './c4-hosted-support.ts';
 const command = promisify(execFile);
 const [mode, ...extra] = process.argv.slice(2);
 const controlled = mode === '--controlled';
+const existingOnly = mode === '--queue-existing';
+const rehearsal = process.env.C4_OAUTH_REHEARSAL;
 const ownRun = process.env.C4_OAUTH_RUN_ID;
 const spki = process.env.C4_TLS_SPKI;
 const run = interruption();
@@ -40,7 +42,10 @@ function remote(args: string, operation = signal) {
     '-o', 'ClearAllForwardings=yes', 'homeserver-dev',
     `cd "$HOME/arena/c4/${ownRun}" || exit 1; ${args}`], { timeout: 15_000, maxBuffer: 2_048, signal: operation });
 }
-async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' | 'access-bob' | 'done' | 'abort',
+async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' | 'access-bob' | 'done' | 'abort' |
+  'release-alice' | 'release-probe' | 'validations-complete' | 'age-eight' | 'age-day' |
+  'seeded' | 'existing-absent' | 'existing-stop' | 'existing-authorized' | 'existing-result' | 'eligible' |
+  'profile-authorize' | 'profile-closed' | 'profile-unauthorized',
   operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
@@ -49,7 +54,8 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
     assert.ok(!observed.stderr);
   }
 }
-async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'access-alice-ok' | 'access-bob-ok', timeout: number) {
+async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'access-alice-ok' | 'access-bob-ok' |
+  'alice-sending' | 'probe-sending' | 'absent-ok' | 'profile-recovery-ready' | 'profile-recovery-ok', timeout: number) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   try {
     for (;;) {
@@ -131,19 +137,529 @@ async function currentCookies(context: BrowserContext) {
   return result;
 }
 
+const queueButton = (page: Page) => page.getByRole('button', { name: 'Queue Copilot validation', exact: true });
+const refreshButton = (page: Page) => page.getByRole('button', { name: 'Refresh validation status', exact: true });
+const checkButton = (page: Page) => page.getByRole('button', { name: 'Check my submission', exact: true });
+
+function matchingReady(stdout: string, stderr: string, digest: string) {
+  assert.ok(!stderr && stdout === `${mode}\n${digest}\n${spki}\n${rehearsal ? `${rehearsal}\n` : ''}`,
+    'Candidate, pin or rehearsal mismatch');
+}
+
+async function retainedProfile(path: string | undefined) {
+  assert.ok(path && isAbsolute(path) && basename(path) === 'profile' &&
+    /^c4-edge-[A-Za-z0-9]{6}$/.test(basename(dirname(path))), 'Existing arena profile required');
+  assert.ok((await lstat(path)).isDirectory() && await realpath(path) === path);
+  for (const file of ['Local State', 'Default/Network/Cookies']) assert.ok((await lstat(join(path, file))).isFile());
+  return path;
+}
+
+async function existingEdge(aliceProfile: string, spki: string) {
+  const context = await chromium.launchPersistentContext(aliceProfile, {
+    channel: 'msedge', headless: true, timeout: 15_000, serviceWorkers: 'block',
+    args: ['--disable-background-networking', '--no-first-run', '--no-proxy-server',
+      `--ignore-certificate-errors-spki-list=${spki}`],
+  });
+  const close = () => { void context.close().catch(() => undefined); };
+  signal.addEventListener('abort', close, { once: true });
+  try {
+    signal.throwIfAborted();
+    let armed = false;
+    let submissions = 0;
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin || (request.method() === 'POST' &&
+          (url.pathname !== recoverPath && !(armed && url.pathname.endsWith('/copilot-validation') &&
+            ++submissions === 1)))) return route.abort();
+      return route.continue();
+    });
+    const recovery = (await context.cookies(origin)).find(cookie => cookie.name === authCookies[2]);
+    assert.ok(recovery?.secure && recovery.httpOnly && recovery.sameSite === 'Strict' &&
+      recovery.path === '/' && recovery.expires > Date.now() / 1000, 'Eligible recovery absent');
+    await send('eligible');
+    await waitFor('restarted', 70_000);
+    stage = 'existing Alice browser recovery';
+    const page = await context.newPage();
+    await signInPage(page);
+    await recover(page).click();
+    await visible(page, '#viewer');
+    const listed = await read(page);
+    assert.ok(listed.status === 200 && listed.viewer === 'github-51274745' &&
+      typeof listed.session === 'string' && /^[A-Za-z0-9_-]{24}$/.test(listed.session));
+    const detail = `/sessions/${listed.session}`;
+    await page.locator(`#sessions a[href="${detail}"]`).click();
+    await queueButton(page).waitFor();
+    stage = 'private approval for a single Alice queue submission';
+    assert.ok(process.stdin.isTTY && process.stdout.isTTY);
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      assert.equal(await prompt.question('After Alice explicitly approves, type "send Alice once": ', { signal }),
+        'send Alice once');
+    } finally { prompt.close(); }
+    await send('existing-authorized');
+    armed = true;
+    const api = `${origin}/api${detail}/copilot-validation`;
+    const posted = page.waitForResponse(item => item.url() === api && item.request().method() === 'POST');
+    const [accepted] = await Promise.all([posted, queueButton(page).click()]);
+    assert.ok(accepted.status() === 202 && await accepted.text() === '{"status":"queued"}');
+    stage = 'redacted Alice status and no retries';
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
+    for (;;) {
+      const observed = await page.evaluate(async url => {
+        const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(4_000) });
+        return { status: response.status, text: await response.text() };
+      }, api);
+      assert.equal(observed.status, 200);
+      if (observed.text === '{"validations":[{"status":"complete"}]}') break;
+      assert.match(observed.text, /^\{"validations":\[\{"status":"(?:queued|send_unconfirmed)"\}\]\}$/);
+      await delay(200, undefined, { signal: bounded });
+    }
+    assert.equal(submissions, 1);
+  } finally {
+    signal.removeEventListener('abort', close);
+    await context.close();
+  }
+}
+
+async function rehearseExisting(alice: BrowserContext, bob: BrowserContext) {
+  const [a, b] = [alice.pages()[0], bob.pages()[0]];
+  let submissions = 0, forbidden = 0, lookups = 0;
+  for (const context of [alice, bob]) {
+    await context.route(`${origin}/**`, async route => {
+      const request = route.request();
+      if (request.method() === 'POST') {
+        const path = new URL(request.url()).pathname;
+        if (path === startPath || path.endsWith('/copilot-access') ||
+            (path.endsWith('/copilot-validation') && (context === bob || ++submissions !== 1))) {
+          forbidden++;
+          await route.abort();
+          return;
+        }
+        if (path.endsWith('/copilot-validation/reconcile')) lookups++;
+      }
+      await route.continue();
+    });
+  }
+  stage = 'one-use synthetic setup in the same Alice browser';
+  const ticket = await remote('cat seed-ticket');
+  assert.ok(!ticket.stderr && /^[A-Za-z0-9_-]{43}$/.test(ticket.stdout));
+  assert.equal((await visit(a, '/'))?.status(), 200);
+  assert.equal(await a.evaluate(async value => (await fetch('/fixture/retain', {
+    method: 'POST', headers: { 'X-C4-Fixture': value }, signal: AbortSignal.timeout(4_000),
+  })).status, ticket.stdout), 204);
+  await send('seeded');
+  await waitFor('restarted', 70_000);
+  stage = 'absent recovery and Bob absence before provider proof';
+  await signInPage(b);
+  assert.equal((await read(b)).status, 401);
+  assert.ok((await bob.cookies(origin)).every(cookie => cookie.name !== authCookies[2]));
+  await recover(b).click();
+  await b.getByText('Not admitted.', { exact: true }).waitFor();
+  assert.equal(await queueButton(b).count(), 0);
+  assert.equal(submissions, 0);
+  await send('existing-absent');
+  await waitFor('absent-ok', 12_000);
+  if (rehearsal === 'existing-abort') {
+    assert.equal(forbidden + submissions + lookups, 0);
+    await send('existing-stop');
+    return;
+  }
+  stage = 'explicit Alice recovery without a new device or copied cookie';
+  await signInPage(a);
+  assert.equal((await read(a)).status, 401);
+  assert.ok((await alice.cookies(origin)).some(cookie => cookie.name === authCookies[2] &&
+    cookie.secure && cookie.httpOnly && cookie.sameSite === 'Strict'));
+  await recover(a).click();
+  await visible(a, '#viewer');
+  const listed = await read(a);
+  assert.ok(listed.status === 200 && listed.viewer === 'github-51274745' &&
+    typeof listed.session === 'string' && /^[A-Za-z0-9_-]{24}$/.test(listed.session));
+  const detail = `/sessions/${listed.session}`;
+  await a.locator(`#sessions a[href="${detail}"]`).click();
+  await queueButton(a).waitFor();
+  const api = `${origin}/api${detail}/copilot-validation`;
+  assert.equal(await b.evaluate(async url => (await fetch(url)).status, api), 401);
+  const projection = () => a.evaluate(async url => {
+    const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(4_000) });
+    return { status: response.status, text: await response.text() };
+  }, api);
+  assert.deepEqual(await projection(), { status: 200, text: '{"validations":[]}' });
+  await send('existing-authorized');
+  stage = 'one explicit Alice submission; withheld committed acknowledgment';
+  const cdp = await alice.newCDPSession(a);
+  let withheld = false;
+  cdp.on('Fetch.requestPaused', async event => {
+    try {
+      if (event.request.method === 'POST' && event.responseStatusCode === 202) {
+        const { body, base64Encoded } = await cdp.send('Fetch.getResponseBody', { requestId: event.requestId });
+        withheld = (base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body) === '{"status":"queued"}';
+        await cdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' });
+      } else await cdp.send('Fetch.continueRequest', { requestId: event.requestId });
+    } catch { withheld = false; }
+  });
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: api, requestStage: 'Response' }] });
+  try {
+    await queueButton(a).click();
+    await waitFor('alice-sending', 12_000);
+    await a.getByText('Submission not confirmed. Check this submission; do not send it again.', { exact: true }).waitFor();
+    assert.ok(withheld && await queueButton(a).isDisabled());
+  } finally { await cdp.detach(); }
+  await checkButton(a).click();
+  await a.getByText('Original submission found.', { exact: true }).waitFor();
+  await send('release-alice');
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+  for (;;) {
+    const observed = await projection();
+    assert.equal(observed.status, 200);
+    if (observed.text === '{"validations":[{"status":"complete"}]}') break;
+    await delay(150, undefined, { signal: bounded });
+  }
+  assert.deepEqual({ forbidden, submissions, lookups }, { forbidden: 0, submissions: 1, lookups: 1 });
+  await send('existing-result');
+}
+
+async function controlledPair(aContext: BrowserContext, bContext: BrowserContext) {
+  let a = aContext.pages()[0];
+  const b = bContext.pages()[0];
+  const people = [
+    { page: a, context: aContext, fixture: 'alice-fixture', actor: 'github-51274745' },
+    { page: b, context: bContext, fixture: 'bob-fixture', actor: 'github-371530974' },
+  ] as const;
+  const counts = people.map(() => ({ starts: 0, submits: 0, recovers: 0, external: 0 }));
+  let id: string | undefined;
+  async function recoverAs(page: Page, actor: string) {
+    await recover(page).click();
+    await visible(page, '#viewer');
+    const listed = await read(page);
+    assert.ok(listed.status === 200 && listed.viewer === actor && typeof listed.session === 'string' &&
+      /^[A-Za-z0-9_-]{24}$/.test(listed.session) && (!id || id === listed.session));
+    id = listed.session;
+    if (new URL(page.url()).pathname === '/') {
+      assert.equal(await queueButton(page).count(), 0);
+      assert.equal(await checkButton(page).count(), 0);
+      await page.locator(`#sessions a[href="/sessions/${id}"]`).click();
+    }
+    await visible(page, '#viewer');
+    assert.equal((await read(page, `/api/sessions/${id}`)).viewer, actor);
+  }
+
+  stage = 'fresh and synthetic browser admissions (no device start)';
+  for (const [i, { page, context, fixture, actor }] of people.entries()) {
+    context.on('request', request => {
+      if (!request.url().startsWith(`${origin}/`)) counts[i].external++;
+      if (request.method() !== 'POST') return;
+      const path = new URL(request.url()).pathname;
+      if (path === startPath) counts[i].starts++;
+      if (path === recoverPath) counts[i].recovers++;
+      if (path.endsWith('/copilot-validation')) counts[i].submits++;
+    });
+    await signInPage(page);
+    assert.equal((await read(page)).status, 401);
+    assert.equal(await queueButton(page).count(), 0);
+    await recover(page).click();
+    await page.getByText('Not admitted.', { exact: true }).waitFor();
+    assert.ok(!await page.locator('#device').isVisible());
+    const { stdout: value, stderr } = await remote(`cat ${fixture}`);
+    assert.ok(!stderr && /^[A-Za-z0-9_-]{43}$/.test(value));
+    await context.addCookies([{ name: authCookies[2], value, domain: new URL(origin).hostname, path: '/',
+      secure: true, httpOnly: true, sameSite: 'Strict' }]);
+    await signInPage(page);
+    await recoverAs(page, actor);
+    await currentCookies(context);
+  }
+  assert.ok(id);
+  const detail = `/sessions/${id}`;
+  const api = `/api${detail}/copilot-validation`;
+  const probe = `${origin}/api${detail}/copilot-access`;
+  const validation = (page: Page, body?: string, lookup = false) => page.evaluate(async ({ path, body }) => {
+    const response = await fetch(path, {
+      cache: 'no-store', signal: AbortSignal.timeout(4_000), ...(body === undefined ? {} : {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      }),
+    });
+    return { status: response.status, text: await response.text() };
+  }, { path: lookup ? `${api}/reconcile` : api, body });
+  const result = (page: Page, text: string) =>
+    page.getByText(text, { exact: true }).waitFor({ timeout: 8_000 });
+  const projection = (statuses: string[]) => JSON.stringify({ validations: statuses.map(status => ({ status })) });
+  const waitForComplete = async (count: number) => {
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+    for (;;) {
+      bounded.throwIfAborted();
+      const observed = await validation(a);
+      assert.equal(observed.status, 200);
+      if (observed.text === projection(Array<string>(count).fill('complete'))) return;
+      await delay(150, undefined, { signal: bounded });
+    }
+  };
+  const refresh = async (page: Page, statuses: string[], labels: string[]) => {
+    const response = page.waitForResponse(item => item.url() === `${origin}${api}` &&
+      item.request().method() === 'GET' && item.request().resourceType() === 'fetch');
+    const [got] = await Promise.all([response, refreshButton(page).click()]);
+    const text = await got.text();
+    const sanitized = /^\{"validations":\[(?:\{"status":"(?:queued|send_unconfirmed|complete|failed|blocked)"\},?){0,2}\]\}$/.test(text)
+      ? text : 'unexpected shape';
+    assert.ok(got.status() === 200 && text === projection(statuses),
+      `Shared validation status HTTP ${got.status()}: ${sanitized}.`);
+    for (const label of labels) await page.locator('#validation-results').getByText(label, { exact: true }).first().waitFor();
+    assert.deepEqual(await page.locator('#validation-results li').allTextContents(), labels);
+  };
+  const signOut = async (page: Page, context: BrowserContext) => {
+    const saved = await currentCookies(context);
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await page.waitForURL(`${origin}/login`);
+    await start(page).waitFor();
+    assert.equal((await validation(page)).status, 401);
+    await context.addCookies(saved);
+    assert.equal((await validation(page)).status, 401);
+    await recover(page).click();
+    await result(page, 'Not admitted.');
+    assert.ok(!await page.locator('#device').isVisible());
+    await context.clearCookies();
+  };
+
+  stage = 'explicit validation button on authorized detail';
+  for (const { page } of people) {
+    await queueButton(page).waitFor({ timeout: 5_000 });
+    assert.equal(await checkButton(page).count(), 0);
+    await refresh(page, [], []);
+  }
+  assert.ok(counts.every(count => count.submits === 0));
+  await send('admitted');
+  await waitFor('access-ready', 12_000);
+
+  stage = 'redacted one-shot source refusal without any SDK send';
+  const refusal = b.waitForResponse(item => item.url() === probe);
+  const [refused] = await Promise.all([refusal, access(b).click()]);
+  assert.ok(refused.status() === 503 && await refused.text() === '{"error":{"code":"access_unavailable"}}');
+  await result(b, 'Copilot access is unavailable or could not be confirmed.');
+
+  stage = 'Alice committed acknowledgment withheld; exact author-only reconciliation';
+  let withheld = false;
+  const submitted = a.waitForRequest(item => item.url() === `${origin}${api}` && item.method() === 'POST');
+  const cdp = await aContext.newCDPSession(a);
+  cdp.on('Fetch.requestPaused', async event => {
+    try {
+      withheld = event.request.method === 'POST' && event.responseStatusCode === 202;
+      await cdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' });
+    } catch { withheld = false; }
+  });
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${origin}${api}`, requestStage: 'Response' }] });
+  try {
+    await queueButton(a).click();
+    await result(a, 'Submission not confirmed. Check this submission; do not send it again.');
+  } finally { await cdp.detach(); }
+  function exactInput(value: string | null): string {
+    assert.ok(withheld && value && /^{"requestId":"[0-9a-f-]{36}","content":"copilot-validation-v1"}$/.test(value));
+    return value;
+  }
+  const original = exactInput((await submitted).postData());
+  assert.ok(await queueButton(a).isDisabled() && await checkButton(a).isVisible());
+  await waitFor('alice-sending', 12_000);
+  await refresh(b, ['send_unconfirmed'], ['Send not yet confirmed']);
+  assert.equal((await validation(b, original, true)).status, 404);
+  assert.equal((await validation(a, original.replace('validation-v1', 'validation-v2'), true)).status, 409);
+  assert.equal(await checkButton(b).count(), 0);
+  const checked = a.waitForResponse(item => item.url() === `${origin}${api}/reconcile`);
+  const [lookup] = await Promise.all([checked, checkButton(a).click()]);
+  assert.ok(lookup.status() === 200 && lookup.request().postData() === original);
+  await result(a, 'Original submission found.');
+  assert.equal(counts[0].submits, 1);
+  const blocked = b.waitForResponse(response => response.url() === probe);
+  const [busy] = await Promise.all([blocked, access(b).click()]);
+  assert.ok(busy.status() === 409 && await busy.text() === '{"error":{"code":"access_busy"}}');
+  const replacement = await aContext.newPage();
+  await a.close();
+  await refresh(b, ['send_unconfirmed'], ['Send not yet confirmed']);
+  await send('release-alice');
+  a = replacement;
+  await visit(a, detail);
+  await access(a).waitFor();
+  await waitForComplete(1);
+
+  stage = 'Bob accepts behind active probe, logs out, then completes';
+  const probeCDP = await aContext.newCDPSession(a);
+  let probeWithheld = false;
+  probeCDP.on('Fetch.requestPaused', async event => {
+    try {
+      if (event.request.method === 'POST' && event.responseStatusCode === 200) {
+        const { body, base64Encoded } = await probeCDP.send('Fetch.getResponseBody', { requestId: event.requestId });
+        probeWithheld = (base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body) === '{"status":"completed"}';
+      }
+      await probeCDP.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' });
+    } catch { probeWithheld = false; }
+  });
+  await probeCDP.send('Fetch.enable', { patterns: [{ urlPattern: probe, requestStage: 'Response' }] });
+  try {
+    await access(a).click();
+    await waitFor('probe-sending', 12_000);
+    const posted = b.waitForResponse(response => response.url() === `${origin}${api}` && response.request().method() === 'POST');
+    const [accepted] = await Promise.all([posted, queueButton(b).click()]);
+    assert.ok(accepted.status() === 202 && await accepted.text() === '{"status":"queued"}');
+    await result(b, 'Validation accepted.');
+    await refresh(a, ['complete', 'queued'], ['Complete', 'Queued']);
+    await signOut(b, bContext);
+    stage = 'Bob completes after logout and probe retirement';
+    await send('release-probe');
+    await result(a, 'Could not confirm Copilot access. Reload before trying again.');
+    assert.ok(probeWithheld && await access(a).isDisabled());
+  } finally { await probeCDP.detach(); }
+  await waitForComplete(2);
+  await refresh(a, ['complete', 'complete'], ['Complete', 'Complete']);
+  await send('validations-complete');
+
+  stage = 'restart and separate eight-hour and 24-hour recovery';
+  await waitFor('restarted', 70_000);
+  for (const age of [undefined, 'age-eight', 'age-day'] as const) {
+    const prior = await currentCookies(aContext);
+    if (age) await send(age);
+    assert.equal((await validation(a)).status, 401);
+    assert.equal((await validation(a, original, true)).status, 401);
+    if (age) {
+      await refreshButton(a).click();
+      await result(a, 'Reload to check your sign-in and Session access.');
+      assert.equal(await queueButton(a).count(), 0);
+      assert.deepEqual(await a.locator('#validation-results li').allTextContents(), []);
+    }
+    await signInPage(a, detail);
+    assert.equal(await queueButton(a).count(), 0);
+    assert.equal(await checkButton(a).count(), 0);
+    assert.ok(!await a.locator('#device').isVisible());
+    await recoverAs(a, people[0].actor);
+    const rotated = await currentCookies(aContext);
+    assert.ok(rotated.every(cookie => prior.some(old => old.name === cookie.name &&
+      (old.value !== cookie.value) === (cookie.name === authCookies[1]))));
+    await refresh(a, ['complete', 'complete'], ['Complete', 'Complete']);
+  }
+  await signOut(a, aContext);
+  await signInPage(b, detail);
+  assert.equal((await validation(b)).status, 401);
+  assert.equal(await queueButton(b).count(), 0);
+  assert.deepEqual(counts, [{ starts: 0, submits: 1, recovers: 6, external: 0 },
+    { starts: 0, submits: 1, recovers: 3, external: 0 }]);
+}
+
+async function profileReopen(fixture: Parameters<Parameters<typeof withBrowser>[1]>[0], freshContext: BrowserContext) {
+  const first = fixture.context.pages()[0];
+  const fresh = freshContext.pages()[0];
+  // Keep the OS clipboard out of acceptance. The page exercises both
+  // Clipboard API outcomes against an isolated sink with synthetic data.
+  let copies = 0;
+  let allowCopy = false;
+  await first.exposeFunction('c4SyntheticCopy', (value: unknown) => {
+    assert.ok(value === 'C4SY-TEST', 'Clipboard write did not target the displayed user code');
+    ++copies;
+    if (!allowCopy) throw new Error('Synthetic clipboard denial');
+  });
+  await first.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: Object.getOwnPropertyDescriptor(window, 'c4SyntheticCopy')?.value },
+    });
+  });
+  const recoveryPresent = async (context: BrowserContext) => (await context.cookies(origin)).some(
+    ({ name, expires, httpOnly, secure }) => name === authCookies[2] && expires > Date.now() / 1000 && httpOnly && secure);
+  let starts = 0;
+  const count = (page: Page) => page.on('request', request => {
+    if (request.method() === 'POST' && request.url() === `${origin}${startPath}`) ++starts;
+  });
+  count(first);
+  count(fresh);
+  stage = 'product sign-in with synthetic transport';
+  await signInPage(first);
+  await start(first).click();
+  await visible(first, '#device');
+  assert.ok(await first.locator('#code').textContent() === 'C4SY-TEST');
+  await first.getByText('Could not copy. Select and copy the code manually.', { exact: true })
+    .waitFor({ timeout: 9_000 });
+  assert.ok(await first.locator('#code').evaluate(code => {
+    if (getComputedStyle(code).userSelect === 'none') return false;
+    const selection = getSelection();
+    if (!selection) return false;
+    selection.selectAllChildren(code);
+    const selectable = selection.toString() === code.textContent;
+    selection.removeAllRanges();
+    return selectable;
+  }));
+  await first.waitForResponse(item => item.url() === `${origin}/auth/device/status`, { timeout: 9_000 });
+  assert.equal(copies, 1);
+  allowCopy = true;
+  await first.getByRole('button', { name: 'Copy code', exact: true }).click();
+  await first.getByText('Code copied.', { exact: true }).waitFor({ timeout: 9_000 });
+  assert.equal(copies, 2);
+  await send('profile-authorize');
+  await visible(first, '#workspace');
+  const signedIn = await read(first);
+  assert.ok(signedIn.status === 200 && signedIn.viewer === 'github-51274745' && signedIn.session);
+  const issued = await recoveryPresent(fixture.context);
+  stage = 'close and attest relaunch of the same Edge profile';
+  await fixture.closeBrowser();
+  await send('profile-closed');
+  await waitFor('restarted', 70_000);
+  const context = await fixture.reopenBrowser();
+  const persisted = await recoveryPresent(context);
+  const reopened = context.pages()[0];
+  count(reopened);
+  await signInPage(reopened);
+  assert.equal((await read(reopened)).status, 401);
+  await signInPage(fresh);
+  await recover(fresh).click();
+  await fresh.getByText('Not admitted.', { exact: true }).waitFor({ timeout: 9_000 });
+  await send('profile-unauthorized');
+  await waitFor('profile-recovery-ready', 12_000);
+  stage = 'explicit recovery request and original Sessions access';
+  const [response] = await Promise.all([
+    reopened.waitForResponse(item => item.url() === `${origin}${recoverPath}` &&
+      item.request().method() === 'POST', { timeout: 9_000 }),
+    recover(reopened).click(),
+  ]);
+  const supplied = (await response.request().headerValue('cookie'))?.split(';')
+    .some(pair => pair.trimStart().startsWith(`${authCookies[2]}=`)) ?? false;
+  console.log(`Recovery request: issued=${issued}; persisted=${persisted}; sent=${supplied}; HTTP=${response.status()}.`);
+  assert.ok(issued && persisted && supplied && response.status() === 200);
+  // The actual sign-in script navigates on success; Edge can discard the
+  // response body before Playwright reads it. Confirm admission in Sessions.
+  await visible(reopened, '#workspace');
+  assert.deepEqual(await read(reopened), signedIn);
+  console.log('Original Sessions accessible after explicit recovery.');
+  await send('recovered');
+  await waitFor('profile-recovery-ok', 12_000);
+  stage = 'logged-out profile denial';
+  await reopened.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await reopened.waitForURL(`${origin}/login`);
+  await start(reopened).waitFor({ timeout: 9_000 });
+  await recover(reopened).click();
+  await reopened.getByText('Not admitted.', { exact: true }).waitFor({ timeout: 9_000 });
+  assert.equal((await read(reopened)).status, 401);
+  assert.equal(starts, 1);
+}
+
 async function pair() {
-  assert.ok(process.platform === 'win32' && (controlled || mode === '--live') && !extra.length);
+  assert.ok(process.platform === 'win32' && (controlled || existingOnly || mode === '--live') && !extra.length);
+  assert.ok(rehearsal === undefined || (controlled && ['existing', 'existing-abort', 'profile-reopen'].includes(rehearsal)));
   assert.ok(ownRun && /^c4-oauth-pair-[A-Za-z0-9]{6}$/.test(ownRun) && spki && /^[A-Za-z0-9+/]{43}=$/.test(spki));
   assert.ok(!process.env.DEBUG && !process.env.PWDEBUG && !process.env.NODE_DEBUG);
+  const profile = existingOnly ? await retainedProfile(process.env.C4_OAUTH_EXISTING_PROFILE) : undefined;
   const candidate = async () => {
     const result = await command(process.execPath, ['tests/c4-candidate-id.ts'], { timeout: 12_000, signal, maxBuffer: 2_048 });
     assert.ok(!result.stderr && /^\d+ files: [0-9a-f]{64}$/.test(result.stdout.trim()));
     return result.stdout.trim();
   };
   const digest = await candidate();
+  if (existingOnly) assert.equal(process.env.C4_OAUTH_EXPECTED_CANDIDATE, digest);
   const ready = await remote('cat ready');
-  assert.ok(!ready.stderr && ready.stdout === `${mode}\n${digest}\n${spki}\n`);
+  matchingReady(ready.stdout, ready.stderr, digest);
+  if (rehearsal) assert.throws(() => matchingReady(ready.stdout, ready.stderr, `${digest}-mismatch`),
+    { message: 'Candidate, pin or rehearsal mismatch' });
   checkpoint = true;
+  if (profile) {
+    await existingEdge(profile, spki);
+    assert.ok(await candidate() === digest);
+    await send('done');
+    completed = true;
+    console.log(`OAuth existing Alice browser passed and was preserved; Bob not exercised; ${digest}.`);
+    return;
+  }
   const options = { origin, spki };
   // The released helper uses os.tmpdir(); confine the disposable profiles to
   // this worktree for this runner and let the helper verify/clean each launch.
@@ -152,11 +668,15 @@ async function pair() {
   process.env.TMP = process.cwd();
   stage = 'two fresh SPKI-pinned sign-in pages';
   try {
-    await withBrowser(signal, async ({ context: aContext, root }) => {
+    await withBrowser(signal, async fixture => {
+      const { context: aContext, root } = fixture;
       roots.push(root);
       await withBrowser(signal, async ({ context: bContext, root: other }) => {
         roots.push(other);
         assert.ok(root !== other);
+        if (rehearsal === 'profile-reopen') return profileReopen(fixture, bContext);
+        if (rehearsal) return rehearseExisting(aContext, bContext);
+        if (controlled) return controlledPair(aContext, bContext);
         const [a, b] = [aContext.pages()[0], bContext.pages()[0]];
         const people = [{ page: a, context: aContext, label: 'Alice', actor: 'github-51274745' },
           { page: b, context: bContext, label: 'Bob', actor: 'github-371530974' }] as const;
@@ -177,31 +697,12 @@ async function pair() {
           assert.equal(await access(page).count(), 0);
         }
 
-        stage = 'pre-POST pause and controlled stop';
-        const startUrl = `${origin}${startPath}`;
-        if (controlled) {
-          let stopped = 0;
-          await aContext.route(startUrl, async route => { stopped++; await route.abort(); }, { times: 1 });
-          await start(a).click();
-          await a.getByText('Could not confirm sign-in. Reload before trying again.', { exact: true }).waitFor();
-          assert.equal(stopped, 1);
-          await signInPage(a);
-        }
+        stage = 'pre-POST pause';
         assert.ok(counts.every(count => count.starts === 0 && count.recovers === 0 && count.accesses === 0));
         await send('paused');
         await waitFor('paused-ok', 12_000);
         console.log('Both disposable Edge profiles are paused before device issuance.');
-        if (!controlled) await approveLive('ready');
-
-        stage = 'explicit start and cancellation';
-        if (controlled) {
-          await start(a).click();
-          await visible(a, '#device');
-          await a.getByRole('button', { name: 'Cancel', exact: true }).click();
-          await a.getByText('Sign-in cancelled.', { exact: true }).waitFor();
-          assert.equal((await read(a)).status, 401);
-          assert.ok((await read(a, '/auth/device/status')).idle && !await a.locator('#device').isVisible());
-        }
+        await approveLive('ready');
         stage = 'both explicit admissions and the same read-only Session';
         async function session(page: Page, actor: string, expected?: string) {
           await visible(page, '#viewer');
@@ -224,37 +725,24 @@ async function pair() {
         let id: string | undefined;
         for (const { page, label, actor } of people) {
           await start(page).click();
-          if (!controlled) {
-            await visible(page, '#device', 15_000);
-            await privateCode(page, label);
-          }
-          if (!controlled) await visible(page, '#viewer', 840_000);
+          await visible(page, '#device', 15_000);
+          await privateCode(page, label);
+          await visible(page, '#viewer', 840_000);
           id = await session(page, actor, id);
         }
         assert.ok(id);
         const detail = `/api/sessions/${id}`;
-        const action = `${detail}/copilot-access`;
-        const actionUrl = `${origin}${action}`;
-        async function clickAccess(page: Page, expected: 'completed' | 'unavailable') {
+        const actionUrl = `${origin}${detail}/copilot-access`;
+        async function clickAccess(page: Page) {
           const response = page.waitForResponse(item => item.url() === actionUrl && item.request().method() === 'POST',
             { timeout: 90_000 });
           const [result] = await Promise.all([response, access(page).click()]);
-          assert.ok(result.status() === (expected === 'completed' ? 200 : 503) &&
-            await result.text() === (expected === 'completed' ? '{"status":"completed"}' : '{"error":{"code":"access_unavailable"}}'));
-          await page.getByText(expected === 'completed' ? 'Copilot access confirmed.'
-            : 'Copilot access is unavailable or could not be confirmed.', { exact: true }).waitFor();
+          assert.ok(result.status() === 200 && await result.text() === '{"status":"completed"}');
+          await page.getByText('Copilot access confirmed.', { exact: true }).waitFor();
         }
         const initial = await Promise.all(people.map(({ context }) => currentCookies(context)));
         assert.ok(initial[0].every(cookie => initial[1].some(other => other.name === cookie.name && other.value !== cookie.value)));
-        const startCounts = [controlled ? 2 : 1, 1];
-        assert.ok(counts.every(({ starts, recovers, accesses }, i) => starts === startCounts[i] && recovers === 0 && accesses === 0));
-        if (controlled) {
-          stage = 'redacted source refusal with protected detail still available';
-          await clickAccess(b, 'unavailable');
-          await b.reload();
-          await access(b).waitFor();
-          assert.ok((await read(b, detail)).viewer === people[1].actor);
-        }
+        assert.ok(counts.every(({ starts, recovers, accesses }) => starts === 1 && recovers === 0 && accesses === 0));
         stage = 'signal both admissions';
         await send('admitted');
 
@@ -266,14 +754,10 @@ async function pair() {
           assert.ok(stale.every(cookie => initial[i].some(prior => prior.name === cookie.name && prior.value === cookie.value)));
           assert.equal((await read(page)).status, 401);
           assert.equal((await read(page, detail)).status, 401);
-          if (controlled) {
-            const denied = await read(page, action, 'POST');
-            assert.ok(denied.status === 403 && denied.accessDenied);
-          }
           const state = await read(page, '/auth/device/status');
           assert.ok(state.status === 200 && state.idle);
         }
-        assert.ok(counts.every(({ starts, recovers }, i) => starts === startCounts[i] && recovers === 0));
+        assert.ok(counts.every(({ starts, recovers }) => starts === 1 && recovers === 0));
 
         stage = 'explicit recovery with rotation and no new starts';
         for (const [i, { page, context, actor }] of people.entries()) {
@@ -287,46 +771,20 @@ async function pair() {
           await context.addCookies(fresh);
           assert.ok((await read(page, detail)).viewer === actor);
         }
-        assert.ok(counts.every(({ starts, recovers }, i) => starts === startCounts[i] && recovers === 1));
+        assert.ok(counts.every(({ starts, recovers }) => starts === 1 && recovers === 1));
 
         stage = 'recovered pair with no access before separate send consent';
-        const beforeAccess = controlled ? [1, 2] : [0, 0];
-        assert.ok(counts.every(({ accesses }, i) => accesses === beforeAccess[i]));
+        assert.ok(counts.every(({ accesses }) => accesses === 0));
         stage = 'signal both recovered browsers';
         await send('recovered');
         stage = 'confirm supervisor access readiness';
         await waitFor('access-ready', 25_000);
-        if (!controlled) await approveLive('send');
+        await approveLive('send');
 
-        stage = 'serial explicit access and no retry on lost acknowledgment';
-        for (const [i, { page, context, actor }] of people.entries()) {
-          if (controlled && i === 0) {
-            let withheld = false;
-            const cdp = await context.newCDPSession(page);
-            cdp.on('Fetch.requestPaused', async event => {
-              try {
-                if (event.request.method === 'POST' && event.responseStatusCode === 200) {
-                  const { body, base64Encoded } = await cdp.send('Fetch.getResponseBody', { requestId: event.requestId });
-                  withheld = (base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body) === '{"status":"completed"}';
-                }
-                await cdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' });
-              } catch {
-                withheld = false; // The bounded UI wait fails without exposing a response or URL.
-              }
-            });
-            await cdp.send('Fetch.enable', { patterns: [{ urlPattern: actionUrl, requestStage: 'Response' }] });
-            try {
-              await access(page).click();
-              await page.getByText('Could not confirm Copilot access. Reload before trying again.', { exact: true })
-                .waitFor({ timeout: 12_000 });
-            } finally {
-              await cdp.detach();
-            }
-            assert.ok(withheld && await access(page).isDisabled());
-            await page.reload();
-            await access(page).waitFor();
-          } else await clickAccess(page, 'completed');
-          assert.ok((await read(page, detail)).viewer === actor && counts[i].accesses === beforeAccess[i] + 1);
+        stage = 'serial explicit access';
+        for (const [i, { page, actor }] of people.entries()) {
+          await clickAccess(page);
+          assert.ok((await read(page, detail)).viewer === actor && counts[i].accesses === 1);
           const author = i === 0 ? 'alice' : 'bob';
           await send(`access-${author}`);
           await waitFor(`access-${author}-ok`, 12_000);
@@ -350,8 +808,8 @@ async function pair() {
             assert.ok(peer.status === 200 && peer.viewer === people[1].actor && peer.session === id);
           }
         }
-        assert.ok(!external && counts.every(({ starts, recovers, accesses }, i) =>
-          starts === startCounts[i] && recovers === 2 && accesses === beforeAccess[i] + 1));
+        assert.ok(!external && counts.every(({ starts, recovers, accesses }) =>
+          starts === 1 && recovers === 2 && accesses === 1));
       }, undefined, options);
     }, undefined, options);
   } finally {
@@ -385,7 +843,11 @@ try {
   const checkpointFailure = error instanceof Error &&
     /^Checkpoint [a-z-]+: (?:deadline or interruption|unexpected status output|SSH failed)\.$/.test(error.message)
     ? ` ${error.message}` : '';
-  console.error(`OAuth Edge pair failed or stopped pending at ${stage}${where ? ` (${where})` : ''}.${checkpointFailure}`);
+  const statusFailure = error instanceof Error && error.name === 'AssertionError' &&
+    error.message.startsWith('Shared validation status HTTP ')     ? ` ${error.message}` : '';
+  const gateFailure = error instanceof Error && ['Candidate, pin or rehearsal mismatch', 'Eligible recovery absent',
+    'Existing arena profile required'].includes(error.message) ? ` ${error.message}.` : '';
+  console.error(`OAuth Edge pair failed or stopped pending at ${stage}${where ? ` (${where})` : ''}.${checkpointFailure}${statusFailure}${gateFailure}`);
   process.exitCode = 1;
 } finally {
   if (checkpoint && !completed) {

@@ -2,12 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { openOAuthGrantStore } from '../conversation/oauth-grant-store.ts';
 import { oauthAccountActor } from '../conversation/workspace-store.ts';
-import type { AccessAttempt, AccessResult, createCopilotAccessRuntime } from '../model/copilot-access.ts';
+import type { AccessAttempt, AccessResult } from '../model/copilot-access.ts';
 import { verificationUrl, type OAuthProvider } from './oauth-provider.ts';
+import type { createOAuthValidationSlot } from './oauth-validation-slot.ts';
 
 type Grants = Omit<Awaited<ReturnType<typeof openOAuthGrantStore>>, 'close'>;
 type AccessOptions = {
-  runtime?: Parameters<typeof createCopilotAccessRuntime>[0];
+  slot?: Pick<ReturnType<typeof createOAuthValidationSlot>, 'runProbe'>;
   // Only the controlled harness substitutes the external SDK boundary.
   run?: (attempt: AccessAttempt) => Promise<AccessResult>;
   observe?: (stage: 'account-verified' | `runtime-${AccessResult['status']}`) => void;
@@ -214,24 +215,30 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
       const current = () => !signal.aborted && !shutdown.signal.aborted &&
         sessions.get(token) === session && !!session && now() < session.expiresAt;
       if (!session || session.browser !== browser || !current()) return { status: 'denied' } as const;
+      const { accountId, generation, recovery } = session;
       try {
-        const record = await grants.recover(session.recovery);
-        if (!record || !current() || record.accountId !== session.accountId || record.generation !== session.generation ||
-            !await allowed(session.accountId)) return { status: 'denied' } as const;
-        if (now() - session.checkedAt >= proofLifetime) {
+        const exact = (record: Awaited<ReturnType<Grants['recover']>>) =>
+          record?.accountId === accountId && record.generation === generation;
+        const record = await grants.recover(recovery);
+        if (!record || !exact(record) || !current() || !await allowed(accountId) || !current())
+          return { status: 'denied' } as const;
+        const startedAt = now();
+        if (startedAt - session.checkedAt >= proofLifetime) {
           const proof = await provider.account(record.token, signal);
           if (!current()) return { status: 'denied' } as const;
           if (proof.status === 'unavailable') return { status: 'unavailable' } as const;
-          if (proof.status !== 'verified' || proof.id !== session.accountId) {
-            revokeSessions(record.accountId, record.generation);
-            await grants.disable(record.accountId, record.generation);
+          if (proof.status !== 'verified' || proof.id !== accountId) {
+            revokeSessions(accountId, generation);
+            await grants.disable(accountId, generation);
             return { status: 'denied' } as const;
           }
-          session.checkedAt = now();
+          if (!exact(await grants.recover(recovery)) || !current() || !await allowed(accountId) || !current())
+            return { status: 'denied' } as const;
+          session.checkedAt = Math.max(startedAt, session.checkedAt);
         }
-        return current() ? { status: 'verified', actor: oauthAccountActor(session.accountId),
-          current: () => current() && now() - session.checkedAt < proofLifetime } as const
-          : { status: 'denied' } as const;
+        const fresh = () => current() && now() - session.checkedAt < proofLifetime;
+        return fresh() ? { status: 'verified', actor: oauthAccountActor(accountId),
+          binding: { accountId, generation }, current: fresh } as const : { status: 'denied' } as const;
       } catch {
         return { status: 'unavailable' } as const;
       }
@@ -271,8 +278,7 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
           }
           if (proof.status !== 'verified' || !proof.login) return { status: 'unavailable' };
           access.observe?.('account-verified');
-          const run = access.run ?? (access.runtime &&
-            (await import('../model/copilot-access.ts')).createCopilotAccessRuntime(access.runtime));
+          const run = access.slot?.runProbe ?? access.run;
           if (!run) return { status: 'unavailable' };
           const current = () => bound() && now() - provedAt < proofLifetime;
           let outage = false;
@@ -296,6 +302,7 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
           if (!await isCurrent(signal)) return { status: outage ? 'unavailable' : 'denied' };
           monitor();
           const result = await run({ token: record.token, login: proof.login, signal, isCurrent });
+          if (result.status === 'busy') return { status: 'busy' };
           access.observe?.(`runtime-${result.status}`);
           if (result.status === 'completed' && result.retirement === 'confirmed' && await isCurrent(signal)) {
             return { status: 'completed', current };
