@@ -101,3 +101,12 @@
 - Approve one pull request per author from the existing `c2/v15-probe` head? Yes. Title `c2 v1.6 probe`. Body `archon-lite c2 v1.6 probe`. No new commit, force-push, review, comment, CI decision, or merge. If that head already has a pull request, stop.
 - If the create response is lost? Stop. Do not open another. A later list may find the same head and must not open another. If none is visible, the result is outstanding, not a retry. A different head or an extra pull request is a blocker.
 - Approve M-18 as written? Yes. Open once and reconcile without replay.
+
+## v1.7
+
+- Approve the three shortenings and the review-and-merge rules? Yes. Browser rules stay in the UI target and v1.1. Grant reuse and earlier evidence stay in the v1.6 snapshot.
+- Bob pull request 2? Merge head `18e519341cb1112a6d04952fffea2eff8637cf3d`. No review and no CI gate. If the response is lost, read before retry.
+- Alice pull request 8? Do not merge while behind. Merge `main` into `c2/v15-probe` first. No force-push and no rewrite of `fd15aeb796cd86d3d15f318c400e66f5e8c3f569` or the probe file. Observe the new head's test check. A failure is a blocker, not a repair. Approve only that new head with `gh workflow run review -R dunalduck0/archon-lite-arena -f pr=8 -f event=APPROVE -f body="c2 v1.7 probe review"`. Merge only if up to date, that check succeeded, and that review approved that head.
+- Copilot rename comment? Do not rewrite the probe. A comment cannot change the task.
+- HTTP 401 while the user is absent? Record it for morning and stop that author. Do not issue a device code.
+- Approve M-19 and M-20 as written? Yes. Merge Bob first, then update Alice, observe the new test check, approve only that head, and merge with that SHA.

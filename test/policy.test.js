@@ -684,3 +684,272 @@ test('author pull opens once from the verified head and does not replay a lost c
   assert.equal(unavailable.reason, 'unavailable');
   assert.equal(JSON.stringify(unavailable).includes('secret'), false);
 });
+
+test('probe merge pins Bob and updates Alice only after the operator review', async () => {
+  const identity = await import('../src/identity/index.js');
+  const { deviceDouble, mergeProtocol } = await import('./device.js');
+  const { runProbeMerge } = await import('./probe-merge.js');
+  const source = readFileSync(new URL('../src/identity/index.js', import.meta.url), 'utf8');
+  const caller = readFileSync(new URL('./probe-merge.js', import.meta.url), 'utf8');
+  const aliceRepo = 'dunalduck0/archon-lite-arena';
+  const bobRepo = 'dunalduck2/archon-lite-arena-bob';
+  const bobSha = '18e519341cb1112a6d04952fffea2eff8637cf3d';
+  const aliceSha = 'fd15aeb796cd86d3d15f318c400e66f5e8c3f569';
+  const next = 'a'.repeat(40);
+  assert.equal(identity.probeHeads[bobRepo], bobSha);
+  assert.equal(identity.probeHeads[aliceRepo], aliceSha);
+  assert.equal(identity.probePullNumbers[bobRepo], 2);
+  assert.equal(identity.probePullNumbers[aliceRepo], 8);
+  assert.equal(identity.probeReviewBody, 'c2 v1.7 probe review');
+  assert.match(source, /options\.api \?\? 'https:\/\/api\.github\.com'/);
+  assert.equal(source.includes('workflow run'), false);
+  assert.equal(caller.includes('workflow run'), false);
+  assert.equal(caller.includes('fetch('), false);
+  assert.equal(readFileSync(new URL('../src/sessions/index.js', import.meta.url), 'utf8').includes('authorMerge'), false);
+  assert.equal(readFileSync(new URL('../src/web/index.js', import.meta.url), 'utf8').includes('probeMerge'), false);
+  const alice = { login: 'dunalduck0', token: 'alice-token', admitted: true, bound: true, revoked: false };
+  const bob = { login: 'dunalduck2', token: 'bob-token', admitted: true, bound: true, revoked: false };
+  function memory(head, number) {
+    const attempts = new Map([[head, { state: 'accepted', number }]]);
+    const merges = new Map();
+    const updates = new Map();
+    return {
+      async lookupAttempt(value) { return attempts.get(value) ?? null; },
+      async lookupMerge(pull, value) { return merges.get(`${pull}:${value}`) ?? null; },
+      async claimMerge(pull, value) {
+        const key = `${pull}:${value}`;
+        const existing = merges.get(key);
+        if (existing) return { claimed: false, state: existing.state };
+        merges.set(key, { state: 'unresolved' });
+        return { claimed: true, state: 'unresolved' };
+      },
+      async finishMerge(pull, value, state) { merges.set(`${pull}:${value}`, { state }); },
+      async lookupUpdate(pull, value) { return updates.get(`${pull}:${value}`) ?? null; },
+      async claimUpdate(pull, value) {
+        const key = `${pull}:${value}`;
+        const existing = updates.get(key);
+        if (existing) return { claimed: false, state: existing.state, result: existing.result ?? null };
+        updates.set(key, { state: 'unresolved', result: null });
+        return { claimed: true, state: 'unresolved' };
+      },
+      async watchUpdate(pull, value) {
+        const key = `${pull}:${value}`;
+        const row = updates.get(key) ?? {};
+        updates.set(key, { ...row, state: 'watching' });
+      },
+      async finishUpdate(pull, value, result) { updates.set(`${pull}:${value}`, { state: 'accepted', result }); }
+    };
+  }
+  async function run(row, repository, state, mode) {
+    const doubled = deviceDouble(mergeProtocol(state));
+    const base = await doubled.listen();
+    const hooks = state.memory ?? memory(identity.probeHeads[repository], identity.probePullNumbers[repository]);
+    state.memory = hooks;
+    try {
+      const result = await identity.authorMerge(row, repository, { api: base, mode, ...hooks });
+      return { doubled, result, memory: hooks };
+    } finally { await doubled.close(); }
+  }
+  const denied = await run(alice, bobRepo, { repository: bobRepo, number: 2, head: bobSha }, 'merge');
+  assert.equal(denied.result.denial, 'Repository denied');
+  assert.equal(denied.result.calls, 0);
+  assert.equal(denied.doubled.requests.length, 0);
+  const revoked = await run({ ...bob, revoked: true }, bobRepo, { repository: bobRepo, number: 2, head: bobSha }, 'merge');
+  assert.equal(revoked.doubled.requests.length, 0);
+  const status = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha }, 'status');
+  assert.equal(status.result.observed, 'eligible');
+  assert.equal(status.result.sha, bobSha);
+  assert.deepEqual(status.doubled.requests.map(item => [item.method, item.url]), [
+    ['GET', `/repos/${bobRepo}`],
+    ['GET', `/repos/${bobRepo}/pulls/2`]
+  ]);
+  assert.equal(status.doubled.requests.every(item => item.authorization === 'Bearer bob-token'), true);
+  assert.equal(JSON.stringify(status.result).includes('bob-token'), false);
+  const merged = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha, memory: status.result && memory(bobSha, 2) }, 'merge');
+  assert.equal(merged.result.observed, 'merged');
+  assert.equal(merged.result.signIn, false);
+  assert.equal(JSON.parse(merged.doubled.requests.at(-1).body).sha, bobSha);
+  assert.equal(JSON.parse(merged.doubled.requests.at(-1).body).merge_method, 'merge');
+  assert.equal(merged.doubled.requests.some(item => item.url.includes('/check-runs') || item.url.includes('/reviews') || item.url.includes('/actions/')), false);
+  const again = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha, merged: true, memory: merged.memory }, 'merge');
+  assert.equal(again.result.observed, 'existing');
+  assert.equal(again.doubled.requests.some(item => item.method === 'PUT'), false);
+  const drift = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: 'b'.repeat(40) }, 'merge');
+  assert.equal(drift.result.blocker, true);
+  assert.equal(drift.result.stopped, 'different-head');
+  assert.equal(drift.doubled.requests.some(item => item.method === 'PUT'), false);
+  const closed = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha, closed: true }, 'merge');
+  assert.equal(closed.result.stopped, 'closed');
+  assert.equal(closed.doubled.requests.some(item => item.method === 'PUT'), false);
+  const mismatch = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha, memory: memory('c'.repeat(40), 2) }, 'merge');
+  assert.equal(mismatch.result.stopped, 'attempt');
+  assert.equal(mismatch.doubled.requests.some(item => item.method === 'PUT'), false);
+  const lost = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha, drop: { method: 'PUT', rest: '/pulls/2/merge', apply: true } }, 'merge');
+  assert.equal(lost.result.stopped, 'response-lost');
+  assert.equal(lost.result.signIn, false);
+  assert.equal(lost.doubled.requests.filter(item => item.method === 'PUT').length, 1);
+  const reconciled = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha, merged: true, memory: lost.memory }, 'merge');
+  assert.equal(reconciled.result.observed, 'existing');
+  assert.equal(reconciled.doubled.requests.some(item => item.method === 'PUT'), false);
+  const early = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha, drop: { method: 'PUT', rest: '/pulls/2/merge', apply: false } }, 'merge');
+  assert.equal(early.result.stopped, 'response-lost');
+  assert.equal(early.doubled.requests.filter(item => item.method === 'PUT').length, 1);
+  const retried = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha, memory: early.memory }, 'merge');
+  assert.equal(retried.result.observed, 'merged');
+  assert.equal(retried.doubled.requests.filter(item => item.method === 'PUT').length, 1);
+  const rejected = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha, reject: 409 }, 'merge');
+  assert.equal(rejected.result.observed, 'rejected');
+  assert.equal(rejected.result.signIn, false);
+  const replay = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha, memory: rejected.memory }, 'merge');
+  assert.equal(replay.result.observed, 'rejected');
+  assert.equal(replay.doubled.requests.some(item => item.method === 'PUT'), false);
+  for (const code of [401, 403, 404, 302]) {
+    const stopped = await run(bob, bobRepo, { repository: bobRepo, number: 2, head: bobSha, forceStatus: code }, 'merge');
+    assert.equal(stopped.result.signIn, code === 401);
+    assert.equal(stopped.result.stopped, 'http');
+    assert.equal(stopped.doubled.requests.length, 1);
+    assert.equal(stopped.doubled.requests[0].method, 'GET');
+  }
+  const behind = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: aliceSha, original: aliceSha, mergeable_state: 'behind'
+  }, 'status');
+  assert.equal(behind.result.observed, 'behind');
+  assert.equal(behind.result.sha, aliceSha);
+  assert.equal(behind.doubled.requests.some(item => item.method === 'PUT'), false);
+  const oldHead = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: aliceSha, original: aliceSha, mergeable_state: 'clean',
+    checks: { [aliceSha]: [{ id: 1, name: 'test', status: 'completed', conclusion: 'success', head_sha: aliceSha }] }
+  }, 'merge');
+  assert.equal(oldHead.result.observed, 'withheld');
+  assert.equal(oldHead.doubled.requests.some(item => item.method === 'PUT' || item.url.includes('/check-runs')), false);
+  const updated = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: aliceSha, original: aliceSha, nextHead: next, mergeable_state: 'behind',
+    commits: [{ author: { login: 'dunalduck0' }, committer: { login: 'dunalduck0' } }]
+  }, 'update');
+  assert.equal(updated.result.ok, true);
+  assert.equal(updated.result.observed, 'updated');
+  assert.equal(updated.result.sha, next);
+  assert.equal(JSON.parse(updated.doubled.requests.find(item => item.method === 'PUT').body).expected_head_sha, aliceSha);
+  assert.equal(updated.doubled.requests.some(item => item.method === 'POST'), false);
+  const hidden = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: aliceSha, original: aliceSha, nextHead: next, mergeable_state: 'behind',
+    drop: { method: 'PUT', rest: '/pulls/8/update-branch', apply: false }, memory: memory(aliceSha, 8)
+  }, 'update');
+  assert.equal(hidden.result.stopped, 'response-lost');
+  const observed = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: aliceSha, original: aliceSha, mergeable_state: 'behind', memory: hidden.memory
+  }, 'status');
+  assert.equal(observed.doubled.requests.some(item => item.method === 'PUT'), false);
+  const repeated = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: aliceSha, original: aliceSha, nextHead: next, mergeable_state: 'behind',
+    memory: hidden.memory, commits: [{ author: { login: 'dunalduck0' }, committer: { login: 'dunalduck0' } }]
+  }, 'update');
+  assert.equal(repeated.result.sha, next);
+  assert.equal(repeated.doubled.requests.filter(item => item.method === 'PUT').length, 1);
+  const applied = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: aliceSha, original: aliceSha, nextHead: next, mergeable_state: 'behind',
+    drop: { method: 'PUT', rest: '/pulls/8/update-branch', apply: true },
+    commits: [{ author: { login: 'dunalduck0' }, committer: { login: 'dunalduck0' } }]
+  }, 'update');
+  assert.equal(applied.result.stopped, 'response-lost');
+  const seen = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: next, original: aliceSha, mergeable_state: 'clean', memory: applied.memory,
+    commits: [{ author: { login: 'dunalduck0' }, committer: { login: 'dunalduck0' } }],
+    checks: { [next]: [{ id: 4, name: 'test', status: 'in_progress', head_sha: next }] }
+  }, 'status');
+  assert.equal(seen.result.observed, 'pending');
+  assert.equal(seen.result.signIn, false);
+  assert.equal(seen.doubled.requests.some(item => item.method === 'PUT'), false);
+  const failed = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: next, original: aliceSha, mergeable_state: 'clean',
+    commits: [{ author: { login: 'dunalduck0' }, committer: { login: 'dunalduck0' } }],
+    checks: { [next]: [{ id: 5, name: 'test', status: 'completed', conclusion: 'failure', head_sha: next }] }
+  }, 'merge');
+  assert.equal(failed.result.observed, 'blocked');
+  assert.equal(failed.result.blocker, true);
+  assert.equal(failed.doubled.requests.some(item => item.method === 'PUT'), false);
+  const dismissed = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: next, original: aliceSha, mergeable_state: 'clean',
+    commits: [{ author: { login: 'dunalduck0' }, committer: { login: 'dunalduck0' } }],
+    checks: { [next]: [{ id: 6, name: 'test', status: 'completed', conclusion: 'success', head_sha: next }] },
+    reviews: [{ id: 1, state: 'DISMISSED', commit_id: next, body: 'c2 v1.7 probe review', user: { login: 'github-actions[bot]', id: 1 }, submitted_at: '2026-12-21T00:01:00Z' }]
+  }, 'merge');
+  assert.equal(dismissed.result.observed, 'pending');
+  assert.equal(dismissed.result.signIn, false);
+  assert.equal(dismissed.doubled.requests.some(item => item.method === 'PUT'), false);
+  const stale = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: next, original: aliceSha, mergeable_state: 'clean',
+    commits: [{ author: { login: 'dunalduck0' }, committer: { login: 'dunalduck0' } }],
+    checks: { [next]: [{ id: 6, name: 'test', status: 'completed', conclusion: 'success', head_sha: next }],
+      [aliceSha]: [{ id: 2, name: 'test', status: 'completed', conclusion: 'success', head_sha: aliceSha }] },
+    reviews: [{ id: 2, state: 'APPROVED', commit_id: aliceSha, body: 'c2 v1.7 probe review', user: { login: 'github-actions[bot]', id: 1 }, submitted_at: '2026-12-21T00:01:00Z' }],
+    runs: [{ id: 70, name: 'review', path: '.github/workflows/review.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'success', run_started_at: '2026-12-21T00:00:00Z', updated_at: '2026-12-21T00:02:00Z' }]
+  }, 'merge');
+  assert.equal(stale.result.observed, 'withheld');
+  assert.equal(stale.doubled.requests.some(item => item.url.includes(`/commits/${aliceSha}/check-runs`) || item.method === 'PUT'), false);
+  const comment = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: next, original: aliceSha, mergeable_state: 'clean',
+    commits: [{ author: { login: 'dunalduck0' }, committer: { login: 'dunalduck0' } }],
+    checks: { [next]: [{ id: 6, name: 'test', status: 'completed', conclusion: 'success', head_sha: next }] },
+    reviews: [{ id: 3, state: 'COMMENTED', commit_id: next, body: 'rename the probe', user: { login: 'copilot-pull-request-reviewer[bot]', id: 3 } }]
+  }, 'merge');
+  assert.equal(comment.result.observed, 'withheld');
+  assert.equal(comment.doubled.requests.some(item => item.method === 'PUT' || item.method === 'POST'), false);
+  const renamed = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: next, original: aliceSha, mergeable_state: 'clean',
+    probe: Buffer.from('renamed\n').toString('base64'),
+    commits: [{ author: { login: 'dunalduck0' }, committer: { login: 'dunalduck0' } }],
+    checks: { [next]: [{ id: 6, name: 'test', status: 'completed', conclusion: 'success', head_sha: next }] }
+  }, 'merge');
+  assert.equal(renamed.result.observed, 'unrelated');
+  assert.equal(renamed.result.blocker, true);
+  assert.equal(renamed.doubled.requests.some(item => item.method === 'PUT'), false);
+  const unattributed = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: next, original: aliceSha, mergeable_state: 'clean',
+    commits: [{ author: null, committer: { login: 'dunalduck0' } }],
+    checks: { [next]: [{ id: 6, name: 'test', status: 'completed', conclusion: 'success', head_sha: next }] },
+    reviews: [{ id: 9, state: 'APPROVED', commit_id: next, body: 'c2 v1.7 probe review', user: { login: 'github-actions[bot]', id: 41898282 }, submitted_at: '2026-12-21T00:01:00Z' }],
+    runs: [{ id: 80, name: 'review', path: '.github/workflows/review.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'success', run_started_at: '2026-12-21T00:00:00Z', updated_at: '2026-12-21T00:02:00Z' }]
+  }, 'merge');
+  assert.equal(unattributed.result.observed, 'withheld');
+  assert.equal(unattributed.doubled.requests.some(item => item.method === 'PUT'), false);
+  const ready = await run(alice, aliceRepo, {
+    repository: aliceRepo, number: 8, head: next, original: aliceSha, mergeable_state: 'clean',
+    commits: [{ author: { login: 'dunalduck0' }, committer: { login: 'dunalduck0' } }],
+    checks: { [next]: [{ id: 11, name: 'test', status: 'completed', conclusion: 'success', head_sha: next }] },
+    reviews: [{ id: 12, state: 'APPROVED', commit_id: next, body: 'c2 v1.7 probe review', user: { login: 'github-actions[bot]', id: 41898282 }, submitted_at: '2026-12-21T00:01:00Z' }],
+    runs: [{ id: 90, name: 'review', path: '.github/workflows/review.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'success', run_started_at: '2026-12-21T00:00:00Z', updated_at: '2026-12-21T00:02:00Z' }]
+  }, 'merge');
+  assert.equal(ready.result.observed, 'merged');
+  assert.equal(ready.result.review, 12);
+  assert.equal(ready.result.workflow, 90);
+  assert.equal(ready.result.check, 11);
+  assert.equal(JSON.parse(ready.doubled.requests.find(item => item.method === 'PUT').body).sha, next);
+  assert.equal(ready.doubled.requests.some(item => item.method === 'POST'), false);
+  assert.equal(JSON.stringify(ready.result).includes('alice-token'), false);
+  const load = author => author === '51274745'
+    ? { author, login: 'dunalduck0', token: 'stored-alice', revoked: false, admitted: true, bound: true }
+    : null;
+  const doubled = deviceDouble(mergeProtocol({ repository: aliceRepo, number: 8, head: aliceSha, mergeable_state: 'behind' }));
+  const base = await doubled.listen();
+  try {
+    for (const [author, repository, extra] of [
+      ['51274745', bobRepo, {}],
+      ['9', aliceRepo, {}],
+      ['51274745', aliceRepo, { token: 'caller' }],
+      ['dunalduck0', aliceRepo, {}]
+    ]) {
+      const before = doubled.requests.length;
+      const result = await identity.mergeVerifiedAuthor(load, author, repository, { api: base, mode: 'merge', ...extra });
+      assert.equal(result.denial, 'Repository denied');
+      assert.equal(result.calls, 0);
+      assert.equal(doubled.requests.length, before);
+    }
+  } finally { await doubled.close(); }
+  const unavailable = await runProbeMerge({
+    probeMerge() { throw Error('password secret'); },
+    listProbeAuthors() { throw Error('password secret'); }
+  }, { who: 'bob', mode: 'merge', resolve() { throw Error('password secret'); } });
+  assert.equal(unavailable.reason, 'unavailable');
+  assert.equal(JSON.stringify(unavailable).includes('secret'), false);
+});

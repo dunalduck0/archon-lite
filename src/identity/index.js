@@ -196,6 +196,12 @@ export const probeHeads = Object.freeze({
 });
 export const probePullTitle = 'c2 v1.6 probe';
 export const probePullBody = 'archon-lite c2 v1.6 probe';
+export const probePullNumbers = Object.freeze({
+  'dunalduck0/archon-lite-arena': 8,
+  'dunalduck2/archon-lite-arena-bob': 2
+});
+export const probeReviewBody = 'c2 v1.7 probe review';
+export const probeReviewWorkflow = '.github/workflows/review.yml';
 
 export async function authorProbe(row, repository, options = {}) {
   const denial = grantFailure(row, 'repository', repository);
@@ -475,6 +481,362 @@ export async function pullVerifiedAuthor(load, author, repository, options = {})
     claim: options.claim,
     finish: options.finish,
     lookup: options.lookup
+  });
+}
+
+function mergeOutcome(fields) {
+  return {
+    ok: false, denial: null, stopped: null, status: null, calls: 0, signIn: false,
+    number: null, sha: null, blocker: false, pending: false, observed: null,
+    repository: null, check: null, review: null, workflow: null, ...fields
+  };
+}
+
+function samePull(pull, repository, number, base) {
+  return !!pull && pull.number === number && pull.head?.ref === probeBranch &&
+    pull.head?.repo?.full_name === repository && pull.base?.ref === base &&
+    /^[0-9a-f]{40}$/.test(pull.head?.sha ?? '');
+}
+
+function decodeProbe(content) {
+  try { return Buffer.from(String(content ?? '').replace(/\s/g, ''), 'base64').toString(); }
+  catch { return null; }
+}
+
+export async function authorMerge(row, repository, options = {}) {
+  const denial = grantFailure(row, 'repository', repository);
+  const original = probeHeads[repository];
+  const number = probePullNumbers[repository];
+  const alice = repository === 'dunalduck0/archon-lite-arena';
+  if (denial || !original || !number || row?.admitted === false || row?.bound === false) {
+    return mergeOutcome({ denial: 'Repository denied', repository });
+  }
+  const mode = options.mode;
+  if ((mode !== 'status' && mode !== 'merge' && mode !== 'update') || (mode === 'update' && !alice)) {
+    return mergeOutcome({ denial: 'Repository denied', repository });
+  }
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const api = (options.api ?? 'https://api.github.com').replace(/\/$/, '');
+  let calls = 0;
+  const stop = (stopped, status = null, extra = {}) => mergeOutcome({
+    stopped, status, calls, signIn: status === 401, repository, number,
+    sha: extra.sha ?? null, blocker: extra.blocker === true, pending: extra.pending === true,
+    observed: extra.observed ?? stopped, check: extra.check ?? null,
+    review: extra.review ?? null, workflow: extra.workflow ?? null
+  });
+  const request = async (path, init = {}) => {
+    calls += 1;
+    let response;
+    try {
+      response = await fetchImpl(`${api}${path}`, {
+        ...init,
+        redirect: 'manual',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${row.token}`,
+          'User-Agent': 'archon-lite',
+          ...(init.headers ?? {})
+        }
+      });
+    } catch {
+      return { lost: true };
+    }
+    if (!response || typeof response.status !== 'number') return { lost: true };
+    const link = response.headers?.get?.('link') ?? response.headers?.link ?? '';
+    if (response.status === 0 || (response.status >= 300 && response.status < 400)) {
+      return { status: response.status || 302, body: null, link: String(link) };
+    }
+    if (response.status === 204) return { status: 204, body: null, link: String(link) };
+    let text = '';
+    try { text = await response.text(); }
+    catch {
+      return response.status >= 200 && response.status < 300
+        ? { lost: true, status: response.status }
+        : { status: response.status, body: null, link: String(link) };
+    }
+    if (!text) return { status: response.status, body: null, link: String(link) };
+    try { return { status: response.status, body: JSON.parse(text), link: String(link) }; }
+    catch {
+      return response.status >= 200 && response.status < 300
+        ? { lost: true, status: response.status }
+        : { status: response.status, body: null, link: String(link) };
+    }
+  };
+  const failed = result => result?.lost ? stop('response-lost', result.status ?? null) : stop('http', result?.status ?? null);
+  async function listed(path, pick) {
+    const items = [];
+    for (let page = 1; page <= 20; page++) {
+      const joiner = path.includes('?') ? '&' : '?';
+      const result = await request(`${path}${joiner}per_page=100&page=${page}`);
+      if (result.lost || result.status !== 200 || !result.body || typeof result.body !== 'object') return { failed: failed(result) };
+      const batch = pick(result.body);
+      if (!Array.isArray(batch) || batch.some(item => !item || typeof item !== 'object')) return { failed: stop('read-failed', result.status) };
+      items.push(...batch);
+      if (/rel="?next"?/.test(result.link ?? '')) continue;
+      if (batch.length === 100) return { failed: stop('read-failed', 200) };
+      return { items };
+    }
+    return { failed: stop('read-failed', 200) };
+  }
+  async function hook(name, args) {
+    if (typeof options[name] !== 'function') return { failed: true };
+    try { return { value: await options[name](...args) }; }
+    catch { return { failed: true }; }
+  }
+  const repo = await request(`/repos/${repository}`);
+  if (repo.lost || repo.status !== 200 || typeof repo.body?.default_branch !== 'string' || !repo.body.default_branch) {
+    return repo.lost || repo.status !== 200 ? failed(repo) : stop('read-failed', repo.status);
+  }
+  const base = repo.body.default_branch;
+  const pull = await request(`/repos/${repository}/pulls/${number}`);
+  if (pull.lost || pull.status !== 200) return pull.lost || pull.status !== 200 ? failed(pull) : stop('read-failed', pull.status);
+  if (!samePull(pull.body, repository, number, base)) return stop('read-failed', 200);
+  const sha = pull.body.head.sha;
+  if (!alice && sha !== original) return stop('different-head', 200, { blocker: true, sha });
+  const attempt = await hook('lookupAttempt', [original]);
+  if (attempt.failed) return stop('read-failed');
+  if (attempt.value?.state !== 'accepted' || attempt.value?.number !== number) return stop('attempt', 200, { sha });
+  const merged = pull.body.merged === true;
+  const open = pull.body.state === 'open' && pull.body.merged === false;
+  if (!merged && !open) return stop('closed', 200, { sha });
+  async function rememberedMerge(head) {
+    const found = await hook('lookupMerge', [number, head]);
+    if (found.failed) return { failed: true };
+    return found.value;
+  }
+  async function finishMerge(head, state) {
+    const done = await hook('finishMerge', [number, head, state]);
+    return !done.failed;
+  }
+  if (merged) {
+    const prior = await rememberedMerge(sha);
+    if (prior?.failed) return stop('read-failed', 200, { sha });
+    if (prior?.state === 'unresolved') await finishMerge(sha, 'accepted');
+    return mergeOutcome({
+      ok: true, calls, repository, number, sha, observed: prior?.state === 'accepted' ? 'existing' : 'existing', status: 200
+    });
+  }
+  if (pull.body.mergeable == null && sha === original) return stop('pending', 200, { pending: true, sha, observed: 'pending' });
+  async function verifyMoved(head, mergeableState) {
+    const history = await request(`/repos/${repository}/compare/${original}...${head}`);
+    if (history.lost || history.status !== 200) return { failed: failed(history) };
+    const ancestor = history.body?.status === 'ahead' && Array.isArray(history.body.commits);
+    const file = await request(`/repos/${repository}/contents/${probePath}?ref=${head}`);
+    if (file.lost || file.status !== 200) return { failed: failed(file) };
+    const unchanged = decodeProbe(file.body?.content) === probeBody;
+    const tip = await request(`/repos/${repository}/git/ref/heads/${base}`);
+    if (tip.lost || tip.status !== 200 || !/^[0-9a-f]{40}$/.test(tip.body?.object?.sha ?? '')) {
+      return { failed: tip.lost || tip.status !== 200 ? failed(tip) : stop('read-failed', tip.status) };
+    }
+    const current = await request(`/repos/${repository}/compare/${tip.body.object.sha}...${head}`);
+    if (current.lost || current.status !== 200) return { failed: failed(current) };
+    const upToDate = current.body?.behind_by === 0 && (current.body?.status === 'ahead' || current.body?.status === 'identical') &&
+      mergeableState !== 'behind';
+    return {
+      ancestor, unchanged, upToDate, commits: history.body.commits,
+      unrelated: !ancestor || !unchanged
+    };
+  }
+  function signals(checks, statuses) {
+    const runs = checks.filter(item => item.name === 'test' && (!item.head_sha || item.head_sha === sha));
+    const contexts = statuses.filter(item => item.context === 'test');
+    const kind = value => value === 'success' ? 'success' : value === 'pending' ? 'pending' : value === 'skipped' || value === 'neutral' ? 'other' : 'failed';
+    const values = [
+      ...runs.map(item => item.status !== 'completed' ? 'pending' : kind(item.conclusion)),
+      ...contexts.map(item => kind(item.state))
+    ];
+    const id = runs.find(item => item.id)?.id ?? contexts.find(item => item.id)?.id ?? null;
+    if (values.length === 0 || values.every(item => item === 'other')) return { missing: true, id };
+    if (values.includes('success') && values.includes('failed')) return { conflict: true, id };
+    if (values.includes('failed')) return { failed: true, id };
+    if (values.includes('pending')) return { pending: true, id };
+    if (values.every(item => item === 'success')) return { success: true, id };
+    return { missing: true, id };
+  }
+  function approval(reviews, runs, commits) {
+    const onHead = reviews.filter(item => item.commit_id === sha);
+    const dismissed = onHead.some(item => item.state === 'DISMISSED');
+    const changes = onHead.some(item => item.state === 'CHANGES_REQUESTED');
+    const effective = onHead.find(item => item.state === 'APPROVED' && item.body === probeReviewBody &&
+      item.user?.login === 'github-actions[bot]' && Number.isInteger(item.id));
+    const matched = effective && runs.find(run => {
+      if (run.name !== 'review' || run.event !== 'workflow_dispatch' || !String(run.path ?? '').endsWith('review.yml')) return false;
+      if (run.status !== 'completed' || run.conclusion !== 'success' || !Number.isInteger(run.id)) return false;
+      const at = Date.parse(effective.submitted_at);
+      const start = Date.parse(run.run_started_at || run.created_at);
+      const end = Date.parse(run.updated_at || run.created_at);
+      return Number.isFinite(at) && Number.isFinite(start) && Number.isFinite(end) && at >= start && at <= end;
+    });
+    const watching = runs.some(run => run.name === 'review' && run.event === 'workflow_dispatch' &&
+      String(run.path ?? '').endsWith('review.yml') && run.status !== 'completed' && run.conclusion == null);
+    const distinct = new Set(onHead.filter(item => item.state === 'APPROVED' && item.user?.id != null).map(item => String(item.user.id)));
+    const unattributed = !Array.isArray(commits) || commits.length === 0 ||
+      commits.some(item => !item?.author?.login || !item?.committer?.login);
+    return { dismissed, changes, effective: matched ? effective : null, workflow: matched?.id ?? null, watching, distinct: distinct.size, unattributed };
+  }
+  async function authorize(head) {
+    const verified = await verifyMoved(head, pull.body.mergeable_state);
+    if (verified.failed) return verified;
+    if (verified.unrelated || !verified.unchanged) return { blocked: stop('unrelated', 200, { blocker: true, sha: head, observed: 'unrelated' }) };
+    if (!verified.upToDate) return { blocked: stop('behind', 200, { sha: head, observed: 'behind' }) };
+    const checks = await listed(`/repos/${repository}/commits/${head}/check-runs`, body => body.check_runs);
+    if (checks.failed) return { blocked: checks.failed };
+    const status = await request(`/repos/${repository}/commits/${head}/status`);
+    if (status.lost || (status.status !== 200 && status.status !== 404)) return { blocked: failed(status) };
+    const check = signals(checks.items, status.status === 404 ? [] : status.body?.statuses ?? []);
+    if (!Array.isArray(status.body?.statuses ?? []) && status.status !== 404) return { blocked: stop('read-failed', status.status) };
+    if (check.conflict) return { blocked: stop('withheld', 200, { sha: head, observed: 'withheld', check: check.id }) };
+    if (check.failed) return { blocked: stop('blocked', 200, { blocker: true, sha: head, observed: 'blocked', check: check.id }) };
+    if (check.pending || check.missing) {
+      return { blocked: stop(check.pending ? 'pending' : 'withheld', 200, {
+        pending: check.pending === true, sha: head, observed: check.pending ? 'pending' : 'withheld', check: check.id
+      }) };
+    }
+    const reviews = await listed(`/repos/${repository}/pulls/${number}/reviews`, body => body);
+    if (reviews.failed) return { blocked: reviews.failed };
+    const runs = await listed(`/repos/${repository}/actions/workflows/review.yml/runs?event=workflow_dispatch`, body => body.workflow_runs);
+    if (runs.failed) return { blocked: runs.failed };
+    const review = approval(reviews.items, runs.items, verified.commits);
+    if (review.changes || (review.unattributed && review.distinct < 2)) {
+      return { blocked: stop('withheld', 200, { sha: head, observed: 'withheld', check: check.id }) };
+    }
+    if (!review.effective) {
+      return { blocked: stop(review.dismissed || review.watching ? 'pending' : 'withheld', 200, {
+        pending: review.dismissed || review.watching, sha: head, check: check.id,
+        observed: review.dismissed || review.watching ? 'pending' : 'withheld'
+      }) };
+    }
+    return { sha: head, check: check.id, review: review.effective.id, workflow: review.workflow };
+  }
+  if (alice && sha !== original) {
+    const gate = await authorize(sha);
+    if (gate.failed || gate.blocked) return gate.failed ?? gate.blocked;
+    if (mode !== 'merge') {
+      return mergeOutcome({
+        ok: true, calls, repository, number, sha, observed: 'updated', status: 200,
+        check: gate.check, review: gate.review, workflow: gate.workflow
+      });
+    }
+    const prior = await rememberedMerge(sha);
+    if (prior?.failed) return stop('read-failed', 200, { sha });
+    if (prior?.state === 'rejected') return stop('rejected', null, { sha, observed: 'rejected' });
+    if (prior?.state === 'accepted') return stop('outstanding', null, { sha, observed: 'outstanding' });
+    if (prior?.state !== 'unresolved') {
+      const claim = await hook('claimMerge', [number, sha]);
+      if (claim.failed || !claim.value?.claimed) return stop(claim.failed ? 'read-failed' : 'outstanding', null, { sha, observed: 'outstanding' });
+    }
+    const written = await request(`/repos/${repository}/pulls/${number}/merge`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sha, merge_method: 'merge' })
+    });
+    if (written.lost || written.status == null) return stop('response-lost', written.status ?? null, { sha });
+    if (written.status === 401 || written.status === 403 || written.status === 404 ||
+        written.status === 405 || written.status === 409 || written.status === 422) {
+      await finishMerge(sha, 'rejected');
+      return stop(written.status === 401 ? 'http' : 'rejected', written.status, {
+        sha, observed: written.status === 401 ? 'http' : 'rejected'
+      });
+    }
+    if (written.status !== 200 || written.body?.merged !== true) return stop('http', written.status, { sha });
+    await finishMerge(sha, 'accepted');
+    return mergeOutcome({
+      ok: true, calls, repository, number, sha, observed: 'merged', status: 200,
+      check: gate.check, review: gate.review, workflow: gate.workflow
+    });
+  }
+  const behind = pull.body.mergeable_state === 'behind';
+  if (alice && sha === original) {
+    if (mode === 'merge' || !behind || pull.body.mergeable === false) {
+      return stop(behind ? 'behind' : 'withheld', 200, { sha, observed: behind ? 'behind' : 'withheld' });
+    }
+    if (mode === 'status') return stop('behind', 200, { sha, observed: 'behind' });
+    const prior = await hook('lookupUpdate', [number, original]);
+    if (prior.failed) return stop('read-failed', 200, { sha });
+    if (prior.value?.state === 'watching') return stop('pending', 200, { pending: true, sha, observed: 'pending' });
+    if (prior.value?.state === 'accepted') return stop('outstanding', null, { sha, observed: 'outstanding' });
+    if (prior.value?.state !== 'unresolved') {
+      const claim = await hook('claimUpdate', [number, original]);
+      if (claim.failed || !claim.value?.claimed) return stop(claim.failed ? 'read-failed' : 'outstanding', null, { sha, observed: 'outstanding' });
+    }
+    const updated = await request(`/repos/${repository}/pulls/${number}/update-branch`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expected_head_sha: original })
+    });
+    if (updated.lost || updated.status == null) return stop('response-lost', updated.status ?? null, { sha });
+    if (updated.status === 401) return stop('http', 401, { sha });
+    if (updated.status !== 202 && updated.status !== 200) return stop('http', updated.status, { sha });
+    const again = await request(`/repos/${repository}/pulls/${number}`);
+    if (again.lost || again.status !== 200 || !samePull(again.body, repository, number, base)) {
+      await hook('watchUpdate', [number, original]);
+      return stop('pending', again.status ?? null, { pending: true, sha, observed: 'pending' });
+    }
+    const next = again.body.head.sha;
+    if (next === original) {
+      await hook('watchUpdate', [number, original]);
+      return stop('pending', 202, { pending: true, sha, observed: 'pending' });
+    }
+    const verified = await verifyMoved(next, again.body.mergeable_state);
+    if (verified.failed) return verified.failed;
+    if (verified.unrelated || !verified.unchanged || !verified.upToDate) {
+      return stop('unrelated', 200, { blocker: true, sha: next, observed: 'unrelated' });
+    }
+    const saved = await hook('finishUpdate', [number, original, next]);
+    if (saved.failed) return stop('read-failed', 200, { sha: next });
+    return mergeOutcome({ ok: true, calls, repository, number, sha: next, observed: 'updated', status: 200 });
+  }
+  if (pull.body.mergeable !== true) return stop('withheld', 200, { sha, observed: 'withheld' });
+  const prior = await rememberedMerge(sha);
+  if (prior?.failed) return stop('read-failed', 200, { sha });
+  if (prior?.state === 'rejected') return stop('rejected', null, { sha, observed: 'rejected' });
+  if (prior?.state === 'accepted') return stop('outstanding', null, { sha, observed: 'outstanding' });
+  if (mode !== 'merge') return mergeOutcome({ ok: true, calls, repository, number, sha, observed: 'eligible', status: 200 });
+  if (prior?.state !== 'unresolved') {
+    const claim = await hook('claimMerge', [number, sha]);
+    if (claim.failed || !claim.value?.claimed) return stop(claim.failed ? 'read-failed' : 'outstanding', null, { sha, observed: 'outstanding' });
+  }
+  const written = await request(`/repos/${repository}/pulls/${number}/merge`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sha, merge_method: 'merge' })
+  });
+  if (written.lost || written.status == null) return stop('response-lost', written.status ?? null, { sha });
+  if (written.status === 401 || written.status === 403 || written.status === 404 ||
+      written.status === 405 || written.status === 409 || written.status === 422) {
+    await finishMerge(sha, 'rejected');
+    return stop(written.status === 401 ? 'http' : 'rejected', written.status, {
+      sha, observed: written.status === 401 ? 'http' : 'rejected'
+    });
+  }
+  if (written.status >= 300 && written.status < 400) return stop('http', written.status, { sha });
+  if (written.status !== 200 || written.body?.merged !== true) return stop('http', written.status, { sha });
+  await finishMerge(sha, 'accepted');
+  return mergeOutcome({ ok: true, calls, repository, number, sha, observed: 'merged', status: 200 });
+}
+
+export async function mergeVerifiedAuthor(load, author, repository, options = {}) {
+  const denied = mergeOutcome({ denial: 'Repository denied', repository });
+  if (typeof load !== 'function' || !/^[1-9]\d{0,19}$/.test(String(author ?? ''))) return denied;
+  if (options.token || options.row || options.login) return denied;
+  let row;
+  try { row = await load(String(author)); }
+  catch { return denied; }
+  if (!row || String(row.author) !== String(author) || row.admitted !== true || row.bound !== true) return denied;
+  return authorMerge({
+    login: row.login, token: row.token, revoked: row.revoked === true, admitted: true, bound: true
+  }, repository, {
+    api: options.api,
+    fetch: options.fetch,
+    mode: options.mode,
+    lookupAttempt: options.lookupAttempt,
+    lookupMerge: options.lookupMerge,
+    claimMerge: options.claimMerge,
+    finishMerge: options.finishMerge,
+    lookupUpdate: options.lookupUpdate,
+    claimUpdate: options.claimUpdate,
+    watchUpdate: options.watchUpdate,
+    finishUpdate: options.finishUpdate
   });
 }
 

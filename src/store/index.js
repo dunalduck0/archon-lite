@@ -3,7 +3,7 @@ import { simulator } from './service.js';
 import { randomUUID } from 'node:crypto';
 import { act, schema } from './actions.js';
 import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
-import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, loadGithubGrant, loadProbeGrant, readProbeAttempt, schema as accessSchema } from './access.js';
+import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, claimProbeMerge, claimProbeUpdate, finishProbeMerge, finishProbeUpdate, loadGithubGrant, loadProbeGrant, readProbeAttempt, readProbeMerge, readProbeUpdate, watchProbeUpdate, schema as accessSchema } from './access.js';
 
 const fields = `request_id AS "requestId", session_id AS "sessionId", author, text, status,
   reply, error, activity, version, questions, detached, target`;
@@ -234,6 +234,27 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
         finish: (head, number) => acceptProbeAttempt(db, author, repository, head, number),
         lookup: head => readProbeAttempt(one, author, repository, head)
       });
+    }),
+    probeMerge: (author, repository, options, resolve) => serial(async () => {
+      const denied = { ok: false, denial: 'Repository denied', calls: 0, signIn: false, number: null, blocker: false, pending: false };
+      if (typeof resolve !== 'function' || options?.token || options?.row || options?.login || options?.claim) return denied;
+      if (options?.mode !== 'status' && options?.mode !== 'merge' && options?.mode !== 'update') return denied;
+      try {
+        return await resolve(id => loadProbeGrant(one, id), author, repository, {
+          api: options?.api,
+          mode: options.mode,
+          lookupAttempt: head => readProbeAttempt(one, author, repository, head),
+          lookupMerge: (number, head) => readProbeMerge(one, author, repository, number, head),
+          claimMerge: (number, head) => claimProbeMerge(db, author, repository, number, head),
+          finishMerge: (number, head, state) => finishProbeMerge(db, author, repository, number, head, state),
+          lookupUpdate: (number, head) => readProbeUpdate(one, author, repository, number, head),
+          claimUpdate: (number, head) => claimProbeUpdate(db, author, repository, number, head),
+          watchUpdate: (number, head) => watchProbeUpdate(db, author, repository, number, head),
+          finishUpdate: (number, head, result) => finishProbeUpdate(db, author, repository, number, head, result)
+        });
+      } catch {
+        return { ok: false, denial: null, stopped: 'read-failed', calls: 0, signIn: false, number: null, blocker: false, pending: false };
+      }
     }),
     generation: (run, admit) => transaction(async () => {
       await authorize(run, admit);

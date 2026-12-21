@@ -21,6 +21,16 @@ export const schema = `
     author text NOT NULL, repository text NOT NULL, head text NOT NULL,
     state text NOT NULL CHECK (state IN ('unresolved','accepted')), number integer,
     PRIMARY KEY (author, repository, head)
+  );
+  CREATE TABLE IF NOT EXISTS github_probe_merges (
+    author text NOT NULL, repository text NOT NULL, number integer NOT NULL, head text NOT NULL,
+    state text NOT NULL CHECK (state IN ('unresolved','accepted','rejected')),
+    PRIMARY KEY (author, repository, number, head)
+  );
+  CREATE TABLE IF NOT EXISTS github_probe_updates (
+    author text NOT NULL, repository text NOT NULL, number integer NOT NULL, expected_head text NOT NULL,
+    state text NOT NULL CHECK (state IN ('unresolved','watching','accepted')), result_head text,
+    PRIMARY KEY (author, repository, number, expected_head)
   );`;
 
 export async function loadGithubGrant(one, author) {
@@ -73,6 +83,87 @@ export async function acceptProbeAttempt(db, author, repository, head, number) {
     ON CONFLICT (author, repository, head) DO UPDATE SET state='accepted', number=EXCLUDED.number
     WHERE github_probe_attempts.number IS NULL OR github_probe_attempts.number=EXCLUDED.number`,
   [String(author), repository, attemptHead(head), number]);
+}
+
+export async function readProbeMerge(one, author, repository, number, head) {
+  if (!Number.isInteger(number) || number <= 0) return null;
+  return await one(`SELECT state FROM github_probe_merges
+    WHERE author=$1 AND repository=$2 AND number=$3 AND head=$4`,
+  [String(author), repository, number, attemptHead(head)]) ?? null;
+}
+
+export async function claimProbeMerge(db, author, repository, number, head) {
+  if (!Number.isInteger(number) || number <= 0) throw Error('Invalid');
+  const sha = attemptHead(head);
+  await db.query('BEGIN');
+  try {
+    const inserted = await db.query(`INSERT INTO github_probe_merges(author, repository, number, head, state)
+      VALUES($1,$2,$3,$4,'unresolved') ON CONFLICT DO NOTHING RETURNING state`,
+    [String(author), repository, number, sha]);
+    const existing = inserted.rowCount ? null : (await db.query(`SELECT state FROM github_probe_merges
+      WHERE author=$1 AND repository=$2 AND number=$3 AND head=$4`,
+    [String(author), repository, number, sha])).rows[0];
+    await db.query('COMMIT');
+    if (inserted.rowCount) return { claimed: true, state: 'unresolved' };
+    return { claimed: false, state: existing?.state ?? 'unresolved' };
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  }
+}
+
+export async function finishProbeMerge(db, author, repository, number, head, state) {
+  if (!Number.isInteger(number) || number <= 0 || (state !== 'accepted' && state !== 'rejected')) throw Error('Invalid');
+  await db.query(`INSERT INTO github_probe_merges(author, repository, number, head, state)
+    VALUES($1,$2,$3,$4,$5)
+    ON CONFLICT (author, repository, number, head) DO UPDATE SET state=EXCLUDED.state
+    WHERE github_probe_merges.state='unresolved' OR github_probe_merges.state=EXCLUDED.state`,
+  [String(author), repository, number, attemptHead(head), state]);
+}
+
+export async function readProbeUpdate(one, author, repository, number, head) {
+  if (!Number.isInteger(number) || number <= 0) return null;
+  return await one(`SELECT state, result_head AS result FROM github_probe_updates
+    WHERE author=$1 AND repository=$2 AND number=$3 AND expected_head=$4`,
+  [String(author), repository, number, attemptHead(head)]) ?? null;
+}
+
+export async function claimProbeUpdate(db, author, repository, number, head) {
+  if (!Number.isInteger(number) || number <= 0) throw Error('Invalid');
+  const sha = attemptHead(head);
+  await db.query('BEGIN');
+  try {
+    const inserted = await db.query(`INSERT INTO github_probe_updates(author, repository, number, expected_head, state)
+      VALUES($1,$2,$3,$4,'unresolved') ON CONFLICT DO NOTHING RETURNING state`,
+    [String(author), repository, number, sha]);
+    const existing = inserted.rowCount ? null : (await db.query(`SELECT state, result_head AS result FROM github_probe_updates
+      WHERE author=$1 AND repository=$2 AND number=$3 AND expected_head=$4`,
+    [String(author), repository, number, sha])).rows[0];
+    await db.query('COMMIT');
+    if (inserted.rowCount) return { claimed: true, state: 'unresolved', result: null };
+    return { claimed: false, state: existing?.state ?? 'unresolved', result: existing?.result ?? null };
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  }
+}
+
+export async function watchProbeUpdate(db, author, repository, number, head) {
+  if (!Number.isInteger(number) || number <= 0) throw Error('Invalid');
+  await db.query(`UPDATE github_probe_updates SET state='watching'
+    WHERE author=$1 AND repository=$2 AND number=$3 AND expected_head=$4 AND state='unresolved'`,
+  [String(author), repository, number, attemptHead(head)]);
+}
+
+export async function finishProbeUpdate(db, author, repository, number, head, result) {
+  if (!Number.isInteger(number) || number <= 0) throw Error('Invalid');
+  const next = attemptHead(result);
+  await db.query(`INSERT INTO github_probe_updates(author, repository, number, expected_head, state, result_head)
+    VALUES($1,$2,$3,$4,'accepted',$5)
+    ON CONFLICT (author, repository, number, expected_head) DO UPDATE
+    SET state='accepted', result_head=EXCLUDED.result_head
+    WHERE github_probe_updates.result_head IS NULL OR github_probe_updates.result_head=EXCLUDED.result_head`,
+  [String(author), repository, number, attemptHead(head), next]);
 }
 
 export async function bootstrap(db, policy) {

@@ -99,3 +99,13 @@ Continued from v1.5 at `fd1c66d`. Identity opens one pull request per author fro
 The live open ran once. Read-only preview found no existing pull request. GitHub accepted Alice [dunalduck0/archon-lite-arena#8](https://github.com/dunalduck0/archon-lite-arena/pull/8) at `fd15aeb796cd86d3d15f318c400e66f5e8c3f569` and Bob [dunalduck2/archon-lite-arena-bob#2](https://github.com/dunalduck2/archon-lite-arena-bob/pull/2) at `18e519341cb1112a6d04952fffea2eff8637cf3d`. Both are open, titled `c2 v1.6 probe`, based on `main`. A public read confirmed those numbers. No second open.
 
 Windows Node 24.24.0 `npm ci`, policy tests 17/17, and `npm test` 34/34 passed. Ubuntu `node test/browser.js device` passed, including lost-create recovery with no second POST. Staged `node test/probe-pr.js --open-once` exited 0 and the stage was removed. `c2-grants-db` stayed up. No new device code. Simplification review stayed with the contestant. This is not full conformance.
+
+## v1.7 | 01:10:35–01:41:36 | Probe review and merge | 2999 design / 4722 plan words
+
+Continued from v1.6 at `6f9f91c`. Identity merges a pinned head and does not merge twice. Alice's branch was behind, so the stored grant merged `main` into `c2/v15-probe` before review. No force-push and no probe rewrite.
+
+Bob [dunalduck2/archon-lite-arena-bob#2](https://github.com/dunalduck2/archon-lite-arena-bob/pull/2) merged once at `18e519341cb1112a6d04952fffea2eff8637cf3d`. Merge commit `935bd7698ebafa3913d6f430b3e3c946daaa60bf`. A later read was already merged.
+
+Alice [dunalduck0/archon-lite-arena#8](https://github.com/dunalduck0/archon-lite-arena/pull/8) updated to `37e4c5e6105b26f0ed778d3f38ef0ac3560934d9`. Check `156676737198` succeeded. The probe blob stayed `e54175c4c18fe8d7ebb9375eb1bd5669d27c338a`. Operator review run `50772128463` approved that head as review `6437855260`. The pull request merged once. Merge commit `e07b62821103cb57b1cecb93ba625d989ef0702e`. A public read confirmed both merged states. The Copilot rename comment did not change the probe.
+
+Windows Node 24.24.0 `npm test` passed 35/35. Ubuntu `node test/browser.js device` passed, including merge recovery. `c2-grants-db` stayed up. No new device code. No 401. Simplification review stayed with the contestant. A failed-check repair remains open. This is not full conformance.

@@ -769,9 +769,10 @@ async function recovery(command) {
 
 async function correlateDevice() {
   const { openStore } = await import('../src/store/index.js');
-  const { githubPolicy, githubSignIn, grantFailure, probeVerifiedAuthor, pullVerifiedAuthor, scratchRepositories } = await import('../src/identity/index.js');
-  const { deviceDouble, pullProtocol } = await import('./device.js');
+  const { githubPolicy, githubSignIn, grantFailure, mergeVerifiedAuthor, probeVerifiedAuthor, pullVerifiedAuthor, scratchRepositories } = await import('../src/identity/index.js');
+  const { deviceDouble, mergeProtocol, pullProtocol } = await import('./device.js');
   const { runProbePull } = await import('./probe-pr.js');
+  const { runProbeMerge } = await import('./probe-merge.js');
   const probeState = { tip: 'tip', sha: 'probe-sha' };
   const pullState = {
     posts: [], pulls: new Map(), force: null,
@@ -790,13 +791,15 @@ async function correlateDevice() {
   let issued = 0;
   const protocol = probeProtocol(probeState);
   const pulls = pullProtocol(pullState);
+  const mergeState = { enabled: false };
+  const merges = mergeProtocol(mergeState);
   const doubled = deviceDouble(request => {
     if (pullState.force) {
       const step = pullState.force;
       pullState.force = null;
       return step;
     }
-    return pulls(request) ?? protocol(request) ?? (({ method, url, body, headers }) => {
+    return (mergeState.enabled ? merges(request) : null) ?? pulls(request) ?? protocol(request) ?? (({ method, url, body, headers }) => {
     if (method === 'POST' && url === '/login/device/code') {
       const user = users[issued++];
       return { body: JSON.stringify({ device_code: user.code, user_code: user.userCode, expires_in: 900, interval: 1 }) };
@@ -982,6 +985,107 @@ async function correlateDevice() {
     assert.equal(JSON.stringify(caller).includes(users[1].token), false);
     assert.equal((await store.access(digest(alice.sessionToken))).author, alice.author);
     assert.ok(doubled.requests.length > quietPull);
+    stage = 'probe merge';
+    const savedAttempts = await counts('SELECT author, repository, head, state, number FROM github_probe_attempts ORDER BY author, repository');
+    const bobSha = pullState.sha[scratchRepositories.dunalduck2];
+    const aliceSha = pullState.sha[scratchRepositories.dunalduck0];
+    const nextSha = 'd'.repeat(40);
+    await counts(`INSERT INTO github_probe_attempts(author, repository, head, state, number)
+      VALUES($1,$2,$3,'accepted',2)
+      ON CONFLICT (author, repository, head) DO UPDATE SET state='accepted', number=2`,
+    [bob.author, scratchRepositories.dunalduck2, bobSha]);
+    await counts(`INSERT INTO github_probe_attempts(author, repository, head, state, number)
+      VALUES($1,$2,$3,'accepted',8)
+      ON CONFLICT (author, repository, head) DO UPDATE SET state='accepted', number=8`,
+    [alice.author, scratchRepositories.dunalduck0, aliceSha]);
+    Object.assign(mergeState, {
+      enabled: true, repository: scratchRepositories.dunalduck2, number: 2, head: bobSha, original: bobSha,
+      merged: false, mergeable: true, mergeable_state: 'clean', closed: false, merges: [], updates: []
+    });
+    const mergeQuiet = doubled.requests.length;
+    const crossMerge = await store.probeMerge(alice.author, scratchRepositories.dunalduck2, { api: baseUrl, mode: 'merge' }, mergeVerifiedAuthor);
+    assert.equal(crossMerge.denial, 'Repository denied');
+    assert.equal(crossMerge.calls, 0);
+    assert.equal(doubled.requests.length, mergeQuiet);
+    const bobStatus = await runProbeMerge(store, { api: baseUrl, who: 'bob', mode: 'status', resolve: mergeVerifiedAuthor });
+    assert.equal(bobStatus.observed, 'eligible');
+    assert.equal(bobStatus.sha, bobSha);
+    assert.equal(JSON.stringify(bobStatus).includes(users[1].token), false);
+    const [firstMerge, secondMerge] = await Promise.all([
+      store.probeMerge(bob.author, scratchRepositories.dunalduck2, { api: baseUrl, mode: 'merge' }, mergeVerifiedAuthor),
+      store.probeMerge(bob.author, scratchRepositories.dunalduck2, { api: baseUrl, mode: 'merge' }, mergeVerifiedAuthor)
+    ]);
+    assert.equal(mergeState.merges.length, 1);
+    assert.equal(JSON.parse(mergeState.merges[0]).sha, bobSha);
+    assert.equal([firstMerge, secondMerge].filter(item => item.observed === 'merged').length, 1);
+    assert.equal([firstMerge, secondMerge].some(item => item.observed === 'existing' || item.observed === 'outstanding'), true);
+    await counts('DELETE FROM github_probe_merges WHERE repository=$1', [scratchRepositories.dunalduck2]);
+    mergeState.merged = false;
+    mergeState.merges = [];
+    mergeState.drop = { method: 'PUT', rest: '/pulls/2/merge', apply: true };
+    const lostMerge = await store.probeMerge(bob.author, scratchRepositories.dunalduck2, { api: baseUrl, mode: 'merge' }, mergeVerifiedAuthor);
+    assert.equal(lostMerge.stopped, 'response-lost');
+    assert.equal(lostMerge.signIn, false);
+    assert.equal(mergeState.merges.length, 1);
+    await store.close();
+    store = await ownedStore();
+    flow = githubSignIn(store, { baseUrl, now: () => time });
+    mergeState.drop = null;
+    const reconciledMerge = await store.probeMerge(bob.author, scratchRepositories.dunalduck2, { api: baseUrl, mode: 'merge' }, mergeVerifiedAuthor);
+    assert.equal(reconciledMerge.observed, 'existing');
+    assert.equal(mergeState.merges.length, 1);
+    await counts('DELETE FROM github_probe_merges WHERE repository=$1', [scratchRepositories.dunalduck2]);
+    mergeState.merged = false;
+    mergeState.merges = [];
+    mergeState.drop = { method: 'PUT', rest: '/pulls/2/merge', apply: false };
+    const earlyMerge = await store.probeMerge(bob.author, scratchRepositories.dunalduck2, { api: baseUrl, mode: 'merge' }, mergeVerifiedAuthor);
+    assert.equal(earlyMerge.stopped, 'response-lost');
+    assert.equal(mergeState.merged, false);
+    await store.close();
+    store = await ownedStore();
+    flow = githubSignIn(store, { baseUrl, now: () => time });
+    mergeState.drop = null;
+    const retriedMerge = await store.probeMerge(bob.author, scratchRepositories.dunalduck2, { api: baseUrl, mode: 'merge' }, mergeVerifiedAuthor);
+    assert.equal(retriedMerge.observed, 'merged');
+    assert.equal(mergeState.merges.length, 1);
+    const attemptAfter = await counts('SELECT number, state FROM github_probe_attempts WHERE author=$1 AND repository=$2 AND head=$3',
+      [bob.author, scratchRepositories.dunalduck2, bobSha]);
+    assert.equal(attemptAfter[0].number, 2);
+    assert.equal(attemptAfter[0].state, 'accepted');
+    Object.assign(mergeState, {
+      repository: scratchRepositories.dunalduck0, number: 8, head: aliceSha, original: aliceSha, nextHead: nextSha,
+      merged: false, mergeable: true, mergeable_state: 'behind', closed: false, merges: [], updates: [], drop: null,
+      commits: [{ author: { login: 'dunalduck0' }, committer: { login: 'dunalduck0' } }]
+    });
+    const aliceUpdate = await runProbeMerge(store, { api: baseUrl, who: 'alice', mode: 'update', resolve: mergeVerifiedAuthor });
+    assert.equal(aliceUpdate.observed, 'updated');
+    assert.equal(aliceUpdate.sha, nextSha);
+    assert.equal(JSON.parse(mergeState.updates[0]).expected_head_sha, aliceSha);
+    assert.equal(mergeState.updates.length, 1);
+    mergeState.checks = { [nextSha]: [{ id: 15, name: 'test', status: 'in_progress', head_sha: nextSha }] };
+    const waiting = await runProbeMerge(store, { api: baseUrl, who: 'alice', mode: 'status', resolve: mergeVerifiedAuthor });
+    assert.equal(waiting.reason, 'pending');
+    assert.equal(waiting.signIn, false);
+    mergeState.checks = { [nextSha]: [{ id: 16, name: 'test', status: 'completed', conclusion: 'failure', head_sha: nextSha }] };
+    const blockedMerge = await store.probeMerge(alice.author, scratchRepositories.dunalduck0, { api: baseUrl, mode: 'merge' }, mergeVerifiedAuthor);
+    assert.equal(blockedMerge.observed, 'blocked');
+    assert.equal(blockedMerge.blocker, true);
+    assert.equal(mergeState.merges.length, 0);
+    mergeState.checks = { [nextSha]: [{ id: 17, name: 'test', status: 'completed', conclusion: 'success', head_sha: nextSha }] };
+    mergeState.reviews = [{ id: 21, state: 'APPROVED', commit_id: nextSha, body: 'c2 v1.7 probe review', user: { login: 'github-actions[bot]', id: 41898282 }, submitted_at: '2026-12-21T00:01:00Z' }];
+    mergeState.runs = [{ id: 91, name: 'review', path: '.github/workflows/review.yml', event: 'workflow_dispatch', status: 'completed', conclusion: 'success', run_started_at: '2026-12-21T00:00:00Z', updated_at: '2026-12-21T00:02:00Z' }];
+    const aliceMerge = await store.probeMerge(alice.author, scratchRepositories.dunalduck0, { api: baseUrl, mode: 'merge' }, mergeVerifiedAuthor);
+    assert.equal(aliceMerge.observed, 'merged');
+    assert.equal(JSON.parse(mergeState.merges[0]).sha, nextSha);
+    assert.equal(doubled.requests.some(item => item.method === 'POST' && item.url.includes('/reviews')), false);
+    for (const row of savedAttempts) {
+      await counts(`INSERT INTO github_probe_attempts(author, repository, head, state, number)
+        VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT (author, repository, head) DO UPDATE SET state=EXCLUDED.state, number=EXCLUDED.number`,
+      [row.author, row.repository, row.head, row.state, row.number]);
+    }
+    mergeState.enabled = false;
+    assert.equal((await store.access(digest(alice.sessionToken))).author, alice.author);
     stage = 'failed revoke';
     await assert.rejects(() => store.membership(aliceActor, 'revoke', alice.author), /Not owner/);
     assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants WHERE author=$1', [alice.author]))[0].n, 1);

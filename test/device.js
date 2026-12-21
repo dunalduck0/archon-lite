@@ -142,3 +142,110 @@ export function pullProtocol(state = {}) {
     return { status: 404, body: '{}' };
   };
 }
+
+// Test-only review and merge protocol. Paths are the §3 literals, not product imports.
+export function mergeProtocol(state = {}) {
+  state.merges = state.merges ?? [];
+  state.updates = state.updates ?? [];
+  state.calls = state.calls ?? [];
+  const probeFile = Buffer.from('archon-lite c2 v1.5 probe\n').toString('base64');
+  return request => {
+    if (state.enabled === false) return null;
+    const url = new URL(request.url, 'http://127.0.0.1');
+    const match = /^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(url.pathname);
+    if (!match) return null;
+    const repository = match[1];
+    if (state.repository && repository !== state.repository) return null;
+    const rest = match[2] ?? '';
+    const authorization = request.headers.authorization ?? request.headers.Authorization ?? '';
+    state.calls.push({ method: request.method, path: `${url.pathname}${url.search}`, authorization });
+    if (state.forceStatus) {
+      const status = state.forceStatus;
+      state.forceStatus = null;
+      return { status, body: '{}' };
+    }
+    if (state.reject && request.method === 'PUT' && rest.endsWith('/merge')) {
+      const status = state.reject;
+      state.reject = null;
+      return { status, body: '{}' };
+    }
+    if (state.drop && state.drop.method === request.method && (state.drop.rest === undefined || rest === state.drop.rest)) {
+      if (state.drop.apply && request.method === 'PUT' && rest.endsWith('/merge')) {
+        state.merged = true;
+        state.merges.push(request.body);
+      }
+      if (state.drop.apply && request.method === 'PUT' && rest.endsWith('/update-branch')) {
+        state.head = state.nextHead ?? state.head;
+        state.mergeable_state = 'clean';
+        state.updates.push(request.body);
+      }
+      state.drop = null;
+      return { drop: true };
+    }
+    if (request.method === 'GET' && rest === '') {
+      return { body: JSON.stringify({ default_branch: state.defaultBranch ?? 'main' }) };
+    }
+    if (request.method === 'GET' && rest === `/pulls/${state.number ?? 0}`) {
+      return { body: JSON.stringify({
+        number: state.number, state: state.closed ? 'closed' : 'open', merged: state.merged === true,
+        mergeable: state.mergeable === undefined ? true : state.mergeable,
+        mergeable_state: state.mergeable_state ?? 'clean',
+        head: { ref: 'c2/v15-probe', sha: state.head, repo: { full_name: repository } },
+        base: { ref: state.defaultBranch ?? 'main', sha: state.baseSha ?? 'b'.repeat(40) }
+      }) };
+    }
+    if (request.method === 'PUT' && rest === `/pulls/${state.number ?? 0}/merge`) {
+      const payload = JSON.parse(request.body || '{}');
+      if (payload.sha !== state.head) return { status: 409, body: JSON.stringify({ message: 'sha' }) };
+      if (state.mergeable === false) return { status: 405, body: JSON.stringify({ message: 'not mergeable' }) };
+      state.merges.push(request.body);
+      state.merged = true;
+      return { body: JSON.stringify({ sha: state.mergeSha ?? 'm'.repeat(40), merged: true, message: 'merged' }) };
+    }
+    if (request.method === 'PUT' && rest === `/pulls/${state.number ?? 0}/update-branch`) {
+      const payload = JSON.parse(request.body || '{}');
+      state.updates.push(request.body);
+      if (payload.expected_head_sha !== state.head) return { status: 422, body: JSON.stringify({ message: 'expected' }) };
+      state.head = state.nextHead ?? state.head;
+      state.mergeable_state = state.afterState ?? 'clean';
+      state.mergeable = true;
+      return { status: 202, body: JSON.stringify({ message: 'Updating pull request branch.' }) };
+    }
+    if (request.method === 'GET' && rest.startsWith('/compare/')) {
+      const spec = decodeURIComponent(rest.slice('/compare/'.length));
+      const scripted = state.compares?.[spec];
+      if (scripted) return { body: JSON.stringify(scripted) };
+      const [base, head] = spec.split('...');
+      const moved = head === state.nextHead || (head === state.head && head !== state.original);
+      if (base === state.original && moved) {
+        return { body: JSON.stringify({ status: 'ahead', behind_by: 0, commits: state.commits ?? [] }) };
+      }
+      if (base === (state.baseSha ?? 'b'.repeat(40)) && (head === state.head || head === state.nextHead)) {
+        const behind = state.mergeable_state === 'behind';
+        return { body: JSON.stringify({ status: behind ? 'behind' : 'ahead', behind_by: behind ? 1 : 0, ahead_by: behind ? 0 : 1, commits: state.commits ?? [] }) };
+      }
+      return { body: JSON.stringify({ status: 'diverged', behind_by: 1, commits: [] }) };
+    }
+    if (request.method === 'GET' && rest.startsWith('/contents/c2/v15-probe.txt')) {
+      return { body: JSON.stringify({ content: state.probe ?? probeFile, encoding: 'base64' }) };
+    }
+    if (request.method === 'GET' && rest.startsWith('/git/ref/heads/')) {
+      return { body: JSON.stringify({ object: { sha: state.baseSha ?? 'b'.repeat(40) } }) };
+    }
+    if (request.method === 'GET' && /\/commits\/[^/]+\/check-runs$/.test(rest)) {
+      const sha = rest.split('/')[2];
+      return { body: JSON.stringify({ check_runs: state.checks?.[sha] ?? [] }) };
+    }
+    if (request.method === 'GET' && /\/commits\/[^/]+\/status$/.test(rest)) {
+      const sha = rest.split('/')[2];
+      return { body: JSON.stringify({ statuses: state.statuses?.[sha] ?? [] }) };
+    }
+    if (request.method === 'GET' && rest === `/pulls/${state.number ?? 0}/reviews`) {
+      return { body: JSON.stringify(state.reviews ?? []) };
+    }
+    if (request.method === 'GET' && rest === '/actions/workflows/review.yml/runs') {
+      return { body: JSON.stringify({ workflow_runs: state.runs ?? [] }) };
+    }
+    return null;
+  };
+}
