@@ -224,7 +224,7 @@ test('M-35 cancellation fences lookup, resume and disconnect before immediate re
   await sessions.close();
 });
 
-test('M-35 ordinary active crash never dispatches and durable answer dispatches once after restart', async t => {
+test('M-35/M-40 ordinary active crash resumes a registered SDK and durable answer dispatches once after restart', async t => {
   const directory = await temporary(t); const r = runtime(t, { directory }); const first = await r.sessions();
   const id = (await first.create(alice)).id; const run = await first.submit(id, 'first', 'first', alice);
   await prompt(r, 0);
@@ -240,13 +240,19 @@ test('M-35 ordinary active crash never dispatches and durable answer dispatches 
   assert.equal(r.calls[1].sdkId, 'sdk-1');
   assert.deepEqual(r.calls[1].prompts, ['Author answer to "Ready?": yes']);
   assert.equal(r.calls.length, 2);
+  r.calls[1].finish({ data: { content: 'answered' } });
+  await state(restored, id, run.id, 'completed');
   await restored.close();
   const ordinary = await r.sessions(); const other = (await ordinary.create(alice)).id;
   await ordinary.submit(other, 'ordinary', undefined, alice); await prompt(r, 2);
   await ordinary.close();
   const recovered = await r.sessions();
-  assert.equal((await recovered.load(other)).runs[0].state, 'interrupted');
-  assert.equal(r.calls.length, 3);
+  await prompt(r, 3);
+  assert.equal((await recovered.load(other)).runs[0].state, 'active');
+  assert.equal(r.calls[3].type, 'resume');
+  assert.equal(r.calls[3].sdkId, 'sdk-3');
+  assert.match(r.calls[3].prompts[0], /Reconcile outstanding GitHub actions/);
+  assert.equal(r.calls.length, 4);
   await recovered.close();
 });
 

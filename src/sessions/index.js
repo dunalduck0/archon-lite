@@ -48,6 +48,16 @@ export class Sessions {
     await this.store.recover();
     await this.pullRequests.recover();
     await this.worktree?.recover?.();
+    if (this.store.recoverable) for (const id of await this.store.recoverable()) {
+      if (this.adapter.select?.().mode === 'fixture') continue;
+      const value = await this.store.raw(id, true);
+      const run = value.runs.find(item => item.state === 'active' && value.sdkFiles?.some(file => file.runId === item.id && file.actor?.id === (item.author?.id || 'operator')));
+      if (run) this.dispatch(id, run, undefined, true);
+      else {
+        const active = value.runs.find(item => item.state === 'active');
+        if (active) this.dispatch(id, active, undefined, true);
+      }
+    }
     if (this.shared && this.store.queued) for (const id of await this.store.queued()) await this.drain(id);
   }
   startPolling() {
@@ -367,7 +377,7 @@ export class Sessions {
     if (this.shared && (run.author?.id !== actor.id || (run.taskHash || taskHash(run.task)) !== hash || repository && run.repository !== repository)) throw new ServiceError(409, 'Request ID already belongs to a different actor or task.');
     return publicRun(run);
   }
-  dispatch(id, run, continuation) {
+  dispatch(id, run, continuation, recovery = false) {
     const key = `${id}:${run.id}`;
     const generation = run.generation || 0;
     const old = this.active.get(key);
@@ -377,8 +387,8 @@ export class Sessions {
     this.active.set(key, placeholder);
     const tools = createAgentTools({ sessions: this, sessionId: id, runId: run.id, generation, actor: this.shared ? run.author : standalone });
     tools.generation = generation;
-    const prompt = continuation ? `Author answer to "${continuation.text}": ${continuation.answer.text}` : run.task;
-    const resume = !!continuation || generation > 0;
+    const prompt = recovery ? 'Continue the original task from its durable SDK session. Reconcile outstanding GitHub actions before any write; do not repeat a confirmed action.' : continuation ? `Author answer to "${continuation.text}": ${continuation.answer.text}` : run.task;
+    const resume = !!continuation || generation > 0 || recovery;
     const actor = this.shared ? run.author : standalone;
     const sdkSessionId = this.adapter.select?.().mode === 'fixture' ? Promise.resolve(undefined) : Promise.resolve().then(() => this.artifacts.listSDK({ sessionId: id, runId: run.id, actor, shared: this.shared, ...(this.shared ? { checkAdmission: this.identity?.store === this.store ? true : () => this.actor(actor) } : {}) })).then(entries => {
       if (!Array.isArray(entries)) throw new ServiceError(503, 'SDK file registry unavailable.');

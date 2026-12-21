@@ -8,6 +8,7 @@ import { protectArtifact } from '../artifacts/index.js';
 export { ServiceError, validId } from './common.js';
 const idError = () => new ServiceError(400, 'Invalid session or run ID.');
 const missing = () => new ServiceError(404, 'Session or run not found.');
+const recoverableRun = (value, run) => run.state === 'active' && value.sdkFiles?.some(file => file.runId === run.id && file.actor?.id === (run.author?.id || 'operator'));
 const protectedValue = async (value, redactor) => {
   const safe = await protect(value, redactor);
   if (Array.isArray(safe?.artifacts)) safe.artifacts = await Promise.all(safe.artifacts.map(item => protectArtifact(item, redactor)));
@@ -118,7 +119,7 @@ export class Store {
       const run = value.runs.find(item => item.id === scope.runId);
       if (!run) throw missing();
       if (scope.recovery) {
-        if ((!['interrupted', 'stopped'].includes(run.state) && !(scope.recoverFollow && run.state === 'waiting' && run.followId)) || scope.actor.id !== (run.author?.id || 'operator')) return operation({ entries: [], recoverable: false });
+        if ((!['interrupted', 'stopped'].includes(run.state) && !(scope.recoverFollow && run.state === 'waiting' && run.followId) && !recoverableRun(value, run)) || scope.actor.id !== (run.author?.id || 'operator')) return operation({ entries: [], recoverable: false });
       } else if ((run.generation || 0) !== (scope.generation || 0)) throw new ServiceError(409, 'Agent tool scope is stale.');
       else if (scope.shared && run.author?.id !== scope.actor.id) throw new ServiceError(scope.allowWaiting ? 403 : 409, scope.allowWaiting ? 'Only the original pull request run author may request a reviewer.' : 'Agent tool scope is stale.');
       if (scope.automatic && (!run.followId || run.followId !== scope.followId || run.state !== 'waiting')) throw new ServiceError(409, 'Agent tool scope is stale.');
@@ -265,7 +266,7 @@ export class Store {
       const { pullRequests, ...value } = await this.raw(id, true);
       const previous = structuredClone(value);
       let changed = false;
-      for (const run of value.runs) if (['active', 'waiting'].includes(run.state) && !run.followId && !(run.state === 'waiting' && run.blocker === 'author_answer')) {
+      for (const run of value.runs) if (['active', 'waiting'].includes(run.state) && !run.followId && !(run.state === 'waiting' && run.blocker === 'author_answer') && !recoverableRun(value, run)) {
         run.state = 'interrupted';
         run.reason = 'Service restarted while this run was active; it was not retried.';
         changed = true;
@@ -304,5 +305,11 @@ export class Store {
     const files = (await this.io.readdir(this.directory)).filter(name => name.endsWith('.json'));
     const values = await Promise.all(files.map(name => this.raw(name.slice(0, -5))));
     return values.filter(value => value.runs.some(run => run.state === 'queued')).map(value => value.id);
+  }
+  async recoverable() {
+    await this.init();
+    const files = (await this.io.readdir(this.directory)).filter(name => name.endsWith('.json'));
+    const values = await Promise.all(files.map(name => this.raw(name.slice(0, -5), true)));
+    return values.filter(value => value.runs.some(run => recoverableRun(value, run))).map(value => value.id);
   }
 }

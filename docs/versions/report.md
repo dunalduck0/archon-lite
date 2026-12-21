@@ -13,6 +13,7 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - M-38: fixed `worktree_commit` commits explicit retained paths under the verified original GitHub author; `worktree_push` uses that author’s grant, a clean exact tested HEAD and a `c5/` scratch branch only. A real local Git commit and injected Git push prove gating; no live GitHub write occurred. Push intent/outcome is not yet in the durable PR ledger.
 - M-39: `pr_repair` accepts bounded model-selected edits for known CI/review failures, applies them to the original worktree, commits/tests and pushes the same branch; retries replay the same digest. The focused test injects the worktree; automatic feedback-to-model dispatch and live repair remain unproven.
 - The intermittent T-17 fixture timing failure was stabilized by awaiting the terminal callback’s committed promise instead of polling disk state every 10ms. Full offline: 165 passed/1 optional local Docker skip; typecheck and whitespace passed.
+- M-40: disk and PostgreSQL recovery preserve ordinary active runs only when their original author’s SDK ID is durable; Sessions resumes that exact ID with a reconciliation prompt. Unregistered runs remain interrupted. The focused SDK test is injected; owned Ubuntu PostgreSQL independently verifies registration and exact-ID restart without an authenticated model continuation.
 
 ## Version 0.1
 

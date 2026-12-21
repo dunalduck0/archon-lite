@@ -242,7 +242,8 @@ export class PostgresStore {
       if (!run.rowCount) throw missing();
       const current = run.rows[0];
       if (scope.recovery) {
-        if ((!['interrupted', 'stopped'].includes(current.state) && !(scope.recoverFollow && current.state === 'waiting' && current.follow_id)) || scope.actor.id !== (current.author_id || 'operator')) return operation({ entries: [], recoverable: false });
+        const registered = current.state === 'active' && (await client.query('SELECT 1 FROM c5_sdk_files WHERE session_id=$1 AND run_id=$2 AND actor_id=$3 LIMIT 1', [scope.sessionId, scope.runId, current.author_id || 'operator'])).rowCount;
+        if ((!['interrupted', 'stopped'].includes(current.state) && !(scope.recoverFollow && current.state === 'waiting' && current.follow_id) && !registered) || scope.actor.id !== (current.author_id || 'operator')) return operation({ entries: [], recoverable: false });
       } else if ((current.generation || 0) !== (scope.generation || 0)) throw new ServiceError(409, 'Agent tool scope is stale.');
       else if (scope.shared && current.author_id !== scope.actor.id) throw new ServiceError(scope.allowWaiting ? 403 : 409, scope.allowWaiting ? 'Only the original pull request run author may request a reviewer.' : 'Agent tool scope is stale.');
       if (scope.automatic && (!current.follow_id || current.follow_id !== scope.followId || current.state !== 'waiting')) throw new ServiceError(409, 'Agent tool scope is stale.');
@@ -552,6 +553,7 @@ export class PostgresStore {
       const value = await this.read(client, id, true);
       const previous = structuredClone(value);
       for (const run of value.runs) if (['active', 'waiting'].includes(run.state) && !run.followId && !(run.state === 'waiting' && run.blocker === 'author_answer')) {
+        if (run.state === 'active' && (await client.query('SELECT 1 FROM c5_sdk_files WHERE session_id=$1 AND run_id=$2 AND actor_id=$3 LIMIT 1', [id, run.id, run.author?.id || 'operator'])).rowCount) continue;
         run.state = 'interrupted'; run.reason = interrupted;
         await client.query('UPDATE c5_runs SET state=$2, reason=$3 WHERE id=$1', [run.id, run.state, run.reason]);
       }
@@ -657,6 +659,10 @@ export class PostgresStore {
   }
   async queued() {
     const result = await this.query("SELECT DISTINCT session_id FROM c5_runs WHERE state='queued'");
+    return result.rows.map(row => row.session_id);
+  }
+  async recoverable() {
+    const result = await this.query("SELECT DISTINCT r.session_id FROM c5_runs r WHERE r.state='active' AND EXISTS (SELECT 1 FROM c5_sdk_files f WHERE f.session_id=r.session_id AND f.run_id=r.id AND f.actor_id=COALESCE(r.author_id,'operator'))");
     return result.rows.map(row => row.session_id);
   }
 }

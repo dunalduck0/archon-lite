@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { createStore } from '../src/store/index.js';
 import { Sessions } from '../src/sessions/index.js';
@@ -63,6 +64,33 @@ async function helper(action) {
   const [code] = await once(child, 'close');
   assert.equal(code, 0, output.replaceAll(url, '[redacted]'));
   assert.match(output, /C5_JSON:/);
+}
+async function activeRecovery() {
+  const observer = new pg.Client({ connectionString: url }); await observer.connect();
+  const sdkId = `sdk-${randomUUID()}`; const calls = [];
+  const sdk = {
+    async start() {}, async stop() {},
+    async createSession() { const call = { type: 'create', prompts: [] }; calls.push(call); return session(call); },
+    async resumeSession(id) { const call = { type: 'resume', id, prompts: [] }; calls.push(call); return session(call); }
+  };
+  const session = call => ({ sessionId: sdkId, async sendAndWait(value) { call.prompts.push(value.prompt); return new Promise(() => {}); }, async abort() {}, async disconnect() {} });
+  const first = new Sessions(makeStore(), createAdapter({ mode: 'sdk', sdk }));
+  await first.init();
+  const id = (await first.create()).id;
+  const run = await first.submit(id, 'registered active', 'registered');
+  await until(() => calls[0]?.prompts.length);
+  const registered = await observer.query('SELECT sdk_session_id,actor_id FROM c5_sdk_files WHERE session_id=$1 AND run_id=$2', [id, run.id]);
+  assert.deepEqual(registered.rows, [{ sdk_session_id: sdkId, actor_id: 'operator' }]);
+  await first.close();
+  const restored = new Sessions(makeStore(), createAdapter({ mode: 'sdk', sdk }));
+  await restored.init();
+  await until(() => calls[1]?.prompts.length);
+  assert.equal(calls[1].type, 'resume');
+  assert.equal(calls[1].id, sdkId);
+  assert.match(calls[1].prompts[0], /Reconcile outstanding GitHub actions/);
+  assert.equal((await restored.load(id)).runs[0].state, 'active');
+  await restored.close();
+  await observer.end();
 }
 const failure = 'private-value-123 https://private.example/path';
 const a = controlled(); const b = controlled();
@@ -177,7 +205,8 @@ await memoryIntegration(url);
 await artifactsIntegration(url);
 await pullRequestsIntegration(url);
 await identityIntegration(url, helper);
-console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery');
+await activeRecovery();
+console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery / registered active SDK exact ID restart');
 
 for (const server of servers) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); }
 for (const sessions of services) await sessions.close();
