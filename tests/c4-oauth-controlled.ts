@@ -29,13 +29,100 @@ const accounts = [51274745, 371530974];
 const marker = (account: number) => `c4_synthetic_oauth_placeholder_${account}`;
 const login = (account: number) => `fixture-${account}`;
 
+async function prChecks(settings: Awaited<ReturnType<typeof readDatabaseSettings>>, grantKey: Buffer,
+  cert: Buffer, tlsKey: Buffer, mark: (file: string, value?: string) => Promise<void>, marked: (file: string) => boolean) {
+  const reads = await openOAuthWorkspaceReads(settings);
+  const grants = await openOAuthGrantStore(settings, grantKey, requireOAuthControlsSchema);
+  const stop = new AbortController();
+  const actions = new AsyncLocalStorage<{ number: number; step: number }>();
+  const sha = 'a'.repeat(40);
+  const transport: typeof fetch = async (url, init) => {
+    const bearer = new Headers(init?.headers).get('authorization');
+    const account = accounts.find(value => bearer === `Bearer ${marker(value)}`);
+    const action = actions.getStore();
+    const binding = account && oauthRepositoryBinding(account);
+    const refuse = () => {
+      console.log('Unexpected PR checks fixture call.');
+      return new Response(null, { status: 500 });
+    };
+    if (!account || !binding || init?.method !== 'GET' || init.redirect !== 'error' || init.body !== undefined) return refuse();
+    if (!action) {
+      if (url !== 'https://api.github.com/user') return refuse();
+      console.log(`PR checks admission ${account}.`);
+      return Response.json({ id: account, login: login(account) });
+    }
+    const { number } = action;
+    if (number < 41 || number > 48 || account !== accounts[[43, 48].includes(number) ? 1 : 0]) return refuse();
+    const repo = `https://api.github.com/repos/${binding.repository}`;
+    const step = action.step++;
+    const hold = async () => {
+      await mark(`pr-hold-${number}`);
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(7_500), ...(init.signal ? [init.signal] : [])]);
+      while (!marked(`pr-release-${number}`)) await delay(25, undefined, { signal });
+      signal.throwIfAborted();
+      await mark(`pr-released-${number}`);
+    };
+    if (step === 0 && url === 'https://api.github.com/user') {
+      console.log(`PR checks ${number} proof ${account}.`);
+      return Response.json({ id: account, login: login(account) });
+    }
+    if (init.cache !== 'no-store') return refuse();
+    if (step === 1 && url === `${repo}/pulls/${number}`) {
+      console.log(`PR checks ${number} PR ${account}.`);
+      if (number === 47) await hold();
+      return Response.json({ number, state: [43, 44].includes(number) ? 'closed' : 'open', merged: number === 44,
+        base: { repo: { id: binding.repositoryId + Number(number === 45), full_name: binding.repository } },
+        head: { sha: number === 44 ? sha.toUpperCase() : sha, repo: { full_name: 'synthetic/not-the-base' } },
+        html_url: 'https://private.invalid/private-pr' });
+    }
+    if (step !== 2 || ![41, 42, 43, 46, 48].includes(number) ||
+        url !== `${repo}/commits/${sha}/check-runs?filter=all&per_page=20`) return refuse();
+    console.log(`PR checks ${number} checks ${account}.`);
+    if (number === 48) await hold();
+    if (number === 46) return new Response('private checks fixture', { status: 503 });
+    const total = number === 43 ? 0 : number === 41 ? 21 : 1;
+    return Response.json({ total_count: total, check_runs: Array.from({ length: Math.min(total, 20) }, (_, index) => ({
+      id: index + 1, head_sha: number === 42 ? 'b'.repeat(40) : sha,
+      status: index < 4 ? 'in_progress' : 'completed', conclusion: index < 4 ? null : index < 14 ? 'success' : 'failure',
+      name: '<private checks fixture>', details_url: 'https://private.invalid/private-check',
+    })) });
+  };
+  const identity = oauthAdmission(githubOAuth(transport), grants, accounts, reads.isMember, undefined,
+    undefined, oauthMetadataOptions(transport), oauthRepositoryBinding);
+  try {
+    for (const [i, account] of accounts.entries()) {
+      const { secret } = await grants.commit(account, marker(account));
+      await mark(i === 0 ? 'alice-fixture' : 'bob-fixture', secret);
+    }
+    const app = await listenOAuth(reads, { ...identity,
+      pullRequestObservation(...args) {
+        return actions.run({ number: args[3], step: 0 }, () => identity.pullRequestObservation(...args));
+      },
+    }, cert, tlsKey);
+    const close = () => {
+      stop.abort();
+      void app.close().finally(() => grants.close()).catch(() => {
+        console.error('PR checks fixture shutdown failed.');
+        process.exitCode = 1;
+      });
+    };
+    process.once('SIGINT', close);
+    process.once('SIGTERM', close);
+    console.log(oauthOrigin);
+  } catch {
+    await identity.close();
+    await grants.close();
+    throw new Error('PR checks fixture startup failed');
+  }
+}
+
 async function main() {
   const [phase, runtime] = process.argv.slice(2);
   const liveExisting = phase === 'queue-existing';
   const joined = phase === 'joined' || phase === 'joined-ack';
   const profileReopen = phase === 'profile-sign-in' || phase === 'profile-reopened';
   if (process.platform !== 'linux' || (!joined && !profileReopen &&
-      !['before', 'after', 'existing-seed', 'existing', 'queue-existing'].includes(phase)) ||
+      !['before', 'after', 'existing-seed', 'existing', 'queue-existing', 'pr-checks'].includes(phase)) ||
       !runtime || process.argv.length !== 4) {
     throw new Error('Invalid controlled invocation');
   }
@@ -53,6 +140,7 @@ async function main() {
     readDatabaseSettings(), readOAuthGrantKey(), privateFile('C4_TLS_CERT_FILE'), privateFile('C4_TLS_KEY_FILE'),
   ]);
   const mark = (name: string, value = '') => writeFile(join(control, name), value, { flag: 'wx', mode: 0o600 });
+  if (phase === 'pr-checks') return prChecks(settings, key, cert, tlsKey, mark, marked);
   if (phase === 'existing-seed') {
     // Synthetic provisioning only. The one-use setup ticket is not a cookie or
     // grant. Only the pinned Alice profile receives a Set-Cookie; no cookie is exported.

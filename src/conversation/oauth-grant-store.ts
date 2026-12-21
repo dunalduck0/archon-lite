@@ -310,6 +310,20 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
       if (stopping || writerLost) throw unavailable();
       return validUntil(accountId, generation, binding.expiresAt, row);
     },
+    async recoverForPR(secret: string, accountId: number, generation: string) {
+      if (!validSecret(secret) || !validAccount(accountId)) return;
+      const record = await run(async () => {
+        const binding = await recovery(digestSecret(secret), false);
+        if (binding?.accountId !== accountId) return;
+        const row = await grant(accountId, false);
+        if (!row || row.generation !== generation) return;
+        const token = unseal(accountId, row);
+        const expiresAt = Math.min(binding.expiresAt, grantExpiry(row) ?? binding.expiresAt);
+        if (row.disabled || !Number.isSafeInteger(expiresAt) || Date.now() >= expiresAt) return;
+        return { accountId, generation, token, expiresAt };
+      }, true);
+      if (!stopping && !writerLost && record && Date.now() < record.expiresAt) return record;
+    },
     async recover(secret: string) {
       if (!validSecret(secret)) return undefined;
       return run(async () => {

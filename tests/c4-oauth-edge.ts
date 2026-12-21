@@ -22,12 +22,13 @@ const command = promisify(execFile);
 const [mode, ...extra] = process.argv.slice(2);
 const controlled = mode === '--controlled';
 const joined = mode === '--joined';
+const prChecks = mode === '--pr-checks';
 const existingOnly = mode === '--queue-existing';
 const rehearsal = process.env.C4_OAUTH_REHEARSAL;
 const ownRun = process.env.C4_OAUTH_RUN_ID;
 const spki = process.env.C4_TLS_SPKI;
 const run = interruption();
-const signal = AbortSignal.any([run.signal, AbortSignal.timeout(controlled || joined ? 210_000 : 1_140_000)]);
+const signal = AbortSignal.any([run.signal, AbortSignal.timeout(controlled || joined || prChecks ? 210_000 : 1_140_000)]);
 const startPath = '/auth/device/start';
 const recoverPath = '/auth/device/recover';
 const dispatchReadbackId = '3746db30-1cc6-43a6-9245-2d55f2018595';
@@ -43,7 +44,7 @@ let completed = false;
 function remote(args: string, operation = signal, timeout = 15_000) {
   // The only shell interpolation is the strictly validated supervisor run ID.
   return command('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
-    '-o', 'ClearAllForwardings=yes', 'homeserver-dev',
+    '-o', 'ClearAllForwardings=yes', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', 'homeserver-dev',
     `cd "$HOME/arena/c4/${ownRun}" || exit 1; ${args}`], { timeout, maxBuffer: 2_048, signal: operation });
 }
 async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' | 'access-bob' | 'done' | 'abort' |
@@ -53,6 +54,7 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
   'memory-created' | 'memory-before' | 'memory-after' | 'memory-saved' | 'memory-query-checked' |
   'artifacts-empty' | 'artifacts-checked' | 'dispatch-claimed-read' | 'dispatch-ambiguous-read' |
   'pr-checked' | 'pr-wrong-proof' | 'pr-failed-proof' | 'release-pr' |
+  'pr-checks-admitted' | 'pr-checks-read' | `pr-release-${47 | 48}` |
   'joined-complete' | 'joined-ambiguous' | `${'joined' | 'joined-ack'}-${'claimed' | 'send_intent'}-read`,
   operation?: AbortSignal) {
   try {
@@ -68,6 +70,7 @@ async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'acces
   'memory-created-checked' | 'memory-before-checked' | 'memory-after-checked' | 'memory-saved-checked' |
   'memory-query-durable' | 'artifacts-seeded' | 'dispatch-claimed' | 'dispatch-ambiguous' |
   'dispatch-readback-checked' | 'pr-ready' | 'pr-verified' | 'pr-sending' |
+  'pr-checks-ready' | 'pr-checks-stable' | `pr-hold-${47 | 48}` |
   'joined-next' | `${'joined' | 'joined-ack'}-${'claimed' | 'send_intent'}`, timeout: number) {
   const deadline = AbortSignal.timeout(timeout);
   const bounded = AbortSignal.any([signal, deadline]);
@@ -1728,8 +1731,168 @@ async function joinedPair(a: BrowserContext, b: BrowserContext) {
   assert.equal(external, 0);
 }
 
+async function prChecksPair(alice: BrowserContext, bob: BrowserContext) {
+  const [a, b] = [alice.pages()[0], bob.pages()[0]];
+  const people = [{ page: a, context: alice, name: 'alice', actor: 'github-51274745', repo: 'dunalduck0/archon-lite-arena' },
+    { page: b, context: bob, name: 'bob', actor: 'github-371530974', repo: 'dunalduck2/archon-lite-arena-bob' }] as const;
+  const forbidden: string[] = [];
+  const posted: (string | null)[] = [];
+  let detail = '';
+  const result = (page: Page) => page.locator('#pr-result');
+  const link = (page: Page) => page.locator('#pr-link a');
+  const numberInput = (page: Page) => page.getByLabel('Pull request number', { exact: true });
+  const button = (page: Page) => page.locator('#check-pr');
+  stage = 'synthetic-only PR checks admission';
+  for (const { page, context, name, actor } of people) {
+    stage = `synthetic-only PR checks admission (${name})`;
+    await context.route('**/*', route => {
+      const request = route.request();
+      const { origin: target, pathname: path, search } = new URL(request.url());
+      const method = request.method();
+      if (target === origin && !search) {
+        if (method === 'GET' && (['/', '/login', '/favicon.ico', '/oauth.js', '/oauth-theme.js', '/oauth.css',
+          '/api/sessions'].includes(path) || (detail && [detail, `/api${detail}`, `/api${detail}/pending-requests`].includes(path))))
+          return route.continue();
+        if (method === 'POST' && (path === recoverPath || path === '/api/logout')) return route.continue();
+        if (method === 'POST' && detail && path === `/api${detail}/pr-observation`) {
+          posted.push(request.postData());
+          return route.continue();
+        }
+      }
+      forbidden.push(method);
+      return route.abort();
+    });
+    await signInPage(page);
+    assert.equal((await read(page)).status, 401);
+    const { stdout: value, stderr } = await remote(`cat ${name}-fixture`);
+    assert.ok(!stderr && /^[A-Za-z0-9_-]{43}$/.test(value));
+    await context.addCookies([{ name: authCookies[2], value, domain: new URL(origin).hostname, path: '/',
+      secure: true, httpOnly: true, sameSite: 'Strict' }]);
+    await recover(page).click();
+    await visible(page, '#viewer');
+    const listed = await read(page);
+    assert.ok(listed.status === 200 && listed.viewer === actor && typeof listed.session === 'string' &&
+      /^[A-Za-z0-9_-]{24}$/.test(listed.session));
+    if (!detail) detail = `/sessions/${listed.session}`;
+    assert.equal(detail, `/sessions/${listed.session}`);
+    stage = `PR checks protected detail (${name})`;
+    assert.equal((await visit(page, detail))?.status(), 200);
+    assert.equal((await read(page, `/api${detail}`)).status, 200);
+    assert.equal((await read(page, `/api${detail}/pending-requests`)).status, 200, 'Fixture must retain protected pending readback');
+    await button(page).waitFor({ timeout: 5_000 });
+    await page.locator('#theme').selectOption('light');
+  }
+  assert.equal(await b.locator('#session-holder').textContent(), 'Current holder: github-51274745');
+  assert.deepEqual(posted, []);
+  await send('pr-checks-admitted');
+  await waitFor('pr-checks-ready', 10_000);
+  const path = `/api${detail}/pr-observation`;
+  const sha = 'a'.repeat(40);
+  const response = (page: Page) => page.waitForResponse(item =>
+    item.url() === `${origin}${path}` && item.request().method() === 'POST', { timeout: 10_000 });
+  const storage = () => Promise.all(people.map(async ({ page, context }) => [
+    await context.storageState({ indexedDB: true }),
+    await page.evaluate(() => JSON.stringify(sessionStorage)),
+  ]));
+  const saved = await storage();
+  const cleared = async (page: Page, notice = '') => {
+    await page.waitForFunction(text => document.querySelector('#pr-result')?.textContent === text, notice, { timeout: 4_000 });
+    assert.equal(await link(page).count(), 0);
+  };
+  await cleared(a);
+  await cleared(b);
+  const verify = async ({ page, repo }: typeof people[number], number: number, status: string, counts?: [number, number, number]) => {
+    stage = `stable explicit PR checks observation ${number}`;
+    await numberInput(page).fill(String(number));
+    const [reply] = await Promise.all([response(page), numberInput(page).press('Enter')]);
+    const url = status === 'Unavailable' ? undefined : `https://github.com/${repo}/pull/${number}`;
+    const checks = counts && { sha, pending: counts[0], completedSuccess: counts[1], completedOther: counts[2] };
+    const text = checks ? `${status} — Partial check runs for observed head; head may have changed: ${sha}; Pending: ${counts[0]}; Completed-success: ${counts[1]}; Completed-other: ${counts[2]}.`
+      : status;
+    assert.equal(reply.status(), 200);
+    assert.equal(reply.headers()['cache-control'], 'private, no-store');
+    assert.ok(await reply.text() === JSON.stringify({ status, url, checks }), 'Observation included unexpected data');
+    await page.getByText(text, { exact: true }).waitFor({ timeout: 4_000 });
+    assert.equal(await result(page).textContent(), text);
+    assert.equal(await link(page).count(), url ? 1 : 0);
+    if (url) {
+      assert.equal(await link(page).getAttribute('href'), url);
+      assert.equal(await link(page).getAttribute('rel'), 'noopener noreferrer');
+      assert.equal(await link(page).getAttribute('referrerpolicy'), 'no-referrer');
+      assert.equal(await link(page).getAttribute('target'), '_blank');
+    }
+  };
+  await verify(people[0], 41, 'Open', [4, 10, 6]);
+  await cleared(b);
+  stage = 'PR checks keyboard, AA themes and 360px layout';
+  await shellLayout(a, 'detail');
+  await verify(people[0], 42, 'Open');
+  await verify(people[1], 43, 'Closed', [0, 0, 0]);
+  assert.equal(await result(a).textContent(), 'Open');
+  const peer = await result(b).textContent();
+  await verify(people[0], 44, 'Merged');
+  await verify(people[0], 45, 'Unavailable');
+  await verify(people[0], 46, 'Open');
+  assert.equal(await result(b).textContent(), peer);
+
+  stage = 'PR checks malformed and wrong-browser denial';
+  const denied = (body: string) => a.evaluate(async ({ path, body }) => {
+    const reply = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      signal: AbortSignal.timeout(4_000) });
+    return [reply.status, reply.headers.get('cache-control'), await reply.text()];
+  }, { path, body });
+  assert.deepEqual(await denied('{"number":41,"head":"synthetic"}'),
+    [400, 'private, no-store', '{"error":{"code":"invalid_request"}}']);
+  const cookies = await currentCookies(alice);
+  const peerSession = (await currentCookies(bob)).find(cookie => cookie.name === authCookies[1]);
+  assert.ok(peerSession);
+  await alice.addCookies([peerSession]);
+  try {
+    assert.deepEqual(await denied('{"number":41}'), [403, 'private, no-store', '{"error":{"code":"observation_denied"}}']);
+  } finally { await alice.addCookies(cookies); }
+  assert.ok(JSON.stringify(await storage()) === JSON.stringify(saved), 'Stable PR observations changed browser storage');
+  await send('pr-checks-read');
+  await waitFor('pr-checks-stable', 10_000);
+
+  stage = 'PR evidence cleared on navigation without automatic read';
+  const prior = posted.length;
+  await visit(a, '/');
+  await a.goBack({ waitUntil: 'domcontentloaded', timeout: 8_000 });
+  await button(a).waitFor();
+  await cleared(a);
+  assert.equal(posted.length, prior);
+  for (const [person, number] of [[people[0], 47], [people[1], 48]] as const) {
+    const { page, context } = person;
+    stage = `held PR checks observation ${number} across second-tab logout`;
+    const tab = await context.newPage();
+    await visit(tab, detail);
+    const signOut = tab.getByRole('button', { name: 'Sign out', exact: true });
+    await signOut.waitFor({ timeout: 4_000 });
+    await numberInput(page).fill(String(number));
+    const reply = response(page);
+    const release = async () => {
+      await numberInput(page).press('Enter');
+      await waitFor(`pr-hold-${number}`, 5_000);
+      await cleared(page);
+      await signOut.click();
+      await tab.waitForURL(`${origin}/login`, { timeout: 4_000 });
+      await send(`pr-release-${number}`);
+    };
+    const [held] = await Promise.all([reply, release()]);
+    assert.equal(held.status(), 403);
+    assert.ok(await held.text() === '{"error":{"code":"observation_denied"}}');
+    await cleared(page, 'Unavailable');
+    assert.equal((await read(tab)).status, 401);
+    await tab.close();
+  }
+  assert.deepEqual(forbidden, []);
+  assert.deepEqual(posted, [41, 42, 43, 44, 45, 46].map(number => JSON.stringify({ number }))
+    .concat('{"number":41,"head":"synthetic"}', '{"number":41}', '{"number":47}', '{"number":48}'));
+  console.log('Edge PR checks: 6 stable reads, 2 logout withholdings, 2 browser denials, no automatic or external requests.');
+}
+
 async function pair() {
-  assert.ok(process.platform === 'win32' && (joined || controlled || existingOnly || mode === '--live') && !extra.length);
+  assert.ok(process.platform === 'win32' && (joined || controlled || prChecks || existingOnly || mode === '--live') && !extra.length);
   assert.ok(rehearsal === undefined || (controlled &&
     ['existing', 'existing-abort', 'profile-reopen', 'profile-reopen-headed'].includes(rehearsal)));
   assert.ok(ownRun && /^c4-oauth-pair-[A-Za-z0-9]{6}$/.test(ownRun) && spki && /^[A-Za-z0-9+/]{43}=$/.test(spki));
@@ -1773,6 +1936,7 @@ async function pair() {
         if (rehearsal) return rehearseExisting(aContext, bContext);
         if (controlled) return controlledPair(aContext, bContext);
         if (joined) return joinedPair(aContext, bContext);
+        if (prChecks) return prChecksPair(aContext, bContext);
         const [a, b] = [aContext.pages()[0], bContext.pages()[0]];
         const people = [{ page: a, context: aContext, label: 'Alice', actor: 'github-51274745' },
           { page: b, context: bContext, label: 'Bob', actor: 'github-371530974' }] as const;

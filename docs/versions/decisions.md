@@ -242,3 +242,12 @@
 | How should the LAN worker reach the isolated runner? | Give one owned launcher a private per-attempt stdio stream. Qualify the SDK/CLI without the prompt, then send one bounded frame after durable intent and fresh exact author checks. No app Docker access, shared listener, inherited credential or fallback. |
 | Does runner completion release the slot? | No. Require independent positive retirement of the exact child and confirmed original-attempt settlement. Keep uncertain results fenced and never replay a possible send. |
 | Does this qualify production activation? | No. Publish only bounded offline composition evidence. Real author-bound CAPI and permitted egress, composed failure-injection gaps, and live acceptance remain separate. |
+
+## v0.32
+
+| Question | Arena proxy decision |
+|---|---|
+| Reject a possibly stale head or show a snapshot? | Show a requester-only, explicitly possibly stale snapshot for the exact observed PR head SHA. Do not fetch the PR again or reuse older evidence. Repeat the exact authority and cancellation check before disclosure. If check-run evidence is absent or unavailable, keep only the released PR observation while authority is current. |
+| Show check names or aggregate counts? | Show bounded enum counts, not check names. Accept a nonnegative safe-integer total above 20 when the first page contains exactly `min(total_count, 20)` valid rows; any inconsistency makes evidence unavailable. No pagination. GitHub check runs omit external status contexts, reviews and rules; they do not prove CI green or merge readiness. |
+
+This design starts from published `2f90d96`. The [v0.30 controlled PR read](../exec-plans/active/pr-observation.md#progress-log) and the [v0.31 controlled joined pair](../exec-plans/active/joined-runner.md#progress-log) remain separate evidence; neither demonstrates v0.32 check-run behavior or live provider acceptance.

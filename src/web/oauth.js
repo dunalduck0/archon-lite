@@ -896,7 +896,12 @@ prForm.addEventListener('submit', async event => {
     link.referrerPolicy = 'no-referrer';
     link.textContent = 'View pull request on GitHub';
     prLink.append(link);
-    prResult.textContent = body.status;
+    const checks = body.checks;
+    const counts = checks && [checks.pending, checks.completedSuccess, checks.completedOther];
+    prResult.textContent = body.status + (typeof checks?.sha === 'string' && /^[a-f0-9]{40}$/.test(checks.sha) &&
+      counts.every(count => Number.isSafeInteger(count) && count >= 0) && counts.reduce((sum, count) => sum + count) <= 20
+      ? ` — Partial check runs for observed head; head may have changed: ${checks.sha}; Pending: ${counts[0]}; Completed-success: ${counts[1]}; Completed-other: ${counts[2]}.`
+      : '');
   } catch {
     if (!signal.aborted) prResult.textContent = 'Unavailable';
   } finally {

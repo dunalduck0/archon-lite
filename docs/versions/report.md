@@ -235,3 +235,11 @@
 - **Evidence:** On the [138-input candidate](../exec-plans/active/joined-runner.md#progress-log), real Ubuntu PostgreSQL, the actual offline SDK/CLI and two pinned disposable Windows Edge profiles showed `complete` and a separate lost-ACK `ambiguous`, with protected readback and no replay after restart. Separate exact-input package, runner, PostgreSQL, fixed OAuth and localhost checks passed.
 - **Blocker:** Three ordinary paired regressions did not finish, and a fresh unchanged baseline also failed at a different checkpoint. The full ordinary browser regression is not qualified.
 - **Deferred:** Lost PostgreSQL settlement ACK and interrupted retirement-observation proof composed with the real joined child; production CAPI source, author credential and permitted egress qualification; independent review and live acceptance. Production pending dispatch still refuses activation. Alice’s separate diagnostic recovery window logged no outcome; no new consent or model send.
+
+## v0.32 — Partial check runs for the observed PR head (controlled checkpoint)
+
+- **Window:** 2026-12-21, approximately 10:07–10:27 PST (UTC−08:00).
+- **Artifacts:** [Flow 30](../design-docs/design.md#30-observe-pull-request-delivery) (2,990 words) and [M-32](../exec-plans/active/pr-check-runs.md#progress-log) (1,751 words); release snapshots deferred.
+- **Adds:** At most one extra read in the bound repository, using the verified PR head SHA. The authenticated requester sees bounded check-run counts labeled partial and possibly stale; no aggregate CI verdict. Expired grants are denied using an atomic read-only check, while ordinary sign-in recovery keeps its existing behavior.
+- **Evidence:** The [138-input candidate](../exec-plans/active/pr-check-runs.md#progress-log) passed both package gates and targeted pinned Edge/HTTPS with actual Ubuntu PostgreSQL: eight proofs, eight PR GETs, five check-run GETs, and two logout withholdings. The expired-grant regression reproduced an unintended write before the fix and verified zero writes and upstream calls afterward, preserving the ordinary recovery update.
+- **Deferred:** Live GitHub reads, run association, automated delivery, formal independent review and CI evidence. The ordinary M-31 browser gate remains open.

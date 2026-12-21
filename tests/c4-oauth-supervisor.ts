@@ -9,7 +9,10 @@ import { privateDir, privateFile, readDatabaseSettings } from '../src/conversati
 import { openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
 import { readOAuthMemory } from '../src/conversation/note-store.ts';
 import { requireOAuthArtifacts } from '../src/conversation/oauth-artifact-store.ts';
+import { openOAuthGrantStore } from '../src/conversation/oauth-grant-store.ts';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
+import { oauthAdmission } from '../src/server/oauth-admission.ts';
+import { requireOAuthControlsSchema } from '../src/server/oauth-pending-requests.ts';
 import { http, origin } from './c4-hosted-support.ts';
 import { arenaScratch, assertFree, disposablePostgres, sql } from './c4-postgres.ts';
 import { attachHostedLauncher, isolateHostedApp } from './runner/hosted.ts';
@@ -21,6 +24,7 @@ const command = promisify(execFile);
 const [mode, tls, ...extra] = process.argv.slice(2);
 const controlled = mode === '--controlled';
 const joined = mode === '--joined';
+const prChecks = mode === '--pr-checks';
 const existingOnly = mode === '--queue-existing';
 const rehearsal = process.env.C4_OAUTH_REHEARSAL;
 const profileReopen = rehearsal === 'profile-reopen' || rehearsal === 'profile-reopen-headed';
@@ -29,7 +33,7 @@ const cancel = new AbortController();
 const stop = () => cancel.abort();
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
-const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(controlled || joined ? 240_000 : 1_200_000)]);
+const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(controlled || joined || prChecks ? 240_000 : 1_200_000)]);
 const exists = async (path: string) => lstat(path).then(() => true, error => {
   if (error.code !== 'ENOENT') throw error;
   return false;
@@ -95,12 +99,86 @@ const liveSequence = [accessStage('account-verified'), accessStage('runtime-comp
 const checkpoints = ['ready', 'paused', 'paused-ok', 'admitted', 'restarted', 'recovered',
   'access-ready', 'access-alice', 'access-alice-ok', 'access-bob', 'access-bob-ok', 'done', 'abort'];
 
+async function verifyPRGrantExpiry(settings: Awaited<ReturnType<typeof disposablePostgres>>['settings'],
+  key: Buffer, isMember: (actor: string) => Promise<boolean>) {
+  const grants = await openOAuthGrantStore(settings, key, requireOAuthControlsSchema).finally(() => key.fill(0));
+  const token = 'synthetic-pr-expiry-only';
+  let identities = 0, resources = 0;
+  const identity = oauthAdmission({
+    async begin() { throw new Error('Device start is not part of this fixture'); },
+    async exchange() { throw new Error('Device exchange is not part of this fixture'); },
+    async account(value) {
+      assert.ok(value === token);
+      identities++;
+      return { status: 'verified', id: aliceID, login: 'synthetic' };
+    },
+  }, grants, [aliceID], isMember, undefined, undefined, {
+    binding: () => ({ repositoryId: 14, repository: 'fixture/pr-expiry' }),
+    async request() { resources++; throw new Error('An expired grant must not reach transport'); },
+  });
+  const row = () => sql(settings, async client => (await client.query<{
+    grant: Record<string, unknown>; recovery: Record<string, unknown>; version: string;
+  }>(`SELECT to_jsonb(g) AS grant, to_jsonb(r) AS recovery, g.xmin::text AS version
+      FROM public.c4_oauth_grant g JOIN public.c4_oauth_recovery r USING (account_id)
+      WHERE g.account_id = $1`, [aliceID])).rows[0]);
+  const counters = () => sql(settings, async client => (await client.query<{ relname: string; ins: number; upd: number; del: number }>(
+    `SELECT relname,n_tup_ins::int AS ins,n_tup_upd::int AS upd,n_tup_del::int AS del
+     FROM pg_stat_user_tables
+     WHERE schemaname = 'public' ORDER BY relname`)).rows);
+  const realNow = Date.now;
+  try {
+    const expires = realNow() + 60_000;
+    const { secret, expiresAt, generation } = await grants.commit(aliceID, token, expires);
+    confidential.push(token, secret);
+    assert.ok(expiresAt > expires);
+    const browser = 'synthetic-expiry-browser';
+    const session = await identity.recover(browser, secret);
+    assert.equal(session.status, 'signed_in');
+    assert.equal(identities, 1);
+    const settledCounters = async () => {
+      // Stats are flushed by the writer backend on activity/idle, not by
+      // sleeping in the sampling connection. Wake it with a read-only check.
+      await delay(1100, undefined, { signal });
+      await grants.searchValidUntil(secret, aliceID, generation);
+      return counters();
+    };
+    const initial = await row();
+    const counts = await settledCounters();
+    assert.equal(initial.grant.disabled, false);
+    assert.ok(counts.some(count => count.relname === 'c4_oauth_grant' && count.ins === 1) &&
+      counts.some(count => count.relname === 'c4_oauth_recovery' && count.ins === 1));
+    // The clock is scoped to this disposable, pre-HTTPS phase; PostgreSQL and
+    // the authenticated stored expiry values are not modified by the fixture.
+    Date.now = () => expires;
+    const denied = await identity.pullRequestObservation(browser, session.session, secret, 41, isMember, signal);
+    assert.equal(denied, undefined);
+    assert.equal(identities, 1);
+    assert.equal(resources, 0);
+    assert.ok(JSON.stringify(await row()) === JSON.stringify(initial), 'PR expiry changed grant or recovery bytes/version');
+    assert.deepEqual(await settledCounters(), counts);
+    assert.equal(await grants.recover(secret), undefined);
+    const ordinary = await row();
+    assert.ok(ordinary.grant.disabled === true && ordinary.grant.generation === initial.grant.generation &&
+      ordinary.grant.ciphertext !== initial.grant.ciphertext && ordinary.version !== initial.version);
+    assert.ok(JSON.stringify(ordinary.recovery) === JSON.stringify(initial.recovery));
+    assert.deepEqual(await settledCounters(), counts.map(count =>
+      count.relname === 'c4_oauth_grant' ? { ...count, upd: count.upd + 1 } : count));
+    await grants.invalidate(secret);
+    console.log('PostgreSQL expired PR grant: zero identity/resource calls, zero writes; ordinary recovery performed one lazy disable.');
+  } finally {
+    Date.now = realNow;
+    await identity.close();
+    await grants.close();
+  }
+}
+
 try {
-  assert.ok(process.platform === 'linux' && (joined || controlled || existingOnly || mode === '--live') && tls && !extra.length);
+  assert.ok(process.platform === 'linux' && (joined || controlled || prChecks || existingOnly || mode === '--live') && tls && !extra.length);
+  if (prChecks) assert.ok(isAbsolute(tls));
   assert.ok(rehearsal === undefined || (controlled && (profileReopen || rehearsal === 'existing' || rehearsal === 'existing-abort')));
   assert.ok(!process.env.NODE_DEBUG);
   const cli = process.env.C4_OAUTH_ACCESS_CLI;
-  assert.ok(joined || controlled || (cli && isAbsolute(cli)));
+  assert.ok(joined || controlled || prChecks || (cli && isAbsolute(cli)));
   const env = {
     PATH: process.env.PATH, HOME: process.env.HOME, C4_HOSTED_MODE: 'oauth',
     C4_TLS_CERT_FILE: join(tls, 'cert.pem'), C4_TLS_KEY_FILE: join(tls, 'key.pem'),
@@ -115,7 +193,7 @@ try {
   root = await arenaScratch('oauth-pair');
   const control = root;
   const runtime = join(control, 'runtime');
-  if (!joined && !controlled && !existingOnly) await mkdir(runtime, { mode: 0o700 });
+  if (!joined && !controlled && !prChecks && !existingOnly) await mkdir(runtime, { mode: 0o700 });
   const put = (name: string, value = '') => writeFile(join(control, name), value, { flag: 'wx', mode: 0o600 });
   async function waitFor(name: string) {
     for (;;) {
@@ -198,6 +276,10 @@ try {
   const bob = await reads.list('github-371530974');
   assert.ok(alice?.length === 1 && bob?.length === 1 && alice[0].id === bob[0].id);
   const sessionId = alice[0].id;
+  if (prChecks) {
+    stage = 'read-only PR grant expiry and ordinary lazy disable';
+    await verifyPRGrantExpiry(fixture.settings, await readFile(keyFile), reads.isMember);
+  }
   if ((controlled || joined) && !rehearsal) {
     const installed = await run('src/server/oauth-provision.ts', childEnv, '--install-memory');
     assert.ok(installed.stdout === 'Private OAuth Memory installation confirmed.\n' && !installed.stderr);
@@ -242,7 +324,7 @@ try {
     NOT EXISTS (SELECT 1 FROM public.c4_oauth_grant WHERE disabled) AS active,
     (SELECT count(*)::int FROM public.c4_oauth_recovery) AS bindings,
     array(SELECT generation::text FROM public.c4_oauth_grant ORDER BY account_id) AS generations`)).rows[0]);
-  if (!joined && !controlled) inspectLiveGrants = async () => (await grantState()).accounts.length > 0;
+  if (!joined && !controlled && !prChecks) inspectLiveGrants = async () => (await grantState()).accounts.length > 0;
   const filter = joined ? await isolateHostedApp(control) : undefined;
   const dispatchPhases = () => sql(fixture.settings, async client => (await client.query<{ phase: string }>(
     'SELECT phase FROM c4_oauth_dispatch.attempt ORDER BY ordinal')).rows.map(row => row.phase));
@@ -264,8 +346,8 @@ try {
     return bound(child);
   }
   async function begin(phase: string) {
-    const child = app = launch(controlled ? ['tests/c4-oauth-controlled.ts', phase, runtime] : ['src/server/start-hosted.ts'],
-      controlled ? childEnv : { ...childEnv, C4_OAUTH_ACCESS_CLI: cli, C4_OAUTH_ACCESS_DIR: runtime });
+    const child = app = launch(controlled || prChecks ? ['tests/c4-oauth-controlled.ts', phase, runtime] : ['src/server/start-hosted.ts'],
+      controlled || prChecks ? childEnv : { ...childEnv, C4_OAUTH_ACCESS_CLI: cli, C4_OAUTH_ACCESS_DIR: runtime });
     return bound(child);
   }
   async function ready() {
@@ -284,14 +366,14 @@ try {
 
   stage = 'direct HTTPS readiness';
   app = joined ? await beginJoined('joined') :
-    await begin(profileReopen ? 'profile-sign-in' : rehearsal ? 'existing-seed' : 'before');
+    await begin(prChecks ? 'pr-checks' : profileReopen ? 'profile-sign-in' : rehearsal ? 'existing-seed' : 'before');
   if (!rehearsal || profileReopen) await ready();
   if (rehearsal && !profileReopen) {
     const ticket = await readFile(join(control, 'seed-ticket'), 'utf8');
     assert.match(ticket, /^[A-Za-z0-9_-]{43}$/);
     confidential.push(ticket);
-  } else if ((joined || controlled) && !profileReopen) {
-    for (const name of ['alice-fixture', 'bob-fixture', 'alice-independent-fixture']) {
+  } else if ((joined || controlled || prChecks) && !profileReopen) {
+    for (const name of prChecks ? ['alice-fixture', 'bob-fixture'] : ['alice-fixture', 'bob-fixture', 'alice-independent-fixture']) {
       const secret = await readFile(join(control, name), 'utf8');
       assert.match(secret, /^[A-Za-z0-9_-]{43}$/);
       confidential.push(secret);
@@ -299,7 +381,56 @@ try {
   }
   await put('ready', `${mode}\n${digest}\n${spki}\n${rehearsal ? `${rehearsal}\n` : ''}`);
   console.log(`OAuth direct HTTPS ready on ${origin}; ${digest}; run ID ${basename(control)}; SPKI ${spki}.`);
-  if (joined) {
+  if (prChecks) {
+    const state = () => sql(fixture.settings, async client => {
+      await client.query('BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ');
+      const tables = ['workspace', 'membership', 'session', 'turn', 'cutover', 'oauth_provision',
+        'oauth_grant', 'oauth_key_check', 'oauth_recovery', 'oauth_validation', 'oauth_pending'];
+      const rows = [];
+      for (const name of tables) rows.push((await client.query(
+        `SELECT to_jsonb(t) FROM public.c4_${name} t ORDER BY 1`)).rows);
+      const counters = (await client.query(`SELECT relname,n_tup_ins,n_tup_upd,n_tup_del
+        FROM pg_stat_user_tables WHERE schemaname = 'public' ORDER BY relname`)).rows;
+      assert.equal(counters.length, tables.length);
+      await client.query('COMMIT');
+      return JSON.stringify([rows, counters]);
+    });
+    const admissions = [aliceID, bobID].map(account => `PR checks admission ${account}.`);
+    const verify = (through: number, lines: string[]) => {
+      assert.deepEqual(lines.filter(line => admissions.includes(line)).sort(), [...admissions].sort());
+      const actions = lines.filter(line => !admissions.includes(line));
+      let total = 0;
+      for (let number = 41; number <= through; number++) {
+        const account = [43, 48].includes(number) ? bobID : aliceID;
+        const expected = ['proof', 'PR', ...([41, 42, 43, 46, 48].includes(number) ? ['checks'] : [])]
+          .map(kind => `PR checks ${number} ${kind} ${account}.`);
+        assert.deepEqual(actions.filter(line => line.startsWith(`PR checks ${number} `)), expected);
+        total += expected.length;
+      }
+      assert.equal(actions.length, total);
+    };
+    stage = 'stable PR observation rows and counters';
+    await waitFor('pr-checks-admitted');
+    await delay(1100, undefined, { signal });
+    const initial = await state();
+    verify(40, app.lines());
+    await put('pr-checks-ready');
+    await waitFor('pr-checks-read');
+    await delay(1100, undefined, { signal });
+    assert.ok(await state() === initial, 'Stable observations changed rows or PostgreSQL write counters');
+    verify(46, app.lines());
+    await put('pr-checks-stable');
+    stage = 'observe held PR and checks across requester logout';
+    await waitFor('done');
+    assert.ok(await exists(join(control, 'pr-released-47')) && await exists(join(control, 'pr-released-48')));
+    const signedOut = await grantState();
+    assert.ok(signedOut.active && signedOut.bindings === 0 && signedOut.accounts.length === 2);
+    assert.ok(await snapshot() === before && await candidate() === digest);
+    await app.close();
+    verify(48, app.lines());
+    app = undefined;
+    console.log('PR checks gate: 6 stable reads, 2 withheld, 8 account proofs, 8 PR GETs, 5 checks GETs; no extra activity or stable writes.');
+  } else if (joined) {
     stage = 'joined success and positive runtime retirement';
     await waitFor('joined-complete');
     assert.deepEqual(await dispatchPhases(), ['complete']);

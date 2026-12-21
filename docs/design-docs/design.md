@@ -1,8 +1,8 @@
-# Archon-Lite arena c4 design — v0.31
+# Archon-Lite arena c4 design — v0.32
 
 ## Scope and assumptions
 
-In disposable hosted OAuth, Alice submits newly eligible work. The app proves her authority and dispatches once to a real offline runner. Alice sees redacted status; uncertainty never triggers replay. Her explicit v0.30 PR check remains private: verified status and safe link, otherwise Unavailable.
+In disposable hosted OAuth, Alice submits newly eligible work. The app proves her authority and dispatches once to a real offline runner. Alice sees redacted status; uncertainty never triggers replay. Her private PR observation now includes partial check-run evidence when available.
 
 ### Decisions
 
@@ -229,9 +229,12 @@ System (default), Light and Dark are available before and after sign-in. Remembe
 
 ### 30. Observe pull request delivery
 
-From Session detail, the requester explicitly checks a PR number in the server-bound repository. Verify current requester and Session authority before the read and before disclosure. Return only **Open**, **Closed**, **Merged**, or **Unavailable** to that requester. Clear stale results on authority loss or navigation.
+**v0.32 (from `2f90d96`).** Extend the [demonstrated v0.30 read](../exec-plans/active/pr-observation.md#progress-log). Keep the explicit PR-number-only POST, exact browser/Session membership, configured repository ID/name, requester grant generation/token and one fresh matching numeric account proof. Recheck exact authority before each GET and disclosure; cancellation or authority loss withholds everything. Fixtures use synthetic responses without live auth or GitHub traffic.
 
-**Proposal:** Use one bounded GitHub PR GET with the requester's authority, no redirects or retries. Verify repository and PR identity; construct the HTTPS GitHub link from verified coordinates, never from a returned URL. Failed or unverifiable checks show Unavailable with no link.
+1. Verify PR number, base repository and state/merged consistency. Keep Open/Closed/Merged and the canonical link, otherwise Unavailable without a link. Only a verified lowercase 40-hex `head.sha` addresses `/repos/{owner}/{repo}/commits/{sha}/check-runs?filter=all&per_page=20` on `api.github.com`, in the bound repository, never the fork.
+2. Share eight seconds through both bodies; ≤64 KiB/body, strict UTF-8/JSON. No redirects, retries, pagination or fallback. Require nonnegative safe-integer `total_count` and exactly `min(total_count,20)` rows; larger totals are valid. Reject inconsistencies, duplicate IDs, wrong row SHAs or invalid status/conclusion pairs.
+3. If evidence is absent or unavailable, return only the existing PR result while authorized. Otherwise add SHA and first-page counts: pending, completed-success, completed-other. Zero means no runs returned. No check names, provider URLs or raw diagnostics.
+4. Label **Partial check runs for observed head; head may have changed**. No second PR read. Omit external status contexts, reviews and rules; never infer green or merge-ready. Clear obsolete results on replacement, authority loss or navigation; ignore late responses.
 
 ## Architecture invariants
 
@@ -254,7 +257,7 @@ Keep released [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) 
 - **A-28 — Local guarantee only.** Require exact-candidate proof; no CAPI delivery count, remote retention or cancellation guarantee.
 - **A-29 — Joined offline proof.** On one exact candidate join real hosted worker, browser, PostgreSQL and offline runner under controlled egress; prove send ordering, privacy, retirement and durable fencing. Earlier split proofs do not count. No live source, credit or CAPI proof. See [Environments](../../AGENTS.md#environments).
 - **A-30 — Presentation is not authority.** Persist only theme; retain literal rendering and existing requests, authorization and dispatch restrictions. Text meets WCAG AA contrast in both themes.
-- **A-31 — Observation is not delivery authority.** No automatic fetch, persistence, dispatch, or repository writes. Status and link prove neither permission, association with a Session or request, nor CI or merge readiness.
+- **A-31 — Observation is not delivery authority.** No automatic fetch, backfill, repairs, persistence, dispatch, or repository writes. Status and link prove neither permission, association with a Session or request, nor CI or merge readiness.
 
 ## Open questions and risks
 

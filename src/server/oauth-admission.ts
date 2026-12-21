@@ -168,14 +168,16 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
   }
 
   async function readRepository<T>(browser: string, token: string, isSessionMember: (actor: string) => Promise<boolean>,
-    request: AbortSignal, read: (binding: RepositoryBinding, token: string, signal: AbortSignal, transport: typeof fetch) => Promise<T>,
+    request: AbortSignal, read: (binding: RepositoryBinding, token: string, signal: AbortSignal, transport: typeof fetch,
+      recheck: () => Promise<(() => boolean) | undefined>) => Promise<T | undefined>,
     recoveryCookie?: string) {
+    const pr = recoveryCookie !== undefined;
     const session = sessions.get(token);
     if (!session || session.browser !== browser || !metadata ||
-        (recoveryCookie !== undefined && session.recovery !== recoveryCookie)) return;
+        (pr && session.recovery !== recoveryCookie)) return;
     const { accountId, generation, recovery } = session;
     const selected = metadata.binding(accountId);
-    if (!selected || (recoveryCookie !== undefined && !validPRBinding(selected))) return;
+    if (!selected || (pr && !validPRBinding(selected))) return;
     const binding = { ...selected };
     const signal = AbortSignal.any([request, shutdown.signal]);
     const current = () => {
@@ -186,21 +188,23 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
     const actor = oauthAccountActor(accountId);
     async function recoverCurrent() {
       if (!current() || !await isSessionMember(actor) || !current()) return;
-      const record = await grants.recover(recovery);
+      const record = pr ? await grants.recoverForPR(recovery, accountId, generation) : await grants.recover(recovery);
       if (current() && record?.accountId === accountId && record.generation === generation) return record;
     }
     const record = await recoverCurrent();
     if (!record || !current()) return;
     const provedAt = now();
+    if (pr && provedAt >= record.expiresAt) return;
     const fresh = () => {
-      const age = now() - provedAt;
-      return current() && age >= 0 && age < proofLifetime;
+      const time = now();
+      const age = time - provedAt;
+      return current() && age >= 0 && age < proofLifetime && (!pr || time < record.expiresAt);
     };
     const proof = await provider.account(record.token, signal);
-    if (!fresh() || proof.status !== 'verified' || proof.id !== accountId ||
-        (await recoverCurrent())?.token !== record.token || !fresh()) return;
-    const outcome = await read(binding, record.token, signal, metadata.request);
-    if ((await recoverCurrent())?.token !== record.token || !fresh()) return;
+    const recheck = async () => fresh() && (await recoverCurrent())?.token === record.token && fresh() ? fresh : undefined;
+    if (!fresh() || proof.status !== 'verified' || proof.id !== accountId || !(await recheck())?.()) return;
+    const outcome = await read(binding, record.token, signal, metadata.request, recheck);
+    if (outcome === undefined || !(await recheck())?.()) return;
     return { status: 'checked', outcome, current: fresh } as const;
   }
 
@@ -357,7 +361,8 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
       isSessionMember: (actor: string) => Promise<boolean>, request: AbortSignal) {
       if (!positiveNumber(number)) return;
       return readRepository(browser, token, isSessionMember, request,
-        (binding, bearer, signal, transport) => observePullRequest(binding, number, bearer, signal, transport), recovery);
+        (binding, bearer, signal, transport, recheck) =>
+          observePullRequest(binding, number, bearer, signal, transport, recheck), recovery);
     },
     async testAccess(browser: string, token: string, isSessionMember: (actor: string) => Promise<boolean>,
       request: AbortSignal): Promise<AccessOutcome> {

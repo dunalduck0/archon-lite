@@ -67,11 +67,117 @@ test('PR observation performs exactly one authenticated GET and projects verifie
     const outcome = await observePullRequest(binding, 42, synthetic, signal, async (url, init) => {
       calls.push([url, init.method, init.redirect, init.cache, init.body, new Headers(init.headers).get('authorization')]);
       return reply();
-    });
+    }, async () => () => true);
     assert.deepEqual(calls, [['https://api.github.com/repos/fixture/repo/pulls/42', 'GET', 'error', 'no-store',
       undefined, `Bearer ${synthetic}`]]);
     assert.deepEqual(outcome, expected);
   }
+});
+
+const observedSha = 'a'.repeat(40);
+const observationBinding = { repositoryId: 123, repository: 'fixture/repo' };
+const observedPR = { number: 42, state: 'open', merged: false, base: { repo: { id: 123, full_name: 'fixture/repo' } },
+  head: { sha: observedSha, repo: { full_name: 'private/fork' } } };
+const openPR = { status: 'Open', url: 'https://github.com/fixture/repo/pull/42' };
+const runRow = (id, status, conclusion) => ({ id, status, conclusion, head_sha: observedSha,
+  name: '<private sentinel>', html_url: 'https://elsewhere.invalid/private' });
+
+test('PR observation reads one check-runs page only for the verified head', async () => {
+  const calls = [];
+  const outcome = await observePullRequest(observationBinding, 42, synthetic, signal, async (url, init) => {
+    calls.push(url);
+    assert.equal(init.method, 'GET');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.cache, 'no-store');
+    assert.equal(new Headers(init.headers).get('authorization'), `Bearer ${synthetic}`);
+    return Response.json(calls.length === 1 ? observedPR : {
+      total_count: 21,
+      check_runs: Array.from({ length: 20 }, (_, i) => i < 4 ? runRow(i + 1, 'queued', null)
+        : i < 14 ? runRow(i + 1, 'completed', 'success') : runRow(i + 1, 'completed', 'failure')),
+    });
+  }, async () => () => true);
+  assert.deepEqual(calls, [
+    'https://api.github.com/repos/fixture/repo/pulls/42',
+    `https://api.github.com/repos/fixture/repo/commits/${observedSha}/check-runs?filter=all&per_page=20`,
+  ]);
+  assert.deepEqual(outcome, { ...openPR, checks: { sha: observedSha, pending: 4, completedSuccess: 10, completedOther: 6 } });
+});
+
+test('PR observation accepts a complete bounded page or omits all checks evidence', async () => {
+  const row = runRow(1, 'completed', 'success');
+  const page = (total_count, check_runs = [row]) => ({ total_count, check_runs });
+  const encoded = JSON.stringify(page(1));
+  const cases = [
+    [() => Response.json(page(0, [])), [0, 0, 0]],
+    [() => new Response(encoded.padEnd(65_536)), [0, 1, 0]],
+    [() => Response.json(page(20, Array.from({ length: 20 }, (_, i) => ({ ...row, id: i + 1 })))), [0, 20, 0]],
+    ...['requested', 'waiting', 'pending', 'queued', 'in_progress'].map(status =>
+      [() => Response.json(page(1, [runRow(1, status, null)])), [1, 0, 0]]),
+    ...['failure', 'neutral', 'cancelled', 'skipped', 'timed_out', 'action_required', 'startup_failure', 'stale'].map(conclusion =>
+      [() => Response.json(page(1, [runRow(1, 'completed', conclusion)])), [0, 0, 1]]),
+    ...[
+      ...[null, -1, 1.5, '1', 2 ** 53].map(total => page(total)),
+      page(0), page(21), page(1, []), page(1, [row, { ...row, id: 2 }]), page(2, [row, row]),
+      ...[{ head_sha: 'b'.repeat(40) }, { status: 'new' }, { conclusion: 'new' }, { conclusion: null },
+        { status: 'queued' }, { status: 'waiting', conclusion: undefined }, { id: 0 }, { id: 2 ** 53 }].map(override =>
+        page(1, [{ ...row, ...override }])),
+    ].map(data => [() => Response.json(data)]),
+    [() => new Response(encoded.padEnd(65_537))], [() => new Response(Buffer.from([0xc3, 0x28]))],
+    [() => new Response(`${encoded}!`)], [() => Response.redirect('https://elsewhere.invalid/private')],
+    [() => new Response('<private sentinel>', { status: 503 })],
+    [() => new Response(new ReadableStream({ pull: controller => controller.error(new Error('interrupted')) }))],
+  ];
+  for (const [evidence, expected] of cases) {
+    let calls = 0;
+    const outcome = await observePullRequest(observationBinding, 42, synthetic, signal,
+      async () => ++calls === 1 ? Response.json(observedPR) : evidence(), async () => () => true);
+    assert.equal(calls, 2);
+    const [pending, completedSuccess, completedOther] = expected ?? [];
+    assert.deepEqual(outcome, expected ? { ...openPR, checks: { sha: observedSha, pending, completedSuccess, completedOther } } : openPR);
+  }
+  for (const sha of [undefined, 'A'.repeat(40), 'a'.repeat(39), `${observedSha}\n`, `/${observedSha}`]) {
+    let calls = 0;
+    const outcome = await observePullRequest(observationBinding, 42, synthetic, signal,
+      async () => { calls++; return Response.json({ ...observedPR, head: { sha } }); },
+      async () => assert.fail('invalid head must not reach the second GET guard'));
+    assert.equal(calls, 1);
+    assert.deepEqual(outcome, openPR);
+  }
+});
+
+test('PR observation shares the deadline through both bodies, separately from client cancellation', { timeout: 11_000 }, async () => {
+  async function check(cancel) {
+    const controller = new AbortController();
+    const entered = Promise.withResolvers();
+    let calls = 0, commonSignal, cancelled = false;
+    const start = performance.now();
+    const outcome = observePullRequest(observationBinding, 42, synthetic, controller.signal, async (_url, init) => {
+      if (++calls === 1) {
+        commonSignal = init.signal;
+        if (cancel) return Response.json(observedPR);
+        return new Response(new ReadableStream({ async pull(stream) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          stream.enqueue(Buffer.from(JSON.stringify(observedPR)));
+          stream.close();
+        } }));
+      }
+      assert.equal(init.signal, commonSignal);
+      return new Response(new ReadableStream({
+        start() { entered.resolve(); },
+        cancel() { cancelled = true; },
+      }));
+    }, async () => () => true);
+    await entered.promise;
+    if (cancel) controller.abort();
+    assert.deepEqual(await outcome, cancel ? undefined : openPR);
+    assert.equal(commonSignal.aborted, true);
+    assert.equal(cancelled, true);
+    assert.equal(calls, 2);
+    if (!cancel) assert.ok(performance.now() - start < 9700, 'the PR body must consume the checks time budget');
+  }
+  const keepAlive = setTimeout(() => {}, 10_000);
+  try { await Promise.all([check(false), check(true)]); }
+  finally { clearTimeout(keepAlive); }
 });
 
 test('PR observation caps and cancels body reads on oversize, caller abort and deadline', { timeout: 12_000 }, async () => {
@@ -87,7 +193,7 @@ test('PR observation caps and cancels body reads on oversize, caller abort and d
           started.resolve();
         },
         cancel() { cancelled = true; },
-      })));
+      })), async () => () => true);
     await started.promise;
     if (kind === 'caller') request.abort();
     assert.deepEqual(await result, { status: 'Unavailable' });
@@ -272,6 +378,11 @@ function harness(overrides = {}, access, metadata) {
   const waiting = [];
   const records = new Map(), generations = new Map();
   const observed = [];
+  const recoveryReads = [];
+  const recover = secret => {
+    const row = records.get(secret);
+    return row?.generation === generations.get(row?.accountId) ? row : undefined;
+  };
   const grants = {
     async commit(accountId, token) {
       const generation = `${accountId}:${records.size}`, secret = `fixture:${records.size}`;
@@ -283,8 +394,13 @@ function harness(overrides = {}, access, metadata) {
       return record;
     },
     async recover(secret) {
-      const row = records.get(secret);
-      return row?.generation === generations.get(row?.accountId) ? row : undefined;
+      recoveryReads.push('ordinary');
+      return recover(secret);
+    },
+    async recoverForPR(secret, accountId, generation) {
+      recoveryReads.push('pr');
+      const row = recover(secret);
+      if (row?.accountId === accountId && row.generation === generation && time < row.expiresAt) return row;
     },
     async disable(id, generation) {
       if (generations.get(id) !== generation) return false;
@@ -309,7 +425,9 @@ function harness(overrides = {}, access, metadata) {
     }),
   }, access, metadata);
   return {
-    create, observed, waiting, grants, advance: ms => { time += ms; },
+    create, observed, waiting, grants, recoveryReads, advance: ms => { time += ms; },
+    expireAfter(secret, ms) { records.set(secret, { ...records.get(secret), expiresAt: time + ms }); },
+    replaceToken(secret) { records.set(secret, { ...records.get(secret), token: 'different_fixture_token' }); },
     answer: value => { answer = value; }, revokeMember: () => { admitted = false; },
     tick: async ms => {
       const next = waiting.shift();
@@ -384,6 +502,85 @@ test('PR admission requires the exact browser, Session membership, binding, gran
   } finally { held?.resolve(); await admission.close(); }
 });
 
+test('PR admission withholds the entire result when exact authority changes during either GET', async () => {
+  for (const boundary of ['pr', 'checks']) {
+    for (const change of ['membership', 'binding', 'recovery', 'generation', 'token', 'age', 'request']) {
+      const request = new AbortController();
+      const calls = [];
+      let member = true, binding = observationBinding;
+      const entered = Promise.withResolvers(), release = Promise.withResolvers();
+      const lab = harness({ async account() { calls.push('proof'); return { status: 'verified', id: alice }; } },
+        undefined, { binding: () => binding, async request(url) {
+          const resource = url.includes('/pulls/') ? 'pr' : 'checks';
+          calls.push(resource);
+          if (resource === boundary) {
+            entered.resolve();
+            await release.promise;
+          }
+          return resource === 'pr' ? Response.json(observedPR) : new Response('private failure', { status: 503 });
+        } });
+      const admission = lab.create();
+      try {
+        await admission.start('author');
+        await lab.tick(1000);
+        const signed = admission.status('author');
+        assert.equal(signed.status, 'signed_in');
+        calls.length = 0;
+        const observed = admission.pullRequestObservation('author', signed.session, signed.recovery, 42,
+          async () => member, request.signal);
+        await entered.promise;
+        switch (change) {
+          case 'membership': member = false; break;
+          case 'binding': binding = { ...binding, repository: 'fixture/new' }; break;
+          case 'recovery': await lab.grants.invalidate(signed.recovery); break;
+          case 'generation': await lab.grants.commit(alice, synthetic); break;
+          case 'token': lab.replaceToken(signed.recovery); break;
+          case 'age': lab.advance(5 * 60_000); break;
+          case 'request': request.abort(); break;
+        }
+        release.resolve();
+        assert.equal(await observed, undefined, `${change} at ${boundary}`);
+        assert.deepEqual(calls, ['proof', 'pr', ...(boundary === 'checks' ? ['checks'] : [])]);
+      } finally {
+        release.resolve();
+        await admission.close();
+      }
+    }
+  }
+});
+
+test('PR admission uses only exact read-only recovery at each boundary and denies expiry before upstream', async () => {
+  const calls = [];
+  const lab = harness({ async account() { calls.push('proof'); return { status: 'verified', id: alice }; } },
+    undefined, { binding: () => observationBinding, async request(url) {
+      calls.push(url.includes('/pulls/') ? 'pr' : url.includes('/check-runs?') ? 'checks' : 'metadata');
+      return Response.json(calls.at(-1) === 'pr' ? observedPR : { total_count: 0, check_runs: [] });
+    } });
+  const admission = lab.create();
+  try {
+    await admission.start('browser');
+    await lab.tick(1000);
+    const session = admission.status('browser');
+    assert.equal(session.status, 'signed_in');
+    lab.expireAfter(session.recovery, 1000);
+    calls.length = 0;
+    const observe = () => admission.pullRequestObservation('browser', session.session, session.recovery, 42,
+      async actor => actor === `github-${alice}`, signal);
+    const observed = await observe();
+    assert.equal(observed.current(), true);
+    assert.deepEqual(calls.splice(0), ['proof', 'pr', 'checks']);
+    assert.deepEqual(lab.recoveryReads.splice(0), ['pr', 'pr', 'pr', 'pr']);
+    await admission.repositoryMetadata('browser', session.session, async () => true, signal);
+    assert.deepEqual(calls.splice(0), ['proof', 'metadata']);
+    assert.deepEqual(lab.recoveryReads.splice(0), ['ordinary', 'ordinary', 'ordinary']);
+    lab.advance(1000);
+    assert.equal(observed.current(), false);
+    assert.equal(await observe(), undefined);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(lab.recoveryReads, ['pr']);
+  } finally { await admission.close(); }
+});
+
 test('access proves the exact grant again and logout cancels the active attempt before returning', async () => {
   const proofs = [];
   const entered = Promise.withResolvers();
@@ -448,7 +645,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   const id = 'abcdefghijklmnopqrstuvwx';
   const detail = `/sessions/${id}`;
   async function page(pathname, authorized, claimant = 'github-2', requests = []) {
-    const fields = new Map(), calls = [];
+    const fields = new Map(), calls = [], events = new Map();
     const node = () => ({ hidden: true, disabled: false, value: '', children: [],
       get textContent() { return this.text ?? ''; },
       set textContent(value) { this.text = value; this.children.length = 0; },
@@ -471,7 +668,8 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     const controlReplies = [];
     const location = { pathname, replace() {}, reload() {} };
     runInNewContext(script, {
-      document: { getElementById: field, createElement: node, createDocumentFragment: node }, location, addEventListener() {},
+      document: { getElementById: field, createElement: node, createDocumentFragment: node }, location,
+      addEventListener(name, callback) { events.set(name, callback); },
       AbortController, TextEncoder, crypto, setTimeout, clearTimeout,
       async fetch(path, options) {
         if (path.endsWith('/pending-requests') && options.method !== 'POST')
@@ -495,6 +693,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     await setImmediate();
     return { button: field('copilot-access'), metadata: field('repository-metadata'),
       prForm: field('pr-observation'), prNumber: field('pr-number'), prResult: field('pr-result'),
+      prLink: field('pr-link'), navigate: () => events.get('pagehide')(),
       search: field('session-search'), query: field('search-query'), results: field('search-results'),
       searchStatus: field('search-status'),
       sessionQueryOpen: field('open-session-query'), sessionQuery: field('session-query'),
@@ -527,6 +726,24 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   const view = await page(detail, true);
   assert.equal(view.prForm.hidden, false, 'authorized Session detail must expose an explicit PR check');
   assert.equal(view.calls.some(call => call.path.endsWith('/pr-observation')), false);
+  const checks = { sha: observedSha, pending: 4, completedSuccess: 10, completedOther: 6, name: '<private>' };
+  const displayed = await page(detail, true);
+  displayed.prNumber.value = '42';
+  const displaying = displayed.prForm.click({ preventDefault() {} });
+  displayed.reply.resolve(Response.json({ ...openPR, checks }));
+  await displaying;
+  assert.equal(displayed.prResult.textContent, `Open — Partial check runs for observed head; head may have changed: ${observedSha}; Pending: 4; Completed-success: 10; Completed-other: 6.`);
+  assert.equal(displayed.prLink.children[0].href, openPR.url);
+  displayed.navigate();
+  assert.equal(displayed.prResult.textContent, '');
+  assert.deepEqual(displayed.prLink.children, []);
+  const navigated = await page(detail, true);
+  navigated.prNumber.value = '42';
+  const late = navigated.prForm.click({ preventDefault() {} });
+  navigated.navigate();
+  navigated.reply.resolve(Response.json({ ...openPR, checks }));
+  await late;
+  assert.equal(navigated.prResult.textContent, '');
   const observation = await page(detail, true);
   observation.prNumber.value = '42';
   const observing = observation.prForm.click({ preventDefault() {} });
@@ -537,7 +754,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   assert.equal(prCalls[0].options.body, '{"number":42}');
   const observationLogout = observation.signOut.click();
   assert.equal(prCalls[0].options.signal.aborted, true);
-  observation.reply.resolve(Response.json({ status: 'Open', url: 'https://github.com/fixture/repo/pull/42' }));
+  observation.reply.resolve(Response.json({ ...openPR, checks }));
   await observing;
   assert.equal(observation.prResult.textContent, '');
   observation.logout.resolve(Response.json({ ok: true }));

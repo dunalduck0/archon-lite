@@ -1,6 +1,6 @@
 # Archon-Lite arena c4
 
-**Goal:** Prove [hosted OAuth dispatch to the isolated offline runner](../../design-docs/design.md#28-execute-a-newly-eligible-oauth-session-request) on one controlled candidate, without enabling production dispatch.
+**Goal:** Extend [private PR observation](../../design-docs/design.md#30-observe-pull-request-delivery) with a partial snapshot for the verified head. Product pending dispatch remains disabled.
 
 ## Execution policy
 
@@ -10,7 +10,7 @@ Use exact-candidate arena evidence, not production named CI or review gates. Hos
 
 ## Test approach
 
-Use the [joined checks](joined-runner.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
+Use the [targeted observation checks](pr-check-runs.md#test-approach) under [Environments](../../../AGENTS.md#environments). The [ordinary paired regression gap](joined-runner.md#progress-log) remains open and separate from both targeted and joined evidence.
 
 ## Roadmap
 
@@ -109,6 +109,9 @@ flowchart TD
   subgraph Joined["Round 2 · controlled offline composition"]
     M31["M-31 Join the hosted worker to the isolated runner"]
   end
+  subgraph HeadChecks["Round 2 · private PR head evidence"]
+    M32["M-32 Observe partial check runs for the verified head"]
+  end
   M01 --> M02
   M02 --> M03
   M03 --> M04
@@ -160,6 +163,7 @@ flowchart TD
 - M-29 — [Controlled shell evidence](oauth-shell.md#progress-log); simplification review blocked. No milestone prerequisites.
 - M-30 — [Controlled observation evidence](pr-observation.md#progress-log); simplification review blocked. No milestone prerequisites.
 - M-31 — [Controlled hosted-to-offline runner evidence](joined-runner.md#progress-log). Production activation and joined fault-matrix cases remain open. No milestone prerequisites.
+- M-32 — [Controlled exact-head check-run evidence](pr-check-runs.md#progress-log). Formal review and CI evidence outstanding; no milestone prerequisites.
 
 ## Progress log
 
@@ -214,3 +218,4 @@ flowchart TD
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed partial M-28 evidence and independent M-29 after proxy approval of flow 29 including its proposal. No implementation approval or change to earlier holds.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed controlled M-29 evidence and independent M-30 after proxy approval of flow 30 including its proposal. Prior holds unchanged.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed controlled M-30 evidence and independent M-31 after proxy approval of v0.31 including bounded fixed framing and prepare-before-prompt. No implementation approval or change to prior holds.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Indexed independent M-32 from `2f90d96`. Targeted controlled proof only; no closure of ordinary regression, review or activation holds.
