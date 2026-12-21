@@ -82,4 +82,4 @@ Approval covers only these files as written. Any later change to them needs appr
 
 ## Reviews
 
-The main session is responsible for reviews and brings any findings back to you. Fix what is in scope, then ask for approval again for whatever changed.
+The main session reviews the design with `review-design-docs` and brings any findings back to you. Fix what is in scope, then ask for approval again for whatever changed.

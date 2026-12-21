@@ -10,13 +10,13 @@ The session or authorized automation can coordinate reviews, post results and ha
 
 ## Independent local review
 
-For formal PRs, this PR workflow takes precedence over caller defaults for review scope, round limits and dispatch. A request to verify earlier fixes never replaces the integrated review below. Use the author's pair in **every round**; choose by assignment, not file extension.
+For formal PRs, this PR workflow takes precedence over caller defaults for review scope, round limits and dispatch. A request to verify earlier fixes never replaces the integrated review below. Use the author's reviewers in **every round**; choose by assignment, not file extension.
 
-| Author | Independent reviewers | Security mode | Finding IDs |
-|---|---|---|---|
-| `talk-feature` (written design) | `review-design-docs` and `review-code-security` | Planning / Design | `D1`, `S1`, ... |
-| `plan-feature` (written plan) | `review-design-docs` and `review-code-security` | Planning / Design | `D1`, `S1`, ... |
-| `code-feature` (implementation) | `review-code-quality` and `review-code-security` | Code / Implementation | `Q1`, `S1`, ... |
+| Author | Independent reviewers | Finding IDs |
+|---|---|---|
+| `talk-feature` (written design) | `review-design-docs` | `D1`, ... |
+| `plan-feature` (written plan) | `review-design-docs` | `D1`, ... |
+| `code-feature` (implementation) | `review-code-quality` and `review-code-security` | `Q1`, `S1`, ... |
 
 All reviewers are **read-only**. They report findings without editing files, changing Git or PR state, spawning Docker containers or starting persistent daemons. The author handles fixes and verification. The author's independent simplification pass, when applicable, comes before the first round and is not a review round. A standalone document check never counts toward a PR.
 
@@ -50,10 +50,10 @@ Record routine outcomes and later CI on the PR, not in tracking commits. Write r
 
 The owning PR session or authorized automation coordinates the cycle and resumes the author for fixes and verification. Keep the author's assignment open in the background across completion events. Yielding control is not a terminal agent handoff: pending jobs alone mean neither completion nor blockage. Use a runtime that supports this continuation without ending the author task; if unavailable, report the limitation rather than blocking the PR session.
 
-1. One coordinator records the PR, round, reviewer request IDs and three pinned SHAs: head, merge base (`git merge-base <baseRefOid> <headRefOid>`, not the moving tip of the base branch) and delta baseline (merge base for a full review). Give both reviewers identical pinned inputs, not a moving checkout. When the PR edits this document, include its readable merge-base copy or state that it did not exist there. Select live models from different families, also different from the working session where available. Inherit only when model selection is unavailable. No self-review.
-2. Dispatch the selected pair **independently in parallel as background tasks** each round. Prefer native background subagents; only if needed and permitted use asynchronous CLI jobs with completion notifications. Return control to the PR session immediately. Resume on completion events, never foreground waits or polling loops. Escalate unavailable reviewers or missing async support; do not bypass a gate.
+1. One coordinator records the PR, round, reviewer request IDs and three pinned SHAs: head, merge base (`git merge-base <baseRefOid> <headRefOid>`, not the moving tip of the base branch) and delta baseline (merge base for a full review). Give every reviewer identical pinned inputs, not a moving checkout. When the PR edits this document, include its readable merge-base copy or state that it did not exist there. Select live models from different families, also different from the working session where available. Inherit only when model selection is unavailable. No self-review.
+2. Dispatch the selected reviewers **independently in parallel as background tasks** each round. Prefer native background subagents; only if needed and permitted use asynchronous CLI jobs with completion notifications. Return control to the PR session immediately. Resume on completion events, never foreground waits or polling loops. Escalate unavailable reviewers or missing async support; do not bypass a gate.
 3. Match each completion to the active request, PR, pinned SHAs, round and role. Ignore duplicate, superseded or mismatched results for advancement. Reconcile with existing jobs and posts before resuming. Retry only a missing or failed role in the same round with a fresh request ID.
-4. After both valid results and fresh PR verification, publish **one GitHub `COMMENT` review per pair** as described below, not a top-level PR comment. Count the pair once, only after verifying the submitted review and the PR state again. Neither pending work nor a stale post satisfies a gate.
+4. After every reviewer's valid result and fresh PR verification, publish **one GitHub `COMMENT` review per round** as described below, not a top-level PR comment. Count the round once, only after verifying the submitted review and the PR state again. Neither pending work nor a stale post satisfies a gate.
 
 ### Publish reviews on open PRs
 
