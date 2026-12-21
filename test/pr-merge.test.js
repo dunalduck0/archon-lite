@@ -158,7 +158,7 @@ test('M-10 real GitHub merge sends exact SHA and reconciles PR identity, head an
   const github = new GitHubPR({ identity: { credential: async id => ({ token: `token-${id}`, scopes: ['repo'] }) }, fetcher: async (url, options) => {
     calls.push([url, options]);
     const response = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => data });
-    if (url.includes('graphql')) return response({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: threads ? [{ isResolved: false }] : [] } } } } });
+    if (url.includes('graphql')) return response({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: threads ? [{ id: 'PRRT_test', isResolved: false, path: 'file.js', comments: { nodes: [{ body: 'Feedback', author: { login: 'reviewer' } }] } }] : [] } } } } });
     if (url.endsWith('/merge')) return response({ merged: post === 200, sha: mergeSha }, post);
     if (url.endsWith('/pulls/3')) return response({ number: 3, html_url: `https://github.com/${repository}/pull/3`, state: remoteState, merged: remoteState === 'closed', merge_commit_sha: remoteState === 'closed' ? mergeSha : null, head: { ref: 'c5/test', sha: remoteHead }, base: { ref: 'main' }, mergeable: true, mergeable_state: 'clean' });
     if (url.includes('/check-runs')) return response({ check_runs: [{ name: 'test', head_sha: head, status: 'completed', conclusion: 'success' }] });
@@ -189,5 +189,7 @@ test('M-10 real GitHub merge sends exact SHA and reconciles PR identity, head an
   await assert.rejects(github.mergeFind(value), status(503));
   mergeSha = merged; threads = true;
   assert.deepEqual((await github.mergeStatus(value)).gateBlockers, ['pr_not_open', 'blocking_threads']);
+  assert.equal((await github.mergeStatus(value)).threads[0].id, 'PRRT_test');
+  assert.equal((await github.mergeStatus(value)).threads[0].body, 'Feedback');
   await assert.rejects(github.merge({ ...value, actor: bob }), status(403));
 });

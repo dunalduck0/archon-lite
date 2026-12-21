@@ -17,6 +17,7 @@ let identity;
 let filesPending = false;
 let lastFiles = 0;
 let railManual = false;
+let submissionError = '';
 const narrow = window.matchMedia('(max-width: 760px)');
 function railVisible() { return document.body.dataset.rail ? document.body.dataset.rail === 'expanded' : !narrow.matches; }
 function syncRail() {
@@ -292,7 +293,7 @@ async function refresh() {
       } catch (e) { if (e.status !== 404 || !e.reload) throw e; sessionCursor = undefined; }
     }
     if (!sessionCursor) { data = await api(`/api/sessions/${current}`); sessionData = data; sessionCursor = data.cursor; }
-    renderSession(data); await renderPRs(current); if (content.querySelector('#files-panel')?.hidden === false) await refreshFiles(current); showError('');
+    renderSession(data); await renderPRs(current); if (content.querySelector('#files-panel')?.hidden === false) await refreshFiles(current); showError(submissionError);
   }
   catch (e) { if (shared && (e.status === 401 || e.status === 403)) { current = undefined; content.replaceChildren(); location.reload(); return; } showError(e.message); }
   finally { pending = false; }
@@ -460,10 +461,9 @@ async function session(id) {
   const notes = node('section'); notes.id = 'notes'; content.append(notes);
   form.addEventListener('submit', async e => {
     e.preventDefault(); if (!input.value.trim()) { showError('Task must not be blank.'); return; }
-    submit.disabled = true;
+    submit.disabled = true; submissionError = ''; showError('');
     try { await api(`/api/sessions/${id}/tasks`, 'POST', { task: input.value, requestId: requestId() }); input.value = ''; await refresh(); }
-    catch (e) { showError(e.message); }
-    finally { await refresh(); }
+    catch (e) { submissionError = e.message; showError(submissionError); submit.disabled = false; }
   });
   await refresh();
 }
@@ -545,6 +545,7 @@ async function route() {
   const artifacts = location.pathname.match(/^\/sessions\/([A-Za-z0-9_-]{1,80})\/artifacts(?:\/([A-Za-z0-9_-]{1,80}))?$/);
   const files = location.pathname.match(/^\/sessions\/([A-Za-z0-9_-]{1,80})\/files(?:\/(.+))?$/);
   current = undefined;
+  submissionError = '';
   showError('');
   try {
     try { identity = await api('/api/identity'); shared = true; } catch (e) { if (e.status !== 404) throw e; }

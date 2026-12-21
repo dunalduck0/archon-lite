@@ -707,6 +707,18 @@ try {
   await aliceFifo.getByRole('button', { name: 'Answer', exact: true }).waitFor();
   await aliceFifo.getByRole('button', { name: 'Stop', exact: true }).waitFor();
   console.log('PASS: disposable Edge / S3 queued Resume never interrupts Bob or exposes an early Answer');
+  await alicePage.goto(sharedOrigin);
+  await alicePage.getByRole('button', { name: 'New session' }).click();
+  await alicePage.waitForURL('**/sessions/*');
+  const refusal = 'In repository foreign/repo, open a pull request.';
+  await alicePage.getByLabel('Task').fill(refusal);
+  await alicePage.getByRole('button', { name: 'Submit task' }).click();
+  await alicePage.getByRole('alert').getByText(/Selected repository is owner\/repo; the task names foreign\/repo/).waitFor();
+  assert.equal(await alicePage.getByLabel('Task').inputValue(), refusal);
+  assert.equal(await alicePage.getByRole('button', { name: 'Submit task' }).isEnabled(), true);
+  await alicePage.waitForTimeout(1700);
+  assert.equal(await alicePage.getByRole('alert').isVisible(), true);
+  console.log('PASS: disposable Edge / R1 repository refusal stays visible and retryable');
   console.log('PASS: disposable shared Edge / actor and roster / turn claim / queue / author Stop and Resume');
 } finally {
   await close();

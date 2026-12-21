@@ -359,6 +359,7 @@ const mergeHarness = async (t, repository = args.repository) => {
     if (!follow || claim || Date.parse(follow.dueAt) > time || !['waiting', 'blocked'].includes(follow.state)) return;
     claim = { follow, parent: (await c.sessions.store.prEntries()).find(item => item.id === follow.intentId), token: 'claim' }; return claim;
   };
+
   c.sessions.store.prFollowSave = async (value, outcome) => {
     const raw = await c.sessions.store.raw(c.id, true);
     const run = raw.runs.find(item => item.id === value.follow.runId);
@@ -369,6 +370,28 @@ const mergeHarness = async (t, repository = args.repository) => {
   };
   return { ...c, state, owner, advance: () => { time += 30000; }, entries: () => c.sessions.store.prRead(c.id), follow: async () => (await c.sessions.store.raw(c.id, true)).prFollows.find(item => item.intentId === c.parent.id) };
 };
+
+test('S8 blocking review threads are surfaced, dispatched once and merge resumes after resolution', async t => {
+  const c = await mergeHarness(t);
+  c.sessions.worktree = {};
+  c.state.gates.blockingThreads = true;
+  c.state.gates.threads = [{ id: 'PRRT_thread', body: 'Advisory feedback', author: 'reviewer' }];
+  c.advance();
+  const result = await c.sessions.pollFollows();
+  assert.equal(result[0].blocker, 'blocking_threads');
+  assert.equal(result[0].threadId, 'PRRT_thread');
+  assert.equal((await c.follow()).threadBody, 'Advisory feedback');
+  assert.match(c.adapter.calls.at(-1).task, /PRRT_thread.*Advisory feedback/);
+  assert.match(c.adapter.calls.at(-1).task, /resolve=true/);
+  c.adapter.calls.at(-1).cb({ type: 'result', text: 'Explained and resolved' });
+  await tick();
+  c.advance();
+  await c.sessions.pollFollows();
+  assert.equal(c.adapter.calls.length, 2);
+  c.state.gates = gates();
+  c.advance();
+  assert.equal((await c.sessions.pollFollows())[0].state, 'merged');
+});
 
 test('M-19 Alice automatic merge shares explicit request IDs and dispatches once at the tested head', async t => {
   const c = await mergeHarness(t);

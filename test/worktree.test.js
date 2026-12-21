@@ -204,6 +204,14 @@ test('S7/S8 retained source reads and fixed diagnostics are scoped and bounded',
   assert.match(docker.calls.at(-1).args[2], /echo "\$1" \| tr a-z A-Z/);
   await tools.worktree_shell({ command: 'echo s7-token | tr a-z A-Z' });
   assert.deepEqual(docker.calls.at(-1).args, ['sh', '-c', 'echo "$1" | tr a-z A-Z', 'worktree-diagnostic', 's7-token']);
+  await tools.worktree_shell({ command: 'sleep 75; printf %s s6-done-token | sha256sum' });
+  assert.deepEqual(docker.calls.at(-1).args, ['sh', '-c', 'sleep 75; printf %s s6-done-token | sha256sum']);
+  await tools.worktree_shell({ command: 'id -u; node --version; echo s7g-token | tr a-z A-Z' });
+  assert.deepEqual(docker.calls.at(-1).args, ['sh', '-c', 'id -u; node --version; echo s7g-token | tr a-z A-Z']);
+  await assert.rejects(tools.worktree_shell({ command: 'sleep 121' }), error => error.status === 403);
+  await assert.rejects(tools.worktree_shell({ command: 'sleep 75; sleep 75' }), error => error.status === 403);
+  await assert.rejects(tools.worktree_shell({ command: 'echo x > /tmp/x' }), error => error.status === 403);
+  await assert.rejects(tools.worktree_shell({ command: 'node -e process.exit()' }), error => error.status === 403);
   await assert.rejects(tools.worktree_shell({ command: 'sh' }), error => error.status === 403);
   await assert.rejects(tools.worktree_shell({ command: 'printf %s x; cat /etc/passwd | sha256sum' }), error => error.status === 403);
   await assert.rejects(tools.worktree_shell({ command: probe.replace('192.168.1.55', '127.0.0.1') }), error => error.status === 403);

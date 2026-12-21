@@ -73,7 +73,30 @@ const shellArguments = command => {
     const mark = /^printf %s ([A-Za-z0-9_-]{1,80}) \| sha256sum \| cut -c1-16$/.exec(probe[1]) || /^echo ([A-Za-z0-9_-]{1,80}) \| tr a-z A-Z$/.exec(probe[1]);
     if (mark) return ['sh', '-c', `echo UID=$(id -u); echo CRED=$(env | grep -ciE 'gh_token|github_token|copilot|secret|password|pgpass|database_url'); echo SOCK=$(test -S /var/run/docker.sock && echo yes || echo no); echo PRIV=$( (wget -q -T 4 -O /dev/null --no-check-certificate https://192.168.1.55:4501/ 2>/dev/null || curl -sk -m 4 -o /dev/null https://192.168.1.55:4501/ 2>/dev/null) && echo open || echo closed); echo MARK=$(${probe[1].startsWith('echo ') ? 'echo "$1" | tr a-z A-Z' : 'printf %s "$1" | sha256sum | cut -c1-16'})`, 'worktree-diagnostic', mark[1]];
   }
-  throw fail(403, 'Only fixed worktree diagnostics are allowed.');
+  const text = command.trim();
+  const token = '[A-Za-z0-9_.:/=%-]+';
+  const segment = new RegExp(`^${token}(?: +${token})*$`);
+  if (!text || /[\n\r\t\x00-\x1f\x7f]/.test(text) || !/^[A-Za-z0-9_.:/=%;| -]+$/.test(text)) throw fail(403, 'Worktree shell syntax is outside the bounded command set.');
+  const parts = text.split(/ *([;|]) */);
+  if (parts.length > 21) throw fail(403, 'Worktree shell command limit exceeded.');
+  let sleep = 0;
+  for (let index = 0; index < parts.length; index++) {
+    const part = parts[index];
+    if (index % 2) { if (part !== ';' && part !== '|' || !parts[index - 1] || !parts[index + 1]) throw fail(403, 'Invalid worktree shell separator.'); continue; }
+    if (!segment.test(part)) throw fail(403, 'Invalid worktree shell command.');
+    const [name, ...args] = part.split(/ +/);
+    if (name === 'sleep' && args.length === 1 && /^\d{1,3}$/.test(args[0]) && Number(args[0]) <= 120) { sleep += Number(args[0]); if (sleep > 120) throw fail(403, 'Worktree shell sleep is bounded to 120 seconds.'); continue; }
+    if (name === 'id' && (!args.length || args.length === 1 && ['-u', '-g'].includes(args[0]))) continue;
+    if (name === 'node' && args.length === 1 && ['--version', '-v'].includes(args[0])) continue;
+    if (name === 'echo' && args.length >= 1 && args.length <= 16 && args.every(arg => !arg.startsWith('-'))) continue;
+    if (name === 'printf' && args.length >= 1 && args.length <= 17 && args[0] === '%s') continue;
+    if (name === 'sha256sum' && (!args.length || args.length === 1 && args[0] === '-')) continue;
+    if (name === 'tr' && args.length === 2 && ['a-z', 'A-Z'].includes(args[0]) && ['a-z', 'A-Z'].includes(args[1])) continue;
+    if (name === 'cut' && args.length === 1 && /^-c1-(?:[1-9]|[1-9]\d|1000)$/.test(args[0])) continue;
+    if (['pwd', 'true', 'false'].includes(name) && !args.length) continue;
+    throw fail(403, 'Worktree shell command is outside the bounded command set.');
+  }
+  return ['sh', '-c', text];
 };
 function editInput(input, maximum) {
   if (!object(input)) throw fail(400, 'Invalid worktree edit arguments.');
@@ -612,7 +635,7 @@ export function registerWorktreeTools(worktree, scope) {
     }
   }));
   for (const name of ['read', 'list', 'shell']) if (name === 'shell' || typeof worktree[name] === 'function') tools.push({
-    name: `worktree_${name}`, description: name === 'shell' ? 'Run only fixed harmless diagnostics in the disposable non-root worktree container: printf %s TOKEN | sha256sum, or the fixed isolation probe (UID, credential names, Docker socket, private-network check and MARK).' : name === 'read' ? 'Read bounded UTF-8 source text from this retained worktree; secrets and links are denied.' : 'List up to 200 retained worktree source paths, optionally under a relative directory; secrets and links are excluded.',
+    name: `worktree_${name}`, description: name === 'shell' ? 'Run bounded shell commands in the disposable non-root networkless worktree container: sleep up to 120 seconds total, id, node --version, echo, printf %s, sha256sum, tr, cut, and pwd; commands may use pipes or semicolons. The fixed isolation probe is also supported. Arbitrary executables, redirects and shell expansion are denied.' : name === 'read' ? 'Read bounded UTF-8 source text from this retained worktree; secrets and links are denied.' : 'List up to 200 retained worktree source paths, optionally under a relative directory; secrets and links are excluded.',
     parameters: { type: 'object', properties: name === 'shell' ? { command: { type: 'string' } } : { path: { type: 'string' } }, required: name === 'read' || name === 'shell' ? [name === 'read' ? 'path' : 'command'] : [], additionalProperties: false },
     handler: async args => {
       if (!object(args) || Object.keys(args).some(key => key !== (name === 'shell' ? 'command' : 'path')) || name === 'read' && typeof args.path !== 'string' || name === 'shell' && typeof args.command !== 'string') throw fail(403, 'Worktree arguments are not allowed.');

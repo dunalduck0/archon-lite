@@ -74,7 +74,7 @@ const lifecycle = (value, headSha) => {
   if (value.state === 'head_changed' || current && !sameSha(current, headSha)) return { state: 'head_changed', headSha, ...(current && !sameSha(current, headSha) ? { observedHeadSha: current } : {}), ci: 'unknown', checks: [], reviews: [], reviewRequests: [], gateBlockers: ['head_changed'] };
   const checks = current && Array.isArray(value.checks) ? value.checks : [];
   const ci = !current ? 'unknown' : ciStates.includes(value.ci) ? value.ci : checks.length ? combined(checks.map(check => ciStates.includes(check?.state) ? check.state : checkState(check || {}))) : 'unknown';
-  return { state: lifecycleState(value.state || value.prState), headSha, ci, checks, reviews: Array.isArray(value.reviews) ? value.reviews : [], reviewRequests: Array.isArray(value.reviewRequests) ? value.reviewRequests : [], gateBlockers: Array.isArray(value.gateBlockers) ? value.gateBlockers : [] };
+  return { state: lifecycleState(value.state || value.prState), headSha, ci, checks, reviews: Array.isArray(value.reviews) ? value.reviews : [], reviewRequests: Array.isArray(value.reviewRequests) ? value.reviewRequests : [], gateBlockers: Array.isArray(value.gateBlockers) ? value.gateBlockers : [], ...(Array.isArray(value.threads) ? { threads: value.threads } : {}) };
 };
 const association = async (value, expected, open = false, redactor, original) => {
   if (!object(value)) throw conflict();
@@ -185,7 +185,7 @@ const mergeArguments = input => {
   if (Object.keys(input).some(key => !['intentId', 'requestId', 'headSha'].includes(key)) || !validId(input.intentId) || !validId(input.requestId) || !sha(input.headSha)) throw failure(400, 'Invalid pull request intent, request ID or head SHA.');
   return { intentId: input.intentId, requestId: input.requestId, headSha: input.headSha };
 };
-const publicMerge = entry => Object.fromEntries(['id', 'sessionId', 'runId', 'operation', 'requestId', 'intentId', 'actor', 'headSha', 'mergedSha', 'state', 'createdAt', 'confirmedAt', 'gateBlockers'].filter(key => Object.hasOwn(entry, key)).map(key => [key, entry[key]]));
+const publicMerge = entry => Object.fromEntries(['id', 'sessionId', 'runId', 'operation', 'requestId', 'intentId', 'actor', 'headSha', 'mergedSha', 'state', 'createdAt', 'confirmedAt', 'gateBlockers', 'threads'].filter(key => Object.hasOwn(entry, key)).map(key => [key, entry[key]]));
 const mergeIdentity = (value, parent) => {
   if (value.number !== undefined && value.number !== parent.pr.number || value.url !== undefined && value.url !== parent.pr.url || value.repository !== undefined && value.repository !== parent.repository || value.base !== undefined && value.base !== parent.base || value.head !== undefined && value.head !== parent.head) throw conflict();
 };
@@ -487,15 +487,19 @@ export class GitHubPR {
     if (status.state === 'head_changed') return status;
     const token = await this.credential(value.actor);
     const [owner, name] = value.repository.split('/');
-    const query = 'query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage,endCursor}nodes{isResolved}}}}}';
-    let after; let unresolved = false; const seen = new Set();
+    const query = 'query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage,endCursor}nodes{id isResolved isOutdated path comments(first:1){nodes{body author{login}}}}}}}}';
+    let after; let unresolved = false; const seen = new Set(); const threadsFound = [];
     for (let index = 0; index < 10; index++) {
       const data = page(await this.request(token, '/graphql', { method: 'POST', read: true, body: JSON.stringify({ query, variables: { owner, name, number: value.number, ...(after ? { after } : {}) } }) }));
       const threads = data.data?.repository?.pullRequest?.reviewThreads;
       if (data.errors || !object(threads) || !Array.isArray(threads.nodes) || !object(threads.pageInfo) || typeof threads.pageInfo.hasNextPage !== 'boolean') throw unavailable();
       if (threads.nodes.some(thread => !object(thread) || typeof thread.isResolved !== 'boolean')) throw unavailable();
       unresolved ||= threads.nodes.some(thread => thread.isResolved === false);
-      if (!threads.pageInfo.hasNextPage) return { ...status, blockingThreads: unresolved, gateBlockers: [...(status.gateBlockers || []), ...(unresolved ? ['blocking_threads'] : [])] };
+      for (const thread of threads.nodes) if (thread.isResolved === false && typeof thread.id === 'string' && /^PRRT_[A-Za-z0-9_-]{1,100}$/.test(thread.id)) {
+        const comment = thread.comments?.nodes?.[0];
+        threadsFound.push({ id: thread.id, ...(typeof thread.path === 'string' ? { path: thread.path } : {}), ...(typeof comment?.body === 'string' ? { body: comment.body } : {}), ...(typeof comment?.author?.login === 'string' ? { author: comment.author.login } : {}) });
+      }
+      if (!threads.pageInfo.hasNextPage) return { ...status, blockingThreads: unresolved, gateBlockers: [...(status.gateBlockers || []), ...(unresolved ? ['blocking_threads'] : [])], ...(threadsFound.length ? { threads: threadsFound } : {}) };
       if (typeof threads.pageInfo.endCursor !== 'string' || !threads.pageInfo.endCursor || seen.has(threads.pageInfo.endCursor)) throw unavailable();
       after = threads.pageInfo.endCursor; seen.add(after);
     }
@@ -702,9 +706,10 @@ export class PullRequests {
                 outcome = followOutcome(follow, { state: 'unknown', ci: 'unknown' }, claim.failures || 0, this.options.now);
                 outcome.parent = { ...parent, lifecycle: { ...safe, state: 'unknown', ci: 'unknown', observedAt: timestamp }, observation: { state: 'unknown', ci: 'unknown', headSha: value.headSha, observedAt: timestamp } };
               } else {
-                outcome = followOutcome(follow, { ...safe, ...(blockers.includes('head_changed') ? { state: 'head_changed' } : {}), gateBlockers: blockers }, 0, this.options.now);
+                outcome = followOutcome(follow, { ...safe, ...(merged.threads ? { threads: merged.threads } : {}), ...(blockers.includes('head_changed') ? { state: 'head_changed' } : {}), gateBlockers: blockers }, 0, this.options.now);
                 outcome.parent = observedParent;
                 if (outcome.parent) outcome.parent.lifecycle.gateBlockers = blockers;
+                if (outcome.parent && merged.threads) outcome.parent.lifecycle.threads = merged.threads;
               }
             } else {
               outcome = followOutcome(follow, { state: 'unknown', ci: 'unknown' }, claim.failures || 0, this.options.now);
@@ -844,7 +849,7 @@ export class PullRequests {
         try { gates = await status.call(adapter, value); }
         catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.mergeBlock(entry, scope); throw error; } throw unavailable(); }
         const blockers = mergeGates(gates, { ...parent, headSha: value.headSha }, !!scope.automatic, this.policy);
-        if (blockers.length) return this.mergeBlock(entry, scope, blockers);
+        if (blockers.length) return this.mergeBlock(entry, scope, blockers, gates.threads);
         if (scope.validate) await scope.validate();
         await this.store.prAccess(scope, async data => {
           if (!data.active) throw stale();
@@ -888,7 +893,7 @@ export class PullRequests {
     });
     return publicMerge(await protectPR(confirmed, this.currentRedactor()));
   }
-  async mergeBlock(entry, scope, blockers) {
+  async mergeBlock(entry, scope, blockers, threads) {
     let blocked;
     await this.store.prAccess(scope, async data => {
       if (!data.active && !scope.recovery) { if (!blockers) return; throw stale(); }
@@ -897,6 +902,8 @@ export class PullRequests {
       current.state = 'blocked';
       if (blockers) current.gateBlockers = blockers;
       else delete current.gateBlockers;
+      if (threads) current.threads = threads;
+      else if (blockers && !blockers.includes('blocking_threads')) delete current.threads;
       await data.save(); blocked = current;
     });
     return blocked ? publicMerge(await protectPR(blocked, this.currentRedactor())) : undefined;
@@ -1251,6 +1258,7 @@ export class PullRequests {
       try { remote = await this.githubPR[method]({ intentId: entry.id, repository: entry.repository, base: entry.base, head: entry.head, number: entry.pr.number, url: entry.pr.url, headSha, actor: entry.actor }); }
       catch (error) { if (error instanceof ServiceError && error.status === 403) throw failure(403, 'GitHub pull request target is outside the author scratch repository or c5 branch.'); throw unavailable(); }
       const safe = method === 'status' ? (await protectPR({ lifecycle: lifecycle(remote, headSha) }, this.currentRedactor())).lifecycle : remoteObservation(remote, headSha);
+      if (method === 'status' && entry.lifecycle?.threads && sameSha(entry.lifecycle.headSha, headSha)) safe.threads = entry.lifecycle.threads;
       let updated;
       await this.store.prReaderAccess(scope, async data => {
         if (!data.active) throw stale();
