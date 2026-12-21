@@ -115,6 +115,38 @@ test("a repeated request returns the original run once; other content is request
   assert.equal(agent.sent.filter((s) => s.prompt === "follow").length, 1);
 });
 
+test("a request ID that created a session is request-reused for a send to it, and a send's for a create, also after a restart; a v0.5 session's first send still repeats (A-30)", async () => {
+  const legacy = storedSession({ id: "33333333-3333-4333-8333-333333333333" });
+  const store = createMemoryStore([legacy]);
+  const before = setup({}, {}, store);
+  await before.sessions.load();
+  const made = await createRun(before.sessions, "same", OWNER_ID, undefined, REQUEST);
+  await settled(before.sessions, made.id);
+  const sendId = "7a6b5c4d-3e2f-4a1b-8c9d-0e1f2a3b4c5d";
+  await sendRun(before.sessions, made.id, "follow", OWNER_ID, sendId);
+  await settled(before.sessions, made.id);
+  const legacyId = "9b8a7c6d-5e4f-4a3b-9c2d-1e0f2a3b4c5d";
+  const old = await sendRun(before.sessions, legacy.id, "first send", OWNER_ID, legacyId);
+  assert.equal(before.sessions.get(legacy.id)?.runs.length, 1, "the v0.5 session's first run");
+  await settled(before.sessions, legacy.id);
+
+  const check = async (sessions: Sessions, when: string) => {
+    assert.equal(await sessions.send(made.id, "same", OWNER_ID, REQUEST), "request-reused", `the create's ID on a send ${when}`);
+    assert.equal(await sessions.create("follow", OWNER_ID, undefined, sendId), "request-reused", `a send's ID on a create ${when}`);
+    assert.equal(await sessions.create("first send", OWNER_ID, undefined, legacyId), "request-reused", `the v0.5 session's send ID on a create ${when}`);
+    assert.deepEqual(await sessions.send(legacy.id, "first send", OWNER_ID, legacyId), { sessionId: legacy.id, runId: old.runId, state: "finished", repeat: true }, `a v0.5 session's send repeats ${when}`);
+    assert.deepEqual(await sessions.create("same", OWNER_ID, undefined, REQUEST), { sessionId: made.id, runId: made.runId, state: "finished", repeat: true }, `the create repeats ${when}`);
+    assert.equal(sessions.list().length, 2, `no session made ${when}`);
+  };
+  await check(before.sessions, "before a restart");
+  assert.deepEqual(before.agent.sent.map((s) => s.prompt), ["same", "follow", "first send"], "nothing ran again");
+  await before.sessions.stop();
+  const after = setup({}, {}, store);
+  await after.sessions.load();
+  await check(after.sessions, "after a restart");
+  assert.equal(after.agent.opens, 0, "nothing ran after the restart");
+});
+
 test("concurrent identical creates and sends make one run each (A-30)", async () => {
   const { sessions, agent, store } = setup();
   store.delayMs = 10;

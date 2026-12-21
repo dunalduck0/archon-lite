@@ -728,12 +728,18 @@ export function createSessions(
     }
   }
 
-  /** The original run for a repeat with the same content, else `request-reused`. */
-  function repeat(key: string, sessionId: string, repository: string | null, prompt: string): AcceptedRun | "request-reused" | undefined {
+  /**
+   * The original run for a repeat with the same content and kind of target, else `request-reused`:
+   * a create's ID used for a send, or a send's for a create, is another request. A run made its
+   * session when it is the first and no history precedes it (a v0.5 session's first send does not).
+   */
+  function repeat(key: string, sessionId: string, repository: string | null, prompt: string, creating: boolean): AcceptedRun | "request-reused" | undefined {
     const found = requests.get(key);
     if (!found) return undefined;
     const run = found.record.runs.find((r) => r.id === found.runId);
-    if (!run || contentHashOf(sessionId, repository, prompt) !== run.contentHash) return "request-reused";
+    const first = found.record.messages[0];
+    const madeSession = run?.seq === 1 && (first === undefined || first.runId === run.id);
+    if (!run || madeSession !== creating || contentHashOf(sessionId, repository, prompt) !== run.contentHash) return "request-reused";
     return { sessionId: found.record.id, runId: run.id, state: run.state, repeat: true };
   }
 
@@ -774,7 +780,7 @@ export function createSessions(
     const key = requestKey(authorId, requestId);
     return admit(key, async () => {
       const found = requests.get(key);
-      const again = found && repeat(key, found.record.id, repository ?? null, prompt);
+      const again = found && repeat(key, found.record.id, repository ?? null, prompt, true);
       if (again) return again;
       const record = newRecord(randomUUID(), titleOf(prompt), authorId);
       if (repository !== undefined) {
@@ -790,7 +796,7 @@ export function createSessions(
     const record = records.get(id);
     if (!record) return "not-found";
     const key = requestKey(senderId, requestId);
-    return admit(key, async () => repeat(key, record.id, record.repository, prompt) ?? accept(record, false, prompt, senderId, requestId));
+    return admit(key, async () => repeat(key, record.id, record.repository, prompt, false) ?? accept(record, false, prompt, senderId, requestId));
   }
 
   // Loading ------------------------------------------------------------------
