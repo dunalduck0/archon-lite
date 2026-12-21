@@ -46,7 +46,8 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
   'release-alice' | 'release-probe' | 'validations-complete' | 'age-eight' | 'age-day' |
   'seeded' | 'existing-absent' | 'existing-stop' | 'existing-authorized' | 'existing-result' | 'eligible' |
   'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata' | 'claim-transferred' | 'claim-returned' | 'control-stopped' |
-  'memory-created' | 'memory-before' | 'memory-after' | 'memory-saved' | 'memory-query-checked',
+  'memory-created' | 'memory-before' | 'memory-after' | 'memory-saved' | 'memory-query-checked' |
+  'artifacts-empty' | 'artifacts-checked',
   operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
@@ -59,7 +60,7 @@ async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'acces
   'alice-sending' | 'probe-sending' | 'metadata-sending' | 'absent-ok' | 'profile-recovery-ready' |
   'profile-recovery-ok' | 'claim-checked' | 'controls-checked' | 'pending-checked' |
   'memory-created-checked' | 'memory-before-checked' | 'memory-after-checked' | 'memory-saved-checked' |
-  'memory-query-durable', timeout: number) {
+  'memory-query-durable' | 'artifacts-seeded', timeout: number) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   try {
     for (;;) {
@@ -518,6 +519,135 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   }
   assert.ok(counts.every(count => count.submits === 0));
   await send('admitted');
+  stage = 'explicit empty, paged and literal artifact previews';
+  const artifactPrefix = `${origin}/api/oauth/artifacts/`;
+  const artifactRequests: string[][] = [[], []];
+  for (const [i, { context }] of people.entries()) context.on('request', request => {
+    if (request.url().startsWith(artifactPrefix)) {
+      const kind = request.url().slice(artifactPrefix.length);
+      artifactRequests[i].push(request.method() === 'POST' && ['list', 'detail'].includes(kind) ? kind : 'unexpected');
+    }
+    if (new URL(request.url()).pathname === '/artifact-must-not-fetch') artifactRequests[i].push('unexpected');
+  });
+  const artifactButton = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+  const listArtifact = async (page: Page, notice: string) => {
+    await artifactButton(page, 'List artifacts').click();
+    await result(page, notice);
+  };
+  const artifactItems = (page: Page) => page.locator('#artifact-results li');
+  const literalPreview = async (page: Page, suffix: number) => {
+    await artifactItems(page).first().getByRole('button', { name: 'Preview', exact: true }).click();
+    await result(page, 'Artifact preview loaded.');
+    assert.equal(await page.locator('#artifact-title').textContent(), `Artifact <b>literal</b> ${suffix}`);
+    assert.equal(await page.locator('#artifact-author').textContent(), people[0].actor);
+    assert.equal(await page.locator('#artifact-body').textContent(),
+      '<img src="/artifact-must-not-fetch">\thttps://example.invalid/path\n/absolute/path');
+    assert.equal(await page.locator('#artifact-preview :is(a, img, b, iframe, script, [download])').count(), 0);
+    assert.equal(page.url(), `${origin}${detail}`);
+    assert.ok(await page.evaluate(() => localStorage.length === 0 && sessionStorage.length === 0));
+  };
+  await Promise.all([listArtifact(a, 'No artifacts.'), listArtifact(b, 'No artifacts.')]);
+  assert.deepEqual(artifactRequests, [['list'], ['list']]);
+  await send('artifacts-empty');
+  await waitFor('artifacts-seeded', 12_000);
+  await listArtifact(a, 'Artifacts listed.');
+  assert.equal(await artifactItems(a).count(), 20);
+  await literalPreview(a, 21);
+  await artifactButton(a, 'Next artifacts').click();
+  await result(a, 'Artifacts listed.');
+  assert.equal(await artifactItems(a).count(), 1);
+  await literalPreview(a, 1);
+  await listArtifact(b, 'Artifacts listed.');
+  await literalPreview(b, 21); // The nonholder sees the original author's literal bytes.
+  for (const page of [a, b]) {
+    await artifactButton(page, 'Close artifacts').click();
+    assert.equal(await artifactItems(page).count(), 0);
+    assert.equal(await page.locator('#artifact-body').textContent(), '');
+  }
+  const previewArtifact = (page: Page) =>
+    artifactItems(page).first().getByRole('button', { name: 'Preview', exact: true }).click();
+  const clearedArtifacts = async (page: Page, status?: string) => {
+    assert.equal(await artifactItems(page).count(), 0);
+    for (const id of ['title', 'author', 'body'])
+      assert.equal(await page.locator(`#artifact-${id}`).textContent(), '');
+    assert.equal(await page.locator('#artifact-status').textContent(), status ?? '');
+    assert.ok(!await page.locator('#next-artifacts').isVisible());
+  };
+  // Hold an actual product response; transport failure does not fabricate a product payload.
+  const pauseArtifact = async (page: Page, kind: 'list' | 'detail', action: () => Promise<void>, drop = false) => {
+    const cdp = await page.context().newCDPSession(page);
+    const held = Promise.withResolvers<string>();
+    let response: string | undefined;
+    cdp.on('Fetch.requestPaused', async event => {
+      if (!response && event.request.method === 'POST' && event.responseStatusCode === 200) {
+        response = event.requestId;
+        held.resolve(event.requestId);
+      } else await cdp.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
+    });
+    try {
+      await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${artifactPrefix}${kind}`, requestStage: 'Response' }] });
+      await (kind === 'list' ? artifactButton(page, 'List artifacts').click() : previewArtifact(page));
+      await Promise.race([held.promise, delay(4_000, undefined, { ref: false })
+        .then(() => assert.fail('Artifact response was not held'))]);
+      await action();
+      if (drop) await cdp.send('Fetch.failRequest', { requestId: response!, errorReason: 'Failed' });
+    } finally {
+      if (response && !drop) await cdp.send('Fetch.continueRequest', { requestId: response }).catch(() => {});
+      await cdp.detach();
+    }
+  };
+  await pauseArtifact(b, 'list', () => artifactButton(b, 'Close artifacts').click());
+  await clearedArtifacts(b);
+  stage = 'artifact missing, denied and unavailable clear existing results without navigation';
+  const detailUrl = `${artifactPrefix}detail`;
+  await listArtifact(b, 'Artifacts listed.');
+  await literalPreview(b, 21);
+  await b.route(detailUrl, route => route.continue({
+    postData: { ...route.request().postDataJSON(), id: 'b98d6534-380f-4fa9-9279-53eeca495752' },
+  }), { times: 1 });
+  const missingResponse = b.waitForResponse(item => item.url() === detailUrl);
+  await previewArtifact(b);
+  assert.equal((await missingResponse).status(), 404);
+  await result(b, 'Artifact not found.');
+  await clearedArtifacts(b, 'Artifact not found.');
+  await listArtifact(b, 'Artifacts listed.');
+  await literalPreview(b, 21);
+  const savedArtifactCookies = await currentCookies(bContext);
+  await bContext.clearCookies();
+  try {
+    const deniedResponse = b.waitForResponse(item => item.url() === detailUrl);
+    await previewArtifact(b);
+    assert.equal((await deniedResponse).status(), 401);
+    await result(b, 'Artifact access denied.');
+    await clearedArtifacts(b, 'Artifact access denied.');
+  } finally { await bContext.addCookies(savedArtifactCookies); }
+  await listArtifact(b, 'Artifacts listed.');
+  await literalPreview(b, 21);
+  const unavailableResponse = b.waitForResponse(item => item.url() === detailUrl);
+  await artifactItems(b).nth(1).getByRole('button', { name: 'Preview', exact: true }).click();
+  assert.equal((await unavailableResponse).status(), 503);
+  await result(b, 'Artifacts unavailable.');
+  await clearedArtifacts(b, 'Artifacts unavailable.');
+  await listArtifact(b, 'Artifacts listed.');
+  await literalPreview(b, 21);
+  await pauseArtifact(b, 'detail', async () => {}, true);
+  await result(b, 'Artifacts unavailable.');
+  await clearedArtifacts(b, 'Artifacts unavailable.');
+  stage = 'Session change and back navigation discard a real delayed preview without implicit replay';
+  await listArtifact(b, 'Artifacts listed.');
+  const beforeNavigation = artifactRequests[1].length;
+  await pauseArtifact(b, 'detail', async () => {
+    await visit(b, '/sessions/artifactFixtureSession02');
+    await artifactButton(b, 'List artifacts').waitFor();
+    await clearedArtifacts(b);
+    await b.goBack({ waitUntil: 'domcontentloaded' });
+    await artifactButton(b, 'List artifacts').waitFor();
+  });
+  assert.equal(b.url(), `${origin}${detail}`);
+  await clearedArtifacts(b);
+  assert.deepEqual(artifactRequests[1].slice(beforeNavigation), ['detail']);
+  assert.ok(artifactRequests.flat().every(kind => kind === 'list' || kind === 'detail'));
+  await send('artifacts-checked');
   await waitFor('access-ready', 12_000);
 
   const memoryBase = `${origin}/api/oauth/memory/`;
@@ -1119,6 +1249,11 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     assert.equal(await checkButton(a).count(), 0);
     assert.ok(!await a.locator('#device').isVisible());
     await recoverAs(a, people[0].actor);
+    if (!age) {
+      await listArtifact(a, 'Artifacts listed.');
+      await literalPreview(a, 21);
+      await artifactButton(a, 'Close artifacts').click();
+    }
     const rotated = await currentCookies(aContext);
     assert.ok(rotated.every(cookie => prior.some(old => old.name === cookie.name &&
       (old.value !== cookie.value) === (cookie.name === authCookies[1]))));
@@ -1181,7 +1316,15 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   assert.equal((await statusRequest(a)).status, 401);
   assert.deepEqual(await statusRequest(b), { status: 200, text: '{"status":"stopped","version":"4"}' });
   assert.equal((await validation(b)).status, 200);
-  await signOut(b, bContext);
+  stage = 'logout discards a real delayed artifact preview';
+  await visit(b, detail);
+  await listArtifact(b, 'Artifacts listed.');
+  const beforeLogout = artifactRequests[1].length;
+  await pauseArtifact(b, 'detail', () => signOut(b, bContext));
+  assert.equal(b.url(), `${origin}/login`);
+  await clearedArtifacts(b);
+  assert.ok(!await b.locator('#session-artifacts').isVisible());
+  assert.deepEqual(artifactRequests[1].slice(beforeLogout), ['detail']);
   assert.equal((await validation(a)).status, 401);
   assert.deepEqual(pendingPosts, ['0:record', '0:stop', '0:status', '0:reconcile', '0:resume',
     '1:status', '1:stop', '0:stop', '0:status', '0:status', '1:status']);

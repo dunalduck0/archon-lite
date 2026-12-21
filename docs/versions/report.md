@@ -189,3 +189,11 @@
 - **Adds:** Explicit All Sessions and Held by me filters, separate from literal search. Results use the currently recorded holder; filtering does not restrict members' right to open a shared Session. No inferred repository, date or run status.
 - **Verification:** The [115-input candidate](../exec-plans/active/session-query.md#progress-log) passed both package gates, actual Ubuntu PostgreSQL regressions and two-profile pinned Windows Edge. The pair covered Claim handoff, protected nonholder navigation, and suppression of stale results. Disposable resources were removed; pre-existing resources were left alone.
 - **Deferred:** Repository/date/status queries, model-facing queries, hosted CI evidence, independent review and live acceptance.
+
+## v0.26 — OAuth Session artifact reads (controlled checkpoint)
+
+- **Window:** 2026-12-21, approximately 05:45–06:40 PST (UTC−08:00).
+- **Artifacts:** [Design](../design-docs/design.md#26-list-and-preview-oauth-session-artifacts) (2,847 words) and [M-26](../exec-plans/active/oauth-artifacts.md) (2,373 words); release snapshots deferred.
+- **Adds:** Current Session members can list and preview immutable text artifacts regardless of turn ownership. Preview renders literal text only. An explicit offline command installs isolated empty storage; there is no product artifact write or legacy import.
+- **Verification:** The [117-input candidate](../exec-plans/active/oauth-artifacts.md#progress-log) passed both package gates, actual Ubuntu PostgreSQL and HTTPS artifact suites, and the bounded pinned Edge pair on unchanged retry. Controlled checks covered Session isolation, authority loss, restart, stale browser response clearing and absent read side effects. Disposable resources were removed. No live provider activity.
+- **Deferred:** Artifact creation, target UI conformance, independent review and live acceptance.

@@ -22,7 +22,7 @@ import { withWriterAckFault } from './c4-postgres-ack.ts';
 const alice = 51274745;
 const bob = 371530974;
 const offRoster = 314;
-const baseline = '115 files: d12c5424d3d15b39f4dd544ca0b2e3b5d335f177662dacb4c01d45c223ea5266';
+const baseline = '115 files: 1ec6b30e5b27bf2fb5703934c2c55e7f102823d8c2147a0aaee2109f77d59aac';
 const memory = '/api/oauth/memory/';
 const checkedCatalog = (settings: Parameters<typeof sql>[0]) => sql(settings, async client => {
   await client.query('SET search_path = pg_catalog');

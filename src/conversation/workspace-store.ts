@@ -4,6 +4,7 @@ import { runProjection, workspaceQueue, type QueueSummary, type RunStatus } from
 import { hasSecret, type MemoryAction, type MemoryReconcile, notesMarker, readOAuthMemory,
   reconcileOAuthMemory, workspaceNotes } from './note-store.ts';
 import { artifactMarker, workspaceArtifacts } from './artifact-store.ts';
+import { readOAuthArtifacts, requireOAuthArtifacts, type ArtifactRead } from './oauth-artifact-store.ts';
 import { acquireWriter, readLegacySnapshot, validTranscriptText, type DatabaseSettings, type Writer } from './snapshot-store.ts';
 
 export const admittedActors = ['alice', 'bob'] as const;
@@ -331,13 +332,13 @@ export async function openOAuthWorkspaceReads(settings: DatabaseSettings) {
     if (current()) return { actor, generation, current };
   }
   function readAuthorized<T>(authority: MemoryAuthority, withinDeadline: () => void,
-    project: (connection: Pick<Writer, 'query'>, actor: string) => Promise<T>) {
+    project: (connection: Pick<Writer, 'query'>, actor: string, current: () => boolean) => Promise<T>) {
     return readOnly(async connection => {
       withinDeadline();
       const verified = await verifyMemory(connection, authority);
       withinDeadline();
       if (!verified?.current()) return;
-      const value = await project(connection, verified.actor);
+      const value = await project(connection, verified.actor, verified.current);
       withinDeadline();
       if (verified.current()) return { verified, value };
     });
@@ -347,6 +348,17 @@ export async function openOAuthWorkspaceReads(settings: DatabaseSettings) {
   return {
     isMember(actor: string) {
       return readOnly(connection => isWorkspaceMember(connection, actor));
+    },
+    artifacts(authority: MemoryAuthority, operation: ArtifactRead, disclose: boolean, withinDeadline: () => void) {
+      return readAuthorized(authority, withinDeadline, async (connection, _actor, current) => {
+        const target = await connection.query(`SELECT 1 FROM public.c4_session WHERE workspace_id = 1 AND id = $1`,
+          [operation.sessionId]);
+        withinDeadline();
+        if (target.rowCount !== 1 || !current()) return undefined;
+        await requireOAuthArtifacts(connection);
+        withinDeadline();
+        if (current()) return disclose ? null : readOAuthArtifacts(connection, operation, withinDeadline);
+      });
     },
     memory(authority: MemoryAuthority, operation: MemoryAction | MemoryReconcile | null, withinDeadline: () => void) {
       return readAuthorized(authority, withinDeadline, async (connection, actor) => {

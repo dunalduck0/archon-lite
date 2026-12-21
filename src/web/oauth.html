@@ -24,6 +24,19 @@
       <button id="logout" type="button">Sign out</button>
       <h2 id="title">Sessions</h2>
       <a id="back" href="/" hidden>All Sessions</a>
+      <button id="list-artifacts" type="button" aria-controls="session-artifacts" hidden>List artifacts</button>
+      <section id="session-artifacts" aria-labelledby="artifact-heading" hidden>
+        <h3 id="artifact-heading">Session artifacts</h3>
+        <button id="close-artifacts" type="button">Close artifacts</button>
+        <p id="artifact-status" role="status"></p>
+        <ul id="artifact-results" aria-label="Session artifacts"></ul>
+        <button id="next-artifacts" type="button" hidden>Next artifacts</button>
+        <section id="artifact-preview" aria-label="Artifact preview" hidden>
+          <h4 id="artifact-title"></h4>
+          <p id="artifact-author"></p>
+          <pre id="artifact-body"></pre>
+        </section>
+      </section>
       <button id="open-memory" type="button" hidden>Open Workspace Memory</button>
       <section id="workspace-memory" aria-labelledby="memory-heading" hidden>
         <h3 id="memory-heading">Workspace Memory</h3>

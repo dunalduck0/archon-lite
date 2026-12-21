@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { privateDir, privateFile, readDatabaseSettings } from '../src/conversation/private-input.ts';
 import { openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
 import { readOAuthMemory } from '../src/conversation/note-store.ts';
+import { requireOAuthArtifacts } from '../src/conversation/oauth-artifact-store.ts';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
 import { http, origin } from './c4-hosted-support.ts';
 import { arenaScratch, assertFree, disposablePostgres, sql } from './c4-postgres.ts';
@@ -194,6 +195,8 @@ try {
     assert.deepEqual(empty, { items: [], next: null });
     const upgraded = await run('src/server/oauth-provision.ts', childEnv, '--upgrade-memory');
     assert.ok(upgraded.stdout === 'Private OAuth Memory receipt upgrade confirmed.\n' && !upgraded.stderr);
+    const artifacts = await run('src/server/oauth-provision.ts', childEnv, '--install-artifacts');
+    assert.ok(artifacts.stdout === 'Private OAuth artifact installation confirmed.\n' && !artifacts.stderr);
     await sql(fixture.settings, async client => {
       await client.query('BEGIN');
       await client.query('UPDATE public.c4_session SET title = $2 WHERE id = $1',
@@ -402,6 +405,45 @@ try {
       assert.deepEqual(app?.lines(), admissionCalls);
       assert.ok((await readdir(runtime)).length === 0 && !await exists(join(control, 'copilot-access-ownership')));
     };
+    const artifactState = () => sql(fixture.settings, async connection => {
+      await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL search_path = pg_catalog');
+      await requireOAuthArtifacts(connection);
+      const { rows } = await connection.query(`SELECT to_jsonb(a) AS row
+        FROM c4_oauth_artifacts.c4_artifact a ORDER BY ordinal`);
+      const sequence = await connection.query('SELECT last_value, is_called FROM c4_oauth_artifacts.c4_artifact_ordinal_seq');
+      await connection.query('COMMIT');
+      return { rows, sequence: sequence.rows };
+    });
+    stage = 'artifact empty proof, fixture-only seed and explicit member reads';
+    await waitFor('artifacts-empty');
+    assert.deepEqual(await artifactState(), { rows: [], sequence: [{ last_value: '1', is_called: false }] });
+    await assertMemoryOnly([], memoryOriginal);
+    const secondArtifactSession = 'artifactFixtureSession02';
+    const literalArtifact = '<img src="/artifact-must-not-fetch">\thttps://example.invalid/path\n/absolute/path';
+    const unsafeArtifact = 'ghp_' + 'f'.repeat(24);
+    confidential.push(literalArtifact, unsafeArtifact, 'Artifact <b>literal</b>');
+    const artifactDiagnosticsSince = new Date().toISOString();
+    await sql(fixture.settings, async connection => {
+      await connection.query('INSERT INTO public.c4_session VALUES ($1,1,$2,$3)',
+        [secondArtifactSession, 'Disposable artifact navigation', `github-${aliceID}`]);
+      await connection.query(`INSERT INTO c4_oauth_artifacts.c4_artifact (workspace_id, session_id, id, author, title, body)
+        SELECT 1, $1, ('13d016bf-3781-48cb-8452-' || lpad(i::text, 12, '0'))::uuid,
+          $2, 'Artifact <b>literal</b> ' || i, CASE WHEN i = 20 THEN $4 ELSE $3 END
+        FROM generate_series(1,21) AS i ORDER BY i`, [sessionId, `github-${aliceID}`, literalArtifact, unsafeArtifact]);
+    });
+    const seededArtifacts = await artifactState();
+    const seededWorkspace = await snapshot();
+    assert.equal(seededArtifacts.rows.length, 21);
+    await put('artifacts-seeded');
+    await waitFor('artifacts-checked');
+    assert.deepEqual(await artifactState(), seededArtifacts);
+    assert.ok(await snapshot() === seededWorkspace);
+    await assertMemoryOnly([], memoryOriginal);
+    const artifactDiagnostics = fixture.diagnostics(artifactDiagnosticsSince);
+    assert.ok(confidential.every(value => !artifactDiagnostics.includes(value)));
+    await sql(fixture.settings, connection =>
+      connection.query('DELETE FROM public.c4_session WHERE id = $1', [secondArtifactSession]));
+    assert.ok(await snapshot() === before);
     const memoryRows = () => sql(fixture.settings, async connection => (await connection.query(
       `SELECT n.id, n.creator, n.revision AS head, r.revision, r.title, r.body, r.request_id IS NOT NULL AS receipt
         FROM c4_oauth_memory.c4_note n JOIN c4_oauth_memory.c4_note_revision r ON n.id = r.note_id
@@ -505,11 +547,13 @@ try {
     await fixture.restart();
     assert.deepEqual(await validations(), expected);
     assert.deepEqual(await pending(), expectedPending('pending', '3'));
+    assert.deepEqual(await artifactState(), seededArtifacts);
     app = await begin('after');
     await ready();
     await put('restarted');
     stage = 'recovery at restart, eight hours and 24 hours, with no replay';
     await waitFor('done');
+    assert.deepEqual(await artifactState(), seededArtifacts);
     const recoveryCalls = [1, 2, 3, 4].map(count => `Controlled OAuth identity ${aliceID} ${count}.`);
     assert.deepEqual(app.lines(), recoveryCalls);
     assert.deepEqual(await validations(), expected);

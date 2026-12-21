@@ -197,3 +197,11 @@
 | Which structured Session fact can be used now? | Only the recorded holder. Repository bindings belong to requests/runs, and the Session does not retain authoritative date, status or an unclaimed state. |
 | Should a holder filter narrow authority? | No. Return screened protected links to members; filter only after whole-result validation. Keep literal search separate. |
 | Approve implementation and publication? | Yes, for this read-only controlled slice, not target-level query parity or release. |
+
+## v0.26
+
+| Question | Arena proxy decision |
+|---|---|
+| Adopt the legacy artifact store or install at startup? | No. Use a separate verified empty OAuth store with an explicit offline operation, and harness-only synthetic seeds. |
+| What does preview permit? | Read only from the addressed Session with current membership before read and disclosure. Screen whole fields, render literal text, and provide no download, mutation or model/tool behavior. |
+| Approve implementation and publication? | Yes, for this controlled checkpoint, with unchanged bounded retries on synthetic pair failures and no live acceptance claim. |

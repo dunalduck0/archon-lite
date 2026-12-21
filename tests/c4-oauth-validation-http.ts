@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { request, type RequestOptions } from 'node:https';
+import { createConnection, createServer, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkServerIdentity } from 'node:tls';
@@ -116,6 +117,8 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     execFileSync(process.execPath, ['src/server/oauth-provision.ts'], provisionOptions);
     execFileSync(process.execPath, ['src/server/oauth-provision.ts', '--upgrade-pending'], provisionOptions);
     execFileSync(process.execPath, ['src/server/oauth-provision.ts', '--upgrade-controls'], provisionOptions);
+    for (const flag of ['--install-memory', '--upgrade-memory', '--install-artifacts'])
+      execFileSync(process.execPath, ['src/server/oauth-provision.ts', flag], provisionOptions);
     const reads = await openOAuthWorkspaceReads(settings);
     const workspace = await inspectWorkspace(settings);
     const sessionId: string = workspace.sessions[0].id;
@@ -133,7 +136,7 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     const [cert, tlsKey] = await Promise.all([readFile(certFile), readFile(tlsFile)]);
     const https = client(cert);
     const get = (url: string, cookies = '') => https(url, { Cookie: cookies }).done;
-    const post = (url: string, cookies = '', body?: string, extra?: Record<string, string>) => https(url, {
+    const post = (url: string, cookies = '', body?: string | Buffer, extra?: Record<string, string>) => https(url, {
       Cookie: cookies, Origin: oauthOrigin, ...(body ? {
         'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(body)),
       } : {}), ...extra,
@@ -205,6 +208,268 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
       return [browser, ...response.cookies.map(value => value.split(';')[0])];
     };
     const a = await recover(first.secret), b = await recover(second.secret);
+    const artifactList = (binding = a.join('; '), target = sessionId) =>
+      post('/api/oauth/artifacts/list', binding, JSON.stringify({ sessionId: target }));
+    const artifactDetail = (binding = a.join('; '), target = sessionId, id = randomUUID()) =>
+      post('/api/oauth/artifacts/detail', binding, JSON.stringify({ sessionId: target, id }));
+    const artifactFailure = async (result: ReturnType<typeof post>, status: number, code: string) => {
+      const { status: actual, text, cache, cookies } = await result.done;
+      assert.deepEqual([actual, text, cache, cookies],
+        [status, JSON.stringify({ error: { code } }), 'private, no-store', []]);
+    };
+    const lockArtifact = async (start: () => ReturnType<typeof post>,
+      act: (pending: ReturnType<typeof post>, pid: number, lock: pg.Client) => Promise<void>) =>
+      sql(settings, async lock => {
+        await lock.query('BEGIN; LOCK TABLE c4_oauth_artifacts.c4_artifact IN ACCESS EXCLUSIVE MODE');
+        const { rows: [{ pid }] } = await lock.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        const pending = start();
+        void pending.done.catch(() => {});
+        try {
+          const signal = AbortSignal.timeout(1_750);
+          for (;;) {
+            const { rows: readers } = await query(`SELECT pid,
+              query LIKE '%OFFSET 1000 LIMIT 1%' OR query LIKE '%jsonb_agg(jsonb_build_array(c.relname%' AS post_authority,
+              backend_xid IS NULL AS no_write FROM pg_stat_activity WHERE
+              application_name = 'c4-oauth-workspace-reader' AND wait_event_type = 'Lock'
+              AND $1::integer = ANY(pg_blocking_pids(pg_stat_activity.pid))`, [pid]);
+            if (readers.length) {
+              assert.equal(readers.length, 1);
+              assert.ok(readers[0].post_authority && readers[0].no_write);
+              await act(pending, readers[0].pid, lock);
+              break;
+            }
+            await delay(15, undefined, { signal });
+          }
+          await lock.query('COMMIT');
+          return pending;
+        } catch (error) {
+          pending.disconnect();
+          await lock.query('ROLLBACK');
+          throw error;
+        }
+      });
+    await t.test('both current members may explicitly list verified empty artifacts', async () => {
+      for (const binding of [a, b]) {
+        const answer = await post('/api/oauth/artifacts/list', binding.join('; '), JSON.stringify({ sessionId })).done;
+        assert.equal(answer.status, 200, 'authorized artifact route must disclose verified empty storage');
+        assert.equal(answer.cache, 'private, no-store');
+        assert.deepEqual(JSON.parse(answer.text), { items: [], next: null });
+      }
+    });
+    await t.test('artifact framing, source bounds and Session scoping never disclose partial rows', async () => {
+      const base = '/api/oauth/artifacts';
+      const ids = Array.from({ length: 22 }, () => randomUUID());
+      const anon = '';
+      const primary = a.join('; '), peer = b.join('; ');
+      const listRequest = JSON.stringify({ sessionId });
+      const readArtifact = (kind: 'list' | 'detail', body: unknown, binding = peer) =>
+        post(`${base}/${kind}`, binding, JSON.stringify(body)).done;
+      const expect = async (result: ReturnType<typeof readArtifact>, status: number) => {
+        const answer = await result;
+        assert.equal(answer.status, status);
+        assert.equal(answer.cache, 'private, no-store');
+        return JSON.parse(answer.text);
+      };
+      await expect(readArtifact('list', { sessionId }, anon), 401);
+      await expect(readArtifact('list', { sessionId }, [...a, ...b].join('; ')), 401);
+      await expect(readArtifact('list', { sessionId }, [a[0], b[1], a[2]].join('; ')), 403);
+      await expect(get(`${base}/list`, primary), 404);
+      await expect(post(`${base}/list?x=1`, primary, listRequest).done, 404);
+      for (const [name, value] of [['Origin', 'https://other.invalid'], ['Host', 'wrong.invalid'], ['Forwarded', 'for=test']])
+        await expect(post(`${base}/list`, primary, listRequest, { [name]: value }).done, 403);
+      for (const [name, value] of [['Content-Type', 'text/plain'], ['Content-Encoding', 'gzip']])
+        await expect(post(`${base}/list`, primary, listRequest, { [name]: value }).done, 400);
+      for (const bad of [listRequest.padEnd(257), Buffer.from([0xc3, 0x28]),
+        `{"sessionId":"${sessionId}","sess\\u0069onId":"${sessionId}"}`, JSON.stringify({ sessionId, before: 12 })])
+        await expect(post(`${base}/list`, primary, bad).done, 400);
+      await expect(post(`${base}/list`, primary, listRequest.padEnd(256)).done, 200);
+      const extraSession = 'f'.repeat(24);
+      const capacitySessions = Array.from({ length: 19 }, (_, i) => `capacity${String(i).padStart(16, '0')}`);
+      const title = '🐈'.repeat(30);
+      const body = '🐈'.repeat(2047) + '\n\txy';
+      const table = 'c4_oauth_artifacts.c4_artifact';
+      const seed = (id: string, target: string, heading: string, text: string) => query(`INSERT INTO ${table}
+        (workspace_id, session_id, id, author, title, body) VALUES (1,$1,$2,$3,$4,$5)`,
+      [target, id, oauthAccountActor(alice), heading, text]);
+      try {
+        await query('INSERT INTO public.c4_session VALUES ($1,1,$2,$3)', [extraSession, 'Isolated artifact Session', oauthAccountActor(alice)]);
+        await seed(ids[0], extraSession, 'Other title', 'Other body');
+        for (const id of ids.slice(1)) await seed(id, sessionId, title, body);
+        const state = async () => (await query(`SELECT to_jsonb(t) FROM ${table} t ORDER BY ordinal`)).rows;
+        const saved = await state();
+        const callsBefore = [...calls], sentBefore = [...sent];
+        const firstPage = await expect(readArtifact('list', { sessionId }), 200);
+        assert.deepEqual(firstPage, {
+          items: ids.slice(2).reverse().map(id => ({ id, title, author: oauthAccountActor(alice) })), next: ids[2],
+        });
+        assert.deepEqual(await expect(readArtifact('list', { sessionId, before: firstPage.next }), 200),
+          { items: [{ id: ids[1], title, author: oauthAccountActor(alice) }], next: null });
+        assert.deepEqual(await expect(readArtifact('detail', { sessionId, id: ids[21] }), 200),
+          { id: ids[21], author: oauthAccountActor(alice), title, body });
+        assert.deepEqual(await expect(readArtifact('detail', { sessionId, id: ids[0] }), 404),
+          await expect(readArtifact('detail', { sessionId, id: randomUUID() }), 404));
+        await expect(readArtifact('list', { sessionId, before: ids[0] }), 400);
+        assert.deepEqual(await state(), saved);
+        assert.deepEqual(calls, callsBefore);
+        assert.deepEqual(sent, sentBefore);
+        const syntheticShape = 'ghp_' + 'a'.repeat(24);
+        await query(`UPDATE ${table} SET title = $1 WHERE id = $2`, [syntheticShape, ids[1]]);
+        assert.deepEqual(await expect(readArtifact('list', { sessionId }), 503), { error: { code: 'artifacts_unavailable' } });
+        await query(`UPDATE ${table} SET title = $1, body = $2 WHERE id = $3`, [title, syntheticShape, ids[1]]);
+        await expect(readArtifact('list', { sessionId }), 200);
+        assert.deepEqual(await expect(readArtifact('detail', { sessionId, id: ids[1] }), 503),
+          { error: { code: 'artifacts_unavailable' } });
+        await assert.rejects(seed(randomUUID(), sessionId, title + 'x', body));
+        await assert.rejects(seed(randomUUID(), sessionId, title, body + 'x'));
+        await assert.rejects(seed(randomUUID(), sessionId, ' \t ', body));
+        await query(`UPDATE ${table} SET body = $1 WHERE id = $2`, ['Unsafe\rbody', ids[1]]);
+        await expect(readArtifact('detail', { sessionId, id: ids[1] }), 503);
+        await query(`INSERT INTO ${table} (workspace_id, session_id, id, author, title, body)
+          SELECT 1, $1, gen_random_uuid(), $2, 'Bound', 'Body' FROM generate_series(1,29)`,
+        [sessionId, oauthAccountActor(alice)]);
+        await expect(readArtifact('list', { sessionId }), 200);
+        await seed(randomUUID(), sessionId, 'Overflow', 'Body');
+        await expect(readArtifact('list', { sessionId }), 503);
+        await query(`INSERT INTO public.c4_session (id, workspace_id, title, claimant)
+          SELECT id, 1, 'Capacity fixture', $2 FROM unnest($1::text[]) AS id`,
+        [capacitySessions, oauthAccountActor(alice)]);
+        await query(`INSERT INTO ${table} (workspace_id, session_id, id, author, title, body)
+          SELECT 1, s.id, gen_random_uuid(), $2, 'Capacity', 'Body'
+          FROM unnest($1::text[]) WITH ORDINALITY AS s(id, n)
+          CROSS JOIN LATERAL generate_series(1, CASE WHEN s.n = 19 THEN 48 ELSE 50 END)`,
+        [capacitySessions, oauthAccountActor(alice)]);
+        await expect(readArtifact('list', { sessionId: extraSession }), 200);
+        await seed(randomUUID(), extraSession, 'Overflow', 'Body');
+        await expect(readArtifact('list', { sessionId: extraSession }), 503);
+      } finally {
+        await query(`DELETE FROM ${table}`);
+        await query('DELETE FROM public.c4_session WHERE id = ANY($1::text[])', [[extraSession, ...capacitySessions]]);
+      }
+    });
+    await t.test('artifact disclosure requires fresh recovery, membership, proof and target Session', async () => {
+      const denied = (pending: ReturnType<typeof post>) => artifactFailure(pending, 403, 'artifacts_denied');
+      const removeRecovery = async () => (await query(`DELETE FROM public.c4_oauth_recovery WHERE account_id = $1
+        RETURNING digest, account_id, expires_ms, verifier`, [alice])).rows;
+      const restoreRecovery = async (removed: Record<string, unknown>[]) => {
+        assert.equal(removed.length, 1);
+        for (const row of removed) await query('INSERT INTO public.c4_oauth_recovery VALUES ($1,$2,$3,$4)',
+          [row.digest, row.account_id, row.expires_ms, row.verifier]);
+      };
+      for (const start of [artifactList, artifactDetail]) {
+        let removed: Record<string, unknown>[] = [];
+        try {
+          await denied(await lockArtifact(start, async () => { removed = await removeRecovery(); }));
+        } finally { await restoreRecovery(removed); }
+      }
+      const actor = oauthAccountActor(bob);
+      const removeMember = async (_pending: ReturnType<typeof post>, _pid: number, lock: pg.Client) => {
+        assert.equal((await lock.query('DELETE FROM public.c4_membership WHERE actor = $1', [actor])).rowCount, 1);
+      };
+      const restoreMember = () => query('INSERT INTO public.c4_membership VALUES (1,$1) ON CONFLICT DO NOTHING', [actor]);
+      const peerDetail = () => artifactDetail(b.join('; '));
+      try {
+        await denied(await lockArtifact(peerDetail, removeMember));
+        await sql(settings, async lock => {
+          await lock.query('BEGIN; LOCK TABLE c4_oauth_artifacts.c4_artifact IN ACCESS EXCLUSIVE MODE');
+          await denied(peerDetail()); // Projection would block instead of denying.
+        });
+      } finally { await restoreMember(); }
+      try {
+        await denied(await lockArtifact(artifactList, async () => { offset = 5 * 60_000; }));
+        await denied(artifactList());
+      } finally { offset = 0; }
+      const target = 'z'.repeat(24);
+      await query('INSERT INTO public.c4_session VALUES ($1,1,$2,$3)', [target, 'Disposable target', oauthAccountActor(alice)]);
+      try {
+        const readMissing = () => artifactDetail(a.join('; '), target);
+        await artifactFailure(readMissing(), 404, 'artifacts_missing');
+        await denied(await lockArtifact(readMissing, async (_pending, _pid, lock) => {
+          assert.equal((await lock.query('DELETE FROM public.c4_session WHERE id = $1', [target])).rowCount, 1);
+        }));
+        await denied(readMissing());
+      } finally { await query('DELETE FROM public.c4_session WHERE id = $1', [target]); }
+      assert.deepEqual(calls, [`account:${alice}`, `account:${bob}`]);
+      assert.deepEqual(sent, []);
+    });
+    await t.test('artifact read activity is read-only and disconnect and deadlines fail closed', async () => {
+      const since = new Date().toISOString();
+      const id = randomUUID();
+      const title = 'Controlled artifact diagnostic sentinel';
+      const body = 'Controlled private preview sentinel';
+      const table = 'c4_oauth_artifacts.c4_artifact';
+      await query(`INSERT INTO ${table} (workspace_id, session_id, id, author, title, body)
+        VALUES (1,$1,$2,$3,$4,$5)`, [sessionId, id, oauthAccountActor(alice), title, body]);
+      const observe = () => sql(settings, async connection => {
+        await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const state = [];
+        for (const table of ['c4_oauth_artifacts.c4_artifact', 'public.c4_oauth_recovery', 'public.c4_oauth_grant',
+          'public.c4_oauth_validation', 'public.c4_oauth_pending']) {
+          state.push((await connection.query(`SELECT to_jsonb(t) FROM ${table} t ORDER BY 1`)).rows);
+        }
+        state.push((await connection.query('SELECT last_value, is_called FROM c4_oauth_artifacts.c4_artifact_ordinal_seq')).rows);
+        await connection.query('COMMIT');
+        return JSON.stringify(state);
+      });
+      const state = await observe();
+      const queryMethod = pg.Client.prototype.query;
+      const activity = { snapshots: 0, target: 0, projection: 0, commits: 0, writers: 0 };
+      pg.Client.prototype.query = new Proxy(queryMethod, {
+        apply(method, connection: { connectionParameters: { application_name?: string } }, args) {
+          const name = connection.connectionParameters.application_name;
+          if (name === 'c4-transcript-writer') activity.writers++;
+          const statement = args[0];
+          if (name === 'c4-oauth-workspace-reader' && typeof statement === 'string') {
+            if (statement === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY') activity.snapshots++;
+            if (statement.includes('SELECT 1 FROM public.c4_session WHERE workspace_id = 1 AND id = $1')) activity.target++;
+            if (statement.includes('OFFSET 1000 LIMIT 1')) activity.projection++;
+            if (statement === 'COMMIT') activity.commits++;
+          }
+          return Reflect.apply(method, connection, args);
+        },
+      });
+      try {
+        const answer = await artifactDetail(a.join('; '), sessionId, id).done;
+        assert.ok(answer.status === 200 && answer.cache === 'private, no-store' && JSON.parse(answer.text).body === body);
+        await artifactFailure(artifactDetail(), 404, 'artifacts_missing');
+        await artifactFailure(artifactList(''), 401, 'unauthorized');
+        assert.deepEqual(activity, { snapshots: 4, target: 4, projection: 2, commits: 4, writers: 0 });
+        let reader = 0;
+        const disconnected = await lockArtifact(artifactList, async (pending, pid) => {
+          reader = pid;
+          pending.disconnect();
+          await assert.rejects(pending.done, { code: 'ECONNRESET' });
+          await delay(50); // Leave the reader blocked while the server receives the close.
+        });
+        await assert.rejects(disconnected.done);
+        const drain = AbortSignal.timeout(3_500);
+        while ((await query('SELECT 1 FROM pg_stat_activity WHERE pid = $1', [reader])).rowCount)
+          await delay(15, undefined, { signal: drain });
+        assert.deepEqual(activity, { snapshots: 5, target: 5, projection: 2, commits: 4, writers: 0 });
+        const start = performance.now();
+        await lockArtifact(artifactDetail, async pending => {
+          await artifactFailure(pending, 503, 'artifacts_unavailable');
+          const elapsed = performance.now() - start;
+          assert.ok(elapsed >= 2_400 && elapsed < 3_500, 'locked statement was not bounded by PostgreSQL');
+        });
+        const partial = '{"sessionId":';
+        const upload = performance.now();
+        await artifactFailure(post('/api/oauth/artifacts/list', a.join('; '), partial,
+          { 'Content-Length': String(partial.length + 26) }), 503, 'artifacts_unavailable');
+        assert.ok(performance.now() - upload >= 9_900 && performance.now() - upload < 11_500);
+        assert.deepEqual(activity, { snapshots: 6, target: 6, projection: 2, commits: 4, writers: 0 });
+        assert.ok(await observe() === state, 'artifact read changed durable rows or sequence');
+        assert.deepEqual(calls, [`account:${alice}`, `account:${bob}`]);
+        assert.deepEqual(sent, []);
+        const diagnostics = db.diagnostics(since);
+        assert.match(diagnostics, /canceling statement due to statement timeout/);
+        assert.ok([title, body, id, first.secret, token(alice), settings.password].every(value => !diagnostics.includes(value)),
+          'bounded PostgreSQL diagnostic disclosed synthetic material');
+        assert.ok(!/\b(?:STATEMENT|DETAIL|CONTEXT):/.test(diagnostics), 'PostgreSQL printed raw query or error context');
+      } finally {
+        pg.Client.prototype.query = queryMethod;
+        await query(`DELETE FROM ${table} WHERE id = $1`, [id]);
+      }
+    });
     const author = a.join('; '), peer = b.join('; ');
     const metadata = `/api/sessions/${sessionId}/repository-metadata`;
     let cursor = 0;
@@ -1147,6 +1412,23 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     claimRefused(await get(holder, disabledCookies), 403);
     assert.equal((await get(pendingPath, disabledCookies)).text, '{"error":{"code":"pending_denied"}}');
     called();
+    await t.test('artifact disclosure withholds missing and empty results on logout and grant replacement', async () => {
+      const { secret } = await grants.commit(bob, token(bob));
+      const binding = (await recover(secret)).join('; ');
+      called(`account:${bob}`);
+      const replaced = await lockArtifact(() => artifactDetail(binding), async () => {
+        await grants.commit(bob, token(bob));
+      });
+      await artifactFailure(replaced, 403, 'artifacts_denied');
+      const fresh = await grants.commit(bob, token(bob));
+      const signedIn = (await recover(fresh.secret)).join('; ');
+      called(`account:${bob}`);
+      const loggedOut = await lockArtifact(() => artifactList(signedIn), async () => {
+        assert.equal((await post('/api/logout', signedIn).done).status, 200);
+      });
+      await artifactFailure(loggedOut, 403, 'artifacts_denied');
+      called();
+    });
     const searchGrant = await grants.commit(bob, token(bob));
     const searchCookies = (await recover(searchGrant.secret)).join('; ');
     called(`account:${bob}`);
@@ -1206,6 +1488,8 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     assert.equal((await post(metadata, cookieHeader).done).status, 401);
     await refusedSearch(search(cookieHeader).done, 401);
     await refusedSessions(querySessions(cookieHeader), 401, 'unauthorized');
+    await artifactFailure(artifactList(cookieHeader), 401, 'unauthorized');
+    await artifactFailure(artifactDetail(replaced), 403, 'artifacts_denied');
     claimRefused(await post(claim, cookieHeader).done, 401);
     claimRefused(await get(holder, cookieHeader), 401);
     assert.equal((await get(pendingPath, cookieHeader)).status, 401);
@@ -1406,6 +1690,101 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
       assert.deepEqual(await rows(), persistedBefore);
       assert.deepEqual(sent, [alice, bob]);
       called();
+    });
+    await t.test('artifact connection and query deadlines withhold data on stalled PostgreSQL transport', async () => {
+      await app?.close();
+      const sockets = new Set<Socket>(), incoming = new Set<Socket>();
+      let mode: 'startup' | 'query' | undefined, accepted = 0, queryStalls = 0;
+      let stalledConnection = 0, observeDisconnect = false;
+      let latestUpstream: Socket;
+      const disclosure = Promise.withResolvers<Socket>();
+      const relay = createServer(browser => {
+        accepted++;
+        const upstream = createConnection({ host: '127.0.0.1', port: settings.port });
+        latestUpstream = upstream;
+        incoming.add(upstream);
+        for (const [socket, other] of [[browser, upstream], [upstream, browser]]) {
+          sockets.add(socket);
+          socket.on('error', () => socket.destroy());
+          socket.once('close', () => { sockets.delete(socket); incoming.delete(socket); other.destroy(); });
+        }
+        browser.pipe(upstream);
+        upstream.pipe(browser);
+        if (mode === 'startup' && accepted === stalledConnection) {
+          upstream.pause();
+          if (observeDisconnect) disclosure.resolve(upstream);
+        }
+      });
+      await new Promise<void>((resolve, reject) => {
+        relay.once('error', reject);
+        relay.listen(4436, '127.0.0.1', resolve);
+      });
+      const queryMethod = pg.Client.prototype.query;
+      try {
+        const relayedReads = await openOAuthWorkspaceReads({ ...settings, port: 4436 });
+        assert.ok(owner);
+        app = await listenOAuth(relayedReads, oauthAdmission(provider, owner, [alice, bob], reads.isMember, timing),
+          cert, tlsKey);
+        const fresh = await owner.commit(bob, token(bob));
+        const binding = (await recover(fresh.secret)).join('; ');
+        called(`account:${bob}`);
+        const originalConnections = accepted;
+        const unavailable = async () => {
+          const start = performance.now();
+          await artifactFailure(artifactList(binding), 503, 'artifacts_unavailable');
+          const elapsed = performance.now() - start;
+          assert.ok(elapsed >= 2_900 && elapsed < 4_500, 'client did not enforce its three-second deadline');
+        };
+        mode = 'startup';
+        stalledConnection = originalConnections + 1;
+        await unavailable();
+        assert.equal(accepted, originalConnections + 1);
+        const drain = async () => {
+          const closed = AbortSignal.timeout(1_000);
+          while (incoming.size) await delay(15, undefined, { signal: closed });
+        };
+        await drain();
+        pg.Client.prototype.query = new Proxy(queryMethod, {
+          apply(method, connection: { connectionParameters: { port?: number } }, args) {
+            if (mode === 'query' && accepted === stalledConnection && connection.connectionParameters.port === 4436 &&
+                args[0] === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY') {
+              assert.ok(incoming.has(latestUpstream));
+              latestUpstream.pause();
+              queryStalls++;
+            }
+            return Reflect.apply(method, connection, args);
+          },
+        });
+        mode = 'query';
+        stalledConnection = accepted + 2;
+        await unavailable();
+        assert.equal(accepted, stalledConnection);
+        assert.equal(queryStalls, 1);
+        await drain();
+        mode = 'startup';
+        stalledConnection = accepted + 2;
+        observeDisconnect = true;
+        const pending = artifactDetail(binding);
+        void pending.done.catch(() => {});
+        try {
+          const upstream = await Promise.race([disclosure.promise, delay(2_000, undefined, { ref: false })
+            .then(() => assert.fail('Independent disclosure connection was not reached'))]);
+          assert.equal(accepted, stalledConnection);
+          pending.disconnect();
+          await assert.rejects(pending.done, { code: 'ECONNRESET' });
+          await delay(50); // Deliver the client close before the disclosure connection can finish startup.
+          upstream.resume();
+          await drain();
+        } finally { pending.disconnect(); }
+        mode = undefined;
+        assert.equal((await artifactList(binding).done).text, '{"items":[],"next":null}');
+        called();
+      } finally {
+        pg.Client.prototype.query = queryMethod;
+        for (const socket of sockets) socket.destroy();
+        await new Promise<void>(resolve => relay.close(() => resolve()));
+        await assertFree('127.0.0.1', 4436);
+      }
     });
     assert.equal(unexpected, 0);
   } finally {

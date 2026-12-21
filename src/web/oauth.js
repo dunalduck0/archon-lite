@@ -6,6 +6,14 @@ let copyAttempt = 0;
 let accessAttempt;
 const accessButton = field('copilot-access');
 const detail = /^\/sessions\/([A-Za-z0-9_-]{24})$/.exec(location.pathname);
+const artifactOpen = field('list-artifacts');
+const artifactPanel = field('session-artifacts');
+const artifactStatus = field('artifact-status');
+const artifactResults = field('artifact-results');
+const artifactNext = field('next-artifacts');
+const artifactPreview = field('artifact-preview');
+let artifactAttempt;
+let artifactCursor;
 const claimPanel = field('session-claim');
 const claimButton = field('claim-session');
 const holderButton = field('read-holder');
@@ -135,6 +143,7 @@ async function load() {
   field('viewer').textContent = `Signed in as ${viewer}`;
   if (detail) {
     field('title').textContent = data.title;
+    artifactOpen.hidden = false;
     if (!claimLifetime.signal.aborted) {
       pendingPanel.hidden = false;
       showHolder(data.claimant);
@@ -176,10 +185,92 @@ function leave() {
   clearSearch();
   closeSessionQuery();
   sessionQueryOpen.hidden = true;
+  closeArtifacts();
+  artifactOpen.hidden = true;
   clearMemory();
   memoryOpen.hidden = true;
   clearClaim();
 }
+
+function clearArtifactPreview() {
+  artifactPreview.hidden = true;
+  for (const id of ['artifact-title', 'artifact-author', 'artifact-body']) field(id).textContent = '';
+}
+
+function clearArtifactList() {
+  artifactResults.textContent = '';
+  artifactCursor = undefined;
+  artifactNext.hidden = true;
+}
+
+function closeArtifacts() {
+  artifactAttempt?.abort();
+  artifactAttempt = undefined;
+  clearArtifactList();
+  clearArtifactPreview();
+  artifactStatus.textContent = '';
+  artifactPanel.hidden = true;
+}
+
+async function openArtifacts(kind, selector) {
+  if (!detail || artifactOpen.hidden || (kind === 'detail' && artifactPanel.hidden)) return;
+  artifactAttempt?.abort();
+  const attempt = artifactAttempt = new AbortController();
+  artifactPanel.hidden = false;
+  clearArtifactPreview();
+  if (kind === 'list') clearArtifactList();
+  artifactStatus.textContent = 'Reading artifacts…';
+  const failed = message => {
+    clearArtifactList();
+    clearArtifactPreview();
+    artifactStatus.textContent = message;
+  };
+  try {
+    const { status, body } = await request(`/api/oauth/artifacts/${kind}`, {
+      ...post, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: detail[1], ...selector }), signal: attempt.signal,
+    });
+    if (artifactAttempt !== attempt) return;
+    if (status === 401 || status === 403) return failed('Artifact access denied.');
+    if (status === 404 && body.error?.code === 'artifacts_missing') return failed('Artifact not found.');
+    if (status !== 200) return failed('Artifacts unavailable.');
+    if (kind === 'detail') {
+      if (typeof body.title !== 'string' || typeof body.author !== 'string' || typeof body.body !== 'string') throw new Error();
+      field('artifact-title').textContent = body.title;
+      field('artifact-author').textContent = body.author;
+      field('artifact-body').textContent = body.body;
+      artifactPreview.hidden = false;
+      artifactStatus.textContent = 'Artifact preview loaded.';
+      return;
+    }
+    if (!Array.isArray(body.items) || body.items.length > 20 || (body.next !== null && typeof body.next !== 'string'))
+      throw new Error();
+    const items = body.items.map(({ id, title, author }) => {
+      if (typeof id !== 'string' || typeof title !== 'string' || typeof author !== 'string') throw new Error();
+      const item = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = `${title} — ${author} `;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Preview';
+      button.addEventListener('click', () => void openArtifacts('detail', { id }));
+      item.append(label, button);
+      return item;
+    });
+    artifactResults.replaceChildren(...items);
+    artifactCursor = body.next;
+    artifactNext.hidden = !artifactCursor;
+    artifactStatus.textContent = items.length ? 'Artifacts listed.' : 'No artifacts.';
+  } catch {
+    if (artifactAttempt === attempt) failed('Artifacts unavailable.');
+  }
+}
+
+artifactOpen.addEventListener('click', () => void openArtifacts('list', { before: null }));
+artifactNext.addEventListener('click', () => {
+  if (artifactCursor && !artifactPanel.hidden) void openArtifacts('list', { before: artifactCursor });
+});
+field('close-artifacts').addEventListener('click', closeArtifacts);
 
 function clearMemory() {
   memoryAttempt?.abort();

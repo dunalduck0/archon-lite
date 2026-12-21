@@ -115,7 +115,7 @@ const unavailable = () => new Error('Private OAuth Memory unavailable');
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
 // Stable structural descriptors, not data, role names, or database-specific OIDs.
-export async function oauthMemoryCatalog(connection: Connection, schema: 'public' | typeof memorySchema) {
+export async function oauthMemoryCatalog(connection: Connection, schema: 'public' | typeof memorySchema | 'c4_oauth_artifacts') {
   const { rows: [state] } = await connection.query<{ shape: string; identity: string; marker: string | null }>(`SELECT
     (SELECT jsonb_agg(jsonb_build_array(c.relname, c.relkind, c.relpersistence, c.relrowsecurity,
       c.relforcerowsecurity, c.relispartition, c.reloptions, c.relacl IS NULL, c.relowner = owner.relowner,
@@ -146,7 +146,13 @@ export async function oauthMemoryCatalog(connection: Connection, schema: 'public
     FROM pg_namespace n JOIN pg_class owner ON owner.oid = to_regclass('public.c4_oauth_provision')
     WHERE n.nspname = $1 AND ($1 = 'public' OR (n.nspacl IS NULL AND n.nspowner = owner.relowner))
       AND current_setting('server_encoding') = 'UTF8'
-      AND NOT EXISTS (SELECT FROM pg_event_trigger)`, [schema]);
+      AND NOT EXISTS (SELECT FROM pg_event_trigger)
+      AND ($1 <> 'c4_oauth_artifacts' OR NOT EXISTS (
+        SELECT FROM pg_depend d
+        WHERE d.refclassid = 'pg_namespace'::regclass AND d.refobjid = n.oid
+          AND d.classid NOT IN ('pg_class'::regclass, 'pg_constraint'::regclass))
+        AND NOT EXISTS (SELECT FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace = n.oid))`,
+    [schema]);
   if (!state?.shape || !/^[0-9:]+$/.test(state.identity)) throw unavailable();
   return { fingerprint: hash(state.shape), marker: state.marker, identity: state.identity };
 }

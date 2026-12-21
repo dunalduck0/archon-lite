@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
 import type { Duplex } from 'node:stream';
-import { decodeMemoryInput, isMemoryKind, maxMemoryEnvelope, maxMemoryListEnvelope } from '../conversation/note-store.ts';
+import { decodeMemoryInput, isMemoryKind, maxMemoryEnvelope, maxMemoryListEnvelope, uuid } from '../conversation/note-store.ts';
+import type { ArtifactRead } from '../conversation/oauth-artifact-store.ts';
 import { type openOAuthWorkspaceReads, sessionIdPattern, type SessionHolder } from '../conversation/workspace-store.ts';
 import { clearOAuthCookies, decodePendingControl, decodePendingInput, maxPendingEnvelope, newOAuthBrowser, oauthCookies,
   oauthSessionCookies, type oauthAdmission, type PendingAction } from './oauth-admission.ts';
@@ -29,6 +30,10 @@ const maxSessionQueryBytes = 128;
 const jsonString = String.raw`"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*"`;
 const space = String.raw`[ \t\r\n]*`;
 const singleStringPair = new RegExp(String.raw`^${space}\{${space}(${jsonString})${space}:${space}(${jsonString})${space}\}${space}$`);
+const artifactPath = /^\/api\/oauth\/artifacts\/(list|detail)$/;
+const maxArtifactBytes = 256;
+const artifactPair = String.raw`(${jsonString})${space}:${space}(${jsonString}|null)`;
+const artifactEnvelope = new RegExp(String.raw`^${space}\{${space}${artifactPair}(?:${space},${space}${artifactPair})?${space}\}${space}$`);
 const memoryPath = /^\/api\/oauth\/memory\/(list|detail|history|create|revise|reconcile)$/;
 const maxSearchBytes = 1024;
 const searchType = 'text/plain; charset=utf-8';
@@ -78,6 +83,35 @@ export function decodeSessionHolder(bytes: Buffer): SessionHolder | undefined {
   }
 }
 
+export function decodeArtifactRead(kind: 'list' | 'detail', bytes: Buffer): ArtifactRead | undefined {
+  if (bytes.length > maxArtifactBytes) return;
+  try {
+    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    const match = artifactEnvelope.exec(raw);
+    if (!match) return;
+    const [, first, firstValue, second, secondValue] = match;
+    const fields = new Map<string, unknown>([[JSON.parse(first), JSON.parse(firstValue)]]);
+    if (second) {
+      const key: string = JSON.parse(second);
+      if (fields.has(key)) return;
+      fields.set(key, JSON.parse(secondValue));
+    }
+    const sessionId = fields.get('sessionId');
+    if (typeof sessionId !== 'string' || sessionId.length !== 24 || !sessionIdPattern.test(sessionId)) return;
+    if (kind === 'list') {
+      if (fields.size === 1) return { kind, sessionId, before: null };
+      const before = fields.get('before');
+      if (before === null || (typeof before === 'string' && before.length === 36 && uuid.test(before)))
+        return { kind, sessionId, before };
+    } else {
+      const id = fields.get('id');
+      if (typeof id === 'string' && id.length === 36 && uuid.test(id)) return { kind, sessionId, id };
+    }
+  } catch {
+    // Keep malformed payload details private.
+  }
+}
+
 async function validationInput(req: IncomingMessage, length: number) {
   const body = await readBody(req, length);
   if (!body) return;
@@ -107,10 +141,11 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const metadataId = method === 'POST' ? repositoryMetadata.exec(path)?.[1] : undefined;
     const searchRoute = path.split('?', 1)[0] === searchPath;
     const sessionQueryRoute = path.split('?', 1)[0] === sessionQueryPath;
+    const artifactRoute = artifactPath.exec(path.split('?', 1)[0]);
     const memoryRoute = memoryPath.exec(path.split('?', 1)[0]);
     const claimRoute = sessionClaim.exec(path.split('?', 1)[0]);
     const pendingRoute = pendingRequests.exec(path.split('?', 1)[0]);
-    if (metadataId || searchRoute || sessionQueryRoute || memoryRoute || claimRoute || pendingRoute)
+    if (metadataId || searchRoute || sessionQueryRoute || artifactRoute || memoryRoute || claimRoute || pendingRoute)
       res.setHeader('Cache-Control', 'private, no-store');
     const origins = request.origin ?? [];
     if (request.host?.length !== 1 || request.host[0] !== authority.host || origins.length > 1 ||
@@ -121,11 +156,11 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const queued = copilotValidation.exec(path);
     const queuedPost = queued && method === 'POST';
     const lengths = request['content-length'] ?? [];
-    if (sessionQueryRoute) {
-      if (method !== 'POST' || path !== sessionQueryPath) return fail(res, 404, 'invalid_request');
+    if (sessionQueryRoute || artifactRoute) {
+      if (method !== 'POST' || path !== (artifactRoute?.[0] ?? sessionQueryPath)) return fail(res, 404, 'invalid_request');
       const length = Number(lengths[0]);
       if (request['transfer-encoding'] || request['content-encoding'] || lengths.length !== 1 ||
-          !/^[1-9]\d{0,2}$/.test(lengths[0]) || length > maxSessionQueryBytes ||
+          !/^[1-9]\d{0,2}$/.test(lengths[0]) || length > (artifactRoute ? maxArtifactBytes : maxSessionQueryBytes) ||
           request['content-type']?.length !== 1 || request['content-type'][0] !== 'application/json')
         return fail(res, 400, 'invalid_request');
       const state = oauthCookies(request.cookie ?? []);
@@ -136,37 +171,45 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
       const timeout = AbortSignal.timeout(10_000);
       const signal = AbortSignal.any([abort.signal, timeout]);
       const deadline = performance.now() + 10_000;
+      const domain = artifactRoute ? 'artifacts' : 'session_query';
+      const denied = () => fail(res, 403, `${domain}_denied`);
       const unavailable = () => {
         if (!res.destroyed && !res.headersSent) {
           res.setHeader('Connection', 'close');
-          fail(res, 503, 'session_query_unavailable');
+          fail(res, 503, `${domain}_unavailable`);
         }
       };
       const withinDeadline = () => {
-        if (signal.aborted || performance.now() >= deadline) throw new Error('Sessions query ended');
+        if (signal.aborted || performance.now() >= deadline) throw new Error('OAuth read ended');
       };
       timeout.addEventListener('abort', unavailable, { once: true });
       try {
         const body = await readBody(req, length);
         withinDeadline();
-        const holder = body && decodeSessionHolder(body);
-        if (!holder) return fail(res, 400, 'invalid_request');
+        if (!body) return fail(res, 400, 'invalid_request');
+        const selector = artifactRoute
+          ? decodeArtifactRead(artifactRoute[1] === 'list' ? 'list' : 'detail', body) : decodeSessionHolder(body);
+        if (!selector) return fail(res, 400, 'invalid_request');
         const local = () => identity.memoryAuthority(browser, session, recovery, signal);
         const binding = local();
-        if (!binding) return fail(res, 403, 'session_query_denied');
-        const result = await reads.querySessions(binding, holder, withinDeadline);
+        if (!binding) return denied();
+        const project = (authority: typeof binding, disclose: boolean) => typeof selector === 'string'
+          ? reads.querySessions(authority, disclose ? null : selector, withinDeadline)
+          : reads.artifacts(authority, selector, disclose, withinDeadline);
+        const result = await project(binding, false);
         withinDeadline();
-        if (!result?.value || !result.verified.current()) return fail(res, 403, 'session_query_denied');
+        if (!result?.value || !result.verified.current()) return denied();
         const { verified: before, value } = result;
         const latest = local();
-        if (!latest || latest.actor !== before.actor || latest.generation !== before.generation)
-          return fail(res, 403, 'session_query_denied');
-        const after = (await reads.querySessions(latest, null, withinDeadline))?.verified;
+        if (!latest || latest.actor !== before.actor || latest.generation !== before.generation) return denied();
+        const disclosure = await project(latest, true);
         withinDeadline();
-        if (!before.current() || !after?.current()) return fail(res, 403, 'session_query_denied');
+        if (!before.current() || disclosure?.value !== null || !disclosure.verified.current()) return denied();
+        if (value === 'missing') return fail(res, 404, 'artifacts_missing');
+        if (value === 'invalid') return fail(res, 400, 'invalid_request');
         const output = JSON.stringify(value);
         withinDeadline();
-        if (!before.current() || !after.current()) return fail(res, 403, 'session_query_denied');
+        if (!before.current() || !disclosure.verified.current()) return denied();
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         return res.end(output);
       } catch {
@@ -455,6 +498,11 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     });
   });
   const sockets = new Set<Duplex>();
+  // The HTTP parser can reject framing before a request reaches route().
+  server.on('clientError', (_error, socket) => {
+    if (!socket.writable || socket.destroyed) return socket.destroy();
+    socket.end('HTTP/1.1 400 Bad Request\r\nCache-Control: private, no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+  });
   server.on('connection', socket => {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));

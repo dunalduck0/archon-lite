@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { selectHostedMode } from '../src/server/hosted-config.ts';
 import { listenConversation } from '../src/server/http.ts';
 import { oauthAdmission, oauthCookies } from '../src/server/oauth-admission.ts';
-import { decodeSessionHolder } from '../src/server/oauth-http.ts';
+import { decodeArtifactRead, decodeSessionHolder } from '../src/server/oauth-http.ts';
 import { githubOAuth } from '../src/server/oauth-provider.ts';
 import { checkRepositoryMetadata } from '../src/server/oauth-repository-metadata.ts';
 
@@ -34,6 +34,33 @@ test('localhost exposes neither the OAuth holder filter nor its endpoint', async
       method: 'POST', headers: { origin: app.origin, 'Content-Type': 'application/json' }, body: '{"holder":"all"}',
     });
     assert.equal(response.status, 404);
+  } finally { await app.close(); }
+});
+
+test('artifact envelopes admit only bounded decoded Session selectors', () => {
+  const sessionId = 'a'.repeat(24);
+  const id = '9c157a06-7ccc-4133-9377-df513a535830';
+  const list = JSON.stringify({ sessionId, before: null });
+  assert.deepEqual(decodeArtifactRead('list', Buffer.from(list.padEnd(256))), { kind: 'list', sessionId, before: null });
+  assert.deepEqual(decodeArtifactRead('detail', Buffer.from(JSON.stringify({ id, sessionId }))), { kind: 'detail', sessionId, id });
+  for (const body of [list.padEnd(257), '\ufeff' + list, Buffer.from([0xc3, 0x28]), '{}', '[]',
+    `{"sessionId":"${sessionId}","sess\\u0069onId":"${sessionId}"}`, `{"sessionId":"${sessionId}","before":1}`,
+    JSON.stringify({ sessionId, before: id.toUpperCase() }), JSON.stringify({ sessionId, id }),
+    JSON.stringify({ sessionId: `${sessionId}\n` })]) assert.equal(decodeArtifactRead('list', Buffer.from(body)), undefined);
+  for (const body of [list, JSON.stringify({ sessionId, id: `${id}\n` }), JSON.stringify({ id })])
+    assert.equal(decodeArtifactRead('detail', Buffer.from(body)), undefined);
+});
+
+test('localhost exposes no OAuth artifact controls or endpoints', async () => {
+  const app = await listenConversation();
+  try {
+    assert.doesNotMatch(await (await fetch(app.origin)).text(), /List artifacts|artifact-results/);
+    for (const kind of ['list', 'detail']) {
+      const response = await fetch(`${app.origin}/api/oauth/artifacts/${kind}`, {
+        method: 'POST', headers: { origin: app.origin, 'Content-Type': 'application/json' }, body: '{}',
+      });
+      assert.equal(response.status, 404);
+    }
   } finally { await app.close(); }
 });
 
@@ -315,6 +342,8 @@ test('only an authorized detail exposes the opt-in action and the browser discar
       pendingPanel: field('pending-requests'), record: field('record-pending'),
       pendingContent: field('pending-content'), pendingNotice: field('pending-notice'),
       pendingCheck: field('check-pending'), pendingLookup, pendingList: field('pending-list'),
+      listArtifacts: field('list-artifacts'), artifactStatus: field('artifact-status'),
+      artifactResults: field('artifact-results'), closeArtifacts: field('close-artifacts'),
       controlStatus: field('check-request-status'), controlNotice: field('request-control-notice'),
       refreshPending: field('refresh-pending'), controlReplies,
       metadataResult: field('metadata-result'), signOut: field('logout'), status: field('status'), calls, reply, logout };
@@ -329,6 +358,19 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     assert.equal(view.calls.length, 1);
   }
   const view = await page(detail, true);
+  assert.equal(view.listArtifacts.hidden, false, 'authorized Session detail must expose an explicit List action');
+  assert.equal(view.calls.some(call => call.path.includes('/artifacts/')), false);
+  const artifacts = await page(detail, true);
+  artifacts.listArtifacts.click();
+  const artifactRead = artifacts.calls.at(-1);
+  assert.equal(artifactRead.path, '/api/oauth/artifacts/list');
+  assert.deepEqual(JSON.parse(artifactRead.options.body), { sessionId: id, before: null });
+  artifacts.closeArtifacts.click();
+  assert.equal(artifactRead.options.signal.aborted, true);
+  artifacts.reply.resolve(Response.json({ items: [], next: null }));
+  await setImmediate();
+  assert.equal(artifacts.artifactStatus.textContent, '');
+  assert.deepEqual(artifacts.artifactResults.children, []);
   assert.equal(view.openMemory.hidden, true);
   assert.equal(view.pendingPanel.hidden, false, 'authorized members see the pending list');
   assert.equal(view.record.disabled, true, 'nonholder cannot submit');
