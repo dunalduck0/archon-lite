@@ -58,7 +58,7 @@ Give each future release one roadmap row: its scenarios, what it adds, outside s
 The current release is the first one not done. Break it into milestones `M-XX`, listed in the order they are built. For each, give:
 
 - **Owns:** exact files or bounded folders, including tests.
-- **Work:** the outcome, the design contracts and invariants it follows (by ID or exact name), what it uses from earlier milestones and what it reuses. Build to the design's contracts so later releases extend this one rather than rewrite it. Leave private choices to the coder.
+- **Work:** the outcome, the design contracts and invariants it follows (component names and `INV-N`), what it uses from earlier milestones and what it reuses. Build to the design's contracts so later releases extend this one rather than rewrite it. Leave private choices to the coder.
 - **Done when:** the scenarios it proves or advances, the exact command and where it runs, such as a named CI job.
 
 Then write the **release test**. For each scenario the release delivers, write a predefined interaction: the agent uses the running system through its real interface (browser, command line or API), not through test code. Give the starting state, the steps, and what the agent must see after each step, including at least one failure case from the scenario. Name where it runs, the real services and accounts it uses, and who provides them. Optionally add an exploratory session: the agent tries variations around the scenarios, within stated limits, and reports anything that breaks. The release is done only when every predefined interaction passes.

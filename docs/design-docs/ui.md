@@ -1,8 +1,6 @@
 # Archon-Lite UI design
 
-**Design draft · First self-hosted release**
-
-This document defines the Sessions browser interface. It extends the [design](design-v1.0.md): components, invariants and security rules there still apply. **Decision** marks what the user asked for. **Proposal** marks details proposed during the discussion and accepted by the user.
+This document defines the Sessions browser interface. It extends the [design](design.md): components, invariants and security rules there still apply. **Decision** marks what the user asked for. **Proposal** marks details proposed during the discussion and accepted by the user.
 
 ## 1. Scope
 
@@ -35,7 +33,7 @@ LibreChat's interface is the visual reference: coder-friendly, quiet and consist
 
 - The sign-in page has one **Sign in with GitHub** button and no other providers. An unadmitted account sees only a "not admitted" message.
 - The member's GitHub avatar at the bottom of the sidebar opens a menu with their login, Theme and **Sign out**.
-- Sign out ends this browser's session only. Running and queued tasks continue. It is a form protected against cross-site forgery, so another site cannot sign a member out.
+- Sign out ends the member's sign-in on this browser. It closes none of their sessions, and running and queued tasks continue. Another site cannot sign a member out.
 - Theme is System (default), Light or Dark, remembered per browser and shared across its tabs. System follows OS changes without a reload. Pages never flash the wrong theme while loading. The sign-in page offers the same choice.
 - Code, paths, commit SHAs and PR references use a monospace font. Syntax highlighting has light and dark palettes. Text meets WCAG AA contrast in both themes.
 - Colour marks status: green for passing or merged, red for failing, amber for running.
@@ -71,7 +69,7 @@ LibreChat's interface is the visual reference: coder-friendly, quiet and consist
 **Proposals:**
 
 - A **Files** button opens a side panel that holds only a collapsible tree.
-- The tree merges every SDK session the session's runs used. If a new file's path is already taken in the session's tree, Sessions gives it a new name, such as `report-2.md`, and keeps that name.
+- The tree merges every SDK session the session's runs used. If a new file's path is already taken in the session's tree, Sessions gives it a new name, such as `report-2.md`, and keeps that name. Relative links and images in a rendered file resolve inside its own SDK session's folder, then map to those files' names in the tree; Code view shows the file unchanged.
 - Hovering a file shows its author and last-modified time. The tree updates as files appear.
 - Each text or image file links to `/sessions/<id>/files/<path>`, which opens in a new tab.
 
@@ -98,8 +96,8 @@ These rules apply design invariant INV-1 to the browser.
 - Only admitted members can list or open artifacts. Web checks admission on every page, file request and live update.
 - Serve only files inside a session's artifact folders. Sessions are shared, so a file can link to another session's artifacts. Anything else returns "not found".
 - Artifacts are shown as written, without redaction. INV-8 covers storage, logs and conversations.
-- Sanitize Markdown. Escape raw HTML inside it and allow only `http`, `https` and `mailto` links.
-- Show HTML in a sandboxed iframe, so scripts, forms and same-origin access are disabled. A content security policy stops the preview loading remote images, styles or other resources on its own.
+- Markdown shows raw HTML as text and allows only `http`, `https` and `mailto` links. Markdown images load only from the session's artifact folders; remote images and other embeds are not fetched.
+- An HTML artifact never runs scripts, submits forms, reaches Sessions pages or loads remote images, styles or other resources on its own, whether previewed or opened directly by its URL.
 - Links in an HTML preview open in a new tab, whether they point to another artifact or a public website. The browser's own security handles the site.
 - Repository-derived files are untrusted. Rendering a file cannot trigger an action.
 
@@ -111,7 +109,7 @@ These rules apply design invariant INV-1 to the browser.
 | Bob opens Alice's Markdown report and an HTML page from the Files panel. | Each opens in a new tab. The HTML runs no scripts and loads nothing remote on its own. |
 | Someone requests `/sessions/<id>/files/../../secrets`. | The server returns "not found". |
 | A session's runs created three PRs, one with failing CI. | **PRs (3)** shows a red dot. Each entry opens its PR on GitHub in a new tab. |
-| Alice's OS switches to dark mode with two tabs open, then she signs out. | Both tabs switch without reloading. Signing out ends her browser session; her running task continues. |
+| Alice's OS switches to dark mode with two tabs open, then she signs out. | Both tabs switch without reloading. Signing out ends her sign-in on this browser; none of her sessions close and her running task continues. |
 
 ## 10. Comparison with Archon
 
@@ -123,7 +121,7 @@ These rules apply design invariant INV-1 to the browser.
 | Theme | [Auto, light and dark](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/src/views/layouts/main.ejs#L661-L719), stored per browser and synced across tabs. | Keep. |
 | PRs | A [PR menu](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/public/js/session-v2-5/session-pr-menu.js#L1-L44) shows state and CI status and opens GitHub safely. | Keep as the PR drop-down. |
 | Files | A [files route](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/src/routes/sessions/index.ts#L4022-L4088) serves only session files and returns 404 otherwise, viewed in a side tray. | Keep the path check. Show a tree and open each file in a new tab. |
-| Markdown | [marked with DOMPurify](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/src/views/layouts/main.ejs#L3154-L3200), restricted links and raw HTML off. | Keep the sanitizer, with Lite's link rules from §8. |
+| Markdown | [marked with DOMPurify](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/src/views/layouts/main.ejs#L3154-L3200), restricted links and raw HTML off. | Keep raw HTML off, with Lite's link and image rules from §8. |
 | HTML | [Previews allow scripts](https://github.com/health-futures/archon/blob/4da741b1fad039eeea63e39aab1b85155bafcbfa/server/public/js/session-canvas-renderer.js#L874-L880) in a sandbox without same-origin access. | Never run scripts or load remote resources. Links open in a new tab. |
 
 ## 11. Noted, not requested
