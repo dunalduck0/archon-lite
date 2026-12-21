@@ -18,7 +18,7 @@ import { createCopilotAgent } from "../../src/agent/copilot.ts";
 import type { Agent } from "../../src/agent/agent.ts";
 import { openIdentity } from "../../src/identity/identity.ts";
 import { agentFolders, sessionsFolder, startServer } from "../../src/main.ts";
-import type { RunningServer, ServerOptions } from "../../src/main.ts";
+import type { RunningServer } from "../../src/main.ts";
 import { createFileStore } from "../../src/store/file-store.ts";
 import { openWorkspaces } from "../../src/workspaces/workspaces.ts";
 import { createFakeRunner } from "./fake-runner.ts";
@@ -218,8 +218,6 @@ export interface FixtureOptions extends ScriptedAgentOptions {
   gitOwnerUrls?: Record<string, string>;
   /** The command runner (C-14). Default: a fresh fake runner. */
   runner?: FakeRunner;
-  /** Passed to the server: cores and available KiB instead of measuring them (C-01). */
-  capacity?: ServerOptions["capacity"];
 }
 
 /** Collects the sockets of event-stream requests to this port (Node's built-in HTTP diagnostics). */
@@ -279,7 +277,7 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
         ? await openWorkspaces({ dataDir: data.dir, baseUrl: fileUrl(join(data.dir, "no-github")), ownerUrls: options.gitOwnerUrls, log })
         : inertWorkspaces();
       const container = options.runner ?? createFakeRunner();
-      return await startServer({ host, port: p, tls: certificate, agent, dataDir: data.dir, store, identity, git, container, log, checkpointMs: options.checkpointMs, streamRecheckMs: options.streamRecheckMs, capacity: options.capacity });
+      return await startServer({ host, port: p, tls: certificate, agent, dataDir: data.dir, store, identity, git, container, log, checkpointMs: options.checkpointMs, streamRecheckMs: options.streamRecheckMs });
     } catch (error) {
       identity.close();
       await adapter.close();

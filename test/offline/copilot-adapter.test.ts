@@ -632,41 +632,29 @@ test("malformed tools fail the open before any SDK session (C-04)", async () => 
 });
 
 test("the idle timer pauses while a tool runs and restarts when it returns; a tool call never ends the turn by time (C-04)", async () => {
-  const gate = createGate();
-  const slow = recordingTool("run_command", () => new Promise((resolve) => setTimeout(() => resolve("done"), 400)));
+  // Only the tool's own limit (C-13, C-14) bounds a call; the adapter waits as long as it runs.
+  const slow = recordingTool("run_command", () => new Promise((resolve) => setTimeout(() => resolve("done"), 600)));
   const quick = recordingTool("git_status", () => "clean");
-  const held = recordingTool("git_diff", async () => {
-    await gate.promise;
-    return "diff";
-  });
   const never = new Promise<void>(() => {});
   const { sdk, agent } = await setup(
     {
-      turn: (prompt) => {
-        if (prompt === "slow tool") return { toolCalls: [{ name: "run_command" }], events: [delta("after")], reply: { data: { content: "after the tool" } } };
-        if (prompt === "quiet after") return { toolCalls: [{ name: "git_status" }], hold: never };
-        return { toolCalls: [{ name: "git_diff" }], events: [delta("late")], reply: { data: { content: "after the held tool" } } };
-      },
+      turn: (prompt) =>
+        prompt === "slow tool"
+          ? { toolCalls: [{ name: "run_command" }], events: [delta("after")], reply: { data: { content: "after the tool" } } }
+          : { toolCalls: [{ name: "git_status" }], hold: never },
     },
     { idleTimeoutMs: 150 },
   );
   try {
-    const conversation = await agent.openConversation({ user: ALICE, tools: [slow, quick, held] });
-    assert.equal(await conversation.send("slow tool", () => {}), "after the tool", "a 400 ms tool call is progress, not idleness");
+    const conversation = await agent.openConversation({ user: ALICE, tools: [slow, quick] });
+    assert.equal(await conversation.send("slow tool", () => {}), "after the tool", "a tool call of four idle times is progress, not idleness");
 
     const started = Date.now();
     const idle = await rejection(conversation.send("quiet after", () => {}));
     assert.equal(idle.causeType, "IdleTimeout", "the timer restarts once the tool returns");
     assert.ok(Date.now() - started < 1000);
-
-    // Only the tool's own limit (C-13, C-14) bounds a call; the adapter waits as long as it runs.
-    const sending = conversation.send("held tool", () => {});
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    gate.release();
-    assert.equal(await sending, "after the held tool", "a tool held for four idle times still ends with the reply");
-    assert.deepEqual(sdk.timeouts, [Infinity, Infinity, Infinity], "the SDK never gets a deadline");
+    assert.deepEqual(sdk.timeouts, [Infinity, Infinity], "the SDK never gets a deadline");
   } finally {
-    gate.release();
     await agent.close();
   }
 });
