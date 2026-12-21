@@ -1,0 +1,28 @@
+Producer: terminal read-only deployment probe, 2026-12-21.
+Command:
+  ssh homeserver-dev 'cat /etc/os-release; docker image inspect node:24-alpine --format "{{json .RepoDigests}}"'
+Actual output:
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+NAME="Ubuntu"
+VERSION_ID="26.04"
+VERSION="26.04.1 LTS (Resolute Raccoon)"
+VERSION_CODENAME=resolute
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+SUPPORT_URL="https://help.ubuntu.com/"
+BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"
+PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"
+UBUNTU_CODENAME=resolute
+LOGO=ubuntu-logo
+["node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f"]
+
+Scope: proves the existing deployment OS and image content identity, not a fresh
+OS installation or a service being restarted with the new default.
+
+OAuth evidence correction:
+12-v20-oauth-token-expiry.txt observed NULL stored expiry fields and a token
+still valid after about 19 hours. That does NOT establish which fields GitHub's
+original token response contained. No original raw response was retained.
+Refresh-token persistence/renewal behavior is regression-tested with mocked
+GitHub responses; a refresh actually issued by this OAuth app is unproven.

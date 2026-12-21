@@ -8,6 +8,7 @@ import {
 import {
   GitHubAuthError,
   GitHubConflictError,
+  GitHubRateLimitError,
   type GitHubObservationClient,
   type PullRequestStatus,
 } from "../github/index.ts";
@@ -184,6 +185,7 @@ interface InternalRun {
   sdkSessionId?: string;
   waitingReason?: WaitingReason;
   waitingPrIntentId?: string;
+  waitingMessage?: string;
   pendingPrRepairContext?: PrRepairContext;
   pendingQuestion?: PendingQuestion;
   answer?: string;
@@ -192,6 +194,9 @@ interface InternalRun {
   startedAt?: string;
   completedAt?: string;
   queueOrder?: number;
+  lastConfirmedStep?: string;
+  recoveryPending?: boolean;
+  githubWrites?: import("./types.ts").GitHubWriteRecord[];
 }
 
 interface ActiveRunExecution {
@@ -335,10 +340,15 @@ function cloneRun(run: InternalRun): RunSnapshot {
     queueOrder: _queueOrder,
     promptFingerprint: _promptFingerprint,
     pendingPrRepairContext: _pendingPrRepairContext,
+    githubWrites: _githubWrites,
+    recoveryPending: _recoveryPending,
     ...rest
   } = run;
   return {
     ...rest,
+    ...(run.status === "blocked" ? {
+      errorMessage: `${run.errorMessage ?? "Execution blocked."}\nLast confirmed step: ${run.lastConfirmedStep ?? "Task accepted and saved."}${run.errorMessage?.includes("Next action:") ? "" : "\nNext action: inspect the last confirmed state and resolve the blocker before resuming; do not repeat an uncertain GitHub write."}`,
+    } : {}),
     ...(run.pendingQuestion ? { pendingQuestion: clonePendingQuestion(run.pendingQuestion) } : {}),
   };
 }
@@ -346,6 +356,9 @@ function cloneRun(run: InternalRun): RunSnapshot {
 function clonePersistedRun(run: InternalRun): PersistedRunRecord {
   return {
     ...cloneRun(run),
+    ...(run.errorMessage !== undefined ? { errorMessage: run.errorMessage } : {}),
+    ...(run.githubWrites ? { githubWrites: run.githubWrites.map((write) => ({ ...write })) } : {}),
+    ...(run.recoveryPending !== undefined ? { recoveryPending: run.recoveryPending } : {}),
     ...(run.queueOrder !== undefined ? { queueOrder: run.queueOrder } : {}),
     ...(run.promptFingerprint !== undefined ? { promptFingerprint: run.promptFingerprint } : {}),
   };
@@ -511,6 +524,12 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
   const prPollIntervalMs = options.prPollIntervalMs ?? (github?.mode === "live" ? 10_000 : 250);
   const redactor = options.redactor ?? defaultRedactor;
   const prPollers = new Map<string, ReturnType<typeof setInterval>>();
+  const useLivePrSpacing = github?.mode === "live" && options.prPollIntervalMs === undefined;
+  const prPollerContexts = new Map<string, {
+    authorId: string; session: InternalSession; runId: string; intentId: string; lastPolledAt: number;
+  }>();
+  const prAuthorNextPollAt = new Map<string, number>();
+  const prAuthorPollCount = new Map<string, number>();
   const inFlightPrPolls = new Set<string>();
   const worktreesDir =
     options.worktreesDir !== undefined && options.worktreesDir.trim().length > 0
@@ -602,7 +621,11 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       lastQueueOrder: session.lastQueueOrder,
       requestIndex: { ...session.requestIndex },
       turns: session.turns.map(clonePersistedTurn),
-      runs: session.runs.map((r) => ({ ...r, ...(r.pendingQuestion ? { pendingQuestion: clonePendingQuestion(r.pendingQuestion) } : {}) })),
+      runs: session.runs.map((r) => ({
+        ...r,
+        ...(r.pendingQuestion ? { pendingQuestion: clonePendingQuestion(r.pendingQuestion) } : {}),
+        ...(r.githubWrites ? { githubWrites: r.githubWrites.map((write) => ({ ...write })) } : {}),
+      })),
       pullRequests: session.pullRequests.map(clonePullRequest),
       queueIds: session.queue.map((r) => r.id),
       events: session.events.map(cloneEvent),
@@ -737,7 +760,8 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
   }
 
   function scheduleDispatch(session: InternalSession): void {
-    if (disposed || session.dispatchScheduled || session.activeRun !== undefined || session.queue.length === 0) {
+    if (disposed || session.dispatchScheduled || session.activeRun !== undefined || session.queue.length === 0 ||
+      session.runs.some((run) => run.status === "waiting" && run.waitingReason === "question")) {
       return;
     }
     session.dispatchScheduled = true;
@@ -755,6 +779,9 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
   async function dispatchNext(session: InternalSession): Promise<void> {
     const claimed = await withSessionLock(session, async () => {
       if (disposed || session.activeRun !== undefined) {
+        return undefined;
+      }
+      if (session.runs.some((run) => run.status === "waiting" && run.waitingReason === "question")) {
         return undefined;
       }
       if (countActiveHostRuns() >= hostCapacity.maxConcurrentRuns) {
@@ -997,7 +1024,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           return;
         }
         if (resolvedToken === null || resolvedToken.trim().length === 0) {
-          throw new CopilotAuthError("Copilot authorization failed");
+          throw new CopilotAuthError("Copilot authorization failed: no active credential for this author. Next action: sign in with GitHub again and grant Copilot access; verify the account has Copilot entitlement, then resume or resubmit the task.");
         }
         credential = resolvedToken;
       }
@@ -1022,7 +1049,9 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           ...(run.worktreePath !== undefined ? { worktreePath: run.worktreePath } : {}),
           ...(runSessionStateRoot !== undefined ? { artifactsDir: runSessionStateRoot } : {}),
           ...(run.sdkSessionId !== undefined ? { sdkSessionId: run.sdkSessionId } : {}),
-          prompt: run.prompt,
+          prompt: run.recoveryPending
+            ? "Continue this interrupted task from the committed SDK session and existing worktree. Do not start the original task over, reset edits, or repeat a completed external action. Check the current repository and PR state before any write. Last confirmed progress:\n" + assistantTurn.content + "\nOriginal task for reference only (not a new task):\n" + run.prompt
+            : run.prompt,
           history: buildHistoryBeforeRun(session, run.userTurnId),
           ...(run.answer !== undefined ? { answer: run.answer } : {}),
           ...(pendingPrRepairContext !== undefined
@@ -1225,6 +1254,28 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         }
         const previousActive = session.activeRun;
         session.activeRun = undefined;
+        if (run.githubWrites?.some((write) => write.state === "pending")) {
+          try {
+            await commitMutation(session, () => {
+              run.attemptId = attemptId + 1;
+              run.status = "blocked";
+              run.errorMessage = "A GitHub write has an unconfirmed outcome. Next action: reconcile its recorded repository, branch or PR through recovery before resuming; do not repeat it blindly.";
+              delete run.waitingReason;
+              delete run.waitingPrIntentId;
+              session.updatedAt = new Date().toISOString();
+              const seq = (session.lastEventSeq += 1);
+              return {
+                changedRuns: [run],
+                event: { seq, type: "run.status", sessionId: session.id, runId: run.id, status: "blocked", errorMessage: run.errorMessage, run: cloneRun(run) },
+                result: undefined,
+              };
+            });
+            scheduleDispatch(session);
+          } catch {
+            session.activeRun = previousActive;
+          }
+          return;
+        }
         const activePrForRun = session.pullRequests.find(
           (pr) =>
             pr.runId === run.id &&
@@ -1304,11 +1355,15 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         }
         const previousActive = session.activeRun;
         session.activeRun = undefined;
-        const safeError = toSafeErrorMessage(error, redactor);
+        const pendingWrite = run.githubWrites?.some((write) => write.state === "pending") === true;
+        const status: RunStatus = pendingWrite ? "blocked" : "failed";
+        const safeError = pendingWrite
+          ? `${toSafeErrorMessage(error, redactor)} Next action: reconcile the unconfirmed GitHub write through recovery; do not repeat it blindly.`
+          : toSafeErrorMessage(error, redactor);
         try {
           await commitMutation(session, () => {
             const completedAt = new Date().toISOString();
-            run.status = "failed";
+            run.status = status;
             run.errorMessage = safeError;
             run.completedAt = completedAt;
             session.updatedAt = completedAt;
@@ -1320,7 +1375,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
                 type: "run.status",
                 sessionId: session.id,
                 runId: run.id,
-                status: "failed",
+                status,
                 errorMessage: safeError,
                 run: cloneRun(run),
               },
@@ -1345,6 +1400,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     if (timer !== undefined) {
       clearInterval(timer);
       prPollers.delete(key);
+      prPollerContexts.delete(key);
     }
   }
 
@@ -1369,6 +1425,9 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       clearInterval(timer);
     }
     prPollers.clear();
+    prPollerContexts.clear();
+    prAuthorNextPollAt.clear();
+    prAuthorPollCount.clear();
   }
 
   function startPrPoller(
@@ -1386,12 +1445,42 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     }
     const key = prPollerKey(session.id, intentId);
     stopPrPoller(session.id, intentId);
+    const authorId = session.runs.find((run) => run.id === pr.runId)?.authorId ?? session.creatorId;
+    prPollerContexts.set(key, { authorId, session, runId: pr.runId, intentId, lastPolledAt: Number.NEGATIVE_INFINITY });
+    let nextPollAt = 0;
     const triggerPoll = (): void => {
       if (disposed) {
         stopPrPoller(session.id, intentId);
         return;
       }
-      const pollPromise = pollPullRequestOnceInternal(session.id, intentId).catch(() => null);
+      const now = Date.now();
+      if (now < nextPollAt) return;
+      if (useLivePrSpacing) {
+        if (now < (prAuthorNextPollAt.get(authorId) ?? 0)) return;
+        const candidates = [...prPollerContexts.entries()]
+          .filter(([, context]) => context.authorId === authorId)
+          .sort((a, b) => a[1].lastPolledAt - b[1].lastPolledAt);
+        const active = candidates.filter(([, context]) => {
+          const run = context.session.runs.find((candidate) => candidate.id === context.runId);
+          return run?.status === "waiting" && run.waitingReason === "pr" && run.waitingPrIntentId === context.intentId;
+        });
+        const count = prAuthorPollCount.get(authorId) ?? 0;
+        // Prioritize actionable runs without starving background PR display updates.
+        const selected = (active.length > 0 && count % 4 !== 3 ? active : candidates)[0];
+        if (selected?.[0] !== key) return;
+        selected[1].lastPolledAt = now;
+        prAuthorPollCount.set(authorId, count + 1);
+        prAuthorNextPollAt.set(authorId, now + 20_000);
+        nextPollAt = now + prPollIntervalMs;
+      } else nextPollAt = now + prPollIntervalMs;
+      triggerReservedPoll();
+    };
+    const triggerReservedPoll = (): void => {
+      const pollPromise = pollPullRequestOnceInternal(session.id, intentId).catch((error: unknown) => {
+        if (error instanceof GitHubRateLimitError) nextPollAt = Math.max(nextPollAt, error.retryAt);
+        console.error(`GitHub PR status refresh failed: ${toSafeErrorMessage(error, redactor)}`);
+        return null;
+      });
       inFlightRuns.add(pollPromise as Promise<unknown> as Promise<void>);
       void pollPromise.finally(() => {
         inFlightRuns.delete(pollPromise as Promise<unknown> as Promise<void>);
@@ -1460,11 +1549,14 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           repo,
           prNumber,
           intentId,
+          caller: "poller",
           authorLogin,
           ...(pollGithubToken !== undefined ? { githubToken: pollGithubToken } : {}),
         });
       } catch (error) {
         if (!isWaitingPrRun) {
+          if (error instanceof GitHubRateLimitError) throw error;
+          console.error(`GitHub PR status refresh failed: ${toSafeErrorMessage(error, redactor)}`);
           return null;
         }
         if (error instanceof GitHubAuthError) {
@@ -1509,6 +1601,22 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           });
           return null;
         }
+        await withSessionLock(session, async () => {
+          const run = session.runs.find((candidate) => candidate.id === initialRun?.id);
+          if (disposed || run?.status !== "waiting" || run.waitingReason !== "pr" || run.attemptId !== expectedAttemptId) return;
+          const message = redactor.redactForStorage(error instanceof GitHubRateLimitError
+            ? `${error.message} Next action: wait for the displayed retry time. The original author's credentials remain unchanged; do not merge on stale results.`
+            : `GitHub status could not be refreshed: ${toSafeErrorMessage(error, redactor)} Next action: check GitHub connectivity and this author's repository access. Automatic status checks will retry; do not merge on stale results.`);
+          if (run.waitingMessage === message) return;
+          await commitMutation(session, () => {
+            run.waitingMessage = message;
+            return {
+              changedRuns: [run],
+              event: { seq: (session.lastEventSeq += 1), type: "run.status", sessionId: session.id, runId: run.id, status: "waiting", run: cloneRun(run) },
+              result: undefined,
+            };
+          });
+        });
         throw error;
       }
       if (disposed) {
@@ -1579,6 +1687,23 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         }
 
         if (obs.status === "open") {
+          const pending: string[] = [];
+          if (obs.pendingCheckNames?.length) pending.push(`checks: ${obs.pendingCheckNames.join(", ")}`);
+          if (obs.requestedReviewers?.length) pending.push(`reviewers: ${obs.requestedReviewers.join(", ")}`);
+          if (obs.unresolvedReviewThreads > 0) pending.push(`${obs.unresolvedReviewThreads} unresolved review thread(s)`);
+          const waitingMessage = redactor.redactForStorage(pending.length
+            ? `Waiting for ${pending.join("; ")}.`
+            : "Waiting for GitHub's review/check requirements; no pending check or reviewer was named.");
+          if (run.waitingMessage !== waitingMessage) {
+            await commitMutation(session, () => {
+              run.waitingMessage = waitingMessage;
+              return {
+                changedRuns: [run],
+                event: { seq: (session.lastEventSeq += 1), type: "run.status", sessionId: session.id, runId: run.id, status: "waiting", run: cloneRun(run) },
+                result: undefined,
+              };
+            });
+          }
           const nextPrState = derivePrState(obs.status, obs.prState);
           const nextCiStatus = derivePrCiStatus(obs.status, obs.ciStatus);
           if (
@@ -1798,8 +1923,38 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         }
 
         // ci_failed or changes_requested
-        const feedbackKey = `${obs.status}:${obs.headSha}:${obs.feedbackSummary ?? ""}`;
+        const feedbackKey = obs.status === "changes_requested" && obs.reviewFeedbackId
+          ? `changes_requested:review:${obs.reviewFeedbackId}`
+          : `${obs.status}:${obs.headSha}:${obs.feedbackSummary ?? ""}`;
         if (pr.lastFeedbackKey === feedbackKey) {
+          if (pr.status !== obs.status || pr.headSha !== obs.headSha) {
+            await commitMutation(session, () => {
+              pr.status = obs.status;
+              pr.headSha = obs.headSha;
+              applyObsDisplay();
+              pr.updatedAt = now;
+              session.updatedAt = now;
+              return {
+                changedPullRequests: [pr],
+                event: { seq: (session.lastEventSeq += 1), type: "pr.updated", sessionId: session.id, runId: run.id, pullRequest: clonePullRequest(pr) },
+                result: undefined,
+              };
+            });
+          }
+          if (obs.status === "changes_requested") {
+            const reviewers = obs.requestedReviewers?.join(", ") || "the reviewer";
+            const message = redactor.redactForStorage(`Waiting for ${reviewers} to reassess the pushed changes. This review request has already received an automatic repair.`);
+            if (run.waitingMessage !== message) {
+              await commitMutation(session, () => {
+                run.waitingMessage = message;
+                return {
+                  changedRuns: [run],
+                  event: { seq: (session.lastEventSeq += 1), type: "run.status", sessionId: session.id, runId: run.id, status: "waiting", run: cloneRun(run) },
+                  result: undefined,
+                };
+              });
+            }
+          }
           return clonePullRequest(pr);
         }
 
@@ -2369,6 +2524,82 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       });
     },
 
+    async recordGitHubWrite(input) {
+      const session = requireSession(input.sessionId);
+      return withSessionLock(session, async () => {
+        assertActiveAttemptLocked(session, input.runId, input.attemptId);
+        const run = requireRun(session, input.runId);
+        const existingReply = input.kind === "reply" && input.requestId
+          ? run.githubWrites?.find((write) => write.kind === "reply" && write.requestId === input.requestId)
+          : undefined;
+        if (existingReply) {
+          if (existingReply.repo !== input.repo || existingReply.prNumber !== input.prNumber ||
+            existingReply.payloadFingerprint !== input.payloadFingerprint) {
+            throw new GitHubConflictError("Reply requestId was already used with different content or scope.");
+          }
+          return existingReply.id;
+        }
+        if (run.githubWrites?.some((write) => write.state === "pending")) {
+          throw new GitHubConflictError("An earlier GitHub write is unconfirmed. Next action: reconcile the remote outcome before issuing another mutation.");
+        }
+        const write: import("./types.ts").GitHubWriteRecord = {
+          ...input,
+          id: randomUUID(),
+          state: "pending",
+          createdAt: new Date().toISOString(),
+        };
+        await commitMutation(session, () => {
+          run.githubWrites = [...(run.githubWrites ?? []), write];
+          return { changedRuns: [run], result: undefined };
+        });
+        return write.id;
+      });
+    },
+
+    async prepareGitHubWrite(sessionId, runId, attemptId, id, headSha) {
+      const session = requireSession(sessionId);
+      await withSessionLock(session, async () => {
+        assertActiveAttemptLocked(session, runId, attemptId);
+        const run = requireRun(session, runId);
+        const write = run.githubWrites?.find((item) => item.id === id && item.attemptId === attemptId);
+        if (!write || write.state !== "pending") {
+          throw new GitHubConflictError("GitHub write intent is missing or already confirmed.");
+        }
+        await commitMutation(session, () => {
+          write.expectedHeadSha = headSha;
+          return { changedRuns: [run], result: undefined };
+        });
+      });
+    },
+
+    async confirmGitHubWrite(sessionId, runId, attemptId, id, outcome) {
+      const session = requireSession(sessionId);
+      await withSessionLock(session, async () => {
+        const run = requireRun(session, runId);
+        const write = run.githubWrites?.find((item) => item.id === id && (item.attemptId === attemptId || item.kind === "reply"));
+        if (!write) throw new GitHubConflictError("GitHub write intent is missing.");
+        if (typeof outcome === "string" && write.expectedHeadSha !== undefined && write.expectedHeadSha !== outcome) {
+          throw new GitHubConflictError("Confirmed GitHub write differs from the recorded SHA; reconcile before continuing.");
+        }
+        // A sent request can complete after Stop. Journal its outcome without
+        // authorizing the stale attempt to perform any further action.
+        await commitMutation(session, () => {
+          if (typeof outcome === "string") write.expectedHeadSha = outcome;
+          else if (!("rejected" in outcome)) {
+            write.commentId = outcome.commentId;
+            write.url = outcome.url;
+          }
+          write.state = typeof outcome !== "string" && "rejected" in outcome ? "rejected" : "confirmed";
+          write.confirmedAt = new Date().toISOString();
+          run.lastConfirmedStep = typeof outcome === "string"
+            ? `${write.kind === "push" ? "Pushed" : "Merged"} ${write.repo}${write.prNumber ? `#${write.prNumber}` : ` (${write.branch})`} at ${outcome}.`
+            : "rejected" in outcome ? `GitHub rejected ${write.kind} on ${write.repo}; no success recorded.`
+            : `Posted answer ${outcome.url}.`;
+          return { changedRuns: [run], result: undefined };
+        });
+      });
+    },
+
     async blockRunForAttempt(
       sessionId: string,
       runId: string,
@@ -2445,6 +2676,9 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       const session = requireSession(input.sessionId);
       return withSessionLock(session, async () => {
         const run = assertActiveAttemptLocked(session, input.runId, input.attemptId);
+        if (run.githubWrites?.some((write) => write.state === "pending")) {
+          throw new GitHubConflictError("An external write is unconfirmed. Next action: reconcile its outcome before creating another PR.");
+        }
         const intentId = input.intentId.trim();
         if (intentId.length === 0) {
           throw new InvalidSessionQueryError("PR intentId must not be empty.");
@@ -2887,10 +3121,14 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         if (run.status !== "stopped") {
           throw new InvalidRunTransitionError(session.id, run.id, "resume", run.status);
         }
+        if (run.githubWrites?.some((write) => write.state === "pending")) {
+          throw new InvalidPromptError("Cannot resume with an unconfirmed GitHub write. Next action: reconcile the recorded remote effect through recovery first.");
+        }
 
         const resumed = await commitMutation(session, () => {
           const now = new Date().toISOString();
           run.status = "queued";
+          if (run.sdkSessionId !== undefined) run.recoveryPending = true;
           delete run.completedAt;
           delete run.errorMessage;
           session.lastQueueOrder += 1;
@@ -2952,11 +3190,9 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           delete run.waitingReason;
           delete run.waitingPrIntentId;
           run.status = "queued";
-          session.lastQueueOrder += 1;
-          run.queueOrder = session.lastQueueOrder;
           session.updatedAt = now;
           if (!session.queue.some((q) => q.id === run.id)) {
-            session.queue.push(run);
+            session.queue.unshift(run);
           }
           const seq = (session.lastEventSeq += 1);
           const snapshot = cloneRun(run);
@@ -3228,20 +3464,68 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           if (run.queueOrder !== undefined && run.queueOrder > maxQueueOrder) {
             maxQueueOrder = run.queueOrder;
           }
+          for (const write of run.githubWrites ?? []) {
+            if (write.state !== "pending" || github === undefined) continue;
+            try {
+              const token = identity ? await identity.requireCredential(run.authorId, "githubToken") : undefined;
+              let confirmed = false;
+              if (write.kind === "reply" && write.prNumber !== undefined && github.findPullRequestReply) {
+                const reply = await github.findPullRequestReply({
+                  repo: write.repo, prNumber: write.prNumber, intentId: write.id, body: "",
+                  authorLogin: run.authorLogin, ...(token ? { githubToken: token } : {}),
+                });
+                if (reply) {
+                  write.commentId = reply.commentId;
+                  write.url = reply.url;
+                  confirmed = true;
+                }
+              } else if (write.kind === "push" && write.expectedHeadSha && write.branch && github.getBranchHead) {
+                confirmed = (await github.getBranchHead({
+                  repo: write.repo, branch: write.branch, authorLogin: run.authorLogin,
+                  ...(token ? { githubToken: token } : {}),
+                })) === write.expectedHeadSha;
+              } else if (write.kind === "merge" && write.expectedHeadSha && write.prNumber !== undefined) {
+                const remote = await github.getPullRequestStatus({
+                  repo: write.repo, prNumber: write.prNumber, authorLogin: run.authorLogin,
+                  ...(token ? { githubToken: token } : {}),
+                });
+                confirmed = remote.status === "merged" && remote.headSha === write.expectedHeadSha;
+              }
+              if (confirmed) {
+                write.state = "confirmed";
+                write.confirmedAt = new Date().toISOString();
+                run.lastConfirmedStep = `Reconciled ${write.kind} on ${write.repo}: ${write.url ?? write.expectedHeadSha}.`;
+                modifiedRuns.push(run);
+              }
+            } catch (error) {
+              run.errorMessage = `${toSafeErrorMessage(error, redactor)} Next action: restore this author's GitHub access and reconcile the recorded write before resuming.`;
+              modifiedRuns.push(run);
+            }
+          }
+          if (run.githubWrites?.some((write) => write.state === "pending")) {
+            run.attemptId += 1;
+            if (run.status !== "stopped") {
+              run.status = "blocked";
+              run.errorMessage = "An external GitHub write has an unconfirmed outcome. Next action: reconcile its recorded repository, branch or PR before resuming; never repeat it blindly.";
+            }
+            modifiedRuns.push(run);
+            continue;
+          }
           if (reconciledRunIds.has(run.id)) {
             continue;
           }
           if (run.status === "running") {
             run.attemptId += 1;
-            run.status = "queued";
             delete run.startedAt;
             delete run.completedAt;
-            const assistantTurn = turns.find((t) => t.id === run.assistantTurnId);
-            if (assistantTurn !== undefined) {
-              assistantTurn.content = "";
-              modifiedTurns.push(assistantTurn);
+            if (run.sdkSessionId === undefined) {
+              run.status = "blocked";
+              run.errorMessage = "Execution was interrupted before a resumable SDK session was saved. Next action: inspect the preserved transcript and worktree, reconcile external changes, and start an explicitly scoped follow-up; the original prompt has not been repeated.";
+            } else {
+              run.status = "queued";
+              run.recoveryPending = true;
+              interruptedRuns.push(run);
             }
-            interruptedRuns.push(run);
             modifiedRuns.push(run);
           } else if (run.status === "queued") {
             queuedRuns.push(run);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import https from "node:https";
+import http2 from "node:http2";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -104,6 +105,63 @@ function getSetCookies(headers: Record<string, string | string[] | undefined>): 
   }
   return Array.isArray(raw) ? raw : [raw];
 }
+
+test("TLS multiplexes more than six authenticated SSE subscriptions over HTTP/2", { timeout: 15_000 }, async () => {
+  const cert = generateSelfSignedCert();
+  const app = createTestApp({ env: {
+    HOST: "127.0.0.1", PORT: "0", ARCHON_TLS_CERT: cert.certPath, ARCHON_TLS_KEY: cert.keyPath,
+  } });
+  const address = await app.start();
+  const client = http2.connect(address.url, { ca: cert.certPem });
+  const streams: http2.ClientHttp2Stream[] = [];
+  try {
+    const signedIn = await signInTestMember(app.identity, "1001");
+    const created = await new Promise<{ status: number; body: string; location: string }>((resolve, reject) => {
+      const request = client.request({
+        ":method": "POST", ":path": "/sessions", cookie: signedIn.cookie,
+        "content-type": "application/json", accept: "application/json", origin: address.url,
+      });
+      let status = 0;
+      let body = "";
+      let location = "";
+      request.setEncoding("utf8");
+      request.on("response", (headers) => { status = Number(headers[":status"]); location = String(headers.location ?? ""); });
+      request.on("data", (chunk: string) => { body += chunk; });
+      request.on("error", reject);
+      request.on("end", () => resolve({ status, body, location }));
+      request.end(JSON.stringify({ title: "HTTP/2 create", csrfToken: signedIn.csrfToken }));
+    });
+    assert.equal(created.status, 303, created.body);
+    assert.match(created.location, /^\/sessions\/[a-z0-9-]+$/);
+    const session = await app.sessions.createSession({ githubId: "1001", login: "alice" }, { title: "Many open tabs" });
+    await Promise.all(Array.from({ length: 8 }, () => new Promise<void>((resolve, reject) => {
+      const request = client.request({ ":path": `/sessions/${session.id}/events`, cookie: signedIn.cookie });
+      streams.push(request);
+      let body = "";
+      request.setEncoding("utf8");
+      request.setTimeout(5_000, () => reject(new Error("An SSE subscription was stuck behind the browser connection limit")));
+      request.on("error", reject);
+      request.on("response", (headers) => {
+        if (headers[":status"] !== 200) reject(new Error(`Unexpected SSE status ${headers[":status"]}`));
+      });
+      request.on("data", (chunk: string) => {
+        body += chunk;
+        if (body.includes("event: session.snapshot")) {
+          request.setTimeout(0);
+          resolve();
+        }
+      });
+      request.end();
+    })));
+    assert.equal(client.alpnProtocol, "h2");
+    assert.equal(streams.length, 8);
+  } finally {
+    for (const stream of streams) stream.close();
+    client.destroy();
+    await app.stop();
+    fs.rmSync(cert.dir, { recursive: true, force: true });
+  }
+});
 
 test("TLS config: optional HTTPS startup with self-signed cert sets Secure cookies on logout while plain loopback HTTP omits Secure", async () => {
   const cert = generateSelfSignedCert("127.0.0.1");

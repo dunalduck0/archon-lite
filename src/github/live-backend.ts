@@ -7,6 +7,7 @@ import {
   GitHubAuthError,
   GitHubConflictError,
   GitHubNotFoundError,
+  GitHubRateLimitError,
 } from "./errors.ts";
 import type {
   FindPullRequestByIntentContext,
@@ -63,6 +64,7 @@ interface GitHubApiPullRequest {
   readonly user?: { readonly id?: number; readonly login?: string } | null;
   readonly head?: { readonly sha?: string; readonly ref?: string } | null;
   readonly base?: { readonly ref?: string } | null;
+  readonly requested_teams?: readonly { readonly slug?: string }[];
 }
 
 interface GitHubApiCheckRun {
@@ -303,11 +305,16 @@ function parseNextLinkUrl(linkHeader: string | null): string | null {
   return null;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function deriveLivePullRequestStatus(params: {
   readonly pr: GitHubApiPullRequest;
   readonly checkRuns: readonly GitHubApiCheckRun[];
   readonly commitStatus: GitHubApiCommitStatusResponse;
   readonly reviews: readonly GitHubApiReview[];
+  readonly unresolvedReviewThreads: number;
   readonly headSha: string;
   readonly redactor: Redactor;
 }): {
@@ -318,6 +325,10 @@ function deriveLivePullRequestStatus(params: {
   readonly reviewsApproved: boolean;
   readonly branchProtectionSatisfied: boolean;
   readonly feedbackSummary?: string;
+  readonly pendingCheckNames: readonly string[];
+  readonly failedCheckNames: readonly string[];
+  readonly reviewFeedbackId?: string;
+  readonly changeRequestReviewers: readonly string[];
 } {
   const { pr, checkRuns, commitStatus, reviews, headSha, redactor } = params;
   const merged = pr.merged === true;
@@ -354,6 +365,7 @@ function deriveLivePullRequestStatus(params: {
   const totalChecks = latestCheckRuns.length + commitStatuses.length;
 
   const failedCheckNames: string[] = [];
+  const pendingCheckNames: string[] = [];
   let hasPendingCi = false;
 
   for (const run of latestCheckRuns) {
@@ -361,6 +373,7 @@ function deriveLivePullRequestStatus(params: {
     const conclusion = (run.conclusion ?? "").toLowerCase();
     if (runStatus !== "completed") {
       hasPendingCi = true;
+      pendingCheckNames.push(run.name?.trim() || "check");
     } else if (FAILING_CHECK_CONCLUSIONS.has(conclusion)) {
       failedCheckNames.push(run.name?.trim() || "check");
     }
@@ -372,6 +385,7 @@ function deriveLivePullRequestStatus(params: {
       failedCheckNames.push(st.context?.trim() || "status");
     } else if (stState === "pending") {
       hasPendingCi = true;
+      pendingCheckNames.push(st.context?.trim() || "status");
     }
   }
 
@@ -396,7 +410,7 @@ function deriveLivePullRequestStatus(params: {
   // Track latest decisive review state per reviewer (COMMENTED does not override APPROVED/CHANGES_REQUESTED).
   const latestReviewByUser = new Map<
     string,
-    { readonly state: "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"; readonly body: string }
+    { readonly state: "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"; readonly body: string; readonly id?: number }
   >();
   for (const review of reviews) {
     const state = (review.state ?? "").toUpperCase();
@@ -409,18 +423,23 @@ function deriveLivePullRequestStatus(params: {
     latestReviewByUser.set(reviewerKey, {
       state,
       body: typeof review.body === "string" ? review.body.trim() : "",
+      ...(typeof review.id === "number" ? { id: review.id } : {}),
     });
   }
 
   let hasApproval = false;
   let hasChangesRequested = false;
   const changeRequestBodies: string[] = [];
+  const changeRequestReviewers: string[] = [];
+  const changeRequestIds: number[] = [];
 
   for (const [reviewer, rev] of latestReviewByUser.entries()) {
     if (rev.state === "APPROVED") {
       hasApproval = true;
     } else if (rev.state === "CHANGES_REQUESTED") {
       hasChangesRequested = true;
+      changeRequestReviewers.push(redactor.redactForStorage(reviewer));
+      if (rev.id !== undefined) changeRequestIds.push(rev.id);
       if (rev.body.length > 0) {
         changeRequestBodies.push(`${reviewer}: ${rev.body}`);
       } else {
@@ -448,7 +467,8 @@ function deriveLivePullRequestStatus(params: {
     status = "ci_failed";
   } else if (hasChangesRequested) {
     status = "changes_requested";
-  } else if (!draft && checksPassed && reviewsApproved && branchProtectionSatisfied) {
+  } else if (!draft && checksPassed && reviewsApproved && branchProtectionSatisfied &&
+    params.unresolvedReviewThreads === 0) {
     status = "approved";
   } else {
     status = "open";
@@ -460,6 +480,9 @@ function deriveLivePullRequestStatus(params: {
   }
   if (changeRequestBodies.length > 0) {
     feedbackParts.push(`Changes requested: ${changeRequestBodies.join("; ")}`);
+  }
+  if (params.unresolvedReviewThreads > 0) {
+    feedbackParts.push(`Unresolved review threads: ${params.unresolvedReviewThreads}`);
   }
   let feedbackSummary: string | undefined;
   if (feedbackParts.length > 0) {
@@ -473,6 +496,11 @@ function deriveLivePullRequestStatus(params: {
     checksPassed,
     reviewsApproved,
     branchProtectionSatisfied,
+    pendingCheckNames: [...new Set(pendingCheckNames.map((name) => redactor.redactForStorage(name)))],
+    failedCheckNames: [...new Set(failedCheckNames.map((name) => redactor.redactForStorage(name)))],
+    changeRequestReviewers,
+    ...(changeRequestIds.length > 0 && changeRequestIds.length === changeRequestReviewers.length
+      ? { reviewFeedbackId: changeRequestIds.sort((a, b) => a - b).join(",") } : {}),
     ...(feedbackSummary !== undefined ? { feedbackSummary } : {}),
   };
 }
@@ -492,6 +520,7 @@ function mapApiPrToRecord(
     readonly checksPassed?: boolean;
     readonly reviewsApproved?: boolean;
     readonly branchProtectionSatisfied?: boolean;
+    readonly unresolvedReviewThreads?: number;
     readonly feedbackSummary?: string;
   },
   redactor: Redactor,
@@ -523,7 +552,7 @@ function mapApiPrToRecord(
     createdByLogin: defaults.authorLogin ?? pr.user?.login ?? "",
     checksPassed: defaults.checksPassed ?? status === "merged",
     reviewsApproved: defaults.reviewsApproved ?? status === "merged",
-    unresolvedReviewThreads: 0,
+    unresolvedReviewThreads: defaults.unresolvedReviewThreads ?? -1,
     branchProtectionSatisfied: defaults.branchProtectionSatisfied ?? status === "merged",
     ...(defaults.feedbackSummary !== undefined
       ? { feedbackSummary: defaults.feedbackSummary }
@@ -542,6 +571,10 @@ export function createLiveGitHubAdapter(
   const gitBaseUrl = options.gitBaseUrl ?? "https://github.com";
   const defaultBaseBranch = options.defaultBaseBranch ?? "main";
   const redactor: Redactor = options.redactor ?? defaultRedactor;
+  const pausedUntil = new Map<string, number>();
+  const pollingPausedUntil = new Map<string, number>();
+  const requestBudgets = new Map<string, Array<{ at: number; cost: number }>>();
+  const responseCache = new Map<string, { status: number; data: unknown; headers: Headers; etag: string }>();
 
   async function apiRequest<T>(params: {
     readonly method: string;
@@ -549,29 +582,53 @@ export function createLiveGitHubAdapter(
     readonly token: string;
     readonly authorLogin?: string;
     readonly body?: unknown;
+    readonly caller?: GetPullRequestStatusInput["caller"];
   }): Promise<{ readonly status: number; readonly data: T; readonly headers: Headers }> {
     const url = /^https?:\/\//i.test(params.urlOrPath)
       ? params.urlOrPath
       : `${apiBaseUrl}${params.urlOrPath}`;
+    const now = Date.now();
+    const retryAt = Math.max(pausedUntil.get(params.token) ?? 0,
+      params.caller === "poller" ? pollingPausedUntil.get(params.token) ?? 0 : 0);
+    if (retryAt > now) throw new GitHubRateLimitError(retryAt);
+    const cacheKey = `${params.token}\0${url}`;
+    const cached = params.method === "GET" ? responseCache.get(cacheKey) : undefined;
 
     const headers: Record<string, string> = {
       Authorization: `Bearer ${params.token}`,
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "archon-lite",
+      ...(cached ? { "If-None-Match": cached.etag } : {}),
     };
     let encodedBody: string | undefined;
     if (params.body !== undefined) {
       headers["Content-Type"] = "application/json";
       encodedBody = JSON.stringify(params.body);
     }
+    const actor = params.authorLogin?.toLowerCase() ?? params.token;
+    const charges = (requestBudgets.get(actor) ?? []).filter((charge) => charge.at > now - 3_600_000 && charge.cost > 0);
+    const reservedCost = params.method === "POST" && new URL(url).pathname.endsWith("/graphql") ? 10 : 1;
+    if (charges.reduce((total, charge) => total + charge.cost, 0) + reservedCost > 900) {
+      throw new GitHubRateLimitError(charges[0]!.at + 3_600_000);
+    }
+    const charge = { at: now, cost: reservedCost };
+    charges.push(charge);
+    requestBudgets.set(actor, charges);
 
-    const res = await fetchImpl(url, {
-      method: params.method,
-      headers,
-      ...(encodedBody !== undefined ? { body: encodedBody } : {}),
-    });
-
+    let res: Response;
+    try {
+      res = await fetchImpl(url, {
+        method: params.method,
+        headers,
+        ...(encodedBody !== undefined ? { body: encodedBody } : {}),
+      });
+    } catch (error) {
+      console.info(redactor.redactForLog(JSON.stringify({ event: "github.api", timestamp: new Date().toISOString(),
+        author: params.authorLogin ?? null, caller: params.caller ?? "operation",
+        method: params.method, endpoint: new URL(url).pathname, status: null, networkError: true })));
+      throw error;
+    }
     const rawText = await res.text();
     let parsed: unknown = undefined;
     if (rawText.trim().length > 0) {
@@ -582,12 +639,51 @@ export function createLiveGitHubAdapter(
       }
     }
 
+    const graphData = isRecord(parsed) && isRecord(parsed.data) ? parsed.data : undefined;
+    const graphRate = graphData !== undefined && isRecord(graphData.rateLimit) ? graphData.rateLimit : undefined;
+    charge.cost = res.status === 304 ? 0
+      : graphRate !== undefined && typeof graphRate.cost === "number" && Number.isFinite(graphRate.cost) && graphRate.cost >= 0
+        ? graphRate.cost : 1;
+    console.info(redactor.redactForLog(JSON.stringify({ event: "github.api", timestamp: new Date().toISOString(),
+      author: params.authorLogin ?? null, caller: params.caller ?? "operation",
+      method: params.method, endpoint: new URL(url).pathname, status: res.status,
+      remaining: res.headers.get("x-ratelimit-remaining"), reset: res.headers.get("x-ratelimit-reset"),
+      used: res.headers.get("x-ratelimit-used"), limit: res.headers.get("x-ratelimit-limit"),
+      resource: res.headers.get("x-ratelimit-resource"), retryAfter: res.headers.get("retry-after"),
+      localBudgetCost: charge.cost })));
     const apiMessage =
       typeof parsed === "object" &&
       parsed !== null &&
       typeof (parsed as { message?: unknown }).message === "string"
         ? (parsed as { message: string }).message
         : rawText.slice(0, 200);
+    const remaining = res.headers.get("x-ratelimit-remaining");
+    const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
+    const retryHeader = res.headers.get("retry-after");
+    const retrySeconds = retryHeader !== null && /^\d+(?:\.\d+)?$/.test(retryHeader) ? Number(retryHeader) : undefined;
+    const retryDate = retryHeader !== null ? Date.parse(retryHeader) : NaN;
+    const deadlineHints = [
+      retrySeconds !== undefined && Number.isFinite(retrySeconds) ? Date.now() + retrySeconds * 1000 : 0,
+      Number.isFinite(retryDate) ? retryDate : 0,
+      remaining === "0" && Number.isFinite(reset) ? reset : 0,
+    ].filter((deadline) => deadline > Date.now());
+    const pauseDeadline = Math.max(Date.now() + 1000,
+      ...(deadlineHints.length ? deadlineHints : [Date.now() + 60_000]));
+    const graphErrors = typeof parsed === "object" && parsed !== null && "errors" in parsed && Array.isArray(parsed.errors) ? parsed.errors : [];
+    const throttled = res.status === 429 ||
+      (res.status === 403 && (remaining === "0" || retryHeader !== null || /rate limit|abuse detection/i.test(apiMessage))) ||
+      graphErrors.some((error: unknown) => typeof error === "object" && error !== null && "type" in error && error.type === "RATE_LIMITED");
+    if (remaining === "0" || throttled) pausedUntil.set(params.token, pauseDeadline);
+    if (remaining !== null && /^\d+$/.test(remaining) && Number(remaining) <= 100 && Number.isFinite(reset) && reset > Date.now()) {
+      pollingPausedUntil.set(params.token, reset);
+    }
+    if (throttled) throw new GitHubRateLimitError(pauseDeadline);
+    if (res.status === 304) {
+      if (!cached) throw new GitHubAdapterError("GitHub returned 304 without a cached representation.", { statusCode: 502 });
+      const validatedHeaders = new Headers(cached.headers);
+      res.headers.forEach((value, key) => validatedHeaders.set(key, value));
+      return { status: cached.status, data: cached.data as T, headers: validatedHeaders };
+    }
 
     if (res.status === 401 || res.status === 403) {
       const who = params.authorLogin ? ` for "${params.authorLogin}"` : "";
@@ -614,12 +710,155 @@ export function createLiveGitHubAdapter(
         { statusCode: res.status },
       );
     }
+    const etag = res.headers.get("etag");
+    if (params.method === "GET" && etag) {
+      responseCache.delete(cacheKey);
+      responseCache.set(cacheKey, { status: res.status, data: parsed, headers: new Headers(res.headers), etag });
+      if (responseCache.size > 512) responseCache.delete(responseCache.keys().next().value!);
+    }
 
     return {
       status: res.status,
       data: parsed as T,
       headers: res.headers,
     };
+  }
+
+  async function fetchReviewObservation(params: {
+    readonly caller?: GetPullRequestStatusInput["caller"];
+    readonly authorLogin?: string;
+    readonly owner: string;
+    readonly name: string;
+    readonly prNumber: number;
+    readonly token: string;
+    readonly headSha: string;
+    readonly branch: string;
+    readonly requestedTeams?: readonly { readonly slug?: string }[];
+  }): Promise<{ readonly unresolvedReviewThreads: number; readonly requestedReviewers: readonly string[] }> {
+    const invalidObservation = () => new GitHubAdapterError(
+      "GitHub review observation failed or was incomplete. Retry before merging.",
+      { statusCode: 502 },
+    );
+    let unresolvedReviewThreads = 0;
+    const requestedReviewers = new Set<string>();
+    let threadsAfter: string | null = null;
+    let reviewersAfter: string | null = null;
+    let threadsDone = false;
+    let reviewersDone = false;
+    const seenThreadCursors = new Set<string>();
+    const seenReviewerCursors = new Set<string>();
+    // Both connections are bounded independently; a truncated result is never a successful observation.
+    const nextCursor = (pageInfo: unknown, seen: Set<string>): string | null => {
+      if (!isRecord(pageInfo) || typeof pageInfo.hasNextPage !== "boolean") {
+        throw invalidObservation();
+      }
+      if (!pageInfo.hasNextPage) return null;
+      if (typeof pageInfo.endCursor !== "string" || pageInfo.endCursor.length === 0 ||
+        seen.has(pageInfo.endCursor)) {
+        throw invalidObservation();
+      }
+      seen.add(pageInfo.endCursor);
+      return pageInfo.endCursor;
+    };
+    try {
+      for (let page = 0; page < MAX_PULL_LIST_PAGES; page += 1) {
+        const res = await apiRequest<unknown>({
+          method: "POST",
+          caller: params.caller ?? "observer",
+          ...(params.authorLogin !== undefined ? { authorLogin: params.authorLogin } : {}),
+          urlOrPath: apiBaseUrl.endsWith("/api/v3")
+            ? `${apiBaseUrl.slice(0, -3)}/graphql`
+            : "/graphql",
+          token: params.token,
+          body: {
+            query: `query PullRequestReviewObservation(
+              $owner: String!, $name: String!, $number: Int!,
+              $threadsAfter: String, $reviewersAfter: String
+            ) {
+              rateLimit { cost }
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  headRefOid headRefName
+                  reviewThreads(first: 100, after: $threadsAfter) {
+                    nodes { isResolved }
+                    pageInfo { hasNextPage endCursor }
+                  }
+                  reviewRequests(first: 100, after: $reviewersAfter) {
+                    nodes {
+                      requestedReviewer { __typename ... on User { login } }
+                    }
+                    pageInfo { hasNextPage endCursor }
+                  }
+                }
+              }
+            }`,
+            variables: {
+              owner: params.owner, name: params.name, number: params.prNumber,
+              threadsAfter, reviewersAfter,
+            },
+          },
+        });
+        const body = res.data;
+        if (!isRecord(body) || (body.errors !== undefined &&
+          (!Array.isArray(body.errors) || body.errors.length > 0)) ||
+          !isRecord(body.data) || !isRecord(body.data.repository) ||
+          !isRecord(body.data.repository.pullRequest)) {
+          throw invalidObservation();
+        }
+        const pr = body.data.repository.pullRequest;
+        // Never combine results from a different branch or head with the REST checks.
+        if (typeof pr.headRefOid !== "string" ||
+          pr.headRefOid.toLowerCase() !== params.headSha || pr.headRefName !== params.branch) {
+          throw invalidObservation();
+        }
+        if (!threadsDone) {
+          const connection = pr.reviewThreads;
+          if (!isRecord(connection) || !Array.isArray(connection.nodes)) throw invalidObservation();
+          for (const thread of connection.nodes) {
+            if (!isRecord(thread) || typeof thread.isResolved !== "boolean") throw invalidObservation();
+            if (!thread.isResolved) unresolvedReviewThreads += 1;
+          }
+          threadsAfter = nextCursor(connection.pageInfo, seenThreadCursors);
+          threadsDone = threadsAfter === null;
+        }
+        if (!reviewersDone) {
+          const connection = pr.reviewRequests;
+          if (!isRecord(connection) || !Array.isArray(connection.nodes)) throw invalidObservation();
+          for (const node of connection.nodes) {
+            if (!isRecord(node) || !isRecord(node.requestedReviewer)) throw invalidObservation();
+            const reviewer = node.requestedReviewer;
+            let name: string;
+            if (reviewer.__typename === "User" && typeof reviewer.login === "string" && reviewer.login.trim()) {
+              name = reviewer.login.trim();
+            } else if (reviewer.__typename === "Team") {
+              // Team.slug in GraphQL requires read:org; the PR REST response needs only repo.
+              if (!params.requestedTeams?.length) throw invalidObservation();
+              for (const team of params.requestedTeams) {
+                if (!isRecord(team) || typeof team.slug !== "string" || !team.slug.trim()) throw invalidObservation();
+                requestedReviewers.add(redactor.redactForStorage(`team:${team.slug.trim()}`));
+              }
+              continue;
+            } else {
+              throw invalidObservation();
+            }
+            requestedReviewers.add(redactor.redactForStorage(name));
+          }
+          reviewersAfter = nextCursor(connection.pageInfo, seenReviewerCursors);
+          reviewersDone = reviewersAfter === null;
+        }
+        if (threadsDone && reviewersDone) {
+          return { unresolvedReviewThreads, requestedReviewers: [...requestedReviewers] };
+        }
+      }
+      throw invalidObservation();
+    } catch (error) {
+      // Do not expose GraphQL errors, response bodies, or fetch exceptions (including their causes).
+      if (error instanceof GitHubRateLimitError) throw error;
+      if (error instanceof GitHubAuthError) {
+        throw new GitHubAuthError("GitHub authorization failed. Please sign in with GitHub again.");
+      }
+      throw invalidObservation();
+    }
   }
 
   async function fetchPullRequestObservation(
@@ -635,6 +874,7 @@ export function createLiveGitHubAdapter(
       method: "GET",
       urlOrPath: `/repos/${repo.full}/pulls/${input.prNumber}`,
       token,
+      caller: input.caller ?? "observer",
       ...(input.authorLogin !== undefined ? { authorLogin: input.authorLogin } : {}),
     });
     const pr = prRes.data;
@@ -646,24 +886,34 @@ export function createLiveGitHubAdapter(
       );
     }
 
-    const [checkRunsRes, statusRes, reviewsRes] = await Promise.all([
+    const [checkRunsRes, statusRes, reviewsRes, reviewObservation] = await Promise.all([
       apiRequest<GitHubApiCheckRunsResponse>({
         method: "GET",
         urlOrPath: `/repos/${repo.full}/commits/${headSha}/check-runs?per_page=100`,
         token,
+        caller: input.caller ?? "observer",
         ...(input.authorLogin !== undefined ? { authorLogin: input.authorLogin } : {}),
       }),
       apiRequest<GitHubApiCommitStatusResponse>({
         method: "GET",
         urlOrPath: `/repos/${repo.full}/commits/${headSha}/status`,
         token,
+        caller: input.caller ?? "observer",
         ...(input.authorLogin !== undefined ? { authorLogin: input.authorLogin } : {}),
       }),
       apiRequest<readonly GitHubApiReview[]>({
         method: "GET",
         urlOrPath: `/repos/${repo.full}/pulls/${input.prNumber}/reviews?per_page=100`,
         token,
+        caller: input.caller ?? "observer",
         ...(input.authorLogin !== undefined ? { authorLogin: input.authorLogin } : {}),
+      }),
+      fetchReviewObservation({
+        owner: repo.owner, name: repo.name, prNumber: input.prNumber,
+        caller: input.caller ?? "observer",
+        ...(input.authorLogin !== undefined ? { authorLogin: input.authorLogin } : {}),
+        token, headSha, branch: pr.head?.ref?.trim() ?? "",
+        ...(pr.requested_teams !== undefined ? { requestedTeams: pr.requested_teams } : {}),
       }),
     ]);
 
@@ -672,6 +922,7 @@ export function createLiveGitHubAdapter(
       checkRuns: Array.isArray(checkRunsRes.data?.check_runs) ? checkRunsRes.data.check_runs : [],
       commitStatus: statusRes.data ?? {},
       reviews: Array.isArray(reviewsRes.data) ? reviewsRes.data : [],
+      unresolvedReviewThreads: reviewObservation.unresolvedReviewThreads,
       headSha,
       redactor,
     });
@@ -691,10 +942,14 @@ export function createLiveGitHubAdapter(
       status: derived.status,
       prState: derived.prState,
       ciStatus: derived.ciStatus,
+      pendingCheckNames: derived.pendingCheckNames,
+      failedCheckNames: derived.failedCheckNames,
+      requestedReviewers: [...new Set([...reviewObservation.requestedReviewers, ...derived.changeRequestReviewers])],
+      ...(derived.reviewFeedbackId !== undefined ? { reviewFeedbackId: derived.reviewFeedbackId } : {}),
       ...(pr.user?.login ? { createdByLogin: pr.user.login } : {}),
       checksPassed: derived.checksPassed,
       reviewsApproved: derived.reviewsApproved,
-      unresolvedReviewThreads: 0,
+      unresolvedReviewThreads: reviewObservation.unresolvedReviewThreads,
       branchProtectionSatisfied: derived.branchProtectionSatisfied,
       ...(derived.feedbackSummary !== undefined
         ? { feedbackSummary: derived.feedbackSummary }
@@ -705,8 +960,56 @@ export function createLiveGitHubAdapter(
     return { obs, pr };
   }
 
+  async function findPullRequestReply(input: import("./types.ts").PullRequestReplyInput) {
+    const repo = assertValidRepo(input.repo);
+    const token = assertValidToken(input.githubToken, input.authorLogin);
+    if (!Number.isSafeInteger(input.prNumber) || input.prNumber < 1 || !/^[a-zA-Z0-9-]+$/.test(input.intentId)) {
+      throw new GitHubAdapterError("Invalid pull request reply intent.", { statusCode: 400 });
+    }
+    const marker = `<!-- archon-reply:${input.intentId} -->`;
+    const matches: import("./types.ts").PullRequestReply[] = [];
+    for (let page = 1; ; page += 1) {
+      const response = await apiRequest<unknown>({
+        method: "GET", token,
+        ...(input.authorLogin !== undefined ? { authorLogin: input.authorLogin } : {}),
+        urlOrPath: `/repos/${repo.full}/issues/${input.prNumber}/comments?per_page=100&page=${page}`,
+      });
+      if (!Array.isArray(response.data)) throw new GitHubAdapterError("Invalid PR comment observation.", { statusCode: 502 });
+      for (const comment of response.data) {
+        if (isRecord(comment) && typeof comment.body === "string" && comment.body.includes(marker)) {
+          if (typeof comment.id !== "number" || !Number.isSafeInteger(comment.id) || typeof comment.html_url !== "string") {
+            throw new GitHubAdapterError("Invalid reconciled PR comment.", { statusCode: 502 });
+          }
+          matches.push({ commentId: comment.id, url: comment.html_url });
+        }
+      }
+      if (response.data.length < 100) break;
+    }
+    if (matches.length > 1) throw new GitHubConflictError("Multiple comments match this reply intent; reconcile manually.");
+    return matches[0] ?? null;
+  }
+
   return {
     mode: "live",
+    findPullRequestReply,
+    async replyToPullRequest(input) {
+      const existing = await findPullRequestReply(input);
+      if (existing) return existing;
+      const repo = assertValidRepo(input.repo);
+      const token = assertValidToken(input.githubToken, input.authorLogin);
+      const body = redactor.redactForStorage(input.body.trim());
+      if (!body) throw new GitHubAdapterError("Reply body must not be empty.", { statusCode: 400 });
+      const response = await apiRequest<unknown>({
+        method: "POST", token,
+        ...(input.authorLogin !== undefined ? { authorLogin: input.authorLogin } : {}),
+        urlOrPath: `/repos/${repo.full}/issues/${input.prNumber}/comments`,
+        body: { body: `${body}\n\n<!-- archon-reply:${input.intentId} -->` },
+      });
+      if (!isRecord(response.data) || typeof response.data.id !== "number" || typeof response.data.html_url !== "string") {
+        throw new GitHubAdapterError("PR reply response is invalid; reconcile the intent before retrying.", { statusCode: 502 });
+      }
+      return { commentId: response.data.id, url: response.data.html_url };
+    },
     storageMode: "live",
 
     async migrate(): Promise<void> {
@@ -714,7 +1017,10 @@ export function createLiveGitHubAdapter(
     },
 
     async dispose(): Promise<void> {
-      // No persistent resources to close.
+      pausedUntil.clear();
+      pollingPausedUntil.clear();
+      requestBudgets.clear();
+      responseCache.clear();
     },
 
     failNextOpenAfterCommit(): void {
@@ -756,7 +1062,13 @@ export function createLiveGitHubAdapter(
         input.authorEmail?.trim() ||
         `${input.authorId.trim()}+${authorLogin}@users.noreply.github.com`;
       const remoteUrl = buildGitRemoteUrl(repo.full, gitBaseUrl);
-      const env = buildEphemeralGitEnv(remoteUrl, token);
+      const env = {
+        ...buildEphemeralGitEnv(remoteUrl, token),
+        GIT_AUTHOR_NAME: authorLogin,
+        GIT_AUTHOR_EMAIL: authorEmail,
+        GIT_COMMITTER_NAME: authorLogin,
+        GIT_COMMITTER_EMAIL: authorEmail,
+      };
 
       // Ensure origin points to the clean remote URL (zero tokens in .git/config).
       try {
@@ -877,10 +1189,50 @@ export function createLiveGitHubAdapter(
         }
       }
 
-      // Push HEAD:refs/heads/<branch> using ephemeral author credentials.
+      // The SDK can pre-commit in its container. Normalize only unpublished run
+      // commits, preserving their trees and all existing remote ancestors.
+      const unpublished = await runGitCommand([
+        "-C", worktreePath, "rev-list", "--reverse", "--topo-order", "--max-count=101",
+        "HEAD", "--not", "--remotes=origin",
+      ], { env });
+      const commits = unpublished.stdout.trim().split(/\s+/).filter(Boolean);
+      if (commits.length > 100) {
+        throw new GitHubConflictError("More than 100 unpublished commits require manual review before this run can push.");
+      }
+      const rewritten = new Map<string, string>();
+      for (const sha of commits) {
+        const metadata = await runGitCommand([
+          "-C", worktreePath, "show", "-s", "--format=%T%n%P%n%an%n%ae%n%cn%n%ce%n%B", sha,
+        ], { env });
+        const [tree, parentLine, author, email, committer, committerEmail, ...messageLines] = metadata.stdout.split("\n");
+        const parents = (parentLine?.trim().split(/\s+/).filter(Boolean) ?? []);
+        const newParents = parents.map((parent) => rewritten.get(parent) ?? parent);
+        const message = messageLines.join("\n").trimEnd();
+        const safeMessage = redactor.redactForStorage(message);
+        if (author === authorLogin && email === authorEmail &&
+            committer === authorLogin && committerEmail === authorEmail &&
+            parents.every((parent, index) => parent === newParents[index]) && message === safeMessage) {
+          continue;
+        }
+        const result = await runGitCommand([
+          "-C", worktreePath, "commit-tree", tree!,
+          ...newParents.flatMap((parent) => ["-p", parent]), "-m", safeMessage,
+        ], { env });
+        rewritten.set(sha, result.stdout.trim());
+      }
+      const originalHead = await runGitCommand(["-C", worktreePath, "rev-parse", "HEAD"], { env });
+      const rewrittenHead = rewritten.get(originalHead.stdout.trim());
+      if (rewrittenHead) {
+        await runGitCommand(["-C", worktreePath, "update-ref", "HEAD", rewrittenHead, originalHead.stdout.trim()], { env });
+      }
+      const revParse = await runGitCommand(["-C", worktreePath, "rev-parse", "HEAD"], { env });
+      const headSha = assertValidSha(revParse.stdout.trim(), "headSha");
+      await input.onPrepared?.(headSha);
+
+      // Push the prepared commit using ephemeral author credentials.
       try {
         await runGitCommand(
-          ["-C", worktreePath, "push", "origin", `HEAD:refs/heads/${branch}`],
+          ["-C", worktreePath, "push", "origin", `${headSha}:refs/heads/${branch}`],
           { env },
         );
       } catch (error) {
@@ -900,9 +1252,6 @@ export function createLiveGitHubAdapter(
           { statusCode: 502 },
         );
       }
-
-      const revParse = await runGitCommand(["-C", worktreePath, "rev-parse", "HEAD"], { env });
-      const headSha = assertValidSha(revParse.stdout.trim(), "headSha");
 
       return {
         repo: repo.full,
@@ -1054,6 +1403,34 @@ export function createLiveGitHubAdapter(
       return null;
     },
 
+    async getBranchHead(input): Promise<string | null> {
+      const repo = assertValidRepo(input.repo);
+      const branch = assertValidBranch(input.branch);
+      const token = assertValidToken(input.githubToken, input.authorLogin);
+      try {
+        const res = await apiRequest<unknown>({
+          method: "GET",
+          ...(input.authorLogin !== undefined ? { authorLogin: input.authorLogin } : {}),
+          urlOrPath: `/repos/${repo.full}/git/ref/heads/${encodeURIComponent(branch)}`,
+          token,
+        });
+        if (!isRecord(res.data) || !isRecord(res.data.object) ||
+          typeof res.data.object.sha !== "string" || !SHA_PATTERN.test(res.data.object.sha)) {
+          throw new GitHubAdapterError("Invalid branch head observation.", { statusCode: 502 });
+        }
+        return res.data.object.sha.toLowerCase();
+      } catch (error) {
+        if (error instanceof GitHubNotFoundError) return null;
+        if (error instanceof GitHubRateLimitError) throw error;
+        if (error instanceof GitHubAuthError) {
+          throw new GitHubAuthError("GitHub authorization failed. Please sign in with GitHub again.");
+        }
+        throw new GitHubAdapterError("GitHub branch head observation failed. Retry before pushing.", {
+          statusCode: 502,
+        });
+      }
+    },
+
     async getPullRequestStatus(
       input: GetPullRequestStatusInput,
     ): Promise<PullRequestStatusObservation> {
@@ -1076,6 +1453,7 @@ export function createLiveGitHubAdapter(
 
       // 1. Recheck live headSha and required checks/reviews before attempting merge.
       const { obs, pr } = await fetchPullRequestObservation({
+        caller: "merge",
         repo: repo.full,
         prNumber: input.prNumber,
         githubToken: token,
@@ -1100,12 +1478,13 @@ export function createLiveGitHubAdapter(
             checksPassed: true,
             reviewsApproved: true,
             branchProtectionSatisfied: true,
+            unresolvedReviewThreads: obs.unresolvedReviewThreads,
           },
           redactor,
         );
       }
 
-      if (obs.status !== "approved") {
+      if (obs.status !== "approved" || obs.unresolvedReviewThreads !== 0) {
         throw new GitHubConflictError(
           `Pull request #${input.prNumber} is not mergeable (status: ${obs.status}, checksPassed: ${obs.checksPassed}, reviewsApproved: ${obs.reviewsApproved}, branchProtectionSatisfied: ${obs.branchProtectionSatisfied}).`,
           { expectedHeadSha, actualHeadSha: obs.headSha },
@@ -1118,6 +1497,7 @@ export function createLiveGitHubAdapter(
       try {
         await apiRequest<{ readonly sha?: string; readonly merged?: boolean }>({
           method: "PUT",
+          caller: "merge",
           urlOrPath: `/repos/${repo.full}/pulls/${input.prNumber}/merge`,
           token,
           authorLogin,
@@ -1149,6 +1529,7 @@ export function createLiveGitHubAdapter(
         try {
           const checkRes = await apiRequest<GitHubApiPullRequest>({
             method: "GET",
+            caller: "merge",
             urlOrPath: `/repos/${repo.full}/pulls/${input.prNumber}`,
             token,
             authorLogin,
@@ -1164,13 +1545,17 @@ export function createLiveGitHubAdapter(
                 checksPassed: true,
                 reviewsApproved: true,
                 branchProtectionSatisfied: true,
+                unresolvedReviewThreads: obs.unresolvedReviewThreads,
               },
               redactor,
             );
           }
         } catch (inspectError) {
           if (inspectError instanceof GitHubAuthError) {
-            throw inspectError;
+            throw new GitHubAdapterError(
+              "Uncertain merge outcome: GitHub rejected the reconciliation read. Next action: restore this author's GitHub access and inspect the PR before retrying.",
+              { statusCode: 503, cause: inspectError },
+            );
           }
         }
         throw new GitHubAdapterError(
@@ -1196,6 +1581,7 @@ export function createLiveGitHubAdapter(
           checksPassed: true,
           reviewsApproved: true,
           branchProtectionSatisfied: true,
+          unresolvedReviewThreads: obs.unresolvedReviewThreads,
         },
         redactor,
       );

@@ -3,40 +3,51 @@ Compact, local-first, Linux-first coding-agent harness running 24/7 on Ubuntu 26
 
 Each version's working design lives at `docs/design-docs/design.md` and grows toward the read-only v1.0 target in [`docs/target/`](docs/target/README.md).
 
+See the [operator and user guide](docs/user-guide.md) for Ubuntu installation,
+service setup, sign-in, admission and everyday workflows. The
+[live Edge walkthrough](docs/versions/evidence/e2e/README.md) distinguishes fresh
+captures from retained evidence and steps awaiting a human.
+
 ## Running locally
 
-Requires Node.js 24+. By default the server binds to loopback `127.0.0.1:4301`, uses in-memory storage when `DATABASE_URL` is omitted, uses the deterministic offline adapter stand-in when no live Copilot token is configured, and uses stand-in GitHub sign-in (`ARCHON_AUTH_MODE=standin`) when live GitHub OAuth credentials are omitted:
+Requires Node.js 24+, PostgreSQL, rootless Docker, an enabled GitHub OAuth device
+app and admitted accounts with Copilot access. Production uses real GitHub and
+Copilot adapters. Missing configuration fails startup: there is **no runtime
+stand-in, fixture route, in-memory database fallback or host-shell fallback**.
+The default listen address is `127.0.0.1:4301`.
 
 ```bash
 npm start
 ```
 
-Open `http://127.0.0.1:4301/login` in Microsoft Edge and sign in with an admitted stand-in account (default seeded owner: `1001` / `alice`).
+After supplying the configuration below, open
+`http://127.0.0.1:4301/login` in Microsoft Edge and use GitHub device sign-in.
 
 ### Configuration environment variables
 
 - `HOST`: Explicit listen address (default: `127.0.0.1`). Wildcard addresses (`0.0.0.0`, `::`, `[::]`) are rejected at startup. For Ubuntu LAN deployment on `homeserver-dev`, bind exclusively to `192.168.1.55`.
 - `PORT`: Listen port (default: `4301`; use ports in `4300–4399`, e.g. `4343` with TLS on Ubuntu LAN).
 - `ARCHON_TLS_CERT` / `ARCHON_TLS_KEY`: Optional paths to PEM TLS certificate and private key files. When both are set, the server listens over `node:https` and automatically adds the `Secure` attribute to session cookies (both issuance and logout clearing). Setting only one of the two variables or providing unreadable, corrupt, or mismatched cert/key material fails fast at startup (`InvalidTlsConfigError`) without downgrading to HTTP or disclosing key material. When both are omitted, the server serves plain HTTP on loopback without `Secure` cookies.
-- `DATABASE_URL`: Optional PostgreSQL connection string (`postgres://...`). When set, startup runs C-04 `identity_*` and C-02 `sessions_*` migrations and `sessions.recover()` before listening; an unready database or failed migration prevents startup and **never** falls back to memory. When omitted, both `identity` and `sessions` run in non-durable in-memory mode for local development and offline tests.
-- `ARCHON_AUTH_MODE`: `"github"` or `"standin"`. Defaults to `"github"` when `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are set, otherwise `"standin"`. In `"github"` mode, stand-in sign-in routes (`POST /auth/standin`) are disabled (`404`).
-- `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`: Live GitHub OAuth app credentials (required when `ARCHON_AUTH_MODE=github`).
-- `ARCHON_ADMITTED_GITHUB_IDS`: Comma-separated list of admitted GitHub account IDs seeded on startup (default in stand-in mode: `1001`). Accounts are **never** auto-admitted on sign-in; outsiders see only `"not admitted"` even when capacity is spare.
+- `DATABASE_URL`: Required PostgreSQL connection string. Startup migrates Identity, Sessions and Memory and reconciles interrupted runs before listening. Unready databases and failed migrations prevent startup.
+- `ARCHON_AUTH_MODE`: `"device"` only. Test doubles are injected by tests, not selected by runtime environment.
+- `ARCHON_GITHUB_CLIENT_ID`: Required public OAuth app client ID with device flow enabled. A client secret is not needed for this flow.
+- `ARCHON_ADMITTED_GITHUB_IDS`: Required comma-separated numeric GitHub IDs seeded on startup. Accounts are never auto-admitted; outsiders receive `"not admitted"` even when capacity remains.
 - `ARCHON_OWNER_GITHUB_ID`: Workspace owner GitHub ID (defaults to the first seeded admitted ID). Only the owner may admit members, expand the workspace admission cap (initial `2`, hard max `10`), or revoke another member (self-revocation is rejected).
-- `ARCHON_COOKIE_SECRET`: Secret used to sign HTTP-only `SameSite=Lax` browser session cookies and CSRF tokens (auto-generated ephemerally when omitted in local stand-in mode).
-- `ARCHON_COPILOT_MODE`: Optional `"offline"` or `"live"` (default: `"offline"`). In `"live"` mode, `@github/copilot-sdk` runs use isolated per-user SDK clients keyed by each run author's `copilotToken` credential grant from C-04 (`useLoggedInUser: false`, no shared process token and no host login fallback). Missing or revoked `copilotToken` grants fail only that author's runs with a redacted `Copilot authorization failed` message; `githubToken` grants remain independent.
+- `ARCHON_COOKIE_SECRET`: Persistent secret signing HTTP-only `SameSite=Lax` cookies and protecting stored credentials. Preserve it securely across restarts and restores; never commit it.
+- `ARCHON_COPILOT_MODE`: `"live"` only (default). Each run uses its original author's isolated Copilot SDK client; missing/revoked access never falls back to another identity.
 - `ARCHON_WORKTREES_DIR`: Root directory for per-run isolated Git worktrees (`<ARCHON_WORKTREES_DIR>/<runId>/`). Persisted in `sessions_runs.worktree_path` under PostgreSQL so edits survive dev container removal, Stop/Resume, and server restart.
-- `ARCHON_ARTIFACTS_DIR`: Optional root directory for SDK-only session artifact files (`<ARCHON_ARTIFACTS_DIR>/<sdkSessionId>/files/`). Defaults to `<ARCHON_WORKTREES_DIR>/session-state` when omitted. The Files panel and `GET /sessions/<id>/files/<path>` viewer strictly confine reads to these SDK-managed directories (never exposing `.git/` or arbitrary worktree internals), deterministically rename path collisions (`report.md`, `report-2.md`), and serve viewable artifacts **unredacted** to admitted workspace members while keeping conversation turns, PR metadata, SSE, and logs C-07 redacted.
-- `ARCHON_GITHUB_MODE`: `"standin"` (default) for deterministic offline/local/Ubuntu GitHub stand-in adapter (`C-08`).
+- `ARCHON_COPILOT_HOMES_DIR`: Isolated author SDK homes (default `<ARCHON_WORKTREES_DIR>/copilot-homes/<githubId>/`). Files are read only from each SDK session's `session-state/<sdkSessionId>/files/`. Artifacts are intentionally unredacted for admitted members; do not generate secrets into them.
+- `ARCHON_ARTIFACTS_DIR`: Explicit artifact-root override intended for test injection; ordinary deployment uses the author homes above.
+- `ARCHON_GITHUB_MODE`: `"live"` only (default).
 - `ARCHON_REPO_PATH`: Optional local Git bare or source repository path cloned with disabled hooks/remotes into each run's isolated worktree; when omitted, each run initializes a standalone Git repository.
-- `ARCHON_DEVCONTAINER_IMAGE`: Fixed operator-configured Docker image for `workspace.runCommand` (default: `node:24-alpine`). Repository `.devcontainer/devcontainer.json` files and model image overrides are ignored/rejected.
+- `ARCHON_DEVCONTAINER_IMAGE`: Fixed operator image for commands, default `node@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f` (Node 24 Bookworm with Git/build utilities). Pre-pull it and install the host `acl` utilities. Linux rootless UID mapping and private mode-0700 worktrees parents are required; scoped/default POSIX ACLs allow non-root writes without world-writable permissions. Keep overrides digest-pinned; repository/model image overrides are rejected.
 - `ARCHON_DEVCONTAINER_USER`: Non-root user or non-zero UID for `workspace.runCommand` containers (default: `node`; `root` and UID `0` are rejected).
-- `ARCHON_DEVCONTAINER_RUNNER`: `"docker"` (default, selected independently of `ARCHON_COPILOT_MODE`) or `"standin"` (explicit offline/Windows test injection only; never used as an automatic fallback when Docker fails).
+- `ARCHON_DEVCONTAINER_RUNNER`: `"docker"` only. Docker failure blocks the run; commands never fall back to the host.
 
-### PostgreSQL durability, readiness, restart recovery, and local mode
+### PostgreSQL durability and recovery
 
-- **Durable mode (`DATABASE_URL` set):** Both `identity_*` (admission roster, browser sessions, credentials) and `sessions_*` (sessions, participants, turns, runs, pending questions, `requestId` index, FIFO queue order, and 500-event replay log) are stored transactionally in PostgreSQL. Startup awaits both migrations and `sessions.recover()` before listening. On restart, interrupted `running` runs requeue with a fresh `attemptId` under their original author's credential, `queued` runs finish once in FIFO order, `waiting` runs stay answerable only by their author, and `stopped`/`blocked`/`finished`/`failed` runs stay in their committed state. Failed writes roll back cleanly and emit zero uncommitted state or SSE events.
-- **Non-durable local mode (`DATABASE_URL` omitted):** Both `identity` and `sessions` run in memory so local development and offline CI tests require no external database service. State is discarded when the process exits.
+- Identity, Sessions and Memory are durable PostgreSQL stores. Startup completes migration/reconciliation before listening. A saved SDK session can continue interrupted work without clearing the transcript or repeating the original prompt. Missing continuation state or an uncertain external write blocks automatic replay with a next action.
+- Tests explicitly inject in-memory persistence and service doubles from `test/helpers/`; those are not production operating modes.
 
 ### Shared sessions, turn ownership, and bookmarkable Home views
 
@@ -46,10 +57,14 @@ Open `http://127.0.0.1:4301/login` in Microsoft Edge and sign in with an admitte
 
 ### Bounded agent tools, shared Memory, live notes, and fail-closed redaction
 
-- **Bounded agent tools (`src/agent-tools/`, C-06):** Every agent run registers all 11 bounded tools on the original run author's isolated Copilot SDK client (`createSession` and `resumeSession`) bound to immutable run context (`sessionId`, `runId`, `attemptId`, `authorId`, `authorLogin`, `worktreePath`, `signal`):
+- **Bounded agent tools (`src/agent-tools/`, C-06):** Each run registers the bounded tools declared by `AGENT_TOOL_NAMES`, on its original author's isolated SDK client and immutable run/worktree context:
   - `sessions.search`, `sessions.query`, `sessions.read`: bounded reads of shared redacted sessions and turn slices (filters applied before limits).
   - `sessions.write`: appends one attributed `agent_note` turn (rendered distinctly with an `Agent note` badge on behalf of `@authorLogin`, never as a human turn and never spawning a new run) strictly to the active run's own `sessionId`, deduplicated by `(runId, requestId)` and fenced by `attemptId`.
-  - `memory.search`, `memory.query`, `memory.read`, `memory.write`: shared workspace Memory (`memory_entries` in PostgreSQL when `DATABASE_URL` is set, atomic in-memory otherwise) supporting full-text + substring search, metadata-only listing without a search term, idempotent `(sourceRunId, requestId)` writes, and active-attempt commit fencing (`StaleAttemptError` rolls back competing writes if Stop wins the race).
+  - `github.getPullRequestStatus`: reads the active run's own tracked PR, current head, checks and review feedback with the original author's grant. After opening or repairing a PR, the SDK yields to server-side monitoring rather than polling or attempting an early merge. SDK tool failures retain redacted actionable details.
+  - `github.pushBranch`: stages and commits as the original author, also correcting author/committer identity on up to 100 unpublished container-created commits without changing their trees or existing remote ancestors. It never force-pushes.
+  - Live monitoring reserves at most one observation per author per 20 seconds, prioritizes waiting PR runs, and retains every fourth slot for background display refreshes. The shared 900-cost/hour budget and provider backoff still apply.
+  - HTTPS negotiates HTTP/2 with Edge, with HTTP/1.1 fallback for other clients. Concurrent session tabs can multiplex their SSE streams instead of exhausting the browser's six HTTP/1.1 connections and leaving PR counts stale.
+  - `memory.search`, `memory.query`, `memory.read`, `memory.write`: shared PostgreSQL Memory, filtered search/list/read, idempotent attributed writes and active-attempt commit fencing.
   - `workspace.readFile`, `workspace.writeFile`, `workspace.runCommand`: confined strictly to the run's own `<ARCHON_WORKTREES_DIR>/<runId>/` worktree (rejecting absolute paths, traversal, escaping symlinks/junctions, and stale-attempt writes/reads/commands). `workspace.runCommand` executes exclusively via `DevContainerRunner` (`c3-dev-<runId>-<seq>`, fixed `ARCHON_DEVCONTAINER_IMAGE`, non-root user, `--network=none`, `--memory=512m`, `--cpus=1`, `--pids-limit=128`, bounded timeout, single `/workspace` bind mount, `docker rm -f` on exit/timeout/Stop, startup orphan `c3-dev-*` cleanup, and fail-closed `blocked` transition with redacted explanation and next action on `DevContainerStartupError` with zero host fallback).
   - Malformed inputs, forged author/session/worktree/image scope overrides, cross-session writes, and control-mutation attempts are rejected with typed errors (`AgentToolInputError`, `AgentToolScopeError`) and redacted error messages.
 - **Fail-closed secret redaction (`src/redaction/`, C-07):**
@@ -58,7 +73,8 @@ Open `http://127.0.0.1:4301/login` in Microsoft Edge and sign in with an admitte
 
 ### Deterministic offline fixture triggers
 
-When running in `"offline"` mode, prompts containing these markers exercise deterministic flows without live Copilot calls:
+These markers are interpreted **only by injected test adapters** under
+`test/helpers/`. Production sends them as ordinary text to the real SDK:
 
 - `[fixture:slow-stream]`: Streams 6 chunks slowly so partial streaming, disconnect durability, and Stop/Resume can be observed.
 - `[fixture:waiting]`: Transitions the run to `waiting` with a pending question and resumes cleanly once answered.
@@ -85,8 +101,8 @@ npm run test:e2e:ubuntu
 ```
 
 - `npm test` runs offline architecture, core, and loopback HTTP/SSE tests without launching a browser, SSH, or database service (matching `.github/workflows/ci.yml`).
-- `npm run test:e2e` launches Playwright headless Microsoft Edge (`channel: "msedge"`) with a fresh disposable user-data directory against a local loopback server (`npm start` without inheriting `DATABASE_URL`, with `ARCHON_DEVCONTAINER_RUNNER=standin` and a unique temporary `ARCHON_WORKTREES_DIR`) on `127.0.0.1:4301` (with collision refusal) and fallback ports `4310–4329`, covering Flows 1–6 including Alice's v1.0 §6 decision workflow, Bob's worktree edit surviving Stop/Resume + simulated container removal with redacted stdout, dev container startup failure -> `blocked` with zero host fallback, and forced-failure cleanup.
-- `npm run test:e2e:ubuntu` (alias: `npm run test:e2e:lan`) verifies Git, rootless Docker 29, `node:24-alpine`, and zero pre-existing `c3-dev-*` conflicts on `homeserver-dev` (`ssh -o BatchMode=yes homeserver-dev`), provisions `c3-postgres` (`postgres:16-alpine`, `--memory=1g`, bound strictly to `127.0.0.1:4332`), deploys the current source via SSH/tar to `~/arena/c3/app`, runs remote PostgreSQL integration checks (C-04 identity + C-02 sessions including `sessions_runs.worktree_path` and `sessions_pull_requests` + C-08 `github_pull_requests` crash/restart intent reconciliation, 3-attempt repair cap, and SHA-pinned merge + C-05 memory migrations, trigger-induced rollback, reopen recovery with per-author grants, and unready DB rejection) against a fresh per-run database, generates an ephemeral self-signed TLS certificate (`SAN IP:192.168.1.55`) inside `~/arena/c3/runs/<runId>/tls/`, starts the HTTPS server bound strictly to `192.168.1.55:4343` with private `DATABASE_URL`, `ARCHON_TLS_CERT`/`ARCHON_TLS_KEY`, `ARCHON_GITHUB_MODE=standin`, unique `ARCHON_WORKTREES_DIR=~/arena/c3/runs/<runId>/worktrees`, and real `ARCHON_DEVCONTAINER_RUNNER=docker`, runs Windows Playwright headless Edge (`ignoreHTTPSErrors: true`) directly against `https://192.168.1.55:4343` (verifying `Secure` cookies, Flows 1–6 including Alice's v1.0 §6 workflow, Bob's worktree edit surviving real rootless Docker `c3-dev-*` removal + Stop/Resume + real server restart, live container inspection and isolation checks for non-root UID, `--network=none`, `--memory=512m`, no Docker socket/host credentials/sibling worktrees, stdout secret redaction, invalid-image startup failure -> `blocked` with zero host fallback, PR lifecycle / 3-attempt repair cap / PRs (n) dropdown / Home PR marks over HTTPS SSE / PostgreSQL restart recovery / SHA-pinned merge, Files merged SDK-only artifact tree + safe new-tab viewer over HTTPS + restart persistence, and forced-failure cleanup including temporary TLS certs), and always verifies zero `c3-dev-*`/`c3-postgres` containers and zero `c3` processes remain on `homeserver-dev` on exit (never running `docker system prune` or touching non-`c3-` resources).
+- `npm run test:e2e` launches disposable headless Edge against the test-only DI application on loopback. GitHub/Copilot/Docker doubles are injected by the harness. These deterministic browser journeys are regression evidence, not live service proof.
+- `npm run test:e2e:ubuntu` is the historical LAN regression harness. It includes injected/deterministic service assumptions and must not be reported as live GitHub/Copilot proof. The current live-service producer is `test/e2e/live-scenario-screenshots.ts`; see its [per-step evidence manifest](docs/versions/evidence/e2e/README.md), including exact prerequisites, captured revision and explicit omissions.
 
 To verify a clean offline install once your npm cache is populated:
 

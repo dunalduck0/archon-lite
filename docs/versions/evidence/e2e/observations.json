@@ -1,0 +1,453 @@
+{
+  "capturedAt": "2026-12-21T17:51:13.138Z",
+  "baseUrl": "https://192.168.1.55:4343",
+  "revision": "v2.1 corrected live build 2026-12-21T18:29:17Z",
+  "storedGrantVerification": {
+    "alice": {
+      "githubId": "51274745",
+      "login": "dunalduck0",
+      "http": 200
+    },
+    "bob": {
+      "githubId": "371530974",
+      "login": "dunalduck2",
+      "http": 200
+    }
+  },
+  "freshSessionId": "321f0ee0-2ccc-4408-ac75-d85c1973bda4",
+  "firstRun": {
+    "id": "2959bf8d-434e-4350-bcd6-b43615e448c6",
+    "status": "finished"
+  },
+  "bobCannotStopAlice": true,
+  "memoryRun": "3d411e71-d181-4b44-8b40-674172175368",
+  "s6": {
+    "sessionId": "49dcfd10-1207-4fb1-ac0b-d5a6ca914975",
+    "interrupted": "dc480bd2-4f77-41ea-a022-b877c54ec84f",
+    "queuedAfter": "4aa0a8ea-9323-43c0-93c8-02ffc42d4b8f",
+    "before": {
+      "runs": [
+        {
+          "id": "dc480bd2-4f77-41ea-a022-b877c54ec84f",
+          "status": "running",
+          "author_login": "dunalduck0",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/dc480bd2-4f77-41ea-a022-b877c54ec84f",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    },
+    "after": {
+      "runs": [
+        {
+          "id": "dc480bd2-4f77-41ea-a022-b877c54ec84f",
+          "status": "finished",
+          "author_login": "dunalduck0",
+          "attempt_id": 3,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/dc480bd2-4f77-41ea-a022-b877c54ec84f",
+          "error_message": null
+        },
+        {
+          "id": "4aa0a8ea-9323-43c0-93c8-02ffc42d4b8f",
+          "status": "finished",
+          "author_login": "dunalduck2",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/4aa0a8ea-9323-43c0-93c8-02ffc42d4b8f",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    },
+    "interruption": "SIGKILL of supervisor-owned Node child; no shared-host reboot"
+  },
+  "finishedAt": "2026-12-21T18:44:56.431Z",
+  "resumedAt": "2026-12-21T18:44:53.803Z",
+  "s7": {
+    "sessionId": "fa425dac-fe94-4eb4-b808-bc675e4a8c1d",
+    "runId": "50bbed42-4314-4440-801e-58a2d10c3c1f",
+    "removedContainer": "c3-dev-50bbed42-4314-4440-801e-58a2d10c3c1f-2",
+    "before": {
+      "runs": [
+        {
+          "id": "50bbed42-4314-4440-801e-58a2d10c3c1f",
+          "status": "running",
+          "author_login": "dunalduck2",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/50bbed42-4314-4440-801e-58a2d10c3c1f",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    },
+    "after": {
+      "runs": [
+        {
+          "id": "50bbed42-4314-4440-801e-58a2d10c3c1f",
+          "status": "finished",
+          "author_login": "dunalduck2",
+          "attempt_id": 3,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/50bbed42-4314-4440-801e-58a2d10c3c1f",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    }
+  },
+  "s8": {
+    "sessionId": "1ae54c6f-061e-4513-8b5a-8fa6465f7df8",
+    "runId": "2a8e4af1-a774-44d7-83fa-1fc37cd1b6bc",
+    "opened": {
+      "run_id": "2a8e4af1-a774-44d7-83fa-1fc37cd1b6bc",
+      "pr_number": 46,
+      "url": "https://github.com/dunalduck0/archon-lite-arena/pull/46",
+      "status": "open",
+      "repair_attempts": 0,
+      "head_sha": "2c3ac215726b9c210b63895aeae296f702e4ef8d",
+      "branch": "c3/v21-review-mxxm6c0g"
+    }
+  },
+  "longTask": {
+    "sessionId": "93337e3a-85ec-4f26-a3fe-68809b400f12",
+    "runId": "4fa90b7e-0e9e-4dca-8e42-e9bdebb48c79",
+    "status": "finished",
+    "inspected": {
+      "startedAt": "2026-12-21T18:30:32.229172391Z",
+      "command": [
+        "sh",
+        "-c",
+        "sleep 75; echo s6-done-x | tr a-z A-Z"
+      ],
+      "user": "node",
+      "network": "none"
+    },
+    "elapsedMs": 79553,
+    "final": {
+      "runs": [
+        {
+          "id": "4fa90b7e-0e9e-4dca-8e42-e9bdebb48c79",
+          "status": "finished",
+          "author_login": "dunalduck0",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/4fa90b7e-0e9e-4dca-8e42-e9bdebb48c79",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    }
+  },
+  "captureFailures": [
+    "Timed out: agent CI repair changed head",
+    "Timed out: repaired CI passes"
+  ],
+  "prCaptureHistory": [
+    {
+      "supersededAt": "2026-12-21T18:34:18.064Z",
+      "result": {
+        "sessionId": "a880fce5-7395-4593-86c5-71207e23d9d2",
+        "runId": "58f2e43d-fcdf-4832-ac8c-b1ad2bf18437",
+        "opened": {
+          "run_id": "58f2e43d-fcdf-4832-ac8c-b1ad2bf18437",
+          "pr_number": 28,
+          "url": "https://github.com/dunalduck0/archon-lite-arena/pull/28",
+          "status": "open",
+          "repair_attempts": 0,
+          "head_sha": "e6f69047c9159196c54f2708e1fe3d76926cecd2",
+          "branch": "c3/v21-review-mxxkv5d0"
+        }
+      },
+      "error": "Timed out: agent CI repair changed head"
+    }
+  ],
+  "previousCaptureError": "Timed out: repaired CI passes",
+  "captureError": "Command failed: ssh -o BatchMode=yes homeserver-dev bash -s\nfile:///home/copilot-dev/arena/c3/live/app/[eval1]:10\n  if (!res.ok) throw new Error(\"Stored grant rejected by GitHub: HTTP \" + res.status);\n                     ^\n\nError: Stored grant rejected by GitHub: HTTP 403\n    at file:///home/copilot-dev/arena/c3/live/app/[eval1]:10:22\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n\nNode.js v24.24.0\n",
+  "steps": [
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "url": "https://192.168.1.55:4343/login",
+      "note": "Earlier screenshot path was reused by a later capture; no historical image is claimed for this step."
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Alice's authenticated Home",
+      "image": "s1-shared-session/02-alice-home.png",
+      "url": "https://192.168.1.55:4343/"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Bob's authenticated Home",
+      "image": "s1-shared-session/03-bob-home.png",
+      "url": "https://192.168.1.55:4343/"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Alice creates a session through the UI",
+      "image": "s1-shared-session/04-new-session.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Bob opens the same new session",
+      "image": "s1-shared-session/05-bob-shared-session.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Unadmitted account",
+      "note": "SKIPPED: requires the third account's manual sign-in; anonymous denial is not substituted for this check."
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Alice submits a real SDK run",
+      "image": "s1-shared-session/06-agent-started.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Alice's live SDK run is finished",
+      "image": "s1-shared-session/07-alice-result.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Bob views the same committed task and result",
+      "image": "s1-shared-session/08-bob-same-history.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s2-turn-and-queue",
+      "label": "Alice's run is active",
+      "image": "s2-turn-and-queue/01-alice-active.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s2-turn-and-queue",
+      "label": "Bob claims the turn",
+      "image": "s2-turn-and-queue/02-bob-claims-turn.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s2-turn-and-queue",
+      "label": "Bob's task queues behind Alice",
+      "image": "s2-turn-and-queue/03-bob-queued.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s3-stop-and-resume",
+      "label": "Alice is waiting for her answer; Bob is queued",
+      "image": "s3-stop-and-resume/01-awaiting-answer.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s3-stop-and-resume",
+      "label": "Alice clicks Stop",
+      "image": "s3-stop-and-resume/02-alice-stopped.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s3-stop-and-resume",
+      "label": "Bob's queued task proceeds after Stop",
+      "image": "s3-stop-and-resume/03-bob-result.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s3-stop-and-resume",
+      "label": "Alice clicks Resume",
+      "image": "s3-stop-and-resume/04-alice-resumed.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s3-stop-and-resume",
+      "label": "Resume outcome",
+      "image": "s3-stop-and-resume/05-resume-outcome.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s5-shared-memory",
+      "label": "Alice asks the real agent to use Sessions and Memory tools",
+      "image": "s5-shared-memory/01-tools-started.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s5-shared-memory",
+      "label": "Live Sessions/Memory workflow result",
+      "image": "s5-shared-memory/02-tool-results.png",
+      "url": "https://192.168.1.55:4343/sessions/321f0ee0-2ccc-4408-ac75-d85c1973bda4"
+    },
+    {
+      "scenario": "s6-restart-recovery",
+      "label": "Alice's actual SDK stream before server process interruption",
+      "image": "s6-restart-recovery/01-before-crash.png",
+      "url": "https://192.168.1.55:4343/sessions/49dcfd10-1207-4fb1-ac0b-d5a6ca914975"
+    },
+    {
+      "scenario": "s6-restart-recovery",
+      "label": "Bob submits and queues behind Alice before restart",
+      "image": "s6-restart-recovery/02-queued-before-crash.png",
+      "url": "https://192.168.1.55:4343/sessions/49dcfd10-1207-4fb1-ac0b-d5a6ca914975"
+    },
+    {
+      "scenario": "s6-restart-recovery",
+      "label": "Preserved conversation and continuation after real server SIGKILL/restart",
+      "image": "s6-restart-recovery/03-recovered.png",
+      "url": "https://192.168.1.55:4343/sessions/49dcfd10-1207-4fb1-ac0b-d5a6ca914975"
+    },
+    {
+      "scenario": "capture-status",
+      "label": "Capture stopped",
+      "note": "Timed out: Bob real dev container"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "url": "https://192.168.1.55:4343/login",
+      "note": "Earlier screenshot path was reused by a later capture; no historical image is claimed for this step."
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "capture-status",
+      "label": "Resuming after producer-only failure",
+      "note": "The earlier S7 timeout used the test runner's 32-character name filter against production's 48-character naming rule. S1–S6 screenshots remain from that capture; S7–S9 are new runs."
+    },
+    {
+      "scenario": "s7-container-removal",
+      "label": "Bob's real command is running in its isolated dev container",
+      "image": "s7-container-removal/01-container-running.png",
+      "url": "https://192.168.1.55:4343/sessions/fa425dac-fe94-4eb4-b808-bc675e4a8c1d"
+    },
+    {
+      "scenario": "s7-container-removal",
+      "label": "Real container removed; Bob stops the run, retaining the worktree",
+      "image": "s7-container-removal/02-container-removed-stopped.png",
+      "url": "https://192.168.1.55:4343/sessions/fa425dac-fe94-4eb4-b808-bc675e4a8c1d"
+    },
+    {
+      "scenario": "s7-container-removal",
+      "label": "Bob resumes with the preserved edit in a fresh container",
+      "image": "s7-container-removal/03-resumed.png",
+      "url": "https://192.168.1.55:4343/sessions/fa425dac-fe94-4eb4-b808-bc675e4a8c1d"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "The agent opens its own real PR; the session records the PR link",
+      "url": "https://192.168.1.55:4343/sessions/a880fce5-7395-4593-86c5-71207e23d9d2",
+      "note": "Earlier screenshot path was reused by a later capture; no historical image is claimed for this step."
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "New PR on GitHub before repair",
+      "url": "https://github.com/dunalduck0/archon-lite-arena/pull/28",
+      "note": "Earlier screenshot path was reused by a later capture; no historical image is claimed for this step."
+    },
+    {
+      "scenario": "capture-status",
+      "label": "Capture stopped",
+      "note": "Timed out: agent CI repair changed head"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "url": "https://192.168.1.55:4343/login",
+      "note": "Earlier screenshot path was reused by a later capture; no historical image is claimed for this step."
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "s6-restart-recovery",
+      "label": "Actual 75-second dev-container command is running through the live SDK",
+      "image": "s6-restart-recovery/10-real-75-second-working.png",
+      "url": "https://192.168.1.55:4343/sessions/93337e3a-85ec-4f26-a3fe-68809b400f12"
+    },
+    {
+      "scenario": "s6-restart-recovery",
+      "label": "Actual long task ends finished",
+      "image": "s6-restart-recovery/11-real-75-second-complete.png",
+      "url": "https://192.168.1.55:4343/sessions/93337e3a-85ec-4f26-a3fe-68809b400f12"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "image": "s1-shared-session/01-sign-in-page.png",
+      "url": "https://192.168.1.55:4343/login"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "s4-copilot-revocation",
+      "label": "Real revocation",
+      "note": "SKIPPED: the user's GitHub-side revoke is not authorized yet. Service-rejection regression coverage is not a live revoke; no stored token is deleted or overwritten."
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "The agent opens its own real PR; the session records the PR link",
+      "image": "s8-pr-repair/01-pr-opened.png",
+      "url": "https://192.168.1.55:4343/sessions/1ae54c6f-061e-4513-8b5a-8fa6465f7df8"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "New PR on GitHub before repair",
+      "image": "s8-pr-repair/02-github-open.png",
+      "url": "https://github.com/dunalduck0/archon-lite-arena/pull/46"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "Agent pushes a new commit after GitHub CI failure",
+      "image": "s8-pr-repair/03-ci-repaired.png",
+      "url": "https://192.168.1.55:4343/sessions/1ae54c6f-061e-4513-8b5a-8fa6465f7df8"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "Agent repairs requested changes on the same PR",
+      "image": "s8-pr-repair/04-review-repaired.png",
+      "url": "https://192.168.1.55:4343/sessions/1ae54c6f-061e-4513-8b5a-8fa6465f7df8"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "GitHub shows initial, CI-repair and review-repair commits",
+      "image": "s8-pr-repair/05-github-repair-commits.png",
+      "url": "https://github.com/dunalduck0/archon-lite-arena/pull/46/commits"
+    },
+    {
+      "scenario": "capture-status",
+      "label": "Capture stopped",
+      "note": "Timed out: repaired CI passes"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "image": "s1-shared-session/01-sign-in-page-mxxmjyjv.png",
+      "url": "https://192.168.1.55:4343/login"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "s4-copilot-revocation",
+      "label": "Real revocation",
+      "note": "SKIPPED: the user's GitHub-side revoke is not authorized yet. Service-rejection regression coverage is not a live revoke; no stored token is deleted or overwritten."
+    },
+    {
+      "scenario": "capture-status",
+      "label": "Capture stopped",
+      "note": "Command failed: ssh -o BatchMode=yes homeserver-dev bash -s\nfile:///home/copilot-dev/arena/c3/live/app/[eval1]:10\n  if (!res.ok) throw new Error(\"Stored grant rejected by GitHub: HTTP \" + res.status);\n                     ^\n\nError: Stored grant rejected by GitHub: HTTP 403\n    at file:///home/copilot-dev/arena/c3/live/app/[eval1]:10:22\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n\nNode.js v24.24.0\n"
+    }
+  ]
+}

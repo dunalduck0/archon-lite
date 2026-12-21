@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   ArtifactViewKind,
   ResolvedSessionArtifact,
@@ -322,7 +323,7 @@ export function classifyArtifactFile(
 
 function assignDeterministicVirtualPath(
   originalRelPath: string,
-  taken: ReadonlyMap<string, MappedArtifact>,
+  taken: ReadonlySet<string>,
 ): string {
   if (!taken.has(originalRelPath)) {
     return originalRelPath;
@@ -345,6 +346,65 @@ function assignDeterministicVirtualPath(
   }
 }
 
+// C3 metadata lives outside SDK files/ trees, so it is neither an artifact nor
+// agent-writable through workspace.writeArtifact. Keep tombstones: a removed
+// file's URL must not silently start serving another participant's content.
+function loadArtifactNames(
+  runs: readonly ArtifactRunSource[],
+  options: ArtifactResolutionOptions,
+): { names: Map<string, string>; save: () => void } | undefined {
+  const first = runs[0];
+  const root = options.artifactsDir?.trim() || resolveCopilotHomesDir(options);
+  if (first === undefined || root === undefined || root.length === 0) return undefined;
+  const rootReal = fs.realpathSync(root);
+  const metadataDir = path.join(rootReal, ".archon-artifact-names");
+  fs.mkdirSync(metadataDir, { recursive: true, mode: 0o700 });
+  if (fs.lstatSync(metadataDir).isSymbolicLink() ||
+      !isInsideRealRoot(rootReal, fs.realpathSync(metadataDir))) {
+    throw new Error("Artifact name metadata directory must remain inside its configured root.");
+  }
+  const key = createHash("sha256").update(JSON.stringify([first.authorId, first.id])).digest("hex");
+  const file = path.join(metadataDir, `${key}.json`);
+  const names = new Map<string, string>();
+  const taken = new Set<string>();
+  let original = "";
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error("Artifact name metadata must be a regular file.");
+    }
+    original = fs.readFileSync(file, "utf8");
+    const records: unknown = JSON.parse(original);
+    if (!Array.isArray(records)) throw new Error("Invalid artifact name metadata.");
+    for (const record of records) {
+      if (!Array.isArray(record) || record.length !== 2 ||
+          typeof record[0] !== "string" || typeof record[1] !== "string" ||
+          validateVirtualArtifactPath(record[1]) === null ||
+          names.has(record[0]) || taken.has(record[1])) {
+        throw new Error("Invalid artifact name metadata.");
+      }
+      names.set(record[0], record[1]);
+      taken.add(record[1]);
+    }
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+  }
+  return {
+    names,
+    save() {
+      const content = JSON.stringify([...names]);
+      if (content === original) return;
+      const temporary = path.join(metadataDir, `${key}.${randomUUID()}.tmp`);
+      try {
+        fs.writeFileSync(temporary, content, { flag: "wx", mode: 0o600 });
+        fs.renameSync(temporary, file);
+      } finally {
+        fs.rmSync(temporary, { force: true });
+      }
+    },
+  };
+}
+
 export function buildSessionArtifactMap(
   runs: readonly ArtifactRunSource[],
   artifactsOptions: string | ArtifactResolutionOptions | undefined,
@@ -359,6 +419,13 @@ export function buildSessionArtifactMap(
       ? { artifactsDir: artifactsOptions }
       : artifactsOptions;
 
+  // An absent artifact root is normal before the first SDK session writes.
+  const metadataRoot = resolvedOptions.artifactsDir?.trim() || resolveCopilotHomesDir(resolvedOptions);
+  const allocation = metadataRoot !== undefined && fs.existsSync(metadataRoot)
+    ? loadArtifactNames(runs, resolvedOptions)
+    : undefined;
+  const allocatedNames = allocation?.names ?? new Map<string, string>();
+  const taken = new Set(allocatedNames.values());
   const seenRunKeys = new Set<string>();
 
   for (const run of runs) {
@@ -460,7 +527,10 @@ export function buildSessionArtifactMap(
           continue;
         }
 
-        const virtualPath = assignDeterministicVirtualPath(safeRel, virtualMap);
+        const source = JSON.stringify([run.authorId, sdkSessionId, safeRel]);
+        const virtualPath = allocatedNames.get(source) ?? assignDeterministicVirtualPath(safeRel, taken);
+        allocatedNames.set(source, virtualPath);
+        taken.add(virtualPath);
         const virtualName = virtualPath.includes("/")
           ? virtualPath.slice(virtualPath.lastIndexOf("/") + 1)
           : virtualPath;
@@ -490,6 +560,7 @@ export function buildSessionArtifactMap(
     walk(filesRootReal, "");
   }
 
+  allocation?.save();
   return virtualMap;
 }
 

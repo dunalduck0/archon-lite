@@ -90,6 +90,7 @@ test("DockerDevContainerRunner enforces A-08 profile, ignores repo devcontainer.
     try {
       const runner = createDockerDevContainerRunner({
         execCommand: recordingExec,
+        prepareWorktree: async () => {},
       });
       const realWorktree = await fs.promises.realpath(worktreeDir);
 
@@ -121,6 +122,11 @@ test("DockerDevContainerRunner enforces A-08 profile, ignores repo devcontainer.
       assert.ok(runCall.args.includes("--pids-limit=128"));
       assert.ok(runCall.args.includes("--cap-drop=ALL"));
       assert.ok(runCall.args.includes("--security-opt=no-new-privileges"));
+      assert.deepEqual(runCall.args.filter((arg) => arg.startsWith("--env=")), [
+        "--env=GIT_CONFIG_COUNT=1",
+        "--env=GIT_CONFIG_KEY_0=safe.directory",
+        "--env=GIT_CONFIG_VALUE_0=/workspace",
+      ]);
       assert.equal(runCall.args[runCall.args.indexOf("--workdir") + 1], "/workspace");
 
       const mountIdx = runCall.args.indexOf("--mount");
@@ -221,6 +227,7 @@ test("DockerDevContainerRunner rejects root user config, throws DevContainerStar
     const startupRmCalls: string[] = [];
     const startupFailRunner = createDockerDevContainerRunner({
       image: "nonexistent/image:bad",
+      prepareWorktree: async () => {},
       execCommand: async (_bin, opts) => {
         if (opts.args[0] === "rm") {
           startupRmCalls.push(opts.args[2]!);
@@ -253,6 +260,7 @@ test("DockerDevContainerRunner rejects root user config, throws DevContainerStar
 
     // 2. Split synthetic secrets across stdout and stderr chunks both redact cleanly
     const splitSecretRunner = createDockerDevContainerRunner({
+      prepareWorktree: async () => {},
       execCommand: async (_bin, opts) => {
         if (opts.args[0] === "rm") {
           return { exitCode: 0, stdout: "", stderr: "" };
@@ -296,6 +304,7 @@ test("DockerDevContainerRunner rejects root user config, throws DevContainerStar
     };
     const failClosedRm: string[] = [];
     const failClosedRunner = createDockerDevContainerRunner({
+      prepareWorktree: async () => {},
       redactor: brokenRedactor,
       execCommand: async (_bin, opts) => {
         if (opts.args[0] === "rm") {
@@ -353,4 +362,71 @@ test("DockerDevContainerRunner.cleanupOrphanContainers removes only c3-dev-* con
   const removed = await runner.cleanupOrphanContainers!();
   assert.deepEqual(removed, ["c3-dev-run-abc-1", "c3-dev-run-xyz-2"]);
   assert.deepEqual(rmTargets, ["c3-dev-run-abc-1", "c3-dev-run-xyz-2"]);
+});
+
+test("DockerDevContainerRunner prepares the resolved worktree before execution and fails closed on preparation failure", async () => {
+  await withTempDir(async (worktreePath) => {
+    const order: string[] = [];
+    const runner = createDockerDevContainerRunner({
+      prepareWorktree: async (resolved) => {
+        assert.equal(resolved, await fs.promises.realpath(worktreePath));
+        order.push("prepare");
+        throw new DevContainerStartupError("POSIX ACL utility unavailable.");
+      },
+      execCommand: async () => {
+        order.push("execute");
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    await assert.rejects(runner.runCommand({
+      runId: "acl-failure", worktreePath, command: "sh", args: ["-c", "echo must-not-run"],
+    }), /POSIX ACL utility unavailable/);
+    assert.deepEqual(order, ["prepare"]);
+    const cancellation = new AbortController();
+    const cancelled = createDockerDevContainerRunner({
+      prepareWorktree: async () => { cancellation.abort(); },
+      execCommand: async () => {
+        assert.fail("An aborted preparation must not start Docker");
+      },
+    });
+    await assert.rejects(cancelled.runCommand({
+      runId: "acl-cancelled", worktreePath, command: "true", args: [], signal: cancellation.signal,
+    }), /aborted during dev container preparation/);
+  });
+});
+
+test("DockerDevContainerRunner maps the actual non-root UID and confines inherited ACL grants", { skip: process.platform !== "linux" }, async () => {
+  await withTempDir(async (root) => {
+    const worktreePath = path.join(root, "run");
+    const siblingPath = path.join(root, "sibling");
+    await fs.promises.mkdir(worktreePath);
+    await fs.promises.mkdir(siblingPath);
+    await fs.promises.writeFile(path.join(worktreePath, "owned.txt"), "source");
+    await fs.promises.symlink(siblingPath, path.join(worktreePath, "escape"), "dir");
+    const aclCalls: string[][] = [];
+    let probes = 0;
+    const runner = createDockerDevContainerRunner({
+      execCommand: async (binary, options) => {
+        if (binary === "setfacl") aclCalls.push([...options.args]);
+        if (options.args.includes("id -u; cat /proc/self/uid_map")) {
+          probes++;
+          assert.ok(!options.args.includes("--mount"));
+          return { exitCode: 0, stdout: `1000\n0 ${process.getuid!()} 1\n1 165536 65536\n`, stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await runner.runCommand({ runId: "acl-test", worktreePath, command: "true", args: [] });
+    }
+    assert.equal(probes, 1);
+    assert.equal(aclCalls.length, 4);
+    for (const args of aclCalls) {
+      assert.match(args[args.indexOf("-m") + 1]!, /u:166535:rwX/);
+      for (const target of args.slice(args.indexOf("--") + 1)) {
+        assert.ok(target === worktreePath || target === path.join(worktreePath, "owned.txt"));
+      }
+    }
+    assert.ok(aclCalls.some((args) => args.some((arg) => arg.includes("d:u:166535:rwx"))));
+  });
 });

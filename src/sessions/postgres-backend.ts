@@ -83,6 +83,7 @@ interface RunRow {
   completed_at: Date | string | null;
   position: number;
   queue_order: number | null;
+  safety_json: Pick<PersistedRunRecord, "githubWrites" | "lastConfirmedStep" | "recoveryPending" | "waitingMessage"> | null;
 }
 
 interface PullRequestRow {
@@ -261,6 +262,10 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           ALTER TABLE sessions_runs
             ADD COLUMN IF NOT EXISTS sdk_session_id TEXT NULL;
         `);
+        await client.query(`
+          ALTER TABLE sessions_runs
+            ADD COLUMN IF NOT EXISTS safety_json JSONB NULL;
+        `);
 
         await client.query(`
           ALTER TABLE sessions_runs
@@ -372,7 +377,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
                   user_turn_id, assistant_turn_id, status, attempt_id, worktree_path,
                   sdk_session_id, waiting_reason, waiting_pr_intent_id,
                   pending_question_json, answer, error_message,
-                  created_at, started_at, completed_at, position, queue_order
+                  created_at, started_at, completed_at, position, queue_order, safety_json
            FROM sessions_runs
            ORDER BY session_id ASC, position ASC`,
         ),
@@ -436,6 +441,7 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
           runsBySession.set(row.session_id, list);
         }
         const run: PersistedRunRecord = {
+          ...(row.safety_json ?? {}),
           id: row.id,
           sessionId: row.session_id,
           authorId: row.author_id,
@@ -644,9 +650,9 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
                user_turn_id, assistant_turn_id, status, attempt_id, worktree_path,
                sdk_session_id, waiting_reason, waiting_pr_intent_id,
                pending_question_json, answer, error_message,
-               created_at, started_at, completed_at, position, queue_order
+               created_at, started_at, completed_at, position, queue_order, safety_json
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
              ON CONFLICT (id) DO UPDATE SET
                status = EXCLUDED.status,
                attempt_id = EXCLUDED.attempt_id,
@@ -659,7 +665,8 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
                error_message = EXCLUDED.error_message,
                started_at = EXCLUDED.started_at,
                completed_at = EXCLUDED.completed_at,
-               queue_order = EXCLUDED.queue_order`,
+               queue_order = EXCLUDED.queue_order,
+               safety_json = EXCLUDED.safety_json`,
             [
               run.id,
               session.id,
@@ -684,6 +691,12 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
               run.completedAt ?? null,
               position >= 0 ? position : 0,
               run.queueOrder ?? null,
+              JSON.stringify({
+                githubWrites: run.githubWrites,
+                lastConfirmedStep: run.lastConfirmedStep,
+                recoveryPending: run.recoveryPending,
+                waitingMessage: run.waitingMessage,
+              }),
             ],
           );
         }

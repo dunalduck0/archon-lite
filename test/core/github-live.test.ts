@@ -11,6 +11,7 @@ import {
   GitHubAdapterError,
   GitHubAuthError,
   GitHubConflictError,
+  GitHubRateLimitError,
   buildEphemeralGitEnv,
   buildGitRemoteUrl,
   buildIntentMarker,
@@ -33,6 +34,172 @@ function jsonResponse(body: unknown, status = 200, headers?: Record<string, stri
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+test("GitHub rate limits pause the original credential until Reset and Retry-After, without treating them as auth loss", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
+  let requests = 0;
+  const github = createLiveGitHubAdapter({
+    fetchImpl: async (_input, init) => {
+      requests++;
+      if (new Headers(init?.headers).get("authorization") === "Bearer bob-token") {
+        return jsonResponse({ message: "Bad credentials" }, 401);
+      }
+      return jsonResponse({ message: "API rate limit exceeded" }, 403, {
+        "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1700000060", "retry-after": "2",
+      });
+    },
+  });
+  const input = { repo: "owner/repo", prNumber: 1, githubToken: "alice-token", authorLogin: "alice", caller: "poller" as const };
+  await assert.rejects(github.getPullRequestStatus(input), (error: unknown) =>
+    error instanceof GitHubRateLimitError && error.retryAt === 1_700_000_060_000 && !(error instanceof GitHubAuthError));
+  t.mock.timers.tick(59_000);
+  await assert.rejects(github.getPullRequestStatus(input), GitHubRateLimitError);
+  assert.equal(requests, 1, "paused polling must not issue another HTTP request");
+  await assert.rejects(github.getPullRequestStatus({ ...input, githubToken: "bob-token", authorLogin: "bob" }), GitHubAuthError);
+  assert.equal(requests, 2, "another author is checked only with that author's credential");
+  t.mock.timers.tick(1_001);
+  await assert.rejects(github.getPullRequestStatus(input), GitHubRateLimitError);
+  assert.equal(requests, 3, "the original credential retries after reset");
+});
+
+test("GitHub secondary throttling honors Retry-After even when primary quota remains", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
+  let requests = 0;
+  const github = createLiveGitHubAdapter({
+    fetchImpl: async () => {
+      requests++;
+      return jsonResponse({ message: "Secondary rate limit" }, 429, { "retry-after": "120", "x-ratelimit-remaining": "4500" });
+    },
+  });
+  const input = { repo: "owner/repo", prNumber: 1, githubToken: "alice-token" };
+  await assert.rejects(github.getPullRequestStatus(input), GitHubRateLimitError);
+  t.mock.timers.tick(119_999);
+  await assert.rejects(github.getPullRequestStatus(input), GitHubRateLimitError);
+  assert.equal(requests, 1);
+  t.mock.timers.tick(1);
+  await assert.rejects(github.getPullRequestStatus(input), GitHubRateLimitError);
+  assert.equal(requests, 2);
+});
+
+test("GitHub's local rolling author budget includes operations and survives token rotation", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
+  t.mock.method(console, "info", () => {});
+  let requests = 0;
+  const github = createLiveGitHubAdapter({ fetchImpl: async () => {
+    requests++;
+    return jsonResponse({ object: { sha: "a".repeat(40) } });
+  } });
+  const input = { repo: "owner/repo", branch: "feature", githubToken: "alice-token", authorLogin: "alice" };
+  assert.ok(github.getBranchHead);
+  for (let request = 0; request < 900; request++) await github.getBranchHead(input);
+  await assert.rejects(github.getBranchHead({ ...input, githubToken: "rotated-alice-token" }), GitHubRateLimitError);
+  assert.equal(requests, 900);
+  await github.getBranchHead({ ...input, githubToken: "bob-token", authorLogin: "bob" });
+  assert.equal(requests, 901);
+  t.mock.timers.tick(3_600_001);
+  await github.getBranchHead(input);
+  assert.equal(requests, 902);
+});
+
+test("ETag 304 responses refund the local budget instead of exhausting it", async (t) => {
+  t.mock.method(console, "info", () => {});
+  let requests = 0;
+  const github = createLiveGitHubAdapter({ fetchImpl: async (_input, init) => {
+    requests++;
+    return new Headers(init?.headers).has("if-none-match") ? new Response(null, { status: 304 })
+      : jsonResponse({ object: { sha: "a".repeat(40) } }, 200, { etag: '"unchanged"' });
+  } });
+  assert.ok(github.getBranchHead);
+  for (let request = 0; request < 905; request++) {
+    await github.getBranchHead({ repo: "owner/repo", branch: "feature", githubToken: "alice-token", authorLogin: "alice" });
+  }
+  assert.equal(requests, 905);
+});
+
+test("GitHub observations revalidate ETags per credential and reject an unsolicited 304", async () => {
+  let conditionalGets = 0;
+  const github = createLiveGitHubAdapter({
+    fetchImpl: async (input, init) => {
+      const pathname = new URL(String(input)).pathname;
+      if (pathname === "/graphql") return reviewObservationResponse("abcdef0", "feature");
+      if (new Headers(init?.headers).get("if-none-match") === '"fixture"') {
+        conditionalGets++;
+        return new Response(null, { status: 304 });
+      }
+      const body = pathname.endsWith("/check-runs") ? { check_runs: [] }
+        : pathname.endsWith("/status") ? { statuses: [] }
+        : pathname.endsWith("/reviews") ? []
+        : { number: 1, title: "PR", state: "open", html_url: "https://github.com/owner/repo/pull/1",
+          head: { sha: "abcdef0", ref: "feature" }, base: { ref: "main" } };
+      return jsonResponse(body, 200, { etag: '"fixture"' });
+    },
+  });
+  const input = { repo: "owner/repo", prNumber: 1, githubToken: "alice-token" };
+  const first = await github.getPullRequestStatus(input);
+  const second = await github.getPullRequestStatus(input);
+  assert.deepEqual({ ...second, updatedAt: first.updatedAt }, first);
+  assert.equal(conditionalGets, 4);
+  await github.getPullRequestStatus({ ...input, githubToken: "bob-token" });
+  assert.equal(conditionalGets, 4, "one author's cache must not be sent under another author's credential");
+  const invalid = createLiveGitHubAdapter({ fetchImpl: async () => new Response(null, { status: 304 }) });
+  await assert.rejects(invalid.getPullRequestStatus(input), /304 without a cached representation/);
+});
+
+test("C-08 PR replies reconcile a lost response by paginated intent marker without another comment or commit", async () => {
+  let recorded: { id: number; html_url: string; body: string } | undefined;
+  let posts = 0;
+  let ambiguous = false;
+  const methods: string[] = [];
+  const github = createLiveGitHubAdapter({
+    apiBaseUrl: "https://api.github.test",
+    fetchImpl: async (input, init) => {
+      const url = input.toString();
+      methods.push(init?.method ?? "GET");
+      if (init?.method === "POST") {
+        posts += 1;
+        const body = JSON.parse(String(init.body)) as { body: string };
+        assert.match(body.body, /archon-reply:reply-test/);
+        assert.ok(!body.body.includes("synthetic-secret-value"));
+        recorded = { id: 77, html_url: "https://github.test/owner/repo/pull/1#issuecomment-77", body: body.body };
+        throw new TypeError("Simulated response loss after comment creation");
+      }
+      if (!recorded) return jsonResponse([]);
+      if (url.endsWith("page=1")) return jsonResponse(Array.from({ length: 100 }, (_, id) => ({ id, body: "unrelated" })));
+      return jsonResponse(ambiguous ? [recorded, { ...recorded, id: 78 }] : [recorded]);
+    },
+  });
+  const input = { repo: "owner/repo", prNumber: 1, body: "Answer without edits. password=synthetic-secret-value", intentId: "reply-test", githubToken: "test-token", authorLogin: "alice" };
+  await assert.rejects(() => github.replyToPullRequest!(input), /response loss/);
+  const result = await github.replyToPullRequest!(input);
+  assert.equal(result.commentId, 77);
+  assert.equal(posts, 1);
+  assert.ok(methods.every((method) => method === "GET" || method === "POST"));
+  ambiguous = true;
+  await assert.rejects(() => github.replyToPullRequest!(input), /Multiple comments/);
+  assert.equal(posts, 1);
+});
+
+function reviewObservationResponse(
+  headSha: string,
+  branch: string,
+  threads: readonly { isResolved: boolean }[] = [],
+  threadPageInfo: { hasNextPage: boolean; endCursor: string | null } = { hasNextPage: false, endCursor: null },
+  reviewers: readonly unknown[] = [],
+  reviewerPageInfo: { hasNextPage: boolean; endCursor: string | null } = { hasNextPage: false, endCursor: null },
+): Response {
+  return jsonResponse({
+    data: {
+      repository: {
+        pullRequest: {
+          headRefOid: headSha,
+          headRefName: branch,
+          reviewThreads: { nodes: threads, pageInfo: threadPageInfo },
+          reviewRequests: { nodes: reviewers, pageInfo: reviewerPageInfo },
+        },
+      },
+    },
   });
 }
 
@@ -146,6 +313,47 @@ test("C-08 live config & ephemeral Git env: defaults to live, builds clean remot
   assert.equal(pairs.get("http.extraheader"), `Authorization: Basic ${expectedBasic}`);
 });
 
+test("live pushes attribute container-created commits to the original author without changing files or published ancestors", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "archon-author-proof-"));
+  try {
+    const remotes = path.join(root, "remotes");
+    const { bareDir } = await createTempBareRepo(remotes, "acme", "author-proof");
+    const env = buildEphemeralGitEnv(bareDir);
+    const worktreePath = path.join(root, "worktree");
+    await runGitCommand(["clone", "--", bareDir, worktreePath], { env });
+    const base = (await runGitCommand(["-C", bareDir, "rev-parse", "main"], { env })).stdout.trim();
+    const guestCommit = async (file: string) => {
+      fs.writeFileSync(path.join(worktreePath, file), `${file}\n`);
+      await runGitCommand(["-C", worktreePath, "add", file], { env });
+      await runGitCommand([
+        "-C", worktreePath, "-c", "user.name=Copilot", "-c", "user.email=copilot@example.test",
+        "commit", "-m", `Container edit ${file}`,
+      ], { env });
+    };
+    await guestCommit("one.txt");
+    await guestCommit("two.txt");
+    const tree = (await runGitCommand(["-C", worktreePath, "rev-parse", "HEAD^{tree}"], { env })).stdout.trim();
+    const github = createLiveGitHubAdapter({ gitBaseUrl: remotes });
+    const input = {
+      repo: "acme/author-proof", branch: "feat/authorship", worktreePath,
+      authorId: "1001", authorLogin: "alice", githubToken: "test-token",
+    };
+    const first = await github.pushBranch(input);
+    assert.equal((await runGitCommand(["-C", worktreePath, "rev-parse", "HEAD^{tree}"], { env })).stdout.trim(), tree);
+    const expected = "alice|1001+alice@users.noreply.github.com|alice|1001+alice@users.noreply.github.com";
+    const authors = (await runGitCommand([
+      "-C", bareDir, "log", "--format=%an|%ae|%cn|%ce", `${base}..refs/heads/feat/authorship`,
+    ], { env })).stdout.trim().split("\n");
+    assert.deepEqual(authors, [expected, expected]);
+    await guestCommit("three.txt");
+    await github.pushBranch(input);
+    assert.equal((await runGitCommand(["-C", bareDir, "rev-parse", "refs/heads/feat/authorship^"], { env })).stdout.trim(), first.headSha);
+    assert.equal((await runGitCommand(["-C", bareDir, "rev-parse", "main"], { env })).stdout.trim(), base);
+    assert.equal(fs.readFileSync(path.join(worktreePath, "one.txt"), "utf8"), "one.txt\n");
+    assert.equal((await runGitCommand(["-C", worktreePath, "status", "--porcelain"], { env })).stdout.trim(), "");
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test("C-02 worktree + C-08 live pushBranch: clones bare remote with zero token in .git/config, commits as author, rebases cleanly on moved main, and rejects rebase conflicts", async () => {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "archon-live-git-"));
   const bareRoot = path.join(rootDir, "remotes");
@@ -184,6 +392,7 @@ test("C-02 worktree + C-08 live pushBranch: clones bare remote with zero token i
     const liveGithub = createLiveGitHubAdapter({ gitBaseUrl: bareRoot });
 
     // 3. pushBranch commits as alice, rebases onto moved origin/main, pushes HEAD:refs/heads/<branch>
+    let preparedSha: string | undefined;
     const pushed = await liveGithub.pushBranch({
       repo: "dunalduck0/archon-lite-arena",
       branch: "feat/live-rebase",
@@ -192,12 +401,22 @@ test("C-02 worktree + C-08 live pushBranch: clones bare remote with zero token i
       authorLogin: "alice",
       githubToken: secretToken,
       commitMessage: "Add feature with token ghp_1234567890abcdefghijklmnop1234567890",
+      onPrepared: async (sha) => {
+        preparedSha = sha;
+        const env = buildEphemeralGitEnv(bareDir);
+        const local = await runGitCommand(["-C", worktreePath, "rev-parse", "HEAD"], { env });
+        assert.equal(sha, local.stdout.trim());
+        await assert.rejects(() => runGitCommand(
+          ["-C", bareDir, "rev-parse", "--verify", "refs/heads/feat/live-rebase"], { env },
+        ));
+      },
     });
 
     assert.equal(pushed.repo, "dunalduck0/archon-lite-arena");
     assert.equal(pushed.branch, "feat/live-rebase");
     assert.equal(pushed.pushedByGithubId, "1001");
     assert.match(pushed.headSha, /^[0-9a-f]{40}$/);
+    assert.equal(preparedSha, pushed.headSha);
 
     // Verify bare remote ref matches pushed headSha, parent is movedMainSha, author is alice, message is redacted
     const env = buildEphemeralGitEnv(bareDir);
@@ -220,6 +439,16 @@ test("C-02 worktree + C-08 live pushBranch: clones bare remote with zero token i
       commitMeta.stdout.trim(),
       "alice|1001+alice@users.noreply.github.com|Add feature with token [REDACTED]",
     );
+
+    // A failed intent persistence callback prevents sending the external push.
+    await assert.rejects(() => liveGithub.pushBranch({
+      repo: "dunalduck0/archon-lite-arena", branch: "feat/not-persisted",
+      worktreePath, authorId: "1001", authorLogin: "alice", githubToken: secretToken,
+      onPrepared: async () => { throw new Error("intent persistence failed"); },
+    }), /intent persistence failed/);
+    await assert.rejects(() => runGitCommand(
+      ["-C", bareDir, "rev-parse", "--verify", "refs/heads/feat/not-persisted"], { env },
+    ));
 
     // Verify worktree reuse preserves edits without resetting
     fs.writeFileSync(path.join(worktreePath, "persisted.txt"), "keep-me\n", "utf8");
@@ -431,6 +660,7 @@ test("C-08 live REST: openPullRequest, paginated findPullRequestByIntent reconci
     githubToken: token,
   });
   assert.equal(opened.prNumber, 42);
+  assert.equal(opened.unresolvedReviewThreads, -1, "creation is not a review-thread observation");
   assert.equal(opened.title, "Fix bug [REDACTED]");
   assert.equal(opened.body.includes(buildIntentMarker(intentId)), true);
   assert.equal(opened.body.includes("supersecretjwtvalue12345"), false);
@@ -549,6 +779,9 @@ test("C-08 live getPullRequestStatus: strictly checks current head.sha (never re
   const mockFetch: typeof fetch = async (input) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
     fetchedPaths.push(url.pathname);
+    if (url.pathname === "/graphql") {
+      return reviewObservationResponse(current.headSha, "feat/status");
+    }
 
     if (url.pathname === `/repos/${current.repo}/pulls/${current.prNumber}`) {
       return jsonResponse({
@@ -599,21 +832,31 @@ test("C-08 live getPullRequestStatus: strictly checks current head.sha (never re
   assert.equal(obs.status, "open");
   assert.equal(obs.ciStatus, "pending");
   assert.equal(obs.checksPassed, false);
+  assert.deepEqual(obs.pendingCheckNames, ["ci"]);
+  assert.deepEqual(obs.failedCheckNames, []);
   assert.equal(fetchedPaths.some((p) => p.includes(oldSha)), false);
 
   // 2. Profile A: CI fails on newSha -> ci_failed
   current.checkRunsBySha[newSha] = [
     { id: 3, name: "unit-tests", status: "completed", conclusion: "failure", head_sha: newSha },
   ];
+  current.commitStatusBySha[newSha] = { state: "failure", total_count: 3, statuses: [
+    { context: "external-build", state: "failure" },
+    { context: "external-deploy", state: "pending" },
+    { context: "ghp_1234567890abcdefghijklmnop1234567890", state: "pending" },
+  ] };
   obs = await github.getPullRequestStatus({ repo: current.repo, prNumber: 5, githubToken: token });
   assert.equal(obs.status, "ci_failed");
   assert.equal(obs.ciStatus, "failing");
+  assert.deepEqual(obs.failedCheckNames, ["unit-tests", "external-build"]);
+  assert.deepEqual(obs.pendingCheckNames, ["external-deploy", "[REDACTED]"]);
   assert.match(obs.feedbackSummary ?? "", /unit-tests/);
 
   // 3. Profile A: CI passes, reviewer requests changes (with secret in body), followed by COMMENTED review -> still changes_requested & redacted
   current.checkRunsBySha[newSha] = [
     { id: 4, name: "unit-tests", status: "completed", conclusion: "success", head_sha: newSha },
   ];
+  current.commitStatusBySha[newSha] = { state: "success", total_count: 0, statuses: [] };
   current.reviews = [
     {
       id: 1,
@@ -634,6 +877,10 @@ test("C-08 live getPullRequestStatus: strictly checks current head.sha (never re
   assert.equal(obs.reviewsApproved, false);
   assert.equal(obs.feedbackSummary?.includes("ghp_1234567890"), false);
   assert.match(obs.feedbackSummary ?? "", /\[REDACTED\]/);
+  assert.equal(obs.reviewFeedbackId, "1");
+  assert.ok(obs.requestedReviewers?.includes("reviewer1"));
+  current.reviews[0]!.id = 3;
+  assert.equal((await github.getPullRequestStatus({ repo: current.repo, prNumber: 5, githubToken: token })).reviewFeedbackId, "3", "a new review with identical text is a new actionable request");
 
   // 4. Profile A: CI passes, no reviews yet, mergeable_state=blocked -> open (awaiting required review)
   current.reviews = [];
@@ -686,6 +933,196 @@ test("C-08 live getPullRequestStatus: strictly checks current head.sha (never re
   assert.equal(obs.branchProtectionSatisfied, false);
 });
 
+test("C-08 live getBranchHead validates refs, maps only 404 to null, and withholds API/transport details", async () => {
+  const sha = "a".repeat(40);
+  const secret = "unstructured-private-token";
+  let mode = "ok";
+  const github = createLiveGitHubAdapter({
+    apiBaseUrl: "https://api.github.test",
+    fetchImpl: async (input, init) => {
+      assert.equal(String(input), "https://api.github.test/repos/owner/repo/git/ref/heads/feat%2Frecovery");
+      assert.equal(init?.method, "GET");
+      if (mode === "network") throw new Error(secret);
+      if (mode === "missing") return jsonResponse({ message: secret }, 404);
+      if (mode === "auth") return jsonResponse({ message: secret }, 403);
+      if (mode === "http") return jsonResponse({ message: secret }, 500);
+      if (mode === "malformed") return jsonResponse({ object: { sha: secret } });
+      return jsonResponse({ object: { type: "commit", sha: sha.toUpperCase() } });
+    },
+  });
+  const input = { repo: "owner/repo", branch: "feat/recovery", githubToken: secret };
+  assert.ok(github.getBranchHead, "live branch-head reconciliation must be available");
+  assert.equal(await github.getBranchHead(input), sha);
+  mode = "missing";
+  assert.equal(await github.getBranchHead(input), null);
+  for (const failure of ["network", "auth", "http", "malformed"]) {
+    mode = failure;
+    await assert.rejects(() => github.getBranchHead!(input), (err: unknown) => {
+      assert.ok(err instanceof GitHubAdapterError);
+      assert.equal(String(err).includes(secret), false);
+      assert.equal(err.cause, undefined);
+      if (mode === "auth") assert.ok(err instanceof GitHubAuthError);
+      return true;
+    });
+  }
+});
+
+test("C-08 live review observation paginates threads and reviewers and blocks unprotected unresolved conversations", async () => {
+  const headSha = "a".repeat(40);
+  const token = "gho_observationToken1234567890abcdef";
+  let unresolved = true;
+  const variables: Array<Record<string, unknown>> = [];
+  let writes = 0;
+  const github = createLiveGitHubAdapter({
+    apiBaseUrl: "https://api.github.test",
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/graphql") {
+        assert.equal(init?.method, "POST");
+        assert.equal(new Headers(init.headers).get("authorization"), `Bearer ${token}`);
+        const body = JSON.parse(String(init.body));
+        assert.match(body.query, /reviewThreads/);
+        assert.match(body.query, /reviewRequests/);
+        assert.doesNotMatch(body.query, /\bslug\b/, "repo/read:user grants cannot query GraphQL Team.slug");
+        assert.equal(body.variables.owner, "owner");
+        assert.equal(body.variables.name, "repo");
+        assert.equal(body.variables.number, 1);
+        variables.push(body.variables);
+        if (body.variables.reviewersAfter === null) {
+          return reviewObservationResponse(
+            headSha, "feat/reviews", [{ isResolved: true }],
+            { hasNextPage: true, endCursor: "threads-1" },
+            [{ requestedReviewer: { __typename: "User", login: "reviewer-one" } }],
+            { hasNextPage: true, endCursor: "reviewers-1" },
+          );
+        }
+        if (body.variables.reviewersAfter === "reviewers-1") {
+          assert.equal(body.variables.threadsAfter, "threads-1");
+          return reviewObservationResponse(
+            headSha, "feat/reviews", [{ isResolved: !unresolved }],
+            { hasNextPage: false, endCursor: "threads-2" },
+            [{ requestedReviewer: { __typename: "Team" } }],
+            { hasNextPage: true, endCursor: "reviewers-2" },
+          );
+        }
+        assert.equal(body.variables.reviewersAfter, "reviewers-2");
+        return reviewObservationResponse(
+          // A finished connection may be returned again; it must not be recounted.
+          headSha, "feat/reviews", [{ isResolved: false }],
+          { hasNextPage: false, endCursor: "threads-1" },
+          [
+            { requestedReviewer: { __typename: "User", login: "reviewer-one" } },
+            { requestedReviewer: { __typename: "User", login: "ghp_1234567890abcdefghijklmnop1234567890" } },
+          ],
+        );
+      }
+      if (init?.method === "PUT") {
+        writes += 1;
+        return jsonResponse({ merged: true });
+      }
+      if (url.pathname.endsWith("/check-runs")) {
+        return jsonResponse({ check_runs: [] });
+      }
+      if (url.pathname.endsWith("/status")) {
+        return jsonResponse({ statuses: [] });
+      }
+      if (url.pathname.endsWith("/reviews")) {
+        return jsonResponse([]);
+      }
+      return jsonResponse({
+        number: 1, state: "open", mergeable_state: "clean",
+        html_url: "https://github.com/owner/repo/pull/1",
+        head: { sha: headSha, ref: "feat/reviews" },
+        requested_teams: [{ slug: "maintainers" }],
+      });
+    },
+  });
+  const input = { repo: "owner/repo", prNumber: 1, githubToken: token };
+  let obs = await github.getPullRequestStatus(input);
+  assert.equal(obs.unresolvedReviewThreads, 1);
+  assert.equal(obs.branchProtectionSatisfied, true);
+  assert.equal(obs.status, "open");
+  assert.equal(variables.length, 3);
+  assert.deepEqual(obs.requestedReviewers, ["reviewer-one", "team:maintainers", "[REDACTED]"]);
+  await assert.rejects(() => github.mergePullRequest({
+    ...input, expectedHeadSha: headSha, authorId: "1", authorLogin: "author",
+  }), GitHubConflictError);
+  assert.equal(writes, 0);
+  unresolved = false;
+  obs = await github.getPullRequestStatus(input);
+  assert.equal(obs.unresolvedReviewThreads, 0);
+  assert.equal(obs.status, "approved");
+});
+
+test("C-08 live review observation fails closed without exposing HTTP, GraphQL or transport errors", async () => {
+  const headSha = "a".repeat(40);
+  const secret = "unstructured-private-token";
+  let page = 0;
+  const failures: Record<string, () => Response> = {
+    http: () => jsonResponse({ message: secret }, 500),
+    auth: () => jsonResponse({ message: secret }, 403),
+    graphql: () => jsonResponse({ errors: [{ message: secret }] }),
+    partial: () => jsonResponse({
+      data: { repository: { pullRequest: { headRefOid: headSha } } },
+      errors: [{ message: secret }],
+    }),
+    missing: () => jsonResponse({ data: { repository: { pullRequest: null } } }),
+    malformed: () => reviewObservationResponse(headSha, "feat/reviews", [
+      // Invalid external data must never be treated as resolved.
+      JSON.parse('{"isResolved":"false"}'),
+    ]),
+    cursor: () => reviewObservationResponse(headSha, "feat/reviews", [], {
+      hasNextPage: true, endCursor: null,
+    }),
+    cycle: () => reviewObservationResponse(headSha, "feat/reviews", [], {
+      hasNextPage: true, endCursor: "same-cursor",
+    }),
+    limit: () => reviewObservationResponse(headSha, "feat/reviews", [], {
+      hasNextPage: true, endCursor: `cursor-${page++}`,
+    }),
+    movedHead: () => reviewObservationResponse("b".repeat(40), "feat/reviews"),
+    movedBranch: () => reviewObservationResponse(headSha, "feat/other"),
+    malformedReviewers: () => reviewObservationResponse(headSha, "feat/reviews", [], undefined, [null]),
+    laterPage: () => page++ % 2 === 0
+      ? reviewObservationResponse(headSha, "feat/reviews", [], { hasNextPage: true, endCursor: "next" })
+      : jsonResponse({ errors: [{ message: secret }] }),
+    transport: () => { throw new Error(secret); },
+  };
+  for (const [scenario, response] of Object.entries(failures)) {
+    page = 0;
+    let writes = 0;
+    const github = createLiveGitHubAdapter({
+      apiBaseUrl: "https://api.github.test",
+      fetchImpl: async (input, init) => {
+        const pathname = new URL(String(input)).pathname;
+        if (pathname === "/graphql") return response();
+        if (init?.method === "PUT") writes += 1;
+        if (pathname.endsWith("/check-runs")) return jsonResponse({ check_runs: [] });
+        if (pathname.endsWith("/status")) return jsonResponse({ statuses: [] });
+        if (pathname.endsWith("/reviews")) return jsonResponse([]);
+        return jsonResponse({
+          number: 1, state: "open", mergeable_state: "clean",
+          html_url: "https://github.com/owner/repo/pull/1",
+          head: { sha: headSha, ref: "feat/reviews" },
+        });
+      },
+    });
+    const input = { repo: "owner/repo", prNumber: 1, githubToken: secret };
+    const safeFailure = (err: unknown) => {
+      assert.ok(err instanceof GitHubAdapterError, scenario);
+      assert.equal(String(err).includes(secret), false, scenario);
+      assert.equal(err.cause, undefined, scenario);
+      if (scenario === "auth") assert.ok(err instanceof GitHubAuthError);
+      return true;
+    };
+    await assert.rejects(() => github.getPullRequestStatus(input), safeFailure, scenario);
+    await assert.rejects(() => github.mergePullRequest({
+      ...input, expectedHeadSha: headSha, authorId: "1", authorLogin: "author",
+    }), safeFailure, scenario);
+    assert.equal(writes, 0, scenario);
+  }
+});
+
 test("C-08 live mergePullRequest: enforces expectedHeadSha & squash merge, maps 409/405 to GitHubConflictError, and reconciles uncertain network errors via remote merged state", async () => {
   const token = "gho_mergeToken1234567890abcdefghijklm";
   const headSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -698,6 +1135,10 @@ test("C-08 live mergePullRequest: enforces expectedHeadSha & squash merge, maps 
   const mockFetch: typeof fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
     const method = init?.method ?? "GET";
+
+    if (url.pathname === "/graphql") {
+      return reviewObservationResponse(headSha, "feat/merge");
+    }
 
     if (method === "GET" && url.pathname === "/repos/dunalduck2/archon-lite-arena-bob/pulls/12") {
       return jsonResponse({
@@ -872,6 +1313,11 @@ test("C-02 + C-06 + C-08 live end-to-end (offline bare remote + mock REST): remo
     const mockFetch: typeof fetch = async (input, init) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
       const method = init?.method ?? "GET";
+
+      if (url.pathname === "/graphql") {
+        assert.ok(state.openedPr);
+        return reviewObservationResponse(state.openedPr.headSha, state.openedPr.branch);
+      }
 
       if (method === "POST" && url.pathname === "/repos/dunalduck2/archon-lite-arena-bob/pulls") {
         const body = JSON.parse(String(init?.body ?? "{}")) as { title: string; body: string; head: string };

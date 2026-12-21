@@ -19,7 +19,7 @@ import type {
   DevContainerRunner,
 } from "./types.ts";
 
-export const DEFAULT_DEVCONTAINER_IMAGE = "node:24-alpine";
+export const DEFAULT_DEVCONTAINER_IMAGE = "node@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f";
 export const DEFAULT_DEVCONTAINER_USER = "node";
 export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 export const MAX_COMMAND_TIMEOUT_MS = 120_000;
@@ -69,6 +69,7 @@ export interface DockerDevContainerRunnerOptions {
   readonly maxTimeoutMs?: number;
   readonly redactor?: Redactor;
   readonly execCommand?: DockerCliExecutor;
+  readonly prepareWorktree?: (worktreePath: string, signal?: AbortSignal) => Promise<void>;
 }
 
 function validateImageName(raw: string | undefined): string {
@@ -83,7 +84,7 @@ function validateImageName(raw: string | undefined): string {
       "Invalid ARCHON_DEVCONTAINER_IMAGE configuration.",
       {
         nextAction:
-          "Configure ARCHON_DEVCONTAINER_IMAGE to a valid trusted container image (for example, node:24-alpine).",
+          "Configure ARCHON_DEVCONTAINER_IMAGE to a trusted image pinned by sha256 digest.",
       },
     );
   }
@@ -259,6 +260,101 @@ export function createDockerDevContainerRunner(
   const execCommand = options.execCommand ?? defaultDockerCliExecutor;
 
   let containerSeq = 0;
+  let probeSeq = 0;
+  let mappedContainerUid: number | undefined;
+
+  async function prepareWritableWorktree(worktreePath: string, signal?: AbortSignal): Promise<void> {
+    if (process.platform !== "linux" || process.getuid === undefined) {
+      throw new DevContainerStartupError("Writable non-root Docker worktrees require Linux POSIX ACL support.");
+    }
+    const hostUid = process.getuid();
+    const parent = await fs.promises.stat(path.dirname(worktreePath));
+    if (parent.uid !== hostUid || (parent.mode & 0o077) !== 0) {
+      throw new DevContainerStartupError("The worktrees parent must be private to the application user (mode 0700).", {
+        nextAction: "Restrict the configured ARCHON_WORKTREES_DIR to its application owner before starting workspace commands.",
+      });
+    }
+    const preparationSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+      : AbortSignal.timeout(30_000);
+    if (mappedContainerUid === undefined) {
+      const probeName = `c3-idmap-${process.pid}-${++probeSeq}`;
+      try {
+        const probe = await execCommand(dockerBinary, {
+          args: [
+            "run", "--rm", "--pull=never", "--name", probeName, "--user", user,
+            "--network=none", "--memory=512m", "--cpus=1", "--pids-limit=128",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            image, "sh", "-c", "id -u; cat /proc/self/uid_map",
+          ],
+          env: buildMinimalDockerHostEnv(), signal: preparationSignal,
+        });
+        if (probe.exitCode !== 0 || probe.spawnErrorCode) throw new Error("UID-map probe failed");
+        const lines = probe.stdout.trim().split(/\r?\n/);
+        const containerUid = Number(lines.shift());
+        if (!Number.isSafeInteger(containerUid) || containerUid <= 0) throw new Error("Container UID must be nonzero");
+        for (const line of lines) {
+          const fields = line.trim().split(/\s+/).map(Number);
+          if (fields.length !== 3 || fields.some((value) => !Number.isSafeInteger(value) || value < 0)) throw new Error("Invalid UID mapping");
+          const [inside, outside, length] = fields as [number, number, number];
+          if (containerUid >= inside && containerUid - inside < length) {
+            const mapped = outside + containerUid - inside;
+            if (!Number.isSafeInteger(mapped) || mapped <= 0) throw new Error("Unsafe mapped UID");
+            mappedContainerUid = mapped;
+          }
+        }
+        if (mappedContainerUid === undefined) throw new Error("Container UID is not mapped");
+      } catch {
+        throw new DevContainerStartupError("Cannot establish the non-root container's host UID mapping.", {
+          nextAction: "Verify the trusted image contains sh/id/cat and rootless Docker is healthy; no workspace command was executed.",
+        });
+      } finally {
+        await forceRemoveContainer(probeName);
+      }
+    }
+
+    const ownedFiles: string[] = [];
+    const ownedDirectories: string[] = [];
+    async function collect(directory: string): Promise<void> {
+      const stat = await fs.promises.lstat(directory);
+      if (stat.isSymbolicLink()) return;
+      if (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1)) {
+        throw new DevContainerStartupError("Worktree permissions cannot be prepared for special or hard-linked files.");
+      }
+      if (stat.uid === hostUid) {
+        (stat.isDirectory() ? ownedDirectories : ownedFiles).push(directory);
+      } else {
+        if (stat.uid !== mappedContainerUid || (stat.mode & 0o400) === 0 ||
+            (stat.isDirectory() && (stat.mode & 0o300) !== 0o300)) {
+          throw new DevContainerStartupError("Worktree contains unsupported ownership or inaccessible container-created files.");
+        }
+        await fs.promises.access(directory, fs.constants.R_OK | (stat.isDirectory() ? fs.constants.W_OK | fs.constants.X_OK : 0));
+      }
+      if (stat.isDirectory()) {
+        for (const entry of await fs.promises.readdir(directory)) await collect(path.join(directory, entry));
+      }
+    }
+    try {
+      await collect(worktreePath);
+      async function applyAcl(entries: readonly string[], defaults: boolean): Promise<void> {
+        for (let offset = 0; offset < entries.length; offset += 128) {
+          const users = `u:${mappedContainerUid}:rwX,u:${hostUid}:rwX`;
+          const access = defaults ? `${users},d:u:${mappedContainerUid}:rwx,d:u:${hostUid}:rwx` : users;
+          const result = await execCommand("setfacl", {
+            args: ["--physical", "-m", access, "--", ...entries.slice(offset, offset + 128)],
+            env: buildMinimalDockerHostEnv(), signal: preparationSignal,
+          });
+          if (result.exitCode !== 0 || result.spawnErrorCode) throw new Error("POSIX ACL preparation failed");
+        }
+      }
+      await applyAcl(ownedDirectories, true);
+      await applyAcl(ownedFiles, false);
+    } catch {
+      throw new DevContainerStartupError("Cannot prepare the private worktree for non-root container writes.", {
+        nextAction: "Install the host acl utilities and verify worktree ownership/POSIX ACL support. Do not run containers as root or broaden world permissions.",
+      });
+    }
+  }
 
   async function forceRemoveContainer(containerName: string): Promise<void> {
     try {
@@ -298,6 +394,10 @@ export function createDockerDevContainerRunner(
       if (request.signal?.aborted) {
         throw new DevContainerStartupError("Run was aborted before dev container startup.");
       }
+      await (options.prepareWorktree ?? prepareWritableWorktree)(realWorktreePath, request.signal);
+      if (request.signal?.aborted) {
+        throw new DevContainerStartupError("Run was aborted during dev container preparation.");
+      }
 
       containerSeq += 1;
       const containerName = `c3-dev-${sanitizeRunIdForContainerName(request.runId)}-${containerSeq}`;
@@ -313,6 +413,7 @@ export function createDockerDevContainerRunner(
         "run",
         "--name",
         containerName,
+        "--pull=never",
         "--label",
         "archon.managed=true",
         "--label",
@@ -325,6 +426,9 @@ export function createDockerDevContainerRunner(
         "--pids-limit=128",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
+        "--env=GIT_CONFIG_COUNT=1",
+        "--env=GIT_CONFIG_KEY_0=safe.directory",
+        "--env=GIT_CONFIG_VALUE_0=/workspace",
         "--workdir",
         "/workspace",
         "--mount",

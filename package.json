@@ -11,7 +11,7 @@
     "backup": "node src/backup-restore-cli.ts backup",
     "restore": "node src/backup-restore-cli.ts restore",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/architecture test/core test/web",
+    "test": "node --test \"test/architecture/*.test.ts\" \"test/core/*.test.ts\" \"test/web/*.test.ts\"",
     "test:e2e": "node --test test/e2e/e2e.test.ts",
     "test:e2e:ubuntu": "node --test test/e2e/ubuntu.e2e.ts",
     "test:e2e:lan": "node --test test/e2e/ubuntu.e2e.ts"

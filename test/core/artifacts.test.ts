@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { buildSessionArtifactMap } from "../../src/sessions/artifacts.ts";
 import { createCopilotAdapter } from "../../src/copilot-adapter/index.ts";
 import { createIdentityStore } from "../../src/identity/index.ts";
 import { createSessionStore } from "../../src/sessions/index.ts";
@@ -12,6 +14,81 @@ import { createTestSessionStore } from "../helpers/test-app.ts";
 
 const ALICE = { githubId: "gh-alice", login: "alice" };
 const BOB = { githubId: "gh-bob", login: "bob" };
+
+test("C-02 allocated artifact names survive late earlier-run files, deletion and a new process", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "archon-artifact-names-"));
+  const runs = [
+    { id: "run-a", sdkSessionId: "sdk-a", authorId: "alice", authorLogin: "alice" },
+    { id: "run-b", sdkSessionId: "sdk-b", authorId: "bob", authorLogin: "bob" },
+  ];
+  const aliceFiles = path.join(root, "sdk-a", "files");
+  const bobFiles = path.join(root, "sdk-b", "files");
+  try {
+    fs.mkdirSync(aliceFiles, { recursive: true });
+    fs.mkdirSync(bobFiles, { recursive: true });
+    fs.writeFileSync(path.join(bobFiles, "report.md"), "Bob original");
+    const first = buildSessionArtifactMap(runs, root);
+    assert.equal(first.get("report.md")?.entry.authorId, "bob");
+    // An earlier run may continue creating artifacts after the first list.
+    fs.writeFileSync(path.join(aliceFiles, "report.md"), "Alice late");
+    const late = buildSessionArtifactMap(runs, root);
+    assert.equal(late.get("report.md")?.entry.authorId, "bob", "an allocated URL must never change owner");
+    assert.equal(late.get("report-2.md")?.entry.authorId, "alice");
+    fs.unlinkSync(path.join(bobFiles, "report.md"));
+    assert.equal(buildSessionArtifactMap(runs, root).get("report-2.md")?.entry.authorId, "alice");
+    fs.writeFileSync(path.join(bobFiles, "report-2.md"), "Bob new");
+    assert.equal(buildSessionArtifactMap(runs, root).get("report-2-2.md")?.entry.authorId, "bob");
+    fs.writeFileSync(path.join(bobFiles, "report.md"), "Bob restored");
+
+    const moduleUrl = new URL("../../src/sessions/artifacts.ts", import.meta.url).href;
+    const restarted = spawnSync(process.execPath, ["--input-type=module", "-e",
+      `import {buildSessionArtifactMap} from ${JSON.stringify(moduleUrl)};
+       console.log(JSON.stringify([...buildSessionArtifactMap(${JSON.stringify(runs)}, ${JSON.stringify(root)})]
+         .map(([name, value]) => [name, value.entry.authorId])));`,
+    ], { encoding: "utf8" });
+    assert.equal(restarted.status, 0, restarted.stderr);
+    assert.deepEqual(JSON.parse(restarted.stdout), [
+      ["report-2.md", "alice"], ["report-2-2.md", "bob"], ["report.md", "bob"],
+    ]);
+    assert.equal([...late.keys()].some((name) => name.includes(".archon")), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C-02 artifact name metadata rejects escaping directories and corrupt allocations instead of renaming URLs", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "archon-artifact-metadata-"));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "archon-artifact-outside-"));
+  const metadata = path.join(root, ".archon-artifact-names");
+  const runs = [{ id: "run", sdkSessionId: "sdk", authorId: "alice", authorLogin: "alice" }];
+  try {
+    fs.mkdirSync(path.join(root, "sdk", "files"), { recursive: true });
+    fs.writeFileSync(path.join(root, "sdk", "files", "report.md"), "report");
+    fs.symlinkSync(outside, metadata, process.platform === "win32" ? "junction" : "dir");
+    assert.throws(() => buildSessionArtifactMap(runs, root), /metadata directory/);
+    assert.deepEqual(fs.readdirSync(outside), [], "metadata must never be written through an escaping junction");
+    fs.unlinkSync(metadata);
+    assert.equal(buildSessionArtifactMap(runs, root).get("report.md")?.entry.authorId, "alice");
+    const manifest = path.join(metadata, fs.readdirSync(metadata)[0]!);
+    const valid = fs.readFileSync(manifest, "utf8");
+    for (const corrupt of [
+      "{",
+      "{}",
+      JSON.stringify([["source", "../escape.md"]]),
+      JSON.stringify([["source", "one.md"], ["source", "two.md"]]),
+      JSON.stringify([["one", "report.md"], ["two", "report.md"]]),
+    ]) {
+      fs.writeFileSync(manifest, corrupt);
+      assert.throws(() => buildSessionArtifactMap(runs, root));
+      assert.equal(fs.readFileSync(manifest, "utf8"), corrupt, "corruption must not be overwritten");
+    }
+    fs.writeFileSync(manifest, valid);
+    assert.equal(buildSessionArtifactMap(runs, root).get("report.md")?.entry.authorId, "alice");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
 
 async function waitForRunStatus(
   sessions: ReturnType<typeof createSessionStore>,

@@ -101,3 +101,60 @@ Every question, proposal, and approval gate from `talk-feature` and `plan-featur
 ### `plan-feature` Approval
 - **Question / Gate:** Approve updated `docs/exec-plans/active/plan.md` with `M-17` (`T-01` per-user SDK clients & auth isolation, `T-02` bounded `workspace.writeArtifact` & per-author `Files`, `T-03` live tool enforcement & `onUserInputRequest` questions, `T-04` live Alice/Bob Ubuntu deployment verification).
 - **Proxy Answer:** Approved. Implement `T-01`..`T-03` via `code-feature` first, then run live Ubuntu deployment & Device Flow sign-in coordination for `T-04`.
+
+## v2.1 - Requirement closure and independent Edge failures
+
+- **Decision / Gate:** Evolve the existing design/plan to address the independent
+  212-row review, rather than restart the design.
+- **Proxy answer:** Approved M-19 UI conformance, M-20 GitHub observation,
+  M-21 Memory updates, and parent-integrated durable write/recovery/FIFO work.
+  Keep the requirement IDs and distinguish regression evidence from live proof.
+- **Decision / Gate:** Non-root containers cannot edit host-owned worktrees.
+- **Proxy answer:** Approved M-22 scoped/default POSIX ACL preparation using the
+  actual mapped UID, private worktrees parents, and a trusted digest-pinned
+  Git/build image. Keep the existing non-root, single-mount, network/socket/
+  credential/resource restrictions. Missing mapping/ACL support blocks; there
+  is no root, world-writable or host-command fallback.
+- **Decision / Gate:** The SDK stops waiting after its default 60 seconds.
+- **Proxy answer:** Wait explicitly until SDK completion or AbortSignal
+  cancellation; preserve bounded individual command timeouts. Require the
+  actual 75-second command, not only a virtual-clock regression.
+- **Decision / Gate:** Restart the reviewed live service for these fixes.
+- **Proxy answer:** Coordinator explicitly authorized this after its Edge test
+  finished. Preserve PostgreSQL, credentials and cookie secret; prove the same
+  Alice/Bob product-issued browser sessions survive. Do not restart during the
+  next independent retest.
+- **Human gates:** No new sign-in, third-account device code, shared-host reboot
+  or GitHub-side Alice revoke is authorized. Keep these omissions explicit.
+
+### Quota incident and isolated repository amendment
+
+- **Question / blocker (`talk-feature`):** The existing design exceeds its
+  3,000-word ceiling; may duplicated historical detail be compressed?
+- **Proxy answer:** Yes. Preserve active contracts and target invariants,
+  shorten repeated hardening/flow descriptions, and retain historical detail
+  in existing snapshots. The amended design measures 2,994 words.
+- **Decision / gate:** Approve design sections 7 and 8: staggered per-author
+  polling, conditional GETs, provider backoff and an independent 900-cost
+  local budget; an isolated reproducible test repository with required CI
+  and a trusted, current-head delivery-note reviewer.
+- **Proxy answer:** Approved. The local ledger is per process, not durable.
+  Shared quota headers cannot establish exclusive attribution. Report raw
+  request counts separately from shared-bucket Used changes.
+- **Decision / gate:** May setup invite Bob and accept using his stored grant?
+- **Proxy answer:** Coordinator explicitly authorized this scoped operation;
+  validate Bob's identity and the exact c3 repository, never use another
+  account. The acceptance and verified write access are recorded in evidence 28.
+- **Decision / gate:** Reconfigure the running server and start new sign-ins?
+- **Proxy answer:** Prepare files now, but do not redeploy during the independent
+  retest. Keep the dedicated OAuth client ID configurable and batch Alice/Bob
+  sign-in only after the new ID and setup are ready. The third-account and
+  GitHub-side Copilot revoke steps remain human-gated.
+
+### User-directed arena pause
+
+- **Decision:** Finish only the current change, run tests, commit/push and stop.
+- **Proxy answer:** Follow this stop boundary. Do not implement the proposed
+  repository seed, change OAuth/configuration, start sign-ins/PRs or redeploy.
+  Leave the existing HTTPS service and PostgreSQL running for the independent
+  retest; report unfinished live proofs rather than manufacturing completion.

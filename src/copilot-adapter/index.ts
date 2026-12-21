@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { formatSafeErrorForLog } from "../redaction/index.ts";
 import {
   CopilotAbortedError,
   CopilotAdapterError,
@@ -246,8 +247,14 @@ function toSdkTools(
     name: toSdkToolName(tool.name),
     description: tool.description,
     parameters: tool.parameters,
-    handler: async (args: Record<string, unknown>) =>
-      tool.handler((args ?? {}) as Record<string, unknown>),
+    handler: async (args: Record<string, unknown>) => {
+      try {
+        return await tool.handler(args ?? {});
+      } catch (error) {
+        const message = formatSafeErrorForLog(error, "Tool operation failed.");
+        return { resultType: "failure" as const, textResultForLlm: message, error: message };
+      }
+    },
   }));
 }
 
@@ -448,6 +455,18 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
 
         const sharedSessionOptions = {
           streaming: true,
+          systemMessage: {
+            mode: "append" as const,
+            content:
+              `Archon-Lite run author: @${input.authorLogin ?? input.userId}. ` +
+              "Use only the supplied bounded tools. The workspace shell is an offline dev container without GitHub credentials or gh; do not use it to inspect GitHub or create/push commits. " +
+              "github_pushBranch stages and commits workspace edits as the run author; do not commit them yourself, and use the headSha it returns. " +
+              "github_getPullRequestStatus reads CI and review feedback through the author's credentials. " +
+              "After github_openPullRequest or a repair push, finish your turn with a short progress message. The server monitors checks and reviews, releases your execution slot, and resumes this task with feedback or an approved head SHA. " +
+              "Do not sleep or poll waiting for CI/review, attempt an early merge, or call sessions_block just because CI/review is pending. " +
+              "When resumed for repair, address the supplied feedback on the same PR branch, test and push, then finish the turn again. " +
+              "Only merge when resumed with an approved head SHA; github_mergePullRequest revalidates it. Reserve sessions_block for genuine out-of-scope work or human-action blockers.",
+          },
           configDirectory: copilotHome,
           ...(input.worktreePath !== undefined && input.worktreePath.trim().length > 0
             ? { workingDirectory: input.worktreePath.trim() }
@@ -504,7 +523,8 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
             promptText =
               `PR #${ctx.prNumber} in ${ctx.repo} (branch ${ctx.branch}, head SHA ${ctx.headSha}) requires repair attempt ${ctx.repairAttempt} of 3 (${ctx.status}).\n` +
               `Feedback:\n${ctx.feedback ?? "See PR status."}\n\n` +
-              `Fix the issue in your worktree using workspace_readFile/workspace_writeFile, verify tests pass in the dev container using workspace_runCommand, and push the fix to branch "${ctx.branch}" using github_pushBranch. Do NOT open a new PR.`;
+              `For a code defect, fix it using workspace_readFile/workspace_writeFile, verify tests in workspace_runCommand, and push to branch "${ctx.branch}" using github_pushBranch. ` +
+              `For a question needing no code change, use github_replyToPullRequest without making a commit. For out-of-scope feedback, use sessions_block with an explicit reason and next action. Do NOT open a new PR.`;
           }
         } else if (input.answer !== undefined && input.answer.trim().length > 0) {
           promptText = `${input.prompt}\n\nUser answer: ${input.answer.trim()}`;
@@ -513,7 +533,8 @@ export function createCopilotAdapter(options: CopilotAdapterOptions = {}): Copil
         }
 
         const activeSession = session;
-        const sendPromise = activeSession.sendAndWait({ prompt: promptText });
+        // Runs are cancelled by their AbortSignal, not the SDK's default 60-second idle deadline.
+        const sendPromise = activeSession.sendAndWait({ prompt: promptText }, Number.POSITIVE_INFINITY);
 
         const finalMessage = await (signal !== undefined
           ? new Promise<Awaited<typeof sendPromise>>((resolve, reject) => {

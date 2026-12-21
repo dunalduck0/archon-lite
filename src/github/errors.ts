@@ -33,6 +33,16 @@ export class GitHubAuthError extends GitHubAdapterError {
   }
 }
 
+export class GitHubRateLimitError extends GitHubAdapterError {
+  readonly retryAt: number;
+
+  constructor(retryAt: number) {
+    super(`GitHub API requests are paused until ${new Date(retryAt).toISOString()} to respect its rate limit. Wait for automatic retry; signing in again is not required.`, { statusCode: 429 });
+    this.name = "GitHubRateLimitError";
+    this.retryAt = retryAt;
+  }
+}
+
 export class GitHubConflictError extends GitHubAdapterError {
   readonly expectedHeadSha?: string;
   readonly actualHeadSha?: string;

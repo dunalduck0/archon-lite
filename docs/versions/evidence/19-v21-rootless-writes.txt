@@ -1,0 +1,22 @@
+{
+  "producer": "test/e2e/devcontainer-live-proof.ts",
+  "image": "node@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f",
+  "hostUid": 1001,
+  "first": {
+    "exitCode": 0,
+    "stdout": "uid=1000(node) gid=1000(node) groups=1000(node)\n         0       1001          1\n         1     165536      65536\ngit version 2.39.5\n/usr/bin/make\n/usr/bin/g++\n?? escape\n?? host-directory/\n?? host.txt\nNETWORK_DENIED\nNONROOT_WRITE_DELETE_GIT_PASS",
+    "stderr": "",
+    "timedOut": false,
+    "aborted": false,
+    "containerName": "c3-dev-c3-acl-live-proof-1"
+  },
+  "second": {
+    "exitCode": 0,
+    "stdout": "?? escape\n?? host.txt\nRECREATED_CONTAINER_PERSISTENCE_PASS\n",
+    "stderr": "",
+    "timedOut": false,
+    "aborted": false,
+    "containerName": "c3-dev-c3-acl-live-proof-2"
+  },
+  "completedAt": "2026-12-21T18:27:29.447Z"
+}

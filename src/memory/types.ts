@@ -31,6 +31,11 @@ export interface MemoryQueryOptions {
 }
 
 export interface WriteMemoryInput {
+  /**
+   * Omit to create; supply an existing ID to replace content and attribution.
+   * Updates retain id/createdAt; omitted title/source fields are cleared, not inherited.
+   */
+  readonly entryId?: string;
   readonly title?: string;
   readonly content: string;
   readonly authorId: string;
@@ -51,6 +56,7 @@ export interface WriteMemoryResult {
 
 export interface PreparedMemoryWrite {
   readonly id: string;
+  readonly entryId?: string;
   readonly title: string;
   readonly content: string;
   readonly authorId: string;

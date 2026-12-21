@@ -1,4 +1,4 @@
-import { DuplicateMemoryRequestConflictError } from "../../src/memory/errors.ts";
+import { DuplicateMemoryRequestConflictError, MemoryNotFoundError } from "../../src/memory/errors.ts";
 import type {
   MemoryBackend,
   MemoryEntry,
@@ -43,7 +43,7 @@ function makeRequestKey(sourceRunId: string, requestId: string): string {
 
 export function createMemoryBackend(): MemoryBackend {
   const entries = new Map<string, StoredMemoryEntry>();
-  const requestIndex = new Map<string, string>();
+  const requestIndex = new Map<string, StoredMemoryEntry>();
   let nextSortOrder = 0;
   let writeLock: Promise<void> = Promise.resolve();
 
@@ -159,25 +159,28 @@ export function createMemoryBackend(): MemoryBackend {
 
         if (record.sourceRunId !== null && record.requestId !== null) {
           const key = makeRequestKey(record.sourceRunId, record.requestId);
-          const existingId = requestIndex.get(key);
-          if (existingId !== undefined) {
-            const existing = entries.get(existingId);
-            if (existing !== undefined) {
-              if (existing.requestFingerprint !== record.requestFingerprint) {
-                throw new DuplicateMemoryRequestConflictError(
-                  record.sourceRunId,
-                  record.requestId,
-                  existing.id,
-                );
-              }
-              return { entry: toPublicEntry(existing), deduplicated: true };
+          const existing = requestIndex.get(key);
+          if (existing !== undefined) {
+            if (existing.requestFingerprint !== record.requestFingerprint) {
+              throw new DuplicateMemoryRequestConflictError(
+                record.sourceRunId,
+                record.requestId,
+                existing.id,
+              );
             }
+            return { entry: toPublicEntry(existing), deduplicated: true };
           }
         }
 
-        nextSortOrder += 1;
+        const previous = record.entryId !== undefined ? entries.get(record.entryId) : undefined;
+        if (record.entryId !== undefined && previous === undefined) {
+          throw new MemoryNotFoundError(record.entryId);
+        }
+        if (previous === undefined) {
+          nextSortOrder += 1;
+        }
         const stored: StoredMemoryEntry = {
-          id: record.id,
+          id: record.entryId ?? record.id,
           title: record.title,
           content: record.content,
           authorId: record.authorId,
@@ -186,13 +189,13 @@ export function createMemoryBackend(): MemoryBackend {
           sourceRunId: record.sourceRunId,
           requestId: record.requestId,
           requestFingerprint: record.requestFingerprint,
-          createdAt: record.now,
+          createdAt: previous?.createdAt ?? record.now,
           updatedAt: record.now,
-          sortOrder: nextSortOrder,
+          sortOrder: previous?.sortOrder ?? nextSortOrder,
         };
         entries.set(stored.id, stored);
         if (stored.sourceRunId !== null && stored.requestId !== null) {
-          requestIndex.set(makeRequestKey(stored.sourceRunId, stored.requestId), stored.id);
+          requestIndex.set(makeRequestKey(stored.sourceRunId, stored.requestId), stored);
         }
 
         return { entry: toPublicEntry(stored), deduplicated: false };

@@ -1,6 +1,258 @@
-# Archon-Lite v1.3 implementation plan
+# Archon-Lite v2.1 requirement-closure implementation plan
 
-Status: completed
+Status: current implementation verified; remaining work paused by the user
+
+## Arena pause
+
+The user directed contestants to finish only the current change, test,
+commit/push and stop. No more test-repository/OAuth changes, sign-ins, PRs or
+deployments are authorized. Leave :4343 unchanged for the independent Edge
+retest. M-24 and M-25 are proposals, not implemented: the isolated repository
+is still empty, with Bob's already-accepted write access recorded in evidence
+28. Fresh S8 completion, S9, Home marks and human-gated proofs remain unfinished.
+
+## Approved v1.0 requirement closure
+
+The 2026-12-21 design addendum and read-only v1.0 targets authorize these
+unfinished items. No PRs; parent owns commits and live deployment. Claims
+remain partial until their verification is recorded.
+
+Execution policy: approved by the delegated user proxy; each assigned worker
+implements only its milestone's explicit file scope, runs its focused commands,
+and returns a handoff without committing. Parent integrates, runs full gates,
+captures Edge evidence and commits/pushes. Baseline M-18 is complete. There are
+no outstanding design decisions for M-19 through M-21.
+
+### M-19 - UI-CONFORMANCE
+
+Status: implementation integrated and verified. Assigned to: ui-conformance.
+Prerequisites: M-18 completed; 2026-12-21 design addendum approved.
+Files: `src/web/**`, `src/sessions/artifacts.ts`, related web/artifact tests.
+Do not edit `src/sessions/index.ts`. Implement the UI-CONFORMANCE checklist below.
+Gate: `node --test test/web test/core/artifacts.test.ts` and `npm run typecheck`.
+Parent supplies fresh live Edge captures. Deliver only changed files/test evidence.
+
+### M-20 - GITHUB-OBSERVATION
+
+Status: implementation integrated and verified. Assigned to: github-conformance.
+Prerequisites: M-18 completed; 2026-12-21 design addendum approved.
+Files: `src/github/**`, `test/core/github-live.test.ts`.
+Implement GITHUB-OBSERVATION below; no dependency on M-19 or M-21.
+Gate: `node --test test/core/github-live.test.ts` and `npm run typecheck`.
+Deliver fail-closed unresolved-thread pagination and named-wait observations.
+
+### M-21 - MEMORY-UPDATE
+
+Status: implementation integrated and verified. Assigned to: memory-conformance.
+Prerequisites: M-18 completed; 2026-12-21 design addendum approved.
+Files: `src/memory/**`, `test/helpers/memory-memory-backend.ts`,
+`test/core/memory.test.ts`. No dependency on M-19 or M-20.
+Implement MEMORY-UPDATE below; parent wires optional entry ID in agent-tools.
+Gate: `node --test test/core/memory.test.ts` and `npm run typecheck`.
+Deliver transactional update/retry/conflict/rollback tests and exact public API.
+
+### M-22 - ROOTLESS-WORKTREE-WRITES
+
+Status: implemented and verified by parent after the assigned worker declined
+shared-worktree execution. Independent Edge reproduction
+reported a non-root container unable to edit/delete root-owned bind-mounted
+worktree files. Prerequisite: M-18 isolation profile, unchanged.
+Files: `src/agent-tools/devcontainer.ts`, narrowly related agent-tool
+descriptions, `test/core/devcontainer.test.ts`, and a focused real Docker probe.
+Make the mounted worktree writable by the configured non-root container user
+without running commands as UID 0, exposing other worktrees, mounting the Docker
+socket, adding network access, leaking credentials or broadly opening host
+permissions. Preserve all fixed resource/mount limits and fail closed.
+Local Git tooling, if required, must come from a trusted digest-pinned image;
+GitHub access remains through author-bound tools, not `gh` in the container.
+Gate: focused runner tests, typecheck, and an actual rootless Docker edit/delete/
+test probe on an owned worktree. Parent owns full gates, image/docs integration
+and deployment. No reviews, commits, PRs or shared server restarts in this task.
+
+Parent integration evidence: Linux UID-map probe resolves container UID 1000 to
+host UID 166535, scoped/default ACLs permit edit/delete and two-way persistence,
+and a recreated container retains the worktree. The fixed digest-pinned
+Bookworm image supplies Git/make/g++; authenticated remote operations remain
+author-bound tools. Evidence 19 records non-root/network/sibling/socket/token
+checks; evidence 20 retains both product-issued login cookies across deployment.
+The actual 75-second SDK command finishes after 79.553 seconds (evidence 21).
+Windows: 145 passing tests plus one Linux-only skip; Ubuntu Node 24: 146 passing;
+local Edge: 12 passing. No new sign-in, shared-host reboot or revoke was run.
+
+- [x] UI-CONFORMANCE: own `src/web/`, `src/sessions/artifacts.ts` and related
+  tests, not `src/sessions/index.ts`. Fix avatar/error layout, green merged,
+  monospace refs/paths, light/dark syntax AA colors, live Files refresh,
+  durable collision-name allocation and Home PR marks. Verify with focused
+  web/artifact tests and typecheck. Fresh live screenshots tracked separately below.
+- [x] GITHUB-OBSERVATION: own `src/github/` and `test/core/github-live.test.ts`.
+  Observe paginated unresolved review threads fail-closed and name pending
+  checks/reviewers. Preserve SHA-pinned merge; test failures and pagination.
+- [x] MEMORY-UPDATE: own `src/memory/`, the memory test backend, and
+  `test/core/memory.test.ts`. Add optional target entry ID to Write; preserve
+  attribution, request fingerprint/idempotency and beforeCommit rollback.
+  Verify create/update/retry/conflict/missing-target/rollback cases.
+- [x] SESSION-SAFETY: parent owns Sessions and agent-tools. Persist all GitHub
+  write intents/outcomes, reconcile before another mutation, preserve partial
+  progress on recovery, explain blocked next action/last confirmed step, and
+  hold session FIFO for questions while releasing host capacity. Verify fences,
+  crash/restart, repair budget and author binding.
+- [ ] DELIVERY-EVIDENCE: parent owns screenshot producer, 212-row conformance,
+  README and operator/user guide, PG race, image digest and CI. Run all safe
+  live scenarios using stored grants, screenshot actual page states, mark
+  skipped human actions honestly, then typecheck/test and commit/push.
+
+Parent integration evidence: `evidence/14-v21-offline-tests.txt` records
+142/142 passing offline tests; `evidence/15-v21-edge-tests.txt` records all
+12 disposable-profile Edge journeys; `evidence/16-v21-postgres.txt` records
+the independent-pool PostgreSQL admission race and Memory update rollback.
+The historical worker blockers below were superseded by these integrated
+gates. Arena instructions make independent local reviews optional; unavailable
+reviewer-model identity is not an invented product or delivery requirement.
+
+## v2.1 extension — quota delivery and isolated proofs
+
+**Goal:** Deliver [Flows 7–8](../../design-docs/design.md#7-quota-safe-github-observation)
+without changing earlier results. Scenario numbers refer to [target §6](../../target/design-v1.0.md#6-user-scenarios).
+
+### Execution policy
+
+**Approval:** The authorized proxy approved design §§7–8 and the scoped Bob
+acceptance ([decisions](../../versions/decisions.md#quota-incident-and-isolated-repository-amendment)).
+Parent explicitly releases each assignment and alone provisions, captures,
+migrates configuration and commits/pushes. No project PRs. No restart or
+redeploy of :4343 until the coordinator confirms the independent Edge retest
+finished. No new shared-arena changes; only existing #46 CI rerun was allowed.
+No device codes now. Once setup and the dedicated client ID are ready and the
+hold is lifted, coordinate exactly one Alice/Bob sign-in batch. Third-account
+and real Copilot revocation proofs still require human action.
+
+### Test approach
+
+Use offline Sessions/adapter checks with GitHub HTTP and clock substitutes,
+existing loopback Edge with test auth, GitHub, Copilot and Docker substitutes,
+and offline Node fixture/reviewer checks with GitHub responses. Parent alone
+validates actual Actions and protection in one isolated operator exercise.
+That exercise cannot prove product authorship.
+
+### Roadmap
+
+```mermaid
+flowchart LR
+  subgraph Baseline[Integrated prerequisite]
+    M20[M-20]
+  end
+  subgraph Delivery[Quota delivery]
+    M23[M-23]
+  end
+  subgraph Isolation[Scenario repository]
+    M24[M-24]
+    M25[M-25]
+  end
+  M20 --> M23
+  M24 --> M25
+```
+
+### Milestones
+
+#### M-23 — Close quota evidence and delivery (parent)
+
+**Depends on:** M-20.
+
+**Owns:** Existing quota changes in `src/sessions/index.ts`, `src/github/`,
+`test/core/github-{live,pr}.test.ts`, `test/e2e/deploy-quota-fix.ts`;
+delivery record here. Preserve evidence 26–27; do not rerun deployment.
+
+**Work:** Verify rather than rebuild Flow 7. Reconcile C-02 staggered 20-second
+author slots (including retained nonterminal PRs) with C-08's rolling 900-cost
+per author per process-hour across observations and operations. Check token
+rotation preserves charges, process restart does not, token/URL ETags refund
+304s, GraphQL settles actual cost, and Remaining/Reset/Retry-After plus the
+100-remaining backstop reserve writes. Match C-07 safe caller, endpoint,
+status, Used/Limit and other quota headers to the recorded sample.
+
+**Done when:** For §6 2, 8–9 (A-05–07, A-09), Windows isolated root after
+the logging tweak passes `npm run typecheck`, `node --test test/core/github-live.test.ts test/core/github-pr.test.ts`,
+`npm test` and `npm run test:e2e` (exclusive 127.0.0.1:4301, `/login` ready,
+dispose profiles/server/worktrees even on failure). Throttling waits without
+repair, sign-in or cross-author starvation; stale heads cannot merge and logs
+leak no secrets. Record pushed SHA and green Ubuntu Node 24 CI checkout
+`npm ci --offline --no-audit --no-fund`, `npm run typecheck`, `npm test` after cache warm-up.
+
+#### M-24 — Reproducible seed and trusted reviewer (source worker)
+
+**Status:** Paused before implementation by the user's stop decision.
+
+**Depends on:** None.
+
+**Owns:** Planned `test/e2e/arena-c3-template/`, `test/e2e/setup-arena-c3.mjs`,
+`test/e2e/arena-c3.md`, `test/core/arena-c3.test.ts`; `AGENTS.md` Layout only if needed.
+
+**Work:** Supply dependency-free Node 24 seed, per-scenario namespaces mapped
+to §6, branch-independent `ci`, setup and readback commands for M-25. Protect
+main with required `ci` bound to GitHub Actions app where supported, one
+approval, stale dismissal, conversation resolution, no force pushes, deletion
+or admin bypass. Serialize `workflow_run` review per branch; load reviewer
+(prefer `reviewer.mjs`) only from trusted default branch, never check out or
+execute PR code. After latest current-head CI succeeds, request changes for
+missing/blank `reviews/<number>.md`, otherwise approve that exact SHA.
+Bound pagination and deduplicate by head and reviewer marker.
+
+**Done when:** Windows isolated root planned `node test/e2e/setup-arena-c3.mjs --dry-run`
+and `node --test test/core/arena-c3.test.ts`, plus `npm run typecheck` and
+`npm test` there and in Node 24 Ubuntu CI, pass offline. For §6 7–9 fixture
+support (C-06/C-08, A-08–09), reproduce identical seed in disposable roots,
+run `node --test` there on unrelated branch names, detect broken scenario
+content, clean up even on failure. Check workflow trust and protection settings;
+failed/stale CI, moved heads, incomplete pagination and duplicate events
+produce no review. Missing note then corrected head gives one request then
+one pinned approval. No live access required.
+
+#### M-25 — Validate protections and route future proofs (parent)
+
+**Status:** Paused; seed, protections, configuration and OAuth migration were not applied.
+
+**Depends on:** M-24.
+
+**Owns:** Isolated `dunalduck0/archon-lite-arena-c3` setup, new sanitized
+`docs/versions/evidence/` setup capture, `test/e2e/live-{capture-supervisor,scenario-screenshots}.ts`,
+planned `test/core/arena-c3-config.test.ts` and `test/e2e/arena-c3-config.ts`.
+
+**Work:** First prove unverified Actions approval permission and app-binding
+support, exact owner/repo, seed state and Bob write access via planned Windows
+root `node test/e2e/setup-arena-c3.mjs --preflight`. Stop on mismatch; record
+unsupported binding explicitly. Use only this repo for setup. Configure future
+producer defaults and explicit overrides consistently across session inputs,
+GraphQL and lost-response targeting; retain configurable `ARCHON_GITHUB_CLIENT_ID`.
+Preserve historical URLs, snapshots, evidence and offline examples.
+
+**Done when:** From Windows root planned `node test/e2e/setup-arena-c3.mjs --apply`
+then `node test/e2e/setup-arena-c3.mjs --verify` record protection readback
+and a unique operator PR's successful CI → request → corrected-head CI →
+approval, with old approval invalid on head change. Bound waits; close only
+owned temporary PRs and remove scratch branches even on failure. Missing
+protection or wrong SHA fails. `node --test test/core/arena-c3-config.test.ts`
+and `npm run typecheck` prove default/override selection and reject malformed
+targets offline. §6 2, 7–9 prerequisites only (C-02/04/06/08, A-06/08/09);
+leave product attribution to DELIVERY-EVIDENCE.
+
+### Progress log — v2.1 extension
+
+- 2026-12-21 — USER PAUSE — Final Windows typecheck, 151 passing offline tests
+  plus one Linux-only skip, and 12 disposable headless Edge journeys passed
+  (evidence 29–30). Ubuntu Node 24 passed all 152 tests (evidence 31).
+  Preserve the 19:07:56Z live build; finish source publication only.
+- 2026-12-21 — PLAN UPDATED IN PLACE — M-23–25 added. Verified from
+  [26](../../versions/evidence/26-v21-quota-deployment.txt) and
+  [27](../../versions/evidence/27-v21-quota-tight-deployment.txt): tighter
+  deployment 19:07:56Z, first five minutes 15 Alice HTTP calls (9 REST 200,
+  3 REST 403, 3 GraphQL cost 1 each). Two separate free `/rate_limit` samples:
+  shared core Used 955→1034 (+79 not exclusively c3), GraphQL 1368→9 across
+  reset. Parent reports Ubuntu 152 passed, Windows 151 passed/1 Linux skip
+  before final logging tweak; final gates, local Edge and publication pending.
+- 2026-12-21 — [28](../../versions/evidence/28-v21-isolated-repo-access.txt)
+  verifies Bob identity, stored-grant acceptance and write access without new
+  sign-in. Parent reports public empty repo; no repeat invitation. Shared #46
+  rerun retained old SHA and failed c5 branch assertion; not a c3 fixture gate.
 
 **Goal:** Deliver the [v1.3 design](../../design-docs/design.md): eliminate all stand-ins and in-memory DB fallbacks from `src/` (enforced by `A-01-NO-STANDIN`), tighten `A-01-DB-BOUNDARY` so `github` has zero `pg` imports, separate and independently verify GitHub vs Copilot credentials, and implement host-capacity concurrency, checksummed backup/restore with reconciliation, and isolation-failure suspension.
 
@@ -457,3 +709,14 @@ Extend shared journeys with live prompts and observable outcomes, not fixture ma
 - 2026-12-20 T-04 STARTED — dunalduck0-arena-c3-neon
 - 2026-12-20 T-04 DONE — gate: pass — verified: C-01..C-08, A-01..A-09, INV-1..INV-8, Flows 1–6, design-v1.0.md §6 scenarios 1–9, ui-v1.0.md §§1–10 — commands: npm run typecheck, npm test (110/110 pass), npm run test:e2e (12/12 pass), npm run test:e2e:ubuntu (9/9 pass), live Playwright Edge against https://192.168.1.55:4343 with real Alice (@dunalduck0, dunalduck0/archon-lite-arena) and real Bob (@dunalduck2, dunalduck2/archon-lite-arena-bob) — notes: Deployed live v1.2 on homeserver-dev (https://192.168.1.55:4343, c3-postgres 127.0.0.1:4332 --memory=1g, rootless Docker 29 node:24-alpine c3-dev-* containers, per-user 0700 COPILOT_HOME directories); caught and fixed two real live issues during live runs (SDK tool-name regex requiring underscore names via toSdkToolName, and live prRepairContext prompt formatting for approved/changes_requested/ci_failed PR continuations); completed real GitHub OAuth Device Flow sign-in for both Alice and Bob persisted in c3-postgres; proved live Copilot SDK custom tool execution (memory_write, memory_query, sessions_write, workspace_readFile, workspace_writeFile, workspace_writeArtifact, workspace_runCommand, github_pushBranch, github_openPullRequest, github_mergePullRequest), INV-8 redaction, safe Files viewer + traversal 404, real c3-dev-* container execution with zero leaked containers and zero tokens in .git/config, real server restart recovery, live Stop/FIFO queue/Resume & browser close/reopen, live REQUEST_CHANGES -> automatic repair commit (93cc5c73e3 -> 40b3295f71) -> APPROVE -> CI pass -> SHA-pinned squash merge on dunalduck0/archon-lite-arena#4 (mergeCommit 8c2e2df25b6fd2e67dfb86cacce598794645635b), and live per-author no-CI/no-review squash merge on dunalduck2/archon-lite-arena-bob#1 (mergeCommit f7a433d71a8a21d1769fa8e7efea1d050eae6859); stopped all c3-* processes and containers cleanly after verification.
 - 2026-12-20 M-17 DONE — gate: pass — verified: Full Round 2 v1.0 conformance across design-v1.0.md and ui-v1.0.md recorded in docs/versions/conformance.md.
+- 2026-12-21 M-20 STARTED — parent-managed shared worktree, explicit github-conformance assignment; no branch changes or publication by worker. Baseline read before assignment updates: ba00076c11164958e41edd327bda44bc7d0de765.
+- DECISION: M-20 — unobserved live PR records use unresolvedReviewThreads=-1, not a fabricated zero; successful observations return the complete count or throw. Reviewer names are user logins or team:<slug>. Push uses the prepared SHA after awaiting onPrepared so persisted intent and external ref update agree.
+- 2026-12-21 M-20 BLOCKED — focused GitHub live tests pass 9/9, architecture fixtures pass 17/17, npm run typecheck passes; broader github-pr.test.ts approved-merge case times out at line 675 on initial run and one focused rerun. npm test stalled without final output and worker stopped its own run. Parent owns integration, Linux CI and delivery; no DONE claimed.
+- BLOCKER: M-20 integration verification — repeatable github-pr.test.ts:675 timeout waiting for the approved PR run to finish; full suite and exact-SHA Linux CI remain unverified.
+- BLOCKER: simplification review blocked — runtime identities of all material authors and a selectable independent reviewer family are unavailable; no review agent dispatched. Parent must resolve review and verification blockers before delivery.
+- 2026-12-21 M-19 STARTED — parent-managed shared worktree, explicit ui-conformance assignment; observed baseline ba00076c11164958e41edd327bda44bc7d0de765; no branch changes or publication by worker.
+- DECISION: M-19 — persist collision-name reservations atomically in `.archon-artifact-names/<session-key>.json` under the configured artifact override or Copilot-homes root, outside SDK `files/` trees; retain deleted-file reservations, reject corrupt metadata and escaping metadata directories, and verify allocation in a fresh Node process. Poll Files every 2 seconds with one request at a time, cancellation on navigation/auth loss, and preserved folder state; seed Home SSE with current PR records on connect/reconnect.
+- 2026-12-21 M-19 BLOCKED — bounded implementation verified: C-01, C-02, C-07, A-03, A-06, A-09, ui-v1.0 sections 3–8; `node --test test/web test/core/artifacts.test.ts` 37/37, `npm run typecheck` pass, `node --test test/architecture` 17/17. Added named waitingMessage rendering/redaction/fallback. Earlier pre-parent-fix gate processes stalled and were stopped; final focused gate passes after the parent FIFO fix. Parent owns Edge screenshots, integrated full gate, Linux CI and delivery; no DONE claimed.
+- BLOCKER: M-19 simplification review blocked — runtime model identities of all material authors and an independently selectable reviewer family are unavailable; no review or planning agents dispatched. Parent integration, live Edge evidence, exact-SHA Linux CI and delivery remain pending.
+- 2026-12-21 M-22 BLOCKED — assignment establishment stopped before implementation: supplied checkout is shared with concurrent parent changes, including pre-existing modifications to the assigned runner; no isolated assignment baseline is available. Observed HEAD ba00076c11164958e41edd327bda44bc7d0de765 on dunalduck0-arena-c3-neon. Read-only SSH inspection confirmed host UID/GID 1001 and no setfacl on PATH; Docker mapping and alternative permission approaches remain untested. No runner/test changes, containers, Git mutations, publication or server changes.
+- BLOCKER: M-22 isolated execution — provide an isolated worktree containing the intended parent runner baseline and exclusive assignment before implementation. Focused tests, typecheck and real rootless permission/isolation probe have not run; no implementation or completion claimed.

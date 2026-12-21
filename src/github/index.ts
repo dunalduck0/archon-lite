@@ -3,6 +3,7 @@ import {
   GitHubAuthError,
   GitHubConflictError,
   GitHubNotFoundError,
+  GitHubRateLimitError,
   RedactionError,
 } from "./errors.ts";
 import {
@@ -41,6 +42,7 @@ export {
   GitHubAuthError,
   GitHubConflictError,
   GitHubNotFoundError,
+  GitHubRateLimitError,
   RedactionError,
   buildEphemeralGitEnv,
   buildGitRemoteUrl,

@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
-import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import https from "node:https";
+import http, { type IncomingMessage as Http1Request, type Server as Http1Server, type ServerResponse as Http1Response } from "node:http";
+import http2, { type Http2ServerRequest, type Http2ServerResponse, type Http2SecureServer, type ServerHttp2Session } from "node:http2";
+import type https from "node:https";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import tls from "node:tls";
@@ -73,6 +74,10 @@ export class InvalidTlsConfigError extends Error {
     this.name = "InvalidTlsConfigError";
   }
 }
+
+type IncomingMessage = Http1Request | Http2ServerRequest;
+type ServerResponse = Http1Response | Http2ServerResponse;
+type Server = Http1Server | Http2SecureServer;
 
 export interface WebServerTlsConfig {
   readonly cert: string | Buffer;
@@ -309,6 +314,9 @@ function redactRunForDisplay(run: RunSnapshot, redactor: Redactor): RunSnapshot 
     ...(run.errorMessage !== undefined
       ? { errorMessage: redactor.redactForDisplay(run.errorMessage) }
       : {}),
+    ...(run.waitingMessage !== undefined
+      ? { waitingMessage: redactor.redactForDisplay(run.waitingMessage) }
+      : {}),
   };
 }
 
@@ -428,7 +436,12 @@ function writeSseEvent(
     return;
   }
   const idPrefix = id !== undefined ? `id: ${id}\n` : "";
-  res.write(`${idPrefix}event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+  writeSseChunk(res, `${idPrefix}event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+function writeSseChunk(res: ServerResponse, chunk: string): void {
+  const write: (chunk: string) => boolean = res.write.bind(res);
+  write(chunk);
 }
 
 function getHeaderString(value: string | string[] | undefined): string | undefined {
@@ -456,6 +469,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
   const activeSseCleanups = new Set<() => void>();
   let server: Server | https.Server | undefined;
+  const http2Sessions = new Set<ServerHttp2Session>();
   let boundAddress: WebServerAddress | undefined;
 
   function sendNotAdmitted(req: IncomingMessage, res: ServerResponse): void {
@@ -494,6 +508,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
             title: "Not Found",
             message: "The requested asset was not found.",
             nonce,
+            auth: await identity.verifyRequestCookie(req.headers.cookie).catch(() => undefined),
           }),
           nonce,
         );
@@ -673,9 +688,9 @@ export function createWebServer(options: WebServerOptions): WebServer {
       res.statusCode = 200;
       res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
       res.setHeader("Cache-Control", "no-cache, no-transform");
-      res.setHeader("Connection", "keep-alive");
+      if (req.httpVersionMajor < 2) res.setHeader("Connection", "keep-alive");
       res.setHeader("X-Accel-Buffering", "no");
-      res.flushHeaders();
+      writeSseChunk(res, ": connected\n\n");
 
       let cleanedUp = false;
       let unsubscribe: (() => void) | undefined;
@@ -703,6 +718,24 @@ export function createWebServer(options: WebServerOptions): WebServer {
       };
 
       let pendingWrite: Promise<void> = Promise.resolve();
+      // Home has no replay cursor across page loads/reconnects. Seed the live
+      // stream with current records to close the SSR-to-subscribe gap.
+      pendingWrite = pendingWrite.then(async () => {
+        const summaries = await sessions.listSessions();
+        const active = await identity.isSessionActive(auth.sessionId, auth.member.githubId);
+        if (!active) {
+          cleanup();
+          return;
+        }
+        if (!cleanedUp) {
+          writeSseEvent(res, "home.snapshot", {
+            sessions: summaries.map((summary) => ({
+              id: summary.id,
+              pullRequests: (summary.pullRequests ?? []).map((pr) => redactPullRequestForDisplay(pr, redactor)),
+            })),
+          });
+        }
+      }).catch(cleanup);
       const enqueueAuthorizedWrite = (event: SessionEvent): void => {
         if (cleanedUp) {
           return;
@@ -734,7 +767,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
       heartbeat = setInterval(() => {
         if (!res.writableEnded && !res.destroyed) {
-          res.write(": keepalive\n\n");
+          writeSseChunk(res, ": keepalive\n\n");
         }
       }, SSE_HEARTBEAT_MS);
       heartbeat.unref();
@@ -1380,9 +1413,9 @@ export function createWebServer(options: WebServerOptions): WebServer {
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
         res.setHeader("Cache-Control", "no-cache, no-transform");
-        res.setHeader("Connection", "keep-alive");
+        if (req.httpVersionMajor < 2) res.setHeader("Connection", "keep-alive");
         res.setHeader("X-Accel-Buffering", "no");
-        res.flushHeaders();
+        writeSseChunk(res, ": connected\n\n");
 
         let cleanedUp = false;
         let unsubscribe: (() => void) | undefined;
@@ -1440,7 +1473,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
         heartbeat = setInterval(() => {
           if (!res.writableEnded && !res.destroyed) {
-            res.write(": keepalive\n\n");
+            writeSseChunk(res, ": keepalive\n\n");
           }
         }, SSE_HEARTBEAT_MS);
         heartbeat.unref();
@@ -1484,6 +1517,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
         message: "The requested page does not exist.",
         nonce,
         sessions: await sessions.listSessions(),
+        auth,
       }),
       nonce,
     );
@@ -1496,13 +1530,19 @@ export function createWebServer(options: WebServerOptions): WebServer {
       }
 
       const requestListener = (req: IncomingMessage, res: ServerResponse): void => {
-        void handleRequest(req, res).catch((error) => {
+        void handleRequest(req, res).catch(async (error) => {
           if (res.headersSent) {
             if (!res.writableEnded) {
               res.end();
             }
             return;
           }
+
+          // Resolve only currently valid membership; never show an avatar or
+          // CSRF token for a revoked/anonymous browser, even on an error path.
+          const errorAuth = await identity.verifyRequestCookie(req.headers.cookie).catch(() => undefined);
+          const renderAuthenticatedError = (options: Parameters<typeof renderErrorPage>[0]): string =>
+            renderErrorPage({ ...options, auth: errorAuth });
 
           if (error instanceof UnauthorizedError) {
             if (acceptsJson(req)) {
@@ -1513,7 +1553,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
             sendHtml(
               res,
               401,
-              renderErrorPage({
+              renderAuthenticatedError({
                 status: 401,
                 title: "Unauthorized",
                 message: error.message,
@@ -1542,7 +1582,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
             sendHtml(
               res,
               403,
-              renderErrorPage({
+              renderAuthenticatedError({
                 status: 403,
                 title: "Forbidden",
                 message: error.message,
@@ -1566,7 +1606,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
             sendHtml(
               res,
               503,
-              renderErrorPage({
+              renderAuthenticatedError({
                 status: 503,
                 title: "Service Unavailable",
                 message: error.message,
@@ -1590,7 +1630,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
             sendHtml(
               res,
               status,
-              renderErrorPage({
+              renderAuthenticatedError({
                 status,
                 title: status === 400 ? "Bad Request" : "Conflict",
                 message: error.message,
@@ -1610,7 +1650,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
             sendHtml(
               res,
               404,
-              renderErrorPage({
+              renderAuthenticatedError({
                 status: 404,
                 title: "Session Not Found",
                 message: "The requested session does not exist.",
@@ -1630,7 +1670,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
             sendHtml(
               res,
               404,
-              renderErrorPage({
+              renderAuthenticatedError({
                 status: 404,
                 title: "Run Not Found",
                 message: "The requested run does not exist.",
@@ -1653,7 +1693,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
             sendHtml(
               res,
               409,
-              renderErrorPage({
+              renderAuthenticatedError({
                 status: 409,
                 title: "Conflict",
                 message: error.message,
@@ -1673,7 +1713,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
             sendHtml(
               res,
               413,
-              renderErrorPage({
+              renderAuthenticatedError({
                 status: 413,
                 title: "Payload Too Large",
                 message: error.message,
@@ -1697,7 +1737,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
             sendHtml(
               res,
               400,
-              renderErrorPage({
+              renderAuthenticatedError({
                 status: 400,
                 title: "Bad Request",
                 message: error.message,
@@ -1716,7 +1756,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
           sendHtml(
             res,
             500,
-            renderErrorPage({
+            renderAuthenticatedError({
               status: 500,
               title: "Internal Server Error",
               message: "An unexpected error occurred while processing the request.",
@@ -1729,8 +1769,12 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
       const httpServer: Server | https.Server =
         tlsConfig !== undefined
-          ? https.createServer({ cert: tlsConfig.cert, key: tlsConfig.key }, requestListener)
+          ? http2.createSecureServer({ cert: tlsConfig.cert, key: tlsConfig.key, allowHTTP1: true }, requestListener)
           : http.createServer(requestListener);
+      httpServer.on("session", (session: ServerHttp2Session) => {
+        http2Sessions.add(session);
+        session.on("close", () => http2Sessions.delete(session));
+      });
 
       await new Promise<void>((resolve, reject) => {
         httpServer.once("error", reject);
@@ -1760,7 +1804,9 @@ export function createWebServer(options: WebServerOptions): WebServer {
       if (current === undefined) {
         return;
       }
-      current.closeAllConnections?.();
+      if ("closeAllConnections" in current) current.closeAllConnections();
+      for (const session of http2Sessions) session.destroy();
+      http2Sessions.clear();
       await new Promise<void>((resolve, reject) => {
         current.close((err) => {
           if (err) {

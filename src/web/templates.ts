@@ -68,7 +68,7 @@ function renderSidebarFooter(auth?: AuthenticatedSession): string {
     return `<div class="sidebar-footer">${renderThemeSwitcher()}</div>`;
   }
   return `<div class="sidebar-footer">
-        <details class="avatar-menu" data-avatar-menu open>
+        <details class="avatar-menu" data-avatar-menu>
           <summary class="avatar-menu-trigger">
             ${renderAvatarElement(auth.member.login, auth.member.avatarUrl, "avatar-badge")}
             <span class="avatar-login" data-current-login>${escapeHtml(auth.member.login)}</span>
@@ -224,7 +224,7 @@ function formatActivityTime(iso: string): string {
   return trimmed;
 }
 
-export type WorstPrDotColor = "red" | "yellow" | "green" | "purple" | "gray";
+export type WorstPrDotColor = "red" | "yellow" | "green" | "gray";
 
 export function computeWorstPrState(prs: readonly PullRequestRecord[]): {
   status: string;
@@ -243,7 +243,7 @@ export function computeWorstPrState(prs: readonly PullRequestRecord[]): {
     return { status: "approved", color: "green" };
   }
   if (prs.some((pr) => pr.status === "merged")) {
-    return { status: "merged", color: "purple" };
+    return { status: "merged", color: "green" };
   }
   return { status: "closed", color: "gray" };
 }
@@ -342,14 +342,16 @@ interface ArtifactTreeNode {
 function renderArtifactTreeNodes(
   sessionId: string,
   node: ArtifactTreeNode,
+  prefix = "",
 ): string {
   const encodedSession = encodeURIComponent(sessionId);
   const parts: string[] = [];
 
   const sortedDirs = [...node.dirs.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   for (const [dirName, child] of sortedDirs) {
+    const directoryPath = `${prefix}${dirName}/`;
     parts.push(
-      `<li class="file-tree-folder"><details open><summary class="file-tree-dir-name">${escapeHtml(dirName)}/</summary><ul class="file-tree-list">${renderArtifactTreeNodes(sessionId, child)}</ul></details></li>`,
+      `<li class="file-tree-folder"><details open data-files-directory="${escapeHtml(directoryPath)}"><summary class="file-tree-dir-name">${escapeHtml(dirName)}/</summary><ul class="file-tree-list">${renderArtifactTreeNodes(sessionId, child, directoryPath)}</ul></details></li>`,
     );
   }
 
@@ -620,7 +622,7 @@ function renderRunQuestion(
     ${answerControls}
   </div>
   <div class="run-pr-waiting" data-run-pr-waiting="${escapeHtml(run.id)}"${isWaitingPr ? "" : " hidden"}>
-    Waiting for pull request checks and review...
+    ${escapeHtml(redactor.redactForDisplay(run.waitingMessage ?? "Waiting for pull request checks and review..."))}
   </div>`;
 }
 

@@ -8,7 +8,7 @@ import { chromium, type BrowserContext, type Page } from "playwright-core";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
-const ENTRYPOINT = path.join(REPO_ROOT, "src", "index.ts");
+const ENTRYPOINT = path.join(REPO_ROOT, "test", "e2e", "server.ts");
 
 export const E2E_HOST = "127.0.0.1";
 export const E2E_DEFAULT_PORT = 4301;

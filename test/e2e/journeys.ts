@@ -13,7 +13,8 @@ export async function signInAsStandin(
   account = "1001",
 ): Promise<void> {
   await page.goto(`${url}/login`, { waitUntil: "domcontentloaded" });
-  await page.selectOption("[data-standin-account]", account);
+  const selected = await page.request.post(`${url}/__test/account`, { data: { account } });
+  assert.equal(selected.status(), 200);
   await Promise.all([
     page.waitForURL((u) => new URL(u).pathname === "/"),
     page.click("[data-github-signin]"),
@@ -45,10 +46,10 @@ export async function runAdmissionAndLoginJourney(
   assert.ok(loginHead.theme === "light" || loginHead.theme === "dark");
 
   // Unadmitted outsider sees ONLY "not admitted" even with spare capacity (1/2)
-  await page.selectOption("[data-standin-account]", "9001");
+  assert.equal((await page.request.post(`${url}/__test/account`, { data: { account: "9001" } })).status(), 200);
   await page.click("[data-github-signin]");
-  await page.locator("[data-not-admitted-message]").waitFor({ state: "visible" });
-  const deniedText = (await page.locator("[data-not-admitted-message]").textContent())?.trim();
+  await page.locator("[data-device-error]").waitFor({ state: "visible" });
+  const deniedText = (await page.locator("[data-device-error]").textContent())?.trim();
   assert.equal(deniedText, "not admitted");
   assert.equal(await page.locator("[data-session-list]").count(), 0);
   assert.equal(await page.locator("[data-new-session-form]").count(), 0);
@@ -62,6 +63,7 @@ export async function runAdmissionAndLoginJourney(
   const tab2 = await context.newPage();
   try {
     await tab2.goto(url, { waitUntil: "domcontentloaded" });
+    await page.locator("[data-avatar-menu] summary").click();
     await page.click('[data-theme-option="dark"]');
     await tab2.waitForFunction(() => document.documentElement.dataset.theme === "dark");
   } finally {
@@ -69,6 +71,7 @@ export async function runAdmissionAndLoginJourney(
   }
 
   // CSRF-protected Sign out ends this browser session
+  if (!await page.locator("[data-logout-button]").isVisible()) await page.locator("[data-avatar-menu] summary").click();
   await Promise.all([
     page.waitForURL((u) => new URL(u).pathname === "/login"),
     page.click("[data-logout-button]"),
@@ -341,6 +344,13 @@ export async function runAuthoredMultiUserJourney(params: {
   // 4. Bob submits a prompt -> streams live to both browsers
   await bobPage.fill("#prompt-input", "Bob follow-up prompt");
   await bobPage.click(".composer-submit");
+  await bobPage.waitForFunction(() => {
+    const badges = [...document.querySelectorAll("[data-run-badge]")];
+    return badges.length === 2 && badges[1]?.textContent?.trim() === "queued";
+  });
+  assert.equal(await alicePage.locator('[data-run-action="answer"]').count(), 1);
+  await alicePage.fill("[data-answer-input]", "staging");
+  await alicePage.click('[data-run-action="answer"] button[type="submit"]');
 
   await Promise.all([
     bobPage.waitForFunction(() => {
@@ -352,11 +362,6 @@ export async function runAuthoredMultiUserJourney(params: {
       return badges.length === 2 && badges[1]?.textContent?.trim() === "finished";
     }),
   ]);
-
-  // 5. Alice (even while Bob holds the turn!) can still answer her own waiting run
-  assert.equal(await alicePage.locator('[data-run-action="answer"]').count(), 1);
-  await alicePage.fill("[data-answer-input]", "staging");
-  await alicePage.click('[data-run-action="answer"] button[type="submit"]');
 
   await Promise.all([
     alicePage.waitForFunction(() => {

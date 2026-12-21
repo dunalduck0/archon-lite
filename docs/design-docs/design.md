@@ -1,4 +1,23 @@
-# Archon-Lite v1.3 design
+# Archon-Lite v2.1 design
+
+## Approved conformance corrections (2026-12-21)
+
+The read-only v1.0 targets govern the requested gap closure. This addendum
+supersedes conflicting historical descriptions below, not the targets.
+The bounded tool set may grow to support author-scoped PR replies without a
+commit and explicit blocking of out-of-scope work. C-03 registers the same
+tools on create/resume, C-06 fences them, and C-08 implements GitHub calls;
+only Identity, Sessions and Memory may access PostgreSQL. All external writes
+require durable Sessions intent/outcome records. Ambiguous recovery blocks with
+the last confirmed progress rather than silently repeating the original task.
+Waiting for an author's answer holds that session's FIFO, but releases host
+execution capacity and the SDK request. A PR wait may yield to another task.
+Memory Write can update an entry with retry/rollback guarantees. Artifacts keep
+assigned collision names across listings/restarts and refresh during execution.
+Merged is green; syntax colors support light/dark themes and AA contrast.
+Production uses device auth, live GitHub/Copilot, PostgreSQL and Docker only.
+OAuth expiry is provider supplied, with encrypted access/refresh credentials;
+no universal eight-hour expiry is assumed.
 
 ## Scope and assumptions
 
@@ -6,14 +25,7 @@ Admitted engineers sign in via GitHub OAuth Device Flow (`ARCHON_AUTH_MODE=devic
 
 ### Decisions
 
-- **v1.3 scope (Production Hardening & Zero Stand-Ins in `src/`):** Evolve v1.2 to close all code/architecture gaps from the independent Round 2 conformance review:
-  1. **Zero stand-ins or in-memory DB fallbacks in `src/` (`A-01-NO-STANDIN`):** Remove `/auth/standin`, `/standin/github/pr-state`, `fixtures.ts` offline Copilot runner, `StandinDevContainerRunner`, and in-memory DB backends from `src/` entirely. Production `src/` runs exclusively against PostgreSQL, GitHub Device Flow, live `@github/copilot-sdk`, live GitHub REST/Git, and rootless Docker dev containers; all test doubles live strictly under `test/helpers/` and are injected via explicit DI options in tests.
-  2. **Strict PostgreSQL component boundary (`A-01-DB-BOUNDARY`):** Only `identity`, `sessions`, and `memory` import `pg` and own PostgreSQL tables; `src/github/` has zero `pg` imports or tables.
-  3. **Independent GitHub vs Copilot credentials (`C-04`, `C-01`, `INV-3`):** `identity` independently verifies GitHub repository write scope (`X-OAuth-Scopes` / `repo`) and Copilot entitlement (`/copilot_internal/v2/token`) before storing `githubToken` and `copilotToken` separately (`grant: "github" | "copilot" | "all"`), and exposes `GET /api/credentials` and CSRF-protected `POST /api/credentials/revoke` so either credential can be revoked or re-granted without affecting the other.
-  4. **Missing §5 NFRs:**
-     - **Host-capacity concurrency (`src/sessions/capacity.ts`):** Measure real CPU and memory at startup (`measureHostCapacity()`), log the computed host-wide `maxConcurrentRuns` limit, and enforce it across all sessions in `SessionStore` (queuing excess runs and automatically dispatching when slots free on finish or `waiting`).
-     - **Backup & restore with reconciliation (`src/backup-restore.ts`):** Provide checksummed `runBackup()` / `runRestore()` covering PostgreSQL dump (`pg_dump`/`psql`), worktrees, and deployment keys with SHA-256 manifest verification and a mandatory `reconcileAfterRestore()` hook before resuming writes.
-     - **Isolation-failure suspension (`src/isolation-guard.ts`):** Verify startup and runtime isolation; if isolation/attribution fails, suspend new admissions (`isAdmissionSuspended`) and workspace/GitHub writes (`IsolationSuspendedError`, HTTP `503`) fail-closed without executing on the host.
+- **Retained production hardening:** No stand-ins or in-memory fallback in `src/`; inject test doubles from `test/helpers/`. Only Identity, Sessions and Memory import `pg`. Verify repository scope and Copilot entitlement independently; `/api/credentials` exposes their status and CSRF-protected revocation. Measure host CPU/RAM to set concurrency and queue excess work. Back up PostgreSQL, worktrees and deployment keys with SHA-256 checksums; restore must reconcile before writes. Startup/runtime isolation failures suspend admissions and writes with `503`, without host execution.
 - **PostgreSQL (`A-01-DB-BOUNDARY`):** `DATABASE_URL` connects to Ubuntu rootless Docker `c3-postgres` (`--memory=1g`, `127.0.0.1:4332` only). Only `identity`, `sessions`, and `memory` import `pg` and migrate on startup.
 - **Device Flow, admission & cookies (`C-04`, `C-01`, `INV-7`):** Default `ARCHON_AUTH_MODE=device` (`ARCHON_GITHUB_CLIENT_ID`, public OAuth app, `Ov23lir7EqEd0valI9UY` on `homeserver-dev`, no secret); `standin` is test-only. `POST /auth/device/start` calls `github.com/login/device/code` (`scope: "repo read:user"`), keeping `deviceCode` server-side; `/login` shows **Sign in with GitHub**, theme toggle, verification link (`target="_blank" rel="noopener noreferrer"`), user code, and polls `POST /auth/device/poll`. On grant, `identity` checks `GET /user` against `identity_members` (never auto-admitting), stores `githubToken`/`copilotToken` in `identity_credentials` (~8h expiry, no refresh), and sets a signed HTTP-only `SameSite=Lax` cookie (`Secure` under TLS). Unadmitted accounts see `"not admitted"` (no retained token) while logging their numeric ID for owner-only `POST /api/admin/members` (2..10 cap `INV-7`; seed via `ARCHON_ADMITTED_GITHUB_IDS`/`ARCHON_OWNER_GITHUB_ID`; no self-revoke; immediate HTTP/SSE block). `POST /logout` (CSRF) ends only that browser session.
 - **Per-user `COPILOT_HOME`, live `CopilotClient` & authorship (`C-03`, `C-02`, `A-04`, `INV-1`, `INV-3`):**
@@ -29,7 +41,7 @@ Admitted engineers sign in via GitHub OAuth Device Flow (`ARCHON_AUTH_MODE=devic
   - Runs persist `worktreePath` (`<ARCHON_WORKTREES_DIR>/<runId>/`). For `repository`, `sessions/worktree.ts` clones/fetches `https://github.com/<owner>/<repo>.git` via ephemeral command-scoped author `githubToken` env vars (`http.extraheader`/`GIT_CONFIG_*`; never in `.git/config`, URLs, logs, or host `gh`).
   - Live `SessionConfig`/`ResumeSessionConfig` registers all 15 bounded `agent-tools` (`sessions.*`, `memory.*`, `workspace.{readFile,writeFile,writeArtifact,runCommand}`, `github.*`), sets `workingDirectory: run.worktreePath`, restricts `availableTools` to those 15 bounded custom tools plus `ask_user` as the sole allowed built-in tool (for `onUserInputRequest`), and wires `onPermissionRequest` approving only registered custom tools (and `ask_user`) while denying all built-in host shell/FS tools so builds/tests cannot bypass `c3-dev-*` (`INV-6`).
   - `workspace.{readFile,writeFile}` enforce worktree containment across container removal/Stop/Resume/restarts. `workspace.writeArtifact(relativePath, content)` writes strictly inside `<authorCopilotHome>/session-state/<sdkSessionId>/files/`, `attemptId`-fenced, rejecting traversal/symlinks so live runs create artifacts visible immediately in **Files**.
-  - `workspace.runCommand` runs solely in disposable non-root containers (`c3-dev-<runId>-<seq>`, fixed `ARCHON_DEVCONTAINER_IMAGE` default `node:24-alpine`, ignoring repo configs/model args): non-root UID, `--network=none`, `--memory=512m`, `--cpus=1`, `--pids-limit=128`, bounded timeout, single rw mount `worktreePath:/workspace`, always `docker rm -f`; startup failure → `DevContainerStartupError` → `blocked` (zero host fallback); output `C-07` redacted. `sessions.write` appends attributed `agent_note` (`C-07` redacted, `attemptId`-fenced, idempotent).
+  - `workspace.runCommand` runs solely in disposable non-root containers (`c3-dev-<runId>-<seq>`, fixed digest-pinned Node 24 Bookworm `ARCHON_DEVCONTAINER_IMAGE` with Git/build utilities, ignoring repo configs/model args): non-root UID, `--network=none`, `--memory=512m`, `--cpus=1`, `--pids-limit=128`, bounded timeout, single rw mount `worktreePath:/workspace`, always `docker rm -f`. Trusted host preparation derives the actual mapped UID and grants scoped/default POSIX ACLs inside the selected worktree, behind its private mode-0700 parent; it never executes an agent command on the host. Missing ACL/mapping support blocks without a root/world-writable fallback. GitHub operations use author-bound tools, not network/credentials/gh in the container. Startup failure → `DevContainerStartupError` → `blocked` (zero host fallback); output `C-07` redacted. `sessions.write` appends attributed `agent_note` (`C-07` redacted, `attemptId`-fenced, idempotent).
 - **Live GitHub PR lifecycle (`C-08`, `C-02`, `C-06`, `A-09`, `INV-4`, `INV-5`):** `C-08` defaults to `ARCHON_GITHUB_MODE=live` (test-only `standin`). Only `agent-tools` calls writes with author `githubToken` (`INV-3`); only `sessions` calls observations. `pushBranch` commits as author, rebases onto moved `origin/main`, pushes `HEAD:refs/heads/<branch>`, returns `headSha`. `openPullRequest` persists intent in `sessions_pull_requests` first and embeds `<!-- archon-intent:<intentId> -->`. `findPullRequestByIntent` matches `intentId` (blocking on ambiguity). `getPullRequestStatus` checks current `head.sha` check-runs/statuses + latest reviews across CI+review (`dunalduck0/archon-lite-arena`) and no-CI/no-review (`dunalduck2/archon-lite-arena-bob`) repos. `mergePullRequest` rechecks `headSha`/checks/reviews, squash-merges (`{ sha: expectedHeadSha, merge_method: "squash" }`), maps `409`/`405` → `GitHubConflictError`, checks remote `merged` on uncertain errors, and maps `401`/`403` → redacted `GitHubAuthError`. Post-PR runs enter `waiting` (releasing slot) while polling; CI failures/change requests auto-resume up to **3 shared repairs** (`repair_attempts` in PG); **4th** (`>= 3`) → **`blocked`**.
 - **PR drop-down, Files tree & safe viewer (`C-01`, `C-02`, `A-09`, `ui-v1.0.md` §6–8):** Header **PRs (n)** (hidden at 0) shows worst-state dot, `owner/repo#number`, title, state, CI status, author, and **Open** link (`target="_blank" rel="noopener noreferrer"`), live via SSE `pr.updated`. Collapsible **Files** resolves each run's SDK artifacts inside its author's Copilot home (`<ARCHON_COPILOT_HOMES_DIR>/<authorGithubId>/session-state/<sdkSessionId>/files/`, falling back to `ARCHON_ARTIFACTS_DIR/<sdkSessionId>/files/` only when explicitly set in tests; `ui-v1.0.md` §6) with collision renaming (`report.md`, `report-2.md`) and hover metadata; binaries appear unlinked (`404`). `GET /sessions/<id>/files/<path>` opens in a new tab, checks admission, serves valid artifacts unredacted, rejects `..`/`%2e%2e`/NUL/escapes (`404`): `.md` Preview (`A-03`)/Code; `.html`/`.htm` Preview (`<iframe sandbox="allow-popups allow-popups-to-escape-sandbox">`, CSP `default-src 'none'; style-src 'unsafe-inline'; img-src data:;`, links `target="_blank" rel="noopener noreferrer"`)/Code; code escaped; images `<img src="...?raw=1">` (`Content-Security-Policy: default-src 'none'; sandbox`, `X-Content-Type-Options: nosniff`).
 - **HTTPS & live verification (`homeserver-dev`, `design-v1.0.md` §5–6):** `node:https` enables via `ARCHON_TLS_CERT`/`ARCHON_TLS_KEY` (`Secure` cookies automatic; fail-fast). Live target on `homeserver-dev` (`https://192.168.1.55:4343`, `c3-postgres` on `127.0.0.1:4332`, `ARCHON_AUTH_MODE=device`, `ARCHON_GITHUB_CLIENT_ID=Ov23lir7EqEd0valI9UY`, `ARCHON_GITHUB_MODE=live`, `ARCHON_COPILOT_MODE=live`, `ARCHON_DEVCONTAINER_RUNNER=docker`) proves all 9 §6 scenarios and `ui-v1.0.md` live with real Alice (`@dunalduck0`) and Bob (`@dunalduck2`). Offline tests/CI/Windows E2E use `standin` auth/GitHub, `ARCHON_COPILOT_MODE=offline`, and `DevContainerRunner` stand-in. [edge-ssh-probe.md](edge-ssh-probe.md) **demonstrated** Windows headless Edge and noninteractive Ubuntu SSH; live Device Flow, live GitHub PRs, live Copilot SDK execution, Ubuntu LAN HTTPS/Docker E2E, and a CA cert + domain remain **assumed** until verified.
@@ -74,50 +86,80 @@ flowchart TD
 
 ### Why these boundaries
 
-- **`web`**: HTTP/HTTPS, cookies, CSRF, UI, Markdown, display redaction — no DB/Docker/GitHub/SDK.
-- **`identity`**: Device Flow, cap (`INV-7`), cookies, tokens (`C-04`).
-- **`sessions`**: sessions, turns, runs, worktrees, queue, `attemptId` fence, PR polling, artifacts (`C-02`).
-- **`memory`**: shared entries, search/query (`C-05`), no run control.
-- **`agent-tools`**: 15 tools, containment, `DevContainerRunner` (`A-08`), GitHub writes (`C-06`).
-- **`copilot-adapter`**: sole SDK boundary (`useLoggedInUser: false`), per-user `COPILOT_HOME`, tool/permission/question enforcement (`C-03`).
-- **`redaction`**: fail-closed `INV-8` leaf (`C-07`).
-- **`github`**: sole live/stand-in GitHub REST/Git boundary (`C-08`).
+Web owns presentation, Identity authentication, Sessions execution and recovery,
+and Memory shared knowledge. Tools enforce execution scope; SDK and GitHub
+adapters isolate external protocols. Redaction remains a dependency-free leaf.
 
 ## End-to-end flows
 
 ### 1. Device Flow sign-in, admission, HTTPS, and CSRF sign-out
 
-1. Unauthenticated requests redirect to `/login` (`401` on API/SSE/viewer). **Sign in with GitHub** calls `POST /auth/device/start`, shows link + code, and polls `POST /auth/device/poll`.
-2. `identity` checks `GET /user` against `identity_members`; unadmitted accounts see `"not admitted"` (no token) while logging their numeric ID for owner-only `POST /api/admin/members`.
-3. Admitted members persist tokens in `identity_credentials` and get a signed HTTP-only cookie (`Secure` under TLS); routes/SSE recheck admission; **Sign out** posts `POST /logout` (CSRF).
+Unauthenticated browsers use Device Flow; protected APIs/SSE/viewer deny access.
+GitHub verifies identity before admission. Rejected accounts retain no tokens.
+Admitted browsers receive signed, HTTP-only, Secure cookies. Requests and streams
+recheck membership; CSRF-protected sign-out ends only that browser session.
 
 ### 2. Shared Home, turn ownership, and per-user client isolation
 
-1. Alice filters/sorts `GET /`, creates a session (`repository` optional), and prompts (`C-07` redacted, Alice's `CopilotClient` + `0700` `COPILOT_HOME`).
-2. Bob streams `/events` (`Last-Event-ID`/`session.snapshot`), claims turn (`403` before claiming), and queues FIFO (Bob's `CopilotClient` + `COPILOT_HOME`); Stop/Resume/Answer on Alice's run return `403`.
-3. Revoked/expired `copilotToken` → redacted `CopilotAuthError` retiring only that author's client; revoked `githubToken` → `GitHubAuthError`; other members keep working.
+Alice creates and prompts a session; Bob can read, claim the turn and queue work.
+He cannot control Alice's accepted run. SSE replays committed events or snapshots.
+Service-specific authorization failure affects only the original author and
+never substitutes another member's credentials or host login.
 
 ### 3. Live tools, questions, memory, worktrees, and dev containers
 
-1. `copilot-adapter` creates/resumes SDK sessions with `workingDirectory: run.worktreePath`, 15 bounded custom tools plus `ask_user` (sole allowed built-in tool) in `availableTools`, `onPermissionRequest` denying all built-in host shell/FS tools (`INV-6`), and `onUserInputRequest` → `onQuestion` (respecting `AbortSignal`).
-2. `sessions.*`/`memory.*` enforce filters-before-limits, idempotency, `attemptId`-fenced `agent_note`, and `C-07` redaction.
-3. `worktree.ts` clones/fetches `repository` via ephemeral author `githubToken`; `workspace.{readFile,writeFile}` enforce containment; `workspace.runCommand` runs disposable non-root `c3-dev-<runId>-<seq>` (`A-08`), redacts output, and always runs `docker rm -f` (startup failure → `blocked`).
+Create/resume registers the same bounded tools and question callback, denying
+built-in host shell/filesystem access. Queries filter before limits; writes are
+redacted, idempotent and attempt-fenced. Author-authenticated Git provisions the
+worktree. Builds use only the isolated non-root container; failure blocks and
+cleanup removes the container without discarding edits.
 
 ### 4. Live PR lifecycle, reconciliation, repair budget, and SHA-pinned merge
 
-1. `agent-tools` checks `attemptId`, persists intent in `sessions_pull_requests`, calls `github.pushBranch` and `github.openPullRequest` (`<!-- archon-intent:<intentId> -->`).
-2. `sessions` emits `pr.updated` (Home marks + **PRs (n)**) and sets `waiting` (releasing slot) while polling `getPullRequestStatus` for current `head.sha`.
-3. CI failure or change request increments `repair_attempts` and auto-resumes up to 3 total (`4th` → `blocked`). When ready, `mergePullRequest` rechecks `headSha` and squash-merges (`409`/`405` → `GitHubConflictError`; remote-state check on uncertain errors). Restarts reconcile intents via `findPullRequestByIntent` (blocking on ambiguity).
+Record every GitHub write's intent and outcome under the active attempt.
+Publish PR updates while releasing capacity during waits. CI and review repairs
+share three durable attempts; a fourth blocks. Questions need no commit.
+Recheck the current head, checks, reviews and unresolved threads before
+SHA-pinned squash merge. Reconcile uncertain effects before retrying; ambiguity blocks.
 
 ### 5. Artifacts tree and safe new-tab file viewer
 
-1. Live runs write artifacts via `workspace.writeArtifact` (or SDK output) into `<ARCHON_COPILOT_HOMES_DIR>/<authorGithubId>/session-state/<sdkSessionId>/files/` (test-only `ARCHON_ARTIFACTS_DIR` fallback); `sessions` merges all runs with collision renaming and hover metadata.
-2. **Files** links text/image files in new tabs and leaves binaries unlinked; `GET /sessions/<id>/files/<path>` checks admission, rejects traversal/binary/escapes (`404`), and serves valid artifacts unredacted (`A-09`).
+Merge author-confined SDK artifacts with stable collision names and hover
+metadata. Refresh Files during execution. Admission-protected new-tab viewers
+serve valid artifacts unredacted, reject traversal/escapes/binaries, escape code
+and sandbox HTML; image responses receive restrictive CSP and nosniff.
 
 ### 6. Redaction, Stop/Resume, PostgreSQL recovery, and theme sync
 
-1. Conversation, memory, output, blocked reasons, and logs pass through `C-07`. Only `authorId` Answers `waiting`, Stops (invalidating `attemptId`, removing `c3-dev-*`), or Resumes (`stopped` → `queued`).
-2. With `DATABASE_URL`, startup migrates `c3-postgres`, retains `identity_credentials`, restores turns/`worktreePath`/`sessions_pull_requests`, reconciles intents, requeues `running` under `authorId`, restores `waiting`/`queued`, and never restarts `stopped`. Inline `<head>` script syncs theme without FOUC.
+Redact conversations, memory, output, blockers and logs before commit or display.
+Only the author answers, stops or resumes. Recovery retains progress, authorship,
+queues, questions, worktrees and repair history; stopped runs stay stopped.
+Old callbacks cannot commit. Theme synchronization avoids FOUC.
+
+### 7. Quota-safe GitHub observation
+
+Live polling shares one observation slot per author every 20 seconds, staggered
+at startup; retained nonterminal PRs still refresh after runs end. Backlogs
+increase individual refresh latency. C-08 honors Retry-After, Remaining and
+Reset, reserves low quota for writes, and keeps throttled runs waiting without
+consuming repairs or asking for sign-in. Token/URL-scoped ETags refund 304s.
+A conservative rolling 900-cost author budget includes reads/writes and
+GraphQL-reported cost; token rotation cannot bypass it. This ledger resets with
+the process, not durably. Redacted request telemetry records caller, endpoint,
+status and quota headers. Shared-bucket Used deltas are not exclusive attribution.
+
+### 8. Isolated, reproducible scenario repository
+
+Future proofs use `dunalduck0/archon-lite-arena-c3`, owned by Alice with Bob's
+write invitation accepted using his stored grant. Dependency-free Node 24
+scenario folders avoid branch-name assumptions. Required `ci`, stale-review
+dismissal, conversation resolution and one approval protect main. A trusted
+default-branch reviewer observes successful current-head CI without executing
+PR code, requests `reviews/<number>.md`, then approves that head when present.
+Setup commands and fixture-to-§6 mapping remain reproducible. Operator setup
+is not product authorship proof. Preserve historical URLs; configure future
+producers explicitly. The dedicated client ID stays configurable; batch fresh
+Alice/Bob sign-ins only when ready. Do not redeploy during the independent retest.
 
 ## Architecture invariants
 

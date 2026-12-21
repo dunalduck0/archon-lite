@@ -22,6 +22,18 @@
   --status-err-text: #991b1b;
   --status-idle-bg: #f4f4f5;
   --status-idle-text: #52525b;
+  --status-waiting-bg: #dbeafe;
+  --status-waiting-text: #1e40af;
+  --status-blocked-bg: #ffedd5;
+  --status-blocked-text: #9a3412;
+  --syntax-comment: #52525b;
+  --syntax-string: #166534;
+  --syntax-kw: #1d4ed8;
+  --syntax-number: #92400e;
+  --dot-red: #dc2626;
+  --dot-yellow: #a16207;
+  --dot-green: #15803d;
+  --dot-gray: #6b7280;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "Cascadia Code", Menlo, Consolas, monospace;
 }
@@ -49,6 +61,18 @@
   --status-err-text: #fecaca;
   --status-idle-bg: #323236;
   --status-idle-text: #d4d4d8;
+  --status-waiting-bg: #1e3a8a;
+  --status-waiting-text: #bfdbfe;
+  --status-blocked-bg: #7c2d12;
+  --status-blocked-text: #fed7aa;
+  --syntax-comment: #a1a1aa;
+  --syntax-string: #86efac;
+  --syntax-kw: #93c5fd;
+  --syntax-number: #fcd34d;
+  --dot-red: #f87171;
+  --dot-yellow: #fbbf24;
+  --dot-green: #4ade80;
+  --dot-gray: #a1a1aa;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -75,6 +99,18 @@
     --status-err-text: #fecaca;
     --status-idle-bg: #323236;
     --status-idle-text: #d4d4d8;
+    --status-waiting-bg: #1e3a8a;
+    --status-waiting-text: #bfdbfe;
+    --status-blocked-bg: #7c2d12;
+    --status-blocked-text: #fed7aa;
+    --syntax-comment: #a1a1aa;
+    --syntax-string: #86efac;
+    --syntax-kw: #93c5fd;
+    --syntax-number: #fcd34d;
+    --dot-red: #f87171;
+    --dot-yellow: #fbbf24;
+    --dot-green: #4ade80;
+    --dot-gray: #a1a1aa;
   }
 }
 
@@ -103,7 +139,15 @@ a {
 code,
 pre,
 .mono-id,
-.session-id {
+.session-id,
+.pr-item-ref,
+.pr-mark,
+.file-tree-link,
+.file-tree-unlinked,
+.file-tree-dir-name,
+.viewer-title,
+.session-repo-badge,
+.commit-sha {
   font-family: var(--font-mono);
 }
 
@@ -484,13 +528,8 @@ body.sidebar-collapsed .sidebar {
 }
 
 .status-pill--waiting {
-  background: #dbeafe;
-  color: #1e40af;
-}
-
-[data-theme="dark"] .status-pill--waiting {
-  background: #1e3a8a;
-  color: #bfdbfe;
+  background: var(--status-waiting-bg);
+  color: var(--status-waiting-text);
 }
 
 .status-pill--stopped {
@@ -499,13 +538,8 @@ body.sidebar-collapsed .sidebar {
 }
 
 .status-pill--blocked {
-  background: #ffedd5;
-  color: #9a3412;
-}
-
-[data-theme="dark"] .status-pill--blocked {
-  background: #7c2d12;
-  color: #fed7aa;
+  background: var(--status-blocked-bg);
+  color: var(--status-blocked-text);
 }
 
 .status-pill--failed {
@@ -979,8 +1013,8 @@ body.sidebar-collapsed .sidebar {
 
 .pr-mark--open,
 .pr-badge--open {
-  background: #fef3c7;
-  color: #92400e;
+  background: var(--status-warn-bg);
+  color: var(--status-warn-text);
 }
 
 .pr-mark--approved,
@@ -991,8 +1025,8 @@ body.sidebar-collapsed .sidebar {
 
 .pr-mark--merged,
 .pr-badge--merged {
-  background: #ede9fe;
-  color: #5b21b6;
+  background: var(--status-ok-bg);
+  color: var(--status-ok-text);
 }
 
 .pr-mark--ci_failed,
@@ -1037,23 +1071,19 @@ body.sidebar-collapsed .sidebar {
 }
 
 .pr-dot--red {
-  background: #dc2626;
+  background: var(--dot-red);
 }
 
 .pr-dot--yellow {
-  background: #d97706;
+  background: var(--dot-yellow);
 }
 
 .pr-dot--green {
-  background: #16a34a;
-}
-
-.pr-dot--purple {
-  background: #7c3aed;
+  background: var(--dot-green);
 }
 
 .pr-dot--gray {
-  background: #6b7280;
+  background: var(--dot-gray);
 }
 
 .pr-dropdown-menu {
@@ -1264,21 +1294,21 @@ body.sidebar-collapsed .sidebar {
 }
 
 .hl-comment {
-  color: #6b7280;
+  color: var(--syntax-comment);
   font-style: italic;
 }
 
 .hl-string {
-  color: #15803d;
+  color: var(--syntax-string);
 }
 
 .hl-kw {
-  color: #2563eb;
+  color: var(--syntax-kw);
   font-weight: 600;
 }
 
 .hl-number {
-  color: #b45309;
+  color: var(--syntax-number);
 }
 
 .image-preview {
@@ -1382,14 +1412,14 @@ body.sidebar-collapsed .sidebar {
 }
 
 .pr-ci-badge--pending {
-  background: #fef3c7;
-  color: #92400e;
+  background: var(--status-warn-bg);
+  color: var(--status-warn-text);
   border-color: transparent;
 }
 
 .pr-state-badge--merged {
-  background: #ede9fe;
-  color: #5b21b6;
+  background: var(--status-ok-bg);
+  color: var(--status-ok-text);
   border-color: transparent;
 }
 

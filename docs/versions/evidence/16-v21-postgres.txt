@@ -1,0 +1,19 @@
+{
+  "producedBy": "test/e2e/pg-conformance.ts",
+  "at": "2026-12-21T17:48:16.753Z",
+  "storage": "real PostgreSQL via independent Identity connection pools",
+  "admissionRace": {
+    "initialMembers": 9,
+    "cap": 10,
+    "simultaneousAdmissions": 2,
+    "accepted": 1,
+    "rejected": 1,
+    "finalMembers": 10
+  },
+  "memory": {
+    "updatedSameId": true,
+    "retryDeduplicated": true,
+    "failedCommitRolledBack": true
+  },
+  "externalSignIns": 0
+}

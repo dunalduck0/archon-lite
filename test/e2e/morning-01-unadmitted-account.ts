@@ -36,13 +36,13 @@ async function waitForServerHealth(timeoutMs = 30_000): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const serverProc = spawn("node", ["src/index.ts"], {
+  const serverProc = process.argv.includes("--start-server") ? spawn("node", ["src/index.ts"], {
     cwd: process.cwd(),
     env: process.env,
     stdio: ["ignore", "pipe", "pipe"],
-  });
-  serverProc.stdout.on("data", (d: Buffer) => process.stdout.write(`[server] ${d.toString()}`));
-  serverProc.stderr.on("data", (d: Buffer) => process.stderr.write(`[server:err] ${d.toString()}`));
+  }) : undefined;
+  serverProc?.stdout.on("data", (d: Buffer) => process.stdout.write(`[server] ${d.toString()}`));
+  serverProc?.stderr.on("data", (d: Buffer) => process.stderr.write(`[server:err] ${d.toString()}`));
 
   try {
     await waitForServerHealth();
@@ -61,18 +61,20 @@ async function main(): Promise<void> {
       flowId: string;
       userCode: string;
       verificationUri: string;
-      intervalSeconds?: number;
-      expiresInSeconds?: number;
+      interval: number;
+      expiresIn: number;
     };
 
     console.log("\n=== HUMAN ACTION REQUIRED (ROWS 13, 45, 56) ===");
     console.log(`1. Sign into GitHub as a 3rd UNADMITTED account (not @dunalduck0 or @dunalduck2).`);
     console.log(`2. Open: ${started.verificationUri}`);
     console.log(`3. Enter code: ${started.userCode}`);
+    console.log(`Expires at: ${new Date(Date.now() + started.expiresIn * 1000).toISOString()}`);
+    console.log(`Use a separate Edge profile or InPrivate window signed into ONLY the unadmitted account; do not approve as Alice or Bob.`);
     console.log("Waiting for device authorization...\n");
 
-    const pollIntervalMs = Math.max(5_000, (started.intervalSeconds ?? 5) * 1_000);
-    const deadline = Date.now() + Math.min(600_000, (started.expiresInSeconds ?? 600) * 1_000);
+    let pollIntervalMs = Math.max(5_000, started.interval * 1_000);
+    const deadline = Date.now() + started.expiresIn * 1_000;
     let finalStatus = 0;
     let finalBody: Record<string, unknown> = {};
     let finalSetCookie: string | null = null;
@@ -92,6 +94,7 @@ async function main(): Promise<void> {
       finalSetCookie = pollRes.headers.get("set-cookie");
       finalBody = (await pollRes.json()) as Record<string, unknown>;
       if (finalBody.status === "pending" || finalBody.status === "slow_down") {
+        if (typeof finalBody.interval === "number") pollIntervalMs = Math.max(pollIntervalMs, finalBody.interval * 1000);
         continue;
       }
       break;
@@ -114,8 +117,8 @@ async function main(): Promise<void> {
     );
 
     // Verify unadmitted caller still cannot read protected routes or SSE
-    const homeRes = await fetch(`${BASE_URL}/`, { redirect: "manual" });
-    const sseRes = await fetch(`${BASE_URL}/events`, { redirect: "manual" });
+    const homeRes = await fetch(`${BASE_URL}/`, { redirect: "manual", headers: { cookie: deviceCookie } });
+    const sseRes = await fetch(`${BASE_URL}/events`, { redirect: "manual", headers: { cookie: deviceCookie } });
     assert.equal(homeRes.status, 302);
     assert.equal(sseRes.status, 401);
 
@@ -130,17 +133,19 @@ async function main(): Promise<void> {
           pollHttpStatus: finalStatus,
           pollResponse: finalBody,
           sessionCookieIssued: false,
-          unauthHomeRedirectStatus: homeRes.status,
-          unauthSseStatus: sseRes.status,
+          rejectedBrowserHomeRedirectStatus: homeRes.status,
+          rejectedBrowserSseStatus: sseRes.status,
         },
         null,
         2,
       ),
     );
   } finally {
-    serverProc.kill("SIGTERM");
-    await sleep(1_500);
-    if (serverProc.exitCode === null) serverProc.kill("SIGKILL");
+    if (serverProc) {
+      serverProc.kill("SIGTERM");
+      await sleep(1_500);
+      if (serverProc.exitCode === null) serverProc.kill("SIGKILL");
+    }
   }
 }
 

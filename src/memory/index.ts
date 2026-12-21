@@ -71,9 +71,11 @@ function normalizeTimestamp(raw: string | undefined, fieldName: string): string 
 }
 
 function computeWriteFingerprint(input: {
+  entryId?: string;
   title: string;
   content: string;
   authorId: string;
+  authorLogin: string;
   sourceSessionId: string | null;
 }): string {
   return createHash("sha256")
@@ -83,6 +85,10 @@ function computeWriteFingerprint(input: {
         content: input.content,
         authorId: input.authorId,
         sourceSessionId: input.sourceSessionId,
+        // Keep create fingerprints compatible with already persisted requests.
+        ...(input.entryId !== undefined
+          ? { entryId: input.entryId, authorLogin: input.authorLogin }
+          : {}),
       }),
     )
     .digest("hex");
@@ -168,7 +174,14 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
       if (input.title !== undefined && typeof input.title !== "string") {
         throw new InvalidMemoryInputError("Memory title must be a string.");
       }
+      if (
+        input.entryId !== undefined &&
+        (typeof input.entryId !== "string" || input.entryId.trim().length === 0)
+      ) {
+        throw new InvalidMemoryInputError("Memory entry ID must not be empty.");
+      }
 
+      const entryId = input.entryId?.trim();
       const rawTitle = (input.title ?? "").trim();
       const rawContent = input.content.trim();
       const authorId = input.authorId.trim();
@@ -189,9 +202,11 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
       // Compute cryptographic fingerprint on raw input BEFORE redaction so changed secrets
       // conflict even when redacted text would look identical, without retaining raw secrets.
       const requestFingerprint = computeWriteFingerprint({
+        ...(entryId !== undefined ? { entryId } : {}),
         title: rawTitle,
         content: rawContent,
         authorId,
+        authorLogin,
         sourceSessionId,
       });
 
@@ -200,7 +215,8 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
       const redactedContent = redactor.redactForStorage(rawContent);
 
       const prepared: PreparedMemoryWrite = {
-        id: randomUUID(),
+        id: entryId ?? randomUUID(),
+        ...(entryId !== undefined ? { entryId } : {}),
         title: redactedTitle,
         content: redactedContent,
         authorId,

@@ -182,7 +182,7 @@ export interface SdkSessionLike {
     eventType: "session.error",
     handler: (event: SdkErrorEvent) => void,
   ): () => void;
-  sendAndWait(options: { prompt: string }): Promise<SdkAssistantMessageResult | undefined>;
+  sendAndWait(options: { prompt: string }, timeoutMs?: number): Promise<SdkAssistantMessageResult | undefined>;
   abort(): Promise<void>;
   disconnect(): Promise<void>;
 }
@@ -212,7 +212,7 @@ function wrapSdkSession(
       }
       return session.on("session.error", handler as (event: SdkErrorEvent) => void);
     },
-    sendAndWait: (messageOptions: { prompt: string }) => session.sendAndWait(messageOptions),
+    sendAndWait: (messageOptions: { prompt: string }, timeoutMs?: number) => session.sendAndWait(messageOptions, timeoutMs),
     abort: () => session.abort(),
     disconnect: () => session.disconnect(),
   };

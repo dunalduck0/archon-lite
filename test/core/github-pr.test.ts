@@ -6,16 +6,20 @@ import {
   createAgentTools,
   type AgentRunContext,
 } from "../../src/agent-tools/index.ts";
-import type {
-  CopilotAdapter,
-  RunPromptCallbacks,
-  RunPromptInput,
+import {
+  createCopilotAdapter,
+  type CopilotAdapter,
+  type RunPromptCallbacks,
+  type RunPromptInput,
+  type SessionConfig,
+  type ResumeSessionConfig,
 } from "../../src/copilot-adapter/index.ts";
 import {
   GitHubAdapterError,
   GitHubAuthError,
   GitHubConflictError,
   GitHubNotFoundError,
+  GitHubRateLimitError,
   createGitHubAdapter,
   resolveGitHubConfigFromEnv,
 } from "../../src/github/index.ts";
@@ -32,6 +36,7 @@ import { createStandinDevContainerRunner } from "../helpers/standin-devcontainer
 import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
 import { createStandinGitHubAdapter } from "../helpers/memory-github-backend.ts";
 import { createMemoryIdentityBackend } from "../helpers/memory-identity-backend.ts";
+import { createInMemorySessionPersistence } from "../helpers/memory-sessions-backend.ts";
 import { createTestApp, createTestMemoryStore, createTestSessionStore, signInTestMember } from "../helpers/test-app.ts";
 
 const ALICE = { githubId: "gh-alice", login: "alice" };
@@ -83,6 +88,179 @@ async function createTestIdentity() {
   await identity.setCredential(BOB.githubId, "githubToken", "bob-github-token");
   return identity;
 }
+
+test("SDK PR handoff preserves merge errors, reads scoped review feedback, repairs the same PR and merges after approval", async () => {
+  const github = createStandinGitHubAdapter();
+  await github.migrate();
+  const identity = await createTestIdentity();
+  const memory = createTestMemoryStore();
+  let turns = 0;
+  let headSha = "a".repeat(40);
+  const feedback = 'Please add "// adds two numbers" to sum.js.';
+  function sdkSession(config: SessionConfig | ResumeSessionConfig) {
+    return {
+      sessionId: "sdk-pr-feedback",
+      on() { return () => {}; },
+      async sendAndWait({ prompt }: { prompt: string }) {
+        turns++;
+        const call = async (name: string, args: Record<string, unknown>) => {
+          const tool = config.tools!.find((candidate) => candidate.name === name);
+          assert.ok(tool?.handler, `${name} must be available to the SDK`);
+          const result = await tool.handler(args, { sessionId: "sdk-pr-feedback", toolCallId: `${turns}-${name}`, toolName: name, arguments: args });
+          assert.ok(result && typeof result === "object");
+          return result as Record<string, unknown>;
+        };
+        assert.match(JSON.stringify(config.systemMessage), /finish your turn/i);
+        assert.match(JSON.stringify(config.systemMessage), /do not commit them yourself/i);
+        if (turns === 1) {
+          await call("github_pushBranch", { branch: "feat/sdk-feedback", headSha });
+          const opened = await call("github_openPullRequest", { branch: "feat/sdk-feedback", headSha, title: "SDK feedback" });
+          assert.match(String(opened.nextAction), /server will monitor/);
+          const denied = await call("github_getPullRequestStatus", { prNumber: 999 });
+          assert.equal(denied.resultType, "failure");
+          assert.match(String(denied.error), /created by this run/);
+          const pending = await call("github_getPullRequestStatus", { prNumber: 1 });
+          assert.equal(pending.status, "open");
+          const earlyMerge = await call("github_mergePullRequest", { prNumber: 1, expectedHeadSha: headSha });
+          assert.equal(earlyMerge.resultType, "failure");
+          assert.match(String(earlyMerge.error), /not.*(?:mergeable|approved)|checks/i);
+        } else if (turns === 2) {
+          assert.match(prompt, /repair attempt 1 of 3/);
+          assert.ok(prompt.includes(feedback));
+          const observed = await call("github_getPullRequestStatus", { prNumber: 1 });
+          assert.equal(observed.feedbackSummary, feedback);
+          headSha = "b".repeat(40);
+          await call("github_pushBranch", { branch: "feat/sdk-feedback", headSha, commitMessage: "Address review" });
+        } else {
+          assert.equal(turns, 3);
+          assert.match(prompt, /has passed all required checks and reviews/);
+          const merged = await call("github_mergePullRequest", { prNumber: 1, expectedHeadSha: headSha });
+          assert.equal(merged.status, "merged");
+        }
+        return { data: { content: `PR progress ${turns}` } };
+      },
+      async abort() {}, async disconnect() {},
+    };
+  }
+  const adapter = createCopilotAdapter({
+    clientFactory: () => ({
+      async start() {}, async stop() { return []; }, async forceStop() {},
+      async createSession(config) { return sdkSession(config); },
+      async resumeSession(_id, config) { return sdkSession(config); },
+    }),
+  });
+  const sessions = createTestSessionStore({ adapter, identity, github, prPollIntervalMs: 60_000 });
+  await sessions.migrate();
+  const tools = createAgentTools({ sessions, memory, github });
+  adapter.setToolProvider!(tools.createToolSet);
+  try {
+    const session = await sessions.createSession(ALICE, { title: "SDK PR repair", repository: "acme/sdk-feedback" });
+    const submitted = await sessions.submitPrompt(session.id, ALICE, "Implement sum and deliver a PR.");
+    await waitFor(async () => (await sessions.getSession(session.id)).runs[0]?.status === "waiting" ? true : undefined);
+    const pr = (await sessions.listSessionPullRequests(session.id))[0]!;
+    assert.equal(pr.prNumber, 1);
+    await github.setPullRequestState({
+      repo: pr.repo, prNumber: 1, status: "changes_requested", checksPassed: true,
+      reviewsApproved: false, branchProtectionSatisfied: true, unresolvedReviewThreads: 0, feedbackSummary: feedback,
+    });
+    await sessions.pollPullRequestOnce(session.id, pr.intentId);
+    await waitFor(async () => turns === 2 && (await sessions.getSession(session.id)).runs[0]?.status === "waiting" ? true : undefined);
+    const repaired = (await sessions.listSessionPullRequests(session.id))[0]!;
+    assert.equal(repaired.repairAttempts, 1);
+    assert.equal(repaired.headSha, headSha);
+    await github.setPullRequestState({
+      repo: pr.repo, prNumber: 1, status: "approved", checksPassed: true,
+      reviewsApproved: true, branchProtectionSatisfied: true, unresolvedReviewThreads: 0,
+    });
+    await sessions.pollPullRequestOnce(session.id, pr.intentId);
+    await waitFor(async () => (await sessions.getSession(session.id)).runs[0]?.status === "finished" ? true : undefined);
+    const prs = await sessions.listSessionPullRequests(session.id);
+    assert.equal(prs.length, 1);
+    assert.equal(prs[0]!.status, "merged");
+    assert.equal(prs[0]!.runId, submitted.run.id);
+    assert.equal(prs[0]!.createdByGithubId, ALICE.githubId);
+  } finally {
+    await sessions.dispose(); await adapter.dispose(); await memory.dispose(); await identity.dispose(); await github.dispose();
+  }
+});
+
+test("live pollers stagger startup, prioritize actionable PRs over a backlog without starving it, and honor quota waits", async (t) => {
+  const identity = await createTestIdentity();
+  const observed: Array<{ author: string | undefined; pr: number; at: number }> = [];
+  let throttled = false;
+  const github = {
+    ...createStandinGitHubAdapter(),
+    mode: "live" as const,
+    async getPullRequestStatus(input: import("../../src/github/index.ts").GetPullRequestStatusInput) {
+      observed.push({ author: input.authorLogin, pr: input.prNumber, at: Date.now() });
+      if (throttled) throw new GitHubRateLimitError(Date.now() + 60_000);
+      return { intentId: input.intentId ?? "", repo: input.repo, prNumber: input.prNumber,
+        branch: "feature", url: `https://github.com/acme/quota/pull/${input.prNumber}`,
+        title: "PR", headSha: "abcdef0", status: "open" as const, checksPassed: false,
+        reviewsApproved: false, unresolvedReviewThreads: 0, branchProtectionSatisfied: false,
+        updatedAt: new Date().toISOString() };
+    },
+  };
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const sessions = createTestSessionStore({
+    identity, github, adapter: createMockAdapter(async () => { await held; }),
+  });
+  t.after(async () => { release(); await sessions.dispose(); await identity.dispose(); });
+  await sessions.migrate();
+  const alice = await sessions.createSession(ALICE, { title: "Alice", repository: "acme/quota" });
+  const bob = await sessions.createSession(BOB, { title: "Bob", repository: "acme/quota" });
+  const ar = await sessions.submitPrompt(alice.id, ALICE, "hold", { requestId: "alice-hold" });
+  const br = await sessions.submitPrompt(bob.id, BOB, "hold", { requestId: "bob-hold" });
+  await waitFor(async () => (await sessions.getSession(alice.id)).runs[0]?.status === "running" &&
+    (await sessions.getSession(bob.id)).runs[0]?.status === "running" ? true : undefined);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  for (const [session, run, number] of [
+    [alice, ar.run, 1], [alice, ar.run, 2], [bob, br.run, 3],
+    [alice, ar.run, 4], [alice, ar.run, 5], [alice, ar.run, 6], [alice, ar.run, 7], [alice, ar.run, 8],
+  ] as const) {
+    const active = (await sessions.getSession(session.id)).runs.find((candidate) => candidate.id === run.id)!;
+    const context = { sessionId: session.id, runId: run.id, attemptId: active.attemptId, intentId: `quota-${number}` };
+    await sessions.recordPrIntent({ ...context, repo: "acme/quota", branch: `feature-${number}`, title: "PR", headSha: "abcdef0" });
+    await sessions.updatePrIntent({ ...context, prNumber: number, status: "open", url: `https://github.com/acme/quota/pull/${number}` });
+  }
+  await new Promise(setImmediate);
+  assert.equal(observed.length, 0);
+  t.mock.timers.tick(10_000);
+  await new Promise(setImmediate);
+  assert.deepEqual(observed.map((entry) => entry.pr), [1, 3], "startup must not burst across one author's PRs");
+  t.mock.timers.tick(19_999);
+  await new Promise(setImmediate);
+  assert.equal(observed.length, 2);
+  t.mock.timers.tick(1);
+  await new Promise(setImmediate);
+  assert.deepEqual(observed.filter((entry) => entry.author === ALICE.login).map((entry) => entry.pr), [1, 2]);
+  release();
+  for (let turn = 0; turn < 20; turn++) await new Promise(setImmediate);
+  assert.equal((await sessions.getSession(alice.id)).runs[0]?.status, "waiting");
+  t.mock.timers.tick(20_000);
+  await new Promise(setImmediate);
+  assert.equal(observed.filter((entry) => entry.author === ALICE.login).at(-1)?.pr, 1,
+    "a waiting PR must get the next slot rather than waiting behind reserved background observations");
+  t.mock.timers.tick(20_000);
+  await new Promise(setImmediate);
+  assert.equal(observed.filter((entry) => entry.author === ALICE.login).at(-1)?.pr, 4,
+    "every fourth slot still refreshes a background PR");
+  const aliceCalls = observed.filter((entry) => entry.author === ALICE.login);
+  assert.ok(aliceCalls.slice(1).every((entry, index) => entry.at - aliceCalls[index]!.at >= 20_000));
+  throttled = true;
+  await assert.rejects(sessions.pollPullRequestOnce(alice.id, "quota-1"), GitHubRateLimitError);
+  const waiting = (await sessions.getSession(alice.id)).runs[0]!;
+  assert.equal(waiting.status, "waiting");
+  assert.match(waiting.waitingMessage ?? "", /wait|retry/i);
+  assert.equal((await sessions.listSessionPullRequests(alice.id))[0]?.repairAttempts, 0);
+  assert.equal(await identity.requireCredential(ALICE.githubId, "githubToken"), "alice-github-token");
+  await sessions.dispose();
+  const finalCount = observed.length;
+  t.mock.timers.tick(300_000);
+  await new Promise(setImmediate);
+  assert.equal(observed.length, finalCount, "disposing cancels queued polls as well as intervals");
+});
 
 test("C-08 stand-in GitHub adapter: config, write/observation methods, 409 stale SHA, 401 auth, 404 not found, and C-07 redaction", async () => {
   assert.equal(resolveGitHubConfigFromEnv({}).mode, "live");
@@ -324,7 +502,7 @@ test("C-02 + C-06 + C-08: pre-creation durable intent & crash/restart reconcilia
   });
 
   assert.equal(capturedTools.length, AGENT_TOOL_NAMES.length);
-  assert.equal(AGENT_TOOL_NAMES.length, 15);
+  assert.equal(AGENT_TOOL_NAMES.length, 18);
 
   const beforeRecover = await sessions.listSessionPullRequests(created.id);
   assert.equal(beforeRecover.length, 1);
@@ -363,11 +541,21 @@ test("C-02 + C-06 + C-08: pre-creation durable intent & crash/restart reconcilia
 
 test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt repair budget across CI & reviews, deduplicated polls, and 4th failure -> blocked", async () => {
   const identity = await createTestIdentity();
-  const github = createStandinGitHubAdapter();
+  const backingGitHub = createStandinGitHubAdapter();
+  let observationError: Error | undefined;
+  let reviewFeedbackId: string | undefined;
+  const github = {
+    ...backingGitHub,
+    async getPullRequestStatus(input: Parameters<typeof backingGitHub.getPullRequestStatus>[0]) {
+      if (observationError) throw observationError;
+      return { ...await backingGitHub.getPullRequestStatus(input), ...(reviewFeedbackId ? { reviewFeedbackId } : {}) };
+    },
+  };
   await github.migrate();
 
   let prRunInvocations = 0;
   let agentTools!: ReturnType<typeof createAgentTools>;
+  const persistence = createInMemorySessionPersistence();
 
   const adapter = createMockAdapter(async (req, cb) => {
     if (req.prompt === "Quick second run") {
@@ -386,7 +574,11 @@ test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt r
       ...(req.signal !== undefined ? { signal: req.signal } : {}),
     };
 
-    if (prRunInvocations === 1) {
+    if (req.prRepairContext?.status === "approved") {
+      await agentTools.invokeTool(ctx, "github.mergePullRequest", {
+        prNumber: 1, expectedHeadSha: req.prRepairContext.headSha,
+      });
+    } else if (prRunInvocations === 1) {
       await agentTools.invokeTool(ctx, "github.pushBranch", {
         branch: "feat/repair-budget",
         headSha: "bbbb000",
@@ -409,11 +601,12 @@ test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt r
     }
   });
 
-  const sessions = createTestSessionStore({
+  let sessions = createTestSessionStore({
     adapter,
     identity,
     github,
     prPollIntervalMs: 60_000, // drive polls deterministically via pollPullRequestOnce
+    persistence,
   });
   await sessions.migrate();
   const memory = createTestMemoryStore();
@@ -457,6 +650,11 @@ test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt r
     return r?.status === "finished" ? r : undefined;
   });
 
+  observationError = new GitHubAdapterError("Temporary review observation failure", { statusCode: 502 });
+  await assert.rejects(() => sessions.pollPullRequestOnce(created.id, "intent-repair-budget"), /Temporary review/);
+  assert.match((await sessions.getSession(created.id)).runs[0]?.waitingMessage ?? "", /Next action:.*retry/s);
+  observationError = undefined;
+
   // Failure 1: CI failed -> repair attempt 1
   await github.setPullRequestState({
     repo: "acme/budget",
@@ -475,6 +673,7 @@ test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt r
   assert.equal(prRunInvocations, 2);
 
   // Failure 2: Review requested changes -> repair attempt 2
+  reviewFeedbackId = "review-one";
   await github.setPullRequestState({
     repo: "acme/budget",
     prNumber: 1,
@@ -491,6 +690,18 @@ test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt r
     return r?.status === "waiting" && pr?.headSha === "bbbb002" ? pr : undefined;
   });
   assert.equal(prRunInvocations, 3);
+  await github.setPullRequestState({
+    repo: "acme/budget", prNumber: 1, status: "changes_requested",
+    reviewsApproved: false, unresolvedReviewThreads: 1, feedbackSummary: "Please handle null case",
+  });
+  await sessions.pollPullRequestOnce(created.id, "intent-repair-budget");
+  assert.equal(prRunInvocations, 3, "the same review must not consume another repair after a new push");
+  assert.match((await sessions.getSession(created.id)).runs[0]?.waitingMessage ?? "", /reassess/);
+  await sessions.dispose();
+  sessions = createTestSessionStore({ adapter, identity, github, persistence, prPollIntervalMs: 60_000 });
+  agentTools = createAgentTools({ sessions, memory, github, devContainerRunner: createStandinDevContainerRunner() });
+  await sessions.recover();
+  assert.equal((await sessions.listSessionPullRequests(created.id))[0]?.repairAttempts, 2, "restart must retain the shared budget");
 
   // Failure 3: CI failed again -> repair attempt 3 (final automatic repair)
   await github.setPullRequestState({
@@ -502,9 +713,12 @@ test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt r
   });
   await sessions.pollPullRequestOnce(created.id, "intent-repair-budget");
   await waitFor(async () => {
+    await sessions.pollPullRequestOnce(created.id, "intent-repair-budget");
     const snap = await sessions.getSession(created.id);
     const r = snap.runs.find((item) => item.id === run1.run.id);
     const pr = snap.pullRequests?.find((p) => p.intentId === "intent-repair-budget");
+    assert.notEqual(r?.status, "failed", r?.errorMessage);
+    assert.notEqual(r?.status, "blocked", r?.errorMessage);
     return r?.status === "waiting" && pr?.headSha === "bbbb003" ? pr : undefined;
   });
   assert.equal(prRunInvocations, 4);
@@ -512,8 +726,17 @@ test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt r
   // Verify repairAttempts === 3
   const beforeFourth = (await sessions.listSessionPullRequests(created.id))[0];
   assert.equal(beforeFourth?.repairAttempts, 3);
+  await github.setPullRequestState({
+    repo: "acme/budget", prNumber: 1, status: "open", checksPassed: true,
+    reviewsApproved: false, unresolvedReviewThreads: 0,
+  });
+  await sessions.pollPullRequestOnce(created.id, "intent-repair-budget");
+  assert.equal((await sessions.getSession(created.id)).runs[0]?.status, "waiting");
+  assert.equal((await sessions.listSessionPullRequests(created.id))[0]?.repairAttempts, 3);
+  const thirdFixSnapshot = await persistence.loadAll();
 
   // Failure 4: Review requested changes again -> NO 4th repair, transitions run to blocked!
+  reviewFeedbackId = "review-two";
   await github.setPullRequestState({
     repo: "acme/budget",
     prNumber: 1,
@@ -534,6 +757,23 @@ test("C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt r
   const finalPr = (await sessions.listSessionPullRequests(created.id))[0];
   assert.equal(finalPr?.repairAttempts, 3);
 
+  await sessions.dispose();
+  const restoredThird = createInMemorySessionPersistence();
+  for (const record of thirdFixSnapshot.sessions) await restoredThird.saveSession(record);
+  await github.setPullRequestState({
+    repo: "acme/budget", prNumber: 1, status: "approved", checksPassed: true,
+    reviewsApproved: true, unresolvedReviewThreads: 0, branchProtectionSatisfied: true,
+  });
+  sessions = createTestSessionStore({ adapter, identity, github, persistence: restoredThird, prPollIntervalMs: 60_000 });
+  agentTools = createAgentTools({ sessions, memory, github, devContainerRunner: createStandinDevContainerRunner() });
+  await sessions.recover();
+  await sessions.pollPullRequestOnce(created.id, "intent-repair-budget");
+  await waitFor(async () => {
+    await sessions.pollPullRequestOnce(created.id, "intent-repair-budget");
+    return (await sessions.getSession(created.id)).runs[0]?.status === "finished" ? true : undefined;
+  });
+  assert.equal((await sessions.listSessionPullRequests(created.id))[0]?.status, "merged");
+  assert.equal((await sessions.listSessionPullRequests(created.id))[0]?.repairAttempts, 3, "third passing fix can merge without a fourth repair");
   await sessions.dispose();
   await adapter.dispose();
   await github.dispose();

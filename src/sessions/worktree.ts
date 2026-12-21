@@ -88,7 +88,7 @@ export async function provisionRunWorktree(
     throw new Error("Invalid runId for worktree provisioning.");
   }
 
-  await fs.promises.mkdir(worktreesDir, { recursive: true });
+  await fs.promises.mkdir(worktreesDir, { recursive: true, mode: 0o700 });
   const realRoot = await fs.promises.realpath(worktreesDir);
 
   if (options.existingWorktreePath !== undefined && options.existingWorktreePath.trim().length > 0) {

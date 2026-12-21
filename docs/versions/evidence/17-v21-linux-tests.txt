@@ -1,0 +1,194 @@
+
+> archon-lite@0.1.0 typecheck
+> tsc --noEmit
+
+
+> archon-lite@0.1.0 test
+> node --test "test/architecture/*.test.ts" "test/core/*.test.ts" "test/web/*.test.ts"
+
+✔ repository source and manifest satisfy A-01, A-02, and A-04 (147.941878ms)
+✔ valid architecture fixture passes with zero violations (7.332744ms)
+✔ invalid-forbidden-edge fixture fails with A-01-EDGE, file, line, and remediation (5.181385ms)
+✔ invalid-cycle fixture fails with A-01-CYCLE, file, line, and remediation (1.014839ms)
+✔ invalid-archon-dep fixture fails with A-02-MANIFEST, file, line, and remediation (0.571136ms)
+✔ invalid-azure-import fixture fails with A-02-IMPORT, file, line, and remediation (0.492372ms)
+✔ invalid-sdk-outside-adapter fixture fails with A-04-SDK-BOUNDARY, file, line, and remediation (6.682896ms)
+✔ invalid-logged-in-user fixture fails with A-04-USE-LOGGED-IN-USER, file, line, and remediation (0.527947ms)
+✔ invalid-identity-reverse-edge fixture fails with A-01-EDGE, file, line, and remediation (3.465365ms)
+✔ invalid-db-outside-storage fixture fails with A-01-DB-BOUNDARY, file, line, and remediation (1.315125ms)
+✔ invalid-redaction-leaf fixture fails with A-01-EDGE, file, line, and remediation (0.742477ms)
+✔ invalid-sessions-memory-edge fixture fails with A-01-EDGE, file, line, and remediation (1.071726ms)
+✔ invalid-memory-sessions-edge fixture fails with A-01-EDGE, file, line, and remediation (1.284326ms)
+✔ invalid-agent-tools-reverse-edge fixture fails with A-01-EDGE, file, line, and remediation (0.706462ms)
+✔ invalid-db-in-agent-tools fixture fails with A-01-DB-BOUNDARY, file, line, and remediation (0.433544ms)
+✔ invalid-github-reverse-edge fixture fails with A-01-EDGE, file, line, and remediation (0.566232ms)
+✔ invalid-web-github-edge fixture fails with A-01-EDGE, file, line, and remediation (0.666876ms)
+[A-05 fence] dropped stale error callback: sessionId=121f4759-456a-4422-9d03-493d47168ed9 runId=3b2dee27-26c5-430c-886e-5f1aa896b9df callbackAttemptId=1 currentAttemptId=2 currentStatus=blocked
+✔ C-06 Memory entry update and out-of-scope blocker use the active author and reject stale retries (30.527047ms)
+✔ C-06 + C-03 live SDK registration: registers all bounded tools on createSession and resumeSession with per-author isolation after turn handoff (23.573816ms)
+[A-05 fence] dropped stale error callback: sessionId=fc90fe40-1d80-4407-a1fc-6864b22d2c01 runId=d584e004-d85a-438c-a1fa-773d0dda86e6 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+✔ C-06 scope & input enforcement: rejects malformed args, forged identity/scope, cross-session writes, and control mutations (29.505505ms)
+✔ C-06 Stop race fence (A-05): stale handlers cannot commit sessions.write or memory.write after Stop (5.297731ms)
+✔ C-06 safe error redaction and createApp [fixture:tool-workflow] Alice §6 scenario (120.830579ms)
+[A-05 fence] dropped stale error callback: sessionId=74acd1fb-49f9-4480-a6d8-668473164ce8 runId=7d255a5a-25b8-4707-8eb1-830d1f873a67 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+✔ T-02: workspace.writeArtifact confines writes to <authorCopilotHome>/session-state/<sdkSessionId>/files/, enforces attemptId fence and rejects traversal/symlinks/NUL (41.588022ms)
+✔ C-02 allocated artifact names survive late earlier-run files, deletion and a new process (160.45358ms)
+✔ C-02 artifact name metadata rejects escaping directories and corrupt allocations instead of renaming URLs (5.710234ms)
+✔ C-02 artifacts: default <worktreesDir>/copilot-homes/<authorId>/session-state root, collision renaming, hover metadata, classification, unredacted reads, and strict confinement (128.142314ms)
+✔ C-02 artifacts: explicit ARCHON_ARTIFACTS_DIR override takes precedence over worktreesDir (56.024039ms)
+✔ offline test fixture adapter streams deterministic chunks without starting a live client (14.570841ms)
+✔ deterministic offline fixtures support hostile Markdown and mid-run failure (37.82574ms)
+✔ injected deterministic script controls chunks and timing (1.504312ms)
+✔ resolveAdapterConfigFromEnv requires live mode in production without host token fallback (1.925768ms)
+✔ live mode configures useLoggedInUser: false per user, streams deltas, wraps SDK errors, and disposes resources (9.390614ms)
+✔ live mode isolates concurrent per-user clients and rotates/retires only the affected user client (34.121079ms)
+✔ redactSensitiveText scrubs GitHub tokens and bearer credentials (0.379972ms)
+✔ offline slow-stream is cancellable via AbortSignal and throws CopilotAbortedError (92.335395ms)
+✔ offline waiting fixture emits a question via onQuestion and continues when answered (22.115159ms)
+✔ live SDK completion can take longer than 60 seconds without the SDK default idle timeout (3.994461ms)
+✔ live mode forwards AbortSignal cancellation to session.abort() and disconnects (17.010559ms)
+✔ T-01: per-user COPILOT_HOME isolation, stripped host env, configDirectory, and fail-closed unsafe homes (2.186378ms)
+✔ T-01: live 401/403/expired errors map to redacted CopilotAuthError, retire only that user, and allow replacement token while Bob keeps working (5.254318ms)
+[A-05 fence] dropped stale completion callback: sessionId=296db482-dc12-42b8-a92e-f09f894e6d28 runId=907e9ecd-95d5-428a-8c8c-90fb470fecba callbackAttemptId=1 currentAttemptId=2 currentStatus=waiting
+✔ T-03: live SessionConfig/ResumeSessionConfig enforce workingDirectory, 15 tools + ask_user, onPermissionRequest, and onUserInputRequest question lifecycle (123.311674ms)
+✔ live mode formats prRepairContext prompts for approved merge and changes_requested repair (0.948775ms)
+✔ DockerDevContainerRunner enforces A-08 profile, ignores repo devcontainer.json, and runs docker rm -f on success, failure, timeout, and AbortSignal (157.488794ms)
+✔ DockerDevContainerRunner rejects root user config, throws DevContainerStartupError on daemon/image/ENOENT failure, redacts split secrets on both streams, and fails closed on RedactionError (9.205834ms)
+✔ DockerDevContainerRunner.cleanupOrphanContainers removes only c3-dev-* containers and leaves unrelated containers untouched (0.868806ms)
+✔ DockerDevContainerRunner prepares the resolved worktree before execution and fails closed on preparation failure (2.811513ms)
+✔ DockerDevContainerRunner maps the actual non-root UID and confines inherited ACL grants (7.106012ms)
+✔ C-08 PR replies reconcile a lost response by paginated intent marker without another comment or commit (16.585955ms)
+✔ C-08 live config & ephemeral Git env: defaults to live, builds clean remote URLs, and injects ephemeral http.extraheader without leaking tokens (1.15189ms)
+✔ C-02 worktree + C-08 live pushBranch: clones bare remote with zero token in .git/config, commits as author, rebases cleanly on moved main, and rejects rebase conflicts (1034.107287ms)
+✔ C-08 live REST: openPullRequest, paginated findPullRequestByIntent reconciliation & ambiguity blocking, and 401/403 GitHubAuthError (7.447804ms)
+✔ C-08 live getPullRequestStatus: strictly checks current head.sha (never reusing old green CI) and supports both CI+reviews and no-CI/no-review repos (14.465911ms)
+✔ C-08 live getBranchHead validates refs, maps only 404 to null, and withholds API/transport details (2.81408ms)
+✔ C-08 live review observation paginates threads and reviewers and blocks unprotected unresolved conversations (5.349313ms)
+✔ C-08 live review observation fails closed without exposing HTTP, GraphQL or transport errors (32.060609ms)
+✔ C-08 live mergePullRequest: enforces expectedHeadSha & squash merge, maps 409/405 to GitHubConflictError, and reconciles uncertain network errors via remote merged state (7.050967ms)
+✔ C-02 + C-06 + C-08 live end-to-end (offline bare remote + mock REST): remote worktree clone, real pushBranch SHA, open PR, poll approved, and squash merge (398.746055ms)
+✔ C-08 stand-in GitHub adapter: config, write/observation methods, 409 stale SHA, 401 auth, 404 not found, and C-07 redaction (12.746119ms)
+✔ C-02 + C-06 + C-08: pre-creation durable intent & crash/restart reconciliation via findPullRequestByIntent (zero duplicate PRs) (32.918725ms)
+✔ C-02 + C-06 + C-08: waiting slot release while polling, shared 3-attempt repair budget across CI & reviews, deduplicated polls, and 4th failure -> blocked (134.542774ms)
+✔ C-02 + C-06 + C-08: approved PR triggers SHA-pinned merge, author-bound credentials survive turn handoff, revoked token/stale SHA/forged scope rejected (52.546385ms)
+✔ createApp end-to-end: [fixture:pr-workflow] emits live pr.updated SSE events over HTTP with C-07 redaction (404.454755ms)
+[A-05 fence] dropped stale completion callback: sessionId=f1cf4aad-e675-46dc-8570-c4479598cae9 runId=b09b8ad9-6365-4540-8490-76536aa62cee callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+✔ v1.7 poller fix: PR opened by a run stopped before reaching waiting still refreshes to closed (55.747608ms)
+✔ resolveIdentityConfigFromEnv handles ARCHON_ADMITTED_GITHUB_IDS, explicit ARCHON_OWNER_GITHUB_ID, and rejects standin mode (16.767692ms)
+✔ in-memory identity enforces race-safe admission cap at initial 2 and after expansion to 10, owner-only controls, and no self-revocation (2.99696ms)
+✔ browser sessions, signed cookie tamper detection, CSRF checks, and independent credential grants (6.914448ms)
+✔ unready PostgreSQL DATABASE_URL rejects migrate() and never falls back to memory (16.046594ms)
+✔ GitHub OAuth Device Flow: startDeviceFlow, pollDeviceFlow states, token persistence & 8h expiry, and unadmitted rejection (54.56417ms)
+✔ v2.0 OAuth refresh_token: encrypted at rest, proactive single-flight refresh before expiry, and fail-closed re-auth without fallback (4.921235ms)
+✔ C-05 memory store redacts secrets before storage, supports search/query/read, and applies filters before limit (11.761343ms)
+✔ C-05 memory store deduplicates concurrent retries and conflicts on changed raw secret even when redacted text matches (2.480955ms)
+✔ C-05 memory store validates inputs, fails closed on RedactionError, and rejects beforeCommit failure without writing (17.099473ms)
+✔ C-05 updating shared memory preserves identity/creation and replaces redacted content and attribution (2.687271ms)
+✔ C-05 update retries retain original results after later edits and conflict on changed raw input or target (2.288378ms)
+✔ C-05 missing/invalid update targets fail explicitly without creating entries or consuming requests (0.861383ms)
+✔ C-05 PostgreSQL update records an immutable result and replays it without another update (4.992582ms)
+✔ C-05 PostgreSQL rolls back both update and request result on guard failure, and missing targets reject (3.07276ms)
+✔ C-05 PostgreSQL migration retains legacy request snapshots and create fingerprints (3.711147ms)
+✔ C-05 failed update guard or redaction leaves previous entry and retry ledger untouched (1.111165ms)
+✔ C-07 redacts every required secret family to [REDACTED] (4.545815ms)
+✔ C-07 fails closed: RedactionError for storage/log/text and withheld marker for display (1.373943ms)
+✔ createStreamingRedactor prevents split-delta secret leakage across chunk boundaries and interruptions (2.457233ms)
+✔ idempotent requestId returns original run even after reload, and changed content throws DuplicateRequestConflictError (34.057133ms)
+[A-05 fence] dropped stale completion callback: sessionId=cf04ccad-1a2d-4573-b19e-a7e3fbeed498 runId=a4107aee-ad4d-4fa0-997f-cd02f3eab5d9 callbackAttemptId=1 currentAttemptId=2 currentStatus=waiting
+[A-05 fence] dropped stale completion callback: sessionId=7330f9f8-32ff-40c2-8922-3174e73ed0c7 runId=6c789869-752a-4d03-890a-720055b5b417 callbackAttemptId=1 currentAttemptId=2 currentStatus=waiting
+✔ unknown runs, illegal transitions, and blank answers throw typed errors without mutation (32.823366ms)
+[A-05 fence] dropped stale onDelta callback: sessionId=7330f9f8-32ff-40c2-8922-3174e73ed0c7 runId=80e03662-cc13-42e1-8386-e4efea2d227a callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+[A-05 fence] dropped stale error callback: sessionId=7330f9f8-32ff-40c2-8922-3174e73ed0c7 runId=80e03662-cc13-42e1-8386-e4efea2d227a callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+✔ question waiting holds the session FIFO, answer continues once, and resume cannot jump the queue (51.537967ms)
+[A-05 fence] dropped stale onDelta callback: sessionId=24c4da45-26d8-4ca9-ab67-8a03fcc4dbfe runId=7016e7ab-cb20-43a9-8515-560f687c0547 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+[A-05 fence] dropped stale onQuestion callback: sessionId=24c4da45-26d8-4ca9-ab67-8a03fcc4dbfe runId=7016e7ab-cb20-43a9-8515-560f687c0547 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+[A-05 fence] dropped stale error callback: sessionId=24c4da45-26d8-4ca9-ab67-8a03fcc4dbfe runId=7016e7ab-cb20-43a9-8515-560f687c0547 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+[A-05 fence] dropped stale onDelta callback: sessionId=24c4da45-26d8-4ca9-ab67-8a03fcc4dbfe runId=7016e7ab-cb20-43a9-8515-560f687c0547 callbackAttemptId=1 currentAttemptId=3 currentStatus=running
+[A-05 fence] dropped stale onQuestion callback: sessionId=24c4da45-26d8-4ca9-ab67-8a03fcc4dbfe runId=7016e7ab-cb20-43a9-8515-560f687c0547 callbackAttemptId=1 currentAttemptId=3 currentStatus=running
+[A-05 fence] dropped stale completion callback: sessionId=0cec3690-2961-4fd0-ab2f-ec8f883f3a8f runId=836d291f-831e-466b-bed1-49d04889fe88 callbackAttemptId=1 currentAttemptId=2 currentStatus=waiting
+[A-05 fence] dropped stale completion callback: sessionId=0cec3690-2961-4fd0-ab2f-ec8f883f3a8f runId=69e268a3-00ac-41e4-8455-ea52f6873083 callbackAttemptId=1 currentAttemptId=2 currentStatus=waiting
+✔ execution generation fence (A-05) drops stale deltas, questions, completions, and errors across Stop/Resume (41.006273ms)
+[A-05 fence] dropped stale error callback: sessionId=9cc20299-042d-4aac-a8f7-113ce817e31d runId=2ff23d6e-5d8a-4581-a69e-0a8d2ccf0f26 callbackAttemptId=1 currentAttemptId=1 currentStatus=running
+[A-05 fence] dropped stale error callback: sessionId=b7d5ffac-8a4b-48a5-86c8-ded8b52a695a runId=11aa1d57-1fbd-451d-9a74-cbd3e16449b6 callbackAttemptId=1 currentAttemptId=2 currentStatus=queued
+✔ recovery requeues interrupted running runs with fresh attemptId and preserves waiting/stopped/blocked/finished/failed (48.654637ms)
+✔ GitHub write journal fences retries, rolls back failures, records late outcomes and reconciles a push after restart (8.480937ms)
+✔ Resume continues the saved SDK session and committed progress instead of submitting the original task again (4.812527ms)
+✔ SDK completion cannot report success while a GitHub write outcome remains unknown (3.500632ms)
+✔ failed persistence commit does not publish uncommitted progress or mutate committed state (12.763554ms)
+✔ 500-event replay log supports exact cursor replay, rollover eviction, malformed cursor fallback, and reload (850.677155ms)
+[A-05 fence] dropped stale error callback: sessionId=d402bada-d3ae-49cc-b319-0a60e5982f6b runId=06940f6d-3afd-4698-acb7-d1b4258cc7c1 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+[A-05 fence] dropped stale completion callback: sessionId=d402bada-d3ae-49cc-b319-0a60e5982f6b runId=aff393b9-821d-48ee-a713-b625316ef7f6 callbackAttemptId=1 currentAttemptId=2 currentStatus=waiting
+✔ service-rejected Alice authorization fails her next SDK call while Bob's run is in flight, without deleting credentials (26.739847ms)
+✔ authored session tracks creator, turn holder, claimTurn handoff, participants, and submitter-only controls (24.188667ms)
+✔ listSessions supports creator/participant filters (excluding claim-only users) and sorting by updated/created/title (86.655128ms)
+✔ per-user credential isolation, copilotToken revocation, githubToken independence, and restart recovery (17.607516ms)
+[A-05 fence] dropped stale completion callback: sessionId=ea50e864-9538-4a58-932c-dce1549fff09 runId=90dfd144-fc93-443e-85e5-e50f12d11971 callbackAttemptId=1 currentAttemptId=2 currentStatus=waiting
+[A-05 fence] dropped stale completion callback: sessionId=88db7059-1c0e-4e8f-a54b-aaa3d12544c8 runId=3502971a-c5ae-4ef0-975c-8f67c4912ce7 callbackAttemptId=1 currentAttemptId=2 currentStatus=failed
+✔ C-02 redacts split assistant deltas, prompts, questions, answers, errors, and interrupted streams (109.83473ms)
+✔ C-02 fails closed on RedactionError without persisting or emitting raw content (23.648276ms)
+[A-05 fence] dropped stale error callback: sessionId=36c97775-66aa-44c4-a06b-67eb6ee7f427 runId=971267b6-a31b-43df-ac76-75bec92b5287 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+✔ C-02 searchSessions, querySessions (filters before limit), and readSessionSlice (109.399502ms)
+✔ C-02 appendAgentNote and withActiveAttemptGuard enforce attemptId fence, idempotency, and conflict detection (8.070608ms)
+✔ createSession assigns default title for blank input and lists sessions safely (45.880021ms)
+✔ unknown session IDs and blank prompts fail with typed errors without mutation (3.151368ms)
+✔ multiple subscribers observe ordered deltas and final history matches (10.732468ms)
+✔ same-session FIFO queue advances after finished and redacted failed runs without unhandled rejection (5.546877ms)
+✔ another session progresses independently while a first session is blocked (5.368688ms)
+✔ v1.3 host-capacity concurrency: measureHostCapacity bounds runs and SessionStore enforces host-wide cap across sessions (139.937534ms)
+✔ v1.3 isolation guard: suspends admissions and writes on failure and verifies startup isolation (12.596204ms)
+✔ v1.3 backup/restore: creates checksummed backup, rejects tampered restore, restores state and runs reconciliation (44.752414ms)
+✔ v1.3 independent credentials: separate GitHub vs Copilot grants, entitlement denial, and independent revocation (20.226048ms)
+[A-05 fence] dropped stale error callback: sessionId=977a5b9b-a63d-49e8-b04e-8f93ccda05ad runId=028dc770-78b6-4bdc-9b76-fda70ac30354 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+✔ C-02 + C-06 per-run Git worktrees: isolates runs from each other and source repo, rejects escaping paths/junctions/forged scope, and fences stale attempts (269.266371ms)
+[A-05 fence] dropped stale error callback: sessionId=b2c6b6e3-96ff-4400-ac3a-6b0f649e63df runId=a88d7dbe-236b-4f00-845b-4e07503524fb callbackAttemptId=1 currentAttemptId=2 currentStatus=blocked
+✔ C-06 + C-03 live SDK registration: registers all 11 tools on createSession/resumeSession and blocks run even if SDK consumes DevContainerStartupError (123.043911ms)
+[A-05 fence] dropped stale error callback: sessionId=75290ef1-4b64-44cd-85ec-00891f78ac8c runId=a15fc303-1420-4f7b-bef1-5f25f91716e3 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+[A-05 fence] dropped stale onDelta callback: sessionId=75290ef1-4b64-44cd-85ec-00891f78ac8c runId=a15fc303-1420-4f7b-bef1-5f25f91716e3 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+[A-05 fence] dropped stale error callback: sessionId=bd551a5d-db96-4512-959d-3858e50c0824 runId=29dffcee-d36d-48b3-9f77-2ea1d362fc86 callbackAttemptId=1 currentAttemptId=2 currentStatus=blocked
+✔ Bob §6 offline workflow (Stop -> container disposal -> Resume without rewriting) and startup failure via createApp (170.045887ms)
+✔ C-02 worktreePath persistence round-trip, recovery without resetting edits, and containment validation on reuse (80.623246ms)
+✔ Loopback auth: unauthenticated redirect vs API/SSE 401, tampered cookies, and unadmitted outsider 'not admitted' (106.417461ms)
+[identity] Unadmitted GitHub sign-in attempt for numeric GitHub ID: 9001
+✔ HTTP device flow rejects a GitHub-verified unadmitted ID without issuing credentials or shared-session access (81.530499ms)
+✔ Loopback CSRF logout: invalid CSRF leaves access unchanged; valid logout ends only one browser and leaves runs progressing (572.035186ms)
+✔ Loopback revocation: blocks protected routes, delivers zero post-revocation bytes on busy and idle SSE streams, denies reconnect, and leaves runs progressing (575.596823ms)
+✔ HTTP Device Flow login, owner-only POST /api/admin/members, and UI v1.0 polish (repository, avatars, PR dropdown) (32.66566ms)
+[A-05 fence] dropped stale completion callback: sessionId=0550c946-a4ad-4705-b3b0-60395bae9fd2 runId=efe7d6e8-c7e9-4921-99f5-961186d6a01f callbackAttemptId=1 currentAttemptId=2 currentStatus=waiting
+✔ HTTP integration: turn ownership, forged author rejection (403), claimTurn handoff, submitter-only controls, and Home filter/sort URLs (227.019483ms)
+✔ resolveServerConfigFromEnv defaults to 127.0.0.1:4301, validates HOST/PORT, and rejects 0.0.0.0/:: (2.877535ms)
+✔ createApp enforces production live/device/postgres defaults and rejects standin/offline env switches (95.600457ms)
+✔ createApp wires DATABASE_URL to identity, sessions, and memory and fails startup when unready without memory fallback (32.673458ms)
+✔ resolveDevContainerRunnerFromEnv selects docker only in production and runs orphan cleanup before recover (43.56513ms)
+✔ renderSafeMarkdown escapes raw HTML and blocks unsafe link schemes (A-03) (3.848125ms)
+✔ renderSafeMarkdown formats headings, code blocks, inline code, lists, and emphasis safely (0.645183ms)
+✔ renderSafeMarkdown blocks obfuscated schemes such as mixed-case and whitespace-prefixed javascript: (0.467523ms)
+✔ client /assets/markdown.js matches server renderSafeMarkdown output for hostile and rich Markdown (4.164448ms)
+✔ C-01 renders distinct attributed agent_note over HTTP and live SSE, and withholds display failures across HTML and SSE (500.367915ms)
+✔ C-01 Files panel & safe new-tab viewer: admission, traversal 404, unredacted MD/HTML/code/image, sandbox & CSP (410.992535ms)
+✔ C-01 PRs (n) dropdown, worst-state dot, Home PR marks, and Home /events SSE + revocation (1391.318487ms)
+✔ HTTP integration: 303 session creation, Home/Session rendering, and safe 400/404 responses (118.525953ms)
+✔ SSE integration: streams live deltas before terminal status, handles failure + recovery, and cleans up disconnects (136.586125ms)
+✔ HTTP integration: unexpected internal errors return safe 500 without leaking stack traces (5.292073ms)
+✔ HTTP integration: createWebServer refuses 0.0.0.0 and :: bind addresses (2.498197ms)
+[A-05 fence] dropped stale completion callback: sessionId=6ed13c25-0ecc-48a5-a2c7-cddad3cf29e4 runId=0e100ffb-d9e5-4c51-8bfa-860b56645fba callbackAttemptId=1 currentAttemptId=2 currentStatus=waiting
+[A-05 fence] dropped stale completion callback: sessionId=6ed13c25-0ecc-48a5-a2c7-cddad3cf29e4 runId=0e100ffb-d9e5-4c51-8bfa-860b56645fba callbackAttemptId=4 currentAttemptId=5 currentStatus=waiting
+✔ HTTP integration: idempotent requestId retries, 409 conflict, and Stop/Resume/Answer routes (77.893697ms)
+✔ SSE integration: Last-Event-ID strict replay, malformed cursor fallback, and evicted cursor snapshot fallback (471.376518ms)
+✔ TLS config: optional HTTPS startup with self-signed cert sets Secure cookies on logout while plain loopback HTTP omits Secure (306.478713ms)
+✔ TLS config: fail-fast on partial, unreadable, corrupt, or mismatched cert/key without downgrade or key disclosure (347.711666ms)
+✔ UI named PR waiting messages replace generic copy on SSE updates and reset when absent (14.172625ms)
+✔ UI named PR waiting messages are escaped/redacted on initial render, with legacy fallback (4.933868ms)
+✔ UI Files refresh during quiet running periods, serialize requests and stop after pagehide/auth loss (5.082096ms)
+✔ UI Files polling renders new links safely and preserves collapsed folders during changes (10.226584ms)
+✔ UI Home snapshot repairs absent marks after connect/reconnect and live updates use text nodes (2.61341ms)
+✔ UI authenticated error pages retain the closed avatar menu without exposing it anonymously (125.293293ms)
+✔ UI merged PR worst-state dot is green, while failures outrank merges (0.445702ms)
+✔ UI syntax palettes and status text meet AA, and status dots meet non-text contrast in both themes (3.089749ms)
+ℹ tests 146
+ℹ suites 0
+ℹ pass 146
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5363.145837

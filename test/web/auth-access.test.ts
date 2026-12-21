@@ -108,6 +108,57 @@ test("Loopback auth: unauthenticated redirect vs API/SSE 401, tampered cookies, 
   }
 });
 
+test("HTTP device flow rejects a GitHub-verified unadmitted ID without issuing credentials or shared-session access", async () => {
+  const calls: string[] = [];
+  const identity = createIdentityStore({
+    authMode: "device", githubClientId: "test-client",
+    backend: createMemoryIdentityBackend(), cookieSecret: "unadmitted-device-flow-test",
+    admittedGithubIds: ["1001"], ownerGithubId: "1001",
+    verifyCopilotEntitlement: async () => true,
+    fetch: async (input) => {
+      const url = input.toString();
+      calls.push(url);
+      if (url.endsWith("/login/device/code")) {
+        return Response.json({ device_code: "test-device", user_code: "TEST-ONLY", verification_uri: "https://github.com/login/device", expires_in: 900, interval: 1 });
+      }
+      if (url.endsWith("/login/oauth/access_token")) return Response.json({ access_token: "test-outsider-token", token_type: "bearer", scope: "repo" });
+      if (url === "https://api.github.com/user") return Response.json({ id: 9001, login: "outsider", avatar_url: "" });
+      throw new Error(`Unexpected mocked GitHub request: ${url}`);
+    },
+  });
+  await identity.migrate();
+  const adapter = createOfflineCopilotAdapter();
+  const sessions = createTestSessionStore({ adapter });
+  const server = createWebServer({ identity, sessions, host: "127.0.0.1", port: 0 });
+  const { url } = await server.start();
+  try {
+    const shared = await sessions.createSession({ githubId: "1001", login: "alice" }, { title: "Not visible to outsiders" });
+    const start = await fetch(`${url}/auth/device/start`, { method: "POST" });
+    assert.equal(start.status, 200);
+    const binding = start.headers.get("set-cookie")!.split(";")[0]!;
+    const flow = await start.json() as { flowId: string };
+    const poll = await fetch(`${url}/auth/device/poll`, {
+      method: "POST", headers: { Cookie: binding, "Content-Type": "application/json" },
+      body: JSON.stringify({ flowId: flow.flowId }),
+    });
+    assert.equal(poll.status, 403);
+    assert.deepEqual(await poll.json(), { status: "not_admitted", error: "not admitted" });
+    assert.ok(!poll.headers.get("set-cookie")?.includes(`${SESSION_COOKIE_NAME}=`));
+    assert.ok(calls.includes("https://api.github.com/user"));
+    assert.equal(await identity.isAdmitted("9001"), false);
+    assert.equal(await identity.getCredential("9001", "githubToken"), null);
+    assert.equal(await identity.getCredential("9001", "copilotToken"), null);
+    for (const route of [`/sessions/${shared.id}/events`, "/events"]) {
+      assert.equal((await fetch(`${url}${route}`, { headers: { Cookie: binding } })).status, 401);
+    }
+    const page = await fetch(`${url}/sessions/${shared.id}`, { headers: { Cookie: binding }, redirect: "manual" });
+    assert.equal(page.status, 302);
+    assert.equal(page.headers.get("location"), "/login");
+  } finally {
+    await server.stop(); await sessions.dispose(); await adapter.dispose(); await identity.dispose();
+  }
+});
+
 test("Loopback CSRF logout: invalid CSRF leaves access unchanged; valid logout ends only one browser and leaves runs progressing", async () => {
   const identity = await createTestIdentity(["1001", "1002"]);
   const adapter = createOfflineCopilotAdapter();

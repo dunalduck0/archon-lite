@@ -539,6 +539,43 @@ test("offline waiting fixture emits a question via onQuestion and continues when
   assert.match(continuationDeltas.join(""), /staging/);
 });
 
+test("live SDK completion can take longer than 60 seconds without the SDK default idle timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let started!: () => void;
+  const sending = new Promise<void>((resolve) => { started = resolve; });
+  const adapter = createCopilotAdapter({
+    mode: "live",
+    clientFactory: () => ({
+      async start() {}, async stop() { return []; }, async forceStop() {},
+      async createSession() {
+        return {
+          on() { return () => {}; }, async abort() {}, async disconnect() {},
+          sendAndWait(_options, timeoutMs) {
+            const result = new Promise<{ data: { content: string } }>((resolve, reject) => {
+              const timeout = timeoutMs ?? 60_000;
+              if (Number.isFinite(timeout)) setTimeout(() => reject(new Error("SDK idle timeout")), timeout);
+              setTimeout(() => resolve({ data: { content: "S6-DONE-X" } }), 75_000);
+            });
+            started();
+            return result;
+          },
+        };
+      },
+    }),
+  });
+  const output: string[] = [];
+  try {
+    const running = adapter.runPrompt({
+      userId: "1001", credential: "test-long-running-credential",
+      sessionId: "long-idle-session", runId: "long-idle-run", prompt: "work for 75 seconds", history: [],
+    }, { onDelta: (delta) => { output.push(delta); } });
+    await sending;
+    t.mock.timers.tick(75_000);
+    await running;
+    assert.deepEqual(output, ["S6-DONE-X"]);
+  } finally { await adapter.dispose(); }
+});
+
 test("live mode forwards AbortSignal cancellation to session.abort() and disconnects", async () => {
   let abortCalled = 0;
   let disconnected = 0;
@@ -1019,11 +1056,10 @@ test("T-03: live SessionConfig/ResumeSessionConfig enforce workingDirectory, 15 
     assert.match(waitingRun.pendingQuestion.prompt, /Which target environment\?/);
     assert.match(waitingRun.pendingQuestion.prompt, /staging, prod/);
 
-    // 2. While Alice is waiting, Bob claims turn and runs immediately (slot was released!)
+    // The host slot is free, but another prompt in this session waits for Alice.
     await sessions.claimTurn(created.id, BOB);
     const bobRun = await sessions.submitPrompt(created.id, BOB, "Bob independent task");
-    const bobFinished = await waitForStatus(created.id, bobRun.run.id, "finished");
-    assert.equal(bobFinished.status, "finished");
+    assert.equal((await sessions.getSession(created.id)).runs.find((run) => run.id === bobRun.run.id)?.status, "queued");
 
     // 3. Bob cannot answer Alice's waiting run (403 RunOwnershipError)
     await assert.rejects(
@@ -1035,6 +1071,7 @@ test("T-03: live SessionConfig/ResumeSessionConfig enforce workingDirectory, 15 
     await sessions.answerRun(created.id, aliceRun.run.id, ALICE, "staging");
     const aliceFinished = await waitForStatus(created.id, aliceRun.run.id, "finished");
     assert.equal(aliceFinished.status, "finished");
+    await waitForStatus(created.id, bobRun.run.id, "finished");
     assert.ok(sentPrompts.some((p) => p.includes("User answer: staging")));
 
     // 5. Verify both SessionConfig (createSession) and ResumeSessionConfig (resumeSession)
@@ -1045,7 +1082,7 @@ test("T-03: live SessionConfig/ResumeSessionConfig enforce workingDirectory, 15 
     for (const cfg of [createdConfigs[0]!, resumedConfigs[0]!]) {
       assert.equal(cfg.workingDirectory, aliceFinished.worktreePath);
       assert.equal(path.basename(cfg.configDirectory!), "1001");
-      assert.equal(cfg.tools?.length, 15);
+      assert.equal(cfg.tools?.length, AGENT_TOOL_NAMES.length);
       for (const tool of cfg.tools ?? []) {
         assert.match(tool.name, /^[a-zA-Z0-9_-]+$/);
       }
@@ -1092,6 +1129,42 @@ test("T-03: live SessionConfig/ResumeSessionConfig enforce workingDirectory, 15 
     await identity.dispose();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test("SDK tools return explicit redacted failures instead of losing actionable errors", async () => {
+  let result: unknown;
+  const adapter = createCopilotAdapter({
+    toolProvider: () => [{
+      name: "github.mergePullRequest",
+      description: "Merge",
+      parameters: { type: "object" },
+      handler: async () => { throw new Error("PR #7 is not mergeable: CI failed; ghp_1234567890abcdefghijklmnop1234567890"); },
+    }],
+    clientFactory: () => ({
+      async start() {}, async stop() { return []; }, async forceStop() {},
+      async createSession(config) {
+        return {
+          on() { return () => {}; },
+          async sendAndWait() {
+            result = await config.tools![0]!.handler!({}, { sessionId: "sdk", toolCallId: "merge", toolName: "github_mergePullRequest", arguments: {} });
+            return { data: { content: "Waiting for the server to observe CI." } };
+          },
+          async abort() {}, async disconnect() {},
+        };
+      },
+    }),
+  });
+  try {
+    await adapter.runPrompt({
+      userId: "1001", credential: "test-token", sessionId: "s-sdk-error",
+      runId: "r-sdk-error", prompt: "Deliver a PR", history: [],
+    }, { onDelta() {} });
+    assert.ok(result && typeof result === "object" && "resultType" in result && "textResultForLlm" in result && "error" in result);
+    assert.equal(result.resultType, "failure");
+    assert.match(String(result.textResultForLlm), /not mergeable: CI failed/);
+    assert.match(String(result.error), /\[REDACTED\]/);
+    assert.doesNotMatch(JSON.stringify(result), /ghp_123456/);
+  } finally { await adapter.dispose(); }
 });
 
 test("live mode formats prRepairContext prompts for approved merge and changes_requested repair", async () => {

@@ -78,6 +78,60 @@ async function waitForStatus(
   });
 }
 
+test("service-rejected Alice authorization fails her next SDK call while Bob's run is in flight, without deleting credentials", async () => {
+  const identity = createIdentityStore({
+    authMode: "device", githubClientId: "test-client", backend: createMemoryIdentityBackend(),
+    admittedGithubIds: ["1001", "1002"], ownerGithubId: "1001", cookieSecret: "service-rejection-test-secret",
+  });
+  await identity.migrate();
+  await identity.setCredential("1001", "copilotToken", "test-alice-service-token");
+  await identity.setCredential("1002", "copilotToken", "test-bob-service-token");
+  const bobGate = createDeferred();
+  let rejectAlice = false;
+  const calls: string[] = [];
+  const retired: string[] = [];
+  const adapter = createCopilotAdapter({
+    mode: "live",
+    clientFactory: (options) => ({
+      async start() {}, async stop() { retired.push(options.gitHubToken); return []; }, async forceStop() {},
+      async createSession() {
+        return {
+          on() { return () => {}; }, async abort() {}, async disconnect() {},
+          async sendAndWait() {
+            const alice = options.gitHubToken === "test-alice-service-token";
+            calls.push(alice ? "alice" : "bob");
+            if (!alice) await bobGate.promise;
+            if (alice && rejectAlice) throw Object.assign(new Error("Copilot service rejected authorization: HTTP 401"), { status: 401 });
+            return { data: { content: "Authorized result" } };
+          },
+        };
+      },
+    }),
+  });
+  const store = createTestSessionStore({ adapter, identity });
+  try {
+    const aliceSession = await store.createSession(ALICE, { title: "Alice service rejection" });
+    const bobSession = await store.createSession(BOB, { title: "Concurrent Bob" });
+    const first = await store.submitPrompt(aliceSession.id, ALICE, "First successful SDK call");
+    await waitForStatus(store, aliceSession.id, first.run.id, ["finished"]);
+    const bobRun = await store.submitPrompt(bobSession.id, BOB, "Remain in flight");
+    await waitForStatus(store, bobSession.id, bobRun.run.id, ["running"]);
+    rejectAlice = true;
+    const rejected = await store.submitPrompt(aliceSession.id, ALICE, "Next call must consult the service");
+    await waitForStatus(store, aliceSession.id, rejected.run.id, ["failed"]);
+    const failure = (await store.getSession(aliceSession.id)).runs[1]!;
+    assert.match(failure.errorMessage!, /Copilot.*sign in/i);
+    assert.equal((await store.getSession(bobSession.id)).runs[0]!.status, "running");
+    assert.equal(await identity.getCredential("1001", "copilotToken"), "test-alice-service-token");
+    assert.deepEqual(calls, ["alice", "bob", "alice"]);
+    assert.deepEqual(retired, ["test-alice-service-token"]);
+    bobGate.resolve();
+    await waitForStatus(store, bobSession.id, bobRun.run.id, ["finished"]);
+  } finally {
+    bobGate.resolve(); await store.dispose(); await adapter.dispose(); await identity.dispose();
+  }
+});
+
 test("authored session tracks creator, turn holder, claimTurn handoff, participants, and submitter-only controls", async () => {
   const gateAlice = createDeferred();
   const adapter = createOfflineCopilotAdapter({ offlineScript: (input) => {
@@ -120,11 +174,9 @@ test("authored session tracks creator, turn holder, claimTurn handoff, participa
   assert.equal((await store.getSession(created.id)).runs.length, 0);
   assert.equal((await store.getSession(created.id)).participants.length, 1);
 
-  // Alice starts a waiting run and a slow running run
-  const aliceWait = await store.submitPrompt(created.id, ALICE, "alice-wait");
-  await waitForStatus(store, created.id, aliceWait.run.id, ["waiting"]);
   const aliceSlow = await store.submitPrompt(created.id, ALICE, "alice-slow");
   await waitForStatus(store, created.id, aliceSlow.run.id, ["running"]);
+  const aliceWait = await store.submitPrompt(created.id, ALICE, "alice-wait");
 
   // Carol claims turn but never submits -> Carol must NOT be in participants
   const events: SessionEvent[] = [];
@@ -176,11 +228,12 @@ test("authored session tracks creator, turn holder, claimTurn handoff, participa
     (err: unknown) => err instanceof RunOwnershipError,
   );
 
-  // Bob's queued run should advance now that Alice's slow run was stopped
+  await waitForStatus(store, created.id, aliceWait.run.id, ["waiting"]);
+  assert.equal((await store.getSession(created.id)).runs.find((run) => run.id === bobRun.run.id)?.status, "queued");
+  await store.answerRun(created.id, aliceWait.run.id, ALICE, "staging");
   await waitForStatus(store, created.id, bobRun.run.id, ["finished"]);
 
   // Alice answers her waiting run and resumes her stopped run
-  await store.answerRun(created.id, aliceWait.run.id, ALICE, "staging");
   await store.resumeRun(created.id, aliceSlow.run.id, ALICE);
   gateAlice.resolve();
 

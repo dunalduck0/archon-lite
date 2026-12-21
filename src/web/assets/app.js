@@ -367,6 +367,7 @@
         currentUserId,
         run.authorId,
         run.waitingReason,
+        run.waitingMessage,
       );
     }
   }
@@ -389,6 +390,7 @@
     currentUserId,
     runAuthorId,
     waitingReason,
+    waitingMessage,
   ) {
     var escapedId = CSS.escape(runId);
     var metaEl = messagesEl.querySelector('[data-run-meta="' + escapedId + '"]');
@@ -425,6 +427,9 @@
 
     var prWaitEl = messagesEl.querySelector('[data-run-pr-waiting="' + escapedId + '"]');
     if (prWaitEl) {
+      prWaitEl.textContent = typeof waitingMessage === "string"
+        ? waitingMessage
+        : "Waiting for pull request checks and review...";
       prWaitEl.hidden = !isWaitingPr;
     }
 
@@ -464,7 +469,7 @@
     }
     for (var i = 0; i < prs.length; i += 1) {
       if (prs[i].status === "merged") {
-        return { status: "merged", color: "purple" };
+        return { status: "merged", color: "green" };
       }
     }
     return { status: "closed", color: "gray" };
@@ -587,7 +592,7 @@
     return encoded.join("/");
   }
 
-  function buildArtifactTreeDom(sessionId, node) {
+  function buildArtifactTreeDom(sessionId, node, prefix, collapsed) {
     var ul = document.createElement("ul");
     ul.className = "file-tree-list";
     var encodedSession = encodeURIComponent(sessionId);
@@ -598,12 +603,14 @@
       var dirLi = document.createElement("li");
       dirLi.className = "file-tree-folder";
       var details = document.createElement("details");
-      details.open = true;
+      var directoryPath = (prefix || "") + dirName + "/";
+      details.setAttribute("data-files-directory", directoryPath);
+      details.open = !collapsed || !collapsed[directoryPath];
       var summary = document.createElement("summary");
       summary.className = "file-tree-dir-name";
       summary.textContent = dirName + "/";
       details.appendChild(summary);
-      details.appendChild(buildArtifactTreeDom(sessionId, node.dirs[dirName]));
+      details.appendChild(buildArtifactTreeDom(sessionId, node.dirs[dirName], directoryPath, collapsed));
       dirLi.appendChild(details);
       ul.appendChild(dirLi);
     }
@@ -660,6 +667,13 @@
     if (!bodyEl) {
       return;
     }
+    var collapsed = Object.create(null);
+    var directories = bodyEl.querySelectorAll("[data-files-directory]");
+    for (var d = 0; d < directories.length; d += 1) {
+      if (!directories[d].open) {
+        collapsed[directories[d].getAttribute("data-files-directory")] = true;
+      }
+    }
     bodyEl.textContent = "";
     if (!artifacts || artifacts.length === 0) {
       var emptyP = document.createElement("p");
@@ -669,41 +683,73 @@
       bodyEl.appendChild(emptyP);
       return;
     }
-    var root = { dirs: {}, files: [] };
+    var root = { dirs: Object.create(null), files: [] };
     for (var i = 0; i < artifacts.length; i += 1) {
       var entry = artifacts[i];
       var segs = String(entry.virtualPath || "").split("/");
       var current = root;
       for (var s = 0; s < segs.length - 1; s += 1) {
         if (!current.dirs[segs[s]]) {
-          current.dirs[segs[s]] = { dirs: {}, files: [] };
+          current.dirs[segs[s]] = { dirs: Object.create(null), files: [] };
         }
         current = current.dirs[segs[s]];
       }
       current.files.push(entry);
     }
-    var treeUl = buildArtifactTreeDom(sessionId, root);
+    var treeUl = buildArtifactTreeDom(sessionId, root, "", collapsed);
     treeUl.classList.add("file-tree-root");
     treeUl.setAttribute("data-files-tree", "");
     bodyEl.appendChild(treeUl);
   }
 
+  var filesRefreshInFlight = false;
+  var filesRefreshStopped = false;
+  var filesRefreshTimer;
+  var filesRefreshAbort;
+  var filesFingerprint;
+
+  function stopFilesRefresh() {
+    filesRefreshStopped = true;
+    clearInterval(filesRefreshTimer);
+    if (filesRefreshAbort) {
+      filesRefreshAbort.abort();
+    }
+  }
+
   function refreshFilesPanel(sessionId) {
+    if (filesRefreshStopped || filesRefreshInFlight) {
+      return;
+    }
+    filesRefreshInFlight = true;
+    filesRefreshAbort = new AbortController();
     fetch("/sessions/" + encodeURIComponent(sessionId) + "/files", {
       headers: { Accept: "application/json" },
+      cache: "no-store",
+      signal: filesRefreshAbort.signal,
     })
       .then(function (res) {
+        if (res.status === 401 || res.status === 403) {
+          stopFilesRefresh();
+        }
         if (!res.ok) {
           return null;
         }
         return res.json();
       })
       .then(function (data) {
-        if (data && Array.isArray(data.artifacts)) {
-          renderFilesPanelDom(sessionId, data.artifacts);
+        if (!filesRefreshStopped && data && Array.isArray(data.artifacts)) {
+          var fingerprint = JSON.stringify(data.artifacts);
+          if (fingerprint !== filesFingerprint) {
+            renderFilesPanelDom(sessionId, data.artifacts);
+            filesFingerprint = fingerprint;
+          }
         }
       })
-      .catch(function () {});
+      .catch(function () {})
+      .finally(function () {
+        filesRefreshInFlight = false;
+        filesRefreshAbort = null;
+      });
   }
 
   function initFilesPanelToggle() {
@@ -725,6 +771,15 @@
       });
     }
     syncExpanded();
+    var messages = document.querySelector("[data-messages][data-session-id]");
+    var sessionId = messages && messages.getAttribute("data-session-id");
+    if (sessionId) {
+      refreshFilesPanel(sessionId);
+      // SDK files may appear without assistant deltas or lifecycle events.
+      filesRefreshTimer = setInterval(function () { refreshFilesPanel(sessionId); }, 2000);
+      window.addEventListener("pagehide", stopFilesRefresh);
+      window.addEventListener("beforeunload", stopFilesRefresh);
+    }
   }
 
   function initArtifactViewer() {
@@ -755,15 +810,12 @@
     }
     var eventSource = new EventSource("/events");
 
-    eventSource.addEventListener("pr.updated", function (event) {
-      try {
-        var payload = JSON.parse(event.data);
-        var pr = payload.pullRequest;
-        if (!pr || !payload.sessionId) {
+    function updatePrMark(sessionId, pr) {
+        if (!pr || !sessionId) {
           return;
         }
         var row = document.querySelector(
-          '[data-session-row="' + CSS.escape(payload.sessionId) + '"]',
+          '[data-session-row="' + CSS.escape(sessionId) + '"]',
         );
         if (!row) {
           return;
@@ -792,6 +844,32 @@
           " (" +
           pr.status +
           ")";
+    }
+
+    eventSource.addEventListener("pr.updated", function (event) {
+      try {
+        var payload = JSON.parse(event.data);
+        updatePrMark(payload.sessionId, payload.pullRequest);
+      } catch (_) {}
+    });
+
+    eventSource.addEventListener("home.snapshot", function (event) {
+      try {
+        var payload = JSON.parse(event.data);
+        if (!Array.isArray(payload.sessions)) {
+          return;
+        }
+        for (var s = 0; s < payload.sessions.length; s += 1) {
+          var session = payload.sessions[s];
+          var row = document.querySelector('[data-session-row="' + CSS.escape(session.id) + '"]');
+          var marks = row && row.querySelector("[data-session-pr-marks]");
+          if (marks && Array.isArray(session.pullRequests)) {
+            marks.textContent = "";
+            for (var p = 0; p < session.pullRequests.length; p += 1) {
+              updatePrMark(session.id, session.pullRequests[p]);
+            }
+          }
+        }
       } catch (_) {}
     });
 
@@ -1025,6 +1103,7 @@
           currentUserId,
           run.authorId,
           run.waitingReason,
+          run.waitingMessage,
         );
         if (
           payload.status === "finished" ||
@@ -1137,6 +1216,7 @@
               currentUserId,
               updated.authorId,
               updated.waitingReason,
+              updated.waitingMessage,
             );
           }
         })

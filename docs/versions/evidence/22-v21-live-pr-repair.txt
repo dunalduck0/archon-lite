@@ -1,0 +1,162 @@
+{
+  "capturedAt": "2026-12-21T17:51:13.138Z",
+  "baseUrl": "https://192.168.1.55:4343",
+  "revision": "v2.1 corrected live build 2026-12-21T18:29:17Z",
+  "storedGrantVerification": {
+    "alice": {
+      "githubId": "51274745",
+      "login": "dunalduck0",
+      "http": 200
+    },
+    "bob": {
+      "githubId": "371530974",
+      "login": "dunalduck2",
+      "http": 200
+    }
+  },
+  "freshSessionId": "321f0ee0-2ccc-4408-ac75-d85c1973bda4",
+  "firstRun": {
+    "id": "2959bf8d-434e-4350-bcd6-b43615e448c6",
+    "status": "finished"
+  },
+  "bobCannotStopAlice": true,
+  "memoryRun": "3d411e71-d181-4b44-8b40-674172175368",
+  "s6": {
+    "sessionId": "49dcfd10-1207-4fb1-ac0b-d5a6ca914975",
+    "interrupted": "dc480bd2-4f77-41ea-a022-b877c54ec84f",
+    "queuedAfter": "4aa0a8ea-9323-43c0-93c8-02ffc42d4b8f",
+    "before": {
+      "runs": [
+        {
+          "id": "dc480bd2-4f77-41ea-a022-b877c54ec84f",
+          "status": "running",
+          "author_login": "dunalduck0",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/dc480bd2-4f77-41ea-a022-b877c54ec84f",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    },
+    "after": {
+      "runs": [
+        {
+          "id": "dc480bd2-4f77-41ea-a022-b877c54ec84f",
+          "status": "finished",
+          "author_login": "dunalduck0",
+          "attempt_id": 3,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/dc480bd2-4f77-41ea-a022-b877c54ec84f",
+          "error_message": null
+        },
+        {
+          "id": "4aa0a8ea-9323-43c0-93c8-02ffc42d4b8f",
+          "status": "finished",
+          "author_login": "dunalduck2",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/4aa0a8ea-9323-43c0-93c8-02ffc42d4b8f",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    },
+    "interruption": "SIGKILL of supervisor-owned Node child; no shared-host reboot"
+  },
+  "finishedAt": "2026-12-21T18:42:57.104Z",
+  "resumedAt": "2026-12-21T18:34:18.064Z",
+  "s7": {
+    "sessionId": "fa425dac-fe94-4eb4-b808-bc675e4a8c1d",
+    "runId": "50bbed42-4314-4440-801e-58a2d10c3c1f",
+    "removedContainer": "c3-dev-50bbed42-4314-4440-801e-58a2d10c3c1f-2",
+    "before": {
+      "runs": [
+        {
+          "id": "50bbed42-4314-4440-801e-58a2d10c3c1f",
+          "status": "running",
+          "author_login": "dunalduck2",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/50bbed42-4314-4440-801e-58a2d10c3c1f",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    },
+    "after": {
+      "runs": [
+        {
+          "id": "50bbed42-4314-4440-801e-58a2d10c3c1f",
+          "status": "finished",
+          "author_login": "dunalduck2",
+          "attempt_id": 3,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/50bbed42-4314-4440-801e-58a2d10c3c1f",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    }
+  },
+  "s8": {
+    "sessionId": "1ae54c6f-061e-4513-8b5a-8fa6465f7df8",
+    "runId": "2a8e4af1-a774-44d7-83fa-1fc37cd1b6bc",
+    "opened": {
+      "run_id": "2a8e4af1-a774-44d7-83fa-1fc37cd1b6bc",
+      "pr_number": 46,
+      "url": "https://github.com/dunalduck0/archon-lite-arena/pull/46",
+      "status": "open",
+      "repair_attempts": 0,
+      "head_sha": "2c3ac215726b9c210b63895aeae296f702e4ef8d",
+      "branch": "c3/v21-review-mxxm6c0g"
+    }
+  },
+  "longTask": {
+    "sessionId": "93337e3a-85ec-4f26-a3fe-68809b400f12",
+    "runId": "4fa90b7e-0e9e-4dca-8e42-e9bdebb48c79",
+    "status": "finished",
+    "inspected": {
+      "startedAt": "2026-12-21T18:30:32.229172391Z",
+      "command": [
+        "sh",
+        "-c",
+        "sleep 75; echo s6-done-x | tr a-z A-Z"
+      ],
+      "user": "node",
+      "network": "none"
+    },
+    "elapsedMs": 79553,
+    "final": {
+      "runs": [
+        {
+          "id": "4fa90b7e-0e9e-4dca-8e42-e9bdebb48c79",
+          "status": "finished",
+          "author_login": "dunalduck0",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/4fa90b7e-0e9e-4dca-8e42-e9bdebb48c79",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    }
+  },
+  "captureFailures": [
+    "Timed out: agent CI repair changed head"
+  ],
+  "prCaptureHistory": [
+    {
+      "supersededAt": "2026-12-21T18:34:18.064Z",
+      "result": {
+        "sessionId": "a880fce5-7395-4593-86c5-71207e23d9d2",
+        "runId": "58f2e43d-fcdf-4832-ac8c-b1ad2bf18437",
+        "opened": {
+          "run_id": "58f2e43d-fcdf-4832-ac8c-b1ad2bf18437",
+          "pr_number": 28,
+          "url": "https://github.com/dunalduck0/archon-lite-arena/pull/28",
+          "status": "open",
+          "repair_attempts": 0,
+          "head_sha": "e6f69047c9159196c54f2708e1fe3d76926cecd2",
+          "branch": "c3/v21-review-mxxkv5d0"
+        }
+      },
+      "error": "Timed out: agent CI repair changed head"
+    }
+  ],
+  "captureError": "Timed out: repaired CI passes"
+}

@@ -55,7 +55,38 @@ async function waitFor(
   throw new Error(`Timed out after ${timeoutMs}ms waiting for condition.`);
 }
 
-test("C-06 + C-03 live SDK registration: registers all 8 tools on createSession and resumeSession with per-author isolation after turn handoff", async () => {
+test("C-06 Memory entry update and out-of-scope blocker use the active author and reject stale retries", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const adapter = createOfflineCopilotAdapter({ offlineScript: () => ({
+    chunks: ["working ", "done"], beforeChunk: async (index) => { if (index === 1) await gate; },
+  }) });
+  const sessions = createTestSessionStore({ adapter });
+  const memory = createTestMemoryStore();
+  const tools = createAgentTools({ sessions, memory });
+  const session = await sessions.createSession(ALICE, { title: "Bounded update/block" });
+  const submitted = await sessions.submitPrompt(session.id, ALICE, "Review task scope");
+  await waitFor(async () => (await sessions.getSession(session.id)).runs[0]?.status === "running");
+  const run = (await sessions.getSession(session.id)).runs[0]!;
+  const context = { sessionId: session.id, runId: run.id, attemptId: run.attemptId, authorId: ALICE.githubId, authorLogin: ALICE.login };
+  try {
+    const first = await tools.invokeTool(context, "memory.write", { content: "Initial decision", requestId: "create" }) as { entry: { id: string } };
+    const update = await tools.invokeTool(context, "memory.write", { entryId: first.entry.id, content: "Corrected decision", requestId: "update" }) as { entry: { id: string; content: string; authorId: string } };
+    assert.equal(update.entry.id, first.entry.id);
+    assert.equal(update.entry.content, "Corrected decision");
+    assert.equal(update.entry.authorId, ALICE.githubId);
+    await tools.invokeTool(context, "sessions.block", { reason: "Reviewer requested an unrelated migration.", nextAction: "Obtain explicit scope approval before making that change." });
+    const blocked = (await sessions.getSession(session.id)).runs[0]!;
+    assert.equal(blocked.status, "blocked");
+    assert.match(blocked.errorMessage!, /Last confirmed step:/);
+    assert.match(blocked.errorMessage!, /Next action: Obtain explicit scope approval/);
+    await assert.rejects(() => tools.invokeTool(context, "memory.write", { entryId: first.entry.id, content: "Stale edit" }), StaleAttemptError);
+  } finally {
+    release(); await sessions.dispose(); await memory.dispose(); await adapter.dispose();
+  }
+});
+
+test("C-06 + C-03 live SDK registration: registers all bounded tools on createSession and resumeSession with per-author isolation after turn handoff", async () => {
   const createdConfigs: Array<{ token: string; config: SessionConfig }> = [];
   const resumedConfigs: Array<{ token: string; sdkSessionId: string; config: ResumeSessionConfig }> = [];
 
@@ -519,7 +550,7 @@ test("T-02: workspace.writeArtifact confines writes to <authorCopilotHome>/sessi
   const agentTools = createAgentTools({ sessions, memory });
 
   try {
-    assert.equal(AGENT_TOOL_NAMES.length, 15);
+    assert.equal(AGENT_TOOL_NAMES.length, 18);
     assert.ok(AGENT_TOOL_NAMES.includes("workspace.writeArtifact"));
 
     const created = await sessions.createSession(ALICE, { title: "WriteArtifact Tool Test" });

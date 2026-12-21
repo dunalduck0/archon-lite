@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   GitHubAdapterError,
   GitHubAuthError,
@@ -106,7 +107,10 @@ export const AGENT_TOOL_NAMES: readonly AgentToolName[] = [
   "workspace.runCommand",
   "github.pushBranch",
   "github.openPullRequest",
+  "github.getPullRequestStatus",
   "github.mergePullRequest",
+  "github.replyToPullRequest",
+  "sessions.block",
 ];
 
 const GLOBAL_FORBIDDEN_CONTROL_KEYS: ReadonlySet<string> = new Set([
@@ -755,6 +759,7 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       parameters: {
         type: "object",
         properties: {
+          entryId: { type: "string", description: "Existing Memory entry ID to update; omit to create." },
           title: { type: "string" },
           content: { type: "string" },
           requestId: { type: "string" },
@@ -777,10 +782,11 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
           }
           assertAllowedKeys(
             args,
-            new Set(["title", "content", "requestId", "sourceSessionId"]),
+            new Set(["entryId", "title", "content", "requestId", "sourceSessionId"]),
             new Set(["authorId", "authorLogin", "userId", "sessionId", "status"]),
           );
           const title = optionalString(args, "title");
+          const entryId = optionalString(args, "entryId");
           const content = requireNonEmptyString(args, "content");
           const requestId = optionalString(args, "requestId");
 
@@ -791,6 +797,7 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
             async () =>
               memory.write(
                 {
+                  ...(entryId !== undefined ? { entryId } : {}),
                   ...(title !== undefined ? { title } : {}),
                   content,
                   authorId: ctx.authorId,
@@ -955,7 +962,7 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
     const workspaceRunCommandTool: BoundAgentTool = {
       name: "workspace.runCommand",
       description:
-        "Run a build or test command exclusively inside a disposable non-root dev container mounted only to the active run's worktree. Fails closed on startup errors with zero host fallback.",
+        "Run a build or test command exclusively inside a disposable non-root dev container mounted only to the active run's writable worktree. The default trusted image includes Node, Git, make and g++; gh, credentials and network access are intentionally unavailable. Use github tools for authenticated remote operations. For long commands set timeoutMs explicitly, up to 120000. Fails closed on startup errors with zero host fallback.",
       parameters: {
         type: "object",
         properties: {
@@ -1156,6 +1163,11 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
           const repo = resolveScopedRepo(requestedRepo, ghCtx.repository);
           const resolvedWorktreePath = ghCtx.worktreePath ?? ctx.worktreePath;
 
+          const writeId = await sessions.recordGitHubWrite({
+            sessionId: ctx.sessionId, runId: ctx.runId, attemptId: ctx.attemptId,
+            kind: "push", repo, branch,
+            ...(headSha !== undefined ? { expectedHeadSha: headSha } : {}),
+          });
           const pushed = await github.pushBranch({
             repo,
             branch,
@@ -1165,7 +1177,14 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
             authorLogin: ghCtx.authorLogin,
             githubToken: ghCtx.githubToken,
             ...(commitMessage !== undefined ? { commitMessage } : {}),
+            onPrepared: (sha: string) => sessions.prepareGitHubWrite(ctx.sessionId, ctx.runId, ctx.attemptId, writeId, sha),
+          }).catch(async (error: unknown) => {
+            if (error instanceof GitHubConflictError || error instanceof GitHubAuthError || error instanceof GitHubNotFoundError) {
+              await sessions.confirmGitHubWrite(ctx.sessionId, ctx.runId, ctx.attemptId, writeId, { rejected: true });
+            }
+            throw error;
           });
+          await sessions.confirmGitHubWrite(ctx.sessionId, ctx.runId, ctx.attemptId, writeId, pushed.headSha);
 
           // If this run already has an open PR on this repo/branch, update its tracked headSha.
           const existingPrs = await sessions.listSessionPullRequests(ctx.sessionId);
@@ -1301,6 +1320,51 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
             headSha: updated.headSha,
             status: updated.status,
             createdByGithubId: updated.createdByGithubId,
+            nextAction: "Finish this turn. The server will monitor CI/reviews and resume this run with repair feedback or approval; do not poll, sleep, or try merging early.",
+          };
+        } catch (error) {
+          mapToolError(error, redactor);
+        }
+      },
+    };
+
+    const githubGetPullRequestStatusTool: BoundAgentTool = {
+      name: "github.getPullRequestStatus",
+      description: "Read this run's tracked PR head, CI checks and review feedback as the original author. The server handles ongoing monitoring; do not poll in a loop.",
+      parameters: {
+        type: "object",
+        properties: { prNumber: { type: "integer", minimum: 1 } },
+        required: ["prNumber"],
+        additionalProperties: false,
+      },
+      handler: async (rawArgs) => {
+        try {
+          const args = assertPlainArgs(rawArgs);
+          assertAllowedKeys(args, new Set(["prNumber"]), githubForbiddenKeys);
+          const prNumber = args.prNumber;
+          if (typeof prNumber !== "number" || !Number.isSafeInteger(prNumber) || prNumber < 1) {
+            throw new AgentToolInputError("prNumber must be a positive integer.");
+          }
+          const ghCtx = await sessions.resolveRunGitHubContext(ctx.sessionId, ctx.runId, ctx.attemptId);
+          const repo = resolveScopedRepo(undefined, ghCtx.repository);
+          const prs = await sessions.listSessionPullRequests(ctx.sessionId);
+          const tracked = prs.find((pr) => pr.runId === ctx.runId && pr.repo === repo && pr.prNumber === prNumber);
+          if (!tracked) throw new AgentToolScopeError("Status target must be a PR created by this run.");
+          if (!github?.getPullRequestStatus) {
+            throw new GitHubAdapterError("PR status observation is not available.", { statusCode: 503 });
+          }
+          const observation = await github.getPullRequestStatus({
+            repo, prNumber, intentId: tracked.intentId,
+            githubToken: ghCtx.githubToken, authorLogin: ghCtx.authorLogin, caller: "observer",
+          });
+          sessions.assertActiveAttempt(ctx.sessionId, ctx.runId, ctx.attemptId);
+          return {
+            ...observation,
+            title: redactor.redactForDisplay(observation.title),
+            ...(observation.feedbackSummary !== undefined
+              ? { feedbackSummary: redactor.redactForDisplay(observation.feedbackSummary) }
+              : {}),
+            nextAction: "Finish this turn after any assigned repair. The server monitors this PR and resumes the run with actionable feedback or an approved head SHA.",
           };
         } catch (error) {
           mapToolError(error, redactor);
@@ -1363,6 +1427,10 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
           );
           const repo = resolveScopedRepo(requestedRepo, ghCtx.repository);
 
+          const writeId = await sessions.recordGitHubWrite({
+            sessionId: ctx.sessionId, runId: ctx.runId, attemptId: ctx.attemptId,
+            kind: "merge", repo, prNumber, expectedHeadSha,
+          });
           const merged = await github.mergePullRequest({
             repo,
             prNumber,
@@ -1371,7 +1439,13 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
             authorLogin: ghCtx.authorLogin,
             githubToken: ghCtx.githubToken,
             ...(mergeMethod !== undefined ? { mergeMethod } : {}),
+          }).catch(async (error: unknown) => {
+            if (error instanceof GitHubConflictError || error instanceof GitHubAuthError || error instanceof GitHubNotFoundError) {
+              await sessions.confirmGitHubWrite(ctx.sessionId, ctx.runId, ctx.attemptId, writeId, { rejected: true });
+            }
+            throw error;
           });
+          await sessions.confirmGitHubWrite(ctx.sessionId, ctx.runId, ctx.attemptId, writeId, merged.headSha);
 
           const existingPrs = await sessions.listSessionPullRequests(ctx.sessionId);
           const matchingPr = existingPrs.find(
@@ -1402,6 +1476,65 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       },
     };
 
+    const githubReplyTool: BoundAgentTool = {
+      name: "github.replyToPullRequest",
+      description: "Answer a question on this run's pull request as the original author, without creating a commit. Use a stable requestId for retries.",
+      parameters: {
+        type: "object",
+        properties: { prNumber: { type: "integer", minimum: 1 }, body: { type: "string" }, requestId: { type: "string" } },
+        required: ["prNumber", "body", "requestId"], additionalProperties: false,
+      },
+      handler: async (rawArgs) => {
+        try {
+          options.assertWritable?.();
+          const args = assertPlainArgs(rawArgs);
+          assertAllowedKeys(args, new Set(["prNumber", "body", "requestId"]), githubForbiddenKeys);
+          if (!github?.replyToPullRequest) throw new GitHubAdapterError("PR replies are not available.", { statusCode: 503 });
+          const body = requireNonEmptyString(args, "body");
+          const requestId = requireNonEmptyString(args, "requestId");
+          const prNumber = args.prNumber;
+          if (typeof prNumber !== "number" || !Number.isSafeInteger(prNumber) || prNumber < 1) throw new AgentToolInputError("prNumber must be a positive integer.");
+          const ghCtx = await sessions.resolveRunGitHubContext(ctx.sessionId, ctx.runId, ctx.attemptId);
+          const repo = resolveScopedRepo(undefined, ghCtx.repository);
+          const prs = await sessions.listSessionPullRequests(ctx.sessionId);
+          if (!prs.some((pr) => pr.runId === ctx.runId && pr.repo === repo && pr.prNumber === prNumber)) {
+            throw new AgentToolScopeError("Reply target must be a PR created by this run.");
+          }
+          const intentId = await sessions.recordGitHubWrite({
+            sessionId: ctx.sessionId, runId: ctx.runId, attemptId: ctx.attemptId,
+            kind: "reply", repo, prNumber, requestId,
+            payloadFingerprint: createHash("sha256").update(body).digest("hex"),
+          });
+          sessions.assertActiveAttempt(ctx.sessionId, ctx.runId, ctx.attemptId);
+          const result = await github.replyToPullRequest({
+            repo, prNumber, intentId, body: redactor.redactForStorage(body),
+            githubToken: ghCtx.githubToken, authorLogin: ghCtx.authorLogin,
+          });
+          await sessions.confirmGitHubWrite(ctx.sessionId, ctx.runId, ctx.attemptId, intentId, result);
+          return result;
+        } catch (error) { mapToolError(error, redactor); }
+      },
+    };
+    const blockTool: BoundAgentTool = {
+      name: "sessions.block",
+      description: "Block this task when a request or PR feedback is out of scope or needs human action. State the reason and exact next action; do not make unrelated edits.",
+      parameters: {
+        type: "object", properties: { reason: { type: "string" }, nextAction: { type: "string" } },
+        required: ["reason", "nextAction"], additionalProperties: false,
+      },
+      handler: async (rawArgs) => {
+        try {
+          const args = assertPlainArgs(rawArgs);
+          assertAllowedKeys(args, new Set(["reason", "nextAction"]));
+          const reason = requireNonEmptyString(args, "reason");
+          const nextAction = requireNonEmptyString(args, "nextAction");
+          const blocked = await sessions.blockRunForAttempt(ctx.sessionId, ctx.runId, ctx.attemptId, `${reason}\nNext action: ${nextAction}`);
+          if (!blocked) throw new AgentToolScopeError("This attempt is no longer active.");
+          return { blocked: true };
+        } catch (error) { mapToolError(error, redactor); }
+      },
+    };
+
     return [
       sessionsSearchTool,
       sessionsQueryTool,
@@ -1417,7 +1550,10 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       workspaceRunCommandTool,
       githubPushBranchTool,
       githubOpenPullRequestTool,
+      githubGetPullRequestStatusTool,
       githubMergePullRequestTool,
+      githubReplyTool,
+      blockTool,
     ];
   }
 

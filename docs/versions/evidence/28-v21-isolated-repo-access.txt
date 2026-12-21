@@ -1,0 +1,5 @@
+{"producer":"test/e2e/accept-c3-collaborator.ts","actor":"dunalduck2","caller":"operator-setup","method":"GET","endpoint":"/user","status":200}
+{"producer":"test/e2e/accept-c3-collaborator.ts","actor":"dunalduck2","caller":"operator-setup","method":"GET","endpoint":"/user/repository_invitations?per_page=100&page=1","status":200}
+{"producer":"test/e2e/accept-c3-collaborator.ts","actor":"dunalduck2","caller":"operator-setup","method":"PATCH","endpoint":"/user/repository_invitations/352998887","status":204}
+{"producer":"test/e2e/accept-c3-collaborator.ts","actor":"dunalduck2","caller":"operator-setup","method":"GET","endpoint":"/repos/dunalduck0/archon-lite-arena-c3","status":200}
+{"repository":"dunalduck0/archon-lite-arena-c3","actor":"dunalduck2","writeAccessVerified":true,"newSignIn":false}

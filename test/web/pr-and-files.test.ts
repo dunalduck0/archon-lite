@@ -104,6 +104,21 @@ test("C-01 Files panel & safe new-tab viewer: admission, traversal 404, unredact
       return s.runs.find((r) => r.id === run2.run.id && r.status === "finished");
     });
 
+    const linked = await app.sessions.createSession(bob, { title: "Linked artifact session" });
+    const linkedRun = await app.sessions.submitPrompt(linked.id, bob, '[fixture:artifacts] set="bob"');
+    await waitFor(async () => (await app.sessions.getSession(linked.id)).runs.find((run) => run.id === linkedRun.run.id && run.status === "finished"));
+    const sourceRun = (await app.sessions.getSession(created.id)).runs.find((run) => run.id === run1.run.id)!;
+    const linkedPath = `/sessions/${linked.id}/files/report.md`;
+    fs.appendFileSync(path.join(tmpRoot, "artifacts", sourceRun.sdkSessionId!, "files", "report.md"), `\n[Other session report](${address.url}${linkedPath})\n`);
+    const sourceViewer = await fetch(`${address.url}/sessions/${created.id}/files/report.md`, { headers: { Cookie: aliceCookie } });
+    const sourceHtml = await sourceViewer.text();
+    assert.ok(sourceHtml.includes(`href="${address.url}${linkedPath}"`));
+    assert.match(sourceHtml, /Other session report/);
+    const targetViewer = await fetch(`${address.url}${linkedPath}`, { headers: { Cookie: aliceCookie } });
+    assert.equal(targetViewer.status, 200, "an admitted member can follow a cross-session artifact link");
+    const anonymousTarget = await fetch(`${address.url}${linkedPath}`, { redirect: "manual" });
+    assert.equal(anonymousTarget.status, 401);
+
     // Session page renders Files panel with collision-renamed report-2.md, hover metadata, new-tab links, and unlinked archive.bin
     const pageRes = await fetch(`${address.url}/sessions/${created.id}`, {
       headers: { Cookie: bobCookie },
@@ -115,6 +130,7 @@ test("C-01 Files panel & safe new-tab viewer: admission, traversal 404, unredact
     assert.ok(pageHtml.includes('data-artifact-link="report-2.md"'));
     assert.ok(pageHtml.includes('data-artifact-author="alice"'));
     assert.ok(pageHtml.includes('data-artifact-author="bob"'));
+    assert.ok(pageHtml.includes('data-files-directory="src/"'), "initial folders need stable keys for refresh state");
     assert.ok(pageHtml.includes('target="_blank" rel="noopener noreferrer"'));
     assert.ok(pageHtml.includes('data-artifact-unlinked="archive.bin"'));
     assert.ok(!pageHtml.includes('data-artifact-link="archive.bin"'), ".bin must be unlinked");
@@ -402,6 +418,24 @@ test("C-01 PRs (n) dropdown, worst-state dot, Home PR marks, and Home /events SS
     const homeHtml = await homeRes.text();
     assert.ok(homeHtml.includes('data-pr-status="ci_failed"'));
     assert.ok(homeHtml.includes("#3 ci_failed"));
+
+    // A Home tab can connect after PR events were emitted (including reconnect
+    // after a network gap). Seed from durable current records, not future events.
+    const snapshotController = new AbortController();
+    const snapshotResponse = await fetch(`${address.url}/events`, {
+      headers: { Cookie: aliceCookie },
+      signal: snapshotController.signal,
+    });
+    try {
+      const snapshotReader = snapshotResponse.body!.getReader();
+      const snapshotChunk = await snapshotReader.read();
+      const snapshotText = new TextDecoder().decode(snapshotChunk.value);
+      assert.match(snapshotText, /event: home\.snapshot/);
+      assert.ok(snapshotText.includes(pr3.intentId));
+      assert.ok(snapshotText.includes('"ci_failed"'));
+    } finally {
+      snapshotController.abort();
+    }
 
     // Revoke Bob -> Home /events stream closes cleanly and rejects reconnect with 403
     await app.identity.revokeAdmission("1001", "1002");

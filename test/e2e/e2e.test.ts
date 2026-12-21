@@ -77,6 +77,7 @@ test("Edge E2E: Home smoke, sidebar collapse, session creation, and same-tab + n
     const avatarMenu = page.locator("[data-avatar-menu]");
     assert.equal(await avatarMenu.isVisible(), true);
     assert.match((await avatarMenu.textContent()) ?? "", /alice|1001/i);
+    await avatarMenu.locator("summary").click();
     assert.equal(await avatarMenu.locator("[data-theme-switcher]").isVisible(), true);
     assert.equal(await avatarMenu.locator('form[action="/logout"] button[type="submit"]').isVisible(), true);
 
@@ -271,6 +272,7 @@ test("Edge E2E: theme System OS reactivity, Light/Dark persistence, and cross-ta
     await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
 
     // Explicit Light persists across reload even while OS prefers dark
+    await page.locator("[data-avatar-menu] summary").click();
     await page.click('[data-theme-option="light"]');
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "light");
     assert.equal(await page.evaluate(() => localStorage.getItem("archon-lite-theme")), "light");
@@ -289,6 +291,7 @@ test("Edge E2E: theme System OS reactivity, Light/Dark persistence, and cross-ta
       (window as unknown as { __noReloadSentinel: string }).__noReloadSentinel = "alive";
     });
 
+    await page.locator("[data-avatar-menu] summary").click();
     await page.click('[data-theme-option="dark"]');
     await tab2.waitForFunction(() => document.documentElement.dataset.theme === "dark");
     assert.equal(
@@ -398,7 +401,7 @@ test("Edge E2E: M-11 Bob worktree edit survives Stop/Resume + simulated containe
       const bodyText = (await page.locator(".message--assistant .message-body").first().textContent()) ?? "";
       assert.match(
         bodyText,
-        new RegExp(`c3-dev-${runId.replace(/[^a-zA-Z0-9_.-]/g, "-").slice(0, 48)}-2`),
+        new RegExp(`c3-dev-${runId.replace(/[^a-zA-Z0-9_.-]/g, "-").slice(0, 32)}-2`),
         "resumed test must run in a fresh container instance (-2) after container -1 removal",
       );
     },

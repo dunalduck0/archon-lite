@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { Pool } from "pg";
 import {
   DuplicateMemoryRequestConflictError,
   InvalidMemoryInputError,
@@ -214,5 +215,360 @@ test("C-05 memory store validates inputs, fails closed on RedactionError, and re
   await assert.rejects(() => pgMemory.migrate());
   await pgMemory.dispose();
 
+  await memory.dispose();
+});
+
+test("C-05 updating shared memory preserves identity/creation and replaces redacted content and attribution", async () => {
+  const memory = createTestMemoryStore();
+  const original = await memory.write({
+    title: "Original",
+    content: "Original decision",
+    authorId: "1001",
+    authorLogin: "alice",
+    sourceSessionId: "session-a",
+    sourceRunId: "run-a",
+    requestId: "create",
+  });
+  const input = {
+    entryId: original.entry.id,
+    title: "Updated ghp_aaaaaaaaaaaaaaaaaaaa",
+    content: "New decision token=secret_abc_999",
+    authorId: "1002",
+    authorLogin: "bob",
+    sourceSessionId: "session-b",
+    sourceRunId: "run-b",
+    requestId: "update",
+  };
+  const updated = await memory.write(input);
+  assert.equal(updated.deduplicated, false);
+  assert.equal(updated.entry.id, original.entry.id);
+  assert.equal(updated.entry.createdAt, original.entry.createdAt);
+  assert.ok(updated.entry.updatedAt >= original.entry.updatedAt);
+  assert.equal(updated.entry.authorId, "1002");
+  assert.equal(updated.entry.authorLogin, "bob");
+  assert.equal(updated.entry.sourceSessionId, "session-b");
+  assert.equal(updated.entry.sourceRunId, "run-b");
+  assert.equal(updated.entry.requestId, "update");
+  assert.equal(updated.entry.title, "Updated [REDACTED]");
+  assert.match(updated.entry.content, /\[REDACTED\]/);
+  assert.doesNotMatch(JSON.stringify(updated), /secret_abc_999|ghp_aaaa/);
+  assert.deepEqual(await memory.read(original.entry.id), updated.entry);
+  assert.equal((await memory.query()).length, 1);
+  assert.equal((await memory.query({ authorId: "1001" })).length, 0);
+  assert.equal((await memory.query({ sourceSessionId: "session-b" })).length, 1);
+  assert.equal((await memory.search("Original decision")).length, 0);
+
+  // An unattributed update clears old source metadata rather than inheriting it.
+  const manual = await memory.write({
+    entryId: ` ${original.entry.id} `,
+    content: "Manual correction",
+    authorId: "1001",
+    authorLogin: "alice",
+  });
+  assert.equal(manual.entry.sourceRunId, undefined);
+  assert.equal(manual.entry.sourceSessionId, undefined);
+  assert.equal(manual.entry.requestId, undefined);
+  assert.equal(manual.entry.title, "");
+  await memory.dispose();
+});
+
+test("C-05 update retries retain original results after later edits and conflict on changed raw input or target", async () => {
+  const memory = createTestMemoryStore();
+  const createInput = {
+    content: "Initial",
+    authorId: "1001",
+    authorLogin: "alice",
+    sourceRunId: "run-create",
+    requestId: "create",
+  };
+  const original = await memory.write(createInput);
+  const input = {
+    entryId: original.entry.id,
+    content: "Use ghp_aaaaaaaaaaaaaaaaaaaa",
+    authorId: "1002",
+    authorLogin: "bob",
+    sourceSessionId: "session-b",
+    sourceRunId: "run-update",
+    requestId: "update",
+  };
+  const results = await Promise.all([memory.write(input), memory.write(input), memory.write(input)]);
+  assert.equal(results.filter((result) => !result.deduplicated).length, 1);
+  assert.ok(results.every((result) => result.entry.id === original.entry.id));
+  const updated = results[0];
+  assert.ok(updated);
+  for (const change of [
+    { content: "Use ghp_bbbbbbbbbbbbbbbbbbbb" },
+    { entryId: "another-target" },
+    { title: "Changed title" },
+    { authorId: "1003" },
+    { authorLogin: "renamed-bob" },
+    { sourceSessionId: "session-c" },
+    { entryId: undefined },
+  ]) {
+    await assert.rejects(
+      () => memory.write({ ...input, ...change }),
+      DuplicateMemoryRequestConflictError,
+    );
+  }
+  const newer = await memory.write({ ...input, content: "Later revision", requestId: "later" });
+  assert.equal(newer.entry.id, original.entry.id);
+  assert.deepEqual(await memory.write(input), { entry: updated.entry, deduplicated: true });
+  assert.deepEqual(await memory.write(createInput), { entry: original.entry, deduplicated: true });
+  assert.deepEqual(await memory.read(original.entry.id), newer.entry);
+  assert.equal((await memory.query()).length, 1);
+  await assert.rejects(
+    () => memory.write(input, { beforeCommit: () => { throw new Error("STALE_RETRY"); } }),
+    /STALE_RETRY/,
+  );
+  assert.deepEqual(await memory.read(original.entry.id), newer.entry);
+  await memory.dispose();
+});
+
+test("C-05 missing/invalid update targets fail explicitly without creating entries or consuming requests", async () => {
+  const memory = createTestMemoryStore();
+  const input = {
+    entryId: "missing-entry",
+    content: "Correction",
+    authorId: "1002",
+    authorLogin: "bob",
+    sourceRunId: "run-update",
+    requestId: "update",
+  };
+  await assert.rejects(() => memory.write(input), (error: unknown) =>
+    error instanceof MemoryNotFoundError && error.entryId === "missing-entry");
+  for (const entryId of ["", "   "]) {
+    await assert.rejects(() => memory.write({ ...input, entryId }), InvalidMemoryInputError);
+  }
+  await assert.rejects(
+    () => Reflect.apply(memory.write, memory, [{ ...input, entryId: 42 }]),
+    InvalidMemoryInputError,
+  );
+  assert.equal((await memory.query()).length, 0);
+  const created = await memory.write({ ...input, entryId: undefined });
+  assert.equal(created.deduplicated, false);
+  await memory.dispose();
+});
+
+interface SqlStep {
+  readonly sql: RegExp;
+  readonly rows?: readonly unknown[] | (() => readonly unknown[]);
+  readonly inspect?: (values: readonly unknown[]) => void;
+}
+
+// Scripted pg boundary: verifies transaction ordering/parameters without opening a socket.
+function mockMemorySql(t: TestContext, steps: SqlStep[]): () => void {
+  let releases = 0;
+  t.mock.method(Pool.prototype, "connect", async () => ({
+    async query(sql: string, values: readonly unknown[] = []) {
+      const step = steps.shift();
+      assert.ok(step, `Unexpected SQL: ${sql}`);
+      assert.match(sql, step.sql);
+      step.inspect?.(values);
+      return { rows: typeof step.rows === "function" ? step.rows() : step.rows ?? [] };
+    },
+    release() { releases += 1; },
+  }));
+  return () => {
+    assert.equal(steps.length, 0, "All expected SQL statements were executed");
+    assert.ok(releases > 0, "Transaction connections were released");
+  };
+}
+
+const pgSnapshot = {
+  id: "shared-entry",
+  title: "Revised",
+  content: "Use [REDACTED]",
+  author_id: "1002",
+  author_login: "bob",
+  source_session_id: "session-b",
+  source_run_id: "run-update",
+  request_id: "update",
+  created_at: "2026-12-01T00:00:00.000Z",
+  updated_at: "2026-12-21T00:00:00.000Z",
+};
+
+test("C-05 PostgreSQL update records an immutable result and replays it without another update", async (t) => {
+  let fingerprint: unknown;
+  let guarded = false;
+  const checkSql = mockMemorySql(t, [
+    { sql: /^BEGIN$/ },
+    { sql: /pg_advisory_xact_lock/, inspect: (values) => {
+      assert.deepEqual(values, [JSON.stringify(["run-update", "update"])]);
+    } },
+    { sql: /SELECT request_fingerprint, entry_snapshot/ },
+    { sql: /UPDATE memory_entries/, rows: [pgSnapshot], inspect: (values) => {
+      assert.deepEqual(values.slice(0, 8), [
+        "shared-entry", "Revised", "Use [REDACTED]", "1002", "bob",
+        "session-b", "run-update", "update",
+      ]);
+      assert.match(String(values[8]), /^[a-f0-9]{64}$/);
+      fingerprint = values[8];
+      assert.equal(values.length, 10);
+    } },
+    { sql: /INSERT INTO memory_write_requests/, inspect: (values) => {
+      assert.deepEqual(values, ["run-update", "update", fingerprint, JSON.stringify(pgSnapshot)]);
+      assert.equal(guarded, false);
+    } },
+    { sql: /^COMMIT$/, inspect: () => { assert.equal(guarded, true); } },
+    { sql: /^BEGIN$/ },
+    { sql: /pg_advisory_xact_lock/ },
+    { sql: /SELECT request_fingerprint, entry_snapshot/, rows: () => [
+      { request_fingerprint: fingerprint, entry_snapshot: pgSnapshot },
+    ] },
+    { sql: /^COMMIT$/ },
+    { sql: /^BEGIN$/ },
+    { sql: /pg_advisory_xact_lock/ },
+    { sql: /SELECT request_fingerprint, entry_snapshot/, rows: () => [
+      { request_fingerprint: fingerprint, entry_snapshot: pgSnapshot },
+    ] },
+    { sql: /^ROLLBACK$/ },
+    { sql: /^BEGIN$/ },
+    { sql: /pg_advisory_xact_lock/ },
+    { sql: /SELECT request_fingerprint, entry_snapshot/, rows: () => [
+      { request_fingerprint: fingerprint, entry_snapshot: pgSnapshot },
+    ] },
+    { sql: /^ROLLBACK$/ },
+  ]);
+  const memory = createMemoryStore({ databaseUrl: "postgres://unused/offline" });
+  t.after(() => memory.dispose());
+  const input = {
+    entryId: "shared-entry",
+    title: "Revised",
+    content: "Use ghp_aaaaaaaaaaaaaaaaaaaa",
+    authorId: "1002",
+    authorLogin: "bob",
+    sourceSessionId: "session-b",
+    sourceRunId: "run-update",
+    requestId: "update",
+  };
+  const first = await memory.write(input, { beforeCommit: () => { guarded = true; } });
+  assert.equal(first.entry.id, "shared-entry");
+  assert.equal(first.entry.createdAt, pgSnapshot.created_at);
+  assert.equal(first.entry.authorLogin, "bob");
+  assert.deepEqual(await memory.write(input), { entry: first.entry, deduplicated: true });
+  await assert.rejects(
+    () => memory.write({ ...input, content: "Use ghp_bbbbbbbbbbbbbbbbbbbb" }),
+    DuplicateMemoryRequestConflictError,
+  );
+  await assert.rejects(
+    () => memory.write(input, { beforeCommit: () => { throw new Error("STALE_RETRY"); } }),
+    /STALE_RETRY/,
+  );
+  checkSql();
+});
+
+test("C-05 PostgreSQL rolls back both update and request result on guard failure, and missing targets reject", async (t) => {
+  const checkSql = mockMemorySql(t, [
+    { sql: /^BEGIN$/ },
+    { sql: /pg_advisory_xact_lock/ },
+    { sql: /SELECT request_fingerprint, entry_snapshot/ },
+    { sql: /UPDATE memory_entries/, rows: [pgSnapshot] },
+    { sql: /INSERT INTO memory_write_requests/ },
+    { sql: /^ROLLBACK$/ },
+    { sql: /^BEGIN$/ },
+    { sql: /pg_advisory_xact_lock/ },
+    { sql: /SELECT request_fingerprint, entry_snapshot/ },
+    { sql: /UPDATE memory_entries/ },
+    { sql: /^ROLLBACK$/ },
+  ]);
+  const memory = createMemoryStore({ databaseUrl: "postgres://unused/offline" });
+  t.after(() => memory.dispose());
+  const input = {
+    entryId: "shared-entry",
+    content: "Correction",
+    authorId: "1002",
+    authorLogin: "bob",
+    sourceRunId: "run-update",
+    requestId: "update",
+  };
+  await assert.rejects(
+    () => memory.write(input, { beforeCommit: () => { throw new Error("STALE_UPDATE"); } }),
+    /STALE_UPDATE/,
+  );
+  await assert.rejects(
+    () => memory.write({ ...input, entryId: "missing-entry" }),
+    (error: unknown) => error instanceof MemoryNotFoundError && error.entryId === "missing-entry",
+  );
+  checkSql();
+});
+
+test("C-05 PostgreSQL migration retains legacy request snapshots and create fingerprints", async (t) => {
+  const legacyFingerprint = "06a52d88d634c2d0e1a0c3e2c8be25afc11b181a5255ce677989e444b33e9349";
+  const createdRow = { ...pgSnapshot };
+  const checkSql = mockMemorySql(t, [
+    { sql: /^BEGIN$/ },
+    { sql: /CREATE TABLE IF NOT EXISTS memory_entries/ },
+    { sql: /CREATE UNIQUE INDEX IF NOT EXISTS memory_entries_run_request_uidx/ },
+    { sql: /CREATE TABLE IF NOT EXISTS memory_write_requests/ },
+    { sql: /INSERT INTO memory_write_requests[\s\S]*to_jsonb\(memory_entries\)[\s\S]*ON CONFLICT[\s\S]*DO NOTHING/ },
+    { sql: /CREATE INDEX IF NOT EXISTS memory_entries_author_created_idx/ },
+    { sql: /CREATE INDEX IF NOT EXISTS memory_entries_session_created_idx/ },
+    { sql: /CREATE INDEX IF NOT EXISTS memory_entries_fts_idx/ },
+    { sql: /^COMMIT$/ },
+    { sql: /^BEGIN$/ },
+    { sql: /pg_advisory_xact_lock/ },
+    { sql: /SELECT request_fingerprint, entry_snapshot/ },
+    { sql: /INSERT INTO memory_entries/, rows: [createdRow], inspect: (values) => {
+      assert.ok(typeof values[0] === "string");
+      assert.match(values[0], /^[a-f0-9-]{36}$/);
+      createdRow.id = values[0];
+      assert.equal(values[8], legacyFingerprint);
+    } },
+    { sql: /INSERT INTO memory_write_requests/ },
+    { sql: /^COMMIT$/ },
+    { sql: /^BEGIN$/ },
+    { sql: /pg_advisory_xact_lock/ },
+    { sql: /SELECT request_fingerprint, entry_snapshot/, rows: () => [
+      { request_fingerprint: legacyFingerprint, entry_snapshot: createdRow },
+    ] },
+    { sql: /^COMMIT$/ },
+  ]);
+  const memory = createMemoryStore({ databaseUrl: "postgres://unused/offline" });
+  t.after(() => memory.dispose());
+  await memory.migrate();
+  const input = {
+    title: "Revised",
+    content: "Use ghp_aaaaaaaaaaaaaaaaaaaa",
+    authorId: "1002",
+    authorLogin: "bob",
+    sourceSessionId: "session-b",
+    sourceRunId: "run-update",
+    requestId: "update",
+  };
+  const first = await memory.write(input);
+  assert.deepEqual(await memory.write(input), { entry: first.entry, deduplicated: true });
+  checkSql();
+});
+
+test("C-05 failed update guard or redaction leaves previous entry and retry ledger untouched", async () => {
+  const backend = createMemoryBackend();
+  const memory = createMemoryStore({ backend });
+  const original = await memory.write({ content: "Previous", authorId: "1001", authorLogin: "alice" });
+  const input = {
+    entryId: original.entry.id,
+    content: "Updated",
+    authorId: "1002",
+    authorLogin: "bob",
+    sourceSessionId: "session-b",
+    sourceRunId: "run-update",
+    requestId: "update",
+  };
+  await assert.rejects(() => memory.write(input, {
+    beforeCommit: async () => {
+      assert.deepEqual(await memory.read(original.entry.id), original.entry);
+      throw new Error("STALE_UPDATE");
+    },
+  }), /STALE_UPDATE/);
+  assert.deepEqual(await memory.read(original.entry.id), original.entry);
+  const failingMemory = createMemoryStore({
+    backend,
+    redactor: createRedactor({ transform: () => { throw new Error("redaction failed"); } }),
+  });
+  await assert.rejects(() => failingMemory.write(input), RedactionError);
+  assert.deepEqual(await memory.read(original.entry.id), original.entry);
+  const retried = await memory.write(input);
+  assert.equal(retried.deduplicated, false);
+  assert.equal(retried.entry.id, original.entry.id);
+  assert.equal((await memory.query()).length, 1);
   await memory.dispose();
 });

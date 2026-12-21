@@ -1,5 +1,5 @@
 import { Pool, type PoolClient } from "pg";
-import { DuplicateMemoryRequestConflictError } from "./errors.ts";
+import { DuplicateMemoryRequestConflictError, MemoryNotFoundError } from "./errors.ts";
 import type {
   MemoryBackend,
   MemoryEntry,
@@ -20,6 +20,11 @@ interface MemoryEntryRow {
   request_fingerprint: string | null;
   created_at: Date | string;
   updated_at: Date | string;
+}
+
+interface MemoryWriteRequestRow {
+  request_fingerprint: string | null;
+  entry_snapshot: MemoryEntryRow;
 }
 
 function toIso(value: Date | string): string {
@@ -98,6 +103,25 @@ export function createPostgresMemoryBackend(databaseUrl: string): MemoryBackend 
           CREATE UNIQUE INDEX IF NOT EXISTS memory_entries_run_request_uidx
             ON memory_entries (source_run_id, request_id)
             WHERE source_run_id IS NOT NULL AND request_id IS NOT NULL;
+        `);
+
+        // Request results must outlive later edits to the same entry.
+        await client.query(`
+          CREATE TABLE IF NOT EXISTS memory_write_requests (
+            source_run_id TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            request_fingerprint TEXT NULL,
+            entry_snapshot JSONB NOT NULL,
+            PRIMARY KEY (source_run_id, request_id)
+          );
+        `);
+        await client.query(`
+          INSERT INTO memory_write_requests
+            (source_run_id, request_id, request_fingerprint, entry_snapshot)
+          SELECT source_run_id, request_id, request_fingerprint, to_jsonb(memory_entries)
+          FROM memory_entries
+          WHERE source_run_id IS NOT NULL AND request_id IS NOT NULL
+          ON CONFLICT (source_run_id, request_id) DO NOTHING;
         `);
 
         await client.query(`
@@ -199,94 +223,82 @@ export function createPostgresMemoryBackend(databaseUrl: string): MemoryBackend 
     ): Promise<WriteMemoryResult> {
       return withTransaction(async (client) => {
         if (record.sourceRunId !== null && record.requestId !== null) {
-          const inserted = await client.query<MemoryEntryRow>(
-            `INSERT INTO memory_entries (
-               id, title, content, author_id, author_login,
-               source_session_id, source_run_id, request_id, request_fingerprint,
-               created_at, updated_at
-             )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-             ON CONFLICT (source_run_id, request_id)
-               WHERE source_run_id IS NOT NULL AND request_id IS NOT NULL
-             DO NOTHING
-             RETURNING id, title, content, author_id, author_login,
-                       source_session_id, source_run_id, request_id, request_fingerprint,
-                       created_at, updated_at`,
-            [
-              record.id,
-              record.title,
-              record.content,
-              record.authorId,
-              record.authorLogin,
-              record.sourceSessionId,
-              record.sourceRunId,
-              record.requestId,
-              record.requestFingerprint,
-              record.now,
-              record.now,
-            ],
+          // Serialize a request key across processes, even before its first ledger row exists.
+          await client.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+            [JSON.stringify([record.sourceRunId, record.requestId])],
           );
-
-          if (beforeCommit !== undefined) {
-            await beforeCommit();
-          }
-
-          if (inserted.rows[0] !== undefined) {
-            return { entry: toPublicEntry(inserted.rows[0]), deduplicated: false };
-          }
-
-          const existingRes = await client.query<MemoryEntryRow>(
-            `SELECT id, title, content, author_id, author_login,
-                    source_session_id, source_run_id, request_id, request_fingerprint,
-                    created_at, updated_at
-             FROM memory_entries
+          const existingRes = await client.query<MemoryWriteRequestRow>(
+            `SELECT request_fingerprint, entry_snapshot
+             FROM memory_write_requests
              WHERE source_run_id = $1 AND request_id = $2`,
             [record.sourceRunId, record.requestId],
           );
           const existing = existingRes.rows[0];
-          if (existing === undefined) {
-            throw new Error("Concurrent memory entry disappeared during deduplication lookup.");
+          if (existing !== undefined) {
+            if (existing.request_fingerprint !== record.requestFingerprint) {
+              throw new DuplicateMemoryRequestConflictError(
+                record.sourceRunId,
+                record.requestId,
+                existing.entry_snapshot.id,
+              );
+            }
+            await beforeCommit?.();
+            return { entry: toPublicEntry(existing.entry_snapshot), deduplicated: true };
           }
-          if (existing.request_fingerprint !== record.requestFingerprint) {
-            throw new DuplicateMemoryRequestConflictError(
-              record.sourceRunId,
-              record.requestId,
-              existing.id,
-            );
-          }
-          return { entry: toPublicEntry(existing), deduplicated: true };
         }
 
-        const inserted = await client.query<MemoryEntryRow>(
-          `INSERT INTO memory_entries (
+        const values = [
+          record.entryId ?? record.id,
+          record.title,
+          record.content,
+          record.authorId,
+          record.authorLogin,
+          record.sourceSessionId,
+          record.sourceRunId,
+          record.requestId,
+          record.requestFingerprint,
+          record.now,
+        ];
+        const result = await client.query<MemoryEntryRow>(
+          record.entryId !== undefined
+            ? `UPDATE memory_entries
+               SET title = $2, content = $3, author_id = $4, author_login = $5,
+                   source_session_id = $6, source_run_id = $7, request_id = $8,
+                   request_fingerprint = $9, updated_at = $10
+               WHERE id = $1
+               RETURNING id, title, content, author_id, author_login,
+                         source_session_id, source_run_id, request_id, request_fingerprint,
+                         created_at, updated_at`
+            : `INSERT INTO memory_entries (
              id, title, content, author_id, author_login,
              source_session_id, source_run_id, request_id, request_fingerprint,
              created_at, updated_at
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
            RETURNING id, title, content, author_id, author_login,
                      source_session_id, source_run_id, request_id, request_fingerprint,
                      created_at, updated_at`,
-          [
-            record.id,
-            record.title,
-            record.content,
-            record.authorId,
-            record.authorLogin,
-            record.sourceSessionId,
-            record.sourceRunId,
-            record.requestId,
-            record.requestFingerprint,
-            record.now,
-            record.now,
-          ],
+          values,
         );
-
-        if (beforeCommit !== undefined) {
-          await beforeCommit();
+        const row = result.rows[0];
+        if (row === undefined) {
+          if (record.entryId !== undefined) {
+            throw new MemoryNotFoundError(record.entryId);
+          }
+          throw new Error("Memory entry insert returned no result.");
         }
 
-        return { entry: toPublicEntry(inserted.rows[0]!), deduplicated: false };
+        if (record.sourceRunId !== null && record.requestId !== null) {
+          await client.query(
+            `INSERT INTO memory_write_requests
+               (source_run_id, request_id, request_fingerprint, entry_snapshot)
+             VALUES ($1, $2, $3, $4::jsonb)`,
+            [record.sourceRunId, record.requestId, record.requestFingerprint, JSON.stringify(row)],
+          );
+        }
+        await beforeCommit?.();
+        return { entry: toPublicEntry(row), deduplicated: false };
       });
     },
 

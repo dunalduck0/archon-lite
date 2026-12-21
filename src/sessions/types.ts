@@ -134,9 +134,11 @@ export interface RunSnapshot {
   sdkSessionId?: string;
   waitingReason?: WaitingReason;
   waitingPrIntentId?: string;
+  waitingMessage?: string;
   pendingQuestion?: PendingQuestion;
   answer?: string;
   errorMessage?: string;
+  lastConfirmedStep?: string;
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
@@ -343,6 +345,38 @@ export type SessionStorageMode = "memory" | "postgres";
 export interface PersistedRunRecord extends RunSnapshot {
   queueOrder?: number;
   promptFingerprint?: string;
+  recoveryPending?: boolean;
+  githubWrites?: GitHubWriteRecord[];
+}
+
+export interface GitHubWriteRecord {
+  id: string;
+  kind: "push" | "merge" | "reply";
+  repo: string;
+  branch?: string;
+  prNumber?: number;
+  expectedHeadSha?: string;
+  attemptId: number;
+  state: "pending" | "confirmed" | "rejected";
+  createdAt: string;
+  confirmedAt?: string;
+  requestId?: string;
+  payloadFingerprint?: string;
+  commentId?: number;
+  url?: string;
+}
+
+export interface RecordGitHubWriteInput {
+  sessionId: string;
+  runId: string;
+  attemptId: number;
+  kind: GitHubWriteRecord["kind"];
+  repo: string;
+  branch?: string;
+  prNumber?: number;
+  expectedHeadSha?: string;
+  requestId?: string;
+  payloadFingerprint?: string;
 }
 
 export interface PersistedSessionRecord {
@@ -506,6 +540,9 @@ export interface DurableSessionStore extends SessionStore {
     reason: string,
   ): Promise<boolean>;
   recordPrIntent(input: RecordPrIntentInput): Promise<PullRequestRecord>;
+  recordGitHubWrite(input: RecordGitHubWriteInput): Promise<string>;
+  prepareGitHubWrite(sessionId: string, runId: string, attemptId: number, id: string, headSha: string): Promise<void>;
+  confirmGitHubWrite(sessionId: string, runId: string, attemptId: number, id: string, outcome: string | { commentId: number; url: string } | { rejected: true }): Promise<void>;
   updatePrIntent(input: UpdatePrIntentInput): Promise<PullRequestRecord>;
   listSessionPullRequests(sessionId: string): Promise<PullRequestRecord[]>;
   listSessionArtifacts(sessionId: string): Promise<SessionArtifactEntry[]>;

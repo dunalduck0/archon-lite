@@ -1,0 +1,25 @@
+Producer: npm run test:e2e; disposable headless Microsoft Edge; started 2026-12-21T19:19:23.3020090Z
+
+> archon-lite@0.1.0 test:e2e
+> node --test test/e2e/e2e.test.ts
+
+✔ Edge E2E: Flow 1 admission, /login pre-paint theme, outsider 'not admitted', avatar menu, and CSRF logout (6191.0387ms)
+✔ Edge E2E: Home smoke, sidebar collapse, session creation, and same-tab + new-tab links (3418.6481ms)
+✔ Edge E2E: live SSE partial-to-complete streaming, A-03 safe Markdown on stream + reload, and failure + FIFO recovery (4933.3321ms)
+✔ Edge E2E: theme System OS reactivity, Light/Dark persistence, and cross-tab sync without reload (3080.1727ms)
+✔ Edge E2E: v0.2 disconnect durability, Waiting/Answer + stale conflict, and Stop/FIFO/Resume (6488.5985ms)
+✔ Edge E2E: M-06 multi-user Alice & Bob turn handoff, live SSE, actor-correct controls, and bookmarked Home filters/sorts (5697.5538ms)
+✔ Edge E2E: M-09 Alice v1.0 §6 decision workflow, shared Memory, deduplicated agent note, and split-secret redaction on 127.0.0.1:4301 (6504.6273ms)
+✔ Edge E2E: M-11 Bob worktree edit survives Stop/Resume + simulated container removal with redacted stdout (ARCHON_DEVCONTAINER_RUNNER=standin) (3575.4996ms)
+✔ Edge E2E: M-11 dev container startup failure transitions run to blocked in UI with zero host fallback (ARCHON_DEVCONTAINER_RUNNER=standin) (3245.8091ms)
+✔ Edge E2E: forced harness failure exits nonzero, leaves zero leaked resources, and permits immediate clean rerun (19331.2583ms)
+✔ Edge E2E: M-13 PR lifecycle UI (PRs dropdown, red worst-state dot, filtered Home SSE, 3-attempt repair budget + 4th-failure blocked) (6905.1733ms)
+✔ Edge E2E: M-13 Files panel & safe new-tab viewer (collision renaming, MD/HTML/code/image, sandbox zero remote loads + new-tab link, .bin/traversal 404) (7873.6597ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 12
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 77600.9687

@@ -206,7 +206,7 @@ test("unknown runs, illegal transitions, and blank answers throw typed errors wi
   await store.dispose();
 });
 
-test("waiting yields capacity to FIFO, answer continues once, and resume cannot jump the queue", async () => {
+test("question waiting holds the session FIFO, answer continues once, and resume cannot jump the queue", async () => {
   const gateB = createDeferred();
   const adapter = createOfflineCopilotAdapter({ offlineScript: (input) => {
       if (input.prompt === "task-A") {
@@ -238,10 +238,14 @@ test("waiting yields capacity to FIFO, answer continues once, and resume cannot 
   const runA = await store.submitPrompt(session.id, ALICE, "task-A");
   const runB = await store.submitPrompt(session.id, ALICE, "task-B");
 
-  // Wait for A to enter waiting; B should then automatically start running!
   await waitForStatus(store, session.id, runA.run.id, ["waiting"]);
-  await waitForStatus(store, session.id, runB.run.id, ["running"]);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal((await store.getSession(session.id)).runs[1]?.status, "queued");
   assert.equal((await store.getSession(session.id)).runs[0]?.pendingQuestion?.prompt, "Proceed with A?");
+  const answeredA = await store.answerRun(session.id, runA.run.id, ALICE, "yes-A");
+  assert.equal(answeredA.status, "queued");
+  await waitForStatus(store, session.id, runA.run.id, ["finished"]);
+  await waitForStatus(store, session.id, runB.run.id, ["running"]);
 
   // Stop B while running -> B becomes stopped
   const stoppedB = await store.stopRun(session.id, runB.run.id, ALICE);
@@ -255,9 +259,6 @@ test("waiting yields capacity to FIFO, answer continues once, and resume cannot 
     }
   });
 
-  // Answer A first -> A is queued and starts running, then queue C, then resume B
-  const answeredA = await store.answerRun(session.id, runA.run.id, ALICE, "yes-A");
-  assert.equal(answeredA.status, "queued");
   const runC = await store.submitPrompt(session.id, ALICE, "task-C");
   const resumedB = await store.resumeRun(session.id, runB.run.id, ALICE);
   assert.equal(resumedB.status, "queued");
@@ -268,7 +269,7 @@ test("waiting yields capacity to FIFO, answer continues once, and resume cannot 
   await waitForStatus(store, session.id, runC.run.id, ["finished"]);
   await waitForStatus(store, session.id, runB.run.id, ["finished"]);
 
-  assert.deepEqual(startedOrder, [runA.run.id, runC.run.id, runB.run.id]);
+  assert.deepEqual(startedOrder, [runC.run.id, runB.run.id]);
 
   // Answering A a second time is rejected
   await assert.rejects(
@@ -395,6 +396,7 @@ test("recovery requeues interrupted running runs with fresh attemptId and preser
 
   const rWaiting = await store1.submitPrompt(session.id, ALICE, "[fixture:waiting] ask me");
   await waitForStatus(store1, session.id, rWaiting.run.id, ["waiting"]);
+  await store1.stopRun(session.id, rWaiting.run.id, ALICE);
 
   const rStopped = await store1.submitPrompt(session.id, ALICE, "[fixture:waiting] stop me");
   await waitForStatus(store1, session.id, rStopped.run.id, ["waiting"]);
@@ -410,6 +412,10 @@ test("recovery requeues interrupted running runs with fresh attemptId and preser
 
   // Seed a `blocked` run into persisted state
   const persisted = persistence.records.get(session.id)!;
+  const savedWaiting = persisted.runs.find((run) => run.id === rWaiting.run.id)!;
+  savedWaiting.status = "waiting";
+  savedWaiting.waitingReason = "question";
+  savedWaiting.pendingQuestion = { id: "saved-question", prompt: "Which region?", askedAt: new Date().toISOString() };
   const blockedRunId = "run-seeded-blocked";
   persisted.turns.push(
     {
@@ -454,29 +460,123 @@ test("recovery requeues interrupted running runs with fresh attemptId and preser
   });
   const store2 = createTestSessionStore({ adapter: adapter2, persistence });
   await store2.recover();
+  assert.equal((await store2.getSession(session.id)).runs.find((run) => run.id === rRunning.run.id)?.status, "queued");
+  await store2.stopRun(session.id, rWaiting.run.id, ALICE);
 
   await waitForStatus(store2, session.id, rRunning.run.id, ["finished"]);
   await waitForStatus(store2, session.id, rQueued.run.id, ["finished"]);
 
-  assert.deepEqual(executionOrder, ["interrupted-run", "queued-after-running"]);
+  assert.match(executionOrder[0]!, /Continue this interrupted task/);
+  assert.equal(executionOrder[1], "queued-after-running");
 
   const recovered = await store2.getSession(session.id);
   const byId = new Map(recovered.runs.map((r) => [r.id, r]));
   assert.equal(byId.get(rFinished.run.id)?.status, "finished");
-  assert.equal(byId.get(rWaiting.run.id)?.status, "waiting");
-  assert.ok(byId.get(rWaiting.run.id)?.pendingQuestion?.prompt);
+  assert.equal(byId.get(rWaiting.run.id)?.status, "stopped");
   assert.equal(byId.get(rStopped.run.id)?.status, "stopped");
   assert.equal(byId.get(blockedRunId)?.status, "blocked");
   assert.equal(byId.get(rRunning.run.id)?.status, "finished");
   assert.equal(byId.get(rQueued.run.id)?.status, "finished");
 
   const runningTurn = recovered.turns.find((t) => t.id === rRunning.assistantTurn.id);
-  assert.equal(runningTurn?.content, "Recovered: interrupted-run");
+  assert.match(runningTurn?.content ?? "", /^partial-before-crash Recovered: Continue this interrupted task/);
 
   const stoppedBlocked = await store2.stopRun(session.id, blockedRunId, ALICE);
   assert.equal(stoppedBlocked.status, "stopped");
 
   await store2.dispose();
+});
+
+test("GitHub write journal fences retries, rolls back failures, records late outcomes and reconciles a push after restart", async () => {
+  const persistence = createMemoryPersistenceDouble();
+  const gate = createDeferred();
+  const adapter = createOfflineCopilotAdapter({ offlineScript: () => ({
+    chunks: ["before write", "after write"], beforeChunk: async (index) => { if (index === 1) await gate.promise; },
+  }) });
+  const store = createTestSessionStore({ adapter, persistence });
+  const session = await store.createSession(ALICE, { title: "Journal" });
+  const submitted = await store.submitPrompt(session.id, ALICE, "Do not duplicate a push");
+  await waitForStatus(store, session.id, submitted.run.id, ["running"]);
+  const run = (await store.getSession(session.id)).runs[0]!;
+  const scope = { sessionId: session.id, runId: run.id, attemptId: run.attemptId };
+  const writeId = await store.recordGitHubWrite({ ...scope, kind: "push", repo: "owner/repo", branch: "c3/journal" });
+  persistence.failNextSave = true;
+  await assert.rejects(() => store.prepareGitHubWrite(session.id, run.id, run.attemptId, writeId, "a".repeat(40)), /Simulated/);
+  persistence.failNextSave = false;
+  assert.equal(persistence.records.get(session.id)!.runs[0]!.githubWrites![0]!.expectedHeadSha, undefined);
+  await store.prepareGitHubWrite(session.id, run.id, run.attemptId, writeId, "b".repeat(40));
+  await assert.rejects(() => store.recordGitHubWrite({ ...scope, kind: "merge", repo: "owner/repo", prNumber: 1 }), /unconfirmed/);
+  await store.stopRun(session.id, run.id, ALICE);
+  await assert.rejects(() => store.resumeRun(session.id, run.id, ALICE), /unconfirmed/);
+  await store.confirmGitHubWrite(session.id, run.id, run.attemptId, writeId, "b".repeat(40));
+  assert.equal(persistence.records.get(session.id)!.runs[0]!.githubWrites![0]!.state, "confirmed");
+  assert.equal((await store.getSession(session.id)).runs[0]!.status, "stopped");
+  await store.dispose();
+  gate.resolve();
+
+  const saved = persistence.records.get(session.id)!.runs[0]!;
+  saved.githubWrites![0]!.state = "pending"; // Response lost after the real push.
+  const observations: string[] = [];
+  const recovered = createTestSessionStore({
+    adapter: createOfflineCopilotAdapter(), persistence,
+    github: {
+      getBranchHead: async (input) => { observations.push(input.repo + ":" + input.branch); return "b".repeat(40); },
+      getPullRequestStatus: async () => { throw new Error("Unexpected PR observation"); },
+      findPullRequestByIntent: async () => null, listSessionPullRequests: async () => [],
+    },
+  });
+  await recovered.recover();
+  assert.deepEqual(observations, ["owner/repo:c3/journal"]);
+  assert.equal(persistence.records.get(session.id)!.runs[0]!.githubWrites![0]!.state, "confirmed");
+  assert.equal((await recovered.getSession(session.id)).runs[0]!.status, "stopped");
+  await recovered.dispose();
+});
+
+test("Resume continues the saved SDK session and committed progress instead of submitting the original task again", async () => {
+  const ready = createDeferred();
+  const gate = createDeferred();
+  const prompts: string[] = [];
+  const adapter = createOfflineCopilotAdapter({ offlineScript: (input) => {
+    prompts.push(input.prompt);
+    return {
+      chunks: prompts.length === 1 ? ["committed progress", "stale tail"] : ["continued safely"],
+      beforeChunk: async (index) => { if (prompts.length === 1 && index === 1) { ready.resolve(); await gate.promise; } },
+    };
+  } });
+  const store = createTestSessionStore({ adapter });
+  try {
+    const session = await store.createSession(ALICE, { title: "Safe Resume" });
+    const submitted = await store.submitPrompt(session.id, ALICE, "Do this task exactly once");
+    await ready.promise;
+    await store.stopRun(session.id, submitted.run.id, ALICE);
+    await store.resumeRun(session.id, submitted.run.id, ALICE);
+    gate.resolve();
+    await waitForStatus(store, session.id, submitted.run.id, ["finished"]);
+    assert.match(prompts[1]!, /^Continue this interrupted task/);
+    assert.match(prompts[1]!, /committed progress/);
+    assert.match(prompts[1]!, /Original task for reference only/);
+  } finally { gate.resolve(); await store.dispose(); }
+});
+
+test("SDK completion cannot report success while a GitHub write outcome remains unknown", async () => {
+  let store!: ReturnType<typeof createTestSessionStore>;
+  const adapter = createOfflineCopilotAdapter({ offlineScript: (context) => ({
+    chunks: ["The model thinks it is done."],
+    beforeChunk: async () => {
+      await store.recordGitHubWrite({
+        sessionId: context.sessionId, runId: context.runId, attemptId: context.attemptId ?? 1,
+        kind: "push", repo: "owner/repo", branch: "c3/unknown",
+      });
+    },
+  }) });
+  store = createTestSessionStore({ adapter });
+  try {
+    const session = await store.createSession(ALICE, { title: "Unknown write" });
+    const submitted = await store.submitPrompt(session.id, ALICE, "Do not blindly retry");
+    const run = await waitForStatus(store, session.id, submitted.run.id, ["blocked"]);
+    assert.match(run.errorMessage!, /unconfirmed outcome.*Next action: reconcile/s);
+    await assert.rejects(() => store.resumeRun(session.id, run.runId, ALICE), /blocked/);
+  } finally { await store.dispose(); }
 });
 
 test("failed persistence commit does not publish uncommitted progress or mutate committed state", async () => {

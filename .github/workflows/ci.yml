@@ -35,3 +35,21 @@ jobs:
           npm ci --offline --no-audit --no-fund
           npm run typecheck
           npm test
+
+  edge:
+    name: Offline Edge journeys
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Install Microsoft Edge for Playwright
+        run: npx --no-install playwright-core install msedge
+      - name: Run offline browser journeys
+        run: npm run test:e2e

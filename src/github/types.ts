@@ -40,6 +40,7 @@ export interface GitHubPullRequest {
   readonly createdByLogin: string;
   readonly checksPassed: boolean;
   readonly reviewsApproved: boolean;
+  /** -1 means not yet observed; only a verified zero permits merging. */
   readonly unresolvedReviewThreads: number;
   readonly branchProtectionSatisfied: boolean;
   readonly feedbackSummary?: string;
@@ -59,6 +60,11 @@ export interface PullRequestStatusObservation {
   readonly status: PullRequestStatus;
   readonly prState?: PullRequestDisplayState;
   readonly ciStatus?: PullRequestCiStatus;
+  readonly pendingCheckNames?: readonly string[];
+  readonly failedCheckNames?: readonly string[];
+  /** User logins and team:<slug> entries for outstanding review requests. */
+  readonly requestedReviewers?: readonly string[];
+  readonly reviewFeedbackId?: string;
   readonly createdByLogin?: string;
   readonly checksPassed: boolean;
   readonly reviewsApproved: boolean;
@@ -79,6 +85,8 @@ export interface PushBranchInput {
   readonly authorEmail?: string;
   readonly githubToken: string;
   readonly commitMessage?: string;
+  /** Persist the actual prepared SHA before the external push is sent. */
+  readonly onPrepared?: (headSha: string) => Promise<void>;
 }
 
 export interface PushBranchResult {
@@ -117,6 +125,7 @@ export interface MergePullRequestInput {
 }
 
 export interface GetPullRequestStatusInput {
+  readonly caller?: "poller" | "observer" | "merge";
   readonly repo: string;
   readonly prNumber: number;
   readonly githubToken?: string;
@@ -150,10 +159,32 @@ export interface GitHubWriteClient {
   pushBranch(input: PushBranchInput): Promise<PushBranchResult>;
   openPullRequest(input: OpenPullRequestInput): Promise<GitHubPullRequest>;
   mergePullRequest(input: MergePullRequestInput): Promise<GitHubPullRequest>;
+  replyToPullRequest?(input: PullRequestReplyInput): Promise<PullRequestReply>;
+}
+
+export interface PullRequestReplyInput {
+  readonly repo: string;
+  readonly prNumber: number;
+  readonly intentId: string;
+  readonly body: string;
+  readonly githubToken?: string;
+  readonly authorLogin?: string;
+}
+
+export interface PullRequestReply {
+  readonly commentId: number;
+  readonly url: string;
 }
 
 export interface GitHubObservationClient {
   readonly mode?: GitHubMode;
+  findPullRequestReply?(input: PullRequestReplyInput): Promise<PullRequestReply | null>;
+  getBranchHead?(input: {
+    readonly repo: string;
+    readonly branch: string;
+    readonly githubToken?: string;
+    readonly authorLogin?: string;
+  }): Promise<string | null>;
   getPullRequestStatus(input: GetPullRequestStatusInput): Promise<PullRequestStatusObservation>;
   findPullRequestByIntent(
     intentId: string,
