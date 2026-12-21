@@ -31,13 +31,21 @@ export async function startServer({ env = process.env, agent = {}, oauth, seed =
   if (identity) sessions.attachIdentity(identity);
   try { await sessions.init(); await identity?.init(); } catch (error) { await sessions.close(); throw error; }
   if (identity) sessions.startPolling();
+  let previousMetrics = '';
+  const metrics = setInterval(() => {
+    const values = sessions.pullRequests.githubPR?.stats?.() || [];
+    const snapshot = JSON.stringify(values);
+    if (snapshot !== previousMetrics && values.length) { console.log(`GitHub API requests ${snapshot}`); previousMetrics = snapshot; }
+  }, 60000);
+  metrics.unref?.();
   let server;
-  try { server = await listen({ sessions, identity, ...config, tls }); } catch (error) { await sessions.close(); throw error; }
+  try { server = await listen({ sessions, identity, ...config, tls }); } catch (error) { clearInterval(metrics); await sessions.close(); throw error; }
   console.log(`Archon-Lite listening on ${protocol}://${host}:${server.address().port}/ pid=${process.pid}`);
   let closing = false;
   return { sessions, identity, server, async close() {
     if (closing) return;
     closing = true;
+    clearInterval(metrics);
     server.close();
     server.closeAllConnections?.();
     await sessions.close();

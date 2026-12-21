@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ServiceError, protectPR, protectFollow, publicFollow, followDue, followTime, followOutcome, sanitized, taskHash, validId, safety, safetyGate } from '../store/common.js';
 import { repositoryPolicy } from '../identity/repositories.js';
+import { GitHubRateLimit } from './rate.js';
 
 const failure = (status, message) => new ServiceError(status, message);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -293,12 +294,14 @@ const gates = (value, checks, reviews, requests, pr, policy) => {
 };
 
 export class GitHubPR {
-  constructor({ identity, fetcher = fetch, reviewer = process.env.GITHUB_PR_REVIEWER || process.env.GITHUB_REVIEWER, policy } = {}) {
+  constructor({ identity, fetcher = fetch, reviewer = process.env.GITHUB_PR_REVIEWER || process.env.GITHUB_REVIEWER, policy, now, rate } = {}) {
     this.identity = identity; this.fetcher = fetcher;
     this.grantActors = new Map();
+    this.rate = rate || new GitHubRateLimit(now);
     this.reviewer = reviewer;
     this.policy = repositoryPolicy(policy);
   }
+  stats() { return this.rate.stats(); }
   async credential(actor) {
     if (!actor?.id) throw unavailable();
     let grant;
@@ -314,20 +317,36 @@ export class GitHubPR {
   }
   async request(token, path, options = {}) {
     const call = token => this.fetcher(`https://api.github.com${path}`, { ...request, method: options.method || 'GET', redirect: 'manual', headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'Archon-Lite', ...(options.body ? { 'Content-Type': 'application/json' } : {}) }, signal: AbortSignal.timeout(12000) });
-    const { read, ...request } = options;
+    const { read, caller, ...request } = options;
+    const actor = token => [...this.grantActors].find(([, value]) => value === token)?.[0] || 'unknown';
+    const key = actor(token);
+    const limited = (key, until) => {
+      const error = failure(503, `GitHub API rate limit reached; retry at ${new Date(until).toISOString()}.`);
+      error.retryAt = until; return error;
+    };
     try {
       if (options.method && options.method !== 'GET') await safetyGate(this.identity?.store);
+      const blocked = this.rate.blocked(key);
+      if (blocked) throw limited(key, blocked);
+      this.rate.record(key, path, caller);
       let response = await call(token);
       if (response.status === 401 && !options.retried) {
-        const account = [...this.grantActors].find(([, value]) => value === token)?.[0];
-        if (account && typeof this.identity?.credential === 'function') {
+        const account = key;
+        if (account !== 'unknown' && typeof this.identity?.credential === 'function') {
           const grant = await this.identity.credential(account, { rejected: token });
           if (grant?.token && grant.token !== token) {
             this.grantActors.set(account, grant.token);
+            const retry = this.rate.blocked(account);
+            if (retry) throw limited(account, retry);
+            this.rate.record(account, path, caller);
             response = await call(grant.token);
           }
         }
       }
+      if (response.status === 403 || response.status === 429) {
+        const body = await (typeof response.clone === 'function' ? response.clone() : response).json().catch(() => undefined);
+        if (this.rate.observe(key, response, body)) throw limited(key, this.rate.blocked(key));
+      } else this.rate.observe(key, response);
       if (response.status >= 300 && response.status < 400) throw unavailable();
       if (response.status === 401 || response.status === 403) throw failure(read ? 503 : 403, 'GitHub pull request authorization failed; sign in again.');
       if (response.status === 404) throw failure(read ? 503 : 404, 'GitHub pull request or repository not found.');
@@ -370,26 +389,27 @@ export class GitHubPR {
   async observe(value) {
     this.allowed(value, value.actor);
     const token = await this.credential(value.actor);
-    const pr = (await this.request(token, `/repos/${value.repository}/pulls/${value.number}`, { read: true })).data;
+    const pr = (await this.request(token, `/repos/${value.repository}/pulls/${value.number}`, { read: true, caller: 'observer' })).data;
     if (!object(pr?.head) || !sha(pr.head.sha)) throw unavailable();
     if (!sameSha(pr.head.sha, value.headSha)) return { state: 'head_changed', headSha: pr.head.sha };
     if (!this.policy.checks(value.repository)) return { state: 'unknown', ci: 'unknown', headSha: value.headSha };
-    const checks = (await this.request(token, `/repos/${value.repository}/commits/${value.headSha}/check-runs?per_page=100`, { read: true })).data;
+    const checks = (await this.request(token, `/repos/${value.repository}/commits/${value.headSha}/check-runs?per_page=100`, { read: true, caller: 'observer' })).data;
     const ci = checkCI(checks, value.headSha);
     return { state: ci, ci, headSha: value.headSha };
   }
   async status(value, exactReview = false) {
     this.allowed(value, value.actor);
     const token = await this.credential(value.actor);
-    const pr = page(await this.request(token, `/repos/${value.repository}/pulls/${value.number}`, { read: true }));
+    const caller = value.caller || 'status';
+    const pr = page(await this.request(token, `/repos/${value.repository}/pulls/${value.number}`, { read: true, caller }));
     if (!object(pr.head) || !sha(pr.head.sha)) throw unavailable();
     if (!sameSha(pr.head.sha, value.headSha)) return { state: 'head_changed', headSha: pr.head.sha };
     if (pr.base?.ref !== undefined && pr.base.ref !== value.base || pr.head.ref !== undefined && pr.head.ref !== value.head || pr.base?.repo?.full_name !== undefined && pr.base.repo.full_name !== value.repository) throw unavailable();
     const state = pr.merged === true || pr.merged_at ? 'merged' : pr.state === 'closed' ? 'closed' : pr.state === 'open' ? pr.draft === true ? 'draft' : 'open' : 'unknown';
     const [rawChecks, rawReviews, rawRequests] = await Promise.all([
-      this.policy.checks(value.repository) ? this.request(token, `/repos/${value.repository}/commits/${value.headSha}/check-runs?per_page=100`, { read: true }) : undefined,
-      this.request(token, `/repos/${value.repository}/pulls/${value.number}/reviews?per_page=100`, { read: true }),
-      this.request(token, `/repos/${value.repository}/pulls/${value.number}/requested_reviewers`, { read: true })
+      this.policy.checks(value.repository) ? this.request(token, `/repos/${value.repository}/commits/${value.headSha}/check-runs?per_page=100`, { read: true, caller }) : undefined,
+      this.request(token, `/repos/${value.repository}/pulls/${value.number}/reviews?per_page=100`, { read: true, caller }),
+      this.request(token, `/repos/${value.repository}/pulls/${value.number}/requested_reviewers`, { read: true, caller })
     ]);
     let checks = []; let ci = 'unknown';
     if (rawChecks) {
@@ -645,7 +665,7 @@ export class PullRequests {
         if (!parent?.pr || parent.id !== follow.intentId || parent.sessionId !== follow.sessionId || parent.runId !== follow.runId || parent.actor?.id !== follow.actor?.id || parent.pr.number !== follow.pr.number || parent.pr.url !== follow.pr.url || parent.headSha !== follow.headSha) throw conflict();
         await this.store.prAccess({ ...scope, allowWaiting: true }, data => { parent = effectiveParent(data.entries, parent); });
         if (typeof this.githubPR?.status !== 'function') throw unavailable();
-        const value = { intentId: parent.id, repository: parent.repository, base: parent.base, head: parent.head, number: parent.pr.number, url: parent.pr.url, headSha: parent.repairedHeadSha || parent.headSha, actor: parent.actor };
+        const value = { intentId: parent.id, repository: parent.repository, base: parent.base, head: parent.head, number: parent.pr.number, url: parent.pr.url, headSha: parent.repairedHeadSha || parent.headSha, actor: parent.actor, caller: 'poller' };
         let remote;
         try { remote = await this.githubPR.status(value); }
         catch (error) {
@@ -703,6 +723,7 @@ export class PullRequests {
         const revoked = error instanceof ServiceError && error.status === 403 && (error.message === 'Not admitted.' || /authorization expired/i.test(error.message));
         const timestamp = new Date(followTime(this.options.now)).toISOString();
         outcome = revoked ? { follow: { ...follow, state: 'blocked', blocker: 'revoked', nextAction: 'signin', dueAt: new Date(followTime(this.options.now) + 30000).toISOString(), observedAt: timestamp }, failures: 0 } : followOutcome(follow, { state: 'unknown', ci: 'unknown' }, claim.failures || 0, this.options.now);
+        if (Number.isFinite(error.retryAt)) outcome.follow.dueAt = new Date(Math.max(Date.parse(outcome.follow.dueAt), error.retryAt)).toISOString();
         if (revoked) {
           try { await validate(); } catch { /* revalidation is fenced again by Store */ }
         }

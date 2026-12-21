@@ -29,6 +29,38 @@ const setup = async (t, githubPR, shared = false) => {
 const status = code => error => error.status === code;
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
+test('M-55 GitHub quota honors remaining/reset and retry-after per actor and reports safe call counts', async () => {
+  let time = 1700000000000; let calls = 0; let mode = 'primary';
+  const actor = { id: 'alice', login: 'Alice' }; const bob = { id: 'bob', login: 'Bob' };
+  const headers = value => ({ get: key => value[key] || null });
+  const github = new GitHubPR({ now: () => time, identity: { credential: async id => ({ token: id, scopes: ['repo'] }) }, fetcher: async () => {
+    calls++;
+    if (mode === 'ok') return { status: 200, ok: true, headers: headers({}), json: async () => ({ ok: true }) };
+    if (mode === 'remaining') return { status: 200, ok: true, headers: headers({ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(time / 1000 + 120) }), json: async () => ({ ok: true }) };
+    if (mode === 'generic') return { status: 403, ok: false, headers: headers({}), json: async () => ({ message: 'Forbidden' }) };
+    return { status: mode === 'secondary' ? 429 : 403, ok: false, headers: headers(mode === 'secondary' ? { 'retry-after': '10' } : { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(time / 1000 + 120) }), json: async () => ({ message: 'API rate limit exceeded' }) };
+  } });
+  await github.credential(actor); await github.credential(bob);
+  await assert.rejects(github.request('alice', '/repos/owner/repo/pulls/1', { read: true, caller: 'poller' }), error => error.status === 503 && error.retryAt === time + 120000);
+  await assert.rejects(github.request('alice', '/repos/owner/repo/pulls/2', { read: true, caller: 'status' }), error => error.status === 503 && !error.message.includes('sign in'));
+  assert.equal(calls, 1);
+  mode = 'ok'; await github.request('bob', '/repos/owner/repo/pulls/2', { caller: 'observer' });
+  assert.equal(calls, 2);
+  assert.deepEqual(github.stats(), [{ actor: 'alice', endpoint: '/repos/owner/repo/pulls/:number', caller: 'poller', count: 1 }, { actor: 'bob', endpoint: '/repos/owner/repo/pulls/:number', caller: 'observer', count: 1 }]);
+  time += 120000; mode = 'remaining';
+  await github.request('alice', '/repos/owner/repo/pulls/1', { caller: 'status' });
+  await assert.rejects(github.request('alice', '/repos/owner/repo/pulls/1'), error => error.retryAt === time + 120000);
+  assert.equal(calls, 3);
+  time += 120000; mode = 'secondary';
+  await assert.rejects(github.request('alice', '/repos/owner/repo/pulls/1'), error => error.retryAt === time + 10000);
+  await assert.rejects(github.request('alice', '/repos/owner/repo/pulls/1'), status(503));
+  assert.equal(calls, 4);
+  time += 10000; mode = 'generic';
+  await assert.rejects(github.request('alice', '/repos/owner/repo/pulls/1'), status(403));
+  mode = 'ok'; await github.request('alice', '/repos/owner/repo/pulls/1');
+  assert.equal(calls, 6);
+});
+
 test('M-08 status binds Bob as reader but resolves only linked Alice grant and persists without writes', async t => {
   const calls = [];
   const github = {

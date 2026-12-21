@@ -6,8 +6,8 @@ This grades all 212 distinct requirements of the read-only [design](../target/de
 |---|---:|
 | HUMAN-GATED | 5 |
 | PARTIAL | 7 |
-| REAL | 198 |
-| STAND-IN | 2 |
+| REAL | 199 |
+| STAND-IN | 1 |
 
 **REAL** means the actual product surface or external effect was verified; **PARTIAL** means only part of the requirement or proof exists; **STAND-IN** means fixture/injected external behavior; **MISSING** means unimplemented; **HUMAN-GATED** means real accounts or explicit operator actions are needed. The 20 reviewer gaps and remaining proof are not silently treated as N/A. The real [Edge walkthrough](evidence/e2e/README.md) captures current Alice/Bob UI; historical raw live outputs are in [evidence](evidence/).
 
@@ -109,7 +109,7 @@ Human gates remain: 34 (ten-account race), 115 (owner-approved expansion), 144 a
 | 92 | CI running or review pending → mark waiting, release the slot, poll later | REAL | Follow → `waiting`, capacity released, polled (`store/common.js` L195–209); live #24 waiting/pending |
 | 93 | On CI failure: rebuild and retest in the container, push to the same branch, check the new CI | REAL | #24 real CI failure on e78d206 → Docker re-test → push same branch → test success at 997502c (gh verified) |
 | 94 | A reviewer-requested in-scope change is repaired the same way | REAL | #24 review threads (copilot-pull-request-reviewer) fixed, replied and resolved via GraphQL; CHANGES_REQUESTED → APPROVED (gh verified) |
-| 95 | Answer questions on the PR without an unnecessary commit | STAND-IN | Reply-only `pr_repair` remains proven only through controlled/injected GitHub; no live reply-only write is committed. |
+| 95 | Answer questions on the PR without an unnecessary commit | REAL | Bob #4 original real SDK used `pr_repair` with comment only: GitHub comment 7922916443 by `dunalduck2`; exact head `8c2389bc921a398c52be848244b8e5f5ec866570` was unchanged, with three prior code attempts still at three. `evidence/live-reply-only.log`. |
 | 96 | Out-of-scope or unresolvable → blocked, explaining what failed and what to do next | PARTIAL | Explicit `out_of_scope` and `unresolvable` repair blockers are stored with actionable next steps; failing follow checks now say `repair`. No live out-of-scope example has been committed. |
 | 97 | A comment cannot authorize a different task, account or branch-rule change | REAL | Comments are untrusted inputs; tool scope/policy/merge gates are server-side (`toolScope`, `RepositoryPolicy`); live #24 review comments processed without scope change |
 | 98 | Merge rechecks that checks and reviews pass, **no blocking threads remain** and branch rules permit | REAL | Merge gates incl. GraphQL `reviewThreads.isResolved` (`pull-requests` L465–473); #24 merged only after threads resolved + required `test` passed + approval |

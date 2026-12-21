@@ -14,7 +14,7 @@ import { createAdapter } from '../src/agent/index.js';
 import { createDockerAdapter, createWorktree } from '../src/agent/worktree.js';
 
 const [id, action, selected] = process.argv.slice(2);
-if (!/^c5-[a-f0-9]{32}$/.test(id || '') || !['fourth', 'loss', 'loss-merge', 'other', 'capacity', 'container', 'container-failure', 'blocked-control', 'crash', 'crash-recover', 'menu', 'menu-red', 'menu-observe', 'cookie', 'serve', 'e2e-sql'].includes(action)) throw new Error('Use an owned ID and an available live action.');
+if (!/^c5-[a-f0-9]{32}$/.test(id || '') || !['fourth', 'loss', 'loss-merge', 'other', 'capacity', 'container', 'container-failure', 'reply-only', 'blocked-control', 'crash', 'crash-recover', 'menu', 'menu-red', 'menu-observe', 'cookie', 'serve', 'e2e-sql'].includes(action)) throw new Error('Use an owned ID and an available live action.');
 const root = join(homedir(), 'arena', 'c5', id); const data = `${root}-data`;
 const database = JSON.parse(await readFile(join(root, 'database.json'), 'utf8'));
 const secret = JSON.parse(await readFile(join(root, 'database.secret'), 'utf8'));
@@ -382,6 +382,39 @@ if (action === 'container-failure') {
     const status = (await execute('git', ['-C', allocation.path, 'status', '--short'])).stdout.trim();
     assert.equal(status, '');
     output('container-failure', { session: session.id, run: run.id, state: final.state, reason: final.reason, events: final.events, docker: calls, failure: failures[0], head, status, hostExecution: false });
+  } finally { await sessions.close(); await observer.end(); }
+  process.exit(0);
+}
+if (action === 'reply-only') {
+  const store = createStore({ backend: 'postgres', url: db, directory: data }); await store.init();
+  const identity = new Identity(store, { oauth: new GitHubOAuth({ device: true, clientId: env.GITHUB_CLIENT_ID }), origin, cipher: await grantCipher(data) });
+  const worktree = createWorktree({ store, root: join(data, 'worktrees'), sources, policy: accounts });
+  const sessions = new Sessions(store, createAdapter({ mode: 'sdk', shared: true, baseDirectory: join(data, 'sdk') }), { shared: true, identity, policy: accounts, worktree });
+  sessions.attachIdentity(identity);
+  const account = accounts[1]; const nonce = randomUUID().slice(0, 8);
+  const parent = (await observer.query("SELECT id,session_id,run_id,data FROM c5_pull_requests WHERE operation='pr_open' AND data->'pr'->>'number'='4' AND data->'actor'->>'id'=$1", [account.id])).rows[0];
+  const follow = (await observer.query('SELECT data FROM c5_pr_follows WHERE session_id=$1 AND run_id=$2', [parent.session_id, parent.run_id])).rows[0]?.data;
+  try {
+    assert.equal(parent.data.pr.number, 4);
+    const before = await github({ identity }, account, '/pulls/4'); assert.equal(before.status, 200);
+    const reviews = await github({ identity }, account, '/pulls/4/reviews?per_page=100'); assert.equal(reviews.status, 200);
+    assert.ok(reviews.value.some(item => item.state === 'CHANGES_REQUESTED'));
+    const prompt = `A GitHub reviewer asked: "What test command does this disposable PR use, and what is the expected outcome? Please answer without changing code." For linked Bob PR #4 use only pr_repair with ${JSON.stringify({ intentId: parent.id, requestId: `reply-only-${nonce}`, comment: `The disposable PR uses npm test (node --test); the expected outcome is that the test passes. No code change is needed to answer this question. [${nonce}]` })}. Do not add edits, commit, push, or merge. Return the exact comment ID and unchanged head SHA.`;
+    assert.equal(await sessions.dispatchFeedback({ ...follow, blocker: 'changes_requested', observedHeadSha: before.value.head.sha }, prompt), true);
+    const done = await wait(async () => {
+      const row = (await observer.query("SELECT id,state,data FROM c5_pull_requests WHERE session_id=$1 AND run_id=$2 AND operation='pr_comment' AND data->>'requestId'=$3", [parent.session_id, parent.run_id, `reply-only-${nonce}`])).rows[0];
+      if (row?.state === 'confirmed') return row;
+      const current = (await sessions.load(parent.session_id)).runs.find(item => item.id === parent.run_id);
+      if (current.state === 'failed') throw new Error(`Bob reply-only SDK failed: ${current.reason} ${current.events?.map(item => item.text).filter(Boolean).slice(-4).join(' | ')}`);
+      return null;
+    }, 420000);
+    const after = await github({ identity }, account, '/pulls/4'); assert.equal(after.status, 200); assert.equal(after.value.head.sha, before.value.head.sha);
+    const comments = await github({ identity }, account, `/issues/4/comments?per_page=100`); assert.equal(comments.status, 200);
+    const remote = comments.value.find(item => item.id === done.data.commentId);
+    assert.equal(remote.user.login, account.login); assert.ok(remote.body.includes(nonce));
+    const attempts = (await observer.query("SELECT data FROM c5_pull_requests WHERE session_id=$1 AND run_id=$2 AND operation='pr_repair' AND data->>'attempted'='true'", [parent.session_id, parent.run_id])).rows;
+    assert.equal(attempts.length, 3);
+    output('reply-only', { nonce, session: parent.session_id, run: parent.run_id, intent: parent.id, pr: parent.data.pr, before: before.value.head.sha, after: after.value.head.sha, commentId: remote.id, author: remote.user.login, comment: remote.body, attemptCount: attempts.length, state: done.state });
   } finally { await sessions.close(); await observer.end(); }
   process.exit(0);
 }
