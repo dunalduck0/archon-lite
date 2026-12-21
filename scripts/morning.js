@@ -4,7 +4,7 @@ import { appendFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { liveRefresh, status } from './ubuntu.js';
+import { databaseRestart, liveRefresh, status } from './ubuntu.js';
 
 export const morningId = 'c5-78dc4bdcc6094e38b08bc9308f4ac5b0';
 export const morningProfile = () => join(tmpdir(), `c5-morning-${createHash('sha256').update(resolve(fileURLToPath(new URL('..', import.meta.url)))).digest('hex').slice(0, 16)}`);
@@ -142,6 +142,10 @@ async function main() {
     await rm(morningProfile(), { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
     console.log('MORNING cleanup profile=true');
     return 0;
+  }
+  if (options.action !== 'review') {
+    const deployment = await status(options.id);
+    if (deployment.database?.allocated && !deployment.database.ready) await databaseRestart(options.id);
   }
   const [command, args] = morningCommand(options);
   return run(command, args, options.action);
