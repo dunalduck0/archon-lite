@@ -16,7 +16,7 @@ assert.match(database, /^(archon_live|c3_[a-z0-9_]+)$/);
 const OUT = path.resolve("docs/versions/evidence/e2e");
 const stamp = new Date().toISOString();
 const slug = Date.now().toString(36);
-const repo = "dunalduck0/archon-lite-arena";
+const repo = "dunalduck0/archon-lite-arena-c3";
 fs.mkdirSync(OUT, { recursive: true });
 
 function ssh(script: string): string {
@@ -229,12 +229,12 @@ async function retrospective(page: Page, scenario: string, id: string, label: st
     throw new Error(`Timed out: ${label}`);
   }
   function review(number: number, event: "APPROVE" | "REQUEST_CHANGES", body: string) {
-    execFileSync("gh", ["workflow", "run", "review", "-R", repo, "-f", `pr=${number}`, "-f", `event=${event}`, "-f", `body=${body}`], { encoding: "utf8" });
+    execFileSync("gh", ["workflow", "run", "review.yml", "-R", repo, "-f", `pr=${number}`, "-f", `event=${event}`, "-f", `body=${body}`], { encoding: "utf8" });
   }
   function resolveAddressedFixtureThreads(number: number, filename: string, branch: string) {
     const query = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id,isResolved,path,comments(first:100){nodes{body,diffHunk}}}}}}}`;
     const response = JSON.parse(execFileSync("gh", ["api", "graphql", "-f", `query=${query}`,
-      "-f", "owner=dunalduck0", "-f", "name=archon-lite-arena", "-F", `number=${number}`],
+      "-f", `owner=${repo.split("/")[0]}`, "-f", `name=${repo.split("/")[1]}`, "-F", `number=${number}`],
       { encoding: "utf8" })) as { data: { repository: { pullRequest: { reviewThreads: { nodes: Array<{ id: string; isResolved: boolean; path: string; comments: { nodes: Array<{ body: string; diffHunk: string }> } }> } } } } };
     const source = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/contents/${filename}?ref=${encodeURIComponent(branch)}`],
       { encoding: "utf8" })) as { content: string };

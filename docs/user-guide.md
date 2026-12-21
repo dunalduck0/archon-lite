@@ -4,6 +4,9 @@ Archon-Lite gives an admitted workspace a shared coding-agent UI in Microsoft
 Edge. The server, PostgreSQL and rootless Docker run on Ubuntu. Each task uses
 its submitter's GitHub and Copilot permissions, not the turn holder's or owner's.
 
+For new C3 acceptance tasks, use the [isolated test repository](test-repository.md),
+not the shared repository referenced in historical walkthrough captures.
+
 ## Install on Ubuntu
 
 These are operator instructions, not commands run automatically by sign-in.

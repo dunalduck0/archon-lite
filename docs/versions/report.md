@@ -14,7 +14,11 @@ The resumed candidate returns explicit redacted SDK tool failures, exposes an au
 
 Verification before deployment: clean typecheck; **155 passed, one Linux-only skip / 156 offline tests**; **12/12 disposable headless Edge journeys**. New regressions exercise the SDK-to-tool-to-session repair handoff and approved merge, actionable redacted errors, foreign-PR refusal, real Git author normalization across two pushes, foreground/background fairness, authenticated HTTP/2 POST and eight concurrent SSE streams. These are not a fresh successful live S8 run. Earlier walkthrough captures remain partial historical evidence, not proof of all nine scenarios.
 
-**Still unfinished:** fresh independent live S8/S8B/U4 acceptance; scenario 4 with a dedicated grant; isolated-repository fixture/config migration and the dedicated OAuth app. Earlier M-17/T-04 completion wording overstated delivery: no published revision has yet demonstrated all nine live user scenarios.
+Deployed `6c14b434219ffa0895e5743d79104ba946905a02` at `2026-12-21T20:01:42.893Z`. Ubuntu typecheck and all **156/156 tests** passed before restart. Alice and Bob each retained HTTP 200 with a cookie issued before restart; all 100 previous browser-session rows and protected configuration were preserved. Fresh headless Edge negotiated HTTP/2, opened all eight additional SSE streams, rendered `PRs (1)` for the existing S8 session, and reported no JavaScript errors. The service remains frozen for independent acceptance. Evidence: `evidence/32-v21-pr-repair-delivery.json`.
+
+The [isolated C3 repository](../test-repository.md) is now seeded and protected, with two successful real CI runs, Bob write access and an operator-controlled review workflow. Production's grant lacks workflow scope; fixture setup used the same owner's existing GitHub CLI rather than refreshing grants or changing identities. The walkthrough producer now targets only C3, including its review-thread query and reviewer workflow. No new PR has been opened and no shared-repository write was made.
+
+**Still unfinished:** fresh independent live S8/S8B/U4 acceptance; scenario 4 with a dedicated grant; the dedicated OAuth app. Earlier M-17/T-04 completion wording overstated delivery: no published revision has yet demonstrated all nine live user scenarios.
 
 ## v0.1 — Local Copilot SDK Web UI
 

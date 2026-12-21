@@ -1,0 +1,59 @@
+{
+  "revision": "6c14b434219ffa0895e5743d79104ba946905a02",
+  "base": "https://192.168.1.55:4343",
+  "startedAt": "2026-12-21T20:01:42.893Z",
+  "deployedAt": "2026-12-21T20:01:51.440Z",
+  "deploymentProducer": "test/e2e/deploy-pr-repair.ts",
+  "preflight": {
+    "windowsTypecheck": "pass",
+    "windowsTests": { "total": 156, "passed": 155, "skipped": 1, "failed": 0 },
+    "disposableHeadlessEdgeJourneys": { "passed": 12, "failed": 0 },
+    "ubuntuNode": "v24.24.0",
+    "ubuntuTypecheck": "pass",
+    "ubuntuTests": { "total": 156, "passed": 156, "skipped": 0, "failed": 0 }
+  },
+  "preservation": {
+    "aliceSamePreRestartCookie": { "before": 200, "after": 200 },
+    "bobSamePreRestartCookie": { "before": 200, "after": 200 },
+    "previousBrowserSessionRowsRetained": 100,
+    "protectedConfigurationUnchanged": true,
+    "databaseRestarted": false,
+    "newSignIn": false
+  },
+  "freshDeployedHeadlessEdge": {
+    "sessionId": "e59b2250-3b1c-4582-8dca-8b66ecc36b8f",
+    "httpStatus": 200,
+    "protocol": "h2",
+    "prLabel": "PRs (1)",
+    "extraSseStreamReadyStates": [1, 1, 1, 1, 1, 1, 1, 1],
+    "pageErrors": [],
+    "productionArgv": ["/opt/node-v24.24.0-linux-x64/bin/node", "src/index.ts"],
+    "historicalMergeFaultImport": false
+  },
+  "isolatedFixture": {
+    "repository": "dunalduck0/archon-lite-arena-c3",
+    "producer": "test/e2e/setup-c3-test-repository.ts",
+    "actor": "dunalduck0",
+    "successfulSetupRequests": 14,
+    "requiredCheck": "c3-node-tests",
+    "trustedCheckAppId": 15368,
+    "requiredApprovals": 1,
+    "dismissStaleApprovals": true,
+    "enforceAdmins": true,
+    "bobWriteAccess": true,
+    "ciRuns": [
+      { "url": "https://github.com/dunalduck0/archon-lite-arena-c3/actions/runs/50888737418", "conclusion": "success" },
+      { "url": "https://github.com/dunalduck0/archon-lite-arena-c3/actions/runs/50888735080", "conclusion": "success" }
+    ],
+    "newPullRequests": 0,
+    "sharedRepositoryWrites": 0,
+    "serverRestartsForFixtureSetup": 0,
+    "newSignIns": 0
+  },
+  "proofLimits": [
+    "No fresh live S8 or S8B repair success is claimed.",
+    "The deployed Edge probe verifies transport and existing PR rendering, not a new task.",
+    "Fixture CI runs contained no scenario task yet; the reviewer workflow has not posted a live review.",
+    "Independent retest is pending; scenario 4 still requires a dedicated grant."
+  ]
+}
