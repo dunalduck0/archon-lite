@@ -90,3 +90,13 @@ test('M-27 rail and SDK Files UI use ordinary routes, accessible controls and st
   assert.match(app, /Code/);
   assert.match(app, /target = '_blank'/);
 });
+
+test('M-33 discovery exposes Waiting and Blocked with URL-backed filters and separate machine states', async () => {
+  const app = await readFile('web/app.js', 'utf8');
+  assert.match(app, /\['waiting', 'Waiting'\]/);
+  assert.match(app, /\['blocked', 'Blocked'\]/);
+  assert.match(app, /function stateLabel/);
+  assert.match(app, /dataset\.runState = run\.state/);
+  assert.match(app, /dataset\.sessionState = session\.status \|\| 'empty'/);
+  assert.match(app, /selected\.split\(','\)/);
+});

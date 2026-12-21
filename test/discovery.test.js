@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Sessions } from '../src/sessions/index.js';
 import { Store } from '../src/store/index.js';
 import { ServiceError } from '../src/store/common.js';
+import { discover, sessionMetadata } from '../src/store/discovery.js';
 import { listen } from '../src/web/index.js';
 import { temporary } from './helpers.js';
 
@@ -10,6 +11,88 @@ const alice = { id: 'alice', login: 'Alice' };
 const bob = { id: 'bob', login: 'Bob' };
 const adapter = () => ({ select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start() { return { cancel() {} }; } });
 const identity = { async admitted(id) { return ['alice', 'bob'].includes(id); } };
+
+const priority = ['active', 'queued', 'stopped', 'blocked', 'waiting', 'failed', 'interrupted', 'completed'];
+const mixed = [
+  ['completed', 'failed', 'interrupted', 'waiting', 'blocked', 'stopped', 'queued', 'active', 'waiting', 'blocked'],
+  ['waiting', 'blocked', 'waiting', 'failed'],
+  ['completed', 'waiting', 'completed'],
+  ['interrupted', 'failed', 'interrupted'],
+  ['completed', 'completed']
+];
+
+test('M-33 C-04 stored metadata prioritizes every boundary without sorting distinct states', () => {
+  const value = states => ({ id: 'mixed', createdAt: '2020-01-01', runs: states.map(state => ({ state })) });
+  assert.deepEqual(sessionMetadata(value([])).states, ['empty']);
+  assert.equal(sessionMetadata(value([])).status, 'empty');
+  for (let index = 0; index < priority.length; index++) {
+    const states = priority.slice(index);
+    for (const ordered of [states, [...states].reverse()]) {
+      const row = sessionMetadata(value([...ordered, ...ordered]));
+      assert.equal(row.status, priority[index]);
+      assert.deepEqual(row.states, [...new Set(ordered)]);
+    }
+  }
+  for (const ordered of mixed) {
+    const row = sessionMetadata(value(ordered));
+    assert.deepEqual(row.states, [...new Set(ordered)]);
+    assert.equal(row.status, priority.find(state => ordered.includes(state)));
+  }
+  assert.deepEqual(discover([value(['waiting', 'blocked']), value(['completed'])], { status: 'blocked,waiting' }).map(row => row.states), [['waiting', 'blocked']]);
+  assert.throws(() => discover([value(['waiting'])], { status: 'waiting,bogus' }), error => error.status === 400);
+});
+
+test('M-33 A-05 A-07 A-08 A-09 protected disk HTTP filters match all stored run states before pagination', async t => {
+  const store = new Store(await temporary(t));
+  const auth = { oauth: {}, async actor(value) { if (!value) throw new ServiceError(401, 'Sign in to continue.'); if (value === 'outsider') throw new ServiceError(403, 'Not admitted.'); return [alice, bob].find(item => item.id === value); }, async roster() { return [alice, bob]; }, async admitted(id) { return ['alice', 'bob'].includes(id); } };
+  const sessions = new Sessions(store, adapter(), { shared: true, identity: auth });
+  const ids = [];
+  for (const [index, states] of mixed.entries()) {
+    const id = (await sessions.create(index === 2 ? bob : alice)).id; ids.push(id);
+    await store.change(id, session => { session.runs = states.map((state, runIndex) => ({ id: `run-${id}-${runIndex}`, task: `M33 ${index} ${id}`, state, mode: 'fixture', createdAt: '2020-01-01T00:00:00.000Z', events: [] })); });
+  }
+  const empty = (await sessions.create(alice)).id;
+  const checks = async (status, expected) => {
+    const result = await sessions.list({ status, sort: 'title', direction: 'asc', limit: 1 }, alice);
+    assert.deepEqual(result.map(item => item.id), expected);
+    if (expected.length) {
+      const index = ids.indexOf(expected[0]);
+      assert.deepEqual(result[0].states, index < 0 ? ['empty'] : [...new Set(mixed[index])]);
+      assert.equal(result[0].status, index < 0 ? 'empty' : priority.find(state => mixed[index].includes(state)));
+    }
+  };
+  await checks('waiting', [ids[0]]);
+  await checks('blocked', [ids[0]]);
+  await checks('waiting,blocked', [ids[0]]);
+  await checks('waiting,failed', [ids[0]]);
+  await checks('completed', [ids[0]]);
+  await checks('empty', [empty]);
+  assert.deepEqual((await sessions.list({ status: 'waiting', creator: 'bob' }, alice)).map(item => item.id), [ids[2]]);
+  assert.deepEqual((await sessions.list({ status: 'blocked', creator: 'bob' }, alice)).map(item => item.id), []);
+  assert.deepEqual((await sessions.list({ status: 'waiting', search: ids[1] }, alice)).map(item => item.id), [ids[1]]);
+  assert.deepEqual((await sessions.list({ status: 'blocked', search: ids[1] }, alice)).map(item => item.id), [ids[1]]);
+  assert.deepEqual((await sessions.list({ status: 'waiting', offset: 1, sort: 'title', direction: 'asc' }, alice)).map(item => item.id), [ids[1], ids[2]]);
+  await assert.rejects(sessions.list({ status: 'waiting,bogus' }, alice), error => error.status === 400);
+  const server = await listen({ sessions, identity: auth, host: '127.0.0.1', port: 0, ephemeral: true });
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const request = (query, actor = 'alice') => fetch(`${origin}/api/sessions?${query}`, { headers: actor ? { cookie: `c5_session=${actor}` } : {} });
+  for (const [status, expected] of [['waiting', ids[0]], ['blocked', ids[0]], ['waiting,blocked', ids[0]]]) {
+    const response = await request(`status=${status}&limit=1&sort=title&direction=asc`);
+    assert.equal(response.status, 200);
+    const row = (await response.json()).sessions[0];
+    assert.equal(row.id, expected);
+    assert.deepEqual(row.states, [...new Set(mixed[0])]);
+    assert.equal(row.status, 'active');
+  }
+  const combined = await request(`status=waiting,blocked&search=${ids[1]}`);
+  assert.equal((await combined.json()).sessions[0].status, 'blocked');
+  const invalid = await request('status=waiting,bogus');
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await invalid.json(), { error: 'Invalid discovery status.' });
+  assert.equal((await request('status=waiting', '')).status, 401);
+  assert.equal((await request('status=blocked', 'outsider')).status, 403);
+});
 
 test('A-05 A-07 A-09 A-10 T-08 protected discovery filters before limits and persists creator/participants', async t => {
   const store = new Store(await temporary(t));

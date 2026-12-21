@@ -1,6 +1,6 @@
 import { ServiceError, sessionActors } from './common.js';
 
-const states = new Set(['empty', 'active', 'queued', 'stopped', 'completed', 'failed', 'interrupted']);
+const states = new Set(['empty', 'active', 'queued', 'stopped', 'blocked', 'waiting', 'completed', 'failed', 'interrupted']);
 const string = value => typeof value === 'string' ? value.trim() : '';
 const parameter = (options, names) => {
   for (const name of names) if (options[name] !== undefined) {
@@ -70,7 +70,7 @@ export function sessionMetadata(value) {
   const runs = value.runs || [];
   const title = typeof runs[0]?.task === 'string' && runs[0].task.trim() ? runs[0].task.trim() : value.id;
   const states = runs.length ? [...new Set(runs.map(run => run.state).filter(Boolean))] : ['empty'];
-  const status = ['active', 'queued', 'stopped', 'failed', 'interrupted', 'completed'].find(item => states.includes(item)) || (runs.at(-1)?.state ?? 'empty');
+  const status = ['active', 'queued', 'stopped', 'blocked', 'waiting', 'failed', 'interrupted', 'completed'].find(item => states.includes(item)) || (runs.at(-1)?.state ?? 'empty');
   const dates = [value.createdAt, value.updatedAt, value.activityAt, ...runs.flatMap(run => [run.createdAt, ...(run.events || []).map(event => event.createdAt)])].filter(item => typeof item === 'string').map(Date.parse).filter(Number.isFinite);
   const activityAt = dates.length ? new Date(Math.max(...dates)).toISOString() : value.createdAt;
   return { id: value.id, title, createdAt: value.createdAt, updatedAt: value.updatedAt ?? activityAt, activityAt, status, states, ...(value.creator ? { creator: value.creator } : {}), participants: sessionActors(value) };

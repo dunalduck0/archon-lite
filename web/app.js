@@ -86,9 +86,10 @@ function dateTime(value) {
   if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return;
   const time = node('time'); time.dateTime = value; time.textContent = new Date(value).toLocaleString(); time.title = value; return time;
 }
+function stateLabel(value) { return typeof value === 'string' && value ? value[0].toUpperCase() + value.slice(1) : 'Empty'; }
 function homeIndicators(session) {
   const indicators = node('div', undefined, 'session-indicators');
-  const state = node('span', `State: ${session.status || 'empty'}`, 'session-state'); state.dataset.sessionState = session.status || 'empty'; indicators.append(state);
+  const state = node('span', `State: ${stateLabel(session.status)}`, 'session-state'); state.dataset.sessionState = session.status || 'empty'; indicators.append(state);
   const activity = node('span', 'Last activity: ', 'muted'); const time = dateTime(session.activityAt); if (time) activity.append(time); else activity.append(node('span', 'unknown')); indicators.append(activity);
   if (session.creator) indicators.append(node('span', `Creator: ${session.creator.login || session.creator.id}`, 'muted'));
   const participants = node('span', undefined, 'session-participants');
@@ -115,7 +116,8 @@ function mode(run) {
 }
 function renderRun(run, id) {
   const article = node('article');
-  article.append(node('h3', 'Task'), node('p', run.task), node('p', run.state, 'run-state'), mode(run));
+  const state = node('p', stateLabel(run.state), 'run-state'); state.dataset.runState = run.state;
+  article.append(node('h3', 'Task'), node('p', run.task), state, mode(run));
   if (shared) article.append(node('p', run.author ? `Author: ${run.author.login || run.author.id}` : 'Author: legacy/unattributed', 'muted'));
   if (run.reason && run.state !== 'active' && run.state !== 'completed') article.append(node('p', run.reason));
   if (run.blocker === 'author_answer') article.append(node('p', 'Waiting for author answer', 'muted'));
@@ -328,7 +330,10 @@ function select(id, labelText, options, selected) {
   const label = node('label', labelText); label.htmlFor = id;
   const value = node('select'); value.id = id; value.name = id;
   for (const [key, text] of options) { const option = node('option', text); option.value = key; value.append(option); }
-  if (selected && ![...value.options].some(option => option.value === selected)) { const option = node('option', selected); option.value = selected; value.append(option); }
+  if (selected && ![...value.options].some(option => option.value === selected)) {
+    const text = id === 'status' ? selected.split(',').map(item => options.find(([key]) => key === item.trim().toLowerCase())?.[1] || item).join(', ') : selected;
+    const option = node('option', text); option.value = selected; value.append(option);
+  }
   value.value = selected || '';
   return [label, value];
 }
@@ -358,7 +363,7 @@ async function home() {
   form.append(searchLabel, search);
   const actors = [['', 'Anyone'], ['me', 'Me'], ...(shared ? identity.roster.map(actor => [actor.id, actor.login || actor.id]) : [])];
   form.append(...select('creator', 'Creator', actors, params.creator), ...select('participant', 'Participant', actors, params.participant));
-  form.append(...select('status', 'Status', [['', 'Any status'], ['empty', 'Empty'], ['active', 'Active'], ['queued', 'Queued'], ['stopped', 'Stopped'], ['completed', 'Completed'], ['failed', 'Failed'], ['interrupted', 'Interrupted']], params.status));
+  form.append(...select('status', 'Status', [['', 'Any status'], ['empty', 'Empty'], ['active', 'Active'], ['queued', 'Queued'], ['stopped', 'Stopped'], ['blocked', 'Blocked'], ['waiting', 'Waiting'], ['completed', 'Completed'], ['failed', 'Failed'], ['interrupted', 'Interrupted']], params.status));
   for (const [id, label] of [['from', 'From'], ['to', 'To']]) {
     const text = node('label', label); text.htmlFor = id;
     const input = node('input'); input.id = id; input.name = id; input.type = 'date'; input.value = params[id]; form.append(text, input);

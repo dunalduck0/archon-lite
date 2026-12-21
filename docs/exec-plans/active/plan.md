@@ -16,11 +16,15 @@ Offline Node for adapter responses, tool scope, import boundaries, real temporar
 
 Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair each requirement with live evidence on its actual surface, including independent SSH SQL, HTTP, Edge and GitHub observations. Missing conditions stay pending; doubles, historical results and local HTTP cannot prove live behavior or HTTPS.
 
-**Verified by inspection:** [earlier evidence](../../versions/plan-v0.8.md#progress-log) and the log cover M-08–M-13 and M-16–M-20. `liveTask` waits past waiting; AgentTools reserves follow for shared Store. `test/postgres.js` invokes artifact and PR integrations. SDK 1.0.34 declares `sessionId` and `baseDirectory` (Copilot home); AgentAdapter currently shares that directory across distinct clients. Sessions hashes task text, not a repository. Web already protects artifacts and POST logout. Current `src/sessions/index.js`, `src/store/{index,common}.js`, `src/web/{index,server}.js` and `web/app.js` contain no `session_question`/author-answer surface, no reconnect cursor delta endpoint, and no HTTPS cert/key listener mode; current worktree tools expose fixed execute-only operations and no repository edit primitive. **Unverified:** runner reuse, real SDK layout, link containment, browser behavior, checkout and Docker capabilities, cert/key handling on both hosts and live inputs; prove first in their owning Work below.
+**Verified by inspection:** [earlier evidence](../../versions/plan-v0.8.md#progress-log) and the log cover M-08–M-13 and M-16–M-20. `liveTask` waits past waiting; AgentTools reserves follow for shared Store. `test/postgres.js` invokes discovery, artifact and PR integrations. See the log for completed local proofs. **Unverified:** live inputs; prove first in their owning Work below.
+
+**M-33:** Use offline metadata and protected disk HTTP checks, real PostgreSQL reads and disposable Edge navigation. Reuse the existing SDK/GitHub stand-ins; seed stored run states as test data, not new lifecycle transitions.
+
+**M-34:** Extend that fixture for offline disk, protected HTTP and scoped tool reads, independent PostgreSQL comparison and Edge URL navigation. Reuse OAuth, CopilotSDK and GitHub stand-ins; no live service or grant needed.
 
 ## Roadmap
 
-M-14/M-15 remain conditional evidence. Rehearse the common runner once without consuming a head; neither author depends on the other's proof. Start files, themes and worktree binding independently of live access. With M-21/M-22 still human-gated, take the next local slices in order: M-30 (author question wait/answer plus reconnect cursor fallback), then M-31 (HTTPS configuration and local proof), then M-32 (bounded worktree edit policy). Separate durable identity from file exposure, static rendering from browsing, and checkout authorization from execution so each can fail closed on its own.
+M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-32 are done. M-33 is implementing state discovery. After M-33 DONE, M-34 delivers one repository predicate through both readers together so they cannot diverge on scope or pagination.
 
 ```mermaid
 flowchart TD
@@ -66,6 +70,8 @@ flowchart TD
     M30["M-30 · Author question wait and replay cursor fallback"]
     M31["M-31 · HTTPS listener configuration and local proof"]
     M32["M-32 · Bounded worktree edit policy"]
+    M33["M-33 · Discover waiting and blocked runs"]
+    M34["M-34 · Find sessions by stored run repository"]
   end
   M07 --> M08
   M08 --> M09
@@ -97,6 +103,9 @@ flowchart TD
   M19 --> M30
   M30 --> M31
   M29 --> M32
+  M27 --> M33
+  M30 --> M33
+  M33 --> M34
 ```
 
 ## Milestones
@@ -365,6 +374,36 @@ References: [contracts](../../design-docs/design.md#components-and-contracts), [
 
 **Done when:** Local + SQL (Windows isolated worktree: `npm test`, `npm run typecheck`; Ubuntu PostgreSQL+Docker planned integration via `npm run test:ubuntu -- --worktree`; Flows 5.3/5.6; A-01–A-04/A-09/A-10/A-14/A-16) show allowed bounded edits persist in the retained worktree and are visible to allowed status/diff/test/typecheck/build operations, while escaped paths, oversized writes, untracked-target policy violations, branch mutation requests and arbitrary execution inputs fail closed (400/403/409/503 as applicable) with no host fallback.
 
+### M-33 · Discover waiting and blocked runs
+
+**Depends on:** M-27 (home rows), M-30 (durable author wait).
+
+**Owns:** `src/store/discovery.js`, `web/app.js`, `test/{discovery.test,theme-ui.test,identity-postgres,browser}.js` including inline fixtures.
+
+**Work:** First prove the unverified mixed-state round trip: persist repeated, out-of-priority run states including `blocked` in both stores, read them back and reproduce rejected filters and wrong summaries. Verified by inspection: both adapters call `discover`; `sessionMetadata` already preserves first-seen distinct `states`, and comma parsing and any-state matching precede pagination. Extend validation and summary priority per [Flow 5.7](../../design-docs/design.md#end-to-end-flows) without sorting `states`. C-01–C-04/C-09/C-10: retain `GET /api/sessions` and session run reads, `homeParams`/`homeUrl` and lowercase machine values. Show Waiting/Blocked in options, rows and run text. Reuse the Edge blocked-follow fixture to distinguish C-17 status from run state; no new controls, writes or transitions.
+
+**Done when:** Flow 5.7, preserving 3.1, 4.2 and 5.4 (A-02/A-05/A-07–A-09/A-12/A-15). From the isolated Windows root:
+
+- `npm test` and `npm run typecheck` pass. Exercise every summary boundary against reverse run order, duplicates and `empty`; single and comma filters include non-summary matches, exclude unrelated sessions and reject `waiting,bogus` with 400. Retain admission, FIFO and author-only Stop/Resume checks.
+- `npm run test:ubuntu -- --store-only` on owned `homeserver-dev` PostgreSQL 17 passes: `discoveryIntegration` compares independent reads with stored run order and the same disk expectations for filters, `states` and `status`.
+- `npm run test:browser` passes in disposable Windows Edge: select each state, reload a combined status URL with another filter, follow a result and return without losing filters. Verify labels against actual rows and runs; a waiting run with only a blocked PR follow remains Waiting and absent from blocked-only results. Keep the existing theme/row structural check separate from browser proof.
+
+### M-34 · Find sessions by stored run repository
+
+**Depends on:** M-33. Do not start implementation until M-33 DONE is logged; its mixed-state fixtures and discovery/browser files are shared.
+
+**Owns:** `src/store/discovery.js`, `src/agent/tools/index.js`, `web/app.js`, `test/{discovery.test,tools.test,browser,identity-postgres}.js` and their inline fixtures. Retain the existing theme/row check unchanged.
+
+**Work:** First prove the unverified mixed-repository round trip on disk and PostgreSQL with a later matching run and a legacy run lacking `repository`; reproduce the unfiltered HTTP result and rejected tool argument. Verified by inspection: protected `GET /api/sessions` forwards `req.query`, Sessions `query` delegates to `list`, both adapters use `discover`, and PostgreSQL `runFrom` restores `c5_runs.repository`. No migration or submission change.
+
+For [Flow 5.8](../../design-docs/design.md#end-to-end-flows) (C-01–C-04/C-09/C-10/C-12/C-15), add optional string `repository` to the labeled home form and `homeKeys` URL round trip, and to the `session_query` schema and scoped argument validation only, not `session_search`. Use the existing task `owner/repo` syntax, **not** task authorization or defaults. In shared discovery, omitted/blank is unrestricted; otherwise match any stored `run.repository` exactly ignoring case. Intersect at session level with existing predicates before pagination, preserving full-session metadata. Never infer from creator, author, text or PRs, grant access or contact GitHub.
+
+**Done when:** Flow 5.8 with 3.1 and 5.7 preserved (A-04/A-05/A-07–A-10). From the isolated Windows worktree root:
+
+- `npm test` and `npm run typecheck` pass. Protected HTTP and scoped tool agree: mixed case and repeated hits return one unchanged row; partial names, legacy-only and empty sessions miss. Valid non-scratch names are queryable even with no hits; malformed nonblank or non-string input fails with safe 400. Compare blank with omission. Retain admission, stale-scope and scratch submission denials; no extra fields, private content or GitHub calls.
+- `npm run test:ubuntu -- --store-only` passes on owned `homeserver-dev` PostgreSQL 17. Compare independent `discoveryIntegration` reads against ordered `c5_runs.repository` including NULL and disk expectations. Combine repository with search, participant and waiting/blocked on different runs; a preceding nonmatch must not consume offset or limit. Preserve sort, `matches`, `states` and summary.
+- `npm run test:browser` passes in disposable Windows Edge. Submit a repository alongside status, reload, follow an ordinary result link and go Back with both filters and matching rows intact. Clear only repository to restore other rows; malformed input shows an error rather than unrestricted results.
+
 ## Progress log
 
 Immutable [v0.6 history including links to v0.1–v0.5](../../versions/plan-v0.6.md#progress-log).
@@ -453,3 +492,8 @@ Immutable [v0.6 history including links to v0.1–v0.5](../../versions/plan-v0.6
 - 2026-12-21 M-31 PROGRESS — explicit HTTPS transport with cert/key together, safe HTTP default, secure-cookie/HSTS/CSRF handling, and operator `--store-only --https` wiring added. Focused local and owned Ubuntu 3/3 plus disposable Edge HTTPS protected navigation passed. Combined owned PostgreSQL plus TLS initially failed during M-30 in-progress recovery edits (ordinary active run became waiting); rerun after M-30 settles.
 - 2026-12-21 M-30/M-31/M-32 PROGRESS — real owned PostgreSQL plus HTTPS passed after fixing JSONB arrays and NULL-blocker recovery; disposable Edge baseline and HTTPS passed; real owned Ubuntu Docker proved Bob `worktree.edit` persisted across new worktree/container while Alice remained isolated. Parent owns publication; M-21/M-22 remain human-gated.
 - 2026-12-21 M-30/M-31/M-32 DONE — parent independently reviewed the integrated fences, SQL null handling and HTTPS listener; full offline 145 passed/1 local Docker skip, typecheck and whitespace passed, disposable Edge baseline/HTTPS passed, and owned Ubuntu SQL+HTTPS and Docker proof passed. Optional simplifier model-identity reporting is waived; M-21/M-22 remain human-gated.
+- 2026-12-21 PLAN UPDATED IN PLACE — parent proxy approved Flow 5.7 at reported baseline `a192c71`. M-33 planned only; parent owns independent review and commit/push on `arena/c5-mai`, no PR.
+- 2026-12-21 M-27 DONE — parent accepts published `3a7e8c8` rail/avatar/logout and URL-backed home navigation plus disposable Edge and prior focused checks; optional model-identity reporting is waived, superseding the old M-27 blocker. M-33 prerequisite is satisfied.
+- 2026-12-21 M-33 DONE — parent independently reviewed shared discovery precedence, ordered distinct states and browser data labels; offline 148 passed/1 local Docker skip, typecheck/whitespace and disposable Edge passed; real owned Ubuntu PostgreSQL `--store-only` passed. Parent owns publication; M-34 may start.
+- 2026-12-21 M-33 STARTED — arena/c5-mai; pre-change HEAD `a192c71d7e79301371882427c65bbc0ba1055d3f`; parent explicitly approves M-33, owns real SQL and publication, no PR. Baseline offline 145 passed/1 Docker skip, typecheck and whitespace passed.
+- 2026-12-21 PLAN UPDATED IN PLACE — parent proxy approved Flow 5.8 repository discovery. M-34 planned only, held until M-33 DONE. Parent owns commit, push and CI; no PR.

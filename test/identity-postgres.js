@@ -630,6 +630,39 @@ export async function discoveryIntegration(url) {
     await sql.query('DELETE FROM c5_session_participants WHERE session_id=$1', [empty]);
     assert.equal((await independent.load(empty)).creator, undefined);
     assert.deepEqual((await independent.list({ search: empty }, alice))[0].participants, []);
+    const priority = ['active', 'queued', 'stopped', 'blocked', 'waiting', 'failed', 'interrupted', 'completed'];
+    const mixed = [
+      ['completed', 'failed', 'interrupted', 'waiting', 'blocked', 'stopped', 'queued', 'active', 'waiting', 'blocked'],
+      ['waiting', 'blocked', 'waiting', 'failed'],
+      ['completed', 'waiting', 'completed'],
+      ['interrupted', 'failed', 'interrupted'],
+      ['completed', 'completed']
+    ];
+    const mixedIds = [];
+    for (const [index, states] of mixed.entries()) {
+      const id = (await sessions.create(index === 2 ? bob : alice)).id; ids.push(id); mixedIds.push(id);
+      await first.change(id, session => { session.runs = states.map((state, runIndex) => ({ id: `m33-${id}-${runIndex}`, task: `M33 SQL ${index} ${id}`, state, mode: 'fixture', createdAt: '2020-01-01T00:00:00.000Z', events: [] })); });
+      assert.deepEqual((await sql.query('SELECT state FROM c5_runs WHERE session_id=$1 ORDER BY ordinal', [id])).rows.map(row => row.state), states);
+      assert.deepEqual((await second.raw(id, true)).runs.map(run => run.state), states);
+    }
+    const mixedEmpty = (await sessions.create(alice)).id; ids.push(mixedEmpty);
+    const list = (options = {}) => independent.list({ search: 'M33 SQL', sort: 'title', direction: 'asc', ...options }, alice);
+    for (const [status, expected] of [['waiting', [0, 1, 2]], ['blocked', [0, 1]], ['waiting,blocked', [0, 1, 2]], ['waiting,failed', [0, 1, 2, 3]], ['completed', [0, 2, 4]]]) {
+      const rows = await list({ status });
+      assert.deepEqual(rows.map(row => row.id), expected.map(index => mixedIds[index]));
+      for (const [position, index] of expected.entries()) {
+        assert.deepEqual(rows[position].states, [...new Set(mixed[index])]);
+        assert.equal(rows[position].status, priority.find(state => mixed[index].includes(state)));
+      }
+      assert.equal((await list({ status, limit: 1 }))[0].id, mixedIds[0]);
+    }
+    assert.deepEqual((await list({ status: 'waiting', creator: 'bob' })).map(row => row.id), [mixedIds[2]]);
+    assert.deepEqual((await list({ status: 'blocked', creator: 'bob' })), []);
+    assert.deepEqual((await list({ status: 'waiting', offset: 1 })).map(row => row.id), [mixedIds[1], mixedIds[2]]);
+    assert.equal((await independent.list({ status: 'empty', search: mixedEmpty }, alice))[0].status, 'empty');
+    assert.deepEqual((await independent.list({ status: 'empty', search: mixedEmpty }, alice))[0].states, ['empty']);
+    assert.equal((await list({ status: 'waiting,blocked', search: mixedIds[1] }))[0].status, 'blocked');
+    await assert.rejects(independent.list({ status: 'waiting,bogus' }, alice), error => error.status === 400);
   } finally {
     for (const id of ids) await sql.query('DELETE FROM c5_sessions WHERE id=$1', [id]);
     await sql.end(); await first.close(); await second.close();

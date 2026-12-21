@@ -159,3 +159,9 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - M-31: explicit cert/key HTTPS mode, HTTP default retained, secure cookies/HSTS and CSRF protection. Disposable Edge HTTPS protected navigation passed; owned Ubuntu focused TLS 3/3 and combined `--store-only --https` passed.
 - M-32: bounded tracked update/delete and regular-file creation in the retained author repository; symlink/path/size, generation and fixed-operation fencing. Real owned Ubuntu Docker verified Bob edit through `worktree.edit`, retained across instance/container restart, fixed status/diff/test/build/typecheck, UID `1000:1000` and separate Alice/Bob sources. No GitHub operation or live grant.
 - M-21 Bob manual sign-in remains queued; M-22 Alice remains at GitHub's token limit. Independent full-target v1 conformance is not claimed.
+- Published `a192c71d7e79301371882427c65bbc0ba1055d3f`; Linux CI `50784138657` green, offline 145 passed/1 local Docker skip.
+
+## M-33 continuation
+
+- Proposal: home and session discovery expose stored `waiting` and `blocked` states, including combined filters, without inferring a run state from a blocked PR follow. M-21/M-22 remain human-gated; no fresh sign-in or GitHub write.
+- Completed: shared disk/PostgreSQL any-run filters and deterministic summary, URL-backed browser options and human-readable Waiting/Blocked; real owned PostgreSQL, disposable Edge, offline 148 passed/1 local Docker skip, typecheck and whitespace passed. M-34 is designed behind M-33.
