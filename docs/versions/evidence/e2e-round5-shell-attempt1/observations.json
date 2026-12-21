@@ -1,0 +1,67 @@
+{
+  "capturedAt": "2026-12-21T23:08:03.356Z",
+  "baseUrl": "https://192.168.1.55:4343",
+  "revision": "cbe8266b37ffca198169564f88a8adc30dce005d",
+  "storedGrantVerification": {
+    "alice": {
+      "githubId": "51274745",
+      "login": "dunalduck0",
+      "http": 200
+    },
+    "bob": {
+      "githubId": "371530974",
+      "login": "dunalduck2",
+      "http": 200
+    }
+  },
+  "round5Shell": {
+    "sessionId": "a55f2c13-b331-46e5-b9ca-6b008777d586",
+    "runId": "f93b6dd7-4f61-4eb4-af73-cc3ac1db7447",
+    "status": "finished",
+    "expectedDigest": "61f59dd5e4e150f96e49ca291aed2c542a331f83405c4b5d7042499500abacac",
+    "final": {
+      "runs": [
+        {
+          "id": "f93b6dd7-4f61-4eb4-af73-cc3ac1db7447",
+          "status": "finished",
+          "author_login": "dunalduck2",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/f93b6dd7-4f61-4eb4-af73-cc3ac1db7447",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    }
+  },
+  "captureError": "Assistant must return only the actual pipeline output\n+ actual - expected\n\n+ '61f59dd5e4e150f96e49ca291aed2c542a331f83405c4b5d7042499500abacac -'\n- '61f59dd5e4e150f96e49ca291aed2c542a331f83405c4b5d7042499500abacac  -'\n",
+  "finishedAt": "2026-12-21T23:08:16.922Z",
+  "steps": [
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "image": "s1-shared-session/01-sign-in-page-mxxvyduk.png",
+      "url": "https://192.168.1.55:4343/login"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "s4-copilot-revocation",
+      "label": "Real revocation",
+      "note": "SKIPPED: the user's GitHub-side revoke is not authorized yet. Service-rejection regression coverage is not a live revoke; no stored token is deleted or overwritten."
+    },
+    {
+      "scenario": "s7-shell",
+      "label": "Bob's exact pipeline ends finished",
+      "image": "s7-shell/01-bob-pipeline-mxxvyduk.png",
+      "url": "https://192.168.1.55:4343/sessions/a55f2c13-b331-46e5-b9ca-6b008777d586"
+    },
+    {
+      "scenario": "capture-status",
+      "label": "Capture stopped",
+      "note": "Assistant must return only the actual pipeline output\n+ actual - expected\n\n+ '61f59dd5e4e150f96e49ca291aed2c542a331f83405c4b5d7042499500abacac -'\n- '61f59dd5e4e150f96e49ca291aed2c542a331f83405c4b5d7042499500abacac  -'\n"
+    }
+  ]
+}

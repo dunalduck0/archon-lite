@@ -1,0 +1,103 @@
+{
+  "capturedAt": "2026-12-21T23:08:28.272Z",
+  "baseUrl": "https://192.168.1.55:4343",
+  "revision": "cbe8266b37ffca198169564f88a8adc30dce005d",
+  "storedGrantVerification": {
+    "alice": {
+      "githubId": "51274745",
+      "login": "dunalduck0",
+      "http": 200
+    },
+    "bob": {
+      "githubId": "371530974",
+      "login": "dunalduck2",
+      "http": 200
+    }
+  },
+  "round5Shell": {
+    "sessionId": "af39a1ec-c5d7-47f9-b6cc-708a5f421b33",
+    "runId": "ce19ca0c-8eb8-4b7c-b202-2c302aeabfe1",
+    "status": "finished",
+    "expectedDigest": "e7bd7e6996132f15d3e9e883b7a9a425767620621ec772d66d3d99a5465a9359",
+    "assistantOutput": "e7bd7e6996132f15d3e9e883b7a9a425767620621ec772d66d3d99a5465a9359 -",
+    "probeRunId": "a0ade3a8-cb19-4734-861e-34eb4ac2ae42",
+    "probeStatus": "finished",
+    "probeOutput": "S7-ISOLATED\n\nExit code: 0",
+    "final": {
+      "runs": [
+        {
+          "id": "ce19ca0c-8eb8-4b7c-b202-2c302aeabfe1",
+          "status": "finished",
+          "author_login": "dunalduck2",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/ce19ca0c-8eb8-4b7c-b202-2c302aeabfe1",
+          "error_message": null
+        },
+        {
+          "id": "a0ade3a8-cb19-4734-861e-34eb4ac2ae42",
+          "status": "finished",
+          "author_login": "dunalduck2",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/a0ade3a8-cb19-4734-861e-34eb4ac2ae42",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    },
+    "aliceSessionId": "344aa653-70a9-4cfe-b8e3-0c9096f9d043",
+    "aliceRunId": "281e6ac2-7f44-4ca0-9798-2c05ca8dcdac",
+    "aliceStatus": "finished",
+    "aliceOutput": "The test file was created and the run exited with code 0.\n\nActual stdout:\n\n✔ literal argv stays valid (0.703383ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 70.727178\n\nI did not open or push a PR.",
+    "aliceFinal": {
+      "runs": [
+        {
+          "id": "281e6ac2-7f44-4ca0-9798-2c05ca8dcdac",
+          "status": "finished",
+          "author_login": "dunalduck0",
+          "attempt_id": 1,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/281e6ac2-7f44-4ca0-9798-2c05ca8dcdac",
+          "error_message": null
+        }
+      ],
+      "prs": []
+    },
+    "completedAt": "2026-12-21T23:08:57.802Z"
+  },
+  "finishedAt": "2026-12-21T23:08:58.607Z",
+  "steps": [
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "image": "s1-shared-session/01-sign-in-page.png",
+      "url": "https://192.168.1.55:4343/login"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "s4-copilot-revocation",
+      "label": "Real revocation",
+      "note": "SKIPPED: the user's GitHub-side revoke is not authorized yet. Service-rejection regression coverage is not a live revoke; no stored token is deleted or overwritten."
+    },
+    {
+      "scenario": "s7-shell",
+      "label": "Bob's exact pipeline ends finished",
+      "image": "s7-shell/01-bob-pipeline.png",
+      "url": "https://192.168.1.55:4343/sessions/af39a1ec-c5d7-47f9-b6cc-708a5f421b33"
+    },
+    {
+      "scenario": "s7-shell",
+      "label": "Bob's compound isolation probe ends finished",
+      "image": "s7-shell/02-bob-isolation.png",
+      "url": "https://192.168.1.55:4343/sessions/af39a1ec-c5d7-47f9-b6cc-708a5f421b33"
+    },
+    {
+      "scenario": "s7-shell",
+      "label": "Alice's literal node --test ends finished",
+      "image": "s7-shell/03-alice-node-test.png",
+      "url": "https://192.168.1.55:4343/sessions/344aa653-70a9-4cfe-b8e3-0c9096f9d043"
+    }
+  ]
+}

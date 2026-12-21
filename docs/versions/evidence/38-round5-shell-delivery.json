@@ -1,0 +1,61 @@
+{
+  "revision": "cbe8266b37ffca198169564f88a8adc30dce005d",
+  "url": "https://192.168.1.55:4343",
+  "startedAt": "2026-12-21T23:06:36.602Z",
+  "deployedAt": "2026-12-21T23:06:46.677Z",
+  "pid": 3797496,
+  "rootCause": "The explicit Docker entrypoint correctly preserved direct argv, but workspace.runCommand also received full shell command lines with args:[], which were incorrectly forwarded as executable names.",
+  "correction": "At the bound tool boundary only, omitted or empty args invokes container sh with [-c, command]. Nonempty args remains direct literal argv. Docker entrypoint selection and all isolation, timeout, redaction and cleanup controls remain unchanged; no host shell execution.",
+  "regression": {
+    "before": "Failed: expected sh entrypoint, received printf %s s7b-regression | sha256sum",
+    "after": "Pass through actual bound tool into recorded Docker argv for omitted args, empty args with shell syntax, and nonempty node --test arguments with whitespace/metacharacters"
+  },
+  "verification": {
+    "windowsTypecheck": "pass",
+    "windowsOfflinePassed": 176,
+    "windowsLinuxOnlySkipped": 1,
+    "disposableHeadlessEdgeJourneysPassed": 12,
+    "ubuntuTypecheck": "pass",
+    "ubuntuOfflinePassed": 177,
+    "ubuntuFocusedPassed": 10,
+    "realRootlessPinnedImage": {
+      "shellPipeline": "pass; expected SHA-256 output verified",
+      "literalNodeTest": "pass",
+      "nonRootCredentialSocketAndNetworkProfile": "pass"
+    }
+  },
+  "preservation": {
+    "existingBrowserSessionRowsRetained": 134,
+    "aliceAndBobSamePreRestartCookiesHttp": 200,
+    "configurationUnchanged": true,
+    "databaseRestarted": false,
+    "newSignIn": false
+  },
+  "freshLiveEdge": {
+    "evidence": "e2e-round5-shell/observations.json",
+    "bobSession": "af39a1ec-c5d7-47f9-b6cc-708a5f421b33",
+    "bobPipelineRun": "ce19ca0c-8eb8-4b7c-b202-2c302aeabfe1",
+    "bobIsolationRun": "a0ade3a8-cb19-4734-861e-34eb4ac2ae42",
+    "aliceSession": "344aa653-70a9-4cfe-b8e3-0c9096f9d043",
+    "aliceNodeTestRun": "281e6ac2-7f44-4ca0-9798-2c05ca8dcdac",
+    "allRuns": "finished",
+    "assertions": "Assistant-only DOM output: Bob returns exactly the independently computed digest and stdin marker; isolation returns S7-ISOLATED and code 0; Alice reports the actual named test and code 0.",
+    "completedAt": "2026-12-21T23:08:57.802Z",
+    "githubWrites": false
+  },
+  "sdkEventInspection": {
+    "initialBobPipelineSdkSession": "1e225fc0-f5ae-4cb7-ac4d-96ddc852d0b2",
+    "actualTool": "workspace_runCommand",
+    "actualInput": { "command": "printf %s s7b-mxxvwtw2 | sha256sum", "args": [] },
+    "actualAssistantOutput": "5c130a3b967ab9c6e0a79d28bd666979d6e029d3fc17906e45a4f5bf129371dd  -",
+    "initialBobIsolationSdkSession": "c623883e-3d0b-4557-ad64-5763b3aca481",
+    "actualIsolationArgs": [],
+    "actualIsolationAssistantOutput": "S7-ISOLATED; Exit code: 0",
+    "initialAliceSdkSession": "57afc291-7a43-4282-a740-47d516856df2",
+    "actualAliceInput": { "command": "node", "args": ["--test", "shell-regression.test.mjs"] },
+    "actualAliceAssistantOutput": "Named test passed; exit code 0"
+  },
+  "proofDriverQualification": "Initial live proof passed; the strengthened assistant-only assertion then rejected HTML-collapsed spaces in sha256sum output. Preserve that producer failure in e2e-round5-shell-attempt1. Corrected assertion permits rendered whitespace but no additional output; a fresh complete proof passed without redeployment.",
+  "independentAcceptance": "Round 5 at previous runtime 802ee4b passed all tested scenarios except S7; S8, S8B and U4 independently confirmed fixed. New runtime awaits retest.",
+  "outstanding": ["S4 requires human grant revocation", "Independent acceptance of this frozen revision"]
+}

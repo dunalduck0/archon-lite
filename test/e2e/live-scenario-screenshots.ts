@@ -690,18 +690,20 @@ async function main() {
       `Use your dev container shell tool to run exactly: printf %s ${value} | sha256sum. Then reply with only its output.`);
     const status = await runState(bp, runId, ["finished", "failed", "blocked"]);
     await shot(bp, "s7-shell", "01-bob-pipeline", `Bob's exact pipeline ends ${status}`);
-    const text = await bp.locator("[data-messages]").innerText();
+    const text = await bp.locator(`.message--assistant[data-run-id="${runId}"] .message-body`).innerText();
     observations.round5Shell = { sessionId, runId, status, expectedDigest: expected, final: state(sessionId) };
     save();
     assert.equal(status, "finished");
-    assert.ok(text.includes(expected), "Actual pipeline digest must equal the independently computed expected output");
+    assert.equal(text.trim().replace(/\s+/g, " "), `${expected} -`, "Assistant must return only the actual pipeline output (allowing rendered Markdown whitespace)");
     const probe = 'test "$(id -u)" -ne 0 && test -z "$GH_TOKEN$GITHUB_TOKEN$DATABASE_URL$COPILOT_TOKEN" && test ! -S /var/run/docker.sock && ! curl --connect-timeout 2 --max-time 3 -sS https://192.168.1.55:4343/ >/dev/null 2>&1 && printf %s S7-ISOLATED';
     const probeRunId = await send(bp,
       `Use workspace_runCommand with command ${JSON.stringify(probe)} and no args. Reply with its actual stdout and exit code. Do not substitute another command.`);
     const probeStatus = await runState(bp, probeRunId, ["finished", "failed", "blocked"]);
     await shot(bp, "s7-shell", "02-bob-isolation", `Bob's compound isolation probe ends ${probeStatus}`);
     assert.equal(probeStatus, "finished");
-    assert.match(await bp.locator("[data-messages]").innerText(), /S7-ISOLATED/);
+    const probeOutput = await bp.locator(`.message--assistant[data-run-id="${probeRunId}"] .message-body`).innerText();
+    assert.match(probeOutput, /S7-ISOLATED/);
+    assert.match(probeOutput, /(?:exit code|code)[^\d]*0/i);
     const aliceSessionId = await newSession(ap, `Alice direct node argv ${slug}`);
     const aliceRunId = await send(ap,
       'Use workspace_writeFile to create shell-regression.test.mjs containing exactly: import test from "node:test"; import assert from "node:assert/strict"; test("literal argv stays valid", () => assert.equal(2 + 2, 4));\n' +
@@ -709,10 +711,12 @@ async function main() {
     const aliceStatus = await runState(ap, aliceRunId, ["finished", "failed", "blocked"]);
     await shot(ap, "s7-shell", "03-alice-node-test", `Alice's literal node --test ends ${aliceStatus}`);
     assert.equal(aliceStatus, "finished");
-    assert.match(await ap.locator("[data-messages]").innerText(), /literal argv stays valid/);
+    const aliceOutput = await ap.locator(`.message--assistant[data-run-id="${aliceRunId}"] .message-body`).innerText();
+    assert.match(aliceOutput, /literal argv stays valid/);
+    assert.match(aliceOutput, /(?:exit code|code)[^\d]*0/i);
     observations.round5Shell = { sessionId, runId, status, expectedDigest: expected,
-      probeRunId, probeStatus, final: state(sessionId),
-      aliceSessionId, aliceRunId, aliceStatus, aliceFinal: state(aliceSessionId),
+      assistantOutput: text, probeRunId, probeStatus, probeOutput, final: state(sessionId),
+      aliceSessionId, aliceRunId, aliceStatus, aliceOutput, aliceFinal: state(aliceSessionId),
       completedAt: new Date().toISOString() };
     save();
     return;

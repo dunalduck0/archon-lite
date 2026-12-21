@@ -8,6 +8,28 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
 
 ## Current v2.1 candidate — live acceptance still required
 
+**Round 5 S7 correction delivered and frozen:**
+`cbe8266b37ffca198169564f88a8adc30dce005d` is running at
+<https://192.168.1.55:4343>, started `2026-12-21T23:06:36.602Z`.
+Independent round 5 passed every tested scenario except S7 (S4 untested),
+including confirmation of S8/S8B/U4. S7's full command line with `args: []`
+was mistakenly used as the executable after the entrypoint correction.
+The agent tool now selects container-only `sh -c` for omitted/empty args,
+while nonempty argv remains literal. No Docker isolation setting changed.
+
+Fresh Bob Edge requests finish with the exact independently checked pipeline
+digest and successful non-root/credential/socket isolation checks. Alice's
+direct `node --test` also passes. Actual SDK events confirm Bob submitted the
+full pipeline and empty args, while Alice submitted separate node argv.
+All 134 prior browser-session rows and both cookies survived deployment.
+Windows typecheck, 176 offline tests (one Linux-only skip), all 12 disposable
+Edge journeys, Ubuntu typecheck/all 177 offline tests, and real rootless pinned
+image checks pass. Runtime remains frozen for independent acceptance; no new
+sign-in, PR or GitHub mutation was needed. Evidence:
+`evidence/38-round5-shell-delivery.json` and `evidence/e2e-round5-shell/`.
+The proof-driver-only whitespace assertion failure is retained separately;
+the browser's HTML rendering collapsed sha256sum's two spaces into one.
+
 **Round 4 delivered and frozen:** `802ee4bbf45a9369c449bd1cc76f418d80bd110f`
 is running at <https://192.168.1.55:4343>, started `2026-12-21T22:16:49.907Z`.
 Fresh Edge proofs pass all three reported regressions:
