@@ -12,7 +12,7 @@ const bob = { repository: 'dunalduck2/archon-lite-arena-bob', actor: { id: '3715
 const sources = { [alice.repository]: join(temporary, 'alice'), [bob.repository]: join(temporary, 'bob') };
 const scope = (id, owner) => ({ sessionId: 'c5-proof', runId: id, actor: owner.actor, generation: 0, active: () => true });
 const git = (source, ...args) => { const result = spawnSync('git', args, { cwd: source, encoding: 'utf8' }); assert.equal(result.status, 0, result.stderr); };
-const options = { root: join(temporary, 'worktrees'), sources };
+const options = { root: join(temporary, 'worktrees'), sources, policy: [alice, bob].map(owner => ({ id: owner.actor.id, login: owner.actor.login, repository: owner.repository })) };
 let worktree = createWorktree(options);
 try {
   for (const owner of [alice, bob]) {

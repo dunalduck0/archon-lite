@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Store } from '../src/store/index.js';
-import { safety, safetyGate } from '../src/store/common.js';
+import { safety, safetyGate, reconcileSafety } from '../src/store/common.js';
 import { Identity } from '../src/identity/index.js';
 import { GitHubPR } from '../src/pull-requests/index.js';
 import { temporary } from './helpers.js';
@@ -35,4 +35,19 @@ test('M-48 GitHub attribution mismatch suspends all subsequent writes but permit
   assert.deepEqual(await github.commentFind(value), { found: false, definitive: true });
   await assert.rejects(github.comment(value), /suspended/);
   assert.equal(calls.filter(method => method === 'POST').length, 1);
+});
+
+test('restore fence stays suspended until explicit reconciliation finds zero outstanding effects', async t => {
+  const store = new Store(await temporary(t));
+  await safety(store, 'restore');
+  const restarted = new Store(store.directory.replace(/sessions$/, ''));
+  await assert.rejects(safetyGate(restarted), /restore reconciliation/);
+  const pending = restarted.prPending;
+  restarted.prPending = async () => [{}];
+  await assert.rejects(reconcileSafety(restarted), /outstanding GitHub effects/);
+  assert.deepEqual(await safety(restarted), { suspended: true, reason: 'restore' });
+  restarted.prPending = pending;
+  await restarted.init();
+  assert.equal(await reconcileSafety(restarted), undefined);
+  assert.equal(await safety(restarted), undefined);
 });

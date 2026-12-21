@@ -7,6 +7,7 @@ import { sdkFileHeaders } from '../artifacts/files.js';
 import { listener } from './tls.js';
 
 const web = fileURLToPath(new URL('../../web/', import.meta.url));
+const file = (res, name) => res.sendFile(name, { root: web });
 const asyncRoute = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res, next)).catch(next);
 const listQuery = (query, label = 'artifact') => {
   const invalid = () => new ServiceError(400, `Invalid ${label} limit or offset.`);
@@ -42,8 +43,8 @@ export function createApp(sessions, identity) {
     const protectedRoute = asyncRoute(async (req, res, next) => {
       try { req.actor = await actor(req); next(); }
       catch (error) {
-        if (error.status === 401 && req.method === 'GET' && !req.originalUrl.startsWith('/api/')) return res.status(401).sendFile(join(web, 'signin.html'));
-        if (error.status === 403 && req.method === 'GET' && !req.originalUrl.startsWith('/api/')) return res.status(403).sendFile(join(web, 'denied.html'));
+        if (error.status === 401 && req.method === 'GET' && !req.originalUrl.startsWith('/api/')) return file(res.status(401), 'signin.html');
+        if (error.status === 403 && req.method === 'GET' && !req.originalUrl.startsWith('/api/')) return file(res.status(403), 'denied.html');
         throw error;
       }
     });
@@ -71,7 +72,7 @@ export function createApp(sessions, identity) {
     app.get('/auth/callback', asyncRoute(async (req, res) => {
       let result;
       try { result = await identity.callback(req.query.state, req.query.code, origin(req), browserCookie(req.get('cookie'), 'c5_oauth') || ''); }
-      catch (error) { if (error.status === 403) return res.status(403).sendFile(join(web, error.message === 'Not admitted.' ? 'denied.html' : 'oauth-error.html')); throw error; }
+      catch (error) { if (error.status === 403) return file(res.status(403), error.message === 'Not admitted.' ? 'denied.html' : 'oauth-error.html'); throw error; }
       res.set('Set-Cookie', [cookie('c5_session', result.token, { secure: secure(req), maxAge: 604800 }), cookie('c5_oauth', '', { secure: secure(req), maxAge: 0 })]);
       res.redirect('/');
     }));
@@ -80,24 +81,24 @@ export function createApp(sessions, identity) {
       res.set('Set-Cookie', cookie('c5_session', '', { secure: secure(req), maxAge: 0 }));
       res.json({ ok: true });
     }));
-    app.get('/', protectedRoute, (req, res) => res.sendFile(join(web, 'index.html')));
-    app.get('/sessions/:id', protectedRoute, (req, res) => res.sendFile(join(web, 'index.html')));
-    app.get('/sessions/:id/artifacts', protectedRoute, asyncRoute(async (req, res) => { await sessions.artifactReader(req.params.id, req.actor); res.sendFile(join(web, 'index.html')); }));
-    app.get('/sessions/:id/artifacts/:artifactId', protectedRoute, asyncRoute(async (req, res) => { await sessions.readArtifact(req.params.id, req.params.artifactId, req.actor); res.sendFile(join(web, 'index.html')); }));
-    app.get('/sessions/:id/files', protectedRoute, asyncRoute(async (req, res) => { await sessions.listFiles(req.params.id, req.actor); res.sendFile(join(web, 'index.html')); }));
-    app.get('/sessions/:id/files/:fileId', protectedRoute, asyncRoute(async (req, res) => { await sessions.readFile(req.params.id, req.params.fileId, 'preview', req.actor); res.sendFile(join(web, 'index.html')); }));
+    app.get('/', protectedRoute, (req, res) => file(res, 'index.html'));
+    app.get('/sessions/:id', protectedRoute, (req, res) => file(res, 'index.html'));
+    app.get('/sessions/:id/artifacts', protectedRoute, asyncRoute(async (req, res) => { await sessions.artifactReader(req.params.id, req.actor); file(res, 'index.html'); }));
+    app.get('/sessions/:id/artifacts/:artifactId', protectedRoute, asyncRoute(async (req, res) => { await sessions.readArtifact(req.params.id, req.params.artifactId, req.actor); file(res, 'index.html'); }));
+    app.get('/sessions/:id/files', protectedRoute, asyncRoute(async (req, res) => { await sessions.listFiles(req.params.id, req.actor); file(res, 'index.html'); }));
+    app.get('/sessions/:id/files/:fileId', protectedRoute, asyncRoute(async (req, res) => { await sessions.readFile(req.params.id, req.params.fileId, 'preview', req.actor); file(res, 'index.html'); }));
     app.use('/api', protectedRoute);
     app.use('/api', (req, res, next) => req.method === 'GET' || req.method === 'HEAD' ? next() : mutation(req, res, next));
     app.get('/api/identity', asyncRoute(async (req, res) => res.json({ actor: req.actor, roster: await identity.roster() })));
   } else {
-    app.get('/', (req, res) => res.sendFile(join(web, 'index.html')));
-    app.get('/sessions/:id', (req, res) => res.sendFile(join(web, 'index.html')));
-    app.get('/sessions/:id/artifacts', asyncRoute(async (req, res) => { await sessions.artifactReader(req.params.id); res.sendFile(join(web, 'index.html')); }));
-    app.get('/sessions/:id/artifacts/:artifactId', asyncRoute(async (req, res) => { await sessions.readArtifact(req.params.id, req.params.artifactId); res.sendFile(join(web, 'index.html')); }));
-    app.get('/sessions/:id/files', asyncRoute(async (req, res) => { await sessions.listFiles(req.params.id); res.sendFile(join(web, 'index.html')); }));
-    app.get('/sessions/:id/files/:fileId', asyncRoute(async (req, res) => { await sessions.readFile(req.params.id, req.params.fileId, 'preview'); res.sendFile(join(web, 'index.html')); }));
+    app.get('/', (req, res) => file(res, 'index.html'));
+    app.get('/sessions/:id', (req, res) => file(res, 'index.html'));
+    app.get('/sessions/:id/artifacts', asyncRoute(async (req, res) => { await sessions.artifactReader(req.params.id); file(res, 'index.html'); }));
+    app.get('/sessions/:id/artifacts/:artifactId', asyncRoute(async (req, res) => { await sessions.readArtifact(req.params.id, req.params.artifactId); file(res, 'index.html'); }));
+    app.get('/sessions/:id/files', asyncRoute(async (req, res) => { await sessions.listFiles(req.params.id); file(res, 'index.html'); }));
+    app.get('/sessions/:id/files/:fileId', asyncRoute(async (req, res) => { await sessions.readFile(req.params.id, req.params.fileId, 'preview'); file(res, 'index.html'); }));
   }
-  app.get('/app.js', (req, res) => res.sendFile(join(web, 'app.js')));
+  app.get('/app.js', (req, res) => file(res, 'app.js'));
   app.use(express.json({ limit: '16kb' }));
   app.get('/api/sessions', asyncRoute(async (req, res) => res.json({ sessions: await sessions.list(req.query, req.actor) })));
   app.post('/api/sessions', asyncRoute(async (req, res) => res.status(201).json(await sessions.create(req.actor))));

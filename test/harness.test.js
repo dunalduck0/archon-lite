@@ -64,7 +64,7 @@ test('M-20 follow preflight flags are explicit, owned and independent of M-13 li
 
 test('M-20 stored DEVICE expiry is explicit per account, read-only and never leaked', () => {
   const now = Date.parse('2026-12-21T03:30:00Z');
-  const grants = new Map([[alice.id, { expiresAt: '2026-12-21T03:23:26.969Z', token: 'secret-alice' }], [bob.id, { expiresAt: '2026-12-21T03:24:30.221Z', token: 'secret-bob' }]]);
+  const grants = new Map([[alice.id, { expiryKnown: true, expiresAt: '2026-12-21T03:23:26.969Z', token: 'secret-alice' }], [bob.id, { expiryKnown: true, expiresAt: '2026-12-21T03:24:30.221Z', token: 'secret-bob' }]]);
   const cipher = { open: encrypted => { assert.ok(grants.has(encrypted)); return grants.get(encrypted); } };
   const values = [alice, bob].map(account => ubuntu.followGrantState(account.id, cipher, now));
   assert.deepEqual(values, [{ state: 'expired', expiresAt: '2026-12-21T03:23:26.969Z' }, { state: 'expired', expiresAt: '2026-12-21T03:24:30.221Z' }]);
@@ -76,6 +76,9 @@ test('M-20 stored DEVICE expiry is explicit per account, read-only and never lea
   assert.equal(ubuntu.followGrantFailure(valid, { status: 503 }, now).state, 'expired');
   assert.equal(ubuntu.followGrantFailure(valid, { status: 403, message: 'GitHub authorization expired; sign in again.' }, Date.parse('2026-12-21T03:00:00Z')).state, 'expired');
   assert.equal(ubuntu.followGrantFailure(valid, { status: 503 }, Date.parse('2026-12-21T03:00:00Z')).state, 'unavailable');
+  grants.set(alice.id, { expiresAt: '2026-12-21T03:23:26.969Z', token: 'secret-alice' });
+  assert.deepEqual(ubuntu.followGrantState(alice.id, cipher, now), { state: 'valid' });
+  assert.deepEqual(ubuntu.followGrantFailure({ state: 'valid' }, { status: 401 }), { state: 'rejected', status: 401 });
 });
 
 test('M-20 explicit heads are existing exact SHA, ahead of main and unused without a PR', async () => {

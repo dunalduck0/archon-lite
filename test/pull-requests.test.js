@@ -56,7 +56,7 @@ test('production GitHub boundary binds Alice and Bob, exact head and safe failur
   const account = { id: '51274745', login: 'dunalduck0' };
   const bobAccount = { id: '2', login: 'new-bob' };
   const identity = { credential: async id => ({ token: `token-${id}`, scopes: ['repo'] }) };
-  const github = new GitHubPR({ identity, bobLogin: 'dunalduck2', bobRepository: 'dunalduck2/archon-lite-arena-bob', fetcher: async (url, options) => {
+  const github = new GitHubPR({ identity, fetcher: async (url, options) => {
     calls.push([url, options]); const payload = url.includes('/git/ref/heads/') ? liveRef() : url.includes('check-runs') ? { check_runs: [{ head_sha: sha, status: 'completed', conclusion: 'success' }] } : url.includes('/pulls?') ? [livePR()] : livePR();
     return { ok: true, status: 200, json: async () => payload };
   } });
@@ -117,8 +117,9 @@ test('production GitHub restricts Bob to his personal scratch repository and mai
   assert.equal(fixture.calls[0][1].headers.Authorization, 'Bearer token-bob');
   for (const changes of [{ repository: liveRepository }, { repository: 'dunalduck2/other' }, { base: 'release' }]) await assert.rejects(fixture.github.open(liveValue({ repository, actor: account, ...changes })), status(403));
   assert.equal(fixture.calls.length, 2);
-  assert.throws(() => new GitHubPR({ bobLogin: 'new-bob', bobRepository: repository }), status(403));
-  assert.throws(() => new GitHubPR({ bobLogin: 'dunalduck2', bobRepository: 'dunalduck2/other' }), status(403));
+  const custom = new GitHubPR({ policy: [{ id: 'new-bob', repository }] });
+  assert.equal(custom.policy.repository({ id: 'new-bob' }), repository);
+  assert.equal(custom.policy.allows({ id: 'new-bob' }, 'dunalduck2/other'), false);
 });
 
 test('production GitHub find refuses redirects, malformed or unsafe links and ambiguous matches without absence', async () => {

@@ -27,7 +27,8 @@ function memory() {
     async peekOAuth(hash) { return state.states.get(hash); },
     async consumeOAuth(hash) { const value = state.states.get(hash); state.states.delete(hash); return value; },
     async saveGrant(account, encrypted) { state.grants.set(account, encrypted); },
-    async grant(account) { return state.grants.get(account); }
+    async grant(account) { return state.grants.get(account); },
+    async updateGrant(account, expected, encrypted) { if (state.grants.get(account) !== expected) return false; state.grants.set(account, encrypted); return true; }
   };
 }
 function setup(t, options = {}) {
@@ -84,6 +85,8 @@ test('real device OAuth flow stores encrypted per-author grants across restart a
   assert.equal(stored.includes('private-grant'), false);
   const restarted = new Identity(store, { oauth, cipher: await grantCipher(directory) });
   assert.equal((await restarted.credential('alice')).token, 'private-grant');
+  assert.equal((await restarted.credential('alice')).expiryKnown, false);
+  assert.equal((await restarted.credential('alice')).expiresAt, undefined);
   assert.deepEqual((await restarted.credential('alice')).scopes, ['repo', 'read:user', 'workflow']);
   assert.equal(calls[0].options.body.get('client_id'), 'public-client');
   assert.equal(calls[1].options.body.get('device_code'), 'private-device');
@@ -148,7 +151,7 @@ test('A-08 C-13 real OAuth boundary uses injected HTTP and never exposes tokens'
   assert.equal(authorized.searchParams.get('redirect_uri'), `${origin}/auth/callback`);
   assert.equal(authorized.searchParams.get('state'), 'state');
   assert.equal(authorized.searchParams.get('code_challenge'), createHash('sha256').update('verifier').digest('base64url'));
-  assert.deepEqual(await oauth.exchange({ code: 'code', verifier: 'verifier', origin }), { id: '42', login: 'Verified' });
+  assert.deepEqual((({ grant, ...account }) => account)(await oauth.exchange({ code: 'code', verifier: 'verifier', origin })), { id: '42', login: 'Verified' });
   assert.equal(calls[0].options.body.get('code_verifier'), 'verifier');
   assert.equal(calls[1].options.headers.Authorization, 'Bearer private-access-token');
   assert.doesNotMatch(JSON.stringify(authorized), /private/);
@@ -156,4 +159,51 @@ test('A-08 C-13 real OAuth boundary uses injected HTTP and never exposes tokens'
   assert.throws(() => oauth.configure('https://other.example'), error => error.status === 503);
   oauth.fetcher = async () => { throw new Error('private-client private-access-token https://private.example'); };
   await assert.rejects(oauth.exchange({ code: 'code', verifier: 'verifier', origin }), error => error.status === 403 && !/private/.test(error.message));
+});
+
+test('per-author refresh rotates encrypted grants, coalesces races and preserves failures', async t => {
+  const store = memory(); const cipher = await grantCipher(await temporary(t)); const calls = [];
+  let now = Date.now(); let response = { access_token: 'next', refresh_token: 'refresh-next', expires_in: 3600, refresh_token_expires_in: 7200 };
+  const oauth = new GitHubOAuth({ clientId: 'public', clientSecret: 'secret', now: () => now, fetcher: async (url, options) => {
+    calls.push({ url, options }); await new Promise(resolve => setTimeout(resolve, 15)); return { ok: true, status: 200, json: async () => response };
+  } });
+  const identity = new Identity(store, { oauth, seed: [alice], cipher, now: () => now }); await identity.init();
+  const old = { token: 'old', refreshToken: 'refresh-old', expiresAt: new Date(now + 1000).toISOString() };
+  await store.saveGrant('alice', cipher.seal(old));
+  const values = await Promise.all([identity.credential('alice'), identity.credential('alice')]);
+  assert.equal(values[0].token, 'next'); assert.equal(values[1].token, 'next'); assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.body.get('grant_type'), 'refresh_token'); assert.equal(calls[0].options.body.get('refresh_token'), 'refresh-old');
+  assert.equal(calls[0].options.body.get('client_secret'), 'secret');
+  assert.equal(store.state.grants.get('alice').includes('refresh-next'), false);
+  const restarted = new Identity(store, { oauth, cipher, now: () => now });
+  assert.equal((await restarted.credential('alice')).token, 'next');
+  assert.equal((await restarted.credential('alice', { rejected: 'old' })).token, 'next');
+  response = { error: 'bad_refresh_token' };
+  await assert.rejects(restarted.credential('alice', { rejected: 'next' }), error => error.status === 403 && /sign in again/.test(error.message));
+  assert.equal((await restarted.credential('alice')).token, 'next');
+  const expired = new Identity(store, { oauth, cipher, now: () => now + 7200000 });
+  await assert.rejects(expired.credential('alice'), error => error.status === 403);
+});
+
+test('legacy stored non-expiring DEVICE grants ignore self-imposed expiry and use GitHub 401', async t => {
+  const store = memory(); const cipher = await grantCipher(await temporary(t)); const oauth = new GitHubOAuth({ fetcher: async () => ({ ok: false, status: 401, json: async () => ({}) }) });
+  const identity = new Identity(store, { oauth, seed: [alice], cipher }); await identity.init();
+  await store.saveGrant('alice', cipher.seal({ token: 'classic', expiresAt: new Date(Date.now() - 100000).toISOString() }));
+  assert.equal((await identity.credential('alice')).token, 'classic');
+  await assert.rejects(oauth.account({ token: 'classic' }), error => error.status === 401);
+});
+
+test('refresh retries a compare-and-swap race, propagates temporary failure and never falls back to a host token', async t => {
+  const store = memory(); const cipher = await grantCipher(await temporary(t)); let count = 0;
+  const oauth = { async refresh(grant) { count++; return { token: `new-${count}`, refreshToken: 'rotated', expiresAt: new Date(Date.now() + 3600000).toISOString() }; } };
+  const identity = new Identity(store, { oauth, seed: [alice], cipher, credentials: () => 'host' }); await identity.init();
+  await store.saveGrant('alice', cipher.seal({ token: 'old', refreshToken: 'old-refresh', expiresAt: new Date(Date.now() - 1000).toISOString() }));
+  const update = store.updateGrant;
+  store.updateGrant = async (id, expected, encrypted) => { if (count === 1) await store.saveGrant(id, cipher.seal({ token: 'winner', refreshToken: 'winner-refresh', expiresAt: new Date(Date.now() + 3600000).toISOString() })); return update(id, expected, encrypted); };
+  assert.equal((await identity.credential('alice')).token, 'winner');
+  assert.equal(count, 1);
+  const broken = new Identity(store, { oauth: { async refresh() { throw new Error('network'); } }, seed: [alice], cipher, credentials: () => 'host' });
+  await store.saveGrant('alice', cipher.seal({ token: 'old', refreshToken: 'refresh', expiresAt: new Date(Date.now() - 1000).toISOString() }));
+  await assert.rejects(broken.credential('alice'), error => error.status === 503);
+  assert.equal((await store.grant('alice')).includes('host'), false);
 });

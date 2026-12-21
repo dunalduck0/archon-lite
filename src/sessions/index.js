@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { createStore, ServiceError, validId } from '../store/index.js';
-import { redact, sanitized, taskHash, publicRun, publicSession, replayRead, sdkFileID, safetyGate } from '../store/common.js';
+import { redact, sanitized, taskHash, publicRun, publicSession, replayRead, sdkFileID, safetyGate, reconcileSafety } from '../store/common.js';
 import { createAdapter } from '../agent/index.js';
 import { createAgentTools } from '../agent/tools/index.js';
 import { Artifacts } from '../artifacts/index.js';
 import { GitHubPR, PullRequests } from '../pull-requests/index.js';
 import { Capacity } from './capacity.js';
+import { repositoryPolicy } from '../identity/repositories.js';
 
 export { ServiceError } from '../store/index.js';
-export function createSessions({ backend, url, directory, agent, shared = false, redactor, githubPR, worktree, capacity } = {}) {
-  return new Sessions(createStore({ backend, url, directory, redactor }), createAdapter({ ...agent, shared }), { shared, redactor, githubPR, worktree, capacity });
+export function createSessions({ backend, url, directory, agent, shared = false, redactor, githubPR, worktree, capacity, policy } = {}) {
+  return new Sessions(createStore({ backend, url, directory, redactor }), createAdapter({ ...agent, shared }), { shared, redactor, githubPR, worktree, capacity, policy });
 }
 const failure = 'Agent execution failed. Please retry with a new task.';
 const safe = value => value === 'Copilot SDK unavailable: runtime startup failed.' || value === 'Copilot SDK unavailable: usable credentials were not found.' || value === 'Copilot SDK unavailable: runtime startup timed out.' || value === 'Copilot SDK unavailable: package or runtime was not found.' || value === 'Copilot SDK unavailable: original durable session was not found.' ? value : failure;
@@ -44,28 +45,29 @@ const finishVerification = events => {
   if (pendingPush(events)) return { state: 'blocked', reason: 'GitHub push outcome is unconfirmed; reconcile or restore GitHub access before claiming success.' };
 };
 const standalone = { id: 'operator', login: 'Standalone operator' };
-const authorRepository = actor => actor?.id === '51274745' || actor?.login?.toLowerCase() === 'dunalduck0' || actor?.id === 'alice' ? 'dunalduck0/archon-lite-arena' : actor?.id === '371530974' || actor?.login?.toLowerCase() === 'dunalduck2' || actor?.id === 'bob' ? 'dunalduck2/archon-lite-arena-bob' : undefined;
-const taskRepository = (actor, value) => {
+const taskRepository = (policy, actor, value) => {
   if (value !== undefined && (typeof value !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value) || value.length > 200)) throw new ServiceError(400, 'Invalid task repository.');
-  const expected = authorRepository(actor);
-  if (value !== undefined && (!expected || value.toLowerCase() !== expected)) throw new ServiceError(403, 'Task repository is outside the author scratch repository.');
-  return value === undefined ? actor?.id === '51274745' || actor?.id === '371530974' || ['dunalduck0', 'dunalduck2'].includes(actor?.login?.toLowerCase()) ? expected : undefined : expected;
+  if (value === undefined) return policy.repository(actor);
+  const expected = policy.target(actor, value);
+  if (!expected) throw new ServiceError(403, 'Task repository is outside the author scratch repository.');
+  return expected;
 };
 
 export class Sessions {
-  constructor(store, adapter, { shared = false, identity, redactor, githubPR, now, worktree, capacity } = {}) {
+  constructor(store, adapter, { shared = false, identity, redactor, githubPR, now, worktree, capacity, policy } = {}) {
     this.store = store; this.adapter = adapter; this.shared = shared || !!identity; this.identity = identity;
+    this.policy = repositoryPolicy(policy);
     this.capacity = new Capacity(capacity);
     this.worktree = worktree;
     this.redactor = redactor || store?.redactor || redact;
     if (store) store.redactor = this.redactor;
     this.artifacts = new Artifacts(store, { get: () => this.redactor });
-    this.pullRequests = new PullRequests(store, githubPR, { get: () => this.redactor }, { admission: () => this.shared ? actor => this.actor(actor) : undefined, credential: actor => this.identity?.credential?.(actor.id), now });
+    this.pullRequests = new PullRequests(store, githubPR, { get: () => this.redactor }, { admission: () => this.shared ? actor => this.actor(actor) : undefined, credential: actor => this.identity?.credential?.(actor.id), now, policy: this.policy });
     if (now && store) store.now = now;
     if (identity && adapter) adapter.identity = identity;
     this.active = new Map(); this.draining = new Map();
   }
-  attachIdentity(identity) { this.identity = identity; this.shared = true; if (this.adapter) this.adapter.identity = identity; if (!this.pullRequests.githubPR) this.pullRequests.githubPR = new GitHubPR({ identity }); }
+  attachIdentity(identity) { this.identity = identity; this.shared = true; if (this.adapter) this.adapter.identity = identity; if (!this.pullRequests.githubPR) this.pullRequests.githubPR = new GitHubPR({ identity, policy: this.policy }); }
   async init() {
     this.closed = false;
     await this.store.recover();
@@ -142,6 +144,7 @@ export class Sessions {
     await this.polling?.catch(() => {});
   }
   async health() { if (this.store.health) await this.store.health(); }
+  async reconcileSafety() { return reconcileSafety(this.store); }
   async create(actor) {
     if (this.shared) { actor = await this.actor(actor); }
     return this.store.create({ id: randomUUID(), ...(this.shared ? { actor } : {}) });
@@ -310,7 +313,7 @@ export class Sessions {
   async worktreeScope(id, runId, generation, actor) {
     await this.toolScope(id, runId, generation, actor);
     const run = runFor(await this.store.raw(id, true), runId);
-    return { sessionId: id, runId, generation, actor, ...(run.repository || authorRepository(actor) ? { repository: run.repository || authorRepository(actor) } : {}), active: () => this.toolScope(id, runId, generation, actor).then(() => true, () => false), credential: () => this.identity?.credential?.(actor.id) };
+    return { sessionId: id, runId, generation, actor, ...(run.repository || this.policy.repository(actor) ? { repository: run.repository || this.policy.repository(actor) } : {}), active: () => this.toolScope(id, runId, generation, actor).then(() => true, () => false), credential: () => this.identity?.credential?.(actor.id) };
   }
   async worktreePush(id, runId, generation, actor, input) {
     const operation = () => this.worktreePushOperation(id, runId, generation, actor, input);
@@ -468,7 +471,7 @@ export class Sessions {
     if (typeof task !== 'string' || !task.trim() || task.length > 4000) throw new ServiceError(400, 'Task must contain 1–4000 characters.');
     if (requestId !== undefined && (typeof requestId !== 'string' || !validId(requestId))) throw new ServiceError(400, 'Invalid request ID.');
     if (this.shared) actor = await this.actor(actor);
-    const target = this.shared ? taskRepository(actor, repository) : repository === undefined ? undefined : (() => { throw new ServiceError(403, 'Standalone task repository is not configured.'); })();
+    const target = this.shared ? taskRepository(this.policy, actor, repository) : repository === undefined ? undefined : (() => { throw new ServiceError(403, 'Standalone task repository is not configured.'); })();
     const hash = taskHash(task);
     const safeTask = await sanitized(task, this.redactor);
     if (requestId) {

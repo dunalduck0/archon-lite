@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const worktree = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const host = 'homeserver-dev';
-const origin = 'http://192.168.1.55:4501';
+const origin = process.env.C5_ORIGIN || 'http://192.168.1.55:4501';
 const base = '$HOME/arena/c5';
 const currentDir = join(tmpdir(), `c5-ubuntu-${createHash('sha256').update(worktree).digest('hex').slice(0, 16)}`);
 const currentPath = join(currentDir, 'current.json');
@@ -159,10 +159,12 @@ export function followGrantState(encrypted, cipher, now = Date.now()) {
     if (typeof grant?.token !== 'string' || !grant.token) return { state: 'invalid' };
     if (grant.expiresAt !== undefined && (typeof grant.expiresAt !== 'string' || !Number.isFinite(Date.parse(grant.expiresAt)))) return { state: 'invalid' };
   } catch { return { state: 'invalid' }; }
-  if (grant.expiresAt && Date.parse(grant.expiresAt) <= now) return { state: 'expired', expiresAt: grant.expiresAt };
-  return { state: 'valid', ...(grant.expiresAt ? { expiresAt: grant.expiresAt } : {}) };
+  const known = grant.expiryKnown === true || grant.expiryKnown === undefined && !!grant.refreshToken;
+  if (known && grant.expiresAt && Date.parse(grant.expiresAt) <= now) return { state: 'expired', expiresAt: grant.expiresAt };
+  return { state: 'valid', ...(known && grant.expiresAt ? { expiresAt: grant.expiresAt } : {}) };
 }
 export function followGrantFailure(grant, error, now = Date.now()) {
+  if (error?.status === 401) return { ...grant, state: 'rejected', status: 401 };
   if (grant?.state === 'valid' && (grant.expiresAt && Date.parse(grant.expiresAt) <= now || error?.status === 403 && /authorization expired/i.test(error.message || ''))) return { ...grant, state: 'expired' };
   return { ...grant, state: 'unavailable' };
 }
@@ -305,7 +307,7 @@ function command(executable, args, timeout = 30000, input) {
 }
 const ssh = (text, timeout, input) => command('ssh', [...sshOptions, '-T', host, text], timeout, input);
 const scp = (local, remote) => command('scp', [...sshOptions, '-B', '-q', '-r', local, `${host}:${remote}`], 60000);
-const remote = (id, action, ...args) => `node ${base}/${id}/source/scripts/ubuntu-remote.js ${quote(action)} ${quote(id)}${args.map(value => ` ${quote(value)}`).join('')}`;
+const remote = (id, action, ...args) => `${process.env.C5_TLS_CA ? `NODE_EXTRA_CA_CERTS=${quote(process.env.C5_TLS_CA)} ` : ''}node ${base}/${id}/source/scripts/ubuntu-remote.js ${quote(action)} ${quote(id)}${args.map(value => ` ${quote(value)}`).join('')}`;
 function parse(output) {
   const line = output.split(/\r?\n/).findLast(value => value.startsWith('C5_JSON:'));
   if (!line) throw new Error('Ubuntu returned no structured state.');
@@ -365,6 +367,13 @@ async function transfer(id, remoteRoot) {
   try { await scp(local.root, `${remoteRoot}/`); }
   finally { await rm(local.local, { recursive: true, force: true }); }
 }
+export async function refreshSource(id) {
+  if (!valid(id) || !await remoteExists(id)) throw new Error('Source refresh requires an existing owned deployment.');
+  const state = await status(id);
+  if (state.pid) throw new Error('Stop the owned Web process before refreshing source.');
+  await transfer(id, `/home/copilot-dev/arena/c5/${id}`);
+  return invoke(id, 'verify');
+}
 async function preflight(id, kind) {
   const helper = join(worktree, 'scripts', 'ubuntu-remote.js');
   const text = await readFile(helper, 'utf8');
@@ -383,7 +392,7 @@ async function prepare(id, kind, incomplete = false, onStaged = () => {}) {
     } finally { await rm(local, { recursive: true, force: true }); }
   } else await transfer(id, stagedRoot.root);
 }
-export async function start({ id = fresh(), mode = 'fixture', delay = '900', fixture = '', track = true, reuse = false, incomplete = false, database = false, backend, identity = process.env.IDENTITY_MODE || 'shared', oauth = process.env.GITHUB_OAUTH_MODE, seed = process.env.IDENTITY_SEED, clientId = process.env.GITHUB_CLIENT_ID, roster = process.env.IDENTITY_ROSTER, bobLogin = process.env.GITHUB_BOB_LOGIN, bobRepository = process.env.GITHUB_BOB_REPOSITORY, reviewer = process.env.GITHUB_PR_REVIEWER || process.env.GITHUB_REVIEWER } = {}) {
+export async function start({ id = fresh(), mode = 'sdk', delay = '900', fixture = '', track = true, reuse = false, incomplete = false, database = false, backend, identity = process.env.IDENTITY_MODE || 'shared', oauth = process.env.GITHUB_OAUTH_MODE, seed = process.env.IDENTITY_SEED, clientId = process.env.GITHUB_CLIENT_ID, roster = process.env.IDENTITY_ROSTER, bobLogin = process.env.GITHUB_BOB_LOGIN, bobRepository = process.env.GITHUB_BOB_REPOSITORY, reviewer = process.env.GITHUB_PR_REVIEWER || process.env.GITHUB_REVIEWER, repositories = process.env.GITHUB_REPOSITORIES, tlsCert = process.env.TLS_CERT_FILE, tlsKey = process.env.TLS_KEY_FILE, publicOrigin = process.env.PUBLIC_ORIGIN } = {}) {
   if (!valid(id)) throw new Error('Invalid deployment ID.');
   const selection = backendSelection(backend, database, identity);
   database = selection === 'postgres';
@@ -407,7 +416,7 @@ export async function start({ id = fresh(), mode = 'fixture', delay = '900', fix
         if (!(await invoke(id, 'db-status')).ready) throw new Error('Owned PostgreSQL is not ready for Web restart.');
       } else await invoke(id, 'db-start');
     }
-    const result = await invoke(id, 'start', mode, delay, fixture, database ? 'postgres' : 'disk', identity, oauth || 'github', seed || '', clientId || '', roster || '', bobLogin || '', bobRepository || '', reviewer || '');
+    const result = await invoke(id, 'start', mode, delay, fixture, database ? 'postgres' : 'disk', identity, oauth || 'github', seed || '', clientId || '', roster || '', bobLogin || '', bobRepository || '', reviewer || '', repositories || '', tlsCert || '', tlsKey || '', publicOrigin || '');
     await wait(localHealth);
     if (track) await remember(id);
     return { ...result, windowsHealth: true, bundledRuntime: true, origin };
@@ -483,6 +492,7 @@ export async function observePostgresPullRequests(id, session) {
   return JSON.parse(result.rows[0]);
 }
 export async function livePreflight(id, options) { return invoke(id, 'live-preflight', JSON.stringify(options)); }
+export async function liveSdkProbe(id) { return invoke(id, 'live-sdk-probe'); }
 export async function liveFollowPreflight(id, options) { return invoke(id, 'follow-preflight', JSON.stringify(options)); }
 export async function liveGithub(id, account, repository, number) {
   if (!['alice', 'bob'].includes(account) || !['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(repository) || !Number.isSafeInteger(number) || number < 1) throw new Error('Invalid live GitHub observation.');

@@ -6,6 +6,7 @@ import { listen, validateListener } from './index.js';
 import { GitHubOAuth, Identity, identitySelection, operatorRoster, grantCipher } from '../identity/index.js';
 import { createWorktree } from '../agent/worktree.js';
 import { publicOrigin, transport, webProtocol } from './tls.js';
+import { repositoryPolicy } from '../identity/repositories.js';
 
 export async function startServer({ env = process.env, agent = {}, oauth, seed = [], credentials } = {}) {
   const config = validateListener(env.HOST || '127.0.0.1', env.PORT === undefined ? 4500 : env.PORT);
@@ -19,13 +20,14 @@ export async function startServer({ env = process.env, agent = {}, oauth, seed =
   if (data === process.cwd() || (data.startsWith(`${process.cwd()}${process.platform === 'win32' ? '\\' : '/'}`) && !data.split(process.platform === 'win32' ? '\\' : '/').at(-1).startsWith('c5-'))) throw new Error('DATA_DIR must be outside source control or a c5- directory.');
   const backend = selection.backend;
   if (backend === 'disk') await mkdir(data, { recursive: true });
-  const sessions = createSessions({ backend, url: env.DATABASE_URL, directory: data, shared: selection.mode === 'shared', agent: { mode: selection.agent, baseDirectory: join(data, 'sdk'), fixtureDelay: Number(env.FIXTURE_DELAY || 900), fixtureFail: env.FIXTURE_FAIL || '', ...agent } });
-  if (env.WORKTREE_SOURCES) sessions.worktree = createWorktree({ store: sessions.store });
+  const policy = repositoryPolicy(env.GITHUB_REPOSITORIES || env.IDENTITY_ROSTER || []);
+  const sessions = createSessions({ backend, url: env.DATABASE_URL, directory: data, shared: selection.mode === 'shared', policy, agent: { mode: selection.agent, baseDirectory: join(data, 'sdk'), fixtureDelay: Number(env.FIXTURE_DELAY || 900), fixtureFail: env.FIXTURE_FAIL || '', ...agent } });
+  if (env.WORKTREE_SOURCES) sessions.worktree = createWorktree({ store: sessions.store, policy: sessions.policy });
   if (oauthMode !== 'github' && (oauthMode !== 'standin' || !oauth)) throw new Error('GITHUB_OAUTH_MODE must be github; stand-in requires test injection.');
   oauth ||= new GitHubOAuth({ device: true, clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET, callback: env.GITHUB_CALLBACK_URL });
   const roster = operatorRoster(env.IDENTITY_ROSTER);
   if (roster.length) seed = roster;
-  const identity = selection.mode === 'shared' ? new Identity(sessions.store, { oauth, seed, origin: origin || `${protocol}://${host}:${config.port}`, credentials, cipher: await grantCipher(data) }) : undefined;
+  const identity = selection.mode === 'shared' ? new Identity(sessions.store, { oauth, seed, origin: origin || `${protocol}://${host}:${config.port}`, credentials, cipher: await grantCipher(data), policy }) : undefined;
   if (identity) sessions.attachIdentity(identity);
   try { await sessions.init(); await identity?.init(); } catch (error) { await sessions.close(); throw error; }
   if (identity) sessions.startPolling();

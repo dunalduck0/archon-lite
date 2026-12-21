@@ -2,11 +2,19 @@ import { createHash, randomBytes, createCipheriv, createDecipheriv } from 'node:
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ServiceError, safetyGate } from '../store/common.js';
+import { repositoryPolicy } from './repositories.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const token = () => randomBytes(32).toString('base64url');
 const accountId = value => (typeof value === 'string' || typeof value === 'number') && String(value).trim() && String(value).length <= 100 ? String(value) : null;
 const safe = (status, message) => new ServiceError(status, message);
+const grantValue = (value, now) => {
+  const number = key => Number.isFinite(Number(value[key])) && Number(value[key]) > 0 ? Number(value[key]) : undefined;
+  return { token: value.access_token, scopes: typeof value.scope === 'string' ? value.scope.split(/[ ,]+/).filter(Boolean) : [], type: value.token_type || 'bearer',
+    expiryKnown: !!number('expires_in'), ...(number('expires_in') ? { expiresAt: new Date(now() + number('expires_in') * 1000).toISOString() } : {}),
+    ...(typeof value.refresh_token === 'string' && value.refresh_token ? { refreshToken: value.refresh_token } : {}),
+    ...(number('refresh_token_expires_in') ? { refreshExpiresAt: new Date(now() + number('refresh_token_expires_in') * 1000).toISOString() } : {}) };
+};
 
 export async function grantCipher(directory) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -94,17 +102,35 @@ export class GitHubOAuth {
       if (value.error === 'authorization_pending' || value.error === 'slow_down') return { pending: true, interval: value.interval || 5 };
       if (value.error) throw safe(403, 'GitHub device sign-in expired or was denied.');
       if (typeof value.access_token !== 'string' || !value.access_token) throw new Error();
-      return { token: value.access_token, scopes: typeof value.scope === 'string' ? value.scope.split(/[ ,]+/) : [], type: value.token_type || 'bearer', expiresAt: new Date(this.now() + (value.expires_in ? Number(value.expires_in) : 28800) * 1000).toISOString() };
+      return grantValue(value, this.now);
     } catch (error) { if (error instanceof ServiceError) throw error; throw safe(503, 'GitHub device sign-in is unavailable.'); }
+  }
+  async refresh(grant) {
+    if (!grant?.refreshToken) return undefined;
+    const body = new URLSearchParams({ client_id: this.clientId, grant_type: 'refresh_token', refresh_token: grant.refreshToken, ...(this.clientSecret ? { client_secret: this.clientSecret } : {}) });
+    try {
+      const response = await this.fetcher('https://github.com/login/oauth/access_token', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, body, signal: AbortSignal.timeout(8000) });
+      const value = await response.json();
+      if (value?.error) {
+        if (['bad_refresh_token', 'invalid_grant', 'incorrect_client_credentials', 'invalid_client', 'access_denied'].includes(value.error) || response.status === 400 || response.status === 401 || response.status === 403) throw safe(403, 'GitHub authorization expired; sign in again.');
+        throw safe(503, 'GitHub grant refresh is unavailable.');
+      }
+      if (!response.ok || typeof value?.access_token !== 'string' || !value.access_token) {
+        if ([400, 401, 403].includes(response.status)) throw safe(403, 'GitHub authorization expired; sign in again.');
+        throw safe(503, 'GitHub grant refresh is unavailable.');
+      }
+      return { ...grantValue(value, this.now), ...(value.refresh_token ? {} : { refreshToken: grant.refreshToken, ...(grant.refreshExpiresAt ? { refreshExpiresAt: grant.refreshExpiresAt } : {}) }) };
+    } catch (error) { if (error instanceof ServiceError) throw error; throw safe(503, 'GitHub grant refresh is unavailable.'); }
   }
   async account(grant) {
     try {
       const response = await this.fetcher('https://api.github.com/user', { headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${grant.token}`, 'User-Agent': 'Archon-Lite' }, signal: AbortSignal.timeout(8000) });
+      if (response.status === 401) throw safe(401, 'GitHub stored grant was rejected (401).');
       if (!response.ok) throw new Error();
       const user = await response.json();
       if (!accountId(user.id) || typeof user.login !== 'string' || !user.login) throw new Error();
       return { id: accountId(user.id), login: user.login };
-    } catch { throw safe(403, 'GitHub sign-in failed.'); }
+    } catch (error) { if (error instanceof ServiceError) throw error; throw safe(403, 'GitHub sign-in failed.'); }
   }
   authorize(origin, state, verifier) {
     const redirect = this.configure(origin);
@@ -127,14 +153,16 @@ export class GitHubOAuth {
       if (!userResponse.ok) throw new Error();
       const user = await userResponse.json();
       if (!accountId(user.id) || typeof user.login !== 'string' || !user.login) throw new Error();
-      return { id: accountId(user.id), login: user.login };
+      return { id: accountId(user.id), login: user.login, grant: grantValue(value, this.now) };
     } catch { throw safe(403, 'GitHub sign-in failed.'); }
   }
 }
 
 export class Identity {
-  constructor(store, { oauth, seed = [], now = () => Date.now(), origin, stateTtl = 300000, sessionTtl = 7 * 86400000, credentials, credential, cipher } = {}) {
+  constructor(store, { oauth, seed = [], now = () => Date.now(), origin, stateTtl = 300000, sessionTtl = 7 * 86400000, credentials, credential, cipher, policy } = {}) {
     this.store = store; this.oauth = oauth || new GitHubOAuth(); this.seed = seed; this.now = now; this.origin = origin; this.stateTtl = stateTtl; this.sessionTtl = sessionTtl; this.credentials = credentials || credential; this.cipher = cipher;
+    this.refreshing = new Map();
+    this.repositories = repositoryPolicy(policy);
   }
   async init() {
     for (const account of this.seed) {
@@ -198,7 +226,8 @@ export class Identity {
     let verified;
     try { verified = await this.oauth.exchange({ code, verifier: saved.verifier, origin }); }
     catch (error) { if (error instanceof ServiceError) throw error; throw safe(403, 'GitHub sign-in failed.'); }
-    return this.finish(verified);
+    const { grant, ...account } = verified;
+    return this.finish(account, grant);
   }
   async actor(browser) {
     if (typeof browser !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(browser)) throw safe(401, 'Sign in to continue.');
@@ -212,11 +241,44 @@ export class Identity {
   async logout(browser) {
     if (typeof browser === 'string' && /^[A-Za-z0-9_-]{43}$/.test(browser)) await this.store.deleteBrowser(hash(browser));
   }
-  async credential(account) {
+  async credential(account, { rejected } = {}) {
     if (!account || !(await this.store.account(account))?.admitted) throw safe(403, 'Not admitted.');
-    const stored = this.cipher && this.store.grant ? await this.store.grant(account) : undefined;
-    if (stored) {
-      try { const grant = this.cipher.open(stored); if (grant?.expiresAt && new Date(grant.expiresAt).getTime() <= this.now()) throw safe(403, 'GitHub authorization expired; sign in again.'); if (grant?.token) return grant; } catch (error) { if (error instanceof ServiceError) throw error; throw safe(503, 'GitHub account grant is unavailable.'); }
+    if (this.cipher && this.store.grant) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const stored = await this.store.grant(account);
+        if (!stored) break;
+        let grant;
+        try { grant = this.cipher.open(stored); if (!grant?.token) throw new Error(); } catch { throw safe(503, 'GitHub account grant is unavailable.'); }
+        const expiryKnown = grant.expiryKnown === true || grant.expiryKnown === undefined && !!grant.refreshToken;
+        const expired = expiryKnown && grant.expiresAt && new Date(grant.expiresAt).getTime() <= this.now() + 60000;
+        if (!expired && (!rejected || rejected !== grant.token)) return grant;
+        if (!grant.refreshToken || grant.refreshExpiresAt && new Date(grant.refreshExpiresAt).getTime() <= this.now()) throw safe(403, 'GitHub authorization expired; sign in again.');
+        if (this.refreshing.has(account)) {
+          const pending = this.refreshing.get(account);
+          const refreshed = await pending;
+          if (refreshed?.token && refreshed.token !== rejected) return refreshed;
+          continue;
+        }
+        const operation = (async () => {
+          const current = await this.store.grant(account);
+          if (current !== stored) return undefined;
+          if (typeof this.oauth.refresh !== 'function') throw safe(403, 'GitHub authorization expired; sign in again.');
+          let refreshed;
+          try { refreshed = await this.oauth.refresh(grant); } catch (error) { if (error instanceof ServiceError) throw error; throw safe(503, 'GitHub grant refresh is unavailable.'); }
+          if (!refreshed?.token) throw safe(403, 'GitHub authorization expired; sign in again.');
+          const next = { ...refreshed, version: hash(refreshed.token) };
+          const encrypted = this.cipher.seal(next);
+          if (this.store.updateGrant) { if (!await this.store.updateGrant(account, stored, encrypted)) return undefined; }
+          else await this.store.saveGrant(account, encrypted);
+          return next;
+        })();
+        this.refreshing.set(account, operation);
+        try {
+          const refreshed = await operation;
+          if (refreshed?.token && refreshed.token !== rejected) return refreshed;
+        } finally { if (this.refreshing.get(account) === operation) this.refreshing.delete(account); }
+      }
+      throw safe(503, 'GitHub account grant changed; retry.');
     }
     if (this.credentials) {
       const value = typeof this.credentials === 'function' ? await this.credentials(account) : typeof this.credentials.resolve === 'function' ? await this.credentials.resolve(account) : this.credentials instanceof Map ? await this.credentials.get(account) : await this.credentials[account];

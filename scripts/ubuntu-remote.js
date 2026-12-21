@@ -8,7 +8,7 @@ import { join } from 'node:path';
 const base = join(homedir(), 'arena', 'c5');
 const host = '192.168.1.55';
 const port = 4501;
-const origin = `http://${host}:${port}`;
+let origin = process.env.PUBLIC_ORIGIN || `http://${host}:${port}`;
 const id = process.argv[3];
 if (!/^c5-[a-f0-9]{32}$/.test(id || '')) throw new Error('Invalid deployment ID.');
 const root = join(base, id);
@@ -31,6 +31,7 @@ const emit = value => console.log(`C5_JSON:${JSON.stringify(value)}`);
 const fail = text => { throw new Error(text); };
 const state = async () => { try { return JSON.parse(await readFile(statePath, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
 const dbState = async () => { try { return JSON.parse(await readFile(databasePath, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
+if (action !== 'start' && action !== 'preflight') origin = (await state())?.publicOrigin || origin;
 const socket = pid => {
   try { return readdir(`/proc/${pid}/fd`).then(async names => {
     const links = await Promise.all(names.map(name => readlink(`/proc/${pid}/fd/${name}`).catch(error => {
@@ -334,13 +335,14 @@ async function storeCheck() {
   if (output.code !== 0) fail(`Ubuntu Store integration failed: ${output.text.replaceAll(url, '[redacted]')}`);
   const line = output.text.split('\n').find(value => value.startsWith('STORE_PASS:'));
   if (!line) fail('Ubuntu Store integration returned no proof.');
+  const transcript = output.text.split('\n').filter(value => value.startsWith('PROOF:')).map(value => value.slice(6).trim());
   const tls = process.argv[4];
   if (tls && tls !== 'https') fail('Invalid Store transport.');
   if (tls) {
     const proof = await command(process.execPath, ['--test', 'test/tls.test.js'], { cwd: source, timeout: 30000, limit: 12000 });
     if (proof.code !== 0 || !proof.text.includes('M-31 protected HTTPS')) fail('Ubuntu HTTPS integration failed.');
   }
-  emit({ id, passed: true, evidence: line.slice(11), ...(tls ? { https: true } : {}) });
+  emit({ id, passed: true, evidence: line.slice(11), transcript, ...(tls ? { https: true } : {}) });
 }
 async function start() {
   await safeRoot();
@@ -368,6 +370,9 @@ async function start() {
   const bobLogin = process.argv[13] || '';
   const bobRepository = process.argv[14] || '';
   const reviewer = process.argv[15] || '';
+  const repositories = process.argv[16] || '';
+  const tlsCert = process.argv[17] || ''; const tlsKey = process.argv[18] || ''; const publicOrigin = process.argv[19] || '';
+  if (publicOrigin) origin = publicOrigin;
   if (clientId && !/^[A-Za-z0-9_]{1,100}$/.test(clientId)) fail('Invalid GitHub OAuth client ID.');
   if (roster) { try { const value = JSON.parse(roster); if (!Array.isArray(value) || value.length > 10 || value.some(item => !/^\d{1,100}$/.test(String(item.id)) || !/^[A-Za-z0-9_-]{1,100}$/.test(item.login))) fail(); } catch { fail('Invalid live roster.'); } }
   if (bobLogin && !/^[A-Za-z0-9_-]{1,100}$/.test(bobLogin) || bobRepository && !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(bobRepository)) fail('Invalid Bob repository configuration.');
@@ -378,7 +383,7 @@ async function start() {
   const output = openSync(log, 'a', 0o600);
   let child;
   try {
-    child = spawn(process.execPath, [mode === 'fixture' || oauth === 'standin' ? 'test/server.js' : 'src/web/server.js'], { cwd: source, detached: true, stdio: ['ignore', output, output], env: { ...process.env, HOST: host, PORT: String(port), DATA_DIR: data, STORE_BACKEND: backend, IDENTITY_MODE: identityMode, GITHUB_OAUTH_MODE: oauth, IDENTITY_SEED: seed, GITHUB_CLIENT_ID: clientId, IDENTITY_ROSTER: roster, GITHUB_BOB_LOGIN: bobLogin, GITHUB_BOB_REPOSITORY: bobRepository, GITHUB_PR_REVIEWER: reviewer, ...(url ? { DATABASE_URL: url } : {}), AGENT_MODE: mode, FIXTURE_DELAY: delay, FIXTURE_FAIL: fixture } });
+    child = spawn(process.execPath, [mode === 'fixture' || oauth === 'standin' ? 'test/server.js' : 'src/web/server.js'], { cwd: source, detached: true, stdio: ['ignore', output, output], env: { ...process.env, HOST: host, PORT: String(port), DATA_DIR: data, STORE_BACKEND: backend, IDENTITY_MODE: identityMode, GITHUB_OAUTH_MODE: oauth, IDENTITY_SEED: seed, GITHUB_CLIENT_ID: clientId, IDENTITY_ROSTER: roster, GITHUB_REPOSITORIES: repositories, GITHUB_BOB_LOGIN: bobLogin, GITHUB_BOB_REPOSITORY: bobRepository, GITHUB_PR_REVIEWER: reviewer, ...(tlsCert ? { TLS_CERT_FILE: tlsCert, TLS_KEY_FILE: tlsKey, PUBLIC_ORIGIN: publicOrigin } : {}), ...(url ? { DATABASE_URL: url } : {}), AGENT_MODE: mode, FIXTURE_DELAY: delay, FIXTURE_FAIL: fixture } });
     if (!child.pid) fail('Ubuntu service did not start.');
     child.unref();
   } finally { closeSync(output); }
@@ -386,7 +391,7 @@ async function start() {
   try {
     const current = await identity(child.pid);
     if (!current) fail('Ubuntu service identity unavailable.');
-    value = { id, source, data, pid: child.pid, ticks: current.ticks, mode, fixture, delay, backend, identity: identityMode, oauth, seed, ...(reviewer ? { reviewer } : {}) };
+    value = { id, source, data, pid: child.pid, ticks: current.ticks, mode, fixture, delay, backend, identity: identityMode, oauth, seed, ...(reviewer ? { reviewer } : {}), ...(publicOrigin ? { publicOrigin } : {}) };
     await save(value);
   } catch (error) {
     child.kill('SIGTERM');
@@ -485,7 +490,7 @@ async function observeArtifacts() {
     await observerLogout(browser);
   }
 }
-const liveAccounts = [{ id: '51274745', login: 'dunalduck0' }, { id: '371530974', login: 'dunalduck2' }];
+const liveAccounts = [{ id: '51274745', login: 'dunalduck0', repository: 'dunalduck0/archon-lite-arena', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] }, { id: '371530974', login: 'dunalduck2', repository: 'dunalduck2/archon-lite-arena-bob', checks: false }];
 async function liveIdentity(readOnly = false) {
   const value = await state();
   if (value && (value.identity !== 'shared' || value.backend !== 'postgres' || value.oauth !== 'github' || value.mode !== 'sdk')) fail('Live observation requires owned shared PostgreSQL, real DEVICE OAuth and SDK mode.');
@@ -518,9 +523,9 @@ async function liveIdentity(readOnly = false) {
         return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'));
       } };
     } else cipher = await grantCipher(data);
-    const identity = new Identity(store, { oauth, seed: readOnly ? [] : liveAccounts, cipher });
+    const identity = new Identity(store, { oauth, seed: readOnly ? [] : liveAccounts, cipher, policy: liveAccounts });
     if (!readOnly) await identity.init();
-    return { store, oauth, identity, github: new GitHubPR({ identity }) };
+    return { store, oauth, identity, github: new GitHubPR({ identity, policy: liveAccounts }) };
   } catch (error) { await store.close().catch(() => {}); throw error; }
 }
 async function livePreflight() {
@@ -625,6 +630,28 @@ async function liveGithub() {
     emit({ number: input.number, url: pr.html_url, headSha: pr.head.sha, lifecycle: value });
   } finally { await deployment.store.close(); }
 }
+async function liveSdkProbe() {
+  const { createAdapter } = await import(join(source, 'src', 'agent', 'index.js'));
+  const deployment = await liveIdentity(true);
+  const adapter = createAdapter({ mode: 'sdk', shared: true, identity: deployment.identity, baseDirectory: join(data, 'sdk') });
+  try {
+    const accounts = [];
+    for (const account of liveAccounts) {
+      const outcome = await new Promise((resolve, reject) => {
+        let sdkSessionId; let timer;
+        const handle = adapter.start('Reply with exactly LIVE. Do not use tools.', event => {
+          if (event.type === 'sdk-session') sdkSessionId = event.id;
+          if (event.type !== 'result' && event.type !== 'failure') return;
+          clearTimeout(timer); resolve({ account: account.id, login: account.login, mode: 'sdk', state: event.type === 'result' ? 'completed' : 'failed', ...(sdkSessionId ? { sdkSessionId } : {}), result: event.text });
+        }, account);
+        timer = setTimeout(() => { handle.cancel(); reject(new Error(`Live SDK probe timed out for ${account.login}.`)); }, 60000);
+      });
+      if (outcome.state !== 'completed' || outcome.result !== 'LIVE' || !outcome.sdkSessionId) fail(`Live SDK did not return the expected response for ${account.login}: ${outcome.result}`);
+      accounts.push(outcome);
+    }
+    emit({ accounts });
+  } finally { await adapter.close(); await deployment.store.close(); }
+}
 async function cleanup() {
   await safeRoot();
   if (await state()) await stop();
@@ -651,6 +678,7 @@ try {
     case 'follow-preflight': await followPreflight(); break;
     case 'live-http': await liveHttp(); break;
     case 'live-github': await liveGithub(); break;
+    case 'live-sdk-probe': await liveSdkProbe(); break;
     case 'cleanup': await cleanup(); break;
     case 'db-start': await dbStart(); break;
     case 'db-status': emit(await dbStatus(process.argv[4])); break;

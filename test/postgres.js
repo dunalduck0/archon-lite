@@ -1,18 +1,26 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { backupState, dockerDatabase, restoreState } from '../scripts/backup.js';
 import pg from 'pg';
+import express from 'express';
 import { createStore } from '../src/store/index.js';
 import { Sessions } from '../src/sessions/index.js';
 import { safety, safetyGate } from '../src/store/common.js';
 import { createAdapter } from '../src/agent/index.js';
 import { listen } from '../src/web/index.js';
+import { createWorktree } from '../src/agent/worktree.js';
+import { GitHubPR } from '../src/pull-requests/index.js';
+import { Identity } from '../src/identity/index.js';
+import { measuredCapacity } from '../src/sessions/capacity.js';
+import { reconcileSafety } from '../src/store/common.js';
 import { identityIntegration, redactionIntegration, discoveryIntegration, toolsIntegration, memoryIntegration, artifactsIntegration, pullRequestsIntegration, questionIntegration } from './identity-postgres.js';
+import './helpers.js';
 
 const url = process.env.DATABASE_URL;
 const deployment = process.env.C5_DEPLOYMENT_ID;
@@ -20,6 +28,7 @@ process.on('uncaughtException', error => { console.error((error.stack || error.m
 assert.ok(url && deployment, 'Ubuntu database context is required.');
 const services = [];
 const servers = [];
+const proof = (name, data) => console.log(`PROOF: ${name} ${JSON.stringify(data)}`);
 const makeStore = () => createStore({ backend: 'postgres', url });
 function controlled() {
   const calls = [];
@@ -99,6 +108,7 @@ async function activeRecovery() {
   assert.equal((await restored.load(id)).runs[0].state, 'active');
   await restored.close();
   await observer.end();
+  return { sessionId: id, runId: run.id, sdkSessionId: sdkId, registered: registered.rows[0], verification: verification.rowCount, resumed: calls[1].type };
 }
 async function feedbackIntegration() {
   const observer = new pg.Client({ connectionString: url }); await observer.connect();
@@ -123,6 +133,7 @@ async function feedbackIntegration() {
   assert.equal(await second.dispatchFeedback(follow), false);
   assert.equal(calls.length, 2);
   await first.close(); await second.close(); await observer.end();
+  return { sessionId: id, runId: run.id, followId: follow.id, marker: true, dispatched: calls.length - 1, replay: false };
 }
 async function commentIntegration() {
   const observer = new pg.Client({ connectionString: url }); await observer.connect();
@@ -142,14 +153,55 @@ async function commentIntegration() {
   await sessions.pullRequests.recover();
   assert.deepEqual((await observer.query("SELECT state,data->>'commentId' AS comment FROM c5_pull_requests WHERE operation='pr_comment' AND run_id=$1", [run.id])).rows, [{ state: 'confirmed', comment: '19' }]);
   await sessions.close(); await observer.end();
+  return { sessionId: id, runId: run.id, intentId: opened.id, state: 'confirmed', commentId: '19' };
 }
 async function safetyIntegration() {
   const first = makeStore(); const second = makeStore();
   assert.equal(await safety(first), undefined);
-  assert.deepEqual(await safety(first, 'isolation'), { suspended: true, reason: 'isolation' });
+  const root = await mkdtemp(join(tmpdir(), 'c5-safety-')); const source = join(root, 'source'); const repository = 'fixture/safety'; const actor = { id: `safety-${randomUUID()}`, login: 'Safety actor' };
+  if (!await first.admit(actor)) {
+    const disposable = (await first.roster()).find(value => !/^\d+$/.test(value.id));
+    assert.ok(disposable); await first.revoke(disposable.id); assert.equal(await first.admit(actor), true);
+  }
+  const reader = new Identity(first);
+  const browser = (await reader.finish(actor)).token;
+  const realWeb = await listen({ sessions: new Sessions(first, { select: () => ({ mode: 'fixture' }), start() { return { cancel() {} }; } }, { shared: true, identity: reader }), identity: reader, host: '127.0.0.1', port: 0, ephemeral: true });
+  const realOrigin = `http://127.0.0.1:${realWeb.address().port}`;
+  const protectedRead = async () => (await fetch(`${realOrigin}/api/identity`, { headers: { Cookie: `c5_session=${browser}` } })).status;
+  await mkdir(source);
+  const git = async (...args) => { const child = spawn('git', args, { stdio: 'ignore' }); const [code] = await once(child, 'close'); assert.equal(code, 0); };
+  await git('init', '-b', 'main', source); await git('-C', source, 'remote', 'add', 'origin', `https://github.com/${repository}.git`);
+  await writeFile(join(source, 'tracked.txt'), 'base'); await git('-C', source, 'add', '.'); await git('-C', source, '-c', 'user.name=C5', '-c', 'user.email=c5@example.test', 'commit', '-m', 'fixture');
+  const other = { id: `safety-other-${randomUUID()}`, login: 'Safety other' };
+  const policy = [{ id: actor.id, repository }, { id: other.id, repository }];
+  const worktree = createWorktree({ root: join(root, 'trees'), sources: { [repository]: source }, policy, store: first });
+  const scope = owner => ({ sessionId: 'safety-proof', runId: 'run', actor: owner, generation: 0 });
+  await worktree.allocate(scope(actor));
+  const image = spawn('docker', ['image', 'inspect', 'node:24-bookworm'], { stdio: 'ignore' });
+  const [imageCode] = await once(image, 'close');
+  if (imageCode !== 0) throw new Error('Owned Ubuntu Docker image node:24-bookworm is unavailable.');
+  const container = await worktree.execute(scope(actor), 'status');
+  assert.equal(container.code, 0, container.stderr);
+  await assert.rejects(createWorktree({ root: join(root, 'trees'), sources: { [repository]: source }, policy, store: second }).allocate(scope(other)), error => error.status === 409);
   assert.deepEqual(await safety(second), { suspended: true, reason: 'isolation' });
   await assert.rejects(safetyGate(second), /suspended/);
-  await first.close(); await second.close();
+  const github = new GitHubPR({ identity: { store: second }, fetcher: () => { throw new Error('must not call GitHub'); } });
+  await assert.rejects(github.request('fixture', '/repos/fixture/safety', { method: 'POST' }), error => error.status === 503);
+  const identity = new Identity(second, { seed: [{ id: 'new-safety-account' }] });
+  await assert.rejects(identity.init(), error => error.status === 503);
+  const gate = express(); gate.post('/probe-new-admission', async (_request, response) => { try { await identity.init(); response.sendStatus(200); } catch (error) { response.status(error.status || 500).json({ status: error.status }); } });
+  const gateServer = await new Promise(resolve => { const server = gate.listen(0, '127.0.0.1', () => resolve(server)); });
+  const transport = await fetch(`http://127.0.0.1:${gateServer.address().port}/probe-new-admission`, { method: 'POST' });
+  assert.equal(transport.status, 503); assert.equal(await protectedRead(), 200);
+  gateServer.closeAllConnections?.(); await new Promise(resolve => gateServer.close(resolve));
+  realWeb.closeAllConnections?.(); await new Promise(resolve => realWeb.close(resolve));
+  const observer = new pg.Client({ connectionString: url }); await observer.connect();
+  const row = (await observer.query('SELECT reason FROM c5_safety WHERE id=1')).rows[0];
+  proof('isolation', { docker: 'node:24-bookworm', status: container.code, mismatch: 409, githubWrite: 503, newAdmission: 503, http: transport.status, httpProbe: 'test wrapper calling real Identity.init', protectedRead: 200, sql: row });
+  const third = makeStore(); assert.deepEqual(await safety(third), { suspended: true, reason: 'isolation' });
+  proof('isolation-restart', { store: 'new PostgreSQL client', suspension: await safety(third) });
+  await observer.end(); await worktree.cancel(scope(actor)); await worktree.recover(); await rm(root, { recursive: true, force: true });
+  await first.close(); await second.close(); await third.close();
 }
 async function backupRecovery() {
   const root = await mkdtemp(join(tmpdir(), 'c5-backup-')); const data = join(root, 'data'); const destination = join(root, 'backup'); const source = join(root, 'source');
@@ -177,6 +229,8 @@ async function backupRecovery() {
     await command('createdb', target);
     created = true;
     await backupState({ data, destination, database: dockerDatabase(container) });
+    const dump = await import('node:fs/promises').then(fs => fs.stat(join(destination, 'database.dump')));
+    proof('pg_dump', { format: 'custom', bytes: dump.size, protectedKey: true });
     await rename(data, join(root, 'old-data'));
     await restoreState({ data, destination, database: dockerDatabase(container, target) });
     assert.equal(await readFile(join(data, 'identity-grant.key'), 'utf8'), 'protected-test-key');
@@ -185,11 +239,32 @@ async function backupRecovery() {
     const restoredUrl = new URL(url); restoredUrl.pathname = `/${target}`;
     const observer = new pg.Client({ connectionString: restoredUrl.toString() }); await observer.connect();
     const result = await observer.query('SELECT id FROM c5_sessions WHERE id=$1', [session]);
-    assert.equal(result.rows[0].id, session); await observer.end();
+    assert.equal(result.rows[0].id, session);
+    assert.deepEqual((await observer.query('SELECT id FROM c5_restore_fence')).rows, [{ id: 1 }]);
+    const restoredStore = createStore({ backend: 'postgres', url: restoredUrl.toString() });
+    await assert.rejects(safetyGate(restoredStore), /restore reconciliation/);
+    assert.equal(await reconcileSafety(restoredStore), undefined);
+    assert.deepEqual((await observer.query('SELECT id FROM c5_restore_fence')).rows, []);
+    proof('pg_restore', { exit: 0, restoredSession: result.rows[0].id, fence: '503 until explicit reconciliation', outstanding: 0, after: 'cleared', retainedWorktree: 'tracked.txt', protectedKey: true });
+    await restoredStore.close(); await observer.end();
   } finally {
     if (created) await command('dropdb', target);
     await rm(root, { recursive: true, force: true });
   }
+}
+async function capacityIntegration() {
+  const cpu = os.availableParallelism(); const memory = os.freemem(); const limit = measuredCapacity();
+  assert.equal(limit, Math.max(1, Math.min(cpu, Math.floor(memory / (256 * 1024 * 1024)))));
+  const calls = []; const adapter = { select: () => ({ mode: 'fixture' }), start(task, cb) { calls.push({ task, cb }); return { cancel() {} }; } };
+  const first = new Sessions(makeStore(), adapter, { shared: true, identity: { admitted: async () => true }, capacity: () => 1 });
+  const actor = { id: 'capacity', login: 'Capacity' };
+  const a = (await first.create(actor)).id; const b = (await first.create(actor)).id;
+  const one = await first.submit(a, 'capacity-one', 'capacity-one', actor); const two = await first.submit(b, 'capacity-two', 'capacity-two', actor);
+  assert.equal(one.state, 'active'); assert.equal(two.state, 'queued');
+  await first.stop(a, one.id, actor);
+  await until(async () => (await first.load(b)).runs[0].state === 'active');
+  proof('capacity', { cpu, freeBytes: memory, perRunBytes: 256 * 1024 * 1024, derived: limit, queue: two.state, released: 'active', separateSessions: true, sdk: 'fixture only' });
+  await first.close();
 }
 const failure = 'private-value-123 https://private.example/path';
 const a = controlled(); const b = controlled();
@@ -304,10 +379,11 @@ await memoryIntegration(url);
 await artifactsIntegration(url);
 await pullRequestsIntegration(url);
 await identityIntegration(url, helper);
-await activeRecovery();
-await feedbackIntegration();
-await commentIntegration();
+proof('sdk-recovery', await activeRecovery());
+proof('feedback', await feedbackIntegration());
+proof('comment', await commentIntegration());
 await backupRecovery();
+await capacityIntegration();
 await safetyIntegration();
 console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery / registered active SDK exact ID restart / durable feedback dispatch and replay / PR comment recovery / real PostgreSQL backup restore and retained protected key and worktree data / durable safety suspension');
 

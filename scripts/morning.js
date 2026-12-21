@@ -123,6 +123,14 @@ async function run(command, args, action) {
 }
 async function main() {
   const options = morningOptions(process.argv.slice(2));
+  if (options.id === morningId) {
+    process.env.C5_ORIGIN ||= 'https://192.168.1.55:4501';
+    process.env.PUBLIC_ORIGIN ||= process.env.C5_ORIGIN;
+    process.env.C5_TLS_CA ||= `/home/copilot-dev/arena/c5/${morningId}-data/tls.crt`;
+    process.env.TLS_CERT_FILE ||= process.env.C5_TLS_CA;
+    process.env.TLS_KEY_FILE ||= `/home/copilot-dev/arena/c5/${morningId}-data/tls.key`;
+    process.env.NODE_EXTRA_CA_CERTS ||= join(tmpdir(), 'c5-owned-tls.crt');
+  }
   if (options.action === 'refresh') {
     const value = await liveRefresh(options.id);
     console.log(`MORNING refresh ${JSON.stringify(value)}`);

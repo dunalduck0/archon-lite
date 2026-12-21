@@ -15,6 +15,11 @@ const protectedValue = async (value, redactor) => {
   return safe;
 };
 const prLocks = new Map();
+const pendingPushEvents = events => {
+  const states = new Map();
+  for (const event of events || []) { const match = event.text?.match(/^Git push ([a-f0-9]{64}): (pending|confirmed)\.$/); if (match) states.set(match[1], match[2]); }
+  return [...states.values()].includes('pending');
+};
 const prLock = (key, operation) => {
   const previous = prLocks.get(key) || Promise.resolve();
   const next = previous.catch(() => {}).then(operation);
@@ -55,7 +60,7 @@ export class Store {
       let state;
       try { state = JSON.parse(await this.io.readFile(path, 'utf8')); }
       catch (error) { if (error.code !== 'ENOENT') throw new ServiceError(503, 'Safety state is unavailable.'); }
-      if (state && (state.suspended !== true || !['isolation', 'attribution'].includes(state.reason))) throw new ServiceError(503, 'Safety state is unavailable.');
+      if (state && (state.suspended !== true || !['isolation', 'attribution', 'restore'].includes(state.reason))) throw new ServiceError(503, 'Safety state is unavailable.');
       if (reason && !state) {
         await this.init(); state = { suspended: true, reason };
         await this.io.writeFile(`${path}.tmp`, JSON.stringify(state), { encoding: 'utf8', flag: 'w' });
@@ -63,6 +68,26 @@ export class Store {
       }
       return state;
     });
+  }
+  async clearRestoreFence() {
+    const path = join(this.directory, '..', 'safety.json');
+    const state = await this.safety();
+    if (state?.reason !== 'restore') return state;
+    return this.prOperationLock('safety', async () => {
+      let current; try { current = JSON.parse(await this.io.readFile(path, 'utf8')); } catch (error) { if (error.code === 'ENOENT') return undefined; throw new ServiceError(503, 'Safety state is unavailable.'); }
+      if (current.reason !== 'restore') return current;
+      await this.io.unlink(path);
+      return undefined;
+    });
+  }
+  async pendingPushes() {
+    const sessions = await this.list();
+    const output = [];
+    for (const session of sessions) {
+      const value = await this.raw(session.id, true);
+      for (const run of value.runs) if (pendingPushEvents(run.events)) output.push(run.id);
+    }
+    return output;
   }
   identityUnavailable() { throw new ServiceError(503, 'Identity requires PostgreSQL.'); }
   async roster() { return this.identityUnavailable(); }
@@ -78,6 +103,7 @@ export class Store {
   async peekOAuth() { return this.identityUnavailable(); }
   async saveGrant() { return this.identityUnavailable(); }
   async grant() { return this.identityUnavailable(); }
+  async updateGrant() { return this.identityUnavailable(); }
   memorySupported = false;
   artifactsSupported = true;
   pullRequestsSupported = true;

@@ -8,6 +8,7 @@ import { createDockerAdapter, createWorktree } from '../src/agent/worktree.js';
 import { createAgentTools, register } from '../src/agent/tools/index.js';
 import { Store } from '../src/store/index.js';
 import { safety } from '../src/store/common.js';
+import './helpers.js';
 
 const alice = { id: '51274745', login: 'dunalduck0' };
 const bob = { id: '371530974', login: 'dunalduck2' };

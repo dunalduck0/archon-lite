@@ -4,9 +4,8 @@ import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm,
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ServiceError, redact, validId, safety } from '../store/common.js';
 import { worktreeEdit } from './tools/worktree-edit.js';
+import { repositoryPolicy } from '../identity/repositories.js';
 
-const defaults = { '51274745': 'dunalduck0/archon-lite-arena', dunalduck0: 'dunalduck0/archon-lite-arena', alice: 'dunalduck0/archon-lite-arena', '371530974': 'dunalduck2/archon-lite-arena-bob', dunalduck2: 'dunalduck2/archon-lite-arena-bob', bob: 'dunalduck2/archon-lite-arena-bob' };
-const managed = 'meiyang_microsoft/archon-lite-arena-bob';
 const operations = {
   status: ['git', 'status', '--short'],
   diff: ['git', 'diff', '--no-ext-diff', '--no-textconv', '--'],
@@ -220,7 +219,8 @@ export function createWorktree(options = {}) {
   const root = resolve(configured(options.root, process.env.WORKTREE_ROOT || resolve(process.env.DATA_DIR || 'c5-data', 'worktrees')));
   const sources = configured(options.sources, json(process.env.WORKTREE_SOURCES));
   const allowed = configured(options.repositories, json(process.env.WORKTREE_REPOSITORIES));
-  const repositoryDefaults = { ...defaults, ...configured(options.repositoryDefaults, json(process.env.WORKTREE_REPOSITORIES_DEFAULT)) };
+  const policy = repositoryPolicy(options.policy);
+  const repositoryDefaults = configured(options.repositoryDefaults, json(process.env.WORKTREE_REPOSITORIES_DEFAULT));
   const runner = options.docker || options.runner || options.adapter || createDockerAdapter(options.container);
   const gitPush = options.gitPush || command;
   const editLimit = configured(options.editLimit, 65536);
@@ -235,14 +235,14 @@ export function createWorktree(options = {}) {
     if (previous?.repository !== undefined && (input.repository !== undefined && String(input.repository).toLowerCase() !== String(previous.repository).toLowerCase() || scope.repository !== undefined && String(scope.repository).toLowerCase() !== String(previous.repository).toLowerCase())) throw fail(409, 'Worktree binding is immutable.');
     const names = [actor.id, actor.login].filter(Boolean).map(name => name.toLowerCase());
     const name = names.find(name => field(repositoryDefaults, name));
-    const fallback = name ? field(repositoryDefaults, name) : undefined;
+    const fallback = policy.repository(actor) || (name ? field(repositoryDefaults, name) : undefined);
     const configuredList = names.map(name => field(allowed, name)).find(Boolean);
-    const allowlist = configuredList === undefined ? fallback ? [fallback] : [] : Array.isArray(configuredList) ? configuredList : [];
-    if (allowlist.some(value => !repo(value) || value === managed)) throw fail(503, 'Worktree repository configuration is unavailable.');
+    const allowlist = configuredList === undefined ? [...new Set([...policy.repositories(actor), ...(fallback ? [fallback] : [])])] : Array.isArray(configuredList) ? configuredList : [];
+    if (allowlist.some(value => !repo(value))) throw fail(503, 'Worktree repository configuration is unavailable.');
     const repository = input.repository !== undefined ? input.repository : scope.repository !== undefined ? scope.repository : previous?.repository !== undefined ? previous.repository : fallback;
-    if (input.repository !== undefined && (!repo(input.repository) || input.repository === managed || !allowlist.some(value => value.toLowerCase() === input.repository.toLowerCase()))) throw fail(403, 'Repository is not authorized for this author.');
-    if (scope.repository !== undefined && (!repo(scope.repository) || scope.repository === managed || !allowlist.some(value => value.toLowerCase() === scope.repository.toLowerCase()))) throw fail(403, 'Repository is not authorized for this author.');
-    if (!repo(repository) || repository === managed || !allowlist.some(value => value.toLowerCase() === repository.toLowerCase())) throw fail(403, 'Repository is not authorized for this author.');
+    if (input.repository !== undefined && (!repo(input.repository) || !allowlist.some(value => value.toLowerCase() === input.repository.toLowerCase()))) throw fail(403, 'Repository is not authorized for this author.');
+    if (scope.repository !== undefined && (!repo(scope.repository) || !allowlist.some(value => value.toLowerCase() === scope.repository.toLowerCase()))) throw fail(403, 'Repository is not authorized for this author.');
+    if (!repo(repository) || !allowlist.some(value => value.toLowerCase() === repository.toLowerCase())) throw fail(403, 'Repository is not authorized for this author.');
     const canonical = allowlist.find(value => value.toLowerCase() === repository.toLowerCase());
     if (previous?.repository !== undefined && previous.repository.toLowerCase() !== canonical.toLowerCase()) throw fail(409, 'Worktree binding is immutable.');
     return { sessionId: scope.sessionId, runId: scope.runId, actor, repository: canonical };
@@ -449,7 +449,6 @@ export function createWorktree(options = {}) {
     const generation = scope?.generation || 0;
     const value = binding(scope);
     await active(scope, generation);
-    if (!['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(value.repository)) throw fail(403, 'Git push is outside the author scratch repository.');
     const allocation = await allocate(scope);
     const key = keyFor(scope);
     if (inFlight.has(key)) throw fail(409, 'A worktree operation is already active.');
@@ -479,7 +478,6 @@ export function createWorktree(options = {}) {
     if (!object(input) || !/^[0-9a-f]{40,64}$/i.test(input.headSha || '') || !branch(input.branch)) throw fail(400, 'Invalid worktree push arguments.');
     const value = binding(scope);
     await active(scope, scope?.generation || 0);
-    if (!['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(value.repository)) throw fail(403, 'Git push is outside the author scratch repository.');
     let grant;
     try { grant = await scope?.credential?.(); } catch { throw fail(503, 'GitHub push authorization is unavailable; sign in again.'); }
     if (typeof grant === 'string') grant = { token: grant };

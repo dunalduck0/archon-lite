@@ -11,6 +11,7 @@ const invalid = () => new ServiceError(400, 'Invalid session or run ID.');
 const conflict = () => new ServiceError(409, 'Session, run or request already exists.');
 const schema = `
 CREATE TABLE IF NOT EXISTS c5_safety (id integer PRIMARY KEY CHECK (id=1), reason text NOT NULL CHECK (reason IN ('isolation','attribution')));
+CREATE TABLE IF NOT EXISTS c5_restore_fence (id integer PRIMARY KEY CHECK (id=1));
 CREATE TABLE IF NOT EXISTS c5_sessions (id text PRIMARY KEY, created_at timestamptz NOT NULL, turn_id text, turn_login text, creator_id text, creator_login text, updated_at timestamptz);
 CREATE TABLE IF NOT EXISTS c5_runs (
   id text PRIMARY KEY, session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE,
@@ -187,9 +188,19 @@ export class PostgresStore {
   async close() { await this.pool.end(); }
   async safety(reason) {
     await this.init();
-    if (reason) await this.query('INSERT INTO c5_safety (id,reason) VALUES (1,$1) ON CONFLICT (id) DO NOTHING', [reason]);
+    if (reason === 'restore') await this.query('INSERT INTO c5_restore_fence (id) VALUES (1) ON CONFLICT DO NOTHING');
+    else if (reason) await this.query('INSERT INTO c5_safety (id,reason) VALUES (1,$1) ON CONFLICT (id) DO NOTHING', [reason]);
     const result = await this.query('SELECT reason FROM c5_safety WHERE id=1');
-    return result.rowCount ? { suspended: true, reason: result.rows[0].reason } : undefined;
+    if (result.rowCount) return { suspended: true, reason: result.rows[0].reason };
+    return (await this.query('SELECT id FROM c5_restore_fence WHERE id=1')).rowCount ? { suspended: true, reason: 'restore' } : undefined;
+  }
+  async clearRestoreFence() {
+    await this.query('DELETE FROM c5_restore_fence WHERE id=1');
+    return this.safety();
+  }
+  async pendingPushes() {
+    const result = await this.query("SELECT DISTINCT run_id FROM (SELECT run_id,substring(text from '^Git push ([a-f0-9]{64}):') AS key,substring(text from ': (pending|confirmed)\\.$') AS state, row_number() OVER (PARTITION BY run_id,substring(text from '^Git push ([a-f0-9]{64}):') ORDER BY seq DESC) AS rank FROM c5_events WHERE text ~ '^Git push [a-f0-9]{64}: (pending|confirmed)\\.$') latest WHERE rank=1 AND state='pending'");
+    return result.rows.map(row => row.run_id);
   }
   async prLock(operation) {
     const previous = this.prOperation || Promise.resolve();
@@ -526,6 +537,10 @@ export class PostgresStore {
   async grant(account) {
     const result = await this.query('SELECT encrypted FROM c5_identity_grants WHERE account=$1', [account]);
     return result.rows[0]?.encrypted;
+  }
+  async updateGrant(account, expected, encrypted) {
+    const result = await this.query('UPDATE c5_identity_grants SET encrypted=$3,updated_at=now() WHERE account=$1 AND encrypted=$2', [account, expected, encrypted]);
+    return result.rowCount === 1;
   }
   async consumeOAuth(hash) {
     const result = await this.query('DELETE FROM c5_identity_oauth WHERE hash=$1 RETURNING hash,verifier,origin,expires', [hash]);

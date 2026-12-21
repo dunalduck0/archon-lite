@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ServiceError, protectPR, protectFollow, publicFollow, followDue, followTime, followOutcome, sanitized, taskHash, validId, safety, safetyGate } from '../store/common.js';
+import { repositoryPolicy } from '../identity/repositories.js';
 
 const failure = (status, message) => new ServiceError(status, message);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -187,7 +188,7 @@ const mergeRemote = (value, parent, lookup = false) => {
   if (!sha(mergedSha)) { if (lookup) throw conflict(); return { found: undefined }; }
   return { found: true, mergedSha };
 };
-const mergeGates = (value, parent, exact = false) => {
+const mergeGates = (value, parent, exact = false, policy) => {
   if (!object(value) || value.state === 'head_changed' || sha(value.headSha) && !sameSha(value.headSha, parent.headSha)) return ['head_changed'];
   if (!sha(value.headSha)) return ['head_changed'];
   const blockers = new Set();
@@ -198,7 +199,7 @@ const mergeGates = (value, parent, exact = false) => {
   const reviews = Array.isArray(value.reviews) ? value.reviews : [];
   const requests = Array.isArray(value.reviewRequests) ? value.reviewRequests : [];
   if (reviews.some(review => review?.state === 'CHANGES_REQUESTED')) blockers.add('changes_requested');
-  if (parent.repository === 'dunalduck0/archon-lite-arena') {
+  if (policy.checks(parent.repository)) {
     const required = checks.filter(check => check?.required === true || requiredCheck(check?.name));
     const states = required.map(check => Object.hasOwn(check || {}, 'headSha') && !sameSha(check.headSha, parent.headSha) ? 'unknown' : ciStates.includes(check?.state) ? check.state : checkState(check || {}));
     if (!states.some((_, index) => requiredCheck(required[index]?.name))) blockers.add('checks_unknown');
@@ -246,10 +247,10 @@ const reviewResult = (value, reviewer, lookup = false) => {
   if (lookup) throw unavailable();
   return { requested: undefined };
 };
-const gates = (value, checks, reviews, requests, pr) => {
+const gates = (value, checks, reviews, requests, pr, policy) => {
   const blockers = [];
   if (value.state !== 'open') blockers.push('pr_not_open');
-  if (value.repository === 'dunalduck0/archon-lite-arena') {
+  if (policy.checks(value.repository)) {
     const required = checks.filter(check => check.required);
     const ci = combined(required.map(check => check.state));
     if (ci !== 'passing') blockers.push(`checks_${ci}`);
@@ -267,11 +268,11 @@ const gates = (value, checks, reviews, requests, pr) => {
 };
 
 export class GitHubPR {
-  constructor({ identity, fetcher = fetch, reviewer = process.env.GITHUB_PR_REVIEWER || process.env.GITHUB_REVIEWER, bobLogin = process.env.GITHUB_BOB_LOGIN, bobRepository = process.env.GITHUB_BOB_REPOSITORY } = {}) {
+  constructor({ identity, fetcher = fetch, reviewer = process.env.GITHUB_PR_REVIEWER || process.env.GITHUB_REVIEWER, policy } = {}) {
     this.identity = identity; this.fetcher = fetcher;
+    this.grantActors = new Map();
     this.reviewer = reviewer;
-    this.bobLogin = bobLogin?.toLowerCase() || 'dunalduck2'; this.bobRepository = bobRepository || 'dunalduck2/archon-lite-arena-bob';
-    if (this.bobLogin !== 'dunalduck2' || this.bobRepository !== 'dunalduck2/archon-lite-arena-bob') throw failure(403, 'GitHub pull request Bob configuration is outside the personal scratch repository.');
+    this.policy = repositoryPolicy(policy);
   }
   async credential(actor) {
     if (!actor?.id) throw unavailable();
@@ -279,18 +280,29 @@ export class GitHubPR {
     try { grant = await this.identity?.credential(actor.id); } catch { throw unavailable(); }
     if (!grant?.token) throw failure(503, 'GitHub pull request authorization is unavailable.');
     if (grant.scopes && !grant.scopes.includes('repo') && !grant.scopes.includes('public_repo')) throw failure(503, 'GitHub pull request authorization is unavailable.');
+    this.grantActors.set(actor.id, grant.token);
     return grant.token;
   }
   allowed(value, actor) {
-    const login = actor?.login?.toLowerCase();
-    const expected = login === 'dunalduck0' ? 'dunalduck0/archon-lite-arena' : login === this.bobLogin ? this.bobRepository : undefined;
+    const expected = this.policy.target(actor, value.repository);
     if (!expected || value.repository !== expected || value.base !== 'main' || typeof value.head !== 'string' || !value.head.startsWith('c5/') || !ref(value.head)) throw failure(403, 'GitHub pull request target is outside the author scratch repository or c5 branch.');
   }
   async request(token, path, options = {}) {
+    const call = token => this.fetcher(`https://api.github.com${path}`, { ...request, method: options.method || 'GET', redirect: 'manual', headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'Archon-Lite', ...(options.body ? { 'Content-Type': 'application/json' } : {}) }, signal: AbortSignal.timeout(12000) });
+    const { read, ...request } = options;
     try {
       if (options.method && options.method !== 'GET') await safetyGate(this.identity?.store);
-      const { read, ...request } = options;
-      const response = await this.fetcher(`https://api.github.com${path}`, { ...request, method: options.method || 'GET', redirect: 'manual', headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'Archon-Lite', ...(options.body ? { 'Content-Type': 'application/json' } : {}) }, signal: AbortSignal.timeout(12000) });
+      let response = await call(token);
+      if (response.status === 401 && !options.retried) {
+        const account = [...this.grantActors].find(([, value]) => value === token)?.[0];
+        if (account && typeof this.identity?.credential === 'function') {
+          const grant = await this.identity.credential(account, { rejected: token });
+          if (grant?.token && grant.token !== token) {
+            this.grantActors.set(account, grant.token);
+            response = await call(grant.token);
+          }
+        }
+      }
       if (response.status >= 300 && response.status < 400) throw unavailable();
       if (response.status === 401 || response.status === 403) throw failure(read ? 503 : 403, 'GitHub pull request authorization failed; sign in again.');
       if (response.status === 404) throw failure(read ? 503 : 404, 'GitHub pull request or repository not found.');
@@ -336,7 +348,7 @@ export class GitHubPR {
     const pr = (await this.request(token, `/repos/${value.repository}/pulls/${value.number}`, { read: true })).data;
     if (!object(pr?.head) || !sha(pr.head.sha)) throw unavailable();
     if (!sameSha(pr.head.sha, value.headSha)) return { state: 'head_changed', headSha: pr.head.sha };
-    if (value.repository === this.bobRepository) return { state: 'unknown', ci: 'unknown', headSha: value.headSha };
+    if (!this.policy.checks(value.repository)) return { state: 'unknown', ci: 'unknown', headSha: value.headSha };
     const checks = (await this.request(token, `/repos/${value.repository}/commits/${value.headSha}/check-runs?per_page=100`, { read: true })).data;
     const ci = checkCI(checks, value.headSha);
     return { state: ci, ci, headSha: value.headSha };
@@ -350,7 +362,7 @@ export class GitHubPR {
     if (pr.base?.ref !== undefined && pr.base.ref !== value.base || pr.head.ref !== undefined && pr.head.ref !== value.head || pr.base?.repo?.full_name !== undefined && pr.base.repo.full_name !== value.repository) throw unavailable();
     const state = pr.merged === true || pr.merged_at ? 'merged' : pr.state === 'closed' ? 'closed' : pr.state === 'open' ? pr.draft === true ? 'draft' : 'open' : 'unknown';
     const [rawChecks, rawReviews, rawRequests] = await Promise.all([
-      value.repository === 'dunalduck0/archon-lite-arena' ? this.request(token, `/repos/${value.repository}/commits/${value.headSha}/check-runs?per_page=100`, { read: true }) : undefined,
+      this.policy.checks(value.repository) ? this.request(token, `/repos/${value.repository}/commits/${value.headSha}/check-runs?per_page=100`, { read: true }) : undefined,
       this.request(token, `/repos/${value.repository}/pulls/${value.number}/reviews?per_page=100`, { read: true }),
       this.request(token, `/repos/${value.repository}/pulls/${value.number}/requested_reviewers`, { read: true })
     ]);
@@ -389,7 +401,7 @@ export class GitHubPR {
       reviewRequests.push({ name: team.name || team.slug, type: 'team' });
     }
     const result = { state, headSha: value.headSha, ci, checks, reviews, reviewRequests, ...(typeof pr.mergeable === 'boolean' ? { mergeable: pr.mergeable } : {}), ...(typeof pr.mergeable_state === 'string' ? { mergeableState: pr.mergeable_state } : {}) };
-    return { ...result, gateBlockers: gates({ ...value, state }, checks, reviews, reviewRequests, pr) };
+    return { ...result, gateBlockers: gates({ ...value, state }, checks, reviews, reviewRequests, pr, this.policy) };
   }
   reviewConfig(value) {
     this.allowed(value, value.actor);
@@ -496,7 +508,7 @@ export class GitHubPR {
 }
 
 export class PullRequests {
-  constructor(store, githubPR, redactor, options = {}) { this.store = store; this.githubPR = githubPR; this.redactor = redactor || store?.redactor; this.options = options; }
+  constructor(store, githubPR, redactor, options = {}) { this.store = store; this.githubPR = githubPR; this.redactor = redactor || store?.redactor; this.options = options; this.policy = githubPR?.policy || repositoryPolicy(options.policy); }
   currentRedactor() { return this.redactor?.get ? this.redactor.get() || this.store?.redactor : this.redactor || this.store?.redactor; }
   async follow(input, scope) {
     const args = followArguments(input);
@@ -548,7 +560,7 @@ export class PullRequests {
           if (data.run.state !== 'waiting' || data.run.followId !== follow.id || current?.generation !== follow.generation || !['waiting', 'blocked'].includes(current?.state)) throw stale();
         });
       };
-      const automatic = parent?.repository === 'dunalduck0/archon-lite-arena' && parent.actor?.login?.toLowerCase() === 'dunalduck0' && parent.actor?.id === follow.actor?.id;
+      const automatic = parent?.actor?.id === follow.actor?.id && this.policy.automatic(parent.actor, parent.repository);
       const mergeScope = () => ({ ...scope, followId: follow.id, automatic: true, allowWaiting: true, validate });
       const uncertain = async () => {
         if (!automatic) return false;
@@ -575,17 +587,17 @@ export class PullRequests {
           else throw error;
         }
         const safe = (await protectPR({ lifecycle: lifecycle(remote, parent.headSha) }, this.currentRedactor())).lifecycle;
-        if (parent.repository === (this.githubPR.bobRepository || 'dunalduck2/archon-lite-arena-bob')) {
+        if (!this.policy.checks(parent.repository)) {
           safe.ci = 'unknown'; safe.checks = []; safe.gateBlockers = safe.gateBlockers.filter(item => !item.startsWith('checks_'));
         }
-        if (remote?.reviewerIneligible === true || remote?.reviewerEligible === false || safe.gateBlockers.includes('reviewer_ineligible') || parent.repository === 'dunalduck0/archon-lite-arena' && this.githubPR.reviewer?.toLowerCase() === 'dunalduck2') {
+        if (remote?.reviewerIneligible === true || remote?.reviewerEligible === false || safe.gateBlockers.includes('reviewer_ineligible') || !this.policy.reviewerEligible(parent.repository, this.githubPR.reviewer)) {
           if (!safe.gateBlockers.includes('reviewer_ineligible')) safe.gateBlockers.push('reviewer_ineligible');
         }
         if (safe.state === 'draft' || safe.state === 'closed') {
           if (!safe.gateBlockers.includes('pr_not_open')) safe.gateBlockers.push('pr_not_open');
         }
-        if (safe.state === 'open' && parent.repository === 'dunalduck0/archon-lite-arena' && safe.ci === 'failing' && !safe.gateBlockers.includes('checks_failing')) safe.gateBlockers.push('checks_failing');
-        if (safe.state === 'open' && parent.repository === 'dunalduck0/archon-lite-arena' && safe.ci === 'pending' && !safe.gateBlockers.includes('checks_pending')) safe.gateBlockers.push('checks_pending');
+        if (safe.state === 'open' && this.policy.checks(parent.repository) && safe.ci === 'failing' && !safe.gateBlockers.includes('checks_failing')) safe.gateBlockers.push('checks_failing');
+        if (safe.state === 'open' && this.policy.checks(parent.repository) && safe.ci === 'pending' && !safe.gateBlockers.includes('checks_pending')) safe.gateBlockers.push('checks_pending');
         await validate();
         const timestamp = new Date(followTime(this.options.now)).toISOString();
         outcome = followOutcome(follow, safe, claim.failures || 0, this.options.now);
@@ -677,7 +689,7 @@ export class PullRequests {
         } else parent = data.entries.find(item => item.sessionId === scope.sessionId && item.id === args.intentId && item.operation === 'pr_open');
         if (!parent) throw failure(404, 'Pull request intent not found.');
         if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may merge.');
-        if (scope.automatic && (parent.repository !== 'dunalduck0/archon-lite-arena' || parent.actor?.login?.toLowerCase() !== 'dunalduck0')) throw failure(403, 'Automatic pull request merge is Alice-only.');
+        if (scope.automatic && !this.policy.automatic(parent.actor, parent.repository)) throw failure(403, 'Automatic pull request merge is not configured for this author and repository.');
         if (!parent.pr) throw failure(409, 'Pull request is not linked.');
         if (!sameSha(parent.headSha, args.headSha)) throw conflict();
         if (!data.active) throw stale();
@@ -700,11 +712,11 @@ export class PullRequests {
         const found = mergeRemote(remote, parent, true);
         if (found.found) return await this.mergeConfirm(entry, scope, found.mergedSha);
         if (found.found === undefined) return publicMerge(await protectPR(entry, this.currentRedactor()));
-        if (scope.automatic && parent.repository !== 'dunalduck0/archon-lite-arena') throw failure(403, 'Automatic pull request merge is Alice-only.');
+        if (scope.automatic && !this.policy.automatic(parent.actor, parent.repository)) throw failure(403, 'Automatic pull request merge is not configured for this author and repository.');
         let gates;
         try { gates = await status.call(adapter, value); }
         catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.mergeBlock(entry, scope); throw error; } throw unavailable(); }
-        const blockers = mergeGates(gates, parent, !!scope.automatic);
+        const blockers = mergeGates(gates, parent, !!scope.automatic, this.policy);
         if (blockers.length) return this.mergeBlock(entry, scope, blockers);
         if (scope.validate) await scope.validate();
         await this.store.prAccess(scope, async data => {
@@ -955,7 +967,7 @@ export class PullRequests {
         const status = adapter.mergeStatus || adapter.status;
         let gates;
         try { gates = await status.call(adapter, value); } catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.repairTargetBlock(target, scope); return this.repairFinish(entry, scope, 'blocked', 'merge'); } throw unavailable(); }
-        const blockers = mergeGates(gates, parent);
+        const blockers = mergeGates(gates, parent, false, this.policy);
         if (blockers.length) { await this.mergeBlock(target, scope, blockers); return this.repairFinish(entry, scope, 'blocked', blockers[0]); }
         await this.repairDispatch(target, scope);
         let response;

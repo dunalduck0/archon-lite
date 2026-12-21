@@ -1,0 +1,13 @@
+
+> archon-lite@0.1.0 test:ubuntu
+> node test/ubuntu.js --store-only
+
+PASS: Ubuntu real PostgreSQL Store /  independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery / registered active SDK exact ID restart / durable feedback dispatch and replay / PR comment recovery / real PostgreSQL backup restore and retained protected key and worktree data / durable safety suspension
+PROOF: sdk-recovery {"sessionId":"376bcc06-1e9e-438e-944d-148b97805bb9","runId":"0ea79664-8b63-4af3-b595-cb7b095e0c50","sdkSessionId":"sdk-127902fe-7eb8-427c-a854-8e17cdfdce79","registered":{"sdk_session_id":"sdk-127902fe-7eb8-427c-a854-8e17cdfdce79","actor_id":"operator"},"verification":1,"resumed":"resume"}
+PROOF: feedback {"sessionId":"14d8fb53-db5f-493f-98b8-4dbe422b6edf","runId":"e347621f-986f-4429-925f-6c02edbd4ba5","followId":"2071ae53-ac1c-45cf-b9f0-5a3e0f001489","marker":true,"dispatched":1,"replay":false}
+PROOF: comment {"sessionId":"dc5b516a-351a-42f1-9006-5dfd4f526100","runId":"2557d638-bdc0-4841-a8f9-7089f737d19f","intentId":"b7443801-c5d0-4e8a-874c-21dbda94e444","state":"confirmed","commentId":"19"}
+PROOF: pg_dump {"format":"custom","bytes":48468,"protectedKey":true}
+PROOF: pg_restore {"exit":0,"restoredSession":"dd458b0f-5a02-4a36-9eee-ed5e88e45edf","fence":"503 until explicit reconciliation","outstanding":0,"after":"cleared","retainedWorktree":"tracked.txt","protectedKey":true}
+PROOF: capacity {"cpu":8,"freeBytes":14384111616,"perRunBytes":268435456,"derived":8,"queue":"queued","released":"active","separateSessions":true,"sdk":"fixture only"}
+PROOF: isolation {"docker":"node:24-bookworm","status":0,"mismatch":409,"githubWrite":503,"newAdmission":503,"http":503,"httpProbe":"test wrapper calling real Identity.init","protectedRead":200,"sql":{"reason":"isolation"}}
+PROOF: isolation-restart {"store":"new PostgreSQL client","suspension":{"suspended":true,"reason":"isolation"}}

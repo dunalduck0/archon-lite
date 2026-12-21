@@ -1,0 +1,32 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { RepositoryPolicy } from '../src/identity/repositories.js';
+import { GitHubPR } from '../src/pull-requests/index.js';
+import { createWorktree } from '../src/agent/worktree.js';
+import { Sessions } from '../src/sessions/index.js';
+import { Store } from '../src/store/index.js';
+import { temporary } from './helpers.js';
+
+test('operator policy admits any verified member, exact repository and opt-in merge without identity names', async t => {
+  const actor = { id: 'member-17', login: 'Contributor' };
+  const policy = new RepositoryPolicy([{ id: actor.id, login: actor.login, repository: 'team/project', automaticMerge: true }]);
+  assert.equal(policy.repository(actor), 'team/project');
+  assert.equal(policy.allows(actor, 'TEAM/PROJECT'), true);
+  assert.equal(policy.automatic(actor, 'team/project'), true);
+  assert.equal(policy.automatic({ id: 'other' }, 'team/project'), false);
+  assert.equal(policy.checks('team/project'), true);
+  const github = new GitHubPR({ policy });
+  assert.doesNotThrow(() => github.allowed({ repository: 'team/project', base: 'main', head: 'c5/change' }, actor));
+  assert.throws(() => github.allowed({ repository: 'other/project', base: 'main', head: 'c5/change' }, actor), /outside/);
+  const worktree = createWorktree({ root: join(await temporary(t), 'worktrees'), policy, sources: {} });
+  assert.equal(worktree.bind({ sessionId: 'session', runId: 'run', actor }).repository, 'team/project');
+  assert.throws(() => worktree.bind({ sessionId: 'session', runId: 'run', actor }, { repository: 'other/project' }), /not authorized/);
+  const sessions = new Sessions(new Store(await temporary(t)), { select: () => ({ mode: 'fixture' }), start() { return { cancel() {} }; } }, { shared: true, identity: { admitted: async () => true }, policy });
+  await sessions.init();
+  const id = (await sessions.create(actor)).id;
+  assert.equal((await sessions.submit(id, 'task', undefined, actor)).repository, 'team/project');
+  assert.equal((await sessions.submit(id, 'other', undefined, actor, 'TEAM/PROJECT')).repository, 'team/project');
+  await assert.rejects(sessions.submit(id, 'forbidden', undefined, actor, 'other/project'), /outside/);
+  await sessions.close();
+});

@@ -75,7 +75,9 @@ export async function restoreState({ data, destination, database }) {
   const parent = dirname(await dataTarget(data)); const temp = await temporary(parent);
   try {
     await copy(join(destination, 'data'), join(temp, 'data'));
+    if (database.fence) await database.fence();
     await database.restore(join(destination, 'database.dump'));
+    if (database.fence) await database.fence();
     await rename(join(temp, 'data'), data);
     return { data };
   } finally { await rm(temp, { recursive: true, force: true }); }
@@ -96,11 +98,21 @@ function command(args, file, writing) {
   });
 }
 
+function sql(container, database, statement) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('docker', ['exec', '-i', container, 'psql', '-U', 'c5-postgres', '-d', database, '-v', 'ON_ERROR_STOP=1'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    let output = ''; child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { output += data; });
+    child.once('error', reject); child.once('close', code => code === 0 ? resolve(output.trim()) : reject(failure(`Docker database fence failed: ${output.trim()}`)));
+    child.stdin.end(statement);
+  });
+}
+
 export function dockerDatabase(container, database = 'c5-postgres') {
   if (!/^c5-postgres-c5-[a-f0-9]{32}$/.test(container) || !/^c5-postgres(?:-[a-z0-9-]{1,35})?$/.test(database)) throw failure('Owned PostgreSQL container and database are required.');
   return {
     dump: file => command(['exec', container, 'pg_dump', '-U', 'c5-postgres', '-d', database, '-Fc'], file, true),
-    restore: file => command(['exec', '-i', container, 'pg_restore', '-U', 'c5-postgres', '-d', database, '--no-owner', '--no-acl', '--exit-on-error'], file, false)
+    restore: file => command(['exec', '-i', container, 'pg_restore', '-U', 'c5-postgres', '-d', database, '--clean', '--if-exists', '--no-owner', '--no-acl', '--exit-on-error'], file, false),
+    fence: () => sql(container, database, 'CREATE TABLE IF NOT EXISTS c5_restore_fence (id integer PRIMARY KEY CHECK (id=1)); INSERT INTO c5_restore_fence (id) VALUES (1) ON CONFLICT DO NOTHING;')
   };
 }
 

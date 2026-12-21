@@ -15,12 +15,14 @@ test('M-43 backup and restore preserve protected key, worktree edits and databas
   await writeFile(join(data, 'identity-grant.key'), 'private-key', { mode: 0o600 });
   await writeFile(join(data, 'worktrees', 'run', 'edited.txt'), 'retained edit');
   let database = 'database';
-  const adapter = { async dump(path) { await writeFile(path, database); }, async restore(path) { database = await readFile(path, 'utf8'); } };
+  let fences = 0;
+  const adapter = { async dump(path) { await writeFile(path, database); }, async fence() { fences++; }, async restore(path) { assert.equal(fences, 1); database = await readFile(path, 'utf8'); } };
   assert.equal((await backupState({ data, destination, database: adapter })).files, 6);
   await assert.rejects(backupState({ data, destination, database: adapter }), /already exists/);
   database = 'lost';
   await restoreState({ data: restored, destination, database: adapter });
   assert.equal(database, 'database');
+  assert.equal(fences, 2);
   assert.equal(await readFile(join(restored, 'identity-grant.key'), 'utf8'), 'private-key');
   assert.equal(await readFile(join(restored, 'worktrees', 'run', 'edited.txt'), 'utf8'), 'retained edit');
   await assert.rejects(restoreState({ data: restored, destination, database: adapter }), /already exists/);

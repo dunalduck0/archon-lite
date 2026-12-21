@@ -6,6 +6,12 @@ import { spawn } from 'node:child_process';
 import net from 'node:net';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { chromium } from 'playwright';
+process.env.GITHUB_REPOSITORIES ||= JSON.stringify([
+  { id: '51274745', login: 'dunalduck0', repository: 'dunalduck0/archon-lite-arena', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] },
+  { id: '371530974', login: 'dunalduck2', repository: 'dunalduck2/archon-lite-arena-bob', checks: false },
+  { id: 'alice', login: 'Alice', repository: 'dunalduck0/archon-lite-arena', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] },
+  { id: 'bob', login: 'Bob', repository: 'dunalduck2/archon-lite-arena-bob', checks: false }
+]);
 
 export function edgeContext(profile, options = {}) {
   const edge = process.env.EDGE_PATH || ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', '/usr/bin/microsoft-edge', '/opt/microsoft/msedge/msedge'].find(existsSync);

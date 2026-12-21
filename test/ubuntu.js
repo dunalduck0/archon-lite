@@ -872,6 +872,7 @@ async function storeCheck() {
   assert.equal(value.passed, true);
   if (https) assert.equal(value.https, true);
   console.log(`PASS: Ubuntu real PostgreSQL Store${https ? ' / HTTPS' : ''} / ${value.evidence}`);
+  for (const line of value.transcript || []) console.log(`PROOF: ${line}`);
   await assertDatabaseClean(id);
   ids.delete(id);
 }
@@ -889,7 +890,7 @@ async function liveSignIn(page, expected) {
   assert.equal(value.body.actor.login.toLowerCase(), expected.login);
   assert.ok(value.body.roster.some(item => item.id === expected.id));
 }
-const liveAccounts = [{ id: '51274745', login: 'dunalduck0' }, { id: '371530974', login: 'dunalduck2' }];
+const liveAccounts = [{ id: '51274745', login: 'dunalduck0', repository: 'dunalduck0/archon-lite-arena', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] }, { id: '371530974', login: 'dunalduck2', repository: 'dunalduck2/archon-lite-arena-bob', checks: false }];
 let liveStatusOptions;
 async function liveBrowserSession(page) {
   await page.goto(origin);
