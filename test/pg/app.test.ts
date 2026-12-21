@@ -115,7 +115,8 @@ async function until(condition: () => Promise<boolean>, what: string): Promise<v
   }
 }
 
-const count = (text: string, part: string) => text.split(part).length - 1;
+/** Occurrences in what a page shows, not in the view it keeps for its script (M-23). */
+const count = (text: string, part: string) => text.replace(/ data-view="[^"]*"/, "").split(part).length - 1;
 
 function v02Session(overrides: Partial<StoredSession>): StoredSession {
   return storedSession({ lastActivity: "2026-12-19T08:30:00.000Z", ...overrides });
