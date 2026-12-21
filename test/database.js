@@ -769,8 +769,10 @@ async function recovery(command) {
 
 async function correlateDevice() {
   const { openStore } = await import('../src/store/index.js');
-  const { githubPolicy, githubSignIn, grantFailure, mergeVerifiedAuthor, probeVerifiedAuthor, pullVerifiedAuthor, scratchRepositories } = await import('../src/identity/index.js');
-  const { deviceDouble, mergeProtocol, pullProtocol } = await import('./device.js');
+  const { githubPolicy, githubSignIn, grantFailure, mergeVerifiedAuthor, probeVerifiedAuthor, pullVerifiedAuthor, repairFailing, repairPassing, repairVerifiedAuthor, scratchRepositories } = await import('../src/identity/index.js');
+  const { runCheck } = await import('../src/sessions/container.js');
+  const { runRepair } = await import('../src/sessions/delivery.js');
+  const { deviceDouble, mergeProtocol, pullProtocol, repairProtocol } = await import('./device.js');
   const { runProbePull } = await import('./probe-pr.js');
   const { runProbeMerge } = await import('./probe-merge.js');
   const probeState = { tip: 'tip', sha: 'probe-sha' };
@@ -793,13 +795,15 @@ async function correlateDevice() {
   const pulls = pullProtocol(pullState);
   const mergeState = { enabled: false };
   const merges = mergeProtocol(mergeState);
+  const repairState = { enabled: false, exclusive: false, repository: scratchRepositories.dunalduck0 };
+  const repairs = repairProtocol(repairState);
   const doubled = deviceDouble(request => {
     if (pullState.force) {
       const step = pullState.force;
       pullState.force = null;
       return step;
     }
-    return (mergeState.enabled ? merges(request) : null) ?? pulls(request) ?? protocol(request) ?? (({ method, url, body, headers }) => {
+    return (repairState.enabled ? repairs(request) : null) ?? (mergeState.enabled ? merges(request) : null) ?? pulls(request) ?? protocol(request) ?? (({ method, url, body, headers }) => {
     if (method === 'POST' && url === '/login/device/code') {
       const user = users[issued++];
       return { body: JSON.stringify({ device_code: user.code, user_code: user.userCode, expires_in: 900, interval: 1 }) };
@@ -1085,6 +1089,90 @@ async function correlateDevice() {
       [row.author, row.repository, row.head, row.state, row.number]);
     }
     mergeState.enabled = false;
+    stage = 'failed-check repair';
+    const repairHead = 'b'.repeat(40);
+    const repairNext = 'c'.repeat(40);
+    repairState.enabled = true;
+    repairState.authorId = alice.author;
+    repairState.tip = 'a'.repeat(40);
+    repairState.head = repairHead;
+    repairState.branch = repairHead;
+    repairState.number = 30;
+    repairState.file = Buffer.from(repairFailing).toString('base64');
+    repairState.blob = 'e'.repeat(40);
+    repairState.checks = { [repairHead]: [{ id: 1, name: 'test', status: 'completed', conclusion: 'failure', head_sha: repairHead }] };
+    repairState.reviews = [];
+    repairState.fixedSha = repairNext;
+    repairState.writes = [];
+    await counts(`INSERT INTO github_repair_opens(author, repository, state, number, head)
+      VALUES($1,$2,'accepted',30,$3)`, [alice.author, scratchRepositories.dunalduck0, repairHead]);
+    const repairQuiet = doubled.requests.length;
+    const crossRepair = await runRepair(store, alice.author, scratchRepositories.dunalduck2, {
+      api: baseUrl, mode: 'status', number: 2, resolve: repairVerifiedAuthor
+    });
+    assert.equal(crossRepair.reason, 'denied');
+    assert.equal(crossRepair.calls, 0);
+    assert.equal(doubled.requests.length, repairQuiet);
+    const wrapper = "import { spawnSync } from 'node:child_process';\nconst child = spawnSync(process.execPath, ['--test', 'c2/v18-repair.test.js'], { stdio: 'ignore' });\nprocess.exit(child.status === 0 ? 0 : 1);\n";
+    const failedCheck = await runCheck(`c2-${randomUUID()}`, 'test', { 'c2/v18-repair.test.js': repairFailing, 'test.js': wrapper }, new AbortController().signal, async () => {});
+    const passedCheck = await runCheck(`c2-${randomUUID()}`, 'test', { 'c2/v18-repair.test.js': repairPassing, 'test.js': wrapper }, new AbortController().signal, async () => {});
+    assert.equal(failedCheck, 'failed');
+    assert.equal(passedCheck, 'passed');
+    repairState.drop = { method: 'PUT', rest: '/contents/c2/v18-repair.test.js', apply: true };
+    const lostRepair = await runRepair(store, alice.author, scratchRepositories.dunalduck0, {
+      api: baseUrl, mode: 'fix', number: 30, resolve: repairVerifiedAuthor, retest: () => 'passed'
+    });
+    assert.equal(lostRepair.reason, 'response-lost');
+    assert.equal(lostRepair.signIn, false);
+    assert.equal(repairState.writes.length, 1);
+    await store.close();
+    store = await ownedStore();
+    flow = githubSignIn(store, { baseUrl, now: () => time });
+    repairState.drop = null;
+    const reconciledRepair = await runRepair(store, alice.author, scratchRepositories.dunalduck0, {
+      api: baseUrl, mode: 'status', number: 30, resolve: repairVerifiedAuthor
+    });
+    assert.equal(reconciledRepair.reason, 'reconciled');
+    assert.equal(repairState.writes.length, 1);
+    await counts('DELETE FROM github_repairs WHERE number=30');
+    repairState.head = repairHead;
+    repairState.branch = repairHead;
+    repairState.file = Buffer.from(repairFailing).toString('base64');
+    repairState.checks = { [repairHead]: [{ id: 1, name: 'test', status: 'completed', conclusion: 'failure', head_sha: repairHead }] };
+    repairState.drop = { method: 'PUT', rest: '/contents/c2/v18-repair.test.js' };
+    const earlyRepair = await runRepair(store, alice.author, scratchRepositories.dunalduck0, {
+      api: baseUrl, mode: 'fix', number: 30, resolve: repairVerifiedAuthor, retest: () => 'passed'
+    });
+    assert.equal(earlyRepair.reason, 'response-lost');
+    assert.equal(repairState.file, Buffer.from(repairFailing).toString('base64'));
+    await store.close();
+    store = await ownedStore();
+    flow = githubSignIn(store, { baseUrl, now: () => time });
+    repairState.drop = null;
+    const beforeRetry = repairState.writes.length;
+    const retriedRepair = await runRepair(store, alice.author, scratchRepositories.dunalduck0, {
+      api: baseUrl, mode: 'fix', number: 30, live: true, resolve: repairVerifiedAuthor, retest: () => 'passed'
+    });
+    assert.equal(retriedRepair.reason, 'fixed');
+    assert.equal(repairState.writes.length, beforeRetry + 1);
+    await store.close();
+    store = await ownedStore();
+    flow = githubSignIn(store, { baseUrl, now: () => time });
+    repairState.head = repairNext;
+    repairState.file = Buffer.from(repairFailing).toString('base64');
+    repairState.checks[repairNext] = [{ id: 2, name: 'test', status: 'completed', conclusion: 'failure', head_sha: repairNext }];
+    const beforeSecond = repairState.writes.length;
+    const secondLive = await runRepair(store, alice.author, scratchRepositories.dunalduck0, {
+      api: baseUrl, mode: 'fix', number: 30, live: true, resolve: repairVerifiedAuthor, retest: () => 'passed'
+    });
+    assert.equal(secondLive.reason, 'live-spent');
+    assert.equal(repairState.writes.length, beforeSecond);
+    const unavailableRepair = await runRepair({ repairGate() { throw Error('password secret'); } }, alice.author, scratchRepositories.dunalduck0, {
+      mode: 'status', number: 30, resolve: repairVerifiedAuthor
+    });
+    assert.equal(unavailableRepair.reason, 'unavailable');
+    assert.equal(JSON.stringify(unavailableRepair).includes('secret'), false);
+    repairState.enabled = false;
     assert.equal((await store.access(digest(alice.sessionToken))).author, alice.author);
     stage = 'failed revoke';
     await assert.rejects(() => store.membership(aliceActor, 'revoke', alice.author), /Not owner/);

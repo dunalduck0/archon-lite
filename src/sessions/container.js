@@ -27,6 +27,7 @@ export async function reconcile() {
 const bootstrap = `
   import fs from 'node:fs';
   import os from 'node:os';
+  import path from 'node:path';
   import { spawn } from 'node:child_process';
   process.on('uncaughtException', () => process.exit(125));
   setTimeout(() => process.exit(1), 4500);
@@ -36,8 +37,12 @@ const bootstrap = `
       limit('memory.swap.max') !== '0' || limit('cpu.max') !== '50000 100000' ||
       limit('pids.max') !== '32' || disk.type !== 0x01021994 || disk.blocks * disk.bsize > 16777216 ||
       Object.keys(os.networkInterfaces()).some(n => n !== 'lo')) process.exit(125);
-  for (const [path, text] of Object.entries(JSON.parse(fs.readFileSync(0, 'utf8'))))
-    fs.writeFileSync(path, text, {flag:'wx'});
+  for (const [file, text] of Object.entries(JSON.parse(fs.readFileSync(0, 'utf8')))) {
+    if (!/^[A-Za-z0-9._/-]+$/.test(file) || file.split('/').includes('..') || file.startsWith('/')) process.exit(125);
+    const parent = path.posix.dirname(file);
+    if (parent !== '.') fs.mkdirSync(parent, { recursive: true });
+    fs.writeFileSync(file, text, { flag: 'wx' });
+  }
   const child = spawn(process.execPath, [process.argv[1]], {stdio:['ignore','pipe','pipe']});
   let bytes = 0;
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {

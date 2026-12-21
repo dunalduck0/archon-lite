@@ -3,7 +3,7 @@ import { simulator } from './service.js';
 import { randomUUID } from 'node:crypto';
 import { act, schema } from './actions.js';
 import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
-import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, claimProbeMerge, claimProbeUpdate, finishProbeMerge, finishProbeUpdate, loadGithubGrant, loadProbeGrant, readProbeAttempt, readProbeMerge, readProbeUpdate, watchProbeUpdate, schema as accessSchema } from './access.js';
+import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, claimProbeMerge, claimProbeUpdate, claimRepairOpen, finishProbeMerge, finishProbeUpdate, finishRepairOpen, loadGithubGrant, loadProbeGrant, readProbeAttempt, readProbeMerge, readProbeUpdate, readRepair, readRepairOpen, saveRepair, watchProbeUpdate, schema as accessSchema } from './access.js';
 
 const fields = `request_id AS "requestId", session_id AS "sessionId", author, text, status,
   reply, error, activity, version, questions, detached, target`;
@@ -234,6 +234,21 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
         finish: (head, number) => acceptProbeAttempt(db, author, repository, head, number),
         lookup: head => readProbeAttempt(one, author, repository, head)
       });
+    }),
+    repairGate: work => serial(async () => {
+      try {
+        if (typeof work !== 'function') throw Error('Invalid');
+        return await work({
+          readRepair: (repository, number) => readRepair(one, repository, number),
+          saveRepair: record => saveRepair(db, record),
+          readOpen: (author, repository) => readRepairOpen(one, author, repository),
+          claimOpen: (author, repository) => claimRepairOpen(db, author, repository),
+          finishOpen: (author, repository, number, head) => finishRepairOpen(db, author, repository, number, head),
+          load: id => loadProbeGrant(one, id)
+        });
+      } catch {
+        return { ok: false, denial: null, stopped: 'read-failed', calls: 0, signIn: false, reason: 'unavailable' };
+      }
     }),
     probeMerge: (author, repository, options, resolve) => serial(async () => {
       const denied = { ok: false, denial: 'Repository denied', calls: 0, signIn: false, number: null, blocker: false, pending: false };

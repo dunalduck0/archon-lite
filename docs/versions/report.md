@@ -109,3 +109,11 @@ Bob [dunalduck2/archon-lite-arena-bob#2](https://github.com/dunalduck2/archon-li
 Alice [dunalduck0/archon-lite-arena#8](https://github.com/dunalduck0/archon-lite-arena/pull/8) updated to `37e4c5e6105b26f0ed778d3f38ef0ac3560934d9`. Check `156676737198` succeeded. The probe blob stayed `e54175c4c18fe8d7ebb9375eb1bd5669d27c338a`. Operator review run `50772128463` approved that head as review `6437855260`. The pull request merged once. Merge commit `e07b62821103cb57b1cecb93ba625d989ef0702e`. A public read confirmed both merged states. The Copilot rename comment did not change the probe.
 
 Windows Node 24.24.0 `npm test` passed 35/35. Ubuntu `node test/browser.js device` passed, including merge recovery. `c2-grants-db` stayed up. No new device code. No 401. Simplification review stayed with the contestant. A failed-check repair remains open. This is not full conformance.
+
+## v1.8 | 01:41:36–02:21:21 | Failed-check repair | 2943 design / 6108 plan words
+
+Continued from v1.7 at `74eecfb`. Sessions stores one shared repair count per pull request. Identity reads GitHub and commits the verified fix. Up to three attempts. A fourth needed fix does not push. Polling, waiting, restart, and a running check do not spend an attempt. Merged probes #8 and #2 are not repaired. Alice targeting Bob makes zero HTTP calls.
+
+The live proof is one new Alice pull request, not a merge. [dunalduck0/archon-lite-arena#19](https://github.com/dunalduck0/archon-lite-arena/pull/19) opened at `10f78d077f2a801d469f37fb79e0dd88d7735c8f`. Required check `156699279095` failed. One repair commit `c2 v1.8 repair fix` moved the head to `ea4d9336cae77edeb57c7a5f1dd422ebc8907285`. Check `156699835871` succeeded. A later public read was still open and mergeable. No second repair and no merge.
+
+Windows Node 24.24.0 `npm ci`, policy tests 37/37, and `node test/browser.js device` passed. Ubuntu stage `c2-3a7b88f8-f9f8-42cc-9ff8-da900217cf4e` ran the same policy tests and was removed. `c2-grants-db` stayed up. No 401 and no new device code. Simplification review stayed with the contestant. Per-author SDK tools, a real Git checkout, and the remaining target scenarios remain open. This is not full conformance.

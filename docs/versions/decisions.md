@@ -110,3 +110,11 @@
 - Copilot rename comment? Do not rewrite the probe. A comment cannot change the task.
 - HTTP 401 while the user is absent? Record it for morning and stop that author. Do not issue a device code.
 - Approve M-19 and M-20 as written? Yes. Merge Bob first, then update Alice, observe the new test check, approve only that head, and merge with that SHA.
+
+## v1.8
+
+- Approve failed-check repair, including the three shortenings needed to stay under 3000 words? Yes. The removed v1.7 restatement stays in the v1.7 snapshot.
+- Repair budget? Up to three attempts per pull request, shared by CI failures and in-scope review fixes. A fourth needed fix blocks and does not push. Polling the same failure, waiting, restarting, or a running check does not spend or reset an attempt.
+- Live proof? One new Alice branch `c2/v18-repair` from the default tip, one failing `c2/v18-repair.test.js`, one pull request, one repair commit, then observe the new test check. Do not merge it. Do not repair the merged probe pull requests. Bob is not the live subject.
+- Proposals? Yes. Sessions stores the count. Identity performs the GitHub read and repair commit. Title `c2 v1.8 repair`. Body `archon-lite c2 v1.8 repair`. Messages `c2 v1.8 repair` and `c2 v1.8 repair fix`. An unrelated required failure stops and does not spend the live repair.
+- Approve M-21 and M-22 as written? Yes. Prove the budget offline, then one live Alice repair, and do not merge it.

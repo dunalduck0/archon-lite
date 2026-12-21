@@ -249,3 +249,125 @@ export function mergeProtocol(state = {}) {
     return null;
   };
 }
+
+// Test-only failed-check repair protocol. Paths and bodies are the §3 literals, not product imports.
+export function repairProtocol(state = {}) {
+  state.calls = state.calls ?? [];
+  state.writes = state.writes ?? [];
+  state.pulls = state.pulls ?? [];
+  return request => {
+    if (state.enabled === false) return null;
+    const url = new URL(request.url, 'http://127.0.0.1');
+    const match = /^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(url.pathname);
+    if (!match) return null;
+    const repository = match[1];
+    if (state.repository && repository !== state.repository) return null;
+    const rest = match[2] ?? '';
+    state.calls.push({ method: request.method, path: `${url.pathname}${url.search}`, body: request.body });
+    if (state.forceStatus) {
+      const status = state.forceStatus;
+      state.forceStatus = null;
+      return { status, body: '{}' };
+    }
+    if (state.drop && state.drop.method === request.method && (state.drop.rest === undefined || rest === state.drop.rest)) {
+      if (state.drop.apply && request.method === 'POST' && rest === '/git/refs') state.branch = state.tip;
+      if (state.drop.apply && request.method === 'PUT') {
+        const payload = JSON.parse(request.body || '{}');
+        state.file = payload.content;
+        state.head = state.fixedSha ?? state.head;
+        state.branch = state.head;
+      }
+      if (state.drop.apply && request.method === 'POST' && rest === '/pulls') {
+        const payload = JSON.parse(request.body || '{}');
+        const number = state.number ?? 30;
+        state.number = number;
+        state.pulls.push({
+          number, title: payload.title, body: payload.body, user: { id: Number(state.authorId) },
+          head: { ref: payload.head, sha: state.head, repo: { full_name: repository } },
+          base: { ref: payload.base }
+        });
+      }
+      state.writes.push(request.body);
+      state.drop = null;
+      return { drop: true };
+    }
+    if (request.method === 'GET' && rest === '') return { body: JSON.stringify({ default_branch: state.defaultBranch ?? 'main' }) };
+    if (request.method === 'GET' && rest.startsWith('/git/ref/heads/')) {
+      const branch = decodeURIComponent(rest.slice('/git/ref/heads/'.length));
+      if (branch === (state.defaultBranch ?? 'main')) return { body: JSON.stringify({ object: { sha: state.tip } }) };
+      if (branch === 'c2/v18-repair' && state.branch) return { body: JSON.stringify({ object: { sha: state.branch } }) };
+      return { status: 404, body: JSON.stringify({ message: 'Not Found' }) };
+    }
+    if (request.method === 'GET' && rest === '/pulls') {
+      if (state.incomplete) return { body: JSON.stringify(Array.from({ length: 100 }, (_, index) => ({ number: index + 1, head: { ref: 'other', sha: 'a'.repeat(40), repo: { full_name: repository } } }))) };
+      const page = Number(url.searchParams.get('page') ?? '1');
+      const body = page === 1 ? state.pulls : [];
+      return { body: JSON.stringify(body) };
+    }
+    if (request.method === 'POST' && rest === '/git/refs') {
+      const payload = JSON.parse(request.body || '{}');
+      state.writes.push(request.body);
+      state.branch = payload.sha;
+      return { status: 201, body: JSON.stringify({ ref: payload.ref, object: { sha: payload.sha } }) };
+    }
+    if (request.method === 'PUT' && rest === '/contents/c2/v18-repair.test.js') {
+      const payload = JSON.parse(request.body || '{}');
+      state.writes.push(request.body);
+      if (state.file && payload.sha !== state.blob) return { status: 409, body: JSON.stringify({ message: 'sha' }) };
+      state.file = payload.content;
+      state.head = payload.message === 'c2 v1.8 repair fix' ? (state.fixedSha ?? state.head) : (state.createdSha ?? state.tip);
+      state.branch = state.head;
+      state.blob = state.blob ?? 'e'.repeat(40);
+      return { status: payload.message === 'c2 v1.8 repair fix' ? 200 : 201, body: JSON.stringify({ content: { sha: state.blob }, commit: { sha: state.head } }) };
+    }
+    if (request.method === 'GET' && rest.startsWith('/contents/c2/v18-repair.test.js')) {
+      if (!state.file) return { status: 404, body: JSON.stringify({ message: 'Not Found' }) };
+      return { body: JSON.stringify({ content: state.file, encoding: 'base64', sha: state.blob ?? 'e'.repeat(40) }) };
+    }
+    if (request.method === 'POST' && rest === '/pulls') {
+      const payload = JSON.parse(request.body || '{}');
+      state.writes.push(request.body);
+      const number = state.number ?? 30;
+      const created = {
+        number, title: payload.title, body: payload.body,
+        user: { id: Number(state.authorId) },
+        head: { ref: payload.head, sha: state.head, repo: { full_name: repository } },
+        base: { ref: payload.base }
+      };
+      state.pulls.push(created);
+      state.number = number;
+      return { status: 201, body: JSON.stringify(created) };
+    }
+    if (request.method === 'GET' && rest === `/pulls/${state.number ?? 0}`) {
+      if (!state.number) return { status: 404, body: JSON.stringify({ message: 'Not Found' }) };
+      return { body: JSON.stringify({
+        number: state.number, state: state.closed ? 'closed' : 'open', merged: state.merged === true,
+        user: { id: Number(state.authorId) },
+        head: { ref: state.ref ?? 'c2/v18-repair', sha: state.head, repo: { full_name: repository } },
+        base: { ref: state.defaultBranch ?? 'main' }
+      }) };
+    }
+    if (request.method === 'GET' && /\/commits\/[^/]+\/check-runs$/.test(rest)) {
+      const sha = rest.split('/')[2];
+      const pages = state.checkPages?.[sha];
+      if (pages) {
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const headers = page < pages.length ? { Link: `<${url.pathname}?per_page=100&page=${page + 1}>; rel="next"` } : {};
+        return { body: JSON.stringify({ check_runs: pages[page - 1] ?? [] }), headers };
+      }
+      return { body: JSON.stringify({ check_runs: state.checks?.[sha] ?? [] }) };
+    }
+    if (request.method === 'GET' && /\/commits\/[^/]+\/status$/.test(rest)) {
+      const sha = rest.split('/')[2];
+      return { body: JSON.stringify({ statuses: state.statuses?.[sha] ?? [] }) };
+    }
+    if (request.method === 'GET' && /\/pulls\/\d+\/reviews$/.test(rest)) {
+      const page = Number(url.searchParams.get('page') ?? '1');
+      const pages = state.reviewPages ?? [state.reviews ?? []];
+      const headers = page < pages.length ? { Link: `<${url.pathname}?per_page=100&page=${page + 1}>; rel="next"` } : {};
+      return { body: JSON.stringify(pages[page - 1] ?? []), headers };
+    }
+      if (state.exclusive === false) return null;
+    return { status: 404, body: JSON.stringify({ message: 'Not Found' }) };
+  };
+}

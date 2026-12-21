@@ -27,6 +27,20 @@ export const schema = `
     state text NOT NULL CHECK (state IN ('unresolved','accepted','rejected')),
     PRIMARY KEY (author, repository, number, head)
   );
+  CREATE TABLE IF NOT EXISTS github_repairs (
+    repository text NOT NULL, number integer NOT NULL, author text,
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0 AND attempts <= 3),
+    head text, finding text,
+    state text NOT NULL CHECK (state IN ('idle','waiting','charged','unresolved','accepted','blocked','stopped')),
+    intent text, expected text, live boolean NOT NULL DEFAULT false, live_used boolean NOT NULL DEFAULT false,
+    fence integer NOT NULL DEFAULT 0, stopped boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (repository, number)
+  );
+  CREATE TABLE IF NOT EXISTS github_repair_opens (
+    author text NOT NULL, repository text NOT NULL,
+    state text NOT NULL CHECK (state IN ('unresolved','accepted')), number integer, head text,
+    PRIMARY KEY (author, repository)
+  );
   CREATE TABLE IF NOT EXISTS github_probe_updates (
     author text NOT NULL, repository text NOT NULL, number integer NOT NULL, expected_head text NOT NULL,
     state text NOT NULL CHECK (state IN ('unresolved','watching','accepted')), result_head text,
@@ -164,6 +178,59 @@ export async function finishProbeUpdate(db, author, repository, number, head, re
     SET state='accepted', result_head=EXCLUDED.result_head
     WHERE github_probe_updates.result_head IS NULL OR github_probe_updates.result_head=EXCLUDED.result_head`,
   [String(author), repository, number, attemptHead(head), next]);
+}
+
+export async function readRepair(one, repository, number) {
+  if (!Number.isInteger(number) || number <= 0) return null;
+  return await one(`SELECT author, attempts, head, finding, state, intent, expected, live,
+      live_used AS "liveUsed", fence, stopped
+    FROM github_repairs WHERE repository=$1 AND number=$2`, [repository, number]) ?? null;
+}
+
+export async function saveRepair(db, record) {
+  const attempts = record?.attempts ?? 0;
+  if (!record?.repository || !Number.isInteger(record.number) || record.number <= 0 ||
+      !Number.isInteger(attempts) || attempts < 0 || attempts > 3) throw Error('Invalid');
+  await db.query(`INSERT INTO github_repairs(repository, number, author, attempts, head, finding, state, intent, expected, live, live_used, fence, stopped)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+    ON CONFLICT (repository, number) DO UPDATE SET
+      author=EXCLUDED.author, attempts=EXCLUDED.attempts, head=EXCLUDED.head, finding=EXCLUDED.finding,
+      state=EXCLUDED.state, intent=EXCLUDED.intent, expected=EXCLUDED.expected, live=EXCLUDED.live,
+      live_used=EXCLUDED.live_used, fence=EXCLUDED.fence, stopped=EXCLUDED.stopped
+    WHERE github_repairs.attempts<=EXCLUDED.attempts AND github_repairs.fence<=EXCLUDED.fence`,
+  [record.repository, record.number, record.author ?? null, attempts, record.head ?? null, record.finding ?? null,
+    record.state ?? 'idle', record.intent ?? null, record.expected ?? null, record.live === true,
+    record.liveUsed === true, record.fence ?? 0, record.stopped === true]);
+}
+
+export async function readRepairOpen(one, author, repository) {
+  return await one(`SELECT state, number, head FROM github_repair_opens WHERE author=$1 AND repository=$2`,
+    [String(author), repository]) ?? null;
+}
+
+export async function claimRepairOpen(db, author, repository) {
+  await db.query('BEGIN');
+  try {
+    const inserted = await db.query(`INSERT INTO github_repair_opens(author, repository, state)
+      VALUES($1,$2,'unresolved') ON CONFLICT DO NOTHING RETURNING state`, [String(author), repository]);
+    const existing = inserted.rowCount ? null : (await db.query(`SELECT state, number, head FROM github_repair_opens
+      WHERE author=$1 AND repository=$2`, [String(author), repository])).rows[0];
+    await db.query('COMMIT');
+    if (inserted.rowCount) return { claimed: true, state: 'unresolved', number: null, head: null };
+    return { claimed: false, state: existing?.state ?? 'unresolved', number: existing?.number ?? null, head: existing?.head ?? null };
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  }
+}
+
+export async function finishRepairOpen(db, author, repository, number, head) {
+  if (!Number.isInteger(number) || number <= 0 || !/^[0-9a-f]{40}$/.test(head ?? '')) throw Error('Invalid');
+  await db.query(`INSERT INTO github_repair_opens(author, repository, state, number, head)
+    VALUES($1,$2,'accepted',$3,$4)
+    ON CONFLICT (author, repository) DO UPDATE SET state='accepted', number=EXCLUDED.number, head=EXCLUDED.head
+    WHERE github_repair_opens.number IS NULL OR github_repair_opens.number=EXCLUDED.number`,
+  [String(author), repository, number, head]);
 }
 
 export async function bootstrap(db, policy) {

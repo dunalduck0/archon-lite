@@ -953,3 +953,363 @@ test('probe merge pins Bob and updates Alice only after the operator review', as
   assert.equal(unavailable.reason, 'unavailable');
   assert.equal(JSON.stringify(unavailable).includes('secret'), false);
 });
+
+test('failed-check repair shares one budget and does not replay or spend on unrelated evidence', async () => {
+  const identity = await import('../src/identity/index.js');
+  const { runRepair } = await import('../src/sessions/delivery.js');
+  const { deviceDouble, repairProtocol } = await import('./device.js');
+  const source = readFileSync(new URL('../src/identity/repair.js', import.meta.url), 'utf8');
+  const caller = readFileSync(new URL('./probe-repair.js', import.meta.url), 'utf8');
+  const failing = "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('c2 v1.8 repair', () => {\n  assert.equal(1, 0);\n});\n";
+  const passing = "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('c2 v1.8 repair', () => {\n  assert.equal(1, 1);\n});\n";
+  assert.equal(identity.repairFailing, failing);
+  assert.equal(identity.repairPassing, passing);
+  assert.match(source, /options\.api \?\? 'https:\/\/api\.github\.com'/);
+  assert.equal(source.includes('api.github.test'), false);
+  assert.equal(caller.includes('fetch('), false);
+  assert.equal(caller.includes('dunalduck2/archon-lite-arena-bob'), false);
+  const author = '5150';
+  const repo = identity.repairRepository;
+  const tip = 'a'.repeat(40);
+  const created = 'b'.repeat(40);
+  const heads = ['c', 'd', 'e', 'f'].map(item => item.repeat(40));
+  const failed = sha => [{ id: 7, name: 'test', status: 'completed', conclusion: 'failure', head_sha: sha }];
+  const passed = sha => [{ id: 8, name: 'test', status: 'completed', conclusion: 'success', head_sha: sha }];
+  function memory() {
+    const repairs = new Map();
+    const opens = new Map();
+    let chain = Promise.resolve();
+    const hooks = {
+      load: () => ({ author, login: 'dunalduck0', token: 'grant-token', revoked: false, admitted: true, bound: true }),
+      readOpen: (id, repository) => opens.get(`${id}\0${repository}`) ?? null,
+      claimOpen: (id, repository) => {
+        const key = `${id}\0${repository}`;
+        if (opens.has(key)) return { claimed: false, state: opens.get(key).state };
+        opens.set(key, { state: 'unresolved', number: null, head: null });
+        return { claimed: true, state: 'unresolved' };
+      },
+      finishOpen: (id, repository, number, head) => {
+        opens.set(`${id}\0${repository}`, { state: 'accepted', number, head });
+      },
+      readRepair: (repository, number) => {
+        const row = repairs.get(`${repository}\0${number}`);
+        return row ? { ...row } : null;
+      },
+      saveRepair: record => {
+        const key = `${record.repository}\0${record.number}`;
+        const current = repairs.get(key);
+        if (current && (record.attempts < current.attempts || record.fence < current.fence)) return false;
+        repairs.set(key, { ...record });
+        return true;
+      }
+    };
+    return {
+      hooks,
+      repairGate: work => {
+        const run = chain.then(() => work(hooks));
+        chain = run.then(() => {}, () => {});
+        return run;
+      }
+    };
+  }
+  const store = memory();
+  const state = {
+    authorId: author, tip, createdSha: created, fixedSha: heads[0], defaultBranch: 'trunk',
+    checks: {}, reviews: []
+  };
+  const doubled = deviceDouble(repairProtocol(state));
+  const base = await doubled.listen();
+  const passedRetest = () => 'passed';
+  const run = (mode, extra = {}) => runRepair(store, author, repo, {
+    api: base, mode, resolve: identity.repairVerifiedAuthor, retest: passedRetest, ...extra
+  });
+  try {
+    const quiet = doubled.requests.length;
+    const denied = await runRepair(store, author, 'dunalduck2/archon-lite-arena-bob', {
+      api: base, mode: 'open', resolve: identity.repairVerifiedAuthor
+    });
+    assert.equal(denied.reason, 'denied');
+    assert.equal(denied.calls, 0);
+    assert.equal(denied.signIn, false);
+    assert.equal(doubled.requests.length, quiet);
+    const merged = await identity.authorRepair({
+      author, login: 'dunalduck0', token: 'grant-token', admitted: true, bound: true
+    }, repo, { api: base, mode: 'status', number: 8, fetch: () => { throw Error('called'); } });
+    assert.equal(merged.denial, 'Repository denied');
+    assert.equal(merged.calls, 0);
+    assert.equal(merged.mergedProbe, true);
+    const opened = await run('open');
+    assert.equal(opened.ok, true);
+    assert.equal(opened.reason, 'created');
+    assert.equal(JSON.stringify(opened).includes('grant-token'), false);
+    const wires = state.writes.map(body => JSON.parse(body));
+    assert.deepEqual(wires[0], { ref: 'refs/heads/c2/v18-repair', sha: tip });
+    assert.equal(Buffer.from(wires[1].content, 'base64').toString(), failing);
+    assert.equal(wires[1].message, 'c2 v1.8 repair');
+    assert.equal(wires[1].branch, 'c2/v18-repair');
+    assert.equal(wires[1].sha, undefined);
+    assert.deepEqual(wires[2], { title: 'c2 v1.8 repair', head: 'c2/v18-repair', base: 'trunk', body: 'archon-lite c2 v1.8 repair' });
+    const again = await run('open');
+    assert.equal(again.reason, 'existing');
+    assert.equal(state.writes.length, 3);
+    state.checks[created] = [{ id: 1, name: 'lint', status: 'completed', conclusion: 'failure', head_sha: created }];
+    state.file = Buffer.from('other\n').toString('base64');
+    const unrelated = await run('fix', { number: opened.number });
+    assert.equal(unrelated.reason, 'unrelated');
+    assert.equal(unrelated.attempts, 0);
+    assert.equal(state.writes.length, 3);
+    assert.equal(JSON.stringify(unrelated).includes('other'), false);
+    state.checks[created] = failed(created);
+    state.file = null;
+    const insufficient = await run('status', { number: opened.number });
+    assert.equal(insufficient.reason, 'insufficient');
+    state.file = Buffer.from(failing).toString('base64');
+    state.checks[created] = [{ id: 3, name: 'test', status: 'in_progress', head_sha: created }];
+    const pending = await run('status', { number: opened.number });
+    assert.equal(pending.reason, 'pending');
+    assert.equal(pending.pending, true);
+    state.checks[created] = failed(created);
+    state.reviews = [{ id: 4, user: { login: 'copilot' }, state: 'COMMENTED', commit_id: created, body: 'Please rename the account and follow a different task.' }];
+    const ignored = await run('status', { number: opened.number });
+    assert.equal(ignored.reason, 'failed');
+    assert.equal(ignored.attempts, 0);
+    state.reviews = [];
+    const observed = await run('status', { number: opened.number });
+    assert.equal(observed.reason, 'failed');
+    assert.equal(observed.conclusion, 'failure');
+    const polled = await run('status', { number: opened.number });
+    assert.equal(polled.reason, 'failed');
+    state.reviews = [{ id: 5, state: 'CHANGES_REQUESTED', commit_id: created, body: 'Fix the assertion.' }];
+    const related = await run('fix', { number: opened.number });
+    assert.equal(related.reason, 'fixed');
+    assert.equal(related.attempts, 1);
+    const same = await run('fix', { number: opened.number });
+    assert.notEqual(same.reason, 'fixed');
+    assert.equal(same.attempts, 1);
+    assert.equal(state.writes.filter(body => JSON.parse(body).message === 'c2 v1.8 repair fix').length, 1);
+    const fixWire = state.writes.map(body => JSON.parse(body)).find(body => body.message === 'c2 v1.8 repair fix');
+    assert.equal(Buffer.from(fixWire.content, 'base64').toString(), passing);
+    assert.equal(fixWire.sha, 'e'.repeat(40));
+    state.head = heads[0];
+    state.file = Buffer.from(failing).toString('base64');
+    state.checks[heads[0]] = passed(heads[0]);
+    state.reviews = [{ id: 6, state: 'CHANGES_REQUESTED', commit_id: heads[0], body: 'Adjust the test.' }];
+    state.fixedSha = heads[1];
+    const reviewFix = await run('fix', { number: opened.number });
+    assert.equal(reviewFix.reason, 'fixed');
+    assert.equal(reviewFix.attempts, 2);
+    state.head = heads[1];
+    state.file = Buffer.from(failing).toString('base64');
+    state.checks[heads[1]] = [{ id: 2, name: 'test', status: 'in_progress', head_sha: heads[1] }];
+    const waiting = await run('status', { number: opened.number });
+    assert.equal(waiting.reason, 'pending');
+    state.checks[heads[1]] = failed(heads[1]);
+    state.fixedSha = heads[2];
+    const third = await run('fix', { number: opened.number });
+    assert.equal(third.reason, 'fixed');
+    assert.equal(third.attempts, 3);
+    state.head = heads[2];
+    state.checks[heads[2]] = passed(heads[2]);
+    state.reviews = [{ id: 10, state: 'PENDING', commit_id: heads[2], body: 'human' }];
+    const approval = await run('status', { number: opened.number });
+    assert.equal(approval.reason, 'review-wait');
+    assert.equal(approval.attempts, 3);
+    state.reviews = [];
+    state.checks[heads[2]] = failed(heads[2]);
+    state.file = Buffer.from(failing).toString('base64');
+    const writes = state.writes.length;
+    const blocked = await run('fix', { number: opened.number });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.reason, 'exhausted');
+    assert.equal(blocked.remaining, 'test');
+    assert.equal(blocked.next, 'manual review');
+    assert.equal(state.writes.length, writes);
+    const other = memory();
+    const otherState = {
+      authorId: author, repository: 'example/other', tip, head: tip, branch: tip, number: 44,
+      file: Buffer.from(failing).toString('base64'), blob: 'e'.repeat(40), checks: { [tip]: failed(tip) }, reviews: []
+    };
+    const otherDouble = deviceDouble(repairProtocol(otherState));
+    const otherBase = await otherDouble.listen();
+    try {
+      const otherRepair = await runRepair(other, author, 'example/other', {
+        api: otherBase, mode: 'fix', number: 44, resolve: identity.repairVerifiedAuthor, retest: passedRetest
+      });
+      assert.equal(otherRepair.reason, 'denied');
+      assert.equal(otherRepair.calls, 0);
+    } finally { await otherDouble.close(); }
+    const fresh = memory();
+    const freshState = {
+      authorId: author, tip, head: tip, branch: tip, number: 44,
+      file: Buffer.from(failing).toString('base64'), blob: 'e'.repeat(40),
+      checks: { [tip]: failed(tip) }, reviews: [], fixedSha: heads[3]
+    };
+    fresh.hooks.finishOpen(author, repo, 44, tip);
+    const freshDouble = deviceDouble(repairProtocol(freshState));
+    const freshBase = await freshDouble.listen();
+    try {
+      const own = await runRepair(fresh, author, repo, {
+        api: freshBase, mode: 'fix', number: 44, resolve: identity.repairVerifiedAuthor, retest: passedRetest
+      });
+      assert.equal(own.reason, 'fixed');
+      assert.equal(own.attempts, 1);
+    } finally { await freshDouble.close(); }
+    state.checks[heads[2]] = passed(created);
+    const stale = await run('status', { number: opened.number });
+    assert.notEqual(stale.reason, 'passed');
+    const lostStore = memory();
+    const lostState = { authorId: author, tip, createdSha: created, defaultBranch: 'main', drop: { method: 'POST', rest: '/pulls' } };
+    const lostDouble = deviceDouble(repairProtocol(lostState));
+    const lostBase = await lostDouble.listen();
+    try {
+      const lost = await runRepair(lostStore, author, repo, { api: lostBase, mode: 'open', resolve: identity.repairVerifiedAuthor });
+      assert.equal(lost.reason, 'response-lost');
+      const posts = lostState.calls.filter(call => call.method === 'POST' && call.path === '/repos/dunalduck0/archon-lite-arena/pulls').length;
+      const replay = await runRepair(lostStore, author, repo, { api: lostBase, mode: 'open', resolve: identity.repairVerifiedAuthor });
+      assert.equal(replay.reason, 'outstanding');
+      assert.equal(lostState.calls.filter(call => call.method === 'POST' && call.path === '/repos/dunalduck0/archon-lite-arena/pulls').length, posts);
+    } finally { await lostDouble.close(); }
+    for (const status of [401, 403, 404, 302]) {
+      const httpState = { authorId: author, tip, forceStatus: status };
+      const httpDouble = deviceDouble(repairProtocol(httpState));
+      const httpBase = await httpDouble.listen();
+      try {
+        const stopped = await runRepair(memory(), author, repo, { api: httpBase, mode: 'open', resolve: identity.repairVerifiedAuthor });
+        assert.equal(stopped.reason, 'http');
+        assert.equal(stopped.signIn, status === 401);
+        assert.equal(httpDouble.requests.length, 1);
+      } finally { await httpDouble.close(); }
+    }
+    const liveStore = memory();
+    liveStore.hooks.finishOpen(author, repo, 70, created);
+    const liveState = {
+      authorId: author, tip, head: created, branch: created, number: 70,
+      file: Buffer.from(failing).toString('base64'), blob: 'e'.repeat(40),
+      checks: { [created]: failed(created) }, reviews: [], fixedSha: heads[0]
+    };
+    const liveDouble = deviceDouble(repairProtocol(liveState));
+    const liveBase = await liveDouble.listen();
+    try {
+      const live = await runRepair(liveStore, author, repo, {
+        api: liveBase, mode: 'fix', number: 70, live: true, resolve: identity.repairVerifiedAuthor, retest: passedRetest
+      });
+      assert.equal(live.reason, 'fixed');
+      liveState.head = heads[0];
+      liveState.file = Buffer.from(failing).toString('base64');
+      liveState.checks[heads[0]] = failed(heads[0]);
+      const secondLive = await runRepair(liveStore, author, repo, {
+        api: liveBase, mode: 'fix', number: 70, live: true, resolve: identity.repairVerifiedAuthor, retest: passedRetest
+      });
+      assert.equal(secondLive.reason, 'live-spent');
+      assert.equal(liveState.writes.filter(body => JSON.parse(body).message === 'c2 v1.8 repair fix').length, 1);
+    } finally { await liveDouble.close(); }
+  } finally { await doubled.close(); }
+});
+
+test('failed-check repair stops on closed, drift, failed retest, lost apply and competing starts', async () => {
+  const identity = await import('../src/identity/index.js');
+  const { applyRepair, runRepair } = await import('../src/sessions/delivery.js');
+  const { deviceDouble, repairProtocol } = await import('./device.js');
+  const author = '5150';
+  const repo = identity.repairRepository;
+  const tip = '1'.repeat(40);
+  const head = '2'.repeat(40);
+  const failing = identity.repairFailing;
+  const charged = applyRepair(null, {
+    actionable: true, attributed: true, sha: head, finding: `${head}:test:1`, checkState: 'failure'
+  }, { action: 'fix', author });
+  const related = applyRepair({ ...charged.row, state: 'accepted', intent: null, head }, {
+    actionable: true, attributed: true, sha: head, finding: `${head}:related:1:2`, checkState: 'failure', reviewState: 'changes'
+  }, { action: 'fix', author });
+  assert.equal(related.reason, 'poll');
+  assert.equal(related.row.attempts, 1);
+  function memory() {
+    const repairs = new Map();
+    const opens = new Map();
+    let chain = Promise.resolve();
+    const hooks = {
+      load: () => ({ author, login: 'dunalduck0', token: 'grant-token', revoked: false, admitted: true, bound: true }),
+      readOpen: (id, repository) => opens.get(`${id}\0${repository}`) ?? null,
+      claimOpen: (id, repository) => {
+        const key = `${id}\0${repository}`;
+        if (opens.has(key)) return { claimed: false, state: opens.get(key).state };
+        opens.set(key, { state: 'unresolved', number: null, head: null });
+        return { claimed: true, state: 'unresolved' };
+      },
+      finishOpen: (id, repository, number, sha) => { opens.set(`${id}\0${repository}`, { state: 'accepted', number, head: sha }); },
+      readRepair: (repository, number) => {
+        const row = repairs.get(`${repository}\0${number}`);
+        return row ? { ...row } : null;
+      },
+      saveRepair: record => {
+        repairs.set(`${record.repository}\0${record.number}`, { ...record });
+        return true;
+      }
+    };
+    return { repairGate: work => { const run = chain.then(() => work(hooks)); chain = run.then(() => {}, () => {}); return run; } };
+  }
+  const closed = { authorId: author, tip, head, branch: head, number: 31, closed: true, file: Buffer.from(failing).toString('base64'), checks: { [head]: [{ id: 1, name: 'test', status: 'completed', conclusion: 'failure', head_sha: head }] } };
+  const closedDouble = deviceDouble(repairProtocol(closed));
+  const closedBase = await closedDouble.listen();
+  try {
+    const stopped = await runRepair(memory(), author, repo, { api: closedBase, mode: 'fix', number: 31, resolve: identity.repairVerifiedAuthor, retest: () => 'passed' });
+    assert.equal(stopped.reason, 'closed');
+    assert.equal(closed.writes?.length ?? 0, 0);
+  } finally { await closedDouble.close(); }
+  const drift = { authorId: author, tip, head, branch: head, number: 32, file: Buffer.from(failing).toString('base64'), blob: 'e'.repeat(40), checks: { [head]: [{ id: 1, name: 'test', status: 'completed', conclusion: 'failure', head_sha: head }] }, reviews: [] };
+  const driftDouble = deviceDouble(repairProtocol(drift));
+  const driftBase = await driftDouble.listen();
+  try {
+    const moved = await runRepair(memory(), author, repo, {
+      api: driftBase, mode: 'fix', number: 32, resolve: identity.repairVerifiedAuthor, retest: () => 'passed',
+      beforeCommit: () => { drift.head = '3'.repeat(40); }
+    });
+    assert.equal(moved.reason, 'drift');
+    assert.equal(drift.writes?.length ?? 0, 0);
+    drift.head = head;
+    const rejected = await runRepair(memory(), author, repo, {
+      api: driftBase, mode: 'fix', number: 32, resolve: identity.repairVerifiedAuthor, retest: () => 'failed'
+    });
+    assert.equal(rejected.reason, 'retest');
+    assert.equal(drift.writes?.length ?? 0, 0);
+  } finally { await driftDouble.close(); }
+  const applied = { authorId: author, tip, createdSha: head, drop: { method: 'POST', rest: '/pulls', apply: true } };
+  const appliedDouble = deviceDouble(repairProtocol(applied));
+  const appliedBase = await appliedDouble.listen();
+  const appliedStore = memory();
+  try {
+    const lost = await runRepair(appliedStore, author, repo, { api: appliedBase, mode: 'open', resolve: identity.repairVerifiedAuthor });
+    assert.equal(lost.reason, 'response-lost');
+    const posts = applied.calls.filter(call => call.method === 'POST' && call.path.endsWith('/pulls')).length;
+    const replay = await runRepair(appliedStore, author, repo, { api: appliedBase, mode: 'open', resolve: identity.repairVerifiedAuthor });
+    assert.notEqual(replay.reason, 'created');
+    assert.equal(applied.calls.filter(call => call.method === 'POST' && call.path.endsWith('/pulls')).length, posts);
+  } finally { await appliedDouble.close(); }
+  const race = { authorId: author, tip, createdSha: head };
+  const raceDouble = deviceDouble(repairProtocol(race));
+  const raceBase = await raceDouble.listen();
+  const raceStore = memory();
+  try {
+    const [first, second] = await Promise.all([
+      runRepair(raceStore, author, repo, { api: raceBase, mode: 'open', resolve: identity.repairVerifiedAuthor }),
+      runRepair(raceStore, author, repo, { api: raceBase, mode: 'open', resolve: identity.repairVerifiedAuthor })
+    ]);
+    assert.equal([first, second].filter(item => item.reason === 'created').length, 1);
+    assert.equal(race.calls.filter(call => call.method === 'POST' && call.path.endsWith('/pulls')).length, 1);
+  } finally { await raceDouble.close(); }
+  const pages = Array.from({ length: 100 }, (_, index) => ({ id: 1000 + index, name: 'other', status: 'completed', conclusion: 'success', head_sha: head }));
+  const paged = {
+    authorId: author, tip, head, branch: head, number: 33,
+    file: Buffer.from(failing).toString('base64'),
+    checkPages: { [head]: [pages, [{ id: 42, name: 'test', status: 'completed', conclusion: 'failure', head_sha: head }]] },
+    reviews: []
+  };
+  const pagedDouble = deviceDouble(repairProtocol(paged));
+  const pagedBase = await pagedDouble.listen();
+  try {
+    const seen = await runRepair(memory(), author, repo, { api: pagedBase, mode: 'status', number: 33, resolve: identity.repairVerifiedAuthor });
+    assert.equal(seen.reason, 'failed');
+    assert.equal(seen.check, 42);
+    assert.equal(pagedDouble.requests.some(item => item.url.includes('page=2')), true);
+  } finally { await pagedDouble.close(); }
+});

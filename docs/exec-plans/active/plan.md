@@ -1,16 +1,18 @@
-# Archon-Lite v1.7 — Probe review and merge
+# Archon-Lite v1.8 — Failed-check repair
 
-**Goal:** Merge only the two existing [§6 probe pull requests](../../design-docs/design.md#6-user-scenarios) through Identity under their distinct [§3 rules](../../design-docs/design.md#probe-review-and-merge). Retain earlier behavior and tests.
+**Goal:** Prove the [§3 shared repair budget](../../design-docs/design.md#failed-check-repair) offline, then demonstrate [§6 Alice's one repair](../../design-docs/design.md#6-user-scenarios) through Identity if her stored grant works. Leave the new pull request unmerged.
 
-Status: designed, not enforced. M-18 recorded both opens. Neither live merge is demonstrated.
+Status: designed, not enforced. M-16–M-20 are historical. Both merges are recorded below; no live v1.8 attempt has run.
 
 ## Execution policy
 
-After explicit implementation approval, one local review handoff per milestone under [Environments](../../../AGENTS.md#environments) and [proxy decisions](../../versions/decisions.md#v17). No source-repository PR, Git or hosted CI action. Only the arena contestant may conduct the single live exercise below after both offline gates. Only Identity presents stored grants to `https://api.github.com`; only the operator dispatches the specified review. No new PR, repeated probe, rewrite, force-push, rename, other comment, repair, SDK tool, `ask_user`, target or archive edit. No device code, refresh, fallback or product host login. Never print, copy or commit tokens. Leave `c2-grants-db` running on Ubuntu loopback 4202. No conformance claim.
+After explicit implementation approval, one local review handoff per milestone under [Environments](../../../AGENTS.md#environments). [Approved v1.8 proposals](../../versions/decisions.md#v18) settle count ownership, GitHub access, payloads and unrelated failures. No source-repository PR, Git or hosted CI action. Only the arena contestant runs M-22 live after offline proof. Never reopen, merge or repair Alice #8 or Bob #2, rewrite their heads or `c2/v15-probe.txt`, or act on the Copilot rename comment. No force-push, review dispatch, browser control, SDK tool, `ask_user`, target or archive edit.
+
+Only Identity presents the original author's stored grant to `https://api.github.com`. No device code, refresh, fallback or host login. Never print, copy or commit tokens. Stop that author on 401; if absent, record for morning. Leave `c2-grants-db` running at `127.0.0.1:4202`. No conformance claim.
 
 ## Test approach
 
-Offline Node: retain import and behavior regressions; exercise Identity over HTTP against the loopback GitHub double (including check and review responses), injecting only its base URL. Integration: reuse device mode's real Store, disposable PostgreSQL, GitHub double and polling clock for stored access and restart. No new Edge proof. Only the contestant's Ubuntu run and operator review can establish live outcomes.
+Offline Node: retain import and policy checks; exercise Sessions and Identity over HTTP with only a test-injected loopback GitHub base URL (including CI and reviews). Ubuntu integration: reuse device mode's GitHub double and polling clock with real Store, disposable PostgreSQL and rootless Docker for restart, fencing and isolated retests. Retain Edge regressions without new UI proof. Only the contestant's Ubuntu exercise establishes live results.
 
 ## Roadmap
 
@@ -26,18 +28,65 @@ flowchart TD
     M-18["M-18 Both opens recorded"]
   end
   subgraph Merge["Existing probe pull requests"]
-    M-19["M-19 Bob: pinned merge and reconciliation"]
-    M-20["M-20 Alice: update, test and operator approval"]
+    M-19["M-19 Bob merge recorded"]
+    M-20["M-20 Alice merge recorded"]
+  end
+  subgraph Repair["Bounded repair on an existing pull request"]
+    M-21["M-21 Shared attempts and recovery"]
+  end
+  subgraph Proof["One new Alice pull request"]
+    M-22["M-22 Create once and demonstrate one repair"]
   end
   M-16 --> M-17
   M-17 --> M-18
   M-18 --> M-19
   M-19 --> M-20
+  M-20 --> M-21
+  M-21 --> M-22
 ```
 
 ## Milestones
 
-M-16 through M-18 below are historical [v1.6 plan](../../versions/plan-v1.6.md#milestones) scope, not instructions to rerun live commands. Their progress entries remain authoritative for evidence and review limits.
+### M-21 — Repair the same PR without replay
+
+**Depends on:** M-20 (current-head GitHub observations and recovery fixtures).
+
+**Owns:** `src/sessions/` (repair decisions and isolated verification), `src/store/index.js` and `src/store/delivery.js` (serialized access and Sessions persistence), `src/identity/` (author-bound reads and commit), `test/device.js`, `test/policy.test.js`, `test/database.js` and this log.
+
+**Work:**
+
+1. First prove the unverified recovery and retest path in device mode. Seed an accepted synthetic Alice PR, drop a repair reply after the double changes the branch, restart against the same disposable data and detect any duplicate mutation. Also drop before application. Demonstrate that `runCheck` can reject failing and accept corrected test bytes under its fixed entry points; adapt the isolated fixture, not host execution. Fail closed on unavailable storage or container.
+2. Sessions → Identity → GitHub (INV-3/5/7/8): reuse `loadProbeGrant`, the verified-author resolver, redirect refusal and paginated check/review reads, not the legacy hard-coded merge gates. Revalidate admission, original numeric author, repository, open PR, branch and current SHA. Return only safe observations to Sessions. Reject merged probes, stale or incomplete evidence and scope expansion. A new head needs its own required `test`.
+3. Sessions → PostgreSQL (INV-1/4/5): reuse delivery decision and intent patterns, not simulator state. Persist the shared per-repository/PR count and distinguish a new actionable finding from polling or an unresolved pass. Fence overlapping callers, Stop and stale callbacks. A required failure or in-scope reviewer code request can start one pass for related fixes. Release capacity while waiting. Preserve progress across push, restart and author Resume; report the remaining failure and next action on exhaustion.
+4. For a permitted pass, rebuild and retest in isolation (INV-6), then have Identity commit only the verified fix on the same branch after checking freshness. Record intent before dispatch and reconcile a lost reply by reading the branch and matching the expected change before any further commit. Keep ambiguity blocked. No live invocation here.
+
+**Done when:** §6 failed CI, review, recovery and author denial (INV-1–8). From an isolated Windows Node 24 worktree root run `npm ci`, `node --test test/policy.test.js`, `npm test`, then `node test/browser.js device`. These are also M-22's regression commands.
+
+- Offline, alternate CI and review fixes through three pushes; related findings count once. Running checks, repeated polls, review waits and out-of-scope comments spend nothing. Third success awaiting approval waits; a fourth fix blocks without a push. Another PR has its own budget. Old success cannot clear a new head. No change of task, account or branch rules.
+- Device launcher stages via trusted SSH on `homeserver-dev` (Ubuntu 26, Node 24), runs `npm test --if-present` and requires exclusive, ready disposable PostgreSQL on free loopback 4203–4299. Correlate persisted attempts and double traffic across races, Stop/Resume, restart and both drops: no reset, late action or duplicate. Failed retest or head drift prevents commit. Alice → Bob, missing admission or missing/revoked grant make zero HTTP calls. Only 401 signals sign-in; 403/404 and redirects stop without it. Browser access survives. Fail nonzero on replay, leak or misbinding. Clean owned listeners, profiles, containers, volume and unique stage even on failure.
+
+### M-22 — Create once and demonstrate one Alice repair
+
+**Depends on:** M-21 (durable repair, current-head validation and isolated retest).
+
+**Owns:** `src/identity/`, `src/sessions/`, `src/store/index.js`, `src/store/access.js`, `src/store/delivery.js`, `test/device.js`, `test/policy.test.js`, `test/database.js`, planned `test/probe-repair.js` (Ubuntu caller), this log and only the authorized arena test file below.
+
+**Work:**
+
+1. First prove the unverified caller and failure attribution against the double and disposable database. Exercise the same entry point through creation, check observation, M-21 and readback. Contrast the intended test failure with an unrelated failure and insufficient diagnostic evidence on that SHA. Require positive attribution before spending the live repair; withhold raw diagnostics. Live grant, branch availability, CI discovery and diagnostic visibility remain unverified: establish each at its first read below, never infer them from v1.7.
+2. Sessions → Identity (INV-3/4/7/8): reuse `probe-merge.js` startup/cleanup and the probe ref, contents, all-state pull listing and durable claim patterns, not the old write commands. Bind the accepted number and head to Alice. Protect branch, first commit and PR creation against concurrent calls and restart. Existing branch or PR at setup, incomplete reads or lost create response stop; no alternate or replay. Separate read-only observation from mutation. Enforce one live repair across invocations regardless of the general budget.
+
+**Done when:** §6 new Alice PR, lost responses, denial and 401 (INV-2–8). Repeat `npm ci`, `node --test test/policy.test.js`, `npm test`, `node test/browser.js device` at M-21's Windows root with the same Ubuntu isolation and cleanup. Verify exact wire payloads, non-`main` default, all stop paths including closed PR, dropped creates and competing starts, unrelated failure with zero attempts, and no second live-mode fix even after restart. No merge or Bob traffic.
+
+Only after green, contestant stages `src`, `test` and package manifests via trusted SSH to fresh `~/arena/c2/c2-UUID/` on `homeserver-dev` (Ubuntu 26, Node 24). Run `npm ci --no-audit --no-fund` there. **Planned commands** from that root require exclusive `openStore` access without reset or displacement:
+
+1. `node test/probe-repair.js open` once. Verify Alice's stored binding and absence of both ref and PR. From the advertised default tip in `dunalduck0/archon-lite-arena` create `c2/v18-repair`, add only harmless secret-free failing `c2/v18-repair.test.js`, message `c2 v1.8 repair`. Open one PR to default, title `c2 v1.8 repair`, body `archon-lite c2 v1.8 repair`.
+2. `node test/probe-repair.js status` observes that head's required `test`. Only after confirmed probe failure, `node test/probe-repair.js fix` once rechecks eligibility and fixes only that test with message `c2 v1.8 repair fix`. On lost repair response use status only for branch reconciliation.
+3. `node test/probe-repair.js status` observes a fresh `test` on the confirmed repair SHA. Repeat only reads while pending. Record repository, number, SHAs, check IDs, conclusions and safe reason only. Distinguish waiting from blocked/unknown (nonzero); claim passing repair only on fresh success. Stop even on failure: no second repair or merge. Close owned connections on every exit and remove staging even on failure, preserving durable evidence.
+
+### Historical scope
+
+M-16 through M-20 below are [v1.7 history](../../versions/plan-v1.7.md#milestones), **not instructions to rerun**. Their progress entries remain authoritative for evidence and review limits.
 
 ### M-16 — GitHub device-flow sign-in (complete)
 
@@ -168,3 +217,10 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - 2026-12-21 M-19/M-20 verification — Red first: `authorMerge` was not a function. Node 24.24.0 `npm test` 35/35. `node test/browser.js device` passed Ubuntu `npm test`, refused endpoint, admission correlation including probe-merge recovery, device-code screen, leak check, and owned cleanup. `c2-grants-db` stayed up on 127.0.0.1:4202. No device code issued.
 - Live from fresh `~/arena/c2/c2-cffe5af1-ee4d-4ec1-873f-b6832d08f77f`, removed after exit. Bob status `eligible` `dunalduck2/archon-lite-arena-bob` 2 `18e519341cb1112a6d04952fffea2eff8637cf3d`. Bob merge fresh `merged` that SHA, exit 0. Later status `existing`. No review and no CI gate. Alice status `behind` `dunalduck0/archon-lite-arena` 8 `fd15aeb796cd86d3d15f318c400e66f5e8c3f569`. Alice update returned `pending` on that SHA, exit 2, and was not repeated. Later status head `37e4c5e6105b26f0ed778d3f38ef0ac3560934d9` check `156676737198` conclusion success. Probe blob `e54175c4c18fe8d7ebb9375eb1bd5669d27c338a` size 26 unchanged. Operator `gh workflow run review` run `50772128463` succeeded. Status then correlated review `6437855260` workflow `50772128463` on that head. Alice merge fresh `merged` SHA `37e4c5e6105b26f0ed778d3f38ef0ac3560934d9`, exit 0. Later status `existing`. GitHub: Alice merge commit `e07b62821103cb57b1cecb93ba625d989ef0702e`; Bob merge commit `935bd7698ebafa3913d6f430b3e3c946daaa60bf`. Both pulls closed and merged. No second merge, no rename, no device code.
 - BLOCKER: simplification review blocked — author model family is unknown, so no different-family reviewer can be selected. Contestant retains that review, as on M-16 and M-18. The verified merges are the version evidence.
+- 2026-12-21 — PLAN UPDATED IN PLACE. M-21/M-22 designed, not enforced. Verified by inspection: Sessions `decision` caps simulated repairs; Store serializes probe access but its probe tables track opens, updates and merges, not shared repair usage. Identity's check reads are tied to v1.7. `deviceDouble` can drop replies; device mode selects an alternate database port. Node 24 CI already runs policy and import checks. Prove recovery before creating a live PR; keep creation and the one live exercise together. No v1.8 live action taken.
+- 2026-12-21 M-21 STARTED — arena/c2-astra — baseline 74eecfb8770aef7c899bdb6eef7b91d20c21636a plus uncommitted approved design and plan edits. No device code. No live repair until offline proof.
+- 2026-12-21 M-22 STARTED — arena/c2-astra — same baseline, after M-21 in this assignment. Live open stays blocked until offline checks pass. No device code.
+- DECISION: the isolated supervisor may create only a safe relative parent for a fixture path such as `c2/v18-repair.test.js`; the fixed entry point remains `test.js`. A pending poll does not downgrade an accepted repair. Fresh required-test success on the stored head is `passed`; success on a different head stays withheld. Product calls stay on `https://api.github.com`; tests inject a base URL only.
+- 2026-12-21 M-21/M-22 verification — Red first: `authorRepair` was not a function. Node 24.24.0 Windows `npm ci`, `node --experimental-vm-modules --test test/imports.test.js test/model.test.js test/policy.test.js` 37/37, and `node test/browser.js device` passed Ubuntu `npm test` 37/37, refused endpoint, repair recovery including both drops, restart, one live-mode fix, `runCheck` fail then pass, admission correlation, device-code screen, leak check, and owned cleanup. `c2-grants-db` stayed up. No device code issued. No source-repository PR and no push.
+- Live from fresh `~/arena/c2/c2-3a7b88f8-f9f8-42cc-9ff8-da900217cf4e`, removed after the readback. `node test/probe-repair.js open` once: `created` `dunalduck0/archon-lite-arena` number 19 sha `10f78d077f2a801d469f37fb79e0dd88d7735c8f`, exit 0. Status first `pending` check `156699279095`, then `failed` that check on that SHA, exit 0. `node test/probe-repair.js fix` once: `fixed` sha `ea4d9336cae77edeb57c7a5f1dd422ebc8907285` attempts 1, exit 0. Status then `pending` check `156699835871`, then a corrected read `passed` that check conclusion success on the repair SHA, exit 0. No second fix and no merge. No 401.
+- BLOCKER: simplification review blocked — author model family is unknown, so no different-family reviewer can be selected. Not marked DONE.

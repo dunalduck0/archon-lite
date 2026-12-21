@@ -840,6 +840,11 @@ export async function mergeVerifiedAuthor(load, author, repository, options = {}
   });
 }
 
+export {
+  repairBranch, repairPath, repairTitle, repairBody, repairMessage, repairFixMessage,
+  repairRepository, repairFailing, repairPassing, authorRepair, repairVerifiedAuthor
+} from './repair.js';
+
 export function decideAdmission({ login, id, members, denials, bindings, count }) {
   const byLogin = bindings.find(binding => binding.login === login);
   const byId = bindings.find(binding => binding.id === id);
