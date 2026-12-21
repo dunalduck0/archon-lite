@@ -23,10 +23,10 @@ const ssh = (cmd, input) => execFileSync('ssh', [...trust, host, cmd],
   { input, stdio: [input ? 'pipe' : 'ignore', 'inherit', 'inherit'] });
 
 export async function remote(mode, run) {
-  assert.ok(['offline', 'edge', 'live', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout', 'read-test', 'read', 'stored-test', 'stored', 'push-test', 'push', 'pull-test', 'pull-once', 'pull-list'].includes(mode));
+  assert.ok(['offline', 'edge', 'live', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout', 'read-test', 'read', 'stored-test', 'stored', 'push-test', 'push', 'pull-test', 'pull-once', 'pull-list', 'parented-test', 'parented-once'].includes(mode));
   const dir = `c2-${randomUUID()}`;
   const cd = 'cd ~/arena/c2 && ';
-  const archive = execFileSync('tar', ['-cf', '-', 'src', 'test', 'package.json', 'package-lock.json']);
+  const archive = execFileSync('tar', ['-cf', '-', 'src', 'test', 'package.json', 'package-lock.json'], { maxBuffer: 8 * 1024 * 1024 });
   ssh(cd + `mkdir -m 700 ${dir}`);
   try {
     const root = cd + `cd ${dir} && export TMPDIR=$PWD npm_config_cache=$PWD/../c2-cache && `;
@@ -45,6 +45,12 @@ export async function remote(mode, run) {
     if (mode === 'push') {
       execFileSync('ssh', [...trust, host, root + 'tar -xf - && npm ci --no-audit --no-fund && node test/probe-push.js --alice-once'], {
             input: archive, stdio: ['pipe', 'inherit', 'inherit'], timeout: 600000
+      });
+      return;
+    }
+    if (mode === 'parented-once') {
+      execFileSync('ssh', [...trust, host, root + 'tar -xf - && npm ci --no-audit --no-fund && node test/probe-parented.js --alice-once'], {
+        input: archive, stdio: ['pipe', 'inherit', 'inherit'], timeout: 600000
       });
       return;
     }
@@ -76,6 +82,7 @@ export async function remote(mode, run) {
     if (mode === 'read-test') return ssh(root + 'node test/database.js read-test');
     if (mode === 'stored-test') return ssh(root + 'node test/database.js stored-test');
     if (mode === 'push-test') return ssh(root + 'node test/database.js push-test');
+    if (mode === 'parented-test') return ssh(root + 'node test/database.js parented-test');
     if (mode === 'pull-test') return ssh(root + 'node test/database.js pull-test');
     const child = spawn('ssh', [...trust, host, root + `node test/database.js ${mode}`], { stdio: ['pipe', 'pipe', 'inherit'] });
     const done = once(child, 'exit');
@@ -105,6 +112,6 @@ export async function remote(mode, run) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const mode = process.argv[2] ?? 'offline';
-  assert.ok(['offline', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout', 'read-test', 'read', 'stored-test', 'stored', 'push-test', 'push', 'pull-test', 'pull-once', 'pull-list'].includes(mode));
+  assert.ok(['offline', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout', 'read-test', 'read', 'stored-test', 'stored', 'push-test', 'push', 'pull-test', 'pull-once', 'pull-list', 'parented-test', 'parented-once'].includes(mode));
   await remote(mode);
 }

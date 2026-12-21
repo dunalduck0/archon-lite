@@ -113,6 +113,10 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
         author text PRIMARY KEY,
         state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped'))
       );
+      CREATE TABLE IF NOT EXISTS parented_attempts (
+        author text PRIMARY KEY,
+        state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped'))
+      );
       CREATE TABLE IF NOT EXISTS checkout_attempts (
         author text NOT NULL,
         attempt text NOT NULL DEFAULT 'bare',
@@ -413,6 +417,32 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
           options?.token || options?.row || options?.grant || options?.destination || options?.url ||
           options?.remote || options?.repository) {
         return { ok: false, denial: 'Repository denied', calls: 0, signIn: false, git: 0, pushes: 0, askpass: false };
+      }
+      return resolve(id => loadProbeGrant(one, id), author, {
+        login: options?.login,
+        spawn: options?.spawn,
+        removeDirectory: options?.removeDirectory
+      });
+    }),
+    claimParented: author => transaction(async () => {
+      if (!/^[1-9]\d{0,19}$/.test(String(author ?? ''))) throw Error('Invalid');
+      const busy = await one(`SELECT count(*)::int AS n FROM runs WHERE ${occupied}`);
+      if (busy.n) return { claimed: false };
+      const inserted = await one(`INSERT INTO parented_attempts(author, state)
+        VALUES($1,'unresolved') ON CONFLICT (author) DO NOTHING RETURNING author`, [String(author)]);
+      return { claimed: !!inserted };
+    }),
+    finishParented: (author, state) => transaction(async () => {
+      if (state !== 'accepted' && state !== 'stopped') throw Error('Invalid');
+      await db.query(`UPDATE parented_attempts SET state=$2
+        WHERE author=$1 AND state='unresolved'`, [String(author), state]);
+    }),
+    parentedAuthor: (author, repository, options, resolve) => serial(async () => {
+      if (typeof resolve !== 'function' || repository !== 'dunalduck0/archon-lite-arena' ||
+          options?.token || options?.row || options?.grant || options?.destination || options?.url ||
+          options?.remote || options?.repository || options?.api || options?.fetch || options?.base ||
+          options?.endpoint) {
+        return { ok: false, denial: 'Repository denied', calls: 0, signIn: false, git: 0, fetches: 0, pushes: 0, askpass: false, parent: null };
       }
       return resolve(id => loadProbeGrant(one, id), author, {
         login: options?.login,

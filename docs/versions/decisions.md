@@ -169,3 +169,10 @@
 - Stops? If a pull request from that same head already exists, stop and do not open another. If the create response is lost, stop. A later list must not open another. If none is visible, record outstanding, not a retry. A different head or an extra pull request is a blocker. Do not request review, comment, judge CI, or merge. A 401 stops that author. Do not start a device flow. Alice cannot open one in Bob's repository.
 - Unrelated history? If GitHub rejects the pull request because the fresh root commit has no shared history, stop. Do not rewrite history, change the base, or retry.
 - Approve M-38, M-39 and M-40 as written? Yes. Offline and synthetic proof first. The parent runs the one live create. Do not push. Do not start a device flow.
+
+## v1.15
+
+- Approve the parented push, AGENTS.md scope, and the workflow sentence? Yes. Do not retry the HTTP 422 create. Do not rewrite `a51560c77551d02f0d93816a937599da1b2da8c9` or force-update `c2/v113-probe`.
+- Fetch? Public and unauthenticated, current default-branch tip only. No grant and no askpass. If credentials are required, stop. This is not a clone retry.
+- Commit and push? One commit parented on that tip. File `c2-v115-probe.txt`, body `archon-lite c2 v1.15 probe` plus a newline. One askpass push of new branch `c2/v115-probe` to `dunalduck0/archon-lite-arena` only. One password prompt is required. A prompt-free push stops and is not retried. A lost response is not pushed again. A 401 stops that author. Do not open a pull request. Do not start a device flow.
+- Approve M-41, M-42, M-43 and M-44 as written? Yes. Offline and synthetic proof first. The parent runs the one live public fetch, parented commit and askpass push. Do not push. Do not open a pull request. Do not start a device flow.

@@ -40,11 +40,11 @@ export function runGit(spawnImpl, args, env, capture) {
       return;
     }
     const out = [];
-    const status = { code: null, redirect: false };
+    const status = { code: null, redirect: false, credential: false, missing: false };
     const keepError = capture === 'status';
     const timer = setTimeout(() => {
       try { child.kill(); } catch { /* process already gone */ }
-      finish({ error: 'timeout', status: status.code, redirect: status.redirect });
+      finish({ error: 'timeout', status: status.code, redirect: status.redirect, dropped: status.dropped === true, credential: status.credential === true, missing: status.missing === true });
     }, 180000);
     child.stdout?.on?.('data', chunk => { if (capture === true || capture === 'status') out.push(Buffer.from(chunk)); });
     if (capture !== true && capture !== 'status') child.stdout?.resume?.();
@@ -53,17 +53,21 @@ export function runGit(spawnImpl, args, env, capture) {
       const text = Buffer.from(chunk).toString('utf8');
       const numbered = text.match(/returned error:\s*(\d{3})/) || text.match(/\bHTTP\/1\.[01]\s+(\d{3})\b/) || text.match(/\berror:\s*(\d{3})\b/);
       if (numbered) status.code = Number(numbered[1]);
-      if (/\b30[12378]\b/.test(text) && /redirect/i.test(text)) status.redirect = true;
+      if (/redirect/i.test(text) && (/\b30[12378]\b/.test(text) || /unable to update url base|followRedirects/i.test(text))) status.redirect = true;
       if (/empty reply|RPC failed|early EOF|Connection reset|the remote end hung up|unable to send|unexpected disconnect/i.test(text)) status.dropped = true;
+      if (/could not read Username|could not read Password|terminal prompts disabled|Authentication failed|authentication required/i.test(text)) status.credential = true;
+      if (/couldn't find remote ref|no such ref|not our ref|fatal: bad object|ambiguous argument 'FETCH_HEAD'/i.test(text)) status.missing = true;
     });
     if (!keepError) child.stderr?.resume?.();
-    child.on('error', () => finish({ error: 'spawn', status: status.code, redirect: status.redirect }));
+    child.on('error', () => finish({ error: 'spawn', status: status.code, redirect: status.redirect, credential: status.credential === true, missing: status.missing === true }));
     child.on('exit', code => finish({
       code: Number.isInteger(code) ? code : 1,
       stdout: capture === true || capture === 'status' ? Buffer.concat(out).toString('utf8') : '',
       status: status.code,
       redirect: status.redirect === true,
-      dropped: status.dropped === true
+      dropped: status.dropped === true,
+      credential: status.credential === true,
+      missing: status.missing === true
     }));
   });
 }

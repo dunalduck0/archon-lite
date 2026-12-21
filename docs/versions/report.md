@@ -165,3 +165,11 @@ Continued from v1.13 at `988ab5b`. Identity tried one pull request from existing
 Windows Node 24 `node test/remote.js offline` and `node test/remote.js pull-test` passed Ubuntu `npm test` 45/45. The one live create ran once: `npm exec --offline --package=node@24 -- node test/remote.js pull-once`. Exit 1. Line: `51274745 dunalduck0/archon-lite-arena c2/v113-probe a51560c77551d02f0d93816a937599da1b2da8c9 http 422`. No second POST. No push. No device flow. The grant was not copied. `c2-grants-db` stayed up.
 
 The fresh root commit has no shared history with the default branch. Rewriting that history is not this version. Simplification review stayed with the contestant. The Edge proof and the remaining target scenarios remain open. This is not full conformance.
+
+## v1.15 | 07:16:22–07:56:59 | Parented probe push | 2997 design / 14974 plan words
+
+Continued from v1.14 at `3c26579`. Identity fetched the public default-branch tip without a grant, committed one child on that tip, and pushed `c2/v115-probe` once through askpass. The HTTP 422 create was not retried. `c2/v113-probe` was not rewritten.
+
+Windows Node 24 `npm test` passed 47/47. `node test/remote.js offline` and `node test/remote.js parented-test` passed on Ubuntu. The one live push ran once: `npm exec --offline --package=node@24 -- node test/remote.js parented-once`. Exit 0. Line: `51274745 c2/v115-probe 8b25cfc8ec8ac616a28bc7d6246f6d262104a128 cc04307d00ff51b0973c8a08786ac66c7e94b86e askpass 1`. A public read returned the same child, parent `8b25cfc8ec8ac616a28bc7d6246f6d262104a128`, message `c2 v1.15 probe`, and file `c2-v115-probe.txt`. No second push. No pull request. No device flow. The grant was not copied. `c2-grants-db` stayed up.
+
+Simplification review stayed with the contestant. The Edge proof, a prompt-bearing clone, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.

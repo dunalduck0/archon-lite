@@ -1,18 +1,20 @@
-# Archon-Lite v1.14 — Author-bound probe pull request
+# Archon-Lite v1.15 — Author-bound parented push
 
-**Goal:** Record GitHub's acceptance number for Alice's [§3 probe pull request](../../design-docs/design.md#author-bound-probe-pull-request) under [v1.14 approval](../../versions/decisions.md#v114) and [v1.6 stops](../../versions/design-v1.6.md#author-bound-probe-pull-request). Designed, not enforced.
+**Goal:** Prove Alice's [§3 parented push](../../design-docs/design.md#author-bound-parented-push) under [v1.15 approval](../../versions/decisions.md#v115) and the inherited [askpass and denial rules](../../versions/design-v1.13.md#author-bound-branch-push). Designed, not enforced.
 
 Retain [recorded scopes](../../versions/report.md) only: shared turns, memory, artifacts and isolated delivery (INV-1/2/4/5/6), home, tabs, recovery and redaction through M-15, M-16 anonymous denial and admission, M-17–M-25 author isolation and prior actions, M-26–M-28 offline checkout and live stops, M-29–M-31 completed read and M-32–M-34 stored tool (INV-3/7/8). Preserve tests, not live permissions. See [history](#progress-log) for proof and review limits. No conformance claim.
 
 ## Execution policy
 
-Explicit implementation approval first. One local review unit per milestone in [Environments](../../../AGENTS.md#environments); append sanitized outcomes here in order. No commit or PR in `dunalduck0/archon-lite`. **Parent alone owns the version commit and live operation. Implementer stops after synthetic rehearsal.** No earlier live action, including stopped clones, repository import, prompts, push or #19. No git mutation, review request, comment, CI judgment, merge, repair, SDK call, Bob prompt, device flow, minted session, `ask_user`, target or archive edit. Leave Edge and `runs` queued.
+**Approved by the user proxy:** M-41–M-44 as written in [v1.15 decisions](../../versions/decisions.md#v115). Explicit implementation approval is granted for offline and synthetic proof only. Only M-41–M-44 are executable, one review unit apiece in [Environments](../../../AGENTS.md#environments). Append sanitized outcomes here. **Parent alone owns the version commit and the single live fetch → commit → push. Implementer stops after synthetic rehearsal.** No implementer commit or live operation. No PR, review request, comment, merge, repair, SDK call, Bob prompt, device flow, minted session, `ask_user`, target or archive edit. Leave Edge and `runs` queued.
+
+M-35–M-37 demonstrated the v1.13 push; M-38–M-40 ended at HTTP 422, not sign-in. No historical command is authorization: never retry that create, either stopped clone, #19, the v1.13 push, v1.12 or v1.9 prompt, v1.11 read or any earlier live action. No amend, rebase, force-update or rewrite of any probe, including `a51560c77551d02f0d93816a937599da1b2da8c9` and `fd15aeb796cd86d3d15f318c400e66f5e8c3f569`. Never push `main` or `c2/v113-probe`.
 
 Keep Ubuntu `c2-grants-db` on `127.0.0.1:4202` running and in place. Never export grants, including to Windows. No refresh, host login, anonymous fallback, second channel or retry. Record 401 by author and stage and stop that author. Failures retain only safe stage/status/counts, never redirect URLs, headers, protected values, raw errors, payloads or assertion diffs.
 
 ## Test approach
 
-Offline Node: retain import, policy, redaction and SDK regressions; exercise Identity's PR protocol against a test-only GitHub loopback double with injected base URL. Ubuntu integration adds real Sessions, admission, disposable PostgreSQL, restart and operator rehearsal with the same double. No product endpoint switch. Retained SDK, clock, archive and git fixtures stay offline. Only the parent's Ubuntu run can establish live acceptance.
+Offline Node: retain import, policy, redaction and SDK regressions. Exercise real git and Identity against test-only loopback GitHub upload-pack and receive-pack via injected spawn; use scripted git failures only for faults not reproducible there. Ubuntu integration adds real Sessions, admission, disposable PostgreSQL, restart and operator rehearsal with the same fixture. No product fake-GitHub option. Only the parent's Ubuntu run establishes live evidence.
 
 Launch trusted SSH from an isolated Windows Node 24 worktree root. Stage only `src`, `test` and package manifests under fresh `~/arena/c2/c2-UUID/` on `homeserver-dev` (Ubuntu 26, Node 24). Run `npm ci --no-audit --no-fund` there; synthetic mode runs CI's `npm test --if-present`. On every exit close owned clients, listeners, processes and connections; remove only owned temporary directories, stages, disposable containers and volumes. No browser launcher.
 
@@ -20,20 +22,77 @@ Launch trusted SSH from an isolated Windows Node 24 worktree root. Stage only `s
 
 ```mermaid
 flowchart TD
-  subgraph Eligibility["Read-only eligibility"]
-    M-38["M-38 Verify the existing head and classify pulls"]
+  subgraph Ancestry["Public ancestry"]
+    M-41["M-41 Prepare one child of the public tip"]
+  end
+  subgraph Authentication["Authenticated creation"]
+    M-42["M-42 Create only the new ref through askpass"]
   end
   subgraph Dispatch["Durable dispatch"]
-    M-39["M-39 Open once and reconcile without replay"]
+    M-43["M-43 Authorize once before any git"]
   end
   subgraph Live["Ubuntu proof"]
-    M-40["M-40 Rehearse and hand off the sole create"]
+    M-44["M-44 Rehearse and hand off the sole push"]
   end
-  M-38 --> M-39
-  M-39 --> M-40
+  M-41 --> M-42
+  M-42 --> M-43
+  M-43 --> M-44
 ```
 
 ## Milestones
+
+### M-41 — Prepare one child of the public tip
+
+**Depends on:** None.
+
+**Owns:** `src/identity/`, `test/push.js`, `test/policy.test.js`.
+
+**Work:** First prove **unverified** public git transport with a ready loopback fixture advertising a non-`main` default, existing files and a changed tip; also serve a credential challenge. **Verified:** `routeGit` rewrites the fixed remote but `receivePack` only implements push. Extend the fixture for fetch, refusing unexpected network routes. Reuse `gitEnv`, `runGit` and `push.js` private configuration and empty hooks, not its root commit or single-file tree check.
+
+Identity → GitHub (§§2–3, INV-3/7/8): in an internal preparation step for the gated Alice operation, fetch only the current remote default tip once from `https://github.com/dunalduck0/archon-lite-arena.git`. No clone, API, recorded SHA, inherited login, helper, grant, askpass, redirects or interactive input. Produce one secret-free commit with that sole parent and only `c2-v115-probe.txt` changed to `archon-lite c2 v1.15 probe` plus LF. Keep the private repository and verified parent/child pair available only for the operation's lifetime; no runnable live entry point.
+
+**Done when:** §6 ancestry, no repeat and withholding offline (INV-3/7/8): Windows Node 24 root `node test/remote.js offline` passes Ubuntu `npm test --if-present`. Inspect real ancestry, preserved tree and exact bytes, no authentication or push. Credential demand, missing tip, redirect, loss or setup failure stops without fallback or retry; no usable child on failure. Verify removal on completion and failure.
+
+### M-42 — Create only the new ref through askpass
+
+**Depends on:** M-41.
+
+**Owns:** `src/identity/`, `test/push.js`, `test/policy.test.js`.
+
+**Work:** First prove **unverified** create-only behavior against an existing `c2/v115-probe` at the fetched parent (a normal push could fast-forward it) and competing creation. **Verified:** `createdBranch` checks porcelain after mutation, not protection before it. Reuse `bindAskpass`'s private socket and password/extra counters, scoped to push alone. Preserve v1.13 behavior and fixtures.
+
+Identity → GitHub (§3, INV-3/7/8): consume M-41's verified child and Alice's validated stored grant inside Identity. Permit one push creating only `refs/heads/c2/v115-probe` at the same fixed remote; never update an existing ref. Return sanitized parent, child, branch, prompt evidence and outcome to the guarded caller. Distinguish the initial authentication challenge from a terminal 401; stop on uncertainty without inventing status.
+
+**Done when:** §6 authenticated push, 401 and redaction offline (INV-3/7/8): Windows root `node test/remote.js offline` passes on Ubuntu. Receiver confirms exact child and synthetic Alice authentication with one helper password during push only. Existing refs remain unchanged. Prompt-free exit zero, username only, extra password, rejection, redirect, dropped response after receipt or cleanup failure cannot prove success or cause another push. Check helper/socket/repository teardown and no canary in URLs, argv, environment, config, files, commit, logs, errors or evidence.
+
+### M-43 — Authorize once before any git
+
+**Depends on:** M-42.
+
+**Owns:** `src/sessions/index.js`, `src/identity/`, `src/store/index.js`, `test/database.js`, `test/remote.js` (synthetic mode).
+
+**Work:** First prove **unverified** planned `parented-test` reaches ready disposable PostgreSQL and the loopback fixture with prior Alice attempts present, never the live store. Reuse `push-test` synthetic seeding, free loopback 4203–4299, unique `c2-` rootless Docker resources ≤1 GB each, collision refusal and forced-failure cleanup. **Verified:** `provePush`, `pushGate` and serialized `loadProbeGrant` supply admission and grant checks; `push_attempts` is keyed only by author and Alice's old claim must neither block this operation nor be cleared.
+
+Sessions → Identity and PostgreSQL (§2.3, INV-3/4/7/8): under exclusive idle `githubProduct`, validate `51274745` / `dunalduck0` / `dunalduck0/archon-lite-arena`, reject caller credentials and routing overrides, and commit a distinct v1.15 claim before even local git setup. Identity alone resolves the current grant and runs M-41–M-42. Return no token to Sessions. Reuse unresolved/accepted/stopped exclusion across races and restart; preserve historical rows, stored evidence and repair counts.
+
+**Done when:** §6 denial, revoke, 401, recovery and no repeat (INV-3/4/7/8): Windows root planned `node test/remote.js parented-test` passes offline checks then planned `node test/database.js parented-test` in the Ubuntu stage. Alice targeting Bob, Bob author, wrong login/ID, missing admission, binding or grant, revocation, busy or unavailable store make zero git, GitHub and SDK calls. Racing callers allow only one eligible fetch and push. Restart after claim interruption, fetch challenge, acceptance, prompt-free completion, terminal 401, loss or finalization failure allows neither again. Prior rows remain intact. Forced fixture failure exits nonzero and releases owned resources.
+
+### M-44 — Rehearse and hand off the sole push
+
+**Depends on:** M-43.
+
+**Owns:** planned `test/probe-parented.js`, `test/remote.js` (parent mode), `test/database.js` (rehearsal), this progress log.
+
+**Work:** First prove **unverified** Ubuntu caller and output filtering through `parented-test` with disposable data, including denial, fetch challenge, prompt-free push, 401, loss, re-entry and cleanup failure. **Verified:** `test/probe-push.js` supplies host-local exclusive setup but pins the old branch; reuse the pattern and SSH staging, not that launcher. Bind only M-43 with fixed Alice inputs, no live endpoint, spawn or credential override.
+
+Parent verifies **unverified** idle access and eligibility inside the one invocation before git. Public availability, current tip, new-ref availability, grant acceptance and helper challenge remain **unverified** until their respective stages in that invocation; no separate probe or follow-up.
+
+**Done when:** §6 live parented push, isolation, no replay and withholding (INV-3/4/7/8): implementer passes Windows root `node test/remote.js parented-test` and hands off without live execution. **Parent only**, same root, planned `node test/remote.js parented-once` invokes planned `node test/probe-parented.js --alice-once` once in the Ubuntu stage. Exit zero only for verified public ancestry, confirmed new-branch acceptance, exactly one helper password during push and successful cleanup. Append safe author, branch, parent/child SHAs, count and outcome here when known. Otherwise exit nonzero or record uncertainty; retain known acceptance even on cleanup failure. Stop without retry, including SSH loss. A terminal 401 stops that author.
+
+## Historical assignments — v1.14, not executable
+
+<details>
+<summary>M-38–M-40 original scope; the create returned HTTP 422. Do not retry.</summary>
 
 ### M-38 — Verify the existing head and classify pulls
 
@@ -72,6 +131,8 @@ Sessions → Identity → PostgreSQL/GitHub (§2.3, INV-3/4/7/8): under exclusiv
 Parent checks **unverified** idle store access, current authorization, head, base and visibility inside the one invocation before POST. Acceptance is **unverified** until GitHub responds: `src/identity/push.js` initialized a fresh repository, so the demonstrated root commit may lack shared history with the default branch. Rejection ends the proof; do not manufacture ancestry, change base or retry.
 
 **Done when:** §6 live PR, isolation and redaction (INV-3/4/7/8): implementer passes Windows root `node test/remote.js pull-test` with only safe stage/status, author, repository, head and number when known; failures exit nonzero without leaks. Hand off without live execution. **Parent only**, same root, planned `node test/remote.js pull-once` invokes planned `node test/probe-pull.js --alice-once` once in the Ubuntu stage. Record confirmed acceptance and number here, distinguish pre-existing from created, and retain known results even on cleanup failure. No number means no success. On ambiguous create or SSH loss stop; only a later parent list, planned `node test/remote.js pull-list` → `node test/probe-pull.js --list-only`, may reconcile under M-39 stops. Never rerun create. No follow-up for a stopped 401 author.
+
+</details>
 
 ## Historical assignments — v1.13, not executable
 
@@ -533,3 +594,20 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - BLOCKER: simplification review blocked — author model family unknown
 - Live M-40 remains outstanding for the parent. Do not mark the live proof DONE. Parent command, from the Windows worktree root, once: `npm exec --offline --package=node@24 -- node test/remote.js pull-once`.
 - Live once from Windows Node 24 `npm exec --offline --package=node@24 -- node test/remote.js pull-once`. Exit 1. Line: `51274745 dunalduck0/archon-lite-arena c2/v113-probe a51560c77551d02f0d93816a937599da1b2da8c9 http 422`. A public list of that head returned no pull request. Not retried. No second POST. No push. No device flow. No grant copy. `c2-grants-db` still running.
+- 2026-12-21 PLAN UPDATED IN PLACE — v1.15 M-41 → M-42 → M-43 → M-44 designed, not enforced. Public ancestry and authenticated new-ref protection have separate offline proofs before durable dispatch and parent-only handoff. Inspection only; no implementation or live operation.
+- 2026-12-21 M-41 STARTED — arena/c2-astra — baseline 3c26579dbb3bd8579e02a9fedb8750516edb8257 plus uncommitted approved v1.15 docs. No live fetch. No askpass. No device flow.
+- 2026-12-21 M-42 STARTED — arena/c2-astra — same baseline, after M-41 in this assignment. Askpass stays on the push only. No force-update.
+- 2026-12-21 M-43 STARTED — arena/c2-astra — same baseline, after M-42 in this assignment. Distinct claim. Sessions must not receive the grant. The v1.13 push claim stays.
+- 2026-12-21 M-44 STARTED — arena/c2-astra — synthetic rehearsal only. The live fetch, commit and push stay with the parent. No parented-once launcher and no --alice-once.
+- 2026-12-21 M-41–M-44 synthetic verification — Windows Node 24.24.0 `npm exec --offline --package=node@24 -- npm test` passed 47/47. `npm exec --offline --package=node@24 -- node test/remote.js offline` passed Ubuntu `npm test` 47/47. `npm exec --offline --package=node@24 -- node test/remote.js parented-test` passed Ubuntu `npm test` 47/47, then disposable `parented-test`: forced failure exited nonzero and removed owned containers; `parented push: pass`; ports released. Distinct parented claim left the accepted v1.13 push claim in place. No live fetch, no live push, no `parented-once`, no `--alice-once`, no device flow, no grant copy. `c2-grants-db` untouched.
+- DECISION: a fetch that demands credentials stops as `credential`, not sign-in, and is not retried. A terminal push HTTP 401 remains sign-in and stops that author.
+- DECISION: `parented_attempts` is separate from `push_attempts`, so Alice's accepted v1.13 claim neither blocks this operation nor is cleared.
+- DECISION: the child message is `c2 v1.15 probe`. The public fetch is one `HEAD` advertisement, not a recorded SHA and not `refs/heads/main`.
+- DECISION: harness suggestion — Windows `spawnSync` of the src/test archive exceeds the 1 MiB default and reports ENOBUFS; the remote archive read uses an 8 MiB maxBuffer.
+- Simplification review is retained by the contestant. The author model family is unknown, so a different-family reviewer was not selected. This is not a product blocker.
+- Live parented-once remains with the parent and is not claimed here. Parent command, from the Windows worktree root, once: `npm exec --offline --package=node@24 -- node test/remote.js parented-once`.
+- 2026-12-21 M-41 DONE — gate: pass — verified: ancestry withholding — commands: Node 24 npm test; node test/remote.js offline — notes: synthetic only; live fetch not run; no commit; review retained by contestant
+- 2026-12-21 M-42 DONE — gate: pass — verified: create-only askpass — commands: Node 24 npm test; node test/remote.js offline — notes: synthetic only; live push not run; no commit; review retained by contestant
+- 2026-12-21 M-43 DONE — gate: pass — verified: denial and distinct claim — commands: Node 24 node test/remote.js parented-test — notes: synthetic only; no live store; no commit; review retained by contestant
+- 2026-12-21 M-44 DONE — gate: pass — verified: rehearsal and handoff — commands: Node 24 node test/remote.js parented-test — notes: synthetic only; parented-once not run; no commit; review retained by contestant
+- Live once from Windows Node 24 `npm exec --offline --package=node@24 -- node test/remote.js parented-once`. Ubuntu `npm ci --no-audit --no-fund`, then `node test/probe-parented.js --alice-once` once. Exit 0. Line: `51274745 c2/v115-probe 8b25cfc8ec8ac616a28bc7d6246f6d262104a128 cc04307d00ff51b0973c8a08786ac66c7e94b86e askpass 1`. A public read returned the same child, parent `8b25cfc8ec8ac616a28bc7d6246f6d262104a128`, message `c2 v1.15 probe`, and file `c2-v115-probe.txt` body `archon-lite c2 v1.15 probe` plus LF. `c2/v113-probe` stayed `a51560c77551d02f0d93816a937599da1b2da8c9`. No second push. No pull request. No device flow. No grant copy. `c2-grants-db` still running.

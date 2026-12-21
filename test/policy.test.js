@@ -2319,3 +2319,284 @@ test('author push creates one branch through askpass and withholds the grant', a
     else process.env.GITHUB_TOKEN = saved.GITHUB_TOKEN;
   }
 });
+
+test('parented preparation fetches one public tip and withholds a child on failure', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { existsSync } = await import('node:fs');
+  const { parentedBody, parentedFile, prepareParented, protectedPushHead } = await import('../src/identity/push.js');
+  const { parentedPack, routeGit } = await import('./push.js');
+  const source = readFileSync(new URL('../src/identity/push.js', import.meta.url), 'utf8');
+  assert.equal(source.includes('git clone'), false);
+  assert.equal(source.includes(protectedPushHead + ':'), false);
+  assert.equal(readFileSync(new URL('../src/web/index.js', import.meta.url), 'utf8').includes('prepareParented'), false);
+  const saved = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
+  process.env.GH_TOKEN = 'gho_parented_canary';
+  process.env.GITHUB_TOKEN = 'gho_parented_canary';
+  const opened = [];
+  try {
+    const receiver = await parentedPack();
+    opened.push(receiver);
+    const missed = await fetch(`${receiver.url}/nowhere`);
+    assert.equal(missed.status, 404);
+    assert.equal(execFileSync('git', ['--git-dir', receiver.bare, 'symbolic-ref', 'HEAD'], { encoding: 'utf8' }).trim(), 'refs/heads/release');
+    assert.notEqual(receiver.tip, receiver.base);
+    const state = { commands: [], pushes: 0 };
+    const prepared = await prepareParented({ spawn: routeGit(receiver, state) });
+    assert.equal(prepared.ok, true, prepared.stopped);
+    assert.equal(prepared.parent, receiver.tip);
+    assert.notEqual(prepared.sha, prepared.parent);
+    assert.equal(prepared.fetches, 1);
+    assert.equal(prepared.pushes, 0);
+    assert.equal(state.pushes, 0);
+    assert.equal(state.commands.filter(item => item.args.includes('fetch')).length, 1);
+    assert.equal(state.commands.some(item => item.args.includes('clone') || item.args.includes('ls-remote') || item.args.includes('push')), false);
+    const fetchCmd = state.commands.find(item => item.args.includes('fetch'));
+    assert.equal(fetchCmd.env.GIT_ASKPASS, undefined);
+    assert.equal(fetchCmd.env.GH_TOKEN, undefined);
+    assert.equal(fetchCmd.env.GITHUB_TOKEN, undefined);
+    assert.equal(fetchCmd.env.C2_ASKPASS_SOCK, undefined);
+    assert.equal(receiver.state.fetchAuth, 0);
+    assert.equal(receiver.state.pushPosts, 0);
+    assert.match(receiver.state.advertisement, /symref=HEAD:refs\/heads\/release/);
+    assert.equal(receiver.state.advertisement.includes('symref=HEAD:refs/heads/main'), false);
+    const child = execFileSync('git', ['-C', prepared.repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    assert.equal(child, prepared.sha);
+    assert.equal(execFileSync('git', ['-C', prepared.repo, 'rev-parse', 'HEAD^'], { encoding: 'utf8' }).trim(), receiver.tip);
+    assert.throws(() => execFileSync('git', ['-C', prepared.repo, 'rev-parse', '--verify', 'HEAD^2'], { stdio: 'ignore' }));
+    assert.equal(execFileSync('git', ['-C', prepared.repo, 'cat-file', '-p', `HEAD:${parentedFile}`], { encoding: 'utf8' }), parentedBody);
+    assert.equal(execFileSync('git', ['-C', prepared.repo, 'cat-file', '-p', 'HEAD:README.md'], { encoding: 'utf8' }), 'kept-changed\n');
+    assert.equal(execFileSync('git', ['-C', prepared.repo, 'cat-file', '-p', 'HEAD:docs.txt'], { encoding: 'utf8' }), 'note\n');
+    assert.throws(() => execFileSync('git', ['-C', prepared.repo, 'cat-file', '-e', 'HEAD:gone.txt'], { stdio: 'ignore' }));
+    const diff = execFileSync('git', ['-C', prepared.repo, 'diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', 'HEAD^', 'HEAD'], { encoding: 'utf8' }).trim();
+    assert.equal(diff, parentedFile);
+    const home = fetchCmd.env.HOME;
+    prepared.remove();
+    assert.equal(existsSync(prepared.repo), false);
+    assert.equal(existsSync(home), false);
+    const challenged = await parentedPack({ fetchChallenge: true });
+    opened.push(challenged);
+    const challengeState = { commands: [], pushes: 0 };
+    const denied = await prepareParented({ spawn: routeGit(challenged, challengeState) });
+    assert.equal(denied.ok, false);
+    assert.equal(denied.stopped, 'credential');
+    assert.equal(denied.sha, null);
+    assert.equal(denied.parent, null);
+    assert.equal(denied.pushes, 0);
+    assert.equal(challengeState.pushes, 0);
+    assert.equal(challengeState.commands.filter(item => item.args.includes('fetch')).length, 1);
+    assert.equal(existsSync(challengeState.commands[0].env.HOME), false);
+    const empty = await parentedPack({ empty: true });
+    opened.push(empty);
+    const missing = await prepareParented({ spawn: routeGit(empty, { commands: [], pushes: 0 }) });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.stopped, 'missing');
+    assert.equal(missing.sha, null);
+    const redirected = await parentedPack({ redirect: true });
+    opened.push(redirected);
+    const redirect = await prepareParented({ spawn: routeGit(redirected, { commands: [], pushes: 0 }) });
+    assert.equal(redirect.stopped, 'redirect');
+    assert.equal(redirect.sha, null);
+    assert.equal(redirect.pushes, 0);
+    const dropped = await parentedPack({ drop: 'fetch' });
+    opened.push(dropped);
+    const lost = await prepareParented({ spawn: routeGit(dropped, { commands: [], pushes: 0 }) });
+    assert.equal(lost.stopped, 'response-lost');
+    assert.equal(lost.sha, null);
+    assert.equal(lost.pushes, 0);
+    const overridden = await prepareParented({ url: receiver.url, spawn() { throw Error('must not spawn'); } });
+    assert.equal(overridden.denial, 'Repository denied');
+    assert.equal(overridden.git, 0);
+  } finally {
+    for (const item of opened) await item.close().catch(() => {});
+    if (saved.GH_TOKEN === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = saved.GH_TOKEN;
+    if (saved.GITHUB_TOKEN === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = saved.GITHUB_TOKEN;
+  }
+});
+
+test('parented push creates only the new ref through one askpass password', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { randomUUID } = await import('node:crypto');
+  const { EventEmitter } = await import('node:events');
+  const { existsSync } = await import('node:fs');
+  const { authorParentedPush, parentedBody, parentedFile, pushRemote } = await import('../src/identity/push.js');
+  const { parentedPack, refSha, routeGit } = await import('./push.js');
+  const token = `gho_${randomUUID()}`;
+  const row = { login: 'dunalduck0', token, revoked: false };
+  const opened = [];
+  const saved = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
+  process.env.GH_TOKEN = token;
+  process.env.GITHUB_TOKEN = token;
+  function child(code, stdout = '') {
+    const proc = new EventEmitter();
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.kill = () => {};
+    queueMicrotask(() => {
+      if (stdout) proc.stdout.emit('data', Buffer.from(stdout));
+      proc.emit('exit', code, null);
+    });
+    return proc;
+  }
+  function wrapPush(receiver, state, onPush) {
+    const route = routeGit(receiver, state);
+    return (command, args, options) => {
+      const recorded = (args ?? []).map(item => String(item));
+      if (recorded.includes('push')) {
+        state.pushes += 1;
+        state.commands.push({ command, args: recorded, env: { ...options?.env } });
+        return onPush(options, recorded);
+      }
+      return route(command, args, options);
+    };
+  }
+  try {
+    const denied = await authorParentedPush({ login: 'dunalduck2', token, revoked: false }, {
+      spawn() { throw Error('must not spawn'); }
+    });
+    assert.equal(denied.denial, 'Repository denied');
+    assert.equal(denied.git, 0);
+    assert.equal(denied.fetches, 0);
+    assert.equal(denied.pushes, 0);
+    const receiver = await parentedPack({ token, challenge: true });
+    opened.push(receiver);
+    const state = { commands: [], pushes: 0 };
+    const pushed = await authorParentedPush(row, { spawn: routeGit(receiver, state) });
+    assert.equal(pushed.ok, true, pushed.stopped);
+    assert.equal(pushed.askpass, true);
+    assert.equal(pushed.branch, 'c2/v115-probe');
+    assert.equal(pushed.parent, receiver.tip);
+    assert.equal(pushed.pushes, 1);
+    assert.equal(pushed.fetches, 1);
+    assert.equal(pushed.signIn, false);
+    assert.equal(state.commands.filter(item => item.args.includes('fetch')).length, 1);
+    assert.equal(state.pushes, 1);
+    assert.equal(receiver.state.fetchAuth, 0);
+    assert.equal(receiver.state.matched > 0, true);
+    assert.equal(receiver.state.challenges > 0, true);
+    assert.equal(JSON.stringify(pushed).includes(token), false);
+    assert.equal(refSha(receiver.bare, 'refs/heads/c2/v115-probe'), pushed.sha);
+    assert.equal(refSha(receiver.bare, 'refs/heads/main'), receiver.base);
+    assert.equal(refSha(receiver.bare, 'refs/heads/c2/v113-probe'), receiver.base);
+    assert.equal(refSha(receiver.bare, 'refs/heads/release'), receiver.tip);
+    const blob = execFileSync('git', ['--git-dir', receiver.bare, 'cat-file', '-p', `refs/heads/c2/v115-probe:${parentedFile}`], { encoding: 'utf8' });
+    assert.equal(blob, parentedBody);
+    const commit = execFileSync('git', ['--git-dir', receiver.bare, 'cat-file', '-p', 'refs/heads/c2/v115-probe'], { encoding: 'utf8' });
+    assert.equal(commit.includes(token), false);
+    assert.equal(commit.includes(`parent ${receiver.tip}`), true);
+    const pushArgs = state.commands.find(item => item.args.includes('push')).args;
+    assert.equal(pushArgs.includes(pushRemote), true);
+    assert.equal(pushArgs.includes('--force'), false);
+    assert.equal(pushArgs.some(arg => arg.startsWith('+') || arg.includes(token) || arg.includes('refs/heads/main')), false);
+    const pushEnv = state.commands.find(item => item.args.includes('push')).env;
+    assert.equal(Object.values(pushEnv).some(value => String(value).includes(token)), false);
+    assert.equal(existsSync(pushEnv.C2_ASKPASS_DIR), false);
+    const fetchEnv = state.commands.find(item => item.args.includes('fetch')).env;
+    assert.equal(fetchEnv.GIT_ASKPASS, undefined);
+    const occupied = await parentedPack({ token, challenge: true, existing: true });
+    opened.push(occupied);
+    const before = refSha(occupied.bare, 'refs/heads/c2/v115-probe');
+    assert.equal(before, occupied.tip);
+    const occupiedState = { commands: [], pushes: 0 };
+    const blocked = await authorParentedPush(row, { spawn: routeGit(occupied, occupiedState) });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.pushes, 1);
+    assert.equal(blocked.sha, null);
+    assert.equal(occupiedState.pushes, 1);
+    assert.equal(refSha(occupied.bare, 'refs/heads/c2/v115-probe'), before);
+    assert.equal(refSha(occupied.bare, 'refs/heads/main'), occupied.base);
+    const again = await authorParentedPush(row, { spawn: routeGit(receiver, { commands: [], pushes: 0 }) });
+    assert.equal(again.ok, false);
+    assert.equal(refSha(receiver.bare, 'refs/heads/c2/v115-probe'), pushed.sha);
+    const quiet = await parentedPack({ token, challenge: false });
+    opened.push(quiet);
+    const quietState = { commands: [], pushes: 0 };
+    const unnamed = await authorParentedPush(row, { spawn: routeGit(quiet, quietState) });
+    assert.equal(unnamed.ok, false);
+    assert.equal(unnamed.stopped, 'askpass');
+    assert.equal(unnamed.pushes, 1);
+    assert.equal(quietState.commands.filter(item => item.args.includes('fetch')).length, 1);
+    const rejected = await parentedPack({ token, challenge: true, reject: '401' });
+    opened.push(rejected);
+    const terminal = await authorParentedPush(row, { spawn: routeGit(rejected, { commands: [], pushes: 0 }) });
+    assert.equal(terminal.signIn, true);
+    assert.equal(terminal.status, 401);
+    assert.equal(terminal.ok, false);
+    assert.equal(JSON.stringify(terminal).includes(token), false);
+    const ambiguous = await parentedPack({ token, challenge: true, reject: 'ambiguous' });
+    opened.push(ambiguous);
+    const unclear = await authorParentedPush(row, { spawn: routeGit(ambiguous, { commands: [], pushes: 0 }) });
+    assert.equal(unclear.ok, false);
+    assert.equal(unclear.signIn, false);
+    assert.equal(unclear.status, null);
+    const redirected = await parentedPack({ token, redirect: true });
+    opened.push(redirected);
+    const redirect = await authorParentedPush(row, { spawn: routeGit(redirected, { commands: [], pushes: 0 }) });
+    assert.equal(redirect.stopped, 'redirect');
+    assert.equal(redirect.pushes, 0);
+    const dropped = await parentedPack({ token, challenge: true, drop: 'push' });
+    opened.push(dropped);
+    const lost = await authorParentedPush(row, { spawn: routeGit(dropped, { commands: [], pushes: 0 }) });
+    assert.equal(lost.stopped, 'response-lost');
+    assert.equal(lost.pushes, 1);
+    assert.equal(lost.signIn, false);
+    const namedPack = await parentedPack({ token, challenge: true });
+    opened.push(namedPack);
+    const named = { commands: [], pushes: 0 };
+    const userOnly = await authorParentedPush(row, { spawn: wrapPush(namedPack, named, options => {
+      const proc = child(0, `*\t${'a'.repeat(40)}:refs/heads/c2/v115-probe\t[new branch]\n`);
+      import('node:child_process').then(({ spawn }) => spawn(process.execPath, [options.env.C2_ASKPASS_SCRIPT, "Username for 'https://github.com':"], { env: options.env }))
+        .then(helper => { helper.stdout.resume(); helper.on('exit', () => proc.emit('exit', 0, null)); })
+        .catch(() => proc.emit('exit', 1, null));
+      return proc;
+    }) });
+    assert.equal(userOnly.ok, false);
+    assert.equal(userOnly.stopped, 'askpass');
+    const repeatedPack = await parentedPack({ token, challenge: true });
+    opened.push(repeatedPack);
+    const repeated = { commands: [], pushes: 0 };
+    const extra = await authorParentedPush(row, { spawn: wrapPush(repeatedPack, repeated, options => {
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.kill = () => {};
+      const ask = prompt => new Promise(resolve => {
+        import('node:child_process').then(({ spawn }) => {
+          const helper = spawn(process.execPath, [options.env.C2_ASKPASS_SCRIPT, prompt], { env: options.env });
+          let stdout = '';
+          helper.stdout.on('data', chunk => { stdout += chunk; });
+          helper.on('exit', () => resolve(stdout));
+        }).catch(() => resolve(''));
+      });
+      ask("Password for 'https://github.com':").then(async first => {
+        const second = await ask("Password for 'https://github.com':");
+        repeated.first = first.includes(token);
+        repeated.second = second.includes(token);
+        proc.emit('exit', 1, null);
+      });
+      return proc;
+    }) });
+    assert.equal(extra.stopped, 'askpass');
+    assert.equal(repeated.first, true);
+    assert.equal(repeated.second, false);
+    assert.equal(JSON.stringify(extra).includes(token), false);
+    const brokenPack = await parentedPack({ token, challenge: true });
+    opened.push(brokenPack);
+    const spawned = await authorParentedPush(row, { spawn: wrapPush(brokenPack, { commands: [], pushes: 0 }, () => { throw Error(token); }) });
+    assert.equal(spawned.stopped, 'spawn');
+    assert.equal(JSON.stringify(spawned).includes(token), false);
+    const cleaned = await authorParentedPush(row, {
+      spawn: routeGit(await parentedPack({ token, challenge: true }).then(item => { opened.push(item); return item; }), { commands: [], pushes: 0 }),
+      removeDirectory() { throw Error('cleanup'); }
+    });
+    assert.equal(cleaned.ok, false);
+    assert.equal(cleaned.stopped, 'cleanup');
+  } finally {
+    for (const item of opened) await item.close().catch(() => {});
+    if (saved.GH_TOKEN === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = saved.GH_TOKEN;
+    if (saved.GITHUB_TOKEN === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = saved.GITHUB_TOKEN;
+  }
+});

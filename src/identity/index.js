@@ -1150,7 +1150,7 @@ export {
 } from './repair.js';
 export { authorCheckout, checkoutVerifiedAuthor } from './checkout.js';
 export { authorRepositoryRead, readGate, readVerifiedAuthor } from './read.js';
-export { authorBranchPush, protectedHead, pushBody, pushBranch, pushFile, pushGate, pushRemote, pushRepository, pushVerifiedAuthor } from './push.js';
+export { authorBranchPush, authorParentedPush, parentedBody, parentedBranch, parentedFile, parentedVerifiedAuthor, prepareParented, protectedHead, protectedPushHead, pushBody, pushBranch, pushFile, pushGate, pushRemote, pushRepository, pushVerifiedAuthor } from './push.js';
 export { presentStored, recordedImport, recordedRepositoryResult, storedMatch, storedPrompt, storedToolName } from './stored.js';
 
 export function decideAdmission({ login, id, members, denials, bindings, count }) {
