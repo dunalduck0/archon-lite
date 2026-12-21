@@ -42,10 +42,15 @@ export const GITHUB_CLIENT_ID = "Ov23lir7EqEd0valI9UY";
  * (C-07). Nothing else under data/ is ever removed by deploy.
  */
 export const STANDIN_LEFTOVERS = ["data/standin-token", "data/github-client-secret", "data/git-standin"] as const;
-/** Relative to the arena: the 0600 data archive and c1-pg dump made before migration 003 first applies (T-04). */
+/**
+ * Relative to the arena: the 0600 data archives and c1-pg dumps made, under a 0700 folder, before a
+ * schema migration first applies (T-04's pre-003, T-08's pre-004). Older ones are never touched.
+ */
 export const BACKUPS_DIR = "backups";
-/** The schema version whose first activation needs the backups above. */
-export const BACKUP_BEFORE_SCHEMA = 3;
+/** The schema version whose first activation needs the backups above: the newest migration (checked offline). */
+export const BACKUP_BEFORE_SCHEMA = 4;
+/** The backups' name prefix: `<prefix>-data-<UTC time>.tgz` and `<prefix>-archon-<UTC time>.sql`. */
+export const BACKUP_PREFIX = `pre-${String(BACKUP_BEFORE_SCHEMA).padStart(3, "0")}`;
 /** The oldest host git the service accepts (C-01, C-12). */
 export const MIN_GIT = { major: 2, minor: 31 } as const;
 /**

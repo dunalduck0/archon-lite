@@ -90,9 +90,9 @@ export interface ReleaseOps {
    */
   prepare(): Promise<string[]>;
   /**
-   * While the schema is older than 003 (and not empty), a verified 0600 archive of data/ and a
-   * verified c1-pg dump under backups/, named with `stamp`; otherwise nothing. key=value report
-   * lines; a refusal throws a Failure with one line.
+   * While a populated schema is older than BACKUP_BEFORE_SCHEMA (004), a verified 0600 archive of
+   * data/ and a verified c1-pg dump under the 0700 backups/, named with `stamp`; otherwise nothing.
+   * key=value report lines; a refusal throws a Failure with one line and keeps neither file.
    */
   backup(stamp: string): Promise<string[]>;
   /** Removes the withdrawn stand-in's files if present; the paths it removed (relative to the arena). */
@@ -292,7 +292,7 @@ export async function deploy(ops: ReleaseOps): Promise<void> {
       throw new Failure(`${reasonOf(error)}; app and the running service are unchanged`);
     }
     await stopUnits(ops);
-    // With the service stopped: the pre-003 backups (before the new release can migrate), then the
+    // With the service stopped: the pre-004 backups (before the new release can migrate), then the
     // stand-in's leftovers. A failure leaves app unchanged and the service stopped.
     try {
       for (const line of await ops.backup(utcStamp(ops.now()))) ops.print(`deploy: ${line.replace(CONTROL, "").slice(0, 200)}`);

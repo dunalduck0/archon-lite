@@ -66,7 +66,7 @@ npm run remote -- db test       # npm run test:pg in the deployed ~/arena/c1/app
 - **Sign out every browser:** `ssh homeserver-dev 'docker exec c1-pg psql -U archon -d archon -c "DELETE FROM browser_sessions"'`, then `npm run remote -- restart` (the service keeps the valid browser sessions in memory until it restarts). v0.4 dropped the v0.3 `access_tokens` table.
 - **Database outage:** while `c1-pg` is stopped the service keeps answering and replying; each failed save logs `session <id> save failed: <code>`, and the next change after `db up` saves the whole session.
 - **Rollback to a v0.2 release** lists no sessions until `sessions.imported-<time>` is renamed back to `sessions` by hand; sessions created since v0.3 exist only in the database.
-- **No regular database backups** until v1.0: removing `c1-pgdata` or losing the disk loses the sessions created since v0.3. The only backups are the one-time v0.5 ones made before migration 003 (below).
+- **No regular database backups** until v1.0: removing `c1-pgdata` or losing the disk loses the sessions created since v0.3. The only backups are the one-time ones the deploy makes before a schema change first applies: v0.5's before migration 003 and v0.6's before migration 004 (below).
 - **Reboots:** `c1-pg` comes back by itself after a host reboot; `c1-archon` does not (run `npm run remote -- restart`).
 
 ## GitHub sign-in over HTTPS on Ubuntu (v0.4, device flow since v0.5)
@@ -76,7 +76,7 @@ npm run remote -- db test       # npm run test:pg in the deployed ~/arena/c1/app
 - **Preflight (read-only):** `git` 2.31 or newer, the rootless Docker daemon at `/run/user/<uid>/docker.sock` and the pinned `node:24-alpine` image already on the host (inspected by digest; never pulled, tagged or removed). Printed as `deploy: host git=… daemon=rootless dev_image=present`.
 - **Certificate:** once, a self-signed P-256 certificate for `IP:192.168.1.55`, valid 825 days: `~/arena/c1/data/tls/cert.pem` and `key.pem` (folder 0700, key 0600). Later deploys keep it and refuse a half pair, a key not 0600, an expired certificate, the wrong address or a key that does not match. To renew, move `data/tls` aside and deploy.
 
-- **Backups before migration 003 (once):** while the database is still at schema version 2, the deploy writes `~/arena/c1/backups/pre-003-data-<UTC time>.tgz` (the whole `data` folder) and `pre-003-archon-<UTC time>.sql` (`pg_dump` of `archon` in `c1-pg`), both 0600 in a 0700 folder. Each is checked before it is kept (the archive lists, the dump is complete, holds the `schema_migrations` and `sessions` tables and as many session rows as `c1-pg`); an existing backup is never overwritten. Once the database is at version 3 the step prints `deploy: backup=not needed`.
+- **Backups before migration 004 (once):** while the database is at schema version 1–3, the deploy writes `~/arena/c1/backups/pre-004-data-<UTC time>.tgz` (the whole `data` folder: sign-in keys, the database password, the certificate, Copilot homes, git dirs and worktrees) and `pre-004-archon-<UTC time>.sql` (`pg_dump` of `archon` in `c1-pg`), both 0600, after it stops `c1-archon` and before it switches `app`. The folder must be a real 0700 folder (it is created so, and never changed: a link or another mode stops the deploy). Each file is checked before the pair is kept: the archive reads back with `data/db-password` and one entry for every file under `data`, and the dump is complete and holds every table of `c1-pg` with as many rows as `c1-pg` (sessions included). A name already taken, a wrong mode, an unreadable archive or dump or any mismatch stops the deploy with one line, leaves neither file, keeps `app` unchanged and `c1-archon` stopped; fix it and deploy again. Older backups (`pre-003-*`, `v0.2-*`, `v0.3-*`) are never touched. A new, empty database prints `deploy: backup=not needed (new database)`; once it is at version 4, `deploy: backup=not needed (schema 4 or later)`. v0.5's `pre-003-*` pair was made the same way before migration 003.
 - **Stand-in leftovers:** `data/standin-token`, `data/github-client-secret` and `data/git-standin/` are removed if present (`deploy: stand-in leftovers removed: …` or `none`). Nothing else under `data/` is touched: `data/secret-key` (the key that seals the stored GitHub sign-ins), `db-password`, `tls/`, the Copilot homes and the session workspaces stay, and so does `c1-pgdata`. Deploys and restarts therefore keep the owner's stored GitHub sign-in and every browser session.
 
 It then stops `c1-archon` and the withdrawn v0.4 OAuth stand-in `c1-oauth-standin` if it is still running (it is never started again), switches `app`, and starts:
@@ -87,22 +87,22 @@ The health check fetches `/healthz` over HTTPS trusting only the deployed certif
 
 Open https://192.168.1.55:4143 in Edge, accept the self-signed certificate warning, press **Sign in with GitHub** and enter the code on GitHub's device page.
 
-- **Rollback is forward-only:** a release refuses a database migrated past it (v0.3 refuses schema 2, v0.4 refuses schema 3). Switching back to a v0.4 release after the v0.5 deploy therefore means restoring both pre-003 backups, by hand, on the host:
+- **Rollback is forward-only:** there is no downgrade migration, and a release refuses a database migrated past it (v0.3 refuses schema 2, v0.4 schema 3, v0.5 schema 4). Switching back to a v0.5 release after the v0.6 deploy therefore means restoring both pre-004 backups, by hand, on the host (for v0.4, the pre-003 pair the same way):
 
   ```bash
-  cd ~/arena/c1 && ls backups/pre-003-*            # pick the pair with the same <time>
+  cd ~/arena/c1 && ls backups/pre-004-*            # pick the pair with the same <time>
   # stop the service; c1-pg keeps running
   systemctl --user stop c1-archon
   # the database: recreate archon from the dump
   docker exec c1-pg dropdb -U archon --force archon
   docker exec c1-pg createdb -U archon archon
-  docker exec -i c1-pg psql -U archon -d archon -X -q -v ON_ERROR_STOP=1 < backups/pre-003-archon-<time>.sql
+  docker exec -i c1-pg psql -U archon -d archon -X -q -v ON_ERROR_STOP=1 < backups/pre-004-archon-<time>.sql
   # the data folder: keep the current one aside, unpack the archive
-  mv data data.v0.5-<time> && umask 077 && tar -xzf backups/pre-003-data-<time>.tgz
-  ln -sfn releases/<v0.4 release> app.new && mv -T app.new app
+  mv data data.v0.6-<time> && umask 077 && tar -xzf backups/pre-004-data-<time>.tgz
+  ln -sfn releases/<v0.5 release> app.new && mv -T app.new app
   ```
 
-  then `npm run remote -- restart` from Windows. Sessions, messages and sign-ins made after the backup are lost; the v0.4 release has no dev containers. Deploying v0.5 again makes a new pair of pre-003 backups (with a new time) and migrates the restored database once more.
+  then `npm run remote -- restart` from Windows. Sessions, runs, messages, sign-ins and worktree changes made after the backup are lost (they stay in `data.v0.6-<time>` and nowhere in the database). Deploying v0.6 again makes a new pair of pre-004 backups (with a new time) and migrates the restored database once more.
 
 ### Signing in from Windows for the remote check (v0.5)
 

@@ -2,7 +2,7 @@
 // locks over a stand-in host, plus the arena constants of the real remote steps. Offline: no
 // SSH, Git, systemd or network.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { resolve } from "node:path";
 import { test } from "node:test";
@@ -14,6 +14,8 @@ import { CONTAINER_PREFIX, DEV_IMAGE as SRC_DEV_IMAGE, LIMITS } from "../../src/
 import {
   ARENA,
   ARENA_REPOSITORY,
+  BACKUP_BEFORE_SCHEMA,
+  BACKUP_PREFIX,
   DB_IMAGE,
   DB_SERVICE_URL,
   DB_TEST_URL,
@@ -131,8 +133,9 @@ class FakeHost implements ReleaseOps {
     if (this.prepareRefusal !== null) throw new Failure(this.prepareRefusal);
     return ["git=2.53", "daemon=rootless", "dev_image=present", "certificate=kept", "certificate_expires=Mar 24 00:00:00 2029 GMT"];
   }
-  /** The service's schema version; a started v0.5 release applies migration 003. */
-  schema = 2;
+  /** The service's schema version (0: a new database); a started v0.6 release applies migration 004. */
+  schema = 3;
+  /** The verified pre-004 pairs kept under backups/, by stamp. */
   backups: string[] = [];
   backupRefusal: string | null = null;
   /** The withdrawn stand-in's files still on the host. */
@@ -143,10 +146,12 @@ class FakeHost implements ReleaseOps {
   async backup(stamp: string): Promise<string[]> {
     await this.tick(`backup ${stamp}`);
     assert.equal(this.unit, "inactive", "backups are made only with the service stopped");
+    if (this.schema === 0) return ["schema=0", "backup=not needed (new database)"];
+    if (this.schema >= BACKUP_BEFORE_SCHEMA) return [`schema=${this.schema}`, "backup=not needed (schema 4 or later)"];
+    // A refusal keeps no file of the pair (the script removes its partial and unkept files).
     if (this.backupRefusal !== null) throw new Failure(this.backupRefusal);
-    if (this.schema >= 3) return [`schema=${this.schema}`, "backup=not needed"];
     this.backups.push(stamp);
-    return [`schema=${this.schema}`, `backup_data=backups/pre-003-data-${stamp}.tgz entries=42 mode=600`, `backup_db=backups/pre-003-archon-${stamp}.sql sessions=7 mode=600`];
+    return [`schema=${this.schema}`, `backup_data=backups/pre-004-data-${stamp}.tgz entries=42 mode=600`, `backup_db=backups/pre-004-archon-${stamp}.sql tables=5 sessions=7 mode=600`];
   }
   async removeLeftovers(): Promise<string[]> {
     await this.tick("removeLeftovers");
@@ -176,7 +181,7 @@ class FakeHost implements ReleaseOps {
     assert.equal(node, "/usr/local/bin/node");
     if (this.startOk) {
       this.unit = "active";
-      this.schema = Math.max(this.schema, 3);
+      this.schema = Math.max(this.schema, 4);
     }
     return this.startOk;
   }
@@ -357,26 +362,52 @@ test("the preflight checks git 2.31, the rootless daemon and the pinned image re
   assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > (order[i - 1] ?? 0))), `preflight order ${order.join(",")}`);
 });
 
-test("the pre-003 backups: read-only version check, 0600 archive and dump under a 0700 backups/, verified before they are kept (C-07, A-13, A-15)", () => {
+test("the pre-004 backups: read-only version check, 0600 archive and dump under a 0700 backups/, verified before they are kept (C-07, A-13, A-15)", () => {
   const text = remoteScripts().backup ?? "";
   assert.match(text, /^STAMP='20261220T000000Z'$/m);
   assert.match(text, /SELECT coalesce\(max\(version\), 0\) FROM schema_migrations/);
-  assert.match(text, /if \[ "\$version" -ge 3 \] \|\| \[ "\$version" -eq 0 \]; then echo "backup=not needed"; exit 0; fi/);
+  assert.match(text, /^if \[ "\$version" -eq 0 \]; then echo "backup=not needed \(new database\)"; exit 0; fi$/m, "an empty or new store needs none");
+  assert.match(text, /^if \[ "\$version" -ge 4 \]; then echo "backup=not needed \(schema 4 or later\)"; exit 0; fi$/m, "an already migrated store needs none");
   assert.match(text, /^B="\$A\/backups"$/m);
-  assert.match(text, /^chmod 700 "\$B"$/m);
-  assert.match(text, /^D="\$B\/pre-003-data-\$STAMP\.tgz"$/m);
-  assert.match(text, /^S="\$B\/pre-003-archon-\$STAMP\.sql"$/m);
-  assert.match(text, /if \[ -e "\$D" \] \|\| \[ -e "\$S" \]; then fail/, "never overwrites a backup");
-  assert.match(text, /trap 'rm -f "\$D\.partial" "\$S\.partial"' EXIT/);
+  assert.match(text, /^D="\$B\/pre-004-data-\$STAMP\.tgz"$/m);
+  assert.match(text, /^S="\$B\/pre-004-archon-\$STAMP\.sql"$/m);
+  assert.doesNotMatch(text, /pre-003/, "older backups are neither named nor touched");
+  assert.doesNotMatch(text, /\bchmod\b[^\n]*"\$B"/, "a backups folder with the wrong mode is refused, not changed");
+  assert.match(text, /if \[ -L "\$B" \] \|\| \{ \[ -e "\$B" \] && \[ ! -d "\$B" \]; \}; then fail "[^"]*is not a folder"; fi/);
+  assert.match(text, /\[ "\$\(stat -c %a "\$B"\)" = 700 \] \|\| fail "~\/arena\/c1\/backups must have mode 700[^"]*"/);
+  assert.match(text, /for f in "\$D" "\$S"; do if \[ -e "\$f" \] \|\| \[ -L "\$f" \]; then fail "a backup named \$STAMP already exists"; fi; done/, "never overwrites a backup");
+  assert.match(text, /trap 'rm -f "\$D\.partial" "\$S\.partial"; \[ "\$kept" = yes \] \|\| rm -f "\$D" "\$S"' EXIT/, "no partial pair is ever left");
+  assert.ok(text.indexOf("trap '") > text.indexOf("a backup named $STAMP already exists"), "the cleanup is armed only after the collision check");
   assert.match(text, /tar -czf "\$D\.partial" -C "\$A" data \|\| fail/);
   assert.match(text, /docker exec c1-pg pg_dump -U archon -d archon > "\$S\.partial" \|\| fail/);
-  assert.match(text, /chmod 600 "\$D\.partial" "\$S\.partial"/);
-  for (const check of ["tar -tzf", "dump complete", "CREATE TABLE public.schema_migrations", "CREATE TABLE public.sessions", "SELECT count(*) FROM sessions", "stat -c %a"]) {
-    assert.ok(text.indexOf(check) > 0 && text.indexOf(check) < text.indexOf('mv "$D.partial" "$D"'), `${check} is verified before the backup is kept`);
+  assert.match(text, /chmod 600 "\$D\.partial" "\$S\.partial" \|\| fail/);
+  const kept = text.indexOf('mv "$D.partial" "$D"');
+  for (const check of [
+    "tar -tzf",
+    "grep -qx 'data/db-password'",
+    "find \"$A/data\" ! -type s -printf x | wc -c",
+    "dump complete",
+    "CREATE TABLE public.schema_migrations",
+    "CREATE TABLE public.sessions",
+    "SELECT tablename FROM pg_tables WHERE schemaname = 'public'",
+    'SELECT count(*) FROM public.$t',
+    "the c1-pg dump holds $dumped rows of $t, c1-pg $live",
+    "stat -c %a \"$D.partial\"",
+  ]) {
+    assert.ok(text.indexOf(check) > 0 && text.indexOf(check) < kept, `${check} is verified before the backup is kept`);
   }
-  assert.deepEqual(text.match(/\brm\b[^\n']*/g), ['rm -f "$D.partial" "$S.partial"'], "removes only its own partial files");
+  assert.match(text, /mv "\$D\.partial" "\$D" \|\| fail[^\n]*\nmv "\$S\.partial" "\$S" \|\| fail[^\n]*\nkept=yes\n/, "the pair is kept together");
+  assert.deepEqual(text.match(/\brm\b[^\n';|]*/g), ['rm -f "$D.partial" "$S.partial"', 'rm -f "$D" "$S"'], "removes only its own files");
   assert.doesNotMatch(text, /\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|GRANT)\b/, "reads the database only");
+  // Every command that can fail reports one line (exit 3), never a raw failure.
+  for (const line of text.split("\n").filter((l) => /^(mkdir|tar|docker|chmod|mv) /.test(l))) assert.match(line, /\|\| fail "/, line);
   assert.throws(() => backupScript("2026; rm -rf ~"), /unsafe/);
+});
+
+test("the backup threshold is the newest migration, so its first activation is protected (C-07, C-08, A-15)", () => {
+  const migrations = readdirSync(resolve(root, "src/store/migrations")).filter((f) => /^\d{3}-.+\.sql$/.test(f)).sort();
+  assert.equal(BACKUP_BEFORE_SCHEMA, Number(migrations.at(-1)?.slice(0, 3)), migrations.join(","));
+  assert.equal(BACKUP_PREFIX, "pre-004");
 });
 
 test("the dev-container checks use the pinned digest, exact c1-dc- names and fixed limits, the same as C-14's runner (A-13, A-28)", () => {
@@ -641,7 +672,13 @@ test("a failed preflight (old git, Docker not rootless, the pinned image missing
 
 test("a failed backup or stand-in cleanup blocks activation with one safe line: app unchanged, c1-archon stopped, nothing pruned (C-07, A-05, A-15)", async () => {
   for (const [setup, text] of [
-    [(host: FakeHost) => (host.backupRefusal = "the c1-pg dump holds 6 sessions, c1-pg 7"), "the c1-pg dump holds 6 sessions, c1-pg 7"],
+    [(host: FakeHost) => (host.backupRefusal = "the c1-pg dump holds 6 rows of sessions, c1-pg 7"), "the c1-pg dump holds 6 rows of sessions, c1-pg 7"],
+    [(host: FakeHost) => (host.backupRefusal = "a backup named 20261220T123456Z already exists"), "a backup named 20261220T123456Z already exists"],
+    [(host: FakeHost) => (host.backupRefusal = "~/arena/c1/backups must have mode 700 (chmod 700 it and deploy again)"), "~/arena/c1/backups must have mode 700 (chmod 700 it and deploy again)"],
+    [(host: FakeHost) => (host.backupRefusal = "the data archive cannot be read back"), "the data archive cannot be read back"],
+    [(host: FakeHost) => (host.backupRefusal = "the data archive holds 41 entries, the data folder 42"), "the data archive holds 41 entries, the data folder 42"],
+    [(host: FakeHost) => (host.backupRefusal = "the c1-pg dump is incomplete"), "the c1-pg dump is incomplete"],
+    [(host: FakeHost) => (host.backupRefusal = "the c1-pg dump has no runs table"), "the c1-pg dump has no runs table"],
     [(host: FakeHost) => (host.cleanupRefusal = "could not remove data/git-standin"), "could not remove data/git-standin"],
   ] as const) {
     const host = new FakeHost();
@@ -655,13 +692,14 @@ test("a failed backup or stand-in cleanup blocks activation with one safe line: 
     assert.doesNotMatch(error.message, /\n/);
     assert.deepEqual(error.details, []);
     assert.deepEqual(host.app, { kind: "release", release: r(3) }, "the link is unchanged");
-    assert.equal(host.schema, 2, "migration 003 never ran");
+    assert.equal(host.schema, 3, "migration 004 never ran");
     assert.equal(host.unit, "inactive");
     assert.ok(!host.calls.some((c) => /^(switchTo|start|moveLegacyAside|prune)/.test(c)), host.calls.join(","));
     assert.equal(host.lockOwner, null);
+    if (host.backupRefusal !== null) assert.deepEqual(host.backups, [], "no backup pair is kept");
   }
 
-  // A cleanup is never attempted when the backup fails, so the archive keeps the v0.4 state.
+  // A cleanup is never attempted when the backup fails, so the archive keeps the v0.5 state.
   const backupFirst = new FakeHost();
   backupFirst.backupRefusal = "pg_dump of c1-pg failed";
   backupFirst.leftovers.add("data/standin-token");
@@ -670,7 +708,7 @@ test("a failed backup or stand-in cleanup blocks activation with one safe line: 
   assert.ok(backupFirst.leftovers.has("data/standin-token"));
 });
 
-test("the first v0.5 deploy backs up before 003 and removes the stand-in's leftovers; a clean redeploy is idempotent (C-07, A-15)", async () => {
+test("the first v0.6 deploy backs up before 004 and removes the stand-in's leftovers; a clean redeploy is idempotent (C-07, A-15)", async () => {
   const host = new FakeHost();
   host.releases = [r(1)];
   host.app = { kind: "release", release: r(1) };
@@ -678,22 +716,35 @@ test("the first v0.5 deploy backs up before 003 and removes the stand-in's lefto
   for (const path of ["data/standin-token", "data/github-client-secret", "data/git-standin"]) host.leftovers.add(path);
   await deploy(host);
   assert.deepEqual(host.backups, ["20261220T123456Z"]);
+  assert.ok(host.calls.indexOf("backup 20261220T123456Z") < host.calls.indexOf("switchTo"), "verified before the switch");
   assert.ok(host.calls.indexOf("backup 20261220T123456Z") < host.calls.indexOf("start c1-archon"), "backed up before the release can migrate");
   assert.ok(host.calls.indexOf("backup 20261220T123456Z") < host.calls.indexOf("removeLeftovers"), "the archive holds the state before the cleanup");
-  assert.equal(host.schema, 3);
+  assert.equal(host.schema, 4);
   assert.equal(host.leftovers.size, 0);
-  assert.ok(host.printed.includes("deploy: backup_data=backups/pre-003-data-20261220T123456Z.tgz entries=42 mode=600"));
+  assert.ok(host.printed.includes("deploy: schema=3"));
+  assert.ok(host.printed.includes("deploy: backup_data=backups/pre-004-data-20261220T123456Z.tgz entries=42 mode=600"));
+  assert.ok(host.printed.includes("deploy: backup_db=backups/pre-004-archon-20261220T123456Z.sql tables=5 sessions=7 mode=600"));
   assert.ok(host.printed.includes("deploy: stand-in leftovers removed: data/git-standin, data/github-client-secret, data/standin-token"));
   for (const line of ["deploy: host git=2.53", "deploy: host daemon=rootless", "deploy: host dev_image=present"]) assert.ok(host.printed.includes(line), line);
 
   host.clock = new Date("2026-12-21T08:00:00Z");
   host.printed = [];
   await deploy(host);
-  assert.deepEqual(host.backups, ["20261220T123456Z"], "no second backup once 003 is applied");
-  assert.ok(host.printed.includes("deploy: backup=not needed"));
+  assert.deepEqual(host.backups, ["20261220T123456Z"], "no second backup once 004 is applied");
+  assert.ok(host.printed.includes("deploy: backup=not needed (schema 4 or later)"));
   assert.ok(host.printed.includes("deploy: stand-in leftovers none"));
   assert.equal(host.unit, "active");
   assert.match(host.printed.at(-1) ?? "", /is live at https:\/\/192\.168\.1\.55:4143; 192\.168\.1\.55:4110 and 192\.168\.1\.55:4144 are closed/);
+});
+
+test("a new, empty database needs no backup; the first start creates schema 4 (C-07)", async () => {
+  const host = new FakeHost();
+  host.schema = 0;
+  await deploy(host);
+  assert.deepEqual(host.backups, []);
+  assert.ok(host.printed.includes("deploy: backup=not needed (new database)"));
+  assert.equal(host.schema, 4);
+  assert.equal(host.unit, "active");
 });
 
 test("a deploy that leaves the plain-HTTP port open fails without pruning (A-20)", async () => {

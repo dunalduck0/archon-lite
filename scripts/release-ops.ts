@@ -13,6 +13,7 @@ import {
   ARENA,
   ARENA_REPOSITORY,
   BACKUP_BEFORE_SCHEMA,
+  BACKUP_PREFIX,
   BACKUPS_DIR,
   bashCommand,
   DB_IMAGE,
@@ -179,47 +180,68 @@ for f in ${STANDIN_LEFTOVERS.join(" ")}; do
 done`;
 
 /**
- * T-04's backups, with the service stopped (C-07, A-13, A-15): the schema version is read
- * read-only; while it is older than 003 (and the database not empty) a tar.gz of data/ and a
- * pg_dump of c1-pg are written as .partial files under the 0700 backups/ folder, verified (the
- * archive lists the password file, the dump is complete, defines the tables and holds every
- * session row, both 0600) and only then renamed. Existing backups are never touched. Prints
- * key=value facts; a refusal prints `error: <reason>` and exits 3.
+ * The backups before a schema migration first applies (T-04, T-08), with the service stopped
+ * (C-07, A-13, A-15): the schema version is read read-only; a new database (0) or one already at
+ * BACKUP_BEFORE_SCHEMA needs none. Otherwise, under backups/ (refused unless a 0700 folder), a
+ * tar.gz of data/ and a pg_dump of c1-pg are written as .partial files and verified (the archive
+ * reads back with an entry for every file under data/ and data/db-password; the dump is complete,
+ * defines every live table and holds as many rows of each as c1-pg; both 0600), then kept as a
+ * pair named with the stamp. A name already taken is refused; a refusal leaves neither file.
+ * Existing backups are never touched. Prints key=value facts; a refusal prints `error: <reason>`
+ * and exits 3.
  */
 const BACKUP = `
 fail() { echo "error: $1"; exit 3; }
-has=$(docker exec c1-pg psql -U archon -d archon -X -q -At -c "SELECT to_regclass('public.schema_migrations') IS NOT NULL") || fail "could not read the schema version from c1-pg"
+q() { docker exec c1-pg psql -U archon -d archon -X -q -At -c "$1"; }
+has=$(q "SELECT to_regclass('public.schema_migrations') IS NOT NULL") || fail "could not read the schema version from c1-pg"
 version=0
 if [ "$has" = t ]; then
-  version=$(docker exec c1-pg psql -U archon -d archon -X -q -At -c "SELECT coalesce(max(version), 0) FROM schema_migrations") || fail "could not read the schema version from c1-pg"
+  version=$(q "SELECT coalesce(max(version), 0) FROM schema_migrations") || fail "could not read the schema version from c1-pg"
 fi
 case "$version" in ''|*[!0-9]*) fail "c1-pg reported no schema version";; esac
 echo "schema=$version"
-if [ "$version" -ge ${BACKUP_BEFORE_SCHEMA} ] || [ "$version" -eq 0 ]; then echo "backup=not needed"; exit 0; fi
+if [ "$version" -eq 0 ]; then echo "backup=not needed (new database)"; exit 0; fi
+if [ "$version" -ge ${BACKUP_BEFORE_SCHEMA} ]; then echo "backup=not needed (schema ${BACKUP_BEFORE_SCHEMA} or later)"; exit 0; fi
 B="$A/${BACKUPS_DIR}"
-mkdir -p "$B"
-chmod 700 "$B"
-D="$B/pre-003-data-$STAMP.tgz"
-S="$B/pre-003-archon-$STAMP.sql"
-if [ -e "$D" ] || [ -e "$S" ]; then fail "a backup named $STAMP already exists"; fi
-trap 'rm -f "$D.partial" "$S.partial"' EXIT
+if [ -L "$B" ] || { [ -e "$B" ] && [ ! -d "$B" ]; }; then fail "~/${ARENA}/${BACKUPS_DIR} is not a folder"; fi
+mkdir -p "$B" || fail "could not create ~/${ARENA}/${BACKUPS_DIR}"
+[ "$(stat -c %a "$B")" = 700 ] || fail "~/${ARENA}/${BACKUPS_DIR} must have mode 700 (chmod 700 it and deploy again)"
+D="$B/${BACKUP_PREFIX}-data-$STAMP.tgz"
+S="$B/${BACKUP_PREFIX}-archon-$STAMP.sql"
+for f in "$D" "$S"; do if [ -e "$f" ] || [ -L "$f" ]; then fail "a backup named $STAMP already exists"; fi; done
+kept=no
+trap 'rm -f "$D.partial" "$S.partial"; [ "$kept" = yes ] || rm -f "$D" "$S"' EXIT
+trap 'exit 3' HUP INT TERM
 tar -czf "$D.partial" -C "$A" data || fail "could not archive the data folder"
 docker exec c1-pg pg_dump -U archon -d archon > "$S.partial" || fail "pg_dump of c1-pg failed"
-chmod 600 "$D.partial" "$S.partial"
+chmod 600 "$D.partial" "$S.partial" || fail "the backups must have mode 600"
 listing=$(tar -tzf "$D.partial") || fail "the data archive cannot be read back"
 printf '%s\\n' "$listing" | grep -qx 'data/db-password' || fail "the data archive does not hold data/db-password"
 entries=$(printf '%s\\n' "$listing" | wc -l)
+files=$(find "$A/data" ! -type s -printf x | wc -c)
+[ "$entries" = "$files" ] || fail "the data archive holds $entries entries, the data folder $files"
 tail -n 8 "$S.partial" | grep -q 'PostgreSQL database dump complete' || fail "the c1-pg dump is incomplete"
 grep -q '^CREATE TABLE public.schema_migrations ' "$S.partial" || fail "the c1-pg dump has no schema_migrations table"
 grep -q '^CREATE TABLE public.sessions ' "$S.partial" || fail "the c1-pg dump has no sessions table"
-live=$(docker exec c1-pg psql -U archon -d archon -X -q -At -c "SELECT count(*) FROM sessions") || fail "could not count the sessions in c1-pg"
-dumped=$(awk '/^COPY public\\.sessions /{f=1; next} f && $0 == "\\\\." {f=0} f {n++} END {print n+0}' "$S.partial")
-[ "$dumped" = "$live" ] || fail "the c1-pg dump holds $dumped sessions, c1-pg $live"
+tables=$(q "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1") || fail "could not list the tables in c1-pg"
+count=0
+set -f
+for t in $tables; do
+  case "$t" in *[!a-z0-9_]*) fail "c1-pg has a table with an unexpected name";; esac
+  grep -q "^CREATE TABLE public\\.$t " "$S.partial" || fail "the c1-pg dump has no $t table"
+  live=$(q "SELECT count(*) FROM public.$t") || fail "could not count the rows of $t in c1-pg"
+  dumped=$(awk -v c="COPY public.$t " 'index($0, c) == 1 {f=1; next} f && $0 == "\\\\." {f=0} f {n++} END {print n+0}' "$S.partial")
+  [ "$dumped" = "$live" ] || fail "the c1-pg dump holds $dumped rows of $t, c1-pg $live"
+  if [ "$t" = sessions ]; then sessions=$live; fi
+  count=$((count + 1))
+done
+set +f
 [ "$(stat -c %a "$D.partial")" = 600 ] && [ "$(stat -c %a "$S.partial")" = 600 ] || fail "the backups must have mode 600"
-mv "$D.partial" "$D"
-mv "$S.partial" "$S"
+mv "$D.partial" "$D" || fail "could not keep the backups"
+mv "$S.partial" "$S" || fail "could not keep the backups"
+kept=yes
 echo "backup_data=${BACKUPS_DIR}/\${D##*/} entries=$entries mode=600"
-echo "backup_db=${BACKUPS_DIR}/\${S##*/} sessions=$live mode=600"`;
+echo "backup_db=${BACKUPS_DIR}/\${S##*/} tables=$count sessions=$sessions mode=600"`;
 
 /** Containers named c1-dc-* on the service's daemon; `-a` also lists stopped ones. */
 function devPsScript(all: boolean): string {
@@ -629,7 +651,7 @@ export function prepareScript(): string {
   return script(PREPARE, { HOST: SERVICE_HOST, DEVIMG: DEV_IMAGE });
 }
 
-/** T-04's pre-003 backup step for one UTC stamp (exported for the arena checks). */
+/** The pre-schema-change backup step (pre-004) for one UTC stamp (exported for the arena checks). */
 export function backupScript(stamp: string): string {
   if (!/^\d{8}T\d{6}Z$/.test(stamp)) throw new Failure("unsafe backup name");
   return script(BACKUP, { STAMP: stamp });
@@ -781,7 +803,7 @@ export function createReleaseOps(label: "deploy" | "remote", print: (line: strin
     async prepare() {
       return refusable("prepare the host", prepareScript());
     },
-    backup: (stamp) => refusable("back up before migration 003", backupScript(stamp), BACKUP_TIMEOUT_MS),
+    backup: (stamp) => refusable(`make the ${BACKUP_PREFIX} backups`, backupScript(stamp), BACKUP_TIMEOUT_MS),
     async removeLeftovers() {
       return (await refusable("remove the stand-in leftovers", script(LEFTOVERS))).filter((l) => l.startsWith("removed=")).map((l) => l.slice("removed=".length));
     },
