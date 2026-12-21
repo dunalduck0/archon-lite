@@ -360,7 +360,7 @@ try {
     const prLines = (lines: string[]) => lines.filter(line => line.startsWith('Controlled OAuth PR '));
     const onlyExpectedCalls = (lines: string[]) => assert.ok(lines.every(line =>
       /^Controlled (?:OAuth (?:identity|repository) (?:51274745|371530974) [1-9]\d*|SDK (?:queue|probe) (?:started|sent|disposed|retired) \d+)\.$/.test(line) ||
-      /^Controlled OAuth PR (?:51274745|371530974) [1-4] 4[1-6]\.$/.test(line) ||
+      /^Controlled OAuth PR (?:51274745|371530974) [1-4] 4[1-6] proof [1-9]\d*\.$/.test(line) ||
       /^Controlled fixed (?:queue select|queue slot|probe slot)\.$/.test(line) ||
       ['account-verified', 'runtime-completed', 'runtime-credential-source-unproven'].some(state => line === accessStage(state))));
     const verifyMetadata = (lines: string[]) => {
@@ -578,8 +578,8 @@ try {
     await delay(1100, undefined, { signal });
     assert.ok(await prState() === beforePR, 'Observation changed product rows');
     assert.ok(await writes() === beforePRWrites, 'Observation changed write counters');
-    const expectedPR = [[aliceID, 1, 41], [bobID, 1, 42], [aliceID, 2, 43], [aliceID, 3, 44], [aliceID, 4, 45],
-      [bobID, 2, 46]].map(([account, count, number]) => `Controlled OAuth PR ${account} ${count} ${number}.`);
+    const expectedPR = [[aliceID, 1, 41, 2], [bobID, 1, 42, 2], [aliceID, 2, 43, 3], [aliceID, 3, 44, 4],
+      [aliceID, 4, 45, 5]].map(([account, count, number, proof]) => `Controlled OAuth PR ${account} ${count} ${number} proof ${proof}.`);
     const observation = app.lines().slice(admissionCalls.length);
     const identity = (account: number, count: number) => `Controlled OAuth identity ${account} ${count}.`;
     assert.deepEqual(observation, [
@@ -604,12 +604,19 @@ try {
     assert.ok(app.lines().includes('Controlled fixed queue slot.') && app.lines().includes('Controlled fixed probe slot.'));
     assert.ok(await exists(join(control, 'metadata-released')), 'Held metadata did not reach provider release');
     assert.ok(await exists(join(control, 'pr-released')), 'Held PR did not reach provider release');
-    assert.deepEqual(prLines(app.lines()), expectedPR);
     const trace = app.lines();
-    const heldPRIndex = trace.indexOf(expectedPR.at(-1)!);
-    assert.match(trace[heldPRIndex - 1], /^Controlled OAuth identity 371530974 [1-9]\d*\.$/);
+    const lastPR = prLines(trace).at(-1);
+    const heldProof = new RegExp(`^Controlled OAuth PR ${bobID} 2 46 proof ([1-9]\\d*)\\.$`).exec(lastPR ?? '');
+    assert.ok(heldProof && lastPR, 'Held PR GET did not follow one verified account proof in its own request');
+    assert.deepEqual(prLines(trace), [...expectedPR, lastPR]);
+    const heldPRIndex = trace.indexOf(lastPR);
+    const proofIndex = trace.indexOf(identity(bobID, Number(heldProof[1])));
+    assert.ok(proofIndex >= 0 && proofIndex < heldPRIndex);
     onlyExpectedCalls(app.lines());
     verifyMetadata(app.lines());
+    const intervening = trace.slice(proofIndex + 1, heldPRIndex);
+    const queueSelections = intervening.filter(line => line === 'Controlled fixed queue select.').length;
+    console.log(`Held PR observation: one correlated Bob proof before GET; ${intervening.length} intervening lines (${queueSelections} queue selections).`);
     assert.ok((await readdir(runtime)).length === 0 && !await exists(join(control, 'copilot-access-ownership')));
     await app.close();
     assert.deepEqual(sdkLines(app.lines()), calls);

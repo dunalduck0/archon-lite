@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, rmdir, writeFile } from 'node:fs/promises';
@@ -82,6 +83,7 @@ async function main() {
   }
   const stopping = new AbortController();
   const proofs = new Map<number, number>();
+  const observation = new AsyncLocalStorage<{ number: number; proofs: number; verified?: { account: number; count: number } }>();
   const repositoryCalls = new Map<number, number>();
   const observationCalls = new Map<number, number>();
   const expectedRepositories = [
@@ -115,6 +117,8 @@ async function main() {
         const count = (proofs.get(account) ?? 0) + 1;
         proofs.set(account, count);
         console.log(`Controlled OAuth identity ${account} ${count}.`);
+        const action = observation.getStore();
+        if (action) action.proofs++;
         if (phase === 'before' && account === accounts[0]) {
           if (marked('pr-wrong-proof') && !marked('pr-wrong-proof-used')) {
             await mark('pr-wrong-proof-used');
@@ -125,6 +129,7 @@ async function main() {
             return new Response('private account sentinel', { status: 429 });
           }
         }
+        if (action) action.verified = { account, count };
         return Response.json({ id: account, login: login(account) });
       }
       if (account && metadataEnabled) {
@@ -136,7 +141,10 @@ async function main() {
           assert.equal(init.cache, 'no-store');
           const count = (observationCalls.get(account) ?? 0) + 1;
           observationCalls.set(account, count);
-          console.log(`Controlled OAuth PR ${account} ${count} ${pr}.`);
+          const action = observation.getStore();
+          const proof = action?.number === pr && action.proofs === 1 && action.verified?.account === account
+            ? action.verified.count : 0;
+          console.log(`Controlled OAuth PR ${account} ${count} ${pr} proof ${proof}.`);
           if (pr === 44) return new Response('private PR sentinel', { status: 429 });
           if (pr === 46) {
             await mark('pr-sending');
@@ -296,7 +304,12 @@ async function main() {
     }
     const routes = oauthValidationRoutes(queue, store);
     let submitted = false;
-    const app = await listenOAuth(reads, identity, cert, tlsKey, existing ? {
+    const app = await listenOAuth(reads, {
+      ...identity,
+      pullRequestObservation(...args) {
+        return observation.run({ number: args[3], proofs: 0 }, () => identity.pullRequestObservation(...args));
+      },
+    }, cert, tlsKey, existing ? {
       ...routes,
       async submit(input) {
         if (input.accountId !== accounts[0] || submitted || marked('abort') || !marked('existing-authorized')) return 'forbidden';
