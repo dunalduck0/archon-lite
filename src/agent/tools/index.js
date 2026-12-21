@@ -34,14 +34,14 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
     catch (failure) { if (failure instanceof ServiceError) throw failure; throw error(503, 'Agent tool unavailable.'); }
   };
   const discovery = (args, search = false) => operation('discovery', async () => {
-    argumentsFor(args, filters);
+    argumentsFor(args, search ? filters : [...filters, 'repository']);
     if (search && (typeof (field(args, ['search', 'q', 'query'])) !== 'string' || !field(args, ['search', 'q', 'query']).trim())) throw error(400, 'Search must contain text.');
     const current = await scoped();
     return sessions.query({ ...args, ...(args.query !== undefined ? { search: args.query } : {}) }, current);
   });
   const tools = [
     { name: 'session_search', description: 'Search admitted sessions by text and optional filters; returns bounded redacted metadata.', parameters: { type: 'object', properties: { search: { type: 'string' }, query: { type: 'string' }, creator: { type: 'string' }, participant: { type: 'string' }, status: { type: 'string' }, sort: { type: 'string' }, direction: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 1000 } }, additionalProperties: false }, handler: args => discovery(args, true) },
-    { name: 'session_query', description: 'Query admitted sessions with creator, participant, status, date and sort filters.', parameters: { type: 'object', properties: { creator: { type: 'string' }, participant: { type: 'string' }, status: { type: 'string' }, sort: { type: 'string' }, direction: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, date: { type: 'string' }, dateField: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 1000 }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => discovery(args) },
+    { name: 'session_query', description: 'Query admitted sessions with creator, participant, status, repository, date and sort filters.', parameters: { type: 'object', properties: { creator: { type: 'string' }, participant: { type: 'string' }, status: { type: 'string' }, repository: { type: 'string' }, sort: { type: 'string' }, direction: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, date: { type: 'string' }, dateField: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 1000 }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => discovery(args) },
     { name: 'session_read', description: 'Read a bounded redacted session transcript and notes; defaults to the current session.', parameters: { type: 'object', properties: { sessionId: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 100 }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => operation('read', async () => {
       argumentsFor(args, ['sessionId', 'limit', 'offset']);
       await scoped();

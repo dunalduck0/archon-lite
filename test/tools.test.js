@@ -13,6 +13,34 @@ const controlled = () => {
 };
 const handlers = tools => Object.fromEntries(tools.map(tool => [tool.name, tool.handler]));
 
+test('M-34 C-12 C-15 scoped session_query alone accepts stored repository filters and retains scope', async t => {
+  const store = new Store(await temporary(t));
+  const adapter = controlled();
+  let admitted = true;
+  const sessions = new Sessions(store, adapter, { shared: true, identity: { admitted: async id => admitted && ['alice', 'bob'].includes(id) } });
+  const id = (await sessions.create(alice)).id;
+  const run = await sessions.submit(id, 'tool repo', 'r', alice);
+  const tools = adapter.calls[0].tools;
+  const query = tools.find(item => item.name === 'session_query');
+  const search = tools.find(item => item.name === 'session_search');
+  assert.deepEqual(query.parameters.properties.repository, { type: 'string' });
+  assert.equal(search.parameters.properties.repository, undefined);
+  assert.deepEqual(await search.handler({ search: 'tool repo' }), await query.handler({ search: 'tool repo' }));
+  await store.change(id, session => { session.runs[0].repository = 'Example-Org/Repo.Name'; });
+  assert.deepEqual(await query.handler({ repository: 'EXAMPLE-org/repo.name', search: 'tool repo' }), await sessions.list({ repository: 'EXAMPLE-org/repo.name', search: 'tool repo' }, alice));
+  assert.deepEqual(await query.handler({ repository: 'other/repo' }), []);
+  assert.deepEqual(await query.handler({ repository: '   ' }), await query.handler({}));
+  assert.deepEqual(await query.handler({ repository: '', status: 'active' }), await query.handler({ status: 'active' }));
+  for (const value of ['bad', 'owner/repo/path', 'owner/..', 'owner/repo name', 1, {}, ['owner/repo']]) await assert.rejects(query.handler({ repository: value }), error => error.status === 400 && error.message === 'Invalid discovery repository.');
+  await assert.rejects(search.handler({ search: 'tool repo', repository: 'Example-Org/Repo.Name' }), error => error.status === 400);
+  await assert.rejects(query.handler({ repository: 'Example-Org/Repo.Name', sql: 'SELECT 1' }), error => error.status === 403);
+  await sessions.stop(id, run.id, alice);
+  await assert.rejects(query.handler({ repository: 'Example-Org/Repo.Name' }), error => error.status === 409);
+  await sessions.resume(id, run.id, alice);
+  admitted = false;
+  await assert.rejects(adapter.calls[1].tools.find(item => item.name === 'session_query').handler({ repository: 'Example-Org/Repo.Name' }), error => error.status === 403);
+});
+
 test('M-30 author question is durable, releases FIFO, fences Stop and replays answers', async t => {
   const directory = await temporary(t);
   const adapter = controlled();

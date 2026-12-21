@@ -35,6 +35,14 @@ const state = value => {
   if (normalized.some(item => !states.has(item))) throw new ServiceError(400, 'Invalid discovery status.');
   return normalized;
 };
+const repository = value => {
+  if (value === undefined) return;
+  if (typeof value !== 'string') throw new ServiceError(400, 'Invalid discovery repository.');
+  if (!value.trim()) return;
+  const parts = value.split('/');
+  if (parts.length !== 2 || !/^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/.test(parts[0]) || parts[0].endsWith('-') || !/^[A-Za-z0-9_.-]{1,100}$/.test(parts[1]) || ['.', '..'].includes(parts[1])) throw new ServiceError(400, 'Invalid discovery repository.');
+  return value.toLowerCase();
+};
 export function discoveryOptions(options = {}, current) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new ServiceError(400, 'Invalid discovery query.');
   const text = parameter(options, ['search', 'q']);
@@ -64,7 +72,7 @@ export function discoveryOptions(options = {}, current) {
   const activityTo = bound(options.activityTo ?? (dateField === 'activity' ? to : undefined), true);
   const exact = options.date ? [bound(options.date), bound(options.date, true)] : undefined;
   if ((createdFrom !== undefined && createdTo !== undefined && createdFrom > createdTo) || (activityFrom !== undefined && activityTo !== undefined && activityFrom > activityTo)) throw new ServiceError(400, 'Invalid discovery date range.');
-  return { search: text, creator: actor(parameter(options, ['creator']), current), participant: actor(parameter(options, ['participant']), current), status: state(options.status), sort, direction, limit: number(options.limit, 100, 1000), offset: number(options.offset, 0, 1000000), createdFrom, createdTo, activityFrom, activityTo, exact, dateField };
+  return { search: text, creator: actor(parameter(options, ['creator']), current), participant: actor(parameter(options, ['participant']), current), status: state(options.status), repository: repository(options.repository), sort, direction, limit: number(options.limit, 100, 1000), offset: number(options.offset, 0, 1000000), createdFrom, createdTo, activityFrom, activityTo, exact, dateField };
 }
 export function sessionMetadata(value) {
   const runs = value.runs || [];
@@ -100,6 +108,7 @@ export function discover(values, options = {}, current) {
     if (query.creator !== undefined && (query.creator ? row.creator?.id !== query.creator : !!row.creator)) continue;
     if (query.participant !== undefined && (query.participant ? !row.participants.some(actor => actor.id === query.participant) : row.participants.length > 0)) continue;
     if (query.status.length && !query.status.some(status => row.states.includes(status))) continue;
+    if (query.repository && !(value.runs || []).some(run => typeof run.repository === 'string' && run.repository.toLowerCase() === query.repository)) continue;
     const created = Date.parse(row.createdAt); const activity = Date.parse(row.activityAt);
     if (query.createdFrom !== undefined && created < query.createdFrom || query.createdTo !== undefined && created > query.createdTo) continue;
     if (query.activityFrom !== undefined && activity < query.activityFrom || query.activityTo !== undefined && activity > query.activityTo) continue;

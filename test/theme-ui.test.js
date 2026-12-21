@@ -100,3 +100,10 @@ test('M-33 discovery exposes Waiting and Blocked with URL-backed filters and sep
   assert.match(app, /dataset\.sessionState = session\.status \|\| 'empty'/);
   assert.match(app, /selected\.split\(','\)/);
 });
+
+test('M-34 discovery exposes a labeled repository input in URL-backed home filters', async () => {
+  const app = await readFile('web/app.js', 'utf8');
+  assert.match(app, /const homeKeys = \[[^\n]*'repository'/);
+  assert.match(app, /\[\['repository', 'Repository'\]/);
+  assert.match(app, /input\.name = id/);
+});

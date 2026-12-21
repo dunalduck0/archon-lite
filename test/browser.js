@@ -495,6 +495,43 @@ try {
   await alicePage.getByRole('link', { name: 'Edge blocked run', exact: true }).waitFor();
   assert.equal(await alicePage.getByLabel('Status').inputValue(), 'blocked');
   assert.equal(await alicePage.getByLabel('Search').inputValue(), 'Edge blocked');
+  const repositorySession = (await sharedSessions.create(roster[0])).id;
+  await sharedSessions.store.change(repositorySession, session => { session.runs = [
+    { id: 'edge-repo-earlier', task: 'Edge repository other', repository: 'Other/Repo', state: 'completed', mode: 'fixture', createdAt: new Date().toISOString(), events: [] },
+    { id: 'edge-repo-match', task: 'Edge repository match', repository: 'Example-Org/Repo.Name', state: 'blocked', mode: 'fixture', createdAt: new Date().toISOString(), events: [] }
+  ]; });
+  await sharedSessions.store.change(blocked, session => { session.runs[0].repository = 'Other/Repo'; });
+  await alicePage.getByLabel('Search').fill('Edge');
+  await alicePage.getByRole('link', { name: 'Edge repository other', exact: true }).waitFor();
+  await alicePage.getByRole('link', { name: 'Edge blocked run', exact: true }).waitFor();
+  await alicePage.getByLabel('Repository').fill('eXample-Org/rEPO.nAME');
+  await alicePage.locator('#discovery').getByRole('button', { name: 'Search', exact: true }).click();
+  await alicePage.getByRole('link', { name: 'Edge repository other', exact: true }).waitFor();
+  await waitFor(async () => await alicePage.getByRole('link', { name: 'Edge blocked run', exact: true }).count() === 0);
+  assert.equal(new URL(alicePage.url()).searchParams.get('repository'), 'eXample-Org/rEPO.nAME');
+  assert.equal(new URL(alicePage.url()).searchParams.get('status'), 'blocked');
+  await alicePage.reload();
+  await alicePage.getByRole('link', { name: 'Edge repository other', exact: true }).waitFor();
+  assert.equal(await alicePage.getByLabel('Repository').inputValue(), 'eXample-Org/rEPO.nAME');
+  assert.equal(await alicePage.getByLabel('Status').inputValue(), 'blocked');
+  await alicePage.getByRole('link', { name: 'Edge repository other', exact: true }).click();
+  await alicePage.locator('.run-state[data-run-state=blocked]').getByText('Blocked', { exact: true }).waitFor();
+  await alicePage.goBack();
+  await alicePage.getByRole('link', { name: 'Edge repository other', exact: true }).waitFor();
+  assert.equal(await alicePage.getByLabel('Repository').inputValue(), 'eXample-Org/rEPO.nAME');
+  assert.equal(await alicePage.getByLabel('Status').inputValue(), 'blocked');
+  await alicePage.getByLabel('Repository').fill('');
+  await alicePage.locator('#discovery').getByRole('button', { name: 'Search', exact: true }).click();
+  await alicePage.getByRole('link', { name: 'Edge blocked run', exact: true }).waitFor();
+  assert.equal(new URL(alicePage.url()).searchParams.has('repository'), false);
+  assert.equal(await alicePage.getByLabel('Status').inputValue(), 'blocked');
+  await alicePage.getByLabel('Repository').fill('owner/repo/path');
+  await alicePage.locator('#discovery').getByRole('button', { name: 'Search', exact: true }).click();
+  await alicePage.getByText('Invalid discovery repository.', { exact: true }).waitFor();
+  assert.equal(new URL(alicePage.url()).searchParams.get('repository'), 'owner/repo/path');
+  await alicePage.reload();
+  await alicePage.getByText('Invalid discovery repository.', { exact: true }).waitFor();
+  assert.equal(await alicePage.getByRole('link', { name: 'Edge blocked run', exact: true }).count(), 0);
   await alicePage.goto(sharedUrl);
   await alicePage.getByRole('button', { name: 'Stop', exact: true }).click();
   await alicePage.getByRole('button', { name: 'Resume', exact: true }).waitFor();

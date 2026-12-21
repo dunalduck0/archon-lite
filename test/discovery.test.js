@@ -94,6 +94,56 @@ test('M-33 A-05 A-07 A-08 A-09 protected disk HTTP filters match all stored run 
   assert.equal((await request('status=blocked', 'outsider')).status, 403);
 });
 
+test('M-34 A-04 A-05 A-07 A-08 A-09 disk and protected HTTP intersect stored run repositories before limits', async t => {
+  const store = new Store(await temporary(t));
+  const auth = { oauth: {}, async actor(value) { if (!value) throw new ServiceError(401, 'Sign in to continue.'); if (value === 'outsider') throw new ServiceError(403, 'Not admitted.'); return [alice, bob].find(item => item.id === value); }, async roster() { return [alice, bob]; }, async admitted(id) { return ['alice', 'bob'].includes(id); } };
+  const sessions = new Sessions(store, adapter(), { shared: true, identity: auth });
+  const ids = [];
+  for (const [index, runs] of [
+    [[undefined, 'completed', 'legacy needle'], ['Other/Repo', 'completed', 'other']],
+    [['Other/Repo', 'completed', 'earlier'], ['Example-Org/Repo.Name_1', 'waiting', 'needle'], ['example-org/repo.name_1', 'blocked', 'repeat']],
+    [['Example-Org/Repo.Name_1', 'completed', 'needle']],
+    [['elsewhere/other', 'waiting', 'needle']]
+  ].entries()) {
+    const id = (await sessions.create(index === 1 ? bob : alice)).id; ids.push(id);
+    await store.change(id, session => { session.runs = runs.map(([repository, state, task], ordinal) => ({ id: `m34-${id}-${ordinal}`, ...(repository ? { repository } : {}), state, task: `M34 ${index} ${task}`, mode: 'fixture', createdAt: '2020-01-01T00:00:00.000Z', events: [] })); });
+  }
+  const empty = (await sessions.create(alice)).id; ids.push(empty);
+  const legacy = (await store.create({ id: 'legacy' })).id; ids.push(legacy);
+  await store.change(legacy, session => { session.runs.push({ id: 'legacy-run', task: 'M34 legacy needle Example-Org/Repo.Name_1', state: 'waiting', events: [] }); session.creator = alice; });
+  const base = { search: 'M34', sort: 'title', direction: 'asc' };
+  const list = (options = {}) => sessions.list({ ...base, ...options }, alice);
+  const repository = 'eXample-Org/rEPO.nAME_1';
+  const unchanged = await list({ search: ids[1] });
+  const match = await list({ repository, search: ids[1] });
+  assert.deepEqual(match, unchanged);
+  assert.deepEqual(match[0].states, ['completed', 'waiting', 'blocked']);
+  assert.equal(match[0].status, 'blocked');
+  assert.deepEqual((await list({ repository })).map(row => row.id), [ids[1], ids[2]]);
+  assert.deepEqual((await list({ repository, search: 'needle', participant: 'bob', status: 'waiting,blocked', limit: 1, offset: 0 })).map(row => row.id), [ids[1]]);
+  assert.deepEqual((await list({ repository, search: 'needle', status: 'waiting', limit: 1, offset: 1 })), []);
+  assert.deepEqual((await list({ repository, search: 'needle', status: 'completed', limit: 1, offset: 1 })).map(row => row.id), [ids[2]]);
+  assert.ok((await list({ repository, search: 'needle' }))[0].matches.length);
+  for (const value of ['Example-Org/Repo', 'Example-Org/Repo.Name_10', 'Nobody-Else/No.Hits']) assert.deepEqual(await list({ repository: value }), []);
+  for (const value of ['', '   ']) assert.deepEqual(await list({ repository: value }), await list());
+  for (const value of ['bad', 'Repo.Name_1', 'https://github.com/owner/repo', 'owner/repo/path', 'owner/../repo', 'owner/.', 'owner/..', 'owner/repo name', ' owner/repo', 'owner/repo ', 'owner/\nrepo', 'owner_/repo', '-owner/repo', 'owner-/repo', 'owner--name/repo', 'a'.repeat(40) + '/repo', 'owner/' + 'a'.repeat(101), 1, {}, ['owner/repo']]) await assert.rejects(list({ repository: value }), error => error.status === 400 && error.message === 'Invalid discovery repository.');
+  for (const value of ['Owner/Repo', 'a/.github', 'owner/.hidden', 'a-b/repo_name', 'owner/' + 'a'.repeat(100)]) assert.deepEqual(await list({ repository: value }), []);
+  const server = await listen({ sessions, identity: auth, host: '127.0.0.1', port: 0, ephemeral: true });
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const request = (params, actor = 'alice') => fetch(`${origin}/api/sessions?${new URLSearchParams(params)}`, { headers: actor ? { cookie: `c5_session=${actor}` } : {} });
+  const http = await request({ ...base, repository, search: ids[1] });
+  assert.equal(http.status, 200);
+  assert.deepEqual((await http.json()).sessions, match);
+  assert.deepEqual((await (await request({ ...base, repository: '  ' })).json()).sessions, await list());
+  const invalid = await request({ ...base, repository: 'owner/repo/path' });
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await invalid.json(), { error: 'Invalid discovery repository.' });
+  assert.equal((await request({ repository }, '')).status, 401);
+  assert.equal((await request({ repository }, 'outsider')).status, 403);
+  await assert.rejects(sessions.submit(ids[0], 'scratch', 'scratch', alice, 'Other/Repo'), error => error.status === 403);
+});
+
 test('A-05 A-07 A-09 A-10 T-08 protected discovery filters before limits and persists creator/participants', async t => {
   const store = new Store(await temporary(t));
   const sessions = new Sessions(store, adapter(), { shared: true, identity });

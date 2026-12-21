@@ -325,7 +325,7 @@ async function renderPRs(id) {
     area.append(list);
   } catch (e) { if (e.status !== 503) throw e; if (current === id && area.isConnected && !area.hidden && !area.querySelector('.pr-unavailable')) area.append(node('p', 'Pull requests unavailable.', 'pr-unavailable muted')); }
 }
-const homeKeys = ['search', 'creator', 'participant', 'status', 'from', 'to', 'sort', 'direction'];
+const homeKeys = ['search', 'creator', 'participant', 'status', 'repository', 'from', 'to', 'sort', 'direction'];
 function select(id, labelText, options, selected) {
   const label = node('label', labelText); label.htmlFor = id;
   const value = node('select'); value.id = id; value.name = id;
@@ -364,6 +364,10 @@ async function home() {
   const actors = [['', 'Anyone'], ['me', 'Me'], ...(shared ? identity.roster.map(actor => [actor.id, actor.login || actor.id]) : [])];
   form.append(...select('creator', 'Creator', actors, params.creator), ...select('participant', 'Participant', actors, params.participant));
   form.append(...select('status', 'Status', [['', 'Any status'], ['empty', 'Empty'], ['active', 'Active'], ['queued', 'Queued'], ['stopped', 'Stopped'], ['blocked', 'Blocked'], ['waiting', 'Waiting'], ['completed', 'Completed'], ['failed', 'Failed'], ['interrupted', 'Interrupted']], params.status));
+  for (const [id, label] of [['repository', 'Repository']]) {
+    const text = node('label', label); text.htmlFor = id;
+    const input = node('input'); input.id = id; input.name = id; input.type = 'text'; input.value = params[id]; form.append(text, input);
+  }
   for (const [id, label] of [['from', 'From'], ['to', 'To']]) {
     const text = node('label', label); text.htmlFor = id;
     const input = node('input'); input.id = id; input.name = id; input.type = 'date'; input.value = params[id]; form.append(text, input);

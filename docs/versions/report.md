@@ -165,3 +165,9 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 
 - Proposal: home and session discovery expose stored `waiting` and `blocked` states, including combined filters, without inferring a run state from a blocked PR follow. M-21/M-22 remain human-gated; no fresh sign-in or GitHub write.
 - Completed: shared disk/PostgreSQL any-run filters and deterministic summary, URL-backed browser options and human-readable Waiting/Blocked; real owned PostgreSQL, disposable Edge, offline 148 passed/1 local Docker skip, typecheck and whitespace passed. M-34 is designed behind M-33.
+- Published `f43f848004dbb65fb183e20a81c1946b306d8568`; Linux CI `50787987408` green. M-34 follows for stored-run repository filtering.
+
+## M-34 continuation
+
+- Added case-insensitive exact repository filters across any stored run, combined before pagination, in home URL and scoped `session_query`; malformed values fail safely and legacy/empty sessions do not infer a repository.
+- Real owned Ubuntu PostgreSQL passed; offline 151 passed/1 local Docker skip; disposable Edge, typecheck and whitespace passed. No live GitHub writes or sign-in. M-21 Bob and M-22 Alice remain human-gated.

@@ -663,6 +663,39 @@ export async function discoveryIntegration(url) {
     assert.deepEqual((await independent.list({ status: 'empty', search: mixedEmpty }, alice))[0].states, ['empty']);
     assert.equal((await list({ status: 'waiting,blocked', search: mixedIds[1] }))[0].status, 'blocked');
     await assert.rejects(independent.list({ status: 'waiting,bogus' }, alice), error => error.status === 400);
+    const repositoryIds = [];
+    const repositories = [
+      [undefined, 'Other/Repo'],
+      ['Other/Repo', 'Example-Org/Repo.Name_1', 'example-org/repo.name_1'],
+      ['Example-Org/Repo.Name_1'],
+      ['elsewhere/other']
+    ];
+    const repositoryStates = [['completed', 'completed'], ['completed', 'waiting', 'blocked'], ['completed'], ['waiting']];
+    for (const [index, values] of repositories.entries()) {
+      const id = (await sessions.create(index === 1 ? bob : alice)).id; ids.push(id); repositoryIds.push(id);
+      await first.change(id, session => { session.runs = values.map((repository, ordinal) => ({ id: `m34-${id}-${ordinal}`, ...(repository ? { repository } : {}), task: `M34 SQL ${index} ${index < 2 && !ordinal ? 'earlier needle' : 'needle'}`, state: repositoryStates[index][ordinal], mode: 'fixture', createdAt: '2020-01-01T00:00:00.000Z', events: [] })); });
+      assert.deepEqual((await sql.query('SELECT repository FROM c5_runs WHERE session_id=$1 ORDER BY ordinal', [id])).rows.map(row => row.repository), values.map(value => value ?? null));
+      assert.deepEqual((await second.raw(id, true)).runs.map(run => run.repository ?? null), values.map(value => value ?? null));
+    }
+    const repositoryEmpty = (await sessions.create(alice)).id; ids.push(repositoryEmpty);
+    const repositoryLegacy = (await sessions.create(alice)).id; ids.push(repositoryLegacy);
+    await first.change(repositoryLegacy, session => { session.runs.push({ id: `m34-${repositoryLegacy}-legacy`, task: 'M34 SQL legacy needle Example-Org/Repo.Name_1', state: 'waiting', mode: 'fixture', createdAt: '2020-01-01T00:00:00.000Z', events: [] }); });
+    assert.deepEqual((await sql.query('SELECT repository FROM c5_runs WHERE session_id=$1', [repositoryLegacy])).rows, [{ repository: null }]);
+    const repoList = (options = {}) => independent.list({ search: 'M34 SQL', sort: 'title', direction: 'asc', ...options }, alice);
+    const repository = 'eXample-Org/rEPO.nAME_1';
+    const expected = await repoList({ search: repositoryIds[1] });
+    assert.deepEqual(await repoList({ repository, search: repositoryIds[1] }), expected);
+    assert.deepEqual(expected[0].states, ['completed', 'waiting', 'blocked']);
+    assert.equal(expected[0].status, 'blocked');
+    assert.deepEqual((await repoList({ repository })).map(row => row.id), [repositoryIds[1], repositoryIds[2]]);
+    assert.deepEqual((await repoList({ repository, search: 'needle', participant: 'bob', status: 'waiting,blocked', limit: 1, offset: 0 })).map(row => row.id), [repositoryIds[1]]);
+    assert.deepEqual(await repoList({ repository, search: 'needle', status: 'waiting', limit: 1, offset: 1 }), []);
+    assert.deepEqual((await repoList({ repository, search: 'needle', status: 'completed', limit: 1, offset: 1 })).map(row => row.id), [repositoryIds[2]]);
+    assert.ok((await repoList({ repository, search: 'needle' }))[0].matches.length);
+    for (const value of ['Example-Org/Repo', 'Example-Org/Repo.Name_10', 'Nobody-Else/No.Hits']) assert.deepEqual(await repoList({ repository: value }), []);
+    for (const value of ['', '   ']) assert.deepEqual(await repoList({ repository: value }), await repoList());
+    for (const value of ['bad', 'Repo.Name_1', 'https://github.com/owner/repo', 'owner/repo/path', 'owner/.', 'owner/..', 'owner/repo name', 1, {}, ['owner/repo']]) await assert.rejects(repoList({ repository: value }), error => error.status === 400 && error.message === 'Invalid discovery repository.');
+    assert.deepEqual((await independent.list({ search: repositoryEmpty, repository }, alice)), []);
   } finally {
     for (const id of ids) await sql.query('DELETE FROM c5_sessions WHERE id=$1', [id]);
     await sql.end(); await first.close(); await second.close();
