@@ -24,6 +24,15 @@ const queue = session => session.runs.filter(run => run.state === 'queued').sort
 const queueOrder = session => Math.max(0, ...session.runs.map(run => run.queueOrder || 0)) + 1;
 const enqueue = (session, run) => { run.state = 'queued'; run.queueOrder = queueOrder(session); };
 const cancel = handle => { try { handle?.cancel?.(); } catch {} };
+const verification = (events, name) => events?.filter(event => event.text?.startsWith(`Verification: ${name}=`)).at(-1)?.text.match(/=(\w+)\.$/)?.[1];
+const finishVerification = events => {
+  const test = verification(events, 'worktree_test');
+  const merge = verification(events, 'pr_merge');
+  if (test === 'failed') return { state: 'failed', reason: 'Worktree tests failed; fix and rerun the test before claiming success.' };
+  if (test === 'unknown') return { state: 'blocked', reason: 'Worktree edits were not verified by a passing test.' };
+  if (merge === 'blocked') return { state: 'blocked', reason: 'GitHub merge is blocked; review the stored gate blockers.' };
+  if (merge === 'pending') return { state: 'blocked', reason: 'GitHub merge outcome is unconfirmed; reconcile before claiming success.' };
+};
 const standalone = { id: 'operator', login: 'Standalone operator' };
 const authorRepository = actor => actor?.id === '51274745' || actor?.login?.toLowerCase() === 'dunalduck0' || actor?.id === 'alice' ? 'dunalduck0/archon-lite-arena' : actor?.id === '371530974' || actor?.login?.toLowerCase() === 'dunalduck2' || actor?.id === 'bob' ? 'dunalduck2/archon-lite-arena-bob' : undefined;
 const taskRepository = (actor, value) => {
@@ -145,6 +154,16 @@ export class Sessions {
     const run = runFor(value, runId);
     if ((run.generation || 0) !== generation || run.state !== 'active' || (this.shared && run.author?.id !== actor?.id) || this.active.get(`${id}:${runId}`)?.generation !== generation) throw new ServiceError(409, 'Agent tool scope is stale.');
     return actor;
+  }
+  async recordVerification(id, runId, generation, actor, name, value) {
+    await this.toolScope(id, runId, generation, actor);
+    const text = `Verification: ${name}=${value}.`;
+    await this.store.change(id, session => {
+      const run = runFor(session, runId);
+      if ((run.generation || 0) !== generation || !['active', 'waiting'].includes(run.state)) return;
+      if (verification(run.events, name) === value) return;
+      run.events.push({ seq: run.events.length + 1, type: 'progress', text });
+    });
   }
   async appendNote(id, runId, generation, actor, requestId, text) {
     await this.toolScope(id, runId, generation, actor);
@@ -456,6 +475,10 @@ export class Sessions {
             } else if (event.type === 'result') {
               if (current.state === 'waiting') return;
               if (typeof event.text !== 'string' || !event.text.trim()) return;
+              const verification = finishVerification(current.events);
+              if (verification) {
+                current.state = verification.state; current.reason = verification.reason; terminal = true; return;
+              }
               current.state = 'completed';
               current.events.push({ seq: current.events.length + 1, type: 'result', text: event.text });
               terminal = true;

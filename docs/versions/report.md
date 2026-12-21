@@ -17,6 +17,7 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - M-41: global scheduler measures available CPU parallelism and free memory (256 MiB per run), keeps excess work queued, and releases queued sessions after Stop/terminal/question/follow capacity release. Focused injected scheduler proves cross-session behavior; no live model load claim.
 - M-42: shared production defaults to HTTPS and rejects HTTP; standalone and injected OAuth keep HTTP. Existing live process is untouched.
 - M-43: operator backup/restore copies protected grant key, retained worktrees and SDK homes; PostgreSQL custom dump/restore is real on owned Ubuntu. Integrity is verified before restore and existing targets are refused.
+- M-44: durable fixed verification events prevent a model’s final success from overriding failed/unverified worktree tests or pending/blocked GitHub merge. Passing tests and confirmed merge permit completion.
 
 ## Version 0.1
 

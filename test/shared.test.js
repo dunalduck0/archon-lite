@@ -4,6 +4,7 @@ import { Sessions } from '../src/sessions/index.js';
 import { Store } from '../src/store/index.js';
 import { Identity } from '../src/identity/index.js';
 import { createAdapter } from '../src/agent/index.js';
+import { createAgentTools } from '../src/agent/tools/index.js';
 import { temporary } from './helpers.js';
 import { Capacity, measuredCapacity } from '../src/sessions/capacity.js';
 
@@ -41,6 +42,53 @@ test('M-41 host-measured global capacity queues across sessions and releases FIF
   const d = (await sessions.create(alice)).id; const e = (await sessions.create(bob)).id;
   await sessions.submit(d, 'd', undefined, alice);
   assert.equal((await sessions.submit(e, 'e', undefined, bob)).state, 'queued');
+  await sessions.close();
+});
+
+test('M-44 final SDK success cannot override failed tests or unconfirmed GitHub merge', async t => {
+  const store = await fakeStore(t); const adapter = controlled();
+  const sessions = new Sessions(store, adapter, { shared: true, identity: { async admitted() { return true; } } });
+  const id = (await sessions.create(alice)).id; const run = await sessions.submit(id, 'test', undefined, alice);
+  await sessions.recordVerification(id, run.id, 0, alice, 'worktree_test', 'failed');
+  await adapter.calls[0].cb({ type: 'result', text: 'done' });
+  assert.equal((await sessions.load(id)).runs[0].state, 'failed');
+  assert.match((await sessions.load(id)).runs[0].reason, /tests failed/);
+  const second = await sessions.submit(id, 'merge', undefined, alice);
+  await sessions.recordVerification(id, second.id, 0, alice, 'pr_merge', 'pending');
+  await adapter.calls[1].cb({ type: 'result', text: 'merged' });
+  assert.equal((await sessions.load(id)).runs[1].state, 'blocked');
+  assert.match((await sessions.load(id)).runs[1].reason, /unconfirmed/);
+  const third = await sessions.submit(id, 'fixed', undefined, alice);
+  await sessions.recordVerification(id, third.id, 0, alice, 'worktree_test', 'unknown');
+  await sessions.recordVerification(id, third.id, 0, alice, 'worktree_test', 'passed');
+  await sessions.recordVerification(id, third.id, 0, alice, 'pr_merge', 'confirmed');
+  await adapter.calls[2].cb({ type: 'result', text: 'verified' });
+  assert.equal((await sessions.load(id)).runs[2].state, 'completed');
+  await sessions.close();
+});
+
+test('M-44 worktree tool outcomes and edits are recorded before final model completion', async t => {
+  const store = await fakeStore(t); const adapter = controlled(); let code = 1;
+  const worktree = { async execute() { return { code }; }, async edit() { return { path: 'file' }; } };
+  const sessions = new Sessions(store, adapter, { shared: true, worktree, identity: { async admitted() { return true; } } });
+  const id = (await sessions.create(alice)).id; const run = await sessions.submit(id, 'test', undefined, alice);
+  const tools = createAgentTools({ sessions, sessionId: id, runId: run.id, actor: alice, worktree });
+  const testTool = tools.find(item => item.name === 'worktree_test');
+  await testTool.handler({});
+  await adapter.calls[0].cb({ type: 'result', text: 'done' });
+  assert.equal((await sessions.load(id)).runs[0].state, 'failed');
+  const second = await sessions.submit(id, 'edit', undefined, alice);
+  const next = createAgentTools({ sessions, sessionId: id, runId: second.id, actor: alice, worktree });
+  await next.find(item => item.name === 'worktree_edit').handler({ operation: 'update', path: 'file', content: 'new' });
+  await adapter.calls[1].cb({ type: 'result', text: 'done' });
+  assert.equal((await sessions.load(id)).runs[1].state, 'blocked');
+  assert.match((await sessions.load(id)).runs[1].reason, /not verified/);
+  const third = await sessions.submit(id, 'passing', undefined, alice);
+  code = 0;
+  const passing = createAgentTools({ sessions, sessionId: id, runId: third.id, actor: alice, worktree });
+  await passing.find(item => item.name === 'worktree_test').handler({});
+  await adapter.calls[2].cb({ type: 'result', text: 'done' });
+  assert.equal((await sessions.load(id)).runs[2].state, 'completed');
   await sessions.close();
 });
 

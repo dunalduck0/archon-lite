@@ -83,8 +83,11 @@ async function activeRecovery() {
   const id = (await first.create()).id;
   const run = await first.submit(id, 'registered active', 'registered');
   await until(() => calls[0]?.prompts.length);
+  await first.recordVerification(id, run.id, 0, { id: 'operator' }, 'worktree_test', 'passed');
   const registered = await observer.query('SELECT sdk_session_id,actor_id FROM c5_sdk_files WHERE session_id=$1 AND run_id=$2', [id, run.id]);
   assert.deepEqual(registered.rows, [{ sdk_session_id: sdkId, actor_id: 'operator' }]);
+  const verification = await observer.query('SELECT text FROM c5_events WHERE run_id=$1 AND text=$2', [run.id, 'Verification: worktree_test=passed.']);
+  assert.equal(verification.rowCount, 1);
   await first.close();
   const restored = new Sessions(makeStore(), createAdapter({ mode: 'sdk', sdk }));
   await restored.init();

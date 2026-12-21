@@ -30,7 +30,11 @@ export const register = registerWorktreeTools;
 export function createAgentTools({ sessions, sessionId, runId, generation = 0, actor, worktree = sessions?.worktree }) {
   const scoped = async () => sessions.toolScope(sessionId, runId, generation, actor);
   const operation = async (name, handler) => {
-    try { return await handler(); }
+    try {
+      const result = await handler();
+      if (name === 'pr_merge' && ['confirmed', 'pending', 'blocked'].includes(result?.state)) await sessions.recordVerification?.(sessionId, runId, generation, actor, 'pr_merge', result.state);
+      return result;
+    }
     catch (failure) { if (failure instanceof ServiceError) throw failure; throw error(503, 'Agent tool unavailable.'); }
   };
   const discovery = (args, search = false) => operation('discovery', async () => {
@@ -130,7 +134,17 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
     const run = session.runs.find(item => item.id === runId);
     return { sessionId, runId, generation, actor, ...(run?.repository ? { repository: run.repository } : {}), active: () => scoped().then(() => true, () => false) };
     };
-    tools.push(...register(worktree, scope));
+    tools.push(...register(worktree, scope).map(tool => ({ ...tool, handler: async args => {
+      let result;
+      try { result = await tool.handler(args); }
+      catch (failure) {
+        if (tool.name === 'worktree_test' && failure instanceof ServiceError && failure.status === 503) await sessions.recordVerification?.(sessionId, runId, generation, actor, 'worktree_test', 'failed');
+        throw failure;
+      }
+      if (tool.name === 'worktree_test' && Number.isInteger(result?.code)) await sessions.recordVerification?.(sessionId, runId, generation, actor, 'worktree_test', result.code === 0 ? 'passed' : 'failed');
+      if (tool.name === 'worktree_edit' || tool.name === 'worktree_commit') await sessions.recordVerification?.(sessionId, runId, generation, actor, 'worktree_test', 'unknown');
+      return result;
+    } })));
   }
   return tools;
 }
