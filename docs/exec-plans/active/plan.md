@@ -48,6 +48,8 @@ Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair ea
 
 **M-47:** `pr_repair` can answer a linked PR question with bounded safe comment text without edits or spending a repair attempt. Record pending/confirmed, reconcile exact author/body before retry and refuse changed heads or unsafe content.
 
+**M-48:** Persist global safety suspension when a retained worktree actor mismatches or GitHub comment attribution differs. New admissions and GitHub writes fail closed, while existing admissions and reads remain available. No automatic reset; the operator must independently verify before clearing it.
+
 ## Roadmap
 
 M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-34 are done. M-35 is independent of discovery and live gates. Keep both continuation triggers and SDK proof together: neither registry selection nor adapter resume alone establishes original-run continuity.

@@ -9,6 +9,7 @@ import { backupState, dockerDatabase, restoreState } from '../scripts/backup.js'
 import pg from 'pg';
 import { createStore } from '../src/store/index.js';
 import { Sessions } from '../src/sessions/index.js';
+import { safety, safetyGate } from '../src/store/common.js';
 import { createAdapter } from '../src/agent/index.js';
 import { listen } from '../src/web/index.js';
 import { identityIntegration, redactionIntegration, discoveryIntegration, toolsIntegration, memoryIntegration, artifactsIntegration, pullRequestsIntegration, questionIntegration } from './identity-postgres.js';
@@ -141,6 +142,14 @@ async function commentIntegration() {
   await sessions.pullRequests.recover();
   assert.deepEqual((await observer.query("SELECT state,data->>'commentId' AS comment FROM c5_pull_requests WHERE operation='pr_comment' AND run_id=$1", [run.id])).rows, [{ state: 'confirmed', comment: '19' }]);
   await sessions.close(); await observer.end();
+}
+async function safetyIntegration() {
+  const first = makeStore(); const second = makeStore();
+  assert.equal(await safety(first), undefined);
+  assert.deepEqual(await safety(first, 'isolation'), { suspended: true, reason: 'isolation' });
+  assert.deepEqual(await safety(second), { suspended: true, reason: 'isolation' });
+  await assert.rejects(safetyGate(second), /suspended/);
+  await first.close(); await second.close();
 }
 async function backupRecovery() {
   const root = await mkdtemp(join(tmpdir(), 'c5-backup-')); const data = join(root, 'data'); const destination = join(root, 'backup'); const source = join(root, 'source');
@@ -299,7 +308,8 @@ await activeRecovery();
 await feedbackIntegration();
 await commentIntegration();
 await backupRecovery();
-console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery / registered active SDK exact ID restart / durable feedback dispatch and replay / PR comment recovery / real PostgreSQL backup restore and retained protected key and worktree data');
+await safetyIntegration();
+console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery / registered active SDK exact ID restart / durable feedback dispatch and replay / PR comment recovery / real PostgreSQL backup restore and retained protected key and worktree data / durable safety suspension');
 
 for (const server of servers) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); }
 for (const sessions of services) await sessions.close();

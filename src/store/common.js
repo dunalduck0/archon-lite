@@ -6,6 +6,16 @@ export class ServiceError extends Error {
 }
 
 const marker = '[REDACTED]';
+export async function safety(store, reason) {
+  if (reason !== undefined && !['isolation', 'attribution'].includes(reason)) throw new ServiceError(400, 'Invalid safety suspension reason.');
+  if (typeof store?.safety !== 'function') return;
+  const state = await store.safety(reason);
+  if (state && (state.suspended !== true || !['isolation', 'attribution'].includes(state.reason))) throw new ServiceError(503, 'Safety state is unavailable.');
+  return state;
+}
+export async function safetyGate(store) {
+  if ((await safety(store))?.suspended) throw new ServiceError(503, 'GitHub writes and new admissions are suspended after a safety failure; operator review is required.');
+}
 const token = /(?:\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,}|AKIA[A-Z0-9]{16}|(?:private|secret|token)-(?:token|key|secret|value|password)-[A-Za-z0-9_-]{4,}|(?:secret|token)-[A-Za-z0-9_-]{8,})\b)/gi;
 const assignment = /\b((?:authorization|proxy-authorization|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|password|passwd|pwd|secret|token|credential)["']?\s*[:=]\s*)(?:(Bearer|Basic)\s+)?(?:(["'])[^\r\n]*?\3|[^\s,;&"'<>]+)/gi;
 const bearer = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]{4,}=*/gi;

@@ -19,7 +19,8 @@ export async function startServer({ env = process.env, agent = {}, oauth, seed =
   if (data === process.cwd() || (data.startsWith(`${process.cwd()}${process.platform === 'win32' ? '\\' : '/'}`) && !data.split(process.platform === 'win32' ? '\\' : '/').at(-1).startsWith('c5-'))) throw new Error('DATA_DIR must be outside source control or a c5- directory.');
   const backend = selection.backend;
   if (backend === 'disk') await mkdir(data, { recursive: true });
-  const sessions = createSessions({ backend, url: env.DATABASE_URL, directory: data, shared: selection.mode === 'shared', agent: { mode: selection.agent, baseDirectory: join(data, 'sdk'), fixtureDelay: Number(env.FIXTURE_DELAY || 900), fixtureFail: env.FIXTURE_FAIL || '', ...agent }, ...(env.WORKTREE_SOURCES ? { worktree: createWorktree() } : {}) });
+  const sessions = createSessions({ backend, url: env.DATABASE_URL, directory: data, shared: selection.mode === 'shared', agent: { mode: selection.agent, baseDirectory: join(data, 'sdk'), fixtureDelay: Number(env.FIXTURE_DELAY || 900), fixtureFail: env.FIXTURE_FAIL || '', ...agent } });
+  if (env.WORKTREE_SOURCES) sessions.worktree = createWorktree({ store: sessions.store });
   if (oauthMode !== 'github' && (oauthMode !== 'standin' || !oauth)) throw new Error('GITHUB_OAUTH_MODE must be github; stand-in requires test injection.');
   oauth ||= new GitHubOAuth({ device: true, clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET, callback: env.GITHUB_CALLBACK_URL });
   const roster = operatorRoster(env.IDENTITY_ROSTER);

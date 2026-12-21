@@ -49,6 +49,21 @@ export class Store {
   async init() { await this.io.mkdir(this.directory, { recursive: true }); }
   async health() { try { await this.init(); } catch { throw new ServiceError(503, 'Storage unavailable.'); } }
   async close() {}
+  async safety(reason) {
+    const path = join(this.directory, '..', 'safety.json');
+    return this.prOperationLock('safety', async () => {
+      let state;
+      try { state = JSON.parse(await this.io.readFile(path, 'utf8')); }
+      catch (error) { if (error.code !== 'ENOENT') throw new ServiceError(503, 'Safety state is unavailable.'); }
+      if (state && (state.suspended !== true || !['isolation', 'attribution'].includes(state.reason))) throw new ServiceError(503, 'Safety state is unavailable.');
+      if (reason && !state) {
+        await this.init(); state = { suspended: true, reason };
+        await this.io.writeFile(`${path}.tmp`, JSON.stringify(state), { encoding: 'utf8', flag: 'w' });
+        await atomicRename(this.io, `${path}.tmp`, path);
+      }
+      return state;
+    });
+  }
   identityUnavailable() { throw new ServiceError(503, 'Identity requires PostgreSQL.'); }
   async roster() { return this.identityUnavailable(); }
   async account() { return this.identityUnavailable(); }

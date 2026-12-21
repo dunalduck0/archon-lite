@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ServiceError, protectPR, protectFollow, publicFollow, followDue, followTime, followOutcome, sanitized, taskHash, validId } from '../store/common.js';
+import { ServiceError, protectPR, protectFollow, publicFollow, followDue, followTime, followOutcome, sanitized, taskHash, validId, safety, safetyGate } from '../store/common.js';
 
 const failure = (status, message) => new ServiceError(status, message);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -288,6 +288,7 @@ export class GitHubPR {
   }
   async request(token, path, options = {}) {
     try {
+      if (options.method && options.method !== 'GET') await safetyGate(this.identity?.store);
       const { read, ...request } = options;
       const response = await this.fetcher(`https://api.github.com${path}`, { ...request, method: options.method || 'GET', redirect: 'manual', headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'User-Agent': 'Archon-Lite', ...(options.body ? { 'Content-Type': 'application/json' } : {}) }, signal: AbortSignal.timeout(12000) });
       if (response.status >= 300 && response.status < 400) throw unavailable();
@@ -488,6 +489,7 @@ export class GitHubPR {
     const token = await this.credential(value.actor);
     await this.reviewHead(token, value);
     const data = page(await this.request(token, `/repos/${value.repository}/issues/${value.number}/comments`, { method: 'POST', body: JSON.stringify({ body: value.comment }) }));
+    if (typeof data.user?.login === 'string' && data.user.login.toLowerCase() !== value.actor.login?.toLowerCase()) { await safety(this.identity?.store, 'attribution'); throw failure(503, 'GitHub pull request attribution failed; writes are suspended.'); }
     if (!Number.isSafeInteger(data.id) || data.id < 1 || data.body !== value.comment || data.user?.login?.toLowerCase() !== value.actor.login?.toLowerCase()) throw unavailable();
     return { id: data.id };
   }

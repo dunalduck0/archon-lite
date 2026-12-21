@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createDockerAdapter, createWorktree } from '../src/agent/worktree.js';
 import { createAgentTools, register } from '../src/agent/tools/index.js';
+import { Store } from '../src/store/index.js';
+import { safety } from '../src/store/common.js';
 
 const alice = { id: '51274745', login: 'dunalduck0' };
 const bob = { id: '371530974', login: 'dunalduck2' };
@@ -54,6 +56,15 @@ test('M-28 configured author defaults and explicit immutable bindings do not req
   const injected = createWorktree({ root: join(root, 'custom'), repositoryDefaults: { custom: 'fixture/repo' }, repositories: { custom: ['fixture/repo'] }, sources: {} });
   assert.equal(injected.bind({ ...scope(), actor: { id: 'custom' } }).repository, 'fixture/repo');
   assert.equal(injected.bind({ ...scope(), actor: { id: 'custom' } }, { repository: 'fixture/repo' }).repository, 'fixture/repo');
+});
+
+test('M-48 a retained worktree author mismatch suspends GitHub writes globally', async t => {
+  const root = await temp(t); const path = await source(root, 'source', ar); const store = new Store(join(root, 'store'));
+  const worktree = createWorktree({ root: join(root, 'worktrees'), sources: { [ar]: path }, docker: fake(), store });
+  await worktree.allocate(scope());
+  const restarted = createWorktree({ root: join(root, 'worktrees'), sources: { [ar]: path }, docker: fake(), store });
+  await assert.rejects(restarted.allocate(scope(bob)), e => e.status === 409);
+  assert.deepEqual(await safety(store), { suspended: true, reason: 'isolation' });
 });
 
 test('M-38 fixed Git commit and push use the original scratch author and exact tested clean HEAD', async t => {

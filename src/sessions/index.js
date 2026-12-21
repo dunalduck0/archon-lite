@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createStore, ServiceError, validId } from '../store/index.js';
-import { redact, sanitized, taskHash, publicRun, publicSession, replayRead, sdkFileID } from '../store/common.js';
+import { redact, sanitized, taskHash, publicRun, publicSession, replayRead, sdkFileID, safetyGate } from '../store/common.js';
 import { createAdapter } from '../agent/index.js';
 import { createAgentTools } from '../agent/tools/index.js';
 import { Artifacts } from '../artifacts/index.js';
@@ -320,6 +320,7 @@ export class Sessions {
     if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['headSha', 'branch'].includes(key)) || !/^[0-9a-f]{40,64}$/i.test(input.headSha || '') || typeof input.branch !== 'string' || !/^c5\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(input.branch) || input.branch.length > 120) throw new ServiceError(400, 'Invalid worktree push arguments.');
     const scope = await this.worktreeScope(id, runId, generation, actor);
     if (!this.worktree?.push || !this.worktree?.remoteHead) throw new ServiceError(503, 'Durable Git push reconciliation is unavailable.');
+    await safetyGate(this.store);
     const key = pushKey(input);
     const record = async state => {
       await this.store.change(id, session => {
@@ -343,6 +344,7 @@ export class Sessions {
       if (remote?.toLowerCase() === input.headSha.toLowerCase()) { await record('confirmed'); return confirmed(); }
       if (remote !== null) throw new ServiceError(409, 'GitHub push branch changed; reconcile before retrying.');
     }
+    await safetyGate(this.store);
     const result = await this.worktree.push(scope, input);
     await record('confirmed');
     return { ...result, state: 'confirmed' };

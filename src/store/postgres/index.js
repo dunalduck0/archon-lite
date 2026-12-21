@@ -10,6 +10,7 @@ const missing = () => new ServiceError(404, 'Session or run not found.');
 const invalid = () => new ServiceError(400, 'Invalid session or run ID.');
 const conflict = () => new ServiceError(409, 'Session, run or request already exists.');
 const schema = `
+CREATE TABLE IF NOT EXISTS c5_safety (id integer PRIMARY KEY CHECK (id=1), reason text NOT NULL CHECK (reason IN ('isolation','attribution')));
 CREATE TABLE IF NOT EXISTS c5_sessions (id text PRIMARY KEY, created_at timestamptz NOT NULL, turn_id text, turn_login text, creator_id text, creator_login text, updated_at timestamptz);
 CREATE TABLE IF NOT EXISTS c5_runs (
   id text PRIMARY KEY, session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE,
@@ -184,6 +185,12 @@ export class PostgresStore {
   }
   async health() { await this.query('SELECT 1'); }
   async close() { await this.pool.end(); }
+  async safety(reason) {
+    await this.init();
+    if (reason) await this.query('INSERT INTO c5_safety (id,reason) VALUES (1,$1) ON CONFLICT (id) DO NOTHING', [reason]);
+    const result = await this.query('SELECT reason FROM c5_safety WHERE id=1');
+    return result.rowCount ? { suspended: true, reason: result.rows[0].reason } : undefined;
+  }
   async prLock(operation) {
     const previous = this.prOperation || Promise.resolve();
     const next = previous.catch(() => {}).then(operation);

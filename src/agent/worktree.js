@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { ServiceError, redact, validId } from '../store/common.js';
+import { ServiceError, redact, validId, safety } from '../store/common.js';
 import { worktreeEdit } from './tools/worktree-edit.js';
 
 const defaults = { '51274745': 'dunalduck0/archon-lite-arena', dunalduck0: 'dunalduck0/archon-lite-arena', alice: 'dunalduck0/archon-lite-arena', '371530974': 'dunalduck2/archon-lite-arena-bob', dunalduck2: 'dunalduck2/archon-lite-arena-bob', bob: 'dunalduck2/archon-lite-arena-bob' };
@@ -260,6 +260,10 @@ export function createWorktree(options = {}) {
     if (!value) return null;
     try { return JSON.parse(value); } catch { throw fail(503, 'Worktree binding is unavailable.'); }
   }
+  async function verifyBinding(scope, previous) {
+    if (previous?.actor?.id && previous.actor.id !== scope.actor?.id) await safety(options.store, 'isolation');
+    return binding(scope, {}, previous);
+  }
   async function allocate(scope, input = {}) {
     const value = binding(scope, input);
     await active(scope);
@@ -267,7 +271,7 @@ export function createWorktree(options = {}) {
     const key = keyFor(scope);
     if (allocations.has(key)) {
       const previous = await allocations.get(key);
-      if (previous.binding.repository !== value.repository || previous.binding.actor.id !== value.actor.id) throw fail(409, 'Worktree binding is immutable.');
+      if (previous.binding.repository !== value.repository || previous.binding.actor.id !== value.actor.id) { await verifyBinding(scope, previous.binding); throw fail(409, 'Worktree binding is immutable.'); }
       return previous;
     }
     const promise = (async () => {
@@ -276,13 +280,13 @@ export function createWorktree(options = {}) {
       if (!(await lstat(root)).isDirectory() || (await lstat(root)).isSymbolicLink()) throw fail(503, 'Worktree root is unavailable.');
       await mkdir(join(root, 'allocations'), { recursive: true, mode: 0o700 });
       const current = await readBinding(path);
-      if (current) binding(scope, {}, current);
+      if (current) await verifyBinding(scope, current);
       else {
         try { await mkdir(path, { mode: 0o700 }); }
         catch (error) { if (error.code !== 'EEXIST') throw fail(503, 'Worktree allocation is unavailable.'); }
         const existing = await readBinding(path);
-        if (existing) binding(scope, {}, existing);
-        else await writeFile(join(path, 'binding.json'), JSON.stringify(value), { flag: 'wx' }).catch(async error => { if (error.code !== 'EEXIST') throw fail(503, 'Worktree binding is unavailable.'); const latest = await readBinding(path); if (!latest) throw fail(503, 'Worktree binding is unavailable.'); binding(scope, {}, latest); });
+        if (existing) await verifyBinding(scope, existing);
+        else await writeFile(join(path, 'binding.json'), JSON.stringify(value), { flag: 'wx' }).catch(async error => { if (error.code !== 'EEXIST') throw fail(503, 'Worktree binding is unavailable.'); const latest = await readBinding(path); if (!latest) throw fail(503, 'Worktree binding is unavailable.'); await verifyBinding(scope, latest); });
       }
       const source = await sourcePath(sources, value.repository);
       const ready = await stat(join(path, 'ready')).catch(() => null);

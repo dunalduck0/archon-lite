@@ -1,7 +1,7 @@
 import { createHash, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ServiceError } from '../store/common.js';
+import { ServiceError, safetyGate } from '../store/common.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const token = () => randomBytes(32).toString('base64url');
@@ -140,6 +140,7 @@ export class Identity {
     for (const account of this.seed) {
       const id = accountId(account.id);
       if (!id) throw new Error('Identity roster account ID is invalid.');
+      if (!(await this.store.account(id))?.admitted) await safetyGate(this.store);
       if (await this.store.admit({ id, login: account.login || id }) === false) throw new Error('Identity roster maximum is 10; owner approval is required for expansion.');
     }
   }
