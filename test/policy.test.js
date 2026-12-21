@@ -924,6 +924,242 @@ test('open pull verifies the demonstrated head and does not write before eligibi
   }
 });
 
+test('parented pull verifies the recorded head and does not write before eligibility', async () => {
+  const identity = await import('../src/identity/index.js');
+  const { deviceDouble, openPullProtocol } = await import('./device.js');
+  const repo = 'dunalduck0/archon-lite-arena';
+  const bobRepo = 'dunalduck2/archon-lite-arena-bob';
+  const head = 'cc04307d00ff51b0973c8a08786ac66c7e94b86e';
+  const branch = 'c2/v115-probe';
+  const title = 'c2 v1.16 probe';
+  const body = 'archon-lite c2 v1.16 probe';
+  const canary = 'gho_parentedpullcanary';
+  const binding = { repository: repo, branch, head };
+  assert.equal(identity.parentedPullRepository, repo);
+  assert.equal(identity.parentedPullBranch, branch);
+  assert.equal(identity.parentedPullHead, head);
+  assert.equal(identity.parentedPullTitle, title);
+  assert.equal(identity.parentedPullBody, body);
+  assert.equal(identity.openPullHead, 'a51560c77551d02f0d93816a937599da1b2da8c9');
+  assert.equal(identity.openPullBranch, 'c2/v113-probe');
+  const alice = {
+    author: '51274745', login: 'dunalduck0', token: canary, revoked: false, admitted: true, bound: true
+  };
+  function unrelated(defaultBranch = 'release', number = 4) {
+    return {
+      number, state: 'open', title: 'other',
+      head: { ref: 'topic', sha: 'b'.repeat(40), repo: { full_name: repo } },
+      base: { ref: 'topic', repo: { full_name: repo, default_branch: defaultBranch } }
+    };
+  }
+  function match(number, state = 'closed', defaultBranch = 'release') {
+    return {
+      number, state, title: 'old',
+      head: { ref: branch, sha: head, repo: { full_name: repo } },
+      base: { ref: defaultBranch, repo: { full_name: repo, default_branch: defaultBranch } }
+    };
+  }
+  function memory() {
+    const rows = new Map();
+    return {
+      rows,
+      async lookup() { return rows.get(head) ?? null; },
+      async claim() {
+        const existing = rows.get(head);
+        if (existing) return { claimed: false, state: existing.state, number: existing.number ?? null };
+        rows.set(head, { state: 'unresolved', number: null });
+        return { claimed: true };
+      },
+      async finish(number) {
+        const existing = rows.get(head);
+        if (existing?.number && existing.number !== number) return;
+        rows.set(head, { state: 'accepted', number });
+      }
+    };
+  }
+  async function run(row, repository, state, alter) {
+    const script = openPullProtocol({ ...state, binding });
+    const doubled = deviceDouble(request => alter?.(request) ?? script(request));
+    const base = await doubled.listen();
+    const hooks = state.memory ?? memory();
+    state.memory = hooks;
+    try {
+      const seen = state.skipInspect === true ? null : await identity.inspectParentedPull(row, repository, { api: base });
+      const opened = state.dispatch === true
+        ? await identity.dispatchParentedPull(row, repository, {
+          api: base, claim: hooks.claim, finish: hooks.finish, lookup: hooks.lookup, listOnly: state.listOnly === true
+        })
+        : null;
+      return { doubled, seen, opened, hooks };
+    } finally { await doubled.close(); }
+  }
+  const denied = await run(alice, bobRepo, {});
+  assert.equal(denied.seen.denial, 'Repository denied');
+  assert.equal(denied.seen.calls, 0);
+  assert.equal(denied.seen.git, 0);
+  assert.equal(denied.doubled.requests.length, 0);
+  for (const row of [
+    { ...alice, revoked: true },
+    { ...alice, admitted: false },
+    { ...alice, bound: false },
+    { ...alice, login: 'dunalduck2' },
+    { ...alice, author: '371530974' },
+    null
+  ]) {
+    const stopped = await run(row, repo, {});
+    assert.equal(stopped.seen.calls, 0);
+    assert.equal(stopped.seen.git, 0);
+    assert.equal(stopped.doubled.requests.length, 0);
+  }
+  const seeded = () => ({ pulls: new Map([[repo, [unrelated('release')]]]), defaultBranch: 'release' });
+  const eligible = await run(alice, repo, seeded());
+  assert.equal(eligible.seen.creatable, true);
+  assert.equal(eligible.seen.base, 'release');
+  assert.equal(eligible.seen.base === 'main', false);
+  assert.equal(eligible.seen.head, head);
+  assert.equal(eligible.seen.branch, branch);
+  assert.equal(eligible.seen.git, 0);
+  assert.equal(eligible.doubled.requests.some(item => item.method === 'POST'), false);
+  assert.equal(eligible.doubled.requests.some(item => item.url === `/repos/${repo}`), false);
+  assert.equal(JSON.stringify(eligible.seen).includes(canary), false);
+  const createdRun = await run(alice, repo, { ...seeded(), dispatch: true, skipInspect: true });
+  assert.equal(createdRun.opened.ok, true);
+  assert.equal(createdRun.opened.observed, 'created');
+  assert.equal(createdRun.opened.number, 1);
+  assert.equal(createdRun.opened.base, 'release');
+  assert.equal(createdRun.opened.git, 0);
+  assert.equal(createdRun.doubled.requests.filter(item => item.method === 'POST').length, 1);
+  assert.equal(createdRun.doubled.requests.at(-1).body, JSON.stringify({ title, body, head: branch, base: 'release' }));
+  assert.equal(JSON.stringify(createdRun.opened).includes(canary), false);
+  const again = await run(alice, repo, {
+    pulls: new Map([[repo, [unrelated('release'), match(1, 'closed', 'release')]]]),
+    defaultBranch: 'release', dispatch: true, memory: memory()
+  });
+  assert.equal(again.seen.stopped, 'exists');
+  assert.equal(again.seen.number, 1);
+  assert.equal(again.opened.observed, 'existing');
+  assert.equal(again.doubled.requests.some(item => item.method === 'POST'), false);
+  const paged = await run(alice, repo, {
+    pages: new Map([[repo, [[unrelated('release')], [match(7, 'closed', 'release')]]]]),
+    dispatch: true
+  });
+  assert.equal(paged.seen.number, 7);
+  assert.equal(paged.seen.stopped, 'exists');
+  assert.equal(paged.doubled.requests.some(item => item.url.includes('page=2')), true);
+  assert.equal(paged.doubled.requests.some(item => item.method === 'POST'), false);
+  const wrong = await run(alice, repo, { ref: '0'.repeat(40), dispatch: true });
+  assert.equal(wrong.seen.stopped, 'different-head');
+  assert.equal(wrong.seen.blocker, true);
+  assert.equal(wrong.opened.blocker, true);
+  assert.equal(wrong.doubled.requests.some(item => item.method === 'POST'), false);
+  const extra = await run(alice, repo, {
+    pulls: new Map([[repo, [match(1), match(2)]]]), dispatch: true
+  });
+  assert.equal(extra.seen.stopped, 'extra');
+  assert.equal(extra.opened.blocker, true);
+  const changed = await run(alice, repo, {
+    pulls: new Map([[repo, [{
+      number: 3, state: 'open',
+      head: { ref: branch, sha: 'c'.repeat(40), repo: { full_name: repo } },
+      base: { ref: 'release', repo: { full_name: repo, default_branch: 'release' } }
+    }]]]),
+    dispatch: true
+  });
+  assert.equal(changed.seen.stopped, 'different-head');
+  assert.equal(changed.doubled.requests.some(item => item.method === 'POST'), false);
+  const missing = await run(alice, repo, { pulls: new Map([[repo, []]]), dispatch: true });
+  assert.equal(missing.seen.stopped, 'unusable-base');
+  assert.equal(missing.seen.creatable, false);
+  const conflicted = await run(alice, repo, {
+    pulls: new Map([[repo, [unrelated('release', 1), unrelated('develop', 2)]]]), dispatch: true
+  });
+  assert.equal(conflicted.seen.stopped, 'unusable-base');
+  for (const status of [401, 403, 404, 302]) {
+    const stopped = await run(alice, repo, { refStatus: status, dispatch: true });
+    assert.equal(stopped.seen.stopped, 'http');
+    assert.equal(stopped.seen.status, status);
+    assert.equal(stopped.seen.signIn, status === 401);
+    assert.equal(stopped.opened.signIn, status === 401);
+    assert.equal(stopped.doubled.requests.some(item => item.method === 'POST'), false);
+    assert.equal(stopped.doubled.requests.some(item => item.url.includes('/login/')), false);
+  }
+  const incomplete = await run(alice, repo, { incomplete: true, dispatch: true });
+  assert.equal(incomplete.seen.stopped, 'read-failed');
+  assert.equal(incomplete.doubled.requests.some(item => item.method === 'POST'), false);
+  const lost = await run(alice, repo, { ...seeded(), drop: { method: 'POST' }, dispatch: true, skipInspect: true });
+  assert.equal(lost.opened.stopped, 'response-lost');
+  assert.equal(lost.opened.signIn, false);
+  assert.equal(lost.doubled.requests.filter(item => item.method === 'POST').length, 1);
+  const hidden = await run(alice, repo, { ...seeded(), memory: lost.hooks, dispatch: true, skipInspect: true });
+  assert.equal(hidden.opened.stopped, 'outstanding');
+  assert.equal(hidden.doubled.requests.length, 0);
+  const emptyList = await run(alice, repo, {
+    memory: lost.hooks, listOnly: true, dispatch: true, pulls: new Map([[repo, []]])
+  });
+  assert.equal(emptyList.opened.observed, 'outstanding');
+  assert.equal(emptyList.doubled.requests.some(item => item.method === 'POST'), false);
+  const revealed = await run(alice, repo, {
+    memory: lost.hooks, listOnly: true, dispatch: true,
+    pulls: new Map([[repo, [match(9, 'closed', 'release')]]])
+  });
+  assert.equal(revealed.opened.ok, true);
+  assert.equal(revealed.opened.observed, 'reconciled');
+  assert.equal(revealed.opened.number, 9);
+  assert.equal(revealed.doubled.requests.some(item => item.method === 'POST'), false);
+  const rejected = await run(alice, repo, { ...seeded(), reject: 422, dispatch: true, skipInspect: true });
+  assert.equal(rejected.opened.stopped, 'http');
+  assert.equal(rejected.opened.status, 422);
+  assert.equal(rejected.opened.signIn, false);
+  assert.equal(rejected.doubled.requests.filter(item => item.method === 'POST').length, 1);
+  const rejectedAgain = await run(alice, repo, { ...seeded(), memory: rejected.hooks, dispatch: true, skipInspect: true });
+  assert.equal(rejectedAgain.opened.stopped, 'outstanding');
+  assert.equal(rejectedAgain.doubled.requests.length, 0);
+  const mismatched = await run(alice, repo, {
+    ...seeded(), sha: { [repo]: 'e'.repeat(40) }, dispatch: true, skipInspect: true
+  });
+  assert.equal(mismatched.opened.stopped, 'mismatch');
+  assert.equal(mismatched.opened.blocker, true);
+  const kept = memory();
+  kept.rows.set(head, { state: 'accepted', number: 3 });
+  const retained = await run(alice, repo, { ...seeded(), memory: kept, dispatch: true, skipInspect: true });
+  assert.equal(retained.opened.number, 3);
+  assert.equal(retained.opened.observed, 'existing');
+  assert.equal(retained.doubled.requests.length, 0);
+  const fragile = memory();
+  fragile.finish = async () => { throw Error(canary); };
+  const unsaved = await run(alice, repo, { ...seeded(), memory: fragile, dispatch: true, skipInspect: true });
+  assert.equal(unsaved.opened.ok, false);
+  assert.equal(unsaved.opened.number, null);
+  assert.equal(JSON.stringify(unsaved.opened).includes(canary), false);
+  assert.equal(unsaved.doubled.requests.filter(item => item.method === 'POST').length, 1);
+  const unsavedAgain = await run(alice, repo, { ...seeded(), memory: fragile, dispatch: true, skipInspect: true });
+  assert.equal(unsavedAgain.doubled.requests.length, 0);
+  const unclaimed = memory();
+  unclaimed.claim = async () => { throw Error(canary); };
+  const noClaim = await run(alice, repo, { ...seeded(), memory: unclaimed, dispatch: true, skipInspect: true });
+  assert.equal(noClaim.opened.stopped, 'read-failed');
+  assert.equal(noClaim.doubled.requests.some(item => item.method === 'POST'), false);
+  assert.equal(JSON.stringify(noClaim.opened).includes(canary), false);
+  const overridden = await identity.dispatchParentedPull(alice, repo, { base: 'main', head: 'caller' });
+  assert.equal(overridden.denial, 'Repository denied');
+  assert.equal(overridden.calls, 0);
+  assert.equal(overridden.git, 0);
+  const load = author => author === '51274745'
+    ? { author, login: 'dunalduck0', token: canary, revoked: false, admitted: true, bound: true }
+    : null;
+  for (const [author, extra] of [
+    ['371530974', {}],
+    ['51274745', { api: 'http://127.0.0.1:9', token: canary }],
+    ['51274745', { fetch() { throw Error(canary); } }]
+  ]) {
+    const result = await identity.parentedPullVerified(load, author, extra);
+    assert.equal(result.denial, 'Repository denied');
+    assert.equal(result.calls, 0);
+    assert.equal(result.git, 0);
+    assert.equal(JSON.stringify(result).includes(canary), false);
+  }
+});
+
 test('probe merge pins Bob and updates Alice only after the operator review', async () => {
   const identity = await import('../src/identity/index.js');
   const { deviceDouble, mergeProtocol } = await import('./device.js');

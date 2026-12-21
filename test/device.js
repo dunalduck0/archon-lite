@@ -151,9 +151,9 @@ export function pullProtocol(state = {}) {
 
 // Test-only v1.14 pull double. Not a product option and not a live GitHub stand-in.
 export function openPullProtocol(state = {}) {
-  const repository = 'dunalduck0/archon-lite-arena';
-  const branch = 'c2/v113-probe';
-  const head = 'a51560c77551d02f0d93816a937599da1b2da8c9';
+  const repository = state.binding?.repository ?? 'dunalduck0/archon-lite-arena';
+  const branch = state.binding?.branch ?? 'c2/v113-probe';
+  const head = state.binding?.head ?? 'a51560c77551d02f0d93816a937599da1b2da8c9';
   state.sha = state.sha ?? { [repository]: head };
   const pulls = pullProtocol(state);
   return request => {

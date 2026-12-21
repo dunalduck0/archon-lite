@@ -3353,9 +3353,260 @@ async function proveOpenPull() {
   }
 }
 
+async function proveParentedPull() {
+  const { readFileSync } = await import('node:fs');
+  const { sessions, githubProduct } = await import('../src/sessions/index.js');
+  const { githubPolicy, scratchRepositories } = await import('../src/identity/index.js');
+  const { openStore } = await import('../src/store/index.js');
+  const { acceptProbeAttempt } = await import('../src/store/access.js');
+  const { deviceDouble, openPullProtocol } = await import('./device.js');
+  const { publicLine, runAliceParentedPull } = await import('./probe-parented-pull.js');
+  const alice = '51274745';
+  const bob = '371530974';
+  const aliceRepo = scratchRepositories.dunalduck0;
+  const bobRepo = scratchRepositories.dunalduck2;
+  const head = 'cc04307d00ff51b0973c8a08786ac66c7e94b86e';
+  const branch = 'c2/v115-probe';
+  const priorHead = 'a51560c77551d02f0d93816a937599da1b2da8c9';
+  const oldHead = 'fd15aeb796cd86d3d15f318c400e66f5e8c3f569';
+  const binding = { repository: aliceRepo, branch, head };
+  const aliceToken = `gho_${randomUUID()}`;
+  const bobToken = `gho_${randomUUID()}`;
+  assert.equal(docker('exec', id, 'cat', '/sys/fs/cgroup/memory.max'), '536870912');
+  assert.notEqual(dbPort, '4202');
+  assert.equal(readFileSync(new URL('../src/web/index.js', import.meta.url), 'utf8').includes('proveParentedPull'), false);
+  assert.equal(readFileSync(new URL('../src/model/index.js', import.meta.url), 'utf8').includes('proveParentedPull'), false);
+  let app;
+  const servers = [];
+  const originalFetch = globalThis.fetch;
+  try {
+    stage = 'parented pull';
+    await (await connect()).end();
+    const seeded = await openStore(() => {}, githubPolicy());
+    await seeded.close();
+    const db = await connect();
+    try {
+      await db.query(`INSERT INTO members(id) VALUES($1),($2)`, [alice, bob]);
+      await db.query(`INSERT INTO github_accounts(login, id) VALUES('dunalduck0',$1),('dunalduck2',$2)`, [alice, bob]);
+      await db.query(`INSERT INTO github_grants(author, login, token, version, expires_at)
+        VALUES($1,'dunalduck0',$2,$3, clock_timestamp() + interval '8 hours'),
+              ($4,'dunalduck2',$5,$6, clock_timestamp() + interval '8 hours')`,
+      [alice, aliceToken, randomUUID(), bob, bobToken, randomUUID()]);
+      await db.query(`INSERT INTO checkout_attempts(author, attempt, state) VALUES($1,'bare','stopped'),($1,'revised','stopped')`, [alice]);
+      await db.query(`INSERT INTO github_probe_attempts(author, repository, head, state, number)
+        VALUES($1,$2,$3,'accepted',8)`, [alice, aliceRepo, oldHead]);
+      await db.query(`INSERT INTO github_probe_attempts(author, repository, head, state)
+        VALUES($1,$2,$3,'unresolved')`, [alice, aliceRepo, priorHead]);
+      await db.query(`INSERT INTO push_attempts(author, state) VALUES($1,'accepted')`, [alice]);
+      await db.query(`INSERT INTO parented_attempts(author, state) VALUES($1,'accepted')`, [alice]);
+      await acceptProbeAttempt(db, alice, aliceRepo, head, 3);
+      await acceptProbeAttempt(db, alice, aliceRepo, head, 9);
+      assert.equal((await db.query(`SELECT number FROM github_probe_attempts WHERE author=$1 AND head=$2`, [alice, head])).rows[0].number, 3);
+      await db.query('DELETE FROM github_probe_attempts WHERE author=$1 AND head=$2', [alice, head]);
+    } finally { await db.end(); }
+    async function counts(sql, args = []) {
+      const client = await connect();
+      try { return (await client.query(sql, args)).rows; }
+      finally { await client.end(); }
+    }
+    async function clearOpen() {
+      const client = await connect();
+      try { await client.query('DELETE FROM github_probe_attempts WHERE author=$1 AND head=$2', [alice, head]); }
+      finally { await client.end(); }
+    }
+    let httpCalls = 0;
+    globalThis.fetch = () => {
+      httpCalls += 1;
+      return Promise.reject(Error('must not call'));
+    };
+    app = await sessions(githubProduct({ env: process.env, exclusive: true }));
+    async function denied(input) {
+      const mark = httpCalls;
+      const result = await app.proveParentedPull(input);
+      assert.equal(result.denial, 'Repository denied');
+      assert.equal(result.calls, 0);
+      assert.equal(result.git, 0);
+      assert.equal(JSON.stringify(result).includes(aliceToken), false);
+      assert.equal(JSON.stringify(result).includes(bobToken), false);
+      assert.equal(httpCalls, mark);
+    }
+    await denied({ author: alice, login: 'dunalduck0', repository: bobRepo });
+    await denied({ author: alice, login: 'dunalduck2', repository: aliceRepo });
+    await denied({ author: bob, login: 'dunalduck2', repository: bobRepo });
+    await denied({ author: bob, login: 'dunalduck0', repository: aliceRepo });
+    await assert.rejects(() => app.proveParentedPull({
+      author: alice, login: 'dunalduck0', repository: aliceRepo, api: 'http://127.0.0.1', fetch() {}, base: 'main', head: 'caller'
+    }), /Repository denied/);
+    assert.equal(httpCalls, 0);
+    const missing = await connect();
+    try { await missing.query('DELETE FROM github_grants WHERE author=$1', [alice]); }
+    finally { await missing.end(); }
+    await denied({ author: alice, login: 'dunalduck0', repository: aliceRepo });
+    const restoreGrant = await connect();
+    try {
+      await restoreGrant.query(`INSERT INTO github_grants(author, login, token, version, expires_at)
+        VALUES($1,'dunalduck0',$2,$3, clock_timestamp() + interval '8 hours')`, [alice, aliceToken, randomUUID()]);
+    } finally { await restoreGrant.end(); }
+    const revoked = await connect();
+    try { await revoked.query('UPDATE github_grants SET revoked=true WHERE author=$1', [alice]); }
+    finally { await revoked.end(); }
+    await denied({ author: alice, login: 'dunalduck0', repository: aliceRepo });
+    const restoreRevoke = await connect();
+    try { await restoreRevoke.query('UPDATE github_grants SET revoked=false WHERE author=$1', [alice]); }
+    finally { await restoreRevoke.end(); }
+    await app.close();
+    app = null;
+    globalThis.fetch = originalFetch;
+    const constructed = [];
+    const factory = await sessions(githubProduct({
+      env: process.env, exclusive: true, factory: () => { constructed.push('sdk'); throw Error('sdk'); }
+    }));
+    try {
+      await assert.rejects(() => factory.proveParentedPull({
+        author: alice, login: 'dunalduck0', repository: aliceRepo
+      }), /Repository denied/);
+      assert.equal(constructed.length, 0);
+    } finally { await factory.close(); }
+    function listed(defaultBranch = 'release') {
+      return {
+        defaultBranch,
+        pulls: new Map([[aliceRepo, [{
+          number: 4, state: 'open', title: 'other',
+          head: { ref: 'topic', sha: 'b'.repeat(40), repo: { full_name: aliceRepo } },
+          base: { ref: 'topic', repo: { full_name: aliceRepo, default_branch: defaultBranch } }
+        }]]])
+      };
+    }
+    async function withGitHub(state, fn) {
+      const doubled = deviceDouble(openPullProtocol({ ...state, binding }));
+      servers.push(doubled);
+      const base = await doubled.listen();
+      globalThis.fetch = (url, init) => {
+        const parsed = new URL(url);
+        if (parsed.origin !== 'https://api.github.com') return Promise.reject(Error('origin'));
+        return originalFetch(`${base}${parsed.pathname}${parsed.search}`, init);
+      };
+      try { return await fn(doubled); }
+      finally { globalThis.fetch = originalFetch; }
+    }
+    const opened = await withGitHub(listed(), async doubled => ({
+      result: await runAliceParentedPull({ rehearse: true }), doubled
+    }));
+    assert.equal(opened.result.exitCode, 0, opened.result.stop);
+    assert.equal(publicLine(opened.result.result), opened.result.line);
+    assert.match(opened.result.line, /^51274745 dunalduck0\/archon-lite-arena c2\/v115-probe cc04307d00ff51b0973c8a08786ac66c7e94b86e created \d+$/);
+    assert.equal(opened.doubled.requests.filter(item => item.method === 'POST').length, 1);
+    assert.deepEqual(JSON.parse(opened.doubled.requests.at(-1).body), {
+      title: 'c2 v1.16 probe', body: 'archon-lite c2 v1.16 probe', head: branch, base: 'release'
+    });
+    assert.equal(opened.doubled.requests.some(item => item.url.includes('/login/')), false);
+    assert.equal(JSON.stringify(opened.result).includes(aliceToken), false);
+    const repeat = await withGitHub(listed(), async doubled => ({
+      result: await runAliceParentedPull({ rehearse: true }),
+      posts: doubled.requests.filter(item => item.method === 'POST').length
+    }));
+    assert.equal(repeat.result.exitCode, 0, repeat.result.stop);
+    assert.match(repeat.result.line, /existing \d+$/);
+    assert.equal(repeat.posts, 0);
+    await clearOpen();
+    app = await sessions(githubProduct({ env: process.env, exclusive: true }));
+    const raced = await withGitHub(listed(), async doubled => ({
+      both: await Promise.allSettled([
+        app.proveParentedPull({ author: alice, login: 'dunalduck0', repository: aliceRepo }),
+        app.proveParentedPull({ author: alice, login: 'dunalduck0', repository: aliceRepo })
+      ]),
+      posts: doubled.requests.filter(item => item.method === 'POST').length
+    }));
+    assert.equal(raced.posts, 1);
+    assert.equal(raced.both.filter(item => item.status === 'fulfilled' && item.value?.observed === 'created').length, 1);
+    assert.equal(JSON.stringify(raced.both).includes(aliceToken), false);
+    await app.close();
+    app = null;
+    await clearOpen();
+    const lost = await withGitHub({ ...listed(), drop: { method: 'POST' } }, doubled => runAliceParentedPull({ rehearse: true }).then(result => ({ result, doubled })));
+    assert.equal(lost.result.exitCode, 1);
+    assert.equal(lost.result.result?.stopped, 'response-lost');
+    assert.equal(lost.doubled.requests.filter(item => item.method === 'POST').length, 1);
+    const quiet = await withGitHub({ pulls: new Map([[aliceRepo, []]]) }, doubled => runAliceParentedPull({ rehearse: true, listOnly: true }).then(result => ({ result, doubled })));
+    assert.equal(quiet.result.result?.observed, 'outstanding');
+    assert.equal(quiet.doubled.requests.some(item => item.method === 'POST'), false);
+    const visible = await withGitHub({
+      pulls: new Map([[aliceRepo, [{
+        number: 11, state: 'closed', title: 'old',
+        head: { ref: branch, sha: head, repo: { full_name: aliceRepo } },
+        base: { ref: 'release', repo: { full_name: aliceRepo, default_branch: 'release' } }
+      }]]])
+    }, doubled => runAliceParentedPull({ rehearse: true, listOnly: true }).then(result => ({ result, doubled })));
+    assert.equal(visible.result.exitCode, 0, visible.result.stop);
+    assert.match(visible.result.line, /reconciled 11$/);
+    assert.equal(visible.doubled.requests.some(item => item.method === 'POST'), false);
+    await clearOpen();
+    const unauthorized = await withGitHub({ ...listed(), forceStatus: 401 }, doubled => runAliceParentedPull({ rehearse: true }).then(result => ({ result, doubled })));
+    assert.equal(unauthorized.result.result?.signIn, true);
+    assert.equal(unauthorized.result.result?.status, 401);
+    assert.equal(unauthorized.doubled.requests.some(item => item.method === 'POST'), false);
+    const unauthorizedAgain = await withGitHub(listed(), async doubled => ({
+      result: await runAliceParentedPull({ rehearse: true }),
+      gets: doubled.requests.length
+    }));
+    assert.equal(unauthorizedAgain.gets, 0);
+    assert.equal(unauthorizedAgain.result.result?.signIn, false);
+    await clearOpen();
+    const forbidden = await withGitHub({ ...listed(), forceStatus: 403 }, doubled => runAliceParentedPull({ rehearse: true }).then(result => ({ result, doubled })));
+    assert.equal(forbidden.result.result?.status, 403);
+    assert.equal(forbidden.result.result?.signIn, false);
+    assert.equal(forbidden.doubled.requests.some(item => item.method === 'POST'), false);
+    await clearOpen();
+    const rejected = await withGitHub({ ...listed(), reject: 422 }, doubled => runAliceParentedPull({ rehearse: true }).then(result => ({ result, doubled })));
+    assert.equal(rejected.result.result?.status, 422);
+    assert.equal(rejected.result.result?.signIn, false);
+    assert.equal(rejected.doubled.requests.filter(item => item.method === 'POST').length, 1);
+    const rejectedAgain = await withGitHub(listed(), async doubled => {
+      await runAliceParentedPull({ rehearse: true });
+      return { posts: doubled.requests.filter(item => item.method === 'POST').length };
+    });
+    assert.equal(rejectedAgain.posts, 0);
+    await clearOpen();
+    const mismatched = await withGitHub({ ...listed(), sha: { [aliceRepo]: 'e'.repeat(40) } }, doubled => runAliceParentedPull({ rehearse: true }).then(result => ({ result, doubled })));
+    assert.equal(mismatched.result.result?.stopped, 'mismatch');
+    assert.equal(mismatched.result.result?.blocker, true);
+    assert.equal(mismatched.doubled.requests.filter(item => item.method === 'POST').length, 1);
+    await clearOpen();
+    const blocked = await withGitHub({ ref: '0'.repeat(40) }, doubled => runAliceParentedPull({ rehearse: true }).then(result => ({ result, doubled })));
+    assert.equal(blocked.result.result?.blocker, true);
+    assert.equal(blocked.doubled.requests.some(item => item.method === 'POST'), false);
+    await clearOpen();
+    const cleaned = await withGitHub(listed(), () => runAliceParentedPull({ rehearse: true, failCleanup: true }));
+    assert.equal(cleaned.exitCode, 1);
+    assert.equal(cleaned.stop, 'cleanup');
+    assert.equal(JSON.stringify(cleaned).includes(aliceToken), false);
+    const cleanedAgain = await withGitHub(listed(), async doubled => {
+      await runAliceParentedPull({ rehearse: true });
+      return doubled.requests.filter(item => item.method === 'POST').length;
+    });
+    assert.equal(cleanedAgain, 0);
+    const overridden = await runAliceParentedPull({ rehearse: true, api: 'http://127.0.0.1:9', base: 'main' });
+    assert.equal(overridden.exitCode, 1);
+    assert.equal(overridden.stop, 'unavailable');
+    assert.deepEqual(await counts(`SELECT attempt, state FROM checkout_attempts WHERE author=$1 ORDER BY attempt`, [alice]), [
+      { attempt: 'bare', state: 'stopped' },
+      { attempt: 'revised', state: 'stopped' }
+    ]);
+    assert.equal((await counts(`SELECT state FROM github_probe_attempts WHERE author=$1 AND head=$2`, [alice, priorHead]))[0].state, 'unresolved');
+    assert.equal((await counts(`SELECT number FROM github_probe_attempts WHERE author=$1 AND head=$2`, [alice, oldHead]))[0].number, 8);
+    assert.equal((await counts(`SELECT state FROM push_attempts WHERE author=$1`, [alice]))[0].state, 'accepted');
+    assert.equal((await counts(`SELECT state FROM parented_attempts WHERE author=$1`, [alice]))[0].state, 'accepted');
+    console.error('parented pull: pass');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (app) await app.close().catch(() => {});
+    for (const server of servers) await server.close().catch(() => {});
+  }
+}
+
 try {
   assert.equal(process.platform, 'linux');
-  assert.ok(['test', 'edge', 'live', 'store', 'device', 'read-test', 'stored-test', 'push-test', 'pull-test', 'parented-test'].includes(mode));
+  assert.ok(['test', 'edge', 'live', 'store', 'device', 'read-test', 'stored-test', 'push-test', 'pull-test', 'parented-test', 'parented-pull-test'].includes(mode));
   if (mode === 'live') {
     assert.match(process.version, /^v24\./);
     const release = readFileSync('/etc/os-release', 'utf8');
@@ -3373,7 +3624,7 @@ try {
       if (!listening(port)) { dbPort = String(port); break; }
     }
     if (!dbPort) throw Error('No free arena port');
-  } else if (mode === 'read-test' || mode === 'stored-test' || mode === 'push-test' || mode === 'pull-test' || mode === 'parented-test') {
+  } else if (mode === 'read-test' || mode === 'stored-test' || mode === 'push-test' || mode === 'pull-test' || mode === 'parented-test' || mode === 'parented-pull-test') {
     if (listening(4202)) grantsHeld = true;
     dbPort = '';
     for (let port = 4203; port <= 4299; port++) {
@@ -3472,6 +3723,24 @@ try {
     assert.match(`${failed.stderr}`, /forced pull-test failure/);
     assert.match(`${failed.stderr}`, /Owned containers and volume removed/);
     await proveOpenPull();
+  } else if (mode === 'parented-pull-test') {
+    delete process.env.C2_OAUTH;
+    delete process.env.C2_SDK;
+    delete process.env.C2_IDS;
+    delete process.env.C2_COPILOT_GRANTS;
+    delete process.env.C2_REPOSITORY_GRANTS;
+    await (await connect()).end();
+    if (process.env.C2_PARENTED_PULL_FAIL === '1') {
+      stage = 'forced failure';
+      throw Error('forced parented-pull-test failure');
+    }
+    const failed = spawnSync(process.execPath, ['test/database.js', 'parented-pull-test'], {
+      env: { ...process.env, C2_PARENTED_PULL_FAIL: '1' }, encoding: 'utf8', timeout: 180000
+    });
+    assert.notEqual(failed.status, 0);
+    assert.match(`${failed.stderr}`, /forced parented-pull-test failure/);
+    assert.match(`${failed.stderr}`, /Owned containers and volume removed/);
+    await proveParentedPull();
   } else if (mode === 'stored-test') {
     delete process.env.C2_OAUTH;
     delete process.env.C2_SDK;

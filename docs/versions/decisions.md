@@ -176,3 +176,9 @@
 - Fetch? Public and unauthenticated, current default-branch tip only. No grant and no askpass. If credentials are required, stop. This is not a clone retry.
 - Commit and push? One commit parented on that tip. File `c2-v115-probe.txt`, body `archon-lite c2 v1.15 probe` plus a newline. One askpass push of new branch `c2/v115-probe` to `dunalduck0/archon-lite-arena` only. One password prompt is required. A prompt-free push stops and is not retried. A lost response is not pushed again. A 401 stops that author. Do not open a pull request. Do not start a device flow.
 - Approve M-41, M-42, M-43 and M-44 as written? Yes. Offline and synthetic proof first. The parent runs the one live public fetch, parented commit and askpass push. Do not push. Do not open a pull request. Do not start a device flow.
+
+## v1.16
+
+- Approve the parented-head pull request, AGENTS.md scope, and the workflow sentence? Yes. One pull request from existing head `c2/v115-probe` at `cc04307d00ff51b0973c8a08786ac66c7e94b86e` to the current default branch of `dunalduck0/archon-lite-arena` only. Title `c2 v1.16 probe`. Body `archon-lite c2 v1.16 probe`. No new commit or push.
+- Stops? If a pull request from that same head already exists, stop and do not open another. If the create response is lost, stop. A later list must not open another. If none is visible, record outstanding, not a retry. A different head or an extra pull request is a blocker. HTTP 422 is a rejection, not sign-in, and is not retried. Do not change the base or rewrite history. Do not request review, comment, judge CI, or merge. A 401 stops that author. Do not start a device flow. Alice cannot open one in Bob's repository. Do not repeat the v1.14 create.
+- Approve M-45, M-46 and M-47 as written? Yes. Offline and synthetic proof first. The parent runs the one live create. Do not push. Do not start a device flow.

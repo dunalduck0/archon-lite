@@ -499,27 +499,40 @@ export const openPullBranch = 'c2/v113-probe';
 export const openPullHead = 'a51560c77551d02f0d93816a937599da1b2da8c9';
 export const openPullTitle = 'c2 v1.14 probe';
 export const openPullBody = 'archon-lite c2 v1.14 probe';
+export const parentedPullRepository = 'dunalduck0/archon-lite-arena';
+export const parentedPullBranch = 'c2/v115-probe';
+export const parentedPullHead = 'cc04307d00ff51b0973c8a08786ac66c7e94b86e';
+export const parentedPullTitle = 'c2 v1.16 probe';
+export const parentedPullBody = 'archon-lite c2 v1.16 probe';
 const openPullOrigin = 'https://api.github.com';
+const openPullBinding = Object.freeze({
+  repository: openPullRepository, branch: openPullBranch, head: openPullHead,
+  title: openPullTitle, body: openPullBody
+});
+const parentedPullBinding = Object.freeze({
+  repository: parentedPullRepository, branch: parentedPullBranch, head: parentedPullHead,
+  title: parentedPullTitle, body: parentedPullBody
+});
 
-function openOutcome(fields) {
+function openOutcome(binding, fields) {
   return {
     ok: false, denial: null, stopped: null, status: null, calls: 0, signIn: false,
-    number: null, blocker: false, observed: null, repository: openPullRepository,
-    branch: openPullBranch, head: openPullHead, base: null, creatable: false, git: 0, ...fields
+    number: null, blocker: false, observed: null, repository: binding.repository,
+    branch: binding.branch, head: binding.head, base: null, creatable: false, git: 0, ...fields
   };
 }
 
-function openDenied(repository = null) {
-  return openOutcome({ denial: 'Repository denied', repository, branch: null, head: null, creatable: false });
+function openDenied(binding, repository = null) {
+  return openOutcome(binding, { denial: 'Repository denied', repository, branch: null, head: null, creatable: false });
 }
 
-function openAlice(row, repository) {
-  if (repository !== openPullRepository || !row || row.revoked === true) return false;
+function openAlice(row, repository, binding) {
+  if (repository !== binding.repository || !row || row.revoked === true) return false;
   if (row.admitted !== true || row.bound !== true || row.login !== 'dunalduck0') return false;
   if (String(row.author) !== '51274745') return false;
-  if (scratchAuthors['51274745'] !== 'dunalduck0' || scratchRepositories.dunalduck0 !== openPullRepository) return false;
+  if (scratchAuthors['51274745'] !== 'dunalduck0' || scratchRepositories.dunalduck0 !== binding.repository) return false;
   if (typeof row.token !== 'string' || !row.token || /[\s\u0000]/.test(row.token)) return false;
-  return grantFailure({ login: 'dunalduck0', revoked: false }, 'repository', openPullRepository) === null;
+  return grantFailure({ login: 'dunalduck0', revoked: false }, 'repository', binding.repository) === null;
 }
 
 function openCoordinates(options) {
@@ -528,7 +541,7 @@ function openCoordinates(options) {
     options?.spawn);
 }
 
-function classifyOpen(pulls) {
+function classifyOpen(pulls, binding) {
   const matches = [];
   let different = false;
   for (const pull of pulls) {
@@ -536,8 +549,8 @@ function classifyOpen(pulls) {
     const ref = pull.head?.ref;
     const sha = pull.head?.sha;
     const repo = pull.head?.repo?.full_name;
-    if (ref !== openPullBranch && sha !== openPullHead) continue;
-    const match = ref === openPullBranch && sha === openPullHead && repo === openPullRepository &&
+    if (ref !== binding.branch && sha !== binding.head) continue;
+    const match = ref === binding.branch && sha === binding.head && repo === binding.repository &&
       Number.isInteger(pull.number) && pull.number > 0;
     if (match) matches.push(pull);
     else different = true;
@@ -558,20 +571,20 @@ function verifiedBase(pulls) {
   return new Set(values).size === 1 ? values[0] : null;
 }
 
-function acceptedOpen(pull, base) {
-  return !!pull && pull.title === openPullTitle && pull.body === openPullBody &&
-    pull.head?.ref === openPullBranch && pull.head?.sha === openPullHead &&
-    pull.head?.repo?.full_name === openPullRepository && pull.base?.ref === base &&
+function acceptedOpen(pull, base, binding) {
+  return !!pull && pull.title === binding.title && pull.body === binding.body &&
+    pull.head?.ref === binding.branch && pull.head?.sha === binding.head &&
+    pull.head?.repo?.full_name === binding.repository && pull.base?.ref === base &&
     Number.isInteger(pull.number) && pull.number > 0 &&
     (pull.base?.repo?.default_branch === undefined || pull.base.repo.default_branch === base);
 }
 
-async function readOpenPull(row, repository, options) {
-  if (!openAlice(row, repository) || openCoordinates(options)) return openDenied(repository);
+async function readOpenPull(row, repository, options, binding) {
+  if (!openAlice(row, repository, binding) || openCoordinates(options)) return openDenied(binding, repository);
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const api = (options.api ?? openPullOrigin).replace(/\/$/, '');
   let calls = 0;
-  const stop = (stopped, status = null, extra = {}) => openOutcome({
+  const stop = (stopped, status = null, extra = {}) => openOutcome(binding, {
     stopped, status, calls, signIn: status === 401, repository,
     number: extra.number ?? null, blocker: extra.blocker === true, observed: extra.observed ?? null,
     base: extra.base ?? null, creatable: extra.creatable === true
@@ -615,9 +628,9 @@ async function readOpenPull(row, repository, options) {
     }
   };
   const failed = result => result?.lost ? stop('response-lost', result.status ?? null) : stop('http', result?.status ?? null);
-  const ref = await request(`/repos/${repository}/git/ref/heads/${openPullBranch}`);
+  const ref = await request(`/repos/${repository}/git/ref/heads/${binding.branch}`);
   if (ref.lost || ref.status !== 200) return ref.lost || ref.status !== 200 ? failed(ref) : stop('read-failed', ref.status);
-  if (ref.body?.object?.sha !== openPullHead) return stop('different-head', 200, { blocker: true });
+  if (ref.body?.object?.sha !== binding.head) return stop('different-head', 200, { blocker: true });
   const pulls = [];
   let complete = false;
   for (let page = 1; page <= 20; page++) {
@@ -632,22 +645,26 @@ async function readOpenPull(row, repository, options) {
     break;
   }
   if (!complete) return stop('read-failed', 200);
-  const classified = classifyOpen(pulls);
+  const classified = classifyOpen(pulls, binding);
   if (classified.incomplete) return stop('read-failed', 200);
   const base = verifiedBase(pulls);
   if (classified.blocker) return stop(classified.stopped, 200, { blocker: true, base });
   if (classified.match) {
-    return openOutcome({
+    return openOutcome(binding, {
       ok: false, calls, repository, number: classified.match.number, observed: 'existing',
       stopped: 'exists', status: 200, base, creatable: false
     });
   }
   if (!base) return stop('unusable-base');
-  return openOutcome({ ok: false, calls, repository, base, creatable: true, observed: 'absent' });
+  return openOutcome(binding, { ok: false, calls, repository, base, creatable: true, observed: 'absent' });
 }
 
 export async function inspectOpenPull(row, repository, options = {}) {
-  return readOpenPull(row, repository, options ?? {});
+  return readOpenPull(row, repository, options ?? {}, openPullBinding);
+}
+
+export async function inspectParentedPull(row, repository, options = {}) {
+  return readOpenPull(row, repository, options ?? {}, parentedPullBinding);
 }
 
 async function rememberOpen(options, number) {
@@ -666,17 +683,17 @@ async function priorOpen(options) {
   catch { return { failed: true }; }
 }
 
-export async function dispatchOpenPull(row, repository, options = {}) {
-  if (!openAlice(row, repository) || openCoordinates(options)) return openDenied(repository);
+export async function dispatchOpenPull(row, repository, options = {}, binding = openPullBinding) {
+  if (!openAlice(row, repository, binding) || openCoordinates(options)) return openDenied(binding, repository);
   const prior = await priorOpen(options);
-  if (prior?.failed) return openOutcome({ stopped: 'read-failed', repository });
+  if (prior?.failed) return openOutcome(binding, { stopped: 'read-failed', repository });
   if (prior && options.listOnly !== true) {
     if (prior.state === 'accepted' && Number.isInteger(prior.number) && prior.number > 0) {
-      return openOutcome({ ok: true, repository, number: prior.number, observed: 'existing' });
+      return openOutcome(binding, { ok: true, repository, number: prior.number, observed: 'existing' });
     }
-    return openOutcome({ stopped: 'outstanding', observed: 'outstanding', repository });
+    return openOutcome(binding, { stopped: 'outstanding', observed: 'outstanding', repository });
   }
-  const found = await readOpenPull(row, repository, options);
+  const found = await readOpenPull(row, repository, options, binding);
   if (found.denial || found.signIn) {
     if (found.signIn && options.listOnly !== true && typeof options.claim === 'function') {
       try { await options.claim(); }
@@ -687,26 +704,27 @@ export async function dispatchOpenPull(row, repository, options = {}) {
   if (found.number && found.stopped === 'exists') {
     const saved = await rememberOpen(options, found.number);
     const reconciled = prior?.state === 'unresolved';
-    if (!saved) return openOutcome({ ...found, ok: false, stopped: 'read-failed', number: null });
-    return openOutcome({
+    if (!saved) return openOutcome(binding, { ...found, ok: false, stopped: 'read-failed', number: null });
+    return openOutcome(binding, {
       ...found, ok: true, stopped: null, observed: reconciled ? 'reconciled' : 'existing', number: found.number
     });
   }
-  if (found.blocker || found.stopped) return found;
+  const listedEmpty = options.listOnly === true && binding.head === parentedPullHead && found.stopped === 'unusable-base';
+  if (found.blocker || (found.stopped && !listedEmpty)) return found;
   if (options.listOnly === true) {
     if (prior?.state === 'accepted' && Number.isInteger(prior.number) && prior.number > 0) {
-      return openOutcome({ ok: true, calls: found.calls, repository, number: prior.number, observed: 'existing', base: found.base });
+      return openOutcome(binding, { ok: true, calls: found.calls, repository, number: prior.number, observed: 'existing', base: found.base });
     }
-    return openOutcome({
+    return openOutcome(binding, {
       stopped: 'outstanding', observed: 'outstanding', calls: found.calls, repository, base: found.base
     });
   }
-  if (!found.creatable || !found.base) return openOutcome({ ...found, creatable: false });
-  if (typeof options.claim !== 'function') return openOutcome({ stopped: 'read-failed', calls: found.calls, repository, base: found.base });
+  if (!found.creatable || !found.base) return openOutcome(binding, { ...found, creatable: false });
+  if (typeof options.claim !== 'function') return openOutcome(binding, { stopped: 'read-failed', calls: found.calls, repository, base: found.base });
   let claim;
   try { claim = await options.claim(); }
-  catch { return openOutcome({ stopped: 'read-failed', calls: found.calls, repository, base: found.base }); }
-  if (!claim?.claimed) return openOutcome({ stopped: 'outstanding', observed: 'outstanding', calls: found.calls, repository });
+  catch { return openOutcome(binding, { stopped: 'read-failed', calls: found.calls, repository, base: found.base }); }
+  if (!claim?.claimed) return openOutcome(binding, { stopped: 'outstanding', observed: 'outstanding', calls: found.calls, repository });
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const api = (options.api ?? openPullOrigin).replace(/\/$/, '');
   let response;
@@ -722,25 +740,25 @@ export async function dispatchOpenPull(row, repository, options = {}) {
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        title: openPullTitle,
-        body: openPullBody,
-        head: openPullBranch,
+        title: binding.title,
+        body: binding.body,
+        head: binding.branch,
         base: found.base
       })
     });
   } catch {
-    return openOutcome({ stopped: 'response-lost', calls, repository, base: found.base });
+    return openOutcome(binding, { stopped: 'response-lost', calls, repository, base: found.base });
   }
   if (!response || typeof response.status !== 'number') {
-    return openOutcome({ stopped: 'response-lost', calls, repository, base: found.base });
+    return openOutcome(binding, { stopped: 'response-lost', calls, repository, base: found.base });
   }
   if (response.status >= 300 && response.status < 400) {
-    return openOutcome({ stopped: 'http', status: response.status, calls, repository, base: found.base });
+    return openOutcome(binding, { stopped: 'http', status: response.status, calls, repository, base: found.base });
   }
   let text = '';
   try { text = await response.text(); }
   catch {
-    return openOutcome({
+    return openOutcome(binding, {
       stopped: response.status === 201 ? 'response-lost' : 'http',
       status: response.status, calls, signIn: response.status === 401, repository, base: found.base
     });
@@ -749,43 +767,55 @@ export async function dispatchOpenPull(row, repository, options = {}) {
   if (text) {
     try { body = JSON.parse(text); }
     catch {
-      return openOutcome({
+      return openOutcome(binding, {
         stopped: response.status === 201 ? 'response-lost' : 'http',
         status: response.status, calls, signIn: response.status === 401, repository, base: found.base
       });
     }
   }
   if (response.status !== 201) {
-    return openOutcome({
+    return openOutcome(binding, {
       stopped: 'http', status: response.status, calls, signIn: response.status === 401, repository, base: found.base
     });
   }
-  if (!acceptedOpen(body, found.base)) {
-    return openOutcome({ stopped: 'mismatch', status: 201, calls, blocker: true, repository, base: found.base });
+  if (!acceptedOpen(body, found.base, binding)) {
+    return openOutcome(binding, { stopped: 'mismatch', status: 201, calls, blocker: true, repository, base: found.base });
   }
   const saved = await rememberOpen(options, body.number);
-  if (!saved) return openOutcome({ stopped: 'read-failed', status: 201, calls, repository, base: found.base });
-  return openOutcome({
+  if (!saved) return openOutcome(binding, { stopped: 'read-failed', status: 201, calls, repository, base: found.base });
+  return openOutcome(binding, {
     ok: true, calls, repository, number: body.number, observed: 'created', base: found.base
   });
 }
 
-export async function openVerifiedPull(load, author, options = {}) {
-  const denied = openDenied(openPullRepository);
+async function verifyBoundPull(load, author, options, binding) {
+  const denied = openDenied(binding, binding.repository);
   if (typeof load !== 'function' || String(author) !== '51274745') return denied;
   if (openCoordinates(options) || options?.api || options?.fetch) return denied;
   let row;
   try { row = await load('51274745'); }
   catch { return denied; }
-  if (!openAlice(row ? { ...row, author: '51274745' } : null, openPullRepository)) return denied;
+  if (!openAlice(row ? { ...row, author: '51274745' } : null, binding.repository, binding)) return denied;
   return dispatchOpenPull({
     author: '51274745', login: row.login, token: row.token, revoked: false, admitted: true, bound: true
-  }, openPullRepository, {
+  }, binding.repository, {
     listOnly: options.listOnly === true,
     claim: options.claim,
     finish: options.finish,
     lookup: options.lookup
-  });
+  }, binding);
+}
+
+export async function openVerifiedPull(load, author, options = {}) {
+  return verifyBoundPull(load, author, options, openPullBinding);
+}
+
+export async function dispatchParentedPull(row, repository, options = {}) {
+  return dispatchOpenPull(row, repository, options, parentedPullBinding);
+}
+
+export async function parentedPullVerified(load, author, options = {}) {
+  return verifyBoundPull(load, author, options, parentedPullBinding);
 }
 
 function mergeOutcome(fields) {

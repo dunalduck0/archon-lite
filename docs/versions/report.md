@@ -173,3 +173,11 @@ Continued from v1.14 at `3c26579`. Identity fetched the public default-branch ti
 Windows Node 24 `npm test` passed 47/47. `node test/remote.js offline` and `node test/remote.js parented-test` passed on Ubuntu. The one live push ran once: `npm exec --offline --package=node@24 -- node test/remote.js parented-once`. Exit 0. Line: `51274745 c2/v115-probe 8b25cfc8ec8ac616a28bc7d6246f6d262104a128 cc04307d00ff51b0973c8a08786ac66c7e94b86e askpass 1`. A public read returned the same child, parent `8b25cfc8ec8ac616a28bc7d6246f6d262104a128`, message `c2 v1.15 probe`, and file `c2-v115-probe.txt`. No second push. No pull request. No device flow. The grant was not copied. `c2-grants-db` stayed up.
 
 Simplification review stayed with the contestant. The Edge proof, a prompt-bearing clone, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.
+
+## v1.16 | 07:56:59–08:21:42 | Parented-head pull request | 2969 design / 16202 plan words
+
+Continued from v1.15 at `fbf6937`. Identity opened one pull request from the existing head `c2/v115-probe` at `cc04307d00ff51b0973c8a08786ac66c7e94b86e`. There was no new commit and no push. The HTTP 422 create was not retried.
+
+Windows Node 24 `node test/remote.js offline` passed Ubuntu `npm test` 48/48. `node test/remote.js parented-pull-test` passed on Ubuntu. The one live create ran once: `npm exec --offline --package=node@24 -- node test/remote.js parented-pull-once`. Exit 0. Line: `51274745 dunalduck0/archon-lite-arena c2/v115-probe cc04307d00ff51b0973c8a08786ac66c7e94b86e created 25`. A public read of [dunalduck0/archon-lite-arena#25](https://github.com/dunalduck0/archon-lite-arena/pull/25) returned open, title `c2 v1.16 probe`, body `archon-lite c2 v1.16 probe`, the same head, and base `main`. No second create. No review, comment, or merge. No device flow. The grant was not copied. `c2-grants-db` stayed up.
+
+Simplification review stayed with the contestant. The Edge proof, a prompt-bearing clone, live permission-callback evidence, review, CI, merge, and the remaining target scenarios remain open. This is not full conformance.

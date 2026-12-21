@@ -1,12 +1,12 @@
-# Archon-Lite v1.15 — Author-bound parented push
+# Archon-Lite v1.16 — Author-bound parented pull request
 
-**Goal:** Prove Alice's [§3 parented push](../../design-docs/design.md#author-bound-parented-push) under [v1.15 approval](../../versions/decisions.md#v115) and the inherited [askpass and denial rules](../../versions/design-v1.13.md#author-bound-branch-push). Designed, not enforced.
+**Goal:** Record the number of Alice's one [§3 parented pull request](../../design-docs/design.md#author-bound-parented-pull-request) or its precise stop under [v1.16 approval](../../versions/decisions.md#v116) and the inherited [reconciliation rules](../../versions/design-v1.6.md#author-bound-probe-pull-request). Designed, not enforced.
 
 Retain [recorded scopes](../../versions/report.md) only: shared turns, memory, artifacts and isolated delivery (INV-1/2/4/5/6), home, tabs, recovery and redaction through M-15, M-16 anonymous denial and admission, M-17–M-25 author isolation and prior actions, M-26–M-28 offline checkout and live stops, M-29–M-31 completed read and M-32–M-34 stored tool (INV-3/7/8). Preserve tests, not live permissions. See [history](#progress-log) for proof and review limits. No conformance claim.
 
 ## Execution policy
 
-**Approved by the user proxy:** M-41–M-44 as written in [v1.15 decisions](../../versions/decisions.md#v115). Explicit implementation approval is granted for offline and synthetic proof only. Only M-41–M-44 are executable, one review unit apiece in [Environments](../../../AGENTS.md#environments). Append sanitized outcomes here. **Parent alone owns the version commit and the single live fetch → commit → push. Implementer stops after synthetic rehearsal.** No implementer commit or live operation. No PR, review request, comment, merge, repair, SDK call, Bob prompt, device flow, minted session, `ask_user`, target or archive edit. Leave Edge and `runs` queued.
+**Approved by the user proxy:** M-45–M-47 as written in [v1.16 decisions](../../versions/decisions.md#v116). Only M-45–M-47 are current, one review unit each in [Environments](../../../AGENTS.md#environments). Each owns its sanitized progress entry. **Parent alone owns the version commit and single live create. Implementer stops after synthetic rehearsal.** No implementer commit or live operation. No PR in `dunalduck0/archon-lite`. M-41–M-44's [recorded child](#progress-log) is input only: no git operation, new commit on the probe, push or history rewrite. No review request, comment, CI verdict, merge, repair, SDK call, device flow, minted session, `ask_user`, target or archive edit. Leave Edge and `runs` queued.
 
 M-35–M-37 demonstrated the v1.13 push; M-38–M-40 ended at HTTP 422, not sign-in. No historical command is authorization: never retry that create, either stopped clone, #19, the v1.13 push, v1.12 or v1.9 prompt, v1.11 read or any earlier live action. No amend, rebase, force-update or rewrite of any probe, including `a51560c77551d02f0d93816a937599da1b2da8c9` and `fd15aeb796cd86d3d15f318c400e66f5e8c3f569`. Never push `main` or `c2/v113-probe`.
 
@@ -14,7 +14,7 @@ Keep Ubuntu `c2-grants-db` on `127.0.0.1:4202` running and in place. Never expor
 
 ## Test approach
 
-Offline Node: retain import, policy, redaction and SDK regressions. Exercise real git and Identity against test-only loopback GitHub upload-pack and receive-pack via injected spawn; use scripted git failures only for faults not reproducible there. Ubuntu integration adds real Sessions, admission, disposable PostgreSQL, restart and operator rehearsal with the same fixture. No product fake-GitHub option. Only the parent's Ubuntu run establishes live evidence.
+Offline Node: retain import, policy, redaction and SDK regressions; exercise Identity's preflight against a test-only injected base URL and loopback GitHub REST double, the only new-path stand-in. Ubuntu integration adds real Sessions, Identity, disposable PostgreSQL, restart and operator rehearsal with the same fixture. No product fake-GitHub option. Only the parent's Ubuntu run establishes live evidence.
 
 Launch trusted SSH from an isolated Windows Node 24 worktree root. Stage only `src`, `test` and package manifests under fresh `~/arena/c2/c2-UUID/` on `homeserver-dev` (Ubuntu 26, Node 24). Run `npm ci --no-audit --no-fund` there; synthetic mode runs CI's `npm test --if-present`. On every exit close owned clients, listeners, processes and connections; remove only owned temporary directories, stages, disposable containers and volumes. No browser launcher.
 
@@ -22,24 +22,54 @@ Launch trusted SSH from an isolated Windows Node 24 worktree root. Stage only `s
 
 ```mermaid
 flowchart TD
-  subgraph Ancestry["Public ancestry"]
-    M-41["M-41 Prepare one child of the public tip"]
+  subgraph Inspect["Read-only eligibility"]
+    M-45["M-45 Verify head, base and prior pulls"]
   end
-  subgraph Authentication["Authenticated creation"]
-    M-42["M-42 Create only the new ref through askpass"]
+  subgraph Dispatch["Durable creation"]
+    M-46["M-46 Open once and reconcile"]
   end
-  subgraph Dispatch["Durable dispatch"]
-    M-43["M-43 Authorize once before any git"]
+  subgraph Handoff["Ubuntu rehearsal"]
+    M-47["M-47 Rehearse and hand off"]
   end
-  subgraph Live["Ubuntu proof"]
-    M-44["M-44 Rehearse and hand off the sole push"]
-  end
-  M-41 --> M-42
-  M-42 --> M-43
-  M-43 --> M-44
+  M-45 --> M-46
+  M-46 --> M-47
 ```
 
 ## Milestones
+
+### M-45 — Verify head, base and prior pulls
+
+**Depends on:** None.
+
+**Owns:** `src/identity/index.js`, `test/device.js`, `test/policy.test.js`.
+
+**Work:** Identity → GitHub (§2–3). Verified by inspection: `readOpenPull`, `classifyOpen`, `verifiedBase` and `openPullProtocol` already support all-state pagination and current `base.repo.default_branch` metadata but the path pins v1.14. Reuse them with a distinct fixed v1.16 binding, preserving old tests without retargeting old commands. Accept only admitted, bound `51274745` / `dunalduck0` / `dunalduck0/archon-lite-arena` with its stored grant. Verify `c2/v115-probe` at `cc04307d00ff51b0973c8a08786ac66c7e94b86e` through the existing client (`https://api.github.com` only). Supply the classification and verified current default to M-46, never a caller override, historical base or replay of the v1.11 read.
+
+**Done when:** §6 Alice isolation, authorization stops, non-repetition and redaction (INV-3/7/8): Windows Node 24 worktree root `node test/remote.js offline` passes Ubuntu CI's offline suite. No writes. Alice targeting Bob, wrong id/login/repository or absent/revoked grant makes zero HTTP and git calls. Unrelated history permits a non-`main` default; one same-head pull even closed on a later page stops with its number. Different head or extra match blocks. Incomplete list, missing/conflicting base metadata, redirect or read error cannot authorize creation. Only 401 stops the author for authentication, not 403/404. No protected output.
+
+### M-46 — Open once and reconcile
+
+**Depends on:** M-45.
+
+**Owns:** `src/sessions/index.js`, `src/identity/index.js`, `src/store/index.js`, `src/store/access.js`, `test/device.js`, `test/database.js`, `test/remote.js` (synthetic mode).
+
+**Work:** Sessions → Identity (§2.3), Identity → GitHub and PostgreSQL. Verified: `proveOpenPull` filters evidence, `openVerifiedPull` loads the grant inside Identity, and `github_probe_attempts` keys claims by `(author, repository, head)` but store dispatch pins the old SHA. Reuse the guarded path with M-45's binding, independent of the unresolved v1.14 attempt and both push claims. Serialize a durable claim before POST; send only the verified base, fixed branch, title `c2 v1.16 probe` and body `archon-lite c2 v1.16 probe`. Validate acceptance against those coordinates and retain the positive number. Never replace a recorded number with another. Keep list-only reconciliation incapable of creating. No token in Sessions, Web or results.
+
+**Done when:** §6 pull request (synthetic), no Bob call, grant stops and no replay (INV-3/7/8): planned `node test/remote.js parented-pull-test` from Windows Node 24 worktree root passes on `homeserver-dev`. Reuse `pull-test` isolation: unique `c2-` disposable rootless PostgreSQL ≤1 GB on free loopback 4203–4299, wait for database and double readiness, verify forced-failure cleanup and port release. Real dispatch denies mismatches and missing/revoked grants before HTTP, never invokes git or SDK, rejects endpoint overrides, and leaves prior claims intact. Race and restart yield at most one exact POST; existing match yields none. Lost response stops; later list records the matching number or outstanding if absent, even with no pulls. Different head, mismatched acceptance or extra pull blocks. Claim failure prevents POST; failed recording after POST cannot enable replay. HTTP 422 records rejection, not sign-in; 401 records an author stop. Neither retries, changes base nor starts device flow. No canary in evidence or errors.
+
+### M-47 — Rehearse and hand off
+
+**Depends on:** M-46.
+
+**Owns:** planned `test/probe-parented-pull.js`, `test/remote.js`, `test/database.js` (operator rehearsal).
+
+**Work:** Verified: `test/probe-pull.js` and remote `pull-once`/`pull-list` are v1.14-specific. Reuse their restricted Ubuntu setup, not their live modes. Exercise the new fixed operator through real Sessions and M-46's disposable fixture, including cleanup failure. Keep synthetic execution separate from live grant access. Provide only the following parent handoff for §3; no browser or Model path.
+
+**Done when:** §6 pull request rehearsal, withholding and no repeat (INV-3/7/8): Windows Node 24 worktree root `node test/remote.js parented-pull-test` (planned in M-46) also passes operator rehearsal on Ubuntu. Only validated created/existing/reconciled observations emit the fixed Alice tuple, head and number as success. Unsafe or inconsistent evidence, overrides, lost response, outstanding, rejection, blocker and cleanup failure exit nonzero without secrets or another POST. Confirm release on both exits without touching `c2-grants-db`. Hand off and stop.
+
+**Parent only, not an implementer gate:** Live grant usability, current ref/default, pull visibility and GitHub acceptance are **unverified**. First verify them within the single guarded Ubuntu run, not a separate probe: planned `node test/remote.js parented-pull-once` from Windows Node 24 root, after synthetic success and parent authorization. Use the in-place Ubuntu grant; stop on any failed precondition. Record the number and observation or sanitized stop. Never rerun. After response loss only, the parent may use planned `node test/remote.js parented-pull-list` from the same root for read-only reconciliation under M-46. No visible match means outstanding, not permission to create. Only GitHub acceptance proves the live create; no CI decision.
+
+## Historical assignments — v1.15, not executable
 
 ### M-41 — Prepare one child of the public tip
 
@@ -611,3 +641,17 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - 2026-12-21 M-43 DONE — gate: pass — verified: denial and distinct claim — commands: Node 24 node test/remote.js parented-test — notes: synthetic only; no live store; no commit; review retained by contestant
 - 2026-12-21 M-44 DONE — gate: pass — verified: rehearsal and handoff — commands: Node 24 node test/remote.js parented-test — notes: synthetic only; parented-once not run; no commit; review retained by contestant
 - Live once from Windows Node 24 `npm exec --offline --package=node@24 -- node test/remote.js parented-once`. Ubuntu `npm ci --no-audit --no-fund`, then `node test/probe-parented.js --alice-once` once. Exit 0. Line: `51274745 c2/v115-probe 8b25cfc8ec8ac616a28bc7d6246f6d262104a128 cc04307d00ff51b0973c8a08786ac66c7e94b86e askpass 1`. A public read returned the same child, parent `8b25cfc8ec8ac616a28bc7d6246f6d262104a128`, message `c2 v1.15 probe`, and file `c2-v115-probe.txt` body `archon-lite c2 v1.15 probe` plus LF. `c2/v113-probe` stayed `a51560c77551d02f0d93816a937599da1b2da8c9`. No second push. No pull request. No device flow. No grant copy. `c2-grants-db` still running.
+- 2026-12-21 PLAN UPDATED IN PLACE — v1.16 M-45 → M-46 → M-47 designed, not enforced. M-44 supplies recorded input only. Inspection and planning only; no implementation or live operation.
+- 2026-12-21 M-45 STARTED — arena/c2-astra — baseline fbf69379c6dfc764b78969cb80107fea39240886 plus uncommitted approved v1.16 docs. No live create. No push. No device flow.
+- 2026-12-21 M-46 STARTED — arena/c2-astra — same baseline, after M-45 in this assignment. Distinct head claim. Sessions must not receive the grant. The v1.14 attempt stays unresolved.
+- 2026-12-21 M-47 STARTED — arena/c2-astra — synthetic rehearsal only. The live create stays with the parent. No parented-pull-once, no parented-pull-list, and no --alice-once.
+- 2026-12-21 M-45/M-46/M-47 synthetic verification — Windows Node 24.24.0 `npm exec --offline --package=node@24 -- node test/remote.js offline` passed Ubuntu `npm test` 48/48. `npm exec --offline --package=node@24 -- node test/remote.js parented-pull-test` passed Ubuntu `npm test` 48/48, then disposable `parented-pull-test`: forced failure exited nonzero and removed owned containers; `parented pull: pass`; ports released. One loopback POST used base `release` from listed `base.repo.default_branch`. No repository GET. Existing, lost response, empty later list, 401, 403, 422, mismatch, different head, and cleanup failure made no second POST. The unresolved v1.14 attempt, accepted push claim, accepted parented claim, and checkout stops stayed intact. No live create, no push, no device flow, no grant copy. `c2-grants-db` untouched.
+- DECISION: Store repeats the v1.16 repository and full head as literals so the attempt key matches Identity without a Store to Identity import.
+- DECISION: HTTP 422 stays stopped `http` with status 422 and sign-in false. It is a rejection, not sign-in, and is not retried. Only HTTP 401 sets sign-in and stops that author.
+- DECISION: a completed empty list on v1.16 list-only reconciliation is outstanding, not a create. v1.14 commands stay unchanged.
+- Simplification review is retained by the contestant. The author model family is unknown, so a different-family reviewer was not selected. This is not a product blocker.
+- Live parented-pull-once remains with the parent and is not claimed here. Parent command, from the Windows worktree root, once: `npm exec --offline --package=node@24 -- node test/remote.js parented-pull-once`. After response loss only, `npm exec --offline --package=node@24 -- node test/remote.js parented-pull-list`.
+- 2026-12-21 M-45 DONE — gate: pass — verified: head, base and prior pulls — commands: Node 24 node test/remote.js offline — notes: synthetic only; no live create; no commit; review retained by contestant
+- 2026-12-21 M-46 DONE — gate: pass — verified: one create and reconcile — commands: Node 24 node test/remote.js parented-pull-test — notes: synthetic only; no live store; no commit; review retained by contestant
+- 2026-12-21 M-47 DONE — gate: pass — verified: rehearsal and handoff — commands: Node 24 node test/remote.js parented-pull-test — notes: synthetic only; parented-pull-once not run; no commit; review retained by contestant
+- Live once from Windows Node 24 `npm exec --offline --package=node@24 -- node test/remote.js parented-pull-once`. Exit 0. Line: `51274745 dunalduck0/archon-lite-arena c2/v115-probe cc04307d00ff51b0973c8a08786ac66c7e94b86e created 25`. A public read of [dunalduck0/archon-lite-arena#25](https://github.com/dunalduck0/archon-lite-arena/pull/25) returned open, title `c2 v1.16 probe`, body `archon-lite c2 v1.16 probe`, head `c2/v115-probe` at `cc04307d00ff51b0973c8a08786ac66c7e94b86e`, base `main`. No second create. No review, comment, or merge. No device flow. No grant copy. `c2-grants-db` still running.
