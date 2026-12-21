@@ -1,0 +1,55 @@
+(node:2422713) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[server stdout] Archon-Lite listening on https://192.168.1.55:4343 (adapter: live, maxConcurrentRuns: 7, cpus: 8, ramMiB: 15222)
+[server stderr] (node:2422751) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✓ Closed pull request dunalduck0/archon-lite-arena#23 (test(v17-pr-refresh-1797849762311): live PR open->closed refresh proof)
+✓ Deleted branch c3/v17-pr-refresh-1797849762311
+=== V1.7 LIVE PROOF EVIDENCE ===
+{
+  "producedBy": "test/e2e/live-v17-proof.ts",
+  "executedAt": "2026-12-21T10:42:27.107Z",
+  "serverUrl": "https://192.168.1.55:4343",
+  "sessionAcquisition": "IdentityStore.createBrowserSession (reusing live device-flow grants without issuing new GitHub tokens)",
+  "row50S6LiveSupersededStreamFence": {
+    "sessionId": "2519518e-3a24-49d1-a9ca-83ea30ff0ec7",
+    "runId": "e331d43c-3b85-4a33-b96d-3b441fa42724",
+    "attemptBeforeStop": 1,
+    "attemptAfterResume": 3,
+    "deltasObservedBeforeStop": 3,
+    "stopHttpStatus": 200,
+    "stopTimestamp": "2026-12-21T10:42:32.241Z",
+    "resumeHttpStatus": 200,
+    "finalStatus": "finished",
+    "deltasObservedAfterResume": 188,
+    "leakedAttempt1EventsAfterStop": 0,
+    "assistantTurnCount": 1
+  },
+  "row61LiveOpenToClosedWhileStopped": {
+    "sessionId": "f3891cb9-6dd2-430a-89b4-642fd6c667d3",
+    "runId": "d0d18820-8e7c-4f93-9c71-b8029fc01ffd",
+    "runStatusThroughout": "stopped",
+    "prNumber": 23,
+    "branch": "c3/v17-pr-refresh-1797849762311",
+    "beforeClose": {
+      "db": {
+        "prNumber": 23,
+        "status": "open",
+        "updatedAt": "2026-12-21T10:42:51.612+00:00"
+      },
+      "htmlShowsOpenOrPending": true
+    },
+    "closedAtGitHub": "2026-12-21T10:42:55.904Z",
+    "afterLivePollerRefresh": {
+      "db": {
+        "prNumber": 23,
+        "status": "closed",
+        "updatedAt": "2026-12-21T10:43:04.3+00:00"
+      },
+      "ssePrUpdatedReceivedAt": "2026-12-21T10:43:04.339Z",
+      "ssePrStatus": "closed",
+      "htmlShowsClosed": true
+    }
+  }
+}
+[server stdout] Received SIGTERM, shutting down Archon-Lite...

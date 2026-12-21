@@ -2490,7 +2490,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           input.title !== undefined ? redactor.redactForStorage(input.title.trim()) : undefined;
         const now = new Date().toISOString();
 
-        return commitMutation(session, () => {
+        const updated = await commitMutation(session, () => {
           if (input.prNumber !== undefined) {
             pr.prNumber = input.prNumber;
           }
@@ -2524,6 +2524,14 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
             result: snapshot,
           };
         });
+        if (pr.prNumber !== null && !isTerminalPrStatus(pr.status)) {
+          if (!prPollers.has(prPollerKey(session.id, pr.intentId))) {
+            startPrPoller(session, run, pr.intentId);
+          }
+        } else if (isTerminalPrStatus(pr.status)) {
+          stopPrPoller(session.id, pr.intentId);
+        }
+        return updated;
       });
     },
 

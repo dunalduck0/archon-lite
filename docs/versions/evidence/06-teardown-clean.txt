@@ -1,5 +1,9 @@
-c3-postgres
-=== c3 containers ===
-CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES
-=== c3 ports 4300-4399 ===
-NONE
+# Produced by: test/e2e/live-v17-proof.ts (post-run teardown)
+# Timestamp: 2026-12-21T10:43:39Z
+=== Running c3-* containers ===
+=== All c3-* containers ===
+c3-postgres	Exited (0) Less than a second ago
+=== Listeners on 4300-4399 ===
+(none)
+=== Archon node processes ===
+2425351 bash -c docker stop c3-postgres >/dev/null 2>&1 || true; { echo "# Produced by: test/e2e/live-v17-proof.ts (post-run teardown)"; echo "# Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "=== Running c3-* containers ==="; docker ps --filter "name=^c3-" --format "{{.Names}}?{{.Status}}"; echo "=== All c3-* containers ==="; docker ps -a --filter "name=^c3-" --format "{{.Names}}?{{.Status}}"; echo "=== Listeners on 4300-4399 ==="; ss -tlnp 2>/dev/null | grep -E ":43[0-9]{2}\b" || echo "(none)"; echo "=== Archon node processes ==="; pgrep -af "arena/c3" || echo "(none)"; } > ~/arena/c3/live/teardown-clean.txt
