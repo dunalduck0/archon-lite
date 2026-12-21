@@ -101,3 +101,10 @@ npm run test:ubuntu -- --follow-preflight --id <owned-deployment-id> --alice-hea
 ```
 
 This operator command is independent from live status: it never opens a browser, runs the SDK, starts/stops Web, creates refs or writes GitHub. It reads the owned ready PostgreSQL and existing DEVICE grants without seeding accounts or creating a grant key; it verifies both account IDs/logins, repository owner/default `main`, existing `c5/` refs and exact SHAs versus `main`. Without supplied candidates it enumerates existing owned `c5/` heads; with supplied candidates it checks only those, while still verifying both accounts. Alice's historical PR gates require a passing test, exact approval and an up-to-date branch if a PR exists; an unused candidate does not require a PR. Bob's CI stays `unknown`. PR #3/#5 and heads with PR history are consumed, not disposable; no legacy ref creation is invoked. The JSON reports each grant (`valid`, `missing`, `expired` with sanitized expiry, `invalid` or `unavailable`), inventory and candidates. Exit 2 means explicit `no_candidate`; exit 1 means an unavailable/invalid grant or a failed ownership/readiness/GitHub check. Existing grants, volume and Web are never cleaned up or restarted by this command. The parent owns real preflight and any later sign-in/publication.
+
+Use `--account bob` or `--account alice` to preflight only that account when the other author is unavailable. The live follow runners require an existing owned deployment and a disposable head with exact SHA; `--session <id>` observes an existing follow without opening another PR. Bob's `--stop` stops only his original run. No new DEVICE code is requested unless the operator explicitly supplies `--signin` after authorization; unavailable stored grants fail closed.
+
+```sh
+npm run test:ubuntu -- --live-follow-bob --id <owned-deployment-id> --head c5/existing-bob --sha <40-hex-sha>
+npm run test:ubuntu -- --live-follow-alice --id <owned-deployment-id> --head c5/existing-alice --sha <40-hex-sha>
+```

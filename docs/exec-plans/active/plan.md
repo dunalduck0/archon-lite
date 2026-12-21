@@ -1,24 +1,26 @@
-# Archon-Lite v0.9
+# Archon-Lite v0.9 and independent v1 work
 
-**Goal:** Deliver [Flow 4](../../design-docs/design.md#end-to-end-flows): opt in once from the original run, wait without a model or browser, and automatically merge only eligible Alice PRs. Bob follows read-only. Preserve Flows 1–3.
+**Goal:** Prove [Flow 4 and the approved Flow 5 slices](../../design-docs/design.md#end-to-end-flows): unattended Alice merge, read-only Bob follow, shared SDK files, browser preferences/navigation and isolated run execution. Preserve Flows 1–3. Not full v1 acceptance.
 
 ## Execution policy
 
-One review unit per milestone after explicit implementation approval. Parent alone owns snapshots, report, commits, push and CI; no agent publication PRs. Follow [Environments](../../../AGENTS.md#environments) and [scratch boundaries](../../design-docs/design.md#decisions): product DEVICE grants only, Alice and personal Bob only, existing `c5/...` → `main`. Only the human Alice operator runs the review workflow, never the agent. No managed account, host credentials, copied tokens, reviews/comments by product, code repair, branch pushes, host builds, CI triggers or dev containers.
+One review unit per milestone after explicit implementation approval. Parent alone owns publication. Follow [Environments](../../../AGENTS.md#environments) and [scratch boundaries](../../design-docs/design.md#decisions). No live GitHub write without fresh M-20 preflight, valid product DEVICE grants and parent authorization for the exact disposable existing head. Only the Alice operator supplies reviews. No managed Bob, copied/host credentials, branch creation, push, host build, CI trigger or code repair. Containers only for Flow 5.3.
+
+**Live holds:** Bob manual sign-in queued; Alice blocked at GitHub's 10-token limit. Do not request either. M-20 checks both accounts; neither live follow can bypass a missing grant. Preserve pre-existing deployment, grants and volume. In PowerShell `$id` is the parent-verified deployment ID; `$head` and `$sha` are the selected author's explicit `c5/...` head and full SHA. Never infer these from defaults.
 
 Commands start at the isolated Windows worktree root, Node 24 after `npm ci`. **Local** = `npm test` and `npm run typecheck` (syntax). **SQL** = `npm run test:ubuntu -- --store-only` via strict SSH/scp to `homeserver-dev` with real PostgreSQL 17. **Edge** = `npm run test:browser` on Windows loopback with disposable profiles and temporary disk. Serialize overlapping files and fixed ports; start with a failing case. Reuse `c5-` ownership checks, refuse collisions, await SQL readiness and Web `/health` before interaction. In finally verify removal of owned processes, listeners, staging, data, grants, profiles, container and volume even on failure; unknown cleanup fails. Record only sanitized IDs, SHA, statuses, counts and timings.
 
 ## Test approach
 
-Offline Node for adapter responses, tool scope, structural boundaries and disk replay; real PostgreSQL for contention, admission, rollback and restart; HTTP and Edge for protected navigation and rendering. Only external GitHub API, OAuth, clock and CopilotSDK client stand-ins; labeled Fixture only in deterministic tests. [CI](../../../.github/workflows/ci.yml) runs `npm ci` and `npm test --if-present`, not live proof.
+Offline Node for adapter responses, tool scope, import boundaries, real temporary files and disk replay; real PostgreSQL for contention, admission, rollback and restart; HTTP and Edge for navigation, theme and inert rendering; Ubuntu rootless Docker for isolation and recovery. Stand-ins: GitHub API, OAuth, clock, local Docker CLI and CopilotSDK client including file output; labeled Fixture only in deterministic tests. [CI](../../../.github/workflows/ci.yml) runs `npm ci` and `npm test --if-present`, not live proof.
 
 Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair each requirement with live evidence on its actual surface, including independent SSH SQL, HTTP, Edge and GitHub observations. Missing conditions stay pending; doubles, historical results and local HTTP cannot prove live behavior or HTTPS.
 
-**Verified by inspection:** [v0.8 history](../../versions/plan-v0.8.md#progress-log) and the log below establish M-08–M-13 delivery, not every live condition. `test/postgres.js` calls `pullRequestsIntegration` under SQL; the remote command has an 85-second budget. `prWait` retains an active handle, Resume redispatches, and PostgreSQL recovery interrupts all waiting runs. M-13 `liveTask` waits past waiting; its open and status tasks have different runs. Neither path proves durable follow. **Unverified:** each first proof below is a prerequisite within its unit. Missing scratch inputs block live results, not deterministic work.
+**Verified by inspection:** [earlier evidence](../../versions/plan-v0.8.md#progress-log) and the log cover M-08–M-13 and M-16–M-20. `liveTask` waits past waiting; AgentTools reserves follow for shared Store. `test/postgres.js` invokes artifact and PR integrations. SDK 1.0.34 declares `sessionId` and `baseDirectory` (Copilot home); AgentAdapter currently shares that directory across distinct clients. Sessions hashes task text, not a repository. Web already protects artifacts and POST logout. **Unverified:** runner reuse, real SDK layout, link containment, browser behavior, checkout and Docker capabilities and live inputs; prove first in their owning Work below.
 
 ## Roadmap
 
-Keep the [completed M-08–M-13 scope](../../versions/plan-v0.8.md#milestones) below as baseline. M-14/M-15 remain conditional v0.8 evidence, not prerequisites for follow. Separate durable waiting from timed reads, then verify the reader and merge independently. Rehearse live selection without writes before either author consumes a head.
+M-14/M-15 remain conditional evidence. Rehearse the common runner once without consuming a head; neither author depends on the other's proof. Start files, themes and worktree binding independently of live access. Separate durable identity from file exposure, static rendering from browsing, and checkout authorization from execution so each can fail closed on its own.
 
 ```mermaid
 flowchart TD
@@ -47,8 +49,18 @@ flowchart TD
   end
   subgraph Proof["v0.9 scratch proof"]
     M20["M-20 · Read-only live preflight"]
+    T21["T-21 · Local runner rehearsal"]
     M21["M-21 · Bob read-only follow"]
     M22["M-22 · Alice durable merge"]
+  end
+  subgraph Files["SDK files"]
+    M23["M-23 · Durable registry"] --> M24["M-24 · Protected merged tree"] --> M25["M-25 · Inert previews"]
+  end
+  subgraph Navigation["Browser preferences and navigation"]
+    M26["M-26 · Themes"] --> M27["M-27 · Rail and home"]
+  end
+  subgraph Isolation["Run isolation"]
+    M28["M-28 · Worktree binding"] --> M29["M-29 · Disposable execution"]
   end
   M07 --> M08
   M08 --> M09
@@ -58,6 +70,7 @@ flowchart TD
   M12 --> M13
   M13 --> M14
   M09 --> M14
+  M20 --> M14
   M14 --> M15
   M11 --> M15
   M11 --> M16
@@ -66,6 +79,9 @@ flowchart TD
   M17 --> M18
   M17 --> M19
   M13 --> M20
+  M13 --> T21
+  T21 --> M21
+  T21 --> M22
   M20 --> M21
   M18 --> M21
   M19 --> M21
@@ -76,7 +92,9 @@ flowchart TD
 
 ## Milestones
 
-References: [contracts and replay rules](../../design-docs/design.md#components-and-contracts), [Flows 1–4](../../design-docs/design.md#end-to-end-flows), [invariants](../../design-docs/design.md#architecture-invariants). **Lifecycle files** = `src/{pull-requests,sessions,store}/`, `src/agent/tools/`, `test/{pull-requests.test,pr-observation.test,pr-simulator,identity-postgres}.js`. **Live files** = `scripts/{live-signin,ubuntu,ubuntu-remote}.js`, `test/{ubuntu,harness.test}.js`, `README.md`. **Follow core** = `src/{pull-requests,sessions,store/postgres}/index.js`, `src/store/common.js`, `test/{pr-simulator,identity-postgres}.js` and planned `test/pr-follow.test.js`. Serialize Live files in ID order among available units; never wait for an unavailable head to review another unit. Only `--live-status` exists among live modes; M-13's successful invocation is in the log. New live commands below are planned Windows root commands; resolve owned deployment and parent-selected heads from validated non-secret inputs, never implicit branch selection.
+References: [contracts](../../design-docs/design.md#components-and-contracts), [Flows 1–5](../../design-docs/design.md#end-to-end-flows) and [invariants](../../design-docs/design.md#architecture-invariants) serve as scenario and invariant references. **Lifecycle files** = `src/{pull-requests,sessions,store}/`, `src/agent/tools/`, `test/{pull-requests.test,pr-observation.test,pr-simulator,identity-postgres}.js`. **Live files** = `scripts/{live-signin,ubuntu,ubuntu-remote}.js`, `test/{ubuntu,harness.test}.js`, `README.md`. **Follow core** = `src/{pull-requests,sessions,store/postgres}/index.js`, `src/store/common.js`, `test/{pr-simulator,identity-postgres,pr-follow.test}.js`.
+
+**Persistence** = `src/{sessions,store}/`, `test/{store.test,identity-postgres,postgres}.js`. **Browser** = `web/`, `test/browser.js`. **LAN** = `scripts/{ubuntu,ubuntu-remote}.js`, `test/{ubuntu,harness.test}.js`; run `npm run test:ubuntu` from Windows against disposable shared Ubuntu PostgreSQL with test identities, not the grant deployment. Serialize overlapping ownership in ID order among available units, not behind holds. New files and modes below are planned.
 
 ### M-08 · Read exact-SHA lifecycle status
 
@@ -140,7 +158,7 @@ References: [contracts and replay rules](../../design-docs/design.md#components-
 
 ### M-14 · Recover live creation and reviewer request
 
-**Depends on:** M-09, M-13.
+**Depends on:** M-09, M-13, M-20.
 
 **Owns:** Live files.
 
@@ -206,27 +224,107 @@ References: [contracts and replay rules](../../design-docs/design.md#components-
 
 **Work:** First revalidate an owned ready deployment, DEVICE grants, source refresh with Web down, and same-volume restart without losing account bindings. C-08/C-09/C-11–C-13/C-18: extend M-13 selection and independent GETs with separate author readiness, exact existing head, comparison to `main`, PR history and policy. Require explicit disposable candidate and fresh pre-write validation; exclude #3/#5 and any already consumed head. Never invoke legacy ref creation. Retain pre-existing grants/volume, clean only run-created resources; test failure cleanup.
 
-**Done when:** Local + planned `npm run test:ubuntu -- --follow-preflight` (Flows 2–4; A-03/A-04/A-06–A-09/A-12–A-14) independently identify the accounts and return sanitized eligibility or an explicit nonzero no-candidate result without mutations. Wrong owner, stale SHA, missing grant, occupied listener or unknown cleanup fails closed. A verified refusal with today's inventory proves the check, not either live follow.
+**Done when:** Local + `npm run test:ubuntu -- --follow-preflight --id $id` (Flows 2–4; A-03/A-04/A-06–A-09/A-12–A-14) independently identify the accounts and return sanitized eligibility or an explicit nonzero no-candidate result without mutations. Wrong owner, stale SHA, missing grant, occupied listener or unknown cleanup fails closed. A verified refusal proves the check, not either live follow.
+
+### T-21 · Rehearse the follow runner without grants
+
+**Depends on:** M-13.
+
+**Owns:** `test/{ubuntu,browser,helpers}.js`, planned `test/{follow-runner,follow-runner.test}.js`.
+
+**Work:** First demonstrate a fresh standalone loopback Web/disk run using an injected SDK client and GitHub simulator with no credential lookup, SSH or external traffic. C-01–C-08/C-10/C-15/C-17/C-18: extract reusable submission, bounded state observation and correlation from M-13. Drive actual tools and stored PR reads, not mocked Sessions. Keep shared-only `pr_follow` unavailable. Reuse the runner in both live modes with independent observers.
+
+**Done when:** Local + Edge (Flows 1–3 and Flow 4 standalone exclusion; A-01/A-03–A-05/A-07/A-10/A-12–A-14) correlate a simulated open, nonce, run and exact linked SHA through reload. Wrong SHA, missing transition, timeout or forced failure fails with sanitized evidence and cleanup; no enrollment or real GitHub access. Not proof of shared waiting.
 
 ### M-21 · Prove Bob follows without merging
 
-**Depends on:** M-18, M-19, M-20.
+**Depends on:** M-18, M-19, M-20, T-21.
 
 **Owns:** Live files (Bob mode).
 
 **Work:** First establish an unused personal Bob head via M-20; availability unverified. C-01–C-06/C-08/C-09/C-11–C-13/C-15/C-17/C-18: parent runs real DEVICE/SDK `pr_open` and `pr_follow` in one Bob run. Observe waiting rather than waiting for SDK completion. Close Edge, observe successive due reads by SSH, reopen both profiles, compare protected HTTP and SQL with independent GitHub GETs; Stop through Bob's run control.
 
-**Done when:** Local + planned `npm run test:ubuntu -- --live-follow-bob` (Flows 1–4; A-01–A-10/A-12–A-14) correlate nonce, immutable actor/run, intent, PR and head across all surfaces, unknown CI and no remote mutation after open. Alice cannot control Bob. No candidate, missing observation, substitution, extra action or failed cleanup leaves proof incomplete.
+**Done when:** Local + planned `npm run test:ubuntu -- --live-follow-bob --id $id --bob-head $head --bob-sha $sha` (Flows 1–4; A-01–A-10/A-12–A-14) correlate nonce, immutable actor/run, intent, PR and head across all surfaces, unknown CI and no remote mutation after open. Alice cannot control Bob. No candidate, missing observation, substitution, extra action or failed cleanup leaves proof incomplete.
 
 ### M-22 · Prove one unattended Alice merge end to end
 
-**Depends on:** M-18, M-19, M-20.
+**Depends on:** M-18, M-19, M-20, T-21.
 
 **Owns:** Live files (Alice mode).
 
 **Work:** First establish disposable Alice head, pending review window, real test, operator availability and merge permission. Blocked by current inventory. C-01–C-06/C-08/C-09/C-11–C-13/C-15/C-17/C-18: parent drives one real SDK run from open through opt-in, watches waiting separately from completion and verifies Bob's queued work and read-only access. Stop, restart stopped, Resume as Alice, close all browsers and restart Web/PostgreSQL on the same volume. Verify polling before human-only approval. Correlate reconnected Edge and protected HTTP with session-ID-only SSH SQL and independent GitHub gates and merge event. Never send a second SDK merge task.
 
-**Done when:** Local + planned `npm run test:ubuntu -- --live-follow-alice` (Flows 1–4; A-01–A-10/A-12–A-14) correlate fresh nonce, author, generation, request, intent and PR; no progress while stopped, no merge before gates, then one durable operation and one remote merge on the tested head with matching result SHA after restart. No model/browser polling, automatic request/repair or duplicate write. Missing evidence or failed cleanup fails the gate; never rerun an uncertain write to obtain proof.
+**Done when:** Local + planned `npm run test:ubuntu -- --live-follow-alice --id $id --alice-head $head --alice-sha $sha` (Flows 1–4; A-01–A-10/A-12–A-14) correlate fresh nonce, author, generation, request, intent and PR; no progress while stopped, no merge before gates, then one durable operation and one remote merge on the tested head with matching result SHA after restart. No model/browser polling, automatic request/repair or duplicate write. Missing evidence or failed cleanup fails the gate; never rerun an uncertain write to obtain proof.
+
+### M-23 · Register SDK sessions durably
+
+**Depends on:** None.
+
+**Owns:** Persistence, `src/{agent/index.js,artifacts/}`, `test/shared.test.js`, planned `test/sdk-files.test.js` and reusable `test/sdk-files.js` for temporary homes and SDK output.
+
+**Work:** First verify SDK home separation and returned IDs against the installed runtime in disposable homes without grants; distinguish runtime layout from seeded file output. C-03–C-06/C-09/C-10/C-12/C-16: AgentAdapter reports each created SDK session to Sessions before prompt dispatch. Register under the authoritative session, run and original author via Artifacts/Store, retaining prior IDs across Resume. Keep roots private, registry separate from legacy content and old runs readable without inferred mappings.
+
+**Done when:** Local + SQL (Flows 2–3/5.1; A-01–A-04/A-07/A-09–A-11) recover distinct author homes and all run associations after restart without duplication. Stop, invalid IDs, conflicting ownership and rollback prevent false registration or untracked prompt execution; no host path, credential or file body in history. Real SDK-authored output remains separate A-13 evidence.
+
+### M-24 · Browse one protected session tree
+
+**Depends on:** M-23.
+
+**Owns:** Browser, LAN, `src/{web,artifacts}/`, `src/sessions/index.js`, `test/{sdk-files.test,artifact-web.test}.js`.
+
+**Work:** First prove containment on Windows and Ubuntu with real nested files, link replacement and colliding relative names. Stage M-23's SDK output fixture through the test harness only. C-01–C-04/C-08/C-12/C-16: reuse admitted artifact readers; Sessions merges only registered author-home `session-state/<id>/files/` trees. Preserve each name, author and modification time. Provide ordinary new-tab protected reads as inert text for text sources, safe image viewing and list-only unsupported files. Never serve a home as static content.
+
+**Done when:** Local + Edge + LAN (Flows 3/5.1; A-04–A-11) show Bob reading Alice's unchanged files alongside his after restart, independently matching registered IDs via HTTP and SSH SQL. Anonymous/denied or revoked requests fail 401/403; traversal, symlink, missing and foreign files give 404, including direct opens. No executable response, root disclosure or legacy redaction change.
+
+### M-25 · Render files without active content
+
+**Depends on:** M-24.
+
+**Owns:** Browser, `src/web/`, `test/artifact-web.test.js`.
+
+**Work:** First demonstrate sandbox and resource restrictions with hostile Edge fixtures on M-24 routes. C-01/C-02/C-16: reuse safe Markdown links and escaped raw markup; isolate HTML preview from application origin, scripts, forms and automatic loads. Preserve unredacted source separately from rendered preview; open intentional links separately without bypassing file authorization.
+
+**Done when:** Local + Edge (Flows 3/5.1; A-05/A-08/A-10/A-11) show readable Markdown, static HTML and source, safe new tabs and unchanged legacy Markdown/JSON. Observe no script, parent access, form submission, automatic navigation or remote request even on direct load; unsupported content stays list-only.
+
+### M-26 · Synchronize theme before first paint
+
+**Depends on:** None.
+
+**Owns:** Browser, `src/web/index.js`, `test/http.test.js`.
+
+**Work:** First measure initial theme through disposable Edge navigation under opposite stored and OS choices. C-01/C-02/C-08: apply System (default), Light and Dark across sign-in and protected pages using browser-local preference, tab updates and OS changes. Retain page protections and AA contrast.
+
+**Done when:** Local + Edge (Flows 3/5.2; A-04/A-05/A-08) show correct first paint, reload and two-tab updates, OS changes only affecting System, independent profiles and no task resubmission. Invalid preference falls back to System; both palettes pass contrast checks.
+
+### M-27 · Navigate by rail and recognize session activity
+
+**Depends on:** M-26.
+
+**Owns:** Browser, LAN, Persistence, `src/{web,identity}/`, `test/{identity.test,http.test,discovery.test}.js`.
+
+**Work:** First verify which participant, activity and stored PR data survive list/reload for two readers. C-01–C-04/C-08–C-12/C-17: complete the admitted home projection from stored data only. Add collapsible responsive rail, avatar/login menu, Theme and existing CSRF-protected browser-local Sign out; preserve ordinary links, search and standalone use.
+
+**Done when:** Local + Edge + LAN (Flows 1/3/4/5.2; A-05–A-10/A-12/A-14) match participant avatars, state, last activity and PR marks to HTTP/SQL after refresh. Narrow and collapsed layouts retain keyboard access and AA contrast in both palettes. Forged logout fails; valid logout clears protected views in that browser only, not the other profile or grants. No GitHub writes or live PR fetch.
+
+### M-28 · Bind a run to its authorized worktree
+
+**Depends on:** None.
+
+**Owns:** Persistence, `src/web/index.js`, `src/agent/tools/`, planned `src/agent/dev-container/`, `test/{http.test,tools.test}.js`, planned `test/worktree.test.js`, `README.md`.
+
+**Work:** First prove two independent retained trees from a disposable operator-owned local checkout/mirror without network, branch creation or changes to the source. C-02–C-04/C-09/C-10/C-12/C-15/C-19: bind optional task `repository` at submission per [approved scope](../../design-docs/design.md#assumptions-and-boundaries), defaulting to the original author's own scratch repo. Persist with task replay identity. Through AgentTools → DevContainer provision only for authorized worktree use; keep execution closed. Do not reinterpret PR scope or require a checkout for ordinary chat.
+
+**Done when:** Local + SQL (Flows 2–3/5.3; A-01–A-04/A-07–A-10/A-14) prove Alice/Bob defaults, explicit allowed binding, same-run reuse through queue, handoff, Stop/Resume and restart, and distinct trees for concurrent runs. Changed target conflicts; wrong author, stale generation, unavailable or mismatched source, arbitrary URL/path and escaping links cannot allocate or redirect a tree. No GitHub calls or host build.
+
+### M-29 · Execute and recover without host fallback
+
+**Depends on:** M-28.
+
+**Owns:** LAN, `src/agent/{dev-container,tools}/`, `src/{agent,sessions}/index.js`, `test/{worktree.test,tools.test}.js`, planned `test/container.js`, `README.md`.
+
+**Work:** First prove fixed trusted image availability, rootless non-root writable single-tree mount, resource limits and network denial on owned Ubuntu Docker. C-03/C-05/C-08/C-15/C-19: automate isolated fixture checkout and readiness, dispatch fixed status/diff/build/test operations only via M-28 scope. Exercise the real runner locally with a standalone temporary tree and Docker CLI stand-in (no grants or product authorization bypass); verify operation selection, cancellation and startup refusal before remote integration. Reject repository container config and arbitrary shell, arguments, paths or network. Fence Stop and late results; reconcile owned abandoned containers without removing retained worktrees or restarting stopped runs.
+
+**Done when:** Local + planned `npm run test:ubuntu -- --worktree` (Windows to owned Ubuntu Docker/PostgreSQL; Flows 2–3/5.3; A-01–A-04/A-06/A-09/A-10/A-14) run actual allowlisted operations on two disposable sources without grants. Verify effective UID, bounds, no credentials, sockets, peers or private connectivity. Bob's edits survive removal and restart into a fresh container on Resume. Startup failure, timeout, Stop and forced interruption yield no host fallback or false success; verify owned cleanup including fixture trees only at teardown.
 
 ## Progress log
 
@@ -286,3 +384,6 @@ Immutable [v0.6 history including links to v0.1–v0.5](../../versions/plan-v0.6
 - BLOCKER: M-20 simplification review blocked — explicitly selected `claude-sonnet-5`, and the fresh reviewer completed full read-only inspection with no worthwhile cuts, but runtime did not expose its actual model ID/family, so a different-family reviewer cannot be verified. Stopped before independent review or DONE; parent may independently review and owns real preflight/publication.
 - 2026-12-21 M-20 PARENT REVIEW — independent quality `gpt-5.3-codex` and security `gemini-4-neon` reviewed; quality identified a grant expiry race, fixed by safe per-account expiry recomputation on credential failure. Parent owns real preflight/publication and Bob's manual sign-in is queued for morning; Alice remains blocked at the token limit.
 - 2026-12-21 M-20 REAL PREFLIGHT — owned Ubuntu returned `grant_unavailable` (expected exit 1), PostgreSQL ready and same volume present; per-account expiry Alice `2026-12-21T03:23:26.969Z`, Bob `2026-12-21T03:24:30.221Z`. No GitHub mutation/sign-in, no cleanup of existing resources. Offline 112/112, typecheck, whitespace and focused fix 12/12 passed; quality reapproved fix.
+- 2026-12-21 M-20 PUBLISHED — parent reports `6824811`, CI [50771068679](https://github.com/dunalduck0/archon-lite/actions/runs/50771068679) green. Refusal evidence only, not a live follow.
+- 2026-12-21 PLAN UPDATED IN PLACE — retained live holds and M-21/M-22; added grant-free T-21 runner integration and independent M-23–M-29 after saved approval of Flow 5 and repository authority. Designed, not enforced; implementation requires explicit approval.
+- 2026-12-21 M-26 STARTED — arena/c5-mai; pre-change HEAD `68248113839fc8b66adefd977de03fd65d7f4580`; parent explicitly approves M-26/M-27 and owns publication; this turn takes M-26 first. Baseline `npm test` 112/112, `npm run typecheck` and `git diff --check` passed on Node 26.13.0; existing documentation and concurrent scripts edits were present. No target edits, commit, push, PR or live GitHub.

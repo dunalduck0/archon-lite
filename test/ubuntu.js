@@ -17,7 +17,8 @@ const selectionCheck = process.argv.includes('--selection-check');
 const sdkFlag = process.argv.includes('--sdk');
 const liveStatusFlag = process.argv.includes('--live-status');
 const followPreflightFlag = process.argv.includes('--follow-preflight');
-const backend = databaseOnly || storeOnly || selectionCheck || followPreflightFlag ? 'postgres' : ubuntu.backendSelection();
+const liveFollowFlag = process.argv.includes('--live-follow-bob') || process.argv.includes('--live-follow-alice');
+const backend = databaseOnly || storeOnly || selectionCheck || followPreflightFlag || liveFollowFlag ? 'postgres' : ubuntu.backendSelection();
 const identity = process.env.IDENTITY_MODE || 'shared';
 const shared = identity === 'shared';
 const options = { backend, identity, ...(shared ? { oauth: 'standin', seed: 'synthetic' } : {}) };
@@ -923,7 +924,7 @@ async function liveMenu(page, session, linked) {
   await link.waitFor();
   assert.equal(await link.getAttribute('href'), linked.pr.url);
 }
-async function liveCorrelation(session, runs, linked, account) {
+async function liveCorrelation(session, runs, linked, account, waiting = false) {
   const http = await ubuntu.liveHttp(main.id, session);
   const sql = await ubuntu.observePostgresPullRequests(main.id, session);
   const independent = await ubuntu.liveGithub(main.id, account, linked.repository, linked.pr.number);
@@ -933,9 +934,11 @@ async function liveCorrelation(session, runs, linked, account) {
   assert.equal(sqlLinked.actor.id, linked.actor.id); assert.equal(sqlLinked.headSha, linked.headSha);
   assert.equal(sqlLinked.pr.url, linked.pr.url);
   assert.equal(independent.url, linked.pr.url); assert.equal(independent.headSha, linked.headSha);
-  assert.equal(linked.lifecycle.headSha, linked.headSha);
-  assert.equal(linked.lifecycle.state, independent.lifecycle.state);
-  assert.equal(linked.lifecycle.ci, independent.lifecycle.ci);
+  if (linked.lifecycle) {
+    assert.equal(linked.lifecycle.headSha, linked.headSha);
+    if (waiting && linked.lifecycle.state === 'unknown') assert.equal(linked.lifecycle.ci, 'unknown');
+    else { assert.equal(linked.lifecycle.state, independent.lifecycle.state); assert.equal(linked.lifecycle.ci, independent.lifecycle.ci); }
+  } else if (!waiting) throw new Error('Live PR lifecycle is unavailable.');
   for (const reader of liveAccounts) {
     const observed = http[reader.login];
     assert.equal(observed.actor.id, reader.id); assert.equal(observed.session, session);
@@ -946,8 +949,8 @@ async function liveCorrelation(session, runs, linked, account) {
       assert.ok(match); assert.equal(match.requestId, run.requestId); assert.equal(match.author.id, run.author.id); assert.equal(match.mode, 'sdk');
     }
   }
-  if (account === 'bob') assert.equal(linked.lifecycle.ci, 'unknown');
-  else {
+  if (account === 'bob') assert.equal(linked.lifecycle?.ci || linked.ci, 'unknown');
+  else if (!waiting) {
     const check = linked.lifecycle.checks.find(item => item.required && /(?:^|[ /])test$/i.test(item.name));
     assert.ok(check, 'Alice configured test check must exist.');
     assert.equal(check.state, 'passing');
@@ -1053,6 +1056,58 @@ async function followPreflight() {
   console.log(JSON.stringify(result));
   if (!result.ok) process.exitCode = result.failure === 'no_candidate' ? 2 : 1;
 }
+async function liveFollow() {
+  const input = ubuntu.followRunOptions(process.argv.slice(2));
+  liveStatusOptions = input;
+  if (selectionCheck || databaseOnly || storeOnly || sdkFlag || forced || liveStatusFlag || followPreflightFlag || identity !== 'shared') throw new Error('Live follow requires shared PostgreSQL and cannot combine offline or synthetic modes.');
+  if (!await remoteExists(input.id)) throw new Error('Live follow requires the existing owned PostgreSQL/grant deployment.');
+  const deployment = await status(input.id);
+  if (deployment.backend !== 'postgres' || !deployment.database.ready) throw new Error('Live follow requires owned ready PostgreSQL.');
+  if (input.refresh) {
+    if (deployment.pid || deployment.listener) throw new Error('Stop the owned Web service before --refresh.');
+    await ubuntu.liveRefresh(input.id);
+  }
+  const preflight = await ubuntu.liveFollowPreflight(input.id, { id: input.id, account: input.account, ...(input.session ? {} : { [input.account]: { head: input.head, sha: input.sha } }) });
+  if (!preflight.ok && !(input.session && preflight.failure === 'no_candidate')) throw new Error(`Live follow preflight refused: ${preflight.failure || 'unavailable'}.`);
+  if (!input.session && !preflight.candidates.some(item => item.account === liveAccounts[input.account === 'alice' ? 0 : 1].login && item.head === input.head && item.sha.toLowerCase() === input.sha.toLowerCase())) throw new Error('Live follow preflight did not confirm the exact disposable head.');
+  if (input.session && preflight.accounts.some(item => item.grant.state !== 'valid')) throw new Error('Live follow existing session requires a valid stored grant.');
+  if (!deployment.pid || input.restart) {
+    if (deployment.pid) await stopWeb(input.id);
+    assert.equal(await ready(), false, 'Port 4501 is occupied without owned Web metadata.');
+    liveStartAttempted = true;
+    main = await start({ id: input.id, mode: 'sdk', reuse: true, track: false, backend: 'postgres', identity: 'shared', oauth: 'github', clientId: process.env.GITHUB_CLIENT_ID || 'Ov23lir7EqEd0valI9UY', roster: JSON.stringify(liveAccounts), bobLogin: liveAccounts[1].login, bobRepository: 'dunalduck2/archon-lite-arena-bob' });
+    liveOwnedWeb = true;
+  } else {
+    assert.equal(deployment.live, true); assert.equal(deployment.health, true); assert.equal(deployment.mode, 'sdk'); assert.equal(deployment.oauth, 'github');
+    main = deployment;
+  }
+  profileRoot = await temporary();
+  const page = input.account === 'alice' ? await open() : await openBob();
+  await page.goto(origin);
+  if (await page.getByRole('button', { name: 'Sign in with GitHub' }).count()) {
+    if (!input.signin) throw new Error('Live follow browser needs an authorized --signin; no new DEVICE flow was started.');
+    await liveSignIn(page, liveAccounts[input.account === 'alice' ? 0 : 1]);
+  }
+  const identityValue = await browserRequest(page, '/api/identity');
+  assert.equal(identityValue.status, 200); assert.equal(identityValue.body.actor.login, liveAccounts[input.account === 'alice' ? 0 : 1].login);
+  const result = await ubuntu.followRunner({
+    input, nonce,
+    open: () => liveBrowserSession(page),
+    submit: async (session, task) => { await page.goto(`${origin}/sessions/${session}`); const claim = await browserRequest(page, `/api/sessions/${session}/claim`, 'POST', {}); assert.equal(claim.status, 200); return submit(page, task); },
+    list: session => livePRs(page, session),
+    wait: async (session, intent) => waitFor(async () => {
+      const items = await livePRs(page, session); const item = intent ? items.find(value => value.id === intent && value.follow) : items.find(value => value.pr && value.head === input.head && value.headSha?.toLowerCase() === input.sha?.toLowerCase());
+      return item;
+    }, 180000),
+    observe: async (session, linked, run) => {
+      if (run) assert.equal(run.author.id, liveAccounts[input.account === 'alice' ? 0 : 1].id);
+      const value = await liveCorrelation(session, run ? [run] : [], linked, input.account, linked.follow.state === 'waiting');
+      return { edge: true, http: true, sql: true, github: value.independent.url };
+    },
+    stop: async (session, run) => { const value = await control(page, session, run, 'stop'); assert.equal(value.state, 'stopped'); }
+  });
+  console.log(`PASS: live follow ${JSON.stringify(result)}`);
+}
 function selectionChecks() {
   assert.equal(ubuntu.backendSelection(''), 'postgres');
   assert.equal(ubuntu.backendSelection('postgres'), 'postgres');
@@ -1071,6 +1126,9 @@ function selectionChecks() {
 try {
   if (followPreflightFlag) {
     try { await followPreflight(); } catch (error) { console.error(error.message.replace(/(?:token|credential|password)[^\n]*/gi, '[redacted]')); process.exitCode = 1; }
+  } else if (liveFollowFlag) {
+    await liveFollow();
+    completed = true;
   } else if (liveStatusFlag) {
     await liveStatus();
     completed = true;
@@ -1231,7 +1289,7 @@ try {
   await close();
   if (bobContext) await bobContext.close().catch(() => {});
   if (anonymousContext) await anonymousContext.close().catch(() => {});
-  if (liveStatusFlag && (liveOwnedWeb || liveStartAttempted)) {
+  if ((liveStatusFlag || liveFollowFlag) && (liveOwnedWeb || liveStartAttempted)) {
     try {
       const id = main?.id || liveStatusOptions?.id;
       if (id && (await status(id)).pid) await stopWeb(id);

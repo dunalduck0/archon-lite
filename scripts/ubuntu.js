@@ -51,7 +51,7 @@ const followSha = value => typeof value === 'string' && /^[a-fA-F0-9]{40}$/.test
 const sameFollowSha = (left, right) => followSha(left) && followSha(right) && left.toLowerCase() === right.toLowerCase();
 const followFailure = message => { throw new Error(message); };
 export function followPreflightOptions(args = []) {
-  const result = {}; const known = new Set(['--id', '--alice-head', '--alice-sha', '--bob-head', '--bob-sha']);
+  const result = {}; const known = new Set(['--id', '--account', '--alice-head', '--alice-sha', '--bob-head', '--bob-sha']);
   for (let index = 0; index < args.length; index++) {
     const flag = args[index];
     if (flag === '--follow-preflight') continue;
@@ -59,6 +59,7 @@ export function followPreflightOptions(args = []) {
     const value = args[++index];
     if (!value || value.startsWith('--')) followFailure(`Missing value for ${flag}.`);
     if (flag === '--id') { if (!valid(value)) followFailure('Invalid deployment ID.'); if (result.id) followFailure('Duplicate deployment ID.'); result.id = value; continue; }
+    if (flag === '--account') { if (!['alice', 'bob'].includes(value)) followFailure('Invalid follow account.'); if (result.account) followFailure('Duplicate follow account.'); result.account = value; continue; }
     const account = flag.includes('alice') ? 'alice' : 'bob'; const field = flag.endsWith('-head') ? 'head' : 'sha';
     if (field === 'head' && !followHead(value)) followFailure('Invalid scratch head; use an existing c5/ branch.');
     if (field === 'sha' && !followSha(value)) followFailure('Invalid head SHA.');
@@ -68,7 +69,87 @@ export function followPreflightOptions(args = []) {
   }
   if (!result.id) followFailure('Follow preflight requires --id for the owned PostgreSQL/grant deployment.');
   for (const account of ['alice', 'bob']) if (result[account] && (!result[account].head || !result[account].sha)) followFailure(`Follow ${account} head requires its exact SHA.`);
+  if (result.account && result[result.account === 'alice' ? 'bob' : 'alice']) followFailure('Follow account conflicts with supplied scratch head.');
   return result;
+}
+export function followRunOptions(args = []) {
+  const result = { browserTimeout: 180000 };
+  const flags = args.filter(value => value === '--live-follow-bob' || value === '--live-follow-alice');
+  if (flags.length !== 1) followFailure('Follow runner requires exactly one author mode.');
+  result.account = flags[0] === '--live-follow-bob' ? 'bob' : 'alice';
+  const known = new Set(['--id', '--head', '--sha', '--session', '--browser-timeout', '--refresh', '--restart', '--stop', '--signin']);
+  for (let index = 0; index < args.length; index++) {
+    const flag = args[index];
+    if (flags.includes(flag)) continue;
+    if (!known.has(flag)) followFailure(`Unsupported live follow flag: ${flag}`);
+    if (flag === '--refresh' || flag === '--restart' || flag === '--stop' || flag === '--signin') {
+      const field = flag.slice(2);
+      if (result[field]) followFailure(`Duplicate ${flag}.`);
+      if (field === 'stop' && result.account !== 'bob') followFailure('Only Bob follow can explicitly stop in this runner.');
+      result[field] = true; continue;
+    }
+    const value = args[++index];
+    if (!value || value.startsWith('--')) followFailure(`Missing value for ${flag}.`);
+    const field = flag.slice(2);
+    if (result[field] !== undefined && field !== 'browserTimeout') followFailure(`Duplicate ${flag}.`);
+    if (field === 'id') { if (!valid(value)) followFailure('Invalid deployment ID.'); result.id = value; }
+    if (field === 'head') { if (!followHead(value)) followFailure('Invalid scratch head; use an existing c5/ branch.'); result.head = value; }
+    if (field === 'sha') { if (!followSha(value)) followFailure('Invalid head SHA.'); result.sha = value; }
+    if (field === 'session') { if (!sessionId(value)) followFailure('Invalid observed session ID.'); result.session = value; }
+    if (flag === '--browser-timeout') { if (!/^\d+$/.test(value) || Number(value) < 1000 || Number(value) > 900000 || result.browserTimeout !== 180000) followFailure('Invalid browser timeout.'); result.browserTimeout = Number(value); }
+  }
+  if (!result.id) followFailure('Live follow requires --id for the owned PostgreSQL/grant deployment.');
+  if (!result.session && (!result.head || !result.sha)) followFailure('Live follow requires an unused --head and exact --sha, or an existing --session.');
+  if (result.session && (result.head || result.sha)) followFailure('Live follow cannot combine an existing session with a new scratch head.');
+  if (result.stop && !result.session) followFailure('Stopping Bob follow requires an existing --session.');
+  return result;
+}
+export function followTask({ repository, head, headSha, requestId, nonce }) {
+  if (!requestId || !followHead(head) || !followSha(headSha) || !nonce) followFailure('Invalid SDK follow task inputs.');
+  if (!['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(repository)) followFailure('Invalid SDK follow repository.');
+  const open = { requestId, repository, base: 'main', head, headSha, title: `c5 live follow ${nonce}` };
+  return `Use pr_open exactly once with ${JSON.stringify(open)}. When it returns a linked intent, immediately call pr_follow exactly once on that same run with its intentId and a distinct requestId "${requestId}-follow". Return only the linked PR URL. Nonce ${nonce}`;
+}
+export function followLinked(items, input) {
+  if (!Array.isArray(items)) followFailure('Live follow PR list is unavailable.');
+  const matches = items.filter(item => item.pr && item.state !== 'pending' && (input.head ? item.head === input.head && sameFollowSha(item.headSha, input.sha) : item.follow));
+  if (matches.length !== 1) followFailure('Live follow must resolve exactly one linked PR.');
+  const linked = matches[0];
+  if (linked.follow && linked.follow.state === 'blocked') followFailure('Live follow is blocked.');
+  if (linked.follow && linked.follow.state === 'cancelled') followFailure('Live follow was stopped.');
+  return linked;
+}
+export async function followRunner({ open, submit, list, wait, observe, stop, input, nonce }) {
+  if (typeof open !== 'function' || typeof submit !== 'function' || typeof list !== 'function' || typeof wait !== 'function' || typeof observe !== 'function') followFailure('Live follow runner surfaces are unavailable.');
+  const repository = input.account === 'alice' ? 'dunalduck0/archon-lite-arena' : 'dunalduck2/archon-lite-arena-bob';
+  let session = input.session; let run; let linked;
+  if (!session) {
+    session = await open();
+    if (!sessionId(session)) followFailure('Live follow session is unavailable.');
+    const requestId = randomUUID();
+    run = await submit(session, followTask({ repository, head: input.head, headSha: input.sha, requestId, nonce }));
+    if (run?.mode !== 'sdk' || run.state === 'failed') followFailure('Live follow SDK did not accept the task.');
+  }
+  let items = await list(session);
+  if (!session || !Array.isArray(items)) followFailure('Live follow PR list is unavailable.');
+  if (run && !items.some(item => item.pr && item.head === input.head && sameFollowSha(item.headSha, input.sha))) items = [await wait(session)];
+  linked = followLinked(items, input);
+  if (run && linked.runId !== run.id) followFailure('Live follow and PR open must share the original SDK run.');
+  if (linked.repository !== repository || input.account === 'bob' && linked.mergedSha) followFailure('Live follow repository or Bob merge policy mismatch.');
+  if (!linked.follow) {
+    linked = await wait(session, linked.id);
+    linked = followLinked([linked], { head: linked.head, sha: linked.headSha });
+  }
+  if (linked.follow?.state !== 'waiting' && linked.follow?.state !== 'merged') followFailure('Live follow is not durably waiting or merged.');
+  if (run && linked.follow?.runId && linked.follow.runId !== run.id) followFailure('Live follow and PR open must share the original SDK run.');
+  if (input.account === 'bob' && linked.follow?.state !== 'waiting') followFailure('Bob follow must remain read-only and waiting.');
+  if (input.account === 'alice' && linked.follow?.state === 'merged' && !linked.mergedSha) followFailure('Alice durable merge lacks a confirmed SHA.');
+  const observation = await observe(session, linked, run);
+  if (input.stop) {
+    if (typeof stop !== 'function') followFailure('Bob follow stop is unavailable.');
+    await stop(session, linked.runId);
+  }
+  return { account: input.account, session, run: run?.id || linked.runId, intent: linked.id, pr: linked.pr.number, head: linked.head, headSha: linked.headSha, follow: linked.follow.state, ...(linked.mergedSha ? { mergedSha: linked.mergedSha } : {}), observation };
 }
 export function followGrantState(encrypted, cipher, now = Date.now()) {
   if (!encrypted) return { state: 'missing' };

@@ -2,7 +2,7 @@
 
 ## Scope and assumptions
 
-Alice follows her run's scratch PR through reviews, checks and merge; Bob sees the same status in their shared session. If GitHub creates or merges a PR but its response is lost, recovery reconciles instead of repeating it. v0.8 adds explicit lifecycle tools/UI and bounded repair; **proposal:** v0.9 adds opt-in background tracking and gated automatic merge for Alice, without a browser mutation. Production GitHub operations stay in two scratch repositories; tests alone use fakes.
+Alice follows her run's scratch PR through reviews, checks and merge; Bob sees the same status in their shared session. If GitHub creates or merges a PR but its response is lost, recovery reconciles instead of repeating it. v0.8 adds explicit lifecycle tools/UI and bounded repair; v0.9 adds opt-in background tracking and gated automatic merge for Alice, without a browser mutation. Production GitHub operations stay in two scratch repositories; tests alone use fakes.
 
 ### Decisions
 
@@ -17,8 +17,9 @@ Alice follows her run's scratch PR through reviews, checks and merge; Bob sees t
 ### Assumptions and boundaries
 
 - **Proposal:** admitted members read PR metadata, not repository access; no private sessions, per-reader checks or anonymous links. Content/comments cannot authorize actions; retained content may reach future roster members.
-- User: GitHub operations only in Alice/Bob scratch repos; no application writes except parent arena branch. **Proposal:** preserve existing heads/branches; no push, commit, comments/reviews, CI-triggered execution/dev containers. Repair handles lifecycle/in-scope feedback, not code/host builds. No artifact tree/HTML/images/downloads, full UI, Memory UI or disk migration. [PR workflow](../pr-workflow.md) unchanged.
+- User: GitHub operations only in Alice/Bob scratch repos; no application writes except parent arena branch. **Proposal:** preserve heads/branches; no push, commit, comments/reviews or CI-triggered execution. Repair handles lifecycle/in-scope feedback, not code/host builds. No downloads, Memory UI or disk migration. v0.9 excludes SDK files, HTML and dev containers; v1 proposals add them. [PR workflow](../pr-workflow.md) unchanged.
 - **Proposal:** v0.3 shared runs stay unattributed; standalone retains them and explicit v0.8 disk replay, not background writes. Operator supplies roster; stand-ins use Alice/Bob; expansion needs owner approval; removal deferred. LAN HTTP is trusted/operator-only. Browser reads stored status; background reads use linked author's grant. Historical PRs/v0.8 tools stay unchanged unless opted in; Bob observes but is not auto-merged without a configured policy.
+- Parent proxy approval: independent v1 file, UI and container proposals are accepted. Each run's target is immutable: an optional explicit task `repository` must match the author's configured scratch allowlist; omitted values default to Alice's or Bob's own scratch repository. Only worktree tools use that binding; other existing chat/task behavior stays compatible. Source is an operator-prepared owned checkout/mirror for that exact repository, never an arbitrary model URL. The model receives fixed, allowlisted status/diff/build/test operations only (for example `npm test`, `npm run typecheck` and `npm run build` if present), no arbitrary shell, network or paths. No GitHub write or branch creation is implied.
 
 ## Component dependency diagram
 
@@ -49,6 +50,7 @@ flowchart TD
   PostgresAdapter --> PostgreSQL
   AgentAdapter --> CopilotSDK
   AgentAdapter --> Fixture
+  AgentTools --> DevContainer
   Deployment --> Web
   Deployment --> PostgreSQL
 ```
@@ -72,9 +74,10 @@ flowchart TD
 | C-13 | GitHubOAuth | GitHub OAuth (external; injectable unit fake) | Identity | Shared-app **DEVICE**: verify account and issue/store per-author grant; no browser/history/log tokens, copied tokens or Windows `COPILOT_GH_ACCOUNT` variables. Client `Ov23lir7EqEd0valI9UY`; test injection is not live proof. |
 | C-14 | Memory | `src/memory/` | AgentTools | Shared ID/text/author/source-run; search, author/date query (no search required), read/create/update; PostgreSQL only, durable/idempotent, no PR data. |
 | C-15 | AgentTools | `src/agent/tools/` | Sessions | Runtime binds actor/run/current session; search/query/read/write and artifacts; no impersonation, cross-session notes or raw SQL. Existing `pr_open`/`pr_observe`/`pr_status`/`pr_review_request`/`pr_repair`/`pr_merge` delegate to PullRequests. **Proposal:** add `pr_follow {intentId,requestId}`. |
-| C-16 | Artifacts | `src/artifacts/` | Sessions, AgentTools | `artifact_create {requestId,title,type,content}`, list/read; immutable server IDs, actor/run, title/type, bounded redacted Markdown/JSON, inert rendering and replay conflicts. PostgreSQL/disk; separate from Memory and PRs. |
+| C-16 | Artifacts | `src/artifacts/` | Sessions, AgentTools | Legacy `artifact_create {requestId,title,type,content}`, list/read; immutable IDs, actor/run, bounded redacted Markdown/JSON, inert rendering and replay conflicts. PostgreSQL/disk; separate from Memory/PRs. **Proposal:** v1 SDK-file registry; retain legacy routes. |
 | C-17 | PullRequests | `src/pull-requests/` | Sessions, AgentTools | Owns scope/state/reconciliation; `pr_open {requestId,repository,base,head,headSha,title,body?}`, `pr_observe`/`pr_status {intentId}`, `pr_review_request`/`pr_repair {intentId,requestId}`, `pr_merge {intentId,requestId,headSha}`. List 20/max 100; status/observe never mutate. **Proposal:** follow/worker owns polling/merge policy. 400 invalid; 403 scope; 404 missing; 409 conflict; 503 unavailable. |
 | C-18 | GitHubPR | `src/pull-requests/` (production adapter); tests-only fake in `test/` | PullRequests | `open`, `find`, `observe`, exact-SHA status (PR/reviews/checks/requests/gates), configured reviewer request/merge. Original author's Identity grant/scratch allowlist only; tests-only doubles. Missing grant/GitHub unavailable 503; unsafe target/branch 403. |
+| C-19 | DevContainer | `src/agent/` (proposed) | AgentTools | **Proposal:** disposable non-root fixed image; bounded resources/networking; one worktree; no credentials/sockets/peers; fail closed. |
 
 ### Why these boundaries
 
@@ -85,7 +88,7 @@ flowchart TD
 - CI: `pending`, `passing`, `failing`, `unknown`; missing adapter/unavailable GitHub 503. Changed head is `head_changed`/unknown; never reuse green. Bob has no CI: `unknown`, never green. Status: `draft/open/merged/closed`, head, checks, reviews, requests/gates; required evidence matches SHA. v0.8 had no polling/automatic merge.
 - Merge rechecks open PR, exact head, required checks/reviews, unresolved blocking threads, branch rules (Alice up-to-date); sends tested SHA. Unknown gates/changed head/failed checks/outstanding review block. Reconcile uncertain responses remotely; success requires GitHub-confirmed merged SHA.
 - **Proposal:** redact metadata/errors; never expose payloads, credentials or raw errors. Canonical GitHub links only; no redirects/app-side fetching or browser writes.
-- Artifacts: title 1–120, content 1–32,000; list 20/max 100; server IDs; replay session/run/operation/request compares actor/title/type/exact original content. Markdown/JSON redacted; raw HTML/scripts inert, links `http`, `https`, `mailto`; JSON text. No automatic artifact/Memory writes. [v0.6 design](../versions/design-v0.6.md) retains details.
+- Legacy artifacts: title 1–120, content 1–32,000; list 20/max 100; server IDs; replay session/run/operation/request compares actor/title/type/exact original content. Markdown/JSON redacted; raw HTML/scripts inert, links `http`, `https`, `mailto`; JSON text. No automatic artifact/Memory writes. [v0.6 design](../versions/design-v0.6.md) retains details.
 
 ## End-to-end flows
 
@@ -99,33 +102,39 @@ flowchart TD
 
 1. GitHubPR loses a create response; Store retains pending intent. Replay first queries `find` for exact identity/fields; one match links without a second open. Definitive absence permits retry; ambiguous/multiple/unavailable lookup never blindly opens. Prove loss/reconciliation with real scratch PR and unit fake.
 2. Concurrency, Web/SQL restart/retries share intent/link; same input returns same association, changed 409; stopped stays stopped. Recovery reconciles PR intents, not run execution. Disk follows replay in standalone; real SQL proves shared durability and exact SHA after restart, not simulated calls.
-3. Revocation/foreign sessions/stale generations cannot mutate/expose PR data; browser 401/403/404. Storage failure 503 without false acknowledgment/partial commit; UI pending/unknown/blocked; lost response not success. `pr_repair` handles known failures (lost merge, recoverable reviewer request), never blindly repeats. Code-changing feedback blocks: no code/push/dev container; comments cannot expand scope. Three attempts per PR across CI/review failures/runs/restarts; reads/replay/wait/restart add none. Fourth blocks; third passing but awaiting review can merge. No automatic repair loop.
+3. Revocation/foreign sessions/stale generations cannot mutate/expose PR data; browser 401/403/404. Storage failure 503 without false acknowledgment/partial commit; UI pending/unknown/blocked; lost response not success. `pr_repair` handles known failures (lost merge, recoverable reviewer request), never blindly repeats. Code-changing feedback blocks: no code/push/dev container in v0.9; comments cannot expand scope. Three attempts per PR across CI/review failures/runs/restarts; reads/replay/wait/restart add none. Fourth blocks; third passing but awaiting review can merge. No automatic repair loop.
 
 ### 3. Preserve earlier flows
 
 1. Anonymous sign-in/admission, shared FIFO/controls, original-author SDK/Fixture/history retain v0.4. Home search/Memory/notes retain v0.5; session artifacts retain v0.6. No PR data in Memory/artifacts.
 2. Windows Edge independently correlates nonce/IDs with Ubuntu HTTP/SSH SQL, not by passing nonce to SQL. PostgreSQL restart reuses owned volume; clean only owned Web/database/staging/browser resources, including forced failure. Preserve dedupe/rollback/outage/Stop/late callback and standalone disk evidence.
 
-### 4. Follow and merge without browser or model polling (proposal)
+### 4. Follow and merge without browser or model polling (v0.9)
 
 1. Alice's admitted active original run calls `pr_follow {intentId,requestId}` on its linked PR. One durable opt-in per PR; identical replay returns it, changed input conflicts, foreign/stale scope is denied. Legacy PRs (including #3) are not enrolled. Bob may follow his own PR for read-only status, never auto-merge; explicit v0.8 tools remain.
 2. Store commits due time, observed SHA, state/blocker. Server polls linked PRs after 30 seconds (failure backoff capped at 5 minutes), without browser/SDK calls; serializes instances. Waiting releases model/slot, not authorship; Bob's queue proceeds. Stop cancels; author Resume re-enrolls. Restart reconciles uncertain writes, resumes eligible follows only, never stopped runs.
 3. Alice auto `pr_merge` needs fresh SHA gates: passing test, one approval, up-to-date branch, no blocking threads/outstanding review. Unknown, failure, changed head/unavailable GitHub never dispatch; Bob's no-CI never implies green. Confirm remote merge once and record tested head plus GitHub's merge SHA (may differ); explicit/auto merge share ledger. Closed/draft/failing PRs or ineligible reviewer visibly block; no automatic repair/reviewer request/code changes. Operator-only Alice bot can approve; configured Bob/bot request is not eligibility proof.
 4. Real proof (not yet demonstrated): disposable Alice scratch PR, real SDK opt-in, independent Edge/HTTP/SQL/GitHub, durable waiting/Stop/Resume/restart with browser closed, then operator review and auto merge confirmed end-to-end at one SHA. Independently verify one merge and Bob's reader/no-CI; unit fakes/prior adapter/SQL evidence separate.
 
+### 5. Independent v1 gaps (proposals)
+
+1. Bob opens Alice's SDK report in a new tab. Sessions merges author-home `session-state/<id>/files/` across run SDK IDs/authors, preserving collision names and author/modified time. Web rejects traversal/symlinks (404); Markdown sanitized; HTML scriptless, same-origin-disabled iframe, no remote resources; links open separately. Images/text open; others list only. Artifacts unredacted.
+2. System/Light/Dark syncs tabs/OS without flash; sign-in offers it. Rail: collapse, avatar/login/Theme/CSRF-protected browser-local Sign out; real links, narrow layout, AA contrast; home participant avatars/state/activity/PR marks.
+3. AgentTools builds/tests only in DevContainer; isolated worktrees survive removal. Reject repository config, host fallback/private networking; startup failure blocks. The run's immutable author/repository binding and operator-provided source/command allowlist are described above.
+
 ## Architecture invariants
 
 - **A-01 — Durable acknowledgment.** Commit task/intent before acknowledgment/dispatch; retry/rollback/restart cannot duplicate or partially expose state. Behavior: disk/SQL concurrency, crash between intent/response.
 - **A-02 — Stop wins.** Stale callbacks cannot commit/restart stopped runs or new actions; explicit Resume preserves authorship/ledger. **Proposal:** Stop cancels follow; only author Resume re-enrolls. Behavior: late event/PR response, queue, author.
 - **A-03 — Honest execution mode.** Fixture labeled; shared no fallback; only AgentAdapter imports SDK/Fixture. GitHubPR real in production, tests-only fake; per-author DEVICE grants only. Behavior: per-author failures/revocation; live scratch separate from fakes.
-- **A-04 — Scoped and independent.** Preserve Windows standalone/Ubuntu listener/ownership; no wildcard, sudo, forwarding, unrelated Docker, Archon/Azure/dev containers. GitHub only Alice/Bob scratch, base `main`, branch `c5/...`; parent alone writes main arena branch. Structural: listener/ownership/dependency/allowlist.
+- **A-04 — Scoped and independent.** Preserve Windows standalone/Ubuntu listener/ownership; no wildcard, sudo, forwarding, unrelated Docker, Archon/Azure; dev containers v1-only. GitHub only Alice/Bob scratch, base `main`, branch `c5/...`; parent alone writes main arena branch. Structural: listener/ownership/dependency/allowlist.
 - **A-05 — Real navigation.** Ordinary session/artifact links; reconnect replays without resubmission; linked PR opens safely in a new tab. Browser: new tab, refresh, sign-out and admission changes.
 - **A-06 — Independent LAN correlation.** Edge nonce matches SQL/HTTP, session/run/actor/intent/PR IDs and exact SHA; disk is not SQL proof. Behavior: readiness/owned cleanup including forced failure.
 - **A-07 — Store boundary.** Sessions imports only Store for persistence; Identity may call Store, not SQL. Disk/PostgreSQL implement common operations; PostgreSQL never falls back. Behavior: standalone plus shared SQL and 503 outage.
 - **A-08 — Admission.** Verified admitted IDs; protected pages/APIs/polls; transactional max 10, initially 2. Behavior: anonymous/unadmitted denial, admission races and polling revocation.
 - **A-09 — Authorship and turns.** Only turn holder submits; only immutable run author controls shared; distinct SDK clients/credentials. PR tools cannot impersonate/change originating run. Behavior: handoff, forbidden control/restart.
-- **A-10 — Tools and redaction.** Runtime scope authoritative; task/events/notes/Memory/artifacts/PR metadata redacted before storage/logs/display, including legacy reads; failure 503, never echo secrets. No raw SQL/implicit artifact/Memory writes.
-- **A-11 — Artifact boundary and inertness.** Explicit immutable session artifacts; no cross-session ID-only read; Markdown inert (only `http`, `https`, `mailto` links); JSON text. Behavior: hostile markup, JSON, conflicts and restart; structural: no unsafe HTML sink.
+- **A-10 — Tools and redaction.** Runtime scope authoritative; task/events/notes/Memory/legacy artifacts/PR metadata redacted before storage/logs/display, including legacy reads; failure 503, never echo secrets. No raw SQL/implicit artifact/Memory writes.
+- **A-11 — Artifact boundary and inertness.** Explicit immutable legacy session artifacts; no cross-session ID-only read; Markdown inert (only `http`, `https`, `mailto` links); JSON text. Behavior: hostile markup, JSON, conflicts and restart; structural: no unsafe HTML sink.
 - **A-12 — PR intent reconciliation.** One association/intent, exact SHA, no blind retry/reused CI. Linked/unknown/blocked survives restart. Merge/reviewer requests reconcile uncertain outcomes; repair cap three/PR. **Proposal:** explicit/auto merge share ledger; follow rechecks grant/generation. Behavior: lost open/merge, changed SHA, ambiguity, revocation/outage; live scratch plus fakes. Structural: real adapter, tests-only fake, scratch allowlist, per-author grant, no browser writes.
 - **A-13 — Live proof (user decision).** Every requirement needs live proof; fakes are not blanket substitutes. Independently demonstrate DEVICE grants, Alice/Bob scratch, exact SHA/CI, loss/recovery, shared Edge/HTTP/SQL; no tokens. v1 requires independent reviewer confirmation of entire target design/UI; conformance rows later.
 - **A-14 — Lifecycle gates.** Configured checks/reviews/branch rules per scratch repo; never infer Bob CI from Alice. Merge only open PR/current head with satisfied gates/confirmed merged SHA. Requests are not approvals; comments cannot authorize writes. **Proposal:** auto merge Alice only; Bob observes. Behavior: Alice passing/review/up-to-date, Bob no-CI; unknown/failure/changed head/lost merge. Structural: scope, operator-only review, no code/push/host-build.
@@ -136,8 +145,8 @@ flowchart TD
 - **SDK:** v0.7 Bob `LIVE`/Alice SDK PR #3; v0.8 real Alice/Bob SDK reader correlation. v0.9 SDK-to-durable-merge proof open; fakes unit-only. No credential transfer/host login.
 - **Operator roster:** Alice `51274745`, Bob `371530974`; expansion beyond initial two needs owner approval and removal is deferred.
 - **CI publication:** v0.6 `8507d3b` succeeded at `50650326361`; v0.7 `1b589ab` at `50661013288`; v0.8 `98fb2e2` at `50670524962`. Operator alone supplies Alice reviewer events; agent publication PRs/commits remain prohibited.
-- **Later:** arbitrary code repair/branch push, dev containers, artifact tree/HTML/images/downloads, avatar/menu/theme, full UI and disk migration are not v0.9. v1 full-target independent reviewer confirmation and conformance rows remain later gates.
+- **Remaining v1:** [target design](../target/design-v1.0.md) and [UI](../target/ui-v1.0.md) are read-only references; proposals approved but unproven. M-21 Bob sign-in queued; M-22 Alice blocked at GitHub's 10-token limit; no requests/managed Bob. Full-target review/conformance later.
 
 ### Questions and answers
 
-No open product questions; parent proxy approves proposals. v0.9 live proof and automatic Bob policy remain open, not prerequisites to approve this design.
+No open product questions; parent proxy approves v0.9 and independent v1 proposals, including immutable task repository binding and scoped worktree source/commands. Live proof remains open; Bob follows read-only.

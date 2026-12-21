@@ -542,11 +542,12 @@ async function followPreflight() {
   const { followPreflightOptions, followGrantState, followGrantFailure, followScratch, followPreflightResult } = await import(join(source, 'scripts', 'ubuntu.js'));
   const raw = JSON.parse(process.argv[4] || '{}');
   if (raw.id && raw.id !== id) fail('Follow preflight deployment ID mismatch.');
-  const input = followPreflightOptions(['--id', id, ...Object.entries(raw).flatMap(([key, value]) => key === 'id' ? [] : [`--${key}-head`, value.head, `--${key}-sha`, value.sha])]);
+  const input = followPreflightOptions(['--id', id, ...Object.entries(raw).flatMap(([key, value]) => key === 'id' ? [] : key === 'account' ? ['--account', value] : [`--${key}-head`, value.head, `--${key}-sha`, value.sha])]);
   const deployment = await liveIdentity(true);
   try {
     const accounts = [];
     for (const [index, account] of liveAccounts.entries()) {
+      if (input.account && input.account !== (index ? 'bob' : 'alice')) continue;
       const repository = index ? 'dunalduck2/archon-lite-arena-bob' : 'dunalduck0/archon-lite-arena';
       const stored = await deployment.store.account(account.id);
       if (stored && (stored.id !== account.id || stored.login?.toLowerCase() !== account.login || stored.admitted !== true)) fail('Stored DEVICE account ownership or admission mismatch.');
