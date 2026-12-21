@@ -1,0 +1,35 @@
+name: review
+# The operator plays the human reviewer: the github-actions bot submits the review, and its
+# approval counts toward main's one required approving review.
+#   gh workflow run review -R dunalduck0/archon-lite-arena-c1 -f pr=<n> -f event=APPROVE -f body="..."
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+      event:
+        description: APPROVE, REQUEST_CHANGES or COMMENT
+        required: true
+        default: REQUEST_CHANGES
+      body:
+        description: Review text
+        required: true
+        default: Please address this before merge.
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          EVENT: ${{ inputs.event }}
+          BODY: ${{ inputs.body }}
+        run: |
+          case "$PR" in ''|*[!0-9]*) echo "pr must be a number"; exit 1;; esac
+          case "$EVENT" in APPROVE) flag=--approve;; REQUEST_CHANGES) flag=--request-changes;; COMMENT) flag=--comment;; *) echo "unknown event"; exit 1;; esac
+          gh pr review "$PR" --repo "$GITHUB_REPOSITORY" $flag --body "$BODY"

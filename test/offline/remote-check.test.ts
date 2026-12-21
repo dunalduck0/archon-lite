@@ -512,7 +512,7 @@ test("Flows 4–5 pass in order with the saved sign-in: no device flow, chat wit
   assert.match(text, new RegExp(`all 2 sessions are authored by the owner ${OWNER_GITHUB_ID} \\(read-only SQL\\) and listed`));
   assert.match(text, /the pre-deploy session 46cdbdcd \(8 messages\) resumed and recalled its code word/);
   assert.match(text, /the chat-only session 22222222 replied with no tool entry/);
-  assert.match(text, /the repository session 33333333 on dunalduck0\/archon-lite-arena showed 6 tool entries: write_file ok, run_command failed, edit_file ok, run_command ok, git_commit ok/);
+  assert.match(text, /the repository session 33333333 on dunalduck0\/archon-lite-arena-c1 showed 6 tool entries: write_file ok, run_command failed, edit_file ok, run_command ok, git_commit ok/);
   assert.match(text, new RegExp(`over SSH: 1 local commit\\(s\\) on archon/33333333 by ${LOGIN} <${OWNER_GITHUB_ID}\\+${LOGIN}@users\\.noreply\\.github\\.com> with c1-multiply\\.js and c1-multiply\\.test\\.js, nothing pushed, owned by copilot-dev`));
   assert.match(text, /c1-dc-33333333-verify passed npm test \(2 passed, 0 failed\) with the fixed limits and is gone; no c1-dc-\* container left; 0 token-shaped matches/);
   assert.match(text, /still signed in with the same cookie/);
@@ -633,7 +633,7 @@ test("C-13: a tool entry or a repository in a session without one fails", async 
 test("Flow 4's repository work needs the header, successful write, test and commit entries, and the commit on the host", async () => {
   const header = new Stand();
   header.headers.set(REPO, { repository: ARENA_REPOSITORY, branch: "main" });
-  assert.match(await failure(header), /the repository session does not show dunalduck0\/archon-lite-arena on archon\/33333333/);
+  assert.match(await failure(header), /the repository session does not show dunalduck0\/archon-lite-arena-c1 on archon\/33333333/);
 
   for (const [name, needs] of [
     ["git_commit", /no successful git_commit entry/],

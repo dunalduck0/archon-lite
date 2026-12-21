@@ -1,6 +1,6 @@
 // M-16's live proof (Flow 1–2, C-10, A-21/A-29): one real GitHub device-flow sign-in in headless
 // Edge with a disposable profile, then in the same profile a repository session on
-// dunalduck0/archon-lite-arena (authenticated clone, a real Copilot reply with a successful
+// dunalduck0/archon-lite-arena-c1, c1's own test-data repository (authenticated clone, a real Copilot reply with a successful
 // read_file entry, run_command answered "Dev container unavailable." without running on this
 // machine) and a chat-only session with no tool entry. From T-05 it also checks the home footer's
 // capacity (against the logged `capacity:` line when it started the server), and from T-06 it
@@ -8,8 +8,8 @@
 // from the token itself). Operator-run only, never in CI.
 //
 //   node test/live/device.ts [--port <4100-4199>] [--signin-only]
-//     Starts `node src/main.ts` on 127.0.0.1 with a disposable ARCHON_DATA_DIR, the shared client
-//     ID and the owner's GitHub ID, clicks Sign in with GitHub and prints one line
+//     Starts `node src/main.ts` on 127.0.0.1 with a disposable ARCHON_DATA_DIR, the client ID
+//     (ARCHON_GITHUB_CLIENT_ID if set, else scripts/ubuntu.ts's) and the owner's GitHub ID, clicks Sign in with GitHub and prints one line
 //     `DEVICE-CODE url=<verification link> code=<user code>`; enter the code there as the owner
 //     within 15 minutes. Stops the server and deletes the data folder at the end.
 //   node test/live/device.ts --url http://127.0.0.1:<port> --cookie-file <file> [--data-dir <dir>] [--server-log <file>] [--signin-only]
@@ -73,13 +73,14 @@ import { SCOPES } from "../../src/identity/identity.ts";
 import { BLOCKED_NOTICES, STOPPED_NOTICE } from "../../src/sessions/sessions.ts";
 import { CONTAINER_UNAVAILABLE } from "../../src/tools/tools.ts";
 import { REQUEST_REUSED, RESUME_WHEN_FREE, SESSION_COOKIE } from "../../src/web/web.ts";
+import { ARENA_REPOSITORY, GITHUB_CLIENT_ID } from "../../scripts/ubuntu.ts";
 import { launchEdge } from "../e2e/edge.ts";
 import type { Edge } from "../e2e/edge.ts";
 
-const CLIENT_ID = "Ov23lir7EqEd0valI9UY";
+const CLIENT_ID = process.env.ARCHON_GITHUB_CLIENT_ID || GITHUB_CLIENT_ID;
 const OWNER_GITHUB_ID = "51274745";
 const OWNER_LOGIN = "dunalduck0";
-const ARENA = "dunalduck0/archon-lite-arena";
+const ARENA = ARENA_REPOSITORY;
 /** Ports the operator's other servers use (4110/4144 retired, 4120 the operator's, 4132 c1-pg, 4143 Ubuntu) or browsers refuse (4190). */
 const AVOID = new Set([4100, 4110, 4120, 4132, 4143, 4144, 4190]);
 const SIGNIN_WAIT_MS = 15 * 60_000;

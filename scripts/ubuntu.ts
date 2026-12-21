@@ -66,8 +66,11 @@ export const DEV_LIMITS: readonly string[] = [
 ];
 /** A dev container name as C-14 makes them (`c1-dc-<short-id>-<n>`) or Flow 4's `-verify` one. */
 export const DEV_CONTAINER_NAME = /^c1-dc-[0-9a-f]{8}-(?:[0-9]{1,20}|verify)$/;
-/** Flow 4's real repository: public, the owner may write, v0.5 only commits locally. */
-export const ARENA_REPOSITORY = "dunalduck0/archon-lite-arena";
+/**
+ * c1's own test-data repository (public, the owner's; set up by scripts/setup-test-repo.ts, see
+ * docs/design-docs/test-repository.md). Flow 4 and the live proofs use it; v0.6 only commits locally.
+ */
+export const ARENA_REPOSITORY = "dunalduck0/archon-lite-arena-c1";
 /** The host account the service and its dev containers write as (A-28). */
 export const HOST_USER = "copilot-dev";
 /** Relative to the arena: the service's per-session git dirs and worktrees (C-12). */
