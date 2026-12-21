@@ -4,4 +4,5 @@
 
 PASS: disposable Edge / real HTTP / navigation / polling / stop / restart / failure / inert artifacts and operator replay
 PASS: disposable Edge / Bob cross-session Markdown link / Alice protected SDK file
+PASS: disposable Edge / original-author Stop on a blocked run
 PASS: disposable shared Edge / actor and roster / turn claim / queue / author Stop and Resume

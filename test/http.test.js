@@ -109,6 +109,29 @@ test('A-01 failed disk acceptance never dispatches and no partial state is visib
   assert.equal((await sessions.load(id)).runs.length, 0);
 });
 
+test('M-36 original author stops a blocked run, fences old callbacks and can explicitly resume', async t => {
+  const alice = { id: 'alice', login: 'Alice' }; const bob = { id: 'bob', login: 'Bob' };
+  const calls = [];
+  const identity = { admitted: async () => true };
+  const sessions = new Sessions(new Store(await temporary(t)), { select: () => ({ mode: 'fixture' }), start(task, cb, actor) { const call = { cb, actor }; calls.push(call); return { cancel() { call.cancelled = true; } }; } }, { shared: true, identity });
+  const id = (await sessions.create(alice)).id;
+  const run = await sessions.submit(id, 'blocked', 'blocked', alice);
+  await sessions.store.change(id, session => { session.runs[0].state = 'blocked'; session.runs[0].reason = 'Safe intervention required.'; });
+  await assert.rejects(sessions.stop(id, run.id, bob), e => e.status === 403);
+  const stopped = await sessions.stop(id, run.id, alice);
+  assert.equal(stopped.state, 'stopped');
+  assert.equal(calls[0].cancelled, true);
+  await calls[0].cb({ type: 'result', text: 'stale' });
+  assert.equal((await sessions.load(id)).runs[0].state, 'stopped');
+  assert.equal((await sessions.load(id)).runs[0].events.length, 0);
+  await assert.rejects(sessions.resume(id, run.id, bob), e => e.status === 403);
+  const resumed = await sessions.resume(id, run.id, alice);
+  assert.equal(resumed.state, 'active');
+  assert.equal(resumed.generation, 1);
+  assert.equal(calls[1].actor.id, 'alice');
+  await sessions.close();
+});
+
 test('A-03 C-05 C-06 C-07 mode selection, fallback, sanitized failures and exclusive imports', async () => {
   const fixture = createAdapter({ mode: 'fixture', fixture: fixtureStart, fixtureDelay: 10 });
   assert.equal(fixture.select().mode, 'fixture');

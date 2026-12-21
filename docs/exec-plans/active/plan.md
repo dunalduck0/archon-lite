@@ -24,6 +24,8 @@ Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair ea
 
 **M-35:** Offline disk and shared PostgreSQL integration with real Sessions, Identity, AgentAdapter and tools; substitute only OAuth and the SDK client for controlled dispatch and failure timing. Separately exercise the installed SDK and bundled runtime without a model, credentials or GitHub. This proves local persistence, not authenticated model continuity.
 
+**M-36:** Original-author Stop accepts stored `blocked` runs and fences old callbacks; UI exposes Stop for that state without changing durable PR-follow Waiting/Blocked distinction. Offline service and disposable Edge seed the blocked state as fixture input, then exercise real product controls.
+
 ## Roadmap
 
 M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-34 are done. M-35 is independent of discovery and live gates. Keep both continuation triggers and SDK proof together: neither registry selection nor adapter resume alone establishes original-run continuity.

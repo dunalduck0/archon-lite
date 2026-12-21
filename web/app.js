@@ -151,7 +151,7 @@ function renderRun(run, id) {
     article.append(entry);
   }
   for (const event of run.events) article.append(conversation(event.text, event.type === 'result'));
-  if ((run.state === 'active' || run.state === 'waiting' && (run.following || run.blocker === 'author_answer')) && (!shared || run.author?.id === identity.actor.id)) article.append(button('Stop', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/stop`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'stop'));
+  if ((run.state === 'active' || run.state === 'blocked' || run.state === 'waiting' && (run.following || run.blocker === 'author_answer')) && (!shared || run.author?.id === identity.actor.id)) article.append(button('Stop', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/stop`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'stop'));
   if (run.state === 'stopped' && (!shared || run.author?.id === identity.actor.id)) article.append(button('Resume', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/resume`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'resume'));
   return article;
 }

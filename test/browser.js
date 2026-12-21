@@ -651,6 +651,19 @@ try {
   await bobPage.getByRole('button', { name: 'Sign out', exact: true }).click();
   await bobPage.getByText('Sign in with GitHub', { exact: true }).waitFor();
   assert.equal(await bobPage.locator('#pull-requests').count(), 0);
+  await alicePage.goto(sharedOrigin);
+  await alicePage.getByRole('button', { name: 'New session' }).click();
+  await alicePage.waitForURL('**/sessions/*');
+  const blockedSession = alicePage.url().split('/').at(-1);
+  await alicePage.getByLabel('Task').fill('Blocked run');
+  await alicePage.getByRole('button', { name: 'Submit task' }).click();
+  await alicePage.getByText('Author: Alice', { exact: true }).waitFor();
+  await sharedSessions.store.change(blockedSession, value => { value.runs[0].state = 'blocked'; value.runs[0].reason = 'Safe intervention required.'; });
+  await alicePage.getByText('Blocked', { exact: true }).waitFor();
+  await alicePage.getByRole('button', { name: 'Stop', exact: true }).click();
+  await alicePage.getByText('Stopped', { exact: true }).waitFor();
+  assert.equal((await sharedSessions.load(blockedSession)).runs[0].state, 'stopped');
+  console.log('PASS: disposable Edge / original-author Stop on a blocked run');
   console.log('PASS: disposable shared Edge / actor and roster / turn claim / queue / author Stop and Resume');
 } finally {
   await close();

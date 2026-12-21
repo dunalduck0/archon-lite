@@ -481,11 +481,11 @@ export class Sessions {
     const current = await this.load(id);
     const existing = runFor(current, runId);
     if (this.shared) await this.author(current, runId, actor);
-    if (!['active', 'waiting'].includes(existing.state)) throw new ServiceError(409, 'Run is not active.');
+    if (!['active', 'waiting', 'blocked'].includes(existing.state)) throw new ServiceError(409, 'Run is not active.');
     const value = await this.store.change(id, session => {
       const latest = runFor(session, runId);
       if (this.shared && latest.author?.id !== actor.id) throw new ServiceError(403, 'Only the original run author may control this run.');
-      if (!['active', 'waiting'].includes(latest.state)) throw new ServiceError(409, 'Run is not active.');
+      if (!['active', 'waiting', 'blocked'].includes(latest.state)) throw new ServiceError(409, 'Run is not active.');
       latest.state = 'stopped'; latest.reason = this.shared ? 'Stopped by the author.' : 'Stopped by the operator.';
     });
     const handle = this.active.get(key);
