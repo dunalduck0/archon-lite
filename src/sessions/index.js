@@ -226,7 +226,7 @@ export class Sessions {
   async worktreeScope(id, runId, generation, actor) {
     await this.toolScope(id, runId, generation, actor);
     const run = runFor(await this.store.raw(id, true), runId);
-    return { sessionId: id, runId, generation, actor, ...(run.repository || authorRepository(actor) ? { repository: run.repository || authorRepository(actor) } : {}), active: () => this.toolScope(id, runId, generation, actor).then(() => true, () => false) };
+    return { sessionId: id, runId, generation, actor, ...(run.repository || authorRepository(actor) ? { repository: run.repository || authorRepository(actor) } : {}), active: () => this.toolScope(id, runId, generation, actor).then(() => true, () => false), credential: () => this.identity?.credential?.(actor.id) };
   }
   async prFollow(id, runId, generation, actor, input) {
     if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');

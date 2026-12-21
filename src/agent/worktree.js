@@ -34,6 +34,23 @@ const configured = (value, fallback) => value === undefined ? fallback : value;
 const owners = new Map();
 const editOperations = ['create', 'update', 'delete'];
 const editInputs = ['operation', 'path', 'content'];
+const gitHead = async path => {
+  const result = await command('git', ['-C', path, 'rev-parse', '--verify', 'HEAD']);
+  if (result.code !== 0 || !/^[0-9a-f]{40,64}$/i.test(result.stdout.trim())) throw fail(503, 'Worktree commit is unavailable.');
+  return result.stdout.trim();
+};
+const gitStatus = async path => {
+  const result = await command('git', ['-C', path, 'status', '--porcelain', '--untracked-files=normal']);
+  if (result.code !== 0) throw fail(503, 'Worktree status is unavailable.');
+  return result.stdout;
+};
+const branch = value => typeof value === 'string' && value.length <= 120 && value.startsWith('c5/') && !/[\s~^:?*\[\\]|\.{2}|@\{|\/\/|\/$|\.lock(?:\/|$)/.test(value) && value.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.'));
+const commitInput = input => {
+  if (!object(input) || Object.keys(input).some(key => !['message', 'paths'].includes(key)) || typeof input.message !== 'string' || !input.message.trim() || input.message.length > 200 || /[\r\n\x00-\x1f\x7f]/.test(input.message) || redact(input.message) !== input.message || !Array.isArray(input.paths) || !input.paths.length || input.paths.length > 100) throw fail(400, 'Invalid worktree commit arguments.');
+  const paths = input.paths.map(editPath);
+  if (new Set(paths).size !== paths.length || paths.some(path => /(^|\/)(?:\.env(?:\..*)?|\.npmrc|[^/]*credentials[^/]*|[^/]*\.pem|[^/]*\.key)$/i.test(path))) throw fail(403, 'Worktree commit paths are not allowed.');
+  return { message: input.message.trim(), paths };
+};
 const editPath = value => {
   if (typeof value !== 'string' || !value) throw fail(400, 'Invalid worktree edit path.');
   if (isAbsolute(value) || value.includes('\\') || value.includes(':') || /[\x00-\x1f\x7f*?[\]]/.test(value) || value.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) throw fail(403, 'Worktree edit path is not allowed.');
@@ -205,6 +222,7 @@ export function createWorktree(options = {}) {
   const allowed = configured(options.repositories, json(process.env.WORKTREE_REPOSITORIES));
   const repositoryDefaults = { ...defaults, ...configured(options.repositoryDefaults, json(process.env.WORKTREE_REPOSITORIES_DEFAULT)) };
   const runner = options.docker || options.runner || options.adapter || createDockerAdapter(options.container);
+  const gitPush = options.gitPush || command;
   const editLimit = configured(options.editLimit, 65536);
   if (!Number.isSafeInteger(editLimit) || editLimit < 1 || editLimit > 65536) throw fail(503, 'Worktree edit configuration is unavailable.');
   const inFlight = new Map(); const cancelled = new Map(); const allocations = new Map();
@@ -366,6 +384,13 @@ export function createWorktree(options = {}) {
       if (!result || result.timedOut) throw fail(503, 'Worktree execution timed out or is unavailable.');
       if (result.code === null || typeof result.code !== 'number') throw fail(503, 'Worktree execution is unavailable.');
       if ([125, 126, 127].includes(result.code)) throw fail(503, 'Worktree container startup is unavailable.');
+      if (operation === 'test' && result.code === 0) {
+        const head = await gitHead(value.path);
+        if (!await gitStatus(value.path) && head === await gitHead(value.path)) {
+          await writeFile(join(entry(scope), 'tested.json.tmp'), JSON.stringify({ head }), { flag: 'w' });
+          await rename(join(entry(scope), 'tested.json.tmp'), join(entry(scope), 'tested.json'));
+        }
+      }
       return { code: result.code, stdout: clean(result.stdout), stderr: clean(result.stderr) };
     } catch (error) {
       if (error instanceof ServiceError) throw error;
@@ -376,6 +401,75 @@ export function createWorktree(options = {}) {
       if (inFlight.get(keyFor(scope)) === running) inFlight.delete(keyFor(scope));
       if (owners.get(name) === running) owners.delete(name);
     }
+  }
+  async function commit(scope, input) {
+    const { message, paths } = commitInput(input);
+    const generation = scope?.generation || 0;
+    const value = binding(scope);
+    await active(scope, generation);
+    if (!/^\d+$/.test(value.actor.id) || !/^[A-Za-z0-9-]{1,39}$/.test(value.actor.login || '')) throw fail(403, 'Worktree commit requires the verified GitHub author.');
+    const allocation = await allocate(scope);
+    await active(scope, generation);
+    const key = keyFor(scope);
+    if (inFlight.has(key)) throw fail(409, 'A worktree operation is already active.');
+    const running = { generation }; inFlight.set(key, running);
+    try {
+      for (const path of paths) {
+        const target = await editTarget(allocation.path, path);
+        if (target.entry?.isSymbolicLink()) throw fail(403, 'Worktree commit path contains a link.');
+        const tracked = await editTracked(allocation.path, path);
+        if (tracked && !['100644', '100755'].includes(tracked.mode)) throw fail(403, 'Worktree commit path is not a tracked regular file.');
+        if (!tracked && !target.entry) throw fail(400, 'Worktree commit path does not exist.');
+        if (target.entry && target.entry.size <= 65536) {
+          const data = await readFile(target.path);
+          if (!data.includes(0) && redact(data.toString('utf8')) !== data.toString('utf8')) throw fail(403, 'Worktree commit path contains sensitive content.');
+        }
+      }
+      const staged = await command('git', ['-C', allocation.path, 'diff', '--cached', '--name-only', '-z']);
+      if (staged.code !== 0) throw fail(503, 'Worktree index is unavailable.');
+      if (staged.stdout.split('\0').filter(Boolean).some(path => !paths.includes(path))) throw fail(409, 'Worktree contains unrelated staged changes.');
+      const add = await command('git', ['-C', allocation.path, '--literal-pathspecs', 'add', '--', ...paths]);
+      if (add.code !== 0) throw fail(503, 'Worktree commit staging is unavailable.');
+      const diff = await command('git', ['-C', allocation.path, 'diff', '--cached', '--quiet', '--', ...paths]);
+      if (diff.code === 0) throw fail(409, 'Worktree commit has no changes.');
+      if (diff.code !== 1) throw fail(503, 'Worktree commit diff is unavailable.');
+      await active(scope, generation);
+      if (inFlight.get(key) !== running) throw fail(409, 'Agent worktree scope is stale.');
+      const result = await command('git', ['-C', allocation.path, '-c', 'core.hooksPath=/dev/null', '-c', `user.name=${value.actor.login}`, '-c', `user.email=${value.actor.id}+${value.actor.login}@users.noreply.github.com`, 'commit', '-q', '-m', message]);
+      if (result.code !== 0) throw fail(503, 'Worktree commit is unavailable.');
+      return { headSha: await gitHead(allocation.path) };
+    } finally { if (inFlight.get(key) === running) inFlight.delete(key); }
+  }
+  async function push(scope, input) {
+    if (!object(input) || Object.keys(input).some(key => !['headSha', 'branch'].includes(key)) || !/^[0-9a-f]{40,64}$/i.test(input.headSha || '') || !branch(input.branch)) throw fail(400, 'Invalid worktree push arguments.');
+    const generation = scope?.generation || 0;
+    const value = binding(scope);
+    await active(scope, generation);
+    if (!['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(value.repository)) throw fail(403, 'Git push is outside the author scratch repository.');
+    const allocation = await allocate(scope);
+    const key = keyFor(scope);
+    if (inFlight.has(key)) throw fail(409, 'A worktree operation is already active.');
+    const running = { generation }; inFlight.set(key, running);
+    try {
+      if (await gitHead(allocation.path) !== input.headSha || await gitStatus(allocation.path)) throw fail(409, 'Worktree push requires the exact clean tested commit.');
+      const tested = await readFile(join(entry(scope), 'tested.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return null; throw fail(503, 'Worktree test evidence is unavailable.'); });
+      let evidence; try { evidence = tested && JSON.parse(tested); } catch { throw fail(503, 'Worktree test evidence is unavailable.'); }
+      if (evidence?.head !== input.headSha) throw fail(409, 'Worktree push requires a passing test on the exact commit.');
+      await active(scope, generation);
+      let grant;
+      try { grant = await scope?.credential?.(); } catch { throw fail(503, 'GitHub push authorization is unavailable; sign in again.'); }
+      if (typeof grant === 'string') grant = { token: grant };
+      if (!grant?.token || grant.scopes && !grant.scopes.includes('repo') && !grant.scopes.includes('public_repo')) throw fail(503, 'GitHub push authorization is unavailable; sign in again.');
+      if (inFlight.get(key) !== running) throw fail(409, 'Agent worktree scope is stale.');
+      const env = { ...gitEnv, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${grant.token}`).toString('base64')}` };
+      const result = await gitPush('git', ['-C', allocation.path, '-c', 'core.hooksPath=/dev/null', 'push', '--porcelain', `https://github.com/${value.repository}.git`, `HEAD:refs/heads/${input.branch}`], { env, timeout: 30000 });
+      if (result.code !== 0) {
+        if (/authentication|permission|forbidden|could not read (?:username|password)|403/i.test(`${result.stdout}\n${result.stderr}`)) throw fail(403, 'GitHub push authorization failed; sign in again.');
+        if (/non-fast-forward|rejected|fetch first/i.test(`${result.stdout}\n${result.stderr}`)) throw fail(409, 'GitHub push branch conflicts with remote state.');
+        throw fail(503, 'GitHub push is unavailable; reconcile the exact branch head before retrying.');
+      }
+      return { headSha: input.headSha, branch: input.branch, repository: value.repository };
+    } finally { if (inFlight.get(key) === running) inFlight.delete(key); }
   }
   async function cancel(scope) {
     const generation = scope?.generation || 0;
@@ -408,7 +502,7 @@ export function createWorktree(options = {}) {
       }
     }
   }
-  return { bind: binding, allocate, ensure: allocate, edit, execute, cancel, recover, register: scope => registerWorktreeTools({ execute, edit }, scope), operations: Object.keys(operations) };
+  return { bind: binding, allocate, ensure: allocate, edit, execute, commit, push, cancel, recover, register: scope => registerWorktreeTools({ execute, edit, commit, push }, scope), operations: Object.keys(operations) };
 }
 
 export function registerWorktreeTools(worktree, scope) {
@@ -423,6 +517,16 @@ export function registerWorktreeTools(worktree, scope) {
     }
   }));
   if (typeof worktree.edit === 'function') tools.push(worktreeEdit(worktree, scope));
+  for (const name of ['commit', 'push']) if (typeof worktree[name] === 'function') tools.push({
+    name: `worktree_${name}`, description: name === 'commit' ? 'Commit explicitly selected retained worktree paths under the verified GitHub author; no network.' : 'Push only the exact clean tested commit to a c5 branch in the original author scratch repository; no force.',
+    parameters: name === 'commit' ? { type: 'object', properties: { message: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } } }, required: ['message', 'paths'], additionalProperties: false } : { type: 'object', properties: { headSha: { type: 'string' }, branch: { type: 'string' } }, required: ['headSha', 'branch'], additionalProperties: false },
+    handler: async args => {
+      let value;
+      try { value = typeof scope === 'function' ? await scope() : scope; }
+      catch (error) { if (error instanceof ServiceError) throw error; throw fail(503, 'Worktree scope is unavailable.'); }
+      return worktree[name](value, args);
+    }
+  });
   return tools;
 }
 

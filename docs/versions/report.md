@@ -10,6 +10,7 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - Evidence: [offline](evidence/offline.log), [Edge cross-session link](evidence/edge.log), [SDK lifecycle](evidence/sdk-lifecycle.log), [Ubuntu host](evidence/ubuntu-26-host.log). Offline: 161 passed/1 optional local Docker skip. Real disposable Edge passed; real owned Ubuntu PostgreSQL `--store-only` passed; `npm run typecheck` and whitespace passed. No fresh GitHub sign-in or live write was invoked.
 - M-36: original-author Stop now accepts blocked runs, cancels/fences stale callbacks and preserves explicit Resume. The blocked state itself was fixture input; product HTTP and disposable Edge controls were exercised. CI Edge installation was changed from Playwright’s unsupported Ubuntu 26 ffmpeg dependency to direct Microsoft Edge apt setup; CI [50802893733](https://github.com/dunalduck0/archon-lite/actions/runs/50802893733) passed including Edge.
 - M-37: SDK completion no longer imposes 60 seconds. The installed SDK 1.0.34 supports an unbounded timer through `Infinity`; explicit Stop still aborts and fences it. Global measured concurrency remains missing.
+- M-38: fixed `worktree_commit` commits explicit retained paths under the verified original GitHub author; `worktree_push` uses that author’s grant, a clean exact tested HEAD and a `c5/` scratch branch only. A real local Git commit and injected Git push prove gating; no live GitHub write occurred. Push intent/outcome is not yet in the durable PR ledger.
 
 ## Version 0.1
 

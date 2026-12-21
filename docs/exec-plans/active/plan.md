@@ -28,6 +28,8 @@ Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair ea
 
 **M-37:** Remove the fixed SDK completion cutoff without removing fixed individual command bounds or explicit Stop. The SDK 1.0.34 timer implementation supports no elapsed completion cutoff; global measured host concurrency remains separate.
 
+**M-38:** Add fixed original-author Git commit and tested exact-HEAD push tools. Keep Git operations inside the retained scratch worktree and use only the original author’s grant for a `c5/` branch; never force or write from host-global credentials. Test real local Git commits and injected push only; durable push intent/outcome is separate.
+
 ## Roadmap
 
 M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-34 are done. M-35 is independent of discovery and live gates. Keep both continuation triggers and SDK proof together: neither registry selection nor adapter resume alone establishes original-run continuity.

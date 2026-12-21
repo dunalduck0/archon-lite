@@ -56,6 +56,42 @@ test('M-28 configured author defaults and explicit immutable bindings do not req
   assert.equal(injected.bind({ ...scope(), actor: { id: 'custom' } }, { repository: 'fixture/repo' }).repository, 'fixture/repo');
 });
 
+test('M-38 fixed Git commit and push use the original scratch author and exact tested clean HEAD', async t => {
+  const root = await temp(t); const path = await source(root, 'source', ar);
+  const calls = []; const docker = fake();
+  const worktree = createWorktree({ root: join(root, 'worktrees'), sources: { [ar]: path }, docker, gitPush: async (...args) => {
+    calls.push(args);
+    return { code: 0, stdout: 'ok' };
+  } });
+  const actor = scope(); const allocation = await worktree.allocate(actor);
+  const tools = Object.fromEntries(worktree.register(() => ({ ...actor, credential: async () => ({ token: 'private-grant', scopes: ['repo'] }) })).map(tool => [tool.name, tool.handler]));
+  await writeFile(join(allocation.path, 'test.js'), 'console.log("changed");\n');
+  await assert.rejects(tools.worktree_commit({ message: 'x', paths: ['.env'] }), e => e.status === 403);
+  await assert.rejects(tools.worktree_commit({ message: 'x', paths: ['../outside'] }), e => e.status === 403);
+  assert.equal((await tools.worktree_test({})).code, 0);
+  const committed = await tools.worktree_commit({ message: 'Fixed fixture', paths: ['test.js'] });
+  assert.equal(committed.headSha, git(allocation.path, 'rev-parse', 'HEAD'));
+  assert.equal(git(allocation.path, 'log', '-1', '--format=%s|%an|%ae'), 'Fixed fixture|dunalduck0|51274745+dunalduck0@users.noreply.github.com');
+  assert.equal(git(path, 'rev-parse', 'HEAD') !== committed.headSha, true);
+  const input = { headSha: committed.headSha, branch: 'c5/fixture' };
+  await assert.rejects(tools.worktree_push(input), e => e.status === 409);
+  assert.equal((await tools.worktree_test({})).code, 0);
+  await assert.rejects(tools.worktree_push({ ...input, branch: 'main' }), e => e.status === 400);
+  await assert.rejects(tools.worktree_push({ ...input, headSha: 'a'.repeat(40) }), e => e.status === 409);
+  await assert.rejects(worktree.push({ ...actor, credential: async () => ({ token: 'private-grant', scopes: ['read:user'] }) }, input), e => e.status === 503);
+  const pushed = await tools.worktree_push(input);
+  assert.deepEqual(pushed, { headSha: committed.headSha, branch: 'c5/fixture', repository: ar });
+  assert.deepEqual(calls[0][1].slice(-2), [`https://github.com/${ar}.git`, 'HEAD:refs/heads/c5/fixture']);
+  assert.equal(calls[0][1].some(value => value.includes('private-grant')), false);
+  assert.equal(calls[0][2].env.GIT_CONFIG_VALUE_0, `AUTHORIZATION: basic ${Buffer.from('x-access-token:private-grant').toString('base64')}`);
+  assert.equal(await tools.worktree_push(input).then(value => value.headSha), committed.headSha);
+  assert.equal(calls.length, 2);
+  await writeFile(join(allocation.path, 'test.js'), 'dirty\n');
+  await assert.rejects(tools.worktree_push(input), e => e.status === 409);
+  const denied = createWorktree({ root: join(root, 'other'), sources: { [ar]: path }, docker, gitPush: () => { throw new Error('must not run'); } });
+  await assert.rejects(denied.push({ ...scope(bob), repository: ar, credential: async () => ({ token: 'private-grant' }) }, input), e => e.status === 403);
+});
+
 test('M-28 independent retained trees from configured source only; mismatch, escaping links and cross-run binding fail', async t => {
   const root = await temp(t);
   const aliceSource = await source(root, 'alice', ar);
@@ -95,7 +131,7 @@ test('M-29 only fixed operations and disposable non-root networkless Docker; no 
   const { worktree, docker } = setup(root, { [ar]: path });
   const current = scope();
   const tools = Object.fromEntries(register(worktree, () => current).map(tool => [tool.name, tool.handler]));
-  assert.deepEqual(Object.keys(tools), ['worktree_status', 'worktree_diff', 'worktree_test', 'worktree_typecheck', 'worktree_build', 'worktree_edit']);
+  assert.deepEqual(Object.keys(tools), ['worktree_status', 'worktree_diff', 'worktree_test', 'worktree_typecheck', 'worktree_build', 'worktree_edit', 'worktree_commit', 'worktree_push']);
   assert.deepEqual(worktree.register(() => current).map(tool => tool.name), Object.keys(tools));
   assert.equal((await tools.worktree_status({})).stdout, ' M test.js\n');
   assert.match((await tools.worktree_diff({})).stdout, /diff --git/);
