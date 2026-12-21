@@ -11,6 +11,18 @@ const claimButton = field('claim-session');
 const holderButton = field('read-holder');
 const claimLifetime = new AbortController();
 let holderPending = false;
+let viewerActor;
+let currentHolder;
+const pendingPath = detail && `/api/sessions/${detail[1]}/pending-requests`;
+const pendingPanel = field('pending-requests');
+const pendingContent = field('pending-content');
+const recordPending = field('record-pending');
+const checkPending = field('check-pending');
+const pendingNotice = field('pending-notice');
+const pendingLifetime = new AbortController();
+let pendingDraft;
+let pendingAction = false;
+let pendingRead = 0;
 const searchForm = field('session-search');
 const searchQuery = field('search-query');
 const searchStatus = field('search-status');
@@ -91,14 +103,17 @@ async function load() {
     return;
   }
   const { viewer, data } = response.body;
+  viewerActor = viewer;
   field('sign-in').hidden = true;
   field('workspace').hidden = false;
   field('viewer').textContent = `Signed in as ${viewer}`;
   if (detail) {
     field('title').textContent = data.title;
     if (!claimLifetime.signal.aborted) {
+      pendingPanel.hidden = false;
       showHolder(data.claimant);
       claimPanel.hidden = false;
+      void refreshPending();
     }
     field('back').hidden = false;
     for (const turn of data.turns) {
@@ -137,6 +152,8 @@ function leave() {
 function showHolder(claimant) {
   const known = typeof claimant === 'string' && /^github-[1-9]\d{0,15}$/.test(claimant) &&
     Number.isSafeInteger(Number(claimant.slice(7)));
+  currentHolder = known ? claimant : undefined;
+  syncPendingControls();
   field('session-holder').textContent = known ? `Current holder: ${claimant}` : 'Current holder: unknown';
   claimButton.disabled = !known;
   return known;
@@ -144,6 +161,7 @@ function showHolder(claimant) {
 
 function clearClaim() {
   claimLifetime.abort();
+  clearPending();
   claimPanel.hidden = true;
   field('session-holder').textContent = '';
   field('claim-status').textContent = '';
@@ -168,6 +186,7 @@ async function checkHolder(claim) {
     }
     if (status === 200 && showHolder(body?.claimant)) {
       notice.textContent = '';
+      void refreshPending();
       return;
     }
   } catch {
@@ -183,6 +202,102 @@ async function checkHolder(claim) {
 
 claimButton.addEventListener('click', () => checkHolder(true));
 holderButton.addEventListener('click', () => checkHolder(false));
+
+const pendingVisible = () => pendingPath && !pendingPanel.hidden && !pendingLifetime.signal.aborted;
+function syncPendingControls() {
+  recordPending.disabled = !pendingVisible() || !currentHolder || currentHolder !== viewerActor ||
+    pendingAction || !!pendingDraft;
+  pendingContent.disabled = recordPending.disabled;
+  checkPending.hidden = !pendingVisible() || !pendingDraft;
+  checkPending.disabled = pendingAction;
+}
+
+function clearPending() {
+  pendingLifetime.abort();
+  pendingPanel.hidden = true;
+  pendingDraft = undefined;
+  pendingContent.value = '';
+  for (const id of ['pending-notice', 'pending-summary', 'pending-list']) field(id).textContent = '';
+  syncPendingControls();
+}
+
+function pendingDenied(status) {
+  if (status !== 401 && status !== 403) return false;
+  clearClaim();
+  message('Reload to check your sign-in and Session access.');
+  return true;
+}
+
+async function refreshPending() {
+  if (!pendingVisible()) return;
+  const revision = ++pendingRead;
+  const current = () => pendingVisible() && revision === pendingRead;
+  const list = field('pending-list');
+  const summary = field('pending-summary');
+  list.textContent = '';
+  summary.textContent = 'Checking pending requests…';
+  try {
+    const { status, body } = await request(pendingPath, { signal: pendingLifetime.signal });
+    if (!pendingVisible() || pendingDenied(status) || !current()) return;
+    if (status !== 200 || !Array.isArray(body?.requests) || body.requests.length > 20 ||
+        !body.requests.every(item => item?.status === 'pending' &&
+          /^github-[1-9]\d{0,15}$/.test(item.author) && typeof item.content === 'string')) throw new Error();
+    for (const { author, content } of body.requests) {
+      const item = document.createElement('li');
+      item.textContent = `${author}: ${content}`;
+      list.append(item);
+    }
+    summary.textContent = body.requests.length ? '' : 'No pending requests recorded.';
+  } catch {
+    if (current()) summary.textContent = 'Pending requests unavailable.';
+  }
+}
+
+async function submitPending(reconcile) {
+  if (!pendingVisible() || pendingAction || (reconcile ? !pendingDraft : recordPending.disabled)) return;
+  if (!reconcile) {
+    const content = pendingContent.value;
+    if (!content || !content.isWellFormed() || content.includes('\0') || new TextEncoder().encode(content).length > 512) {
+      pendingNotice.textContent = 'Enter 1–512 UTF-8 bytes of valid request text.';
+      return;
+    }
+    pendingDraft = JSON.stringify({ requestId: crypto.randomUUID(), content });
+  }
+  pendingAction = true;
+  syncPendingControls();
+  pendingNotice.textContent = reconcile ? 'Checking this request…' : 'Recording request…';
+  try {
+    const { status, body } = await request(reconcile ? `${pendingPath}/reconcile` : pendingPath, {
+      ...post, signal: pendingLifetime.signal, headers: { 'Content-Type': 'application/json' }, body: pendingDraft,
+    });
+    if (!pendingVisible() || pendingDenied(status)) return;
+    if (status === (reconcile ? 200 : 201) && body?.status === 'pending') {
+      pendingDraft = undefined;
+      pendingContent.value = '';
+      pendingNotice.textContent = 'Pending request recorded.';
+      void refreshPending();
+      return;
+    }
+    if (!reconcile && status === 400 && body?.error?.code === 'invalid_request') {
+      pendingDraft = undefined;
+      pendingNotice.textContent = 'Request text was refused.';
+      return;
+    }
+    if (body?.error?.code === 'pending_not_holder') showHolder();
+  } catch {
+    // Keep the exact original payload in page memory. Never resend it.
+  } finally {
+    pendingAction = false;
+    syncPendingControls();
+  }
+  if (pendingVisible()) pendingNotice.textContent = reconcile
+    ? 'Pending request not confirmed. Do not resend.'
+    : 'Pending request not confirmed. Check my pending request; do not resend.';
+}
+
+recordPending.addEventListener('click', () => submitPending(false));
+checkPending.addEventListener('click', () => submitPending(true));
+field('refresh-pending').addEventListener('click', () => refreshPending());
 
 function resetSearch() {
   searchAttempt?.abort();

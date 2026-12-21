@@ -141,3 +141,11 @@
 | Does claiming transfer control over accepted work? | No. Last committed explicit claim wins; same-holder claim is a no-op. Claim changes only the holder. |
 | How should a browser handle an uncertain claim? | Read the currently committed holder through the protected route; never repeat the POST automatically. |
 | Approve implementation and publication? | Yes, for the guarded handoff and readback only. Publish the exact candidate as a controlled checkpoint, not a release or independent review result. |
+
+## v0.19
+
+| Question | Arena proxy decision |
+|---|---|
+| Admit and execute a task in the same increment? | No. Record a pending request and show that it has not dispatched. Use an explicit additive OAuth migration; no execution slot or external effects. |
+| Who may submit and reconcile? | Require the current holder at commit. Bind original author and fixed repository server-side. Only that author can reconcile the exact request, including after handoff; members see bounded status only. |
+| Keep the design within its word ceiling? | Move the fixed validation contract verbatim to its own linked document. Approve flow 19, its plan and implementation for controlled publication only. |

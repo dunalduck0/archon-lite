@@ -12,13 +12,14 @@ import { privateDir, privateFile, readDatabaseSettings } from '../src/conversati
 import { oauthAccountActor, openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
 import { oauthAdmission } from '../src/server/oauth-admission.ts';
 import { listenOAuth, oauthOrigin } from '../src/server/oauth-http.ts';
+import { requireOAuthPendingSchema } from '../src/server/oauth-pending-requests.ts';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
 import { githubOAuth } from '../src/server/oauth-provider.ts';
 import { createCopilotAccessRunner, createCopilotAccessRuntime } from '../src/model/copilot-access.ts';
 import { createOAuthValidationQueue } from '../src/server/oauth-validation-queue.ts';
 import { createOAuthValidationSlot } from '../src/server/oauth-validation-slot.ts';
 import { createOAuthValidationStore } from '../src/server/oauth-validation-store.ts';
-import { oauthMetadataOptions, oauthValidationRoutes } from '../src/server/start-oauth.ts';
+import { oauthMetadataOptions, oauthRepositoryBinding, oauthValidationRoutes } from '../src/server/start-oauth.ts';
 import { sql } from './c4-postgres.ts';
 
 const accounts = [51274745, 371530974];
@@ -51,7 +52,7 @@ async function main() {
     // Synthetic provisioning only. The one-use setup ticket is not a cookie or
     // grant. Only the pinned Alice profile receives a Set-Cookie; no cookie is exported.
     const ticket = randomBytes(32).toString('base64url');
-    const grants = await openOAuthGrantStore(settings, key);
+    const grants = await openOAuthGrantStore(settings, key, requireOAuthPendingSchema);
     const { secret } = await grants.commit(accounts[0], marker(accounts[0])).finally(() => grants.close());
     await mark('seed-ticket', ticket);
     let available = true;
@@ -91,7 +92,7 @@ async function main() {
   let path: 'probe' | 'queue' | undefined;
   if (!liveExisting) await mkdir(runtime, { mode: 0o700 });
   const reads = await openOAuthWorkspaceReads(settings);
-  const grants = await openOAuthGrantStore(settings, key);
+  const grants = await openOAuthGrantStore(settings, key, requireOAuthPendingSchema);
   const transport: typeof fetch = async (url, init) => {
     if (phase === 'profile-sign-in' && init?.method === 'POST' && init.redirect === 'error') {
       if (url === 'https://github.com/login/device/code') {
@@ -232,7 +233,7 @@ async function main() {
     pause: (ms, signal) => delay(ms, undefined, { signal }),
   }, {
     slot: existing ? undefined : slot, observe: stage => console.log(`OAuth Copilot access: ${stage}`),
-  }, metadataEnabled ? oauthMetadataOptions(transport) : undefined);
+  }, metadataEnabled ? oauthMetadataOptions(transport) : undefined, oauthRepositoryBinding);
   try {
     if (existing) {
       // The gate is for the initial validation, never startup dispatch or replay.

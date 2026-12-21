@@ -40,6 +40,18 @@
       <button id="repository-metadata" type="button" hidden>Check repository metadata</button>
       <p id="metadata-result" role="status"></p>
       <button id="copilot-access" type="button" hidden>Test Copilot access</button>
+      <section id="pending-requests" aria-labelledby="pending-heading" hidden>
+        <h3 id="pending-heading">Pending Session requests</h3>
+        <p>Only the current holder can record a request. Recording does not start work.</p>
+        <label for="pending-content">Request text (1–512 UTF-8 bytes)</label>
+        <textarea id="pending-content" disabled></textarea>
+        <button id="record-pending" type="button" disabled>Record pending request</button>
+        <button id="check-pending" type="button" hidden>Check my pending request</button>
+        <p id="pending-notice" role="status"></p>
+        <button id="refresh-pending" type="button">Refresh pending requests</button>
+        <p id="pending-summary" role="status"></p>
+        <ul id="pending-list" aria-label="Shared pending requests" aria-live="polite"></ul>
+      </section>
       <section id="validation" aria-labelledby="validation-heading" hidden>
         <h3 id="validation-heading">Copilot validation</h3>
         <p>Queue a fixed validation for this Session. The work continues after you leave.</p>

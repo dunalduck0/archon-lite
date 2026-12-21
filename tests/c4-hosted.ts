@@ -111,6 +111,7 @@ test('Linux fixture HTTPS checks navigation, ambiguity and actual membership bef
       assert.doesNotMatch((await call(`/sessions/${nativeId}`, { cookie: auth })).text, /session-search|Search retained Sessions|session-claim|Current holder/);
       assert.equal((await call('/api/sessions/search', { ...form, cookie: auth, body: 'synthetic search' })).code, 404);
       assert.equal((await call(`/api/sessions/${nativeId}/oauth-claim`, { ...form, cookie: auth })).code, 404);
+      assert.equal((await call(`/api/sessions/${nativeId}/pending-requests`, { cookie: auth })).code, 404);
       assert.equal((await call(`/api/sessions/${nativeId}/oauth-holder`, { cookie: auth })).code, 404);
       const delivery = `${sessions}/delivery-status`;
       const simulation = `${sessions}/delivery-simulation`;
@@ -423,6 +424,7 @@ test('Linux LAN HTTPS: private provisioning, preserved history, delayed authoriz
     assert.doesNotMatch((await get(`/sessions/${nativeId}`, alice)).text, /session-search|Search retained Sessions|session-claim|Current holder/);
     assert.equal((await post('/api/sessions/search', alice, { text: 'synthetic search' })).code, 404);
     assert.equal((await call(`/api/sessions/${nativeId}/oauth-claim`, { method: 'POST', cookie: alice })).code, 404);
+    assert.equal((await call(`/api/sessions/${nativeId}/pending-requests`, { cookie: alice })).code, 404);
     assert.equal((await get(`/api/sessions/${nativeId}/oauth-holder`, alice)).code, 404);
     const inactiveDelivery = await get(`${read}/delivery-status`, alice);
     assert.equal(inactiveDelivery.code, 404);

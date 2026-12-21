@@ -5,7 +5,11 @@ import { oauthAccountActor } from '../conversation/workspace-store.ts';
 import type { AccessAttempt, AccessResult } from '../model/copilot-access.ts';
 import { verificationUrl, type OAuthProvider } from './oauth-provider.ts';
 import { checkRepositoryMetadata, type RepositoryBinding } from './oauth-repository-metadata.ts';
+import { createOAuthPendingRequests, type PendingAction, type PendingBinding } from './oauth-pending-requests.ts';
 import type { createOAuthValidationSlot } from './oauth-validation-slot.ts';
+
+export { decodePendingInput, maxPendingEnvelope } from './oauth-pending-requests.ts';
+export type { PendingAction } from './oauth-pending-requests.ts';
 
 type Grants = Omit<Awaited<ReturnType<typeof openOAuthGrantStore>>, 'close'>;
 type RecoveryStage = 'missing-recovery-cookie' | 'attempt-limited' | 'recovery-record-unavailable' |
@@ -57,7 +61,7 @@ export const clearOAuthCookies = () => [bindingName, sessionName, recoveryName].
 
 export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: readonly number[],
   isMember: (actor: string) => Promise<boolean>, timing = { now: Date.now, pause }, access: AccessOptions = {},
-  metadata?: MetadataOptions) {
+  metadata?: MetadataOptions, pendingBinding?: PendingBinding) {
   const ids = new Set(roster);
   if (!ids.size || ids.size > 10 || ids.size !== roster.length ||
       roster.some(id => !Number.isSafeInteger(id) || id < 1)) throw new Error('Invalid OAuth roster');
@@ -68,6 +72,7 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
   let activeAccess: { session: Session; controller: AbortController; done: Promise<AccessOutcome> } | undefined;
   const recentStarts: number[] = [];
   const now = timing.now;
+  const pendingRequests = pendingBinding && createOAuthPendingRequests(grants, pendingBinding);
   const allowed = (id: number) => ids.has(id) && isMember(oauthAccountActor(id));
   const active = (browser: string, attempt: Attempt) =>
     attempts.get(browser) === attempt && !attempt.controller.signal.aborted && now() < attempt.expiresAt;
@@ -287,6 +292,12 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
       const authority = localAuthority(browser, token, recovery, signal);
       if (!authority?.fresh()) return false;
       return grants.claimSession(recovery, authority.accountId, authority.generation, id, authority.fresh);
+    },
+    async pendingRequests(browser: string, token: string, recovery: string, id: string, signal: AbortSignal,
+      action: PendingAction) {
+      const authority = localAuthority(browser, token, recovery, signal);
+      if (!authority?.fresh() || !pendingRequests) return;
+      return pendingRequests({ ...authority, id, secret: recovery }, action);
     },
     async repositoryMetadata(browser: string, token: string, isSessionMember: (actor: string) => Promise<boolean>,
       request: AbortSignal) {

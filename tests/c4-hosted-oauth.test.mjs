@@ -232,7 +232,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   const script = await readFile(new URL('../src/web/oauth.js', import.meta.url), 'utf8');
   const id = 'abcdefghijklmnopqrstuvwx';
   const detail = `/sessions/${id}`;
-  async function page(pathname, authorized) {
+  async function page(pathname, authorized, claimant = 'github-2') {
     const fields = new Map(), calls = [];
     const node = () => ({ hidden: true, disabled: false, textContent: '', append() {},
       addEventListener(_name, listen) { this.click = listen; } });
@@ -243,17 +243,20 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     const reply = Promise.withResolvers();
     const holder = Promise.withResolvers();
     const logout = Promise.withResolvers();
+    const pendingLookup = Promise.withResolvers();
     const location = { pathname, replace() {}, reload() {} };
     runInNewContext(script, {
       document: { getElementById: field, createElement: node }, location, addEventListener() {},
-      AbortController, TextEncoder, setTimeout, clearTimeout,
+      AbortController, TextEncoder, crypto, setTimeout, clearTimeout,
       async fetch(path, options) {
+        if (path.endsWith('/pending-requests') && options.method !== 'POST') return Response.json({ requests: [] });
         calls.push({ path, options });
         if (path === '/api/logout') return logout.promise;
         if (path.endsWith('/oauth-holder')) return holder.promise;
+        if (path.endsWith('/pending-requests/reconcile')) return pendingLookup.promise;
         if (options.method === 'POST') return reply.promise;
         return authorized ? Response.json({ viewer: 'github-1',
-          data: pathname === '/' ? [] : { title: 'Session', claimant: 'github-2', turns: [] } })
+          data: pathname === '/' ? [] : { title: 'Session', claimant, turns: [] } })
           : new Response('{}', { status: 401 });
       },
     });
@@ -263,6 +266,9 @@ test('only an authorized detail exposes the opt-in action and the browser discar
       searchStatus: field('search-status'),
       claim: field('claim-session'), claimPanel: field('session-claim'), holder: field('session-holder'),
       readHolder: field('read-holder'), claimStatus: field('claim-status'), holderReply: holder,
+      pendingPanel: field('pending-requests'), record: field('record-pending'),
+      pendingContent: field('pending-content'), pendingNotice: field('pending-notice'),
+      pendingCheck: field('check-pending'), pendingLookup,
       metadataResult: field('metadata-result'), signOut: field('logout'), status: field('status'), calls, reply, logout };
   }
   for (const [path, authorized] of [['/', true], [detail, false]]) {
@@ -271,9 +277,45 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     await view.button.click();
     assert.equal(view.metadata.hidden, true);
     assert.equal(view.claimPanel.hidden, true);
+    assert.equal(view.pendingPanel.hidden, true);
     assert.equal(view.calls.length, 1);
   }
   const view = await page(detail, true);
+  assert.equal(view.pendingPanel.hidden, false, 'authorized members see the pending list');
+  assert.equal(view.record.disabled, true, 'nonholder cannot submit');
+  assert.equal((await page(detail, true, 'github-1')).record.disabled, false, 'holder can submit');
+  for (const outcome of [404, 409, 'logout']) {
+    const draft = await page(detail, true, 'github-1');
+    draft.pendingContent.value = '  literal 🐈\r\n';
+    const inFlight = draft.record.click();
+    await draft.record.click();
+    draft.reply.reject(new Error('synthetic dropped response'));
+    await inFlight;
+    assert.match(draft.pendingNotice.textContent, /do not resend/);
+    await draft.record.click();
+    assert.equal(draft.calls.length, 2, 'one original write only');
+    draft.pendingContent.value = 'not the original';
+    const lookup = draft.pendingCheck.click();
+    await draft.pendingCheck.click();
+    const [submission, reconciliation] = draft.calls.slice(1);
+    assert.equal(submission.options.body, reconciliation.options.body);
+    assert.equal(JSON.parse(submission.options.body).content, '  literal 🐈\r\n');
+    assert.equal(reconciliation.path, `/api${detail}/pending-requests/reconcile`);
+    if (outcome === 'logout') {
+      const leaving = draft.signOut.click();
+      draft.pendingLookup.resolve(Response.json({ status: 'pending' }));
+      draft.logout.resolve(Response.json({ ok: true }));
+      await Promise.all([lookup, leaving]);
+      assert.equal(draft.pendingPanel.hidden, true);
+      assert.equal(draft.pendingContent.value, '');
+      assert.equal(draft.pendingNotice.textContent, '');
+    } else {
+      draft.pendingLookup.resolve(Response.json({}, { status: outcome }));
+      await lookup;
+      assert.equal(draft.record.disabled, true);
+      assert.match(draft.pendingNotice.textContent, /not confirmed/);
+    }
+  }
   assert.equal(view.claimPanel.hidden, false, 'authorized detail must expose the current holder and Claim');
   assert.equal(view.holder.textContent, 'Current holder: github-2');
   const ambiguous = await page(detail, true);

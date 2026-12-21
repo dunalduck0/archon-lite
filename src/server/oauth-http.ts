@@ -4,7 +4,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
 import type { Duplex } from 'node:stream';
 import { type openOAuthWorkspaceReads, sessionIdPattern } from '../conversation/workspace-store.ts';
-import { clearOAuthCookies, newOAuthBrowser, oauthCookies, oauthSessionCookies, type oauthAdmission } from './oauth-admission.ts';
+import { clearOAuthCookies, decodePendingInput, maxPendingEnvelope, newOAuthBrowser, oauthCookies,
+  oauthSessionCookies, type oauthAdmission, type PendingAction } from './oauth-admission.ts';
 import { fixedValidationContent, type createOAuthValidationStore } from './oauth-validation-store.ts';
 
 type Reads = Awaited<ReturnType<typeof openOAuthWorkspaceReads>>;
@@ -18,6 +19,7 @@ const detail = /^\/(api\/)?sessions\/([A-Za-z0-9_-]{24})$/;
 const copilotAccess = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-access$/;
 const repositoryMetadata = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/repository-metadata$/;
 const sessionClaim = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/(oauth-claim|oauth-holder)$/;
+const pendingRequests = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/pending-requests(\/reconcile)?$/;
 const copilotValidation = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-validation(\/reconcile)?$/;
 const maxValidationBytes = 256;
 const searchPath = '/api/sessions/search';
@@ -85,7 +87,8 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const metadataId = method === 'POST' ? repositoryMetadata.exec(path)?.[1] : undefined;
     const searchRoute = path.split('?', 1)[0] === searchPath;
     const claimRoute = sessionClaim.exec(path.split('?', 1)[0]);
-    if (metadataId || searchRoute || claimRoute) res.setHeader('Cache-Control', 'private, no-store');
+    const pendingRoute = pendingRequests.exec(path.split('?', 1)[0]);
+    if (metadataId || searchRoute || claimRoute || pendingRoute) res.setHeader('Cache-Control', 'private, no-store');
     const origins = request.origin ?? [];
     if (request.host?.length !== 1 || request.host[0] !== authority.host || origins.length > 1 ||
         (origins.length === 1 && origins[0] !== oauthOrigin) || (method === 'POST' && origins.length !== 1) ||
@@ -95,6 +98,38 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const queued = copilotValidation.exec(path);
     const queuedPost = queued && method === 'POST';
     const lengths = request['content-length'] ?? [];
+    if (pendingRoute) {
+      const [exact, id, reconciliation] = pendingRoute;
+      if (exact !== path || (method !== 'POST' && (method !== 'GET' || reconciliation)))
+        return fail(res, 404, 'invalid_request');
+      const length = Number(lengths[0]);
+      if (request['transfer-encoding'] || request['content-encoding'] || (method === 'POST'
+        ? lengths.length !== 1 || !/^[1-9]\d{0,3}$/.test(lengths[0]) || length > maxPendingEnvelope ||
+          request['content-type']?.length !== 1 || request['content-type'][0] !== 'application/json'
+        : lengths.length > 0 && lengths.join() !== '0')) return fail(res, 400, 'invalid_request');
+      const state = oauthCookies(request.cookie ?? []);
+      if (!state?.browser || !state.session || !state.recovery) return fail(res, 401, 'unauthorized');
+      const abort = new AbortController();
+      res.once('close', () => abort.abort());
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]);
+      let action: PendingAction = { kind: 'list' };
+      if (method === 'POST') {
+        const body = await readBody(req, length);
+        if (res.destroyed) return;
+        const input = body && decodePendingInput(body);
+        if (!input) return fail(res, 400, 'invalid_request');
+        action = { kind: reconciliation ? 'lookup' : 'submit', input };
+      }
+      const result = await identity.pendingRequests(state.browser, state.session, state.recovery, id, signal, action);
+      if (res.destroyed) return;
+      if (!result?.current()) return fail(res, 403, 'pending_denied');
+      const { value } = result;
+      if (value === 'not_holder') return fail(res, 409, 'pending_not_holder');
+      if (value === 'conflict') return fail(res, 409, 'request_conflict');
+      if (value === 'missing') return fail(res, 404, 'request_unknown');
+      return Array.isArray(value) ? json(res, 200, { requests: value }) :
+        json(res, action.kind === 'submit' ? 201 : 200, { status: value });
+    }
     if (searchRoute) {
       if (method !== 'POST' || path !== searchPath) return fail(res, 404, 'invalid_request');
       const length = Number(lengths[0]);

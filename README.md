@@ -95,11 +95,14 @@ On Ubuntu, create a **separate, empty** private PostgreSQL database using the ro
 ```sh
 node -e "require('node:fs').writeFileSync(process.env.C4_OAUTH_KEY_FILE, require('node:crypto').randomBytes(32), { flag: 'wx', mode: 0o600 })"
 node src/server/oauth-provision.ts
+node src/server/oauth-provision.ts --upgrade-pending
 ```
 
 The offline command seeds one shared Session for GitHub numeric accounts `51274745` and `371530974`, marks it OAuth-only, and creates empty grant, recovery and validation tables. It does not start HTTPS, exchange codes, or contact GitHub. It refuses to reinitialize or convert any nonempty database. Keep the same key private and available separately from SQL across restarts. A lost key or unconfirmed database operation does not authorize recovery; do not generate a replacement key or rerun provisioning against the existing database.
 
 For an existing marked v0.14 OAuth-only database, stop its app and retain a verified private backup. With `C4_DATABASE_FILE` pointing to that database and `C4_OAUTH_KEY_FILE` still pointing to its **original** key, run `node src/server/oauth-provision.ts --upgrade-validation` offline on Ubuntu. This adds validation storage without reseeding the shared Session or replacing its existing grants or recovery records. It refuses legacy or incomplete storage, the wrong key, another writer, and already-upgraded databases. If confirmation is lost, stop; do not rerun or treat it as confirmed.
+
+For an existing v0.18 OAuth-only provision (including a populated workspace), stop the app and preserve a verified private backup of the database and its original key. Run `node src/server/oauth-provision.ts --upgrade-pending` offline using that provision and key. For a fresh provision or a successful v0.14 validation upgrade, this is a separate final installation step. It adds only the pending table and its indexes; existing validation fences and other rows stay in place. The command refuses incompatible, partial or already installed storage, the wrong key, and writer contention. If confirmation is lost, stop; do not retry or repair. The OAuth app refuses to start without verified pending storage, even when Copilot is not configured.
 
 ### Start OAuth-only Sessions
 
@@ -110,6 +113,10 @@ Opening the sign-in page does not contact GitHub. After the operator confirms th
 For a bounded recovery diagnosis, start the OAuth app with `C4_OAUTH_RECOVERY_DIAGNOSTICS=1`, then retry **Continue in this browser** once from the original profile. The operator log records only a fixed outcome label, such as `missing-recovery-cookie` or `recovery-record-unavailable`; it never includes cookie values, account identifiers, or provider responses. Unset the flag after the check. A denial is not permission to start another sign-in.
 
 On an admitted OAuth Session detail, **Queue Copilot validation** saves one fixed request. It is separate from **Test Copilot access** and does not require the tab to stay open after acceptance. Use **Refresh validation status** to see redacted outcomes shared by Session members. If acceptance is not confirmed, use **Check my submission** in the same page. This looks up the original ID and content without sending again. Keep the page open while checking: the lookup data stays in page memory. A missing or unavailable lookup is not permission to submit again.
+
+**Record pending request** is separate from Copilot validation. Only the current holder can record 1–512 UTF-8 bytes of literal text; do not enter credentials. Recording does not dispatch, run a model or contact GitHub. Members can refresh the latest 20 requests for that Session, without request IDs. If a submission is not confirmed, keep the page open and use **Check my pending request**. The original author can check after a Claim handoff, but list visibility, a missing match or a conflict is not permission to resend.
+
+For pending installation and startup proof, run `C4_CLAIM_CHECKOUT=/absolute/private/frozen/checkout node --test --test-concurrency=1 tests/c4-oauth-pending.ts` on Ubuntu. Use a separate, installed, matching frozen v0.18 stage under `~/arena/c4`; never point the test at an existing provision. The controlled pair below drops Alice's committed pending response, checks literal member readback and Bob's initial submission denial, then has Alice reconcile without replay after Bob claims.
 
 **Check repository metadata** is a separate action on admitted Session detail. It checks the current GitHub account again, then asks GitHub once for metadata about that account's server-selected repository. The result appears only in the requesting view; reload, exit, logout or denial clears it. Ordinary pages and Copilot actions never request repository metadata. **Matching metadata visible** means GitHub returned the exact repository identity. If GitHub also reports pull permission, that is not proof of content access or write permission. **Not verified** means GitHub did not find the repository or the identity did not match; **Unavailable** means the metadata could not be checked. The action never reads contents, changes a repository or queues work.
 

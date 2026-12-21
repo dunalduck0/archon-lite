@@ -5,6 +5,7 @@ import { privateFile, readDatabaseSettings } from '../conversation/private-input
 import { oauthAccountActor, openOAuthWorkspaceReads } from '../conversation/workspace-store.ts';
 import { oauthAdmission } from './oauth-admission.ts';
 import { listenOAuth, oauthOrigin } from './oauth-http.ts';
+import { requireOAuthPendingSchema } from './oauth-pending-requests.ts';
 import { githubOAuth } from './oauth-provider.ts';
 import { createOAuthValidationQueue } from './oauth-validation-queue.ts';
 import { createOAuthValidationSlot } from './oauth-validation-slot.ts';
@@ -14,9 +15,10 @@ const recordedRepositories = new Map([
   [51274745, { repositoryId: 1504639944, repository: 'dunalduck0/archon-lite-arena' }],
   [371530974, { repositoryId: 1504658988, repository: 'dunalduck2/archon-lite-arena-bob' }],
 ]);
+export const oauthRepositoryBinding = (accountId: number) => recordedRepositories.get(accountId);
 
 export function oauthMetadataOptions(request: typeof fetch = fetch) {
-  return { binding: (accountId: number) => recordedRepositories.get(accountId), request };
+  return { binding: oauthRepositoryBinding, request };
 }
 
 export function oauthValidationRoutes(queue: Pick<ReturnType<typeof createOAuthValidationQueue>, 'submit'>,
@@ -25,7 +27,7 @@ export function oauthValidationRoutes(queue: Pick<ReturnType<typeof createOAuthV
     lookup: store.lookup,
     status: store.status,
     async submit(input: Omit<Parameters<typeof queue.submit>[0], 'repositoryId' | 'repository'>) {
-      const recorded = recordedRepositories.get(input.accountId);
+      const recorded = oauthRepositoryBinding(input.accountId);
       return recorded ? queue.submit({ ...input, ...recorded }) : 'forbidden' as const;
     },
   };
@@ -37,7 +39,7 @@ export async function startOAuth() {
     readDatabaseSettings(), privateFile('C4_TLS_CERT_FILE'), privateFile('C4_TLS_KEY_FILE'), readOAuthGrantKey(),
   ]);
   const reads = await openOAuthWorkspaceReads(database);
-  const grants = await openOAuthGrantStore(database, grantKey);
+  const grants = await openOAuthGrantStore(database, grantKey, requireOAuthPendingSchema);
   const { C4_OAUTH_ACCESS_DIR: runtimeDirectory, C4_OAUTH_ACCESS_CLI: cliExecutable } = process.env;
   const slot = runtimeDirectory && cliExecutable ?
     createOAuthValidationSlot(join(homedir(), 'arena/c4'), async attempt => {
@@ -63,7 +65,7 @@ export async function startOAuth() {
     observeRecovery: process.env.C4_OAUTH_RECOVERY_DIAGNOSTICS === '1'
       ? stage => console.log(`OAuth browser recovery: ${stage}`)
       : undefined,
-  }, oauthMetadataOptions());
+  }, oauthMetadataOptions(), oauthRepositoryBinding);
   try {
     const server = await listenOAuth(reads, identity, cert, key, queue && oauthValidationRoutes(queue, store));
     const stop = () => {

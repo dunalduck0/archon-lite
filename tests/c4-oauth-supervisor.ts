@@ -110,8 +110,8 @@ try {
       await delay(250, undefined, { signal });
     }
   }
-  const run = (file: string, childEnv: NodeJS.ProcessEnv = env) =>
-    command(process.execPath, [file], { env: childEnv, signal, timeout: 12_000, maxBuffer: 8_192 });
+  const run = (file: string, childEnv: NodeJS.ProcessEnv = env, ...args: string[]) =>
+    command(process.execPath, [file, ...args], { env: childEnv, signal, timeout: 12_000, maxBuffer: 8_192 });
   const candidate = async () => {
     const result = await run('tests/c4-candidate-id.ts');
     const digest = result.stdout.trim();
@@ -174,6 +174,8 @@ try {
   const childEnv = { ...env, C4_DATABASE_FILE: fixture.settingsFile, C4_OAUTH_KEY_FILE: keyFile };
   const provision = await run('src/server/oauth-provision.ts', childEnv);
   assert.ok(provision.stdout === 'Private OAuth provision confirmed.\n' && !provision.stderr);
+  const pendingUpgrade = await run('src/server/oauth-provision.ts', childEnv, '--upgrade-pending');
+  assert.ok(pendingUpgrade.stdout === 'Private OAuth pending upgrade confirmed.\n' && !pendingUpgrade.stderr);
   const reads = await openOAuthWorkspaceReads(fixture.settings);
   const alice = await reads.list('github-51274745');
   const bob = await reads.list('github-371530974');
@@ -349,12 +351,20 @@ try {
     assert.ok(recoveryLifetimes.length === 2 && recoveryLifetimes.every(({ remaining }) =>
       remaining <= 7 * 86_400_000 && remaining > 7 * 86_400_000 - 240_000));
     await Promise.all(['alice-fixture', 'bob-fixture'].map(name => rm(join(control, name))));
+    const pending = () => sql(fixture.settings, async connection => (await connection.query(
+      `SELECT account_id::text, session_id, repository_id::text, repository, content, state
+       FROM public.c4_oauth_pending ORDER BY ordinal`)).rows);
+    const expectedPending = [{ account_id: String(aliceID), session_id: sessionId, repository_id: '1504639944',
+      repository: 'dunalduck0/archon-lite-arena', content: 'Pending <b>literal</b> 🐈', state: 'pending' }];
+    const admissionCalls = app.lines();
+    assert.deepEqual(await pending(), []);
     await put('access-ready');
-    stage = 'explicit claim transfer and return without other changes';
+    stage = 'pending acknowledgment loss, claim transfer and author-only readback';
     await waitFor('claim-transferred');
     assert.equal((await reads.read(alice[0].claimant, sessionId))?.claimant, `github-${bobID}`);
     assert.deepEqual(await grantState(), admitted);
     assert.deepEqual(await validations(), []);
+    assert.deepEqual(await pending(), expectedPending);
     assert.deepEqual(sdkLines(app.lines()), []);
     assert.deepEqual(repositoryLines(app.lines()), []);
     await put('claim-checked');
@@ -362,6 +372,9 @@ try {
     assert.ok(await snapshot() === before);
     assert.deepEqual(await grantState(), admitted);
     assert.deepEqual(await validations(), []);
+    assert.deepEqual(await pending(), expectedPending);
+    assert.deepEqual(app.lines(), admissionCalls);
+    await put('pending-checked');
     stage = 'both accepted bindings, probe exclusion and confirmed retirement';
     await waitFor('validations-complete');
     const expected = [[aliceID, 1504639944, 'dunalduck0/archon-lite-arena'],
@@ -386,6 +399,7 @@ try {
     stage = 'same-volume PostgreSQL and application restart';
     await fixture.restart();
     assert.deepEqual(await validations(), expected);
+    assert.deepEqual(await pending(), expectedPending);
     app = await begin('after');
     await ready();
     await put('restarted');
@@ -393,6 +407,7 @@ try {
     await waitFor('done');
     assert.deepEqual(app.lines(), [1, 2, 3].map(count => `Controlled OAuth identity ${aliceID} ${count}.`));
     assert.deepEqual(await validations(), expected);
+    assert.deepEqual(await pending(), expectedPending);
     const signedOut = await grantState();
     assert.deepEqual(signedOut, { ...admitted, bindings: 0 });
     assert.ok(await snapshot() === before && await candidate() === digest);

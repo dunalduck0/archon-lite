@@ -133,3 +133,11 @@
 - **Adds:** Explicit OAuth Session Claim and protected readback. The last committed claim transfers the turn without changing accepted authors or work. Lost acknowledgment is reconciled by reading the holder, not repeating Claim.
 - **Verification:** The [111-input candidate](../exec-plans/active/session-claim.md#progress-log) passed both package gates, Windows localhost Edge, 39 hosted and 24 OAuth Ubuntu PostgreSQL tests, and the controlled pinned Edge pair. Real COMMIT acknowledgment loss fenced the writer without replay; browser response loss used readback without another POST. Claim made no provider or execution calls. Disposable resources were removed.
 - **Deferred:** Live acceptance, independent review, holder-gated task admission and original-author run controls. This checkpoint does not change the last live-accepted release.
+
+## v0.19 — Holder-gated task admission (controlled checkpoint)
+
+- **Window:** 2026-12-21, approximately 02:29–02:54 PST (UTC−08:00).
+- **Artifacts:** [Design](../design-docs/design.md#19-admit-an-oauth-session-task) (2,898 words) and [M-19](../exec-plans/active/pending-requests.md) (1,822 words); release snapshots deferred.
+- **Adds:** The current holder can record a pending task bound to its original author and server-selected repository. Members can read bounded pending status; only the author can reconcile a lost acknowledgment. No dispatch or external calls.
+- **Verification:** The [113-input candidate](../exec-plans/active/pending-requests.md#progress-log) passed both package gates, Windows localhost Edge, 39 hosted and 27 OAuth Ubuntu PostgreSQL tests, migration/startup checks and pinned two-profile Edge. Migration preserved existing fences; a real lost COMMIT acknowledgment left one durable task, and the original author read it back after restart without resubmitting. Disposable resources were removed.
+- **Deferred:** Execution, run controls, live acceptance and independent review. This is not a release.

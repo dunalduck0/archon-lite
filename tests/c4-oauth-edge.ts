@@ -56,7 +56,7 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
 }
 async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'access-alice-ok' | 'access-bob-ok' |
   'alice-sending' | 'probe-sending' | 'metadata-sending' | 'absent-ok' | 'profile-recovery-ready' |
-  'profile-recovery-ok' | 'claim-checked', timeout: number) {
+  'profile-recovery-ok' | 'claim-checked' | 'pending-checked', timeout: number) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   try {
     for (;;) {
@@ -499,6 +499,36 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   };
   await Promise.all([holderText(a, people[0].actor), holderText(b, people[0].actor)]);
   assert.deepEqual(claims, [{ posts: 0, reads: 0 }, { posts: 0, reads: 0 }]);
+  const pendingPath = `/api${detail}/pending-requests`;
+  const pendingText = 'Pending <b>literal</b> 🐈';
+  const record = (page: Page) => page.getByRole('button', { name: 'Record pending request', exact: true });
+  const pendingPosts: string[] = [];
+  for (const [i, { page }] of people.entries()) page.on('request', request => {
+    if (request.method() === 'POST' && request.url().startsWith(`${origin}${pendingPath}`))
+      pendingPosts.push(`${i}:${new URL(request.url()).pathname === pendingPath ? 'record' : 'check'}`);
+  });
+  assert.ok(await record(b).isDisabled());
+  const pendingCdp = await aContext.newCDPSession(a);
+  let pendingResponseLost = false;
+  pendingCdp.on('Fetch.requestPaused', async event => {
+    try {
+      pendingResponseLost = event.request.method === 'POST' && event.responseStatusCode === 201 && !!event.request.hasPostData;
+      await pendingCdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' });
+    } catch { pendingResponseLost = false; }
+  });
+  await pendingCdp.send('Fetch.enable', { patterns: [{ urlPattern: `${origin}${pendingPath}`, requestStage: 'Response' }] });
+  try {
+    await a.getByLabel('Request text (1–512 UTF-8 bytes)', { exact: true }).fill(pendingText);
+    await record(a).click();
+    await result(a, 'Pending request not confirmed. Check my pending request; do not resend.');
+  } finally { await pendingCdp.detach(); }
+  assert.ok(pendingResponseLost && await record(a).isDisabled());
+  for (const { page } of people) {
+    await page.getByRole('button', { name: 'Refresh pending requests', exact: true }).click();
+    await page.locator('#pending-list').getByText(`${people[0].actor}: ${pendingText}`, { exact: true }).waitFor();
+    assert.equal(await page.locator('#pending-list b').count(), 0);
+  }
+  assert.deepEqual(pendingPosts, ['0:record'], 'seeing the list does not acknowledge the submission');
   const claimCdp = await bContext.newCDPSession(b);
   let claimResponseLost = false;
   claimCdp.on('Fetch.requestPaused', async event => {
@@ -517,9 +547,14 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await holderText(b, 'unknown');
   await checkHolder(b, people[1].actor);
   await checkHolder(a, people[1].actor);
+  assert.ok(await record(a).isDisabled() && !await record(b).isDisabled());
   assert.deepEqual(claims, [{ posts: 0, reads: 1 }, { posts: 1, reads: 1 }], 'readback must not resend');
   await send('claim-transferred');
   await waitFor('claim-checked', 8_000);
+  await a.getByRole('button', { name: 'Check my pending request', exact: true }).click();
+  await result(a, 'Pending request recorded.');
+  assert.ok(await record(a).isDisabled());
+  assert.deepEqual(pendingPosts, ['0:record', '0:check']);
   const [returned] = await Promise.all([
     a.waitForResponse(item => item.url() === `${origin}${claimPath}`, { timeout: 8_000 }),
     claimButton(a).click(),
@@ -528,6 +563,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await holderText(a, people[0].actor);
   await checkHolder(b, people[0].actor);
   await send('claim-returned');
+  await waitFor('pending-checked', 8_000);
 
   stage = 'explicit requester-only metadata, reload and independent failure';
   const checkMetadata = async (requester: Page, peer: Page, expected: string) => {
@@ -675,7 +711,8 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   assert.equal((await validation(b)).status, 401);
   assert.equal(await queueButton(b).count(), 0);
   assert.equal(await claimButton(b).count(), 0);
-  for (const [url, method] of [[holderPath, 'GET'], [claimPath, 'POST']]) {
+  assert.equal(await record(b).count(), 0);
+  for (const [url, method] of [[holderPath, 'GET'], [claimPath, 'POST'], [pendingPath, 'GET']]) {
     assert.equal(await b.evaluate(async ({ url, method }) =>
       (await fetch(url, { method, signal: AbortSignal.timeout(4_000) })).status, { url, method }), 401);
   }

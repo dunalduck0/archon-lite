@@ -11,12 +11,13 @@ import { openOAuthGrantStore } from '../src/conversation/oauth-grant-store.ts';
 import { oauthAccountActor, openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
 import { createCopilotAccessRunner } from '../src/model/copilot-access.ts';
 import { oauthAdmission } from '../src/server/oauth-admission.ts';
+import { requireOAuthPendingSchema } from '../src/server/oauth-pending-requests.ts';
 import { listenOAuth, oauthOrigin } from '../src/server/oauth-http.ts';
 import { githubOAuth } from '../src/server/oauth-provider.ts';
 import { createOAuthValidationQueue } from '../src/server/oauth-validation-queue.ts';
 import { createOAuthValidationSlot } from '../src/server/oauth-validation-slot.ts';
 import { createOAuthValidationStore, fixedValidationContent } from '../src/server/oauth-validation-store.ts';
-import { oauthMetadataOptions, oauthValidationRoutes } from '../src/server/start-oauth.ts';
+import { oauthMetadataOptions, oauthRepositoryBinding, oauthValidationRoutes } from '../src/server/start-oauth.ts';
 import { assertFree, disposablePostgres, inspectWorkspace, sql } from './c4-postgres.ts';
 import { withWriterAckFault } from './c4-postgres-ack.ts';
 
@@ -108,9 +109,11 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     const root = dirname(settingsFile);
     const keyFile = join(root, 'oauth.key'), key = randomBytes(32);
     await writeFile(keyFile, key, { mode: 0o600, flag: 'wx' });
-    execFileSync(process.execPath, ['src/server/oauth-provision.ts'], {
+    const provisionOptions = {
       env: { ...process.env, C4_DATABASE_FILE: settingsFile, C4_OAUTH_KEY_FILE: keyFile }, timeout: 12_000, stdio: 'pipe',
-    });
+    } as const;
+    execFileSync(process.execPath, ['src/server/oauth-provision.ts'], provisionOptions);
+    execFileSync(process.execPath, ['src/server/oauth-provision.ts', '--upgrade-pending'], provisionOptions);
     const reads = await openOAuthWorkspaceReads(settings);
     const workspace = await inspectWorkspace(settings);
     const sessionId: string = workspace.sessions[0].id;
@@ -160,7 +163,7 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
       return new Response(null, { status: 500 });
     };
     const provider = githubOAuth(transport);
-    const fault = await withWriterAckFault(() => openOAuthGrantStore(settings, key));
+    const fault = await withWriterAckFault(() => openOAuthGrantStore(settings, key, requireOAuthPendingSchema));
     const grants = owner = fault.value;
     const first = await grants.commit(alice, token(alice));
     const second = await grants.commit(bob, token(bob));
@@ -183,7 +186,7 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     const timing = { now: () => clock() + offset, pause: (ms: number, signal: AbortSignal) =>
       delay(ms, undefined, { signal }) };
     app = await listenOAuth(reads, oauthAdmission(provider, grants, [alice, bob], reads.isMember, timing, { slot },
-      oauthMetadataOptions(transport)),
+      oauthMetadataOptions(transport), oauthRepositoryBinding),
       cert, tlsKey, { ...routes, async submit(binding) {
         const result = await routes.submit(binding);
         if (binding.requestId === firstId && binding.accountId === alice) {
@@ -218,6 +221,56 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
       assert.deepEqual(observed.cookies, []);
     };
     await expectHolder(get(holder, peer), alice);
+    const pendingPath = `/api/sessions/${sessionId}/pending-requests`;
+    const pendingLookup = `${pendingPath}/reconcile`;
+    const pendingRows = async () => (await query(`SELECT account_id::text, request_id, session_id,
+      repository_id::text, repository, content, state FROM public.c4_oauth_pending ORDER BY ordinal`)).rows;
+    const requestId = randomUUID();
+    const pendingContent = 'Synthetic pending <b>literal</b> 🐈\r\n ';
+    const pendingInput = input(requestId, pendingContent);
+    await t.test('only the authorized holder can record pending text', async () => {
+      assert.equal((await post(pendingPath, author, pendingInput).done).status, 201);
+      assert.equal((await post(pendingPath, peer, input(randomUUID(), pendingContent)).done).status, 409);
+      const observed = await get(pendingPath, peer);
+      assert.equal(observed.cache, 'private, no-store');
+      assert.deepEqual(JSON.parse(observed.text), {
+        requests: [{ author: oauthAccountActor(alice), content: pendingContent, status: 'pending' }],
+      });
+      assert.equal((await post(pendingLookup, peer, pendingInput).done).status, 404);
+      for (const body of [pendingInput, input(requestId, 'changed')])
+        assert.equal((await post(pendingPath, author, body).done).status, 409);
+      const invalid = ['', 'a'.repeat(513), '🐈'.repeat(128) + 'a', '\ud800', '\0',
+        '-----BEGIN PRIVATE KEY-----', 'https://fixture:password@example.invalid/'];
+      for (const text of invalid) {
+        const observed = await post(pendingPath, author, input(randomUUID(), text)).done;
+        assert.equal(observed.status, 400);
+        assert.equal(observed.text, '{"error":{"code":"invalid_request"}}');
+      }
+      const malformed = Buffer.from(input(randomUUID(), 'X'));
+      malformed[malformed.lastIndexOf('X')] = 0xff;
+      const selectors = [
+        input('not-a-uuid', 'valid'), pendingInput.replace(/}$/, ',"accountId":371530974}'),
+        pendingInput.replace(/}$/, ',"repository":"other/repo"}'), pendingInput.replace(/}$/, ',"content":"last"}'),
+      ];
+      for (const [status, response] of [
+        ...selectors.map(body => [400, post(pendingPath, author, body).done] as const),
+        [400, https(pendingPath, { Cookie: author, Origin: oauthOrigin, 'Content-Type': 'application/json',
+          'Content-Length': String(malformed.length) }, 'POST', malformed).done],
+        [400, post(pendingPath, author, pendingInput, { 'Content-Encoding': 'gzip' }).done],
+        [400, https(pendingPath, { Cookie: author, Origin: oauthOrigin, 'Transfer-Encoding': 'chunked' }, 'POST', pendingInput).done],
+        [403, post(pendingPath, author, pendingInput, { Origin: 'https://wrong.invalid' }).done],
+        [404, post(`${pendingPath}?author=${alice}`, author, pendingInput).done],
+        [401, post(pendingPath, '', pendingInput).done],
+        [401, post(pendingPath, `${author}; ${a[2]}`, pendingInput).done],
+        [403, get(pendingPath, [a[0], b[1], b[2]].join('; '))],
+      ] as const) {
+        const denied = await response;
+        assert.equal(denied.status, status);
+        assert.equal(denied.cache, 'private, no-store');
+        assert.ok(!denied.text.includes(requestId) && !denied.text.includes('Synthetic pending'));
+      }
+      assert.equal((await pendingRows()).length, 1);
+    });
     const version = async () => (await query(`SELECT xmin::text AS version FROM public.c4_session WHERE id = $1`,
       [sessionId])).rows[0].version;
     const unchanged = await version();
@@ -227,6 +280,14 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     await query('INSERT INTO public.c4_session VALUES ($1,1,$2,$3)', [untouched, 'Another Session', oauthAccountActor(alice)]);
     await expectHolder(post(claim, peer).done, bob);
     await expectHolder(get(holder, author), bob);
+    assert.equal((await post(pendingLookup, author, pendingInput).done).text, '{"status":"pending"}');
+    assert.equal((await post(pendingLookup, author, input(requestId, 'changed')).done).status, 409);
+    assert.equal((await post(`/api/sessions/${untouched}/pending-requests/reconcile`, author, pendingInput).done).status, 409);
+    assert.equal((await post(pendingPath, peer, pendingInput).done).status, 201, 'the same UUID belongs independently to Bob');
+    assert.deepEqual((await pendingRows()).map(row => [row.account_id, row.repository_id, row.repository]), [
+      [String(alice), '1504639944', 'dunalduck0/archon-lite-arena'],
+      [String(bob), '1504658988', 'dunalduck2/archon-lite-arena-bob'],
+    ]);
     await expectHolder(get(`/api/sessions/${untouched}/oauth-holder`, peer), alice);
     await expectHolder(post(claim, author).done, alice);
     await query('DELETE FROM public.c4_session WHERE id = $1', [untouched]);
@@ -267,12 +328,13 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     const holdSession = `SELECT 1 FROM public.c4_session WHERE id = $1 FOR UPDATE`;
     type SqlClient = Parameters<Parameters<typeof sql>[1]>[0];
     async function blockedClaim(statement: string, values: unknown[], waitingFor: string,
-      act: (pending: ReturnType<typeof post>, connection: SqlClient) => Promise<void>, cookies = peer) {
+      act: (pending: ReturnType<typeof post>, connection: SqlClient) => Promise<void>, cookies = peer,
+      operation = () => post(claim, cookies)) {
       let pending: ReturnType<typeof post> | undefined;
       await sql(settings, async connection => {
         await connection.query('BEGIN');
         await connection.query(statement, values);
-        pending = post(claim, cookies);
+        pending = operation();
         void pending.done.catch(() => {}); // The disconnect case checks the rejection below.
         try {
           for (let i = 0; i < 50; i++) {
@@ -282,7 +344,7 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
             await connection.query('SELECT pg_stat_clear_snapshot()');
             await delay(20);
           }
-          assert.fail('Claim never entered the expected PostgreSQL lock wait');
+          assert.fail('Operation never entered the expected PostgreSQL lock wait');
         } finally { await connection.query('COMMIT'); }
       });
       assert.ok(pending);
@@ -321,6 +383,71 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
       })).done, 503);
     await query('UPDATE public.c4_oauth_grant SET disabled = false WHERE account_id = $1', [bob]);
     assert.equal(await version(), beforeRaces);
+    await t.test('pending admission serializes with Claim and fences authority during lock waits', async () => {
+      let contender: ReturnType<typeof post> | undefined;
+      const claimFirst = await blockedClaim(holdSession, [sessionId], '%SELECT claimant FROM public.c4_session%',
+        async () => { contender = post(pendingPath, author, input(randomUUID(), 'denied old holder')); });
+      assert.equal((await claimFirst.done).status, 200);
+      assert.ok(contender);
+      assert.equal((await contender.done).status, 409);
+      await expectHolder(post(claim, author).done, alice);
+      const beforeHandoff = input(randomUUID(), '🐈'.repeat(128));
+      const pendingFirst = await blockedClaim('LOCK TABLE public.c4_oauth_pending IN SHARE MODE', [],
+        '%INSERT INTO public.c4_oauth_pending%', async () => { contender = post(claim, peer); },
+        author, () => post(pendingPath, author, beforeHandoff));
+      assert.ok(contender);
+      assert.equal((await pendingFirst.done).status, 201);
+      await expectHolder(contender.done, bob);
+      assert.equal((await post(pendingLookup, author, beforeHandoff).done).status, 200);
+      await expectHolder(post(claim, author).done, alice);
+      const unchanged = await pendingRows();
+      const revoked = input(randomUUID(), 'not committed');
+      await expectHolder(post(claim, peer).done, bob);
+      try {
+        const expiredRecovery = await blockedClaim('SELECT 1 FROM public.c4_oauth_recovery WHERE account_id = $1 FOR UPDATE',
+          [bob], '%FROM public.c4_oauth_recovery%FOR UPDATE%', async () => {
+            t.mock.method(Date, 'now', () => second.expiresAt);
+          }, peer, () => post(pendingPath, peer, revoked));
+        assert.equal((await expiredRecovery.done).status, 403);
+      } finally { t.mock.restoreAll(); }
+      await expectHolder(post(claim, author).done, alice);
+      const blockedInsert = (act: Parameters<typeof blockedClaim>[3]) =>
+        blockedClaim('LOCK TABLE public.c4_oauth_pending IN SHARE MODE', [], '%INSERT INTO public.c4_oauth_pending%',
+          act, author, () => post(pendingPath, author, revoked));
+      try {
+        assert.equal((await (await blockedInsert(async () => { offset = 5 * 60_000; })).done).status, 403);
+      } finally { offset = 0; }
+      await assert.rejects((await blockedInsert(async pending => { pending.disconnect(); await delay(50); })).done);
+      await expectHolder(post(claim, peer).done, bob);
+      const lostMember = await blockedClaim(holdSession, [sessionId], '%SELECT claimant FROM public.c4_session%',
+        async (_, connection) => {
+          await connection.query('UPDATE public.c4_session SET claimant = $1 WHERE id = $2', [oauthAccountActor(alice), sessionId]);
+          await connection.query('DELETE FROM public.c4_membership WHERE actor = $1', [actorBob]);
+        }, peer, () => post(pendingPath, peer, revoked));
+      const { status } = await lostMember.done;
+      assert.ok(status === 403 || status === 503);
+      await query('INSERT INTO public.c4_membership VALUES (1,$1)', [actorBob]);
+      const hidden = await blockedClaim('LOCK TABLE public.c4_oauth_pending IN ACCESS EXCLUSIVE MODE', [],
+        '%SELECT account_id, content, state%', async (_, connection) => {
+          await connection.query('DELETE FROM public.c4_membership WHERE actor = $1', [actorBob]);
+        }, peer, () => https(pendingPath, { Cookie: peer }));
+      const withheld = await hidden.done;
+      assert.equal(withheld.status, 403);
+      assert.equal(withheld.text, '{"error":{"code":"pending_denied"}}');
+      await query('INSERT INTO public.c4_membership VALUES (1,$1)', [actorBob]);
+      assert.deepEqual(await pendingRows(), unchanged);
+      for (let i = 0; i < 21; ++i)
+        assert.equal((await post(pendingPath, author, input(randomUUID(), 'x')).done).status, 201);
+      const listing = await get(pendingPath, peer);
+      assert.equal(listing.status, 200);
+      assert.deepEqual(JSON.parse(listing.text), {
+        requests: Array.from({ length: 20 }, () => ({ author: oauthAccountActor(alice), content: 'x', status: 'pending' })),
+      });
+      assert.equal((await post(pendingLookup, author, pendingInput).done).status, 200, 'lookup is independent of truncation');
+      assert.deepEqual(await rows(), []);
+      assert.deepEqual(sent, []);
+      called();
+    });
     called();
     const searchPath = '/api/sessions/search';
     const search = (cookies = author, body: string | Buffer = 'Shared Session', extra?: Record<string, string>,
@@ -658,12 +785,14 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     assert.equal((await post(metadata, disabledCookies).done).status, 403);
     claimRefused(await post(claim, disabledCookies).done, 403);
     claimRefused(await get(holder, disabledCookies), 403);
+    assert.equal((await get(pendingPath, disabledCookies)).text, '{"error":{"code":"pending_denied"}}');
     called();
     const searchGrant = await grants.commit(bob, token(bob));
     const searchCookies = (await recover(searchGrant.secret)).join('; ');
     called(`account:${bob}`);
     await duringSearch(searchCookies, () => post('/api/logout', searchCookies).done);
     await refusedSearch(search(searchCookies).done, 403);
+    assert.equal((await get(pendingPath, searchCookies)).status, 403);
     called();
     const active = await grants.commit(bob, token(bob));
     const activeCookies = await recover(active.secret);
@@ -675,10 +804,12 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
       replaced = [activeCookies[0], ...signedIn.cookies.map(value => value.split(';')[0])].join('; ');
     };
     await duringSearch(activeCookies.join('; '), replaceSession);
+    assert.equal((await get(pendingPath, activeCookies.join('; '))).status, 403);
     called(`account:${bob}`);
     claimRefused(await (await duringRead(() => readHolder(replaced), replaceSession)).done, 403);
     called(`account:${bob}`);
     await duringSearch(replaced, () => grants.commit(bob, token(bob)));
+    assert.equal((await post(pendingLookup, replaced, pendingInput).done).status, 403);
     called();
     const expiringAt = clock() + 60_000;
     const expiring = await grants.commit(bob, token(bob), expiringAt);
@@ -690,6 +821,7 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
       await refusedSearch(search(expiringCookies).done, 403);
       claimRefused(await post(claim, expiringCookies).done, 403);
       claimRefused(await get(holder, expiringCookies), 403);
+      assert.equal((await get(pendingPath, expiringCookies)).status, 403);
       assert.deepEqual(await authorizationRows(), beforeExpiry, 'expired search does not disable a grant');
     } finally { t.mock.restoreAll(); }
     await duringSearch(expiringCookies, () => grants.disable(bob, expiring.generation));
@@ -698,7 +830,7 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     assert.equal((await get(path, peer)).status, 401);
     await app.close();
     app = await listenOAuth(reads, oauthAdmission(provider, grants, [alice], reads.isMember, timing, {},
-      oauthMetadataOptions(transport)), cert, tlsKey);
+      oauthMetadataOptions(transport), oauthRepositoryBinding), cert, tlsKey);
     offset = 0;
     const outsider = await grants.commit(bob, token(bob));
     const home = await get('/');
@@ -708,6 +840,7 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     await refusedSearch(search(cookieHeader).done, 401);
     claimRefused(await post(claim, cookieHeader).done, 401);
     claimRefused(await get(holder, cookieHeader), 401);
+    assert.equal((await get(pendingPath, cookieHeader)).status, 401);
     called();
     assert.deepEqual(await inspectWorkspace(settings), workspace);
     await queue.close();
@@ -764,6 +897,65 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
       ...workspace, sessions: [{ ...workspace.sessions[0], claimant: oauthAccountActor(bob) }],
     });
     called(`account:${bob}`);
+    await t.test('uncertain pending COMMIT fences the writer and reconciles only after restart', async () => {
+      await app?.close();
+      await owner?.close();
+      const pendingFault = await withWriterAckFault(() => openOAuthGrantStore(settings, key, requireOAuthPendingSchema));
+      owner = pendingFault.value;
+      const listenPending = (writer: NonNullable<typeof owner>) =>
+        listenOAuth(reads, oauthAdmission(provider, writer, [alice, bob], reads.isMember, timing, {}, undefined,
+          oauthRepositoryBinding), cert, tlsKey);
+      app = await listenPending(owner);
+      const cookies = (await recover(replacementForAck.secret)).join('; ');
+      called(`account:${bob}`);
+      const uncertainId = randomUUID();
+      const body = input(uncertainId, 'Pending after lost COMMIT acknowledgment');
+      const before = await pendingRows();
+      pendingFault.arm();
+      const uncertain = await post(pendingPath, cookies, body).done;
+      assert.equal(uncertain.status, 503);
+      assert.ok(pendingFault.dropped());
+      assert.equal((await post(pendingLookup, cookies, body).done).status, 503);
+      assert.equal((await post(pendingPath, cookies, body).done).status, 503);
+      const durable = await pendingRows();
+      assert.deepEqual(durable.slice(0, -1), before);
+      assert.equal(durable.at(-1)?.request_id, uncertainId);
+      await app.close();
+      await owner.close();
+      await db.restart();
+      owner = await openOAuthGrantStore(settings, key, requireOAuthPendingSchema);
+      app = await listenPending(owner);
+      assert.equal((await post(pendingLookup, cookies, body).done).status, 403);
+      const recovered = (await recover(replacementForAck.secret)).join('; ');
+      called(`account:${bob}`);
+      assert.equal((await post(pendingLookup, recovered, body).done).text, '{"status":"pending"}');
+      assert.equal((await post(pendingLookup, recovered, input(uncertainId, 'different')).done).status, 409);
+      assert.equal((await post(pendingLookup, recovered, input(randomUUID(), 'missing')).done).status, 404);
+      assert.deepEqual(await pendingRows(), durable);
+      assert.deepEqual(await rows(), persistedBefore);
+      assert.deepEqual(await authorizationRows(), grantsBefore);
+      assert.deepEqual(sent, [alice, bob]);
+      called();
+      const invalidating = Promise.withResolvers<void>();
+      const invalidate = owner.invalidate;
+      const observeLogout = t.mock.method(owner, 'invalidate', (secret: string) => {
+        invalidating.resolve();
+        return invalidate(secret);
+      });
+      let logout: ReturnType<typeof post> | undefined;
+      try {
+        const blocked = await blockedClaim('LOCK TABLE public.c4_oauth_pending IN SHARE MODE', [],
+          '%INSERT INTO public.c4_oauth_pending%', async () => {
+            logout = post('/api/logout', recovered);
+            await Promise.race([invalidating.promise, delay(1_000).then(() => assert.fail('Logout did not revoke locally'))]);
+          }, recovered, () => post(pendingPath, recovered, input(randomUUID(), 'cancelled pending request')));
+        assert.equal((await blocked.done).status, 403);
+        assert.ok(logout);
+        assert.equal((await logout.done).status, 200);
+        assert.equal((await post(pendingLookup, recovered, body).done).status, 403);
+        assert.deepEqual(await pendingRows(), durable);
+      } finally { observeLogout.mock.restore(); }
+    });
     assert.equal(unexpected, 0);
   } finally {
     allowReply.resolve();
