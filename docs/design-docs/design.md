@@ -1,9 +1,5 @@
 # Archon-Lite design
 
-**Design draft · First self-hosted release**
-
-This draft defines behavior and component contracts. Implementation planning is deferred.
-
 ## 1. Purpose and scope
 
 An engineer signs in with GitHub, opens **Sessions** in Edge and requests a repository change. The agent designs, implements and tests it, then follows the pull request through merge. The engineer can close the browser and return later to see the result or the next action needed.
@@ -157,7 +153,7 @@ These rules hold across components, including during retries, handoffs and recov
 | INV-5 · Delivery | Automate routine delivery without extra approvals. Merge only the tested commit when GitHub's required checks, reviews and branch rules permit it. |
 | INV-6 · Isolation | Local builds and tests run only in a dev container, without host control sockets, credentials or other runs' worktrees. |
 | INV-7 · Admission | Admit at most ten GitHub accounts. Start with two until the workspace owner approves expansion. |
-| INV-8 · Redaction | Redact secrets before storing content in PostgreSQL, writing logs or displaying conversations. If redaction fails, withhold the content. No user override. |
+| INV-8 · Redaction | Redact secrets once, as content enters Archon-Lite, before it is stored in PostgreSQL or written to logs. Conversations and live updates show only that redacted content. If redaction fails, withhold the content. No user override. |
 
 ## 5. Non-functional requirements
 

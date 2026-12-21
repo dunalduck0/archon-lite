@@ -1,7 +1,5 @@
 # Archon-Lite UI design
 
-**Design draft · First self-hosted release**
-
 This document defines the Sessions browser interface. It extends the [design](design.md): components, invariants and security rules there still apply. **Decision** marks what the user asked for. **Proposal** marks details proposed during the discussion and accepted by the user.
 
 ## 1. Scope
