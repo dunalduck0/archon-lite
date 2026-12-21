@@ -18,6 +18,7 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - M-42: shared production defaults to HTTPS and rejects HTTP; standalone and injected OAuth keep HTTP. Existing live process is untouched.
 - M-43: operator backup/restore copies protected grant key, retained worktrees and SDK homes; PostgreSQL custom dump/restore is real on owned Ubuntu. Integrity is verified before restore and existing targets are refused.
 - M-44: durable fixed verification events prevent a model’s final success from overriding failed/unverified worktree tests or pending/blocked GitHub merge. Passing tests and confirmed merge permit completion.
+- M-45: Git push records pending/confirmed intent in durable replay and reconciles a lost response with exact remote branch head before retry; PR repair shares the same path. No live GitHub write is claimed.
 
 ## Version 0.1
 

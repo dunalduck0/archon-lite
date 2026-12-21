@@ -92,6 +92,25 @@ test('M-44 worktree tool outcomes and edits are recorded before final model comp
   await sessions.close();
 });
 
+test('M-45 Git push records intent, reconciles lost response and never resends a confirmed head', async t => {
+  const store = await fakeStore(t); const adapter = controlled(); let sends = 0; let reads = 0; let remote = null;
+  const worktree = { async execute() {}, async push() { sends++; if (sends === 1) { remote = 'a'.repeat(40); throw new Error('lost response'); } return {}; }, async remoteHead() { reads++; return remote; } };
+  const sessions = new Sessions(store, adapter, { shared: true, worktree, identity: { async admitted() { return true; } } });
+  const id = (await sessions.create(alice)).id; const run = await sessions.submit(id, 'push', undefined, alice);
+  const input = { headSha: 'a'.repeat(40), branch: 'c5/branch' };
+  await assert.rejects(sessions.worktreePush(id, run.id, 0, alice, input), /lost response/);
+  assert.match((await sessions.load(id)).runs[0].events.at(-1).text, /Git push .*: pending/);
+  await adapter.calls[0].cb({ type: 'result', text: 'done' });
+  assert.equal((await sessions.load(id)).runs[0].state, 'blocked');
+  await sessions.stop(id, run.id, alice); await sessions.resume(id, run.id, alice);
+  assert.equal((await sessions.worktreePush(id, run.id, 1, alice, input)).state, 'confirmed');
+  assert.equal(sends, 1); assert.equal(reads, 1);
+  assert.equal((await sessions.worktreePush(id, run.id, 1, alice, input)).state, 'confirmed');
+  assert.equal(sends, 1); assert.equal(reads, 1);
+  assert.match((await sessions.load(id)).runs[0].events.at(-1).text, /Git push .*: confirmed/);
+  await sessions.close();
+});
+
 test('A-01 A-02 A-09 shared turns, FIFO, retry and stale Resume callbacks', async t => {
   const store = await fakeStore(t);
   const adapter = controlled();

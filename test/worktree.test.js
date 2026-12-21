@@ -58,9 +58,10 @@ test('M-28 configured author defaults and explicit immutable bindings do not req
 
 test('M-38 fixed Git commit and push use the original scratch author and exact tested clean HEAD', async t => {
   const root = await temp(t); const path = await source(root, 'source', ar);
-  const calls = []; const docker = fake();
+  const calls = []; const docker = fake(); let remote;
   const worktree = createWorktree({ root: join(root, 'worktrees'), sources: { [ar]: path }, docker, gitPush: async (...args) => {
     calls.push(args);
+    if (args[1].includes('ls-remote')) return remote === null ? { code: 2, stdout: '' } : { code: 0, stdout: `${remote}\trefs/heads/c5/fixture\n` };
     return { code: 0, stdout: 'ok' };
   } });
   const actor = scope(); const allocation = await worktree.allocate(actor);
@@ -86,6 +87,11 @@ test('M-38 fixed Git commit and push use the original scratch author and exact t
   assert.equal(calls[0][2].env.GIT_CONFIG_VALUE_0, `AUTHORIZATION: basic ${Buffer.from('x-access-token:private-grant').toString('base64')}`);
   assert.equal(await tools.worktree_push(input).then(value => value.headSha), committed.headSha);
   assert.equal(calls.length, 2);
+  remote = committed.headSha;
+  assert.equal(await worktree.remoteHead({ ...actor, credential: async () => ({ token: 'private-grant' }) }, input), committed.headSha);
+  assert.deepEqual(calls[2][1].slice(-2), [`https://github.com/${ar}.git`, 'refs/heads/c5/fixture']);
+  remote = null;
+  assert.equal(await worktree.remoteHead({ ...actor, credential: async () => ({ token: 'private-grant' }) }, input), null);
   await writeFile(join(allocation.path, 'test.js'), 'dirty\n');
   await assert.rejects(tools.worktree_push(input), e => e.status === 409);
   const denied = createWorktree({ root: join(root, 'other'), sources: { [ar]: path }, docker, gitPush: () => { throw new Error('must not run'); } });

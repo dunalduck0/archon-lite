@@ -25,6 +25,16 @@ const queueOrder = session => Math.max(0, ...session.runs.map(run => run.queueOr
 const enqueue = (session, run) => { run.state = 'queued'; run.queueOrder = queueOrder(session); };
 const cancel = handle => { try { handle?.cancel?.(); } catch {} };
 const verification = (events, name) => events?.filter(event => event.text?.startsWith(`Verification: ${name}=`)).at(-1)?.text.match(/=(\w+)\.$/)?.[1];
+const pushKey = input => taskHash(JSON.stringify([input.headSha.toLowerCase(), input.branch]));
+const pushState = (events, key) => events?.filter(event => event.text?.startsWith(`Git push ${key}: `)).at(-1)?.text.match(/: (pending|confirmed)\.$/)?.[1];
+const pendingPush = events => {
+  const states = new Map();
+  for (const event of events || []) {
+    const match = event.text?.match(/^Git push ([a-f0-9]{64}): (pending|confirmed)\.$/);
+    if (match) states.set(match[1], match[2]);
+  }
+  return [...states.values()].includes('pending');
+};
 const finishVerification = events => {
   const test = verification(events, 'worktree_test');
   const merge = verification(events, 'pr_merge');
@@ -32,6 +42,7 @@ const finishVerification = events => {
   if (test === 'unknown') return { state: 'blocked', reason: 'Worktree edits were not verified by a passing test.' };
   if (merge === 'blocked') return { state: 'blocked', reason: 'GitHub merge is blocked; review the stored gate blockers.' };
   if (merge === 'pending') return { state: 'blocked', reason: 'GitHub merge outcome is unconfirmed; reconcile before claiming success.' };
+  if (pendingPush(events)) return { state: 'blocked', reason: 'GitHub push outcome is unconfirmed; reconcile or restore GitHub access before claiming success.' };
 };
 const standalone = { id: 'operator', login: 'Standalone operator' };
 const authorRepository = actor => actor?.id === '51274745' || actor?.login?.toLowerCase() === 'dunalduck0' || actor?.id === 'alice' ? 'dunalduck0/archon-lite-arena' : actor?.id === '371530974' || actor?.login?.toLowerCase() === 'dunalduck2' || actor?.id === 'bob' ? 'dunalduck2/archon-lite-arena-bob' : undefined;
@@ -279,6 +290,41 @@ export class Sessions {
     const run = runFor(await this.store.raw(id, true), runId);
     return { sessionId: id, runId, generation, actor, ...(run.repository || authorRepository(actor) ? { repository: run.repository || authorRepository(actor) } : {}), active: () => this.toolScope(id, runId, generation, actor).then(() => true, () => false), credential: () => this.identity?.credential?.(actor.id) };
   }
+  async worktreePush(id, runId, generation, actor, input) {
+    const operation = () => this.worktreePushOperation(id, runId, generation, actor, input);
+    return this.store.prOperationLock ? this.store.prOperationLock(`worktree-push:${id}:${runId}`, operation) : operation();
+  }
+  async worktreePushOperation(id, runId, generation, actor, input) {
+    if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['headSha', 'branch'].includes(key)) || !/^[0-9a-f]{40,64}$/i.test(input.headSha || '') || typeof input.branch !== 'string' || !/^c5\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(input.branch) || input.branch.length > 120) throw new ServiceError(400, 'Invalid worktree push arguments.');
+    const scope = await this.worktreeScope(id, runId, generation, actor);
+    if (!this.worktree?.push || !this.worktree?.remoteHead) throw new ServiceError(503, 'Durable Git push reconciliation is unavailable.');
+    const key = pushKey(input);
+    const record = async state => {
+      await this.store.change(id, session => {
+        const run = runFor(session, runId);
+        if ((run.generation || 0) !== generation || run.state !== 'active') throw new ServiceError(409, 'Agent tool scope is stale.');
+        if (pushState(run.events, key) === state) return;
+        run.events.push({ seq: run.events.length + 1, type: 'progress', text: `Git push ${key}: ${state}.` });
+      });
+    };
+    let prior;
+    await this.store.change(id, session => {
+      const run = runFor(session, runId);
+      if ((run.generation || 0) !== generation || run.state !== 'active') throw new ServiceError(409, 'Agent tool scope is stale.');
+      prior = pushState(run.events, key);
+      if (!prior) run.events.push({ seq: run.events.length + 1, type: 'progress', text: `Git push ${key}: pending.` });
+    });
+    const confirmed = () => ({ headSha: input.headSha, branch: input.branch, state: 'confirmed' });
+    if (prior === 'confirmed') return confirmed();
+    if (prior === 'pending') {
+      const remote = await this.worktree.remoteHead(scope, input);
+      if (remote?.toLowerCase() === input.headSha.toLowerCase()) { await record('confirmed'); return confirmed(); }
+      if (remote !== null) throw new ServiceError(409, 'GitHub push branch changed; reconcile before retrying.');
+    }
+    const result = await this.worktree.push(scope, input);
+    await record('confirmed');
+    return { ...result, state: 'confirmed' };
+  }
   async prFollow(id, runId, generation, actor, input) {
     if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
     if (!this.shared) throw new ServiceError(503, 'Pull request follow requires shared PostgreSQL.');
@@ -320,7 +366,7 @@ export class Sessions {
       const committed = await this.worktree.commit(scope, { message: `Repair PR #${input.number} feedback`, paths: input.edits.map(edit => edit.path) });
       const test = await this.worktree.execute(scope, 'test');
       if (test?.code !== 0) return { failure: 'test' };
-      await this.worktree.push(scope, { headSha: committed.headSha, branch: input.branch });
+      await this.worktreePush(id, runId, generation, actor, { headSha: committed.headSha, branch: input.branch });
       return { headSha: committed.headSha };
     } } : {}) };
   }

@@ -135,6 +135,7 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
     return { sessionId, runId, generation, actor, ...(run?.repository ? { repository: run.repository } : {}), active: () => scoped().then(() => true, () => false) };
     };
     tools.push(...register(worktree, scope).map(tool => ({ ...tool, handler: async args => {
+      if (tool.name === 'worktree_push' && sessions.worktreePush) return sessions.worktreePush(sessionId, runId, generation, actor, args);
       let result;
       try { result = await tool.handler(args); }
       catch (failure) {

@@ -42,6 +42,8 @@ Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair ea
 
 **M-44:** Persist fixed verification events for worktree tests/edits/commits and explicit merge outcomes. A final model success cannot override a failed test, unverified edit or unconfirmed/blocked merge.
 
+**M-45:** Record Git push intent and confirmed outcome durably in run replay, serialize identical requests and reconcile uncertain remote head before retry; use the same path for PR code repair.
+
 ## Roadmap
 
 M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-34 are done. M-35 is independent of discovery and live gates. Keep both continuation triggers and SDK proof together: neither registry selection nor adapter resume alone establishes original-run continuity.

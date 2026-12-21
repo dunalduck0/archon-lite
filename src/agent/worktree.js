@@ -471,6 +471,23 @@ export function createWorktree(options = {}) {
       return { headSha: input.headSha, branch: input.branch, repository: value.repository };
     } finally { if (inFlight.get(key) === running) inFlight.delete(key); }
   }
+  async function remoteHead(scope, input) {
+    if (!object(input) || !/^[0-9a-f]{40,64}$/i.test(input.headSha || '') || !branch(input.branch)) throw fail(400, 'Invalid worktree push arguments.');
+    const value = binding(scope);
+    await active(scope, scope?.generation || 0);
+    if (!['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(value.repository)) throw fail(403, 'Git push is outside the author scratch repository.');
+    let grant;
+    try { grant = await scope?.credential?.(); } catch { throw fail(503, 'GitHub push authorization is unavailable; sign in again.'); }
+    if (typeof grant === 'string') grant = { token: grant };
+    if (!grant?.token || grant.scopes && !grant.scopes.includes('repo') && !grant.scopes.includes('public_repo')) throw fail(503, 'GitHub push authorization is unavailable; sign in again.');
+    const env = { ...gitEnv, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${grant.token}`).toString('base64')}` };
+    const result = await gitPush('git', ['-c', 'core.hooksPath=/dev/null', 'ls-remote', '--exit-code', `https://github.com/${value.repository}.git`, `refs/heads/${input.branch}`], { env, timeout: 30000 });
+    if (result.code === 2) return null;
+    if (result.code !== 0) throw fail(503, 'GitHub push outcome is unavailable; do not retry blindly.');
+    const matches = result.stdout.trim().split('\n').map(line => /^([0-9a-f]{40,64})\s+refs\/heads\/(.+)$/.exec(line));
+    if (matches.length !== 1 || !matches[0] || matches[0][2] !== input.branch) throw fail(503, 'GitHub push outcome is ambiguous; do not retry blindly.');
+    return matches[0][1];
+  }
   async function cancel(scope) {
     const generation = scope?.generation || 0;
     const key = keyFor(scope);
@@ -502,7 +519,7 @@ export function createWorktree(options = {}) {
       }
     }
   }
-  return { bind: binding, allocate, ensure: allocate, edit, execute, commit, push, cancel, recover, register: scope => registerWorktreeTools({ execute, edit, commit, push }, scope), operations: Object.keys(operations) };
+  return { bind: binding, allocate, ensure: allocate, edit, execute, commit, push, remoteHead, cancel, recover, register: scope => registerWorktreeTools({ execute, edit, commit, push }, scope), operations: Object.keys(operations) };
 }
 
 export function registerWorktreeTools(worktree, scope) {

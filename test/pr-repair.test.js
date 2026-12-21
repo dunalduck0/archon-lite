@@ -64,7 +64,8 @@ test('M-39 explicit model-selected code edits repair the original worktree and t
     async edit(scope, input) { calls.push(['edit', scope.actor.id, input]); },
     async commit(scope, input) { calls.push(['commit', scope.actor.id, input]); return { headSha: 'c'.repeat(40) }; },
     async execute(scope, operation) { calls.push(['execute', scope.actor.id, operation]); return { code: 0 }; },
-    async push(scope, input) { calls.push(['push', scope.actor.id, input]); }
+    async push(scope, input) { calls.push(['push', scope.actor.id, input]); },
+    async remoteHead() { return null; }
   };
   c.remote.state.status = { ...ready(), ci: 'failing', checks: [{ name: 'test', state: 'failing', required: true }] };
   const edits = [{ path: 'src/fix.js', content: 'safe fix\n' }];
