@@ -12,6 +12,11 @@ describe('plan progress history', () => {
     expect(() => checkPlanLog(base, heading + history)).not.toThrow();
   });
 
+  it('allows a plan restored from a base where it did not exist', () => {
+    expect(() => checkPlanLog(null, heading + history)).not.toThrow();
+    expect(() => checkPlanLog(null, heading + 'Status: draft')).toThrow(/Progress log/);
+  });
+
   it.each([
     ['edit', '- Started\n  Details \n- Done'],
     ['deletion', '- Started\n  Details'],

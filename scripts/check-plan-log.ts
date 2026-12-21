@@ -18,8 +18,8 @@ function progressLog(text: string, source: string): string[] {
   return log;
 }
 
-export function checkPlanLog(base: string, current: string): void {
-  const history = progressLog(base, 'base');
+export function checkPlanLog(base: string | null, current: string): void {
+  const history = base === null ? [] : progressLog(base, 'base');
   const log = progressLog(current, 'working tree');
   const changed = history.findIndex((line, i) => line !== log[i]);
   if (changed !== -1) {
@@ -37,7 +37,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const base = process.argv[2];
     if (!base) throw new Error('Usage: npm run check:plan-log -- <base-commit>');
-    const original = execFileSync('git', ['cat-file', 'blob', `${base}:${plan}`], { encoding: 'utf8' });
+    execFileSync('git', ['rev-parse', '--verify', `${base}^{commit}`], { stdio: 'ignore' });
+    const baseEntry = execFileSync('git', ['ls-tree', base, '--', plan], { encoding: 'utf8' }).trim();
+    const original = baseEntry.length === 0
+      ? null
+      : execFileSync('git', ['cat-file', 'blob', `${base}:${plan}`], { encoding: 'utf8' });
     checkPlanLog(original, readFileSync(plan, 'utf8'));
   } catch (err: unknown) {
     console.error(err instanceof Error ? err.message : String(err));
