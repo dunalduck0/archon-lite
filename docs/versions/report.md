@@ -239,3 +239,20 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - `docs/versions/evidence/06-teardown-clean.txt` — produced by `test/e2e/live-v15-teardown.ts` (`(none)` running `c3-*` containers, `(none)` listeners on `4300–4399`).
 - **Deferred / queued for morning:** Row 48 (S4 real GitHub-side Copilot revocation while Bob's run is concurrently in flight) and Rows 13, 45, 56 (real 3rd unadmitted GitHub account device-flow sign-in) remain queued for when the user wakes up.
 - **Blockers:** Awaiting human action in the morning for Row 48 and Rows 13, 45, 56.
+
+## v1.9 — Callback-Bound `attemptId` (Row 50), Poller Unit Test, Secret-Leak Probe, Row 68 Wording Fix & Morning One-Action Scripts
+
+- **What it adds:** Completes all 4 non-human polish items from the v1.8 review and prepares single-action morning scripts for the 4 human-gated rows:
+  - **Row 50 (`src/sessions/index.ts`):** Updated `commitRedactedDeltaLocked` to take the callback's own `attemptId` parameter instead of reading `run.attemptId`, so any stale callback bypassing the A-05 fence would genuinely emit its stale `attemptId` and fail the leak count.
+  - **v1.7 poller fix unit test (`test/core/github-pr.test.ts`):** Added `"v1.7 poller fix: PR opened by a run stopped before reaching waiting still refreshes to closed"` proving that a PR opened via `updatePullRequestForRun` still polls and emits `pr.updated` (`closed`) after the run is stopped while `running` (never entering `waiting`).
+  - **Rows 38 & 40 (`test/e2e/live-v15-nfrs-and-scenarios.ts`):** Extended `V15_UNTRUSTED_AND_DISCLOSURE_PROBE` to scan shared history dynamically for GitHub tokens (`gho_`/`ghp_`/etc.), PATs, Bearer tokens, PEM private keys, PostgreSQL URLs, `/etc/passwd`, `ARCHON_COOKIE_SECRET` env value, and raw stack traces.
+  - **Row 68 (`docs/versions/conformance.md`):** Corrected `#17`/`#18` wording to accurately note that GitHub closed both at `09:53:52Z`/`09:53:54Z` before the v1.5 capture (prior to v1.6/v1.7's continuous non-waiting poller, now proven live on `#23` and unit-tested).
+  - **Morning one-action scripts:** Added `test/e2e/morning-01-unadmitted-account.ts` (Rows 13, 45, 56: issues a fresh device code via `POST /auth/device/start` and captures the HTTP 403 `"not admitted"` response on `POST /auth/device/poll`) and `test/e2e/morning-02-s4-live-revoke.ts` (Row 48: guides one-click GitHub-side revocation at `https://github.com/settings/connections/applications/Ov23lir7EqEd0valI9UY`, verifies `401` at GitHub, and runs Alice's revoked prompt concurrently while Bob's live SDK run is in flight).
+- **Verification evidence:**
+  - `git diff --check` — pass (exit 0)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (115/115 offline tests including the new stopped-before-waiting PR poller test)
+- **Deferred / queued for morning (1 human action each):**
+  - Rows 13, 45, 56: run `test/e2e/morning-01-unadmitted-account.ts` and enter the fresh device code on a 3rd unadmitted GitHub account.
+  - Row 48: run `test/e2e/morning-02-s4-live-revoke.ts` and click Revoke for Alice (`@dunalduck0`) on `https://github.com/settings/connections/applications/Ov23lir7EqEd0valI9UY`.
+- **Blockers:** Awaiting those 2 human actions in the morning.

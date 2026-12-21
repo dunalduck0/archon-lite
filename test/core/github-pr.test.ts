@@ -791,3 +791,101 @@ test("createApp end-to-end: [fixture:pr-workflow] emits live pr.updated SSE even
     await app.stop();
   }
 });
+
+test("v1.7 poller fix: PR opened by a run stopped before reaching waiting still refreshes to closed", async () => {
+  const identity = await createTestIdentity();
+  const memory = createTestMemoryStore();
+  const github = createStandinGitHubAdapter();
+  await memory.migrate();
+  await github.migrate();
+
+  let releaseRun!: () => void;
+  const runHold = new Promise<void>((resolve) => {
+    releaseRun = resolve;
+  });
+
+  let agentTools!: ReturnType<typeof createAgentTools>;
+
+  const adapter = createMockAdapter(async (req, cbs) => {
+    const ctx: AgentRunContext = {
+      sessionId: req.sessionId,
+      runId: req.runId,
+      attemptId: req.attemptId ?? 1,
+      authorId: req.userId,
+      authorLogin: req.authorLogin ?? ALICE.login,
+      repository: req.repository ?? null,
+      ...(req.signal !== undefined ? { signal: req.signal } : {}),
+    };
+    await agentTools.invokeTool(ctx, "github.pushBranch", {
+      branch: "c3/stop-before-waiting",
+      headSha: "dddd001",
+    });
+    await agentTools.invokeTool(ctx, "github.openPullRequest", {
+      branch: "c3/stop-before-waiting",
+      title: "Opened then stopped before waiting",
+      body: "test",
+      headSha: "dddd001",
+    });
+    cbs.onDelta("Opened PR, staying in running state until stopped...");
+    await runHold;
+  });
+
+  const sessions = createTestSessionStore({
+    adapter,
+    identity,
+    github,
+    prPollIntervalMs: 50,
+  });
+  agentTools = createAgentTools({ sessions, memory, github });
+  await sessions.migrate();
+
+  const created = await sessions.createSession(ALICE, {
+    title: "Stop Before Waiting PR Poller",
+    repository: "acme/stop-before-waiting",
+  });
+
+  const events: Array<{ type: string; status?: string }> = [];
+  const unsubscribe = sessions.subscribe(created.id, (ev) => {
+    if (ev.type === "pr.updated") {
+      events.push({ type: ev.type, status: ev.pullRequest.status });
+    }
+  });
+
+  const submitted = await sessions.submitPrompt(created.id, ALICE, "Open PR and stay running", {
+    requestId: "req-stop-before-waiting",
+  });
+
+  // Wait until PR #1 is recorded while run is still actively "running" (never entered "waiting")
+  await waitFor(async () => {
+    const prs = await sessions.listSessionPullRequests(created.id);
+    return prs.length === 1 && prs[0]!.prNumber === 1 ? prs[0] : undefined;
+  });
+  const snapBeforeStop = await sessions.getSession(created.id);
+  assert.equal(snapBeforeStop.runs[0]!.status, "running");
+
+  // Stop the run BEFORE it ever reaches "waiting"
+  await sessions.stopRun(created.id, submitted.run.id, ALICE);
+  releaseRun();
+  const snapAfterStop = await sessions.getSession(created.id);
+  assert.equal(snapAfterStop.runs[0]!.status, "stopped");
+
+  // Close PR #1 on GitHub while run is stopped; poller started by updatePullRequestForRun must refresh it
+  await github.setPullRequestState({
+    repo: "acme/stop-before-waiting",
+    prNumber: 1,
+    status: "closed",
+  });
+
+  await waitFor(async () => {
+    const prs = await sessions.listSessionPullRequests(created.id);
+    return prs[0]?.status === "closed" ? prs[0] : undefined;
+  });
+  assert.ok(events.some((e) => e.type === "pr.updated" && e.status === "closed"));
+
+  unsubscribe();
+  await sessions.dispose();
+  await adapter.dispose();
+  await github.dispose();
+  await memory.dispose();
+  await identity.dispose();
+});

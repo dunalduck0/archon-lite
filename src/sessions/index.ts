@@ -901,6 +901,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     run: InternalRun,
     assistantTurn: InternalTurn,
     safeDelta: string,
+    attemptId: number,
   ): Promise<void> {
     if (safeDelta.length === 0) {
       return;
@@ -916,7 +917,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           type: "assistant.delta",
           sessionId: session.id,
           runId: run.id,
-          attemptId: run.attemptId,
+          attemptId,
           turnId: assistantTurn.id,
           delta: safeDelta,
           content: assistantTurn.content,
@@ -1075,7 +1076,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
                 return;
               }
               try {
-                await commitRedactedDeltaLocked(session, run, assistantTurn, safeDelta);
+                await commitRedactedDeltaLocked(session, run, assistantTurn, safeDelta, attemptId);
               } catch {
                 // Drop uncommitted delta on persistence error.
               }
@@ -1103,7 +1104,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
                 return;
               }
               try {
-                await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+                await commitRedactedDeltaLocked(session, run, assistantTurn, flushed, attemptId);
               } catch {
                 return;
               }
@@ -1166,7 +1167,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
                 return;
               }
               try {
-                await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+                await commitRedactedDeltaLocked(session, run, assistantTurn, flushed, attemptId);
               } catch {
                 return;
               }
@@ -1218,7 +1219,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           return;
         }
         try {
-          await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+          await commitRedactedDeltaLocked(session, run, assistantTurn, flushed, attemptId);
         } catch {
           return;
         }
@@ -1297,7 +1298,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         }
         try {
           const flushed = streamingRedactor.flush();
-          await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+          await commitRedactedDeltaLocked(session, run, assistantTurn, flushed, attemptId);
         } catch {
           // Fail closed: withhold unflushed content if redaction or persistence fails on error path.
         }
@@ -2401,7 +2402,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         }
         if (assistantTurn !== undefined && flushed.length > 0) {
           try {
-            await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+            await commitRedactedDeltaLocked(session, run, assistantTurn, flushed, attemptId);
           } catch {
             return false;
           }
@@ -2826,7 +2827,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           if (assistantTurn !== undefined) {
             try {
               const flushed = activeStreamingRedactor.flush();
-              await commitRedactedDeltaLocked(session, run, assistantTurn, flushed);
+              await commitRedactedDeltaLocked(session, run, assistantTurn, flushed, run.attemptId);
             } catch {
               // Fail closed: withhold buffered content if redaction or persistence fails during Stop.
             }
