@@ -1,11 +1,12 @@
 // C-02 Web: HTTP routes, request checks (A-01), the sign-in gate, cookies and pages (A-19),
 // security headers, forms and server-sent event streams. Knows HTTP and HTML only; session
 // state comes from C-03 Sessions and sign-in decisions from C-10 Identity.
+import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { SESSION_LIFETIME_MS } from "../identity/identity.ts";
 import type { Identity, User } from "../identity/identity.ts";
-import type { Capacity, SessionEvent, Sessions } from "../sessions/sessions.ts";
+import type { Capacity, ControlResult, SessionEvent, Sessions } from "../sessions/sessions.ts";
 import {
   AVATAR_ORIGIN,
   INVALID_REPOSITORY,
@@ -32,6 +33,14 @@ export const RELOAD_AND_SEND = "Reload the page and send again.";
 export const REQUEST_REUSED = "This request was already used for a different message.";
 /** Nothing could be saved, so nothing was accepted (A-18, Flow 5). */
 export const STORE_UNAVAILABLE = "The database is unavailable. Try again shortly.";
+/** A Stop or Resume by anyone but the run's author (C-02). */
+export const NOT_RUN_AUTHOR = "Only the run's author can do that.";
+/** A Resume while another run holds the session or is queued, or of a run that is not stopped or blocked (C-02). */
+export const RESUME_WHEN_FREE = "Resume when the session is free.";
+/** A Stop or Resume of a run that already finished. */
+export const RUN_ENDED = "This run has already ended.";
+/** A control post without this browser session's form token. */
+export const FORGED_CONTROL = "Forbidden: use this site's own page.";
 export const SIGN_IN_FIRST = "Sign in first.";
 export const SESSION_COOKIE = "__Host-archon_session";
 export const SIGNIN_COOKIE = "__Host-archon_signin";
@@ -45,6 +54,7 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SESSION_PATH = new RegExp(`^/sessions/(${UUID})$`);
 const SESSION_EVENTS_PATH = new RegExp(`^/sessions/(${UUID})/events$`);
 const MESSAGES_PATH = /^\/sessions\/([^/]+)\/messages$/;
+const CONTROL_PATH = new RegExp(`^/sessions/(${UUID})/runs/(${UUID})/(stop|resume)$`);
 const REQUEST_ID = new RegExp(`^${UUID}$`);
 const STATIC_FILES: Record<string, string> = {
   "/static/style.css": "text/css; charset=utf-8",
@@ -182,6 +192,20 @@ async function readForm(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
+/** A form's text equals the expected one, compared in constant time. */
+function sameText(given: string, expected: string): boolean {
+  const digest = (value: string) => createHash("sha256").update(value, "utf8").digest();
+  return timingSafeEqual(digest(given), digest(expected));
+}
+
+/** Each refused control's status and fixed text (C-02); `not-found` shows the lost page. */
+const CONTROL_REFUSALS: Record<Exclude<ControlResult, "ok" | "not-found">, [number, string]> = {
+  "not-author": [403, NOT_RUN_AUTHOR],
+  busy: [409, RESUME_WHEN_FREE],
+  ended: [409, RUN_ENDED],
+  unavailable: [503, STORE_UNAVAILABLE],
+};
+
 /** The form's request ID if it is one the page could have rendered (a random UUID, C-02). */
 function requestIdFrom(form: URLSearchParams): string | undefined {
   const value = form.get("requestId") ?? "";
@@ -262,6 +286,21 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     const refused = refusal(created, requestId ?? "", prompt);
     const draft = refused.status === 503 ? { ...refused.form, repository: repository ?? "" } : refused.form;
     html(res, refused.status, homePage(account, sessions.list(), refused.message, capacity, draft));
+  }
+
+  /**
+   * Stop or Resume (C-02): needs the form token of this browser session (the Origin was checked
+   * already), then 303 back to the session, or its page with Sessions' fixed refusal.
+   */
+  async function postControl(req: IncomingMessage, res: ServerResponse, account: Account, user: User, id: string, runId: string, action: "stop" | "resume"): Promise<void> {
+    const token = (await readForm(req)).get("form_token") ?? "";
+    if (!sameText(token, account.formToken)) return text(res, 403, FORGED_CONTROL);
+    const result = action === "stop" ? await sessions.stop(id, runId, user.githubId) : await sessions.resume(id, runId, user.githubId);
+    if (result === "ok") return redirect(res, `/sessions/${id}`);
+    const view = sessions.get(id);
+    if (result === "not-found" || !view) return lost(res, account);
+    const [status, message] = CONTROL_REFUSALS[result];
+    html(res, status, sessionPage(account, sessions.list(), view, undefined, {}, message));
   }
 
   /**
@@ -359,6 +398,10 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     if (method === "POST" && path === "/sessions") return postSession(req, res, account, user);
     const messagesMatch = MESSAGES_PATH.exec(path);
     if (method === "POST" && messagesMatch?.[1]) return postMessage(req, res, account, user, messagesMatch[1]);
+    const controlMatch = CONTROL_PATH.exec(path);
+    if (method === "POST" && controlMatch?.[1] && controlMatch[2] && (controlMatch[3] === "stop" || controlMatch[3] === "resume")) {
+      return postControl(req, res, account, user, controlMatch[1], controlMatch[2], controlMatch[3]);
+    }
     html(res, 404, notFoundPage(account, sessions.list(), "There is no page at this address."));
   }
 

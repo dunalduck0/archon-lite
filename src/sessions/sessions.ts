@@ -52,13 +52,19 @@ export interface SessionSummary {
   lastActivity: Date;
 }
 
-/** A run as pages show it: its state and its prompt's first line (for the Queued list). */
+/** A run as pages show it: its state, its prompt's first line (for the Queued list) and the controls it allows (C-02). */
 export interface RunView {
   id: string;
   seq: number;
   state: RunState;
   status: RunStatus;
   firstLine: string;
+  /** False for a run withdrawn before it ever started: its prompt never joined the history. */
+  started: boolean;
+  /** Queued, running, waiting or blocked: Stop applies (for its author only). */
+  canStop: boolean;
+  /** Stopped or blocked while nothing else holds the session and nothing is queued: Resume applies (for its author only). */
+  canResume: boolean;
 }
 
 export interface SessionView extends SessionSummary {
@@ -93,13 +99,29 @@ export interface AcceptedRun {
 export type CreateResult = AcceptedRun | "invalid-repository" | "request-reused" | "unavailable";
 export type SendResult = AcceptedRun | "not-found" | "request-reused" | "unavailable";
 
+/**
+ * Stop and Resume (C-03): `not-found` (no such run in that session), `not-author` (only the run's
+ * author may), `busy` (Resume while another run holds the session or one is queued, or of a run
+ * that is not stopped or blocked), `ended` (the run already finished) and `unavailable` (the change
+ * could not be saved, so nothing was cancelled or started; Flow 5).
+ */
+export type ControlResult = "ok" | "not-found" | "not-author" | "busy" | "ended" | "unavailable";
+
+/** Ends a run its author stopped (C-03). */
+export const STOPPED_NOTICE = "Stopped by the author.";
+/** What a resumed execution sends instead of the prompt, once the run had started (C-03). */
+export const RESUME_MESSAGE = "You were stopped and the author resumed this task. Check the working copy and continue.";
+
 /** Changes published to subscribers. Only fixed notices, never raw errors, appear here. */
 export type SessionEvent =
-  | { type: "turn-started"; id: string; runId: string; prompt: string }
+  /** `resumed`: a Resume's execution, whose prompt is already in the history. */
+  | { type: "turn-started"; id: string; runId: string; prompt: string; resumed?: true }
   | { type: "reply-delta"; id: string; text: string }
   | { type: "turn-finished"; id: string; reply: string }
   /** `partial` is the reply text kept in history before the notice, if any. */
   | { type: "turn-failed"; id: string; partial: string | null; notice: string }
+  /** The author stopped the running run: as turn-failed, with STOPPED_NOTICE. */
+  | { type: "turn-stopped"; id: string; partial: string | null; notice: string }
   /** A notice added to the history during a run (the resume notice). */
   | { type: "notice"; id: string; text: string }
   /** A tool call began; the session's runningTool. */
@@ -122,6 +144,17 @@ export interface Sessions {
   create(prompt: string, authorId: number, repository: string | undefined, requestId: string): Promise<CreateResult>;
   /** Accepts a prompt as a queued run of the session; `senderId` is the run's author (A-21, A-25). */
   send(id: string, prompt: string, senderId: number, requestId: string): Promise<SendResult>;
+  /**
+   * The author `by` stops a queued (withdraws it), running, waiting or blocked run: the run is saved
+   * stopped with a new epoch before anything is cancelled; then its execution is cancelled and,
+   * once that has ended, the session's next queued run starts (A-32, Flow 7). Stopping a stopped run is `ok`.
+   */
+  stop(id: string, runId: string, by: number): Promise<ControlResult>;
+  /**
+   * The author `by` resumes a stopped or blocked run while the session is free: it is saved queued
+   * again and its next execution sends RESUME_MESSAGE, or its prompt if it never started (A-32, Flow 7).
+   */
+  resume(id: string, runId: string, by: number): Promise<ControlResult>;
   list(): SessionSummary[];
   get(id: string): SessionView | undefined;
   /** Listeners are called synchronously; unsubscribing never affects a run. */
@@ -132,7 +165,7 @@ export interface Sessions {
    */
   load(): Promise<void>;
   /** Shutdown (not Stop): saves running runs as running and waits for every save; nothing acts afterwards. */
-  stop(): Promise<void>;
+  shutdown(): Promise<void>;
 }
 
 export interface SessionsOptions {
@@ -239,6 +272,12 @@ export function contentHashOf(sessionId: string, repository: string | null, prom
 interface Execution {
   runId: string;
   epoch: number;
+  /** Aborted by Stop: its clone, command and tool calls end (C-12, C-13, C-14). */
+  abort: AbortController;
+  /** The conversation, once open, so Stop can cancel its request (C-04). */
+  conversation: Conversation | null;
+  /** Settles when the execution has returned, cancelled or not. */
+  settled: Promise<void>;
 }
 
 interface SessionRecord {
@@ -271,6 +310,13 @@ interface SessionRecord {
   execution: Execution | null;
   /** The run whose start is being saved, if any; it holds the session and a slot meanwhile. */
   starting: string | null;
+  /**
+   * A Stop being saved: the run's execution, if any, acts on nothing (its callbacks and tools are
+   * dropped, its end waits) until the Stop is saved, or refused and the execution goes on (Flow 5).
+   */
+  stopping: { runId: string; done: Promise<void> } | null;
+  /** A stopped execution still ending: it holds the session and its slot until then (C-03). */
+  draining: boolean;
   /** Saves of this session, one after another. */
   chain: Promise<unknown>;
   /** A best-effort save waiting in the chain; it saves the state current when it runs. */
@@ -351,6 +397,8 @@ export function createSessions(
       eventSeq: 0,
       execution: null,
       starting: null,
+      stopping: null,
+      draining: false,
       chain: Promise.resolve(),
       pendingSave: undefined,
       checkpoint: undefined,
@@ -442,8 +490,11 @@ export function createSessions(
   }
 
   const oldestQueued = (record: SessionRecord) => record.runs.find((run) => run.state === "queued");
-  /** A run holds the session (A-04), or a start is being saved. */
-  const held = (record: SessionRecord) => record.starting !== null || record.runs.some(holds);
+  /** A run holds the session (A-04), a start is being saved or a stopped execution is still ending. */
+  const held = (record: SessionRecord) => record.starting !== null || record.draining || record.runs.some(holds);
+  /** Resume applies: nothing but the run itself holds the session or is queued, and no Stop is being saved (C-03). */
+  const freeFor = (record: SessionRecord, runId: string) =>
+    !stopped && record.starting === null && !record.draining && record.stopping === null && record.runs.every((run) => run.id === runId || (run.state !== "queued" && !holds(run)));
 
   function statusOf(record: SessionRecord, run: StoredRun): RunStatus {
     if (run.state === "queued") return ready.includes(record) && oldestQueued(record) === run ? "waiting-capacity" : "queued";
@@ -468,7 +519,16 @@ export function createSessions(
   }
 
   function runViews(record: SessionRecord): RunView[] {
-    return record.runs.map((run) => ({ id: run.id, seq: run.seq, state: run.state, status: statusOf(record, run), firstLine: firstLineOf(run.prompt) }));
+    return record.runs.map((run) => ({
+      id: run.id,
+      seq: run.seq,
+      state: run.state,
+      status: statusOf(record, run),
+      firstLine: firstLineOf(run.prompt),
+      started: run.startedAt !== undefined,
+      canStop: run.state === "queued" || holds(run),
+      canResume: (run.state === "stopped" || run.state === "blocked") && freeFor(record, run.id),
+    }));
   }
 
   function emit(id: string, event: SessionEvent): void {
@@ -530,24 +590,28 @@ export function createSessions(
 
   /**
    * Starts the session's oldest queued run: raises its epoch, marks it running and adds its
-   * prompt to the history, saved before anything acts (A-31). If that cannot be saved the run
-   * stays queued at the front of the ready order and starts are paused.
+   * prompt to the history (not again for a resumed run), saved before anything acts (A-31). If
+   * that cannot be saved the run stays queued at the front of the ready order and starts are paused.
    */
   async function dispatch(record: SessionRecord): Promise<void> {
     const run = oldestQueued(record);
     if (!run || held(record)) return;
     const runId = run.id;
     const epoch = run.epoch + 1;
+    const resumed = run.startedAt !== undefined;
     const startedAt = new Date();
     active++;
     record.starting = runId;
     const saved = await commit(record, (r) => {
       const target = r.runs.find((x) => x.id === runId);
-      if (!target) return;
+      // Withdrawn while its start was waiting to be saved: it never starts (C-03).
+      if (target?.state !== "queued") return;
       target.state = "running";
       target.epoch = epoch;
-      target.startedAt = startedAt.toISOString();
-      r.messages.push({ role: "user", text: target.prompt, runId });
+      if (!resumed) {
+        target.startedAt = startedAt.toISOString();
+        r.messages.push({ role: "user", text: target.prompt, runId });
+      }
       r.partial = "";
       r.pendingTool = null;
       r.notice = null;
@@ -564,10 +628,18 @@ export function createSessions(
       }
       return;
     }
-    record.execution = { runId, epoch };
-    emit(record.id, { type: "turn-started", id: record.id, runId, prompt: run.prompt });
+    if (run.state !== "running" || run.epoch !== epoch) {
+      active--;
+      markReady(record);
+      pump();
+      emitRuns(record);
+      return;
+    }
+    const execution: Execution = { runId, epoch, abort: new AbortController(), conversation: null, settled: Promise.resolve() };
+    record.execution = execution;
+    emit(record.id, { type: "turn-started", id: record.id, runId, prompt: run.prompt, ...(resumed ? { resumed: true as const } : {}) });
     touch(record, startedAt);
-    void execute(record, run, epoch);
+    execution.settled = execute(record, run, execution, resumed ? RESUME_MESSAGE : run.prompt);
   }
 
   /** Ends the execution: the run finished as `outcome`, its slot released and the next run started. */
@@ -616,17 +688,18 @@ export function createSessions(
    * A repository run's working copy and tools: prepares the worktree with the run author's token,
    * then hands the tools a context that answers only while this execution is current (A-25).
    */
-  async function repositoryTools(record: SessionRecord, run: StoredRun, current: () => boolean, token: string): Promise<AgentTool[] | undefined> {
+  async function repositoryTools(record: SessionRecord, run: StoredRun, execution: Execution, current: () => boolean, live: () => Promise<boolean>, token: string): Promise<AgentTool[] | undefined> {
     const { repository, branch } = record;
     if (repository === null || branch === null) return undefined;
     const profile = identity.profileFor?.(run.authorId);
     if (profile === undefined) throw new SigninNeeded();
     if (!workspaces || !tools) throw new WorkingCopyFailure("clone-failed");
-    const prepared = await workspaces.prepare({ sessionId: record.id, repository, branch, token });
+    const { signal } = execution.abort;
+    const prepared = await workspaces.prepare({ sessionId: record.id, repository, branch, token }, signal);
+    if (prepared === "cancelled" || !(await live())) return undefined;
     if (prepared === "unauthorized") throw new GithubRefused();
     if (prepared === "clone-failed") throw new WorkingCopyFailure("clone-failed");
     if (prepared === "missing") throw new WorkingCopyFailure("worktree-missing");
-    if (!current()) return undefined;
     if (record.worktree !== prepared.worktree) {
       record.worktree = prepared.worktree;
       await persist(record);
@@ -634,7 +707,7 @@ export function createSessions(
     const { worktree } = prepared;
     const login = profile.login;
     const runAuthorId = run.authorId;
-    const context = () => (current() ? { authorId: record.authorId, runAuthorId, login, worktree } : undefined);
+    const context = () => (current() ? { authorId: record.authorId, runAuthorId, login, worktree, signal } : undefined);
     return tools.forSession(record.id, context, (event) => reportTool(record, run.id, current, event));
   }
 
@@ -644,17 +717,21 @@ export function createSessions(
    * run first prepares its working copy and opens with the session's tools; no run has a time
    * limit of its own, only its steps do (C-04).
    */
-  async function startConversation(record: SessionRecord, run: StoredRun, current: () => boolean): Promise<Conversation | undefined> {
+  async function startConversation(record: SessionRecord, run: StoredRun, execution: Execution, current: () => boolean, live: () => Promise<boolean>): Promise<Conversation | undefined> {
     const token = identity.tokenFor(run.authorId);
     if (token === undefined || token === "expired") throw new SigninNeeded();
-    const sessionTools = await repositoryTools(record, run, current, token);
-    if (!current()) return undefined;
+    const sessionTools = await repositoryTools(record, run, execution, current, live, token);
+    if (!(await live())) return undefined;
     const resumeId = record.sdkSessionId ?? undefined;
     const open: OpenOptions = { user: { githubId: run.authorId, token } };
     if (resumeId !== undefined) open.resumeId = resumeId;
     if (sessionTools !== undefined) open.tools = sessionTools;
     const conversation = await agent.openConversation(open);
-    if (!current()) return undefined;
+    if (!(await live())) {
+      conversation.cancel();
+      return undefined;
+    }
+    execution.conversation = conversation;
     let changed = conversation.id !== record.sdkSessionId;
     record.sdkSessionId = conversation.id;
     if (resumeId !== undefined && !conversation.resumed) {
@@ -667,24 +744,32 @@ export function createSessions(
     return conversation;
   }
 
-  /** One execution of a running run; anything it reports once its epoch has moved on is dropped (A-31). */
-  async function execute(record: SessionRecord, run: StoredRun, epoch: number): Promise<void> {
+  /**
+   * One execution of a running run, sending `message`; anything it reports once its epoch has
+   * moved on is dropped (A-31). While a Stop of the run is being saved it acts on nothing: its
+   * callbacks are dropped and each later step waits to learn whether the Stop was saved.
+   */
+  async function execute(record: SessionRecord, run: StoredRun, execution: Execution, message: string): Promise<void> {
     const runId = run.id;
-    const current = () => !stopped && record.execution?.runId === runId && record.execution.epoch === epoch;
+    const current = () => !stopped && record.execution === execution && record.stopping?.runId !== runId;
+    const live = async () => {
+      while (record.stopping?.runId === runId) await record.stopping.done;
+      return current();
+    };
     try {
-      const conversation = await startConversation(record, run, current);
-      if (!conversation || !current()) return;
-      const final = await conversation.send(run.prompt, (text) => {
+      const conversation = await startConversation(record, run, execution, current, live);
+      if (!conversation || !(await live())) return;
+      const final = await conversation.send(message, (text) => {
         if (!current()) return;
         record.partial += text;
         emit(record.id, { type: "reply-delta", id: record.id, text });
         scheduleCheckpoint(record, current);
       });
-      if (!current()) return;
+      if (!(await live())) return;
       record.messages.push({ role: "assistant", text: final, runId });
       finish(record, run, "done", { type: "turn-finished", id: record.id, reply: final });
     } catch (error) {
-      if (!current()) return;
+      if (!(await live())) return;
       const { kind, typeName } = failureOf(error);
       const notice = noticeFor(kind, record.repository);
       // A call still running when the run failed joins the history once, before the partial reply.
@@ -731,14 +816,15 @@ export function createSessions(
   /**
    * The original run for a repeat with the same content and kind of target, else `request-reused`:
    * a create's ID used for a send, or a send's for a create, is another request. A run made its
-   * session when it is the first and no history precedes it (a v0.5 session's first send does not).
+   * session when it is the first and no v0.5 history precedes it (a v0.5 session's first send does
+   * not; v0.6 entries all name their run, and a first run withdrawn before it started has none).
    */
   function repeat(key: string, sessionId: string, repository: string | null, prompt: string, creating: boolean): AcceptedRun | "request-reused" | undefined {
     const found = requests.get(key);
     if (!found) return undefined;
     const run = found.record.runs.find((r) => r.id === found.runId);
     const first = found.record.messages[0];
-    const madeSession = run?.seq === 1 && (first === undefined || first.runId === run.id);
+    const madeSession = run?.seq === 1 && (first === undefined || first.runId !== undefined);
     if (!run || madeSession !== creating || contentHashOf(sessionId, repository, prompt) !== run.contentHash) return "request-reused";
     return { sessionId: found.record.id, runId: run.id, state: run.state, repeat: true };
   }
@@ -799,6 +885,117 @@ export function createSessions(
     return admit(key, async () => repeat(key, record.id, record.repository, prompt, false) ?? accept(record, false, prompt, senderId, requestId));
   }
 
+  // Controls -----------------------------------------------------------------
+
+  /** The session's run for a control by `by`, or why there is none to act on (C-03). */
+  async function controlled(id: string, runId: string, by: number): Promise<{ record: SessionRecord; run: StoredRun } | ControlResult> {
+    const record = records.get(id);
+    const run = record?.runs.find((r) => r.id === runId);
+    if (!record || !run) return "not-found";
+    if (run.authorId !== by) return "not-author";
+    // One Stop at a time per session: a later control sees what the earlier one saved.
+    while (!stopped && record.stopping !== null) await record.stopping.done;
+    if (stopped) return "unavailable";
+    return run.state === "finished" ? "ended" : { record, run };
+  }
+
+  /**
+   * Saves the run stopped with a new epoch first, keeping its partial reply and the call it cut off;
+   * only then cancels its execution, whose slot is released once that has ended (A-31, Flow 7).
+   */
+  async function stopRun(id: string, runId: string, by: number): Promise<ControlResult> {
+    const found = await controlled(id, runId, by);
+    if (typeof found === "string") return found;
+    const { record, run } = found;
+    if (run.state === "stopped") return "ok";
+    let release = () => {};
+    record.stopping = { runId, done: new Promise<void>((resolve) => (release = resolve)) };
+    const at = new Date();
+    /** The run's state when the Stop was drafted, and its partial reply; the record gets the same change. */
+    let prior: StoredRun["state"] | undefined;
+    let partial: string | null = null;
+    let saved = false;
+    try {
+      saved = await commit(record, (r) => {
+        const target = r.runs.find((x) => x.id === runId);
+        prior ??= target?.state;
+        if (!target || prior === "stopped" || prior === "finished") return;
+        if (prior === "running") {
+          if (r.pendingTool !== null) r.messages.push({ role: "tool", text: "", ...r.pendingTool, status: "interrupted", runId });
+          partial = r.partial || null;
+          if (partial) r.messages.push({ role: "assistant", text: partial, runId });
+          r.partial = null;
+          r.pendingTool = null;
+        }
+        // A run withdrawn before it started leaves no entry: its prompt never joined the history.
+        if (prior !== "queued") r.messages.push({ role: "notice", text: STOPPED_NOTICE, kind: "stopped", runId });
+        target.state = "stopped";
+        target.epoch += 1;
+        target.endedAt = at.toISOString();
+        delete target.blockedReason;
+        r.notice = null;
+        r.eventSeq++;
+        r.lastActivity = at;
+      });
+    } finally {
+      record.stopping = null;
+      release();
+    }
+    if (!saved) return "unavailable";
+    if (prior === "finished") return "ended";
+    if (prior === "stopped") return "ok";
+    const execution = record.execution;
+    if (execution?.runId === runId) {
+      record.execution = null;
+      record.draining = true;
+      clearCheckpoint(record);
+      execution.abort.abort();
+      execution.conversation?.cancel();
+      const ended = () => {
+        record.draining = false;
+        active--;
+        markReady(record);
+        pump();
+        emitRuns(record);
+      };
+      void execution.settled.then(ended, ended);
+    }
+    if (oldestQueued(record) === undefined && ready.includes(record)) ready.splice(ready.indexOf(record), 1);
+    markReady(record);
+    pump();
+    if (prior === "running") emit(record.id, { type: "turn-stopped", id: record.id, partial, notice: STOPPED_NOTICE });
+    else if (prior !== "queued") emit(record.id, { type: "notice", id: record.id, text: STOPPED_NOTICE });
+    touch(record, at);
+    return "ok";
+  }
+
+  /** Saves a stopped or blocked run queued again, only while the session is free, so it cannot pass the queue (C-03). */
+  async function resumeRun(id: string, runId: string, by: number): Promise<ControlResult> {
+    const found = await controlled(id, runId, by);
+    if (typeof found === "string") return found;
+    const { record, run } = found;
+    if ((run.state !== "stopped" && run.state !== "blocked") || !freeFor(record, runId)) return "busy";
+    const at = new Date();
+    let resumable: boolean | undefined;
+    const saved = await commit(record, (r) => {
+      const target = r.runs.find((x) => x.id === runId);
+      resumable ??= target !== undefined && (target.state === "stopped" || target.state === "blocked") && freeFor(r, runId);
+      if (!target || !resumable) return;
+      target.state = "queued";
+      delete target.endedAt;
+      delete target.blockedReason;
+      r.eventSeq++;
+      r.lastActivity = at;
+    });
+    if (!saved) return "unavailable";
+    if (!resumable) return "busy";
+    resumeStarts();
+    markReady(record);
+    pump();
+    touch(record, at);
+    return "ok";
+  }
+
   // Loading ------------------------------------------------------------------
 
   /**
@@ -838,6 +1035,8 @@ export function createSessions(
   return {
     create,
     send,
+    stop: stopRun,
+    resume: resumeRun,
 
     list() {
       return [...records.values()].sort((a, b) => b.order - a.order).map(summary);
@@ -890,7 +1089,7 @@ export function createSessions(
       pump();
     },
 
-    async stop() {
+    async shutdown() {
       stopped = true;
       resumeStarts();
       ready.length = 0;

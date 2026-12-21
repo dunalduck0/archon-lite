@@ -140,7 +140,7 @@ test("a request ID that created a session is request-reused for a send to it, an
   };
   await check(before.sessions, "before a restart");
   assert.deepEqual(before.agent.sent.map((s) => s.prompt), ["same", "follow", "first send"], "nothing ran again");
-  await before.sessions.stop();
+  await before.sessions.shutdown();
   const after = setup({}, {}, store);
   await after.sessions.load();
   await check(after.sessions, "after a restart");
@@ -170,7 +170,7 @@ test("after a restart a repeated request still finds its run, in any session (A-
   const before = setup({}, {}, store);
   const first = await createRun(before.sessions, "kept", OWNER_ID, undefined, REQUEST);
   await settled(before.sessions, first.id);
-  await before.sessions.stop();
+  await before.sessions.shutdown();
   const after = setup({}, {}, store);
   await after.sessions.load();
   const again = await after.sessions.create("kept", OWNER_ID, undefined, REQUEST);
@@ -345,7 +345,7 @@ test("after shutdown a late reply, delta or tool report changes nothing; the run
   await waitFor(() => sessions.get(run.id)?.partial === "early", "the partial reply");
   const events: SessionEvent[] = [];
   sessions.subscribe({ id: run.id }, (event) => events.push(event));
-  await sessions.stop();
+  await sessions.shutdown();
   const saved = store.saved.get(run.id);
   assert.equal(saved?.state, "running");
   assert.equal(saved?.partial, "early");

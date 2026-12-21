@@ -32,6 +32,8 @@ export interface ScriptedAgentOptions {
   reply?: (prompt: string) => ScriptedReply;
   /** Category for a failed openConversation, by attempt number starting at 1. */
   openError?: (attempt: number) => AgentErrorCategory | undefined;
+  /** cancel() is recorded but changes nothing: the reply goes on, as a late SDK might (A-31). */
+  ignoreCancel?: boolean;
 }
 
 export interface ScriptedAgent extends Agent {
@@ -161,8 +163,9 @@ export function createScriptedAgent(options: ScriptedAgentOptions = {}): Scripte
         },
         cancel() {
           if (cancelled) return;
-          cancelled = true;
           agent.cancelled.push(conversation);
+          if (options.ignoreCancel) return;
+          cancelled = true;
           stop?.();
         },
       };

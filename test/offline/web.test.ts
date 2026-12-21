@@ -240,7 +240,7 @@ test("refresh shows the latest partial reply with sending enabled; a second tab'
     assert.equal(queued.headers.location, slow);
     assert.ok(!f.agent.sent.some((s) => s.prompt.startsWith("second tab")), "the queued run waits");
     const waiting = await page(f, slow);
-    assert.match(waiting, /<section class="queued" aria-label="Queued"><h2>Queued \(1\)<\/h2><ol><li data-run="[0-9a-f-]{36}">second tab<span class="run-state state-queued">Queued<\/span><\/li><\/ol><\/section>/, "the first line of each queued run");
+    assert.match(waiting, /<section class="queued" aria-label="Queued"><h2>Queued \(1\)<\/h2><ol><li data-run="[0-9a-f-]{36}">second tab<span class="run-state state-queued">Queued<\/span><form class="run-control stop" [^>]*>.*?<\/form><\/li><\/ol><\/section>/, "the first line of each queued run, with Stop");
     assert.ok(waiting.includes("Partial &lt;b&gt;text&lt;/b&gt;"), "the running reply is left alone");
 
     const other = await create(f, "other");
@@ -442,6 +442,12 @@ test("an unexpected error returns a generic 500 page; the log holds only the typ
       throw hostile;
     },
     stop() {
+      throw hostile;
+    },
+    resume() {
+      throw hostile;
+    },
+    shutdown() {
       throw hostile;
     },
   };

@@ -216,7 +216,7 @@ test("stop() saves running sessions with their partial; later deltas and endings
   const doneSaves = store.saves.filter((r) => r.id === done.id).length;
   const s = await createRun(sessions, "slow", OWNER_ID);
   await waitFor(() => sessions.get(s.id)?.partial === "kept so far", "partial");
-  await sessions.stop();
+  await sessions.shutdown();
   const flushed = store.saves.length;
   assert.equal(store.saved.get(s.id)?.partial, "kept so far", "the stop flush holds the latest partial");
   assert.equal(store.saved.get(s.id)?.state, "running");
@@ -284,7 +284,7 @@ test("after a restart a follow-up resumes the saved SDK conversation, so the age
   const first = setup({}, store, agent);
   const s = await createRun(first.sessions, "remember PLUM", OWNER_ID);
   await settled(first.sessions, s.id);
-  await first.sessions.stop();
+  await first.sessions.shutdown();
 
   const second = setup({}, store, agent);
   await second.sessions.load();
@@ -386,7 +386,7 @@ test("sessions with runs load as saved, without a restart notice, and save back 
     { role: "user", text: "do it", runId: running.id },
     { role: "user", text: "ask me", runId: waiting.id },
   ], "questions and answers stay out of views until Sessions asks them");
-  await sessions.stop();
+  await sessions.shutdown();
   assert.deepEqual(store.saves, [record], "the stop flush saves the same record back");
   assert.deepEqual(logs, []);
 });
@@ -400,7 +400,7 @@ test("a fenced save writes nothing and logs one line (A-31)", async () => {
   // Another execution raised the epoch after this server loaded the session.
   const newer = saved({ ...record, runs: [{ ...run, epoch: 2 }] });
   store.saved.set(record.id, structuredClone(newer));
-  await sessions.stop();
+  await sessions.shutdown();
   assert.deepEqual(store.saved.get(record.id), newer, "the newer execution's record is kept");
   assert.equal(store.saves.length, 0);
   assert.deepEqual(logs, [`session ${record.id} save fenced`]);

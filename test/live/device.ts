@@ -24,6 +24,11 @@
 //     page while it runs; the first form post repeated byte for byte answers 303 to the same
 //     session and its request ID with other content 409; the three run once each in order. With
 //     --data-dir it checks the saved session file holds exactly those three runs.
+//   --controls (M-20, C-02/C-03, A-31/A-32) runs Flow 7 on the real SDK in one chat-only session:
+//     a long real reply is Stopped while it streams (the partial and the notice stay, the reply
+//     stops growing), a prompt queued behind it is withdrawn and never runs, Resume continues the
+//     stopped run to Done and a follow-up gets a real reply: three real replies in all. With
+//     --data-dir it checks the saved file: the withdrawn run never started, the others finished.
 //
 // Prints one line per check, exits 1 on the first failure. Never prints tokens, cookies or
 // environment values. Uses no host GitHub login: the server's child environment drops ARCHON_*
@@ -40,8 +45,9 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { Page } from "playwright-core";
 import { SCOPES } from "../../src/identity/identity.ts";
+import { STOPPED_NOTICE } from "../../src/sessions/sessions.ts";
 import { CONTAINER_UNAVAILABLE } from "../../src/tools/tools.ts";
-import { REQUEST_REUSED, SESSION_COOKIE } from "../../src/web/web.ts";
+import { REQUEST_REUSED, RESUME_WHEN_FREE, SESSION_COOKIE } from "../../src/web/web.ts";
 import { launchEdge } from "../e2e/edge.ts";
 import type { Edge } from "../e2e/edge.ts";
 
@@ -67,6 +73,7 @@ const { values: args } = parseArgs({
     "api-url": { type: "string" },
     "signin-only": { type: "boolean", default: false },
     queue: { type: "boolean", default: false },
+    controls: { type: "boolean", default: false },
   },
   strict: true,
 });
@@ -80,8 +87,12 @@ if (!reuse && args["server-log"] !== undefined) {
   process.exit(2);
 }
 
-if (args.queue && args["signin-only"]) {
-  console.error("usage: --queue needs Copilot replies, so not with --signin-only");
+if ((args.queue || args.controls) && args["signin-only"]) {
+  console.error("usage: --queue and --controls need Copilot replies, so not with --signin-only");
+  process.exit(2);
+}
+if (args.queue && args.controls) {
+  console.error("usage: --queue and --controls are separate runs");
   process.exit(2);
 }
 
@@ -426,13 +437,118 @@ async function queueChecks(page: Page, url: string, dataDir: string | undefined)
     console.log("skipped - saved-file checks (no --data-dir)");
     return;
   }
-  const saved: unknown = JSON.parse(readFileSync(join(dataDir, "sessions", `${id}.json`), "utf8"));
-  const runs: unknown = typeof saved === "object" && saved !== null ? Reflect.get(saved, "runs") : undefined;
-  check(Array.isArray(runs) && runs.length === 3, "the saved session file holds three runs");
-  const field = (run: unknown, name: string): unknown => (typeof run === "object" && run !== null ? Reflect.get(run, name) : undefined);
+  const runs = savedRuns(dataDir, id);
+  check(runs.length === 3, "the saved session file holds three runs");
   check(field(runs[0], "requestId") === form.requestId, "the first run carries the home form's request ID");
   check(new Set(runs.map((run) => field(run, "requestId"))).size === 3, "one run per request ID");
   check(runs.every((run) => field(run, "state") === "finished" && field(run, "outcome") === "done"), "each saved run finished done");
+}
+
+const field = (value: unknown, name: string): unknown => (typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined);
+
+/** The saved session file's runs and messages (an empty list when missing). */
+function savedRuns(dataDir: string, id: string, list: "runs" | "messages" = "runs"): unknown[] {
+  const value = field(JSON.parse(readFileSync(join(dataDir, "sessions", `${id}.json`), "utf8")), list);
+  return Array.isArray(value) ? value : [];
+}
+
+const CONTROL_PROMPTS = {
+  long: "[device.ts --controls] Write the whole numbers from 1 to 500 in English words, one per line, with nothing else. Do not use any tools.",
+  withdrawn: "[device.ts --controls] This prompt is withdrawn before it starts and must never run.",
+  followUp: "[device.ts --controls] Reply with the single word pineapple and nothing else. Do not use any tools.",
+};
+
+const assistantTexts = async (page: Page) => (await page.locator("li.message.assistant .text").allTextContents()).map((t) => t.trim());
+
+/** Clicks a run control's button; the form posts and the server redirects back to the session (Flow 7). */
+async function control(page: Page, selector: string): Promise<void> {
+  await Promise.all([page.waitForNavigation(), page.locator(`${selector} button`).click()]);
+}
+
+/**
+ * M-20's Flow 7 on the real SDK (C-02/C-03, A-31/A-32): Stop a streaming reply, withdraw a queued
+ * prompt, Resume once the session is free, then a follow-up; the reply stops growing once Stopped
+ * and the next turns on the same conversation work (the T-07 caveat).
+ */
+async function controlChecks(page: Page, url: string, dataDir: string | undefined): Promise<void> {
+  await page.goto(url);
+  await page.locator("#new-prompt").fill(CONTROL_PROMPTS.long);
+  await Promise.all([page.waitForURL(SESSION_URL), page.locator("form.new-session button").click()]);
+  const path = new URL(page.url()).pathname;
+  const id = path.slice(path.lastIndexOf("/") + 1);
+  await until(async () => (((await page.locator(".partial .text").textContent().catch(() => "")) ?? "").length > 80 ? true : undefined), REPLY_WAIT_MS, "the long reply to stream");
+  ok("the long real reply is streaming");
+
+  await page.locator("#reply-prompt").fill(CONTROL_PROMPTS.withdrawn);
+  await page.locator("form.reply button").click();
+  await until(async () => ((await page.locator("section.queued li").count()) === 1 ? true : undefined), 60_000, "the second prompt to queue");
+  await control(page, "section.queued li .run-control.stop");
+  const withdrawn = await page.locator("section.withdrawn li .run-state").allTextContents();
+  check(withdrawn.join() === "Stopped" && (await page.locator("section.queued").count()) === 0, "the queued prompt was withdrawn: listed Stopped under Withdrawn, nothing queued");
+  check((await page.locator(".partial").count()) === 1, "the long reply is still streaming after the withdrawal");
+
+  await control(page, "li.message.user .run-control.stop");
+  check((await page.locator("li.message.user .run-state").textContent()) === "Stopped", "Stop: the running run is Stopped");
+  check((await page.locator("li.message.notice .text").allTextContents()).join() === STOPPED_NOTICE, `Stop: the notice "${STOPPED_NOTICE}" is the only notice`);
+  const partial = (await assistantTexts(page))[0] ?? "";
+  check(partial !== "" && !/five hundred/i.test(partial), `Stop: the partial reply is kept (${partial.length} characters, cut off before the end)`);
+  await new Promise((resolve) => setTimeout(resolve, 10_000));
+  await page.reload();
+  check((await assistantTexts(page)).join("\n") === partial && (await page.locator(".partial").count()) === 0, "10 s after Stop the saved reply has not grown: the real SDK stopped");
+
+  await until(
+    async () => {
+      await control(page, "li.message.user .run-control.resume");
+      if ((await page.locator("p.error.control").count()) === 0) return true;
+      const refusal = (await page.locator("p.error.control").textContent()) ?? "";
+      if (refusal !== RESUME_WHEN_FREE) throw new CheckFailed(`Resume was refused: ${refusal}`);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await page.goto(`${url}${path}`);
+      return undefined;
+    },
+    60_000,
+    "the session to be free for Resume",
+  );
+  ok("Resume was accepted");
+  await until(
+    async () => {
+      await page.reload();
+      return (await page.locator("li.message.user .run-state").first().textContent()) === "Done" ? true : undefined;
+    },
+    REPLY_WAIT_MS,
+    "the resumed run to finish",
+  );
+  const resumed = (await assistantTexts(page))[1] ?? "";
+  check(resumed !== "", `Resume: a real reply continued the stopped run to Done (${resumed.length} characters)`);
+
+  await page.locator("#reply-prompt").fill(CONTROL_PROMPTS.followUp);
+  await page.locator("form.reply button").click();
+  await until(
+    async () => {
+      await page.reload();
+      const states = await page.locator("li.message.user .run-state").allTextContents();
+      return states.length === 2 && states[1] === "Done" && (await page.locator(".partial").count()) === 0 ? true : undefined;
+    },
+    REPLY_WAIT_MS,
+    "the follow-up reply",
+  );
+  const followUp = (await assistantTexts(page))[2] ?? "";
+  check(/pineapple/i.test(followUp), "a follow-up on the same conversation got a real reply");
+  check((await page.locator("li.message.notice .text").allTextContents()).join() === STOPPED_NOTICE, "no failure notice: only the Stop notice");
+  const prompts = (await page.locator("li.message.user .text").allTextContents()).map((t) => t.trim());
+  check(JSON.stringify(prompts) === JSON.stringify([CONTROL_PROMPTS.long, CONTROL_PROMPTS.followUp]), "the withdrawn prompt never ran");
+  check((await page.locator("section.withdrawn li").count()) === 1, "it stays listed under Withdrawn");
+  if (dataDir === undefined) {
+    console.log("skipped - saved-file checks (no --data-dir)");
+    return;
+  }
+  const runs = savedRuns(dataDir, id);
+  check(runs.length === 3, "the saved session file holds three runs");
+  const [first, second, third] = runs;
+  check(field(first, "state") === "finished" && field(first, "outcome") === "done" && Number(field(first, "epoch")) >= 3, `the stopped and resumed run finished done at epoch ${String(field(first, "epoch"))} (start, Stop, Resume)`);
+  check(field(second, "state") === "stopped" && field(second, "startedAt") === undefined, "the withdrawn run is saved stopped and never started");
+  check(field(third, "state") === "finished" && field(third, "outcome") === "done", "the follow-up finished done");
+  check(!savedRuns(dataDir, id, "messages").some((message) => field(message, "runId") === field(second, "id")), "no saved message belongs to the withdrawn run");
 }
 
 let server: Server | undefined;
@@ -461,6 +577,8 @@ try {
     console.log("skipped - Copilot checks (--signin-only)");
   } else if (args.queue) {
     await queueChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
+  } else if (args.controls) {
+    await controlChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
   } else {
     await repositoryChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
     await chatOnlyCheck(page, url);

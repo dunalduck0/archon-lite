@@ -155,26 +155,50 @@ function toolEntry(toolName: string, summary: string, status: string, text: stri
   );
 }
 
-function message(m: Message, runs: ReadonlyMap<string, RunView>): string {
-  if (m.role === "tool") return toolEntry(m.toolName ?? "", m.summary ?? "", m.status ?? "", m.text);
-  const alert = m.role === "notice" ? ' role="alert"' : "";
-  // A run's prompt shows the run's state (C-02).
-  const run = m.runId !== undefined ? runs.get(m.runId) : undefined;
+/** A run's Stop or Resume: a plain form post with the page's anti-forgery token (C-02); Sessions checks the author. */
+function runControl(account: Account, sessionId: string, run: RunView, action: "stop" | "resume"): string {
   return (
-    `<li class="message ${m.role}"${alert}><div class="role">${ROLE_LABELS[m.role]}</div>` +
-    `<div class="text">${escapeHtml(m.text)}</div>${run ? runState("div", "run-state", run.status) : ""}</li>`
+    `<form class="run-control ${action}" method="post" action="/sessions/${escapeHtml(sessionId)}/runs/${escapeHtml(run.id)}/${action}">` +
+    `<input type="hidden" name="form_token" value="${escapeHtml(account.formToken)}">` +
+    `<button type="submit">${action === "stop" ? "Stop" : "Resume"}</button></form>`
   );
 }
 
-/** The runs waiting to start, oldest first, by their prompts' first lines (C-02). */
-function queuedList(session: SessionView): string {
-  const queued = session.runs.filter((run) => run.state === "queued");
-  if (queued.length === 0) return "";
-  const items = queued.map((run) => `<li data-run="${escapeHtml(run.id)}">${escapeHtml(run.firstLine)}${runState("span", "run-state", run.status)}</li>`);
-  return `<section class="queued" aria-label="Queued"><h2>Queued (${queued.length})</h2><ol>${items.join("")}</ol></section>`;
+/** The controls a run allows now (C-02). */
+function runControls(account: Account, sessionId: string, run: RunView): string {
+  return (run.canStop ? runControl(account, sessionId, run, "stop") : "") + (run.canResume ? runControl(account, sessionId, run, "resume") : "");
 }
 
-export function sessionPage(account: Account, sessions: SessionSummary[], session: SessionView, replyError?: string, draft: Draft = {}): string {
+function message(m: Message, runs: ReadonlyMap<string, RunView>, controls: (run: RunView) => string): string {
+  if (m.role === "tool") return toolEntry(m.toolName ?? "", m.summary ?? "", m.status ?? "", m.text);
+  const alert = m.role === "notice" ? ' role="alert"' : "";
+  // A run's prompt shows the run's state and its controls (C-02).
+  const run = m.runId !== undefined ? runs.get(m.runId) : undefined;
+  return (
+    `<li class="message ${m.role}"${alert}><div class="role">${ROLE_LABELS[m.role]}</div>` +
+    `<div class="text">${escapeHtml(m.text)}</div>${run ? runState("div", "run-state", run.status) + controls(run) : ""}</li>`
+  );
+}
+
+/** Runs listed by their prompts' first lines, each with its state and controls. */
+function runList(runs: RunView[], className: string, heading: string, controls: (run: RunView) => string): string {
+  if (runs.length === 0) return "";
+  const items = runs.map((run) => `<li data-run="${escapeHtml(run.id)}">${escapeHtml(run.firstLine)}${runState("span", "run-state", run.status)}${controls(run)}</li>`);
+  return `<section class="${className}" aria-label="${heading}"><h2>${heading} (${runs.length})</h2><ol>${items.join("")}</ol></section>`;
+}
+
+/**
+ * The runs waiting to start, oldest first, with Stop; then the runs withdrawn before they started,
+ * whose prompts never joined the history, with Resume while the session is free (C-02).
+ */
+function queuedList(session: SessionView, controls: (run: RunView) => string): string {
+  return (
+    runList(session.runs.filter((run) => run.state === "queued"), "queued", "Queued", controls) +
+    runList(session.runs.filter((run) => run.state === "stopped" && !run.started), "withdrawn", "Withdrawn", controls)
+  );
+}
+
+export function sessionPage(account: Account, sessions: SessionSummary[], session: SessionView, replyError?: string, draft: Draft = {}, controlError?: string): string {
   const executing = session.partial !== null;
   const tool = executing && session.runningTool ? toolEntry(session.runningTool.toolName, session.runningTool.summary, "running", "") : "";
   const partial = executing
@@ -188,12 +212,14 @@ export function sessionPage(account: Account, sessions: SessionSummary[], sessio
         ` · <span class="branch">${escapeHtml(session.branch)}</span></p>`
       : "";
   const runs = new Map(session.runs.map((run) => [run.id, run]));
+  const controls = (run: RunView) => runControls(account, session.id, run);
   const main =
     `<h1 class="session-title">${escapeHtml(session.title)}</h1>` +
     repository +
     runState("p", "session-status", session.status) +
-    `<ol class="history">${session.messages.map((m) => message(m, runs)).join("")}${tool}${partial}</ol>` +
-    queuedList(session) +
+    (controlError ? `<p class="error control" role="alert">${escapeHtml(controlError)}</p>` : "") +
+    `<ol class="history">${session.messages.map((m) => message(m, runs, controls)).join("")}${tool}${partial}</ol>` +
+    queuedList(session, controls) +
     `<form class="reply" method="post" action="/sessions/${escapeHtml(session.id)}/messages">` +
     requestIdField(draft) +
     `<label for="reply-prompt">Message</label>` +

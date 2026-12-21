@@ -48,6 +48,7 @@
     "tool-finished",
     "turn-finished",
     "turn-failed",
+    "turn-stopped",
   ];
   const SEND_FAILED = "The message could not be sent. Check that the server is running, then send again.";
 
@@ -141,40 +142,69 @@
     return item;
   }
 
+  /** A run's Stop or Resume, as the server renders it: a plain form post with the page's token. */
+  function runControl(run, action) {
+    const control = el("form", "run-control " + action);
+    control.method = "post";
+    control.action = "/sessions/" + encodeURIComponent(sessionId) + "/runs/" + encodeURIComponent(run.id) + "/" + action;
+    const token = el("input");
+    token.type = "hidden";
+    token.name = "form_token";
+    const signout = document.querySelector("form.signout input[name='form_token']");
+    token.value = signout ? signout.value : "";
+    control.append(token, el("button", "", action === "stop" ? "Stop" : "Resume"));
+    return control;
+  }
+
+  /** The controls a run allows now. */
+  function runControls(run) {
+    const controls = [];
+    if (run.canStop) controls.push(runControl(run, "stop"));
+    if (run.canResume) controls.push(runControl(run, "resume"));
+    return controls;
+  }
+
   function message(m) {
     if (m.role === "tool") return toolEntry(m.toolName, m.summary, m.status, m.text);
     const item = el("li", "message " + m.role);
     if (m.role === "notice") item.setAttribute("role", "alert");
     item.append(el("div", "role", ROLE_LABELS[m.role] || ""), el("div", "text", m.text));
-    // A run's prompt shows the run's state.
+    // A run's prompt shows the run's state and its controls.
     const run = m.runId && view ? view.runs.find((r) => r.id === m.runId) : undefined;
-    if (run) item.append(runState("div", "run-state", run.status));
+    if (run) item.append(runState("div", "run-state", run.status), ...runControls(run));
     return item;
   }
 
-  /** The runs waiting to start, oldest first, before the reply form; none: no list. */
-  function renderQueued() {
-    if (!form || !view) return;
-    let section = document.querySelector("section.queued");
-    const queued = view.runs.filter((run) => run.state === "queued");
-    if (queued.length === 0) {
+  /** Runs listed by their prompts' first lines, before the reply form; none: no list. */
+  function renderRunList(className, heading, runs, after) {
+    let section = document.querySelector("section." + className);
+    if (runs.length === 0) {
       if (section) section.remove();
-      return;
+      return null;
     }
     if (!section) {
-      section = el("section", "queued");
-      section.setAttribute("aria-label", "Queued");
-      form.before(section);
+      section = el("section", className);
+      section.setAttribute("aria-label", heading);
+      if (after) after.after(section);
+      else form.before(section);
     }
-    const items = queued.map((run) => {
+    const items = runs.map((run) => {
       const item = el("li", "", run.firstLine);
       item.dataset.run = run.id;
-      item.append(runState("span", "run-state", run.status));
+      item.append(runState("span", "run-state", run.status), ...runControls(run));
       return item;
     });
     const listNode = el("ol");
     listNode.append(...items);
-    section.replaceChildren(el("h2", "", "Queued (" + queued.length + ")"), listNode);
+    section.replaceChildren(el("h2", "", heading + " (" + runs.length + ")"), listNode);
+    return section;
+  }
+
+  /** The runs waiting to start, oldest first, then those withdrawn before they started. */
+  function renderQueued() {
+    if (!form || !view) return;
+    const queued = renderRunList("queued", "Queued", view.runs.filter((run) => run.state === "queued"), null);
+    renderRunList("withdrawn", "Withdrawn", view.runs.filter((run) => run.state === "stopped" && !run.started), queued);
   }
 
   function renderStatus() {
@@ -240,7 +270,8 @@
       view.runs = data.runs;
       view.status = data.status;
     } else if (type === "turn-started") {
-      view.messages.push({ role: "user", text: data.prompt, runId: data.runId });
+      // A Resume continues a run whose prompt is already in the history.
+      if (!data.resumed) view.messages.push({ role: "user", text: data.prompt, runId: data.runId });
       view.partial = "";
       view.runningTool = null;
     } else if (type === "notice") {
@@ -262,7 +293,7 @@
       view.messages.push({ role: "assistant", text: data.reply });
       view.partial = null;
       view.runningTool = null;
-    } else if (type === "turn-failed") {
+    } else if (type === "turn-failed" || type === "turn-stopped") {
       // As the server does: a call still running is kept as interrupted, before the partial reply.
       if (view.runningTool) {
         view.messages.push({ role: "tool", text: "", toolName: view.runningTool.toolName, summary: view.runningTool.summary, status: "interrupted" });

@@ -465,7 +465,7 @@ test("a call running at shutdown is saved as pending and its late finish changes
   assert.deepEqual(store.saved.get(created.id)?.pendingTool, { toolName: "run_command", summary: "npm test" });
   assert.deepEqual(first.get(created.id)?.runningTool, { toolName: "run_command", summary: "npm test" });
   assert.deepEqual(events.filter((e) => e.type === "tool-started"), [{ type: "tool-started", id: created.id, toolName: "run_command", summary: "npm test" }]);
-  await first.stop();
+  await first.shutdown();
   gate.release();
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(store.saved.get(created.id)?.messages.length, 1, "the late finish saved nothing");

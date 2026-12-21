@@ -179,7 +179,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       closing ??= (async () => {
         identity.close();
         const closed = new Promise<void>((resolve) => server.close(() => resolve()));
-        await sessions.stop();
+        await sessions.shutdown();
         server.closeAllConnections();
         await closed;
         await agent.close();
