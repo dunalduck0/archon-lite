@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { openStore } from '../store/index.js';
 import { generate, lifecycle, liveClient, standin } from '../model/index.js';
 import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, failedCheckName, failedCheckNumber, failedCheckVerified, fixtureIdentity, githubBrowser, githubPolicy, isolation, openPullBranch, openPullHead, openPullRepository, openVerifiedPull, parentedBranch, parentedPullBranch, parentedPullHead, parentedPullRepository, parentedPullVerified, parentedVerifiedAuthor, presentStored, pushGate, pushRepository, pushVerifiedAuthor, readGate, readVerifiedAuthor, recordedImport, scratchRepositories, storedMatch, storedPrompt } from '../identity/index.js';
-import { bounded, checked, contentPolicy, eligible, feedback, parseCall, sharedRecord, validId, validRepository } from './content.js';
+import { bounded, checked, contentPolicy, eligible, feedback, parseCall, recalledEntry, sharedRecord, validId, validRepository } from './content.js';
 import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
 import { reconcile, runCheck } from './container.js';
@@ -1113,6 +1113,24 @@ export async function sessions(config, onLoss = () => {}) {
         await store.releaseDispatch(author, requestId).catch(() => {});
         await store.finishShared(author, requestId, sent && observation.matched ? 'accepted' : 'stopped').catch(() => {});
       }
+    },
+    async recallMemory(actor, input) {
+      let author;
+      try {
+        author = admit(typeof actor === 'string' ? actor : actor?.author);
+        await store.check(author);
+      } catch { return { entry: null, entries: [] }; }
+      try {
+        const id = typeof input === 'string' ? input : input?.id;
+        const row = await store.readAuthorEntry(id, author, admit);
+        const listed = await store.queryAuthorEntries(author, admit);
+        const entries = [];
+        for (const item of Array.isArray(listed) ? listed : []) {
+          const safe = recalledEntry(check, item, author);
+          if (safe) entries.push(safe);
+        }
+        return { entry: recalledEntry(check, row, author), entries };
+      } catch { return { entry: null, entries: [] }; }
     },
     async proveTool({ author, login, prompt }) {
       if (!config.github || !config.exclusive || typeof config.clientFactory !== 'function') throw Error('Copilot denied');

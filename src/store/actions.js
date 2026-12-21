@@ -51,6 +51,14 @@ export async function searchMemory(rows, author, text) {
     ORDER BY m.id COLLATE "C" LIMIT 21`, [author ?? null, text ?? '']);
 }
 
+// Fresh read of one committed row. Id and author are both required. No limit, receipt, or grant.
+export async function readMemory(rows, id, author) {
+  if (typeof id !== 'string' || !/^[\w-]{1,100}$/.test(id)) return null;
+  if (typeof author !== 'string' || !/^[1-9]\d{0,19}$/.test(author)) return null;
+  const found = await rows(`${memory} WHERE m.id=$1 AND m.author=$2`, [id, author]);
+  return found[0] ?? null;
+}
+
 // One stored row per run request. Call identity is not part of the key, and a
 // failed or conflicting insert does not echo the requested body.
 export async function commitShared(rows, run) {

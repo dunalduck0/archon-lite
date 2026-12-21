@@ -204,3 +204,12 @@
 - Hook? For that prompt only, `onPreToolUse` returns ask for `write_shared_entry` and deny for every other tool. `onPermissionRequest` returns approve-once only for the one fresh custom-tool request of that tool, and denies every other request.
 - Approve M-52 and M-53 as written? Yes. Offline and synthetic proof first. The parent runs the one live prompt after both gates. Do not run it during implementation.
 - Live result? The one prompt returned `omitted`. The SDK responded, the callback asked, and the tool was not invoked once. Do not send a second prompt. Not a product pass.
+
+## v1.20
+
+- Approve the presented memory read-by-id design? Yes. No new model tool, Copilot prompt, GitHub write, git operation, device flow, or browser screen. A known id attributed to the bound author returns the stored body, author, and source run. An unknown id returns none and writes nothing. A read retry does not write and cannot change run state. The read does not receive a grant.
+- Cross-author and missing binding? Yes. Alice cannot read an entry attributed only to Bob, and Bob cannot read an entry attributed only to Alice. A missing author binding returns none and makes zero SDK and zero GitHub calls.
+- Omitted attempt? It is not a committed entry and must not be invented. Do not send a second prompt. v1.20's live result is none.
+- Assumptions? Yes. No current page lists memory, so do not attach the read to a page. Absence of a committed row is assumed from the tool not being invoked, not re-measured. Publication ids and the completed Edge sequence remain the user's record.
+- Edge and sign-in? Done and out of this version. Do not issue another code. Alice is at the ten-token limit. The user is not present for a new sign-in.
+- Approve M-54 and M-55 as written? Yes. Offline and synthetic proof only. The parent runs no live prompt after the gates. Do not run `shared-once`. If a test would send a prompt, stop.

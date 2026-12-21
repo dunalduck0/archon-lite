@@ -1,20 +1,71 @@
-# Archon-Lite v1.19 — Shared memory entry
+# Archon-Lite v1.20 — Memory read-by-id
 
-**Goal:** Prove the [shared memory entry](../../design-docs/design.md#shared-memory-entry) offline, then hand the parent one Alice observation under the [approved decisions](../../versions/decisions.md#v119). This plan awaits approval.
+**Goal:** Let Sessions recall one committed Memory entry by stored id for its bound author, without dispatch or mutation. [Design §3](../../design-docs/design.md#memory-read-by-id) · [Approved decisions](../../versions/decisions.md#v120). Plan awaiting approval.
 
 ## Execution policy
+
+Only M-54 → M-55 are current. After explicit approval, verify each separately and append sanitized outcomes to the [progress log](#progress-log). M-01–M-53 and all historical handoffs are non-executable. The v1.19 `omitted` stop is final, not a committed entry or a product pass.
+
+Follow [Environments](../../../AGENTS.md#environments) and design §§1, 3, 8. No prompt, live SDK call, new tool, GitHub write, git operation, PR, device code, grant copy, browser screen or Edge proof. Leave `c2-grants-db` running and untouched. Never repeat `shared-once`, `permission-once`, earlier creates, pushes, observations, reviews or merges. #25 stays open; neither #25 nor #19 may be merged. Leave `c5-live-15fba013.test.cjs`, targets and workflows untouched. If a test would send a prompt, stop; do not write or run it. **The parent runs no live prompt after the gates. Live result: none.**
+
+## Test approach
+
+Keep the offline Node import, policy and synthetic Model regressions. Extend the existing Ubuntu disposable PostgreSQL proof with real Memory, then real Sessions and admission. Only external stand-ins: SDK factory and GitHub request detector, counting unexpected calls without sending. No new dispatch rehearsal. Retain [prior evidence](../../versions/report.md) and the log for unchanged §6 scenarios and INV-1–INV-8, not broad workspace visibility for this read.
+
+Both gates start at the isolated Windows worktree root. **Verified:** `test/remote.js`, `test/database.js` and M-52/M-53 evidence show `shared-test` stages a fresh `~/arena/c2/c2-UUID/` via trusted SSH on `homeserver-dev` (Ubuntu 26, Node 24), runs `npm ci --no-audit --no-fund` and `npm test --if-present`, then checks SQL readiness on unique rootless `c2-` PostgreSQL (512 MiB, free loopback 4203–4299). Keep forced-failure cleanup: close owned connections and listeners, release ports and remove only owned containers, volumes and stage on every exit. Require exit 0 and `shared: pass`; failures must exit nonzero with sanitized evidence only.
+
+## Roadmap
+
+```mermaid
+flowchart TD
+  subgraph Recall["Committed Memory"]
+    M-54["M-54 Read by stored id and author"]
+  end
+  subgraph Binding["Sessions authority"]
+    M-55["M-55 Prove bound recall without dispatch"]
+  end
+  M-54 --> M-55
+```
+
+## Milestones
+
+### M-54 — Read by stored id and author
+
+**Depends on:** None.
+
+**Owns:** `src/store/actions.js`, `src/store/index.js`, `test/database.js` (Memory fixtures and checks).
+
+**Work:** Memory → PostgreSQL (§§2–4, INV-3/4/7/8). **Verified:** `memory.read` in `act` filters only by id and uses receipts; `queryAuthorEntries` uses `searchMemory` with empty text and a 21-row limit. Preserve legacy operations. Reuse the `memory` projection for a fresh, read-only lookup constrained by both stored id and bound author, independent of list limits. Reuse the no-term query with the same author boundary. Neither path takes a grant. Seed distinct synthetic committed rows and a stopped `shared_attempts` record without a memory row. Live absence remains unmeasured and is not a prerequisite.
+
+**Done when:** §6 known, unknown, cross-author, omitted and retry scenarios (INV-3/4/7/8): from Windows root `npm exec --offline --package=node@24 -- node test/remote.js shared-test` passes on Ubuntu. Match stored `text`, `author`, `runId` even beyond the first query page. Wrong author in either direction or unknown id returns none. The no-term query returns only that author's committed rows, never the stopped attempt. Independent SQL checks show no inserts or updates to entries or receipts on hits, misses or retries.
+
+### M-55 — Prove bound recall without dispatch
+
+**Depends on:** M-54.
+
+**Owns:** `src/sessions/index.js`, `src/sessions/content.js`, `src/store/index.js` (binding checks), `test/database.js` (Sessions integration).
+
+**Work:** Sessions → Memory (§§2–4, INV-3/4/7/8). Bind both operations to the original admitted author, never a caller-supplied filter, entry owner or turn holder. Reuse `admit` and store membership checks, not grant lookup or a running-turn claim. Apply existing content policy to stored results without assuming the fixed v1.19 body. **Verified:** `src/web` has no memory list; expose the operation to tests only, not a page or SDK tool.
+
+**Done when:** §6 bound recall, isolation, retry and withholding (INV-3/4/7/8): from Windows root `npm exec --offline --package=node@24 -- node test/remote.js shared-test` passes on Ubuntu. Through Sessions, each author recalls their own stored body, author and source run without a grant. Unknown id, both cross-author directions and absent binding return none; no filter override widens the query. No omitted row or unsafe canary escapes. Count zero SDK and GitHub calls including missing binding. Compare persisted entries, runs and session holder before and after repeated reads: no entry write, new run, Stop, Resume, turn claim or state change. Stop after synthetic proof.
+
+## Historical assignments — v1.19, not executable
+
+**Goal:** Prove the [shared memory entry](../../versions/design-v1.19.md#shared-memory-entry) offline, then hand the parent one Alice observation under the [approved decisions](../../versions/decisions.md#v119). The one observation returned `omitted`; do not repeat.
+
+### Historical execution policy
 
 Only M-52 → M-53 are current. Implement only after explicit approval, one independently verified change each, appending sanitized results here. M-01–M-51, including every earlier command and parent handoff, are historical and non-executable. Preserve regressions, not live permissions. The v1.18 `mismatch` is final. No prior prompt or operation may be repeated.
 
 Follow [Environments](../../../AGENTS.md#environments) and design §§1, 3, 8. No Bob prompt, `ask_user`, device flow, host login, grant copy, GitHub write, repository operation, PR, review, merge, target, settings or workflow change. Edge and `runs` stay queued. Never export credentials or touch live `c2-grants-db` in implementation. Record only safe stage, author ID, counts, permission, match flags and disposition; no raw errors, payloads or diffs.
 
-## Test approach
+### Historical test approach
 
 Keep CI's offline Node import, policy, redaction and Model regressions. Use real Sessions, Identity, Agent tools, Memory and PostgreSQL for commit, retry, query, authorization and restart. Substitute only the Copilot SDK client via the existing factory and loopback GitHub detector where needed. No product double. Only the parent can observe a real SDK callback. Retain [prior evidence](#progress-log) for unchanged §6 browser, admission, recovery and redaction scenarios and [reported scope](../../versions/report.md) for INV-1–INV-8; no conformance claim.
 
 Launch each command from an isolated Windows Node 24 worktree root. Reuse trusted SSH staging on `homeserver-dev` (Ubuntu 26, Node 24), only `src`, `test` and package manifests in fresh `~/arena/c2/c2-UUID/`, `npm ci --no-audit --no-fund`, then CI's `npm test --if-present` before synthetic integration. Always close owned clients, listeners, processes and connections and remove only owned stages, temporary directories, disposable containers and volumes, including on failure.
 
-## Roadmap
+### Historical roadmap
 
 ```mermaid
 flowchart TD
@@ -27,7 +78,7 @@ flowchart TD
   M-52 --> M-53
 ```
 
-## Milestones
+### Historical milestones
 
 ### M-52 — Commit and query through the gated tool
 
@@ -782,3 +833,12 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - 2026-12-21 M-52 DONE — gate: pass — verified: INV-1, INV-3, INV-4, INV-7, INV-8 — commands: Node 24.24.0 npm exec --offline --package=node@24 -- node test/remote.js shared-test — notes: synthetic commit and author query only; shared-once not run; no commit; review retained by contestant
 - 2026-12-21 M-53 DONE — gate: pass — verified: INV-1, INV-3, INV-4, INV-7, INV-8 — commands: Node 24.24.0 npm exec --offline --package=node@24 -- node test/remote.js shared-test — notes: synthetic Alice isolation and launcher only; shared-once not run; no live prompt; no commit; review retained by contestant
 - 2026-12-21 M-53 LIVE — `node test/remote.js shared-once` exit 1. Line: `omitted`. The SDK responded, the callback asked, and the tool was not invoked once. No second prompt. No 401. No device flow. The grant was not copied. Not a product pass.
+- 2026-12-21 PLAN UPDATED IN PLACE — v1.20 M-54 → M-55 awaiting approval, designed not enforced. M-01–M-53 historical only. Inspected store, Sessions, web, CI and synthetic harness. No implementation, gate or live action. No parent prompt.
+- 2026-12-21 M-54 STARTED — arena/c2-astra — baseline 905d3c4289c45bdc8452f37df38de5947182b8cc. Read-only Memory lookup only. No live prompt, no shared-once, no device flow, no grant copy.
+- 2026-12-21 M-55 STARTED — arena/c2-astra — same baseline, after the M-54 lookup in this assignment. Sessions binding only. No live prompt, no shared-once, no SDK tool, no browser screen.
+- DECISION: the author-bound read is a fresh Memory lookup, not `act` `memory.read`, because that legacy path filters only by id and writes a receipt. Neither the lookup nor the no-term author query takes a grant.
+- DECISION: stored text that content policy would change is withheld, so a canary cannot escape and the fixed v1.19 body is not required.
+- 2026-12-21 M-54/M-55 synthetic verification — Windows `npm exec --offline --package=node@24 -- node test/remote.js shared-test` exit 0. Ubuntu `npm test` 51/51, then disposable `shared-test`: `shared: pass`; owned containers and volume removed; ports released. Known id returned stored text, author, and source run beyond the first query page. Unknown id and both cross-author directions returned none. The no-term query returned only that author's committed rows, never the stopped omitted attempt. Missing binding returned none. Repeated reads did not insert or update entries, receipts, runs, holders, attempts, or sources. Zero SDK and zero GitHub calls, including missing binding and deleted grants. No shared-once, no prompt, no device flow, no grant copy. Live result: none. `c2-grants-db` untouched.
+- 2026-12-21 M-54 DONE — gate: pass — verified: INV-3, INV-4, INV-7, INV-8 — commands: Node 24.24.0 npm exec --offline --package=node@24 -- node test/remote.js shared-test — notes: synthetic read and author query only; no live prompt; review retained by contestant
+- 2026-12-21 M-55 DONE — gate: pass — verified: INV-3, INV-4, INV-7, INV-8 — commands: Node 24.24.0 npm exec --offline --package=node@24 -- node test/remote.js shared-test — notes: Sessions binding only; shared-once not run; live result none; review retained by contestant
+- BLOCKER: simplification review blocked — author model family is unknown, so a different-family reviewer cannot be selected. Not marked DONE.

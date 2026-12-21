@@ -209,3 +209,11 @@ Windows Node 24.24.0 `node test/remote.js shared-test` passed. Ubuntu `npm test`
 The queued Alice Edge sign-in completed separately. The grant for `dunalduck0` / `51274745` was stored and is unexpired. That is not this prompt's result.
 
 Simplification review stayed with the contestant. A matched shared entry, merging #25, and the remaining target scenarios remain open. This is not full conformance.
+
+## v1.20 | 10:18:11–10:41:20 | Memory read by id | 2743 design / 20577 plan words
+
+Continued from v1.19 at `905d3c4`. Sessions can recall one committed Memory entry by stored id for the bound author. No new model tool, prompt, GitHub write, or browser screen.
+
+Windows Node 24.24.0 `node test/remote.js shared-test` passed. Ubuntu `npm test` 51/51, then disposable `shared-test` passed, including owned cleanup. A known id returned the stored body, author, and source run. An unknown id and both cross-author directions returned none. The no-term query returned only that author's committed rows, never the stopped omitted attempt. A missing binding returned none and made zero SDK and zero GitHub calls. Repeated reads wrote nothing. No prompt was sent. `shared-once` was not run. `c2-grants-db` stayed up.
+
+Simplification review stayed with the contestant. A matched live shared entry, search, update, session notes, merging #25, and the remaining target scenarios remain open. This is not full conformance.

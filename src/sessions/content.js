@@ -129,6 +129,24 @@ export function parseCall({ check, fingerprint }, callId, operation, input) {
   return { callId, operation, args, fingerprint: fingerprint(request) };
 }
 
+export function recalledEntry(check, row, author) {
+  if (!row || Object.getPrototypeOf(row) !== Object.prototype || row.author !== author) return null;
+  if (typeof row.id !== 'string' || !row.id || row.id.includes('\0')) return null;
+  if (typeof row.text !== 'string' || !row.text || row.text.includes('\0')) return null;
+  if (typeof row.runId !== 'string' || !row.runId || row.runId.includes('\0')) return null;
+  if (!Number.isInteger(row.version) || row.version < 1) return null;
+  try {
+    const id = check(row.id);
+    const text = check(row.text);
+    const bound = check(row.author);
+    const runId = check(row.runId);
+    const sessionId = row.sessionId == null ? null : check(row.sessionId);
+    if (id !== row.id || text !== row.text || bound !== author || runId !== row.runId) return null;
+    if (row.sessionId != null && sessionId !== row.sessionId) return null;
+    return { id, text, author: bound, runId, version: row.version, sessionId };
+  } catch { return null; }
+}
+
 export function sharedRecord(check, row, author, runId) {
   if (!row || Object.getPrototypeOf(row) !== Object.prototype) return null;
   if (row.text !== sharedBody || row.author !== author || row.runId !== runId) return null;

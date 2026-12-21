@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { simulator } from './service.js';
 import { randomUUID } from 'node:crypto';
-import { act, commitShared, schema, searchMemory } from './actions.js';
+import { act, commitShared, readMemory, schema, searchMemory } from './actions.js';
 import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
 import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, claimProbeMerge, claimProbeUpdate, claimRepairOpen, finishProbeMerge, finishProbeUpdate, finishRepairOpen, loadCopilotGrant, loadGithubGrant, loadProbeGrant, prepareRepositoryEvidence, readProbeAttempt, readProbeMerge, readProbeUpdate, readRepair, readRepairOpen, readRepositoryEvidence, saveRepair, watchProbeUpdate, schema as accessSchema } from './access.js';
 
@@ -265,6 +265,19 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     [run.requestId, run.version, target]);
     if (!saved) throw Error('Unavailable');
     return saved.target;
+  }
+  async function boundMemoryAuthor(author, admit) {
+    if (typeof admit !== 'function' || typeof author !== 'string' || !/^[1-9]\d{0,19}$/.test(author)) throw Error('Unauthorized');
+    if (admit(author) !== author) throw Error('Unauthorized');
+    await member(author);
+    policy?.verify(author);
+    if (policy?.github) {
+      const bound = await one(`SELECT m.id FROM members m
+        JOIN github_accounts a ON a.id=m.id
+        WHERE m.id=$1 AND NOT EXISTS (SELECT 1 FROM github_denials d WHERE d.id=m.id)`, [author]);
+      if (!bound) throw Error('Unauthorized');
+    }
+    return author;
   }
   async function context(id) {
     const turns = await rows(`SELECT text, reply, questions, status FROM runs
@@ -589,11 +602,13 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       if (!current || current.status !== 'running' || current.version !== run.version) throw Error('Unavailable');
       return saved;
     }),
+    readAuthorEntry: (id, author, admit) => serial(async () => {
+      const bound = await boundMemoryAuthor(author, admit);
+      return readMemory(rows, id, bound);
+    }),
     queryAuthorEntries: (author, admit) => serial(async () => {
-      if (typeof admit !== 'function') throw Error('Unauthorized');
-      admit(String(author));
-      policy?.verify(author);
-      return searchMemory(rows, String(author), undefined);
+      const bound = await boundMemoryAuthor(author, admit);
+      return searchMemory(rows, bound, undefined);
     }),
     async close() {
       closed = true;

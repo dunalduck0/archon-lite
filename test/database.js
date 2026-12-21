@@ -4559,6 +4559,144 @@ async function proveShared() {
     assert.equal(stopped.exitCode, 1);
     assert.equal(stopped.stop, 'cleanup');
     assert.equal(JSON.stringify(stopped).includes(aliceToken), false);
+    stage = 'shared recall';
+    const recallBody = 'archon-lite c2 v1.20 recall\n';
+    const pageBody = 'committed page\n';
+    const beyondId = 'z-recall-21';
+    const recallSeed = await connect();
+    try {
+      await recallSeed.query(`INSERT INTO sessions(session_id, creator, holder) VALUES('recall-alice',$1,$1)`, [alice]);
+      await recallSeed.query(`INSERT INTO runs(request_id, session_id, text, author, status, detached)
+        VALUES('omitted-attempt','recall-alice','omitted',$1,'stopped',true)`, [alice]);
+      await recallSeed.query('DELETE FROM shared_attempts WHERE author IN ($1,$2)', [alice, bob]);
+      await recallSeed.query(`INSERT INTO shared_attempts(author, request_id, state)
+        VALUES($1,'omitted-attempt','stopped'),($2,'bob-omitted','stopped')`, [alice, bob]);
+      for (let i = 0; i < 22; i++) {
+        const n = String(i).padStart(2, '0');
+        const requestId = `recall-run-${n}`;
+        const id = `z-recall-${n}`;
+        const text = id === beyondId ? recallBody : pageBody;
+        await recallSeed.query(`INSERT INTO runs(request_id, session_id, text, author, status, detached)
+          VALUES($1,'recall-alice',$2,$3,'finished',true)`, [requestId, text, alice]);
+        await recallSeed.query(`INSERT INTO memory(id, text, author, request_id) VALUES($1,$2,$3,$4)`, [id, text, alice, requestId]);
+      }
+      await recallSeed.query(`INSERT INTO runs(request_id, session_id, text, author, status, detached)
+        VALUES('canary-run','recall-alice',$2,$1,'finished',true)`, [alice, 'secret-canary\n']);
+      await recallSeed.query(`INSERT INTO memory(id, text, author, request_id)
+        VALUES('canary-id',$2,$1,'canary-run')`, [alice, 'secret-canary\n']);
+      await recallSeed.query('DELETE FROM github_grants WHERE author IN ($1,$2)', [alice, bob]);
+    } finally { await recallSeed.end(); }
+    async function persisted() {
+      return {
+        memory: await counts(`SELECT id, text, author, request_id, version, xmin::text AS xmin FROM memory ORDER BY id`),
+        receipts: await counts(`SELECT request_id, call_id, operation, fingerprint, xmin::text AS xmin FROM receipts ORDER BY request_id, call_id`),
+        runs: await counts(`SELECT request_id, author, status, version, detached FROM runs ORDER BY request_id`),
+        sessions: await counts(`SELECT session_id, creator, holder FROM sessions ORDER BY session_id`),
+        attempts: await counts(`SELECT author, request_id, state FROM shared_attempts ORDER BY author`),
+        sources: await counts('SELECT count(*)::int AS n FROM sdk_sources')
+      };
+    }
+    const recallStore = await openStore(() => {}, githubPolicy());
+    let recallApp;
+    try {
+      const before = await persisted();
+      const page = await recallStore.queryAuthorEntries(alice, admit);
+      assert.equal(page.length, 21);
+      assert.equal(page.every(row => row.author === alice), true);
+      assert.equal(page.some(row => row.id === 'z-recall-00' && row.text === pageBody && row.runId === 'recall-run-00'), true);
+      assert.equal(page.some(row => row.id === beyondId || row.runId === 'omitted-attempt'), false);
+      assert.equal((await recallStore.queryAuthorEntries(bob, admit)).some(row => row.author === alice || row.runId === 'bob-omitted'), false);
+      const hit = await recallStore.readAuthorEntry(beyondId, alice, admit);
+      assert.equal(hit.text, recallBody);
+      assert.equal(hit.author, alice);
+      assert.equal(hit.runId, 'recall-run-21');
+      assert.equal(await recallStore.readAuthorEntry(beyondId, bob, admit), null);
+      assert.equal(await recallStore.readAuthorEntry('bob-memory', alice, admit), null);
+      assert.equal(await recallStore.readAuthorEntry('missing-id', alice, admit), null);
+      assert.equal(await recallStore.readAuthorEntry('../nope', alice, admit), null);
+      const bobHit = await recallStore.readAuthorEntry('bob-memory', bob, admit);
+      assert.equal(bobHit.text, 'bob other entry\n');
+      assert.equal(bobHit.author, bob);
+      assert.equal(bobHit.runId, 'bob-run');
+      await recallStore.readAuthorEntry(beyondId, alice, admit);
+      await recallStore.readAuthorEntry('missing-id', bob, admit);
+      await recallStore.queryAuthorEntries(alice, admit);
+      await recallStore.queryAuthorEntries(bob, admit);
+      assert.deepEqual(await persisted(), before);
+    } finally {
+      await recallStore.close();
+    }
+    let recallClients = 0;
+    const callsBefore = githubCalls.length;
+    const gitBefore = gitCalls.length;
+    recallApp = await sessions(githubProduct({
+      env: { ...process.env, C2_LITERALS: '["secret-canary"]' },
+      exclusive: true,
+      factory: () => { recallClients += 1; throw Error('must not send'); }
+    }));
+    try {
+      const beforeSessions = await persisted();
+      const seen = await recallApp.recallMemory(alice, {
+        id: beyondId, author: bob, filter: bob, owner: bob, holder: bob, grant: aliceToken
+      });
+      assert.equal(seen.entry.text, recallBody);
+      assert.equal(seen.entry.author, alice);
+      assert.equal(seen.entry.runId, 'recall-run-21');
+      assert.equal(seen.entries.every(row => row.author === alice), true);
+      assert.equal(seen.entries.some(row => row.id === beyondId || row.runId === 'omitted-attempt' || row.id === 'canary-id'), false);
+      assert.equal(seen.entries.some(row => row.id === 'z-recall-00' && row.text === pageBody), true);
+      const bobSeen = await recallApp.recallMemory(bob, {
+        id: 'bob-memory', author: alice, filter: alice, owner: alice, holder: alice, grant: bobToken
+      });
+      assert.equal(bobSeen.entry.text, 'bob other entry\n');
+      assert.equal(bobSeen.entry.author, bob);
+      assert.equal(bobSeen.entry.runId, 'bob-run');
+      assert.equal(bobSeen.entries.every(row => row.author === bob), true);
+      assert.equal(bobSeen.entries.some(row => row.author === alice), false);
+      assert.equal((await recallApp.recallMemory(alice, { id: 'bob-memory', author: bob })).entry, null);
+      assert.equal((await recallApp.recallMemory(bob, { id: beyondId, author: alice })).entry, null);
+      const unknown = await recallApp.recallMemory(alice, { id: 'missing-id' });
+      assert.equal(unknown.entry, null);
+      assert.equal(unknown.entries.some(row => row.id === 'missing-id' || row.runId === 'omitted-attempt'), false);
+      const hidden = await recallApp.recallMemory(alice, { id: 'canary-id' });
+      assert.equal(hidden.entry, null);
+      assert.equal(JSON.stringify(hidden).includes('secret-canary'), false);
+      assert.equal(JSON.stringify(seen).includes('secret-canary'), false);
+      assert.equal(JSON.stringify(seen).includes(aliceToken), false);
+      assert.equal(JSON.stringify(bobSeen).includes(bobToken), false);
+      for (const actor of ['999', 'nope', null, { author: '1' }]) {
+        const missed = await recallApp.recallMemory(actor, { id: beyondId, author: alice, grant: aliceToken });
+        assert.equal(missed.entry, null);
+        assert.equal(missed.entries.length, 0);
+      }
+      await recallApp.recallMemory(alice, { id: beyondId });
+      await recallApp.recallMemory(bob, { id: 'missing-id', author: alice });
+      assert.equal(recallClients, 0);
+      assert.equal(githubCalls.length, callsBefore);
+      assert.equal(gitCalls.length, gitBefore);
+      assert.deepEqual(await persisted(), beforeSessions);
+      const unbind = await connect();
+      try { await unbind.query('DELETE FROM github_accounts WHERE id=$1', [alice]); }
+      finally { await unbind.end(); }
+      const unbound = await recallApp.recallMemory(alice, { id: beyondId, author: alice, grant: aliceToken });
+      assert.equal(unbound.entry, null);
+      assert.equal(unbound.entries.length, 0);
+      const bobStill = await recallApp.recallMemory(bob, { id: 'bob-memory' });
+      assert.equal(bobStill.entry.text, 'bob other entry\n');
+      assert.equal(bobStill.entry.author, bob);
+      assert.equal(recallClients, 0);
+      assert.equal(githubCalls.length, callsBefore);
+      assert.equal(gitCalls.length, gitBefore);
+      const after = await persisted();
+      assert.deepEqual(after.memory, beforeSessions.memory);
+      assert.deepEqual(after.receipts, beforeSessions.receipts);
+      assert.deepEqual(after.runs, beforeSessions.runs);
+      assert.deepEqual(after.sessions, beforeSessions.sessions);
+      assert.deepEqual(after.attempts, beforeSessions.attempts);
+      assert.deepEqual(after.sources, beforeSessions.sources);
+    } finally {
+      if (recallApp) await recallApp.close();
+    }
     console.error('shared: pass');
   } finally {
     globalThis.fetch = originalFetch;
