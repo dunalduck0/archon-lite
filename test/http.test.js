@@ -16,6 +16,42 @@ function controlled() {
   return { calls, select() { return { mode: 'sdk', reason: 'controlled stand-in' }; }, start(task, cb) { calls.push({ task, cb }); return { cancel: () => { calls.at(-1).cancelled = true; } }; }, close() {} };
 }
 
+test('M-30 protected answer and reconnect routes are explicit, bounded and do not resubmit', async t => {
+  const alice = { id: 'alice', login: 'Alice' }; const bob = { id: 'bob', login: 'Bob' };
+  let admitted = true;
+  const identity = { async actor(value) { if (!value) throw new ServiceError(401, 'Sign in to continue.'); if (value !== 'alice' && value !== 'bob' || value === 'bob' && !admitted) throw new ServiceError(403, 'Not admitted.'); return value === 'alice' ? alice : bob; }, async admitted(id) { return id === 'alice' || id === 'bob' && admitted; } };
+  const calls = [];
+  const sessions = new Sessions(new Store(await temporary(t)), { select: () => ({ mode: 'fixture' }), start(task, cb, actor, tools) { calls.push({ task, tools }); return { cancel() {} }; } }, { shared: true, identity });
+  const id = (await sessions.create(alice)).id;
+  const run = await sessions.submit(id, 'question', undefined, alice);
+  const srv = await listen({ sessions, identity, host: '127.0.0.1', port: 0, ephemeral: true }); t.after(() => srv.close());
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const req = async (path, actor = 'alice', data) => {
+    const response = await fetch(`${origin}${path}`, { method: data === undefined ? 'GET' : 'POST', headers: { ...(actor ? { cookie: `c5_session=${actor}` } : {}), ...(data === undefined ? {} : { origin, 'content-type': 'application/json' }) }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+    return { status: response.status, body: await response.json() };
+  };
+  const base = `/api/sessions/${id}`;
+  const answer = `${base}/runs/${run.id}/answer`;
+  assert.equal((await req(answer, '', { requestId: 'a', text: 'yes' })).status, 401);
+  assert.equal((await req(answer, 'bob', { requestId: 'a', text: 'yes' })).status, 403);
+  assert.equal((await req(`${base}/runs/missing/answer`, 'alice', { requestId: 'a', text: 'yes' })).status, 404);
+  assert.equal((await req(answer, 'alice', { requestId: 'a', text: '' })).status, 400);
+  assert.equal((await req(answer, 'alice', { requestId: 'a', text: 'yes' })).status, 409);
+  const cursor = (await req(base)).body.cursor;
+  await calls[0].tools.find(tool => tool.name === 'session_question').handler({ requestId: 'q', text: 'Confirm?' });
+  const replay = await req(`${base}/replay?cursor=${encodeURIComponent(cursor)}`);
+  assert.equal(replay.status, 200); assert.equal(replay.body.deltas[0].run.question.text, 'Confirm?');
+  assert.equal((await req(`${base}/replay?cursor=invalid`)).status, 400);
+  const unknown = await req(`${base}/replay?cursor=v1%3A${id}%3A999999`);
+  assert.equal(unknown.status, 404); assert.equal(unknown.body.reload, true);
+  assert.equal((await req(answer, 'alice', { requestId: 'a', text: 'yes' })).status, 200);
+  assert.equal((await req(answer, 'alice', { requestId: 'a', text: 'yes' })).status, 200);
+  assert.equal((await req(answer, 'alice', { requestId: 'a', text: 'different' })).status, 409);
+  assert.equal((await req(base, 'bob')).body.runs[0].question.answer.text, 'yes');
+  admitted = false;
+  assert.equal((await req(`${base}/replay?cursor=${encodeURIComponent(cursor)}`, 'bob')).status, 403);
+});
+
 test('A-01, A-02 C-02/C-03 HTTP acceptance, polling and Stop win including late callbacks', async t => {
   const dir = await temporary(t);
   const fake = controlled();

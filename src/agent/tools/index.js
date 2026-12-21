@@ -54,6 +54,10 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
       const notes = value.notes || [];
       return { id: value.id, createdAt: value.createdAt, ...(value.creator ? { creator: value.creator } : {}), participants: value.participants || [], runs: runs.slice(offset, offset + limit).map(run => ({ id: run.id, task: run.task, state: run.state, ...(run.author ? { author: run.author } : {}), ...(run.reason ? { reason: run.reason } : {}) })), events: events.slice(offset, offset + limit), notes: notes.slice(offset, offset + limit).map(publicNote), totalRuns: runs.length, totalEvents: events.length, totalNotes: notes.length, hasMore: [runs.length, events.length, notes.length].some(total => offset + limit < total) };
     }) },
+    { name: 'session_question', description: 'Ask the original author a question and wait for an explicit answer; identical requests replay. The run releases execution capacity while waiting.', parameters: { type: 'object', properties: { requestId: { type: 'string' }, text: { type: 'string' } }, required: ['requestId', 'text'], additionalProperties: false }, handler: args => operation('session_question', async () => {
+      argumentsFor(args, ['requestId', 'text']);
+      return sessions.question(sessionId, runId, generation, actor, args.requestId, args.text);
+    }) },
     { name: 'session_note', description: 'Append an attributed redacted note to the current session. Retry an identical request ID to replay its note.', parameters: { type: 'object', properties: { requestId: { type: 'string' }, text: { type: 'string' }, sessionId: { type: 'string' }, operation: { type: 'string' } }, required: ['requestId', 'text'], additionalProperties: false }, handler: args => operation('append_note', async () => {
       argumentsFor(args, ['requestId', 'request_id', 'text', 'content', 'sessionId', 'actor', 'author', 'actorId', 'authorId', 'runId', 'generation', 'operation']);
       if (args.sessionId !== undefined && args.sessionId !== sessionId) throw error(403, 'Cross-session note writes are denied.');
@@ -118,12 +122,15 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
       ...['create', 'update'].map(name => ({ name: `memory_${name}`, description: `${name === 'create' ? 'Create' : 'Update'} shared redacted Memory; the runtime binds author and source run. Identical request retries replay.`, parameters: { type: 'object', properties: { id: string, requestId: string, text: string }, required: name === 'create' ? ['requestId', 'text'] : ['id', 'requestId', 'text'], additionalProperties: false }, handler: args => operation(`memory_${name}`, async () => memory.write(name, args, await memoryScope())) }))
     );
   }
-  if (worktree) tools.push(...register(worktree, async () => {
+  if (worktree) {
+    const scope = async () => {
     if (sessions.worktreeScope) return sessions.worktreeScope(sessionId, runId, generation, actor);
     await scoped();
     const session = await sessions.load(sessionId);
     const run = session.runs.find(item => item.id === runId);
     return { sessionId, runId, generation, actor, ...(run?.repository ? { repository: run.repository } : {}), active: () => scoped().then(() => true, () => false) };
-  }));
+    };
+    tools.push(...register(worktree, scope));
+  }
   return tools;
 }

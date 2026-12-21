@@ -7,10 +7,10 @@ import net from 'node:net';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { chromium } from 'playwright';
 
-export function edgeContext(profile) {
+export function edgeContext(profile, options = {}) {
   const edge = process.env.EDGE_PATH || ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', '/usr/bin/microsoft-edge', '/opt/microsoft/msedge/msedge'].find(existsSync);
   if (!edge) throw new Error('Microsoft Edge executable not found; set EDGE_PATH');
-  return chromium.launchPersistentContext(profile, { executablePath: edge, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-background-networking', '--profile-directory=c5-edge'], timeout: 15000 });
+  return chromium.launchPersistentContext(profile, { executablePath: edge, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-background-networking', '--profile-directory=c5-edge'], timeout: 15000, ...options });
 }
 
 export async function temporary(t) {

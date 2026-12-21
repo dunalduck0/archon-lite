@@ -525,10 +525,10 @@ export async function databaseStart({ id = fresh(), timeout = 30000 } = {}) {
 export async function databaseStatus(id, owner) { return invoke(id, 'db-status', ...(owner ? [owner] : [])); }
 export async function databaseRestart(id) { return invoke(id, 'db-restart'); }
 export async function databaseSql(id, query, wrong = false) { return invoke(id, 'db-sql', query, ...(wrong ? ['wrong'] : [])); }
-export async function databaseStore(id) {
+export async function databaseStore(id, https = false) {
   const installed = await invoke(id, 'install');
   if (!installed.bundledRuntime) throw new Error('Ubuntu bundled SDK runtime not verified.');
-  return invoke(id, 'store-check');
+  return invoke(id, 'store-check', ...(https ? ['https'] : []));
 }
 export async function databaseCleanup(id, owner) {
   if (!valid(id)) throw new Error('Invalid deployment ID.');

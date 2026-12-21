@@ -1,7 +1,7 @@
 import { mkdir, readdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { PostgresStore } from './postgres/index.js';
-import { ServiceError, validId, protect, publicSession, protectPR, protectFollow, followTransition, sdkFileScope, sdkFileRegistration, sdkFileRun, sdkFileEntry, sdkFileActor } from './common.js';
+import { ServiceError, validId, protect, publicSession, protectPR, protectFollow, followTransition, sdkFileScope, sdkFileRegistration, sdkFileRun, sdkFileEntry, sdkFileActor, replayAdvance } from './common.js';
 import { discover, discoveryOptions } from './discovery.js';
 import { protectArtifact } from '../artifacts/index.js';
 
@@ -263,13 +263,14 @@ export class Store {
   async load(id) {
     return this.lock(id, async () => {
       const { pullRequests, ...value } = await this.raw(id, true);
+      const previous = structuredClone(value);
       let changed = false;
-      for (const run of value.runs) if (['active', 'waiting'].includes(run.state) && !run.followId) {
+      for (const run of value.runs) if (['active', 'waiting'].includes(run.state) && !run.followId && !(run.state === 'waiting' && run.blocker === 'author_answer')) {
         run.state = 'interrupted';
         run.reason = 'Service restarted while this run was active; it was not retried.';
         changed = true;
       }
-      if (changed) await this.commit(id, value);
+      if (changed) { replayAdvance(previous, value); await this.commit(id, value); }
       return publicSession(value);
     });
   }
@@ -280,6 +281,7 @@ export class Store {
       const previous = JSON.parse(before);
       await fn(value);
       for (const run of value.runs) if (run.followId) followTransition(run, previous.runs.find(item => item.id === run.id), value.prFollows?.find(item => item.id === run.followId), this.now ?? this.io.now);
+      replayAdvance(previous, value);
       if (JSON.stringify(value) !== before) {
         if (value.updatedAt === previous.updatedAt && (JSON.stringify(value.runs) !== JSON.stringify(previous.runs) || JSON.stringify(value.turnHolder) !== JSON.stringify(previous.turnHolder) || JSON.stringify(value.notes) !== JSON.stringify(previous.notes))) value.updatedAt = new Date().toISOString();
         const safe = await protectedValue(value, this.redactor);

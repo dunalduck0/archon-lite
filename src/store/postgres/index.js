@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { ServiceError, validId, protect, publicSession, protectMemory, publicMemory, sanitized, taskHash, protectPR, protectFollow, followTransition, sdkFileScope, sdkFileRegistration, sdkFileRun, sdkFileEntry } from '../common.js';
+import { ServiceError, validId, protect, publicSession, protectMemory, publicMemory, sanitized, taskHash, protectPR, protectFollow, followTransition, sdkFileScope, sdkFileRegistration, sdkFileRun, sdkFileEntry, replayAdvance, replayLimit } from '../common.js';
 import { discover, discoveryOptions } from '../discovery.js';
 import { protectArtifact } from '../../artifacts/index.js';
 
@@ -22,6 +22,11 @@ ALTER TABLE c5_sessions ADD COLUMN IF NOT EXISTS turn_login text;
 ALTER TABLE c5_sessions ADD COLUMN IF NOT EXISTS creator_id text;
 ALTER TABLE c5_sessions ADD COLUMN IF NOT EXISTS creator_login text;
 ALTER TABLE c5_sessions ADD COLUMN IF NOT EXISTS updated_at timestamptz;
+ALTER TABLE c5_sessions ADD COLUMN IF NOT EXISTS replay_head bigint NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS c5_session_replay (
+  session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE, seq bigint NOT NULL, data jsonb NOT NULL,
+  PRIMARY KEY (session_id,seq)
+);
 CREATE TABLE IF NOT EXISTS c5_session_participants (
   session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE, actor_id text NOT NULL, actor_login text, ordinal integer NOT NULL DEFAULT 0,
   PRIMARY KEY (session_id, actor_id)
@@ -34,6 +39,8 @@ ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS generation integer NOT NULL DEFAULT
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS task_hash text;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS follow_id text;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS repository text;
+ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS questions jsonb;
+ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS blocker text;
 CREATE UNIQUE INDEX IF NOT EXISTS c5_runs_session_id_idx ON c5_runs(session_id,id);
 CREATE TABLE IF NOT EXISTS c5_events (
   run_id text NOT NULL REFERENCES c5_runs(id) ON DELETE CASCADE, seq integer NOT NULL CHECK (seq > 0),
@@ -130,6 +137,8 @@ function runFrom(row) {
   if (row.task_hash) run.taskHash = row.task_hash;
   if (row.follow_id) run.followId = row.follow_id;
   if (row.repository) run.repository = row.repository;
+  if (row.questions) run.questions = row.questions;
+  if (row.blocker) run.blocker = row.blocker;
   return run;
 }
 function sessionFrom(row) { return { id: row.id, createdAt: row.created_at.toISOString(), runs: [], ...(row.turn_id !== null && row.turn_id !== undefined ? { turnHolder: { id: row.turn_id, ...(row.turn_login !== null ? { login: row.turn_login } : {}) } } : {}), ...(row.creator_id ? { creator: { id: row.creator_id, ...(row.creator_login ? { login: row.creator_login } : {}) } } : {}), ...(row.updated_at ? { updatedAt: row.updated_at.toISOString() } : {}) }; }
@@ -523,6 +532,8 @@ export class PostgresStore {
     const events = await client.query('SELECT e.run_id, e.seq, e.type, e.text FROM c5_events e JOIN c5_runs r ON r.id=e.run_id WHERE r.session_id=$1 ORDER BY e.run_id, e.seq', [id]);
     const participants = await client.query('SELECT actor_id,actor_login FROM c5_session_participants WHERE session_id=$1 ORDER BY ordinal,actor_id', [id]);
     const notes = await client.query('SELECT * FROM c5_session_notes WHERE session_id=$1 ORDER BY ordinal', [id]);
+    const replay = await client.query('SELECT seq,data FROM c5_session_replay WHERE session_id=$1 ORDER BY seq', [id]);
+    value.replay = { head: Number(session.rows[0].replay_head || 0), entries: replay.rows.map(row => ({ seq: Number(row.seq), ...row.data })) };
     value.participants = participants.rows.map(row => ({ id: row.actor_id, ...(row.actor_login ? { login: row.actor_login } : {}) }));
     if (notes.rowCount) value.notes = notes.rows.map(row => ({ id: row.id, runId: row.run_id, operation: row.operation, requestId: row.request_id, author: { id: row.author_id, ...(row.author_login ? { login: row.author_login } : {}) }, text: row.text, contentHash: row.content_hash, createdAt: row.created_at.toISOString() }));
     const byId = new Map();
@@ -539,12 +550,23 @@ export class PostgresStore {
     validate(id);
     return this.transaction(async client => {
       const value = await this.read(client, id, true);
-      for (const run of value.runs) if (['active', 'waiting'].includes(run.state) && !run.followId) {
+      const previous = structuredClone(value);
+      for (const run of value.runs) if (['active', 'waiting'].includes(run.state) && !run.followId && !(run.state === 'waiting' && run.blocker === 'author_answer')) {
         run.state = 'interrupted'; run.reason = interrupted;
         await client.query('UPDATE c5_runs SET state=$2, reason=$3 WHERE id=$1', [run.id, run.state, run.reason]);
       }
+      replayAdvance(previous, value);
+      if (value.replay.head !== previous.replay.head) await this.replaySave(client, id, previous, value);
       return publicSession(value);
     });
+  }
+  async replaySave(client, id, previous, value) {
+    await client.query('UPDATE c5_sessions SET replay_head=$2 WHERE id=$1', [id, value.replay.head]);
+    for (const entry of value.replay.entries.filter(item => item.seq > previous.replay.head)) {
+      const { seq, ...data } = entry;
+      await client.query('INSERT INTO c5_session_replay (session_id,seq,data) VALUES ($1,$2,$3)', [id, seq, data]);
+    }
+    await client.query('DELETE FROM c5_session_replay WHERE session_id=$1 AND seq <= $2', [id, value.replay.head - replayLimit]);
   }
   async list(options = {}, actor) {
     discoveryOptions(options, actor);
@@ -573,6 +595,8 @@ export class PostgresStore {
       value.runs = safe.runs;
       value.notes = safe.notes;
       value.participants = safe.participants;
+      replayAdvance(before, value);
+      if (value.replay?.head !== before.replay?.head) await this.replaySave(client, id, before, value);
       if (value.id !== id) throw invalid();
       const oldNotes = before.notes || [];
       for (const [index, note] of oldNotes.entries()) if (JSON.stringify(note) !== JSON.stringify(value.notes?.[index])) throw conflict();
@@ -594,14 +618,14 @@ export class PostgresStore {
         const old = previous.get(run.id);
         await this.prFollowTransition(client, { ...run, sessionId: id }, old);
         if (!old) {
-          await client.query('INSERT INTO c5_runs (id,session_id,ordinal,request_id,task,state,mode,reason,created_at,author_id,author_login,queue_order,generation,task_hash,repository) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)',
-            [run.id, id, ordinal, run.requestId ?? null, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, run.author?.id ?? null, run.author?.login ?? null, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null, run.repository ?? null]);
-        } else if (['requestId', 'task', 'state', 'mode', 'reason', 'createdAt', 'author', 'queueOrder', 'generation', 'taskHash', 'followId', 'repository'].some(key => JSON.stringify(run[key]) !== JSON.stringify(old[key]))) {
+          await client.query('INSERT INTO c5_runs (id,session_id,ordinal,request_id,task,state,mode,reason,created_at,author_id,author_login,queue_order,generation,task_hash,repository,questions,blocker) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)',
+            [run.id, id, ordinal, run.requestId ?? null, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, run.author?.id ?? null, run.author?.login ?? null, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null, run.repository ?? null, run.questions ? JSON.stringify(run.questions) : null, run.blocker ?? null]);
+        } else if (['requestId', 'task', 'state', 'mode', 'reason', 'createdAt', 'author', 'queueOrder', 'generation', 'taskHash', 'followId', 'repository', 'questions', 'blocker'].some(key => JSON.stringify(run[key]) !== JSON.stringify(old[key]))) {
           if (run.requestId !== old.requestId) throw conflict();
           if (JSON.stringify(run.author) !== JSON.stringify(old.author)) throw conflict();
           if (run.repository !== old.repository) throw conflict();
-          await client.query('UPDATE c5_runs SET task=$2,state=$3,mode=$4,reason=$5,created_at=$6,ordinal=$7,queue_order=$8,generation=$9,task_hash=$10,follow_id=$11 WHERE id=$1',
-            [run.id, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, ordinal, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null, run.followId ?? null]);
+          await client.query('UPDATE c5_runs SET task=$2,state=$3,mode=$4,reason=$5,created_at=$6,ordinal=$7,queue_order=$8,generation=$9,task_hash=$10,follow_id=$11,questions=$12,blocker=$13 WHERE id=$1',
+            [run.id, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, ordinal, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null, run.followId ?? null, run.questions ? JSON.stringify(run.questions) : null, run.blocker ?? null]);
         } else if (ordinal !== before.runs.indexOf(old)) {
           await client.query('UPDATE c5_runs SET ordinal=$2 WHERE id=$1', [run.id, ordinal]);
         }
@@ -628,7 +652,8 @@ export class PostgresStore {
   }
   async recover() {
     await this.init();
-    await this.query('UPDATE c5_runs SET state=$1, reason=$2 WHERE state IN ($3,$4) AND follow_id IS NULL', ['interrupted', interrupted, 'active', 'waiting']);
+    const result = await this.query("SELECT DISTINCT session_id FROM c5_runs WHERE state IN ('active','waiting') AND follow_id IS NULL AND (state <> 'waiting' OR blocker IS DISTINCT FROM 'author_answer')");
+    for (const row of result.rows) await this.load(row.session_id);
   }
   async queued() {
     const result = await this.query("SELECT DISTINCT session_id FROM c5_runs WHERE state='queued'");

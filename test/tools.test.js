@@ -13,6 +13,73 @@ const controlled = () => {
 };
 const handlers = tools => Object.fromEntries(tools.map(tool => [tool.name, tool.handler]));
 
+test('M-30 author question is durable, releases FIFO, fences Stop and replays answers', async t => {
+  const directory = await temporary(t);
+  const adapter = controlled();
+  const sessions = new Sessions(new Store(directory), adapter, { shared: true, identity: { admitted: async () => true } });
+  const id = (await sessions.create(alice)).id;
+  const run = await sessions.submit(id, 'Alice task', 'run', alice);
+  const question = handlers(adapter.calls[0].tools).session_question;
+  const value = await question({ requestId: 'question', text: 'Which option? ghp_1234567890abcdefghijklmnopqrstuvwxyz' });
+  assert.equal(value.state, 'pending');
+  assert.equal(value.text, 'Which option? [REDACTED]');
+  assert.equal((await question({ requestId: 'question', text: 'Which option? ghp_1234567890abcdefghijklmnopqrstuvwxyz' })).requestId, 'question');
+  await assert.rejects(question({ requestId: 'question', text: 'different' }), error => error.status === 409);
+  await assert.rejects(question({ requestId: 'second', text: 'not yet' }), error => error.status === 409);
+  assert.equal((await sessions.load(id)).runs[0].blocker, 'author_answer');
+  await sessions.claim(id, bob);
+  const queued = await sessions.submit(id, 'Bob task', 'bob', bob);
+  assert.equal(queued.state, 'active');
+  await assert.rejects(sessions.answer(id, run.id, 'answer', 'yes', bob), error => error.status === 403);
+  const answer = await sessions.answer(id, run.id, 'answer', 'yes', alice);
+  assert.equal(answer.state, 'queued');
+  assert.equal(answer.generation, undefined);
+  assert.equal((await sessions.answer(id, run.id, 'answer', 'yes', alice)).question.answer.text, 'yes');
+  await assert.rejects(sessions.answer(id, run.id, 'answer', 'changed', alice), error => error.status === 409);
+  await sessions.stop(id, queued.id, bob);
+  assert.equal(adapter.calls.length, 3);
+  assert.equal(adapter.calls[2].task, 'Author answer to "Which option? [REDACTED]": yes');
+  await sessions.stop(id, run.id, alice);
+  await assert.rejects(sessions.answer(id, run.id, 'late', 'no', alice), error => error.status === 409);
+  const resumed = await sessions.resume(id, run.id, alice);
+  assert.equal(resumed.generation, 1);
+  const next = handlers(adapter.calls[3].tools).session_question;
+  await next({ requestId: 'next', text: 'Next?' });
+  const restored = new Sessions(new Store(directory), adapter, { shared: true, identity: { admitted: async () => true } });
+  await restored.init();
+  assert.equal((await restored.load(id)).runs[0].state, 'waiting');
+  await restored.stop(id, run.id, alice);
+  await assert.rejects(restored.answer(id, run.id, 'stop-fence', 'no', alice), error => error.status === 409);
+  assert.equal((await restored.resume(id, run.id, alice)).state, 'waiting');
+  assert.equal((await restored.answer(id, run.id, 'after-resume', 'yes', alice)).generation, 2);
+  await assert.rejects(next({ requestId: 'old', text: 'stale' }), error => error.status === 409);
+});
+
+test('M-30 reconnect replays bounded committed deltas and explicitly reloads unknown or compacted cursors', async t => {
+  const sessions = new Sessions(new Store(await temporary(t)), controlled());
+  const id = (await sessions.create()).id;
+  const initial = await sessions.load(id);
+  assert.equal(typeof initial.cursor, 'string');
+  assert.deepEqual((await sessions.replay(id, initial.cursor)).deltas, []);
+  const run = await sessions.submit(id, 'ordered');
+  const tools = handlers(sessions.adapter.calls[0].tools);
+  await tools.session_note({ requestId: 'note', text: 'first' });
+  const delta = await sessions.replay(id, initial.cursor);
+  assert.equal(delta.deltas[0].type, 'run');
+  assert.equal(delta.deltas[0].run.id, run.id);
+  assert.equal(delta.deltas[1].type, 'note');
+  assert.deepEqual((await sessions.replay(id, delta.cursor)).deltas, []);
+  await assert.rejects(sessions.replay(id, 'bad'), error => error.status === 400);
+  await assert.rejects(sessions.replay(id, `v1:${id}:999999`), error => error.status === 404 && error.reload === true);
+  await assert.rejects(sessions.replay(id, 'v1:other:0'), error => error.status === 404 && error.reload === true);
+  for (let index = 0; index < 205; index++) await tools.session_note({ requestId: `note-${index}`, text: `text-${index}` });
+  await assert.rejects(sessions.replay(id, initial.cursor), error => error.status === 404 && error.reload === true);
+  const head = Number((await sessions.load(id)).cursor.split(':').at(-1));
+  const bounded = await sessions.replay(id, `v1:${id}:${head - 150}`, 2);
+  assert.equal(bounded.deltas.length, 2);
+  assert.equal(bounded.hasMore, true);
+});
+
 test('A-10 T-09 standalone scoped SDK handlers support search/query/read and attributed notes', async t => {
   const store = new Store(await temporary(t));
   const adapter = controlled();
@@ -20,7 +87,7 @@ test('A-10 T-09 standalone scoped SDK handlers support search/query/read and att
   const id = (await sessions.create()).id;
   const run = await sessions.submit(id, 'find decision');
   const tools = handlers(adapter.calls[0].tools);
-  assert.deepEqual(Object.keys(tools), ['session_search', 'session_query', 'session_read', 'session_note', 'artifact_create', 'artifact_list', 'artifact_read', 'pr_open', 'pr_observe', 'pr_status', 'pr_review_request', 'pr_repair', 'pr_merge']);
+  assert.deepEqual(Object.keys(tools), ['session_search', 'session_query', 'session_read', 'session_question', 'session_note', 'artifact_create', 'artifact_list', 'artifact_read', 'pr_open', 'pr_observe', 'pr_status', 'pr_review_request', 'pr_repair', 'pr_merge']);
   assert.equal((await tools.session_search({ search: 'decision' }))[0].id, id);
   assert.equal((await tools.session_query({ status: 'active' }))[0].id, id);
   assert.equal((await tools.session_read({ limit: 1 })).runs[0].id, run.id);
@@ -112,7 +179,7 @@ test('A-03 A-10 T-09 Fixture and injected SDK register and execute identical sco
   await sessions.submit(id, 'sdk');
   for (let attempt = 0; attempt < 1000 && (await sessions.load(id)).runs[0].state !== 'completed'; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal((await sessions.load(id)).notes[0].text, 'sdk note');
-  assert.deepEqual(config.availableTools, ['custom:session_search', 'custom:session_query', 'custom:session_read', 'custom:session_note', 'custom:artifact_create', 'custom:artifact_list', 'custom:artifact_read', 'custom:pr_open', 'custom:pr_observe', 'custom:pr_status', 'custom:pr_review_request', 'custom:pr_repair', 'custom:pr_merge']);
+  assert.deepEqual(config.availableTools, ['custom:session_search', 'custom:session_query', 'custom:session_read', 'custom:session_question', 'custom:session_note', 'custom:artifact_create', 'custom:artifact_list', 'custom:artifact_read', 'custom:pr_open', 'custom:pr_observe', 'custom:pr_status', 'custom:pr_review_request', 'custom:pr_repair', 'custom:pr_merge']);
   assert.deepEqual(config.excludedTools, ['builtin:*', 'mcp:*']);
   assert.equal(config.systemMessage.content.includes('session_note'), true);
   const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixtureDelay: 60 }));

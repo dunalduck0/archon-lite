@@ -16,6 +16,8 @@ Open `http://127.0.0.1:4500/`. The Windows service defaults to loopback; `PORT` 
 
 `AGENT_MODE=auto` (default only in explicit standalone) attempts the real `@github/copilot-sdk` 1.0.34 adapter. The standalone adapter accepts explicit `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` credentials (no host-login fallback); it never logs token values or raw SDK errors. Shared mode defaults to `sdk`, rejects `auto` and rejects global credentials; credentials are resolved separately per original author. If runtime startup or usable authentication is unavailable, standalone auto mode explicitly selects the labeled Fixture and shows a safe reason. An SDK execution failure after selection is not rerun as Fixture. `AGENT_MODE=sdk` requires SDK mode and reports unavailability as failure; `AGENT_MODE=fixture` explicitly selects the disclosed test stand-in. Ordinary Fixture produces `Fixture progress 1`, `Fixture progress 2` and `Fixture response: <task>` at one-third, two-thirds and final intervals (default 900ms, configurable with `FIXTURE_DELAY`). `FIXTURE_FAIL=<text>` makes matching tasks deterministically fail; it never calls GitHub. Stop/Resume is supported; only the original author controls a shared run.
 
+HTTPS is opt-in: set `WEB_PROTOCOL=https`, `TLS_CERT_FILE` and `TLS_KEY_FILE` together. Partial or invalid configuration refuses startup; default `http` remains unchanged and rejects TLS files. Configure `PUBLIC_ORIGIN` to the exact HTTPS origin when shared identity is exposed through a fixed hostname. Cookies are secure on HTTPS, and mutation origin checks still apply. TLS tests generate disposable certificates with OpenSSL; no certificate or key is committed.
+
 ```sh
 npm test
 npm run typecheck
@@ -49,6 +51,7 @@ Ubuntu deployment/test defaults to explicit `STORE_BACKEND=postgres` and shared 
 npm run test:ubuntu -- --database-only
 npm run test:ubuntu -- --database-only --force-failure
 npm run test:ubuntu -- --store-only
+npm run test:ubuntu -- --store-only --https
 npm run deploy:ubuntu -- database-start
 npm run deploy:ubuntu -- database-status --id <deployment-id>
 npm run deploy:ubuntu -- database-restart --id <deployment-id>

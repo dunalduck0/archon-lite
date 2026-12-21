@@ -13,6 +13,7 @@ const { cleanup, databaseAbsent, databaseCleanup, databaseRestart, databaseSql, 
 const forced = process.argv.includes('--force-failure');
 const databaseOnly = process.argv.includes('--database-only');
 const storeOnly = process.argv.includes('--store-only');
+const https = process.argv.includes('--https');
 const selectionCheck = process.argv.includes('--selection-check');
 const sdkFlag = process.argv.includes('--sdk');
 const liveStatusFlag = process.argv.includes('--live-status');
@@ -855,9 +856,10 @@ async function storeCheck() {
   const id = fresh(); ids.add(id);
   const database = await databaseStart({ id });
   assert.equal(database.ready, true);
-  const value = await databaseStore(id);
+  const value = await databaseStore(id, https);
   assert.equal(value.passed, true);
-  console.log(`PASS: Ubuntu real PostgreSQL Store / ${value.evidence}`);
+  if (https) assert.equal(value.https, true);
+  console.log(`PASS: Ubuntu real PostgreSQL Store${https ? ' / HTTPS' : ''} / ${value.evidence}`);
   await assertDatabaseClean(id);
   ids.delete(id);
 }

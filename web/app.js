@@ -7,6 +7,9 @@ const rail = document.querySelector('#rail');
 const railToggle = document.querySelector('#rail-toggle');
 const railAccount = document.querySelector('#rail-account');
 let current;
+let sessionData;
+let sessionCursor;
+const answerDrafts = new Map();
 let revision = 0;
 let pending = false;
 let shared = false;
@@ -37,7 +40,7 @@ function showError(text) { error.hidden = !text; error.textContent = text || '';
 async function api(path, method = 'GET', data) {
   const result = await fetch(path, { method, headers: data === undefined ? {} : { 'Content-Type': 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data) });
   const body = await result.json();
-  if (!result.ok) { const value = new Error(body.error || 'Service unavailable.'); value.status = result.status; throw value; }
+  if (!result.ok) { const value = new Error(body.error || 'Service unavailable.'); value.status = result.status; value.reload = body.reload; throw value; }
   return body;
 }
 function button(text, action, className) { const value = node('button', text, className); value.type = 'button'; value.addEventListener('click', action); return value; }
@@ -115,8 +118,30 @@ function renderRun(run, id) {
   article.append(node('h3', 'Task'), node('p', run.task), node('p', run.state, 'run-state'), mode(run));
   if (shared) article.append(node('p', run.author ? `Author: ${run.author.login || run.author.id}` : 'Author: legacy/unattributed', 'muted'));
   if (run.reason && run.state !== 'active' && run.state !== 'completed') article.append(node('p', run.reason));
+  if (run.blocker === 'author_answer') article.append(node('p', 'Waiting for author answer', 'muted'));
+  for (const question of run.questions || (run.question ? [run.question] : [])) {
+    const entry = node('section', undefined, 'author-question');
+    entry.append(node('p', `Author question: ${question.text}`));
+    if (question.answer) entry.append(node('p', `Author answer: ${question.answer.text}`));
+    if (question.state === 'pending' && run.state === 'waiting' && (!shared || run.author?.id === identity.actor.id)) {
+      const key = `${id}:${run.id}:${question.requestId}`;
+      const draft = answerDrafts.get(key) || { requestId: requestId(), text: '' }; answerDrafts.set(key, draft);
+      const form = node('form'); const label = node('label', 'Author answer'); const input = node('textarea'); input.id = `answer-${run.id}`; label.htmlFor = input.id; input.required = true; input.maxLength = 4000; input.value = draft.text;
+      input.addEventListener('input', () => { draft.text = input.value; });
+      const submit = node('button', 'Answer'); submit.type = 'submit';
+      form.append(label, input, submit);
+      form.addEventListener('submit', async event => {
+        event.preventDefault(); if (!input.value.trim()) { showError('Answer must not be blank.'); return; }
+        submit.disabled = true;
+        try { await api(`/api/sessions/${id}/runs/${run.id}/answer`, 'POST', { requestId: draft.requestId, text: input.value }); answerDrafts.delete(key); await refresh(); }
+        catch (e) { showError(e.message); submit.disabled = false; }
+      });
+      entry.append(form);
+    }
+    article.append(entry);
+  }
   for (const event of run.events) article.append(node(event.type === 'result' ? 'pre' : 'p', event.text));
-  if ((run.state === 'active' || run.state === 'waiting' && run.following) && (!shared || run.author?.id === identity.actor.id)) article.append(button('Stop', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/stop`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'stop'));
+  if ((run.state === 'active' || run.state === 'waiting' && (run.following || run.blocker === 'author_answer')) && (!shared || run.author?.id === identity.actor.id)) article.append(button('Stop', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/stop`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'stop'));
   if (run.state === 'stopped' && (!shared || run.author?.id === identity.actor.id)) article.append(button('Resume', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/resume`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'resume'));
   return article;
 }
@@ -219,7 +244,40 @@ function renderSession(value) {
 async function refresh() {
   if (!current || pending) return;
   pending = true;
-  try { const data = await api(`/api/sessions/${current}`); renderSession(data); await renderPRs(current); if (content.querySelector('#files-panel')?.hidden === false) await refreshFiles(current); showError(''); }
+  try {
+    let data;
+    if (sessionCursor && sessionData) {
+      try {
+        const result = await api(`/api/sessions/${current}/replay?cursor=${encodeURIComponent(sessionCursor)}`);
+        data = sessionData; sessionCursor = result.cursor;
+        for (const delta of result.deltas) {
+          if (delta.type === 'run') {
+            const index = data.runs.findIndex(run => run.id === delta.run.id);
+            if (index < 0) data.runs.push({ events: [], ...delta.run });
+            else {
+              const run = data.runs[index];
+              for (const key of ['reason', 'queueOrder', 'blocker']) if (!Object.hasOwn(delta.run, key)) delete run[key];
+              Object.assign(run, delta.run);
+              if (delta.run.question) {
+                const items = run.questions || (run.questions = []);
+                const previous = items.findIndex(item => item.requestId === delta.run.question.requestId);
+                if (previous < 0) items.push(delta.run.question); else items[previous] = delta.run.question;
+              }
+            }
+          } else if (delta.type === 'event') {
+            const run = data.runs.find(item => item.id === delta.runId);
+            if (run && !run.events.some(item => item.seq === delta.event.seq)) run.events.push(delta.event);
+          } else if (delta.type === 'note') {
+            const notes = data.notes || (data.notes = []);
+            if (!notes.some(item => item.id === delta.note.id)) notes.push(delta.note);
+          } else if (delta.type === 'turn') data.turnHolder = delta.turnHolder;
+        }
+        data.cursor = sessionCursor;
+      } catch (e) { if (e.status !== 404 || !e.reload) throw e; sessionCursor = undefined; }
+    }
+    if (!sessionCursor) { data = await api(`/api/sessions/${current}`); sessionData = data; sessionCursor = data.cursor; }
+    renderSession(data); await renderPRs(current); if (content.querySelector('#files-panel')?.hidden === false) await refreshFiles(current); showError('');
+  }
   catch (e) { if (shared && (e.status === 401 || e.status === 403)) { current = undefined; content.replaceChildren(); location.reload(); return; } showError(e.message); }
   finally { pending = false; }
 }
@@ -340,6 +398,7 @@ async function home() {
 }
 async function session(id) {
   current = id;
+  sessionData = undefined; sessionCursor = undefined;
   lastFiles = 0;
   content.replaceChildren(node('h2', 'Session'), node('p', id, 'muted'));
   const artifacts = node('a', 'Artifacts'); artifacts.href = `/sessions/${id}/artifacts`; content.append(artifacts);

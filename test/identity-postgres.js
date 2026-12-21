@@ -10,6 +10,66 @@ import { Artifacts } from '../src/artifacts/index.js';
 import { PullRequests } from '../src/pull-requests/index.js';
 import { createPRSimulator } from './pr-simulator.js';
 
+export async function questionIntegration(url) {
+  const first = createStore({ backend: 'postgres', url }); const second = createStore({ backend: 'postgres', url });
+  const sql = new pg.Client({ connectionString: url });
+  const alice = { id: `q-alice-${randomUUID()}`, login: 'Question Alice' };
+  const bob = { id: `q-bob-${randomUUID()}`, login: 'Question Bob' };
+  const identity = new Identity(first, { credentials: {} });
+  const calls = [];
+  const adapter = { select: () => ({ mode: 'fixture' }), start(task, callback, actor, tools) { calls.push({ task, tools }); return { cancel() {} }; } };
+  const a = new Sessions(first, adapter, { shared: true, identity });
+  const b = new Sessions(second, adapter, { shared: true, identity });
+  try {
+    await first.init(); await second.init(); await sql.connect(); await first.admit(alice); await first.admit(bob);
+    const id = (await a.create(alice)).id; const cursor = (await a.load(id)).cursor;
+    const run = await a.submit(id, 'SQL question', 'q-run', alice);
+    const tool = calls[0].tools.find(item => item.name === 'session_question').handler;
+    const question = await tool({ requestId: 'q', text: 'Confirm? ghp_1234567890abcdefghijklmnopqrstuvwxyz' });
+    assert.equal(question.text, 'Confirm? [REDACTED]');
+    assert.equal((await sql.query('SELECT state,blocker,questions FROM c5_runs WHERE id=$1', [run.id])).rows[0].blocker, 'author_answer');
+    const deltas = await b.replay(id, cursor, 100, bob);
+    assert.equal(deltas.deltas.at(-1).run.question.text, 'Confirm? [REDACTED]');
+    await b.claim(id, bob); const queued = await b.submit(id, 'Bob queued', 'q-bob', bob);
+    assert.equal(queued.state, 'active');
+    await assert.rejects(b.answer(id, run.id, 'a', 'yes', bob), error => error.status === 403);
+    const [one, two] = await Promise.all([a.answer(id, run.id, 'a', 'yes', alice), b.answer(id, run.id, 'a', 'yes', alice)]);
+    assert.equal(one.question.answer.text, 'yes'); assert.equal(two.question.answer.text, 'yes');
+    assert.equal((await b.load(id)).runs[0].state, 'queued');
+    await b.stop(id, queued.id, bob);
+    assert.equal(calls.at(-1).task, 'Author answer to "Confirm? [REDACTED]": yes');
+    const next = calls.at(-1).tools.find(item => item.name === 'session_question').handler;
+    await next({ requestId: 'next', text: 'Still here?' });
+    await second.recover();
+    assert.equal((await b.load(id)).runs[0].state, 'waiting');
+    await b.stop(id, run.id, alice);
+    await assert.rejects(b.answer(id, run.id, 'stale', 'no', alice), error => error.status === 409);
+    assert.equal((await b.resume(id, run.id, alice)).state, 'waiting');
+    assert.equal((await b.answer(id, run.id, 'new', 'yes', alice)).generation, 1);
+    const fresh = (await b.load(id)).cursor;
+    assert.deepEqual((await a.replay(id, fresh, 100, bob)).deltas, []);
+    await assert.rejects(a.replay(id, `v1:${id}:999999`, 100, bob), error => error.status === 404 && error.reload);
+    const oldCursor = (await b.load(id)).cursor;
+    await first.change(id, session => {
+      const notes = session.notes || (session.notes = []);
+      for (let index = 0; index < 205; index++) notes.push({ id: randomUUID(), runId: run.id, operation: 'append_note', requestId: `compact-${index}`, author: alice, text: `text-${index}`, contentHash: createHash('sha256').update(`text-${index}`).digest('hex'), createdAt: new Date().toISOString() });
+    });
+    await assert.rejects(a.replay(id, oldCursor, 100, bob), error => error.status === 404 && error.reload);
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_session_replay WHERE session_id=$1', [id])).rows[0].count, 200);
+    const ordinary = (await a.create(alice)).id; await a.submit(ordinary, 'ordinary', undefined, alice);
+    const ordinaryWait = (await a.create(alice)).id; const ordinaryRun = await a.submit(ordinaryWait, 'ordinary wait', undefined, alice);
+    await first.change(ordinaryWait, session => { session.runs[0].state = 'waiting'; });
+    await second.recover();
+    assert.equal((await b.load(ordinary)).runs[0].state, 'interrupted');
+    assert.equal((await b.load(ordinaryWait)).runs[0].state, 'interrupted');
+    assert.equal((await b.load(ordinaryWait)).runs[0].id, ordinaryRun.id);
+  } finally {
+    await sql.query('DELETE FROM c5_session_replay WHERE session_id IN (SELECT id FROM c5_sessions WHERE creator_id=$1)', [alice.id]);
+    await sql.query('DELETE FROM c5_sessions WHERE creator_id=$1', [alice.id]);
+    await first.revoke(alice.id); await first.revoke(bob.id); await sql.end(); await first.close(); await second.close();
+  }
+}
+
 export async function pullRequestsIntegration(url) {
   const first = createStore({ backend: 'postgres', url });
   const second = createStore({ backend: 'postgres', url });

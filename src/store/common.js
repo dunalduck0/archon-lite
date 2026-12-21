@@ -24,6 +24,65 @@ export async function sanitized(text, redactor = redact) {
   } catch { throw new ServiceError(503, 'Content redaction unavailable.'); }
 }
 export const taskHash = task => createHash('sha256').update(task).digest('hex');
+export const replayLimit = 200;
+export const replayCursor = (id, head = 0) => `v1:${id}:${head}`;
+export function replayPosition(id, cursor) {
+  if (typeof cursor !== 'string' || !/^v1:[A-Za-z0-9_-]{1,80}:[0-9]{1,15}$/.test(cursor)) throw new ServiceError(400, 'Invalid replay cursor.');
+  const [, owner, number] = cursor.split(':');
+  const head = Number(number);
+  if (owner !== id || !Number.isSafeInteger(head)) { const error = new ServiceError(404, 'Replay cursor unavailable; full reload required.'); error.reload = true; throw error; }
+  return head;
+}
+export function replayRead(value, cursor, limit = 100) {
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)) throw new ServiceError(400, 'Invalid replay limit.');
+  const head = replayPosition(value.id, cursor);
+  const state = value.replay || { head: 0, entries: [] };
+  if (head > state.head || head < state.head - state.entries.length) {
+    const error = new ServiceError(404, 'Replay cursor unavailable; full reload required.'); error.reload = true; throw error;
+  }
+  const remaining = state.entries.filter(entry => entry.seq > head);
+  const deltas = remaining.slice(0, limit);
+  return { cursor: replayCursor(value.id, deltas.at(-1)?.seq ?? head), deltas, hasMore: remaining.length > deltas.length };
+}
+const runDelta = run => {
+  const value = { id: run.id, state: run.state };
+  for (const key of ['generation', 'reason', 'queueOrder', 'blocker']) if (Object.hasOwn(run, key)) value[key] = run[key];
+  if (run.followId) value.following = true;
+  if (run.questions?.length) value.question = publicQuestion(run.questions.at(-1));
+  else if (run.question) value.question = publicQuestion(run.question);
+  return value;
+};
+export function replayChanges(previous, value) {
+  const deltas = [];
+  for (const run of value.runs || []) {
+    const old = (previous.runs || []).find(item => item.id === run.id);
+    if (!old) {
+      const { events, ...entry } = publicRun(run);
+      deltas.push({ type: 'run', run: entry });
+    } else if (JSON.stringify(runDelta(old)) !== JSON.stringify(runDelta(run))) deltas.push({ type: 'run', run: runDelta(run) });
+    for (const event of (run.events || []).slice(old?.events?.length || 0)) deltas.push({ type: 'event', runId: run.id, event });
+  }
+  for (const note of (value.notes || []).slice(previous.notes?.length || 0)) {
+    const { contentHash, ...entry } = note; deltas.push({ type: 'note', note: entry });
+  }
+  if (JSON.stringify(previous.turnHolder) !== JSON.stringify(value.turnHolder)) deltas.push({ type: 'turn', turnHolder: value.turnHolder || null });
+  return deltas;
+}
+export function replayAdvance(previous, value) {
+  const deltas = replayChanges(previous, value);
+  if (!deltas.length) return;
+  const old = previous.replay || { head: 0, entries: [] };
+  const entries = [...old.entries, ...deltas.map((delta, index) => ({ seq: old.head + index + 1, ...delta }))].slice(-replayLimit);
+  value.replay = { head: old.head + deltas.length, entries };
+}
+const publicQuestion = question => {
+  if (!question) return;
+  const value = { requestId: question.requestId, text: question.text, state: question.state, createdAt: question.createdAt };
+  if (question.author) value.author = question.author;
+  if (question.generation !== undefined) value.generation = question.generation;
+  if (question.answer) value.answer = { requestId: question.answer.requestId, text: question.answer.text, createdAt: question.answer.createdAt, ...(question.answer.author ? { author: question.answer.author } : {}) };
+  return value;
+};
 export function sessionActors(value) {
   const actors = new Map();
   for (const actor of [value.creator, ...(value.participants || []), ...(value.runs || []).map(run => run.author)]) {
@@ -41,6 +100,18 @@ export async function protect(value, redactor = redact) {
     }
     if (typeof run.reason === 'string') run.reason = await sanitized(run.reason, redactor);
     for (const event of run.events || []) if (typeof event.text === 'string') event.text = await sanitized(event.text, redactor);
+    for (const question of run.questions || []) {
+      if (question.text !== undefined) {
+        if (!question.contentHash) question.contentHash = taskHash(question.text);
+        question.text = await sanitized(question.text, redactor);
+      }
+      if (question.answer?.text !== undefined) {
+        if (!question.answer.contentHash) question.answer.contentHash = taskHash(question.answer.text);
+        question.answer.text = await sanitized(question.answer.text, redactor);
+      }
+    }
+    if (run.questions?.length) run.question = publicQuestion(run.questions.at(-1));
+    else delete run.question;
   }
   for (const note of copy.notes || []) if (typeof note.text === 'string') {
     if (!note.contentHash) note.contentHash = taskHash(note.text);
@@ -48,16 +119,30 @@ export async function protect(value, redactor = redact) {
     if (note.author?.id) note.author = { id: note.author.id, ...(note.author.login ? { login: note.author.login } : {}) };
   }
   if (Array.isArray(copy.runs)) copy.participants = sessionActors(copy);
+  if (copy.replay) {
+    for (const entry of copy.replay.entries || []) {
+      if (entry.type === 'event' && typeof entry.event?.text === 'string') entry.event.text = await sanitized(entry.event.text, redactor);
+      if (entry.type === 'note' && typeof entry.note?.text === 'string') entry.note.text = await sanitized(entry.note.text, redactor);
+      if (entry.type === 'run' && typeof entry.run?.reason === 'string') entry.run.reason = await sanitized(entry.run.reason, redactor);
+      if (entry.type === 'run' && typeof entry.run?.task === 'string') entry.run.task = await sanitized(entry.run.task, redactor);
+      for (const question of entry.type === 'run' ? [entry.run?.question, ...(entry.run?.questions || [])] : []) {
+        if (typeof question?.text === 'string') question.text = await sanitized(question.text, redactor);
+        if (typeof question?.answer?.text === 'string') question.answer.text = await sanitized(question.answer.text, redactor);
+      }
+    }
+  }
   return copy;
 }
 export function publicRun(run) {
   if (!run) return run;
-  const { taskHash: ignored, followId, ...value } = run;
+  const { taskHash: ignored, followId, questions, ...value } = run;
+  if (questions) value.questions = questions.map(publicQuestion);
+  if (value.question) value.question = publicQuestion(value.question);
   return { ...value, ...(followId ? { following: true } : {}) };
 }
 export function publicSession(value) {
-  const { artifacts, pullRequests, prFollows, sdkFiles, ...session } = value;
-  return { ...session, runs: value.runs?.map(publicRun), ...(value.notes ? { notes: value.notes.map(note => { const { contentHash, ...publicNote } = note; return publicNote; }) } : {}) };
+  const { artifacts, pullRequests, prFollows, sdkFiles, replay, ...session } = value;
+  return { ...session, cursor: replayCursor(value.id, replay?.head || 0), runs: value.runs?.map(publicRun), ...(value.notes ? { notes: value.notes.map(note => { const { contentHash, ...publicNote } = note; return publicNote; }) } : {}) };
 }
 export const sdkFileActor = value => value?.id ? { id: value.id, ...(value.login ? { login: value.login } : {}) } : undefined;
 export const sdkFileID = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);

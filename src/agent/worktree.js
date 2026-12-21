@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ServiceError, redact, validId } from '../store/common.js';
+import { worktreeEdit } from './tools/worktree-edit.js';
 
 const defaults = { '51274745': 'dunalduck0/archon-lite-arena', dunalduck0: 'dunalduck0/archon-lite-arena', alice: 'dunalduck0/archon-lite-arena', '371530974': 'dunalduck2/archon-lite-arena-bob', dunalduck2: 'dunalduck2/archon-lite-arena-bob', bob: 'dunalduck2/archon-lite-arena-bob' };
 const managed = 'meiyang_microsoft/archon-lite-arena-bob';
@@ -31,6 +32,64 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const json = value => { if (!value) return {}; try { return JSON.parse(value); } catch { return {}; } };
 const configured = (value, fallback) => value === undefined ? fallback : value;
 const owners = new Map();
+const editOperations = ['create', 'update', 'delete'];
+const editInputs = ['operation', 'path', 'content'];
+const editPath = value => {
+  if (typeof value !== 'string' || !value) throw fail(400, 'Invalid worktree edit path.');
+  if (isAbsolute(value) || value.includes('\\') || value.includes(':') || /[\x00-\x1f\x7f*?[\]]/.test(value) || value.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) throw fail(403, 'Worktree edit path is not allowed.');
+  if (Buffer.byteLength(value) > 1024 || value.split('/').some(part => Buffer.byteLength(part) > 255 || /[. ]$/.test(part))) throw fail(400, 'Invalid worktree edit path.');
+  return value;
+};
+function editInput(input, maximum) {
+  if (!object(input)) throw fail(400, 'Invalid worktree edit arguments.');
+  if (Object.keys(input).some(key => !editInputs.includes(key))) throw fail(403, 'Worktree edit arguments are not allowed.');
+  if (input.operation === undefined) throw fail(400, 'Invalid worktree edit operation.');
+  if (!editOperations.includes(input.operation)) throw fail(403, 'Worktree edit operation is not allowed.');
+  const path = editPath(input.path);
+  if (input.operation === 'delete' ? input.content !== undefined : typeof input.content !== 'string') throw fail(400, 'Invalid worktree edit content.');
+  if (input.operation !== 'delete' && Buffer.byteLength(input.content) > maximum) throw fail(400, 'Worktree edit content exceeds the size limit.');
+  return { operation: input.operation, path, content: input.content };
+}
+async function editStat(path) {
+  try { return await lstat(path); }
+  catch (error) { if (error.code === 'ENOENT') return null; if (error.code === 'ENOTDIR') throw fail(403, 'Worktree edit path is not a regular file.'); throw fail(503, 'Worktree edit path is unavailable.'); }
+}
+async function editTree(path) {
+  const entry = await editStat(path);
+  if (entry && (entry.isSymbolicLink() || !entry.isDirectory())) throw fail(403, 'Worktree edit path contains a link or non-directory.');
+  return entry;
+}
+async function editTarget(tree, path, makeParents = false) {
+  const parts = path.split('/');
+  let current = tree;
+  for (const [index, part] of parts.entries()) {
+    const parent = current; current = join(parent, part);
+    const found = await editStat(current);
+    if (found?.isSymbolicLink()) throw fail(403, 'Worktree edit path contains a link.');
+    if (index === parts.length - 1) {
+      if (found && !found.isFile()) throw fail(403, 'Worktree edit path is not a regular file.');
+      return { path: current, parent, entry: found };
+    }
+    if (found && !found.isDirectory()) throw fail(403, 'Worktree edit path contains a non-directory.');
+    if (!found && makeParents) {
+      try { await mkdir(current); } catch (error) { if (error.code !== 'EEXIST') throw fail(503, 'Worktree edit directory is unavailable.'); }
+      await editTree(current);
+    }
+  }
+}
+async function editTracked(tree, path) {
+  const result = await command('git', ['--literal-pathspecs', '-C', tree, 'ls-files', '--stage', '-z', '--', path]);
+  if (result.code !== 0) throw fail(503, 'Worktree index is unavailable.');
+  const found = [];
+  for (const line of result.stdout.split('\0')) {
+    if (!line) continue;
+    const match = /^(\d{6}) [0-9a-f]+ (\d+)\t(.+)$/i.exec(line);
+    if (match && match[3] === path) found.push({ mode: match[1], stage: match[2] });
+  }
+  if (found.some(item => item.stage !== '0')) throw fail(409, 'Worktree edit path has an unresolved index entry.');
+  if (found.length > 1) throw fail(409, 'Worktree edit path has conflicting index entries.');
+  return found[0] || null;
+}
 
 function command(executable, args, options = {}) {
   const child = spawn(executable, args, { cwd: options.cwd, env: options.env || gitEnv, stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
@@ -146,6 +205,8 @@ export function createWorktree(options = {}) {
   const allowed = configured(options.repositories, json(process.env.WORKTREE_REPOSITORIES));
   const repositoryDefaults = { ...defaults, ...configured(options.repositoryDefaults, json(process.env.WORKTREE_REPOSITORIES_DEFAULT)) };
   const runner = options.docker || options.runner || options.adapter || createDockerAdapter(options.container);
+  const editLimit = configured(options.editLimit, 65536);
+  if (!Number.isSafeInteger(editLimit) || editLimit < 1 || editLimit > 65536) throw fail(503, 'Worktree edit configuration is unavailable.');
   const inFlight = new Map(); const cancelled = new Map(); const allocations = new Map();
   const binding = (scope, input = {}, previous) => {
     if (!object(input) || Object.keys(input).some(key => key !== 'repository')) throw fail(403, 'Worktree inputs cannot change scope or paths.');
@@ -230,6 +291,56 @@ export function createWorktree(options = {}) {
     allocations.set(key, promise);
     try { return await promise; } finally { if (allocations.get(key) === promise) allocations.delete(key); }
   }
+  async function edit(scope, input) {
+    const value = editInput(input, editLimit);
+    const generation = scope?.generation || 0;
+    binding(scope);
+    await active(scope, generation);
+    const tree = join(entry(scope), 'tree');
+    await rootCheck(root);
+    for (const path of [join(root, 'allocations'), entry(scope), tree]) if (await editTree(path) === null) break;
+    if (await editTree(tree)) await editTarget(tree, value.path);
+    const allocation = await allocate(scope);
+    await active(scope, generation);
+    const key = keyFor(scope);
+    if (inFlight.has(key)) throw fail(409, 'A worktree operation is already active.');
+    const running = { generation };
+    inFlight.set(key, running);
+    let temporary;
+    try {
+      const tracked = await editTracked(allocation.path, value.path);
+      if (tracked && !['100644', '100755'].includes(tracked.mode)) throw fail(403, 'Worktree edit path is not a tracked regular file.');
+      if (value.operation === 'create' && tracked) throw fail(409, 'Worktree edit path is already tracked.');
+      if (value.operation !== 'create' && !tracked) throw fail(403, 'Worktree edit path is not tracked.');
+      const target = await editTarget(allocation.path, value.path);
+      if (value.operation === 'create' && target.entry) throw fail(409, 'Worktree edit path already exists.');
+      if (value.operation !== 'create' && !target.entry) throw fail(409, 'Tracked worktree edit path is missing.');
+      if (value.operation === 'create') await editTarget(allocation.path, value.path, true);
+      await active(scope, generation);
+      if (inFlight.get(key) !== running) throw fail(409, 'Agent worktree scope is stale.');
+      await editTarget(allocation.path, value.path);
+      if (value.operation === 'delete') await unlink(target.path);
+      else if (value.operation === 'create') await writeFile(target.path, value.content, { flag: 'wx', mode: 0o666 });
+      else {
+        temporary = join(target.parent, `.worktree-edit-${randomUUID()}`);
+        await writeFile(temporary, value.content, { flag: 'wx', mode: target.entry.mode & 0o777 });
+        await editTarget(allocation.path, value.path);
+        await active(scope, generation);
+        if (inFlight.get(key) !== running) throw fail(409, 'Agent worktree scope is stale.');
+        await rename(temporary, target.path);
+      }
+      return { operation: value.operation, path: value.path };
+    } catch (error) {
+      if (error instanceof ServiceError) throw error;
+      if (error.code === 'EEXIST') throw fail(409, 'Worktree edit path already exists.');
+      if (error.code === 'ENOENT') throw fail(409, 'Tracked worktree edit path is missing.');
+      if (error.code === 'ENOTDIR' || error.code === 'EISDIR') throw fail(403, 'Worktree edit path is not a regular file.');
+      throw fail(503, 'Worktree edit is unavailable.');
+    } finally {
+      if (temporary) try { await unlink(temporary); } catch {}
+      if (inFlight.get(key) === running) inFlight.delete(key);
+    }
+  }
   async function execute(scope, operation) {
     if (!Object.hasOwn(operations, operation)) throw fail(403, 'Worktree operation is not allowed.');
     const generation = scope?.generation || 0;
@@ -273,7 +384,7 @@ export function createWorktree(options = {}) {
     cancelled.set(key, generation);
     const current = inFlight.get(key);
     if (current?.generation === generation) {
-      try { await runner.remove(current.name); } catch {}
+      if (current.name) try { await runner.remove(current.name); } catch {}
       if (inFlight.get(key) === current) inFlight.delete(key);
     }
   }
@@ -297,11 +408,11 @@ export function createWorktree(options = {}) {
       }
     }
   }
-  return { bind: binding, allocate, ensure: allocate, execute, cancel, recover, register: scope => registerWorktreeTools({ execute }, scope), operations: Object.keys(operations) };
+  return { bind: binding, allocate, ensure: allocate, edit, execute, cancel, recover, register: scope => registerWorktreeTools({ execute, edit }, scope), operations: Object.keys(operations) };
 }
 
 export function registerWorktreeTools(worktree, scope) {
-  return Object.keys(operations).map(name => ({
+  const tools = Object.keys(operations).map(name => ({
     name: `worktree_${name}`, description: `Run fixed ${name} in the disposable non-root worktree container; no shell, paths or network.`, parameters: { type: 'object', properties: {}, additionalProperties: false },
     handler: async args => {
       if (!object(args) || Object.keys(args).length) throw fail(403, 'Worktree arguments are not allowed.');
@@ -311,6 +422,8 @@ export function registerWorktreeTools(worktree, scope) {
       return worktree.execute(value, name);
     }
   }));
+  if (typeof worktree.edit === 'function') tools.push(worktreeEdit(worktree, scope));
+  return tools;
 }
 
 export const register = registerWorktreeTools;

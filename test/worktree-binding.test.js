@@ -9,7 +9,7 @@ test('M-28 shared run repository is immutable and worktree tools use original au
   const alice = { id: '51274745', login: 'dunalduck0' };
   const bob = { id: '371530974', login: 'dunalduck2' };
   const calls = [];
-  const worktree = { async recover() {}, async cancel(scope) { calls.push(scope); }, async execute(scope, name) { calls.push({ scope, name }); return { code: 0 }; } };
+  const worktree = { async recover() {}, async cancel(scope) { calls.push(scope); }, async execute(scope, name) { calls.push({ scope, name }); return { code: 0 }; }, async edit(scope, input) { calls.push({ scope, input }); return { operation: input.operation, path: input.path }; } };
   const sessions = new Sessions(new Store(directory), { select: () => ({ mode: 'fixture' }), start(task, cb, actor, tools) { calls.push({ actor, tools }); return { cancel() {} }; } }, { shared: true, identity: { admitted: async () => true }, worktree });
   await sessions.init();
   const id = (await sessions.create(alice)).id;
@@ -21,6 +21,10 @@ test('M-28 shared run repository is immutable and worktree tools use original au
   assert.equal(scope.repository, run.repository);
   await calls.find(item => item.tools).tools.find(item => item.name === 'worktree_status').handler({});
   assert.equal(calls.find(item => item.name === 'status').scope.actor.id, alice.id);
+  const edit = calls.find(item => item.tools).tools.find(item => item.name === 'worktree_edit');
+  assert.deepEqual(await edit.handler({ operation: 'update', path: 'README.md', content: 'new' }), { operation: 'update', path: 'README.md' });
+  assert.equal(calls.find(item => item.input?.path === 'README.md').scope.actor.id, alice.id);
+  await assert.rejects(edit.handler({ operation: 'update', path: 'README.md', repository: 'foreign/repo' }), /scope|paths/);
   await sessions.stop(id, run.id, alice);
   assert.equal(calls.find(item => item.sessionId === id && item.generation === 0).actor.id, alice.id);
   await assert.rejects(sessions.worktreeScope(id, run.id, 0, bob), /stale|admitted/);

@@ -12,15 +12,15 @@ Commands start at the isolated Windows worktree root, Node 24 after `npm ci`. **
 
 ## Test approach
 
-Offline Node for adapter responses, tool scope, import boundaries, real temporary files and disk replay; real PostgreSQL for contention, admission, rollback and restart; HTTP and Edge for navigation, theme and inert rendering; Ubuntu rootless Docker for isolation and recovery. Stand-ins: GitHub API, OAuth, clock, local Docker CLI and CopilotSDK client including file output; labeled Fixture only in deterministic tests. [CI](../../../.github/workflows/ci.yml) runs `npm ci` and `npm test --if-present`, not live proof.
+Offline Node for adapter responses, tool scope, import boundaries, real temporary files and disk replay; real PostgreSQL for contention, admission, rollback and restart; HTTP and Edge for navigation, theme and inert rendering; Ubuntu rootless Docker for isolation and recovery. New local slices add offline+SQL+Edge checks for author-question wait/reconnect honesty and HTTPS route behavior, plus offline+SQL checks for bounded worktree edits under existing container limits. Stand-ins: GitHub API, OAuth, clock, local Docker CLI and CopilotSDK client including file output; labeled Fixture only in deterministic tests. [CI](../../../.github/workflows/ci.yml) runs `npm ci` and `npm test --if-present`, not live proof.
 
 Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair each requirement with live evidence on its actual surface, including independent SSH SQL, HTTP, Edge and GitHub observations. Missing conditions stay pending; doubles, historical results and local HTTP cannot prove live behavior or HTTPS.
 
-**Verified by inspection:** [earlier evidence](../../versions/plan-v0.8.md#progress-log) and the log cover M-08–M-13 and M-16–M-20. `liveTask` waits past waiting; AgentTools reserves follow for shared Store. `test/postgres.js` invokes artifact and PR integrations. SDK 1.0.34 declares `sessionId` and `baseDirectory` (Copilot home); AgentAdapter currently shares that directory across distinct clients. Sessions hashes task text, not a repository. Web already protects artifacts and POST logout. **Unverified:** runner reuse, real SDK layout, link containment, browser behavior, checkout and Docker capabilities and live inputs; prove first in their owning Work below.
+**Verified by inspection:** [earlier evidence](../../versions/plan-v0.8.md#progress-log) and the log cover M-08–M-13 and M-16–M-20. `liveTask` waits past waiting; AgentTools reserves follow for shared Store. `test/postgres.js` invokes artifact and PR integrations. SDK 1.0.34 declares `sessionId` and `baseDirectory` (Copilot home); AgentAdapter currently shares that directory across distinct clients. Sessions hashes task text, not a repository. Web already protects artifacts and POST logout. Current `src/sessions/index.js`, `src/store/{index,common}.js`, `src/web/{index,server}.js` and `web/app.js` contain no `session_question`/author-answer surface, no reconnect cursor delta endpoint, and no HTTPS cert/key listener mode; current worktree tools expose fixed execute-only operations and no repository edit primitive. **Unverified:** runner reuse, real SDK layout, link containment, browser behavior, checkout and Docker capabilities, cert/key handling on both hosts and live inputs; prove first in their owning Work below.
 
 ## Roadmap
 
-M-14/M-15 remain conditional evidence. Rehearse the common runner once without consuming a head; neither author depends on the other's proof. Start files, themes and worktree binding independently of live access. Separate durable identity from file exposure, static rendering from browsing, and checkout authorization from execution so each can fail closed on its own.
+M-14/M-15 remain conditional evidence. Rehearse the common runner once without consuming a head; neither author depends on the other's proof. Start files, themes and worktree binding independently of live access. With M-21/M-22 still human-gated, take the next local slices in order: M-30 (author question wait/answer plus reconnect cursor fallback), then M-31 (HTTPS configuration and local proof), then M-32 (bounded worktree edit policy). Separate durable identity from file exposure, static rendering from browsing, and checkout authorization from execution so each can fail closed on its own.
 
 ```mermaid
 flowchart TD
@@ -62,6 +62,11 @@ flowchart TD
   subgraph Isolation["Run isolation"]
     M28["M-28 · Worktree binding"] --> M29["M-29 · Disposable execution"]
   end
+  subgraph LocalSlices["Independent local slices while live gates are held"]
+    M30["M-30 · Author question wait and replay cursor fallback"]
+    M31["M-31 · HTTPS listener configuration and local proof"]
+    M32["M-32 · Bounded worktree edit policy"]
+  end
   M07 --> M08
   M08 --> M09
   M09 --> M10
@@ -88,6 +93,10 @@ flowchart TD
   M20 --> M22
   M18 --> M22
   M19 --> M22
+  M18 --> M30
+  M19 --> M30
+  M30 --> M31
+  M29 --> M32
 ```
 
 ## Milestones
@@ -326,6 +335,36 @@ References: [contracts](../../design-docs/design.md#components-and-contracts), [
 
 **Done when:** Local + planned `npm run test:ubuntu -- --worktree` (Windows to owned Ubuntu Docker/PostgreSQL; Flows 2–3/5.3; A-01–A-04/A-06/A-09/A-10/A-14) run actual allowlisted operations on two disposable sources without grants. Verify effective UID, bounds, no credentials, sockets, peers or private connectivity. Bob's edits survive removal and restart into a fresh container on Resume. Startup failure, timeout, Stop and forced interruption yield no host fallback or false success; verify owned cleanup including fixture trees only at teardown.
 
+### M-30 · Author question wait/answer and reconnect cursor fallback
+
+**Depends on:** M-18, M-19.
+
+**Owns:** `src/{agent/tools,sessions,store,web}/`, `src/store/postgres/`, `web/app.js`, `test/{tools,http,identity-postgres,browser,postgres}.js`.
+
+**Work:** First prove baseline run-event ordering, waiting release and replay behavior on current fixtures before adding new APIs. C-02/C-03/C-04/C-09/C-10/C-15 with Flow 5.4 and A-15: add AgentTools `session_question {requestId,text}` for the active original run, persist one pending question per run and expose it in run/session reads. Add author-only answer (request-id idempotent) that resumes the same generation unless stopped. Waiting must release execution capacity/FIFO while preserving Stop/Resume fencing and restart durability. Add reconnect `GET` cursor reads that return committed run/note deltas only; when cursor is unknown/compacted, return explicit full-reload instruction instead of fabricated progress.
+
+**Done when:** Local + SQL + Edge (Windows isolated worktree: `npm test`, `npm run typecheck`, `npm run test:browser`; Ubuntu PostgreSQL: `npm run test:ubuntu -- --store-only`; Flows 2/4/5.4; A-01/A-02/A-05/A-07–A-10/A-15) prove author-only question/answer with request replay idempotency, queue release while waiting, restart/Stop fencing, and reconnect delta-vs-reload honesty across browser reconnect and protected HTTP. Invalid cursor/question input 400, anonymous 401, foreign/unadmitted 403, missing run/cursor 404, stale generation or duplicate conflicting request 409, store/outage 503.
+
+### M-31 · HTTPS listener configuration and local proof
+
+**Depends on:** M-30.
+
+**Owns:** `src/web/{index,server}.js`, `scripts/`, `test/{http,identity,identity-postgres,browser,ubuntu}.js`, `README.md`.
+
+**Work:** First prove cert/key fixture handling in local tests and refusal behavior for partial configuration. C-02/C-08 with Flow 5.5 and A-16: add explicit listener mode (`http` or `https`) where HTTPS requires operator-provided cert+key together, keeps host/port bounds, and does not imply public-domain trust. Keep secure-cookie behavior, sign-out CSRF/origin checks and protected routes working over TLS; preserve current HTTP mode unchanged.
+
+**Done when:** Local + SQL + Edge (Windows isolated worktree: `npm test`, `npm run typecheck`, `npm run test:browser`; Ubuntu PostgreSQL planned HTTPS smoke: `npm run test:ubuntu -- --store-only --https`; Flow 5.5 and Flow 3 route protections; A-04/A-05/A-08/A-10/A-16) show successful TLS handshake and protected navigation in HTTPS mode plus hard failure for cert-only/key-only/invalid paths and out-of-policy host/port. Cookies must be secure in HTTPS mode, mutation CSRF checks still reject cross-origin attempts, and protected APIs stay denied after logout/revocation.
+
+### M-32 · Bounded worktree edit policy without branch mutation
+
+**Depends on:** M-29.
+
+**Owns:** `src/agent/{worktree,tools}/`, `src/sessions/index.js`, `test/{worktree,tools,postgres,identity-postgres}.js`, `README.md`.
+
+**Work:** First prove existing M-29 operation fences and retained-tree behavior before adding writes. C-15/C-19 with Flow 5.6 and A-16: add one constrained worktree edit primitive for tracked-file create/update/delete inside the bound repository tree with path containment and size bounds. Keep immutable run repository binding, fixed operation allowlist and non-root networkless execution; explicitly deny branch/commit/push/merge or arbitrary command/path/network inputs.
+
+**Done when:** Local + SQL (Windows isolated worktree: `npm test`, `npm run typecheck`; Ubuntu PostgreSQL+Docker planned integration via `npm run test:ubuntu -- --worktree`; Flows 5.3/5.6; A-01–A-04/A-09/A-10/A-14/A-16) show allowed bounded edits persist in the retained worktree and are visible to allowed status/diff/test/typecheck/build operations, while escaped paths, oversized writes, untracked-target policy violations, branch mutation requests and arbitrary execution inputs fail closed (400/403/409/503 as applicable) with no host fallback.
+
 ## Progress log
 
 Immutable [v0.6 history including links to v0.1–v0.5](../../versions/plan-v0.6.md#progress-log).
@@ -402,3 +441,15 @@ Immutable [v0.6 history including links to v0.1–v0.5](../../versions/plan-v0.6
 - 2026-12-21 M-23–M-29 checkpoint — offline 133/134 (one Windows Docker skip), typecheck and disposable Edge passed; real owned Ubuntu PostgreSQL `--store-only` passed including registry immutability and Bob reader; real owned Ubuntu Docker passed separate Alice/Bob source trees, Bob edits through instance/container restart, status/diff/test/build/typecheck, UID `1000:1000`, no network/credentials/socket and owned cleanup. Parent independent quality review found a transient duplicate test declaration; fixed and reran syntax. M-21 Bob manual sign-in remains queued; M-22 Alice remains at GitHub token limit. No live GitHub operation or fresh sign-in.
 - 2026-12-21 T-21 Windows atomic rename hardening — a rerun exposed transient `EPERM` replacing the same session file; bounded `EPERM`/`EBUSY` retries preserve persistent failure and atomic replacement. Added focused disk test.
 - 2026-12-21 M-28/M-29 VERIFICATION — latest `npm test` 132/134, 1 skipped (local Docker), 1 unrelated T-17 fixture timing failure, repeated in isolation (active vs completed); earlier runs showed unrelated T-21 Bob Storage unavailable and M-27 assertion. Latest `npm run typecheck` exposed parent concurrent duplicate `bobRun` in `test/identity-postgres.js:346`; owned `node --check src/agent/worktree.js`, tools, test and `git diff --check` passed. No commit/push/PR/live GitHub.
+- 2026-12-21 PLAN UPDATED IN PLACE — parent approved exact M-30 scope (author `session_question`, author-only idempotent answer, waiting release/fencing, stored question/answer visibility, reconnect cursor delta-or-full-reload honesty) and requested M-31 HTTPS and M-32 bounded edit-policy slices next while M-21/M-22 remain human-gated; checkpoint reference `3a7e8c8`. Added M-30/M-31/M-32 roadmap and milestones; no new GitHub sign-in requested.
+- 2026-12-21 M-30 STARTED — arena/c5-mai; pre-change HEAD `3a7e8c8461992656f388ee7ed30849ecf6675ea3`; parent explicitly approves M-30 and owns commit/push/CI, no commit/PR/live GitHub. Baseline `npm test` 134 passed/1 Docker skip, typecheck and whitespace passed. Focused failing-first 0/3: missing tool, cursor and protected route.
+- 2026-12-21 M-30 PROGRESS — focused 3/3; full offline 144 passed/1 Docker skip; typecheck, whitespace and disposable Edge passed, including author-only answer, reconnect fallback and draft preservation. Added real PostgreSQL integration for durable question/answer, ordinary active/waiting recovery and bounded compaction; parent owns rerun/publication. No commit, push, PR or live GitHub.
+- DECISION: PostgreSQL `jsonb` question arrays must be explicitly JSON-stringified; node-postgres otherwise serializes JavaScript arrays as PostgreSQL array literals (`22P02`). Removed temporary SQL diagnostics after identifying the error.
+- DECISION: PostgreSQL recovery must use `blocker IS DISTINCT FROM 'author_answer'` for waiting runs; SQL `NOT (... AND blocker=...)` yields NULL for ordinary legacy NULL blockers and incorrectly preserves waiting.
+- BLOCKER: simplification review blocked — explicitly selected `claude-sonnet-5`; fresh reviewer found no worthwhile cuts but runtime did not expose actual model ID/family. Parent owns independent review and publication; no DONE.
+- 2026-12-21 M-29 DONE — parent explicitly accepts implementation checkpoint `3a7e8c8` and real owned Ubuntu Docker proof, waives prior optional model-identity reporting and supersedes the old simplifier blocker. M-32 dependency is satisfied; M-32 and M-31 are independently implementable while M-30 is in progress, with non-overlapping file ownership.
+- 2026-12-21 M-32 STARTED — arena/c5-mai; pre-change HEAD `3a7e8c8461992656f388ee7ed30849ecf6675ea3`; parent explicitly approves M-32 independently of M-30 and owns wiring/publication. No commit, push, PR or live GitHub.
+- BLOCKER: M-32 simplification review blocked — explicitly selected `claude-sonnet-5`; reviewer completed inspection and found no worthwhile cuts, but runtime did not expose actual model ID/family. Parent owns independent review, integration and publication; no DONE.
+- 2026-12-21 M-31 PROGRESS — explicit HTTPS transport with cert/key together, safe HTTP default, secure-cookie/HSTS/CSRF handling, and operator `--store-only --https` wiring added. Focused local and owned Ubuntu 3/3 plus disposable Edge HTTPS protected navigation passed. Combined owned PostgreSQL plus TLS initially failed during M-30 in-progress recovery edits (ordinary active run became waiting); rerun after M-30 settles.
+- 2026-12-21 M-30/M-31/M-32 PROGRESS — real owned PostgreSQL plus HTTPS passed after fixing JSONB arrays and NULL-blocker recovery; disposable Edge baseline and HTTPS passed; real owned Ubuntu Docker proved Bob `worktree.edit` persisted across new worktree/container while Alice remained isolated. Parent owns publication; M-21/M-22 remain human-gated.
+- 2026-12-21 M-30/M-31/M-32 DONE — parent independently reviewed the integrated fences, SQL null handling and HTTPS listener; full offline 145 passed/1 local Docker skip, typecheck and whitespace passed, disposable Edge baseline/HTTPS passed, and owned Ubuntu SQL+HTTPS and Docker proof passed. Optional simplifier model-identity reporting is waived; M-21/M-22 remain human-gated.

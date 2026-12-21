@@ -36,7 +36,7 @@ console.log('c5-worktree-proof ' + fs.readFileSync('tracked.txt', 'utf8').trim()
   assert.equal(status.code, 0, status.stderr); assert.equal(status.stdout, '');
   const aliceTest = await worktree.execute(a, 'test');
   assert.equal(aliceTest.code, 0, aliceTest.stderr); assert.match(aliceTest.stdout, /c5-worktree-proof base/);
-  await writeFile(join(allocatedB.path, 'tracked.txt'), 'bob-retained\n');
+  assert.deepEqual(await worktree.edit(b, { operation: 'update', path: 'tracked.txt', content: 'bob-retained\n' }), { operation: 'update', path: 'tracked.txt' });
   const changed = await worktree.execute(b, 'diff');
   assert.equal(changed.code, 0, changed.stderr); assert.match(changed.stdout, /bob-retained/);
   await worktree.cancel(b);

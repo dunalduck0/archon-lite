@@ -95,7 +95,8 @@ test('M-29 only fixed operations and disposable non-root networkless Docker; no 
   const { worktree, docker } = setup(root, { [ar]: path });
   const current = scope();
   const tools = Object.fromEntries(register(worktree, () => current).map(tool => [tool.name, tool.handler]));
-  assert.deepEqual(Object.keys(tools), ['worktree_status', 'worktree_diff', 'worktree_test', 'worktree_typecheck', 'worktree_build']);
+  assert.deepEqual(Object.keys(tools), ['worktree_status', 'worktree_diff', 'worktree_test', 'worktree_typecheck', 'worktree_build', 'worktree_edit']);
+  assert.deepEqual(worktree.register(() => current).map(tool => tool.name), Object.keys(tools));
   assert.equal((await tools.worktree_status({})).stdout, ' M test.js\n');
   assert.match((await tools.worktree_diff({})).stdout, /diff --git/);
   assert.equal((await tools.worktree_test({})).stdout, 'safe [REDACTED]\n');
@@ -170,6 +171,144 @@ test('M-28/M-29 parent-facing registration fences scope and keeps legacy tools i
   assert.equal((await tools.find(tool => tool.name === 'worktree_status').handler({})).stdout, ' M test.js\n');
   active = false;
   await assert.rejects(tools.find(tool => tool.name === 'worktree_test').handler({}), e => e.status === 503);
+});
+
+test('M-32 bounded create/update/delete persist in the original tree without Git mutations', async t => {
+  const root = await temp(t); const path = await source(root, 'source', ar);
+  const { worktree, docker } = setup(root, { [ar]: path });
+  const current = scope();
+  const allocation = await worktree.allocate(current);
+  const head = git(allocation.path, 'rev-parse', 'HEAD');
+  const branch = git(allocation.path, 'branch', '--show-current');
+  assert.deepEqual(await worktree.edit(current, { operation: 'update', path: 'test.js', content: 'console.log("updated");\n' }), { operation: 'update', path: 'test.js' });
+  assert.deepEqual(await worktree.edit(current, { operation: 'create', path: 'src/new.txt', content: 'new\n' }), { operation: 'create', path: 'src/new.txt' });
+  assert.equal(await readFile(join(allocation.path, 'src/new.txt'), 'utf8'), 'new\n');
+  assert.deepEqual(git(allocation.path, 'status', '--short', '--untracked-files=all').split('\n').map(line => line.trim()).sort(), ['?? src/new.txt', 'M test.js']);
+  assert.match(git(allocation.path, 'diff', '--', 'test.js'), /updated/);
+  assert.equal(git(allocation.path, 'diff', '--cached', '--name-only'), '');
+  assert.equal(git(allocation.path, 'ls-files', '--', 'src/new.txt'), '');
+  await assert.rejects(worktree.edit(current, { operation: 'create', path: 'src/new.txt', content: 'again' }), e => e.status === 409);
+  await assert.rejects(worktree.edit(current, { operation: 'create', path: 'test.js', content: 'again' }), e => e.status === 409);
+  await assert.rejects(worktree.edit(current, { operation: 'update', path: 'src/new.txt', content: 'again' }), e => e.status === 403);
+  await assert.rejects(worktree.edit(current, { operation: 'delete', path: 'src/new.txt' }), e => e.status === 403);
+  await assert.rejects(worktree.edit(current, { operation: 'delete', path: 'missing.txt' }), e => e.status === 403);
+  assert.equal(await readFile(join(allocation.path, 'src/new.txt'), 'utf8'), 'new\n');
+  assert.deepEqual(await worktree.edit(current, { operation: 'delete', path: 'test.js' }), { operation: 'delete', path: 'test.js' });
+  assert.equal(git(allocation.path, 'status', '--short', '--', 'test.js'), 'D test.js');
+  assert.match(git(allocation.path, 'diff', '--', 'test.js'), /deleted file mode/);
+  assert.equal(git(allocation.path, 'rev-parse', 'HEAD'), head);
+  assert.equal(git(allocation.path, 'branch', '--show-current'), branch);
+  assert.equal(git(allocation.path, 'remote'), '');
+  assert.equal(git(path, 'status', '--short'), '');
+  assert.equal(await readFile(join(path, 'test.js'), 'utf8'), 'console.log("fixture");\n');
+  assert.equal(docker.calls.length, 0);
+  const again = setup(root, { [ar]: path }).worktree;
+  assert.equal((await again.allocate({ ...current, generation: 1 })).path, allocation.path);
+  assert.equal(await readFile(join(allocation.path, 'src/new.txt'), 'utf8'), 'new\n');
+  assert.equal(git(allocation.path, 'status', '--short', '--', 'test.js'), 'D test.js');
+});
+
+test('M-32 edit validates input, exact UTF-8 bounds and rejects arbitrary or foreign paths', async t => {
+  const root = await temp(t); const path = await source(root, 'source', ar);
+  const { worktree } = setup(root, { [ar]: path });
+  const current = scope(); const allocation = await worktree.allocate(current);
+  for (const input of [null, [], {}, { operation: 'unknown', path: 'test.js' }, { operation: 'branch', path: 'main' }, { operation: 'commit', path: 'test.js' }, { operation: 'push', path: 'test.js' }, { operation: 'merge', path: 'main' }, { operation: 'shell', path: 'test.js' }, { operation: 'update', path: 'test.js', content: 'x', command: 'sh' }, { operation: 'update', path: 'test.js', content: 'x', repository: ar }, { operation: 'update', path: 'test.js', content: 'x', args: [] }, { operation: 'update', path: 'test.js', content: 'x', network: true }]) {
+    await assert.rejects(worktree.edit(current, input), e => [400, 403].includes(e.status));
+  }
+  for (const invalid of ['', '../outside', 'src/../../outside', './test.js', 'src/../test.js', 'src//file', 'src/', '/tmp/outside', 'C:\\outside', 'C:/outside', '\\\\server\\share', 'src\\file', '.git/config', 'src/.GiT/config', 'file:stream', 'bad\0name', 'bad\nname', 'bad*name', 'bad?name']) {
+    await assert.rejects(worktree.edit(current, { operation: 'create', path: invalid, content: 'bad' }), e => [400, 403].includes(e.status), invalid);
+  }
+  for (const input of [{ operation: 'create', path: 'bounded', content: {} }, { operation: 'update', path: 'test.js' }, { operation: 'delete', path: 'test.js', content: '' }]) {
+    await assert.rejects(worktree.edit(current, input), e => e.status === 400);
+  }
+  await worktree.edit(current, { operation: 'create', path: 'bounded', content: 'é'.repeat(32768) });
+  assert.equal(Buffer.byteLength(await readFile(join(allocation.path, 'bounded'), 'utf8')), 65536);
+  await assert.rejects(worktree.edit(current, { operation: 'update', path: 'test.js', content: 'é'.repeat(32768) + 'x' }), e => e.status === 400);
+  assert.equal(await readFile(join(allocation.path, 'test.js'), 'utf8'), 'console.log("fixture");\n');
+  await worktree.edit(current, { operation: 'update', path: 'test.js', content: '' });
+  assert.equal(await readFile(join(allocation.path, 'test.js'), 'utf8'), '');
+  await worktree.edit(current, { operation: 'create', path: '.github/file', content: '' });
+  assert.equal(await readFile(join(allocation.path, '.github/file'), 'utf8'), '');
+  const limited = createWorktree({ root: join(root, 'limited'), sources: { [ar]: path }, editLimit: 4, docker: fake() });
+  await limited.edit(current, { operation: 'update', path: 'test.js', content: 'éé' });
+  await assert.rejects(limited.edit(current, { operation: 'update', path: 'test.js', content: 'ééx' }), e => e.status === 400);
+  assert.throws(() => createWorktree({ editLimit: 65537 }), e => e.status === 503);
+});
+
+test('M-32 edit rejects symlink ancestors and tracked symlinks without touching targets', async t => {
+  const root = await temp(t); const path = await source(root, 'source', ar);
+  await writeFile(join(path, 'tracked-link'), 'package.json');
+  git(path, 'add', 'tracked-link'); git(path, 'commit', '-qm', 'tracked link');
+  const { worktree } = setup(root, { [ar]: path });
+  const current = scope(); const allocation = await worktree.allocate(current);
+  const oid = git(allocation.path, 'hash-object', '-w', join(allocation.path, 'tracked-link'));
+  git(allocation.path, 'update-index', '--cacheinfo', `120000,${oid},tracked-link`);
+  const outside = join(root, 'outside'); await mkdir(outside);
+  await writeFile(join(outside, 'sentinel'), 'outside');
+  for (const input of [{ operation: 'update', path: 'tracked-link', content: 'bad' }, { operation: 'delete', path: 'tracked-link' }]) {
+    await assert.rejects(worktree.edit(current, input), e => e.status === 403);
+  }
+  const internal = join(allocation.path, 'internal-link');
+  await mkdir(join(allocation.path, 'inside'));
+  await symlink(join(allocation.path, 'inside'), internal, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const input of [{ operation: 'create', path: 'internal-link', content: 'bad' }, { operation: 'update', path: 'internal-link', content: 'bad' }, { operation: 'create', path: 'internal-link/new', content: 'bad' }]) {
+    await assert.rejects(worktree.edit(current, input), e => e.status === 403);
+  }
+  const external = join(allocation.path, 'external-link');
+  await symlink(outside, external, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(worktree.edit(current, { operation: 'create', path: 'external-link/sentinel', content: 'bad' }), e => e.status === 403);
+  assert.equal(await readFile(join(outside, 'sentinel'), 'utf8'), 'outside');
+  assert.equal(await readFile(join(allocation.path, 'package.json'), 'utf8'), await readFile(join(path, 'package.json'), 'utf8'));
+  assert.equal(git(allocation.path, 'ls-files', '--stage', '--', 'tracked-link').split(' ')[0], '120000');
+});
+
+test('M-32 edit fences original binding, generation, cancellation and fixed operations', async t => {
+  const root = await temp(t); const path = await source(root, 'source', ar);
+  const bobPath = await source(root, 'bob', br);
+  let finish; let started; const entered = new Promise(resolve => { started = resolve; });
+  const adapter = { async run() { started(); return new Promise(resolve => { finish = resolve; }); }, async remove() {} };
+  const worktree = setup(root, { [ar]: path, [br]: bobPath }, adapter).worktree;
+  const current = scope(); const allocation = await worktree.allocate(current);
+  await assert.rejects(worktree.edit(scope(bob), { operation: 'update', path: 'test.js', content: 'bad' }), e => e.status === 409);
+  await assert.rejects(worktree.edit({ ...current, repository: br }, { operation: 'update', path: 'test.js', content: 'bad' }), e => e.status === 403);
+  let active = true; const fenced = { ...current, active: () => active };
+  active = false;
+  await assert.rejects(worktree.edit(fenced, { operation: 'update', path: 'test.js', content: 'bad' }), e => e.status === 409);
+  active = true;
+  const pending = worktree.execute(current, 'status'); await entered;
+  await assert.rejects(worktree.edit(current, { operation: 'update', path: 'test.js', content: 'bad' }), e => e.status === 409);
+  finish({ code: 0, stdout: 'ok' }); assert.equal((await pending).stdout, 'ok');
+  await worktree.cancel(current);
+  await assert.rejects(worktree.edit(current, { operation: 'update', path: 'test.js', content: 'bad' }), e => e.status === 409);
+  await worktree.edit({ ...current, generation: 1 }, { operation: 'update', path: 'test.js', content: 'good' });
+  assert.equal(await readFile(join(allocation.path, 'test.js'), 'utf8'), 'good');
+  for (const operation of ['edit', 'branch', 'commit', 'push', 'merge', 'shell']) {
+    await assert.rejects(worktree.execute({ ...current, generation: 1 }, operation), e => e.status === 403);
+  }
+});
+
+test('M-32 fixed operations see retained edits and a late scope failure leaves tracked content unchanged', async t => {
+  const root = await temp(t); const path = await source(root, 'source', ar);
+  const calls = [];
+  const adapter = { async run(args, context) {
+    calls.push(args);
+    if (context.operation === 'status') return { code: 0, stdout: git(context.path, 'status', '--short', '--untracked-files=all') };
+    if (context.operation === 'diff') return { code: 0, stdout: git(context.path, 'diff', '--', 'test.js') };
+    return { code: 0, stdout: await readFile(join(context.path, 'test.js'), 'utf8') };
+  }, async remove() {} };
+  const worktree = setup(root, { [ar]: path }, adapter).worktree;
+  const current = scope(); const allocation = await worktree.allocate(current);
+  await worktree.edit(current, { operation: 'update', path: 'test.js', content: 'console.log("fixed");\n' });
+  await worktree.edit(current, { operation: 'create', path: 'new.txt', content: 'new' });
+  assert.match((await worktree.execute(current, 'status')).stdout, /new\.txt/);
+  assert.match((await worktree.execute(current, 'diff')).stdout, /fixed/);
+  for (const operation of ['test', 'typecheck', 'build']) assert.equal((await worktree.execute(current, operation)).stdout, 'console.log("fixed");\n');
+  assert.deepEqual(calls, [['git', 'status', '--short'], ['git', 'diff', '--no-ext-diff', '--no-textconv', '--'], ['npm', 'test'], ['npm', 'run', 'typecheck'], ['npm', 'run', 'build']]);
+  let checks = 0;
+  const stale = { ...current, active: () => ++checks !== 5 };
+  await assert.rejects(worktree.edit(stale, { operation: 'update', path: 'test.js', content: 'bad' }), e => e.status === 409);
+  assert.equal(await readFile(join(allocation.path, 'test.js'), 'utf8'), 'console.log("fixed");\n');
+  assert.equal(git(allocation.path, 'status', '--short', '--untracked-files=all').includes('.worktree-edit-'), false);
 });
 
 test('M-29 real disposable Docker only when its fixed image is locally available', { skip: !process.env.WORKTREE_DOCKER_TEST && spawnSync('docker', ['image', 'inspect', 'node:24-bookworm'], { stdio: 'ignore' }).status !== 0 }, async t => {

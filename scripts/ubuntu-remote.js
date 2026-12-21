@@ -334,7 +334,13 @@ async function storeCheck() {
   if (output.code !== 0) fail(`Ubuntu Store integration failed: ${output.text.replaceAll(url, '[redacted]')}`);
   const line = output.text.split('\n').find(value => value.startsWith('STORE_PASS:'));
   if (!line) fail('Ubuntu Store integration returned no proof.');
-  emit({ id, passed: true, evidence: line.slice(11) });
+  const tls = process.argv[4];
+  if (tls && tls !== 'https') fail('Invalid Store transport.');
+  if (tls) {
+    const proof = await command(process.execPath, ['--test', 'test/tls.test.js'], { cwd: source, timeout: 30000, limit: 12000 });
+    if (proof.code !== 0 || !proof.text.includes('M-31 protected HTTPS')) fail('Ubuntu HTTPS integration failed.');
+  }
+  emit({ id, passed: true, evidence: line.slice(11), ...(tls ? { https: true } : {}) });
 }
 async function start() {
   await safeRoot();
