@@ -1313,3 +1313,384 @@ test('failed-check repair stops on closed, drift, failed retest, lost apply and 
     assert.equal(pagedDouble.requests.some(item => item.url.includes('page=2')), true);
   } finally { await pagedDouble.close(); }
 });
+
+test('author checkout compares one default tip and withholds the askpass secret', async () => {
+  const { createHash, randomUUID } = await import('node:crypto');
+  const { EventEmitter } = await import('node:events');
+  const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawn } = await import('node:child_process');
+  const { authorCheckout } = await import('../src/identity/checkout.js');
+  const { deviceDouble, commitsProtocol } = await import('./device.js');
+  const source = readFileSync(new URL('../src/identity/checkout.js', import.meta.url), 'utf8');
+  const digest = value => createHash('sha256').update(String(value)).digest('hex');
+  assert.equal(source.includes('process.env.GH_TOKEN'), false);
+  assert.equal(source.includes('process.env.GITHUB_TOKEN'), false);
+  assert.equal(source.includes('process.env.COPILOT_GITHUB_TOKEN'), false);
+  assert.equal(source.includes('CopilotClient'), false);
+  assert.equal(source.includes('git config'), false);
+  assert.equal(/\bgh\b/.test(source), false);
+  const token = `gho_${randomUUID()}`;
+  const sha = 'a'.repeat(40);
+  const branch = 'release/2026';
+  const row = { login: 'dunalduck0', token, revoked: false };
+  const repository = 'dunalduck0/archon-lite-arena';
+  const saved = {
+    GH_TOKEN: process.env.GH_TOKEN,
+    GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+    COPILOT_GITHUB_TOKEN: process.env.COPILOT_GITHUB_TOKEN,
+    GIT_TRACE: process.env.GIT_TRACE
+  };
+  process.env.GH_TOKEN = token;
+  process.env.GITHUB_TOKEN = token;
+  process.env.COPILOT_GITHUB_TOKEN = token;
+  process.env.GIT_TRACE = '1';
+  function emptyDestination(name = `c2-v110-${randomUUID()}`) {
+    const dir = mkdtempSync(join(tmpdir(), 'c2-stage-'));
+    const destination = join(dir, name);
+    mkdirSync(destination);
+    return { dir, destination };
+  }
+  function ask(env, prompt) {
+    const script = env.C2_ASKPASS_SCRIPT;
+    return new Promise(resolve => {
+      const child = spawn(process.execPath, [script, prompt], { env });
+      let stdout = '';
+      child.stdout.on('data', chunk => { stdout += chunk; });
+      child.on('exit', status => resolve({ status, stdout }));
+    });
+  }
+  function gitProcess(code, stdout = '') {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    queueMicrotask(() => {
+      if (stdout) child.stdout.emit('data', Buffer.from(stdout));
+      child.emit('exit', code, null);
+    });
+    return child;
+  }
+  function spawnFactory(state) {
+    return (command, args, options) => {
+      state.commands.push({ command, args, env: options.env });
+      if (command !== 'git') return gitProcess(1);
+      if (args.includes('clone')) {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.kill = () => {};
+        ask(options.env, "Password for 'https://x-access-token@github.com':").then(async password => {
+          state.password = digest(password.stdout.trim());
+          state.helper = readFileSync(options.env.C2_ASKPASS_SCRIPT, 'utf8');
+          state.launcher = readFileSync(options.env.GIT_ASKPASS, 'utf8');
+          child.emit('exit', state.cloneCode ?? 0, null);
+        }).catch(() => child.emit('exit', 1, null));
+        return child;
+      }
+      if (args.includes('--abbrev-ref')) return gitProcess(0, `${state.branch ?? branch}\n`);
+      if (args.includes('HEAD')) return gitProcess(0, `${state.head ?? sha}\n`);
+      return gitProcess(1);
+    };
+  }
+  const stage = emptyDestination();
+  const state = { commands: [] };
+  const commits = { branch, sha, calls: [] };
+  const doubled = deviceDouble(commitsProtocol(commits));
+  const base = await doubled.listen();
+  try {
+    const compared = await authorCheckout(row, repository, {
+      api: base, destination: stage.destination, spawn: spawnFactory(state)
+    });
+    assert.equal(compared.ok, true);
+    assert.equal(compared.branch, branch);
+    assert.equal(compared.sha, sha);
+    assert.equal(compared.askpass, true);
+    assert.equal(state.username, undefined);
+    assert.equal(state.password, digest(token));
+    assert.equal(state.helper.includes(token), false);
+    assert.equal(state.launcher.includes(token), false);
+    assert.equal(compared.calls, 1);
+    assert.equal(compared.signIn, false);
+    assert.equal(commits.calls.length, 1);
+    assert.equal(commits.calls[0].path, `/repos/${repository}/commits/${encodeURIComponent(branch)}`);
+    assert.equal(commits.calls[0].authorization, `Bearer ${token}`);
+    assert.equal(JSON.stringify(compared).includes(token), false);
+    assert.equal(state.commands[0].command, 'git');
+    assert.deepEqual(state.commands[0].args, [
+      '-c', 'credential.helper=', '-c', `core.askPass=${state.commands[0].env.GIT_ASKPASS}`,
+      'clone', '--depth', '1', `https://x-access-token@github.com/${repository}.git`, stage.destination
+    ]);
+    assert.equal(state.commands[0].args.includes('--branch'), false);
+    assert.equal(state.commands[0].args.some(arg => String(arg).includes(token) || String(arg).includes('x-access-token:')), false);
+    assert.equal(state.commands[0].env.GIT_TERMINAL_PROMPT, '0');
+    assert.equal(state.commands[0].env.credential?.helper, undefined);
+    assert.equal(state.commands[0].env.GH_TOKEN, undefined);
+    assert.equal(state.commands[0].env.GITHUB_TOKEN, undefined);
+    assert.equal(state.commands[0].env.COPILOT_GITHUB_TOKEN, undefined);
+    assert.equal(state.commands[0].env.GIT_TRACE, undefined);
+    assert.equal(Object.values(state.commands[0].env).some(value => String(value).includes(token)), false);
+    assert.equal(existsSync(state.commands[0].env.C2_ASKPASS_DIR), false);
+    assert.equal(readFileSync(new URL('../src/web/index.js', import.meta.url), 'utf8').includes('authorCheckout'), false);
+    assert.equal(readFileSync(new URL('../src/store/index.js', import.meta.url), 'utf8').includes('../identity/'), false);
+    const quiet = doubled.requests.length;
+    const anonymous = emptyDestination();
+    const anonymousState = { commands: [] };
+    const quietSpawn = (command, args, options) => {
+      anonymousState.commands.push({ command, args, env: options.env });
+      if (args.includes('--abbrev-ref')) return gitProcess(0, 'main\n');
+      if (args.includes('HEAD')) return gitProcess(0, `${sha}\n`);
+      return gitProcess(0);
+    };
+    const unnamed = await authorCheckout(row, repository, {
+      api: base, destination: anonymous.destination, spawn: quietSpawn
+    });
+    assert.equal(unnamed.ok, false);
+    assert.equal(unnamed.stopped, 'askpass');
+    assert.equal(unnamed.calls, 0);
+    assert.equal(doubled.requests.length, quiet);
+    assert.equal(JSON.stringify(unnamed).includes(token), false);
+    rmSync(anonymous.dir, { recursive: true, force: true });
+    const userOnly = emptyDestination();
+    const userSpawn = (command, args, options) => {
+      if (args.includes('clone')) {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.kill = () => {};
+        ask(options.env, "Username for 'https://github.com':").then(() => child.emit('exit', 0, null))
+          .catch(() => child.emit('exit', 1, null));
+        return child;
+      }
+      if (args.includes('--abbrev-ref')) return gitProcess(0, 'main\n');
+      if (args.includes('HEAD')) return gitProcess(0, `${sha}\n`);
+      return gitProcess(0);
+    };
+    const namedOnly = await authorCheckout(row, repository, {
+      api: base, destination: userOnly.destination, spawn: userSpawn
+    });
+    assert.equal(namedOnly.ok, false);
+    assert.equal(namedOnly.stopped, 'askpass');
+    assert.equal(namedOnly.calls, 0);
+    assert.equal(doubled.requests.length, quiet);
+    rmSync(userOnly.dir, { recursive: true, force: true });
+    const repeatedDir = emptyDestination();
+    const repeatedState = {};
+    const repeatedSpawn = (command, args, options) => {
+      if (!args.includes('clone')) return gitProcess(0, `${sha}\n`);
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      ask(options.env, "Password for 'https://github.com':").then(async first => {
+        const second = await ask(options.env, "Password for 'https://github.com':");
+        repeatedState.first = digest(first.stdout.trim());
+        repeatedState.second = second.stdout;
+        child.emit('exit', 0, null);
+      }).catch(() => child.emit('exit', 1, null));
+      return child;
+    };
+    const repeated = await authorCheckout(row, repository, {
+      api: base, destination: repeatedDir.destination, spawn: repeatedSpawn
+    });
+    assert.equal(repeated.stopped, 'askpass');
+    assert.equal(repeated.calls, 0);
+    assert.equal(repeatedState.first, digest(token));
+    assert.equal(String(repeatedState.second).includes(token), false);
+    assert.equal(doubled.requests.length, quiet);
+    rmSync(repeatedDir.dir, { recursive: true, force: true });
+    const outside = emptyDestination('outside');
+    const skipped = await authorCheckout(row, 'dunalduck2/archon-lite-arena-bob', {
+      api: base, destination: outside.destination, spawn: () => { throw Error('must not spawn'); }
+    });
+    assert.equal(skipped.denial, 'Repository denied');
+    assert.equal(skipped.calls, 0);
+    assert.equal(skipped.git, 0);
+    const messy = emptyDestination();
+    writeFileSync(join(messy.destination, 'kept'), 'x');
+    const invalid = await authorCheckout(row, repository, {
+      api: base, destination: messy.destination, spawn: () => { throw Error('must not spawn'); }
+    });
+    assert.equal(invalid.stopped, 'destination');
+    assert.equal(invalid.calls, 0);
+    assert.equal(invalid.git, 0);
+    assert.equal(doubled.requests.length, quiet);
+    rmSync(outside.dir, { recursive: true, force: true });
+    rmSync(messy.dir, { recursive: true, force: true });
+  } finally {
+    await doubled.close();
+    rmSync(stage.dir, { recursive: true, force: true });
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('author checkout stops without another clone, read, or secret', async () => {
+  const { randomUUID } = await import('node:crypto');
+  const { EventEmitter } = await import('node:events');
+  const { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawn } = await import('node:child_process');
+  const { authorCheckout } = await import('../src/identity/checkout.js');
+  const { deviceDouble, commitsProtocol } = await import('./device.js');
+  const token = `gho_${randomUUID()}`;
+  const sha = 'b'.repeat(40);
+  const row = { login: 'dunalduck0', token, revoked: false };
+  const repository = 'dunalduck0/archon-lite-arena';
+  function destination() {
+    const dir = mkdtempSync(join(tmpdir(), 'c2-stage-'));
+    const path = join(dir, `c2-v110-${randomUUID()}`);
+    mkdirSync(path);
+    return { dir, path };
+  }
+  function child(code, stdout = '') {
+    const proc = new EventEmitter();
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.kill = () => {};
+    queueMicrotask(() => {
+      if (stdout) proc.stdout.emit('data', Buffer.from(stdout));
+      proc.emit('exit', code, null);
+    });
+    return proc;
+  }
+  function ask(env, prompt) {
+    return new Promise(resolve => {
+      const proc = spawn(process.execPath, [env.C2_ASKPASS_SCRIPT, prompt], { env });
+      let stdout = '';
+      proc.stdout.on('data', chunk => { stdout += chunk; });
+      proc.on('exit', () => resolve(stdout));
+    });
+  }
+  function spawnGit(state) {
+    return (command, args, options) => {
+      state.git += 1;
+      if (options.env?.C2_ASKPASS_DIR) state.dirs.add(options.env.C2_ASKPASS_DIR);
+      if (args.includes('clone')) {
+        const proc = new EventEmitter();
+        proc.stdout = new EventEmitter();
+        proc.stderr = new EventEmitter();
+        proc.kill = () => {};
+        if (state.throw) {
+          queueMicrotask(() => proc.emit('error', Error(token)));
+          return proc;
+        }
+        ask(options.env, "Password for 'https://github.com':").then(() => {
+          proc.emit('exit', state.cloneCode ?? 0, null);
+        }).catch(() => proc.emit('exit', 1, null));
+        return proc;
+      }
+      if (state.meta === 'bad') return child(0, 'HEAD\n');
+      if (args.includes('--abbrev-ref')) return child(0, `${state.branch ?? 'release/2026'}\n`);
+      return child(0, `${state.head ?? sha}\n`);
+    };
+  }
+  const place = destination();
+  const commits = { branch: 'release/2026', sha, calls: [] };
+  const doubled = deviceDouble(commitsProtocol(commits));
+  const base = await doubled.listen();
+  try {
+    for (const status of [401, 403, 404]) {
+      commits.status = status;
+      const before = doubled.requests.length;
+      const state = { git: 0, dirs: new Set() };
+      const stopped = await authorCheckout(row, repository, {
+        api: base, destination: place.path, spawn: spawnGit(state)
+      });
+      assert.equal(stopped.stopped, 'http');
+      assert.equal(stopped.status, status);
+      assert.equal(stopped.signIn, status === 401);
+      assert.equal(stopped.calls, 1);
+      assert.equal(doubled.requests.length, before + 1);
+      assert.equal(JSON.stringify(stopped).includes(token), false);
+      rmSync(place.path, { recursive: true, force: true });
+      mkdirSync(place.path);
+    }
+    commits.status = 302;
+    commits.headers = { Location: 'https://example.invalid/next' };
+    const redirected = await authorCheckout(row, repository, {
+      api: base, destination: place.path, spawn: spawnGit({ git: 0, dirs: new Set() })
+    });
+    assert.equal(redirected.stopped, 'redirect');
+    assert.equal(redirected.signIn, false);
+    assert.equal(redirected.calls, 1);
+    rmSync(place.path, { recursive: true, force: true });
+    mkdirSync(place.path);
+    commits.drop = true;
+    const lost = await authorCheckout(row, repository, {
+      api: base, destination: place.path, spawn: spawnGit({ git: 0, dirs: new Set() })
+    });
+    assert.equal(lost.stopped, 'response-lost');
+    assert.equal(lost.signIn, false);
+    assert.equal(lost.calls, 1);
+    rmSync(place.path, { recursive: true, force: true });
+    mkdirSync(place.path);
+    commits.sha = 'c'.repeat(40);
+    const mismatch = await authorCheckout(row, repository, {
+      api: base, destination: place.path, spawn: spawnGit({ git: 0, dirs: new Set(), head: sha })
+    });
+    assert.equal(mismatch.stopped, 'mismatch');
+    assert.equal(mismatch.calls, 1);
+    assert.equal(doubled.requests.filter(item => item.method !== 'GET').length, 0);
+    const failed = { git: 0, dirs: new Set(), cloneCode: 1 };
+    rmSync(place.path, { recursive: true, force: true });
+    mkdirSync(place.path);
+    const beforeFail = doubled.requests.length;
+    const auth = await authorCheckout(row, repository, {
+      api: base, destination: place.path, spawn: spawnGit(failed)
+    });
+    assert.equal(auth.stopped, 'auth');
+    assert.equal(auth.calls, 0);
+    assert.equal(doubled.requests.length, beforeFail);
+    assert.equal([...failed.dirs].every(dir => existsSync(dir) === false), true);
+    const broken = { git: 0, dirs: new Set(), throw: true };
+    const spawned = await authorCheckout(row, repository, {
+      api: base, destination: place.path, spawn: spawnGit(broken)
+    });
+    assert.equal(spawned.stopped, 'spawn');
+    assert.equal(spawned.calls, 0);
+    assert.equal(JSON.stringify(spawned).includes(token), false);
+    const metadata = { git: 0, dirs: new Set(), meta: 'bad' };
+    const unread = await authorCheckout(row, repository, {
+      api: base, destination: place.path, spawn: spawnGit(metadata)
+    });
+    assert.equal(unread.stopped, 'metadata');
+    assert.equal(unread.calls, 0);
+    const link = join(place.dir, `c2-v110-${randomUUID()}`);
+    let linked = false;
+    try {
+      symlinkSync(place.path, link, process.platform === 'win32' ? 'junction' : 'dir');
+      linked = true;
+    } catch { linked = false; }
+    if (linked) {
+      const escaped = await authorCheckout(row, repository, {
+        api: base, destination: link, spawn: () => { throw Error('must not spawn'); }
+      });
+      assert.equal(escaped.stopped, 'destination');
+      assert.equal(escaped.git, 0);
+    }
+    const other = destination();
+    const first = { git: 0, dirs: new Set(), branch: 'release/2026', head: sha };
+    const second = { git: 0, dirs: new Set(), branch: 'release/2026', head: sha };
+    commits.sha = sha;
+    commits.branch = 'release/2026';
+    const [left, right] = await Promise.all([
+      authorCheckout(row, repository, { api: base, destination: place.path, spawn: spawnGit(first) }),
+      authorCheckout({ ...row, token: `gho_${randomUUID()}` }, repository, { api: base, destination: other.path, spawn: spawnGit(second) })
+    ]);
+    assert.equal(left.ok, true);
+    assert.equal(right.ok, true);
+    assert.equal(first.dirs.size, 1);
+    assert.equal(second.dirs.size, 1);
+    assert.notEqual([...first.dirs][0], [...second.dirs][0]);
+    assert.equal([...first.dirs, ...second.dirs].every(dir => existsSync(dir) === false), true);
+    rmSync(other.dir, { recursive: true, force: true });
+  } finally {
+    await doubled.close();
+    rmSync(place.dir, { recursive: true, force: true });
+  }
+});

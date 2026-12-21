@@ -82,6 +82,10 @@ export const scratchRepositories = Object.freeze({
   dunalduck2: 'dunalduck2/archon-lite-arena-bob'
 });
 export const forbiddenScratch = 'meiyang_microsoft/archon-lite-arena-bob';
+export const scratchAuthors = Object.freeze({
+  '51274745': 'dunalduck0',
+  '371530974': 'dunalduck2'
+});
 export const grantLifetimeMs = 8 * 60 * 60 * 1000;
 export const sessionMaxAge = 86400;
 const allowList = Object.freeze(['dunalduck0', 'dunalduck2']);
@@ -850,6 +854,7 @@ export {
   repairBranch, repairPath, repairTitle, repairBody, repairMessage, repairFixMessage,
   repairRepository, repairFailing, repairPassing, authorRepair, repairVerifiedAuthor
 } from './repair.js';
+export { authorCheckout, checkoutVerifiedAuthor } from './checkout.js';
 
 export function decideAdmission({ login, id, members, denials, bindings, count }) {
   const byLogin = bindings.find(binding => binding.login === login);

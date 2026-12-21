@@ -101,6 +101,28 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
         author text PRIMARY KEY, request_id text NOT NULL,
         state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped'))
       );
+      CREATE TABLE IF NOT EXISTS checkout_attempts (
+        author text NOT NULL,
+        attempt text NOT NULL DEFAULT 'bare',
+        state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped')),
+        PRIMARY KEY (author, attempt)
+      );
+      ALTER TABLE checkout_attempts ADD COLUMN IF NOT EXISTS attempt text;
+      UPDATE checkout_attempts SET attempt='bare' WHERE attempt IS NULL;
+      ALTER TABLE checkout_attempts ALTER COLUMN attempt SET DEFAULT 'bare';
+      ALTER TABLE checkout_attempts ALTER COLUMN attempt SET NOT NULL;
+      DO $c2checkout$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conrelid = 'checkout_attempts'::regclass AND contype = 'p'
+            AND pg_get_constraintdef(oid) NOT LIKE '%attempt%'
+        ) THEN
+          ALTER TABLE checkout_attempts DROP CONSTRAINT checkout_attempts_pkey;
+          ALTER TABLE checkout_attempts ADD PRIMARY KEY (author, attempt);
+        END IF;
+      END
+      $c2checkout$;
       UPDATE runs SET status='blocked', detached=(status='interrupted'), ${advance},
         error='Execution interrupted; result unknown. Stop to release, then Resume when free.'
         WHERE status IN ('running','interrupted');
@@ -302,6 +324,31 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       if (others.n) return null;
       return one(`UPDATE runs SET status='running', ${advance}
         WHERE request_id=$1 AND author=$2 AND status='queued' RETURNING ${fields}`, [requestId, String(author)]) ?? null;
+    }),
+    checkoutAuthor: (author, repository, options, resolve) => serial(async () => {
+      if (typeof resolve !== 'function' || options?.token || options?.row || options?.grant) {
+        return { ok: false, denial: 'Repository denied', calls: 0, signIn: false, git: 0 };
+      }
+      return resolve(id => loadProbeGrant(one, id), author, repository, {
+        api: options?.api,
+        spawn: options?.spawn,
+        destination: options?.destination,
+        login: options?.login,
+        fetch: options?.fetch
+      });
+    }),
+    claimCheckout: author => transaction(async () => {
+      if (!/^[1-9]\d{0,19}$/.test(String(author ?? ''))) throw Error('Invalid');
+      const busy = await one(`SELECT count(*)::int AS n FROM runs WHERE ${occupied}`);
+      if (busy.n) return { claimed: false };
+      const inserted = await one(`INSERT INTO checkout_attempts(author, attempt, state)
+        VALUES($1,'revised','unresolved') ON CONFLICT (author, attempt) DO NOTHING RETURNING author`, [String(author)]);
+      return { claimed: !!inserted };
+    }),
+    finishCheckout: (author, state) => transaction(async () => {
+      if (state !== 'accepted' && state !== 'stopped') throw Error('Invalid');
+      await db.query(`UPDATE checkout_attempts SET state=$2
+        WHERE author=$1 AND attempt='revised' AND state='unresolved'`, [String(author), state]);
     }),
     claimToolPrompt: (author, requestId) => transaction(async () => {
       if (!/^[1-9]\d{0,19}$/.test(String(author ?? '')) || typeof requestId !== 'string' || !requestId) throw Error('Invalid');

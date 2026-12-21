@@ -23,13 +23,19 @@ const ssh = (cmd, input) => execFileSync('ssh', [...trust, host, cmd],
   { input, stdio: [input ? 'pipe' : 'ignore', 'inherit', 'inherit'] });
 
 export async function remote(mode, run) {
-  assert.ok(['offline', 'edge', 'live', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device'].includes(mode));
+  assert.ok(['offline', 'edge', 'live', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout'].includes(mode));
   const dir = `c2-${randomUUID()}`;
   const cd = 'cd ~/arena/c2 && ';
   const archive = execFileSync('tar', ['-cf', '-', 'src', 'test', 'package.json', 'package-lock.json']);
   ssh(cd + `mkdir -m 700 ${dir}`);
   try {
     const root = cd + `cd ${dir} && export TMPDIR=$PWD npm_config_cache=$PWD/../c2-cache && `;
+    if (mode === 'checkout') {
+      execFileSync('ssh', [...trust, host, root + 'tar -xf - && npm ci --no-audit --no-fund && node test/probe-checkout.js --alice-once'], {
+        input: archive, stdio: ['pipe', 'inherit', 'inherit'], timeout: 480000
+      });
+      return;
+    }
     ssh(root + 'tar -xf - && npm ci --no-audit --no-fund && npm test --if-present', archive);
     if (mode === 'offline') return;
     if (mode === 'restore') return ssh(root + 'node test/restore.js');
@@ -65,6 +71,6 @@ export async function remote(mode, run) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const mode = process.argv[2] ?? 'offline';
-  assert.ok(['offline', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device'].includes(mode));
+  assert.ok(['offline', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout'].includes(mode));
   await remote(mode);
 }

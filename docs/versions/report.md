@@ -125,3 +125,11 @@ Continued from v1.8 at `9737530`. Sessions passes the original author's stored g
 The one live prompt ran once. Author `51274745`, invocations 1, byte-match true for `c2-v19-tool.txt`. The live SDK called the confined handler without `onPermissionRequest`, so the recorded permission is none. Offline tests still enforce `approve-once` and denial of every other request. No second prompt and no GitHub write. Stage `c2-6997f08a-3348-4474-89a7-640e58430bd6` and the workspace were removed.
 
 Windows Node 24.24.0 `npm ci` and `npm test` passed 39/39. Ubuntu `node test/browser.js device` passed. `c2-grants-db` stayed up. No 401 and no new device code. Simplification review stayed with the contestant. A real Git checkout, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.
+
+## v1.10 | 02:59:16–04:05:06 | Author-bound checkout stopped | 2960 design / 8927 plan words
+
+Continued from v1.9 at `40b7581`. Identity looks up the checkout grant itself. Sessions does not receive it. The helper file does not contain the token. An anonymous clone is not proof.
+
+The bare URL was cloned once. Git exited 0 with no prompt. That attempt is `51274745 bare stopped`. It was not replayed. The revised URL `https://x-access-token@github.com/dunalduck0/archon-lite-arena.git` was tried once. Git again exited 0 with no password prompt, so no branch or SHA was recorded and no commits read ran. That attempt is `51274745 revised stopped`. A public repository does not challenge, so askpass cannot prove the grant. No second token channel was opened. No push. Bob was not cloned. Stage `c2-170491a6-5727-4fee-99a0-2c8990f0a1a6` was removed.
+
+Windows Node 24.24.0 `npm test` passed 41/41. Ubuntu `node test/remote.js offline` passed 41/41. `node test/browser.js device` passed. `c2-grants-db` stayed up. No 401 and no new device code. Simplification review stayed with the contestant. Authenticated git checkout, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.

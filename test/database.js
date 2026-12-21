@@ -966,12 +966,388 @@ async function proveCopilotTools({ alice, bob, aliceActor, release, reopen }) {
   await reopen();
 }
 
+async function proveAuthorCheckout({ phase, alice, bob, users, baseUrl, commitState, doubled, counts, connect, release, reopen }) {
+  const { EventEmitter } = await import('node:events');
+  const { spawn } = await import('node:child_process');
+  const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { sessions, githubProduct } = await import('../src/sessions/index.js');
+  const { scratchRepositories } = await import('../src/identity/index.js');
+  const aliceRepo = scratchRepositories.dunalduck0;
+  const bobRepo = scratchRepositories.dunalduck2;
+  const branch = 'release/2026';
+  const sha = 'd'.repeat(40);
+  const digest = value => createHash('sha256').update(String(value)).digest('hex');
+  function stageDir() {
+    const root = mkdtempSync(join(tmpdir(), 'c2-stage-'));
+    const destination = join(root, `c2-v110-${randomUUID()}`);
+    mkdirSync(destination);
+    return { root, destination };
+  }
+  function child(code, stdout = '') {
+    const proc = new EventEmitter();
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.kill = () => {};
+    queueMicrotask(() => {
+      if (stdout) proc.stdout.emit('data', Buffer.from(stdout));
+      proc.emit('exit', code, null);
+    });
+    return proc;
+  }
+  function ask(env, prompt) {
+    return new Promise((resolve, reject) => {
+      const proc = spawn(process.execPath, [env.C2_ASKPASS_SCRIPT, prompt], { env });
+      let stdout = '';
+      proc.stdout.on('data', chunk => { stdout += chunk; });
+      proc.on('error', reject);
+      proc.on('exit', status => resolve({ status, stdout }));
+    });
+  }
+  function spawnGit(state) {
+    return (command, args, options) => {
+      state.git += 1;
+      state.args.push(args);
+      if (options?.env?.C2_ASKPASS_DIR) state.dirs.add(options.env.C2_ASKPASS_DIR);
+      if (!args.includes('clone')) {
+        if (state.meta === 'bad') return child(0, 'HEAD\n');
+        if (args.includes('--abbrev-ref')) return child(0, `${state.branch ?? branch}\n`);
+        return child(0, `${state.head ?? sha}\n`);
+      }
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.kill = () => {};
+      if (state.mode === 'throw') {
+        queueMicrotask(() => proc.emit('error', Error('spawn')));
+        return proc;
+      }
+      if (state.mode === 'anon') {
+        queueMicrotask(() => proc.emit('exit', 0, null));
+        return proc;
+      }
+      ask(options.env, "Password for 'https://x-access-token@github.com':").then(async password => {
+        state.password = digest(password.stdout.trim());
+        state.helper = readFileSync(options.env.C2_ASKPASS_SCRIPT, 'utf8');
+        state.env = options.env;
+        proc.emit('exit', state.mode === 'fail' ? 1 : 0, null);
+      }).catch(() => proc.emit('exit', 1, null));
+      return proc;
+    };
+  }
+  function quiet() {
+    return { git: 0, args: [], dirs: new Set() };
+  }
+  let app;
+  const extras = [];
+  let step = 'release';
+  await release();
+  commitState.enabled = phase !== 'revoked';
+  commitState.branch = branch;
+  commitState.sha = sha;
+  const beforeRepairs = phase === 'bind' ? (await counts('SELECT count(*)::int AS n FROM github_repairs'))[0].n : 0;
+  const constructed = [];
+  app = await sessions(githubProduct({
+    env: process.env,
+    exclusive: true,
+    factory: phase === 'bind' ? () => { constructed.push('sdk'); throw Error('sdk'); } : undefined
+  }));
+  try {
+    step = 'revoked';
+    if (phase === 'revoked') {
+      const calls = doubled.requests.length;
+      const state = quiet();
+      const denied = await app.checkout(bob.author, {
+        login: 'dunalduck2', repository: bobRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit(state)
+      });
+      assert.equal(denied.denial, 'Repository denied');
+      assert.equal(denied.git, 0);
+      assert.equal(state.git, 0);
+      assert.equal(doubled.requests.length, calls);
+      assert.equal((await app.browser.access(alice.sessionToken)).author, alice.author);
+      await assert.rejects(() => app.browser.access(bob.sessionToken), /Unauthorized/);
+      return;
+    }
+    step = 'restart';
+    if (phase === 'restart') {
+      const rows = await counts(`SELECT author, attempt, state FROM checkout_attempts WHERE author = ANY($1::text[]) ORDER BY author, attempt`, [[alice.author, bob.author, '9']]);
+      assert.deepEqual(rows, [
+        { author: bob.author, attempt: 'revised', state: 'accepted' },
+        { author: alice.author, attempt: 'bare', state: 'stopped' },
+        { author: alice.author, attempt: 'revised', state: 'stopped' },
+        { author: '9', attempt: 'revised', state: 'unresolved' }
+      ]);
+      const state = quiet();
+      const again = await app.checkout(alice.author, {
+        login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit(state)
+      });
+      assert.equal(again.ok, true);
+      assert.equal(again.askpass, true);
+      assert.equal(again.branch, branch);
+      assert.equal(again.sha, sha);
+      assert.equal(state.password, digest(users[3].token));
+      assert.equal(JSON.stringify(again).includes(users[3].token), false);
+      const bobState = quiet();
+      const denied = await app.checkout(bob.author, {
+        login: 'dunalduck2', repository: bobRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit(bobState)
+      });
+      assert.equal(denied.denial, 'Repository denied');
+      assert.equal(bobState.git, 0);
+      await assert.rejects(() => app.proveCheckout({ author: alice.author, login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit(quiet()) }), /Repository denied/);
+      await assert.rejects(() => app.proveCheckout({ author: '9', login: 'mallory', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit(quiet()) }), /Repository denied/);
+      return;
+    }
+    step = 'alice-success';
+    const watched = stageDir();
+    const watchedState = quiet();
+    const first = await app.checkout(alice.author, {
+      login: 'dunalduck0', repository: aliceRepo, destination: watched.destination, api: baseUrl, spawn: spawnGit(watchedState)
+    });
+    assert.equal(first.ok, true);
+    assert.equal(first.branch, branch);
+    assert.equal(first.sha, sha);
+    assert.equal(first.askpass, true);
+    assert.equal(first.signIn, false);
+    assert.equal(constructed.length, 0);
+    assert.equal(watchedState.username, undefined);
+    assert.equal(watchedState.password, digest(users[0].token));
+    assert.equal(watchedState.helper.includes(users[0].token), false);
+    assert.equal(watchedState.args[0].includes('--branch'), false);
+    assert.equal(watchedState.args[0][3], `core.askPass=${watchedState.env.GIT_ASKPASS}`);
+    assert.equal(watchedState.args[0][7], `https://x-access-token@github.com/${aliceRepo}.git`);
+    assert.equal(watchedState.args.flat().some(arg => String(arg).includes(users[0].token) || String(arg).includes('x-access-token:')), false);
+    assert.equal(commitState.calls.at(-1).path, `/repos/${aliceRepo}/commits/${encodeURIComponent(branch)}`);
+    assert.equal(digest(commitState.calls.at(-1).authorization), digest(`Bearer ${users[0].token}`));
+    assert.equal(JSON.stringify(first).includes(users[0].token), false);
+    assert.equal([...watchedState.dirs].every(dir => existsSync(dir) === false), true);
+    rmSync(watched.root, { recursive: true, force: true });
+    const bobPlace = stageDir();
+    const bobState = quiet();
+    const bobCheckout = await app.checkout(bob.author, {
+      login: 'dunalduck2', repository: bobRepo, destination: bobPlace.destination, api: baseUrl, spawn: spawnGit(bobState)
+    });
+    assert.equal(bobCheckout.ok, true);
+    assert.equal(bobState.password, digest(users[1].token));
+    assert.equal(digest(commitState.calls.at(-1).authorization), digest(`Bearer ${users[1].token}`));
+    rmSync(bobPlace.root, { recursive: true, force: true });
+    step = 'denials';
+    const quietCalls = doubled.requests.length;
+    let spawned = 0;
+    const boom = () => { spawned += 1; throw Error('must not spawn'); };
+    for (const input of [
+      [alice.author, { login: 'dunalduck0', repository: bobRepo }],
+      [alice.author, { login: 'dunalduck2', repository: aliceRepo }],
+      ['404404', { login: 'dunalduck0', repository: aliceRepo }],
+      [bob.author, { login: 'dunalduck0', repository: bobRepo }]
+    ]) {
+      const denied = await app.checkout(input[0], { ...input[1], destination: stageDir().destination, api: baseUrl, spawn: boom });
+      assert.equal(denied.denial, 'Repository denied');
+      assert.equal(denied.git, 0);
+      assert.equal(denied.calls, 0);
+    }
+    assert.equal(spawned, 0);
+    const account = await connect();
+    try { await account.query('DELETE FROM github_accounts WHERE id=$1', [bob.author]); }
+    finally { await account.end(); }
+    const unbound = await app.checkout(bob.author, {
+      login: 'dunalduck2', repository: bobRepo, destination: stageDir().destination, api: baseUrl, spawn: boom
+    });
+    assert.equal(unbound.denial, 'Repository denied');
+    assert.equal(unbound.git, 0);
+    const restore = await connect();
+    try { await restore.query('INSERT INTO github_accounts(login, id) VALUES($1,$2)', ['dunalduck2', bob.author]); }
+    finally { await restore.end(); }
+    const denial = await connect();
+    try { await denial.query('INSERT INTO github_denials(id) VALUES($1)', [bob.author]); }
+    finally { await denial.end(); }
+    const rejected = await app.checkout(bob.author, {
+      login: 'dunalduck2', repository: bobRepo, destination: stageDir().destination, api: baseUrl, spawn: boom
+    });
+    assert.equal(rejected.denial, 'Repository denied');
+    assert.equal(rejected.git, 0);
+    const clearDenial = await connect();
+    try { await clearDenial.query('DELETE FROM github_denials WHERE id=$1', [bob.author]); }
+    finally { await clearDenial.end(); }
+    assert.equal(spawned, 0);
+    assert.equal(doubled.requests.length, quietCalls);
+    step = 'http';
+    for (const status of [401, 403, 404]) {
+      commitState.status = status;
+      const before = doubled.requests.length;
+      const state = quiet();
+      const stopped = await app.checkout(alice.author, {
+        login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit(state)
+      });
+      assert.equal(stopped.stopped, 'http');
+      assert.equal(stopped.status, status);
+      assert.equal(stopped.signIn, status === 401);
+      assert.equal(stopped.calls, 1);
+      assert.equal(stopped.ok, false);
+      assert.equal(doubled.requests.length, before + 1);
+      assert.equal(JSON.stringify(stopped).includes(users[0].token), false);
+    }
+    assert.equal((await app.browser.access(alice.sessionToken)).author, alice.author);
+    assert.equal((await app.browser.access(bob.sessionToken)).author, bob.author);
+    commitState.status = 302;
+    commitState.headers = { Location: 'https://example.invalid/next' };
+    const redirected = await app.checkout(alice.author, {
+      login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit(quiet())
+    });
+    assert.equal(redirected.stopped, 'redirect');
+    assert.equal(redirected.signIn, false);
+    assert.equal(redirected.calls, 1);
+    commitState.drop = true;
+    const lost = await app.checkout(alice.author, {
+      login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit(quiet())
+    });
+    assert.equal(lost.stopped, 'response-lost');
+    assert.equal(lost.signIn, false);
+    assert.equal(lost.calls, 1);
+    commitState.sha = 'e'.repeat(40);
+    const mismatch = await app.checkout(alice.author, {
+      login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit(quiet())
+    });
+    assert.equal(mismatch.stopped, 'mismatch');
+    assert.equal(mismatch.calls, 1);
+    commitState.sha = sha;
+    const anon = await app.checkout(alice.author, {
+      login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit({ ...quiet(), mode: 'anon' })
+    });
+    assert.equal(anon.stopped, 'askpass');
+    assert.equal(anon.calls, 0);
+    const failed = quiet();
+    failed.mode = 'fail';
+    const auth = await app.checkout(alice.author, {
+      login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit(failed)
+    });
+    assert.equal(auth.stopped, 'auth');
+    assert.equal(auth.calls, 0);
+    assert.equal([...failed.dirs].every(dir => existsSync(dir) === false), true);
+    const unread = await app.checkout(alice.author, {
+      login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit({ ...quiet(), meta: 'bad' })
+    });
+    assert.equal(unread.stopped, 'metadata');
+    assert.equal(unread.calls, 0);
+    const thrown = await app.checkout(alice.author, {
+      login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit({ ...quiet(), mode: 'throw' })
+    });
+    assert.equal(thrown.stopped, 'spawn');
+    assert.equal(thrown.calls, 0);
+    const left = stageDir();
+    const right = stageDir();
+    const leftState = quiet();
+    const rightState = quiet();
+    const [aliceOverlap, bobOverlap] = await Promise.all([
+      app.checkout(alice.author, { login: 'dunalduck0', repository: aliceRepo, destination: left.destination, api: baseUrl, spawn: spawnGit(leftState) }),
+      app.checkout(bob.author, { login: 'dunalduck2', repository: bobRepo, destination: right.destination, api: baseUrl, spawn: spawnGit(rightState) })
+    ]);
+    assert.equal(aliceOverlap.ok, true);
+    assert.equal(bobOverlap.ok, true);
+    assert.equal(leftState.password, digest(users[0].token));
+    assert.equal(rightState.password, digest(users[1].token));
+    assert.notEqual([...leftState.dirs][0], [...rightState.dirs][0]);
+    assert.equal([...leftState.dirs, ...rightState.dirs].every(dir => existsSync(dir) === false), true);
+    rmSync(left.root, { recursive: true, force: true });
+    rmSync(right.root, { recursive: true, force: true });
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_repairs'))[0].n, beforeRepairs);
+    assert.equal(constructed.length, 0);
+    step = 'rehearsal';
+    const seeded = await connect();
+    try {
+      await seeded.query(`INSERT INTO checkout_attempts(author, attempt, state) VALUES($1,'bare','stopped') ON CONFLICT DO NOTHING`, [alice.author]);
+    } finally { await seeded.end(); }
+    await app.close();
+    const caller = await sessions(githubProduct({ env: process.env, exclusive: true }));
+    extras.push(caller);
+    try {
+      const occupied = await connect();
+      try {
+        await occupied.query(`INSERT INTO sessions(session_id, creator, holder) VALUES('occupied-checkout','5150','5150')`);
+        await occupied.query(`INSERT INTO runs(request_id, session_id, text, author, status) VALUES('occupied-checkout','occupied-checkout','queued work',$1,'queued')`, [alice.author]);
+      } finally { await occupied.end(); }
+      const beforeOccupied = doubled.requests.length;
+      await assert.rejects(() => caller.proveCheckout({
+        author: alice.author, login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: boom
+      }), /Repository denied/);
+      assert.equal(doubled.requests.length, beforeOccupied);
+      assert.equal((await counts(`SELECT count(*)::int AS n FROM checkout_attempts WHERE author=$1 AND attempt='revised'`, [alice.author]))[0].n, 0);
+      assert.equal((await counts(`SELECT state FROM checkout_attempts WHERE author=$1 AND attempt='bare'`, [alice.author]))[0].state, 'stopped');
+      const clear = await connect();
+      try {
+        await clear.query(`DELETE FROM runs WHERE request_id='occupied-checkout'`);
+        await clear.query(`DELETE FROM sessions WHERE session_id='occupied-checkout'`);
+        await clear.query(`UPDATE runs SET status='stopped', detached=true
+          WHERE NOT detached AND status IN ('queued','running','waiting','blocked')`);
+      } finally { await clear.end(); }
+      assert.equal((await counts(`SELECT count(*)::int AS n FROM runs WHERE NOT detached AND status IN ('queued','running','waiting','blocked')`))[0].n, 0);
+      const lostAuthor = await connect();
+      try {
+        await lostAuthor.query(`INSERT INTO checkout_attempts(author, attempt, state) VALUES('9','revised','unresolved')`);
+      } finally { await lostAuthor.end(); }
+      await assert.rejects(() => caller.proveCheckout({
+        author: '9', login: 'mallory', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: boom
+      }), /Repository denied/);
+      await caller.close();
+      const restarted = await sessions(githubProduct({ env: process.env, exclusive: true }));
+      extras.push(restarted);
+      try {
+        await assert.rejects(() => restarted.proveCheckout({
+          author: '9', login: 'mallory', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: boom
+        }), /Repository denied/);
+        const uncertain = stageDir();
+        const failedSpawn = { ...quiet(), mode: 'throw' };
+        const stopped = await restarted.proveCheckout({
+          author: alice.author, login: 'dunalduck0', repository: aliceRepo, destination: uncertain.destination, api: baseUrl, spawn: spawnGit(failedSpawn)
+        });
+        assert.equal(stopped.stopped, 'spawn');
+        assert.equal(stopped.calls, 0);
+        assert.equal(stopped.askpass, false);
+        assert.equal(JSON.stringify(stopped).includes(users[0].token), false);
+        assert.deepEqual(await counts(`SELECT attempt, state FROM checkout_attempts WHERE author=$1 ORDER BY attempt`, [alice.author]), [
+          { attempt: 'bare', state: 'stopped' },
+          { attempt: 'revised', state: 'stopped' }
+        ]);
+        rmSync(uncertain.root, { recursive: true, force: true });
+        await assert.rejects(() => restarted.proveCheckout({
+          author: alice.author, login: 'dunalduck0', repository: aliceRepo, destination: stageDir().destination, api: baseUrl, spawn: boom
+        }), /Repository denied/);
+        const evidenceDir = stageDir();
+        const raced = await Promise.allSettled([
+          restarted.proveCheckout({ author: bob.author, login: 'dunalduck2', repository: bobRepo, destination: evidenceDir.destination, api: baseUrl, spawn: spawnGit(quiet()) }),
+          restarted.proveCheckout({ author: bob.author, login: 'dunalduck2', repository: bobRepo, destination: stageDir().destination, api: baseUrl, spawn: spawnGit(quiet()) })
+        ]);
+        const accepted = raced.filter(item => item.status === 'fulfilled' && item.value.ok === true && item.value.askpass === true);
+        assert.equal(accepted.length, 1);
+        assert.equal(accepted[0].value.branch, branch);
+        assert.equal(accepted[0].value.sha, sha);
+        assert.equal(JSON.stringify(accepted[0].value).includes(users[1].token), false);
+        assert.equal(raced.filter(item => item.status === 'rejected').length, 1);
+        rmSync(evidenceDir.root, { recursive: true, force: true });
+        await assert.rejects(() => restarted.proveCheckout({
+          author: bob.author, login: 'dunalduck2', repository: bobRepo, destination: stageDir().destination, api: baseUrl, spawn: boom
+        }), /Repository denied/);
+        assert.equal(spawned, 0);
+      } finally { await restarted.close(); }
+    } finally { /* caller closed before restart */ }
+    console.error('author checkout: pass');
+  } catch (error) {
+    console.error(`checkout-step ${phase} ${step} ${error.name}`);
+    throw error;
+  } finally {
+    commitState.enabled = false;
+    for (const extra of extras) await extra.close().catch(() => {});
+    if (app) await app.close().catch(() => {});
+    await reopen();
+  }
+}
+
 async function correlateDevice() {
   const { openStore } = await import('../src/store/index.js');
   const { githubPolicy, githubSignIn, grantFailure, mergeVerifiedAuthor, probeVerifiedAuthor, pullVerifiedAuthor, repairFailing, repairPassing, repairVerifiedAuthor, scratchRepositories } = await import('../src/identity/index.js');
   const { runCheck } = await import('../src/sessions/container.js');
   const { runRepair } = await import('../src/sessions/delivery.js');
-  const { deviceDouble, mergeProtocol, pullProtocol, repairProtocol } = await import('./device.js');
+  const { commitsProtocol, deviceDouble, mergeProtocol, pullProtocol, repairProtocol } = await import('./device.js');
   const { runProbePull } = await import('./probe-pr.js');
   const { runProbeMerge } = await import('./probe-merge.js');
   const probeState = { tip: 'tip', sha: 'probe-sha' };
@@ -984,10 +1360,10 @@ async function correlateDevice() {
   };
   const digest = value => createHash('sha256').update(value).digest('hex');
   const users = [
-    { login: 'dunalduck0', id: '5150', code: 'dc-alice', userCode: 'ALIC-0001', token: `gho_${randomUUID()}` },
-    { login: 'dunalduck2', id: '5250', code: 'dc-bob', userCode: 'BOB0-0002', token: `gho_${randomUUID()}` },
+    { login: 'dunalduck0', id: '51274745', code: 'dc-alice', userCode: 'ALIC-0001', token: `gho_${randomUUID()}` },
+    { login: 'dunalduck2', id: '371530974', code: 'dc-bob', userCode: 'BOB0-0002', token: `gho_${randomUUID()}` },
     { login: 'mallory', id: '9', code: 'dc-out', userCode: 'MALL-0009', token: `gho_${randomUUID()}` },
-    { login: 'dunalduck0', id: '5150', code: 'dc-alice-2', userCode: 'ALIC-0003', token: `gho_${randomUUID()}` }
+    { login: 'dunalduck0', id: '51274745', code: 'dc-alice-2', userCode: 'ALIC-0003', token: `gho_${randomUUID()}` }
   ];
   let issued = 0;
   const protocol = probeProtocol(probeState);
@@ -996,7 +1372,13 @@ async function correlateDevice() {
   const merges = mergeProtocol(mergeState);
   const repairState = { enabled: false, exclusive: false, repository: scratchRepositories.dunalduck0 };
   const repairs = repairProtocol(repairState);
+  const commitState = { enabled: false, branch: 'release/2026', sha: 'd'.repeat(40), calls: [] };
+  const commits = commitsProtocol(commitState);
   const doubled = deviceDouble(request => {
+    if (commitState.enabled) {
+      const step = commits(request);
+      if (step) return step;
+    }
     if (pullState.force) {
       const step = pullState.force;
       pullState.force = null;
@@ -1379,6 +1761,12 @@ async function correlateDevice() {
       release: async () => { await store.close(); store = null; },
       reopen: async () => { store = await ownedStore(); }
     });
+    stage = 'author checkout';
+    await proveAuthorCheckout({
+      phase: 'bind', alice, bob, users, baseUrl, commitState, doubled, counts, connect,
+      release: async () => { await store.close(); store = null; },
+      reopen: async () => { store = await ownedStore(); }
+    });
     flow = githubSignIn(store, { baseUrl, now: () => time });
     stage = 'failed revoke';
     await assert.rejects(() => store.membership(aliceActor, 'revoke', alice.author), /Not owner/);
@@ -1395,6 +1783,13 @@ async function correlateDevice() {
     assert.equal(revokedPull.denial, 'Repository denied');
     assert.equal(revokedPull.calls, 0);
     assert.equal(doubled.requests.length, afterRevoke);
+    stage = 'revoked checkout';
+    await proveAuthorCheckout({
+      phase: 'revoked', alice, bob, users, baseUrl, commitState, doubled, counts, connect,
+      release: async () => { await store.close(); store = null; },
+      reopen: async () => { store = await ownedStore(); }
+    });
+    flow = githubSignIn(store, { baseUrl, now: () => time });
     assert.equal((await store.access(digest(alice.sessionToken))).author, alice.author);
     assert.equal((await counts('SELECT count(*)::int AS n FROM members WHERE id=$1', [bob.author]))[0].n, 0);
     await assert.rejects(() => store.access(digest(bob.sessionToken)), /Unauthorized/);
@@ -1439,6 +1834,12 @@ async function correlateDevice() {
     store = await ownedStore();
     assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants WHERE author=$1', [alice.author]))[0].n, 1);
     assert.equal((await counts('SELECT count(*)::int AS n FROM browsers WHERE digest=$1', [digest(alice.sessionToken)]))[0].n, 1);
+    stage = 'restart checkout';
+    await proveAuthorCheckout({
+      phase: 'restart', alice, bob, users, baseUrl, commitState, doubled, counts, connect,
+      release: async () => { await store.close(); store = null; },
+      reopen: async () => { store = await ownedStore(); }
+    });
     console.error('Admission, replacement, sign-out, restart and revoke: pass');
   } finally {
     if (store) await store.close();

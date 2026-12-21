@@ -371,3 +371,32 @@ export function repairProtocol(state = {}) {
     return { status: 404, body: JSON.stringify({ message: 'Not Found' }) };
   };
 }
+
+// Test-only commits read. The raw path keeps slash encoding; this is not a product stand-in.
+export function commitsProtocol(state = {}) {
+  state.calls = state.calls ?? [];
+  return request => {
+      const raw = String(request.url ?? '').split('?')[0];
+      const match = /^\/repos\/([^/]+\/[^/]+)\/commits\/(.+)$/.exec(raw);
+      if (!match || request.method !== 'GET') return null;
+      const repository = match[1];
+      const authorization = request.headers.authorization ?? request.headers.Authorization ?? '';
+      state.calls.push({ method: request.method, path: raw, authorization });
+      if (state.drop) {
+        state.drop = null;
+        return { drop: true };
+      }
+      if (state.status) {
+        const status = state.status;
+        const headers = state.headers;
+        state.status = null;
+        return { status, headers, body: state.body ?? '{}' };
+      }
+      let branch = match[2];
+      try { branch = decodeURIComponent(branch); } catch { return { status: 400, body: '{}' }; }
+      const expected = state.branches?.[repository] ?? state.branch;
+      const sha = state.shas?.[repository] ?? state.sha;
+      if (branch !== expected || typeof sha !== 'string') return { status: 404, body: '{}' };
+      return { body: JSON.stringify({ sha }) };
+  };
+}

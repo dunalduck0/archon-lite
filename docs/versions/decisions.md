@@ -126,3 +126,15 @@
 - Token channel? Pass it only as client `gitHubToken` with `useLoggedInUser: false`. If that cannot authenticate, stop. Do not open a second token channel.
 - Tool? Yes. `write_workspace_file` only, `{ kind: "approve-once" }`, file `c2-v19-tool.txt` with body `archon-lite c2 v1.9 tool` plus a newline, one Alice prompt. A missing grant makes zero SDK calls. Bob is not prompted.
 - Approve M-23, M-24 and M-25 as written? Yes. Prove the clients and confinement offline, then one Alice prompt, and do not retry it.
+
+## v1.10
+
+- Approve the author-bound checkout, AGENTS.md scope, and the workflow sentence? Yes. No push, commit, pull request, merge, device code, or second SDK prompt.
+- Who holds the checkout token? Identity. Sessions does not receive it. The v1.9 in-memory handoff stays only for a model call.
+- Clone shape? Yes. `git clone --depth 1` of the remote default, no userinfo and no `--branch`. One authenticated commits read must return the same SHA. A mismatch stops with no second clone.
+- Askpass? Yes. Username `x-access-token`, process-only helper, empty `credential.helper`, no host token. If that cannot authenticate, stop. Do not open a second token channel.
+- Cleanup? Yes. Remove the directory after the branch name and SHA are recorded.
+- Approve M-26, M-27 and M-28 as written? Yes. Prove the helper and denial offline, then one Alice clone, and do not retry it. An anonymous clone is not proof.
+- Bare URL did not prompt? That attempt is stopped, not proof, and must not be replayed. It does not consume the revised clone.
+- Revised URL? `https://x-access-token@github.com/<owner>/<repo>.git`, no password in the URL. Process-only `-c credential.helper=`, `-c core.askPass=<launcher>`, `GIT_ASKPASS`, and `GIT_TERMINAL_PROMPT=0`. Required evidence is one password prompt. A missing prompt stops. No anonymous fallback and no second token channel.
+- Approve the revised M-26, M-27 and M-28? Yes. One revised live clone only. The stopped bare-URL attempt does not block it and must not be replayed.

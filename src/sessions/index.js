@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { openStore } from '../store/index.js';
 import { generate, lifecycle, liveClient, standin } from '../model/index.js';
-import { acceptCopilotGrant, browserAccess, fixtureIdentity, githubBrowser, githubPolicy, isolation } from '../identity/index.js';
+import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, fixtureIdentity, githubBrowser, githubPolicy, isolation } from '../identity/index.js';
 import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
 import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
@@ -442,6 +442,61 @@ export async function sessions(config, onLoss = () => {}) {
       }
       wake();
       return visible(saved);
+    },
+    async checkout(actor, input) {
+      if (!config.github || !config.exclusive) throw Error('Repository denied');
+      const author = admit(actor);
+      const allowed = ['login', 'repository', 'destination', 'api', 'spawn', 'fetch'];
+      if (!input || Object.keys(input).some(key => !allowed.includes(key))) throw Error('Repository denied');
+      const result = await store.checkoutAuthor(author, input.repository, {
+        login: input.login,
+        destination: input.destination,
+        api: input.api,
+        spawn: input.spawn,
+        fetch: input.fetch
+      }, checkoutVerifiedAuthor);
+      const evidence = {
+        ok: result?.ok === true,
+        denial: result?.denial ?? null,
+        stopped: result?.stopped ?? null,
+        status: Number.isInteger(result?.status) ? result.status : null,
+        calls: Number.isInteger(result?.calls) ? result.calls : 0,
+        signIn: result?.signIn === true,
+        git: Number.isInteger(result?.git) ? result.git : 0,
+        askpass: result?.askpass === true,
+        branch: typeof result?.branch === 'string' ? result.branch : null,
+        sha: typeof result?.sha === 'string' ? result.sha : null
+      };
+      if (evidence.branch && check(evidence.branch) !== evidence.branch) evidence.branch = null;
+      if (evidence.sha && check(evidence.sha) !== evidence.sha) evidence.sha = null;
+      if (evidence.ok && (!evidence.branch || !evidence.sha || !evidence.askpass)) {
+        return { ...evidence, ok: false, stopped: 'withheld', branch: null, sha: null };
+      }
+      return evidence;
+    },
+    async proveCheckout(input) {
+      if (!config.github || !config.exclusive || config.clientFactory) throw Error('Repository denied');
+      const author = admit(input?.author);
+      if (await store.occupied()) throw Error('Repository denied');
+      const claim = await store.claimCheckout(author);
+      if (!claim?.claimed) throw Error('Repository denied');
+      let result;
+      try {
+        result = await this.checkout(author, {
+          login: input?.login,
+          repository: input?.repository,
+          destination: input?.destination,
+          api: input?.api,
+          spawn: input?.spawn,
+          fetch: input?.fetch
+        });
+        return result;
+      } catch (error) {
+        if (error?.message === 'Repository denied') throw error;
+        return { ok: false, denial: null, stopped: 'spawn', status: null, calls: 0, signIn: false, git: 0, askpass: false, branch: null, sha: null };
+      } finally {
+        await store.finishCheckout(author, result?.ok && result.askpass ? 'accepted' : 'stopped').catch(() => {});
+      }
     },
     async proveTool({ author, login, prompt }) {
       if (!config.github || !config.exclusive || typeof config.clientFactory !== 'function') throw Error('Copilot denied');

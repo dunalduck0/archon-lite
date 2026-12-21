@@ -1,39 +1,82 @@
-# Archon-Lite v1.9 — Author-bound Copilot client
+# Archon-Lite v1.10 — Author-bound git checkout
 
-**Goal:** Prove [§6](../../design-docs/design.md#6-user-scenarios) author isolation and denial offline, then demonstrate one confined write with Alice's stored grant. [Design](../../design-docs/design.md) and [recorded approvals](../../versions/decisions.md#v19) govern. Designed, not enforced.
+**Goal:** Prove [§6](../../design-docs/design.md#6-user-scenarios) isolation offline, then compare Alice's remote default checkout with one authenticated branch read. Follow the [design](../../design-docs/design.md) and [recorded v1.10 approvals](../../versions/decisions.md#v110) for §2.3 token custody and [§3 transport, askpass and cleanup](../../design-docs/design.md#author-bound-git-checkout). Designed, not enforced.
 
-The [v1.8 report](../../versions/report.md) and log record one successful repair, not completed independent review. Prior work is evidence only. No replay.
+Retain [earlier proof](../../versions/report.md), M-16's sign-in regression and the [v1.9 evidence](../../versions/plan-v1.9.md#progress-log), including the missing permission callback and outstanding review. No replay or conformance claim.
 
 ## Execution policy
 
-After explicit implementation approval, one local review unit per milestone in [Environments](../../../AGENTS.md#environments). Only the arena contestant runs M-25 live. No Git, hosted CI, GitHub write, PR, merge, repair (including #19), device code, `ask_user`, new UI, target or archive edits. Never run earlier live commands. No Bob live prompt. Leave `c2-grants-db` running on Ubuntu loopback 4202. Never copy, print or commit grants.
+Explicit implementation approval first. One local review unit per milestone in [Environments](../../../AGENTS.md#environments); each owner appends sanitized results here in order. Only the arena contestant runs M-28 live. No source Git operations, hosted CI, push, branch creation, commit, PR, merge, repair (including #19), SDK prompt, live device code, `ask_user`, new UI, target or archive edits. Never stop, reset or export `c2-grants-db` on Ubuntu loopback 4202.
 
-Each owner appends sanitized outcomes here. For GitHub or SDK 401 record the affected author and stage for morning and stop that author. No refresh, host credentials, `COPILOT_GH_ACCOUNT_*`, account substitution or second token channel. No conformance claim.
+Record a GitHub HTTP 401 by author and stage and stop that author. No refresh, fallback, second channel or retry. Never print, copy between machines or commit grants. Keep only safe status/counts on failure, never subprocess output, headers, assertion diffs or payloads.
 
 ## Test approach
 
-Offline Node: retain import, policy and Model checks; exercise client options, permissions, redaction and real temporary files. Ubuntu device integration: real Sessions, Identity, Model, Agent tools and disposable PostgreSQL on rootless Docker. Only external substitutes: GitHub via injected loopback base URL, polling clock and SDK client factory. No product switches. Only the one Ubuntu run establishes authentication and actual SDK tool dispatch.
+Offline Node: retain import, Model and policy checks; exercise real helper processes and temporary directories on Ubuntu. Substitute only git spawn and GitHub via loopback base URL for checkout. Ubuntu device integration adds real Sessions, Identity and disposable PostgreSQL; retain existing polling clock and SDK factory for regressions. No product switches. Only the one revised live Ubuntu attempt can demonstrate the GitHub password challenge and matching read.
 
-**Shared commands:** From an isolated Windows Node 24 worktree root run `npm ci`, `npm test`, `node test/browser.js device`. The existing launcher stages via trusted SSH, runs Ubuntu Node 24 `npm test --if-present` (also the offline CI command), and retains the existing protected Edge regression, not new Edge evidence. Require free 4201, ready disposable Postgres on free loopback 4203–4299 with 4202 occupied, and exclusive Store ownership. Refuse collisions. On every exit close owned listeners, clients and profiles; remove only this run's stages, temporary directories, disposable containers and volumes. Report safe stage/counts, never raw payloads or assertion diffs.
+Use isolated Windows Node 24 worktree roots. The existing SSH launcher stages a fresh `~/arena/c2/c2-UUID/` on `homeserver-dev` and runs Ubuntu Node 24 `npm test --if-present` as in CI. Device mode retains the protected Edge regression only. Require occupied 4202, free 4201, ready synthetic Postgres on free 4203–4299 and exclusive Store access; refuse collisions. Always close owned processes, connections and profiles and remove only owned helpers, directories, stages, disposable containers and volumes, including on failure.
 
 ## Roadmap
 
 ```mermaid
 flowchart TD
-  subgraph Access["Stored-author generation"]
-    M-23["M-23 Bind and fence clients"]
+  subgraph Transport["Isolated checkout"]
+    M-26["M-26 Verify one default tip"]
   end
-  subgraph Local["Confined execution"]
-    M-24["M-24 Permit one file tool"]
+  subgraph Access["Stored author"]
+    M-27["M-27 Bind or deny before dispatch"]
   end
-  subgraph Proof["Ubuntu evidence"]
-    M-25["M-25 One Alice prompt"]
+  subgraph Proof["Live evidence"]
+    M-28["M-28 Alice once"]
   end
-  M-23 --> M-24
-  M-24 --> M-25
+  M-26 --> M-27
+  M-27 --> M-28
 ```
 
 ## Milestones
+
+### M-26 — Verify one confined default tip inside Identity
+
+**Depends on:** None.
+
+**Owns:** `src/identity/checkout.js`, `test/policy.test.js`. Reuse the `test/device.js` commits double.
+
+**Work:** First prove the unverified password-only path with injected spawn and the real Ubuntu launcher using generated data. The previous offline proof covered both prompts; `authorCheckout` still requires a username response and allows repeated password answers. Require exactly one helper-answered password prompt for `askpass: true`. A username prompt is neither required nor proof.
+
+Revise Identity's verified scratch checkout (§3, §5; INV-3/8) in a new empty stage-local `c2-v110-` directory. Use `git -c credential.helper= -c core.askPass=<launcher> clone --depth 1 https://x-access-token@github.com/<owner>/<repo>.git` without `--branch`. Set `GIT_ASKPASS` to that same token-free launcher and `GIT_TERMINAL_PROMPT=0` for this process only. Reuse the one-shot channel and remove the launcher on exit. Exclude inherited credentials, config overrides and tracing; no `git config`, `gh`, second channel or reading host `GH_TOKEN`, `GITHUB_TOKEN`, `COPILOT_GITHUB_TOKEN`.
+
+Retain local default branch discovery and `git rev-parse HEAD`, then one same-grant `GET /repos/{owner}/{repo}/commits/{branch}` on `https://api.github.com`. Release only safe evidence on exact agreement. Keep the existing live caller idle until M-28.
+
+**Done when:** §6 checkout comparison, 401 and redaction offline (INV-3/8). Windows root `npm ci`, `npm test`, `node test/remote.js offline` pass. Check the revised argv and process settings. Password alone permits one encoded read for `release/2026`; no second password answer. Exit 0 with no prompt or username alone stops before any read, without anonymous fallback. Non-empty or escaping destinations make zero calls; failed spawn, failed auth or invalid metadata makes no read. Redirect, 401, lost response or SHA mismatch stops without retry or push. Overlapping helpers remain isolated and are removed even on failure. No password or token in URL, argv, git config, credential stores, environment, helper files, logs or evidence.
+
+### M-27 — Bind checkout to the original author or deny before dispatch
+
+**Depends on:** M-26.
+
+**Owns:** `src/sessions/index.js`, `src/identity/index.js`, `src/store/index.js`, `test/database.js` (device correlation).
+
+**Work:** Recheck the previously verified Sessions path with both admitted synthetic users: adapt the device harness to M-26's password-only challenge against real PostgreSQL, including revoke and restart. Use exclusive `githubProduct` startup without worker dispatch. Keep the §2.3 Sessions → Identity request limited to non-secret author and checkout context. Identity itself resolves the row through serialized Store access using `loadProbeGrant`, checks admission, binding, revocation, nonempty grant and exact §3 ID/login/`scratchRepositories` tuple before calling M-26. Reuse `grantFailure`, not local expiry or the Model handoff. Return only checked evidence or a safe refusal; no token to Sessions, Web, Model or Agent tools.
+
+**Done when:** §6 sign-in boundaries, Bob binding, Alice denial, 401 and withholding (INV-3/7/8). Windows root `npm ci`, `npm test`, `node test/browser.js device`. Each author uses only their own generated grant for both operations. Alice → Bob, wrong ID/login, unbound, denied, missing or revoked yields zero git, GitHub and SDK calls. A rejected grant stops only that operation; 401 is distinguished from 403/404 without reauthentication. Other author and browser controls remain usable. No checkout constructs an SDK client or changes repair state; retained admission race, replacement and sign-out checks pass.
+
+### M-28 — Demonstrate Alice's default tip once
+
+**Depends on:** M-27.
+
+**Owns:** `test/probe-checkout.js`, `test/database.js` (caller rehearsal after M-27), `src/store/index.js` and `src/sessions/index.js` (exclusive one-attempt guard). Reuse `test/remote.js` staging and teardown.
+
+**Work:** First prove the unverified guard transition against disposable PostgreSQL and M-27's injected externals. Seed the prior `checkout_attempts` shape with `51274745 stopped`: the author-only key currently blocks `claimCheckout`. Preserve that bare-URL stop unchanged, never replay it or count it as proof or as the revised attempt. Adapt `proveCheckout`, `claimCheckout` and `finishCheckout` so only one revised dispatch can be claimed durably before git. No general reset of stopped attempts. Retain refusal on contention, unavailable storage or unrelated pending work.
+
+Rehearse simultaneous starts, failure and restart: the old stop survives alongside the revised outcome; revised `unresolved` (including process loss), `stopped` and `accepted` each prevent another dispatch. Rehearse recording M-26's password evidence without prompt text or response before cleanup. Then verify Ubuntu git and exclusive existing Store access at `127.0.0.1:4202` without external probes. Alice `51274745` / `dunalduck0` only; never clone Bob live. Grant usability, actual password challenge and matching tip remain **unverified** until the sole revised attempt.
+
+**Done when:** §6 live Alice checkout, no replay, 401 stop and redaction (INV-3/4/7/8). Windows root `npm ci`, `npm test`, `node test/browser.js device` pass including one revised claim after the preserved stop, zero repeat calls and failure cleanup. Then the arena contestant runs `node test/remote.js checkout` once there: trusted SSH stages only `src`, `test` and package manifests, installs with `npm ci --no-audit --no-fund` and invokes `node test/probe-checkout.js --alice-once` once from that fresh Ubuntu stage.
+
+Require M-26's shallow default clone of `https://x-access-token@github.com/dunalduck0/archon-lite-arena.git`, one helper-answered password prompt and one matching authenticated commits read. Record prompt evidence, branch and HEAD only on agreement, then remove checkout and stage. Missing password prompt stops even on exit 0, without a read, success claim or anonymous fallback. Lost response, SHA mismatch or any failure or uncertainty exits nonzero with cleanup, never a second clone. Preserve both attempts and the running grant store.
+
+## Historical assignments — v1.9, not executable
+
+<details>
+<summary>M-23–M-25 original scope; prior live permissions expired.</summary>
 
 ### M-23 — Run as the original author or stop before dispatch
 
@@ -75,6 +118,8 @@ flowchart TD
 2. [§6](../../design-docs/design.md#6-user-scenarios), INV-3/4/7/8: current grant availability, client-only authentication and real tool invocation are unverified. Check local binding first; establish authentication and tool use together only in the one permitted send. No preliminary prompt or fallback. Correlate actual dispatch, authorized handler and exact file readback before teardown.
 
 **Done when:** §6 Alice live proof and 401 stop (INV-3/4/6–8). Windows root `npm ci`, `npm test`, `node test/browser.js device` pass including caller failure cases. Then the contestant stages only `src`, `test` and package manifests by trusted SSH to a fresh `~/arena/c2/c2-UUID/` on `homeserver-dev` (Ubuntu 26, Node 24). From that root run `npm ci --no-audit --no-fund`, then planned `node test/probe-tool.js --alice-once` once. Require exclusive access without displacement or reset to `127.0.0.1:4202`. Only `dunalduck0` / `51274745`, one prompt, one new workspace, one `c2-v19-tool.txt` containing `archon-lite c2 v1.9 tool` followed by one LF. Record only author, counts, permission and byte-match outcome or safe stop reason. Missing evidence, failed authentication, uncertainty or mismatch exits nonzero; never retry. Close owned sessions and store connections and remove workspace and stage even on failure; preserve the grant store and attempt evidence.
+
+</details>
 
 ## Historical assignments — not executable
 
@@ -260,7 +305,23 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - 2026-12-21 M-21/M-22 verification — Red first: `authorRepair` was not a function. Node 24.24.0 Windows `npm ci`, `node --experimental-vm-modules --test test/imports.test.js test/model.test.js test/policy.test.js` 37/37, and `node test/browser.js device` passed Ubuntu `npm test` 37/37, refused endpoint, repair recovery including both drops, restart, one live-mode fix, `runCheck` fail then pass, admission correlation, device-code screen, leak check, and owned cleanup. `c2-grants-db` stayed up. No device code issued. No source-repository PR and no push.
 - Live from fresh `~/arena/c2/c2-3a7b88f8-f9f8-42cc-9ff8-da900217cf4e`, removed after the readback. `node test/probe-repair.js open` once: `created` `dunalduck0/archon-lite-arena` number 19 sha `10f78d077f2a801d469f37fb79e0dd88d7735c8f`, exit 0. Status first `pending` check `156699279095`, then `failed` that check on that SHA, exit 0. `node test/probe-repair.js fix` once: `fixed` sha `ea4d9336cae77edeb57c7a5f1dd422ebc8907285` attempts 1, exit 0. Status then `pending` check `156699835871`, then a corrected read `passed` that check conclusion success on the repair SHA, exit 0. No second fix and no merge. No 401.
 - BLOCKER: simplification review blocked — author model family is unknown, so no different-family reviewer can be selected. Not marked DONE.
+- 2026-12-21 M-26 STARTED — arena/c2-astra — baseline 40b75819e8ac9b0ebe0a353103cc3bdad8056142. No source Git operations. Live clone stays blocked until offline checks pass.
+- 2026-12-21 M-27 STARTED — arena/c2-astra — same baseline, after M-26 in this assignment. Sessions must not receive the grant.
+- 2026-12-21 M-28 STARTED — arena/c2-astra — same baseline, after M-27 in this assignment. One Alice clone stays blocked until offline checks pass. No device code.
+- 2026-12-21 — PLAN UPDATED IN PLACE. M-26–M-28 designed, not enforced. Verified by inspection: v1.10 approvals recorded; `loadProbeGrant` joins admission and account binding; exclusive Sessions suppresses wake; prior client handoff and tool proof are not checkout. Device mode selects a spare port with 4202 occupied; policy runs in Node 24 CI. No checkout caller or live proof yet. Isolate helper verification before grant integration and reserve the one live action for the rehearsed caller. No runtime action taken.
 - 2026-12-21 — PLAN UPDATED IN PLACE. M-23–M-25 designed, not enforced. Verified by inspection: `githubProduct` has no clients, `authorGrant` returns a version, `generate` denies tools and collapses SDK errors. `loadProbeGrant`, `lifecycle`, device correlation and content checks provide reuse points. Installed SDK 1.0.34 declarations confirm client options, tool export and permission kinds, not live acceptance. Package scripts and Ubuntu CI cover imports, Model and policy. Keep author isolation and confinement independently reviewable before the one-shot caller. Prior review limits stand. No runtime or live action taken.
+- 2026-12-21 M-26 verification — Red first: importing `src/identity/checkout.js` failed `ERR_MODULE_NOT_FOUND`. Node 24.24.0 Windows `npm ci` and `npm test` 41/41. `node test/remote.js offline` Ubuntu `npm test` 41/41. The real helper answered both prompts and did not contain the secret. Anonymous exit 0 stopped `askpass` with zero reads. Redirect, 401/403/404, lost response, SHA mismatch, failed auth, spawn failure, invalid metadata, destination escape and overlapping helpers stopped without another clone, read or push. `release/2026` reached one encoded commits path. No live caller in this proof. Hosted CI not invoked.
+- 2026-12-21 M-27 verification — Windows Node 24.24.0 `node test/browser.js device` passed Ubuntu `npm test` 41/41, refused endpoint, author checkout correlation, admission, replacement, sign-out, restart, revoke, device-code screen and owned cleanup. Each author used only that author's generated grant. Alice to Bob, wrong ID or login, unbound, denied, missing and revoked made zero git and zero GitHub calls. 401 was `sign-in`; 403 and 404 were not. Browser access stayed usable. No checkout constructed an SDK client or changed the repair count. `c2-grants-db` stayed up on 127.0.0.1:4202. No device code issued.
+- DECISION: after the occupied-checkout refusal, the disposable device database stops fixture runs left `running` by the prior tool proof. That is test cleanup, not product displacement. The product still refuses occupied work before claiming.
+- 2026-12-21 M-28 rehearsal — same `node test/browser.js device` run. Occupied work refused with no claim. Process-loss author `9` stayed `unresolved` across a sessions restart and was refused again. Alice's failed spawn consumed one attempt; a second dispatch was refused with zero reads. Concurrent Bob starts accepted one askpass comparison and refused the other. Branch and SHA were checked before destination cleanup. No live clone in the rehearsal.
+- 2026-12-21 M-28 live — `node test/remote.js checkout` once. Trusted SSH staged `src`, `test` and package manifests to `~/arena/c2/c2-e5641219-d7d7-4ad0-890a-900256f633f1`, ran `npm ci --no-audit --no-fund`, then `node test/probe-checkout.js --alice-once` once. Result `askpass`, exit 1. Git exited 0 without username or password prompts, so there was no commits read and no branch or SHA to record. Askpass was not used. No retry, no second token channel, no Bob clone, no push. Stage removed. `c2-grants-db` still up. Preserved attempt `51274745 stopped`.
+- BLOCKER: live checkout stopped — askpass was not used. An anonymous clone is not proof. Do not replay or clear the preserved attempt.
+- 2026-12-21 PLAN UPDATED IN PLACE — §3 resolves the prior stop's effect on eligibility, not proof. M-26 revises password evidence; M-27 retains denial rules; M-28 preserves `51274745 stopped` separately from one revised attempt. No implementation or live action; explicit approval still required.
+- BLOCKER: simplification review blocked — author model family is unknown, so no different-family reviewer can be selected. Not marked DONE.
+- 2026-12-21 M-26 revised verification — Node 24.24.0 Windows `npm ci --no-audit --no-fund` and `npm test` 41/41. `node test/remote.js offline` Ubuntu `npm test` 41/41. Password alone reached one encoded `release/2026` read. Username alone and a second password stopped `askpass` with zero reads. No token in the URL, argv, helper, or evidence. No live clone in this proof.
+- 2026-12-21 M-27/M-28 rehearsal — `node test/browser.js device` first failed at the clone URL argument index, then passed after that test-only correction. Correlation, admission, replacement, sign-out, restart, revoke, device screen, and owned cleanup passed. The preserved bare stop stayed beside one revised claim. Occupied work inserted no revised row. Revised unresolved, stopped, and accepted each refused another dispatch. `c2-grants-db` stayed up. No device code.
+- 2026-12-21 M-28 revised live — `node test/remote.js checkout` once. Trusted SSH staged `src`, `test`, and package manifests to `~/arena/c2/c2-170491a6-5727-4fee-99a0-2c8990f0a1a6`, ran `npm ci --no-audit --no-fund`, then `node test/probe-checkout.js --alice-once` once. Result `askpass`, exit 1. No branch or SHA recorded. The required password prompt was not observed, so there was no commits read. No second revised clone, no anonymous fallback, no Bob clone, no push. Stage removed. Rows remain `51274745 bare stopped` and `51274745 revised stopped`. `c2-grants-db` still up.
+- BLOCKER: revised live checkout stopped — the password prompt did not happen. Do not replay the revised attempt or claim success.
 - 2026-12-21 M-23 STARTED — arena/c2-astra — baseline 973753077594c626d0b8de3b40899fd3da30412a plus uncommitted approved design and plan edits. No device code. No live prompt until offline checks pass.
 - 2026-12-21 M-24 STARTED — arena/c2-astra — same baseline, after M-23 in this assignment. Tool registration stays on the author-bound path only.
 - 2026-12-21 M-25 STARTED — arena/c2-astra — same baseline, after M-24 in this assignment. One Alice prompt stays blocked until offline checks pass. No device code.
