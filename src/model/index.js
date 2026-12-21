@@ -64,6 +64,9 @@ export function lifecycle() {
 
 const toolName = 'write_workspace_file';
 const storedToolName = 'read_stored_repository';
+const permissionInvocation = 'v118';
+const permissionFile = 'c2-v118-permission.txt';
+const permissionBody = 'archon-lite c2 v1.18 permission\n';
 
 function signInRejected(error) {
   return error?.status === 401 || error?.statusCode === 401 || error?.cause?.status === 401;
@@ -71,17 +74,29 @@ function signInRejected(error) {
 
 export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture,
   invoke, bind, repositoryId, repair, lease, confirm, dispatched, returned, cancelled, check, grant, workspace,
-  fileTool, storedTool } = {}) {
+  fileTool, storedTool, invocation } = {}) {
   const createClient = clients.get(author);
   if (!createClient) return { error: 'Missing author credentials. Restore access for this author and retry.' };
   const withheld = { error: 'Content withheld' };
   const authorBound = typeof grant === 'string' && grant.length > 0;
   const storedMode = typeof storedTool === 'function';
+  const permissionMode = invocation === permissionInvocation;
   const counts = { approved: 0, denied: 0, invocations: 0 };
   let observed = null;
+  let asked = false;
+  let responded = false;
+  let askedId = null;
+  let approvedId = null;
+  let closed = false;
+  const permissionEvidence = () => permissionMode ? {
+    responded,
+    callback: { decision: asked ? 'ask' : 'deny', approved: counts.approved, denied: counts.denied }
+  } : {};
   let prompt;
   try {
     if ((createClient === liveClient || authorBound) && !check) return withheld;
+    if (invocation !== undefined && invocation !== permissionInvocation) return { error: unavailable };
+    if (permissionMode && (!authorBound || storedMode || !workspace || typeof fileTool !== 'function')) return { error: unavailable };
     if (storedMode && (!authorBound || workspace || typeof fileTool === 'function')) return { error: unavailable };
     if (authorBound && !storedMode && (!workspace || typeof fileTool !== 'function')) return { error: unavailable };
     const fields = { history, text, answers: answers.length ? answers : undefined,
@@ -135,12 +150,32 @@ export async function generate(history, text, clients, author, { signal, questio
         },
         handler: async args => {
           counts.invocations += 1;
+          if (!permissionMode) return fileTool(args);
+          const once = !closed && approvedId && counts.approved === 1 && counts.invocations === 1 &&
+            args && typeof args === 'object' && !Array.isArray(args) && Object.keys(args).length === 2 &&
+            args.path === permissionFile && args.content === permissionBody;
+          approvedId = null;
+          if (!once) return { error: 'denied' };
           return fileTool(args);
         }
       })],
       availableTools: [activeTool],
       excludedTools: ['builtin:*', 'mcp:*'],
       onPermissionRequest: request => {
+        if (permissionMode) {
+          const id = request && typeof request === 'object' && !Array.isArray(request) && typeof request.toolCallId === 'string'
+            ? request.toolCallId : '';
+          const fresh = id && id === askedId && request.kind === 'custom-tool' && request.toolName === toolName &&
+            !approvedId && counts.approved === 0 && counts.invocations === 0;
+          if (fresh) {
+            counts.approved += 1;
+            approvedId = id;
+            askedId = null;
+            return { kind: 'approve-once' };
+          }
+          counts.denied += 1;
+          return { kind: 'denied-interactively-by-user' };
+        }
         const fresh = request?.kind === 'custom-tool' && request.toolName === activeTool &&
           (!storedMode || counts.approved === 0);
         if (fresh) {
@@ -150,8 +185,19 @@ export async function generate(history, text, clients, author, { signal, questio
         counts.denied += 1;
         return { kind: 'denied-interactively-by-user' };
       },
-      hooks: { onPreToolUse: input => ({ permissionDecision: input?.toolName === activeTool &&
-        (!storedMode || counts.invocations === 0) ? 'allow' : 'deny' }) },
+      hooks: { onPreToolUse: input => {
+        if (permissionMode) {
+          const id = typeof input?.toolCallId === 'string' && input.toolCallId && !input.toolCallId.includes('\0') ? input.toolCallId : '';
+          if (input?.toolName === toolName && id && !askedId && !approvedId && counts.approved === 0 && counts.invocations === 0) {
+            askedId = id;
+            asked = true;
+            return { permissionDecision: 'ask' };
+          }
+          return { permissionDecision: 'deny' };
+        }
+        return { permissionDecision: input?.toolName === activeTool &&
+          (!storedMode || counts.invocations === 0) ? 'allow' : 'deny' };
+      } },
       infiniteSessions: { enabled: false },
       systemMessage: {
         mode: 'replace',
@@ -189,9 +235,9 @@ export async function generate(history, text, clients, author, { signal, questio
     await tools.initializeAndValidate();
     const inventory = await tools.getCurrentMetadata();
     const names = Array.isArray(inventory?.tools) ? inventory.tools.map(tool => typeof tool === 'string' ? tool : tool?.name) : null;
-    if (!names || (authorBound ? names.length !== 1 || names[0] !== activeTool : names.length)) return { error: unsafe };
+    if (!names || (authorBound ? names.length !== 1 || names[0] !== activeTool : names.length)) return { error: unsafe, ...permissionEvidence() };
     validating = false;
-    if (failure) return { error: failure };
+    if (failure) return { error: failure, ...permissionEvidence() };
     signal?.throwIfAborted();
     if (bind && createClient !== liveClient) {
       await bind(session.sessionId);
@@ -222,6 +268,7 @@ export async function generate(history, text, clients, author, { signal, questio
       const sending = session.sendAndWait(request, 90000);
       dispatched?.(request.prompt);
       response = await sending;
+      responded = typeof response?.data?.content === 'string';
       returned?.(response?.data?.content);
     }
     finally { active = false; }
@@ -232,17 +279,19 @@ export async function generate(history, text, clients, author, { signal, questio
     let reply = response?.data?.content;
     if (check && !failure) {
       try { reply = check(reply); }
-      catch { return withheld; }
+      catch { return permissionMode ? { ...withheld, tool: counts, ...permissionEvidence() } : withheld; }
     }
     const stored = storedMode ? { stored: observed } : {};
-    if (failure || !usable(reply)) return authorBound ? { error: failure ?? unavailable, tool: counts, ...stored } : { error: failure ?? unavailable };
-    return authorBound ? { reply, tool: counts, ...stored } : { reply };
+    const evidence = permissionEvidence();
+    if (failure || !usable(reply)) return authorBound ? { error: failure ?? unavailable, tool: counts, ...stored, ...evidence } : { error: failure ?? unavailable };
+    return authorBound ? { reply, tool: counts, ...stored, ...evidence } : { reply };
   } catch (error) {
     if (authorBound && signInRejected(error)) {
-      return { error: 'Copilot sign-in required', signIn: true, tool: counts, ...(storedMode ? { stored: observed } : {}) };
+      return { error: 'Copilot sign-in required', signIn: true, tool: counts, ...(storedMode ? { stored: observed } : {}), ...permissionEvidence() };
     }
-    return { error: validating ? unsafe : failure ?? unavailable, ...(storedMode ? { tool: counts, stored: observed } : {}) };
+    return { error: validating ? unsafe : failure ?? unavailable, ...(storedMode || permissionMode ? { tool: counts, ...(storedMode ? { stored: observed } : {}), ...permissionEvidence() } : {}) };
   } finally {
+    closed = true;
     signal?.removeEventListener('abort', cancel);
     try {
       if (session) await client.deleteSession(session.sessionId);

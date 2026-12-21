@@ -7,7 +7,7 @@ import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
 import { reconcile, runCheck } from './container.js';
 import { artifacts } from './files.js';
-import { createWorkspace, liveBody, liveFile, readWorkspaceBytes, removeWorkspace, writeWorkspaceFile } from './workspace-file.js';
+import { createPermissionWorkspace, createWorkspace, liveBody, liveFile, permissionBody, permissionFile, permissionInvocation, permissionPrompt, readWorkspaceBytes, removePermissionWorkspace, removeWorkspace, writeWorkspaceFile } from './workspace-file.js';
 import { interactive } from '../model/interactive.js';
 export { contentPolicy };
 
@@ -941,6 +941,86 @@ export async function sessions(config, onLoss = () => {}) {
       } finally {
         await store.releaseDispatch(author, requestId).catch(() => {});
         await store.finishStoredPrompt(author, requestId, sent && observation.matched ? 'accepted' : 'stopped').catch(() => {});
+      }
+    },
+    async provePermission(input) {
+      if (!config.github || !config.exclusive || typeof config.clientFactory !== 'function') throw Error('Copilot denied');
+      const author = admit(input?.author);
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['author', 'login'].includes(key))) throw Error('Copilot denied');
+      if (author !== '51274745' || input.login !== 'dunalduck0') throw Error('Copilot denied');
+      if (await store.occupied()) throw Error('Copilot denied');
+      const ready = await store.copilotReady(author);
+      const handed = acceptCopilotGrant(ready);
+      if (!handed || ready.login !== input.login) throw Error('Copilot denied');
+      const requestId = `permission-${randomUUID()}`;
+      if (!(await store.claimPermission(author, requestId)).claimed) throw Error('Copilot denied');
+      let sent = false;
+      let workspace;
+      let clientsBuilt = 0;
+      const observation = {
+        author, asked: false, approved: 0, denied: 0, invocations: 0, permission: 'none', matched: false,
+        reason: 'stopped', calls: 0, git: 0, clients: 0, signIn: false, sends: 0
+      };
+      try {
+        const accepted = await store.accept({
+          requestId, text: permissionPrompt, author, fingerprint: fingerprint(permissionPrompt)
+        }, () => { throw Error('Repository denied'); }, author);
+        const claimed = await store.claimToolRun(author, accepted.requestId);
+        if (!claimed) throw Error('Copilot denied');
+        if (!clients.has(author)) {
+          clients.set(author, options => {
+            clientsBuilt += 1;
+            if (options?.useLoggedInUser !== false || typeof options.gitHubToken !== 'string' || !options.gitHubToken) {
+              throw Error('Copilot denied');
+            }
+            return config.clientFactory(author, options);
+          });
+        }
+        workspace = createPermissionWorkspace();
+        let sends = 0;
+        const result = await generate([], permissionPrompt, clients, admit(author), {
+          check,
+          grant: handed.grant,
+          workspace,
+          invocation: permissionInvocation,
+          fileTool: args => writeWorkspaceFile(workspace, args, check),
+          confirm: async () => {
+            const current = await store.copilotHandoff(claimed, admit);
+            if (current.version !== handed.version) throw Error('Copilot denied');
+          },
+          dispatched: () => { sends += 1; }
+        });
+        sent = sends > 0;
+        observation.sends = sends;
+        observation.clients = clientsBuilt;
+        observation.approved = result.tool?.approved ?? 0;
+        observation.denied = result.tool?.denied ?? 0;
+        observation.invocations = result.tool?.invocations ?? 0;
+        observation.asked = result.callback?.decision === 'ask';
+        observation.signIn = result.signIn === true;
+        observation.permission = result.signIn ? 'sign-in' : result.tool?.approved === 1 ? 'approve-once' : 'none';
+        const bytes = await readWorkspaceBytes(workspace, permissionFile);
+        const bytesMatch = !!bytes && Buffer.compare(bytes, Buffer.from(permissionBody)) === 0;
+        const responded = result.responded === true && !result.signIn;
+        observation.matched = bytesMatch && observation.asked && observation.approved === 1 && observation.invocations === 1 &&
+          observation.clients === 1 && sends === 1 && responded && observation.git === 0 && observation.calls === 0;
+        observation.reason = result.signIn ? 'sign-in'
+          : result.responded !== true ? 'lost'
+          : !observation.asked ? 'absent-callback'
+          : !bytesMatch ? 'mismatch'
+          : observation.matched ? undefined : 'stopped';
+        if (claimed) await store.finish(claimed, observation.matched ? { reply: 'done' } : { error: 'stopped' }).catch(() => {});
+        return observation;
+      } catch (error) {
+        if (!sent) throw error;
+        observation.clients = clientsBuilt;
+        observation.reason = 'stopped';
+        observation.matched = false;
+        return observation;
+      } finally {
+        if (workspace) removePermissionWorkspace(workspace);
+        await store.releaseDispatch(author, requestId).catch(() => {});
+        await store.finishPermission(author, requestId, sent && observation.matched ? 'accepted' : 'stopped').catch(() => {});
       }
     },
     async proveTool({ author, login, prompt }) {

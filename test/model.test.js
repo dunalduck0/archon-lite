@@ -315,6 +315,134 @@ test('author-bound clients keep the grant on the client and one confined tool', 
   } finally { removeWorkspace(workspace); }
 });
 
+test('v1.18 invocation asks once and writes only after that callback', async () => {
+  const { writeWorkspaceFile, createWorkspace, removeWorkspace, createPermissionWorkspace, removePermissionWorkspace,
+    readWorkspaceBytes, permissionFile, permissionBody, permissionInvocation, permissionPrompt } = await import('../src/sessions/workspace-file.js');
+  const seen = [];
+  function client(drive) {
+    return () => ({
+      async createSession(config) {
+        seen.push(config);
+        const tool = config.tools.find(item => item.name === 'write_workspace_file');
+        return {
+          sessionId: 'sdk-permission',
+          rpc: { tools: {
+            async initializeAndValidate() {},
+            async getCurrentMetadata() { return { tools: [{ name: 'write_workspace_file' }] }; }
+          } },
+          on() {},
+          async abort() {},
+          async sendAndWait() {
+            if (drive) await drive(config, tool);
+            return { data: { content: 'done token=secret-grant' } };
+          }
+        };
+      },
+      async deleteSession() {},
+      async stop() {}
+    });
+  }
+  const workspace = createPermissionWorkspace();
+  const legacy = createWorkspace();
+  const { check } = service.contentPolicy({ C2_FINGERPRINT_KEY: 'f'.repeat(64), C2_LITERALS: '["secret-grant"]' });
+  try {
+    const legacyResult = await run([], permissionPrompt, new Map([['101', client()]]), '101', {
+      grant: 'secret-grant', check, workspace: legacy, fileTool: args => writeWorkspaceFile(legacy, args, check)
+    });
+    assert.equal(legacyResult.callback, undefined);
+    assert.equal(seen.at(-1).hooks.onPreToolUse({ toolName: 'write_workspace_file' }).permissionDecision, 'allow');
+    const result = await run([], 'unrelated text', new Map([['101', options => {
+      assert.equal(options.gitHubToken === 'secret-grant', true);
+      assert.equal(options.useLoggedInUser, false);
+      return client(async (config, tool) => {
+        const ask = config.hooks.onPreToolUse({ toolName: 'write_workspace_file', toolCallId: 'fresh', toolArgs: {} });
+        assert.equal(ask.permissionDecision, 'ask');
+        assert.equal(config.hooks.onPreToolUse({ toolName: 'shell', toolCallId: 'other' }).permissionDecision, 'deny');
+        const approved = config.onPermissionRequest({ kind: 'custom-tool', toolName: 'write_workspace_file', toolCallId: 'fresh' });
+        assert.deepEqual(approved, { kind: 'approve-once' });
+        await tool.handler({ path: permissionFile, content: permissionBody });
+      })();
+    }]]), '101', {
+      grant: 'secret-grant', check, workspace, invocation: permissionInvocation,
+      fileTool: args => writeWorkspaceFile(workspace, args, check)
+    });
+    assert.equal(result.reply.includes('secret-grant'), false);
+    assert.equal(result.callback.decision, 'ask');
+    assert.equal(result.callback.approved, 1);
+    assert.equal(result.tool.invocations, 1);
+    assert.equal(result.responded, true);
+    assert.equal(JSON.stringify(result).includes('secret-grant'), false);
+    assert.equal(seen.at(-1).tools[0].skipPermission, undefined);
+    assert.equal((await readWorkspaceBytes(workspace, permissionFile)).equals(Buffer.from(permissionBody)), true);
+    const gate = seen.at(-1);
+    assert.equal(gate.onPermissionRequest({ kind: 'custom-tool', toolName: 'write_workspace_file', toolCallId: 'fresh' }).kind, 'denied-interactively-by-user');
+    assert.equal(gate.onPermissionRequest({ kind: 'shell', toolName: 'write_workspace_file', toolCallId: 'fresh' }).kind, 'denied-interactively-by-user');
+    assert.equal(gate.onPermissionRequest(null).kind, 'denied-interactively-by-user');
+    assert.equal(gate.onPermissionRequest({ kind: 'custom-tool', toolName: 'write_workspace_file', toolCallId: 'stale' }).kind, 'denied-interactively-by-user');
+    assert.equal(gate.hooks.onPreToolUse({ toolName: 'write_workspace_file', toolCallId: 'late' }).permissionDecision, 'deny');
+    await gate.tools[0].handler({ path: permissionFile, content: permissionBody });
+    await gate.tools[0].handler({ path: '../c2-v118-permission.txt', content: permissionBody });
+    assert.equal((await readWorkspaceBytes(workspace, permissionFile)).equals(Buffer.from(permissionBody)), true);
+    assert.equal(removeWorkspace(workspace), undefined);
+    assert.equal((await readWorkspaceBytes(workspace, permissionFile)).equals(Buffer.from(permissionBody)), true);
+    const skipped = createPermissionWorkspace();
+    const silent = await run([], 'unrelated text', new Map([['101', client(async (_config, tool) => {
+      await tool.handler({ path: permissionFile, content: permissionBody });
+    })]]), '101', {
+      grant: 'secret-grant', check, workspace: skipped, invocation: permissionInvocation,
+      fileTool: args => writeWorkspaceFile(skipped, args, check)
+    });
+    assert.equal(silent.callback.decision, 'deny');
+    assert.equal(silent.callback.approved, 0);
+    assert.equal(silent.tool.invocations, 1);
+    assert.equal(await readWorkspaceBytes(skipped, permissionFile), null);
+    const malformed = seen.at(-1);
+    assert.equal(malformed.onPermissionRequest({ kind: 'custom-tool' }).kind, 'denied-interactively-by-user');
+    assert.equal(malformed.onPermissionRequest([]).kind, 'denied-interactively-by-user');
+    assert.equal(malformed.hooks.onPreToolUse({ toolName: 'write_workspace_file' }).permissionDecision, 'deny');
+    const wrong = createPermissionWorkspace();
+    await run([], 'unrelated text', new Map([['101', client(async (config, tool) => {
+      config.hooks.onPreToolUse({ toolName: 'write_workspace_file', toolCallId: 'fresh' });
+      config.onPermissionRequest({ kind: 'custom-tool', toolName: 'write_workspace_file', toolCallId: 'fresh' });
+      await tool.handler({ path: permissionFile, content: 'secret-grant\n' });
+      await tool.handler({ path: 'nested/other.txt', content: permissionBody });
+    })]]), '101', {
+      grant: 'secret-grant', check, workspace: wrong, invocation: permissionInvocation,
+      fileTool: args => writeWorkspaceFile(wrong, args, check)
+    });
+    assert.equal(await readWorkspaceBytes(wrong, permissionFile), null);
+    assert.equal(await readWorkspaceBytes(wrong, 'nested/other.txt'), null);
+    const broken = createPermissionWorkspace();
+    const failed = await run([], 'unrelated text', new Map([['101', () => ({
+      async createSession() {
+        return {
+          sessionId: 'sdk-permission',
+          rpc: { tools: {
+            async initializeAndValidate() {},
+            async getCurrentMetadata() { return { tools: [{ name: 'write_workspace_file' }] }; }
+          } },
+          on() {}, async abort() {},
+          async sendAndWait() { throw Error('lost token=secret-grant'); }
+        };
+      },
+      async deleteSession() {}, async stop() {}
+    })]]), '101', {
+      grant: 'secret-grant', check, workspace: broken, invocation: permissionInvocation,
+      fileTool: () => { throw Error('must not write'); }
+    });
+    assert.equal(failed.responded, false);
+    assert.equal(JSON.stringify(failed).includes('secret-grant'), false);
+    assert.equal(await readWorkspaceBytes(broken, permissionFile), null);
+    removePermissionWorkspace(skipped);
+    removePermissionWorkspace(wrong);
+    removePermissionWorkspace(broken);
+    assert.equal(await readWorkspaceBytes(skipped, permissionFile), null);
+  } finally {
+    removePermissionWorkspace(workspace);
+    removeWorkspace(legacy);
+  }
+});
+
 test('author-bound failures stay closed and do not leak SDK diagnostics', async () => {
   const { createWorkspace, removeWorkspace, writeWorkspaceFile, readWorkspaceBytes } = await import('../src/sessions/workspace-file.js');
   const workspace = createWorkspace();

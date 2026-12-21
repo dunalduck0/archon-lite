@@ -191,3 +191,11 @@ The required `test` check on `cc04307d00ff51b0973c8a08786ac66c7e94b86e` complete
 Windows Node 24.24.0 `node test/remote.js offline` passed Ubuntu `npm test` 49/49. `node test/remote.js failed-check-test` passed, including disposable PostgreSQL cleanup. No device flow. The grant was not copied. `c2-grants-db` stayed up.
 
 Simplification review stayed with the contestant. The Edge proof, a prompt-bearing clone, live permission-callback evidence, and the remaining target scenarios remain open. Merging #25 is blocked by the other contestant's branch assertion. This is not full conformance.
+
+## v1.18 | 08:46:24–09:22:33 | Permission callback stopped | 2965 design / 18112 plan words
+
+Continued from v1.17 at `8a4da1b`. One Alice prompt removed the pre-allow. `onPreToolUse` returned ask for `write_workspace_file` and deny for every other tool. The handler still approves once only for the one fresh custom-tool request.
+
+Windows Node 24.24.0 `node test/remote.js offline` passed Ubuntu `npm test` 50/50. `node test/remote.js permission-test` passed, including disposable PostgreSQL cleanup. The one live prompt ran once: `node test/remote.js permission-once`. Exit 1. Line: `mismatch`. The SDK responded, the pre-tool decision was ask, and the file bytes did not match. No second prompt. No 401. No device flow. The grant was not copied. `c2-grants-db` stayed up.
+
+Simplification review stayed with the contestant. The Edge proof, a prompt-bearing clone, a matched permission file, and the remaining target scenarios remain open. Merging #25 stays blocked. This is not full conformance.

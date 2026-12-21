@@ -3813,9 +3813,315 @@ async function proveFailedCheck() {
   }
 }
 
+async function provePermission() {
+  const { sessions, githubProduct } = await import('../src/sessions/index.js');
+  const { githubPolicy, scratchRepositories } = await import('../src/identity/index.js');
+  const { openStore } = await import('../src/store/index.js');
+  const { permissionBody, permissionFile, permissionPrompt } = await import('../src/sessions/workspace-file.js');
+  const { publicLine, runAlicePermission } = await import('./probe-permission.js');
+  const alice = '51274745';
+  const bob = '371530974';
+  const aliceRepo = scratchRepositories.dunalduck0;
+  const aliceToken = `gho_${randomUUID()}`;
+  const bobToken = `gho_${randomUUID()}`;
+  const tokenHash = value => createHash('sha256').update(value).digest('hex');
+  const aliceHash = tokenHash(aliceToken);
+  assert.equal(docker('exec', id, 'cat', '/sys/fs/cgroup/memory.max'), '536870912');
+  assert.ok(Number(docker('exec', id, 'cat', '/sys/fs/cgroup/memory.max')) <= 1024 * 1024 * 1024);
+  assert.notEqual(dbPort, '4202');
+  assert.ok(Number(dbPort) >= 4203 && Number(dbPort) <= 4299);
+  assert.ok(name.startsWith('c2-'));
+  let app;
+  const githubCalls = [];
+  const gitCalls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    githubCalls.push(String(url));
+    throw Error('github');
+  };
+  const built = { n: 0 };
+  function permissionClient(behavior) {
+    return () => {
+      built.n += 1;
+      return {
+        async createSession(config) {
+          assert.equal(config.tools[0].skipPermission, undefined);
+          assert.equal(config.tools.some(tool => tool.name === 'read_stored_repository'), false);
+          return {
+            sessionId: 'permission-sdk',
+            rpc: { tools: {
+              async initializeAndValidate() {},
+              async getCurrentMetadata() { return { tools: [{ name: 'write_workspace_file' }] }; }
+            } },
+            on() {},
+            async abort() {},
+            async sendAndWait(request) {
+              assert.equal(request.prompt.includes(aliceToken), false);
+              return behavior(config, request);
+            }
+          };
+        },
+        async deleteSession() {},
+        async stop() {}
+      };
+    };
+  }
+  function drive(config, write = true) {
+    const tool = config.tools.find(item => item.name === 'write_workspace_file');
+    const pre = config.hooks.onPreToolUse({ toolName: 'write_workspace_file', toolCallId: 'fresh', toolArgs: {} });
+    const decision = config.onPermissionRequest({ kind: 'custom-tool', toolName: 'write_workspace_file', toolCallId: 'fresh' });
+    return { tool, pre, decision };
+  }
+  try {
+    stage = 'permission seed';
+    await (await connect()).end();
+    const seeded = await openStore(() => {}, githubPolicy());
+    await seeded.close();
+    const db = await connect();
+    try {
+      await db.query(`INSERT INTO members(id) VALUES($1),($2)`, [alice, bob]);
+      await db.query(`INSERT INTO github_accounts(login, id) VALUES('dunalduck0',$1),('dunalduck2',$2)`, [alice, bob]);
+      await db.query(`INSERT INTO github_grants(author, login, token, version, expires_at)
+        VALUES($1,'dunalduck0',$2,$3, clock_timestamp() + interval '8 hours'),
+              ($4,'dunalduck2',$5,$6, clock_timestamp() + interval '8 hours')`,
+      [alice, aliceToken, randomUUID(), bob, bobToken, randomUUID()]);
+      await db.query(`INSERT INTO copilot_tool_prompts(author, request_id, state) VALUES($1,'v19','accepted')`, [alice]);
+      await db.query(`INSERT INTO stored_tool_prompts(author, request_id, state) VALUES($1,'v112','accepted')`, [alice]);
+      await db.query(`INSERT INTO read_attempts(author, state) VALUES($1,'stopped')`, [alice]);
+      await db.query(`INSERT INTO checkout_attempts(author, attempt, state) VALUES($1,'bare','stopped'),($1,'revised','stopped')`, [alice]);
+      await db.query(`INSERT INTO push_attempts(author, state) VALUES($1,'accepted')`, [alice]);
+      await db.query(`INSERT INTO parented_attempts(author, state) VALUES($1,'accepted')`, [alice]);
+      await db.query(`INSERT INTO github_probe_attempts(author, repository, head, state, number)
+        VALUES($1,$2,'cc04307d00ff51b0973c8a08786ac66c7e94b86e','accepted',25)`, [alice, aliceRepo]);
+    } finally { await db.end(); }
+    async function counts(sql, args = []) {
+      const client = await connect();
+      try { return (await client.query(sql, args)).rows; }
+      finally { await client.end(); }
+    }
+    async function prior() {
+      return {
+        tool: await counts(`SELECT request_id, state FROM copilot_tool_prompts WHERE author=$1`, [alice]),
+        stored: await counts(`SELECT request_id, state FROM stored_tool_prompts WHERE author=$1`, [alice]),
+        read: await counts(`SELECT state FROM read_attempts WHERE author=$1`, [alice]),
+        checkout: await counts(`SELECT attempt, state FROM checkout_attempts WHERE author=$1 ORDER BY attempt`, [alice]),
+        push: await counts(`SELECT state FROM push_attempts WHERE author=$1`, [alice]),
+        parented: await counts(`SELECT state FROM parented_attempts WHERE author=$1`, [alice]),
+        probe: await counts(`SELECT number, state FROM github_probe_attempts WHERE author=$1`, [alice]),
+        grant: tokenHash((await counts('SELECT token FROM github_grants WHERE author=$1', [alice]))[0].token)
+      };
+    }
+    const baseline = await prior();
+    const factory = (_author, options) => {
+      assert.equal(options.useLoggedInUser, false);
+      assert.equal(options.gitHubToken === aliceToken, true);
+      assert.equal(options.gitHubToken === bobToken, false);
+      return permissionClient(async config => {
+        const { tool, pre, decision } = drive(config);
+        assert.equal(pre.permissionDecision, 'ask');
+        assert.equal(decision.kind, 'approve-once');
+        await tool.handler({ path: permissionFile, content: permissionBody });
+        return { data: { content: 'done' } };
+      })();
+    };
+    app = await sessions(githubProduct({ env: process.env, exclusive: true, factory }));
+    async function denied(input) {
+      const mark = built.n;
+      const git = gitCalls.length;
+      await assert.rejects(() => app.provePermission(input), /Copilot denied/);
+      assert.equal(built.n, mark);
+      assert.equal(githubCalls.length, 0);
+      assert.equal(gitCalls.length, git);
+    }
+    await denied({ author: bob, login: 'dunalduck2' });
+    await denied({ author: alice, login: 'dunalduck2' });
+    await denied({ author: alice, login: 'dunalduck0', repository: aliceRepo });
+    await denied({ author: alice, login: 'dunalduck0', token: aliceToken, prompt: permissionPrompt, spawn() { gitCalls.push('git'); } });
+    await denied({ author: alice, login: 'dunalduck0', api: 'https://api.github.com', fetch() { githubCalls.push('override'); }, grant: aliceToken });
+    const missing = await connect();
+    try { await missing.query('DELETE FROM github_grants WHERE author=$1', [alice]); }
+    finally { await missing.end(); }
+    await denied({ author: alice, login: 'dunalduck0' });
+    const restoreGrant = await connect();
+    try {
+      await restoreGrant.query(`INSERT INTO github_grants(author, login, token, version, expires_at)
+        VALUES($1,'dunalduck0',$2,$3, clock_timestamp() + interval '8 hours')`, [alice, aliceToken, randomUUID()]);
+    } finally { await restoreGrant.end(); }
+    const revoked = await connect();
+    try { await revoked.query('UPDATE github_grants SET revoked=true WHERE author=$1', [alice]); }
+    finally { await revoked.end(); }
+    await denied({ author: alice, login: 'dunalduck0' });
+    const restoreRevoke = await connect();
+    try { await restoreRevoke.query('UPDATE github_grants SET revoked=false WHERE author=$1', [alice]); }
+    finally { await restoreRevoke.end(); }
+    const unbound = await connect();
+    try { await unbound.query(`UPDATE github_accounts SET login='other' WHERE id=$1`, [alice]); }
+    finally { await unbound.end(); }
+    await denied({ author: alice, login: 'dunalduck0' });
+    const rebind = await connect();
+    try { await rebind.query(`UPDATE github_accounts SET login='dunalduck0' WHERE id=$1`, [alice]); }
+    finally { await rebind.end(); }
+    assert.deepEqual(await prior(), baseline);
+    async function clearClaim() {
+      const client = await connect();
+      try {
+        await client.query('DELETE FROM permission_attempts WHERE author=$1', [alice]);
+        await client.query(`UPDATE runs SET status='stopped', detached=true
+          WHERE author=$1 AND NOT detached AND status IN ('queued','running','waiting','blocked')`, [alice]);
+      } finally { await client.end(); }
+    }
+    async function sendCase(behavior, check) {
+      await app.close();
+      built.n = 0;
+      app = await sessions(githubProduct({
+        env: { ...process.env, C2_LITERALS: '["secret-canary"]' },
+        exclusive: true,
+        factory: (_author, options) => {
+          assert.equal(options.useLoggedInUser, false);
+          assert.equal(options.gitHubToken === aliceToken, true);
+          return permissionClient(behavior)();
+        }
+      }));
+      const result = await app.provePermission({ author: alice, login: 'dunalduck0' });
+      assert.equal(githubCalls.length, 0);
+      assert.equal(gitCalls.length, 0);
+      assert.equal(JSON.stringify(result).includes(aliceToken), false);
+      assert.equal(JSON.stringify(result).includes(bobToken), false);
+      assert.equal(JSON.stringify(result).includes('secret-canary'), false);
+      assert.equal(result.calls, 0);
+      assert.equal(result.git, 0);
+      await check(result);
+      const again = built.n;
+      await assert.rejects(() => app.provePermission({ author: alice, login: 'dunalduck0' }), /Copilot denied/);
+      assert.equal(built.n, again);
+      await app.close();
+      app = await sessions(githubProduct({ env: process.env, exclusive: true, factory }));
+      await assert.rejects(() => app.provePermission({ author: alice, login: 'dunalduck0' }), /Copilot denied/);
+      assert.equal(built.n, again);
+      await clearClaim();
+    }
+    stage = 'permission send';
+    await sendCase(async config => {
+      await config.tools[0].handler({ path: permissionFile, content: permissionBody });
+      return { data: { content: 'done' } };
+    }, result => {
+      assert.equal(result.matched, false);
+      assert.equal(result.reason, 'absent-callback');
+      assert.equal(result.approved, 0);
+      assert.equal(result.sends, 1);
+    });
+    await sendCase(async () => ({}), result => {
+      assert.equal(result.matched, false);
+      assert.equal(result.reason, 'lost');
+      assert.equal(result.sends, 1);
+    });
+    await sendCase(async () => {
+      const error = Error('private token=secret-canary');
+      error.status = 401;
+      throw error;
+    }, result => {
+      assert.equal(result.signIn, true);
+      assert.equal(result.permission, 'sign-in');
+      assert.equal(result.matched, false);
+      assert.equal(result.reason, 'sign-in');
+    });
+    await sendCase(async config => {
+      const { tool, pre, decision } = drive(config);
+      assert.equal(pre.permissionDecision, 'ask');
+      assert.equal(decision.kind, 'approve-once');
+      writeFileSync(`${config.workingDirectory}/${permissionFile}`, 'wrong\n');
+      await tool.handler({ path: permissionFile, content: 'wrong\n' });
+      return { data: { content: permissionPrompt } };
+    }, result => {
+      assert.equal(result.matched, false);
+      assert.equal(result.reason, 'mismatch');
+      assert.equal(result.approved, 1);
+      assert.equal(JSON.stringify(result).includes(permissionPrompt), false);
+    });
+    await app.close();
+    built.n = 0;
+    app = await sessions(githubProduct({ env: process.env, exclusive: true, factory }));
+    stage = 'permission dispatch';
+    const pair = await Promise.allSettled([
+      app.provePermission({ author: alice, login: 'dunalduck0' }),
+      app.provePermission({ author: alice, login: 'dunalduck0' })
+    ]);
+    const accepted = pair.filter(item => item.status === 'fulfilled' && item.value.matched === true);
+    assert.equal(accepted.length, 1);
+    assert.equal(accepted[0].value.sends, 1);
+    assert.equal(accepted[0].value.clients, 1);
+    assert.equal(accepted[0].value.approved, 1);
+    assert.equal(accepted[0].value.invocations, 1);
+    assert.equal(accepted[0].value.permission, 'approve-once');
+    assert.equal(accepted[0].value.asked, true);
+    assert.equal(accepted[0].value.calls, 0);
+    assert.equal(accepted[0].value.git, 0);
+    assert.equal(pair.filter(item => item.status === 'rejected').length, 1);
+    assert.equal(built.n, 1);
+    assert.equal((await counts(`SELECT state FROM permission_attempts WHERE author=$1`, [alice]))[0].state, 'accepted');
+    assert.deepEqual(await prior(), baseline);
+    await app.close();
+    app = await sessions(githubProduct({ env: process.env, exclusive: true, factory }));
+    await assert.rejects(() => app.provePermission({ author: alice, login: 'dunalduck0' }), /Copilot denied/);
+    assert.equal(built.n, 1);
+    await app.close();
+    app = null;
+    const queued = await connect();
+    try {
+      await queued.query(`INSERT INTO sessions(session_id, creator, holder) VALUES('permission-queue',$1,$1),('ordinary-queue',$1,$1)`, [alice]);
+      await queued.query(`INSERT INTO runs(request_id, session_id, text, author, status)
+        VALUES('permission-queue','permission-queue',$2,$1,'stopped'),
+              ('ordinary-queue','ordinary-queue','ordinary',$1,'queued')`, [alice, permissionPrompt]);
+      await queued.query(`UPDATE permission_attempts SET request_id='permission-queue' WHERE author=$1`, [alice]);
+    } finally { await queued.end(); }
+    const queue = await openStore(() => {}, githubPolicy());
+    try {
+      const claimed = await queue.claim(1);
+      assert.equal(claimed.requestId, 'ordinary-queue');
+      await assert.rejects(() => queue.control(alice, { requestId: 'permission-queue', version: 0, action: 'resume' }), /Conflict/);
+    } finally { await queue.close(); }
+    const releaseQueue = await connect();
+    try {
+      await releaseQueue.query(`DELETE FROM runs WHERE request_id='permission-queue'`);
+      await releaseQueue.query(`DELETE FROM sessions WHERE session_id='permission-queue'`);
+    } finally { await releaseQueue.end(); }
+    await clearClaim();
+    app = null;
+    built.n = 0;
+    stage = 'permission rehearsal';
+    const safe = await runAlicePermission({ rehearse: true, factory });
+    assert.equal(safe.exitCode, 0);
+    assert.equal(safe.line, `${alice} ask 1 0 1 approve-once match`);
+    assert.equal(publicLine(safe.result), safe.line);
+    assert.equal(safe.line.includes(aliceToken), false);
+    assert.equal(JSON.stringify(safe).includes('secret-canary'), false);
+    const repeat = await runAlicePermission({ rehearse: true, factory });
+    assert.equal(repeat.exitCode, 1);
+    assert.equal(repeat.line, null);
+    assert.equal(built.n, 1);
+    const dirty = await runAlicePermission({ rehearse: true, factory, token: aliceToken });
+    assert.equal(dirty.exitCode, 1);
+    assert.equal(dirty.stop, 'unavailable');
+    assert.equal(built.n, 1);
+    await clearClaim();
+    const stopped = await runAlicePermission({
+      rehearse: true,
+      failCleanup: true,
+      factory: () => { throw Error('must not send'); }
+    });
+    assert.equal(stopped.exitCode, 1);
+    assert.equal(stopped.stop, 'cleanup');
+    assert.equal(JSON.stringify(stopped).includes(aliceToken), false);
+    console.error('permission: pass');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (app) await app.close().catch(() => {});
+  }
+}
+
 try {
   assert.equal(process.platform, 'linux');
-  assert.ok(['test', 'edge', 'live', 'store', 'device', 'read-test', 'stored-test', 'push-test', 'pull-test', 'parented-test', 'parented-pull-test', 'failed-check-test'].includes(mode));
+  assert.ok(['test', 'edge', 'live', 'store', 'device', 'read-test', 'stored-test', 'push-test', 'pull-test', 'parented-test', 'parented-pull-test', 'failed-check-test', 'permission-test'].includes(mode));
   if (mode === 'live') {
     assert.match(process.version, /^v24\./);
     const release = readFileSync('/etc/os-release', 'utf8');
@@ -3833,7 +4139,7 @@ try {
       if (!listening(port)) { dbPort = String(port); break; }
     }
     if (!dbPort) throw Error('No free arena port');
-  } else if (mode === 'read-test' || mode === 'stored-test' || mode === 'push-test' || mode === 'pull-test' || mode === 'parented-test' || mode === 'parented-pull-test' || mode === 'failed-check-test') {
+  } else if (mode === 'read-test' || mode === 'stored-test' || mode === 'push-test' || mode === 'pull-test' || mode === 'parented-test' || mode === 'parented-pull-test' || mode === 'failed-check-test' || mode === 'permission-test') {
     if (listening(4202)) grantsHeld = true;
     dbPort = '';
     for (let port = 4203; port <= 4299; port++) {
@@ -3968,6 +4274,24 @@ try {
     assert.match(`${failed.stderr}`, /forced failed-check-test failure/);
     assert.match(`${failed.stderr}`, /Owned containers and volume removed/);
     await proveFailedCheck();
+  } else if (mode === 'permission-test') {
+    delete process.env.C2_OAUTH;
+    delete process.env.C2_SDK;
+    delete process.env.C2_IDS;
+    delete process.env.C2_COPILOT_GRANTS;
+    delete process.env.C2_REPOSITORY_GRANTS;
+    await (await connect()).end();
+    if (process.env.C2_PERMISSION_FAIL === '1') {
+      stage = 'forced failure';
+      throw Error('forced permission-test failure');
+    }
+    const failed = spawnSync(process.execPath, ['test/database.js', 'permission-test'], {
+      env: { ...process.env, C2_PERMISSION_FAIL: '1' }, encoding: 'utf8', timeout: 180000
+    });
+    assert.notEqual(failed.status, 0);
+    assert.match(`${failed.stderr}`, /forced permission-test failure/);
+    assert.match(`${failed.stderr}`, /Owned containers and volume removed/);
+    await provePermission();
   } else if (mode === 'stored-test') {
     delete process.env.C2_OAUTH;
     delete process.env.C2_SDK;

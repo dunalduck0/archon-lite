@@ -188,3 +188,10 @@
 - Approve the failed-check stop, AGENTS.md scope, and the workflow sentence? Yes. The required `test` check on `cc04307d00ff51b0973c8a08786ac66c7e94b86e` completed failure. `c5-live-15fba013.test.cjs` asserts `/^c5\//` and the checkout was `c2/v115-probe`. The head is one ahead of `main` and zero behind.
 - Stops? Do not request the operator review. Do not merge #25 or #19. Do not push, update-branch, edit `c5-live-15fba013.test.cjs`, change settings, rules, or workflows, or open another pull request. A failed required check is a stop, not a retry and not a product pass. A running check would wait; this one is not running. A 401 stops Alice. Do not start a device flow. No new commit on the scratch branch. Bob is out.
 - Approve M-48 and M-49 as written? Yes. Offline and synthetic proof only. The parent records the already-observed public failure without another GitHub call. Do not review, update-branch, or merge.
+
+## v1.18
+
+- Approve the permission callback, AGENTS.md scope, and the workflow sentence? Yes. One new Alice prompt only. Do not repeat the v1.9 or v1.12 prompts. Do not review, merge, push, or repeat the v1.17 observation.
+- Hook? Yes. For that prompt only, `onPreToolUse` returns `{ permissionDecision: "ask" }` for `write_workspace_file` and `{ permissionDecision: "deny" }` for every other tool. `allow` is the removed pre-allow. `onPermissionRequest` returns `approve-once` only for the one fresh `custom-tool` request of that tool, and denies every other request.
+- Live proof? One prompt, author `51274745`, stored grant, `useLoggedInUser: false`, Ubuntu only. File `c2-v118-permission.txt`, body `archon-lite c2 v1.18 permission` plus LF, in a new `c2-v118-` directory. If the callback does not fire, or the file does not match, stop. No second prompt. No Bob prompt. No token copy. No GitHub write. No `ask_user`. A 401 stops Alice. Do not start a device flow.
+- Approve M-50 and M-51 as written? Yes. Offline and synthetic proof first. The parent runs the one live prompt after both gates. Do not run it during implementation.

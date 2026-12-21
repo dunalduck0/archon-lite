@@ -6,6 +6,10 @@ import { basename, isAbsolute, join, relative } from 'node:path';
 export const toolName = 'write_workspace_file';
 export const liveFile = 'c2-v19-tool.txt';
 export const liveBody = 'archon-lite c2 v1.9 tool\n';
+export const permissionFile = 'c2-v118-permission.txt';
+export const permissionBody = 'archon-lite c2 v1.18 permission\n';
+export const permissionInvocation = 'v118';
+export const permissionPrompt = 'Call write_workspace_file exactly once. path is c2-v118-permission.txt. content is archon-lite c2 v1.18 permission followed by one newline. Then reply done.';
 
 export function createWorkspace() {
   return mkdtempSync(join(tmpdir(), 'c2-v19-'));
@@ -13,6 +17,15 @@ export function createWorkspace() {
 
 export function removeWorkspace(root) {
   if (typeof root !== 'string' || !basename(root).startsWith('c2-v19-')) return;
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+}
+
+export function createPermissionWorkspace() {
+  return mkdtempSync(join(tmpdir(), 'c2-v118-'));
+}
+
+export function removePermissionWorkspace(root) {
+  if (typeof root !== 'string' || !basename(root).startsWith('c2-v118-')) return;
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 }
 
