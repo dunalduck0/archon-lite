@@ -16,6 +16,25 @@ const bob = 371530974;
 const device = { userCode: 'TEST-CODE', deviceCode: 'fixture-only', interval: 1000, lifetime: 60_000 };
 const synthetic = 'synthetic_oauth_response';
 
+test('OAuth document offers a native theme control and a prepaint script separate from admission', async () => {
+  const html = await readFile(new URL('../src/web/oauth.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('<label for="theme">Theme</label>'), 'missing hosted OAuth theme control');
+  assert.match(html, /<select\b[^>]*\bid="theme"[^>]*>\s*<option value="system">System<\/option>\s*<option value="light">Light<\/option>\s*<option value="dark">Dark<\/option>/);
+  assert.match(html, /<link rel="stylesheet" href="\/oauth\.css">\s*<script src="\/oauth-theme\.js"><\/script>\s*<script src="\/oauth\.js" defer><\/script>/);
+});
+
+test('localhost does not serve the OAuth shell or expand its style policy', async () => {
+  const app = await listenConversation();
+  try {
+    const page = await fetch(app.origin);
+    assert.doesNotMatch(await page.text(), /oauth-theme|oauth\.css|id="session-rail"/);
+    assert.doesNotMatch(page.headers.get('content-security-policy') ?? '', /style-src/);
+    for (const asset of ['oauth.css', 'oauth-theme.js']) {
+      assert.equal((await fetch(`${app.origin}/${asset}`)).status, 404);
+    }
+  } finally { await app.close(); }
+});
+
 test('Session holder envelope is one decoded JSON pair within 128 UTF-8 bytes', () => {
   const all = '{"holder":"all"}';
   for (const [body, scope] of [[all.padEnd(128), 'all'], [String.raw`{"ho\u006cder":"m\u0065"}`, 'me']])

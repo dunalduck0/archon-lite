@@ -140,6 +140,7 @@ async function load() {
   viewerActor = viewer;
   field('sign-in').hidden = true;
   field('workspace').hidden = false;
+  field('workspace-account').hidden = false;
   field('viewer').textContent = `Signed in as ${viewer}`;
   if (detail) {
     field('title').textContent = data.title;
@@ -150,7 +151,6 @@ async function load() {
       claimPanel.hidden = false;
       void refreshPending();
     }
-    field('back').hidden = false;
     for (const turn of data.turns) {
       const item = document.createElement('li');
       item.textContent = `${turn.author}: ${turn.prompt}\n${turn.reply ?? ''}`;
@@ -1023,6 +1023,7 @@ field('logout').addEventListener('click', async () => {
     location.replace('/login');
   } catch {
     field('workspace').hidden = true;
+    field('workspace-account').hidden = true;
     message('Could not confirm sign-out. Reload and try again.');
   }
 });

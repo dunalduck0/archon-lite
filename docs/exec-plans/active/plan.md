@@ -1,6 +1,6 @@
 # Archon-Lite arena c4
 
-**Goal:** [Execute a newly eligible OAuth Session request](../../design-docs/design.md#28-execute-a-newly-eligible-oauth-session-request) under original-author authority on frozen controlled v0.27. No live activation.
+**Goal:** [Choose a theme and navigate Sessions](../../design-docs/design.md#29-choose-a-theme-and-navigate-sessions) across hosted OAuth sign-in, list and detail on frozen controlled v0.28.
 
 ## Execution policy
 
@@ -10,7 +10,7 @@ Use exact-candidate arena evidence, not production named CI or review gates. Hos
 
 ## Test approach
 
-Use the [separate composition and offline runner checks](pending-dispatch.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
+Use the [shell and mode checks](oauth-shell.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
 
 ## Roadmap
 
@@ -100,6 +100,9 @@ flowchart TD
   subgraph Dispatch["Round 2 · controlled original-author execution"]
     M28["M-28 Execute a newly eligible OAuth Session request"]
   end
+  subgraph Shell["Round 2 · hosted OAuth presentation"]
+    M29["M-29 Choose a theme and navigate Sessions"]
+  end
   M01 --> M02
   M02 --> M03
   M03 --> M04
@@ -147,7 +150,8 @@ flowchart TD
 - M-25 — [Query retained OAuth Sessions](session-query.md#milestones), [controlled evidence only](session-query.md#progress-log). No milestone prerequisites.
 - M-26 — [List and preview OAuth Session artifacts](oauth-artifacts.md#milestones), [controlled evidence only](oauth-artifacts.md#progress-log). No milestone prerequisites.
 - M-27 — [Qualify one app send and volatile runtime](runner.md#milestones), [offline evidence only](runner.md#progress-log). No milestone prerequisites.
-- M-28 — [Execute a newly eligible OAuth Session request](pending-dispatch.md#milestones), independent controlled checkpoint. No milestone prerequisites.
+- M-28 — [Controlled dispatch evidence and outstanding author runtime blocker](pending-dispatch.md#progress-log). Partial; activation remains off.
+- M-29 — [Choose a theme and navigate Sessions](oauth-shell.md#milestones). Independent; no milestone prerequisites.
 
 ## Progress log
 
@@ -199,3 +203,4 @@ flowchart TD
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed controlled M-26 evidence and independent M-27 after proxy design approval. No implementation approval or change to earlier holds.
 - 2026-12-21 — PLAN UPDATED IN PLACE. M-27 [preflight revision](runner.md#progress-log) indexed; no qualification or dispatch approval.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-27 offline results and independent M-28 after saved v0.28 design approval. Implementation and live activation not approved.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Indexed partial M-28 evidence and independent M-29 after proxy approval of flow 29 including its proposal. No implementation approval or change to earlier holds.

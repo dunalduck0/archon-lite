@@ -220,3 +220,10 @@
 |---|---|
 | Enable production dispatch from the LAN process? | No. Fail startup if enabled until a separately isolated author process and approved transport can be positively verified. Keep record-only admission and the fixed lanes unchanged when disabled. |
 | Can the PostgreSQL, Edge and BYOK evidence be joined into a live claim? | No. They independently prove durable fencing, redacted readback and controlled runner behavior. None proves the production CAPI composition. Publish as partial only. |
+
+## v0.29
+
+| Question | Arena proxy decision |
+|---|---|
+| Share theme through the server or browser? | Browser preference only. Initialize before paint from a same-origin asset; keep identity and workspace data out of theme storage and leave CSP unchanged. |
+| What does this UI slice claim? | Responsive OAuth workspace and verified theme behavior only, not renderers, PR menus, or release readiness. |

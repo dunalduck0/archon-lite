@@ -132,8 +132,13 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
   if (!certificate.checkIP(authority.hostname) || !certificate.checkIssued(certificate) ||
       !certificate.verify(certificate.publicKey) || Date.now() < Date.parse(certificate.validFrom) ||
       Date.now() >= Date.parse(certificate.validTo)) throw new Error('Invalid OAuth TLS inputs');
-  const [html, script] = await Promise.all(['oauth.html', 'oauth.js'].map(name =>
+  const [html, script, theme, stylesheet] = await Promise.all(['oauth.html', 'oauth.js', 'oauth-theme.js', 'oauth.css'].map(name =>
     readFile(new URL(`../web/${name}`, import.meta.url))));
+  const assets = new Map([
+    ['/oauth.js', { body: script, type: 'text/javascript' }],
+    ['/oauth-theme.js', { body: theme, type: 'text/javascript' }],
+    ['/oauth.css', { body: stylesheet, type: 'text/css' }],
+  ]);
   async function route(req: IncomingMessage, res: ServerResponse) {
     const request = req.headersDistinct;
     const method = req.method;
@@ -384,14 +389,16 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
           !Number.isSafeInteger(Number(claimant.slice(7)))) return deny();
       return json(res, 200, { claimant });
     }
-    if (method === 'GET' && path === '/oauth.js') {
-      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
-      return res.end(script);
+    const asset = method === 'GET' ? assets.get(path) : undefined;
+    if (asset) {
+      res.writeHead(200, { 'Content-Type': `${asset.type}; charset=utf-8` });
+      return res.end(asset.body);
     }
     const match = detail.exec(path);
     const id = match?.[2];
     if (method === 'GET' && (path === '/' || path === '/login' || (id && !match?.[1] && sessionIdPattern.test(id)))) {
       if (!state.browser) res.setHeader('Set-Cookie', newOAuthBrowser());
+      res.setHeader('Content-Security-Policy', `${headers['Content-Security-Policy']}; style-src 'self'`);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(html);
     }

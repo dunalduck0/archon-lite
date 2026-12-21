@@ -4,12 +4,37 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Archon-Lite</title>
+  <link rel="stylesheet" href="/oauth.css">
+  <script src="/oauth-theme.js"></script>
   <script src="/oauth.js" defer></script>
 </head>
 <body>
-  <main>
+  <header class="masthead">
+    <button id="rail-toggle" type="button" aria-controls="session-rail" aria-expanded="true">Workspace menu</button>
     <h1>Archon-Lite</h1>
-    <section id="sign-in" hidden>
+    <div class="theme-control">
+      <label for="theme">Theme</label>
+      <select id="theme" autocomplete="off">
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </div>
+  </header>
+  <div class="shell">
+    <aside id="session-rail" aria-label="Workspace">
+      <p class="eyebrow">Shared workspace</p>
+      <div id="workspace-account" hidden>
+        <nav aria-label="Sessions"><a id="back" href="/">All Sessions</a></nav>
+        <p id="viewer"></p>
+        <button id="logout" type="button">Sign out</button>
+      </div>
+    </aside>
+    <main>
+    <section id="sign-in" aria-labelledby="sign-in-heading" hidden>
+      <p class="eyebrow">Shared workspace</p>
+      <h2 id="sign-in-heading">Sign in to Archon-Lite</h2>
+      <p class="description">Open the shared Sessions workspace with your GitHub account.</p>
       <button id="start" type="button">Sign in with GitHub</button>
       <button id="recover" type="button">Continue in this browser</button>
       <p id="device" hidden>Enter <strong id="code"></strong> at
@@ -20,10 +45,7 @@
       </p>
     </section>
     <section id="workspace" hidden>
-      <p id="viewer"></p>
-      <button id="logout" type="button">Sign out</button>
       <h2 id="title">Sessions</h2>
-      <a id="back" href="/" hidden>All Sessions</a>
       <button id="list-artifacts" type="button" aria-controls="session-artifacts" hidden>List artifacts</button>
       <section id="session-artifacts" aria-labelledby="artifact-heading" hidden>
         <h3 id="artifact-heading">Session artifacts</h3>
@@ -124,6 +146,7 @@
       <ol id="turns"></ol>
     </section>
     <p id="status" role="status" aria-live="polite"></p>
-  </main>
+    </main>
+  </div>
 </body>
 </html>

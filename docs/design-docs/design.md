@@ -1,4 +1,4 @@
-# Archon-Lite arena c4 design — v0.28
+# Archon-Lite arena c4 design — v0.29
 
 ## Scope and assumptions
 
@@ -6,6 +6,7 @@ When execution is explicitly enabled, Alice can submit a new Session request for
 
 ### Decisions
 
+- **v0.29 is presentation only:** theme and responsive shell for hosted OAuth sign-in, Sessions list and detail. The [immutable target UI](../target/ui-v1.0.md#2-visual-reference) is visual guidance only; no copied assets or broader target features. [Current markup](../../src/web/oauth.html) demonstrates existing controls, not shell conformance.
 - **Start v0.28 from supplied `b0df558e3b9d5a43b8d737d1d157cb686c951dd5`.** Preserve flows 1–27 except for the explicit extension in flow 28; fixed sources, bindings, pins and separate legacy dispatch stay unchanged. [One-shot live evidence](../versions/report.md#v014--live-per-author-copilot-access) is separate from [controlled queue evidence](../exec-plans/active/oauth-validation.md#progress-log); the [queue live gate](../exec-plans/active/oauth-validation.md#t-24--separate-limited-live-release-gate) remains deferred.
 - **Keep v0.27 BYOK offline-only.** [M-27 evidence](../exec-plans/active/runner.md#progress-log) demonstrated one app send, correlation, volatility and retirement in the offline setup, not CAPI or durable integration. Its approved equivalent device check applies only at the volatile boundary, never to the [fixed resolver](../../src/model/copilot-access-linux.ts).
 - **Approve the strict author-bound lane, not live use.** Flow 28 is opt-in with a fresh marker and distinct CAPI profile. Controlled composition and runner evidence are separate. No live activation, new login profiles or consent in this task; no sudo or shared host changes.
@@ -61,7 +62,7 @@ Same-origin browser edge. Fixtures are injected, never imported from `tests/` by
 
 | Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
 |---|---|---|---|---|
-| C-01 | chat-ui | `src/web/` | Browser | Existing OAuth controls. Proposal: explicit Session artifact list and inert, transient preview. |
+| C-01 | chat-ui | `src/web/` | Browser | Existing OAuth controls; owns theme and responsive shell. Proposal: explicit Session artifact list and inert, transient preview. |
 | C-02 | local-web | `src/server/` | chat-ui | Existing protected OAuth routes. Proposal: validate artifact selectors and reauthorize before private, no-store disclosure. |
 | C-03 | conversation | `src/conversation/` | local-web | Released queue and controls, unchanged. |
 | C-04 | model-adapter | `src/model/` | conversation | Released restricted execution, unchanged. |
@@ -202,7 +203,7 @@ Preserve the [install, protected read and display contract](../exec-plans/active
 
 1. [Offline contract and evidence](../exec-plans/active/runner.md#m-27--qualify-one-app-send-and-volatile-runtime): subscribe before the single `session.send`, after confirmed intent and current original-author check. Require correlated reply and completion within deadline. Pre-send refusal sends nothing; lost acknowledgment, missing correlation or timeout is ambiguity, not cancellation. Ignore late events; never replay. v0.27 exercises the adapter, not durable integration.
 2. Before admitting free text, verify runtime writable roots are private and volatile: kernel `noswap` tmpfs or runtime-scoped private tmpfs with dedicated cgroup zero swap. Keep Landlock, core limits and app fences. Refuse unverifiable confinement; require confirmed retirement before release. Deletion or graceful shutdown alone proves neither.
-3. For the opt-in volatile profile only, prove direct canonical kernel character nodes outside the arena: `/dev/random` (1:8) and `/dev/urandom` (1:9), using non-symlink `lstat` and exact `rdev`. Verify trusted parent and mount provenance; the confined runtime cannot write, replace or redirect either path. Grant only `read-file`. Verify that the effective user namespace mapping leaves the proven backing owner unmapped and accounts for 65534 as the kernel overflow UID; the number alone proves nothing. Fail closed if any check is unproven.
+3. [Authoritative opt-in volatile device verification](../exec-plans/active/runner.md#milestones).
 
 ### 28. Execute a newly eligible OAuth Session request
 
@@ -210,6 +211,12 @@ Preserve the [install, protected read and display contract](../exec-plans/active
 2. Verify opt-in and the install marker at execution admission too. Use the same slot and durable marker clearance as both fixed paths in [flow 21](#21-fence-the-fixed-one-shot-and-fixed-queue). Confirm the conditional claim before execution; Stop/Resume ends at claim. Confirm durable send intent for that exact attempt before send. Noncurrent authority, unconfirmed claim or intent, or incomplete marker proof refuses send. Keep transactions short.
 3. Before send, independently reverify the exact current original authority and binding (including GitHub account proof) and the runtime's [explicit-only credential source](../versions/design-v0.14.md#14-test-copilot-access-for-this-author). Use only that author's exact recorded grant generation; no ambient login, substitute grant or BYOK fallback. The distinct CAPI profile retains flow 27's strict volatile runtime, pinned SDK/CLI/protocol and single-send boundary. Tools, MCP, repository context, hooks, skills and memory stay disabled. `createVolatileRunner` in [the runner source](../../src/model/runner/index.ts) is offline-only today; its fixture configuration is not production authentication.
 4. After a possible send, never replay, even after restart. Missing correlation, lost acknowledgment or timeout is ambiguous; ignore late events. Release shared ownership only after positive retirement and confirmed settlement of the same attempt. Uncertainty, including late intent, keeps the fence. Return only authorized redacted statuses; never expose or persist a raw reply outside volatile runtime state. A new request must be explicitly authored after safe release, not generated from the old attempt.
+
+### 29. Choose a theme and navigate Sessions
+
+System (default), Light and Dark are available before and after sign-in. Remember the choice per browser, synchronize tabs, and follow OS changes in System without reload or wrong-theme flash.
+
+**Proposal:** Use a collapsible desktop rail and single-column phone layout with a keyboard-accessible toggle. Keep native links and existing controls reachable; unavailable preferences fall back to System.
 
 ## Architecture invariants
 
@@ -231,8 +238,10 @@ Keep released [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) 
 - **A-27 — Proposal: artifact isolation and inert disclosure.** Structurally exclude artifact writer, legacy fallback and active rendering paths. Use [controlled environments](../../AGENTS.md#environments) to demonstrate exact empty install, tamper refusal, scope and both authority checks, immutable bounded reads across restart, literal display and no side effects on the exact candidate.
 - **A-28 — Local guarantee only.** Require exact-candidate proof; no CAPI delivery count, remote retention or cancellation guarantee.
 - **A-29 — Separate controlled proofs.** On the exact candidate demonstrate real product composition, durable fencing and GitHub transport with controlled responses; separately demonstrate the actual offline runner. Neither establishes live credential source, credit use or CAPI acceptance. See [Environments](../../AGENTS.md#environments).
+- **A-30 — Presentation is not authority.** Persist only theme; retain literal rendering and existing requests, authorization and dispatch restrictions. Text meets WCAG AA contrast in both themes.
 
 ## Open questions and risks
 
+- **Shell behavior unverified:** first paint, cross-tab updates and narrow keyboard navigation need browser evidence.
 - **Live activation unproven and out of scope.** Requires separate authorization, actual positive preflight for the exact candidate in a permitted rootless runtime, and already-admitted exact authority with actual explicit-only source proof. No mocks, policy changes, new profiles or consent to fill gaps. Uncertain fences can block across restart; no manual unfence.
 - **Retained risks.** Artifact screening is not a guarantee; no ingestion outside approved synthetic seeding. [Memory diagnostics](../exec-plans/active/memory-saves.md#progress-log) and [query timings](../exec-plans/active/memory-query.md#progress-log) do not prove artifact behavior. Target redaction/tools, broader queries, live gates and [simulation risks](../versions/design-v0.10.md#open-questions-and-risks) remain.

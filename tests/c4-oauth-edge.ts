@@ -8,6 +8,8 @@ import { promisify } from 'node:util';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { interruption, withBrowser } from './c4-browser-fixture.ts';
 import { origin } from './c4-hosted-support.ts';
+import { admittedShell, armShellPaint, assertOnlyThemeStored, checkPaint, oauthShellAssets, rejectLateTheme,
+  shellLayout, signedOutThemes, type Theme } from './c4-oauth-shell.ts';
 
 // Windows, same candidate: set C4_OAUTH_RUN_ID and C4_TLS_SPKI from the
 // supervisor's readiness line, then node tests/c4-oauth-edge.ts --controlled.
@@ -342,8 +344,17 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   const metadataButton = (page: Page) => page.getByRole('button', { name: 'Check repository metadata', exact: true });
   const metadataResult = (page: Page) => page.locator('#metadata-result');
   let id: string | undefined;
-  async function recoverAs(page: Page, actor: string) {
-    await recover(page).click();
+  stage = 'OAuth shell deliberately late paint calibration';
+  await rejectLateTheme(a);
+  stage = 'OAuth shell signed-out first paint and cross-tab themes';
+  await signedOutThemes(a, b);
+  await oauthShellAssets(a);
+  async function recoverAs(page: Page, actor: string, theme?: Theme) {
+    if (theme) {
+      await checkPaint(page, async () => {
+        await Promise.all([page.waitForURL(`${origin}/`, { waitUntil: 'commit', timeout: 8_000 }), recover(page).click()]);
+      }, theme);
+    } else await recover(page).click();
     await visible(page, '#viewer');
     const listed = await read(page);
     assert.ok(listed.status === 200 && listed.viewer === actor && typeof listed.session === 'string' &&
@@ -353,7 +364,13 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       assert.equal(await queueButton(page).count(), 0);
       assert.equal(await checkButton(page).count(), 0);
       assert.equal(await metadataButton(page).count(), 0);
-      await page.locator(`#sessions a[href="/sessions/${id}"]`).click();
+      const session = page.locator(`#sessions a[href="/sessions/${id}"]`);
+      if (theme) {
+        await checkPaint(page, async () => {
+          await Promise.all([page.waitForURL(`${origin}/sessions/${id}`, { waitUntil: 'commit', timeout: 8_000 }),
+            session.press('Enter')]);
+        }, theme);
+      } else await session.click();
     }
     await visible(page, '#viewer');
     assert.equal((await read(page, `/api/sessions/${id}`)).viewer, actor);
@@ -380,16 +397,24 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     await recover(page).click();
     await page.getByText('Not admitted.', { exact: true }).waitFor();
     assert.ok(!await page.locator('#device').isVisible());
+    if (i === 0) {
+      stage = 'OAuth shell signed-out keyboard, visible error and layout';
+      await shellLayout(page, 'sign-in');
+      stage = 'fresh and synthetic browser admissions (no device start)';
+    }
     const { stdout: value, stderr } = await remote(`cat ${fixture}`);
     assert.ok(!stderr && /^[A-Za-z0-9_-]{43}$/.test(value));
     await context.addCookies([{ name: authCookies[2], value, domain: new URL(origin).hostname, path: '/',
       secure: true, httpOnly: true, sameSite: 'Strict' }]);
     await signInPage(page);
-    await recoverAs(page, actor);
+    await recoverAs(page, actor, i === 0 ? 'dark' : 'light');
     await currentCookies(context);
   }
   assert.ok(id);
   const detail = `/sessions/${id}`;
+  stage = 'OAuth shell admitted reload, native links and responsive layout';
+  await admittedShell(a, detail, 'dark');
+  await checkPaint(b, () => b.reload({ waitUntil: 'commit', timeout: 8_000 }), 'light');
   const api = `/api${detail}/copilot-validation`;
   const probe = `${origin}/api${detail}/copilot-access`;
   const metadata = `${origin}/api${detail}/repository-metadata`;
@@ -445,9 +470,13 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     assert.ok(!await page.locator('#device').isVisible());
     await context.clearCookies();
   };
-  const signOut = async (page: Page, context: BrowserContext) => {
+  const signOut = async (page: Page, context: BrowserContext, theme?: Theme) => {
     const saved = await currentCookies(context);
-    await revoke(page);
+    if (theme) {
+      await checkPaint(page, async () => {
+        await Promise.all([page.waitForURL(`${origin}/login`, { waitUntil: 'commit', timeout: 8_000 }), revoke(page)]);
+      }, theme);
+    } else await revoke(page);
     await verifySignedOut(page, context, saved);
   };
 
@@ -559,7 +588,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       '<img src="/artifact-must-not-fetch">\thttps://example.invalid/path\n/absolute/path');
     assert.equal(await page.locator('#artifact-preview :is(a, img, b, iframe, script, [download])').count(), 0);
     assert.equal(page.url(), `${origin}${detail}`);
-    assert.ok(await page.evaluate(() => localStorage.length === 0 && sessionStorage.length === 0));
+    await assertOnlyThemeStored(page);
   };
   await Promise.all([listArtifact(a, 'No artifacts.'), listArtifact(b, 'No artifacts.')]);
   assert.deepEqual(artifactRequests, [['list'], ['list']]);
@@ -568,6 +597,9 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await listArtifact(a, 'Artifacts listed.');
   assert.equal(await artifactItems(a).count(), 20);
   await literalPreview(a, 21);
+  await shellLayout(a, 'detail');
+  assert.equal(await a.locator('#artifact-body').textContent(),
+    '<img src="/artifact-must-not-fetch">\thttps://example.invalid/path\n/absolute/path');
   await artifactButton(a, 'Next artifacts').click();
   await result(a, 'Artifacts listed.');
   assert.equal(await artifactItems(a).count(), 1);
@@ -748,7 +780,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       assert.equal(await results.locator('b').count(), 0);
       assert.equal(await panel.locator('textarea:visible, [contenteditable]:visible').count(), 0);
       assert.equal(await memoryButton(page, 'Revise note').count(), 0);
-      assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+      await assertOnlyThemeStored(page);
       assert.deepEqual(paths, ['list', 'detail', 'history']);
       if (phase === 'after') {
         const read = `${base}list`;
@@ -929,7 +961,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     assert.equal(await filterLinks(bobFilter).count(), 0);
   }, true);
   for (const page of filterPages) {
-    assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    await assertOnlyThemeStored(page);
     await page.close();
   }
   assert.ok(JSON.stringify(await memoryReads('after')) === JSON.stringify(beforeMemory));
@@ -972,7 +1004,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     await memoryButton(stale, 'Check my save').click();
     await result(stale, 'Original save confirmed.');
     assert.deepEqual(memorySaves, ['0:create', '0:revise', '0:revise', '0:revise', '0:reconcile']);
-    assert.deepEqual(await stale.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    await assertOnlyThemeStored(stale);
     await memoryButton(stale, 'Close Memory').click();
     assert.equal(await memoryButton(stale, 'Check my save').isVisible(), false);
     assert.equal(await stale.locator('#memory-results').textContent(), '');
@@ -1069,7 +1101,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       await result(page, 'Memory read complete.');
       assert.deepEqual(requests.at(-1), { author: 'all' });
       assert.equal(await text.inputValue(), '');
-      assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+      await assertOnlyThemeStored(page);
     }));
   } finally { await Promise.all(queryPages.map(page => page.close())); }
   await send('memory-query-checked');
@@ -1355,12 +1387,13 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   stage = 'logout clears a delayed Sessions query and denies stale navigation';
   const [logoutFilter, staleFilter] = await Promise.all([aContext.newPage(), aContext.newPage()]);
   try {
+    await armShellPaint(logoutFilter);
     await Promise.all([logoutFilter, staleFilter].map(async page => {
       await visit(page, '/');
       await filterOpen(page).click();
       await applyFilter(page, 'all', true);
     }));
-    await pauseSessionResponse(logoutFilter, () => signOut(logoutFilter, aContext));
+    await pauseSessionResponse(logoutFilter, () => signOut(logoutFilter, aContext, 'dark'));
     assert.ok(!await filterOpen(logoutFilter).isVisible());
     assert.equal(await filterLinks(logoutFilter).count(), 0);
     await filterApply(staleFilter).click();
@@ -1379,7 +1412,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await visit(b, detail);
   await listArtifact(b, 'Artifacts listed.');
   const beforeLogout = artifactRequests[1].length;
-  await pauseArtifact(b, 'detail', () => signOut(b, bContext));
+  await pauseArtifact(b, 'detail', () => signOut(b, bContext, 'light'));
   assert.equal(b.url(), `${origin}/login`);
   await clearedArtifacts(b);
   assert.ok(!await b.locator('#session-artifacts').isVisible());
@@ -1692,14 +1725,17 @@ try {
     console.log('Both independent approval gates passed the offline rehearsal.');
   } else await pair();
 } catch (error) {
-  const where = error instanceof Error ? /c4-oauth-edge\.ts:\d+/.exec(error.stack ?? '')?.[0] : undefined;
+  const where = error instanceof Error ? /c4-oauth-(?:edge|shell)\.ts:\d+/.exec(error.stack ?? '')?.[0] : undefined;
   const checkpointFailure = error instanceof Error &&
     /^Checkpoint [a-z-]+: (?:deadline or interruption|unexpected status output|SSH failed)\.$/.test(error.message)
     ? ` ${error.message}` : '';
   const statusFailure = error instanceof Error && error.name === 'AssertionError' &&
     error.message.startsWith('Shared validation status HTTP ')     ? ` ${error.message}` : '';
   const gateFailure = error instanceof Error && ['Candidate, pin or rehearsal mismatch', 'Eligible recovery absent',
-    'Existing arena profile required'].includes(error.message) ? ` ${error.message}.` : '';
+    'Existing arena profile required', 'Wrong rendered palette at first paint or FCP',
+    'Missing frame evidence around first paint and FCP', 'Missing paint trace',
+    'Deferred admission was not held during paint', 'Deferred admission request did not resume'
+  ].includes(error.message) ? ` ${error.message}.` : '';
   console.error(`OAuth Edge pair failed or stopped pending at ${stage}${where ? ` (${where})` : ''}.${checkpointFailure}${statusFailure}${gateFailure}`);
   process.exitCode = 1;
 } finally {

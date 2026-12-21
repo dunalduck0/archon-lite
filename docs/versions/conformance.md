@@ -1,6 +1,6 @@
 # v1.0 target conformance — interim matrix
 
-**2026-12-21 · Evidence baseline: v0.27 (`b0df558`) plus the partial M-28 checkpoint · Not release readiness.** The immutable [design target][D] and [UI target][U] are the requirements; the [full arena evidence report][R] and checkpoint logs are the evidence. v0.14 (`572d146`) is the last live-accepted release: two real authors each sent one fixed Copilot prompt, serially. Later controlled checkpoints do not extend that live claim. [M-28][C28] adds controlled worker, acknowledgment-loss and browser projection evidence but no hosted-to-isolated CAPI proof; production activation is refused and no conformance grade changes.
+**2026-12-21 · Evidence baseline: v0.29 controlled checkpoint · Not release readiness.** The immutable [design target][D] and [UI target][U] are the requirements; the [full arena evidence report][R] and checkpoint logs are the evidence. v0.14 (`572d146`) is the last live-accepted release: two real authors each sent one fixed Copilot prompt, serially. Later controlled checkpoints do not extend that live claim. [M-28][C28] adds controlled worker, acknowledgment-loss and browser projection evidence but no hosted-to-isolated CAPI proof; production activation is refused. [M-29][C29] qualifies the OAuth theme and responsive shell.
 
 - **Real** — the exact, bounded requirement in the row is implemented and supported by evidence of the actual mechanism. Controlled runs with real PostgreSQL, HTTPS, Edge or Docker can prove local behavior, not a live-provider claim.
 - **Stand-in** — the behavior exists only on a fixed, synthetic, legacy or operator-only path that substitutes for the target capability. A fixed prompt is still a stand-in for a general task even if the provider is real.
@@ -8,7 +8,7 @@
 
 The **Controlled / source** column includes code inspection, fixtures and actual infrastructure with controlled inputs; **Live** cites historical real service use only, not a rerun on `b0df558`. A dash means no applicable evidence cited. An evidence link on a Missing row supports the stated limitation, not conformance. Nothing was requalified for this matrix.
 
-**Coverage:** 177 rows — 30 Real, 29 Stand-in, 118 Missing — including all 8 invariants, 9 design scenarios and 5 UI scenarios. These counts describe the matrix, not a readiness score.
+**Coverage:** 177 rows — 35 Real, 29 Stand-in, 113 Missing — including all 8 invariants, 9 design scenarios and 5 UI scenarios. These counts describe the matrix, not a readiness score.
 
 ## Architecture and scope
 
@@ -160,12 +160,12 @@ All nine [design §6 scenarios][DS] are graded end to end.
 | ID | Target requirement | Grade | Controlled / source | Live |
 |---|---|---|---|---|
 | U01 | Sessions covers hosted sign-in/home/detail; Web renders, Sessions supplies data, Identity signs in | Real | [OAuth entry][App], [OAuth UI][Web] | [Sign-in and shared Sessions][L13] |
-| U02 | Quiet, neutral coder-friendly look, consistent in light and dark | Missing | [Baseline OAuth markup][Web]; no target styling/theme proof | — |
+| U02 | Quiet, neutral coder-friendly look, consistent in light and dark | Real | [Shared theme and shell][C29] | — |
 | U03 | Session rows are ordinary links (click, context-menu new tab/window, middle-click, bookmark) | Real | [Native anchors][WebJS], [protected navigation][C25] | — |
 | U04 | Every PR entry is a real bookmarkable link | Stand-in | [Synthetic PR status][C09], no actual PR list | — |
 | U05 | Every openable file is a real bookmarkable link | Missing | [In-page text preview][C26] | — |
-| U06 | Collapsible left sidebar on every page | Missing | [OAuth markup][Web] has no sidebar | — |
-| U06a | Narrow screens use one column and a compact sidebar toggle | Missing | [OAuth markup][Web] has no adaptive navigation | — |
+| U06 | Collapsible left sidebar on every page | Missing | [Desktop workspace rail][C29]; full page coverage not established | — |
+| U06a | Narrow screens use one column and a compact sidebar toggle | Real | [Responsive shell proof][C29] | — |
 | U07 | Only GitHub as sign-in provider, with GitHub button | Real | [OAuth screen][Web] (same-browser recovery is not another provider) | [GitHub device sign-in][L13] |
 | U08 | Unadmitted account sees only a not-admitted message | Missing | [Admission denial][Identity]; exact target denial screen not demonstrated | — |
 | U09 | Bottom GitHub avatar menu includes login, Theme and Sign out | Missing | [Standalone logout button][Web], no avatar menu | — |
@@ -173,11 +173,11 @@ All nine [design §6 scenarios][DS] are graded end to end.
 | U10a | Cross-site requests cannot sign a member out | Real | [Origin-checked POST][HTTP] | — |
 | U10b | Sign out is a form | Missing | [Scripted button][Web], not a form | — |
 | U11 | Running and queued tasks continue despite sign-out | Stand-in | [Fixed queue][C15]; no general task dispatch | — |
-| U12 | System default, Light and Dark choice also available at sign-in and saved per browser | Missing | [OAuth UI][Web] | — |
-| U13 | Theme syncs across tabs, follows OS changes without reload, and avoids initial wrong-theme flash | Missing | [OAuth UI][Web] | — |
+| U12 | System default, Light and Dark choice also available at sign-in and saved per browser | Real | [Sign-in and browser theme proof][C29] | — |
+| U13 | Theme syncs across tabs, follows OS changes without reload, and avoids initial wrong-theme flash | Real | [Same-profile tab and first-paint proof][C29] | — |
 | U14 | Monospace typography for code, paths, SHAs and PR references | Missing | [Literal preformatted text only][C26] | — |
 | U14a | Syntax highlighting in light and dark palettes | Missing | [Literal preformatted text only][C26] | — |
-| U15 | WCAG AA text contrast in both themes | Missing | [OAuth UI][Web]; no paired AA proof | — |
+| U15 | WCAG AA text contrast in both themes | Real | [Measured theme text contrast at desktop and phone widths][C29] | — |
 | U16 | Consistent green passing/merged, red failing, amber running | Missing | [Synthetic status][C09], no target palette qualification | — |
 | U17 | Home lists all shared Sessions to admitted members | Real | [All Sessions query][C25] | [One shared Session][L13] |
 | U18 | New session box above list | Missing | [Retained Sessions only][C25], [OAuth UI][Web] | — |
@@ -263,6 +263,7 @@ On a new published checkpoint, record the exact commit, release/checkpoint statu
 [C26]: report.md#v026--oauth-session-artifact-reads-controlled-checkpoint
 [C27]: report.md#v027--single-application-send-and-volatile-runtime-controlled-checkpoint
 [C28]: ../exec-plans/active/pending-dispatch.md#progress-log
+[C29]: ../exec-plans/active/oauth-shell.md#progress-log
 [Ubuntu]: ../exec-plans/active/queue.md#progress-log
 [App]: ../../src/server/start-oauth.ts
 [Identity]: ../../src/server/oauth-admission.ts

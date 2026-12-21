@@ -212,3 +212,10 @@
 - **Adds:** Durable eligibility, original-author binding, shared fencing, claim/intent, settlement and protected status. Production rejects attempts to enable the incomplete path at startup; normal OAuth remains record-only for pending requests.
 - **Evidence:** Actual PostgreSQL lost-intent-ack and lost-settlement-ack cases demonstrated that unresolved work holds the shared fence across restart without replay. The controlled pinned Windows Edge pair read back redacted claimed and ambiguous states; those rows were seeded, not executed via the browser. The real isolated runner qualification remains offline BYOK only.
 - **Blocker:** The LAN app cannot itself pass the loopback-only author runner guard. It needs a separately owned launcher/runner transport and positive CAPI credential-source, authorized egress and retirement proof. No provider, GitHub effect, or live acceptance is claimed.
+
+## v0.29 — OAuth theme and responsive shell (controlled checkpoint)
+
+- **Artifacts:** [Design](../design-docs/design.md#29-choose-a-theme-and-navigate-sessions) and [M-29](../exec-plans/active/oauth-shell.md#progress-log).
+- **Adds:** System, Light and Dark modes before and after sign-in, same-browser synchronization and prepaint application. The OAuth workspace gains a collapsible desktop rail and single-column phone layout without changing protected navigation.
+- **Verification:** Windows and Ubuntu package gates and actual pinned Edge passed on the 134-input candidate. Two tabs of one disposable profile proved synchronization; the first-paint check rejected an intentional late theme. Minimum measured text contrast was 6.64:1 at 1280 and 360 CSS px.
+- **Deferred:** Full target UI, including PR and file views, and independent review.
