@@ -41,6 +41,12 @@ Review these sources against each other, following explicit references to specs 
 3. **Implemented:** Use code only as evidence for a specific documented claim about existing behavior. When needed, trace an input from the caller through guards to the return and state change. Do not treat unfinished work as a contradiction or report unrelated code defects.
 4. **Verified:** Compare the `DESIGN` §6 scenarios and relevant §4 invariants with each milestone's `Done when`, exact command and concrete run place. Could they pass while the promise fails? Check whether cited results support the claimed target, revision and outcome. Distinguish intended behavior, static evidence and observed execution.
 
+## Check the level of detail
+
+A design states observable behavior, ownership and the contracts between components, and leaves private implementation choices open. Flag a prescribed mechanism and suggest the outcome instead, leaving the mechanism to the owning component. For example, "send a Content-Security-Policy header" becomes "opened artifacts never run scripts or load remote content".
+
+Check that each trust boundary, such as who holds credentials or which untrusted input enters which component, has an owner and a stated outcome or invariant.
+
 ## Report
 
 Trace every behavior internally; report exceptions, not a checklist. Keep scope and limitations to one sentence each. Aim for 60 words per finding. No sublists, repeated citations or new requirements. Treat supplied files as excerpts unless established as the complete deliverable. An absent import target or omitted test is a review limitation, not evidence that the product is broken.

@@ -1,6 +1,6 @@
 # Archon-Lite Repository Map
 
-Archon-Lite is a local-first coding agent with one shared Session interface on Ubuntu 26 Server.
+Archon-Lite is a self-hosted coding agent that a small team shares through one browser interface, Sessions, on an Ubuntu 26 server.
 
 ## Design and planning handoff
 
@@ -14,8 +14,11 @@ The owning session dispatches the authors in sequence, not through nested calls 
 ## Document Map
 
 - [Design](docs/design-docs/design.md) (`DESIGN`): product decisions, assumptions, mechanisms, component contracts, flows and invariants.
+- [UI design](docs/design-docs/ui.md): Sessions pages, theme, artifact browsing and rendering safety, with reference screenshots; part of `DESIGN`.
+- [Edge and SSH probe](docs/design-docs/edge-ssh-probe.md): live release-test procedure for the disposable Windows Edge profile and the Ubuntu server.
 - [Execution plan](docs/exec-plans/active/plan.md) (`PLAN`): sequencing, approval, enforcement and progress evidence.
 - [Review and PR lifecycle](docs/review-pr-lifecycle.md) (`LIFECYCLE`): the whole review and PR sequence, from draft PR to merge.
+- [README](README.md): repository overview and the PostgreSQL image mirror used by CI.
 
 The `DESIGN` and `LIFECYCLE` paths are fixed on purpose: custom agents and hooks reference them by exactly these paths. Agents must not rename, move or split these files, add alternative policy files or redirect these links. For `PLAN`, only the `plan.md` entry point and the `docs/exec-plans/active/` folder are fixed; it may link `plan-<slug>.md` files in that folder. Changing a path requires an explicit owner decision and matching updates to every agent definitions block and the hooks.
 
@@ -24,4 +27,16 @@ The `DESIGN` and `LIFECYCLE` paths are fixed on purpose: custom agents and hooks
 - [talk-feature](.github/agents/talk-feature.agent.md) records design decisions.
 - [plan-feature](.github/agents/plan-feature.agent.md) updates `PLAN`, acceptance evidence and the test approach.
 - [code-feature](.github/agents/code-feature.agent.md) implements approved assignments; [simplify-code](.github/agents/simplify-code.agent.md) checks the change for unnecessary complexity.
-- [review-design-docs](.github/agents/review-design-docs.agent.md), [review-code-quality](.github/agents/review-code-quality.agent.md) and [review-code-security](.github/agents/review-code-security.agent.md) review written changes.
+- [review-design-docs](.github/agents/review-design-docs.agent.md), [review-code-quality](.github/agents/review-code-quality.agent.md) and [review-code-security](.github/agents/review-code-security.agent.md) review written and implementation changes.
+
+## Layout
+
+<!-- Only code-feature updates this section to match the repository folders before publishing each milestone. -->
+
+## Environments
+
+| Environment | What it is | What you can do with it |
+|---|---|---|
+| Windows machine | Runs the GitHub Copilot app, where the user drives agents that write Archon-Lite's code. Archon-Lite is not deployed or run here. | Edit code, run agents, commit, push and open PRs. Run one non-interactive command at a time on the Ubuntu server with `ssh homeserver-dev '<command>'`. Open Sessions in Edge once deployed; browser tests use a disposable profile. |
+| GitHub Actions | Runs `npm run gate` on pushes and PRs with Node 24 and Docker, including PostgreSQL integration tests. Scripted browser checks are planned. | Check whether a commit passes the required gate before merge. |
+| Ubuntu server | The home server `homeserver-dev`, running rootless Docker 29 with no sudo. PostgreSQL runs only in containers. SSH forwarding is disabled; test servers bind to `192.168.1.55:<port>` with self-signed TLS and Edge reaches them over the LAN. | Deploy and run Archon-Lite, and test it end to end over `ssh homeserver-dev` and in Edge from Windows. |

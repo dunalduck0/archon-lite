@@ -1,9 +1,5 @@
 # Archon-Lite design
 
-**Design draft · First self-hosted release**
-
-This draft defines behavior and component contracts. UX and implementation planning are deferred.
-
 ## 1. Purpose and scope
 
 An engineer signs in with GitHub, opens **Sessions** in Edge and requests a repository change. The agent designs, implements and tests it, then follows the pull request through merge. The engineer can close the browser and return later to see the result or the next action needed.
@@ -46,9 +42,9 @@ flowchart LR
 
 | Component | What it owns |
 |---|---|
-| Web | Browser requests, responses and live updates. |
+| Web | Browser pages, requests, live updates, theme and safe rendering of conversations and artifacts. |
 | Identity | GitHub sign-in, roster membership and per-user credentials. |
-| Sessions | Turns, history, queued tasks, SDK sessions, Stop, Resume and recovery. Tracks each run's worktree, GitHub actions, PR status and repair attempts. |
+| Sessions | Turns, history, queued tasks, SDK sessions, Stop, Resume and recovery. Tracks each run's worktree, GitHub actions, PR status and repair attempts. Lists each session's PRs and artifacts. |
 | Memory | Shared entries, attribution, search and structured queries. No run control. |
 | Agent tools | Permission checks and execution of SDK tool requests, including worktree edits, builds, tests and GitHub writes. |
 
@@ -59,7 +55,7 @@ flowchart LR
 | Web → Identity → GitHub | GitHub verifies the account. Identity checks admission before Web grants access. |
 | Web → Sessions | Sessions checks submission and control rights. It acknowledges a task only after committing both message and queued run. |
 | Sessions → Identity | Identity resolves the original author's credentials, not the turn holder's. Missing credentials fail the run without fallback. |
-| Sessions → Copilot SDK | Sessions registers tools on creation and resume. Each user has a separate `CopilotClient`, SDK sessions, private files and tool bindings. |
+| Sessions → Copilot SDK | Sessions registers tools on creation and resume. Each user has a separate `CopilotClient`, SDK sessions and tool bindings. Files in an SDK session's `files/` folder are shared session artifacts. |
 | Copilot SDK → Agent tools | Handlers verify run permissions. The model cannot change the author or expand scope. |
 | Agent tools → [Sessions](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/session/query.ts#L199-L251) or [Memory](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/memory.ts#L2206-L2221) | Both modules return redacted results and prevent duplicate writes on retry. |
 | Agent tools → Dev container | Builds and tests run inside the container. Startup failure blocks execution; no host fallback. |
@@ -77,7 +73,7 @@ flowchart LR
 
 Admit members by verified GitHub account ID. Check admission at sign-in, on protected requests and while streaming updates. An unadmitted browser cannot read history, search results or live events. Enforce the ten-account maximum even when two admissions race for the last place.
 
-All admitted members see the same redacted workspace, including retained repository-derived content. There is no repository enrollment step or per-reader GitHub check for stored content. **This assumes contributors may share that content with the whole roster, including future members.** Reading it grants no access to the source repository. Direct GitHub operations use the task author's own permissions.
+All admitted members see the same workspace, including retained repository-derived content. There is no repository enrollment step or per-reader GitHub check for stored content. **This assumes contributors may share that content with the whole roster, including future members.** Reading it grants no access to the source repository. Direct GitHub operations use the task author's own permissions.
 
 At most one member holds the turn in a session. Claiming it replaces the previous holder's right to submit, not their control over accepted runs. Only a run's submitter may stop or resume it. New tasks queue in submission order behind active work. Different sessions can progress concurrently.
 
@@ -104,7 +100,7 @@ Each accepted task creates one run bound to its authenticated author and target 
 |---|---|
 | Queued | The task is durable. It starts when the session and host have capacity. Show the queue rather than silently refusing work. |
 | Running | Only the current execution may advance the session. Late callbacks from a stopped or superseded execution cannot commit progress or initiate another action. |
-| Waiting | The agent needs a user's answer, a CI result or a required review. Show what's pending. Release execution capacity and the model request. Continue when the answer or result arrives unless stopped. |
+| Waiting | The agent needs the author's answer, a CI result or a required review. Show what's pending. Release execution capacity and the model request. Continue when the answer or result arrives unless stopped. |
 | Stopped | The run no longer holds the session. Only its author may resume it, when the session is free. |
 | Blocked | Safe progress requires intervention. Show the last confirmed step, reason and next action. Do not loop or silently repeat the task. |
 | Finished | Report verified success or a specific failure. An authorization failure identifies the affected service and tells the author how to restore access. |
@@ -140,20 +136,24 @@ The agent gets **up to three automatic repair attempts**. The proposed rule is t
 
 If the third fix passes CI but needs human review, Sessions waits for approval and the PR can still merge. If a fourth fix is needed, Sessions blocks the run and reports the remaining failure.
 
+### Browser interface
+
+The [UI design](ui.md) defines the Sessions pages, theme, artifact browsing and rendering safety.
+
 ## 4. System invariants
 
 These rules hold across components, including during retries, handoffs and recovery.
 
 | ID | What must always hold |
 |---|---|
-| INV-1 · Shared workspace | Every admitted member can read every session and shared memory entry. Only the turn holder can submit a task. Only the submitter can stop or resume their run. |
+| INV-1 · Shared workspace | Every admitted member can read every session and shared memory entry and list every artifact. Only the turn holder can submit a task. Only the submitter can stop or resume their run. |
 | INV-2 · Independence | Lite imports no Archon code, history, schemas, containers or runtime. Neither build nor runtime depends on Azure services, SDKs, credentials or private feeds. |
 | INV-3 · Authorship | A run stays bound to its original author and repository. Use only that author's GitHub credentials and per-user Copilot client, including after restart. |
 | INV-4 · Durability | Disconnecting does not stop work. Recover committed progress or explain the blocker. Stopped runs stay stopped. Never blindly repeat an uncertain external write. |
 | INV-5 · Delivery | Automate routine delivery without extra approvals. Merge only the tested commit when GitHub's required checks, reviews and branch rules permit it. |
 | INV-6 · Isolation | Local builds and tests run only in a dev container, without host control sockets, credentials or other runs' worktrees. |
 | INV-7 · Admission | Admit at most ten GitHub accounts. Start with two until the workspace owner approves expansion. |
-| INV-8 · Redaction | Redact secrets before storing content in PostgreSQL, writing logs or displaying output. If redaction fails, withhold the content. No user override. |
+| INV-8 · Redaction | Redact secrets once, as content enters Archon-Lite, before it is stored in PostgreSQL or written to logs. Conversations and live updates show only that redacted content. If redaction fails, withhold the content. No user override. |
 
 ## 5. Non-functional requirements
 
