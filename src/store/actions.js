@@ -39,6 +39,30 @@ export const schema = `
 const memory = `SELECT m.id, m.text, m.author, m.version, m.request_id AS "runId", r.session_id AS "sessionId"
   FROM memory m JOIN runs r USING(request_id)`;
 
+export const sharedBody = 'archon-lite c2 v1.19 memory\n';
+
+export function sharedMemoryId(requestId) {
+  if (typeof requestId !== 'string' || !requestId || requestId.includes('\0') || requestId.length > 100) return null;
+  return `c2-shared-${requestId}`;
+}
+
+export async function searchMemory(rows, author, text) {
+  return rows(`${memory} WHERE ($1::text IS NULL OR m.author=$1) AND strpos(lower(m.text),lower($2))>0
+    ORDER BY m.id COLLATE "C" LIMIT 21`, [author ?? null, text ?? '']);
+}
+
+// One stored row per run request. Call identity is not part of the key, and a
+// failed or conflicting insert does not echo the requested body.
+export async function commitShared(rows, run) {
+  const id = sharedMemoryId(run?.requestId);
+  if (!id || typeof run?.author !== 'string') return null;
+  await rows(`INSERT INTO memory(id,text,author,request_id) VALUES($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING`,
+    [id, sharedBody, run.author, run.requestId]);
+  const [row] = await rows(`${memory} WHERE m.id=$1`, [id]);
+  if (!row || row.text !== sharedBody || row.author !== run.author || row.runId !== run.requestId) return null;
+  return row;
+}
+
 // One passage per public message; internal transitions and receipts are never projected.
 const passages = `SELECT r.session_id AS "sessionId", r.request_id AS "runId", r.author,
     r.seq, p.kind, p.text, p.ordinal

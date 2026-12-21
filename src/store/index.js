@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { simulator } from './service.js';
 import { randomUUID } from 'node:crypto';
-import { act, schema } from './actions.js';
+import { act, commitShared, schema, searchMemory } from './actions.js';
 import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
 import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, claimProbeMerge, claimProbeUpdate, claimRepairOpen, finishProbeMerge, finishProbeUpdate, finishRepairOpen, loadCopilotGrant, loadGithubGrant, loadProbeGrant, prepareRepositoryEvidence, readProbeAttempt, readProbeMerge, readProbeUpdate, readRepair, readRepairOpen, readRepositoryEvidence, saveRepair, watchProbeUpdate, schema as accessSchema } from './access.js';
 
@@ -102,6 +102,10 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
         state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped'))
       );
       CREATE TABLE IF NOT EXISTS permission_attempts (
+        author text PRIMARY KEY, request_id text NOT NULL,
+        state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped'))
+      );
+      CREATE TABLE IF NOT EXISTS shared_attempts (
         author text PRIMARY KEY, request_id text NOT NULL,
         state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped'))
       );
@@ -562,6 +566,35 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       await db.query(`UPDATE permission_attempts SET state=$3
         WHERE author=$1 AND request_id=$2 AND state='unresolved'`, [String(author), requestId, state]);
     }),
+    claimShared: (author, requestId) => transaction(async () => {
+      if (!/^[1-9]\d{0,19}$/.test(String(author ?? '')) || typeof requestId !== 'string' || !requestId) throw Error('Invalid');
+      const busy = await one(`SELECT count(*)::int AS n FROM runs WHERE ${occupied}`);
+      if (busy.n) return { claimed: false };
+      const inserted = await one(`INSERT INTO shared_attempts(author, request_id, state)
+        VALUES($1,$2,'unresolved') ON CONFLICT (author) DO NOTHING RETURNING author`, [String(author), requestId]);
+      return { claimed: !!inserted };
+    }),
+    finishShared: (author, requestId, state) => transaction(async () => {
+      if (state !== 'accepted' && state !== 'stopped') throw Error('Invalid');
+      await db.query(`UPDATE shared_attempts SET state=$3
+        WHERE author=$1 AND request_id=$2 AND state='unresolved'`, [String(author), requestId, state]);
+    }),
+    commitSharedEntry: (run, admit, callId) => transaction(async () => {
+      if (typeof callId !== 'string' || !callId || callId.includes('\0')) throw Error('Invalid');
+      await authorize(run, admit);
+      const saved = await commitShared(rows, run);
+      if (!saved) throw Error('Unavailable');
+      const current = await one(`SELECT status, version FROM runs WHERE request_id=$1 AND author=$2`,
+        [run.requestId, run.author]);
+      if (!current || current.status !== 'running' || current.version !== run.version) throw Error('Unavailable');
+      return saved;
+    }),
+    queryAuthorEntries: (author, admit) => serial(async () => {
+      if (typeof admit !== 'function') throw Error('Unauthorized');
+      admit(String(author));
+      policy?.verify(author);
+      return searchMemory(rows, String(author), undefined);
+    }),
     async close() {
       closed = true;
       await tail;
@@ -663,7 +696,8 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     }),
     claim: (capacity = 1) => serial(() => one(`WITH heads AS (
         SELECT DISTINCT ON (session_id) seq, status, version, questions, target FROM runs
-        WHERE ${occupied} AND request_id NOT IN (SELECT request_id FROM permission_attempts)
+        WHERE ${occupied} AND request_id NOT IN (
+          SELECT request_id FROM permission_attempts UNION ALL SELECT request_id FROM shared_attempts)
         ORDER BY session_id, seq
       )
       UPDATE runs SET status='running', ${advance}
@@ -673,7 +707,8 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
         ORDER BY seq LIMIT 1)
       AND (SELECT count(*) FROM runs WHERE status='running') < $1 RETURNING ${fields}`, [capacity])),
     dispatch: (run, start) => serial(async () => {
-      if (await one(`SELECT 1 FROM permission_attempts WHERE request_id=$1`, [run.requestId])) return;
+      if (await one(`SELECT 1 FROM permission_attempts WHERE request_id=$1
+        UNION ALL SELECT 1 FROM shared_attempts WHERE request_id=$1`, [run.requestId])) return;
       const history = await context(run.sessionId);
       const current = await one(`SELECT 1 FROM runs WHERE request_id=$1 AND version=$2 AND status='running'`,
         [run.requestId, run.version]);
@@ -703,7 +738,8 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       } else if (action === 'stop' && ['running', 'waiting', 'blocked'].includes(run.status)) {
         next = 'stopped';
       } else if (action === 'resume' && run.status === 'stopped') {
-        if (await one(`SELECT 1 FROM permission_attempts WHERE request_id=$1`, [requestId])) throw Error('Conflict');
+        if (await one(`SELECT 1 FROM permission_attempts WHERE request_id=$1
+          UNION ALL SELECT 1 FROM shared_attempts WHERE request_id=$1`, [requestId])) throw Error('Conflict');
         if (await one(`SELECT 1 FROM runs WHERE session_id=$1 AND ${occupied}`, [run.sessionId])) throw Error('Conflict');
         next = 'queued';
         if (last && !last.answer) {

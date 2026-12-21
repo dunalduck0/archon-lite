@@ -195,3 +195,12 @@
 - Hook? Yes. For that prompt only, `onPreToolUse` returns `{ permissionDecision: "ask" }` for `write_workspace_file` and `{ permissionDecision: "deny" }` for every other tool. `allow` is the removed pre-allow. `onPermissionRequest` returns `approve-once` only for the one fresh `custom-tool` request of that tool, and denies every other request.
 - Live proof? One prompt, author `51274745`, stored grant, `useLoggedInUser: false`, Ubuntu only. File `c2-v118-permission.txt`, body `archon-lite c2 v1.18 permission` plus LF, in a new `c2-v118-` directory. If the callback does not fire, or the file does not match, stop. No second prompt. No Bob prompt. No token copy. No GitHub write. No `ask_user`. A 401 stops Alice. Do not start a device flow.
 - Approve M-50 and M-51 as written? Yes. Offline and synthetic proof first. The parent runs the one live prompt after both gates. Do not run it during implementation.
+- Live result? The one prompt returned `mismatch`. The SDK responded, the pre-tool decision was ask, and the file bytes did not match. Do not send a second prompt. Not a product pass.
+
+## v1.19
+
+- Approve the shared memory entry, AGENTS.md scope, and the workflow sentence? Yes. One new tool, `write_shared_entry`, no parameters and no grant. Body `archon-lite c2 v1.19 memory` plus LF, attributed to the run author and source run. Retrying the same request does not create a second entry. A query by author with no search term returns that entry. The tool cannot stop, resume, claim a turn, or change run state.
+- Stops? A call that supplies parameters does not write. "The entry differs" includes an author query that does not return that body, author, and source run. If the tool is not called, the entry differs, or the callback does not fire, stop. No second prompt. No Bob prompt. No token copy. No GitHub write. No `ask_user`. A 401 stops Alice. Do not start a device flow. Do not repeat the v1.18 prompt.
+- Hook? For that prompt only, `onPreToolUse` returns ask for `write_shared_entry` and deny for every other tool. `onPermissionRequest` returns approve-once only for the one fresh custom-tool request of that tool, and denies every other request.
+- Approve M-52 and M-53 as written? Yes. Offline and synthetic proof first. The parent runs the one live prompt after both gates. Do not run it during implementation.
+- Live result? The one prompt returned `omitted`. The SDK responded, the callback asked, and the tool was not invoked once. Do not send a second prompt. Not a product pass.

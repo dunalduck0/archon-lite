@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { openStore } from '../store/index.js';
 import { generate, lifecycle, liveClient, standin } from '../model/index.js';
 import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, failedCheckName, failedCheckNumber, failedCheckVerified, fixtureIdentity, githubBrowser, githubPolicy, isolation, openPullBranch, openPullHead, openPullRepository, openVerifiedPull, parentedBranch, parentedPullBranch, parentedPullHead, parentedPullRepository, parentedPullVerified, parentedVerifiedAuthor, presentStored, pushGate, pushRepository, pushVerifiedAuthor, readGate, readVerifiedAuthor, recordedImport, scratchRepositories, storedMatch, storedPrompt } from '../identity/index.js';
-import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
+import { bounded, checked, contentPolicy, eligible, feedback, parseCall, sharedRecord, validId, validRepository } from './content.js';
 import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
 import { reconcile, runCheck } from './container.js';
 import { artifacts } from './files.js';
 import { createPermissionWorkspace, createWorkspace, liveBody, liveFile, permissionBody, permissionFile, permissionInvocation, permissionPrompt, readWorkspaceBytes, removePermissionWorkspace, removeWorkspace, writeWorkspaceFile } from './workspace-file.js';
+import { sharedInvocation, sharedPrompt } from './shared-entry.js';
 import { interactive } from '../model/interactive.js';
 export { contentPolicy };
 
@@ -1021,6 +1022,96 @@ export async function sessions(config, onLoss = () => {}) {
         if (workspace) removePermissionWorkspace(workspace);
         await store.releaseDispatch(author, requestId).catch(() => {});
         await store.finishPermission(author, requestId, sent && observation.matched ? 'accepted' : 'stopped').catch(() => {});
+      }
+    },
+    async proveShared(input) {
+      if (!config.github || !config.exclusive || typeof config.clientFactory !== 'function') throw Error('Copilot denied');
+      const author = admit(input?.author);
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['author', 'login'].includes(key))) throw Error('Copilot denied');
+      if (author !== '51274745' || input.login !== 'dunalduck0') throw Error('Copilot denied');
+      if (await store.occupied()) throw Error('Copilot denied');
+      const ready = await store.copilotReady(author);
+      const handed = acceptCopilotGrant(ready);
+      if (!handed || ready.login !== input.login) throw Error('Copilot denied');
+      const requestId = `shared-${randomUUID()}`;
+      if (!(await store.claimShared(author, requestId)).claimed) throw Error('Copilot denied');
+      let sent = false;
+      let clientsBuilt = 0;
+      const observation = {
+        author, asked: false, approved: 0, denied: 0, invocations: 0, permission: 'none', matched: false,
+        query: false, reason: 'stopped', calls: 0, git: 0, clients: 0, signIn: false, sends: 0
+      };
+      try {
+        const accepted = await store.accept({
+          requestId, text: sharedPrompt, author, fingerprint: fingerprint(sharedPrompt)
+        }, () => { throw Error('Repository denied'); }, author);
+        const claimed = await store.claimToolRun(author, accepted.requestId);
+        if (!claimed) throw Error('Copilot denied');
+        if (!clients.has(author)) {
+          clients.set(author, options => {
+            clientsBuilt += 1;
+            if (options?.useLoggedInUser !== false || typeof options.gitHubToken !== 'string' || !options.gitHubToken) {
+              throw Error('Copilot denied');
+            }
+            return config.clientFactory(author, options);
+          });
+        }
+        let sends = 0;
+        let stateHeld = false;
+        const result = await generate([], sharedPrompt, clients, admit(author), {
+          check,
+          grant: handed.grant,
+          invocation: sharedInvocation,
+          entryTool: async () => {
+            const stored = await store.commitSharedEntry(claimed, admit, randomUUID());
+            await store.confirm(claimed, admit);
+            stateHeld = true;
+            return stored;
+          },
+          confirm: async () => {
+            const current = await store.copilotHandoff(claimed, admit);
+            if (current.version !== handed.version) throw Error('Copilot denied');
+          },
+          dispatched: () => { sends += 1; }
+        });
+        sent = sends > 0;
+        const fresh = await store.queryAuthorEntries(author, admit);
+        const record = sharedRecord(check, result.stored, author, accepted.requestId);
+        const listed = Array.isArray(fresh) ? fresh : [];
+        const hit = record && listed.find(row => row.id === record.id && row.text === record.text &&
+          row.author === author && row.runId === accepted.requestId);
+        const queryOk = !!hit && listed.every(row => row.author === author) && stateHeld &&
+          result.stored?.text === record.text && result.stored?.author === author && result.stored?.runId === accepted.requestId;
+        observation.sends = sends;
+        observation.clients = clientsBuilt;
+        observation.approved = result.tool?.approved ?? 0;
+        observation.denied = result.tool?.denied ?? 0;
+        observation.invocations = result.tool?.invocations ?? 0;
+        observation.asked = result.callback?.decision === 'ask';
+        observation.signIn = result.signIn === true;
+        observation.permission = result.signIn ? 'sign-in' : result.tool?.approved === 1 ? 'approve-once' : 'none';
+        observation.query = queryOk;
+        const responded = result.responded === true && !result.signIn;
+        observation.matched = queryOk && observation.asked && observation.approved === 1 && observation.invocations === 1 &&
+          observation.clients === 1 && sends === 1 && responded && observation.git === 0 && observation.calls === 0 &&
+          !result.error;
+        observation.reason = result.signIn ? 'sign-in'
+          : result.responded !== true ? 'lost'
+          : !observation.asked ? 'absent-callback'
+          : observation.invocations !== 1 ? 'omitted'
+          : !queryOk ? 'mismatch'
+          : observation.matched ? undefined : 'stopped';
+        if (claimed) await store.finish(claimed, observation.matched ? { reply: 'done' } : { error: 'stopped' }).catch(() => {});
+        return observation;
+      } catch (error) {
+        if (!sent) throw error;
+        observation.clients = clientsBuilt;
+        observation.reason = 'stopped';
+        observation.matched = false;
+        return observation;
+      } finally {
+        await store.releaseDispatch(author, requestId).catch(() => {});
+        await store.finishShared(author, requestId, sent && observation.matched ? 'accepted' : 'stopped').catch(() => {});
       }
     },
     async proveTool({ author, login, prompt }) {

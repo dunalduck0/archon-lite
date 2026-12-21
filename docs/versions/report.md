@@ -199,3 +199,13 @@ Continued from v1.17 at `8a4da1b`. One Alice prompt removed the pre-allow. `onPr
 Windows Node 24.24.0 `node test/remote.js offline` passed Ubuntu `npm test` 50/50. `node test/remote.js permission-test` passed, including disposable PostgreSQL cleanup. The one live prompt ran once: `node test/remote.js permission-once`. Exit 1. Line: `mismatch`. The SDK responded, the pre-tool decision was ask, and the file bytes did not match. No second prompt. No 401. No device flow. The grant was not copied. `c2-grants-db` stayed up.
 
 Simplification review stayed with the contestant. The Edge proof, a prompt-bearing clone, a matched permission file, and the remaining target scenarios remain open. Merging #25 stays blocked. This is not full conformance.
+
+## v1.19 | 09:22:33–10:18:11 | Shared entry omitted | 2895 design / 19485 plan words
+
+Continued from v1.18 at `5bba1e3`. One new tool, `write_shared_entry`, has no parameters and no grant. It writes `archon-lite c2 v1.19 memory` plus LF, attributed to the run author and source run. The same request does not create a second row.
+
+Windows Node 24.24.0 `node test/remote.js shared-test` passed. Ubuntu `npm test` 51/51, then disposable `shared-test` passed, including forced cleanup. The one live prompt ran once: `node test/remote.js shared-once`. Exit 1. Line: `omitted`. The SDK responded, the callback asked, and the tool was not invoked once. No second prompt. No 401. No device flow. The grant was not copied. `c2-grants-db` stayed up.
+
+The queued Alice Edge sign-in completed separately. The grant for `dunalduck0` / `51274745` was stored and is unexpired. That is not this prompt's result.
+
+Simplification review stayed with the contestant. A matched shared entry, merging #25, and the remaining target scenarios remain open. This is not full conformance.

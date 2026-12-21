@@ -1,10 +1,67 @@
-# Archon-Lite v1.18 — Permission callback
+# Archon-Lite v1.19 — Shared memory entry
+
+**Goal:** Prove the [shared memory entry](../../design-docs/design.md#shared-memory-entry) offline, then hand the parent one Alice observation under the [approved decisions](../../versions/decisions.md#v119). This plan awaits approval.
+
+## Execution policy
+
+Only M-52 → M-53 are current. Implement only after explicit approval, one independently verified change each, appending sanitized results here. M-01–M-51, including every earlier command and parent handoff, are historical and non-executable. Preserve regressions, not live permissions. The v1.18 `mismatch` is final. No prior prompt or operation may be repeated.
+
+Follow [Environments](../../../AGENTS.md#environments) and design §§1, 3, 8. No Bob prompt, `ask_user`, device flow, host login, grant copy, GitHub write, repository operation, PR, review, merge, target, settings or workflow change. Edge and `runs` stay queued. Never export credentials or touch live `c2-grants-db` in implementation. Record only safe stage, author ID, counts, permission, match flags and disposition; no raw errors, payloads or diffs.
+
+## Test approach
+
+Keep CI's offline Node import, policy, redaction and Model regressions. Use real Sessions, Identity, Agent tools, Memory and PostgreSQL for commit, retry, query, authorization and restart. Substitute only the Copilot SDK client via the existing factory and loopback GitHub detector where needed. No product double. Only the parent can observe a real SDK callback. Retain [prior evidence](#progress-log) for unchanged §6 browser, admission, recovery and redaction scenarios and [reported scope](../../versions/report.md) for INV-1–INV-8; no conformance claim.
+
+Launch each command from an isolated Windows Node 24 worktree root. Reuse trusted SSH staging on `homeserver-dev` (Ubuntu 26, Node 24), only `src`, `test` and package manifests in fresh `~/arena/c2/c2-UUID/`, `npm ci --no-audit --no-fund`, then CI's `npm test --if-present` before synthetic integration. Always close owned clients, listeners, processes and connections and remove only owned stages, temporary directories, disposable containers and volumes, including on failure.
+
+## Roadmap
+
+```mermaid
+flowchart TD
+  subgraph Entry["Offline entry proof"]
+    M-52["M-52 Commit and query through the gated tool"]
+  end
+  subgraph Dispatch["Single dispatch rehearsal"]
+    M-53["M-53 Prove Alice isolation and hand off"]
+  end
+  M-52 --> M-53
+```
+
+## Milestones
+
+### M-52 — Commit and query through the gated tool
+
+**Depends on:** None.
+
+**Owns:** `src/store/actions.js`, `src/store/index.js`, `src/sessions/content.js`, planned `src/sessions/shared-entry.js`, `src/model/index.js`, `test/model.test.js`, `test/database.js`, `test/remote.js` (planned `shared-test`).
+
+**Work:** First prove the new mode reaches SQL and synthetic run readiness and releases resources on forced failure. Reuse the permission rehearsal's unique `c2-` rootless PostgreSQL, 512 MiB, free loopback 4203–4299. **Verified:** `actions.js` already projects `author` and `runId`, filters before limiting and defaults omitted text to empty. `act` receipts key on request **and call**, not request alone. `store.action` authorizes inside a transaction. Use the existing Memory table and transaction boundary, binding this fixed operation to the trusted run request independently of SDK call IDs. Don't restrict legacy writes. Return the committed stored entry, not an echo. Provide a fresh author-only query, not a cached write receipt.
+
+Copilot SDK → Agent tools → Memory → PostgreSQL (§§2–3, INV-1/3/4/7/8). Give M-53 a distinct internal invocation through `generate`, not a text trigger. Reuse inventory checks, content policy and the scoped permission gate. Offer only `write_shared_entry`, no parameters, grant or run controls. Enforce [both hook decisions and exact return objects](../../design-docs/design.md#shared-memory-entry) only here, no `skipPermission: true`. Bind execution to the fresh approval during this send. Use the run author and source run, fixed `archon-lite c2 v1.19 memory` plus LF. Expose independent callback, invocation and stored-result evidence. Preserve all other hooks.
+
+**Done when:** §6 memory, retry, author query, denial and withholding (INV-1/3/4/7/8): planned `node test/remote.js shared-test` from Windows root passes the Ubuntu checks above. Exercise the registered tool against a real claimed synthetic run. Observe ask, one approval, commit visible independently before return and the same entry by author without text, excluding another author's rows. Race and retry the underlying same request after response loss with different call IDs: one identical row, no second run. Failed commit cannot report success. Other tools get deny; wrong kind/name, malformed, stale or repeated permission requests get no approval. Supplied parameters, bypass, missing callback, stale run and late execution cannot write. No change to turn or run state by the tool, no leaked canaries. Verify cleanup on both exits.
+
+### M-53 — Prove Alice isolation and hand off
+
+**Depends on:** M-52.
+
+**Owns:** `src/sessions/index.js`, `src/store/index.js`, `test/database.js`, `test/remote.js`, planned `test/probe-shared.js`.
+
+**Work:** First prove a fresh v1.19 attempt coexists with spent permission and stored-tool claims and cannot re-enter normal queue dispatch or Resume after interruption. **Verified:** `provePermission` uses exclusive access, `copilotReady`, `acceptCopilotGrant`, `claimToolRun` and version confirmation; `permission_attempts` has specific queue and control exclusions. Reuse that pattern, not the claim, old prompt or workspace. Persist the single-use guard before dispatch; Sessions alone owns run transitions.
+
+Sessions → Identity and Sessions → Copilot SDK via Model (§§2–3, INV-3/4/7/8). Only `51274745` / `dunalduck0`, stored grant in memory to client `gitHubToken` only, `useLoggedInUser: false`. Send `Use only write_shared_entry and return its stored result.` once. Require actual approval and tool execution, compare committed result and independent no-term author query to the exact body, author and source run. Neither an assistant claim nor ask proves approval. Reuse the permission launcher's isolated rehearsal and safe exit reporting, not its file comparison.
+
+**Done when:** §6 Alice-only prompt, stop, query mismatch, recovery, 401 and redaction (INV-1/3/4/7/8): extended `node test/remote.js shared-test` from Windows root passes M-52 and Ubuntu disposable dispatch. One client, send, approval, invocation and matching entry; no git or GitHub calls. Bob, wrong binding, denied admission, missing/revoked grant and caller overrides yield zero clients or external calls. Race, restart and Resume cannot replay. Omitted tool or callback, supplied arguments, incorrect result, missing or differing query row (including attribution), lost response and 401 stop without resend or sign-in. Exercise launcher success and nonzero stops including cleanup failure synthetically, with no canary exposure. Implementer stops here.
+
+**Parent only after both gates:** **Unverified:** live grant usability and actual SDK callback/tool behavior. Measure only within planned `node test/remote.js shared-once` from Windows root, running planned `node test/probe-shared.js --alice-once` on `homeserver-dev` against in-place `127.0.0.1:4202`. Leave the database running. Log the single match or sanitized stop here. Any uncertainty or failed condition above stops; 401 stops Alice. No second prompt, even to diagnose failure. Not a product pass.
+
+## Historical assignments — v1.18, not executable
 
 **Goal:** Prove that the [permission callback](../../design-docs/design.md#permission-callback) gates a confined write, then hand the parent one Alice prompt to observe whether the SDK actually asks. [Design and plan approved](../../versions/decisions.md#v118). The one live prompt returned `mismatch` and was not repeated. That observation is not a product pass.
 
 Retain [recorded scopes](../../versions/report.md) only: shared turns, memory, artifacts and isolated delivery (INV-1/2/4/5/6), home, tabs, recovery and redaction through M-15, M-16 anonymous denial and admission, M-17–M-25 author isolation and prior actions, M-26–M-28 offline checkout and live stops, M-29–M-31 completed read and M-32–M-34 stored tool (INV-3/7/8). Preserve tests, not live permissions. See [history](#progress-log) for proof and review limits. No conformance claim.
 
-## Execution policy
+### Historical execution policy
 
 Only M-50 and M-51 are current, one independently verified change each after explicit approval in [Environments](../../../AGENTS.md#environments). Each owns its sanitized progress entry. M-01–M-49 and their commands and handoffs are historical and non-executable. Preserve regressions, not live permissions. No v1.9 or v1.12 prompt, stopped checkout, repository read, v1.17 observation or other replay. No git operation, GitHub write, PR, review, repair, update-branch, merge (#25 or #19), target, archive, workflow, settings or rule change. No Bob prompt, `ask_user`, device flow, minted session or browser change. Edge and `runs` remain queued.
 
@@ -12,13 +69,13 @@ Implementers stop after synthetic proof. Only the parent may invoke the live han
 
 Keep Ubuntu `c2-grants-db` on `127.0.0.1:4202` running and in place. Never export grants, including to Windows. No refresh, host login, anonymous fallback, second channel or retry. Record 401 by author and stage and stop that author. Failures retain only safe stage/status/counts, never redirect URLs, headers, protected values, raw errors, payloads or assertion diffs.
 
-## Test approach
+### Historical test approach
 
 Offline Node checks exercise SDK configuration, callbacks and filesystem confinement alongside CI import, policy and redaction regressions. Ubuntu integration exercises real Sessions, Identity, Model and disposable PostgreSQL with synthetic grant rows. Substitute the Copilot SDK client via the existing test factory and retain the stored-tool fixture’s GitHub call detector. No product fake option. One parent-only Ubuntu observation uses the real SDK and stored grant.
 
 Launch trusted SSH from an isolated Windows Node 24 worktree root. Stage only `src`, `test` and package manifests under fresh `~/arena/c2/c2-UUID/` on `homeserver-dev` (Ubuntu 26, Node 24). Run `npm ci --no-audit --no-fund` there; synthetic mode runs CI's `npm test --if-present`. On every exit close owned clients, listeners, processes and connections; remove only owned temporary directories, stages, disposable containers and volumes. No browser launcher.
 
-## Roadmap
+### Historical roadmap
 
 ```mermaid
 flowchart TD
@@ -31,7 +88,7 @@ flowchart TD
   M-50 --> M-51
 ```
 
-## Milestones
+### Historical milestones
 
 ### M-50 — Gate the confined write
 
@@ -718,3 +775,10 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - 2026-12-21 PARENT OBSERVATION — one live prompt, not repeated. `npm exec --offline --package=node@24 -- node test/remote.js permission-once` exited 1. Line: `mismatch`. The SDK responded, the pre-tool decision was ask, and the file bytes did not match. Not a product pass. No second prompt. No 401. No device flow.
 - Simplification review is retained by the contestant. The author model family is unknown, so a different-family reviewer was not selected. This is not a product blocker.
 - The live prompt stays with the parent. No GitHub call, no device flow, no grant copy, no commit.
+- 2026-12-21 PLAN UPDATED IN PLACE — v1.19 M-52 → M-53 designed, not enforced. M-01–M-51 historical only. Inspection confirmed existing Memory projections, receipt scope, SDK ask support, dispatch guards, CI and disposable rehearsal. New mode cleanup and replay exclusion require synthetic proof; one live observation reserved for the parent. No implementation or live action.
+- 2026-12-21 M-52 STARTED — arena/c2-astra — baseline 5bba1e37c3821ba0f6586f9ca88231710327c513. Synthetic shared-entry gate only. No live prompt, no device flow, no GitHub write, no grant copy.
+- 2026-12-21 M-53 STARTED — arena/c2-astra — same baseline, after the M-52 gate in this assignment. Disposable rehearsal only. No shared-once, no permission-once, no live store.
+- 2026-12-21 M-52/M-53 synthetic verification — Windows Node 24.24.0 `npm exec --offline --package=node@24 -- node test/remote.js shared-test` exit 0. Ubuntu `npm test` 51/51, then disposable `shared-test`: forced failure exited nonzero and removed owned containers; `shared: pass`; ports released. Alice `51274745` / `dunalduck0` only. One client, one send, one approval, one invocation, one stored row, author query matched. Bob, wrong binding, denied admission, missing or revoked grant, and caller overrides made zero SDK, git, and GitHub calls. Absent callback, omitted tool, supplied arguments, stale run, lost response, and 401 stopped without another send. Same-request retry with different call ids kept one row. Race, restart, and Resume could not replay. Prior permission and stored-tool claims stayed. No shared-once, no permission-once, no live store, no device flow, no grant copy. Not a live product observation and not a product pass.
+- 2026-12-21 M-52 DONE — gate: pass — verified: INV-1, INV-3, INV-4, INV-7, INV-8 — commands: Node 24.24.0 npm exec --offline --package=node@24 -- node test/remote.js shared-test — notes: synthetic commit and author query only; shared-once not run; no commit; review retained by contestant
+- 2026-12-21 M-53 DONE — gate: pass — verified: INV-1, INV-3, INV-4, INV-7, INV-8 — commands: Node 24.24.0 npm exec --offline --package=node@24 -- node test/remote.js shared-test — notes: synthetic Alice isolation and launcher only; shared-once not run; no live prompt; no commit; review retained by contestant
+- 2026-12-21 M-53 LIVE — `node test/remote.js shared-once` exit 1. Line: `omitted`. The SDK responded, the callback asked, and the tool was not invoked once. No second prompt. No 401. No device flow. The grant was not copied. Not a product pass.

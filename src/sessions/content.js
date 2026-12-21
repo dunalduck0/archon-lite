@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { sharedBody } from './shared-entry.js';
 
 const patterns = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi,
@@ -126,6 +127,20 @@ export function parseCall({ check, fingerprint }, callId, operation, input) {
   if (args.path !== original.path || args.id !== original.id || args.author !== original.author ||
       args.status !== original.status || size(args) > 4096) throw Error('Invalid');
   return { callId, operation, args, fingerprint: fingerprint(request) };
+}
+
+export function sharedRecord(check, row, author, runId) {
+  if (!row || Object.getPrototypeOf(row) !== Object.prototype) return null;
+  if (row.text !== sharedBody || row.author !== author || row.runId !== runId) return null;
+  if (typeof row.id !== 'string' || !row.id || row.id.includes('\0')) return null;
+  if (!Number.isInteger(row.version) || row.version < 1) return null;
+  try {
+    if ([row.id, row.text, row.author, row.runId, row.sessionId].some(value => value != null && check(value) !== value)) return null;
+  } catch { return null; }
+  return {
+    id: row.id, text: row.text, author: row.author, runId: row.runId, version: row.version,
+    sessionId: row.sessionId ?? null
+  };
 }
 
 export function bounded(check, rows) {

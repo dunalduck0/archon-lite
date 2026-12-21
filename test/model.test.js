@@ -443,6 +443,100 @@ test('v1.18 invocation asks once and writes only after that callback', async () 
   }
 });
 
+test('v1.19 invocation asks once and returns the stored entry only after that callback', async () => {
+  const { sharedBody, sharedInvocation, sharedPrompt, toolName } = await import('../src/sessions/shared-entry.js');
+  const { sharedInvocation: modelInvocation, sharedToolName } = await import('../src/model/index.js');
+  assert.equal(modelInvocation, sharedInvocation);
+  assert.equal(sharedToolName, toolName);
+  const seen = [];
+  let writes = 0;
+  const stored = { id: 'c2-shared-run', text: sharedBody, author: '101', version: 1, runId: 'run-1', sessionId: 'session-1' };
+  function client(drive) {
+    return () => ({
+      async createSession(config) {
+        seen.push(config);
+        return {
+          sessionId: 'sdk-shared',
+          rpc: { tools: {
+            async initializeAndValidate() {},
+            async getCurrentMetadata() { return { tools: [{ name: toolName }] }; }
+          } },
+          on() {}, async abort() {},
+          async sendAndWait() {
+            if (drive) await drive(config);
+            return { data: { content: 'done token=secret-grant' } };
+          }
+        };
+      },
+      async deleteSession() {}, async stop() {}
+    });
+  }
+  const { check } = service.contentPolicy({ C2_FINGERPRINT_KEY: 'e'.repeat(64), C2_LITERALS: '["secret-grant"]' });
+  function entryTool() {
+    writes += 1;
+    assert.equal(arguments.length, 0);
+    return stored;
+  }
+  const legacy = await run([], sharedPrompt, new Map([['101', client()]]), '101', {
+    grant: 'secret-grant', check, workspace: 'c2-legacy', fileTool: () => ({ ok: true })
+  });
+  assert.equal(legacy.callback, undefined);
+  assert.equal(seen.at(-1).hooks.onPreToolUse({ toolName: 'write_workspace_file' }).permissionDecision, 'allow');
+  assert.equal(seen.at(-1).tools.some(item => item.name === toolName), false);
+  const result = await run([], 'unrelated text', new Map([['101', options => {
+    assert.equal(options.gitHubToken === 'secret-grant', true);
+    assert.equal(options.useLoggedInUser, false);
+    assert.equal(Object.hasOwn(options, 'skipPermission'), false);
+    return client(async config => {
+      assert.equal(config.tools[0].skipPermission, undefined);
+      assert.deepEqual(config.availableTools, [toolName]);
+      assert.deepEqual(config.tools[0].parameters.properties, {});
+      assert.equal(config.systemMessage.content.includes('write_workspace_file'), false);
+      assert.equal(config.hooks.onPreToolUse({ toolName, toolCallId: 'fresh' }).permissionDecision, 'ask');
+      assert.equal(config.hooks.onPreToolUse({ toolName: 'write_workspace_file', toolCallId: 'other' }).permissionDecision, 'deny');
+      assert.equal(config.hooks.onPreToolUse({ toolName: 'shell', toolCallId: 'shell' }).permissionDecision, 'deny');
+      const approved = config.onPermissionRequest({ kind: 'custom-tool', toolName, toolCallId: 'fresh' });
+      assert.deepEqual(approved, { kind: 'approve-once' });
+      const echoed = await config.tools[0].handler({ text: sharedBody });
+      assert.deepEqual(echoed, { error: 'denied' });
+      assert.equal(writes, 0);
+      const again = config.hooks.onPreToolUse({ toolName, toolCallId: 'second' });
+      assert.equal(again.permissionDecision, 'deny');
+    })();
+  }]]), '101', { grant: 'secret-grant', check, invocation: sharedInvocation, entryTool });
+  assert.equal(writes, 0);
+  assert.equal(result.callback.decision, 'ask');
+  assert.equal(result.tool.invocations, 1);
+  assert.equal(result.stored, null);
+  assert.equal(JSON.stringify(result).includes('secret-grant'), false);
+  const gate = seen.at(-1);
+  assert.equal(gate.onPermissionRequest({ kind: 'custom-tool', toolName, toolCallId: 'fresh' }).kind, 'denied-interactively-by-user');
+  assert.equal(gate.onPermissionRequest({ kind: 'shell', toolName, toolCallId: 'fresh' }).kind, 'denied-interactively-by-user');
+  assert.equal(gate.onPermissionRequest(null).kind, 'denied-interactively-by-user');
+  assert.equal(gate.onPermissionRequest({ kind: 'custom-tool', toolName, toolCallId: 'stale' }).kind, 'denied-interactively-by-user');
+  assert.equal(gate.hooks.onPreToolUse({ toolName, toolCallId: 'late' }).permissionDecision, 'deny');
+  const committed = await run([], 'unrelated text', new Map([['101', client(async config => {
+    config.hooks.onPreToolUse({ toolName, toolCallId: 'fresh' });
+    config.onPermissionRequest({ kind: 'custom-tool', toolName, toolCallId: 'fresh' });
+    const value = await config.tools[0].handler({});
+    assert.equal(value, stored);
+    assert.notEqual(value.text, undefined);
+  })]]), '101', { grant: 'secret-grant', check, invocation: sharedInvocation, entryTool });
+  assert.equal(writes, 1);
+  assert.equal(committed.stored, stored);
+  assert.equal(committed.callback.approved, 1);
+  assert.equal(committed.responded, true);
+  const late = seen.at(-1).tools[0];
+  await late.handler({});
+  assert.equal(writes, 1);
+  let built = 0;
+  const missing = await run([], sharedPrompt, new Map([['101', () => { built += 1; throw Error('must not build'); }]]), '101', {
+    grant: 'secret-grant', check, invocation: sharedInvocation
+  });
+  assert.equal(built, 0);
+  assert.match(missing.error, /unavailable|sign-in/i);
+});
+
 test('author-bound failures stay closed and do not leak SDK diagnostics', async () => {
   const { createWorkspace, removeWorkspace, writeWorkspaceFile, readWorkspaceBytes } = await import('../src/sessions/workspace-file.js');
   const workspace = createWorkspace();
