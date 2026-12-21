@@ -301,13 +301,14 @@ export class PostgresStore {
       return operation(data);
     });
   }
-  async prFollowClaim({ now, lease }) {
+  async prFollowClaim({ now, lease, sessionId }) {
     return this.transaction(async client => {
       const result = await client.query(`SELECT f.id,f.data,f.failures FROM c5_pr_follows f JOIN c5_runs r ON r.id=f.run_id AND r.session_id=f.session_id
         WHERE f.state IN ('waiting','blocked') AND r.state='waiting' AND r.follow_id=f.id AND r.generation=f.generation
         AND NULLIF(f.data->>'dueAt','')::timestamptz <= $1::timestamptz
         AND (f.claim_until IS NULL OR f.claim_until <= $1::timestamptz)
-        ORDER BY NULLIF(f.data->>'dueAt','')::timestamptz,f.id LIMIT 1 FOR UPDATE OF f SKIP LOCKED`, [new Date(now).toISOString()]);
+        AND ($2::text IS NULL OR f.session_id=$2)
+        ORDER BY NULLIF(f.data->>'dueAt','')::timestamptz,f.id LIMIT 1 FOR UPDATE OF f SKIP LOCKED`, [new Date(now).toISOString(), sessionId || null]);
       const row = result.rows[0];
       if (!row) return;
       const follow = protectFollow(row.data);
@@ -574,6 +575,12 @@ export class PostgresStore {
     return this.transaction(async client => {
       const value = await this.read(client, id, true);
       const previous = structuredClone(value);
+      for (const run of value.runs) if (run.state === 'completed' && run.followId) {
+        const follow = await client.query('SELECT state FROM c5_pr_follows WHERE id=$1 AND session_id=$2', [run.followId, id]);
+        if (['waiting', 'blocked'].includes(follow.rows[0]?.state)) {
+          run.state = 'waiting'; await client.query('UPDATE c5_runs SET state=$2 WHERE id=$1', [run.id, run.state]);
+        }
+      }
       for (const run of value.runs) if (['active', 'waiting'].includes(run.state) && !run.followId && !(run.state === 'waiting' && run.blocker === 'author_answer')) {
         if (run.state === 'active' && (await client.query('SELECT 1 FROM c5_sdk_files WHERE session_id=$1 AND run_id=$2 AND actor_id=$3 LIMIT 1', [id, run.id, run.author?.id || 'operator'])).rowCount) continue;
         run.state = 'interrupted'; run.reason = interrupted;
@@ -676,7 +683,7 @@ export class PostgresStore {
   }
   async recover() {
     await this.init();
-    const result = await this.query("SELECT DISTINCT session_id FROM c5_runs WHERE state IN ('active','waiting') AND follow_id IS NULL AND (state <> 'waiting' OR blocker IS DISTINCT FROM 'author_answer')");
+    const result = await this.query("SELECT DISTINCT session_id FROM c5_runs WHERE state IN ('active','waiting') AND follow_id IS NULL AND (state <> 'waiting' OR blocker IS DISTINCT FROM 'author_answer') OR state='completed' AND follow_id IS NOT NULL");
     for (const row of result.rows) await this.load(row.session_id);
   }
   async queued() {

@@ -187,7 +187,9 @@ export function sdkFileEntry(value) {
 export const followDue = now => new Date((typeof now === 'function' ? now() : now ?? Date.now()) + 30000).toISOString();
 export function followTransition(run, previous, follow, now) {
   if (!follow || !run.followId) return;
-  if (run.state === 'stopped' && previous?.state !== 'stopped' && follow.state !== 'cancelled') {
+  if (run.state === 'completed' && ['waiting', 'blocked'].includes(follow.state)) {
+    run.state = 'waiting';
+  } else if (run.state === 'stopped' && previous?.state !== 'stopped' && follow.state !== 'cancelled') {
     follow.state = 'cancelled'; follow.cancelledAt = new Date(typeof now === 'function' ? now() : now ?? Date.now()).toISOString(); follow.dueAt = null;
   } else if (run.state === 'waiting' && (run.generation || 0) !== (previous?.generation || 0) && previous?.state === 'stopped') {
     follow.state = 'waiting'; follow.generation = run.generation || 0; follow.dueAt = followDue(now); follow.blocker = null; follow.nextAction = 'wait'; delete follow.cancelledAt;

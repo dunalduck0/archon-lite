@@ -184,6 +184,36 @@ test('M-47 stopped run recovery confirms a lost PR comment without resending', a
   assert.equal((await c.sessions.store.prPending()).filter(item => item.operation === 'pr_comment').length, 0);
 });
 
+test('M-51 linked review-thread replies are original-author, replay once and resolve only after the reply', async t => {
+  const c = await setup(t); const call = tools(c.adapter.calls[0]); let reply; let resolved = false; let writes = 0; let resolutions = 0;
+  c.remote.commentFind = async value => ({ found: !!reply, ...(reply ? { id: reply, resolved } : { definitive: true }) });
+  c.remote.comment = async value => { writes++; assert.equal(value.threadId, 'PRRT_thread'); assert.equal(value.actor.id, 'alice'); reply = 31; return { id: reply }; };
+  c.remote.threadResolve = async value => { resolutions++; assert.equal(value.threadId, 'PRRT_thread'); if (resolutions === 1) throw new Error('lost resolution'); resolved = true; return { resolved }; };
+  const args = { ...input(c, 'thread'), comment: 'Fixed and verified.', threadId: 'PRRT_thread', resolve: true };
+  await assert.rejects(call.pr_repair(args), /GitHub PR adapter unavailable/);
+  assert.equal((await c.sessions.store.prPending())[0].commentId, 31);
+  assert.equal((await call.pr_repair(args)).state, 'confirmed');
+  assert.equal((await call.pr_repair(args)).id, 31);
+  assert.equal(writes, 1); assert.equal(resolutions, 2);
+  await assert.rejects(call.pr_repair({ ...args, threadId: 'PRRT_other' }), status(409));
+  await assert.rejects(call.pr_repair({ ...input(c, 'bad'), comment: 'x', resolve: true }), status(400));
+});
+
+test('M-51 one confirmed thread repair may continue once for feedback on its own fix without spending a fourth attempt', async t => {
+  const c = await setup(t); const call = tools(c.adapter.calls[0]);
+  c.sessions.worktree = { async edit() {}, async commit() { return { headSha: 'c'.repeat(40) }; }, async execute() { return { code: 0 }; }, async push() {}, async remoteHead() { return null; } };
+  c.remote.state.status = { ...ready(), ci: 'failing', checks: [{ name: 'test', state: 'failing', required: true }] };
+  await call.pr_repair(input(c, 'one'));
+  await call.pr_repair(input(c, 'two'));
+  c.remote.state.status = { ...ready(), gateBlockers: ['blocking_threads'] };
+  const prior = await call.pr_repair({ ...input(c, 'three'), threadId: 'PRRT_first', edits: [{ path: 'a', content: 'one' }] });
+  assert.equal(prior.attempt, 3);
+  const continuation = await call.pr_repair({ ...input(c, 'continuation'), threadId: 'PRRT_second', continuationOf: 'three', edits: [{ path: 'a', content: 'two' }] });
+  assert.equal(continuation.state, 'confirmed'); assert.equal(continuation.attempt, 3);
+  assert.equal((await call.pr_repair({ ...input(c, 'four'), threadId: 'PRRT_third', edits: [{ path: 'a', content: 'three' }] })).failure, 'attempt_limit');
+  await assert.rejects(call.pr_repair({ ...input(c, 'again'), threadId: 'PRRT_third', continuationOf: 'three', edits: [{ path: 'a', content: 'three' }] }), status(409));
+});
+
 test('M-11 reconciles lost reviewer and merge requests without duplicate writes or budget consumption', async t => {
   const c = await setup(t); const call = tools(c.adapter.calls[0]);
   c.remote.state.loss = true;

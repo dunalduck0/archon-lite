@@ -140,6 +140,16 @@ const reviewArguments = input => {
   return { intentId: input.intentId, requestId: input.requestId };
 };
 const repairArguments = input => {
+  if (object(input) && Object.hasOwn(input, 'continuationOf')) {
+    const { continuationOf, ...value } = input;
+    if (!validId(continuationOf)) throw failure(400, 'Invalid pull request repair continuation.');
+    return { ...repairArguments(value), continuationOf };
+  }
+  if (object(input) && (Object.hasOwn(input, 'threadId') || Object.hasOwn(input, 'resolve'))) {
+    const { threadId, resolve, ...value } = input;
+    if (typeof threadId !== 'string' || !/^PRRT_[A-Za-z0-9_-]{1,100}$/.test(threadId) || resolve !== undefined && typeof resolve !== 'boolean' || resolve && !Object.hasOwn(value, 'comment')) throw failure(400, 'Invalid pull request review thread or resolution.');
+    return { ...repairArguments(value), threadId, ...(resolve === undefined ? {} : { resolve }) };
+  }
   if (object(input) && Object.hasOwn(input, 'comment')) {
     const { comment, ...value } = input;
     const args = reviewArguments(value);
@@ -244,6 +254,8 @@ export const followMergeRequest = (follow, parent) => `follow-${follow.id}${pare
 const repairKeys = (entry, scope, parent, args) => {
   if (entry.actor?.id !== scope.actor.id || entry.intentId !== args.intentId || entry.sessionId !== scope.sessionId || entry.runId !== scope.runId || parent?.id !== entry.intentId) throw conflict();
   if (entry.codeHash && args.edits && entry.codeHash !== taskHash(JSON.stringify(args.edits)) || !entry.codeHash && args.edits) throw conflict();
+  if (entry.threadId && args.threadId && entry.threadId !== args.threadId) throw conflict();
+  if (entry.continuationOf && entry.continuationOf !== args.continuationOf) throw conflict();
 };
 const reviewResult = (value, reviewer, lookup = false) => {
   if (value?.ambiguous === true || value?.state === 'ambiguous') throw conflict();
@@ -494,6 +506,7 @@ export class GitHubPR {
     if (!Number.isSafeInteger(value.number) || value.number < 1 || typeof value.comment !== 'string') throw unavailable();
     const token = await this.credential(value.actor);
     await this.reviewHead(token, value);
+    if (value.threadId) return this.threadFind(token, value);
     const response = await this.request(token, `/repos/${value.repository}/issues/${value.number}/comments?per_page=100`, { read: true });
     const data = page(response, true);
     if (data.length >= 100 || typeof response.link === 'string' && /(?:^|[;,])\s*rel\s*=\s*"?next"?/i.test(response.link)) throw unavailable();
@@ -508,10 +521,48 @@ export class GitHubPR {
     if (!Number.isSafeInteger(value.number) || value.number < 1 || typeof value.comment !== 'string') throw unavailable();
     const token = await this.credential(value.actor);
     await this.reviewHead(token, value);
+    if (value.threadId) {
+      const query = 'mutation($threadId:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId,body:$body}){comment{databaseId body author{login}}}}';
+      const data = page(await this.request(token, '/graphql', { method: 'POST', body: JSON.stringify({ query, variables: { threadId: value.threadId, body: value.comment } }) }));
+      const comment = data.data?.addPullRequestReviewThreadReply?.comment;
+      if (data.errors || !object(comment)) throw unavailable();
+      if (typeof comment.author?.login === 'string' && comment.author.login.toLowerCase() !== value.actor.login?.toLowerCase()) { await safety(this.identity?.store, 'attribution'); throw failure(503, 'GitHub pull request attribution failed; writes are suspended.'); }
+      if (!Number.isSafeInteger(comment.databaseId) || comment.databaseId < 1 || comment.body !== value.comment || comment.author?.login?.toLowerCase() !== value.actor.login?.toLowerCase()) throw unavailable();
+      return { id: comment.databaseId };
+    }
     const data = page(await this.request(token, `/repos/${value.repository}/issues/${value.number}/comments`, { method: 'POST', body: JSON.stringify({ body: value.comment }) }));
     if (typeof data.user?.login === 'string' && data.user.login.toLowerCase() !== value.actor.login?.toLowerCase()) { await safety(this.identity?.store, 'attribution'); throw failure(503, 'GitHub pull request attribution failed; writes are suspended.'); }
     if (!Number.isSafeInteger(data.id) || data.id < 1 || data.body !== value.comment || data.user?.login?.toLowerCase() !== value.actor.login?.toLowerCase()) throw unavailable();
     return { id: data.id };
+  }
+  async threadFind(token, value) {
+    const query = 'query($id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{id isResolved pullRequest{number url} comments(first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{databaseId body author{login}}}}}}';
+    let after; const seen = new Set();
+    for (let index = 0; index < 10; index++) {
+      const data = page(await this.request(token, '/graphql', { method: 'POST', read: true, body: JSON.stringify({ query, variables: { id: value.threadId, ...(after ? { after } : {}) } }) }));
+      const thread = data.data?.node;
+      if (data.errors || !object(thread) || thread.id !== value.threadId || thread.pullRequest?.number !== value.number || thread.pullRequest?.url !== value.url || typeof thread.isResolved !== 'boolean' || !Array.isArray(thread.comments?.nodes) || !object(thread.comments.pageInfo) || typeof thread.comments.pageInfo.hasNextPage !== 'boolean') throw unavailable();
+      const found = thread.comments.nodes.filter(comment => {
+        if (!object(comment) || typeof comment.body !== 'string' || typeof comment.author?.login !== 'string' || !Number.isSafeInteger(comment.databaseId) || comment.databaseId < 1) throw unavailable();
+        return comment.author.login.toLowerCase() === value.actor.login?.toLowerCase() && comment.body === value.comment;
+      });
+      if (found.length) return { found: true, id: found[0].databaseId, resolved: thread.isResolved, definitive: true };
+      if (!thread.comments.pageInfo.hasNextPage) return { found: false, resolved: thread.isResolved, definitive: true };
+      if (typeof thread.comments.pageInfo.endCursor !== 'string' || !thread.comments.pageInfo.endCursor || seen.has(thread.comments.pageInfo.endCursor)) throw unavailable();
+      after = thread.comments.pageInfo.endCursor; seen.add(after);
+    }
+    throw unavailable();
+  }
+  async threadResolve(value) {
+    this.allowed(value, value.actor);
+    if (!Number.isSafeInteger(value.number) || value.number < 1 || typeof value.threadId !== 'string') throw unavailable();
+    const token = await this.credential(value.actor);
+    await this.reviewHead(token, value);
+    const query = 'mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved pullRequest{number url}}}}';
+    const data = page(await this.request(token, '/graphql', { method: 'POST', body: JSON.stringify({ query, variables: { threadId: value.threadId } }) }));
+    const thread = data.data?.resolveReviewThread?.thread;
+    if (data.errors || !object(thread) || thread.id !== value.threadId || thread.pullRequest?.number !== value.number || thread.pullRequest?.url !== value.url || typeof thread.isResolved !== 'boolean') throw unavailable();
+    return { resolved: thread.isResolved };
   }
 }
 
@@ -549,11 +600,11 @@ export class PullRequests {
       return protectFollow(result);
     }));
   }
-  async poll() {
+  async poll(filter = {}) {
     if (!this.store?.prFollowClaim) return [];
     const results = [];
     for (let index = 0; index < 100; index++) {
-      const claim = await this.store.prFollowClaim({ now: followTime(this.options.now), lease: 30000 });
+      const claim = await this.store.prFollowClaim({ now: followTime(this.options.now), lease: 30000, ...(filter.sessionId ? { sessionId: filter.sessionId } : {}) });
       if (!claim) break;
       if (claim.skipped) continue;
       const { follow } = claim;
@@ -893,7 +944,7 @@ export class PullRequests {
         if (entry) {
           replay = true;
           repairKeys(entry, scope, parent, args);
-          if (entry.state !== 'pending' || !entry.targetId && !(entry.codeHash && args.edits && ['checks_failing', 'changes_requested'].includes(entry.failure))) { action = 'done'; return; }
+          if (entry.state !== 'pending' || !entry.targetId && !(entry.codeHash && args.edits && ['checks_failing', 'changes_requested', 'blocking_threads'].includes(entry.failure))) { action = 'done'; return; }
         }
         if (!parent) throw failure(404, 'Pull request intent not found.');
         if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may repair.');
@@ -904,7 +955,7 @@ export class PullRequests {
         if (entry && target?.state === 'confirmed') { action = 'done'; return; }
         if (!entry) {
           const attempts = repairAttempts(data.entries, parent);
-          if (attempts.length >= 3) {
+          if (attempts.length >= 3 && !args.continuationOf) {
             entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'blocked', attempt: 3, failure: 'attempt_limit', createdAt: new Date().toISOString() };
             data.entries.push(entry); await data.save(); action = 'done';
           }
@@ -929,7 +980,7 @@ export class PullRequests {
         if (entry?.targetId && target?.state === 'confirmed') return this.repairFinish(entry, scope, 'confirmed');
         const known = target ? (mergeOperation(target) ? target.gateBlockers?.find(item => ['checks_failing', 'changes_requested', 'blocking_threads', 'head_changed'].includes(item)) : undefined) : undefined;
         const edit = async knownFailure => {
-          if (!['checks_failing', 'changes_requested'].includes(knownFailure)) throw failure(409, 'Pull request feedback does not require a code repair.');
+          if (!['checks_failing', 'changes_requested'].includes(knownFailure) && !(knownFailure === 'blocking_threads' && args.threadId)) throw failure(409, 'Pull request feedback does not require a code repair.');
           if (!scope.codeRepair) throw failure(503, 'Worktree code repair is unavailable.');
           if (scope.release) { await scope.release(); waiting = false; }
           const repaired = await scope.codeRepair({ edits: args.edits, requestId: args.requestId, repository: parent.repository, branch: parent.head, number: parent.pr.number });
@@ -953,8 +1004,8 @@ export class PullRequests {
         }
         if (entry.state === 'blocked') return publicRepair(await protectPR(entry, this.currentRedactor()));
         if (args.edits) {
-          if (!target && ['checks_failing', 'changes_requested'].includes(entry.failure)) return edit(entry.failure);
-          if (target && mergeOperation(target) && ['checks_failing', 'changes_requested'].includes(known)) return edit(known);
+          if (!target && (['checks_failing', 'changes_requested'].includes(entry.failure) || entry.failure === 'blocking_threads' && args.threadId)) return edit(entry.failure);
+          if (target && mergeOperation(target) && (['checks_failing', 'changes_requested'].includes(known) || known === 'blocking_threads' && args.threadId)) return edit(known);
           throw failure(409, 'Code repair cannot target a pending reviewer or merge operation.');
         }
         if (reviewOperation(target)) {
@@ -995,9 +1046,10 @@ export class PullRequests {
   }
   async comment(args, scope) {
     if (typeof this.githubPR?.commentFind !== 'function' || typeof this.githubPR?.comment !== 'function') throw unavailable();
+    if (args.resolve && typeof this.githubPR?.threadResolve !== 'function') throw unavailable();
     const safe = await sanitized(args.comment, this.currentRedactor());
     if (safe !== args.comment) throw failure(403, 'Pull request comment contains sensitive content.');
-    const hash = taskHash(JSON.stringify([args.intentId, args.comment]));
+    const hash = taskHash(JSON.stringify([args.intentId, args.comment, args.threadId || null, !!args.resolve]));
     const key = `pr-comment:${scope.sessionId}:${args.intentId}`;
     const lock = this.store.prOperationLock ? operation => this.store.prOperationLock(key, operation) : operation => operation();
     const publicComment = entry => ({ intentId: entry.intentId, requestId: entry.requestId, state: entry.state, ...(entry.commentId ? { id: entry.commentId } : {}) });
@@ -1014,22 +1066,39 @@ export class PullRequests {
         if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may comment.');
         if (!parent.pr) throw failure(409, 'Pull request is not linked.');
         if (!data.active) throw stale();
+        parent = effectiveParent(data.entries, parent);
         if (!entry) {
-          entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_comment', requestId: args.requestId, intentId: parent.id, actor: actor(scope.actor), fieldsHash: hash, body: safe, state: 'pending', createdAt: new Date().toISOString() };
+          entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_comment', requestId: args.requestId, intentId: parent.id, actor: actor(scope.actor), fieldsHash: hash, body: safe, state: 'pending', ...(args.threadId ? { threadId: args.threadId } : {}), ...(args.resolve ? { resolve: true } : {}), createdAt: new Date().toISOString() };
           data.entries.push(entry); await data.save();
         }
       });
       if (replay) return publicComment(entry);
-      const value = { repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, comment: args.comment };
+      const value = { repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.repairedHeadSha || parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, comment: args.comment, ...(args.threadId ? { threadId: args.threadId } : {}) };
       let remote;
       try { remote = await this.githubPR.commentFind(value); } catch (error) { if (error instanceof ServiceError && [403, 409].includes(error.status)) throw error; throw unavailable(); }
-      if (remote?.found === true && Number.isSafeInteger(remote.id) && remote.id > 0) return this.commentConfirm(entry, scope, remote.id);
+      if (remote?.found === true && Number.isSafeInteger(remote.id) && remote.id > 0) return this.commentResult(entry, scope, remote.id, args.resolve, value, remote.resolved);
       if (remote?.found !== false || remote.definitive !== true) throw unavailable();
       let result;
       try { result = await this.githubPR.comment(value); } catch (error) { if (error instanceof ServiceError && [403, 409].includes(error.status)) throw error; throw unavailable(); }
       if (!Number.isSafeInteger(result?.id) || result.id < 1) throw unavailable();
-      return this.commentConfirm(entry, scope, result.id);
+      return this.commentResult(entry, scope, result.id, args.resolve, value);
     }));
+  }
+  async commentResult(entry, scope, id, resolve, value, resolved) {
+    if (!resolve) return this.commentConfirm(entry, scope, id);
+    await this.store.prAccess(scope, async data => {
+      if (!data.active) throw stale();
+      const current = data.entries.find(item => item.id === entry.id);
+      if (!current || current.state === 'confirmed') { if (current?.state === 'confirmed' && current.commentId === id) return; throw conflict(); }
+      if (current.commentId && current.commentId !== id) throw conflict();
+      current.commentId = id; await data.save();
+    });
+    if (resolved !== true) {
+      let result;
+      try { result = await this.githubPR.threadResolve(value); } catch (error) { if (error instanceof ServiceError && [403, 409].includes(error.status)) throw error; throw unavailable(); }
+      if (result?.resolved !== true) throw unavailable();
+    }
+    return this.commentConfirm(entry, scope, id);
   }
   async commentConfirm(entry, scope, id) {
     let result;
@@ -1049,10 +1118,15 @@ export class PullRequests {
       const existing = data.entries.find(item => item.sessionId === scope.sessionId && item.runId === scope.runId && repairOperation(item) && item.requestId === args.requestId);
       if (existing) { repairKeys(existing, scope, parent, args); entry = existing; return; }
       const attempts = repairAttempts(data.entries, parent);
-      if (attempts.length >= 3) {
+      let previous;
+      if (args.continuationOf) {
+        previous = data.entries.find(item => item.sessionId === scope.sessionId && item.runId === scope.runId && repairOperation(item) && item.requestId === args.continuationOf && item.prUrl === parent.pr.url && item.actor?.id === parent.actor?.id && item.state === 'confirmed' && item.codeHash && item.threadId && !item.continuationOf);
+        if (!previous || !args.threadId || !args.edits || !['blocking_threads', 'changes_requested'].includes(failure) || data.entries.some(item => repairOperation(item) && item.continuationOf === args.continuationOf)) throw conflict();
+      }
+      if (attempts.length >= 3 && !previous) {
         entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'blocked', attempt: 3, failure: 'attempt_limit', createdAt: new Date().toISOString() };
       } else {
-        entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'pending', attempt: attempts.length + 1, attempted: true, ...(target ? { targetId: target.id } : {}), ...(failure ? { failure } : {}), ...(args.edits ? { codeHash: taskHash(JSON.stringify(args.edits)) } : {}), createdAt: new Date().toISOString() };
+        entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'pending', attempt: previous?.attempt || attempts.length + 1, ...(previous ? { continuationOf: args.continuationOf } : { attempted: true }), ...(target ? { targetId: target.id } : {}), ...(failure ? { failure } : {}), ...(args.threadId ? { threadId: args.threadId } : {}), ...(args.edits ? { codeHash: taskHash(JSON.stringify(args.edits)) } : {}), createdAt: new Date().toISOString() };
       }
       data.entries.push(entry); await data.save();
     });
@@ -1250,10 +1324,20 @@ export class PullRequests {
           if (current.operation === 'pr_comment') {
             if (typeof this.githubPR?.commentFind !== 'function' || typeof current.body !== 'string') return;
             let parent;
-            await this.store.prAccess(scope, async data => { parent = data.entries.find(item => item.id === current.intentId && item.operation === 'pr_open' && item.pr); });
+            await this.store.prAccess(scope, async data => { parent = effectiveParent(data.entries, data.entries.find(item => item.id === current.intentId && item.operation === 'pr_open' && item.pr)); });
             if (!parent || parent.runId !== current.runId || parent.actor?.id !== current.actor?.id) return;
-            const remote = await this.githubPR.commentFind({ repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, comment: current.body });
-            if (remote?.found === true && Number.isSafeInteger(remote.id) && remote.id > 0) await this.commentConfirm(current, scope, remote.id);
+            const value = { repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.repairedHeadSha || parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, comment: current.body, ...(current.threadId ? { threadId: current.threadId } : {}) };
+            const remote = await this.githubPR.commentFind(value);
+            if (remote?.found === true && Number.isSafeInteger(remote.id) && remote.id > 0) {
+              if (current.resolve) {
+                if (remote.resolved !== true) {
+                  if (typeof this.githubPR.threadResolve !== 'function') return;
+                  const resolved = await this.githubPR.threadResolve(value);
+                  if (resolved?.resolved !== true) return;
+                }
+              }
+              await this.commentConfirm(current, scope, remote.id);
+            }
             return;
           }
           if (repairOperation(current)) {

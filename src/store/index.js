@@ -307,6 +307,9 @@ export class Store {
       const { pullRequests, ...value } = await this.raw(id, true);
       const previous = structuredClone(value);
       let changed = false;
+      for (const run of value.runs) if (run.state === 'completed' && run.followId && ['waiting', 'blocked'].includes(value.prFollows?.find(item => item.id === run.followId)?.state)) {
+        run.state = 'waiting'; changed = true;
+      }
       for (const run of value.runs) if (['active', 'waiting'].includes(run.state) && !run.followId && !(run.state === 'waiting' && run.blocker === 'author_answer') && !recoverableRun(value, run)) {
         run.state = 'interrupted';
         run.reason = 'Service restarted while this run was active; it was not retried.';

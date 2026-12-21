@@ -167,6 +167,25 @@ test('M-47 real GitHub PR comment lookup and write use the exact head and origin
   assert.equal(calls.filter(([, method]) => method === 'POST').length, 1);
 });
 
+test('M-51 real GitHub review-thread reply and resolution bind exact PR and original author', async () => {
+  const repository = 'dunalduck0/archon-lite-arena'; const actor = { id: 'alice', login: 'dunalduck0' };
+  const value = { repository, base: 'main', head: 'c5/test', headSha: sha, number: 3, url: `https://github.com/${repository}/pull/3`, actor, comment: 'Fixed.', threadId: 'PRRT_thread' };
+  let reply; let resolved = false;
+  const github = new GitHubPR({ identity: { credential: async () => ({ token: 'token', scopes: ['repo'] }) }, fetcher: async (url, options) => {
+    const response = data => ({ ok: true, status: 200, json: async () => data });
+    if (url.endsWith('/pulls/3')) return response({ state: 'open', head: { sha } });
+    const body = JSON.parse(options.body);
+    if (body.query.includes('addPullRequestReviewThreadReply')) { reply = { databaseId: 31, body: body.variables.body, author: { login: actor.login } }; return response({ data: { addPullRequestReviewThreadReply: { comment: reply } } }); }
+    if (body.query.includes('resolveReviewThread')) { resolved = true; return response({ data: { resolveReviewThread: { thread: { id: value.threadId, isResolved: true, pullRequest: { number: 3, url: value.url } } } } }); }
+    return response({ data: { node: { id: value.threadId, isResolved: resolved, pullRequest: { number: 3, url: value.url }, comments: { pageInfo: { hasNextPage: false }, nodes: reply ? [reply] : [] } } } });
+  } });
+  assert.deepEqual(await github.commentFind(value), { found: false, resolved: false, definitive: true });
+  assert.deepEqual(await github.comment(value), { id: 31 });
+  assert.deepEqual(await github.commentFind(value), { found: true, id: 31, resolved: false, definitive: true });
+  assert.deepEqual(await github.threadResolve(value), { resolved: true });
+  assert.equal((await github.commentFind(value)).resolved, true);
+});
+
 test('T-17 registered observation explicitly checks linked SHA and persists safe CI separately', async t => {
   const simulator = createPRSimulator();
   const c = await setup(t, simulator);

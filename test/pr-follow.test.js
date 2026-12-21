@@ -104,6 +104,15 @@ test('M-16 durable wait alone survives recovery; legacy waiting is interrupted a
   assert.equal((await disk.sessions.store.raw(disk.id, true)).prFollows, undefined);
 });
 
+test('M-51 completed followed runs restore durable wait on restart instead of abandoning open follow', async t => {
+  const c = await setup(t);
+  await c.sessions.prFollow(c.id, c.run.id, 0, alice, { intentId: c.parent.id, requestId: 'follow' });
+  await c.sessions.store.change(c.id, session => { session.runs[0].state = 'completed'; });
+  assert.equal((await c.sessions.store.raw(c.id, true)).runs[0].state, 'waiting');
+  await c.sessions.store.change(c.id, session => { session.runs[0].state = 'completed'; session.prFollows[0].state = 'merged'; });
+  assert.equal((await c.sessions.store.raw(c.id, true)).runs[0].state, 'completed');
+});
+
 test('M-16 rollback, scope and admission never lose the run or acknowledge an enrollment', async t => {
   const c = await setup(t);
   const input = { intentId: c.parent.id, requestId: 'follow' };
