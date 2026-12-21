@@ -15,7 +15,7 @@ import { NOTICES, RESTART_NOTICE, branchFor, createSessions, isRepository, notic
 import type { SessionEvent, SessionsOptions } from "../../src/sessions/sessions.ts";
 import { assertSession } from "../../src/store/store.ts";
 import type { StoredSession } from "../../src/store/store.ts";
-import { TOOL_REFUSED, createTools } from "../../src/tools/tools.ts";
+import { ASK_SENT, ASK_WAITING, TOOL_REFUSED, createTools } from "../../src/tools/tools.ts";
 import type { Tools } from "../../src/tools/tools.ts";
 import { openWorkspaces } from "../../src/workspaces/workspaces.ts";
 import type { PrepareRequest, PrepareResult, Workspaces } from "../../src/workspaces/workspaces.ts";
@@ -31,7 +31,7 @@ import { OWNER_ID, repositorySession } from "../support/store-records.ts";
 import { createRun, sendRun } from "../support/runs.ts";
 import { waitFor } from "../support/wait.ts";
 
-const TOOL_NAMES = ["list_files", "read_file", "write_file", "edit_file", "run_command", "git_status", "git_diff", "git_commit"];
+const TOOL_NAMES = ["list_files", "read_file", "write_file", "edit_file", "run_command", "git_status", "git_diff", "git_commit", "ask_author"];
 const WORKTREE = "/data/worktrees/fixed";
 
 /** Workspaces whose `prepare` answers from a script (default: a prepared worktree) and records each request. */
@@ -203,7 +203,7 @@ test("create binds a valid repository and its fixed branch; invalid-repository m
   const chat = await createRun(sessions, "just chat", OWNER_ID);
   assert.ok(typeof chat === "object");
   await waitFor(settled(store, chat.id, 1), "the chat turn is saved");
-  assert.deepEqual(agent.opened[1], { tools: [], options: ["user"] }, "chat-only turns get no tools (A-02)");
+  assert.deepEqual(agent.opened[1], { tools: ["ask_author"], options: ["tools", "user"] }, "chat-only turns get only ask_author (A-02)");
   assert.equal(workspaces.requests.length, 1, "chat-only turns prepare nothing");
   assert.equal(sessions.get(chat.id)?.repository, null);
   assert.equal(store.saved.get(chat.id)?.repository, undefined);
@@ -295,6 +295,48 @@ test("Flow 2 over a real clone: tool entries come before the reply; refusals and
   assert.ok(!leaks(JSON.stringify(store.saves)), "saves");
   assert.ok(!leaks(JSON.stringify(events) + JSON.stringify(mine)), "events");
   assert.ok(!leaks(logs.join("\n")), "logs");
+});
+
+test("a repository run asks alongside its eight tools: later file, command and git calls get the waiting text with no entry or effect, and the run waits (C-13, A-33)", async (t) => {
+  const data = await testDataDir();
+  t.after(() => data.remove());
+  const remotes = join(data.dir, "remotes");
+  bareRepo(remotes, "c1-fixture", "demo", { "README.md": "# demo\n" });
+  const workspaces = await openWorkspaces({ dataDir: join(data.dir, "data"), baseUrl: fileUrl(join(data.dir, "none")), ownerUrls: { "c1-fixture": fileUrl(join(remotes, "c1-fixture")) }, log: () => {} });
+  const runner = createFakeRunner();
+  const agent = createScriptedAgent({
+    reply: () => ({
+      toolCalls: [
+        { name: "read_file", args: { path: "README.md" } },
+        { name: "ask_author", args: { question: "Which <b>file</b>?" } },
+        { name: "write_file", args: { path: "after.txt", content: "x" } },
+        { name: "run_command", args: { command: "npm test" } },
+        { name: "git_commit", args: { message: "sneaky" } },
+      ],
+      deltas: ["Waiting."],
+    }),
+  });
+  const store = createMemoryStore();
+  const sessions = createSessions(agent, store, tokenStub(), toolOptions(workspaces, runner));
+  const created = await createRun(sessions, "add multiply", OWNER_ID, "c1-fixture/demo");
+  await waitFor(() => store.saved.get(created.id)?.runs[0]?.state === "waiting", "the run to wait", 20_000);
+  assert.deepEqual(agent.opened[0]?.tools, TOOL_NAMES);
+  assert.deepEqual(agent.toolResults.map((r) => [r.name, r.result]), [
+    ["read_file", "# demo\n"],
+    ["ask_author", ASK_SENT],
+    ["write_file", ASK_WAITING],
+    ["run_command", ASK_WAITING],
+    ["git_commit", ASK_WAITING],
+  ]);
+  const saved = store.saved.get(created.id);
+  assert.deepEqual(saved?.messages.map((m) => [m.role, m.toolName ?? "", m.text]), [
+    ["user", "", "add multiply"],
+    ["tool", "read_file", "# demo\n"],
+    ["question", "", "Which <b>file</b>?"],
+    ["assistant", "", "Waiting."],
+  ]);
+  assert.equal(existsSync(join(String(saved?.worktree), "after.txt")), false);
+  assert.deepEqual(runner.requests, []);
 });
 
 test("a send during a repository run queues; its working copy is prepared again only when it starts (A-04)", async () => {

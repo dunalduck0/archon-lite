@@ -7,7 +7,7 @@ import type { Agent, AgentTool, Conversation, OpenOptions } from "../agent/agent
 import type { Identity } from "../identity/identity.ts";
 import { SESSION_FORMAT_VERSION, cutToolText, isGithubId, sessionStateOf } from "../store/store.ts";
 import type { PendingTool, RunFence, RunState, SessionStore, StoredMessage, StoredRun, StoredSession, ToolStatus } from "../store/store.ts";
-import type { ToolReport, Tools } from "../tools/tools.ts";
+import type { ToolContext, ToolReport, Tools } from "../tools/tools.ts";
 import type { Workspaces } from "../workspaces/workspaces.ts";
 
 export type { RunState } from "../store/store.ts";
@@ -33,13 +33,13 @@ export const RUN_LABELS: Readonly<Record<RunStatus, string>> = {
 };
 
 export interface Message {
-  role: "user" | "assistant" | "notice" | "tool";
+  role: "user" | "assistant" | "notice" | "tool" | "question" | "answer";
   text: string;
   /** Tool entries only: the tool's name, a short summary of its arguments and how it ended. */
   toolName?: string;
   summary?: string;
   status?: ToolStatus;
-  /** A run's prompt only: the run it started. */
+  /** A run's prompt, question or answer: the run it belongs to. */
   runId?: string;
 }
 
@@ -65,6 +65,8 @@ export interface RunView {
   canStop: boolean;
   /** Stopped or blocked while nothing else holds the session and nothing is queued: Resume applies (for its author only). */
   canResume: boolean;
+  /** Its last question is still open: waiting for an answer, or asked by the execution still running (C-03). */
+  asking: boolean;
 }
 
 export interface SessionView extends SessionSummary {
@@ -107,6 +109,20 @@ export type SendResult = AcceptedRun | "not-found" | "request-reused" | "unavail
  */
 export type ControlResult = "ok" | "not-found" | "not-author" | "busy" | "ended" | "unavailable";
 
+/**
+ * An answer (C-03): as a control, plus `stopped` (the run was stopped; a late answer cannot
+ * restart it) and `answered` (no open question: already answered, or the run is not waiting).
+ */
+export type AnswerResult = Exclude<ControlResult, "busy"> | "stopped" | "answered";
+
+/** The most an answer may be, in characters (C-02). */
+export const ANSWER_LIMIT = 20_000;
+
+/** What the execution after an answer sends (C-03). */
+export function answerMessage(answer: string): string {
+  return `The author answered your question: ${answer}`;
+}
+
 /** Ends a run its author stopped (C-03). */
 export const STOPPED_NOTICE = "Stopped by the author.";
 /** What a resumed execution sends instead of the prompt, once the run had started (C-03). */
@@ -122,6 +138,12 @@ export type SessionEvent =
   | { type: "turn-failed"; id: string; partial: string | null; notice: string }
   /** The author stopped the running run: as turn-failed, with STOPPED_NOTICE. */
   | { type: "turn-stopped"; id: string; partial: string | null; notice: string }
+  /** The execution ended after asking: the run waits for its answer; `partial` is the reply kept, if any. */
+  | { type: "turn-waiting"; id: string; partial: string | null }
+  /** `ask_author` recorded the run's question as its own entry. */
+  | { type: "question"; id: string; runId: string; text: string }
+  /** The author's answer joined the history; the run is queued to continue. */
+  | { type: "answer"; id: string; runId: string; text: string }
   /** A notice added to the history during a run (the resume notice). */
   | { type: "notice"; id: string; text: string }
   /** A tool call began; the session's runningTool. */
@@ -155,6 +177,12 @@ export interface Sessions {
    * again and its next execution sends RESUME_MESSAGE, or its prompt if it never started (A-32, Flow 7).
    */
   resume(id: string, runId: string, by: number): Promise<ControlResult>;
+  /**
+   * The author `by` answers a waiting run's question: the answer entry is saved with the run
+   * queued again before anything acts; its next execution sends answerMessage (Flow 8). A
+   * non-string, blank or over-long `text` is a TypeError.
+   */
+  answer(id: string, runId: string, by: number, text: string): Promise<AnswerResult>;
   list(): SessionSummary[];
   get(id: string): SessionView | undefined;
   /** Listeners are called synchronously; unsubscribing never affects a run. */
@@ -177,7 +205,7 @@ export interface SessionsOptions {
   retryMs?: number;
   /** Prepares repository sessions' working copies (C-12). Without it and `tools`, repository runs end with `clone-failed`. */
   workspaces?: Pick<Workspaces, "prepare">;
-  /** Agent tools (C-13) for repository runs. */
+  /** Agent tools (C-13): `ask_author` for every run, and the file, command and git tools for repository runs. */
   tools?: Tools;
   /** What Main measured at start (C-01): at most `slots` executions at a time. Without it, no limit. */
   capacity?: Capacity;
@@ -214,6 +242,9 @@ export function noticeFor(kind: FailureKind, repository: string | null): string 
   }
   return NOTICES[kind];
 }
+
+/** Failures that end even a run that asked: access must be restored before it can go on (C-03). */
+const AUTHORIZATION_KINDS: ReadonlySet<FailureKind> = new Set(["signin-needed", "copilot-refused", "github-refused"]);
 
 /** Ends a v0.5 turn that was cut off by a restart. */
 export const RESTART_NOTICE = "The server restarted during this reply. Send again.";
@@ -279,6 +310,8 @@ interface Execution {
   settled: Promise<void>;
   /** Its tool calls still in progress: Stop's handoff waits for them too (Flow 7). */
   calls: Set<Promise<string>>;
+  /** Its question is recorded: its end makes the run waiting, unless stopped or refused authorization (C-03). */
+  asked: boolean;
 }
 
 interface SessionRecord {
@@ -530,6 +563,7 @@ export function createSessions(
       started: run.startedAt !== undefined,
       canStop: run.state === "queued" || holds(run),
       canResume: (run.state === "stopped" || run.state === "blocked") && freeFor(record, run.id),
+      asking: run.question !== undefined,
     }));
   }
 
@@ -640,11 +674,14 @@ export function createSessions(
       emitRuns(record);
       return;
     }
-    const execution: Execution = { runId, abort: new AbortController(), conversation: null, settled: Promise.resolve(), calls: new Set() };
+    const execution: Execution = { runId, abort: new AbortController(), conversation: null, settled: Promise.resolve(), calls: new Set(), asked: false };
     record.execution = execution;
     emit(record.id, { type: "turn-started", id: record.id, runId, prompt: run.prompt, ...(resumed ? { resumed: true as const } : {}) });
     touch(record, startedAt);
-    execution.settled = execute(record, run, execution, resumed ? RESUME_MESSAGE : run.prompt);
+    // A run continuing after its answer sends the answer, saved as its last entry, even across a restart.
+    const last = record.messages.findLast((m) => m.runId === runId);
+    const message = !resumed ? run.prompt : last?.role === "answer" ? answerMessage(last.text) : RESUME_MESSAGE;
+    execution.settled = execute(record, run, execution, message);
   }
 
   /** Ends the execution: the run finished as `outcome`, its slot released and the next run started. */
@@ -652,6 +689,18 @@ export function createSessions(
     run.state = "finished";
     run.outcome = outcome;
     run.endedAt = new Date().toISOString();
+    delete run.question;
+    release(record, event);
+  }
+
+  /** Ends the execution after its question: the run waits, holding the session but no slot (A-33). */
+  function wait(record: SessionRecord, run: StoredRun, partial: string | null): void {
+    run.state = "waiting";
+    release(record, { type: "turn-waiting", id: record.id, partial });
+  }
+
+  /** The execution is over: its slot is released and the next ready run started. */
+  function release(record: SessionRecord, event: SessionEvent): void {
     record.execution = null;
     record.partial = null;
     record.pendingTool = null;
@@ -699,29 +748,54 @@ export function createSessions(
   }
 
   /**
-   * A repository run's working copy and tools: prepares the worktree with the run author's token,
-   * then hands the tools a context that answers only while this execution is current (A-25).
+   * Records the execution's question (C-03): the run's question and a `question` entry, saved
+   * before `ask_author` answers the model. False once the execution is no longer current.
    */
-  async function repositoryTools(record: SessionRecord, run: StoredRun, execution: Execution, current: () => boolean, live: () => Promise<boolean>, token: string): Promise<AgentTool[] | undefined> {
+  async function ask(record: SessionRecord, run: StoredRun, execution: Execution, live: () => Promise<boolean>, question: string): Promise<boolean> {
+    if (!(await live())) return false;
+    if (execution.asked) return true;
+    execution.asked = true;
+    run.question = question;
+    record.messages.push({ role: "question", text: question, runId: run.id });
+    record.eventSeq++;
+    emit(record.id, { type: "question", id: record.id, runId: run.id, text: question });
+    touch(record);
+    await persist(record);
+    return true;
+  }
+
+  /**
+   * A run's tools: `ask_author` for every run and, for a repository run, its working copy's tools
+   * after preparing the worktree with the run author's token. Their context answers only while
+   * this execution is current (A-25, A-31). Without `tools`, a chat-only run gets none.
+   */
+  async function sessionTools(record: SessionRecord, run: StoredRun, execution: Execution, current: () => boolean, live: () => Promise<boolean>, token: string): Promise<AgentTool[] | undefined> {
     const { repository, branch } = record;
-    if (repository === null || branch === null) return undefined;
-    const profile = identity.profileFor?.(run.authorId);
-    if (profile === undefined) throw new SigninNeeded();
-    if (!workspaces || !tools) throw new WorkingCopyFailure("clone-failed");
-    const { signal } = execution.abort;
-    const prepared = await workspaces.prepare({ sessionId: record.id, repository, branch, token }, signal);
-    if (prepared === "cancelled" || !(await live())) return undefined;
-    if (prepared === "unauthorized") throw new GithubRefused();
-    if (prepared === "clone-failed") throw new WorkingCopyFailure("clone-failed");
-    if (prepared === "missing") throw new WorkingCopyFailure("worktree-missing");
-    if (record.worktree !== prepared.worktree) {
-      record.worktree = prepared.worktree;
-      await persist(record);
-    }
-    const { worktree } = prepared;
-    const login = profile.login;
+    const authorId = record.authorId;
     const runAuthorId = run.authorId;
-    const context = () => (current() ? { authorId: record.authorId, runAuthorId, login, worktree, signal } : undefined);
+    const { signal } = execution.abort;
+    const askAuthor = (question: string) => ask(record, run, execution, live, question);
+    let context: () => ToolContext | undefined;
+    if (repository === null || branch === null) {
+      if (!tools) return undefined;
+      context = () => (current() ? { authorId, runAuthorId, signal, ask: askAuthor } : undefined);
+    } else {
+      const profile = identity.profileFor?.(runAuthorId);
+      if (profile === undefined) throw new SigninNeeded();
+      if (!workspaces || !tools) throw new WorkingCopyFailure("clone-failed");
+      const prepared = await workspaces.prepare({ sessionId: record.id, repository, branch, token }, signal);
+      if (prepared === "cancelled" || !(await live())) return undefined;
+      if (prepared === "unauthorized") throw new GithubRefused();
+      if (prepared === "clone-failed") throw new WorkingCopyFailure("clone-failed");
+      if (prepared === "missing") throw new WorkingCopyFailure("worktree-missing");
+      if (record.worktree !== prepared.worktree) {
+        record.worktree = prepared.worktree;
+        await persist(record);
+      }
+      const { worktree } = prepared;
+      const login = profile.login;
+      context = () => (current() ? { authorId, runAuthorId, login, worktree, signal, ask: askAuthor } : undefined);
+    }
     const report = (event: ToolReport) => whenKnown(record, run.id, current, () => reportTool(record, run.id, event));
     return tools.forSession(record.id, context, report).map((tool) => ({
       ...tool,
@@ -748,12 +822,12 @@ export function createSessions(
   async function startConversation(record: SessionRecord, run: StoredRun, execution: Execution, current: () => boolean, live: () => Promise<boolean>): Promise<Conversation | undefined> {
     const token = identity.tokenFor(run.authorId);
     if (token === undefined || token === "expired") throw new SigninNeeded();
-    const sessionTools = await repositoryTools(record, run, execution, current, live, token);
+    const runTools = await sessionTools(record, run, execution, current, live, token);
     if (!(await live())) return undefined;
     const resumeId = record.sdkSessionId ?? undefined;
     const open: OpenOptions = { user: { githubId: run.authorId, token } };
     if (resumeId !== undefined) open.resumeId = resumeId;
-    if (sessionTools !== undefined) open.tools = sessionTools;
+    if (runTools !== undefined) open.tools = runTools;
     const conversation = await agent.openConversation(open);
     if (!(await live())) {
       conversation.cancel();
@@ -797,19 +871,29 @@ export function createSessions(
         }),
       );
       if (!(await live())) return;
+      if (execution.asked) {
+        if (final) record.messages.push({ role: "assistant", text: final, runId });
+        wait(record, run, final || null);
+        return;
+      }
       record.messages.push({ role: "assistant", text: final, runId });
       finish(record, run, "done", { type: "turn-finished", id: record.id, reply: final });
     } catch (error) {
       if (!(await live())) return;
       const { kind, typeName } = failureOf(error);
-      const notice = noticeFor(kind, record.repository);
+      log(`session ${record.id} turn failed: ${kind} (${typeName})`);
       // A call still running when the run failed joins the history once, before the partial reply.
       if (record.pendingTool !== null) record.messages.push({ role: "tool", text: "", ...record.pendingTool, status: "interrupted", runId });
       const partial = record.partial || null;
       if (partial) record.messages.push({ role: "assistant", text: partial, runId });
+      // Once asked, only an authorization failure ends the run; any other end waits for the answer (C-03).
+      if (execution.asked && !AUTHORIZATION_KINDS.has(kind)) {
+        wait(record, run, partial);
+        return;
+      }
+      const notice = noticeFor(kind, record.repository);
       record.messages.push({ role: "notice", text: notice, kind, runId });
       record.notice = notice;
-      log(`session ${record.id} turn failed: ${kind} (${typeName})`);
       finish(record, run, kind, { type: "turn-failed", id: record.id, partial, notice });
     }
   }
@@ -919,7 +1003,7 @@ export function createSessions(
   // Controls -----------------------------------------------------------------
 
   /** The session's run for a control by `by`, or why there is none to act on (C-03). */
-  async function controlled(id: string, runId: string, by: number): Promise<{ record: SessionRecord; run: StoredRun } | ControlResult> {
+  async function controlled(id: string, runId: string, by: number): Promise<{ record: SessionRecord; run: StoredRun } | "not-found" | "not-author" | "ended" | "unavailable"> {
     const record = records.get(id);
     const run = record?.runs.find((r) => r.id === runId);
     if (!record || !run) return "not-found";
@@ -969,6 +1053,8 @@ export function createSessions(
         target.epoch += 1;
         target.endedAt = at.toISOString();
         delete target.blockedReason;
+        // A pending question is cancelled: no answer can reach the run now (Flow 7).
+        delete target.question;
         r.notice = null;
         r.eventSeq++;
         r.lastActivity = at;
@@ -1034,6 +1120,38 @@ export function createSessions(
     return "ok";
   }
 
+  /** Saves the answer entry with the waiting run queued again before anything acts on it (Flow 8, A-31). */
+  async function answerRun(id: string, runId: string, by: number, text: string): Promise<AnswerResult> {
+    if (typeof text !== "string" || text.trim() === "" || [...text].length > ANSWER_LIMIT) {
+      throw new TypeError(`an answer is 1-${ANSWER_LIMIT} characters, not only whitespace`);
+    }
+    const found = await controlled(id, runId, by);
+    if (typeof found === "string") return found;
+    const { record, run } = found;
+    const refusal = (): AnswerResult => (run.state === "stopped" ? "stopped" : "answered");
+    if (run.state !== "waiting") return refusal();
+    const at = new Date();
+    let answerable: boolean | undefined;
+    const saved = await commit(record, (r) => {
+      const target = r.runs.find((x) => x.id === runId);
+      answerable ??= target?.state === "waiting";
+      if (!target || !answerable) return;
+      target.state = "queued";
+      delete target.question;
+      r.messages.push({ role: "answer", text, runId });
+      r.eventSeq++;
+      r.lastActivity = at;
+    });
+    if (!saved) return "unavailable";
+    if (!answerable) return refusal();
+    emit(record.id, { type: "answer", id: record.id, runId, text });
+    resumeStarts();
+    markReady(record);
+    pump();
+    touch(record, at);
+    return "ok";
+  }
+
   // Loading ------------------------------------------------------------------
 
   /**
@@ -1075,6 +1193,7 @@ export function createSessions(
     send,
     stop: stopRun,
     resume: resumeRun,
+    answer: answerRun,
 
     list() {
       return [...records.values()].sort((a, b) => b.order - a.order).map(summary);
@@ -1086,11 +1205,10 @@ export function createSessions(
       return {
         ...summary(record),
         // Notices keep their kind for the store only; tool entries show their name, summary and status (C-02).
-        // Questions and answers stay out of views until Sessions asks them (M-21).
+        // Prompts, questions and answers name their run, so pages can tell an open question (C-02).
         messages: record.messages.flatMap(({ role, text, toolName, summary, status, runId }): Message[] => {
-          if (role === "question" || role === "answer") return [];
           if (role === "tool") return [{ role, text, toolName, summary, status }];
-          return [role === "user" && runId !== undefined ? { role, text, runId } : { role, text }];
+          return [role !== "assistant" && role !== "notice" && runId !== undefined ? { role, text, runId } : { role, text }];
         }),
         partial: record.partial,
         notice: record.notice,

@@ -1,7 +1,8 @@
-// C-13 Agent tools: the eight custom tools a repository session's agent may call, with their
-// arguments, caps and checks. Each call asks the turn's context first and runs only in that
-// context's worktree (through Workspaces, A-26) or dev container (C-14); the model never names
-// the author, repository or worktree. Calls in one session run one at a time.
+// C-13 Agent tools: `ask_author` for every session and the eight custom tools a repository
+// session's agent may also call, with their arguments, caps and checks. Each call asks the
+// execution's context first and runs only in that context's worktree (through Workspaces, A-26)
+// or dev container (C-14); the model never names the author, repository or worktree. Calls in one
+// session run one at a time; after `ask_author` every call in that execution only says to stop.
 import { lstat, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { TOOL_FAILED, errorTypeName } from "../agent/agent.ts";
@@ -30,18 +31,31 @@ const SAFE_CODE = /^[A-Za-z0-9_-]{1,32}$/;
 
 export type ToolCallStatus = "ok" | "failed" | "refused";
 
-/** What Sessions hands a repository turn's tools; undefined outside a turn. */
+/** The result of `ask_author`: the question reached the author. */
+export const ASK_SENT = "Your question was sent to the author. End your reply now; their answer will come as the next message.";
+/** Every call in an execution after its `ask_author`, a second one included. */
+export const ASK_WAITING = "Waiting for the author's answer. End your reply now.";
+/** The most of a question that reaches the author. */
+export const QUESTION_BYTES = 4096;
+
+/** What Sessions hands an execution's tools; undefined outside a turn or once its epoch has moved on. */
 export interface ToolContext {
   /** The session's author. */
   authorId: number;
   /** Whose run this turn is; a call is refused unless it is the author's. */
   runAuthorId: number;
-  /** The author's login, for commits. */
-  login: string;
-  worktree: string;
+  /** The author's login, for commits; repository sessions only. */
+  login?: string;
+  /** The session's working copy; chat-only sessions have none and get only `ask_author`. */
+  worktree?: string;
   /** The execution's abort signal: once aborted, calls are refused and run_command's container is killed. */
   signal?: AbortSignal;
+  /** Records the execution's question; false once the execution can no longer ask (stopped or superseded). */
+  ask(question: string): Promise<boolean>;
 }
+
+/** A repository turn's context: what the file, command and git tools run in. */
+type RepositoryContext = ToolContext & { login: string; worktree: string };
 
 /** A call's start and finish, for the transcript. */
 export type ToolReport =
@@ -139,8 +153,28 @@ interface Definition {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
-  run(context: ToolContext, args: unknown, sessionId: string): Promise<Outcome>;
+  run(context: RepositoryContext, args: unknown, sessionId: string): Promise<Outcome>;
 }
+
+/** Text cut to at most `limit` UTF-8 bytes without splitting a character. */
+function cutBytes(value: string, limit: number): string {
+  if (Buffer.byteLength(value, "utf8") <= limit) return value;
+  let cut = "";
+  let size = 0;
+  for (const char of value) {
+    size += Buffer.byteLength(char, "utf8");
+    if (size > limit) break;
+    cut += char;
+  }
+  return cut;
+}
+
+const ASK_PARAMETERS = {
+  type: "object",
+  properties: { question: { type: "string", description: "One clear question for the author, with the context they need to answer it." } },
+  required: ["question"],
+  additionalProperties: false,
+};
 
 export function createTools(options: ToolsOptions): Tools {
   const { workspaces, container } = options;
@@ -364,7 +398,9 @@ export function createTools(options: ToolsOptions): Tools {
           // The transcript is the caller's; a failing report never changes the result.
         }
       };
-      return definitions.map((definition) => ({
+      /** Whether this execution has asked; every later call only tells the model to end its reply. */
+      let asked = false;
+      const repository = definitions.map((definition) => ({
         name: definition.name,
         description: definition.description,
         parameters: definition.parameters,
@@ -373,14 +409,15 @@ export function createTools(options: ToolsOptions): Tools {
             // Asked once this call's turn comes: a call queued behind another may outlive its turn or execution.
             const current = context();
             if (current === undefined || current.signal?.aborted) return TOOL_REFUSED;
+            if (asked) return ASK_WAITING;
             const summary = summarize(definition.name, args);
             tell({ phase: "started", name: definition.name, summary });
             let outcome: Outcome;
-            if (current.runAuthorId !== current.authorId) {
+            if (current.runAuthorId !== current.authorId || current.worktree === undefined || current.login === undefined) {
               outcome = refused(TOOL_REFUSED);
             } else {
               try {
-                outcome = await definition.run(current, args, sessionId);
+                outcome = await definition.run({ ...current, worktree: current.worktree, login: current.login }, args, sessionId);
               } catch (error) {
                 if (error instanceof BadArguments) {
                   outcome = failed(`Invalid arguments: ${error.message}`);
@@ -398,6 +435,30 @@ export function createTools(options: ToolsOptions): Tools {
             return output;
           }),
       }));
+      const askAuthor: AgentTool = {
+        name: "ask_author",
+        description:
+          "Asks the session's author one question when you cannot continue safely without their answer. After calling it, end your reply; their answer comes as the next message.",
+        parameters: ASK_PARAMETERS,
+        run: (args: unknown) =>
+          serial(sessionId, async () => {
+            const current = context();
+            if (current === undefined || current.signal?.aborted) return TOOL_REFUSED;
+            if (asked) return ASK_WAITING;
+            if (current.runAuthorId !== current.authorId) return TOOL_REFUSED;
+            let question: string;
+            try {
+              question = required(args, "question", { nonEmpty: true });
+            } catch (error) {
+              if (error instanceof BadArguments) return `Invalid arguments: ${error.message}`;
+              throw error;
+            }
+            // Not a tool entry: the question becomes its own entry through `ask`.
+            asked = true;
+            return (await current.ask(cutBytes(question, QUESTION_BYTES))) ? ASK_SENT : TOOL_REFUSED;
+          }),
+      };
+      return context()?.worktree === undefined ? [askAuthor] : [...repository, askAuthor];
     },
   };
 }

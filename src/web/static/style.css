@@ -132,6 +132,16 @@ h1 { font-size: 1.3rem; margin: 0; overflow-wrap: anywhere; }
 
 .message.notice { background: var(--notice); }
 
+.message.question { border-color: var(--accent); border-width: 2px; }
+
+.message.answer { background: var(--user); }
+
+.question-state { font-size: 0.8rem; margin-top: 4px; color: var(--muted); }
+
+form.answer { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+
+form.answer button { align-self: flex-start; }
+
 .role { font-size: 0.8rem; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
 
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }

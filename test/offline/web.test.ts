@@ -447,6 +447,9 @@ test("an unexpected error returns a generic 500 page; the log holds only the typ
     resume() {
       throw hostile;
     },
+    answer() {
+      throw hostile;
+    },
     shutdown() {
       throw hostile;
     },

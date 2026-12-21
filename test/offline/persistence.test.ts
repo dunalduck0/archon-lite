@@ -353,8 +353,8 @@ test("saved notices carry their kind (resume, restart, failure category); views 
   ]);
   for (const id of [SAVED_ID, "22222222-2222-4222-8222-222222222222"]) {
     for (const message of sessions.get(id)?.messages ?? []) {
-      // Only a user message names its run, so the page can show that run's state.
-      const run = message.role === "user" && message.runId !== undefined;
+      // Only a prompt, question or answer names its run, so the page can show that run's state.
+      const run = (message.role === "user" || message.role === "question" || message.role === "answer") && message.runId !== undefined;
       assert.deepEqual(Object.keys(message), run ? ["role", "text", "runId"] : ["role", "text"]);
     }
   }
@@ -385,7 +385,9 @@ test("sessions with runs load as saved, without a restart notice, and save back 
   assert.deepEqual(view?.messages, [
     { role: "user", text: "do it", runId: running.id },
     { role: "user", text: "ask me", runId: waiting.id },
-  ], "questions and answers stay out of views until Sessions asks them");
+    { role: "question", text: "Which file?", runId: waiting.id },
+  ], "a waiting run's question loads with it (M-21)");
+  assert.deepEqual(view?.runs.map((r) => [r.status, r.asking]), [["running", false], ["waiting", true]]);
   await sessions.shutdown();
   assert.deepEqual(store.saves, [record], "the stop flush saves the same record back");
   assert.deepEqual(logs, []);

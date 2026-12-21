@@ -29,6 +29,13 @@
 //     stops growing), a prompt queued behind it is withdrawn and never runs, Resume continues the
 //     stopped run to Done and a follow-up gets a real reply: three real replies in all. With
 //     --data-dir it checks the saved file: the withdrawn run never started, the others finished.
+//   --question (M-21, C-03/C-13, A-33) runs Flow 8 on the real SDK in one chat-only session: the
+//     prompt asks the model to call ask_author once; the page shows the question and Waiting for
+//     your answer, and how the model behaved after the call is reported (ended or stalled). The
+//     server then restarts (a started server restarts itself; for a reused one the script prints
+//     RESTART-SERVER and waits for the operator), the question and box are still there, and an
+//     answer C1-<random> typed into the page gives a real reply carrying it: two real model
+//     requests. With --data-dir it checks the saved run waited, then finished done at epoch 2.
 //
 // Prints one line per check, exits 1 on the first failure. Never prints tokens, cookies or
 // environment values. Uses no host GitHub login: the server's child environment drops ARCHON_*
@@ -74,6 +81,7 @@ const { values: args } = parseArgs({
     "signin-only": { type: "boolean", default: false },
     queue: { type: "boolean", default: false },
     controls: { type: "boolean", default: false },
+    question: { type: "boolean", default: false },
   },
   strict: true,
 });
@@ -87,12 +95,12 @@ if (!reuse && args["server-log"] !== undefined) {
   process.exit(2);
 }
 
-if ((args.queue || args.controls) && args["signin-only"]) {
-  console.error("usage: --queue and --controls need Copilot replies, so not with --signin-only");
+if ((args.queue || args.controls || args.question) && args["signin-only"]) {
+  console.error("usage: --queue, --controls and --question need Copilot replies, so not with --signin-only");
   process.exit(2);
 }
-if (args.queue && args.controls) {
-  console.error("usage: --queue and --controls are separate runs");
+if ([args.queue, args.controls, args.question].filter(Boolean).length > 1) {
+  console.error("usage: --queue, --controls and --question are separate runs");
   process.exit(2);
 }
 
@@ -156,10 +164,11 @@ interface Server {
   output: string[];
 }
 
-async function startServer(): Promise<Server> {
-  const port = await choosePort();
-  const dataDir = mkdtempSync(join(tmpdir(), "archon-device-"));
-  const output: string[] = [];
+async function startServer(previous?: Server): Promise<Server> {
+  const port = previous ? Number(new URL(previous.url).port) : await choosePort();
+  const dataDir = previous?.dataDir ?? mkdtempSync(join(tmpdir(), "archon-device-"));
+  const output: string[] = previous?.output ?? [];
+  const started = output.length;
   const child = spawn(process.execPath, ["src/main.ts"], { cwd: ROOT, env: serverEnv(dataDir, port), stdio: ["ignore", "pipe", "pipe"] });
   const server = { url: `http://127.0.0.1:${port}`, dataDir, child, output };
   for (const stream of [child.stdout, child.stderr]) {
@@ -169,21 +178,26 @@ async function startServer(): Promise<Server> {
   await until(
     async () => {
       if (child.exitCode !== null) throw new CheckFailed(`the server exited (${child.exitCode})`);
-      return output.some((line) => line === `Archon-Lite is running at ${server.url} (Ctrl+C to stop)`) ? true : undefined;
+      return output.slice(started).some((line) => line === `Archon-Lite is running at ${server.url} (Ctrl+C to stop)`) ? true : undefined;
     },
     60_000,
     "the server's start line",
   );
-  ok(`server started at ${server.url} with a disposable data folder`);
+  ok(`server ${previous ? "restarted" : "started"} at ${server.url} with ${previous ? "the same" : "a disposable"} data folder`);
   return server;
 }
 
-async function stopServer(server: Server): Promise<void> {
+/** Stops the server's process, waiting up to 10 s for it to exit. */
+async function stopProcess(server: Server): Promise<void> {
   if (server.child.exitCode === null) {
     const exited = new Promise((resolve) => server.child.once("exit", resolve));
     server.child.kill();
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
   }
+}
+
+async function stopServer(server: Server): Promise<void> {
+  await stopProcess(server);
   rmSync(server.dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 
@@ -551,6 +565,96 @@ async function controlChecks(page: Page, url: string, dataDir: string | undefine
   check(!savedRuns(dataDir, id, "messages").some((message) => field(message, "runId") === field(second, "id")), "no saved message belongs to the withdrawn run");
 }
 
+const QUESTION_TEXT = "Which code word <b>&</b> should I use?";
+const QUESTION_PROMPT = `[device.ts --question] Call the ask_author tool exactly once with the question "${QUESTION_TEXT}" and then stop and end your turn without calling any tool again. When the author answers, reply with exactly the code word they gave and nothing else.`;
+const QUESTION_WAIT_MS = 5 * 60_000;
+const RESTART_WAIT_MS = 10 * 60_000;
+
+/**
+ * Restarts the server between asking and answering: a server this script started is stopped and
+ * started again on the same port and data folder; for a reused one the operator restarts it.
+ */
+async function restartServer(url: string): Promise<void> {
+  if (server) {
+    await stopProcess(server);
+    server = await startServer(server);
+    return;
+  }
+  console.log(`RESTART-SERVER stop the server at ${url} and start it again with the same settings (waiting up to 10 minutes)`);
+  await until(async () => ((await healthy(url)) ? undefined : true), RESTART_WAIT_MS, "the server to stop");
+  ok("the server stopped");
+  await until(async () => ((await healthy(url)) ? true : undefined), RESTART_WAIT_MS, "the server to start again");
+  ok("the server is back");
+}
+
+/**
+ * M-21's Flow 8 on the real SDK (C-03/C-13, A-33): a chat-only run asks with `ask_author` and
+ * waits; how the real model behaves after the call is reported, not relied on; the question
+ * and its answer box survive a restart; the answer from the page continues the same run to a
+ * reply carrying the code word: two real model requests in all.
+ */
+async function questionChecks(page: Page, url: string, dataDir: string | undefined): Promise<void> {
+  await page.goto(url);
+  await page.locator("#new-prompt").fill(QUESTION_PROMPT);
+  await Promise.all([page.waitForURL(SESSION_URL), page.locator("form.new-session button").click()]);
+  const path = new URL(page.url()).pathname;
+  const id = path.slice(path.lastIndexOf("/") + 1);
+  await until(async () => ((await page.locator("li.message.question").count()) > 0 ? true : undefined), QUESTION_WAIT_MS, "the question to show");
+  const asked = Date.now();
+  const question = ((await page.locator("li.message.question .text").first().textContent()) ?? "").trim();
+  check(question !== "", `a real model called ask_author; the page shows its question as its own entry: ${JSON.stringify(question.slice(0, 120))}`);
+  await until(async () => ((await page.locator("p.session-status").textContent()) === "Waiting for your answer" ? true : undefined), QUESTION_WAIT_MS, "the run to wait");
+  const seconds = Math.round((Date.now() - asked) / 1000);
+  const after = await assistantTexts(page);
+  const notices = await page.locator("li.message.notice .text").allTextContents();
+  console.log(
+    `note - model behaviour after ask_author: the execution ended ${seconds} s after the question (${seconds >= 85 ? "stalled until the 90-second limit" : "it ended its turn"}); ` +
+      `${after.length === 0 ? "no reply text" : `reply text ${JSON.stringify((after.join(" ")).slice(0, 120))}`}; ${notices.length === 0 ? "no notice" : `notices ${JSON.stringify(notices)}`}`,
+  );
+  check((await page.locator("li.message.question").count()) === 1 && (await page.locator("li.message.tool").count()) === 0, "one question entry and no tool entry");
+  check((await page.locator("form.answer textarea").count()) === 1 && (await page.locator(".partial").count()) === 0, "the answer box shows and no reply is in progress");
+  check((await page.locator("li.message.question b, li.message.question script").count()) === 0, "the question stays literal text");
+  if (dataDir !== undefined) {
+    const run = savedRuns(dataDir, id)[0];
+    check(field(run, "state") === "waiting" && typeof field(run, "question") === "string", "the saved run is waiting with its question");
+  }
+
+  await restartServer(url);
+  await page.goto(`${url}${path}`);
+  check((await page.locator("li.message.question .text").first().textContent())?.trim() === question, "after the restart the question is still there");
+  check((await page.locator("p.session-status").textContent()) === "Waiting for your answer" && (await page.locator("form.answer textarea").count()) === 1, "after the restart the run still waits with its answer box");
+
+  const code = `C1-${randomBytes(4).toString("hex").toUpperCase()}`;
+  await page.locator("form.answer textarea").fill(code);
+  await control(page, "form.answer");
+  check((await page.locator("p.error.control").count()) === 0, `the answer ${code} was accepted from the page`);
+  await until(
+    async () => {
+      await page.reload();
+      return (await page.locator("li.message.user .run-state").first().textContent()) === "Done" && (await page.locator(".partial").count()) === 0 ? true : undefined;
+    },
+    REPLY_WAIT_MS,
+    "the answered run to finish",
+  );
+  check((await page.locator("li.message.answer .text").allTextContents()).map((t) => t.trim()).join() === code, "the answer is its own entry");
+  check((await page.locator("form.answer").count()) === 0 && (await page.locator(".question-state").count()) === 0, "the answered question has no box and is not cancelled");
+  const reply = (await assistantTexts(page)).at(-1) ?? "";
+  check(reply.includes(code), `the run continued with the answer: a real reply carrying ${code}`);
+  check((await page.locator("li.message.notice").count()) === 0, "no notice");
+  await page.reload();
+  check((await page.locator("li.message.answer .text").first().textContent())?.trim() === code && (await page.locator("li.message.question").count()) === 1, "question and answer survive a reload");
+  if (dataDir === undefined) {
+    console.log("skipped - saved-file checks (no --data-dir)");
+    return;
+  }
+  const runs = savedRuns(dataDir, id);
+  const run = runs[0];
+  check(runs.length === 1 && field(run, "state") === "finished" && field(run, "outcome") === "done" && field(run, "question") === undefined, "the saved run finished done with no question left");
+  check(Number(field(run, "epoch")) === 2, "two executions: the start and the answer (epoch 2)");
+  const roles = savedRuns(dataDir, id, "messages").filter((m) => field(m, "role") === "question" || field(m, "role") === "answer");
+  check(roles.length === 2 && roles.every((m) => field(m, "runId") === field(run, "id")), "the saved question and answer carry the run's ID");
+}
+
 let server: Server | undefined;
 let edge: Edge | undefined;
 let failed = false;
@@ -579,6 +683,8 @@ try {
     await queueChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
   } else if (args.controls) {
     await controlChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
+  } else if (args.question) {
+    await questionChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
   } else {
     await repositoryChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
     await chatOnlyCheck(page, url);

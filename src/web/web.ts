@@ -6,8 +6,9 @@ import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { SESSION_LIFETIME_MS } from "../identity/identity.ts";
 import type { Identity, User } from "../identity/identity.ts";
-import type { Capacity, ControlResult, SessionEvent, Sessions } from "../sessions/sessions.ts";
+import type { AnswerResult, Capacity, ControlResult, SessionEvent, Sessions } from "../sessions/sessions.ts";
 import {
+  ANSWER_FIELD_LIMIT,
   AVATAR_ORIGIN,
   INVALID_REPOSITORY,
   LOST_SESSION,
@@ -39,6 +40,12 @@ export const NOT_RUN_AUTHOR = "Only the run's author can do that.";
 export const RESUME_WHEN_FREE = "Resume when the session is free.";
 /** A Stop or Resume of a run that already finished. */
 export const RUN_ENDED = "This run has already ended.";
+/** An answer to a run its author stopped: a late answer cannot restart it (C-02). */
+export const RUN_STOPPED = "This run was stopped.";
+/** An answer to a run with no open question: already answered, or not waiting (C-02). */
+export const ALREADY_ANSWERED = "This question was already answered.";
+export const TYPE_AN_ANSWER = "Type an answer first.";
+export const ANSWER_TOO_LONG = `Answers can be at most ${ANSWER_FIELD_LIMIT.toLocaleString("en-US")} characters.`;
 /** A control post without this browser session's form token. */
 export const FORGED_CONTROL = "Forbidden: use this site's own page.";
 export const SIGN_IN_FIRST = "Sign in first.";
@@ -54,7 +61,7 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SESSION_PATH = new RegExp(`^/sessions/(${UUID})$`);
 const SESSION_EVENTS_PATH = new RegExp(`^/sessions/(${UUID})/events$`);
 const MESSAGES_PATH = /^\/sessions\/([^/]+)\/messages$/;
-const CONTROL_PATH = new RegExp(`^/sessions/(${UUID})/runs/(${UUID})/(stop|resume)$`);
+const CONTROL_PATH = new RegExp(`^/sessions/(${UUID})/runs/(${UUID})/(stop|resume|answer)$`);
 const REQUEST_ID = new RegExp(`^${UUID}$`);
 const STATIC_FILES: Record<string, string> = {
   "/static/style.css": "text/css; charset=utf-8",
@@ -199,11 +206,13 @@ function sameText(given: string, expected: string): boolean {
 }
 
 /** Each refused control's status and fixed text (C-02); `not-found` shows the lost page. */
-const CONTROL_REFUSALS: Record<Exclude<ControlResult, "ok" | "not-found">, [number, string]> = {
+const CONTROL_REFUSALS: Record<Exclude<ControlResult | AnswerResult, "ok" | "not-found">, [number, string]> = {
   "not-author": [403, NOT_RUN_AUTHOR],
   busy: [409, RESUME_WHEN_FREE],
   ended: [409, RUN_ENDED],
   unavailable: [503, STORE_UNAVAILABLE],
+  stopped: [409, RUN_STOPPED],
+  answered: [409, ALREADY_ANSWERED],
 };
 
 /** The form's request ID if it is one the page could have rendered (a random UUID, C-02). */
@@ -292,15 +301,30 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
    * Stop or Resume (C-02): needs the form token of this browser session (the Origin was checked
    * already), then 303 back to the session, or its page with Sessions' fixed refusal.
    */
-  async function postControl(req: IncomingMessage, res: ServerResponse, account: Account, user: User, id: string, runId: string, action: "stop" | "resume"): Promise<void> {
-    const token = (await readForm(req)).get("form_token") ?? "";
-    if (!sameText(token, account.formToken)) return text(res, 403, FORGED_CONTROL);
-    const result = action === "stop" ? await sessions.stop(id, runId, user.githubId) : await sessions.resume(id, runId, user.githubId);
+  async function postControl(req: IncomingMessage, res: ServerResponse, account: Account, user: User, id: string, runId: string, action: "stop" | "resume" | "answer"): Promise<void> {
+    const form = await readForm(req);
+    if (!sameText(form.get("form_token") ?? "", account.formToken)) return text(res, 403, FORGED_CONTROL);
+    const page = (status: number, message: string, draft: Draft = {}) => {
+      const view = sessions.get(id);
+      return view ? html(res, status, sessionPage(account, sessions.list(), view, undefined, draft, message)) : lost(res, account);
+    };
+    let result: AnswerResult | ControlResult;
+    let draft: Draft = {};
+    if (action === "answer") {
+      const answer = (form.get("answer") ?? "").replace(/\r\n?/g, "\n");
+      if (!sessions.get(id)) return lost(res, account);
+      if (answer.trim() === "") return page(400, TYPE_AN_ANSWER);
+      if ([...answer].length > ANSWER_FIELD_LIMIT) return page(413, ANSWER_TOO_LONG, { answer });
+      result = await sessions.answer(id, runId, user.githubId, answer);
+      // After an outage the answer typed stays in its box, so answering again is one click.
+      if (result === "unavailable") draft = { answer };
+    } else {
+      result = action === "stop" ? await sessions.stop(id, runId, user.githubId) : await sessions.resume(id, runId, user.githubId);
+    }
     if (result === "ok") return redirect(res, `/sessions/${id}`);
-    const view = sessions.get(id);
-    if (result === "not-found" || !view) return lost(res, account);
+    if (result === "not-found") return lost(res, account);
     const [status, message] = CONTROL_REFUSALS[result];
-    html(res, status, sessionPage(account, sessions.list(), view, undefined, {}, message));
+    page(status, message, draft);
   }
 
   /**
@@ -399,7 +423,7 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     const messagesMatch = MESSAGES_PATH.exec(path);
     if (method === "POST" && messagesMatch?.[1]) return postMessage(req, res, account, user, messagesMatch[1]);
     const controlMatch = CONTROL_PATH.exec(path);
-    if (method === "POST" && controlMatch?.[1] && controlMatch[2] && (controlMatch[3] === "stop" || controlMatch[3] === "resume")) {
+    if (method === "POST" && controlMatch?.[1] && controlMatch[2] && (controlMatch[3] === "stop" || controlMatch[3] === "resume" || controlMatch[3] === "answer")) {
       return postControl(req, res, account, user, controlMatch[1], controlMatch[2], controlMatch[3]);
     }
     html(res, 404, notFoundPage(account, sessions.list(), "There is no page at this address."));

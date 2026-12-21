@@ -26,7 +26,9 @@
 })();
 
 (() => {
-  const ROLE_LABELS = { user: "You", assistant: "Copilot", notice: "Notice", tool: "Tool" };
+  const ROLE_LABELS = { user: "You", assistant: "Copilot", notice: "Notice", tool: "Tool", question: "Question", answer: "Answer" };
+  /** The most an answer may be, in characters, as the server renders it. */
+  const ANSWER_LIMIT = 20000;
   const RUN_LABELS = {
     queued: "Queued",
     "waiting-capacity": "Waiting for capacity",
@@ -49,6 +51,9 @@
     "turn-finished",
     "turn-failed",
     "turn-stopped",
+    "turn-waiting",
+    "question",
+    "answer",
   ];
   const SEND_FAILED = "The message could not be sent. Check that the server is running, then send again.";
 
@@ -147,13 +152,51 @@
     const control = el("form", "run-control " + action);
     control.method = "post";
     control.action = "/sessions/" + encodeURIComponent(sessionId) + "/runs/" + encodeURIComponent(run.id) + "/" + action;
+    control.append(formToken(), el("button", "", action === "stop" ? "Stop" : "Resume"));
+    return control;
+  }
+
+  /** The page's anti-forgery token, as a hidden field. */
+  function formToken() {
     const token = el("input");
     token.type = "hidden";
     token.name = "form_token";
     const signout = document.querySelector("form.signout input[name='form_token']");
     token.value = signout ? signout.value : "";
-    control.append(token, el("button", "", action === "stop" ? "Stop" : "Resume"));
-    return control;
+    return token;
+  }
+
+  /** The answer box under an open question of a waiting run, as the server renders it: a plain form post. */
+  function answerForm(run) {
+    const answer = el("form", "answer");
+    answer.method = "post";
+    answer.action = "/sessions/" + encodeURIComponent(sessionId) + "/runs/" + encodeURIComponent(run.id) + "/answer";
+    const field = el("textarea");
+    field.id = "answer-" + run.id;
+    field.name = "answer";
+    field.rows = 3;
+    field.maxLength = ANSWER_LIMIT;
+    field.required = true;
+    const label = el("label", "", "Your answer");
+    label.htmlFor = field.id;
+    answer.append(formToken(), label, field, el("button", "", "Answer"));
+    return answer;
+  }
+
+  /**
+   * Where each question entry stands, by its index: answered once an answer of its run follows it,
+   * open while it is its run's last and the run is asking, else cancelled. The server's rule.
+   */
+  function questionStates(messages) {
+    const states = new Map();
+    messages.forEach((m, index) => {
+      if (m.role !== "question" || !m.runId) return;
+      const next = messages.slice(index + 1).find((later) => later.runId === m.runId && (later.role === "question" || later.role === "answer"));
+      const run = view ? view.runs.find((r) => r.id === m.runId) : undefined;
+      if (next) states.set(index, next.role === "answer" ? "answered" : "cancelled");
+      else states.set(index, run && run.asking ? "open" : "cancelled");
+    });
+    return states;
   }
 
   /** The controls a run allows now. */
@@ -164,14 +207,17 @@
     return controls;
   }
 
-  function message(m) {
+  function message(m, state) {
     if (m.role === "tool") return toolEntry(m.toolName, m.summary, m.status, m.text);
     const item = el("li", "message " + m.role);
     if (m.role === "notice") item.setAttribute("role", "alert");
     item.append(el("div", "role", ROLE_LABELS[m.role] || ""), el("div", "text", m.text));
-    // A run's prompt shows the run's state and its controls.
     const run = m.runId && view ? view.runs.find((r) => r.id === m.runId) : undefined;
-    if (run) item.append(runState("div", "run-state", run.status), ...runControls(run));
+    if (!run) return item;
+    // A run's prompt shows the run's state and its controls; its question, where it stands.
+    if (m.role === "user") item.append(runState("div", "run-state", run.status), ...runControls(run));
+    else if (m.role === "question" && state === "cancelled") item.append(el("div", "question-state", "Cancelled"));
+    else if (m.role === "question" && state === "open" && run.state === "waiting") item.append(answerForm(run));
     return item;
   }
 
@@ -232,21 +278,35 @@
     if (!history || !view) return;
     if (heading) heading.textContent = view.title;
     document.title = view.title + " · Archon-Lite";
-    // Entries the reader opened stay open when the history is drawn again.
+    // Entries the reader opened stay open, and an answer being typed stays, when the history is drawn again.
     const opened = new Set();
     history.querySelectorAll(":scope > li").forEach((item, index) => {
       const details = item.querySelector("details");
       if (details && details.open) opened.add(index);
     });
-    const items = view.messages.map(message);
+    const drafts = new Map();
+    history.querySelectorAll("form.answer textarea").forEach((field) => drafts.set(field.id, field.value));
+    const active = document.activeElement;
+    const focused = active && active.closest && active.closest("form.answer") && history.contains(active) ? active : null;
+    const focusedId = focused && focused.tagName === "TEXTAREA" ? focused.id : "";
+    const selection = focusedId ? [focused.selectionStart, focused.selectionEnd] : null;
+    const states = questionStates(view.messages);
+    const items = view.messages.map((m, index) => message(m, states.get(index)));
     const executing = view.partial !== null;
     if (executing && view.runningTool) items.push(toolEntry(view.runningTool.toolName, view.runningTool.summary, "running", ""));
     if (executing) items.push(partial(view.partial || ""));
     items.forEach((item, index) => {
       const details = item.querySelector("details");
       if (details && opened.has(index)) details.open = true;
+      const field = item.querySelector("form.answer textarea");
+      if (field && drafts.has(field.id)) field.value = drafts.get(field.id);
     });
     history.replaceChildren(...items);
+    const refocus = focusedId ? document.getElementById(focusedId) : null;
+    if (refocus) {
+      refocus.focus();
+      if (selection) refocus.setSelectionRange(selection[0], selection[1]);
+    }
     renderStatus();
     renderQueued();
     applyBusy();
@@ -293,13 +353,16 @@
       view.messages.push({ role: "assistant", text: data.reply });
       view.partial = null;
       view.runningTool = null;
-    } else if (type === "turn-failed" || type === "turn-stopped") {
+    } else if (type === "question" || type === "answer") {
+      view.messages.push({ role: type, text: data.text, runId: data.runId });
+    } else if (type === "turn-failed" || type === "turn-stopped" || type === "turn-waiting") {
       // As the server does: a call still running is kept as interrupted, before the partial reply.
       if (view.runningTool) {
         view.messages.push({ role: "tool", text: "", toolName: view.runningTool.toolName, summary: view.runningTool.summary, status: "interrupted" });
       }
       if (data.partial) view.messages.push({ role: "assistant", text: data.partial });
-      view.messages.push({ role: "notice", text: data.notice });
+      // A run waiting for its answer ends its execution without a notice.
+      if (type !== "turn-waiting") view.messages.push({ role: "notice", text: data.notice });
       view.partial = null;
       view.runningTool = null;
     }

@@ -11,12 +11,15 @@ import { test } from "node:test";
 import { TOOL_FAILED } from "../../src/agent/agent.ts";
 import type { AgentTool } from "../../src/agent/agent.ts";
 import {
+  ASK_SENT,
+  ASK_WAITING,
   CONTAINER_FAILED,
   CONTAINER_UNAVAILABLE,
   CUT_MARKER,
   LIST_LIMIT,
   MAX_TIMEOUT_SECONDS,
   PATH_REFUSED,
+  QUESTION_BYTES,
   READ_LIMIT,
   RESULT_LIMIT,
   TOOL_REFUSED,
@@ -29,7 +32,7 @@ import { openWorkspaces, workspaceFolders } from "../../src/workspaces/workspace
 import type { Workspaces } from "../../src/workspaces/workspaces.ts";
 import { createFakeRunner } from "../support/fake-runner.ts";
 import type { FakeRunner } from "../support/fake-runner.ts";
-import { bareRepo, fileUrl, fixtureGit } from "../support/git-fixture.ts";
+import { bareRepo, fileUrl, fixtureGit, inertWorkspaces } from "../support/git-fixture.ts";
 import { FAKE_TOKEN, hostileError, leaks } from "../support/hostile.ts";
 import { testDataDir } from "../support/isolation.ts";
 import { createGate } from "../support/scripted-agent.ts";
@@ -38,6 +41,8 @@ const SESSION = "1a2b3c4d-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const OTHER = "9f8e7d6c-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const BRANCH = "archon/1a2b3c4d";
 const NAMES = ["list_files", "read_file", "write_file", "edit_file", "run_command", "git_status", "git_diff", "git_commit"];
+/** The execution's ask, for contexts whose test never asks. */
+const ask = async () => true;
 
 type After = { after(fn: () => Promise<void> | void): void };
 
@@ -78,7 +83,7 @@ async function setup(t: After, files: Record<string, string> = { "README.md": "#
     runner,
     lines,
     reports: [],
-    context: { authorId: 1001, runAuthorId: 1001, login: "octo-cat", worktree: prepared.worktree },
+    context: { authorId: 1001, runAuthorId: 1001, login: "octo-cat", ask, worktree: prepared.worktree },
     tools: {},
     call: (name, args = {}) => {
       const tool = s.tools[name];
@@ -95,7 +100,7 @@ const finished = (s: Setup) => s.reports.filter((r) => r.phase === "finished");
 
 test("a session gets exactly the eight tools, each with a JSON Schema object for its arguments (C-13)", async (t) => {
   const s = await setup(t);
-  assert.deepEqual(Object.keys(s.tools), NAMES);
+  assert.deepEqual(Object.keys(s.tools), [...NAMES, "ask_author"]);
   for (const tool of Object.values(s.tools)) {
     assert.ok(tool.description.length > 0);
     assert.equal(tool.parameters.type, "object");
@@ -122,12 +127,12 @@ test("calls outside a turn or from another user's run are refused with no effect
   await effects();
   assert.deepEqual(s.reports, [], "a call outside a turn is not reported");
 
-  s.context = { authorId: 1001, runAuthorId: 2002, login: "octo-cat", worktree: s.worktree };
+  s.context = { authorId: 1001, runAuthorId: 2002, login: "octo-cat", ask, worktree: s.worktree };
   await effects();
   assert.equal(finished(s).length, NAMES.length);
   for (const report of finished(s)) assert.equal(report.phase === "finished" && report.status, "refused");
 
-  s.context = { authorId: 1001, runAuthorId: 1001, login: "octo-cat", worktree: s.worktree };
+  s.context = { authorId: 1001, runAuthorId: 1001, login: "octo-cat", ask, worktree: s.worktree };
   s.reports.length = 0;
   assert.equal(await s.call("write_file", { path: "x.txt", content: "made" }), "Wrote 4 bytes to x.txt.");
   assert.deepEqual(s.reports, [
@@ -146,7 +151,7 @@ test("calls in one session run one at a time; a call that waited past its turn i
   const slow = s.call("run_command", { command: "sleep 1" });
   const queued = s.call("write_file", { path: "late.txt", content: "late" });
   const other = createTools({ workspaces: s.workspaces, container: createFakeRunner(), log: () => {} });
-  const otherTool = other.forSession(OTHER, () => undefined, () => {}).find((tool) => tool.name === "git_status");
+  const otherTool = other.forSession(OTHER, () => undefined, () => {}).find((tool) => tool.name === "ask_author");
   assert.equal(await otherTool?.run({}), TOOL_REFUSED, "another session answers while this one is busy");
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(s.runner.requests.length, 1);
@@ -162,7 +167,7 @@ test("calls in one session run one at a time; a call that waited past its turn i
   );
 
   // In order, one after another, while the turn runs.
-  s.context = { authorId: 1001, runAuthorId: 1001, login: "octo-cat", worktree: s.worktree };
+  s.context = { authorId: 1001, runAuthorId: 1001, login: "octo-cat", ask, worktree: s.worktree };
   s.reports.length = 0;
   const results = await Promise.all([
     s.call("write_file", { path: "a.txt", content: "1" }),
@@ -179,7 +184,7 @@ test("calls in one session run one at a time; a call that waited past its turn i
 test("the execution's abort reaches run_command's container; the running call and every queued one are refused with no late report or effect (C-13, C-14, A-25)", { timeout: 10_000 }, async (t) => {
   const s = await setup(t);
   const controller = new AbortController();
-  s.context = { authorId: 1001, runAuthorId: 1001, login: "octo-cat", worktree: s.worktree, signal: controller.signal };
+  s.context = { authorId: 1001, runAuthorId: 1001, login: "octo-cat", ask, worktree: s.worktree, signal: controller.signal };
   s.runner.results.push(
     (_request, signal) =>
       new Promise((resolve) => {
@@ -202,7 +207,7 @@ test("the execution's abort reaches run_command's container; the running call an
 
   // A call that finishes after its execution was aborted is not reported either, whatever it returned.
   const later = new AbortController();
-  s.context = { authorId: 1001, runAuthorId: 1001, login: "octo-cat", worktree: s.worktree, signal: later.signal };
+  s.context = { authorId: 1001, runAuthorId: 1001, login: "octo-cat", ask, worktree: s.worktree, signal: later.signal };
   s.reports.length = 0;
   s.runner.results.push(async () => {
     later.abort();
@@ -399,13 +404,13 @@ test("a failing tool, Workspaces or report returns only the fixed text and logs 
   const reports: ToolReport[] = [];
   const tools = createTools({ workspaces, container: runner, log: (line) => lines.push(line) }).forSession(
     SESSION,
-    () => ({ authorId: 1, runAuthorId: 1, login: "a", worktree: "/w" }),
+    () => ({ authorId: 1, runAuthorId: 1, login: "a", ask, worktree: "/w" }),
     (event) => {
       reports.push(event);
       throw hostileError();
     },
   );
-  for (const tool of tools) {
+  for (const tool of tools.filter((each) => NAMES.includes(each.name))) {
     const args = { path: "a.txt", content: "x", oldText: "a", newText: "b", command: "x", message: "m" };
     assert.equal(await tool.run(args), TOOL_FAILED, tool.name);
   }
@@ -414,4 +419,66 @@ test("a failing tool, Workspaces or report returns only the fixed text and logs 
   assert.ok(lines.length === NAMES.length && lines.every((line) => /^tool \w+ failed: Error( EACCES)?$/.test(line)), lines.join("\n"));
   assert.ok(!lines.some((line) => leaks(line) || line.includes(FAKE_TOKEN)));
   t.diagnostic(`logged: ${lines[0]}`);
+});
+
+test("every session gets ask_author: alone without a worktree, after the eight with one, with a JSON Schema for its question (C-13, C-04)", () => {
+  const toolSet = createTools({ workspaces: inertWorkspaces(), container: createFakeRunner(), log: () => {} });
+  const chat = toolSet.forSession(SESSION, () => ({ authorId: 1, runAuthorId: 1, ask }), () => {});
+  assert.deepEqual(chat.map((tool) => tool.name), ["ask_author"]);
+  const repository = toolSet.forSession(OTHER, () => ({ authorId: 1, runAuthorId: 1, login: "a", worktree: "/w", ask }), () => {});
+  assert.deepEqual(repository.map((tool) => tool.name), [...NAMES, "ask_author"]);
+  const [askTool] = chat;
+  assert.ok(askTool && askTool.description.length > 0);
+  assert.equal(askTool.parameters.type, "object");
+  assert.equal((askTool.parameters.properties as Record<string, { type: string }>).question?.type, "string");
+  assert.deepEqual(askTool.parameters.required, ["question"]);
+  assert.equal(askTool.parameters.additionalProperties, false);
+});
+
+test("ask_author passes the question cut to 4 KB to the execution's ask and answers C-13's text; every later call, a second ask included, gets the waiting text with no report or effect (C-13)", async (t) => {
+  const s = await setup(t);
+  const asked: string[] = [];
+  const base = s.context;
+  assert.ok(base);
+  s.context = { ...base, ask: async (question) => (asked.push(question), true) };
+  const long = `${"€".repeat(1366)}tail`;
+  assert.equal(await s.call("ask_author", { question: long }), ASK_SENT);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0], "€".repeat(1365), "cut to 4 KB without splitting a character");
+  assert.equal(Buffer.byteLength(asked[0] ?? "", "utf8"), QUESTION_BYTES - 1);
+  for (const name of [...NAMES, "ask_author"]) {
+    const args = { path: "x.txt", content: "x", oldText: "hello", newText: "bye", command: "touch y", message: "m", question: "again?" };
+    assert.equal(await s.call(name, name === "edit_file" ? { ...args, path: "src/app.txt" } : args), ASK_WAITING, name);
+  }
+  assert.equal(asked.length, 1, "only one question per execution");
+  assert.deepEqual(s.reports, [], "ask_author and the waiting refusals are not tool entries");
+  assert.ok(!existsSync(join(s.worktree, "x.txt")));
+  assert.equal(await readFile(join(s.worktree, "src", "app.txt"), "utf8"), "hello\n");
+  assert.deepEqual(s.runner.requests, []);
+});
+
+test("ask_author outside a turn, from another author's run or once the execution can no longer ask is refused; bad arguments let the model try again (C-13, A-25)", async () => {
+  let context: ToolContext | undefined;
+  const asked: string[] = [];
+  let answer = true;
+  const tools = createTools({ workspaces: inertWorkspaces(), container: createFakeRunner(), log: () => {} });
+  const ask = async (question: string) => (asked.push(question), answer);
+  const askTool = () => tools.forSession(SESSION, () => context, () => {})[0]!;
+  assert.equal(await askTool().run({ question: "outside?" }), TOOL_REFUSED);
+  context = { authorId: 1, runAuthorId: 2, ask };
+  assert.equal(await askTool().run({ question: "not yours?" }), TOOL_REFUSED);
+  context = { authorId: 1, runAuthorId: 1, ask };
+  const tool = askTool();
+  for (const bad of [{}, { question: "" }, { question: "  " }, { question: 5 }, null]) {
+    assert.match(await tool.run(bad), /^Invalid arguments: question must /, JSON.stringify(bad));
+  }
+  answer = false;
+  assert.equal(await tool.run({ question: "stopped?" }), TOOL_REFUSED, "a stopped execution's ask refuses");
+  assert.equal(await tool.run({ question: "again?" }), ASK_WAITING, "and nothing more is asked in that execution");
+  assert.deepEqual(asked, ["stopped?"]);
+  const controller = new AbortController();
+  controller.abort();
+  context = { authorId: 1, runAuthorId: 1, ask, signal: controller.signal };
+  assert.equal(await askTool().run({ question: "aborted?" }), TOOL_REFUSED);
+  assert.deepEqual(asked, ["stopped?"]);
 });

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright-core";
-import { NOTICES, RESUME_MESSAGE, RESUME_NOTICE, branchFor, titleOf } from "../../src/sessions/sessions.ts";
+import { NOTICES, RESUME_MESSAGE, RESUME_NOTICE, answerMessage, branchFor, titleOf } from "../../src/sessions/sessions.ts";
 import { INVALID_REPOSITORY } from "../../src/web/html.ts";
 import { createFakeRunner } from "../support/fake-runner.ts";
 import { bareRepo, fileUrl } from "../support/git-fixture.ts";
@@ -579,6 +579,63 @@ test("Stop during a scripted command kills it and keeps the call as interrupted;
   assert.equal((await messages(page)).at(-1), "assistant: Resumed and done.");
   assert.deepEqual(f.agent.sent.map((s) => s.prompt), ["build", "later", RESUME_MESSAGE], "the withdrawn prompt never ran; Resume sent the continuation once");
   assert.equal(runner.requests.length, 1, "the command was not run again");
+  assert.deepEqual(page.problems, []);
+  await page.close();
+});
+
+test("Flow 8 in the browser: the question shows live as literal text with an answer box; a typed answer survives a restart and continues the run; Stop shows a question Cancelled (A-03, A-11, A-33)", async () => {
+  const hostileQuestion = '<img src=x onerror="window.__pwned=6">Which <b>name</b>?\n  keep spaces';
+  const f = await fixture({
+    reply: (prompt) =>
+      prompt === "ask" || prompt === "ask again"
+        ? { toolCalls: [{ name: "ask_author", args: { question: hostileQuestion } }], deltas: ["Asked."] }
+        : prompt.startsWith(answerMessage(""))
+          ? { deltas: [`Got: ${prompt.slice(answerMessage("").length)}`] }
+          : { deltas: [`Reply to: ${prompt}`] },
+  });
+  const page = await tab();
+  const url = await startSession(page, f.url, "ask");
+  await until(async () => (await page.locator("form.answer").count()) === 1, "the answer box, live");
+  assert.equal(await status(page), "Waiting for your answer");
+  assert.deepEqual(await messages(page), ["user: ask", `question: ${hostileQuestion}`, "assistant: Asked."]);
+  assert.equal(await page.locator(".message.question .text").innerText(), hostileQuestion, "literal, whitespace kept");
+  assert.equal(await page.locator(".message.user .run-state").textContent(), "Waiting for your answer");
+  assert.equal(await page.locator(".message.question .question-state").count(), 0);
+  assert.equal(await page.getByLabel("Your answer").getAttribute("maxlength"), "20000");
+  await assertNoInjection(page);
+  assert.equal(await disabled(page), false, "the reply box stays usable while the run waits");
+
+  // A typed answer stays while the page reconnects across a restart and redraws the history.
+  const typed = "<i>Ada</i> &\n  Lovelace";
+  await page.getByLabel("Your answer").fill(typed);
+  await page.evaluate("window.__samePage = true");
+  await f.restart();
+  await until(async () => (await page.locator("p.live").count()) === 1, "the dropped connection");
+  await until(async () => (await page.locator("p.live").count()) === 0, "the live connection again");
+  assert.equal(await page.evaluate("window.__samePage"), true);
+  assert.equal(await status(page), "Waiting for your answer", "still waiting after the restart");
+  assert.equal(await page.getByLabel("Your answer").inputValue(), typed, "the typed answer is kept");
+
+  await Promise.all([page.waitForURL(url), page.getByRole("button", { name: "Answer" }).click()]);
+  await until(() => replied(page, 5), "the reply after the answer");
+  assert.deepEqual(await messages(page), ["user: ask", `question: ${hostileQuestion}`, "assistant: Asked.", `answer: ${typed}`, `assistant: Got: ${typed}`]);
+  assert.equal(await page.locator("form.answer").count(), 0, "an answered question has no box");
+  assert.equal(await page.locator(".question-state").count(), 0, "and is not cancelled");
+  assert.equal(await page.locator(".message.user .run-state").textContent(), "Done");
+  assert.equal(await page.locator(".message.answer .text").innerText(), typed);
+  await assertNoInjection(page);
+
+  // Stop while waiting: the question shows Cancelled, live, with no box.
+  await sendInPage(page, "ask again");
+  await until(async () => (await page.locator("form.answer").count()) === 1, "the second question");
+  await Promise.all([page.waitForURL(url), page.locator(".message.user .run-control.stop button").click()]);
+  await until(async () => (await page.locator(".question-state").count()) === 1, "the cancelled question");
+  assert.equal(await page.locator(".message.question").nth(1).locator(".question-state").textContent(), "Cancelled");
+  assert.equal(await page.locator("form.answer").count(), 0);
+  assert.equal(await page.locator(".message.user .run-state").nth(1).textContent(), "Stopped");
+  assert.deepEqual(f.agent.sent.map((s) => s.prompt), ["ask", answerMessage(typed), "ask again"]);
+  await page.reload();
+  assert.equal(await page.locator(".message.question").nth(1).locator(".question-state").textContent(), "Cancelled", "the same on load");
   assert.deepEqual(page.problems, []);
   await page.close();
 });

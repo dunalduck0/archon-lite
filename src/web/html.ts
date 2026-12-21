@@ -27,11 +27,13 @@ export interface Account {
   formToken: string;
 }
 
-/** What a send form shows again: its request ID (default a new one) and, after an outage, the prompt typed. */
+/** What a page's forms show again: the send form's request ID (default a new one) and, after an outage or refusal, the text typed. */
 export interface Draft {
   requestId?: string;
   prompt?: string;
   repository?: string;
+  /** An answer refused or not saved, shown again in its run's answer box. */
+  answer?: string;
 }
 
 export function escapeHtml(text: string): string {
@@ -139,7 +141,38 @@ export function homePage(account: Account, sessions: SessionSummary[], newError?
   return layout(account, "Home", sessions, undefined, newError, `<h1>Archon-Lite</h1><p class="hint">${hint}</p>${footer}`, draft);
 }
 
-const ROLE_LABELS: Record<Message["role"], string> = { user: "You", assistant: "Copilot", notice: "Notice", tool: "Tool" };
+const ROLE_LABELS: Record<Message["role"], string> = { user: "You", assistant: "Copilot", notice: "Notice", tool: "Tool", question: "Question", answer: "Answer" };
+
+/** The most an answer may be, in characters (C-02). */
+export const ANSWER_FIELD_LIMIT = 20_000;
+
+/**
+ * Where each question entry stands (C-02): `answered` once an answer of its run follows it,
+ * `open` while it is its run's last and the run is asking, else `cancelled` (a Stop or the run's
+ * end cancelled it). The same rule as app.js.
+ */
+export function questionStates(messages: readonly Message[], runs: ReadonlyMap<string, RunView>): Map<number, "open" | "answered" | "cancelled"> {
+  const states = new Map<number, "open" | "answered" | "cancelled">();
+  messages.forEach((m, index) => {
+    if (m.role !== "question" || m.runId === undefined) return;
+    const next = messages.slice(index + 1).find((later) => later.runId === m.runId && (later.role === "question" || later.role === "answer"));
+    if (next) states.set(index, next.role === "answer" ? "answered" : "cancelled");
+    else states.set(index, runs.get(m.runId)?.asking ? "open" : "cancelled");
+  });
+  return states;
+}
+
+/** The answer box under an open question of a waiting run: a plain form post with the page's token (C-02). */
+function answerForm(account: Account, sessionId: string, run: RunView, draft: string): string {
+  const field = `answer-${escapeHtml(run.id)}`;
+  return (
+    `<form class="answer" method="post" action="/sessions/${escapeHtml(sessionId)}/runs/${escapeHtml(run.id)}/answer">` +
+    `<input type="hidden" name="form_token" value="${escapeHtml(account.formToken)}">` +
+    `<label for="${field}">Your answer</label>` +
+    `<textarea id="${field}" name="answer" rows="3" maxlength="${ANSWER_FIELD_LIMIT}" required>${escapeHtml(draft)}</textarea>` +
+    `<button type="submit">Answer</button></form>`
+  );
+}
 
 /** "name · arguments · status", leaving out an empty summary (C-02). */
 export function toolLabel(toolName: string, summary: string, status: string): string {
@@ -169,14 +202,15 @@ function runControls(account: Account, sessionId: string, run: RunView): string 
   return (run.canStop ? runControl(account, sessionId, run, "stop") : "") + (run.canResume ? runControl(account, sessionId, run, "resume") : "");
 }
 
-function message(m: Message, runs: ReadonlyMap<string, RunView>, controls: (run: RunView) => string): string {
+function message(m: Message, runs: ReadonlyMap<string, RunView>, controls: (run: RunView) => string, question: (run: RunView) => string): string {
   if (m.role === "tool") return toolEntry(m.toolName ?? "", m.summary ?? "", m.status ?? "", m.text);
   const alert = m.role === "notice" ? ' role="alert"' : "";
-  // A run's prompt shows the run's state and its controls (C-02).
   const run = m.runId !== undefined ? runs.get(m.runId) : undefined;
+  // A run's prompt shows the run's state and its controls; its question, where it stands (C-02).
+  const extra = !run ? "" : m.role === "user" ? runState("div", "run-state", run.status) + controls(run) : m.role === "question" ? question(run) : "";
   return (
     `<li class="message ${m.role}"${alert}><div class="role">${ROLE_LABELS[m.role]}</div>` +
-    `<div class="text">${escapeHtml(m.text)}</div>${run ? runState("div", "run-state", run.status) + controls(run) : ""}</li>`
+    `<div class="text">${escapeHtml(m.text)}</div>${extra}</li>`
   );
 }
 
@@ -213,12 +247,20 @@ export function sessionPage(account: Account, sessions: SessionSummary[], sessio
       : "";
   const runs = new Map(session.runs.map((run) => [run.id, run]));
   const controls = (run: RunView) => runControls(account, session.id, run);
+  const states = questionStates(session.messages, runs);
+  const history = session.messages.map((m, index) =>
+    message(m, runs, controls, (run) => {
+      const state = states.get(index);
+      if (state === "cancelled") return `<div class="question-state">Cancelled</div>`;
+      return state === "open" && run.state === "waiting" ? answerForm(account, session.id, run, draft.answer ?? "") : "";
+    }),
+  );
   const main =
     `<h1 class="session-title">${escapeHtml(session.title)}</h1>` +
     repository +
     runState("p", "session-status", session.status) +
     (controlError ? `<p class="error control" role="alert">${escapeHtml(controlError)}</p>` : "") +
-    `<ol class="history">${session.messages.map((m) => message(m, runs, controls)).join("")}${tool}${partial}</ol>` +
+    `<ol class="history">${history.join("")}${tool}${partial}</ol>` +
     queuedList(session, controls) +
     `<form class="reply" method="post" action="/sessions/${escapeHtml(session.id)}/messages">` +
     requestIdField(draft) +
