@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
-export const pin = '0023d7347ec1ada83502a4da4ac4fd184689c3a6';
-const remote = 'https://github.com/dunalduck0/archon-lite-arena.git';
-const expectedPaths = ['.github/workflows/ci.yml', '.github/workflows/review.yml', 'README.md', 'package.json', 'sanity.test.js'];
+export const pin = '38d4c97df35bd996443d9369d926a9763d4e63a0';
+const remote = 'https://github.com/dunalduck0/archon-lite-arena-c4.git';
+const editorPath = 'src/greet.mjs';
+const expectedPaths = ['.github/workflows/ci.yml', 'README.md', 'package.json', editorPath, 'test/greet.test.mjs'];
 
 export function reviewedTree(tree: string): boolean {
   const rows = tree.split('\0');
@@ -17,7 +18,7 @@ export function reviewedTree(tree: string): boolean {
 export function reviewedPackage(text: string): boolean {
   try {
     const value = JSON.parse(text);
-    return JSON.stringify(value) === '{"name":"archon-lite-arena","version":"0.0.0","private":true,"scripts":{"test":"node --test"}}';
+    return JSON.stringify(value) === '{"name":"archon-lite-arena-c4","version":"0.0.0","private":true,"scripts":{"build":"node --check src/greet.mjs","test":"node --test test/greet.test.mjs"}}';
   } catch (error) {
     if (error instanceof SyntaxError) return false;
     throw error;
@@ -53,17 +54,17 @@ export async function prepare(dir: string, label: 'a' | 'b') {
   await inRepo('worktree', 'add', '--detach', source, pin);
   await chmod(source, 0o755);
   await writeFile(mask, '', { flag: 'wx', mode: 0o444 });
-  const file = join(source, 'sanity.test.js');
+  const file = join(source, editorPath);
   const original = await readFile(file, 'utf8');
   const marked = original + `\n// Reviewed c4 worktree marker ${label}\n`;
   await writeFile(file, marked);
-  for (const path of ['.github', '.github/workflows']) await chmod(join(source, path), 0o755);
+  for (const path of ['.github', '.github/workflows', 'src', 'test']) await chmod(join(source, path), 0o755);
   for (const path of expectedPaths) await chmod(join(source, path), 0o644);
   await chmod(mask, 0o444);
   const verify = async () => {
     const at = (...args: string[]) => git('-C', source, ...args);
     if ((await at('rev-parse', 'HEAD')).trim() !== pin ||
-        (await at('status', '--porcelain=v1', '-z')) !== ' M sanity.test.js\0' ||
+        (await at('status', '--porcelain=v1', '-z')) !== ` M ${editorPath}\0` ||
         await readFile(file, 'utf8') !== marked) throw new Error('Retained worktree identity or edit changed.');
   };
   await verify();

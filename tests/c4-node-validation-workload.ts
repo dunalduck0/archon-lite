@@ -61,7 +61,7 @@ const run = (stall, worktree) => {
       checkMount('/worktree', ['ro']);
       checkMount('/worktree/.git', ['ro']);
       requireProof(fs.readFileSync('/worktree/.git', 'utf8') === '');
-      const source = read('/worktree/sanity.test.js');
+      const source = read('/worktree/src/greet.mjs');
       requireProof(source.endsWith('// Reviewed c4 worktree marker ' + worktree) &&
         !source.includes('// Reviewed c4 worktree marker ' + (worktree === 'a' ? 'b' : 'a')));
       try {
@@ -81,9 +81,11 @@ const run = (stall, worktree) => {
       try {
         if (worktree) {
           const { spawnSync } = require('node:child_process');
-          const result = spawnSync('/usr/local/bin/npm', ['test', '--offline', '--', '--test-reporter=tap'], {
+          // A reporter flag appended by npm would come after the test filename.
+          const result = spawnSync('/usr/local/bin/npm', ['test', '--offline'], {
             cwd: '/worktree', encoding: 'utf8', timeout: 24000, maxBuffer: 16384,
             env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/scratch', LANG: 'C',
+              NODE_OPTIONS: '--test-reporter=tap',
               npm_config_cache: '/scratch/npm', npm_config_userconfig: '/scratch/user-npmrc',
               npm_config_globalconfig: '/scratch/global-npmrc' },
           });

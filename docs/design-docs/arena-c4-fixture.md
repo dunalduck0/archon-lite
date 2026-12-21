@@ -59,7 +59,7 @@ jobs:
           npm test
 ```
 
-Hosted CI does not establish rootless execution. Local build/test qualification belongs in the existing fixed, non-root, network-isolated Ubuntu container with its existing image, input, resource and cleanup gates; no host fallback. The [historical fixed source contract](../../tests/c4-worktree-validation-source.ts) still names a different remote, SHA, tree and package, so it will refuse this seed as-is. After publication, a separate reviewed change can repin the source contract to the exact new seed SHA, five-file tree and package shape without changing the rootless workload/runtime semantics. If `main` advances, do not move the pin to follow it or weaken the current exact-ref gate; block that historical check until the source/ref contract is separately reviewed. No repin or implementation change is part of this recipe.
+Hosted CI does not establish rootless execution. The [fixed worktree source contract](../../tests/c4-worktree-validation-source.ts) requires this exact public seed, tree, modes and package, and retains only a harmless marker in `src/greet.mjs`. The test runs in the fixed non-root, network-isolated Ubuntu container with its existing image, input, resource and cleanup gates; no host fallback. When `main` advances, the operator check refuses the moved ref instead of following it. Requalification against a different ref requires a separately reviewed source decision; advancing `main` for delivery scenarios is not that decision. The released v0.12 snapshot and its evidence remain historical.
 
 ## Product cutover
 
