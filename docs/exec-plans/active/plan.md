@@ -211,7 +211,7 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - **Depends on:** M-15.
 - **Owns:** Web, packages.
 - **Work:** Supply Preview/Code per UI §§7–8 with sandboxed iframe and restrictive CSP. Preserve explicit public and cross-session link navigation in new tabs without granting origin access.
-- **Done when:** Fresh Ubuntu, UI Bob's HTML (INV-1, INV-8), Ubuntu `npm run test:integration -- browser`: direct URLs and Preview/Code never serve active HTML. Source stays intact; deliberate public and artifact links open intended tabs. No scripts, forms, parent access or automatic loads. Meta refresh, `<base href/target>`, `<a ping>` and `javascript:`/`data:` links cause no navigation, request or action of their own.
+- **Done when:** Fresh Ubuntu, UI Bob's HTML (INV-1, INV-8), Ubuntu `npm run test:integration -- browser`: direct URLs and Preview/Code never serve active HTML; navigating directly to the iframe's raw file response shows its `sandbox` and CSP headers in effect. Source stays intact; deliberate public and artifact links open intended tabs. No scripts, forms, parent access or automatic loads. Meta refresh, `<base href/target>`, `<a ping>` and `javascript:`/`data:` links cause no navigation, request or action of their own.
 
 ### Delivery
 
@@ -286,8 +286,8 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 
 - **Depends on:** M-25, M-20.
 - **Owns:** `deploy/`, `scripts/restore/`, DB, Sessions, Identity, packages, `tests/operations/restore/`, `README.md`.
-- **Work:** Reuse lease recovery and key escrow. Automate protected backup, with `pg_dump` copied off the host, and isolated restore of DB, essential worktrees, SDK state and deployment keys. Reconcile outstanding effects before lifting recovery restrictions; document interrupted restore and rollback.
-- **Done when:** Restart, lost response (INV-3, INV-4, INV-8), Ubuntu `npm run verify:restore`: restored work and queue retain authors, stopped stays stopped, confirmed PR is not repeated. Back up before M-19 records the write intent, let the write succeed remotely, then restore that backup from its off-host copy with the local copy removed. Recovery reconciles the effect before resuming writes or keeps writes blocked if attribution is uncertain, with zero resends in either case. Wrong keys, inconsistent tree or ambiguous intent prevent unsafe continuation.
+- **Work:** Reuse lease recovery and key escrow. Automate protected backup, with `pg_dump` copied off the host, and isolated restore of DB, essential worktrees, SDK state and deployment keys. Encrypt the backup on the host to the escrowed key before it leaves, never include that key in the copy, and copy it only to an allowlisted, owner-only destination that is not the Windows agent machine. Reconcile outstanding effects before lifting recovery restrictions; document interrupted restore and rollback.
+- **Done when:** Restart, lost response (INV-3, INV-4, INV-8), Ubuntu `npm run verify:restore`: restored work and queue retain authors, stopped stays stopped, confirmed PR is not repeated. Back up before M-19 records the write intent, let the write succeed remotely, then restore that backup from its off-host copy with the local copy removed. Recovery reconciles the effect before resuming writes or keeps writes blocked if attribution is uncertain, with zero resends in either case. Wrong keys, inconsistent tree or ambiguous intent prevent unsafe continuation. A missing encryption key, an unencrypted or loosely permissioned copy, a destination outside the allowlist or leftover plaintext fails the backup.
 
 #### M-27 · Establish live isolation before unattended writes
 
@@ -310,3 +310,4 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - 2026-12-19 PLAN UPDATED IN PLACE — Applied the authorized follow-up for 60db79d: D1–D4 and S1–S2.
 - 2026-12-19 PLAN UPDATED IN PLACE — Applied D1 and D2 for d40351e: M-23 repair behavior across Stop and M-26 recovery from a backup predating write intent.
 - 2026-12-21 PLAN UPDATED IN PLACE — Applied the user's D1 decision for 4e7a4df: M-25 provisions PostgreSQL as a pinned pgvector container under rootless Docker without sudo; M-26 backs up with `pg_dump` off the host and restores from that copy.
+- 2026-12-21 PLAN UPDATED IN PLACE — Applied round-8 S1 and D4 for 6e82b31: M-26 encrypts the off-host backup to the escrowed key and allowlists its destination; M-16 checks the raw HTML response's headers.
