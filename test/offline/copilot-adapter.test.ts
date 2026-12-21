@@ -20,6 +20,7 @@ import { createGate } from "../support/scripted-agent.ts";
 import { createScriptedSdk, delta, rawSdkError } from "../support/scripted-sdk.ts";
 import type { ScriptedSdk, ScriptedSdkOptions } from "../support/scripted-sdk.ts";
 import { OWNER_ID } from "../support/store-records.ts";
+import { waitFor } from "../support/wait.ts";
 
 /** Two users with fake tokens. */
 const ALICE: AgentUser = { githubId: OWNER_ID, token: "gho_alice_fake_token_0001" };
@@ -729,14 +730,6 @@ test("steps keep their own limits: clone five minutes, run_command ten (C-12, C-
   assert.equal(CLONE_TIMEOUT_MS, 5 * 60_000);
   assert.equal(MAX_TIMEOUT_SECONDS * 1000, 10 * 60_000);
 });
-/** Waits until `ready()` holds, polling every few milliseconds, for at most `ms`. */
-async function until(ready: () => boolean, ms = 5000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!ready()) {
-    if (Date.now() > deadline) assert.fail("timed out waiting");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-}
 
 /** Asserts that `promise` rejects with AgentCancelled, carrying the code only. */
 async function cancellation(promise: Promise<unknown>): Promise<void> {
@@ -764,7 +757,7 @@ test("cancel() during a turn aborts the SDK request; the reply rejects as cancel
     const deltas: string[] = [];
     const reply = conversation.send("work", (text) => deltas.push(text));
     const state = track(reply);
-    await until(() => running.calls.length === 1);
+    await waitFor(() => running.calls.length === 1, "the running tool call");
     conversation.cancel();
     await cancellation(reply);
     assert.equal(sdk.aborts, 1, "the SDK request is aborted");
@@ -772,7 +765,7 @@ test("cancel() during a turn aborts the SDK request; the reply rejects as cancel
     assert.equal(sdk.aborts, 1, "a second cancel does nothing");
 
     toolGate.release();
-    await until(() => sdk.toolResults.length === 2);
+    await waitFor(() => sdk.toolResults.length === 2, "two tool results");
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(sdk.toolResults[1], { name: "git_status", available: true, result: TOOL_FAILED }, "a call after the cancel never reaches a tool");
     assert.deepEqual(later.calls, []);
@@ -838,17 +831,17 @@ test("after a cancel the session is registered again: a late call of the cancell
   try {
     const first = await agent.openConversation({ user: ALICE, tools: [oldTool] });
     const oldReply = first.send("old", () => {});
-    await until(() => oldTool.calls.length === 1);
+    await waitFor(() => oldTool.calls.length === 1, "the old tool call");
     first.cancel();
     await cancellation(oldReply);
 
     const second = await agent.openConversation({ resumeId: first.id, user: ALICE, tools: [newTool] });
     assert.deepEqual(sdk.resumes, [first.id], "the cancelled conversation's live session is not reused");
     const newReply = second.send("new", () => {});
-    await until(() => newTool.calls.length === 1);
+    await waitFor(() => newTool.calls.length === 1, "the new tool call");
     // The new turn is running when the cancelled one, slow to stop, calls read_file again.
     oldGate.release();
-    await until(() => sdk.toolResults.length === 3);
+    await waitFor(() => sdk.toolResults.length === 3, "three tool results");
     assert.deepEqual(newTool.calls, [{ text: "new" }], "the late call never reached the new conversation's tool");
     assert.deepEqual(oldTool.calls, [{ text: "1" }]);
     assert.deepEqual(sdk.toolResults.at(-1), { name: "read_file", available: true, result: TOOL_FAILED });

@@ -12,6 +12,7 @@ import type { PrepareRequest, Workspaces, WorkspacesOptions } from "../../src/wo
 import type { FakeGitCall, FakeGitScript } from "../support/fake-git.ts";
 import { bareRepo, dumbGitServer, fileUrl, fixtureGit } from "../support/git-fixture.ts";
 import { testDataDir } from "../support/isolation.ts";
+import { waitFor } from "../support/wait.ts";
 
 const fakeGit = resolve(import.meta.dirname, "../support/fake-git.ts");
 const SESSION = "1a2b3c4d-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -179,15 +180,6 @@ test("a clone past its deadline is stopped and leaves nothing (C-12)", async (t)
   assert.deepEqual(await readdir(workspaceFolders(fake.dataDir).gitdirs), []);
 });
 
-/** Waits until `ready()` holds, polling, for at most `ms`. */
-async function until(ready: () => boolean, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!ready()) {
-    if (Date.now() > deadline) assert.fail("timed out waiting");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
-
 test("aborting a clone kills it, removes its staging folders and returns cancelled; a real retry then clones (C-12, Flow 7)", { timeout: 60_000 }, async (t) => {
   const fake = await setup(t, { cloneTimeoutMs: 20_000 });
   fixture(fake.remotes);
@@ -196,7 +188,7 @@ test("aborting a clone kills it, removes its staging folders and returns cancell
   await fake.script({ hangOnClone: true });
   const controller = new AbortController();
   const preparing = workspaces.prepare(request(), controller.signal);
-  await until(() => existsSync(join(folders.worktrees, `.staging-${SESSION}`, "partial")) && existsSync(join(folders.gitdirs, `.staging-${SESSION}.git`, "partial")));
+  await waitFor(() => existsSync(join(folders.worktrees, `.staging-${SESSION}`, "partial")) && existsSync(join(folders.gitdirs, `.staging-${SESSION}.git`, "partial")), "the partial clone", 10_000);
   const began = Date.now();
   controller.abort();
   assert.equal(await preparing, "cancelled");
@@ -224,7 +216,7 @@ test("a prepare waiting behind a cancelled one of the same session prepares on i
   await fake.script({ hangOnClone: true });
   const controller = new AbortController();
   const first = workspaces.prepare(request(), controller.signal);
-  await until(() => existsSync(join(folders.worktrees, `.staging-${SESSION}`, "partial")));
+  await waitFor(() => existsSync(join(folders.worktrees, `.staging-${SESSION}`, "partial")), "the first clone's staging", 10_000);
   await fake.script({});
   const second = workspaces.prepare(request(), new AbortController().signal);
   controller.abort();
