@@ -767,6 +767,205 @@ async function recovery(command) {
   console.log('Mismatched push fenced, suspension survived restarts and failed verification, verified recovery: pass');
 }
 
+async function proveCopilotTools({ alice, bob, aliceActor, release, reopen }) {
+  await release();
+  const { sessions, githubProduct } = await import('../src/sessions/index.js');
+  const { createWorkspace, readWorkspaceBytes, removeWorkspace, writeWorkspaceFile } = await import('../src/sessions/workspace-file.js');
+  const { liveBody } = await import('../src/sessions/workspace-file.js');
+  const root = createWorkspace();
+  const outside = createWorkspace();
+  try {
+    symlinkSync(outside, `${root}/link`);
+    assert.equal((await writeWorkspaceFile(root, { path: 'link/out.txt', content: 'x\n' }, value => value)).error, 'Invalid');
+    assert.equal(await readWorkspaceBytes(outside, 'out.txt'), null);
+  } finally {
+    removeWorkspace(root);
+    removeWorkspace(outside);
+  }
+  const sends = [];
+  const constructed = [];
+  function factory(author, options) {
+    constructed.push({ author, loggedIn: options.useLoggedInUser, env: options.env });
+    assert.equal(options.useLoggedInUser, false);
+    assert.equal(options.env, undefined);
+    assert.equal(options.gitHubTokenProvider, undefined);
+    return {
+      async createSession(config) {
+        assert.equal(config.gitHubToken, undefined);
+        assert.equal(config.gitHubTokenProvider, undefined);
+        return {
+          sessionId: `sdk-${author}-${randomUUID()}`,
+          rpc: { tools: {
+            async initializeAndValidate() {},
+            async getCurrentMetadata() { return { tools: (config.tools ?? []).map(tool => ({ name: tool.name })) }; }
+          } },
+          on() {},
+          async abort() {},
+          async sendAndWait() {
+            sends.push(author);
+            const tool = config.tools?.[0];
+            if (tool) await tool.handler({ path: author === bob.author ? 'c2-v19-tool.txt' : 'note.txt', content: author === bob.author ? 'nope\n' : liveBody });
+            return { data: { content: 'done' } };
+          }
+        };
+      },
+      async deleteSession() {},
+      async stop() { constructed.push({ stopped: author }); }
+    };
+  }
+  const empty = await sessions(githubProduct({ env: process.env, exclusive: true }));
+  await assert.rejects(() => empty.proveTool({ author: alice.author, login: 'dunalduck0', prompt: 'write the workspace file' }), /Copilot denied/);
+  assert.equal(constructed.length, 0);
+  await empty.close();
+  const app = await sessions(githubProduct({ env: process.env, factory, exclusive: false }));
+  try {
+    const submitted = await Promise.all([
+      app.submit(alice.author, { requestId: `c2-tool-${randomUUID()}`, text: 'write the workspace file' }),
+      app.submit(bob.author, { requestId: `c2-tool-${randomUUID()}`, text: 'write the workspace file' })
+    ]);
+    for (let i = 0; i < 50 && sends.length < 2; i++) await wait(100);
+    assert.deepEqual(sends.slice().sort(), [alice.author, bob.author].sort());
+    assert.equal(constructed.filter(item => item.author === alice.author && item.loggedIn === false).length, 1);
+    assert.equal(constructed.filter(item => item.author === bob.author && item.loggedIn === false).length, 1);
+    for (const row of submitted) {
+      let done = false;
+      for (let i = 0; i < 50 && !done; i++) {
+        const history = await app.history(row.author, row.sessionId);
+        done = history.every(item => ['finished', 'failed', 'blocked'].includes(item.status));
+        if (!done) await wait(100);
+      }
+      assert.equal(done, true);
+    }
+    const before = constructed.length;
+    const db = await connect();
+    try { await db.query('INSERT INTO members(id) VALUES($1)', ['77']); }
+    finally { await db.end(); }
+    const missing = await app.submit('77', { requestId: `c2-tool-${randomUUID()}`, text: 'write the workspace file' });
+    for (let i = 0; i < 50; i++) {
+      const history = await app.history('77', missing.sessionId);
+      if (history.every(item => ['failed', 'blocked'].includes(item.status))) break;
+      await wait(100);
+    }
+    assert.equal(constructed.length, before);
+    const cleanup = await connect();
+    try {
+      await cleanup.query(`DELETE FROM sdk_sources WHERE author='77'`);
+      await cleanup.query(`DELETE FROM runs WHERE author='77'`);
+      await cleanup.query(`DELETE FROM sessions WHERE creator='77'`);
+      await cleanup.query(`DELETE FROM members WHERE id='77'`);
+    } finally { await cleanup.end(); }
+    const stops = constructed.filter(item => item.stopped).length;
+    await assert.rejects(() => app.browser.change(aliceActor, { action: 'revoke', id: alice.author }), /Not owner/);
+    assert.equal(constructed.filter(item => item.stopped).length, stops);
+  } finally { await app.close(); }
+  const restarted = [];
+  const again = await sessions(githubProduct({
+    env: process.env,
+    factory: (author, options) => {
+      restarted.push(author);
+      return factory(author, options);
+    },
+    exclusive: false
+  }));
+  try {
+    const row = await again.submit(alice.author, { requestId: `c2-tool-${randomUUID()}`, text: 'write the workspace file' });
+    for (let i = 0; i < 50 && !restarted.includes(alice.author); i++) await wait(100);
+    assert.equal(restarted.includes(bob.author), false);
+    assert.equal(restarted.includes(alice.author), true);
+    for (let i = 0; i < 50; i++) {
+      const history = await again.history(alice.author, row.sessionId);
+      if (history.at(-1)?.status === 'finished') break;
+      await wait(100);
+    }
+  } finally { await again.close(); }
+  const proofSends = [];
+  const proof = await sessions(githubProduct({
+    env: process.env,
+    exclusive: true,
+    factory: (author, options) => ({
+      async createSession(config) {
+        proofSends.push(author);
+        assert.equal(config.gitHubToken, undefined);
+        return {
+          sessionId: `proof-${author}`,
+          rpc: { tools: {
+            async initializeAndValidate() {},
+            async getCurrentMetadata() { return { tools: [{ name: 'write_workspace_file' }] }; }
+          } },
+          on() {},
+          async abort() {},
+          async sendAndWait() {
+            await config.tools[0].handler({ path: 'c2-v19-tool.txt', content: liveBody });
+            return { data: { content: 'done' } };
+          }
+        };
+      },
+      async deleteSession() {},
+      async stop() {}
+    })
+  }));
+  try {
+    await assert.rejects(() => proof.proveTool({ author: alice.author, login: 'dunalduck2', prompt: 'write the workspace file' }), /Copilot denied/);
+    assert.equal(proofSends.length, 0);
+    const occupied = await connect();
+    try {
+      await occupied.query(`INSERT INTO sessions(session_id, creator, holder) VALUES('occupied','5150','5150')`);
+      await occupied.query(`INSERT INTO runs(request_id, session_id, text, author, status)
+        VALUES('occupied-run','occupied','queued work',$1,'queued')`, [alice.author]);
+    } finally { await occupied.end(); }
+    await assert.rejects(() => proof.proveTool({ author: alice.author, login: 'dunalduck0', prompt: 'write the workspace file' }), /Copilot denied/);
+    assert.equal(proofSends.length, 0);
+    const clear = await connect();
+    try { await clear.query(`DELETE FROM runs WHERE request_id='occupied-run'`); await clear.query(`DELETE FROM sessions WHERE session_id='occupied'`); }
+    finally { await clear.end(); }
+    const raced = await Promise.allSettled([
+      proof.proveTool({ author: alice.author, login: 'dunalduck0', prompt: 'write the workspace file' }),
+      proof.proveTool({ author: alice.author, login: 'dunalduck0', prompt: 'write the workspace file' })
+    ]);
+    assert.equal(raced.filter(item => item.status === 'fulfilled' && item.value.matched === true).length, 1);
+    assert.equal(raced.filter(item => item.status === 'rejected').length, 1);
+    assert.equal(proofSends.length, 1);
+    await assert.rejects(() => proof.proveTool({ author: alice.author, login: 'dunalduck0', prompt: 'write the workspace file' }), /Copilot denied/);
+    assert.equal(proofSends.length, 1);
+  } finally { await proof.close(); }
+  const wrong = await sessions(githubProduct({
+    env: process.env,
+    exclusive: true,
+    factory: () => ({
+      async createSession(config) {
+        return {
+          sessionId: 'wrong',
+          rpc: { tools: {
+            async initializeAndValidate() {},
+            async getCurrentMetadata() { return { tools: [{ name: 'write_workspace_file' }] }; }
+          } },
+          on() {},
+          async abort() {},
+          async sendAndWait() {
+            await config.tools[0].handler({ path: 'c2-v19-tool.txt', content: 'nope\n' });
+            return { data: { content: 'done' } };
+          }
+        };
+      },
+      async deleteSession() {},
+      async stop() {}
+    })
+  }));
+  try {
+    const mismatch = await wrong.proveTool({ author: bob.author, login: 'dunalduck2', prompt: 'write the workspace file' });
+    assert.equal(mismatch.matched, false);
+    assert.equal(mismatch.reason, 'byte mismatch');
+    await assert.rejects(() => wrong.proveTool({ author: bob.author, login: 'dunalduck2', prompt: 'write the workspace file' }), /Copilot denied/);
+  } finally { await wrong.close(); }
+  const lost = await connect();
+  try {
+    await lost.query(`INSERT INTO copilot_tool_prompts(author, request_id, state) VALUES('78','lost','unresolved')
+      ON CONFLICT DO NOTHING`);
+  } finally { await lost.end(); }
+  console.error('author-bound tool: pass');
+  await reopen();
+}
+
 async function correlateDevice() {
   const { openStore } = await import('../src/store/index.js');
   const { githubPolicy, githubSignIn, grantFailure, mergeVerifiedAuthor, probeVerifiedAuthor, pullVerifiedAuthor, repairFailing, repairPassing, repairVerifiedAuthor, scratchRepositories } = await import('../src/identity/index.js');
@@ -1174,6 +1373,13 @@ async function correlateDevice() {
     assert.equal(JSON.stringify(unavailableRepair).includes('secret'), false);
     repairState.enabled = false;
     assert.equal((await store.access(digest(alice.sessionToken))).author, alice.author);
+    stage = 'author-bound tool';
+    await proveCopilotTools({
+      alice, bob, aliceActor,
+      release: async () => { await store.close(); store = null; },
+      reopen: async () => { store = await ownedStore(); }
+    });
+    flow = githubSignIn(store, { baseUrl, now: () => time });
     stage = 'failed revoke';
     await assert.rejects(() => store.membership(aliceActor, 'revoke', alice.author), /Not owner/);
     assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants WHERE author=$1', [alice.author]))[0].n, 1);

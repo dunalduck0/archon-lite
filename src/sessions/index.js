@@ -1,11 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { openStore } from '../store/index.js';
 import { generate, lifecycle, liveClient, standin } from '../model/index.js';
-import { browserAccess, fixtureIdentity, githubBrowser, githubPolicy, isolation } from '../identity/index.js';
+import { acceptCopilotGrant, browserAccess, fixtureIdentity, githubBrowser, githubPolicy, isolation } from '../identity/index.js';
 import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
 import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
 import { reconcile, runCheck } from './container.js';
 import { artifacts } from './files.js';
+import { createWorkspace, liveBody, liveFile, readWorkspaceBytes, removeWorkspace, writeWorkspaceFile } from './workspace-file.js';
 import { interactive } from '../model/interactive.js';
 export { contentPolicy };
 
@@ -70,6 +72,8 @@ export function githubProduct(options = {}) {
     },
     policy: contentPolicy(env),
     clients: new Map(),
+    clientFactory: typeof options.factory === 'function' ? options.factory : undefined,
+    exclusive: options.exclusive === true,
     attest: id => id
   };
 }
@@ -80,9 +84,10 @@ export function singleUserSmoke() {
 
 export async function sessions(config, onLoss = () => {}) {
   const { identity, clients, single, questions, policy, toolsFixture, homes, catalog, delivery, effectHook } = config;
+  const acquire = lifecycle();
+  if (config.github) config.github.retireClients = async author => { try { await acquire(author, null); } catch { /* persisted denial stays */ } };
   const guard = single ? undefined : config.github ? githubPolicy(config.github) : isolation(config);
   if (guard) guard.recovery = config.recovery;
-  const acquire = lifecycle();
   const { check, fingerprint } = policy;
   const safe = value => checked(check, value);
   const identifier = value => validId(value) && check(value) === value;
@@ -153,6 +158,7 @@ export async function sessions(config, onLoss = () => {}) {
     const key = `${run.requestId}:${run.version}`;
     const controller = new AbortController();
     calls.set(key, controller);
+    const timer = config.exclusive ? setTimeout(() => controller.abort(), 180000) : undefined;
     let grant;
     async function invoke(...args) {
       const { signal } = controller;
@@ -185,8 +191,22 @@ export async function sessions(config, onLoss = () => {}) {
     }
     async function model(repair) {
       const denial = () => ({ blocked: true, error: check('Copilot denied. Restore author access, Stop then Resume.') });
-      try { grant = await store.generation(run, admit); }
-      catch (error) {
+      let handed, workspace;
+      try {
+        if (config.github) {
+          handed = acceptCopilotGrant(await store.copilotHandoff(run, admit));
+          if (!handed) throw Error('Copilot denied');
+          grant = handed.version;
+          if (config.clientFactory && !clients.has(run.author)) {
+            const author = run.author;
+            clients.set(author, options => config.clientFactory(author, options));
+          }
+          if (typeof clients.get(run.author) !== 'function') {
+            return { error: check('Missing author credentials. Restore access for this author and retry.') };
+          }
+          workspace = createWorkspace();
+        } else grant = await store.generation(run, admit);
+      } catch (error) {
         if (error.message !== 'Copilot denied') throw error;
         await acquire(run.author, null);
         return denial();
@@ -197,13 +217,17 @@ export async function sessions(config, onLoss = () => {}) {
       let denied = false;
       try {
         const result = await generate(single ? history : safe(history), single ? run.text : check(run.text), clients, admit(run.author), {
-          check: single ? check : undefined,
+          check: single || config.github ? check : undefined,
+          grant: handed?.grant,
+          workspace,
+          fileTool: workspace ? args => writeWorkspaceFile(workspace, args, check, controller.signal) : undefined,
           dispatched: single ? prompt => config.observeSDK?.('send', run.requestId, run.version, prompt) : undefined,
           returned: single ? reply => config.observeSDK?.('return', run.requestId, run.version, reply) : undefined,
           cancelled: single ? () => config.observeSDK?.('abort', run.requestId, run.version) : undefined,
           lease, confirm: async () => {
             try {
-              if (await store.generation(run, admit) !== grant) throw Error('Copilot denied');
+              const current = config.github ? (await store.copilotHandoff(run, admit)).version : await store.generation(run, admit);
+              if (current !== grant) throw Error('Copilot denied');
             } catch (error) {
               denied = error.message === 'Copilot denied';
               throw error;
@@ -216,12 +240,31 @@ export async function sessions(config, onLoss = () => {}) {
             await store.bind(run, admit, sdk);
           })
         }).catch(() => ({ error: 'Copilot cleanup failed. Check local access and retry.' }));
-        if (denied || (!single && identity.copilot.get(run.author) !== grant)) return denial();
+        if (config.github) {
+          const again = await store.copilotHandoff(run, admit);
+          if (again.version !== grant) return denial();
+          const bytes = workspace && await readWorkspaceBytes(workspace, liveFile);
+          const matched = !!bytes && Buffer.compare(bytes, Buffer.from(liveBody, 'utf8')) === 0;
+          toolObservation = {
+            author: run.author,
+            approved: result.tool?.approved ?? 0,
+            denied: result.tool?.denied ?? 0,
+            invocations: result.tool?.invocations ?? 0,
+            permission: result.signIn ? 'sign-in' : result.tool?.approved ? 'approve-once' : 'none',
+            matched,
+            reason: controller.signal.aborted ? 'timed out' : result.signIn ? 'Copilot sign-in required' : matched ? undefined : 'byte mismatch'
+          };
+          if (config.exclusive && (result.signIn || controller.signal.aborted || !matched)) {
+            return { blocked: true, error: check(toolObservation.reason ?? 'byte mismatch') };
+          }
+        }
+        if (denied || (!single && !config.github && identity.copilot.get(run.author) !== grant)) return denial();
         return safe(result);
       } catch {
         return { error: 'Content withheld' };
       } finally {
         if (lease) await lease.release();
+        if (workspace) await removeWorkspace(workspace);
       }
     }
     async function perform() {
@@ -274,6 +317,7 @@ export async function sessions(config, onLoss = () => {}) {
       const reason = check('Workspace or isolation unavailable. Restore confirmed state, Stop then Resume.');
       if (await store.finish(run, { blocked: true, error: reason })) wake();
     } finally {
+      clearTimeout(timer);
       calls.delete(key);
     }
   }
@@ -288,7 +332,7 @@ export async function sessions(config, onLoss = () => {}) {
     }
   }
   function wake() {
-    if (closing || store.suspended) return;
+    if (closing || store.suspended || config.exclusive) return;
     pending = true;
     if (active) return;
     active = drain().catch(() => { if (!store.suspended) stop(); }).finally(() => {
@@ -302,7 +346,8 @@ export async function sessions(config, onLoss = () => {}) {
     if (!closing) timer = setTimeout(() => observeWaits().catch(() => { if (!store.suspended) stop(); }), 200);
   }
   if (delivery) observeWaits().catch(() => { if (!store.suspended) stop(); });
-  wake();
+  if (!config.exclusive) wake();
+  let toolObservation;
   return {
     single,
     github: !!config.github,
@@ -397,6 +442,35 @@ export async function sessions(config, onLoss = () => {}) {
       }
       wake();
       return visible(saved);
+    },
+    async proveTool({ author, login, prompt }) {
+      if (!config.github || !config.exclusive || typeof config.clientFactory !== 'function') throw Error('Copilot denied');
+      admit(author);
+      if (typeof login !== 'string' || !login || typeof prompt !== 'string' || check(prompt) !== prompt) throw Error('Copilot denied');
+      if (await store.occupied()) throw Error('Copilot denied');
+      const ready = await store.copilotReady(author);
+      const handed = acceptCopilotGrant(ready);
+      if (!handed || ready.login !== login) throw Error('Copilot denied');
+      const requestId = `tool-${randomUUID()}`;
+      if (!(await store.claimToolPrompt(author, requestId)).claimed) throw Error('Copilot denied');
+      let sent = false;
+      try {
+        const accepted = await store.accept({ requestId, text: prompt, author, fingerprint: fingerprint(prompt) }, () => {
+          throw Error('Repository denied');
+        }, author);
+        const claimed = await store.claimToolRun(author, accepted.requestId);
+        if (!claimed) throw Error('Copilot denied');
+        sent = true;
+        await execute(claimed, []);
+        return toolObservation ?? { author, approved: 0, denied: 0, invocations: 0, permission: 'none', matched: false, reason: 'stopped' };
+      } catch (error) {
+        if (!sent) throw error;
+        return toolObservation ?? {
+          author, approved: 0, denied: 0, invocations: 0, permission: 'none', matched: false, reason: 'stopped'
+        };
+      } finally {
+        await store.finishToolPrompt(author, requestId, sent && toolObservation?.matched ? 'accepted' : 'stopped').catch(() => {});
+      }
     },
     async close() {
       cancelAll();

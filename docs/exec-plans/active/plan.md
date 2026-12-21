@@ -1,51 +1,85 @@
-# Archon-Lite v1.8 — Failed-check repair
+# Archon-Lite v1.9 — Author-bound Copilot client
 
-**Goal:** Prove the [§3 shared repair budget](../../design-docs/design.md#failed-check-repair) offline, then demonstrate [§6 Alice's one repair](../../design-docs/design.md#6-user-scenarios) through Identity if her stored grant works. Leave the new pull request unmerged.
+**Goal:** Prove [§6](../../design-docs/design.md#6-user-scenarios) author isolation and denial offline, then demonstrate one confined write with Alice's stored grant. [Design](../../design-docs/design.md) and [recorded approvals](../../versions/decisions.md#v19) govern. Designed, not enforced.
 
-Status: designed, not enforced. M-16–M-20 are historical. Both merges are recorded below; no live v1.8 attempt has run.
+The [v1.8 report](../../versions/report.md) and log record one successful repair, not completed independent review. Prior work is evidence only. No replay.
 
 ## Execution policy
 
-After explicit implementation approval, one local review handoff per milestone under [Environments](../../../AGENTS.md#environments). [Approved v1.8 proposals](../../versions/decisions.md#v18) settle count ownership, GitHub access, payloads and unrelated failures. No source-repository PR, Git or hosted CI action. Only the arena contestant runs M-22 live after offline proof. Never reopen, merge or repair Alice #8 or Bob #2, rewrite their heads or `c2/v15-probe.txt`, or act on the Copilot rename comment. No force-push, review dispatch, browser control, SDK tool, `ask_user`, target or archive edit.
+After explicit implementation approval, one local review unit per milestone in [Environments](../../../AGENTS.md#environments). Only the arena contestant runs M-25 live. No Git, hosted CI, GitHub write, PR, merge, repair (including #19), device code, `ask_user`, new UI, target or archive edits. Never run earlier live commands. No Bob live prompt. Leave `c2-grants-db` running on Ubuntu loopback 4202. Never copy, print or commit grants.
 
-Only Identity presents the original author's stored grant to `https://api.github.com`. No device code, refresh, fallback or host login. Never print, copy or commit tokens. Stop that author on 401; if absent, record for morning. Leave `c2-grants-db` running at `127.0.0.1:4202`. No conformance claim.
+Each owner appends sanitized outcomes here. For GitHub or SDK 401 record the affected author and stage for morning and stop that author. No refresh, host credentials, `COPILOT_GH_ACCOUNT_*`, account substitution or second token channel. No conformance claim.
 
 ## Test approach
 
-Offline Node: retain import and policy checks; exercise Sessions and Identity over HTTP with only a test-injected loopback GitHub base URL (including CI and reviews). Ubuntu integration: reuse device mode's GitHub double and polling clock with real Store, disposable PostgreSQL and rootless Docker for restart, fencing and isolated retests. Retain Edge regressions without new UI proof. Only the contestant's Ubuntu exercise establishes live results.
+Offline Node: retain import, policy and Model checks; exercise client options, permissions, redaction and real temporary files. Ubuntu device integration: real Sessions, Identity, Model, Agent tools and disposable PostgreSQL on rootless Docker. Only external substitutes: GitHub via injected loopback base URL, polling clock and SDK client factory. No product switches. Only the one Ubuntu run establishes authentication and actual SDK tool dispatch.
+
+**Shared commands:** From an isolated Windows Node 24 worktree root run `npm ci`, `npm test`, `node test/browser.js device`. The existing launcher stages via trusted SSH, runs Ubuntu Node 24 `npm test --if-present` (also the offline CI command), and retains the existing protected Edge regression, not new Edge evidence. Require free 4201, ready disposable Postgres on free loopback 4203–4299 with 4202 occupied, and exclusive Store ownership. Refuse collisions. On every exit close owned listeners, clients and profiles; remove only this run's stages, temporary directories, disposable containers and volumes. Report safe stage/counts, never raw payloads or assertion diffs.
 
 ## Roadmap
 
 ```mermaid
 flowchart TD
-  subgraph Access["Verified account and durable access"]
-    M-16["M-16 GitHub device-flow sign-in · complete"]
+  subgraph Access["Stored-author generation"]
+    M-23["M-23 Bind and fence clients"]
   end
-  subgraph Probe["Author-bound scratch access"]
-    M-17["M-17 Verify the single attempt · complete"]
+  subgraph Local["Confined execution"]
+    M-24["M-24 Permit one file tool"]
   end
-  subgraph Pull["One pull request per existing head"]
-    M-18["M-18 Both opens recorded"]
+  subgraph Proof["Ubuntu evidence"]
+    M-25["M-25 One Alice prompt"]
   end
-  subgraph Merge["Existing probe pull requests"]
-    M-19["M-19 Bob merge recorded"]
-    M-20["M-20 Alice merge recorded"]
-  end
-  subgraph Repair["Bounded repair on an existing pull request"]
-    M-21["M-21 Shared attempts and recovery"]
-  end
-  subgraph Proof["One new Alice pull request"]
-    M-22["M-22 Create once and demonstrate one repair"]
-  end
-  M-16 --> M-17
-  M-17 --> M-18
-  M-18 --> M-19
-  M-19 --> M-20
-  M-20 --> M-21
-  M-21 --> M-22
+  M-23 --> M-24
+  M-24 --> M-25
 ```
 
 ## Milestones
+
+### M-23 — Run as the original author or stop before dispatch
+
+**Depends on:** None beyond the existing stored-grant baseline.
+
+**Owns:** `src/identity/index.js`, `src/store/access.js`, `src/store/index.js`, `src/sessions/index.js`, `src/model/index.js`, `test/model.test.js`, `test/database.js`, `test/device.js`, `test/policy.test.js`.
+
+**Work:**
+
+1. First prove the unverified product call path in device correlation: submit admitted authors' runs with generated grants through `githubProduct` and real Sessions, observing construction and dispatch via a test-only factory. Reproduce the empty client map failure. Reuse that boundary for the Ubuntu caller without exposing a token or adding a browser control.
+2. [§2.3](../../design-docs/design.md#23-component-interactions), INV-1/3/4/7: reuse serialized private grant lookup and account/admission checks in Identity, not repository permission or local age. Keep `generation` and lease fences on non-secret versions. Sessions passes the original author's current grant transiently to Model only; missing or revoked stops before Model. Replace fixture-only post-call checks on this path. Recheck before send, fence replacements and late results, persist revoke before retiring the affected client.
+3. [§3 client](../../design-docs/design.md#author-bound-copilot-client), INV-2/3/8: Model alone constructs separate `CopilotClient` instances with client `gitHubToken` and `useLoggedInUser: false`; omit session `gitHubToken`, `gitHubTokenProvider` and custom `env`. Keep tools denied here. Apply complete `contentPolicy` checks at actual request and reply boundaries, including injected clients. Preserve cancellation, size limits and cleanup. Distinguish 401 from generic failures without surfacing SDK diagnostics.
+
+**Done when:** §6 authorization, offline Bob, missing grant, recovery and redaction (INV-1–4/7/8). Run `npm ci`, `npm test`, `node test/browser.js device` at the Windows root above. Interleave Alice/Bob and restart: distinct clients, matching option values and sends even after handoff; missing, unadmitted or revoked makes zero SDK calls. Rotation and Stop prevent stale delivery; failed revoke persistence does not retire. Inject SDK 401 and retain GitHub 401 checks: no retry, device flow or impact on other author or browser controls. Unavailable auth fails closed. Generated canaries and malformed input cannot leak via prompts, results, persistence or errors. Existing import and text-only regressions pass.
+
+### M-24 — Authorize and confine the session tool
+
+**Depends on:** M-23 (author-bound session and cancellation fences).
+
+**Owns:** `src/model/index.js` (SDK registration), `src/sessions/index.js` and planned `src/sessions/workspace-file.js` (Agent tools), `test/model.test.js`, `test/database.js`.
+
+**Work:**
+
+1. First prove the unverified handler and permission round trip with the factory capturing real session options and invoking the registered tool against a fresh directory, including an escaping link on Ubuntu. This does not establish live SDK behavior.
+2. [§3 file tool](../../design-docs/design.md#confined-file-tool), INV-3/6/8: Model registers `defineTool('write_workspace_file')` on `tools` for author-bound sessions only. `availableTools` contains only that name; `excludedTools` retains `builtin:*` and `mcp:*`. Align pre-tool hook, inventory validation, execution events and system message with this sole exception. Approve only that custom tool with `{ kind: "approve-once" }`, otherwise `{ kind: "denied-interactively-by-user" }`; omit `approvedInteractively` and `skipPermission`.
+3. Give Agent tools only the confined operation, never credentials. Separate each new empty `c2-v19-` `workingDirectory` from SDK state. Check full arguments and content before writes; withhold unsafe data. Fence stale callbacks and prevent escapes at write time. Provide sanitized invocation and file verification before cleanup, independent of assistant claims.
+
+**Done when:** §6 file operation and withholding, offline portion (INV-3/4/6/8). Windows root `npm ci`, `npm test`, `node test/browser.js device`. Observe exact allowed bytes only in that session. Absolute paths, `..`, escaping parent or destination links, protected content and cancelled calls cannot modify outside or unauthorized files. Unknown permissions, lookalike names, unexpected inventory or tool execution fail closed. Verify cleanup after failure, isolated concurrent directories and unchanged no-tool smoke behavior.
+
+### M-25 — Demonstrate one Alice write
+
+**Depends on:** M-24 (verified confined handler on M-23's author path).
+
+**Owns:** planned `test/probe-tool.js`, `test/database.js`, `src/sessions/index.js` (shared invocation and safe observations), `src/store/index.js` (attempt fencing).
+
+**Work:**
+
+1. First prove the unverified caller on disposable PostgreSQL with M-23's factory. Use the same Sessions operation as production, not a second SDK client. Reuse the exclusive startup/cleanup pattern of `test/probe-repair.js`, never its actions. Prove overlapping starts, loss after send and restart cannot spend a second prompt; reuse durable request/claim patterns. Fail on missing or wrong bytes even with a success reply. Refuse unrelated queued work, unavailable storage and missing Alice binding before dispatch.
+2. [§6](../../design-docs/design.md#6-user-scenarios), INV-3/4/7/8: current grant availability, client-only authentication and real tool invocation are unverified. Check local binding first; establish authentication and tool use together only in the one permitted send. No preliminary prompt or fallback. Correlate actual dispatch, authorized handler and exact file readback before teardown.
+
+**Done when:** §6 Alice live proof and 401 stop (INV-3/4/6–8). Windows root `npm ci`, `npm test`, `node test/browser.js device` pass including caller failure cases. Then the contestant stages only `src`, `test` and package manifests by trusted SSH to a fresh `~/arena/c2/c2-UUID/` on `homeserver-dev` (Ubuntu 26, Node 24). From that root run `npm ci --no-audit --no-fund`, then planned `node test/probe-tool.js --alice-once` once. Require exclusive access without displacement or reset to `127.0.0.1:4202`. Only `dunalduck0` / `51274745`, one prompt, one new workspace, one `c2-v19-tool.txt` containing `archon-lite c2 v1.9 tool` followed by one LF. Record only author, counts, permission and byte-match outcome or safe stop reason. Missing evidence, failed authentication, uncertainty or mismatch exits nonzero; never retry. Close owned sessions and store connections and remove workspace and stage even on failure; preserve the grant store and attempt evidence.
+
+## Historical assignments — not executable
+
+<details>
+<summary>Original M-16–M-22 scopes, superseded by the active policy. See the v1.8 snapshot for historical context.</summary>
 
 ### M-21 — Repair the same PR without replay
 
@@ -119,7 +153,7 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 **Work:**
 
 1. First verify the unconfirmed evidence path. Match the reported Ubuntu run below to the original sanitized record of `authorProbe` with stored grants, including the zero-call denial. Check both public refs and commits with the planned read-only command below. Never rerun the write-capable function live, even if a ref disappears. Missing attribution or unavailable data leaves live proof outstanding; record the gap and continue offline. A mismatch blocks completion, never authorizes repair.
-2. Identity → PostgreSQL and Identity → GitHub (INV-3/7/8): reuse M-16 admission and `github_grants` by verified author, not a caller-supplied login/token or turn holder. Connect that lookup to `grantFailure` and `authorProbe` inside Identity. Existing Store `authorGrant` selects metadata only; do not expose tokens through it. Keep the [§3 probe](../../design-docs/design.md#author-bound-scratch-probe) separate from runs, tools and browser controls. Preserve product `https://api.github.com` without startup overrides or redirection to another origin.
+2. Identity → PostgreSQL and Identity → GitHub (INV-3/7/8): reuse M-16 admission and `github_grants` by verified author, not a caller-supplied login/token or turn holder. Connect that lookup to `grantFailure` and `authorProbe` inside Identity. Existing Store `authorGrant` selects metadata only; do not expose tokens through it. Keep the [§3 probe](../../versions/design-v1.5.md#author-bound-scratch-probe) separate from runs, tools and browser controls. Preserve product `https://api.github.com` without startup overrides or redirection to another origin.
 3. Replace probe fetch stubs with the existing `deviceDouble` listener and real HTTP, injecting only the base URL in tests. Extend it for dropped replies after observed mutations. Exercise both admitted authors from disposable PostgreSQL before revoke and denial after revoke. Keep generated grant comparisons in memory. Reuse `probeBranch`, `probePath`, `probeBody`, `probeMessage` in product; compare wire data independently to §3. Distinguish actual HTTP denials from lost responses at every stage (INV-4/8).
 
 **Done when:**
@@ -138,7 +172,7 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 
 1. First prove the unverified recovery path on disposable PostgreSQL: reproduce a dropped create after the double observes it, restart the caller with the same data and an empty list, and show the check catches a second POST. Prove the planned caller can reach the same Identity operation with synthetic admitted accounts and fail safely on unavailable storage. Live connectivity, current heads, PR visibility and grant permissions remain unverified; establish the read-only prerequisites in the live step before any POST. Only GitHub acceptance proves creation.
 2. Identity → PostgreSQL (INV-3/7/8): reuse `probeAuthor`'s resolver boundary, `loadGithubGrant`, `grantFailure` and the verified-author checks, **not** `authorProbe`'s branch/file operation. Verify current admission and the original numeric author's binding, not just row existence. Keep `authorGrant` metadata-only. No caller-supplied grant/login, browser, Sessions, Memory or Agent tools token access. No new session entry point required.
-3. Identity → GitHub (INV-3/4/8): use `scratchRepositories`, `probeBranch`, the [§3 repository/SHA pairs and exact payload](../../design-docs/design.md#author-bound-probe-pull-request) and existing manual redirect protection. Fix product origin to `https://api.github.com`; no startup override. Read repository default, verify `c2/v15-probe` and list matching pulls across all states and pages before creation. Incomplete reads cannot authorize a write. Only a first eligible attempt may POST to `/repos/{owner}/{repo}/pulls` with that head, default base, title `c2 v1.6 probe` and body `archon-lite c2 v1.6 probe`. Check returned identity, head, base and number before reporting acceptance.
+3. Identity → GitHub (INV-3/4/8): use `scratchRepositories`, `probeBranch`, the [§3 repository/SHA pairs and exact payload](../../versions/design-v1.6.md#author-bound-probe-pull-request) and existing manual redirect protection. Fix product origin to `https://api.github.com`; no startup override. Read repository default, verify `c2/v15-probe` and list matching pulls across all states and pages before creation. Incomplete reads cannot authorize a write. Only a first eligible attempt may POST to `/repos/{owner}/{repo}/pulls` with that head, default base, title `c2 v1.6 probe` and body `archon-lite c2 v1.6 probe`. Check returned identity, head, base and number before reporting acceptance.
 4. Protect the single attempt across overlapping calls, process loss and later invocations using durable per-author/repository/head evidence before dispatch (INV-4/8). Keep confirmed numbers and unresolved attempts distinguishable. A lost or unreadable create stops immediately; later reconciliation is list-only, never a second create even if nothing appears. Report only sanitized status, binding, number if known and safe reason. No provider payloads or headers in diagnostics.
 
 **Done when:**
@@ -174,7 +208,7 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 
 1. First prove the unverified handoff on loopback: change Alice's head between update, successful check, operator review and merge. Show the caller can resume observation across invocations without accepting unrelated approvals or stale evidence. Live access, update permissions and workflow attribution remain unverified: establish each by the corresponding live read below before relying on it; never infer approval from dispatch.
 2. Identity → GitHub (INV-3/4/5/8): bind `dunalduck0/archon-lite-arena` #8 to M-18's original `fd15aeb796cd86d3d15f318c400e66f5e8c3f569`. From that behind head merge `main` into `c2/v15-probe` with expected head protection. Read back the actual new SHA, verify original history, unchanged probe and current base; distinguish this update from unrelated movement. An uncertain update requires observation, not blind repeat. Keep original `probeHeads` intact.
-3. Enforce [Alice's ruleset and operator sequence](../../../AGENTS.md#v17-scope). Report review eligibility only for the current updated head's successful `test`. Before M-19's conditional merge recheck freshness, required check and effective approval by that workflow on that SHA. Correlate the operator run and resulting review, not just approval count or comment text. Respect GitHub's extra approval rule; no bypass. On missing or conflicting evidence withhold the write.
+3. Enforce [Alice's ruleset and operator sequence](../../versions/design-v1.7.md#3-functional-design). Report review eligibility only for the current updated head's successful `test`. Before M-19's conditional merge recheck freshness, required check and effective approval by that workflow on that SHA. Correlate the operator run and resulting review, not just approval count or comment text. Respect GitHub's extra approval rule; no bypass. On missing or conflicting evidence withhold the write.
 
 **Done when:**
 
@@ -184,6 +218,8 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
   2. `node test/probe-merge.js alice status`, then for the recorded behind head `node test/probe-merge.js alice update`. Repeat status reads only while awaiting the updated head and its check. Confirm exact successful head and operator workflow access before dispatch.
   3. Only then the authorized operator, from the Windows worktree with operator `gh` access, not Alice's grant: `gh workflow run review -R dunalduck0/archon-lite-arena -f pr=8 -f event=APPROVE -f body="c2 v1.7 probe review"`. Back on Ubuntu use `node test/probe-merge.js alice status` to confirm that approval and all gates, then `node test/probe-merge.js alice merge` with the validated head pinned through dispatch.
   4. Confirm outcomes with the respective status reads; distinguish fresh acceptance from prior merge. On loss use only status until reconciled under M-19. On absent-user 401 record for morning and stop that author. Report pending separately from failure; blocked or uncertain actions exit nonzero with safe reason. Record only repository, number, SHAs, check/review identifiers and sanitized outcomes. Never claim completion without both confirmed merges. Close owned connections and remove only owned staging on every exit, including waits and failures.
+
+</details>
 
 ## Progress log
 
@@ -223,4 +259,12 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - DECISION: the isolated supervisor may create only a safe relative parent for a fixture path such as `c2/v18-repair.test.js`; the fixed entry point remains `test.js`. A pending poll does not downgrade an accepted repair. Fresh required-test success on the stored head is `passed`; success on a different head stays withheld. Product calls stay on `https://api.github.com`; tests inject a base URL only.
 - 2026-12-21 M-21/M-22 verification — Red first: `authorRepair` was not a function. Node 24.24.0 Windows `npm ci`, `node --experimental-vm-modules --test test/imports.test.js test/model.test.js test/policy.test.js` 37/37, and `node test/browser.js device` passed Ubuntu `npm test` 37/37, refused endpoint, repair recovery including both drops, restart, one live-mode fix, `runCheck` fail then pass, admission correlation, device-code screen, leak check, and owned cleanup. `c2-grants-db` stayed up. No device code issued. No source-repository PR and no push.
 - Live from fresh `~/arena/c2/c2-3a7b88f8-f9f8-42cc-9ff8-da900217cf4e`, removed after the readback. `node test/probe-repair.js open` once: `created` `dunalduck0/archon-lite-arena` number 19 sha `10f78d077f2a801d469f37fb79e0dd88d7735c8f`, exit 0. Status first `pending` check `156699279095`, then `failed` that check on that SHA, exit 0. `node test/probe-repair.js fix` once: `fixed` sha `ea4d9336cae77edeb57c7a5f1dd422ebc8907285` attempts 1, exit 0. Status then `pending` check `156699835871`, then a corrected read `passed` that check conclusion success on the repair SHA, exit 0. No second fix and no merge. No 401.
+- BLOCKER: simplification review blocked — author model family is unknown, so no different-family reviewer can be selected. Not marked DONE.
+- 2026-12-21 — PLAN UPDATED IN PLACE. M-23–M-25 designed, not enforced. Verified by inspection: `githubProduct` has no clients, `authorGrant` returns a version, `generate` denies tools and collapses SDK errors. `loadProbeGrant`, `lifecycle`, device correlation and content checks provide reuse points. Installed SDK 1.0.34 declarations confirm client options, tool export and permission kinds, not live acceptance. Package scripts and Ubuntu CI cover imports, Model and policy. Keep author isolation and confinement independently reviewable before the one-shot caller. Prior review limits stand. No runtime or live action taken.
+- 2026-12-21 M-23 STARTED — arena/c2-astra — baseline 973753077594c626d0b8de3b40899fd3da30412a plus uncommitted approved design and plan edits. No device code. No live prompt until offline checks pass.
+- 2026-12-21 M-24 STARTED — arena/c2-astra — same baseline, after M-23 in this assignment. Tool registration stays on the author-bound path only.
+- 2026-12-21 M-25 STARTED — arena/c2-astra — same baseline, after M-24 in this assignment. One Alice prompt stays blocked until offline checks pass. No device code.
+- 2026-12-21 M-23/M-24/M-25 verification — Node 24.24.0 Windows `npm ci --no-audit --no-fund` and `npm test` 39/39. `node test/browser.js device` passed Ubuntu `npm test` 39/39, refused endpoint, author-bound tool correlation, admission/replacement/revoke, device-code screen, leak check, and owned cleanup. `c2-grants-db` stayed up. No device code. No push.
+- Live once from fresh `~/arena/c2/c2-6997f08a-3348-4474-89a7-640e58430bd6`, removed after the run. `node test/probe-tool.js --alice-once` exit 0. Author `51274745`, approved 0, denied 0, invocations 1, permission none, byte-match true. No second prompt. No GitHub write. Stage and workspace removed. `c2-grants-db` still running.
+- DECISION: the live SDK invoked the confined handler without calling `onPermissionRequest`, so the recorded permission is none while the file bytes matched. That is evidence, not a retry.
 - BLOCKER: simplification review blocked — author model family is unknown, so no different-family reviewer can be selected. Not marked DONE.

@@ -1,4 +1,4 @@
-import { CopilotClient } from '@github/copilot-sdk';
+import { CopilotClient, defineTool } from '@github/copilot-sdk';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,14 +62,24 @@ export function lifecycle() {
   };
 }
 
+const toolName = 'write_workspace_file';
+
+function signInRejected(error) {
+  return error?.status === 401 || error?.statusCode === 401 || error?.cause?.status === 401;
+}
+
 export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture,
-  invoke, bind, repositoryId, repair, lease, confirm, dispatched, returned, cancelled, check } = {}) {
+  invoke, bind, repositoryId, repair, lease, confirm, dispatched, returned, cancelled, check, grant, workspace,
+  fileTool } = {}) {
   const createClient = clients.get(author);
   if (!createClient) return { error: 'Missing author credentials. Restore access for this author and retry.' };
   const withheld = { error: 'Content withheld' };
+  const authorBound = typeof grant === 'string' && grant.length > 0;
+  const counts = { approved: 0, denied: 0, invocations: 0 };
   let prompt;
   try {
-    if (createClient === liveClient && !check) return withheld;
+    if ((createClient === liveClient || authorBound) && !check) return withheld;
+    if (authorBound && (!workspace || typeof fileTool !== 'function')) return { error: unavailable };
     const fields = { history, text, answers: answers.length ? answers : undefined,
       repair: toolsFixture && createClient !== liveClient && repositoryId ? repair : undefined };
     prompt = JSON.stringify(fields, check && ((_, value) => typeof value === 'string' ? check(value) : value));
@@ -90,9 +100,45 @@ export async function generate(history, text, clients, author, { signal, questio
   try {
     signal?.throwIfAborted();
     directory = mkdtempSync(join(tmpdir(), 'c2-model-'));
-    client = createClient({ mode: 'empty', logLevel: 'none', baseDirectory: directory, workingDirectory: directory });
+    const clientOptions = { mode: 'empty', logLevel: 'none', baseDirectory: directory, workingDirectory: directory };
+    if (authorBound) {
+      clientOptions.gitHubToken = grant;
+      clientOptions.useLoggedInUser = false;
+    }
+    client = createClient(clientOptions);
     lease?.attach(client);
-    session = await client.createSession({
+    const sessionOptions = authorBound ? {
+      workingDirectory: workspace,
+      enableConfigDiscovery: false,
+      includedBuiltinAgents: [],
+      tools: [defineTool(toolName, {
+        description: 'Write one UTF-8 file inside this session workspace.',
+        parameters: {
+          type: 'object', additionalProperties: false, required: ['path', 'content'],
+          properties: { path: { type: 'string' }, content: { type: 'string' } }
+        },
+        handler: async args => {
+          counts.invocations += 1;
+          return fileTool(args);
+        }
+      })],
+      availableTools: [toolName],
+      excludedTools: ['builtin:*', 'mcp:*'],
+      onPermissionRequest: request => {
+        if (request?.kind === 'custom-tool' && request.toolName === toolName) {
+          counts.approved += 1;
+          return { kind: 'approve-once' };
+        }
+        counts.denied += 1;
+        return { kind: 'denied-interactively-by-user' };
+      },
+      hooks: { onPreToolUse: input => ({ permissionDecision: input?.toolName === toolName ? 'allow' : 'deny' }) },
+      infiniteSessions: { enabled: false },
+      systemMessage: {
+        mode: 'replace',
+        content: 'Answer in plain text. You may call only write_workspace_file. Do not use any other tool.'
+      }
+    } : {
       workingDirectory: directory,
       enableConfigDiscovery: false,
       includedBuiltinAgents: [],
@@ -105,19 +151,24 @@ export async function generate(history, text, clients, author, { signal, questio
         mode: 'replace',
         content: 'Answer the current JSON text field in plain text. History contains earlier user text and your replies, in order. Do not use tools.'
       }
-    });
+    };
+    session = await client.createSession(sessionOptions);
     signal?.throwIfAborted();
     signal?.addEventListener('abort', cancel, { once: true });
     session.on(event => {
       if (event.type === 'session.error') failure ??= unavailable;
       if (['session.truncation', 'session.compaction_start'].includes(event.type)) failure = overflow;
-      if (event.type === 'tool.execution_start') failure = unsafe;
+      if (event.type === 'tool.execution_start') {
+        const name = event.toolName ?? event.data?.toolName ?? event.data?.name;
+        if (!authorBound || name !== toolName) failure = unsafe;
+      }
     });
     validating = true;
     const tools = session.rpc.tools;
     await tools.initializeAndValidate();
     const inventory = await tools.getCurrentMetadata();
-    if (!Array.isArray(inventory.tools) || inventory.tools.length) return { error: unsafe };
+    const names = Array.isArray(inventory?.tools) ? inventory.tools.map(tool => typeof tool === 'string' ? tool : tool?.name) : null;
+    if (!names || (authorBound ? names.length !== 1 || names[0] !== toolName : names.length)) return { error: unsafe };
     validating = false;
     if (failure) return { error: failure };
     signal?.throwIfAborted();
@@ -162,9 +213,10 @@ export async function generate(history, text, clients, author, { signal, questio
       try { reply = check(reply); }
       catch { return withheld; }
     }
-    if (failure || !usable(reply)) return { error: failure ?? unavailable };
-    return { reply };
-  } catch {
+    if (failure || !usable(reply)) return authorBound ? { error: failure ?? unavailable, tool: counts } : { error: failure ?? unavailable };
+    return authorBound ? { reply, tool: counts } : { reply };
+  } catch (error) {
+    if (authorBound && signInRejected(error)) return { error: 'Copilot sign-in required', signIn: true, tool: counts };
     return { error: validating ? unsafe : failure ?? unavailable };
   } finally {
     signal?.removeEventListener('abort', cancel);

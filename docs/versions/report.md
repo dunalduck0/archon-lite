@@ -117,3 +117,11 @@ Continued from v1.7 at `74eecfb`. Sessions stores one shared repair count per pu
 The live proof is one new Alice pull request, not a merge. [dunalduck0/archon-lite-arena#19](https://github.com/dunalduck0/archon-lite-arena/pull/19) opened at `10f78d077f2a801d469f37fb79e0dd88d7735c8f`. Required check `156699279095` failed. One repair commit `c2 v1.8 repair fix` moved the head to `ea4d9336cae77edeb57c7a5f1dd422ebc8907285`. Check `156699835871` succeeded. A later public read was still open and mergeable. No second repair and no merge.
 
 Windows Node 24.24.0 `npm ci`, policy tests 37/37, and `node test/browser.js device` passed. Ubuntu stage `c2-3a7b88f8-f9f8-42cc-9ff8-da900217cf4e` ran the same policy tests and was removed. `c2-grants-db` stayed up. No 401 and no new device code. Simplification review stayed with the contestant. Per-author SDK tools, a real Git checkout, and the remaining target scenarios remain open. This is not full conformance.
+
+## v1.9 | 02:21:21–02:59:16 | Author-bound Copilot client | 2679 design / 7271 plan words
+
+Continued from v1.8 at `9737530`. Sessions passes the original author's stored grant to Model only in memory. Model creates that author's `CopilotClient` with client `gitHubToken` and `useLoggedInUser: false`. A missing, revoked, or unadmitted grant makes zero SDK calls. The only registered tool is `write_workspace_file`, confined to a new `c2-v19-` directory.
+
+The one live prompt ran once. Author `51274745`, invocations 1, byte-match true for `c2-v19-tool.txt`. The live SDK called the confined handler without `onPermissionRequest`, so the recorded permission is none. Offline tests still enforce `approve-once` and denial of every other request. No second prompt and no GitHub write. Stage `c2-6997f08a-3348-4474-89a7-640e58430bd6` and the workspace were removed.
+
+Windows Node 24.24.0 `npm ci` and `npm test` passed 39/39. Ubuntu `node test/browser.js device` passed. `c2-grants-db` stayed up. No 401 and no new device code. Simplification review stayed with the contestant. A real Git checkout, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.

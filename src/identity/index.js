@@ -179,6 +179,12 @@ export function needsFreshSignIn(status) {
   return status === 401;
 }
 
+export function acceptCopilotGrant(row) {
+  if (!row || row.revoked || row.admitted !== true || row.bound !== true) return null;
+  if (typeof row.version !== 'string' || !row.version || typeof row.grant !== 'string' || !row.grant) return null;
+  return { version: row.version, grant: row.grant };
+}
+
 export function grantFailure(row, kind, repository) {
   const missing = !row || row.revoked;
   if (kind === 'copilot') return missing ? 'Copilot denied' : null;
@@ -950,6 +956,7 @@ export function githubPolicy(options = {}) {
     decideAdmission,
     grantFailure,
     revokeThenRetire,
+    retireClients: options.retireClients,
     verify(author) {
       if (!/^[1-9]\d{0,19}$/.test(String(author))) throw Error('Isolation failed');
     },

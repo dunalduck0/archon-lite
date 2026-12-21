@@ -52,6 +52,17 @@ export async function loadGithubGrant(one, author) {
   return await one(`SELECT author, login, token, revoked FROM github_grants WHERE author=$1`, [String(author)]) ?? null;
 }
 
+export async function loadCopilotGrant(one, author) {
+  if (!/^[1-9]\d{0,19}$/.test(String(author ?? ''))) return null;
+  return await one(`SELECT g.version, g.login, g.revoked, g.token AS grant,
+      (m.id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM github_denials d WHERE d.id=g.author)) AS admitted,
+      (a.id IS NOT NULL AND a.id=g.author AND a.login=g.login) AS bound
+    FROM github_grants g
+    LEFT JOIN members m ON m.id=g.author
+    LEFT JOIN github_accounts a ON a.login=g.login
+    WHERE g.author=$1`, [String(author)]) ?? null;
+}
+
 export async function loadProbeGrant(one, author) {
   if (!/^[1-9]\d{0,19}$/.test(String(author ?? ''))) return null;
   return await one(`SELECT g.author, g.login, g.token, g.revoked,
@@ -306,6 +317,7 @@ export function accessStore(db, one, transaction, serial, member, policy) {
           await db.query('DELETE FROM github_grants WHERE author=$1', [id]);
         });
       }, async () => {
+        if (typeof policy.retireClients === 'function') await policy.retireClients(id);
         await transaction(async () => {
           await member(actor);
           if (!await one('SELECT id FROM github_denials WHERE id=$1', [id])) throw Error('Conflict');

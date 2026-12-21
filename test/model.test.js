@@ -205,6 +205,99 @@ test('missing saved author cannot select another client', async () => {
   assert.match((await run([], 'x', clients, '102')).error, /author/);
 });
 
+test('author-bound clients keep the grant on the client and one confined tool', async () => {
+  const { acceptCopilotGrant } = await import('../src/identity/index.js');
+  const { writeWorkspaceFile, createWorkspace, removeWorkspace, readWorkspaceBytes, liveBody } = await import('../src/sessions/workspace-file.js');
+  assert.equal(acceptCopilotGrant({ revoked: false, admitted: false, bound: true, version: 'v', grant: 'secret-grant' }), null);
+  const accepted = acceptCopilotGrant({ revoked: false, admitted: true, bound: true, version: 'v1', grant: 'secret-grant' });
+  assert.equal(accepted.version, 'v1');
+  assert.equal(accepted.grant === 'secret-grant', true);
+  const seen = [];
+  const client = () => ({
+    async createSession(config) {
+      seen.push(config);
+      const tool = config.tools.find(item => item.name === 'write_workspace_file');
+      return {
+        sessionId: 'sdk-author',
+        rpc: { tools: {
+          async initializeAndValidate() {},
+          async getCurrentMetadata() { return { tools: [{ name: 'write_workspace_file' }] }; }
+        } },
+        on() {},
+        async abort() {},
+        async sendAndWait() {
+          await tool.handler({ path: 'c2-v19-tool.txt', content: liveBody });
+          return { data: { content: 'wrote token=secret-grant' } };
+        }
+      };
+    },
+    async deleteSession() {},
+    async stop() {}
+  });
+  const workspace = createWorkspace();
+  const { check } = service.contentPolicy({ C2_FINGERPRINT_KEY: 'c'.repeat(64), C2_LITERALS: '["secret-grant"]' });
+  try {
+    const result = await run([], 'write the workspace file', new Map([['101', options => {
+      assert.equal(options.gitHubToken === 'secret-grant', true);
+      assert.equal(options.useLoggedInUser, false);
+      assert.equal(options.env, undefined);
+      assert.notEqual(options.baseDirectory, workspace);
+      return client(options);
+    }]]), '101', {
+      grant: 'secret-grant', check, workspace,
+      fileTool: args => writeWorkspaceFile(workspace, args, check)
+    });
+    assert.equal(result.reply.includes('secret-grant'), false);
+    assert.equal(seen[0].gitHubToken, undefined);
+    assert.equal(seen[0].gitHubTokenProvider, undefined);
+    assert.deepEqual(seen[0].availableTools, ['write_workspace_file']);
+    assert.deepEqual(seen[0].excludedTools, ['builtin:*', 'mcp:*']);
+    assert.equal(seen[0].tools[0].skipPermission, undefined);
+    assert.deepEqual(seen[0].onPermissionRequest({ kind: 'custom-tool', toolName: 'write_workspace_file' }), { kind: 'approve-once' });
+    assert.equal(Object.hasOwn(seen[0].onPermissionRequest({ kind: 'custom-tool', toolName: 'write_workspace_file' }), 'approvedInteractively'), false);
+    assert.equal(seen[0].onPermissionRequest({ kind: 'custom-tool', toolName: 'write_workspace_files' }).kind, 'denied-interactively-by-user');
+    assert.equal(seen[0].hooks.onPreToolUse({ toolName: 'write_workspace_file' }).permissionDecision, 'allow');
+    assert.equal(seen[0].hooks.onPreToolUse({}).permissionDecision, 'deny');
+    assert.equal((await readWorkspaceBytes(workspace, 'c2-v19-tool.txt')).equals(Buffer.from(liveBody)), true);
+  } finally { removeWorkspace(workspace); }
+});
+
+test('author-bound failures stay closed and do not leak SDK diagnostics', async () => {
+  const { createWorkspace, removeWorkspace, writeWorkspaceFile, readWorkspaceBytes } = await import('../src/sessions/workspace-file.js');
+  const workspace = createWorkspace();
+  const outside = createWorkspace();
+  const { check } = service.contentPolicy({ C2_FINGERPRINT_KEY: 'd'.repeat(64), C2_LITERALS: '["secret-grant"]' });
+  const rejected = Error('private token=secret-grant');
+  rejected.status = 401;
+  try {
+    const denied = await run([], 'write the workspace file', new Map([['101', () => { throw rejected; }]]), '101', {
+      grant: 'secret-grant', check, workspace, fileTool: () => ({ ok: true })
+    });
+    assert.equal(denied.signIn, true);
+    assert.equal(JSON.stringify(denied).includes('secret-grant'), false);
+    assert.equal(JSON.stringify(denied).includes('private'), false);
+    const inventory = await run([], 'write the workspace file', new Map([['101', () => ({
+      async createSession() {
+        return {
+          sessionId: 'sdk-author',
+          rpc: { tools: { async initializeAndValidate() {}, async getCurrentMetadata() { return { tools: ['shell'] }; } } },
+          on() {}, async abort() {}, async sendAndWait() { return { data: { content: 'no' } }; }
+        };
+      },
+      async deleteSession() {}, async stop() {}
+    })]]), '101', { grant: 'secret-grant', check, workspace, fileTool: () => ({ ok: true }) });
+    assert.match(inventory.error, /tools/);
+    assert.deepEqual(await writeWorkspaceFile(workspace, { path: '../outside.txt', content: 'x\n' }, check), { error: 'Invalid' });
+    assert.equal((await writeWorkspaceFile(workspace, { path: outside, content: 'x\n' }, check)).error, 'Invalid');
+    const signal = AbortSignal.abort();
+    assert.deepEqual(await writeWorkspaceFile(workspace, { path: 'c2-v19-tool.txt', content: 'archon-lite c2 v1.9 tool\n' }, check, signal), { error: 'Unavailable' });
+    assert.equal(await readWorkspaceBytes(workspace, 'c2-v19-tool.txt'), null);
+  } finally {
+    removeWorkspace(workspace);
+    removeWorkspace(outside);
+  }
+});
+
 test('unsafe configuration, access failure and overflow fail closed', async () => {
   assert.match((await generate([], 'x', fake(() => 'bad\0reply'))).error, /sign-in/);
   let calls = 0;

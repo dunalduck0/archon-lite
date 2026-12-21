@@ -3,7 +3,7 @@ import { simulator } from './service.js';
 import { randomUUID } from 'node:crypto';
 import { act, schema } from './actions.js';
 import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
-import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, claimProbeMerge, claimProbeUpdate, claimRepairOpen, finishProbeMerge, finishProbeUpdate, finishRepairOpen, loadGithubGrant, loadProbeGrant, readProbeAttempt, readProbeMerge, readProbeUpdate, readRepair, readRepairOpen, saveRepair, watchProbeUpdate, schema as accessSchema } from './access.js';
+import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, claimProbeMerge, claimProbeUpdate, claimRepairOpen, finishProbeMerge, finishProbeUpdate, finishRepairOpen, loadCopilotGrant, loadGithubGrant, loadProbeGrant, readProbeAttempt, readProbeMerge, readProbeUpdate, readRepair, readRepairOpen, saveRepair, watchProbeUpdate, schema as accessSchema } from './access.js';
 
 const fields = `request_id AS "requestId", session_id AS "sessionId", author, text, status,
   reply, error, activity, version, questions, detached, target`;
@@ -97,6 +97,10 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       ${schema}
       ${deliverySchema}
       ${accessSchema}
+      CREATE TABLE IF NOT EXISTS copilot_tool_prompts (
+        author text PRIMARY KEY, request_id text NOT NULL,
+        state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped'))
+      );
       UPDATE runs SET status='blocked', detached=(status='interrupted'), ${advance},
         error='Execution interrupted; result unknown. Stop to release, then Resume when free.'
         WHERE status IN ('running','interrupted');
@@ -175,6 +179,17 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
   }
   async function authorGrant(author, kind, repository, operation) {
     if (!policy?.github) return policy?.authorize(author, kind === 'copilot' ? 'copilot' : 'repository', repository, operation);
+    if (kind === 'copilot') {
+      const row = await one(`SELECT g.version, g.revoked,
+        (m.id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM github_denials d WHERE d.id=g.author)) AS admitted,
+        (a.id IS NOT NULL AND a.id=g.author AND a.login=g.login) AS bound
+        FROM github_grants g
+        LEFT JOIN members m ON m.id=g.author
+        LEFT JOIN github_accounts a ON a.login=g.login
+        WHERE g.author=$1`, [author]);
+      if (!row || row.revoked || row.admitted !== true || row.bound !== true) throw Error('Copilot denied');
+      return row.version;
+    }
     const row = await one(`SELECT version, login, expires_at AS "expiresAt", revoked
       FROM github_grants WHERE author=$1`, [author]);
     const failure = policy.grantFailure(row, kind, repository, policy.now());
@@ -274,6 +289,30 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     generation: (run, admit) => transaction(async () => {
       await authorize(run, admit);
       return authorGrant(run.author, 'copilot', null, 'generate');
+    }),
+    copilotHandoff: (run, admit) => transaction(async () => {
+      await authorize(run, admit);
+      return loadCopilotGrant(one, run.author);
+    }),
+    occupied: () => serial(async () => (await one(`SELECT count(*)::int AS n FROM runs
+      WHERE ${occupied}`)).n),
+    copilotReady: author => serial(() => loadCopilotGrant(one, author)),
+    claimToolRun: (author, requestId) => serial(async () => {
+      const others = await one(`SELECT count(*)::int AS n FROM runs WHERE ${occupied} AND request_id<>$1`, [requestId]);
+      if (others.n) return null;
+      return one(`UPDATE runs SET status='running', ${advance}
+        WHERE request_id=$1 AND author=$2 AND status='queued' RETURNING ${fields}`, [requestId, String(author)]) ?? null;
+    }),
+    claimToolPrompt: (author, requestId) => transaction(async () => {
+      if (!/^[1-9]\d{0,19}$/.test(String(author ?? '')) || typeof requestId !== 'string' || !requestId) throw Error('Invalid');
+      const inserted = await one(`INSERT INTO copilot_tool_prompts(author, request_id, state)
+        VALUES($1,$2,'unresolved') ON CONFLICT DO NOTHING RETURNING author`, [String(author), requestId]);
+      return { claimed: !!inserted };
+    }),
+    finishToolPrompt: (author, requestId, state) => transaction(async () => {
+      if (state !== 'accepted' && state !== 'stopped') throw Error('Invalid');
+      await db.query(`UPDATE copilot_tool_prompts SET state=$3
+        WHERE author=$1 AND request_id=$2 AND state='unresolved'`, [String(author), requestId, state]);
     }),
     async close() {
       closed = true;

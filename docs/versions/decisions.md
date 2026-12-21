@@ -118,3 +118,11 @@
 - Live proof? One new Alice branch `c2/v18-repair` from the default tip, one failing `c2/v18-repair.test.js`, one pull request, one repair commit, then observe the new test check. Do not merge it. Do not repair the merged probe pull requests. Bob is not the live subject.
 - Proposals? Yes. Sessions stores the count. Identity performs the GitHub read and repair commit. Title `c2 v1.8 repair`. Body `archon-lite c2 v1.8 repair`. Messages `c2 v1.8 repair` and `c2 v1.8 repair fix`. An unrelated required failure stops and does not spend the live repair.
 - Approve M-21 and M-22 as written? Yes. Prove the budget offline, then one live Alice repair, and do not merge it.
+
+## v1.9
+
+- Approve the author-bound client, AGENTS.md scope, and the workflow sentence? Yes. Do not merge #19 or spend another repair. No new GitHub write and no device code.
+- Grant handoff? Yes. Sessions holds the grant only long enough to pass it to Model. Model does not read Identity's tables.
+- Token channel? Pass it only as client `gitHubToken` with `useLoggedInUser: false`. If that cannot authenticate, stop. Do not open a second token channel.
+- Tool? Yes. `write_workspace_file` only, `{ kind: "approve-once" }`, file `c2-v19-tool.txt` with body `archon-lite c2 v1.9 tool` plus a newline, one Alice prompt. A missing grant makes zero SDK calls. Bob is not prompted.
+- Approve M-23, M-24 and M-25 as written? Yes. Prove the clients and confinement offline, then one Alice prompt, and do not retry it.
