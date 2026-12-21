@@ -8,6 +8,29 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
 
 ## Current v2.1 candidate — live acceptance still required
 
+**Latest delivery:** `98c4018b7129e1f403bd850232c5eccc9b263ae1` is running
+unchanged at <https://192.168.1.55:4343>, ready for the independent full retest.
+Fresh [C3 PR 9](https://github.com/dunalduck0/archon-lite-arena-c3/pull/9)
+passes the entire real CI-failure -> same-PR repair -> inline review repair ->
+genuine approval -> exact-head merge journey. Unlike the prior proof, neither
+the task nor Bob's review coached resolution-tool use: product guidance drove
+Alice's contextual replies and three individual resolutions. Two repairs
+produced three Alice-authored/committed heads; the final run is `finished`.
+The persisted feedback key confirms the server actually resumed a CI-failed
+head. The driver never resolved or merged anything.
+
+The final restart retained all 112 prior browser sessions and both users'
+pre-restart cookies, without changing protected configuration or restarting
+PostgreSQL. Ubuntu typecheck/all 175 offline tests, 30 targeted SDK/session
+tests, 12 disposable local Edge journeys and the focused isolated real-PG
+round-trip passed. Runtime argv is plain Node 24 `src/index.ts`, `/login`
+returns 200, and no `c3-dev-*` container remains. Evidence:
+`evidence/36-m26-final-delivery.json` and `evidence/e2e-m26/`.
+This is fresh S8 proof, not a claim that all nine scenarios were newly tested.
+S4 remains human-gated. Historical PR 1's already-consumed feedback was not
+replayed after its earlier answer; its old unresolved thread was not manually
+changed. Independent full acceptance remains outstanding.
+
 M-26 addresses the remaining independent S8 failure on `6c14b43`: green CI
 and genuine approval waited indefinitely on an unread inline Copilot thread.
 Unresolved feedback now reaches a deduplicated, original-author repair

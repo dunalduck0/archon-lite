@@ -1,0 +1,58 @@
+{
+  "revision": "98c4018b7129e1f403bd850232c5eccc9b263ae1",
+  "url": "https://192.168.1.55:4343",
+  "deployedAt": "2026-12-21T21:27:17.329Z",
+  "startedAt": "2026-12-21T21:27:08.271Z",
+  "pid": 3714683,
+  "runtimeVerified": {
+    "unit": "c3-v21-live",
+    "active": true,
+    "command": "/opt/node-v24.24.0-linux-x64/bin/node src/index.ts",
+    "loginHttp": 200,
+    "remainingC3DevContainers": 0
+  },
+  "preservation": {
+    "previousBrowserSessionRowsRetained": 112,
+    "aliceAndBobSamePreRestartCookiesHttp": 200,
+    "protectedConfigurationUnchanged": true,
+    "databaseRestarted": false,
+    "freshSignInRequired": false
+  },
+  "verification": {
+    "typecheck": "Windows and Ubuntu pass",
+    "ubuntuNode": "24.24.0",
+    "ubuntuOfflinePassed": 175,
+    "disposableHeadlessEdgeJourneysPassed": 12,
+    "postgresInlineStateRoundTrip": "Pass on isolated c3_ database; production untouched",
+    "lastGuidanceTargetedTestsPassed": 30
+  },
+  "liveS8": {
+    "result": "pass",
+    "finishedAt": "2026-12-21T21:34:50.847Z",
+    "pullRequest": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/9",
+    "sessionId": "43853c5c-2a34-4a06-b267-b98d42a69e57",
+    "runId": "1bc5a782-09bc-43fe-b624-be453ad0805f",
+    "initialFailedHead": "f45df81eaedfccfeb69eaa8a32918b48c70cc0fe",
+    "ciRepairHead": "5c3ad516578daa3623c4590d02007d9e0135c43a",
+    "inlineRepairAndApprovedHead": "e9027c1f04e0aa8334d96876e242e83ed7744478",
+    "persistedServerCiContinuation": "ci_failed:f45df81eaedfccfeb69eaa8a32918b48c70cc0fe:CI failed: c3-node-tests",
+    "repairAttempts": 2,
+    "resolvedThreads": 3,
+    "primaryAuthorAndCommitterOfAllThreeCommits": "dunalduck0",
+    "actualMerged": true,
+    "mergeCommit": "e085ffd142a3df844e08b54e7b0b83272237dfca",
+    "finalRun": "finished",
+    "detailsAndScreenshots": "e2e-m26/observations.json",
+    "userTaskAndReviewContainedResolutionToolInstructions": false,
+    "manualResolutionByDriver": false,
+    "manualMergeByDriver": false
+  },
+  "outstanding": [
+    "Independent full retest of this build",
+    "S4 real grant revocation remains human-gated",
+    "No fresh S9 response-loss injection; prior independent S9 result and offline guards remain the evidence",
+    "Historical PR 1 was answered before the final guidance, but its consumed feedback is not automatically replayed and its thread remains unresolved",
+    "The older full PostgreSQL harness stopped at a second-prompt FIFO expectation; only the focused new real-DB round-trip passed",
+    "Independent simplification review was not performed"
+  ]
+}

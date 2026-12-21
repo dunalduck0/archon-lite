@@ -238,9 +238,12 @@ leave product attribution to DELIVERY-EVIDENCE.
 
 #### M-26 — S8 inline review repair (code-feature)
 
-**Status:** Ready — parent (delegated user proxy) approved and released the
-full source assignment to code-feature. Serialize overlapping edits.
-No live access, deployment or publication by worker.
+**Status:** Delivered for independent acceptance — parent verified and deployed
+`98c4018b7129e1f403bd850232c5eccc9b263ae1`; fresh live S8 passes, including
+actual failing CI and uncoached conversation completion. Worker local gates,
+Ubuntu gates and focused real-PG round-trip pass. Full independent acceptance
+and human-gated S4 remain outstanding; historical review limitations below
+remain explicit. No live access, deployment or publication was done by worker.
 
 **Depends on:** None. The only required input is the integrated, tested
 quota-safe runtime at `6c14b434219ffa0895e5743d79104ba946905a02`, already
@@ -808,3 +811,4 @@ Extend shared journeys with live prompts and observable outcomes, not fixture ma
 - 2026-12-21 M-26 BLOCKED — implementation is locally verified and intentionally uncommitted for parent review/publication. No technical design blocker identified. Required independent simplification cannot be dispatched because actual runtime model identities of all material authors and a selectable different-family reviewer cannot be established. No review agent dispatched and no DONE/closure claimed. Parent-owned evidence 33 and unrelated prepare-isolated-live-proof.sh remain untouched; target/design documents unchanged.
 - BLOCKER: simplification review blocked — M-26 author/reviewer runtime model identities are unavailable, so an independent different-family simplification review cannot be verified. Linux CI on the eventual reviewed implementation SHA and live grant/S8/S9 acceptance also remain unverified and parent-owned; local gates do not substitute for them.
 - 2026-12-21 M-26 HANDOFF CHECK — final npm run typecheck passes with the parent's concurrent test/e2e/live-scenario-screenshots.ts edit present. That helper, evidence 33 and the unrelated draft were not edited by this worker. No live proof was run; parent retains publication/deployment and Linux/live verification ownership.
+- 2026-12-21 M-26 PARENT DELIVERY — Deployed 98c4018b7129e1f403bd850232c5eccc9b263ae1 at 21:27Z. A real failure first exposed the legitimate requestedReviewer Bot union case; its correction and regression pass. Final trusted guidance completes addressed conversations before yielding, including after a repair push. Ubuntu Node 24.24.0 typecheck and all 175 offline tests pass; 30 targeted SDK/session tests and all 12 disposable Edge journeys pass. The isolated real-PG check preserves consumed keys, queued context, journal scope/dispatch/outcome and legacy optional fields. Fresh C3 PR 9 actually failed CI, then the server resumed two repairs, Alice authored/committed all three heads, answered and resolved three conversations without user/reviewer resolution-tool coaching, waited for real Bob approval, and merged that exact head. Driver never resolved or merged. All 112 prior browser sessions and pre-restart Alice/Bob cookies retained; no c3-dev containers remain. Evidence 36 and e2e-m26 record the result. Independent full retest and human S4 are pending. Optional independent simplification was not performed; the older full-PG harness has its separately recorded FIFO expectation failure. Historical PR 1 remains unresolved after its earlier consumed feedback; no manual test-data resolution was used to mask it.
