@@ -10,7 +10,7 @@ const bob = { id: 'bob', login: 'dunalduck2' };
 const head = 'a'.repeat(40);
 const other = 'b'.repeat(40);
 const merged = 'c'.repeat(40);
-const repository = 'dunalduck0/archon-lite-arena';
+const repository = 'dunalduck0/archon-lite-arena-c5';
 const args = { requestId: 'open', repository, base: 'main', head: 'c5/test', headSha: head, title: 'Title' };
 const status = code => error => error.status === code;
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };

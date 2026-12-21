@@ -29,12 +29,12 @@ test('morning commands use the owned deployment and only explicitly chosen accou
 test('morning request and merge preserve original scope; operator review is separate and Alice-only', () => {
   assert.deepEqual(morningCommand(morningOptions(['request', '--head', 'c5/new', '--sha', sha, '--reviewer', 'github-actions[bot]', '--restart'])), [process.execPath, ['test/ubuntu.js', '--live-request', '--id', morningId, '--head', 'c5/new', '--sha', sha, '--reviewer', 'github-actions[bot]', '--restart']]);
   assert.deepEqual(morningCommand(morningOptions(['merge', '--session', session, '--number', '9'])), [process.execPath, ['test/ubuntu.js', '--live-merge', '--id', morningId, '--session', session, '--number', '9']]);
-  assert.deepEqual(morningCommand(morningOptions(['review', '--number', '9', '--event', 'APPROVE', '--body', 'evidence'])), ['gh', ['workflow', 'run', 'review', '-R', 'dunalduck0/archon-lite-arena', '-f', 'pr=9', '-f', 'event=APPROVE', '-f', 'body=evidence']]);
+  assert.deepEqual(morningCommand(morningOptions(['review', '--number', '9', '--event', 'APPROVE', '--body', 'evidence'])), ['gh', ['workflow', 'run', 'review', '-R', 'dunalduck0/archon-lite-arena-c5', '-f', 'pr=9', '-f', 'event=APPROVE', '-f', 'body=evidence']]);
   assert.throws(() => morningOptions(['review', '--number', '0']), /positive/);
   assert.throws(() => morningOptions(['review', '--number', '9', '--event', 'MERGE']), /APPROVE/);
   const task = morningTask({ head: 'c5/new', sha }, 'nonce');
   assert.equal(task.open.headSha, sha);
-  assert.equal(task.open.repository, 'dunalduck0/archon-lite-arena');
+  assert.equal(task.open.repository, 'dunalduck0/archon-lite-arena-c5');
   assert.equal(new Set([task.open.requestId, task.review.requestId, task.question.requestId]).size, 3);
   assert.match(task.task, /pr_review_request exactly once/);
   assert.match(task.task, /session_question exactly once/);

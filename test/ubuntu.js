@@ -890,7 +890,7 @@ async function liveSignIn(page, expected) {
   assert.equal(value.body.actor.login.toLowerCase(), expected.login);
   assert.ok(value.body.roster.some(item => item.id === expected.id));
 }
-const liveAccounts = [{ id: '51274745', login: 'dunalduck0', repository: 'dunalduck0/archon-lite-arena', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] }, { id: '371530974', login: 'dunalduck2', repository: 'dunalduck2/archon-lite-arena-bob', checks: false }];
+const liveAccounts = [{ id: '51274745', login: 'dunalduck0', repository: 'dunalduck0/archon-lite-arena-c5', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] }, { id: '371530974', login: 'dunalduck2', repository: 'dunalduck2/archon-lite-arena-bob', checks: false }];
 let liveStatusOptions;
 async function liveBrowserSession(page) {
   await page.goto(origin);
@@ -1010,7 +1010,7 @@ async function liveStatus() {
   let linked;
   if (supplied.session) linked = liveLinked(await livePRs(alice, aliceSession), supplied.number);
   else {
-    const fields = { requestId: randomUUID(), repository: 'dunalduck0/archon-lite-arena', base: 'main', head: supplied.alice.head, headSha: supplied.alice.sha, title: `c5 live status ${nonce}` };
+    const fields = { requestId: randomUUID(), repository: 'dunalduck0/archon-lite-arena-c5', base: 'main', head: supplied.alice.head, headSha: supplied.alice.sha, title: `c5 live status ${nonce}` };
     await liveTask(alice, aliceSession, `Call pr_open exactly once with ${JSON.stringify(fields)}. Then return only the linked PR URL.`);
     linked = liveLinked(await livePRs(alice, aliceSession));
     assert.equal(linked.requestId, fields.requestId); assert.equal(linked.headSha, fields.headSha);
@@ -1028,7 +1028,7 @@ async function liveStatus() {
   }
   linked = liveLinked(await livePRs(alice, aliceSession), linked.pr.number);
   await liveMenu(alice, aliceSession, linked); await liveMenu(bob, aliceSession, linked);
-  const correlation = await liveCorrelation(aliceSession, runs, linked, linked.repository === 'dunalduck0/archon-lite-arena' ? 'alice' : 'bob');
+  const correlation = await liveCorrelation(aliceSession, runs, linked, linked.repository === 'dunalduck0/archon-lite-arena-c5' ? 'alice' : 'bob');
   const deniedSession = await liveBrowserSession(bob);
   assert.equal((await browserRequest(anonymous, `/api/sessions/${aliceSession}/pull-requests`)).status, 401);
   assert.equal((await browserRequest(anonymous, `/api/sessions/${deniedSession}/pull-requests`)).status, 401);
@@ -1058,7 +1058,7 @@ async function liveStatus() {
     const reused = await ubuntu.livePreflight(main.id, supplied);
     assert.deepEqual(reused.accounts.map(item => item.id), liveAccounts.map(item => item.id));
     await liveMenu(alice, aliceSession, linked); await liveMenu(bob, aliceSession, linked);
-    await liveCorrelation(aliceSession, runs, linked, linked.repository === 'dunalduck0/archon-lite-arena' ? 'alice' : 'bob');
+    await liveCorrelation(aliceSession, runs, linked, linked.repository === 'dunalduck0/archon-lite-arena-c5' ? 'alice' : 'bob');
   }
   assert.equal(correlation.independent.headSha, linked.headSha);
   console.log(`PASS: live status nonce=${nonce} session=${aliceSession} runs=${runs.map(run => run.id).join(',')} intent=${linked.id} pr=${linked.pr.number} sha=${linked.headSha} bob=${bobLinked?.pr.number || 'reader'} independent=Edge/HTTP/SQL/GitHub`);

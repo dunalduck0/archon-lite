@@ -490,7 +490,7 @@ async function observeArtifacts() {
     await observerLogout(browser);
   }
 }
-const liveAccounts = [{ id: '51274745', login: 'dunalduck0', repository: 'dunalduck0/archon-lite-arena', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] }, { id: '371530974', login: 'dunalduck2', repository: 'dunalduck2/archon-lite-arena-bob', checks: false }];
+const liveAccounts = [{ id: '51274745', login: 'dunalduck0', repository: 'dunalduck0/archon-lite-arena-c5', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] }, { id: '371530974', login: 'dunalduck2', repository: 'dunalduck2/archon-lite-arena-bob', checks: false }];
 async function liveIdentity(readOnly = false) {
   const value = await state();
   if (value && (value.identity !== 'shared' || value.backend !== 'postgres' || value.oauth !== 'github' || value.mode !== 'sdk')) fail('Live observation requires owned shared PostgreSQL, real DEVICE OAuth and SDK mode.');
@@ -538,7 +538,7 @@ async function livePreflight() {
       const verified = await deployment.oauth.account(grant);
       if (verified.id !== account.id || verified.login.toLowerCase() !== account.login) fail('Independent GitHub DEVICE identity mismatch.');
       const token = await deployment.github.credential(account);
-      const repository = index ? 'dunalduck2/archon-lite-arena-bob' : 'dunalduck0/archon-lite-arena';
+      const repository = index ? 'dunalduck2/archon-lite-arena-bob' : 'dunalduck0/archon-lite-arena-c5';
       const target = (await deployment.github.request(token, `/repos/${repository}`, { read: true })).data;
       if (target.full_name?.toLowerCase() !== repository || target.default_branch !== 'main') fail('Independent GitHub scratch target mismatch.');
       const supplied = input[index ? 'bob' : 'alice'];
@@ -561,7 +561,7 @@ async function followPreflight() {
     const accounts = [];
     for (const [index, account] of liveAccounts.entries()) {
       if (input.account && input.account !== (index ? 'bob' : 'alice')) continue;
-      const repository = index ? 'dunalduck2/archon-lite-arena-bob' : 'dunalduck0/archon-lite-arena';
+      const repository = index ? 'dunalduck2/archon-lite-arena-bob' : 'dunalduck0/archon-lite-arena-c5';
       const stored = await deployment.store.account(account.id);
       if (stored && (stored.id !== account.id || stored.login?.toLowerCase() !== account.login || stored.admitted !== true)) fail('Stored DEVICE account ownership or admission mismatch.');
       const encrypted = stored ? await deployment.store.grant(account.id) : null;
@@ -619,7 +619,7 @@ async function liveHttp() {
 }
 async function liveGithub() {
   const input = JSON.parse(process.argv[4] || '{}');
-  if (!['alice', 'bob'].includes(input.account) || !['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(input.repository) || !Number.isSafeInteger(input.number) || input.number < 1) fail('Invalid live GitHub observation.');
+  if (!['alice', 'bob'].includes(input.account) || !['dunalduck0/archon-lite-arena-c5', 'dunalduck2/archon-lite-arena-bob'].includes(input.repository) || !Number.isSafeInteger(input.number) || input.number < 1) fail('Invalid live GitHub observation.');
   const deployment = await liveIdentity();
   try {
     const account = liveAccounts[input.account === 'alice' ? 0 : 1];

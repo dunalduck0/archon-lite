@@ -1,0 +1,34 @@
+name: review
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+      event:
+        description: APPROVE, REQUEST_CHANGES or COMMENT
+        required: true
+        default: REQUEST_CHANGES
+      body:
+        description: Review text
+        required: true
+        default: Please address this before merge.
+permissions:
+  pull-requests: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          EVENT: ${{ inputs.event }}
+          BODY: ${{ inputs.body }}
+        run: |
+          case "$EVENT" in
+            APPROVE) flag=--approve ;;
+            REQUEST_CHANGES) flag=--request-changes ;;
+            COMMENT) flag=--comment ;;
+            *) exit 1 ;;
+          esac
+          gh pr review "$PR" --repo "$GITHUB_REPOSITORY" $flag --body "$BODY"

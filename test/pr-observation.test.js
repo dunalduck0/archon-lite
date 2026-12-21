@@ -69,7 +69,7 @@ test('M-08 status binds Bob as reader but resolves only linked Alice grant and p
     async status(fields) { calls.push(['status', fields]); return { state: 'open', headSha: sha, ci: 'passing', checks: [{ name: 'test', state: 'passing', required: true }], reviews: [{ author: 'reviewer', state: 'APPROVED' }], reviewRequests: [{ login: 'requested' }], gateBlockers: [] }; }
   };
   const c = await setup(t, github, true);
-  const opened = await c.tools.pr_open({ ...args(), repository: 'dunalduck0/archon-lite-arena', head: 'c5/test' });
+  const opened = await c.tools.pr_open({ ...args(), repository: 'dunalduck0/archon-lite-arena-c5', head: 'c5/test' });
   assert.equal(c.adapter.calls[0].tools.some(tool => tool.name === 'pr_status'), true);
   await c.sessions.claim(c.id, bob);
   await c.sessions.submit(c.id, 'queued', undefined, bob);
@@ -130,7 +130,7 @@ test('M-08 status invalidates changed head, preserves legacy linked data and fen
 });
 
 test('M-08 real GitHub status checks exact SHA, gates, pagination and safe errors', async () => {
-  const repository = 'dunalduck0/archon-lite-arena';
+  const repository = 'dunalduck0/archon-lite-arena-c5';
   const account = { id: 'alice', login: 'dunalduck0' };
   const value = { repository, base: 'main', head: 'c5/test', headSha: sha, number: 3, actor: account };
   let remote = sha; let state = 'open'; let mergeable = 'clean'; let requested = true; let mode = '';
@@ -182,7 +182,7 @@ test('M-08 real GitHub status checks exact SHA, gates, pagination and safe error
 });
 
 test('M-47 real GitHub PR comment lookup and write use the exact head and original author', async () => {
-  const repository = 'dunalduck0/archon-lite-arena'; const actor = { id: 'alice', login: 'dunalduck0' };
+  const repository = 'dunalduck0/archon-lite-arena-c5'; const actor = { id: 'alice', login: 'dunalduck0' };
   const value = { repository, base: 'main', head: 'c5/test', headSha: sha, number: 3, actor, comment: 'No code change.' };
   let remote = null; let changed = false; const calls = [];
   const github = new GitHubPR({ identity: { credential: async () => ({ token: 'token', scopes: ['repo'] }) }, fetcher: async (url, options) => {
@@ -200,7 +200,7 @@ test('M-47 real GitHub PR comment lookup and write use the exact head and origin
 });
 
 test('M-51 real GitHub review-thread reply and resolution bind exact PR and original author', async () => {
-  const repository = 'dunalduck0/archon-lite-arena'; const actor = { id: 'alice', login: 'dunalduck0' };
+  const repository = 'dunalduck0/archon-lite-arena-c5'; const actor = { id: 'alice', login: 'dunalduck0' };
   const value = { repository, base: 'main', head: 'c5/test', headSha: sha, number: 3, url: `https://github.com/${repository}/pull/3`, actor, comment: 'Fixed.', threadId: 'PRRT_thread' };
   let reply; let resolved = false;
   const github = new GitHubPR({ identity: { credential: async () => ({ token: 'token', scopes: ['repo'] }) }, fetcher: async (url, options) => {

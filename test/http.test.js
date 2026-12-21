@@ -277,7 +277,7 @@ test('M-18 stored follow and confirmed merge project to both protected readers w
   const id = (await sessions.create(alice)).id;
   const run = await sessions.submit(id, 'follow', 'follow-run', alice);
   const tool = name => calls[0].tools.find(item => item.name === name).handler;
-  const args = { requestId: 'open', repository: 'dunalduck0/archon-lite-arena', base: 'main', head: 'c5/follow', headSha: 'a'.repeat(40), title: 'Follow' };
+  const args = { requestId: 'open', repository: 'dunalduck0/archon-lite-arena-c5', base: 'main', head: 'c5/follow', headSha: 'a'.repeat(40), title: 'Follow' };
   const parent = await tool('pr_open')(args);
   const srv = await listen({ sessions, identity, host: '127.0.0.1', port: 0, ephemeral: true });
   t.after(() => srv.close());

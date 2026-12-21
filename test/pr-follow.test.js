@@ -10,7 +10,7 @@ import { followBackoff, followOutcome } from '../src/store/common.js';
 const alice = { id: 'alice', login: 'dunalduck0' };
 const bob = { id: 'bob', login: 'dunalduck2' };
 const headSha = 'a'.repeat(40);
-const args = { requestId: 'open', repository: 'dunalduck0/archon-lite-arena', base: 'main', head: 'c5/follow', headSha, title: 'Follow' };
+const args = { requestId: 'open', repository: 'dunalduck0/archon-lite-arena-c5', base: 'main', head: 'c5/follow', headSha, title: 'Follow' };
 const status = code => error => error.status === code;
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const controlled = () => ({ calls: [], select: () => ({ mode: 'fixture' }), start(task, cb, actor, tools) { const call = { task, cb, actor, tools }; this.calls.push(call); return { cancel() { call.cancelled = true; } }; } });

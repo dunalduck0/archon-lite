@@ -12,7 +12,7 @@ const id = 'c5-78dc4bdcc6094e38b08bc9308f4ac5b0';
 const sha = 'a'.repeat(40);
 const alice = { id: '51274745', login: 'dunalduck0' };
 const bob = { id: '371530974', login: 'dunalduck2' };
-const repo = account => account === 'alice' ? 'dunalduck0/archon-lite-arena' : 'dunalduck2/archon-lite-arena-bob';
+const repo = account => account === 'alice' ? 'dunalduck0/archon-lite-arena-c5' : 'dunalduck2/archon-lite-arena-bob';
 const flags = (account, extras = []) => [`--live-follow-${account}`, '--id', id, '--head', 'c5/follow', '--sha', sha, ...extras];
 
 test('M-21/M-22 flags bind account and exact disposable head; single-account preflight preserves existing grants', () => {

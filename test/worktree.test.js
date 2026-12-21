@@ -12,7 +12,7 @@ import './helpers.js';
 
 const alice = { id: '51274745', login: 'dunalduck0' };
 const bob = { id: '371530974', login: 'dunalduck2' };
-const ar = 'dunalduck0/archon-lite-arena';
+const ar = 'dunalduck0/archon-lite-arena-c5';
 const br = 'dunalduck2/archon-lite-arena-bob';
 const scope = (actor = alice, runId = 'run', generation = 0) => ({ sessionId: 'session', runId, generation, actor });
 const temp = async t => { const value = await mkdtemp(join(tmpdir(), 'c5-worktree-test-')); t.after(() => rm(value, { recursive: true, force: true, maxRetries: 8 })); return value; };
@@ -47,7 +47,7 @@ test('M-28 configured author defaults and explicit immutable bindings do not req
   assert.equal(worktree.bind(scope(), { repository: ar }).repository, ar);
   assert.throws(() => worktree.bind(scope(), { repository: br }), e => e.status === 403);
   assert.throws(() => worktree.bind(scope(bob), { repository: ar }), e => e.status === 403);
-  assert.throws(() => worktree.bind(scope(), { repository: 'https://github.com/dunalduck0/archon-lite-arena' }), e => e.status === 403);
+  assert.throws(() => worktree.bind(scope(), { repository: 'https://github.com/dunalduck0/archon-lite-arena-c5' }), e => e.status === 403);
   assert.throws(() => worktree.bind(scope(), { repository: 'meiyang_microsoft/archon-lite-arena-bob' }), e => e.status === 403);
   assert.throws(() => worktree.bind(scope(), { repository: ar, path: '/tmp/no' }), e => e.status === 403);
   assert.throws(() => worktree.bind(scope(), { repository: br }, { repository: ar }), e => e.status === 409);

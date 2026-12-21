@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { databaseRestart, liveRefresh, status } from './ubuntu.js';
+import { aliceRepository } from './scratch.js';
 
 export const morningId = 'c5-78dc4bdcc6094e38b08bc9308f4ac5b0';
 export const morningProfile = () => join(tmpdir(), `c5-morning-${createHash('sha256').update(resolve(fileURLToPath(new URL('..', import.meta.url)))).digest('hex').slice(0, 16)}`);
@@ -63,7 +64,7 @@ export function morningOptions(args = []) {
 }
 export function morningCommand(options) {
   const { action, account: selected, ...values } = options;
-  if (action === 'review') return ['gh', ['workflow', 'run', 'review', '-R', 'dunalduck0/archon-lite-arena', '-f', `pr=${values.number}`, '-f', `event=${values.event || 'APPROVE'}`, '-f', `body=${values.body || 'c5 morning evidence'}`]];
+  if (action === 'review') return ['gh', ['workflow', 'run', 'review', '-R', aliceRepository, '-f', `pr=${values.number}`, '-f', `event=${values.event || 'APPROVE'}`, '-f', `body=${values.body || 'c5 morning evidence'}`]];
   const args = ['test/ubuntu.js'];
   if (action === 'signin') args.push('--morning-signin', '--account', selected);
   if (action === 'preflight') args.push('--follow-preflight');
@@ -81,7 +82,7 @@ export function morningCommand(options) {
 }
 export function morningTask(input, nonce) {
   if (!head.test(input.head || '') || !sha.test(input.sha || '') || !nonce) throw new Error('Invalid morning SDK task inputs.');
-  const open = { requestId: randomUUID(), repository: 'dunalduck0/archon-lite-arena', base: 'main', head: input.head, headSha: input.sha, title: `c5 live request ${nonce}` };
+  const open = { requestId: randomUUID(), repository: aliceRepository, base: 'main', head: input.head, headSha: input.sha, title: `c5 live request ${nonce}` };
   const review = { requestId: randomUUID() };
   const question = { requestId: randomUUID() };
   return { open, review, question, task: `Use pr_open exactly once with ${JSON.stringify(open)}. When linked, call pr_review_request exactly once with intentId from pr_open and requestId "${review.requestId}". Even if the reviewer reports blocked or ineligible, then call session_question exactly once with ${JSON.stringify(question)} and text "After the operator confirms review and CI, answer to continue explicit pr_merge on the linked intent and exact head SHA. Do not follow or merge before that answer." Keep the original run waiting for the answer. Return only the linked PR URL. Nonce ${nonce}` };
@@ -95,7 +96,7 @@ export function safeMorningLine(action, line) {
       return !sensitive(value);
     } catch { return false; }
   }
-  return action === 'review' && /https:\/\/github\.com\/dunalduck0\/archon-lite-arena\/actions\/runs\/\d+/.test(line);
+  return action === 'review' && new RegExp(`^https://github\\.com/${aliceRepository.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/actions/runs/\\d+$`).test(line);
 }
 async function run(command, args, action) {
   const child = spawn(command, args, { cwd: fileURLToPath(new URL('..', import.meta.url)), stdio: ['inherit', 'pipe', 'inherit'], env: { ...process.env, C5_MORNING_PROFILE: '1' } });

@@ -8,7 +8,7 @@ import { temporary } from './helpers.js';
 const alice = { id: 'alice', login: 'dunalduck0' };
 const bob = { id: 'bob', login: 'dunalduck2' };
 const sha = 'a'.repeat(40);
-const args = { requestId: 'open', repository: 'dunalduck0/archon-lite-arena', base: 'main', head: 'c5/test', headSha: sha, title: 'Title' };
+const args = { requestId: 'open', repository: 'dunalduck0/archon-lite-arena-c5', base: 'main', head: 'c5/test', headSha: sha, title: 'Title' };
 const status = code => error => error.status === code;
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const tools = call => Object.fromEntries(call.tools.map(tool => [tool.name, tool.handler]));

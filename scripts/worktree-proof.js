@@ -7,7 +7,7 @@ import { createWorktree } from '../src/agent/worktree.js';
 const root = process.argv[2];
 if (!/^\/home\/copilot-dev\/arena\/c5\/c5-[a-f0-9]{32}$/.test(root || '')) throw new Error('Worktree proof requires an owned Ubuntu deployment path.');
 const temporary = await mkdtemp(join(root, 'c5-worktree-proof-'));
-const alice = { repository: 'dunalduck0/archon-lite-arena', actor: { id: '51274745', login: 'dunalduck0' } };
+const alice = { repository: 'dunalduck0/archon-lite-arena-c5', actor: { id: '51274745', login: 'dunalduck0' } };
 const bob = { repository: 'dunalduck2/archon-lite-arena-bob', actor: { id: '371530974', login: 'dunalduck2' } };
 const sources = { [alice.repository]: join(temporary, 'alice'), [bob.repository]: join(temporary, 'bob') };
 const scope = (id, owner) => ({ sessionId: 'c5-proof', runId: id, actor: owner.actor, generation: 0, active: () => true });

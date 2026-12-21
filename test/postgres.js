@@ -145,7 +145,7 @@ async function commentIntegration() {
   const id = (await sessions.create(actor)).id;
   const run = await sessions.submit(id, 'comment integration', 'comment-integration', actor);
   const scope = await sessions.prScope(id, run.id, 0, actor);
-  const opened = await sessions.pullRequests.open({ requestId: 'open-comment', repository: 'dunalduck0/archon-lite-arena', base: 'main', head: 'c5/comment', headSha: 'a'.repeat(40), title: 'Comment integration' }, scope);
+  const opened = await sessions.pullRequests.open({ requestId: 'open-comment', repository: 'dunalduck0/archon-lite-arena-c5', base: 'main', head: 'c5/comment', headSha: 'a'.repeat(40), title: 'Comment integration' }, scope);
   const repair = await sessions.prReviewScope(id, run.id, 0, actor);
   await assert.rejects(sessions.pullRequests.repair({ intentId: opened.id, requestId: 'comment', comment: 'No code change needed.' }, repair), /GitHub PR adapter unavailable/);
   assert.equal((await observer.query("SELECT state FROM c5_pull_requests WHERE operation='pr_comment' AND run_id=$1", [run.id])).rows[0].state, 'pending');

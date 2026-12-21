@@ -13,7 +13,7 @@ const headSha = '2'.repeat(40);
 const otherSha = '3'.repeat(40);
 const alice = { id: '51274745', login: 'dunalduck0' };
 const bob = { id: '371530974', login: 'dunalduck2' };
-const aliceRepo = 'dunalduck0/archon-lite-arena';
+const aliceRepo = 'dunalduck0/archon-lite-arena-c5';
 const bobRepo = 'dunalduck2/archon-lite-arena-bob';
 const followInput = (account = 'alice', head = 'c5/new', sha = headSha) => ({ [`${account}`]: { head, sha } });
 function githubFixture({ repository = aliceRepo, refs = [], history = {}, comparison = {}, status = {}, target = {}, accounts = {} } = {}) {
@@ -104,8 +104,9 @@ test('M-20 enumerates owned c5 heads only, rejects wrong owner/main and stale su
 });
 
 test('M-20 PR history excludes #3/#5 and consumed heads while Alice gates and Bob no-CI stay distinct', async () => {
-  const fixture = githubFixture({ refs: [ref()], history: { 'c5/new': [pr(3), pr(5)] } });
-  const legacy = await ubuntu.followScratch({ github: fixture.github, token: 'test-grant', account: alice, repository: aliceRepo, supplied: followInput().alice, enumerate: false });
+  const historical = 'dunalduck0/archon-lite-arena';
+  const fixture = githubFixture({ repository: historical, refs: [ref()], history: { 'c5/new': [pr(3, 'c5/new', headSha, historical), pr(5, 'c5/new', headSha, historical)] } });
+  const legacy = await ubuntu.followScratch({ github: fixture.github, token: 'test-grant', account: alice, repository: historical, supplied: followInput().alice, enumerate: false, legacy: true });
   assert.equal(legacy.heads[0].eligible, false);
   assert.deepEqual(legacy.heads[0].history, [{ number: 3, state: 'open', legacy: true }, { number: 5, state: 'open', legacy: true }]);
   assert.equal(fixture.calls.some(item => item.status), false);

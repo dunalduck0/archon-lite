@@ -31,7 +31,7 @@ const setup = async (t, githubPR, shared = false) => {
 };
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const liveAccount = { id: '51274745', login: 'dunalduck0' };
-const liveRepository = 'dunalduck0/archon-lite-arena';
+const liveRepository = 'dunalduck0/archon-lite-arena-c5';
 const liveURL = number => `https://github.com/${liveRepository}/pull/${number}`;
 const liveValue = (changes = {}) => args('r', { repository: liveRepository, head: 'c5/test', actor: liveAccount, ...changes });
 const livePR = (number = 3, changes = {}) => ({ number, title: 'Title', html_url: liveURL(number), base: { ref: 'main', repo: { full_name: liveRepository } }, head: { ref: 'c5/test', sha, repo: { full_name: liveRepository } }, ...changes });
@@ -60,8 +60,8 @@ test('production GitHub boundary binds Alice and Bob, exact head and safe failur
     calls.push([url, options]); const payload = url.includes('/git/ref/heads/') ? liveRef() : url.includes('check-runs') ? { check_runs: [{ head_sha: sha, status: 'completed', conclusion: 'success' }] } : url.includes('/pulls?') ? [livePR()] : livePR();
     return { ok: true, status: 200, json: async () => payload };
   } });
-  const value = args('r', { repository: 'dunalduck0/archon-lite-arena', head: 'c5/test', actor: account });
-  assert.deepEqual(await github.open(value), { number: 3, url: 'https://github.com/dunalduck0/archon-lite-arena/pull/3' });
+  const value = args('r', { repository: 'dunalduck0/archon-lite-arena-c5', head: 'c5/test', actor: account });
+  assert.deepEqual(await github.open(value), { number: 3, url: 'https://github.com/dunalduck0/archon-lite-arena-c5/pull/3' });
   assert.equal(calls[0][1].headers.Authorization, 'Bearer token-51274745');
   assert.equal(calls[0][0], `https://api.github.com/repos/${liveRepository}/git/ref/heads/c5%2Ftest`);
   assert.equal(calls[0][1].method, 'GET');
@@ -130,7 +130,7 @@ test('production GitHub find refuses redirects, malformed or unsafe links and am
     [liveResponse({ message: 'private' }, 404), 503],
     [liveResponse({ message: 'private' }), 503],
     [liveResponse([null]), 503],
-    [liveResponse([livePR(3, { html_url: 'https://github.com.evil.test/dunalduck0/archon-lite-arena/pull/3' })]), 409],
+    [liveResponse([livePR(3, { html_url: 'https://github.com.evil.test/dunalduck0/archon-lite-arena-c5/pull/3' })]), 409],
     [liveResponse([livePR(3, { html_url: `${liveURL(3)}?token=private` })]), 409],
     [liveResponse([livePR(3, { html_url: liveURL(4) })]), 409],
     [liveResponse([livePR(3, { number: '3' })]), 409],

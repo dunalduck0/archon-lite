@@ -8,6 +8,7 @@ import { createAdapter } from '../src/agent/index.js';
 import { pullRequestsIntegration } from '../test/identity-postgres.js';
 import { GitHubPR } from '../src/pull-requests/index.js';
 import { Sessions } from '../src/sessions/index.js';
+import { aliceRepository, bobRepository } from './scratch.js';
 
 const [root, clientId] = process.argv.slice(2);
 if (!root || !clientId) throw new Error('Deployment root and public GitHub client ID are required.');
@@ -15,7 +16,7 @@ const db = JSON.parse(await readFile(join(root, 'database.json'), 'utf8'));
 const password = JSON.parse(await readFile(join(root, 'database.secret'), 'utf8')).password;
 const url = `postgresql://${db.database}:${password}@127.0.0.1:4502/${db.database}`;
 if (process.argv.includes('--web')) {
-  const child = spawn(process.execPath, [join(root, 'source', 'src', 'web', 'server.js')], { cwd: join(root, 'source'), stdio: 'inherit', env: { ...process.env, DATABASE_URL: url, HOST: '192.168.1.55', PORT: '4501', DATA_DIR: join(root, '..', `${basename(root)}-data`), STORE_BACKEND: 'postgres', IDENTITY_MODE: 'shared', AGENT_MODE: 'sdk', GITHUB_OAUTH_MODE: 'github', GITHUB_CLIENT_ID: clientId, IDENTITY_ROSTER: JSON.stringify([{ id: '51274745', login: 'dunalduck0', repository: 'dunalduck0/archon-lite-arena', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] }, { id: '371530974', login: 'dunalduck2', repository: 'dunalduck2/archon-lite-arena-bob', checks: false }]), GITHUB_BOB_LOGIN: 'dunalduck2', GITHUB_BOB_REPOSITORY: 'dunalduck2/archon-lite-arena-bob' } });
+  const child = spawn(process.execPath, [join(root, 'source', 'src', 'web', 'server.js')], { cwd: join(root, 'source'), stdio: 'inherit', env: { ...process.env, DATABASE_URL: url, HOST: '192.168.1.55', PORT: '4501', DATA_DIR: join(root, '..', `${basename(root)}-data`), STORE_BACKEND: 'postgres', IDENTITY_MODE: 'shared', AGENT_MODE: 'sdk', GITHUB_OAUTH_MODE: 'github', GITHUB_CLIENT_ID: clientId, IDENTITY_ROSTER: JSON.stringify([{ id: '51274745', login: 'dunalduck0', repository: aliceRepository, automaticMerge: true, ineligibleReviewers: ['dunalduck2'] }, { id: '371530974', login: 'dunalduck2', repository: bobRepository, checks: false }]), GITHUB_BOB_LOGIN: 'dunalduck2', GITHUB_BOB_REPOSITORY: bobRepository } });
   child.on('exit', code => { process.exitCode = code || 0; });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
 } else {
@@ -47,7 +48,7 @@ if (process.argv.includes('--reviewers')) {
   const account = { id: '51274745', login: 'dunalduck0' };
   const github = new GitHubPR({ identity });
   const token = await github.credential(account);
-  const response = await github.request(token, '/repos/dunalduck0/archon-lite-arena/collaborators?per_page=100', { read: true });
+  const response = await github.request(token, `/repos/${aliceRepository}/collaborators?per_page=100`, { read: true });
   console.log(`PR_REVIEWERS ${(response.data || []).map(item => item.login).join(',')}`);
   await store.close();
 } else
@@ -90,7 +91,7 @@ if (process.argv.includes('--pr-live')) {
   const account = { id: '51274745', login: 'dunalduck0' };
   const github = new GitHubPR({ identity });
   const token = await github.credential(account);
-  const repo = 'dunalduck0/archon-lite-arena';
+  const repo = aliceRepository;
   const request = async (path, method = 'GET', body) => {
     const response = await github.request(token, `/repos/${repo}${path}`, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
     return response.data ?? response;

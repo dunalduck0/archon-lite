@@ -4,6 +4,7 @@ import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { aliceRepository, bobRepository, legacyAliceRepository } from './scratch.js';
 
 const worktree = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const host = 'homeserver-dev';
@@ -106,7 +107,7 @@ export function followRunOptions(args = []) {
 }
 export function followTask({ repository, head, headSha, requestId, nonce }) {
   if (!requestId || !followHead(head) || !followSha(headSha) || !nonce) followFailure('Invalid SDK follow task inputs.');
-  if (!['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(repository)) followFailure('Invalid SDK follow repository.');
+  if (![aliceRepository, bobRepository].includes(repository)) followFailure('Invalid SDK follow repository.');
   const open = { requestId, repository, base: 'main', head, headSha, title: `c5 live follow ${nonce}` };
   return `Use pr_open exactly once with ${JSON.stringify(open)}. When it returns a linked intent, immediately call pr_follow exactly once on that same run with its intentId and a distinct requestId "${requestId}-follow". Return only the linked PR URL. Nonce ${nonce}`;
 }
@@ -121,7 +122,7 @@ export function followLinked(items, input) {
 }
 export async function followRunner({ open, submit, list, wait, observe, stop, input, nonce }) {
   if (typeof open !== 'function' || typeof submit !== 'function' || typeof list !== 'function' || typeof wait !== 'function' || typeof observe !== 'function') followFailure('Live follow runner surfaces are unavailable.');
-  const repository = input.account === 'alice' ? 'dunalduck0/archon-lite-arena' : 'dunalduck2/archon-lite-arena-bob';
+  const repository = input.account === 'alice' ? aliceRepository : bobRepository;
   let session = input.session; let run; let linked;
   if (!session) {
     session = await open();
@@ -202,7 +203,7 @@ async function followPages(github, token, path) {
 function followPR(value, repository, head) {
   if (!Number.isSafeInteger(value?.number) || value.number < 1 || !['open', 'closed'].includes(value.state) || value.base?.ref !== 'main' || value.head?.ref !== head || value.base?.repo?.full_name && value.base.repo.full_name.toLowerCase() !== repository || value.head?.repo?.full_name && value.head.repo.full_name.toLowerCase() !== repository || value.html_url !== `https://github.com/${repository}/pull/${value.number}`) followFailure('Independent GitHub PR history identity mismatch.');
   if (!followSha(value.head?.sha)) followFailure('Independent GitHub PR history head SHA is unavailable.');
-  return { number: value.number, state: value.merged === true || value.merged_at ? 'merged' : value.state, legacy: repository === 'dunalduck0/archon-lite-arena' && [3, 5].includes(value.number) };
+  return { number: value.number, state: value.merged === true || value.merged_at ? 'merged' : value.state, legacy: repository === legacyAliceRepository && [3, 5].includes(value.number) };
 }
 function followPolicy(account, status, headSha) {
   if (account.login !== 'dunalduck0') return { required: false, state: status.state, ci: 'unknown', blockers: status.state === 'head_changed' || !sameFollowSha(status.headSha, headSha) ? ['head_changed'] : [] };
@@ -222,8 +223,8 @@ function followPolicy(account, status, headSha) {
   if (Array.isArray(status.gateBlockers)) for (const item of status.gateBlockers) if (typeof item === 'string' && item !== 'pr_not_open') blockers.add(item);
   return { required: true, state: status.state, ci: status.ci === 'passing' && !blockers.has('checks_unknown') && !blockers.has('checks_failing') && !blockers.has('checks_pending') ? 'passing' : ['pending', 'failing'].includes(status.ci) ? status.ci : 'unknown', blockers: [...blockers] };
 }
-export async function followScratch({ github, token, account, repository, supplied, enumerate = false }) {
-  if (!token || !['dunalduck0', 'dunalduck2'].includes(account?.login) || repository !== (account.login === 'dunalduck0' ? 'dunalduck0/archon-lite-arena' : 'dunalduck2/archon-lite-arena-bob')) followFailure('Independent GitHub scratch target mismatch.');
+export async function followScratch({ github, token, account, repository, supplied, enumerate = false, legacy = false }) {
+  if (!token || !['dunalduck0', 'dunalduck2'].includes(account?.login) || repository !== (account.login === 'dunalduck0' ? (legacy && repository === legacyAliceRepository ? legacyAliceRepository : aliceRepository) : bobRepository)) followFailure('Independent GitHub scratch target mismatch.');
   const owner = repository.split('/')[0];
   const target = (await github.request(token, `/repos/${repository}`, { read: true })).data;
   if (target?.full_name?.toLowerCase() !== repository || target.default_branch !== 'main' || target.owner?.login?.toLowerCase() !== owner) followFailure('Independent GitHub scratch target mismatch.');
@@ -495,7 +496,7 @@ export async function livePreflight(id, options) { return invoke(id, 'live-prefl
 export async function liveSdkProbe(id) { return invoke(id, 'live-sdk-probe'); }
 export async function liveFollowPreflight(id, options) { return invoke(id, 'follow-preflight', JSON.stringify(options)); }
 export async function liveGithub(id, account, repository, number) {
-  if (!['alice', 'bob'].includes(account) || !['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(repository) || !Number.isSafeInteger(number) || number < 1) throw new Error('Invalid live GitHub observation.');
+  if (!['alice', 'bob'].includes(account) || ![aliceRepository, bobRepository, ...(account === 'alice' && [3, 5].includes(number) ? [legacyAliceRepository] : [])].includes(repository) || !Number.isSafeInteger(number) || number < 1) throw new Error('Invalid live GitHub observation.');
   return invoke(id, 'live-github', JSON.stringify({ account, repository, number }));
 }
 export async function liveHttp(id, session) {

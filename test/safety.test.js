@@ -24,7 +24,7 @@ test('M-48 safety suspension persists and blocks new admissions without revoking
 test('M-48 GitHub attribution mismatch suspends all subsequent writes but permits reads', async t => {
   const store = new Store(await temporary(t)); const calls = [];
   const actor = { id: 'alice', login: 'dunalduck0' };
-  const value = { repository: 'dunalduck0/archon-lite-arena', base: 'main', head: 'c5/test', headSha: 'a'.repeat(40), number: 3, actor, comment: 'safe' };
+  const value = { repository: 'dunalduck0/archon-lite-arena-c5', base: 'main', head: 'c5/test', headSha: 'a'.repeat(40), number: 3, actor, comment: 'safe' };
   const github = new GitHubPR({ identity: { store, credential: async () => ({ token: 'private', scopes: ['repo'] }) }, fetcher: async (url, options) => {
     calls.push(options.method);
     const data = url.endsWith('/pulls/3') ? { state: 'open', head: { sha: value.headSha } } : options.method === 'POST' ? { id: 1, body: value.comment, user: { login: 'wrong' } } : [];

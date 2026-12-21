@@ -14,8 +14,8 @@ test('M-28 shared run repository is immutable and worktree tools use original au
   await sessions.init();
   const id = (await sessions.create(alice)).id;
   const run = await sessions.submit(id, 'task', 'same', alice);
-  assert.equal(run.repository, 'dunalduck0/archon-lite-arena');
-  assert.equal((await sessions.submit(id, 'task', 'same', alice, 'DUNALDUCK0/ARCHON-LITE-ARENA')).id, run.id);
+  assert.equal(run.repository, 'dunalduck0/archon-lite-arena-c5');
+  assert.equal((await sessions.submit(id, 'task', 'same', alice, 'dunalduck0/archon-lite-arena-c5')).id, run.id);
   await assert.rejects(sessions.submit(id, 'task', 'same', alice, 'dunalduck2/archon-lite-arena-bob'), /outside/);
   const scope = await sessions.worktreeScope(id, run.id, 0, alice);
   assert.equal(scope.repository, run.repository);

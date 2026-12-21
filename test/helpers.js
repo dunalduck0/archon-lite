@@ -7,9 +7,9 @@ import net from 'node:net';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { chromium } from 'playwright';
 process.env.GITHUB_REPOSITORIES ||= JSON.stringify([
-  { id: '51274745', login: 'dunalduck0', repository: 'dunalduck0/archon-lite-arena', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] },
+  { id: '51274745', login: 'dunalduck0', repository: 'dunalduck0/archon-lite-arena-c5', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] },
   { id: '371530974', login: 'dunalduck2', repository: 'dunalduck2/archon-lite-arena-bob', checks: false },
-  { id: 'alice', login: 'Alice', repository: 'dunalduck0/archon-lite-arena', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] },
+  { id: 'alice', login: 'Alice', repository: 'dunalduck0/archon-lite-arena-c5', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] },
   { id: 'bob', login: 'Bob', repository: 'dunalduck2/archon-lite-arena-bob', checks: false }
 ]);
 

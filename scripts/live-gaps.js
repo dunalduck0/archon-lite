@@ -12,6 +12,7 @@ import { GitHubOAuth, Identity, grantCipher } from '../src/identity/index.js';
 import { Sessions } from '../src/sessions/index.js';
 import { createAdapter } from '../src/agent/index.js';
 import { createDockerAdapter, createWorktree } from '../src/agent/worktree.js';
+import { aliceRepository, bobRepository } from './scratch.js';
 
 const [id, action, selected] = process.argv.slice(2);
 if (!/^c5-[a-f0-9]{32}$/.test(id || '') || !['fourth', 'loss', 'loss-merge', 'other', 'capacity', 'container', 'container-failure', 'reply-only', 'blocked-control', 'crash', 'crash-recover', 'menu', 'menu-red', 'menu-observe', 'cookie', 'serve', 'e2e-sql'].includes(action)) throw new Error('Use an owned ID and an available live action.');
@@ -21,8 +22,8 @@ const secret = JSON.parse(await readFile(join(root, 'database.secret'), 'utf8'))
 if (database.id !== id || database.token !== secret.token) throw new Error('Deployment ownership mismatch.');
 const db = `postgresql://${database.database}:${secret.password}@127.0.0.1:4502/${database.database}`;
 const origin = 'https://192.168.1.55:4501';
-const accounts = [{ id: '51274745', login: 'dunalduck0', repository: 'dunalduck0/archon-lite-arena', automaticMerge: true, ineligibleReviewers: ['dunalduck2'] }, { id: '371530974', login: 'dunalduck2', repository: 'dunalduck2/archon-lite-arena-bob' }];
-const sources = { [accounts[0].repository]: join(data, 'scratch-sources', 'alice'), [accounts[1].repository]: join(data, 'scratch-sources', 'bob') };
+const accounts = [{ id: '51274745', login: 'dunalduck0', repository: aliceRepository, automaticMerge: true, ineligibleReviewers: ['dunalduck2'] }, { id: '371530974', login: 'dunalduck2', repository: bobRepository }];
+const sources = { [accounts[0].repository]: join(data, 'scratch-sources', 'alice-c5'), [accounts[1].repository]: join(data, 'scratch-sources', 'bob') };
 const env = { ...process.env, HOST: '192.168.1.55', PORT: '4501', DATA_DIR: data, STORE_BACKEND: 'postgres', DATABASE_URL: db, IDENTITY_MODE: 'shared', AGENT_MODE: 'sdk', GITHUB_OAUTH_MODE: 'github', GITHUB_CLIENT_ID: 'Ov23lir7EqEd0valI9UY', IDENTITY_ROSTER: JSON.stringify(accounts), GITHUB_REPOSITORIES: JSON.stringify(accounts), GITHUB_PR_REVIEWER: 'github-actions[bot]', WORKTREE_SOURCES: JSON.stringify(sources), TLS_CERT_FILE: join(data, 'tls.crt'), TLS_KEY_FILE: join(data, 'tls.key'), PUBLIC_ORIGIN: origin };
 Object.assign(process.env, { DATA_DIR: data, WORKTREE_SOURCES: env.WORKTREE_SOURCES, GITHUB_PR_REVIEWER: env.GITHUB_PR_REVIEWER });
 const observer = new pg.Client({ connectionString: db }); await observer.connect();
