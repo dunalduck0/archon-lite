@@ -76,7 +76,7 @@ test("Stop is saved stopped with a new epoch before the reply is cancelled; the 
     { role: "notice", text: STOPPED_NOTICE, kind: "stopped", runId: run.runId },
   ]);
   const stop = events.find((e) => e.type === "turn-stopped");
-  assert.deepEqual(stop, { type: "turn-stopped", id: run.id, partial: "long: first", notice: STOPPED_NOTICE });
+  assert.deepEqual(stop, { type: "turn-stopped", id: run.id, seq: 4, interrupted: null, partial: "long: first", notice: STOPPED_NOTICE });
 
   // The stopped execution has not ended: it keeps its slot and the session.
   await sleep(40);
@@ -142,10 +142,14 @@ test("Stop of a repository run kills its command, records the call as interrupte
   };
   const { sessions, agent, store } = setup({ reply: () => ({ toolCalls: [{ name: "run_command", args: { command: "sleep 100" } }], deltas: ["done"] }) }, { workspaces, tools });
   const run = await createRun(sessions, "build it", OWNER_ID, "c1-fixture/demo");
+  const events: SessionEvent[] = [];
+  sessions.subscribe({ id: run.id }, (event) => events.push(event));
   await waitFor(() => sessions.get(run.id)?.runningTool !== null && sessions.get(run.id)?.runningTool !== undefined, "the command to start");
   assert.equal(runner.signals[0]?.aborted, false);
   assert.equal(await sessions.stop(run.id, run.runId, OWNER_ID), "ok");
   assert.equal(runner.signals[0]?.aborted, true, "the command was killed after the Stop was saved");
+  // The committed Stop names the call it cut off, so a page that missed the call's start still shows it (C-02, A-35).
+  assert.partialDeepStrictEqual(events.find((e) => e.type === "turn-stopped"), { interrupted: { toolName: "run_command", summary: "sleep 100" }, partial: null });
   await waitFor(() => agent.toolResults.length === 1, "the call to return");
   assert.equal(agent.toolResults[0]?.result, TOOL_REFUSED);
   const saved = store.saved.get(run.id);

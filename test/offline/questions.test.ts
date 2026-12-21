@@ -85,8 +85,8 @@ test("ask_author in a chat-only run: the question is its own entry, the run wait
   assert.deepEqual(
     events.filter((e) => e.type === "question" || e.type === "turn-waiting"),
     [
-      { type: "question", id: run.id, runId: run.runId, text: QUESTION },
-      { type: "turn-waiting", id: run.id, partial: "I asked the author." },
+      { type: "question", id: run.id, seq: 3, runId: run.runId, text: QUESTION },
+      { type: "turn-waiting", id: run.id, seq: 4, interrupted: null, partial: "I asked the author." },
     ],
   );
 

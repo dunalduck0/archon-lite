@@ -435,6 +435,9 @@ test("an unexpected error returns a generic 500 page; the log holds only the typ
     subscribe() {
       throw hostile;
     },
+    replay() {
+      throw hostile;
+    },
     load() {
       throw hostile;
     },

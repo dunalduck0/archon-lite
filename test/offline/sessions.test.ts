@@ -252,9 +252,9 @@ test("a session subscriber sees turn-started, reply-delta, turn-finished and ses
     "session-changed",
   ]);
   assert.deepEqual(seen[0], { type: "reply-delta", id: s.id, text: "Hel" });
-  assert.deepEqual(seen[2], { type: "turn-finished", id: s.id, reply: "Hello!" });
+  assert.deepEqual(seen[2], { type: "turn-finished", id: s.id, seq: 3, reply: "Hello!" });
   const again = sessions.get(s.id)?.runs[1];
-  assert.deepEqual(seen[5], { type: "turn-started", id: s.id, runId: again?.id, prompt: "again" });
+  assert.deepEqual(seen[5], { type: "turn-started", id: s.id, seq: 5, runId: again?.id, prompt: "again" });
   const states = changed(seen).map((e) => (e.type === "session-changed" ? `${e.session.state}/${e.session.status}` : ""));
   assert.deepEqual(states, ["idle/done", "running/queued", "running/running", "idle/done"]);
   const last = changed(seen).at(-1);
@@ -280,7 +280,7 @@ test("a failed turn emits turn-failed with the kept partial and fixed notice onl
   await sendRun(sessions, s.id, "boom", OWNER_ID);
   await settled(sessions, s.id);
   const failed = one.events.filter((e) => e.type === "turn-failed");
-  assert.deepEqual(failed, [{ type: "turn-failed", id: s.id, partial: "half", notice: NOTICES.network }]);
+  assert.deepEqual(failed, [{ type: "turn-failed", id: s.id, seq: 6, interrupted: null, partial: "half", notice: NOTICES.network }]);
   const states = changed(list.events).map((e) => (e.type === "session-changed" ? e.session.state : ""));
   assert.deepEqual(states, ["running", "running", "failed", "running", "running", "failed"]);
   assert.ok(!leaks(JSON.stringify([...one.events, ...list.events])));

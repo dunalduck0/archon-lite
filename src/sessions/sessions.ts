@@ -137,31 +137,47 @@ export const STOPPED_NOTICE = "Stopped by the author.";
 /** What a resumed execution sends instead of the prompt, once the run had started (C-03). */
 export const RESUME_MESSAGE = "You were stopped and the author resumed this task. Check the working copy and continue.";
 
-/** Changes published to subscribers. Only fixed notices, never raw errors, appear here. */
+/**
+ * Changes published to subscribers. Only fixed notices, never raw errors, appear here. A committed
+ * update carries `seq`, the session's event sequence it raised (C-03), and is kept for `replay`;
+ * reply text, tool starts, run states and summaries are live only.
+ */
 export type SessionEvent =
-  /** `resumed`: a Resume's execution, whose prompt is already in the history. */
-  | { type: "turn-started"; id: string; runId: string; prompt: string; resumed?: true }
+  /** A run's execution started (committed); `resumed`: its prompt is already in the history. A recovery's start has no `seq`. */
+  | { type: "turn-started"; id: string; seq?: number; runId: string; prompt: string; resumed?: true }
   | { type: "reply-delta"; id: string; text: string }
-  | { type: "turn-finished"; id: string; reply: string }
-  /** `partial` is the reply text kept in history before the notice, if any. */
-  | { type: "turn-failed"; id: string; partial: string | null; notice: string }
+  | { type: "turn-finished"; id: string; seq: number; reply: string }
+  /** `interrupted` is the call it cut off and `partial` the reply text kept, in that order before the notice, if any. */
+  | { type: "turn-failed"; id: string; seq: number; interrupted: PendingTool | null; partial: string | null; notice: string }
   /** The author stopped the running run: as turn-failed, with STOPPED_NOTICE. */
-  | { type: "turn-stopped"; id: string; partial: string | null; notice: string }
-  /** The execution ended after asking: the run waits for its answer; `partial` is the reply kept, if any. */
-  | { type: "turn-waiting"; id: string; partial: string | null }
+  | { type: "turn-stopped"; id: string; seq: number; interrupted: PendingTool | null; partial: string | null; notice: string }
+  /** The execution ended after asking: the run waits for its answer; as turn-failed without a notice. */
+  | { type: "turn-waiting"; id: string; seq: number; interrupted: PendingTool | null; partial: string | null }
+  /** A running run was saved for recovery after a restart: its cut-off call and reply kept, and `notice` if that blocked it (C-03). */
+  | { type: "turn-recovered"; id: string; seq: number; interrupted: PendingTool | null; partial: string | null; notice: string | null }
   /** `ask_author` recorded the run's question as its own entry. */
-  | { type: "question"; id: string; runId: string; text: string }
+  | { type: "question"; id: string; seq: number; runId: string; text: string }
   /** The author's answer joined the history; the run is queued to continue. */
-  | { type: "answer"; id: string; runId: string; text: string }
-  /** A notice added to the history during a run (the resume notice). */
-  | { type: "notice"; id: string; text: string }
+  | { type: "answer"; id: string; seq: number; runId: string; text: string }
+  /** A notice added to the history during a run (the resume notice), or a Stop's of a run not running. */
+  | { type: "notice"; id: string; seq: number; text: string }
   /** A tool call began; the session's runningTool. */
   | { type: "tool-started"; id: string; toolName: string; summary: string }
   /** A tool call ended; its entry (output cut to 4 KB) joined the history. */
-  | { type: "tool-finished"; id: string; toolName: string; summary: string; status: ToolStatus; text: string }
+  | { type: "tool-finished"; id: string; seq: number; toolName: string; summary: string; status: ToolStatus; text: string }
   /** A run was accepted, started or ended: every run's state, at the session's committed sequence. */
   | { type: "runs-changed"; id: string; seq: number; state: SessionState; status: RunStatus; runs: RunView[] }
+  /** The end of a replay: the reply so far and the call in progress, as the session's view has them. */
+  | { type: "partial"; id: string; text: string | null; runningTool: PendingTool | null }
   | { type: "session-changed"; session: SessionSummary };
+
+/** How many of a session's latest committed updates `replay` keeps (C-03). */
+export const REPLAY_LIMIT = 1000;
+
+/** A committed update's sequence, which Web sends as its event ID (C-02); undefined for live-only events. */
+export function eventIdOf(event: SessionEvent): number | undefined {
+  return event.type !== "runs-changed" && "seq" in event ? event.seq : undefined;
+}
 
 /** "list": session-changed for every session. `{ id }`: every event for that session only. */
 export type Scope = "list" | { id: string };
@@ -196,6 +212,13 @@ export interface Sessions {
   get(id: string): SessionView | undefined;
   /** Listeners are called synchronously; unsubscribing never affects a run. */
   subscribe(scope: Scope, listener: (event: SessionEvent) => void): () => void;
+  /**
+   * The session's committed updates after the sequence `after`, once and in order, then its current
+   * `runs-changed` and `partial` (C-03); `reload` if `after` is not a sequence this process still
+   * keeps (before the last REPLAY_LIMIT updates or the load, past the newest) or the session is
+   * unknown. Subscribing in the same tick continues it with nothing missed or repeated.
+   */
+  replay(id: string, after: number): SessionEvent[] | "reload";
   /**
    * Reads every saved session; call once, before serving. A v0.5 session saved running loads as
    * failed with the restart notice; runs load as saved, and each running run is saved for recovery
@@ -366,6 +389,10 @@ interface SessionRecord {
   runs: StoredRun[];
   /** The sequence of the last committed update (C-03), kept through saves and restarts. */
   eventSeq: number;
+  /** The sequence this process started from: 0 for a session made here, else the loaded one. */
+  replayBase: number;
+  /** The committed updates after `max(replayBase, eventSeq - REPLAY_LIMIT)`, in order (memory only). */
+  replayable: CommittedEvent[];
   /** The execution in this process, if one runs. */
   execution: Execution | null;
   /** The run whose start is being saved, if any; it holds the session and a slot meanwhile. */
@@ -418,6 +445,12 @@ interface Recovery {
   message?: string;
   mode?: OpenMode;
 }
+
+/** A committed update: kept for `replay` and sent with its sequence as its ID. */
+type CommittedEvent = Exclude<SessionEvent, { type: "reply-delta" | "tool-started" | "runs-changed" | "partial" | "session-changed" }> & { seq: number };
+
+/** The call in progress, shown only while a reply is (C-02). */
+const runningToolOf = (record: SessionRecord): PendingTool | null => (record.partial !== null && record.pendingTool !== null ? { ...record.pendingTool } : null);
 
 /** A copy of the record whose runs and messages can change without touching it. */
 function draftOf(record: SessionRecord): SessionRecord {
@@ -475,6 +508,8 @@ export function createSessions(
       pendingTool: null,
       runs: [],
       eventSeq: 0,
+      replayBase: 0,
+      replayable: [],
       execution: null,
       starting: null,
       stopping: null,
@@ -544,9 +579,15 @@ export function createSessions(
   /**
    * Saves the session with `change` applied, and applies it in memory only once saved, so nothing
    * acts on an unsaved run or epoch (A-30, A-31). `change` must give the same result both times;
-   * it may return the fence the save must pass instead of the running run's. `result` learns whether the save was fenced.
+   * it may return the fence the save must pass instead of the running run's. `result` learns whether
+   * the save was fenced; `applied` runs right after the change is applied, so the committed update
+   * it publishes takes its place in the sequence before any later one (A-35).
    */
-  function commit(record: SessionRecord, change: (draft: SessionRecord) => RunFence | void, result?: { outcome?: "saved" | "fenced" | "failed" }): Promise<boolean> {
+  function commit(
+    record: SessionRecord,
+    change: (draft: SessionRecord) => RunFence | void,
+    { result, applied }: { result?: { outcome?: "saved" | "fenced" | "failed" }; applied?: () => void } = {},
+  ): Promise<boolean> {
     return enqueue(record, async () => {
       const draft = draftOf(record);
       const fence = change(draft);
@@ -554,6 +595,7 @@ export function createSessions(
       if (result) result.outcome = outcome;
       if (outcome !== "saved") return false;
       change(record);
+      applied?.();
       return true;
     });
   }
@@ -636,6 +678,15 @@ export function createSessions(
     }
   }
 
+  /** Publishes a committed update and keeps it for `replay`, dropping those past REPLAY_LIMIT (C-03). */
+  function committed(record: SessionRecord, event: CommittedEvent): void {
+    const kept = record.replayable;
+    kept.push(event);
+    const stale = kept.findIndex((e) => e.seq > record.eventSeq - REPLAY_LIMIT);
+    if (stale > 0) kept.splice(0, stale);
+    emit(record.id, event);
+  }
+
   /** Publishes every run's state, then the session's summary. */
   function emitRuns(record: SessionRecord): void {
     emit(record.id, { type: "runs-changed", id: record.id, seq: record.eventSeq, state: stateOf(record), status: sessionStatus(record), runs: runViews(record) });
@@ -697,25 +748,35 @@ export function createSessions(
     const startedAt = new Date();
     active++;
     record.starting = runId;
-    const saved = await commit(record, (r) => {
-      const target = r.runs.find((x) => x.id === runId);
-      // Withdrawn while its start was waiting to be saved: it never starts (C-03).
-      if (target?.state !== "queued") return;
-      // Saved only over the epoch it raises: a newer start or Stop saved elsewhere fences it (A-31).
-      const fence = { runId, epoch: target.epoch };
-      target.state = "running";
-      target.epoch = epoch;
-      if (!resumed) {
-        target.startedAt = startedAt.toISOString();
-        r.messages.push({ role: "user", text: target.prompt, runId });
-      }
-      r.partial = "";
-      r.pendingTool = null;
-      r.notice = null;
-      r.eventSeq++;
-      r.lastActivity = startedAt;
-      return fence;
-    });
+    let starts = false;
+    const saved = await commit(
+      record,
+      (r) => {
+        const target = r.runs.find((x) => x.id === runId);
+        // Withdrawn while its start was waiting to be saved: it never starts (C-03).
+        starts = target?.state === "queued";
+        if (!target || !starts) return;
+        // Saved only over the epoch it raises: a newer start or Stop saved elsewhere fences it (A-31).
+        const fence = { runId, epoch: target.epoch };
+        target.state = "running";
+        target.epoch = epoch;
+        if (!resumed) {
+          target.startedAt = startedAt.toISOString();
+          r.messages.push({ role: "user", text: target.prompt, runId });
+        }
+        r.partial = "";
+        r.pendingTool = null;
+        r.notice = null;
+        r.eventSeq++;
+        r.lastActivity = startedAt;
+        return fence;
+      },
+      {
+        applied: () => {
+          if (starts) committed(record, { type: "turn-started", id: record.id, seq: record.eventSeq, runId, prompt: run.prompt, ...(resumed ? { resumed: true as const } : {}) });
+        },
+      },
+    );
     record.starting = null;
     if (!saved || stopped) {
       active--;
@@ -738,16 +799,15 @@ export function createSessions(
     // A Resume of a run blocked by `context-lost` (Stops since aside) starts over in a fresh conversation (C-03).
     const lastStep = record.messages.findLast((m) => m.runId === runId && !(m.role === "notice" && m.kind === "stopped"));
     const fresh = resumed && lastStep?.role === "notice" && lastStep.kind === "context-lost";
-    if (!resumed) begin(record, run, startedAt, false, run.prompt, "start");
-    else if (fresh) begin(record, run, startedAt, true, `${CONTEXT_LOST_MESSAGE}\n\n${run.prompt}`, "fresh");
-    else begin(record, run, startedAt, true, last?.role === "answer" ? answerMessage(last.text) : RESUME_MESSAGE, "continue");
+    if (!resumed) begin(record, run, startedAt, run.prompt, "start");
+    else if (fresh) begin(record, run, startedAt, `${CONTEXT_LOST_MESSAGE}\n\n${run.prompt}`, "fresh");
+    else begin(record, run, startedAt, last?.role === "answer" ? answerMessage(last.text) : RESUME_MESSAGE, "continue");
   }
 
   /** Creates the run's execution, already saved running in a slot, and starts it sending `message`. */
-  function begin(record: SessionRecord, run: StoredRun, startedAt: Date, resumed: boolean, message: string, mode: OpenMode): void {
+  function begin(record: SessionRecord, run: StoredRun, startedAt: Date, message: string, mode: OpenMode): void {
     const execution: Execution = { runId: run.id, abort: new AbortController(), conversation: null, settled: Promise.resolve(), calls: new Set() };
     record.execution = execution;
-    emit(record.id, { type: "turn-started", id: record.id, runId: run.id, prompt: run.prompt, ...(resumed ? { resumed: true as const } : {}) });
     touch(record, startedAt);
     execution.settled = execute(record, run, execution, message, mode);
   }
@@ -786,12 +846,15 @@ export function createSessions(
         : recoveryMessage(record.pendingTool?.toolName ?? null);
     recovery.mode = continuing ? "continue" : lost ? "fresh" : "start";
     const result: { outcome?: "saved" | "fenced" | "failed" } = {};
+    let recovered: Omit<Extract<CommittedEvent, { type: "turn-recovered" }>, "seq"> | null = null;
     await commit(
       record,
       (r) => {
         const target = r.runs.find((x) => x.id === runId);
+        recovered = null;
         if (target?.state !== "running") return;
         const fence = { runId, epoch: target.epoch };
+        recovered = { type: "turn-recovered", id: r.id, interrupted: r.pendingTool, partial: r.partial || null, notice: null };
         // A tool call cut off by the restart joins the history once, before the partial reply (C-03).
         if (r.pendingTool !== null) r.messages.push({ role: "tool", text: "", ...r.pendingTool, status: "interrupted", runId });
         if (r.partial) r.messages.push({ role: "assistant", text: r.partial, runId });
@@ -802,11 +865,19 @@ export function createSessions(
         if (target.question !== undefined) {
           target.state = "waiting";
           r.partial = null;
-        } else if (++target.recoveries >= NO_PROGRESS_LIMIT) block(r, target, "no-progress");
+        } else if (++target.recoveries >= NO_PROGRESS_LIMIT) {
+          block(r, target, "no-progress");
+          recovered.notice = BLOCKED_NOTICES["no-progress"];
+        }
         r.eventSeq++;
         return fence;
       },
-      result,
+      {
+        result,
+        applied: () => {
+          if (recovered) committed(record, { ...recovered, seq: record.eventSeq });
+        },
+      },
     );
     if (result.outcome === "failed") {
       delete recovery.message;
@@ -845,7 +916,8 @@ export function createSessions(
       return;
     }
     record.recovery = null;
-    begin(record, run, new Date(), true, message, mode);
+    emit(record.id, { type: "turn-started", id: record.id, runId: run.id, prompt: run.prompt, resumed: true });
+    begin(record, run, new Date(), message, mode);
   }
 
   /** Blocks the run with `reason`: its notice joins the history and any open question is cancelled (C-03). */
@@ -861,7 +933,7 @@ export function createSessions(
   }
 
   /** Ends the execution: the run finished as `outcome`, its slot released and the next run started. */
-  function finish(record: SessionRecord, run: StoredRun, outcome: string, event: SessionEvent): void {
+  function finish(record: SessionRecord, run: StoredRun, outcome: string, event: (seq: number) => CommittedEvent): void {
     run.state = "finished";
     run.outcome = outcome;
     run.endedAt = new Date().toISOString();
@@ -870,20 +942,20 @@ export function createSessions(
   }
 
   /** Ends the execution after its question: the run waits, holding the session but no slot (A-33). */
-  function wait(record: SessionRecord, run: StoredRun, partial: string | null): void {
+  function wait(record: SessionRecord, run: StoredRun, interrupted: PendingTool | null, partial: string | null): void {
     run.state = "waiting";
-    release(record, { type: "turn-waiting", id: record.id, partial });
+    release(record, (seq) => ({ type: "turn-waiting", id: record.id, seq, interrupted, partial }));
   }
 
-  /** The execution is over: its slot is released and the next ready run started. */
-  function release(record: SessionRecord, event: SessionEvent): void {
+  /** The execution is over: its slot is released, its committed `event` published and the next ready run started. */
+  function release(record: SessionRecord, event: (seq: number) => CommittedEvent): void {
     record.execution = null;
     record.partial = null;
     record.pendingTool = null;
     record.eventSeq++;
     clearCheckpoint(record);
     active--;
-    emit(record.id, event);
+    committed(record, event(record.eventSeq));
     void persist(record);
     // Its next run is queued, or waits for capacity, only once the free slots are taken.
     markReady(record);
@@ -925,7 +997,7 @@ export function createSessions(
       record.messages.push({ role: "tool", text, toolName, summary, status: event.status, runId });
       resetRecoveries(record, runId);
       record.eventSeq++;
-      emit(record.id, { type: "tool-finished", id: record.id, toolName, summary, status: event.status, text });
+      committed(record, { type: "tool-finished", id: record.id, seq: record.eventSeq, toolName, summary, status: event.status, text });
     }
     void persist(record);
   }
@@ -939,17 +1011,24 @@ export function createSessions(
     if (!(await live())) return false;
     if (run.question !== undefined) return true;
     let askable: boolean | undefined;
-    const saved = await commit(record, (r) => {
-      const target = r.runs.find((x) => x.id === run.id);
-      // A Stop saved meanwhile leaves nothing to ask for; while this execution's call is pending its run cannot run again.
-      askable ??= target?.state === "running";
-      if (!target || !askable) return;
-      target.question = question;
-      r.messages.push({ role: "question", text: question, runId: run.id });
-      r.eventSeq++;
-    });
+    const saved = await commit(
+      record,
+      (r) => {
+        const target = r.runs.find((x) => x.id === run.id);
+        // A Stop saved meanwhile leaves nothing to ask for; while this execution's call is pending its run cannot run again.
+        askable ??= target?.state === "running";
+        if (!target || !askable) return;
+        target.question = question;
+        r.messages.push({ role: "question", text: question, runId: run.id });
+        r.eventSeq++;
+      },
+      {
+        applied: () => {
+          if (askable) committed(record, { type: "question", id: record.id, seq: record.eventSeq, runId: run.id, text: question });
+        },
+      },
+    );
     if (!saved || !askable) return false;
-    emit(record.id, { type: "question", id: record.id, runId: run.id, text: question });
     touch(record);
     return true;
   }
@@ -1034,7 +1113,7 @@ export function createSessions(
     if (resumeId !== undefined && !conversation.resumed) {
       record.messages.push({ role: "notice", text: RESUME_NOTICE, kind: "resume", runId: run.id });
       record.eventSeq++;
-      emit(record.id, { type: "notice", id: record.id, text: RESUME_NOTICE });
+      committed(record, { type: "notice", id: record.id, seq: record.eventSeq, text: RESUME_NOTICE });
       changed = true;
     }
     if (changed) await persist(record);
@@ -1069,35 +1148,36 @@ export function createSessions(
       if (!(await live())) return;
       if (run.question !== undefined) {
         if (final) record.messages.push({ role: "assistant", text: final, runId });
-        wait(record, run, final || null);
+        wait(record, run, null, final || null);
         return;
       }
       record.messages.push({ role: "assistant", text: final, runId });
-      finish(record, run, "done", { type: "turn-finished", id: record.id, reply: final });
+      finish(record, run, "done", (seq) => ({ type: "turn-finished", id: record.id, seq, reply: final }));
     } catch (error) {
       if (!(await live())) return;
       // A call still running when the run failed joins the history once, before the partial reply.
-      if (record.pendingTool !== null) record.messages.push({ role: "tool", text: "", ...record.pendingTool, status: "interrupted", runId });
+      const interrupted = record.pendingTool;
+      if (interrupted !== null) record.messages.push({ role: "tool", text: "", ...interrupted, status: "interrupted", runId });
       const partial = record.partial || null;
       if (partial) record.messages.push({ role: "assistant", text: partial, runId });
       // A continuation that lost its conversation blocks for the author, asked or not (C-03).
       if (error instanceof ContextLost) {
         log(`session ${record.id} run blocked: context-lost`);
         block(record, run, "context-lost");
-        release(record, { type: "turn-failed", id: record.id, partial, notice: BLOCKED_NOTICES["context-lost"] });
+        release(record, (seq) => ({ type: "turn-failed", id: record.id, seq, interrupted, partial, notice: BLOCKED_NOTICES["context-lost"] }));
         return;
       }
       const { kind, typeName } = failureOf(error);
       log(`session ${record.id} turn failed: ${kind} (${typeName})`);
       // Once asked, only an authorization failure ends the run; any other end waits for the answer (C-03).
       if (run.question !== undefined && !AUTHORIZATION_KINDS.has(kind)) {
-        wait(record, run, partial);
+        wait(record, run, interrupted, partial);
         return;
       }
       const notice = noticeFor(kind, record.repository);
       record.messages.push({ role: "notice", text: notice, kind, runId });
       record.notice = notice;
-      finish(record, run, kind, { type: "turn-failed", id: record.id, partial, notice });
+      finish(record, run, kind, (seq) => ({ type: "turn-failed", id: record.id, seq, interrupted, partial, notice }));
     }
   }
 
@@ -1235,34 +1315,46 @@ export function createSessions(
     /** The run's state when the Stop was drafted, and its partial reply; the record gets the same change. */
     let prior: StoredRun["state"] | undefined;
     let partial: string | null = null;
+    let interrupted: PendingTool | null = null;
     let saved = false;
     try {
-      saved = await commit(record, (r) => {
-        const target = r.runs.find((x) => x.id === runId);
-        prior ??= target?.state;
-        if (!target || prior === "stopped" || prior === "finished") return;
-        if (prior === "running") {
-          if (r.pendingTool !== null) r.messages.push({ role: "tool", text: "", ...r.pendingTool, status: "interrupted", runId });
-          partial = r.partial || null;
-          if (partial) r.messages.push({ role: "assistant", text: partial, runId });
-          r.partial = null;
-          r.pendingTool = null;
-        }
-        // A run withdrawn before it started leaves no entry: its prompt never joined the history.
-        if (prior !== "queued") r.messages.push({ role: "notice", text: STOPPED_NOTICE, kind: "stopped", runId });
-        target.state = "stopped";
-        // Saved only over the epoch it stops: a newer execution saved elsewhere fences it (A-31).
-        const fence = { runId, epoch: target.epoch };
-        target.epoch += 1;
-        target.endedAt = at.toISOString();
-        delete target.blockedReason;
-        // A pending question is cancelled: no answer can reach the run now (Flow 7).
-        delete target.question;
-        r.notice = null;
-        r.eventSeq++;
-        r.lastActivity = at;
-        return fence;
-      });
+      saved = await commit(
+        record,
+        (r) => {
+          const target = r.runs.find((x) => x.id === runId);
+          prior ??= target?.state;
+          if (!target || prior === "stopped" || prior === "finished") return;
+          if (prior === "running") {
+            interrupted = r.pendingTool;
+            if (interrupted !== null) r.messages.push({ role: "tool", text: "", ...interrupted, status: "interrupted", runId });
+            partial = r.partial || null;
+            if (partial) r.messages.push({ role: "assistant", text: partial, runId });
+            r.partial = null;
+            r.pendingTool = null;
+          }
+          // A run withdrawn before it started leaves no entry: its prompt never joined the history.
+          if (prior !== "queued") r.messages.push({ role: "notice", text: STOPPED_NOTICE, kind: "stopped", runId });
+          target.state = "stopped";
+          // Saved only over the epoch it stops: a newer execution saved elsewhere fences it (A-31).
+          const fence = { runId, epoch: target.epoch };
+          target.epoch += 1;
+          target.endedAt = at.toISOString();
+          delete target.blockedReason;
+          // A pending question is cancelled: no answer can reach the run now (Flow 7).
+          delete target.question;
+          r.notice = null;
+          r.eventSeq++;
+          r.lastActivity = at;
+          return fence;
+        },
+        {
+          applied: () => {
+            const seq = record.eventSeq;
+            if (prior === "running") committed(record, { type: "turn-stopped", id: record.id, seq, interrupted, partial, notice: STOPPED_NOTICE });
+            else if (prior === "waiting" || prior === "blocked") committed(record, { type: "notice", id: record.id, seq, text: STOPPED_NOTICE });
+          },
+        },
+      );
     } finally {
       if (record.stopping === stopping) record.stopping = null;
       release();
@@ -1295,8 +1387,6 @@ export function createSessions(
     if (oldestQueued(record) === undefined && ready.includes(record)) ready.splice(ready.indexOf(record), 1);
     markReady(record);
     pump();
-    if (prior === "running") emit(record.id, { type: "turn-stopped", id: record.id, partial, notice: STOPPED_NOTICE });
-    else if (prior !== "queued") emit(record.id, { type: "notice", id: record.id, text: STOPPED_NOTICE });
     touch(record, at);
     return "ok";
   }
@@ -1342,19 +1432,26 @@ export function createSessions(
     if (run.state !== "waiting") return refusal();
     const at = new Date();
     let answerable: boolean | undefined;
-    const saved = await commit(record, (r) => {
-      const target = r.runs.find((x) => x.id === runId);
-      answerable ??= target?.state === "waiting";
-      if (!target || !answerable) return;
-      target.state = "queued";
-      delete target.question;
-      r.messages.push({ role: "answer", text, runId });
-      r.eventSeq++;
-      r.lastActivity = at;
-    });
+    const saved = await commit(
+      record,
+      (r) => {
+        const target = r.runs.find((x) => x.id === runId);
+        answerable ??= target?.state === "waiting";
+        if (!target || !answerable) return;
+        target.state = "queued";
+        delete target.question;
+        r.messages.push({ role: "answer", text, runId });
+        r.eventSeq++;
+        r.lastActivity = at;
+      },
+      {
+        applied: () => {
+          if (answerable) committed(record, { type: "answer", id: record.id, seq: record.eventSeq, runId, text });
+        },
+      },
+    );
     if (!saved) return "unavailable";
     if (!answerable) return refusal();
-    emit(record.id, { type: "answer", id: record.id, runId, text });
     resumeStarts();
     markReady(record);
     pump();
@@ -1380,6 +1477,7 @@ export function createSessions(
     record.worktree = saved.worktree ?? null;
     record.runs = saved.runs.map((run) => ({ ...run }));
     record.eventSeq = saved.eventSeq;
+    record.replayBase = saved.eventSeq;
     const running = record.runs.find((run) => run.state === "running");
     if (running) {
       record.partial = saved.partial ?? "";
@@ -1426,7 +1524,7 @@ export function createSessions(
         notice: record.notice,
         repository: record.repository,
         branch: record.branch,
-        runningTool: record.partial !== null && record.pendingTool !== null ? { ...record.pendingTool } : null,
+        runningTool: runningToolOf(record),
         runs: runViews(record),
         eventSeq: record.eventSeq,
       };
@@ -1438,6 +1536,16 @@ export function createSessions(
       return () => {
         subscribers.delete(subscriber);
       };
+    },
+
+    replay(id, after) {
+      const record = records.get(id);
+      if (!record || !Number.isSafeInteger(after) || after < Math.max(record.replayBase, record.eventSeq - REPLAY_LIMIT) || after > record.eventSeq) return "reload";
+      return [
+        ...record.replayable.filter((event) => event.seq > after),
+        { type: "runs-changed", id, seq: record.eventSeq, state: stateOf(record), status: sessionStatus(record), runs: runViews(record) },
+        { type: "partial", id, text: record.partial, runningTool: runningToolOf(record) },
+      ];
     },
 
     async load() {

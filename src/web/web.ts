@@ -1,13 +1,13 @@
 // C-02 Web: HTTP routes, request checks (A-01), the sign-in gate, cookies and pages (A-19),
 // security headers, forms and server-sent event streams. Knows HTTP and HTML only; session
 // state comes from C-03 Sessions and sign-in decisions from C-10 Identity.
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { SESSION_LIFETIME_MS } from "../identity/identity.ts";
 import type { Identity, User } from "../identity/identity.ts";
 import type { AnswerResult, Capacity, ControlResult, SessionEvent, Sessions } from "../sessions/sessions.ts";
-import { ANSWER_LIMIT } from "../sessions/sessions.ts";
+import { ANSWER_LIMIT, eventIdOf } from "../sessions/sessions.ts";
 import {
   AVATAR_ORIGIN,
   INVALID_REPOSITORY,
@@ -57,6 +57,8 @@ export const STREAM_RECHECK_MS = 60_000;
 export const LOOPBACK_HOST = "127.0.0.1";
 
 const MAX_BODY_BYTES = 1024 * 1024;
+/** A stream cursor: a committed sequence, digits only. */
+const CURSOR = /^\d{1,15}$/;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SESSION_PATH = new RegExp(`^/sessions/(${UUID})$`);
 const SESSION_EVENTS_PATH = new RegExp(`^/sessions/(${UUID})/events$`);
@@ -148,14 +150,23 @@ const setCookie = (name: string, value: string, maxAgeMs: number) =>
   `${name}=${value}; Path=/; Max-Age=${Math.floor(maxAgeMs / 1000)}; HttpOnly; Secure; SameSite=Lax`;
 const clearCookie = (name: string) => setCookie(name, "", 0);
 
+/** A server-sent event: committed updates carry their sequence as `id` (C-02). */
+interface Outgoing {
+  event: string;
+  data: unknown;
+  id?: number | undefined;
+}
+
+const outgoing = (event: SessionEvent): Outgoing => ({ event: event.type, data: event, id: eventIdOf(event) });
+
 /**
- * Starts a server-sent event stream: a full snapshot first, then each change the
- * subscriptions deliver. Snapshot and subscription happen in the same tick, so no
- * change is lost or repeated. Closing the connection releases the listeners only.
+ * Starts a server-sent event stream: `first` (a snapshot, or a replay), then each change the
+ * subscriptions deliver. The caller computes `first` in the tick it subscribes, so no change
+ * is lost or repeated. Closing the connection releases the listeners only.
  */
 function eventStream(
   res: ServerResponse,
-  snapshot: unknown,
+  first: Outgoing[],
   subscribe: (forward: (event: SessionEvent) => void) => Array<() => void>,
   signedIn: () => boolean,
   recheckMs: number,
@@ -168,12 +179,12 @@ function eventStream(
     res.end();
     return false;
   };
-  const write = (event: string, data: unknown) => {
-    if (stillSignedIn()) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const write = ({ event, data, id }: Outgoing) => {
+    if (stillSignedIn()) res.write(`${id === undefined ? "" : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
   res.write(`retry: ${RECONNECT_MS}\n\n`);
-  write("snapshot", snapshot);
-  const unsubscribes = subscribe((event) => write(event.type, event));
+  first.forEach(write);
+  const unsubscribes = subscribe((event) => write(outgoing(event)));
   const recheck = setInterval(stillSignedIn, recheckMs);
   const release = () => {
     clearInterval(recheck);
@@ -181,6 +192,12 @@ function eventStream(
   };
   res.once("close", release);
   if (res.destroyed) release();
+}
+
+/** A cursor this process cannot continue: the page reloads its history; the stream ends (C-02, Flow 10). */
+function reloadStream(res: ServerResponse): void {
+  res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/event-stream; charset=utf-8" });
+  res.end(`retry: ${RECONNECT_MS}\n\nevent: reload\ndata: {}\n\n`);
 }
 
 /**
@@ -240,6 +257,19 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
   const host = options.host ?? LOOPBACK_HOST;
   const recheckMs = options.streamRecheckMs ?? STREAM_RECHECK_MS;
   const staticCache = new Map<string, string>();
+  /** Names this server process in its pages: a cursor from another process cannot be continued (C-02, Flow 10). */
+  const boot = randomUUID();
+
+  /**
+   * A stream's cursor: the Last-Event-ID its browser resends, else the `after` its page named;
+   * `reload` if malformed or not from this process; undefined if none (A-01).
+   */
+  function cursorOf(req: IncomingMessage, url: URL): number | "reload" | undefined {
+    const header = req.headers["last-event-id"];
+    const raw = typeof header === "string" ? header : (url.searchParams.get("after") ?? undefined);
+    if (raw === undefined) return undefined;
+    return CURSOR.test(raw) && url.searchParams.get("boot") === boot ? Number(raw) : "reload";
+  }
 
   async function staticFile(path: string): Promise<string> {
     let body = staticCache.get(path);
@@ -271,7 +301,7 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     const problem = promptProblem(prompt);
     const page = (status: number, message: string, draft?: Draft) => {
       const view = sessions.get(id);
-      return view ? html(res, status, sessionPage(account, sessions.list(), view, message, draft)) : lost(res, account);
+      return view ? html(res, status, sessionPage(account, sessions.list(), view, boot, message, draft)) : lost(res, account);
     };
     if (problem) return page(problem.status, problem.message);
     const result = requestId === undefined ? "invalid-request" : await sessions.send(id, prompt, user.githubId, requestId);
@@ -306,7 +336,7 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     if (!sameText(form.get("form_token") ?? "", account.formToken)) return text(res, 403, FORGED_CONTROL);
     const page = (status: number, message: string, draft: Draft = {}) => {
       const view = sessions.get(id);
-      return view ? html(res, status, sessionPage(account, sessions.list(), view, undefined, draft, message)) : lost(res, account);
+      return view ? html(res, status, sessionPage(account, sessions.list(), view, boot, undefined, draft, message)) : lost(res, account);
     };
     let result: AnswerResult | ControlResult;
     let draft: Draft = {};
@@ -392,17 +422,24 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
 
     if (read && path === "/") return html(res, 200, homePage(account, sessions.list(), undefined, capacity));
     if (stream && path === "/events") {
-      return eventStream(res, { sessions: sessions.list() }, (forward) => [sessions.subscribe("list", forward)], signedIn, recheckMs);
+      return eventStream(res, [{ event: "snapshot", data: { sessions: sessions.list() } }], (forward) => [sessions.subscribe("list", forward)], signedIn, recheckMs);
     }
     const eventsMatch = SESSION_EVENTS_PATH.exec(path);
     if (stream && eventsMatch?.[1]) {
       const id = eventsMatch[1];
       const view = sessions.get(id);
       if (!view) return lost(res, account);
+      // A page names the sequence it shows (or its stream the last ID it got): only the updates since are sent.
+      const cursor = cursorOf(req, url);
+      const replayed = cursor === undefined ? undefined : cursor === "reload" ? cursor : sessions.replay(id, cursor);
+      if (replayed === "reload") return reloadStream(res);
       // One stream per tab: every summary for the sidebar, plus this session's turns.
+      const first: Outgoing[] = replayed
+        ? [{ event: "snapshot", data: { sessions: sessions.list() } }, ...replayed.map(outgoing)]
+        : [{ event: "snapshot", data: { sessions: sessions.list(), session: view } }];
       return eventStream(
         res,
-        { sessions: sessions.list(), session: view },
+        first,
         (forward) => [
           sessions.subscribe("list", forward),
           sessions.subscribe({ id }, (event) => {
@@ -416,7 +453,7 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     const sessionMatch = SESSION_PATH.exec(path);
     if (read && sessionMatch?.[1]) {
       const view = sessions.get(sessionMatch[1]);
-      return view ? html(res, 200, sessionPage(account, sessions.list(), view)) : lost(res, account);
+      return view ? html(res, 200, sessionPage(account, sessions.list(), view, boot)) : lost(res, account);
     }
     if (read && path.startsWith("/sessions/")) return lost(res, account);
     if (method === "POST" && path === "/sessions") return postSession(req, res, account, user);

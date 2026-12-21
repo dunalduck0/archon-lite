@@ -47,6 +47,13 @@
 //     done at epoch 2 or more with the partial kept. If the SDK cannot resume the conversation the
 //     run shows the context-lost card instead: that is reported and Resume starts it afresh. At
 //     most three real model requests. The script stops its server at the end and keeps the data.
+//   --reconnect (M-23, C-02, A-11/A-35, Flow 10) starts its own server like --recover (same needs).
+//     A long real reply streams; Edge goes offline (the page drops its stream) until the saved file
+//     shows the reply moved on, then back online: the page is marked data-stream="replayed", has
+//     continued from what it showed, finishes the reply live with no line repeated and matches a
+//     fresh load. The script then kills and restarts its server: the page reloads its history in
+//     place ("reloaded"), matches a fresh load and shows a follow-up's real reply live. Two real
+//     model requests. The script stops its server at the end and keeps the data.
 //
 // Prints one line per check, exits 1 on the first failure. Never prints tokens, cookies or
 // environment values. Uses no host GitHub login: the server's child environment drops ARCHON_*
@@ -94,6 +101,7 @@ const { values: args } = parseArgs({
     controls: { type: "boolean", default: false },
     question: { type: "boolean", default: false },
     recover: { type: "boolean", default: false },
+    reconnect: { type: "boolean", default: false },
   },
   strict: true,
 });
@@ -107,16 +115,16 @@ if (!reuse && args["server-log"] !== undefined) {
   process.exit(2);
 }
 
-if ((args.queue || args.controls || args.question || args.recover) && args["signin-only"]) {
-  console.error("usage: --queue, --controls, --question and --recover need Copilot replies, so not with --signin-only");
+if ((args.queue || args.controls || args.question || args.recover || args.reconnect) && args["signin-only"]) {
+  console.error("usage: --queue, --controls, --question, --recover and --reconnect need Copilot replies, so not with --signin-only");
   process.exit(2);
 }
-if ([args.queue, args.controls, args.question, args.recover].filter(Boolean).length > 1) {
-  console.error("usage: --queue, --controls, --question and --recover are separate runs");
+if ([args.queue, args.controls, args.question, args.recover, args.reconnect].filter(Boolean).length > 1) {
+  console.error("usage: --queue, --controls, --question, --recover and --reconnect are separate runs");
   process.exit(2);
 }
-if (args.recover && (!reuse || args["data-dir"] === undefined || process.platform !== "win32")) {
-  console.error("usage: --recover starts, kills and restarts its own server on Windows: it needs --url (a free port), --cookie-file and the reused --data-dir");
+if ((args.recover || args.reconnect) && (!reuse || args["data-dir"] === undefined || process.platform !== "win32")) {
+  console.error("usage: --recover and --reconnect start, kill and restart their own server on Windows: they need --url (a free port), --cookie-file and the reused --data-dir");
   process.exit(2);
 }
 
@@ -796,13 +804,105 @@ async function recoverChecks(page: Page, url: string, dataDir: string, logFile: 
 
 let edge: Edge | undefined;
 let failed = false;
+
+const RECONNECT_PROMPTS = {
+  long: "[device.ts --reconnect] Write the whole numbers from 1 to 300 in English words, one per line, with nothing else. Do not use any tools.",
+  followUp: "[device.ts --reconnect] Reply with the single word pineapple and nothing else. Do not use any tools.",
+};
+const OFFLINE_MS = 8_000;
+
+/** The page's history as shown: each message's classes and text. */
+const shownHistory = (page: Page) => page.locator("li.message").evaluateAll((items) => items.map((item) => `${item.className}: ${item.querySelector(".text")?.textContent?.trim() ?? ""}`));
+const streamMark = (page: Page) => page.locator("main").getAttribute("data-stream");
+
+/** The same session loaded afresh in another tab of the same profile. */
+async function freshHistory(page: Page): Promise<string[]> {
+  const tab = await page.context().newPage();
+  try {
+    await tab.goto(page.url());
+    return await shownHistory(tab);
+  } finally {
+    await tab.close();
+  }
+}
+
+/**
+ * M-23's Flow 10 on the real SDK (C-02, A-11/A-35): Edge goes offline while a long real reply
+ * streams and back once the server has moved on; the page catches up from its last update
+ * (`data-stream="replayed"`) with no gap or duplicate and matches a fresh load. Then the server
+ * restarts: the page reloads its history in place (`"reloaded"`), matches a fresh load and shows
+ * a follow-up reply live. Two real replies.
+ */
+async function reconnectChecks(page: Page, url: string, dataDir: string, logFile: string | undefined): Promise<void> {
+  await page.goto(url);
+  await page.locator("#new-prompt").fill(RECONNECT_PROMPTS.long);
+  await Promise.all([page.waitForURL(SESSION_URL), page.locator("form.new-session button").click()]);
+  const path = new URL(page.url()).pathname;
+  const id = path.slice(path.lastIndexOf("/") + 1);
+  const partialText = async () => (await page.locator(".partial .text").textContent().catch(() => "")) ?? "";
+  await until(async () => ((await streamMark(page)) === "live" && (await partialText()).length > 80 ? true : undefined), REPLY_WAIT_MS, "the long reply to stream live");
+  ok("the long real reply is streaming live");
+
+  await page.context().setOffline(true);
+  await until(async () => (/Offline/.test((await page.locator("p.live").textContent().catch(() => "")) ?? "") ? true : undefined), 10_000, "the page to drop its stream");
+  const seen = await partialText();
+  ok(`Edge is offline and the page dropped its stream at ${seen.length} characters`);
+  const saved = () => JSON.parse(readFileSync(join(dataDir, "sessions", `${id}.json`), "utf8")) as unknown;
+  const moved = await until(
+    async () => {
+      const record = saved();
+      const run = (field(record, "runs") as unknown[])[0];
+      const partial = field(record, "partial");
+      if (field(run, "state") === "finished") return "finished";
+      return typeof partial === "string" && partial.length > seen.length + 40 ? `${partial.length} characters saved` : undefined;
+    },
+    REPLY_WAIT_MS,
+    "the reply to move on while the page is offline",
+  );
+  await new Promise((resolve) => setTimeout(resolve, OFFLINE_MS));
+  check((await partialText()) === seen, `nothing reached the page while offline, though the server moved on (${moved})`);
+
+  await page.evaluate("window.__samePage = true");
+  await page.context().setOffline(false);
+  await until(async () => ((await streamMark(page)) === "replayed" ? true : undefined), 60_000, "the catch-up after going back online");
+  const after = await partialText();
+  const doneNow = (await page.locator("li.message.user .run-state").first().textContent()) === "Done";
+  const continued = doneNow ? ((await assistantTexts(page))[0] ?? "") : after;
+  check(continued.startsWith(seen) && continued.length > seen.length, `the page continued from what it showed (${seen.length} → ${continued.length} characters): marked replayed`);
+  await until(async () => ((await page.locator("li.message.user .run-state").first().textContent()) === "Done" ? true : undefined), REPLY_WAIT_MS, "the reply to finish live");
+  check((await page.evaluate("window.__samePage")) === true, "the same page, never navigated");
+  const replies = await assistantTexts(page);
+  check(replies.length === 1, `one finished reply (${replies[0]?.length ?? 0} characters)`);
+  const words = (replies[0] ?? "").split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
+  check(new Set(words).size === words.length, `no line repeated: ${words.length} lines, each once`);
+  check(JSON.stringify(await shownHistory(page)) === JSON.stringify(await freshHistory(page)), "the page's history matches a fresh load after offline and back");
+  check((await page.locator(PROBLEMS).count()) === 0 && (await page.locator("p.live").count()) === 0, "no notice and no connection status left");
+
+  if (!owned) throw new CheckFailed("no server started by this script");
+  await killOwned(owned);
+  owned = await startServer({ url, dataDir, output: [] }, logFile);
+  check(await healthy(url), "/healthz answers 200 after the restart");
+  await until(async () => ((await streamMark(page)) === "reloaded" ? true : undefined), 60_000, "the page to reload its history after the restart");
+  check((await page.evaluate("window.__samePage")) === true, "the history reloaded in place: the same page, never navigated");
+  check(JSON.stringify(await shownHistory(page)) === JSON.stringify(await freshHistory(page)), "the page's history matches a fresh load after the restart: marked reloaded");
+
+  await page.locator("#reply-prompt").fill(RECONNECT_PROMPTS.followUp);
+  await page.locator("form.reply button").click();
+  await until(async () => ((await page.locator("li.message.user .run-state").nth(1).textContent().catch(() => "")) === "Done" ? true : undefined), REPLY_WAIT_MS, "the follow-up to finish live");
+  const last = (await assistantTexts(page)).at(-1) ?? "";
+  check(/pineapple/i.test(last) && (await page.evaluate("window.__samePage")) === true, `the follow-up's real reply arrived live on the reloaded page: ${JSON.stringify(last.slice(0, 40))}`);
+  check(JSON.stringify(await shownHistory(page)) === JSON.stringify(await freshHistory(page)), "the page's history still matches a fresh load");
+  const lines = owned.output.filter((line) => / turn failed: | run blocked: | save failed| save fenced/.test(line));
+  check(lines.length === 0, "the restarted server logged no failure");
+}
+
 try {
   const url = reuse ? (args.url ?? "").replace(/\/+$/, "") : (server = await startServer()).url;
   if (!/^https?:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new CheckFailed("--url must be http(s)://127.0.0.1:<port>");
-  if (args.recover) {
+  if (args.recover || args.reconnect) {
     const port = Number(new URL(url).port);
-    if (!url.startsWith("http:") || port < 4100 || port > 4199 || port === 4190) throw new CheckFailed("--recover needs --url http://127.0.0.1:<port> with a port in 4100-4199, not 4190");
-    if (!(await portFree(port))) throw new CheckFailed(`--recover starts its own server: port ${port} is in use, and this script stops no process it did not start`);
+    if (!url.startsWith("http:") || port < 4100 || port > 4199 || port === 4190) throw new CheckFailed("--recover and --reconnect need --url http://127.0.0.1:<port> with a port in 4100-4199, not 4190");
+    if (!(await portFree(port))) throw new CheckFailed(`--recover and --reconnect start their own server: port ${port} is in use, and this script stops no process it did not start`);
     owned = await startServer({ url, dataDir: args["data-dir"] ?? "", output: [] }, args["server-log"]);
   }
   check(await healthy(url), "/healthz answers 200");
@@ -828,6 +928,8 @@ try {
     await questionChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
   } else if (args.recover) {
     await recoverChecks(page, url, args["data-dir"] ?? "", args["server-log"]);
+  } else if (args.reconnect) {
+    await reconnectChecks(page, url, args["data-dir"] ?? "", args["server-log"]);
   } else {
     await repositoryChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
     await chatOnlyCheck(page, url);

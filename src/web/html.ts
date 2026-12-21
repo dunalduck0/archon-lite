@@ -82,6 +82,7 @@ function layout(
   newError: string | undefined,
   main: string,
   newDraft: Draft = {},
+  mainAttributes = "",
 ): string {
   const rows = sessions
     .map((s) => {
@@ -113,7 +114,7 @@ function layout(
     `<ul class="sessions">${rows}</ul>` +
     (rows ? "" : `<p class="empty">No sessions yet.</p>`) +
     accountMenu(account) +
-    `</nav><main${currentId ? ` data-session="${escapeHtml(currentId)}"` : ""}>${main}</main></div></body></html>`
+    `</nav><main${currentId ? ` data-session="${escapeHtml(currentId)}"` : ""}${mainAttributes}>${main}</main></div></body></html>`
   );
 }
 
@@ -254,7 +255,11 @@ function queuedList(session: SessionView, controls: (run: RunView) => string): s
   );
 }
 
-export function sessionPage(account: Account, sessions: SessionSummary[], session: SessionView, replyError?: string, draft: Draft = {}, controlError?: string): string {
+/**
+ * A session's page, rendered at its committed sequence `eventSeq` by the server process `boot`:
+ * its stream continues from there, and its view is kept for the page's script (C-02, A-35).
+ */
+export function sessionPage(account: Account, sessions: SessionSummary[], session: SessionView, boot: string, replyError?: string, draft: Draft = {}, controlError?: string): string {
   const executing = session.partial !== null;
   const tool = executing && session.runningTool ? toolEntry(session.runningTool.toolName, session.runningTool.summary, "running", "") : "";
   const partial = executing
@@ -290,7 +295,8 @@ export function sessionPage(account: Account, sessions: SessionSummary[], sessio
     `<textarea id="reply-prompt" name="prompt" rows="3" maxlength="${PROMPT_LIMIT}" required>${escapeHtml(draft.prompt ?? "")}</textarea>` +
     (replyError ? `<p class="error" role="alert">${escapeHtml(replyError)}</p>` : "") +
     `<button type="submit">Send</button></form>`;
-  return layout(account, session.title, sessions, session.id, undefined, main);
+  const stream = ` data-seq="${session.eventSeq}" data-boot="${escapeHtml(boot)}" data-view="${escapeHtml(JSON.stringify(session))}"`;
+  return layout(account, session.title, sessions, session.id, undefined, main, {}, stream);
 }
 
 /** Unknown session links (saved sessions survive restarts, so this means it never existed here). */

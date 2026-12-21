@@ -318,7 +318,7 @@ test("a replaced conversation shows the resume notice before the fresh reply, li
     events.filter((e) => e.type !== "session-changed" && e.type !== "runs-changed").map((e) => e.type),
     ["turn-started", "notice", "reply-delta", "turn-finished"],
   );
-  assert.deepEqual(events.find((e) => e.type === "notice"), { type: "notice", id: SAVED_ID, text: RESUME_NOTICE });
+  assert.deepEqual(events.find((e) => e.type === "notice"), { type: "notice", id: SAVED_ID, seq: 3, text: RESUME_NOTICE });
   assert.equal(store.saved.get(SAVED_ID)?.sdkSessionId, "conversation-1", "the replacement ID is saved");
   assert.equal(sessions.get(SAVED_ID)?.notice, null, "a notice in the history, not a failure");
   assert.deepEqual(logs, []);

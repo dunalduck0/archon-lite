@@ -7,6 +7,8 @@ const WAIT_MS = 5000;
 
 export interface StreamEvent {
   event: string;
+  /** The event's `id:` line, if it had one (C-02: committed updates only). */
+  id?: string;
   /** Parsed JSON data. */
   data: unknown;
 }
@@ -25,7 +27,7 @@ export interface EventStream {
   close(): void;
 }
 
-/** Opens `path` on 127.0.0.1:port with a matching Host header (overridable). */
+/** Opens `path` on 127.0.0.1:port with a matching Host header (overridable), and any other headers such as Last-Event-ID. */
 export function openEvents(port: number, path: string, headers: Record<string, string> = {}): Promise<EventStream> {
   return new Promise((resolve, reject) => {
     const req: ClientRequest = httpRequest(
@@ -72,12 +74,14 @@ export function openEvents(port: number, path: string, headers: Record<string, s
             const block = buffer.slice(0, split);
             buffer = buffer.slice(split + 2);
             let event = "message";
+            let id: string | undefined;
             const data: string[] = [];
             for (const line of block.split("\n")) {
               if (line.startsWith("event: ")) event = line.slice(7);
+              else if (line.startsWith("id: ")) id = line.slice(4);
               else if (line.startsWith("data: ")) data.push(line.slice(6));
             }
-            if (data.length) stream.events.push({ event, data: JSON.parse(data.join("\n")) });
+            if (data.length) stream.events.push({ event, ...(id !== undefined ? { id } : {}), data: JSON.parse(data.join("\n")) });
           }
           for (const wake of [...waiters]) wake();
         });

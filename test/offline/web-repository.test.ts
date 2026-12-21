@@ -134,7 +134,7 @@ test("streams carry the running call in the snapshot, then tool-finished in plac
     await stream.next((e) => e.event === "turn-finished", "turn-finished", 1);
     const turn = stream.events.slice(1).filter((e: StreamEvent) => e.event !== "session-changed" && e.event !== "runs-changed");
     assert.deepEqual(turn.map((e) => e.event), ["tool-finished", "reply-delta", "turn-finished"], "each change once, in order");
-    assert.deepEqual(turn[0]?.data, { type: "tool-finished", id, toolName: "run_command", summary: "npm test", status: "ok", text: `Exit code 0\n${HOSTILE_OUTPUT}` });
+    assert.deepEqual(turn[0]?.data, { type: "tool-finished", id, seq: 3, toolName: "run_command", summary: "npm test", status: "ok", text: `Exit code 0\n${HOSTILE_OUTPUT}` });
     stream.close();
     const reconnected = await openEvents(f.port, `/sessions/${id}/events`, { Cookie: sessionCookieHeader(f.cookie ?? "") });
     const fresh = await reconnected.next((e) => e.event === "snapshot", "fresh snapshot");

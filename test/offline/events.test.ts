@@ -133,7 +133,7 @@ test("a session stream starts with the current state and delivers only that sess
 
     gate.release();
     const finished = await stream.next(is("turn-finished"), "turn-finished");
-    assert.deepEqual(finished.data, { type: "turn-finished", id, reply: "Done  \n  text" });
+    assert.deepEqual(finished.data, { type: "turn-finished", id, seq: 3, reply: "Done  \n  text" });
     await stream.next(is("session-changed", id, '"idle"'), "idle summary");
 
     const mark = stream.events.length;
@@ -141,7 +141,7 @@ test("a session stream starts with the current state and delivers only that sess
     const accepted = (await stream.next(is("runs-changed"), "the accepted run", mark)).data as { runs: Array<{ id: string }> };
     const run = accepted.runs.at(-1);
     assert.partialDeepStrictEqual(accepted, { type: "runs-changed", id, state: "running", runs: [{ status: "done" }, { status: "queued", firstLine: "next" }] });
-    assert.deepEqual((await stream.next(is("turn-started"), "turn-started", mark)).data, { type: "turn-started", id, runId: run?.id, prompt: "next" });
+    assert.deepEqual((await stream.next(is("turn-started"), "turn-started", mark)).data, { type: "turn-started", id, seq: 5, runId: run?.id, prompt: "next" });
     assert.deepEqual((await stream.next(is("reply-delta"), "reply-delta", mark)).data, { type: "reply-delta", id, text: "OTHER-REPLY next" });
     await stream.next(is("turn-finished"), "second turn-finished", mark);
     await stream.next(is("session-changed", id, '"idle"'), "second idle summary", mark);
@@ -205,7 +205,7 @@ test("a failed turn reaches the stream as the kept partial and fixed notice only
     await stream.next(is("snapshot"), "snapshot");
     gate.release();
     const failed = await stream.next(is("turn-failed"), "turn-failed");
-    assert.deepEqual(failed.data, { type: "turn-failed", id, partial: "kept <i>partial</i>", notice: NOTICES.model });
+    assert.deepEqual(failed.data, { type: "turn-failed", id, seq: 3, interrupted: null, partial: "kept <i>partial</i>", notice: NOTICES.model });
     await stream.next(is("session-changed", id, '"failed"'), "failed summary");
     assert.ok(!leaks(stream.raw) && !stream.raw.includes(" at "), "no raw error in the stream");
     stream.close();

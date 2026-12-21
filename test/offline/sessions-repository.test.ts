@@ -263,7 +263,7 @@ test("Flow 2 over a real clone: tool entries come before the reply; refusals and
   assert.equal(await readFile(join(worktree, "src", "multiply.js"), "utf8"), "export const multiply = (a, b) => a * b;\n");
   assert.deepEqual(runner.requests.map(({ sessionId, worktree: w, command }) => ({ sessionId, w, command })), [{ sessionId: id, w: worktree, command: "npm test" }]);
   assert.deepEqual(turnEvents(mine), ["tool-started", "tool-finished", "tool-started", "tool-finished", "tool-started", "tool-finished", "reply-delta", "turn-finished"]);
-  assert.deepEqual(mine.find((e) => e.type === "tool-finished"), { type: "tool-finished", id, toolName: "write_file", summary: "src/multiply.js", status: "ok", text: "Wrote 41 bytes to src/multiply.js." });
+  assert.deepEqual(mine.find((e) => e.type === "tool-finished"), { type: "tool-finished", id, seq: 3, toolName: "write_file", summary: "src/multiply.js", status: "ok", text: "Wrote 41 bytes to src/multiply.js." });
   assert.equal(sessions.get(id)?.messages.length, 5);
   for (const record of store.saves) assertSession(record);
   assert.ok(store.saves.some((record) => record.pendingTool?.toolName === "run_command"), "a running call is saved as pending");
@@ -562,5 +562,6 @@ test("a turn that fails during a call keeps it once as interrupted, before the n
   ]);
   assert.equal(saved?.pendingTool, undefined);
   assert.deepEqual(turnEvents(events), ["tool-started", "turn-failed"], "no finish after the turn ended");
+  assert.partialDeepStrictEqual(events.find((e) => e.type === "turn-failed"), { interrupted: { toolName: "run_command", summary: "sleep 999" }, partial: null, notice: NOTICES.network });
   assert.equal(sessions.get(created.id)?.runningTool, null);
 });

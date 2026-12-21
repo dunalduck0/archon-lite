@@ -613,8 +613,10 @@ test("abrupt termination mid-reply: the restart shows the last periodic save and
       }
       assert.match((await request(again, { headers: cookie })).body, /state-blocked">Blocked</, `round ${round}: listed as blocked`);
       assert.match(page, /<div class="text">first second<\/div>/, "the last saved partial joined the history");
-      assert.equal(count(page, BLOCKED_NOTICES["context-lost"]), 2, "the blocked notice entry and the card's reason");
-      assert.equal(count(page, RESTART_NOTICE), 0, "no v0.5 restart notice");
+      // Counted in what the page shows, not in the view it keeps for its script (M-23).
+      const shown = page.replace(/ data-view="[^"]*"/, "");
+      assert.equal(count(shown, BLOCKED_NOTICES["context-lost"]), 2, "the blocked notice entry and the card's reason");
+      assert.equal(count(shown, RESTART_NOTICE), 0, "no v0.5 restart notice");
       if (round === 2) {
         assert.equal((await request(again, { path: `/sessions/${id}/messages`, form: { prompt: "again" }, headers: cookie })).status, 303);
         const after = (await request(again, { path: `/sessions/${id}`, headers: cookie })).body;

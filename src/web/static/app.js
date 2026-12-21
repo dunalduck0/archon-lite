@@ -54,8 +54,15 @@
     "turn-waiting",
     "question",
     "answer",
+    "turn-recovered",
+    "partial",
+    "reload",
   ];
   const SEND_FAILED = "The message could not be sent. Check that the server is running, then send again.";
+  const LIVE_STOPPED = "Live updates stopped. Refresh the page to see the latest.";
+  /** How long a failed or repeated history reload waits before trying again, and how many in a row it tries. */
+  const RELOAD_RETRY_MS = 1000;
+  const RELOAD_LIMIT = 3;
 
   const main = document.querySelector("main");
   // The device sign-in page has its own check above, and no streams.
@@ -70,9 +77,27 @@
   const button = form ? form.querySelector("button") : null;
   const requestField = form ? form.querySelector("input[name='requestId']") : null;
 
-  /** The open session as the stream reports it; null until the first snapshot. */
+  /** The open session as last shown; null on pages without one. */
   let view = null;
+  /** The sequence of the last committed update shown, and the server process the page came from (C-02). */
+  let cursor = null;
+  let boot = "";
   let sending = false;
+
+  /** Takes the view, sequence and server process a rendered session page names; false if it names none. */
+  function adopt(page) {
+    try {
+      const next = JSON.parse(page.dataset.view || "null");
+      if (!next || typeof next !== "object" || next.id !== sessionId) return false;
+      view = next;
+    } catch {
+      return false;
+    }
+    cursor = Number(page.dataset.seq);
+    boot = page.dataset.boot || "";
+    return true;
+  }
+  if (main && sessionId) adopt(main);
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -335,11 +360,21 @@
     applyBusy();
   }
 
+  /** A run's execution ended: as the server does, the call it cut off, then the reply kept, then any notice. */
+  function ended(interrupted, partialText, notice) {
+    if (interrupted) view.messages.push({ role: "tool", text: "", toolName: interrupted.toolName, summary: interrupted.summary, status: "interrupted" });
+    if (partialText) view.messages.push({ role: "assistant", text: partialText });
+    if (notice) view.messages.push({ role: "notice", text: notice });
+    view.partial = null;
+    view.runningTool = null;
+  }
+
   function handle(type, data) {
     if (type === "snapshot") {
       if (data.sessions) renderList(data.sessions);
       if (data.session && data.session.id === sessionId) {
         view = data.session;
+        cursor = data.session.eventSeq;
         renderSession();
       }
       return;
@@ -349,9 +384,21 @@
       return;
     }
     if (!view || data.id !== view.id) return;
+    // A committed update is shown once: one at or before the cursor is already in the history (A-35).
+    if (type !== "runs-changed" && typeof data.seq === "number") {
+      if (cursor !== null && data.seq <= cursor) return;
+      cursor = data.seq;
+    }
     if (type === "runs-changed") {
       view.runs = data.runs;
       view.status = data.status;
+    } else if (type === "partial") {
+      // The end of a catch-up: the reply so far and the call in progress, as the server has them.
+      view.partial = data.text;
+      view.runningTool = data.runningTool;
+      renderSession();
+      caughtUp();
+      return;
     } else if (type === "turn-started") {
       // A Resume continues a run whose prompt is already in the history.
       if (!data.resumed) view.messages.push({ role: "user", text: data.prompt, runId: data.runId });
@@ -379,15 +426,11 @@
     } else if (type === "question" || type === "answer") {
       view.messages.push({ role: type, text: data.text, runId: data.runId });
     } else if (type === "turn-failed" || type === "turn-stopped" || type === "turn-waiting") {
-      // As the server does: a call still running is kept as interrupted, before the partial reply.
-      if (view.runningTool) {
-        view.messages.push({ role: "tool", text: "", toolName: view.runningTool.toolName, summary: view.runningTool.summary, status: "interrupted" });
-      }
-      if (data.partial) view.messages.push({ role: "assistant", text: data.partial });
       // A run waiting for its answer ends its execution without a notice.
-      if (type !== "turn-waiting") view.messages.push({ role: "notice", text: data.notice });
-      view.partial = null;
-      view.runningTool = null;
+      ended(data.interrupted, data.partial, type === "turn-waiting" ? null : data.notice);
+    } else if (type === "turn-recovered") {
+      // A restart cut the run off: what it kept, and the notice if that blocked it.
+      ended(data.interrupted, data.partial, data.notice);
     }
     renderSession();
   }
@@ -410,27 +453,102 @@
     status.textContent = text;
   }
 
-  // A reconnection starts with a fresh snapshot, which replaces what is shown.
-  const source = new EventSource(sessionId ? "/sessions/" + encodeURIComponent(sessionId) + "/events" : "/events");
-  for (const type of EVENTS) {
-    source.addEventListener(type, (event) => {
-      let data;
-      try {
-        data = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      if (data && typeof data === "object") handle(type, data);
+  // A session page's stream starts after the update the page shows; when the connection drops, the
+  // browser resends the last update's ID and gets only what it missed (C-02, Flow 10). A server
+  // that cannot continue from there says `reload`: the history is fetched again in place.
+  let source = null;
+  /** How the stream began ("live", or "reloaded" after a reload); "replayed" once it caught up after a drop. */
+  let began = "live";
+  let opens = 0;
+  let reloads = 0;
+
+  function connect(how) {
+    began = how;
+    opens = 0;
+    const path = sessionId ? "/sessions/" + encodeURIComponent(sessionId) + "/events" : "/events";
+    const stream = new EventSource(view && sessionId ? path + "?after=" + cursor + "&boot=" + encodeURIComponent(boot) : path);
+    source = stream;
+    for (const type of EVENTS) {
+      stream.addEventListener(type, (event) => {
+        if (type === "reload") {
+          stream.close();
+          void reload();
+          return;
+        }
+        let data;
+        try {
+          data = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (data && typeof data === "object") handle(type, data);
+      });
+    }
+    stream.addEventListener("open", () => {
+      opens++;
+      showStatus("");
+    });
+    stream.addEventListener("error", () => {
+      if (source !== stream) return;
+      showStatus(stream.readyState === EventSource.CLOSED ? LIVE_STOPPED : "Reconnecting to the server…");
     });
   }
-  source.addEventListener("open", () => showStatus(""));
-  source.addEventListener("error", () => {
-    showStatus(
-      source.readyState === EventSource.CLOSED
-        ? "Live updates stopped. Refresh the page to see the latest."
-        : "Reconnecting to the server…",
-    );
+
+  /** The catch-up ended: the page is current again. */
+  function caughtUp() {
+    reloads = 0;
+    if (main) main.dataset.stream = opens > 1 ? "replayed" : began;
+  }
+
+  /** Fetches the session's page and shows its history and sequence, then streams from there (Flow 10). */
+  async function reload() {
+    source = null;
+    if (++reloads > RELOAD_LIMIT) {
+      showStatus(LIVE_STOPPED);
+      return;
+    }
+    showStatus("Reloading the latest history…");
+    let page;
+    try {
+      const response = await fetch("/sessions/" + encodeURIComponent(sessionId), { credentials: "same-origin", cache: "no-store", redirect: "manual" });
+      // Signed out, or the session is gone: nothing to continue.
+      if (!response.ok) {
+        showStatus(LIVE_STOPPED);
+        return;
+      }
+      page = new DOMParser().parseFromString(await response.text(), "text/html");
+    } catch {
+      // The server may still be restarting.
+      reloads--;
+      setTimeout(reload, RELOAD_RETRY_MS);
+      return;
+    }
+    const fresh = page.querySelector("main[data-session]");
+    if (!fresh || !adopt(fresh)) {
+      showStatus(LIVE_STOPPED);
+      return;
+    }
+    renderSession();
+    setTimeout(() => connect("reloaded"), reloads > 1 ? RELOAD_RETRY_MS : 0);
+  }
+
+  // An open stream can outlive the browser going offline; it is dropped then and resumed from the
+  // last update once the browser is back online, so nothing missed in between is lost.
+  let paused = false;
+  window.addEventListener("offline", () => {
+    if (!source) return;
+    source.close();
+    source = null;
+    paused = true;
+    showStatus("Offline: the page catches up when the connection returns.");
   });
+  window.addEventListener("online", () => {
+    if (!paused) return;
+    paused = false;
+    connect(view && sessionId ? "replayed" : "live");
+  });
+
+  connect("live");
 
   // In-page sending -------------------------------------------------------
 

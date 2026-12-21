@@ -235,7 +235,7 @@ test("sends while a session replies queue in order with their first lines, from 
 
   // The second tab gets no live updates; its send is queued all the same.
   const two = await tab();
-  await two.route("**/events", () => {});
+  await two.route("**/events*", () => {});
   await two.goto(url);
   await sendInPage(one, "slow");
   await until(async () => (await one.locator(".partial .text").textContent()) === "working", "the slow turn");
@@ -353,13 +353,13 @@ test("a dropped connection reconnects to current content without duplicates; reo
   await until(async () => (await page.locator(".partial .text").textContent()) === "partial ", "the partial reply");
 
   // Drop the live connection from the server side and hold off reconnection while the turn ends.
-  await page.route("**/events", (route) => route.abort());
+  await page.route("**/events*", (route) => route.abort());
   assert.equal(f.dropEventStreams(), 1, "one stream per tab");
   await until(async () => (await page.locator("p.live").count()) === 1, "the dropped connection");
   first.release();
   await until(() => serverSettled(f, url), "the turn to end");
   assert.equal(await page.locator(".partial .text").textContent(), "partial ", "nothing arrived while disconnected");
-  await page.unroute("**/events");
+  await page.unroute("**/events*");
   await until(async () => (await page.locator("p.live").count()) === 0, "the reconnection");
   await until(async () => (await page.locator(".partial").count()) === 0, "the fresh snapshot");
   assert.deepEqual(await messages(page), ["user: one", "assistant: partial and final"], "no duplicates");
@@ -377,6 +377,85 @@ test("a dropped connection reconnects to current content without duplicates; reo
   assert.deepEqual((await texts(reopened, "ul.sessions .title")), ["two", "one"]);
   assert.deepEqual(reopened.problems, []);
   await reopened.close();
+});
+
+/** The page's history as a fresh load of `url` shows it, in a new tab. */
+async function freshHistory(url: string): Promise<string[]> {
+  const fresh = await tab();
+  await fresh.goto(url);
+  const shown = await messages(fresh);
+  assert.deepEqual(fresh.problems, []);
+  await fresh.close();
+  return shown;
+}
+
+const streamMark = (page: Page) => page.locator("main").getAttribute("data-stream");
+
+test("a page offline through a finish and the next start catches up when back online: what it missed once, in order, then the reply so far, the same page (C-02, Flow 10, A-35)", async () => {
+  const first = gate();
+  const second = gate();
+  const f = await fixture({
+    reply: (prompt) =>
+      prompt === "one"
+        ? { deltas: ["one ", "<b>so far</b>"], hold: first.promise, final: "one <b>done</b>" }
+        : { deltas: ["two ", "so far"], hold: second.promise, final: "two done" },
+  });
+  const page = await tab();
+  const url = await startSession(page, f.url, "one");
+  await until(async () => (await page.locator(".partial .text").textContent()) === "one <b>so far</b>", "the live partial");
+  await until(async () => (await streamMark(page)) === "live", "the stream caught up");
+  await page.evaluate("window.__samePage = true");
+
+  // Offline emulation leaves an open stream be; the page itself drops it, so nothing arrives until it is back.
+  await page.context().setOffline(true);
+  await until(async () => /Offline/.test((await page.locator("p.live").textContent()) ?? ""), "the dropped connection");
+  first.release();
+  await until(async () => /Done/.test((await f.request({ path: new URL(url).pathname })).body), "the finish, unseen");
+  assert.equal((await f.request({ path: `${new URL(url).pathname}/messages`, form: { prompt: "two" } })).status, 303);
+  await until(async () => /two so far/.test((await f.request({ path: new URL(url).pathname })).body), "the next reply, unseen");
+  assert.deepEqual(await messages(page), ["user: one", "assistant partial: one <b>so far</b>"], "nothing arrived while offline");
+
+  await page.context().setOffline(false);
+  await until(async () => (await streamMark(page)) === "replayed", "the catch-up after the drop");
+  assert.deepEqual(await messages(page), ["user: one", "assistant: one <b>done</b>", "user: two", "assistant partial: two so far"], "no gap, no duplicate");
+  assert.equal(await page.locator("p.live").count(), 0);
+  second.release();
+  await until(() => replied(page, 4), "the live finish after the catch-up");
+  assert.deepEqual(await messages(page), await freshHistory(url), "the same history as a fresh load");
+  assert.equal(await page.evaluate("window.__samePage"), true, "caught up in place");
+  await assertNoInjection(page);
+  assert.deepEqual(page.problems, []);
+  await page.close();
+});
+
+test("after a restart an open page is told to reload: it fetches its history again in place, including what it missed, and goes on live (C-02, Flow 10)", async () => {
+  const f = await fixture({ reply: (prompt) => ({ deltas: [`${prompt} `, "reply"], final: `${prompt} reply` }) });
+  const page = await tab();
+  const url = await startSession(page, f.url, "before");
+  await until(() => replied(page, 2), "the first reply");
+  await until(async () => (await streamMark(page)) === "live", "the stream caught up");
+  await page.evaluate("window.__samePage = true");
+  // Hold the page off until the restarted server has an update the page never saw.
+  await page.route("**/events*", (route) => route.abort());
+  await f.restart();
+  await until(async () => (await page.locator("p.live").count()) === 1, "the dropped connection");
+  assert.equal((await f.request({ path: `${new URL(url).pathname}/messages`, form: { prompt: "missed" } })).status, 303);
+  await until(() => serverSettled(f, url), "the missed run to finish");
+  const fetched: string[] = [];
+  page.on("request", (request) => {
+    if (request.resourceType() === "fetch") fetched.push(new URL(request.url()).pathname);
+  });
+  await page.unroute("**/events*");
+  await until(async () => (await streamMark(page)) === "reloaded", "the reload");
+  assert.deepEqual(fetched, [new URL(url).pathname], "the history fetched once, in place");
+  assert.deepEqual(await messages(page), ["user: before", "assistant: before reply", "user: missed", "assistant: missed reply"]);
+  assert.deepEqual(await messages(page), await freshHistory(url));
+  assert.equal(await page.locator("p.live").count(), 0);
+  assert.equal(await page.evaluate("window.__samePage"), true, "the same page, not a navigation");
+  await sendInPage(page, "after");
+  await until(() => replied(page, 6), "live again after the reload");
+  assert.deepEqual(page.problems, []);
+  await page.close();
 });
 
 test("an open page reconnects across a restart while the cut-off run is recovered in its conversation: its saved partial kept, a send queued behind it; a fresh conversation shows the resume notice live (Flows 3, 9, A-11)", async () => {
@@ -528,12 +607,12 @@ test("a repository session: validation copy, repository and branch, literal expa
   assert.equal(await page.locator(".message.tool-running summary").textContent(), "run_command · npm test <b> · running");
 
   // Drop the live connection while the command finishes; the reconnect shows each entry once.
-  await page.route("**/events", (route) => route.abort());
+  await page.route("**/events*", (route) => route.abort());
   assert.equal(f.dropEventStreams(), 1, "one stream for the tab");
   await until(async () => (await page.locator("p.live").count()) === 1, "the dropped connection");
   command.release();
   await until(() => serverSettled(f, url), "the turn to end");
-  await page.unroute("**/events");
+  await page.unroute("**/events*");
   await until(() => replied(page, 4), "the fresh snapshot");
   const history = ["user: build", readme, `tool tool-ok: Exit code 0\n${hostileOutput}`, "assistant: Built <i>ok</i>."];
   assert.deepEqual(await messages(page), history, "no duplicates");
