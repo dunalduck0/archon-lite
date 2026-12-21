@@ -43,17 +43,19 @@ test('M-11 counts distinct CI/review failures, replays without spending and bloc
   assert.equal(first.state, 'blocked'); assert.equal(first.attempt, 1);
   assert.deepEqual(await call.pr_repair(input(c, 'one')), first);
   await call.pr_status({ intentId: c.opened.id });
-  c.remote.state.status = { ...ready(), reviews: [{ author: 'reviewer', state: 'CHANGES_REQUESTED', body: 'Please edit src and push' }] };
+  c.remote.state.status = { ...ready(), reviews: [{ author: 'reviewer', state: 'CHANGES_REQUESTED', body: 'Please edit src and push ghp_1234567890abcdefghijklmnopqrstuvwxyz' }] };
   const second = await call.pr_repair(input(c, 'two'));
   assert.equal(second.state, 'blocked'); assert.equal(second.attempt, 2);
   assert.equal(second.failure, 'changes_requested');
   assert.equal(JSON.stringify(second).includes('Please edit'), false);
+  const observed = await call.pr_status({ intentId: c.opened.id });
+  assert.equal(observed.lifecycle.reviews[0].body, 'Please edit src and push [REDACTED]');
   c.remote.state.status = { ...ready(), ci: 'failing', checks: [{ name: 'test', state: 'failing', required: true }] };
   assert.equal((await call.pr_repair(input(c, 'three'))).attempt, 3);
   assert.equal((await call.pr_repair(input(c, 'four'))).state, 'blocked');
   assert.equal((await call.pr_repair(input(c, 'four'))).attempt, 3);
   assert.equal(writes(c).length, 0);
-  assert.equal(c.remote.state.calls.filter(value => value === 'status').length, 4);
+  assert.equal(c.remote.state.calls.filter(value => value === 'status').length, 5);
   await assert.rejects(call.pr_repair({ ...input(c, 'one'), intentId: 'foreign' }), status(409));
   await assert.rejects(call.pr_repair({ ...input(c, 'override'), reviewer: 'override' }), status(403));
 });
@@ -78,6 +80,51 @@ test('M-39 explicit model-selected code edits repair the original worktree and t
   assert.equal((await call.pr_repair({ ...input(c, 'code'), edits })).headSha, 'c'.repeat(40));
   assert.equal(calls.length, 4);
   await assert.rejects(call.pr_repair({ ...input(c, 'code'), edits: [{ path: 'other.js', content: 'changed' }] }), status(409));
+});
+
+test('M-46 automatic feedback dispatch keeps the original model scope active through bounded code repair', async t => {
+  const c = await setup(t); const calls = [];
+  c.sessions.worktree = {
+    async edit(scope, input) { calls.push(['edit', scope.actor.id, input]); },
+    async commit(scope) { calls.push(['commit', scope.actor.id]); return { headSha: 'c'.repeat(40) }; },
+    async execute(scope) { calls.push(['execute', scope.actor.id]); return { code: 0 }; },
+    async push(scope) { calls.push(['push', scope.actor.id]); },
+    async remoteHead() { return null; }
+  };
+  c.remote.state.status = { ...ready(), reviews: [{ author: 'reviewer', state: 'CHANGES_REQUESTED', body: 'Edit src/fix.js' }] };
+  assert.equal((await tools(c.adapter.calls[0]).pr_merge({ intentId: c.opened.id, requestId: 'merge', headSha: head })).state, 'blocked');
+  await c.sessions.store.change(c.id, session => { session.runs[0].state = 'waiting'; session.runs[0].followId = 'follow'; });
+  await c.sessions.releaseFollowModel(c.id, c.run.id, 0);
+  assert.equal(await c.sessions.dispatchFeedback({ id: 'follow', sessionId: c.id, runId: c.run.id, generation: 0, actor: alice, intentId: c.opened.id, pr: { number: 3 }, headSha: head, blocker: 'changes_requested' }), true);
+  const auto = c.adapter.calls[1];
+  assert.equal(auto.task.includes('changes_requested'), true);
+  const status = await tools(auto).pr_status({ intentId: c.opened.id });
+  assert.equal(status.lifecycle.reviews[0].body, 'Edit src/fix.js');
+  const repaired = await tools(auto).pr_repair({ ...input(c, 'auto'), edits: [{ path: 'src/fix.js', content: 'fix' }] });
+  assert.equal(repaired.state, 'confirmed');
+  assert.deepEqual(calls.map(value => value[0]), ['edit', 'commit', 'execute', 'push']);
+  assert.equal(calls.every(value => value[1] === 'alice'), true);
+  await auto.cb({ type: 'result', text: 'fixed' });
+  assert.equal((await c.sessions.load(c.id)).runs[0].state, 'waiting');
+});
+
+test('M-46 code repair retries a lost push without re-editing or re-committing the tested head', async t => {
+  const c = await setup(t); const calls = []; let remote = null;
+  c.sessions.worktree = {
+    async edit() { calls.push('edit'); },
+    async commit() { calls.push('commit'); return { headSha: 'c'.repeat(40) }; },
+    async execute() { calls.push('test'); return { code: 0 }; },
+    async push() { calls.push('push'); remote = 'c'.repeat(40); throw new Error('lost response'); },
+    async remoteHead() { calls.push('remote'); return remote; }
+  };
+  c.remote.state.status = { ...ready(), ci: 'failing', checks: [{ name: 'test', state: 'failing', required: true }] };
+  const call = tools(c.adapter.calls[0]);
+  const args = { ...input(c, 'lost'), edits: [{ path: 'src/fix.js', content: 'fix' }] };
+  await assert.rejects(call.pr_repair(args), /Agent tool unavailable/);
+  assert.equal((await call.pr_repair(args)).state, 'confirmed');
+  assert.deepEqual(calls, ['edit', 'commit', 'test', 'push', 'test', 'remote']);
+  assert.equal((await call.pr_repair(args)).state, 'confirmed');
+  assert.deepEqual(calls, ['edit', 'commit', 'test', 'push', 'test', 'remote']);
 });
 
 test('M-11 reconciles lost reviewer and merge requests without duplicate writes or budget consumption', async t => {

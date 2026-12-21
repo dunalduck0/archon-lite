@@ -173,6 +173,20 @@ test('M-35 registry failure, empty creation and conflicting actor never substitu
   await sessions.close();
 });
 
+test('M-46 automatic PR feedback never creates a replacement when the original SDK ID is absent', async t => {
+  const r = runtime(t); const sessions = await r.sessions(); sessions.worktree = {};
+  const id = (await sessions.create(alice)).id; const run = await sessions.submit(id, 'first', 'first', alice);
+  await prompt(r, 0);
+  await sessions.store.change(id, session => { session.runs[0].state = 'waiting'; session.runs[0].followId = 'follow'; });
+  await sessions.releaseFollowModel(id, run.id, 0);
+  sessions.store.sdkFileList = async () => [];
+  await sessions.dispatchFeedback({ id: 'follow', sessionId: id, runId: run.id, generation: 0, actor: alice, intentId: 'intent', pr: { number: 3 }, headSha: 'a'.repeat(40), blocker: 'checks_failing' });
+  await state(sessions, id, run.id, 'failed');
+  assert.equal(r.calls.length, 1);
+  assert.equal((await sessions.load(id)).runs[0].reason, 'Copilot SDK unavailable: original durable session was not found.');
+  await sessions.close();
+});
+
 test('M-35 known ID rejection, mismatched and absent returns fail safely and release FIFO', async t => {
   for (const mode of ['reject', 'absent', 'mismatch']) {
     const r = runtime(t, { resume: async call => { if (mode === 'reject') throw new Error('private credential'); }, returned: () => mode === 'absent' ? '' : mode === 'mismatch' ? 'replacement' : undefined });

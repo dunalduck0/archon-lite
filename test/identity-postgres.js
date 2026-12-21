@@ -937,13 +937,15 @@ CREATE TRIGGER c5_shared_rollback AFTER INSERT ON c5_runs FOR EACH ROW EXECUTE F
     await independent.claim(concurrent, { id: 'bob' });
     const queuedBoth = await Promise.allSettled([sessions.submit(concurrent, 'one', 'one', { id: 'bob' }), independent.submit(concurrent, 'two', 'two', { id: 'bob' })]);
     assert.ok(queuedBoth.every(item => item.status === 'fulfilled' && item.value.state === 'queued'));
+    const accepted = (await second.raw(concurrent)).runs.filter(run => run.state === 'queued').sort((left, right) => left.queueOrder - right.queueOrder);
+    assert.deepEqual(new Set(accepted.map(run => run.task)), new Set(['one', 'two']));
     const beforeCount = calls.length;
     await sessions.stop(concurrent, leading.id, { id: 'alice' });
     assert.equal(calls.length, beforeCount + 1);
-    assert.equal(calls.at(-1).task, 'one');
-    await calls.at(-1).cb({ type: 'result', text: 'one done' });
-    assert.equal(calls.at(-1).task, 'two');
-    await calls.at(-1).cb({ type: 'result', text: 'two done' });
+    assert.equal(calls.at(-1).task, accepted[0].task);
+    await calls.at(-1).cb({ type: 'result', text: `${accepted[0].task} done` });
+    assert.equal(calls.at(-1).task, accepted[1].task);
+    await calls.at(-1).cb({ type: 'result', text: `${accepted[1].task} done` });
     assert.deepEqual((await second.raw(concurrent)).runs.map(run => run.state), ['stopped', 'completed', 'completed']);
     if (helper) {
       const beforeOutage = calls.length;

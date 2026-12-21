@@ -281,7 +281,11 @@ export async function protectPR(value, redactor = redact) {
       }
       for (const item of prList(input.reviews)) if (prObject(item)) {
         const author = await prName(item.author || item.login, redactor);
-        if (author && prDecisions.includes(item.state)) safe.reviews.push({ author, state: item.state });
+        if (author && prDecisions.includes(item.state)) {
+          const review = { author, state: item.state };
+          if (item.state === 'CHANGES_REQUESTED' && typeof item.body === 'string' && item.body.trim()) review.body = (await sanitized(item.body, redactor)).slice(0, 4000);
+          safe.reviews.push(review);
+        }
       }
       for (const item of prList(input.reviewRequests)) if (prObject(item)) {
         const login = await prName(item.login, redactor); const name = await prName(item.name, redactor);

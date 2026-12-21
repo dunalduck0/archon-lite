@@ -19,6 +19,7 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - M-43: operator backup/restore copies protected grant key, retained worktrees and SDK homes; PostgreSQL custom dump/restore is real on owned Ubuntu. Integrity is verified before restore and existing targets are refused.
 - M-44: durable fixed verification events prevent a model’s final success from overriding failed/unverified worktree tests or pending/blocked GitHub merge. Passing tests and confirmed merge permit completion.
 - M-45: Git push records pending/confirmed intent in durable replay and reconciles a lost response with exact remote branch head before retry; PR repair shares the same path. No live GitHub write is claimed.
+- M-46: known CI failure or changes-requested feedback resumes the original SDK under the original author, once per blocker/head and at most three times; it keeps model scope active through bounded edits, exact-commit testing and same-branch push. The same repair request reconciles a lost push without re-editing or re-committing. Review text is bounded and redacted; it is untrusted data, not tool authorization. Offline: 176 passed/1 optional local Docker skip; typecheck/whitespace passed. Real owned Ubuntu PostgreSQL independently verified durable dispatch/replay and the FIFO race without assuming submission invocation order. [Offline](evidence/offline.log), [Ubuntu SQL](evidence/ubuntu-feedback.log). Live GitHub/SDK continuation remains unproven.
 
 ## Version 0.1
 

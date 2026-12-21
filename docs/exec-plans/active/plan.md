@@ -44,6 +44,8 @@ Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair ea
 
 **M-45:** Record Git push intent and confirmed outcome durably in run replay, serialize identical requests and reconcile uncertain remote head before retry; use the same path for PR code repair.
 
+**M-46:** Resume the original SDK once for each known PR feedback blocker/head, at most three dispatches per follow. Keep the active tool scope while repairing a prior blocked merge; expose bounded, redacted changes-requested review text as untrusted data. Reconcile a lost repair push without editing or committing again; a passing test clears a prior failed/blocked verification only when the repair is confirmed. Live GitHub/SDK continuation remains separate.
+
 ## Roadmap
 
 M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-34 are done. M-35 is independent of discovery and live gates. Keep both continuation triggers and SDK proof together: neither registry selection nor adapter resume alone establishes original-run continuity.
@@ -545,3 +547,4 @@ Immutable [v0.6 history including links to v0.1–v0.5](../../versions/plan-v0.6
 - 2026-12-21 PLAN UPDATED IN PLACE — parent proxy approved Flow 3.1 SDK resume. M-35 planned only against the registry checkpoint and durable answers. Installed API inspected; grant-free runtime proof pending. No new live gates or publication.
 - 2026-12-21 M-35 STARTED — arena/c5-mai; pre-change HEAD `97f304594ba6ba6cf0b8bd82d7824fdd1da1ab3c`; parent explicitly assigns SDK resume only and owns docs/publication. Existing working-tree changes preserved; no commit, push or PR.
 - BLOCKER: M-35 simplification review blocked — explicitly requested `claude-sonnet-5`; reviewer found no worthwhile cuts, but runtime did not expose actual model ID/family. Parent owns independent review and publication; no DONE.
+- 2026-12-21 M-46 — known GitHub feedback resumes the original SDK and bounded `pr_repair` edits under the original author. A prior blocked merge can be repaired; lost push retry reuses the tested head. Focused tests pass; offline 176 passed/1 optional Docker skip; typecheck/whitespace passed; real owned Ubuntu PostgreSQL verified durable dispatch/replay and FIFO acceptance order. Live GitHub and authenticated SDK continuation remain separate.

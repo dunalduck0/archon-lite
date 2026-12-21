@@ -99,6 +99,30 @@ async function activeRecovery() {
   await restored.close();
   await observer.end();
 }
+async function feedbackIntegration() {
+  const observer = new pg.Client({ connectionString: url }); await observer.connect();
+  const calls = [];
+  const adapter = { select: () => ({ mode: 'fixture' }), start(task, cb, author) { const call = { task, cb, author }; calls.push(call); return { cancel() {} }; } };
+  const options = { shared: true, identity: { admitted: async () => true }, worktree: {} };
+  const first = new Sessions(makeStore(), adapter, options);
+  const actor = { id: 'alice', login: 'dunalduck0' };
+  const id = (await first.create(actor)).id;
+  const run = await first.submit(id, 'feedback integration', 'feedback-integration', actor);
+  const follow = { id: randomUUID(), sessionId: id, runId: run.id, generation: 0, actor, intentId: randomUUID(), pr: { number: 3 }, headSha: 'a'.repeat(40), blocker: 'checks_failing' };
+  await first.store.change(id, session => { session.runs[0].state = 'waiting'; session.runs[0].followId = follow.id; });
+  await first.releaseFollowModel(id, run.id, 0);
+  assert.equal(await first.dispatchFeedback(follow), true);
+  assert.equal(calls[1].author.id, 'alice');
+  assert.match(calls[1].task, /checks_failing/);
+  const marker = `PR feedback ${follow.id}: checks_failing ${follow.headSha}.`;
+  assert.equal((await observer.query('SELECT text FROM c5_events WHERE run_id=$1 AND text=$2', [run.id, marker])).rowCount, 1);
+  await calls[1].cb({ type: 'result', text: 'feedback handled' });
+  assert.equal((await observer.query('SELECT state FROM c5_runs WHERE id=$1', [run.id])).rows[0].state, 'waiting');
+  const second = new Sessions(makeStore(), adapter, options);
+  assert.equal(await second.dispatchFeedback(follow), false);
+  assert.equal(calls.length, 2);
+  await first.close(); await second.close(); await observer.end();
+}
 async function backupRecovery() {
   const root = await mkdtemp(join(tmpdir(), 'c5-backup-')); const data = join(root, 'data'); const destination = join(root, 'backup'); const source = join(root, 'source');
   const container = `c5-postgres-${deployment}`; const target = 'c5-postgres-backup';
@@ -253,8 +277,9 @@ await artifactsIntegration(url);
 await pullRequestsIntegration(url);
 await identityIntegration(url, helper);
 await activeRecovery();
+await feedbackIntegration();
 await backupRecovery();
-console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery / registered active SDK exact ID restart / real PostgreSQL backup restore and retained protected key and worktree data');
+console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery / registered active SDK exact ID restart / durable feedback dispatch and replay / real PostgreSQL backup restore and retained protected key and worktree data');
 
 for (const server of servers) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); }
 for (const sessions of services) await sessions.close();

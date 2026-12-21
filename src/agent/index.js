@@ -153,6 +153,7 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
           const requested = typeof options === 'string' ? options : await options?.sdkSessionId;
           if (stopped) return;
           if (requested !== undefined && !sdkFileID(requested)) throw new Error('invalid SDK session ID');
+          if (options?.requireSession && requested === undefined) { send({ type: 'failure', text: 'Copilot SDK unavailable: original durable session was not found.' }); return; }
           const config = {
             streaming: true, availableTools: tools ? tools.map(tool => `custom:${tool.name}`) : [], excludedTools: tools ? ['builtin:*', 'mcp:*'] : ['builtin:*', 'mcp:*', 'custom:*'], ...(tools ? { tools } : {}), onPermissionRequest: request => {
               const name = request?.toolName;

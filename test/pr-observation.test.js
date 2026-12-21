@@ -110,7 +110,7 @@ test('M-08 real GitHub status checks exact SHA, gates, pagination and safe error
     if (mode === 'api' && url.includes('/reviews')) return response({ message: 'private token' }, 503);
     if (url.endsWith('/pulls/3')) return response({ state, draft: mode === 'draft', merged: mode === 'merged', head: { sha: remote }, mergeable: mergeable === 'clean', mergeable_state: mergeable });
     if (url.includes('/check-runs')) return response({ check_runs: mode === 'none' ? [] : [{ name: 'test', head_sha: sha, status: 'completed', conclusion: mode === 'failed' ? 'failure' : 'success' }, { name: 'optional', head_sha: sha, status: 'completed', conclusion: 'failure' }] });
-    if (url.includes('/reviews')) return response(mode === 'none' ? [] : [{ user: { login: 'reviewer' }, state: 'APPROVED' }, { user: { login: 'reviewer' }, state: 'COMMENTED' }, { user: { login: 'other' }, state: mode === 'changes' ? 'CHANGES_REQUESTED' : 'COMMENTED' }], 200, mode === 'pagination' ? { link: '<https://api.github.com/next>; rel="next"' } : {});
+    if (url.includes('/reviews')) return response(mode === 'none' ? [] : [{ user: { login: 'reviewer' }, state: 'APPROVED' }, { user: { login: 'reviewer' }, state: 'COMMENTED' }, { user: { login: 'other' }, state: mode === 'changes' ? 'CHANGES_REQUESTED' : 'COMMENTED', body: mode === 'changes' ? 'Please edit the failing test.' : undefined }], 200, mode === 'pagination' ? { link: '<https://api.github.com/next>; rel="next"' } : {});
     if (url.includes('/requested_reviewers')) return response({ users: requested ? [{ login: 'requested', token: 'private' }] : [], teams: [] });
     throw new Error(url);
   } });
@@ -122,7 +122,9 @@ test('M-08 real GitHub status checks exact SHA, gates, pagination and safe error
   assert.deepEqual(first.reviewRequests, [{ login: 'requested' }]);
   assert.ok(calls.every(([, options]) => options.method === 'GET' && options.redirect === 'manual' && options.headers.Authorization === 'Bearer token-alice'));
   requested = false; mode = 'changes';
-  assert.deepEqual((await github.status(value)).gateBlockers, ['changes_requested']);
+  const feedback = await github.status(value);
+  assert.deepEqual(feedback.gateBlockers, ['changes_requested']);
+  assert.equal(feedback.reviews[1].body, 'Please edit the failing test.');
   mode = 'none';
   assert.deepEqual((await github.status(value)).gateBlockers, ['checks_unknown', 'review_unknown']);
   mode = 'failed';

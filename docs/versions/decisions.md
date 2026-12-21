@@ -8,6 +8,7 @@ The user's explicit arena authorization makes this session the proxy for all des
 | All | May the agent commit, push, or open PRs? | Commits and pushes only to `arena/c5-mai`; never open a PR. |
 | All | What may be used for GitHub writes and operator-only steps? | Use test stand-ins and record outstanding live proof. The authenticated `gh` credentials are used only for branch pushes. |
 | All | Which environments and ports are allowed? | Windows for Git and headless Edge; Ubuntu through `homeserver-dev` SSH, scoped to `~/arena/c5/`, ports 4500-4599; prefix c5- for new services and containers. |
+| M-46 | How should known PR feedback proceed without a fresh sign-in? | The parent explicitly requested closing non-human gaps: resume only the original durable SDK ID, bound feedback dispatch to three per follow, and use scoped model-selected edits plus tested same-branch push. Live grants and model continuation remain separately gated. |
 | 0.1 | Should the first release be a CLI or a browser application? | Browser application: a real local HTTP service and Edge UI, not command-line interaction. |
 | 0.1 | What should be durable from the start? | Disk-backed session history and run state; keep a clean boundary for later PostgreSQL replacement. |
 | 0.1 | Is a live model mandatory if it cannot work in this environment? | Prefer the real Copilot SDK and installed logged-in CLI; do not silently substitute. Explicit fixture mode is allowed for repeatable automated UI checks, and real SDK availability must be separately reported. |

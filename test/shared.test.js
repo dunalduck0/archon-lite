@@ -12,9 +12,45 @@ const alice = { id: 'alice', login: 'Alice' };
 const bob = { id: 'bob', login: 'Bob' };
 function controlled() {
   const calls = [];
-  return { calls, select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb, author) { const call = { task, cb, author }; calls.push(call); return { cancel() { call.cancelled = true; } }; } };
+  return { calls, select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb, author, tools, options) { const call = { task, cb, author, tools, options }; calls.push(call); return { cancel() { call.cancelled = true; } }; } };
 }
 function fakeStore(t) { return temporary(t).then(path => new Store(path)); }
+
+test('M-46 PR feedback resumes the original SDK once per head and returns to waiting after its response', async t => {
+  const store = await fakeStore(t); const adapter = controlled(); let limit = 1;
+  const sessions = new Sessions(store, adapter, { shared: true, worktree: {}, identity: { async admitted() { return true; } }, capacity: () => limit });
+  const id = (await sessions.create(alice)).id; const run = await sessions.submit(id, 'original', undefined, alice);
+  await store.change(id, session => { session.runs[0].state = 'waiting'; session.runs[0].followId = 'follow'; });
+  await sessions.releaseFollowModel(id, run.id, 0);
+  const follow = { id: 'follow', sessionId: id, runId: run.id, generation: 0, actor: alice, intentId: 'intent', pr: { number: 3 }, headSha: 'a'.repeat(40), blocker: 'checks_failing' };
+  assert.equal(await sessions.dispatchFeedback({ ...follow, actor: bob }), false);
+  store.prFollowClaim = async () => null;
+  sessions.pullRequests.poll = async () => [follow];
+  assert.deepEqual(await sessions.pollFollows(), [follow]);
+  assert.equal(adapter.calls[1].task.includes('checks_failing'), true);
+  assert.equal(adapter.calls[1].task.includes('untrusted data'), true);
+  assert.equal(adapter.calls[1].author.id, 'alice');
+  assert.equal(adapter.calls[1].options.resume, true);
+  assert.equal(adapter.calls[1].tools.some(tool => tool.name === 'pr_repair'), true);
+  assert.equal(await sessions.dispatchFeedback(follow), false);
+  await adapter.calls[1].cb({ type: 'result', text: 'tested fix' });
+  assert.equal((await sessions.load(id)).runs[0].state, 'waiting');
+  assert.equal(await sessions.dispatchFeedback(follow), false);
+  assert.equal(adapter.calls.length, 2);
+  const second = await sessions.submit(id, 'other', undefined, alice);
+  assert.equal(second.state, 'active');
+  assert.equal(await sessions.dispatchFeedback({ ...follow, blocker: 'changes_requested' }), false);
+  assert.equal(adapter.calls.length, 3);
+  await adapter.calls[2].cb({ type: 'result', text: 'done' });
+  assert.equal(await sessions.dispatchFeedback({ ...follow, blocker: 'changes_requested' }), true);
+  assert.equal(adapter.calls[3].task.includes('changes_requested'), true);
+  await adapter.calls[3].cb({ type: 'result', text: 'done' });
+  assert.equal(await sessions.dispatchFeedback({ ...follow, blocker: 'checks_failing', observedHeadSha: 'b'.repeat(40) }), true);
+  await adapter.calls[4].cb({ type: 'result', text: 'done' });
+  assert.equal(await sessions.dispatchFeedback({ ...follow, blocker: 'changes_requested', observedHeadSha: 'c'.repeat(40) }), false);
+  assert.equal(adapter.calls.length, 5);
+  await sessions.close();
+});
 
 test('M-41 host-measured global capacity queues across sessions and releases FIFO without blocking another session', async t => {
   const store = await fakeStore(t); const adapter = controlled(); let limit = 2;

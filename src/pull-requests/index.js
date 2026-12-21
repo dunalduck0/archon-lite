@@ -367,7 +367,7 @@ export class GitHubPR {
       if (!object(review) || typeof review.user?.login !== 'string' || !reviewState(review.state) || Object.hasOwn(review, 'commit_id') && review.commit_id !== null && !sha(review.commit_id)) throw unavailable();
       if (review.state === 'APPROVED' && (exactReview && !sha(review.commit_id) || sha(review.commit_id) && !sameSha(review.commit_id, value.headSha))) continue;
       if (review.state === 'COMMENTED' && latest.has(review.user.login)) continue;
-      latest.set(review.user.login, { author: review.user.login, state: review.state, ...(exactReview && sha(review.commit_id) ? { headSha: review.commit_id } : {}) });
+      latest.set(review.user.login, { author: review.user.login, state: review.state, ...(exactReview && sha(review.commit_id) ? { headSha: review.commit_id } : {}), ...(review.state === 'CHANGES_REQUESTED' && typeof review.body === 'string' && review.body ? { body: review.body } : {}) });
     }
     const reviews = [...latest.values()];
     const requests = page(rawRequests);
@@ -835,7 +835,7 @@ export class PullRequests {
         if (entry) {
           replay = true;
           repairKeys(entry, scope, parent, args);
-          if (entry.state !== 'pending' || !entry.targetId) { action = 'done'; return; }
+          if (entry.state !== 'pending' || !entry.targetId && !(entry.codeHash && args.edits && ['checks_failing', 'changes_requested'].includes(entry.failure))) { action = 'done'; return; }
         }
         if (!parent) throw failure(404, 'Pull request intent not found.');
         if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may repair.');
@@ -869,6 +869,15 @@ export class PullRequests {
         if (reviewOperation(target || {}) && !reviewerLogin(value.reviewer)) throw unavailable();
         if (entry?.targetId && target?.state === 'confirmed') return this.repairFinish(entry, scope, 'confirmed');
         const known = target ? (mergeOperation(target) ? target.gateBlockers?.find(item => ['checks_failing', 'changes_requested', 'blocking_threads', 'head_changed'].includes(item)) : undefined) : undefined;
+        const edit = async knownFailure => {
+          if (!['checks_failing', 'changes_requested'].includes(knownFailure)) throw failure(409, 'Pull request feedback does not require a code repair.');
+          if (!scope.codeRepair) throw failure(503, 'Worktree code repair is unavailable.');
+          if (scope.release) { await scope.release(); waiting = false; }
+          const repaired = await scope.codeRepair({ edits: args.edits, requestId: args.requestId, repository: parent.repository, branch: parent.head, number: parent.pr.number });
+          if (repaired?.failure === 'test') return this.repairFinish(entry, scope, 'blocked', 'code_test_failed');
+          if (!sha(repaired?.headSha)) throw unavailable();
+          return this.repairFinish(entry, scope, 'confirmed', undefined, repaired.headSha);
+        };
         if (!entry) {
           if (!target) {
             let remote;
@@ -878,21 +887,17 @@ export class PullRequests {
             if (!knownFailure) throw failure(409, 'No known pull request lifecycle failure to repair.');
             entry = await this.repairBegin(parent, scope, args, target, knownFailure);
             if (entry.state === 'blocked') return publicRepair(await protectPR(entry, this.currentRedactor()));
-            if (args.edits && ['checks_failing', 'changes_requested'].includes(knownFailure)) {
-              if (!scope.codeRepair) throw failure(503, 'Worktree code repair is unavailable.');
-              if (scope.release) { await scope.release(); waiting = false; }
-              const repaired = await scope.codeRepair({ edits: args.edits, repository: parent.repository, branch: parent.head, number: parent.pr.number });
-              if (repaired?.failure === 'test') return this.repairFinish(entry, scope, 'blocked', 'code_test_failed');
-              if (!sha(repaired?.headSha)) throw unavailable();
-              return this.repairFinish(entry, scope, 'confirmed', undefined, repaired.headSha);
-            }
-            if (args.edits) throw failure(409, 'Pull request feedback does not require a code repair.');
+            if (args.edits) return edit(knownFailure);
             return this.repairFinish(entry, scope, 'blocked', knownFailure);
           }
           entry = await this.repairBegin(parent, scope, args, target, known);
         }
         if (entry.state === 'blocked') return publicRepair(await protectPR(entry, this.currentRedactor()));
-        if (args.edits && target) throw failure(409, 'Code repair cannot target a pending reviewer or merge operation.');
+        if (args.edits) {
+          if (!target && ['checks_failing', 'changes_requested'].includes(entry.failure)) return edit(entry.failure);
+          if (target && mergeOperation(target) && ['checks_failing', 'changes_requested'].includes(known)) return edit(known);
+          throw failure(409, 'Code repair cannot target a pending reviewer or merge operation.');
+        }
         if (reviewOperation(target)) {
           const find = adapter.reviewRequestFind || adapter.findReviewRequest;
           let remote;
