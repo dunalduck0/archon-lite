@@ -34,6 +34,8 @@ export interface ScriptedAgentOptions {
   openError?: (attempt: number) => AgentErrorCategory | undefined;
   /** cancel() is recorded but changes nothing: the reply goes on, as a late SDK might (A-31). */
   ignoreCancel?: boolean;
+  /** Conversation IDs saved before this agent started (a Copilot home that kept them): a resume of one continues it. */
+  saved?: string[];
 }
 
 export interface ScriptedAgent extends Agent {
@@ -96,6 +98,7 @@ export function createScriptedAgent(options: ScriptedAgentOptions = {}): Scripte
   let conversations = 0;
   /** Conversation ID → its number; a known resumeId continues that conversation. */
   const known = new Map<string, number>();
+  for (const id of options.saved ?? []) known.set(id, ++conversations);
   const agent: ScriptedAgent = {
     opens: 0,
     resumeIds: [],

@@ -3,7 +3,7 @@
 // new credential notices (A-21) and the run states pages show (C-02).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { NOTICES, RESTART_NOTICE, RUN_LABELS, contentHashOf, createSessions, firstLineOf, noticeFor } from "../../src/sessions/sessions.ts";
+import { NOTICES, RESTART_NOTICE, RUN_LABELS, contentHashOf, createSessions, firstLineOf, noticeFor, recoveryMessage } from "../../src/sessions/sessions.ts";
 import type { Capacity, SessionEvent, Sessions, SessionsOptions } from "../../src/sessions/sessions.ts";
 import type { RunFence, StoredSession } from "../../src/store/store.ts";
 import { leaks } from "../support/hostile.ts";
@@ -358,7 +358,7 @@ test("after shutdown a late reply, delta or tool report changes nothing; the run
   assert.equal(sessions.get(run.id)?.partial, "early");
 });
 
-test("a run saved running loads held with its partial reply, never as a failed v0.5 turn; a v0.5 one still fails with the restart notice", async () => {
+test("a run saved running is recovered at load with its partial reply kept, never as a failed v0.5 turn; its queued run follows; a v0.5 one still fails with the restart notice (Flow 9)", async () => {
   const running = storedSession({
     id: "11111111-1111-4111-8111-111111111111",
     state: "running",
@@ -368,19 +368,19 @@ test("a run saved running loads held with its partial reply, never as a failed v
     eventSeq: 3,
   });
   const legacy = storedSession({ id: "22222222-2222-4222-8222-222222222222", state: "running", partial: "cut" });
-  const { sessions, agent } = setup({}, {}, createMemoryStore([running, legacy]));
+  // The Copilot home kept the run's conversation.
+  const { sessions, agent } = setup({ saved: [running.sdkSessionId ?? ""] }, {}, createMemoryStore([running, legacy]));
   await sessions.load();
-  const held = sessions.get(running.id);
-  assert.equal(held?.state, "running");
-  assert.equal(held?.partial, "half");
-  assert.equal(held?.notice, null);
-  assert.deepEqual(held?.runs.map((r) => r.status), ["running", "queued"]);
-  assert.equal(held?.eventSeq, 3);
+  await settled(sessions, running.id);
+  const recovered = sessions.get(running.id);
+  assert.deepEqual(recovered?.runs.map((r) => r.status), ["done", "done"]);
+  assert.deepEqual(recovered?.messages.slice(0, 2), [{ role: "user", text: "prompt 1 <b>", runId: storedRun(1).id }, { role: "assistant", text: "half" }]);
+  assert.equal(recovered?.notice, null);
+  assert.deepEqual(agent.sent.map((s) => s.prompt), [recoveryMessage(null), "prompt 2 <b>"]);
   const old = sessions.get(legacy.id);
   assert.equal(old?.state, "failed");
   assert.equal(old?.status, "failed");
   assert.equal(old?.notice, RESTART_NOTICE);
-  assert.equal(agent.opens, 0, "the held run waits for recovery (M-22); its queued run waits behind it");
 });
 
 test("queued runs of free sessions start after load in submission order", async () => {

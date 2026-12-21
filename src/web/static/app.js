@@ -208,6 +208,28 @@
     return controls;
   }
 
+  /** A blocked card's next action, by reason, as the server renders it. */
+  const BLOCKED_NEXT_ACTIONS = {
+    "context-lost": "Resume to start this task again in a fresh conversation that checks the working copy first, or Stop it.",
+    "no-progress": "Check the working copy, then Resume to try again, or Stop it.",
+  };
+  const BLOCKED_BEHIND = "Resume is possible once nothing is queued behind it.";
+
+  /** A blocked run's card: reason, last confirmed step and next action, as the server renders it. */
+  function blockedCard(run) {
+    if (!run.blocked) return [];
+    const card = el("div", "blocked-card");
+    card.setAttribute("role", "status");
+    const step = run.blocked.lastStep;
+    const next = (BLOCKED_NEXT_ACTIONS[run.blocked.reason] || "") + (run.canResume ? "" : " " + BLOCKED_BEHIND);
+    card.append(
+      el("p", "blocked-reason", run.blocked.notice),
+      el("p", "last-step", "Last confirmed step: " + (step ? toolLabel(step.toolName, step.summary, step.status) : "none")),
+      el("p", "next-action", next),
+    );
+    return [card];
+  }
+
   function message(m, state) {
     if (m.role === "tool") return toolEntry(m.toolName, m.summary, m.status, m.text);
     const item = el("li", "message " + m.role);
@@ -215,8 +237,8 @@
     item.append(el("div", "role", ROLE_LABELS[m.role] || ""), el("div", "text", m.text));
     const run = m.runId && view ? view.runs.find((r) => r.id === m.runId) : undefined;
     if (!run) return item;
-    // A run's prompt shows the run's state and its controls; its question, where it stands.
-    if (m.role === "user") item.append(runState("div", "run-state", run.status), ...runControls(run));
+    // A run's prompt shows the run's state, its blocked card and its controls; its question, where it stands.
+    if (m.role === "user") item.append(runState("div", "run-state", run.status), ...blockedCard(run), ...runControls(run));
     else if (m.role === "question" && state === "cancelled") item.append(el("div", "question-state", "Cancelled"));
     else if (m.role === "question" && state === "open" && run.state === "waiting") item.append(answerForm(run));
     return item;

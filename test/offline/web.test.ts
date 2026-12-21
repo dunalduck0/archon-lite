@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { after, test } from "node:test";
-import { NOTICES, RESTART_NOTICE, RESUME_NOTICE } from "../../src/sessions/sessions.ts";
+import { NOTICES, RESTART_NOTICE, RESUME_NOTICE, recoveryMessage } from "../../src/sessions/sessions.ts";
 import type { Sessions } from "../../src/sessions/sessions.ts";
 import { escapeHtml } from "../../src/web/html.ts";
 import { CONTENT_SECURITY_POLICY, createWebHandler } from "../../src/web/web.ts";
@@ -278,7 +278,7 @@ test("404 for unknown and malformed session links and sends; nothing changes", a
   await done(f);
 });
 
-test("Flow 3: after a restart old links and the list keep every session; a cut-off run keeps its text and holds its session (A-11)", async () => {
+test("Flow 3: after a restart old links and the list keep every session; a cut-off run keeps its text and is recovered in its saved conversation (A-11, Flow 9)", async () => {
   const gate = createGate();
   try {
     const f = await fixture({
@@ -292,6 +292,7 @@ test("Flow 3: after a restart old links and the list keep every session; a cut-o
       if (Date.now() > deadline) throw new Error("no partial");
       await new Promise((r) => setTimeout(r, 10));
     }
+    const resumes = f.sdk.resumes.length;
     await f.restart();
     assert.ok(f.agent.closed === false, "a new adapter serves after the restart");
     gate.release();
@@ -299,26 +300,22 @@ test("Flow 3: after a restart old links and the list keep every session; a cut-o
     const home = await page(f, "/");
     assert.equal(sessionCount(home), 2);
     assert.ok(home.indexOf(`href="${slow}"`) < home.indexOf(`href="${older}"`), "newest activity first");
-    // A run cut off by the restart is recovered by M-22; until then it keeps its text and holds the session.
-    assert.match(home, /state-running">Running</);
-    const cut = await page(f, slow);
+    // The run cut off by the restart continues in its saved conversation with C-03's restart message.
+    const cut = await idle(f, slow);
     assert.ok(cut.includes("Partial &lt;b&gt;bold&lt;/b&gt;"), "the partial text, escaped");
     assert.ok(!cut.includes("<b>bold</b>"));
+    assert.ok(cut.includes(`ok: ${recoveryMessage(null)}`), "the recovery's reply");
     assert.ok(!cut.includes(RESTART_NOTICE), "not a failed v0.5 turn");
-    assert.ok(!cut.includes("never shown"), "the cut-off run's ending is not kept");
+    assert.ok(!cut.includes(RESUME_NOTICE), "the saved conversation resumed");
+    assert.ok(!cut.includes("never shown"), "the cut-off execution's ending is not kept");
+    assert.equal(f.sdk.resumes.length, resumes + 1, "one recovery");
     assert.match(await page(f, older), /<div class="text">ok: remember me<\/div>/);
 
-    const resumes = f.sdk.resumes.length;
     assert.equal((await f.request({ path: `${older}/messages`, form: { prompt: "again" } })).status, 303);
     const followUp = await idle(f, older);
     assert.match(followUp, /<div class="text">ok: again<\/div>/);
     assert.ok(!followUp.includes(RESUME_NOTICE), "the saved SDK session resumed");
-    assert.equal(f.sdk.resumes.length, resumes + 1);
-
-    assert.equal((await f.request({ path: `${slow}/messages`, form: { prompt: "retry" } })).status, 303, "a cut-off session accepts messages");
-    const held = await page(f, slow);
-    assert.match(held, /Queued \(1\)/, "queued behind the held run");
-    assert.ok(!f.agent.sent.some((s) => s.prompt === "retry"));
+    assert.equal(f.sdk.resumes.length, resumes + 2);
     assert.deepEqual(f.logs, [SCOPES_LINE], "only the fixture's sign-in");
     await done(f);
   } finally {

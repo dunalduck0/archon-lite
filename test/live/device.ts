@@ -36,6 +36,15 @@
 //     RESTART-SERVER and waits for the operator), the question and box are still there, and an
 //     answer C1-<random> typed into the page gives a real reply carrying it: two real model
 //     requests. With --data-dir it checks the saved run waited, then finished done at epoch 2.
+//   --recover (M-22, C-03, A-11/A-31, Flow 9) runs on a reused server only (Windows; needs
+//     --data-dir): a long real reply streams, Edge is closed, the saved file shows the run running
+//     with its partial, then the server is killed abruptly (taskkill /T /F of the process listening
+//     on the --url port, checked to be `node src/main.ts`) and started again by this script on the
+//     same port and data folder (its output appended to --server-log). In a fresh Edge profile the
+//     run is recovered under its author and finishes with a real reply; the saved file shows it
+//     done at epoch 2 or more with the partial kept. If the SDK cannot resume the conversation the
+//     run shows the context-lost card instead: that is reported and Resume starts it afresh. At
+//     most three real model requests. The script stops the server it started at the end.
 //
 // Prints one line per check, exits 1 on the first failure. Never prints tokens, cookies or
 // environment values. Uses no host GitHub login: the server's child environment drops ARCHON_*
@@ -44,7 +53,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -52,7 +61,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { Page } from "playwright-core";
 import { SCOPES } from "../../src/identity/identity.ts";
-import { STOPPED_NOTICE } from "../../src/sessions/sessions.ts";
+import { BLOCKED_NOTICES, STOPPED_NOTICE } from "../../src/sessions/sessions.ts";
 import { CONTAINER_UNAVAILABLE } from "../../src/tools/tools.ts";
 import { REQUEST_REUSED, RESUME_WHEN_FREE, SESSION_COOKIE } from "../../src/web/web.ts";
 import { launchEdge } from "../e2e/edge.ts";
@@ -82,6 +91,7 @@ const { values: args } = parseArgs({
     queue: { type: "boolean", default: false },
     controls: { type: "boolean", default: false },
     question: { type: "boolean", default: false },
+    recover: { type: "boolean", default: false },
   },
   strict: true,
 });
@@ -95,12 +105,16 @@ if (!reuse && args["server-log"] !== undefined) {
   process.exit(2);
 }
 
-if ((args.queue || args.controls || args.question) && args["signin-only"]) {
-  console.error("usage: --queue, --controls and --question need Copilot replies, so not with --signin-only");
+if ((args.queue || args.controls || args.question || args.recover) && args["signin-only"]) {
+  console.error("usage: --queue, --controls, --question and --recover need Copilot replies, so not with --signin-only");
   process.exit(2);
 }
-if ([args.queue, args.controls, args.question].filter(Boolean).length > 1) {
-  console.error("usage: --queue, --controls and --question are separate runs");
+if ([args.queue, args.controls, args.question, args.recover].filter(Boolean).length > 1) {
+  console.error("usage: --queue, --controls, --question and --recover are separate runs");
+  process.exit(2);
+}
+if (args.recover && (!reuse || args["data-dir"] === undefined || process.platform !== "win32")) {
+  console.error("usage: --recover kills and restarts a reused server on Windows: it needs --url, --cookie-file and that server's --data-dir");
   process.exit(2);
 }
 
@@ -164,7 +178,7 @@ interface Server {
   output: string[];
 }
 
-async function startServer(previous?: Server): Promise<Server> {
+async function startServer(previous?: Pick<Server, "url" | "dataDir" | "output">, logFile?: string): Promise<Server> {
   const port = previous ? Number(new URL(previous.url).port) : await choosePort();
   const dataDir = previous?.dataDir ?? mkdtempSync(join(tmpdir(), "archon-device-"));
   const output: string[] = previous?.output ?? [];
@@ -173,7 +187,10 @@ async function startServer(previous?: Server): Promise<Server> {
   const server = { url: `http://127.0.0.1:${port}`, dataDir, child, output };
   for (const stream of [child.stdout, child.stderr]) {
     stream?.setEncoding("utf8");
-    stream?.on("data", (chunk: string) => output.push(...chunk.split(/\r?\n/).filter((line) => line !== "")));
+    stream?.on("data", (chunk: string) => {
+      output.push(...chunk.split(/\r?\n/).filter((line) => line !== ""));
+      if (logFile !== undefined) appendFileSync(logFile, chunk);
+    });
   }
   await until(
     async () => {
@@ -656,25 +673,143 @@ async function questionChecks(page: Page, url: string, dataDir: string | undefin
 }
 
 let server: Server | undefined;
+/** The reused server's replacement that --recover started; stopped at the end, its data folder kept. */
+let restarted: Server | undefined;
+
+const RECOVER_PROMPT =
+  "[device.ts --recover] Write the whole numbers from 1 to 500 in English words, one per line, with nothing else. Do not use any tools. " +
+  "If you are told the server restarted, continue from where your reply stopped and finish the list.";
+
+/** A disposable Edge profile holding the operator's session cookie, signed in to `url`. */
+async function signedInEdge(url: string): Promise<Page> {
+  edge = await launchEdge();
+  const page = await edge.context.newPage();
+  // CDP refuses a Secure cookie set for an http URL; the same host-only cookie set for https is
+  // the one the server would have set and Edge sends it to http://127.0.0.1 too (A-20).
+  const cookieUrl = url.replace(/^http:/, "https:");
+  await edge.context.addCookies([{ name: SESSION_COOKIE, value: readCookie(args["cookie-file"] ?? ""), url: cookieUrl, secure: true, httpOnly: true, sameSite: "Lax" }]);
+  await assertSignedIn(page, url, edge, "reused sign-in");
+  return page;
+}
+
+const powershell = (command: string) =>
+  execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+
+/** Kills the reused server abruptly with its child processes: the process listening on the port, if it is `node … src/main.ts`. */
+async function killServer(url: string): Promise<void> {
+  const port = Number(new URL(url).port);
+  const pid = Number(powershell(`(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort ${port} -State Listen | Select-Object -First 1).OwningProcess`));
+  if (!Number.isInteger(pid) || pid <= 0) throw new CheckFailed(`no process listens on port ${port}`);
+  const commandLine = powershell(`(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`);
+  if (!/node(\.exe)?"?\s.*src[\\/]main\.ts/i.test(commandLine)) throw new CheckFailed(`the process on port ${port} is not node src/main.ts; not killed`);
+  execFileSync("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore" });
+  await until(async () => ((await healthy(url)) || !(await portFree(port)) ? undefined : true), 30_000, "the killed server's port to close");
+  ok(`the server (pid ${pid}) was killed abruptly with its child processes (taskkill /T /F)`);
+}
+
+/**
+ * M-22's Flow 9 on the real SDK (C-03, A-11/A-31): a run cut off by an abrupt kill, with no
+ * browser open, is recovered once under its author after the restart and finishes with a real
+ * reply; if the SDK cannot resume its conversation it is blocked context-lost and Resume starts
+ * it afresh. Reports which happened.
+ */
+async function recoverChecks(page: Page, url: string, dataDir: string, logFile: string | undefined): Promise<void> {
+  await page.goto(url);
+  await page.locator("#new-prompt").fill(RECOVER_PROMPT);
+  await Promise.all([page.waitForURL(SESSION_URL), page.locator("form.new-session button").click()]);
+  const path = new URL(page.url()).pathname;
+  const id = path.slice(path.lastIndexOf("/") + 1);
+  await until(async () => (((await page.locator(".partial .text").textContent().catch(() => "")) ?? "").length > 80 ? true : undefined), REPLY_WAIT_MS, "the long reply to stream");
+  ok("the long real reply is streaming");
+  await edge?.close();
+  edge = undefined;
+  ok("Edge closed while the run is in progress");
+
+  const saved = () => JSON.parse(readFileSync(join(dataDir, "sessions", `${id}.json`), "utf8")) as unknown;
+  const before = await until(
+    async () => {
+      const record = saved();
+      const run = (field(record, "runs") as unknown[])[0];
+      if (field(run, "state") !== "running") throw new CheckFailed(`the run ended before the kill (${String(field(run, "state"))}); use a longer prompt`);
+      const partial = field(record, "partial");
+      return typeof partial === "string" && partial.length > 80 ? { partial, sdkSessionId: field(record, "sdkSessionId"), epoch: Number(field(run, "epoch")) } : undefined;
+    },
+    30_000,
+    "a saved checkpoint of the partial reply",
+  );
+  check(typeof before.sdkSessionId === "string", `the saved run is running at epoch ${before.epoch} with a ${before.partial.length}-character partial and its conversation ID`);
+
+  await killServer(url);
+  restarted = await startServer({ url, dataDir, output: [] }, logFile);
+  check(await healthy(url), "/healthz answers 200 after the restart");
+  page = await signedInEdge(url);
+  ok("a fresh Edge profile with the same cookie is still signed in");
+  await page.goto(`${url}${path}`);
+  check((await page.locator(".message.assistant .text").first().textContent())?.startsWith(before.partial) === true, "the partial reply saved before the kill is kept in the history");
+
+  const outcome = await until(
+    async () => {
+      await page.reload();
+      const state = (await page.locator("li.message.user .run-state").first().textContent()) ?? "";
+      return state === "Done" || state === "Blocked" || state === "Failed" ? state : undefined;
+    },
+    REPLY_WAIT_MS,
+    "the recovered run to end or block",
+  );
+  let resumed = true;
+  if (outcome === "Blocked") {
+    resumed = false;
+    const reason = (await page.locator(".blocked-card .blocked-reason").textContent()) ?? "";
+    check(reason === BLOCKED_NOTICES["context-lost"], `the run is blocked context-lost: ${reason}`);
+    console.log(`note - SDK resumeSession outcome: the conversation ${String(before.sdkSessionId)} could not be resumed after the abrupt kill; nothing was sent into a fallback conversation`);
+    await control(page, "li.message.user .run-control.resume");
+    check((await page.locator("p.error.control").count()) === 0, "Resume of the blocked run was accepted");
+    await until(
+      async () => {
+        await page.reload();
+        return (await page.locator("li.message.user .run-state").first().textContent()) === "Done" ? true : undefined;
+      },
+      REPLY_WAIT_MS,
+      "the fresh run to finish",
+    );
+  } else {
+    check(outcome === "Done", `the recovered run finished (${outcome}): ${(await page.locator(PROBLEMS).allTextContents()).join(" | ")}`);
+    console.log(`note - SDK resumeSession outcome: the conversation ${String(before.sdkSessionId)} resumed after the abrupt kill and took the restart message`);
+  }
+  const replies = await assistantTexts(page);
+  check(replies.length >= 2 && (replies.at(-1) ?? "") !== "", `a real reply after the kept partial (${replies.at(-1)?.length ?? 0} characters): ${JSON.stringify((replies.at(-1) ?? "").slice(0, 60))}`);
+  check((await page.locator(".blocked-card").count()) === 0 && (await page.locator("p.session-status").textContent()) !== "Running", "no card and nothing running at the end");
+  if (resumed) check((await page.locator(PROBLEMS).count()) === 0, "no notice: recovered without failing");
+
+  const record = saved();
+  const run = (field(record, "runs") as unknown[])[0];
+  const epoch = Number(field(run, "epoch"));
+  check(field(run, "state") === "finished" && field(run, "outcome") === "done", "the saved run finished done");
+  check(epoch >= 2 && epoch > before.epoch, `the saved run's epoch rose from ${before.epoch} to ${epoch} (at least 2)`);
+  check(Number(field(run, "recoveries")) === 0, "its recovery count was reset by the reply's progress");
+  check(resumed === (field(record, "sdkSessionId") === before.sdkSessionId), resumed ? "the same conversation ID is saved: the SDK resumed it" : "a new conversation ID is saved: Resume started afresh");
+  const messages = field(record, "messages") as unknown[];
+  check(messages.some((m) => field(m, "role") === "assistant" && String(field(m, "text")).startsWith(before.partial)), "the saved history keeps the partial reply");
+  const lines = restarted.output.filter((line) => / turn failed: | run blocked: | save failed| save fenced/.test(line));
+  check(lines.length === (resumed ? 0 : 1), `the restarted server logged ${lines.length === 0 ? "no failure" : lines.join(" | ")}`);
+}
+
 let edge: Edge | undefined;
 let failed = false;
 try {
   const url = reuse ? (args.url ?? "").replace(/\/+$/, "") : (server = await startServer()).url;
   if (!/^https?:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new CheckFailed("--url must be http(s)://127.0.0.1:<port>");
   check(await healthy(url), "/healthz answers 200");
-  edge = await launchEdge();
-  ok("headless Edge with a disposable profile");
-  const page = await edge.context.newPage();
+  let page: Page;
   if (reuse) {
-    // CDP refuses a Secure cookie set for an http URL; the same host-only cookie set for https is
-    // the one the server would have set and Edge sends it to http://127.0.0.1 too (A-20).
-    const cookieUrl = url.replace(/^http:/, "https:");
-    await edge.context.addCookies([{ name: SESSION_COOKIE, value: readCookie(args["cookie-file"] ?? ""), url: cookieUrl, secure: true, httpOnly: true, sameSite: "Lax" }]);
-    await assertSignedIn(page, url, edge, "reused sign-in");
+    page = await signedInEdge(url);
   } else {
+    edge = await launchEdge();
+    page = await edge.context.newPage();
     await signIn(page, url);
     await assertSignedIn(page, url, edge, "new sign-in");
   }
+  ok("headless Edge with a disposable profile");
   await capacityCheck(page, url, server?.output);
   scopesCheck(reuse ? (args["server-log"] === undefined ? undefined : serverLog(args["server-log"])) : server?.output);
   if (args["signin-only"]) {
@@ -685,6 +820,8 @@ try {
     await controlChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
   } else if (args.question) {
     await questionChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
+  } else if (args.recover) {
+    await recoverChecks(page, url, args["data-dir"] ?? "", args["server-log"]);
   } else {
     await repositoryChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
     await chatOnlyCheck(page, url);
@@ -693,11 +830,19 @@ try {
 } catch (error) {
   failed = true;
   console.log(`FAIL - ${error instanceof CheckFailed ? error.message : error instanceof Error ? error.name + ": " + error.message.split("\n")[0] : "unexpected failure"}`);
-  if (server) for (const line of server.output.slice(-20)) console.log(`server: ${line}`);
+  for (const line of (server ?? restarted)?.output.slice(-20) ?? []) console.log(`server: ${line}`);
 } finally {
   await edge?.close().catch(() => {});
   if (server) await stopServer(server).catch(() => {});
+  if (restarted?.child.pid !== undefined && restarted.child.exitCode === null) {
+    try {
+      execFileSync("taskkill", ["/T", "/F", "/PID", String(restarted.child.pid)], { stdio: "ignore" });
+    } catch {
+      // Already gone.
+    }
+  }
   if (server) console.log("cleaned up: Edge profile removed, server stopped, data folder deleted");
+  else if (restarted) console.log("cleaned up: Edge profile removed, the restarted server stopped, its data folder kept");
   else console.log("cleaned up: Edge profile removed");
 }
 process.exit(failed ? 1 : 0);

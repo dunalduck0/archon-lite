@@ -303,7 +303,8 @@ test("a waiting run and its question survive a restart: it holds the session wit
   const queued = await sendRun(first.sessions, run.id, "later", OWNER_ID);
   await first.sessions.shutdown();
 
-  const second = setup(asking(), {}, store);
+  // The Copilot home kept the conversation (C-04): the answer continues it.
+  const second = setup({ ...asking(), saved: ["conversation-1"] }, {}, store);
   await second.sessions.load();
   await sleep(30);
   assert.equal(second.agent.opens, 0, "nothing executes for a waiting run");
@@ -334,7 +335,7 @@ test("an answer saved just before a restart is sent once the run starts again (A
   saved.eventSeq += 1;
   await store.save(saved);
 
-  const second = setup(asking(), {}, store);
+  const second = setup({ ...asking(), saved: ["conversation-1"] }, {}, store);
   await second.sessions.load();
   await waitFor(() => runOf(second.sessions, run.id, run.runId)?.status === "done", "the answered run to finish");
   assert.deepEqual(second.agent.sent.map((s) => s.prompt), [answerMessage(ANSWER)]);

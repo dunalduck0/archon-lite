@@ -138,6 +138,12 @@ h1 { font-size: 1.3rem; margin: 0; overflow-wrap: anywhere; }
 
 .question-state { font-size: 0.8rem; margin-top: 4px; color: var(--muted); }
 
+.blocked-card { margin-top: 8px; padding: 8px 10px; border: 2px solid var(--error); border-radius: 6px; background: var(--notice); overflow-wrap: anywhere; }
+
+.blocked-card p { margin: 0 0 4px; }
+
+.blocked-card .blocked-reason { font-weight: 600; }
+
 form.answer { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 
 form.answer button { align-self: flex-start; }

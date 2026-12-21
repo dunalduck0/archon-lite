@@ -427,7 +427,8 @@ test("a stopped run survives a restart and can be resumed there; a Resume that c
   await before.sessions.shutdown();
   gate.release();
 
-  const after = setup(gated({}), {}, store);
+  // The Copilot home kept the conversation (C-04): the Resume continues it.
+  const after = setup({ ...gated({}), saved: ["conversation-1"] }, {}, store);
   await after.sessions.load();
   const view = after.sessions.get(run.id);
   assert.deepEqual(view?.runs.map((r) => [r.state, r.started, r.canStop, r.canResume]), [["stopped", true, false, true]]);

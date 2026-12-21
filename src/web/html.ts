@@ -3,7 +3,7 @@
 // in-page sending; without it the forms work on their own.
 import { randomUUID } from "node:crypto";
 import { ANSWER_LIMIT, RUN_LABELS } from "../sessions/sessions.ts";
-import type { Capacity, Message, RunStatus, RunView, SessionSummary, SessionView } from "../sessions/sessions.ts";
+import type { BlockedCard, BlockedReason, Capacity, Message, RunStatus, RunView, SessionSummary, SessionView } from "../sessions/sessions.ts";
 
 export const PROMPT_LIMIT = 20_000;
 /** The Repository field's length: owner (39), "/" and name (100). */
@@ -200,12 +200,36 @@ function runControls(account: Account, sessionId: string, run: RunView): string 
   return (run.canStop ? runControl(account, sessionId, run, "stop") : "") + (run.canResume ? runControl(account, sessionId, run, "resume") : "");
 }
 
+/** A blocked card's next action, by reason (C-02); `app.js` shows the same. */
+export const BLOCKED_NEXT_ACTIONS: Readonly<Record<BlockedReason, string>> = {
+  "context-lost": "Resume to start this task again in a fresh conversation that checks the working copy first, or Stop it.",
+  "no-progress": "Check the working copy, then Resume to try again, or Stop it.",
+};
+/** Added while queued runs wait behind the blocked run, which can then only be stopped (C-03). */
+export const BLOCKED_BEHIND = "Resume is possible once nothing is queued behind it.";
+
+/** What the card names as the last confirmed step: the run's last finished tool entry, if any (C-03). */
+function lastStepLabel(card: BlockedCard): string {
+  return card.lastStep ? toolLabel(card.lastStep.toolName, card.lastStep.summary, card.lastStep.status) : "none";
+}
+
+/** A blocked run's card under its prompt: reason, last confirmed step and next action, all escaped (C-02, A-03). */
+function blockedCard(run: RunView): string {
+  if (!run.blocked) return "";
+  const next = BLOCKED_NEXT_ACTIONS[run.blocked.reason] + (run.canResume ? "" : ` ${BLOCKED_BEHIND}`);
+  return (
+    `<div class="blocked-card" role="status"><p class="blocked-reason">${escapeHtml(run.blocked.notice)}</p>` +
+    `<p class="last-step">Last confirmed step: ${escapeHtml(lastStepLabel(run.blocked))}</p>` +
+    `<p class="next-action">${escapeHtml(next)}</p></div>`
+  );
+}
+
 function message(m: Message, runs: ReadonlyMap<string, RunView>, controls: (run: RunView) => string, question: (run: RunView) => string): string {
   if (m.role === "tool") return toolEntry(m.toolName ?? "", m.summary ?? "", m.status ?? "", m.text);
   const alert = m.role === "notice" ? ' role="alert"' : "";
   const run = m.runId !== undefined ? runs.get(m.runId) : undefined;
-  // A run's prompt shows the run's state and its controls; its question, where it stands (C-02).
-  const extra = !run ? "" : m.role === "user" ? runState("div", "run-state", run.status) + controls(run) : m.role === "question" ? question(run) : "";
+  // A run's prompt shows the run's state, its blocked card and its controls; its question, where it stands (C-02).
+  const extra = !run ? "" : m.role === "user" ? runState("div", "run-state", run.status) + blockedCard(run) + controls(run) : m.role === "question" ? question(run) : "";
   return (
     `<li class="message ${m.role}"${alert}><div class="role">${ROLE_LABELS[m.role]}</div>` +
     `<div class="text">${escapeHtml(m.text)}</div>${extra}</li>`

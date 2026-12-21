@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright-core";
-import { NOTICES, RESUME_MESSAGE, RESUME_NOTICE, answerMessage, branchFor, titleOf } from "../../src/sessions/sessions.ts";
-import { INVALID_REPOSITORY } from "../../src/web/html.ts";
+import { BLOCKED_NOTICES, CONTEXT_LOST_MESSAGE, NOTICES, RESUME_MESSAGE, RESUME_NOTICE, answerMessage, branchFor, recoveryMessage, titleOf } from "../../src/sessions/sessions.ts";
+import { BLOCKED_NEXT_ACTIONS, INVALID_REPOSITORY } from "../../src/web/html.ts";
 import { createFakeRunner } from "../support/fake-runner.ts";
 import { bareRepo, fileUrl } from "../support/git-fixture.ts";
 import { FAKE_TOKEN } from "../support/hostile.ts";
@@ -379,12 +379,17 @@ test("a dropped connection reconnects to current content without duplicates; reo
   await reopened.close();
 });
 
-test("an open page reconnects across a restart to the saved partial, held as Running with sends queued behind it; a fresh conversation shows the resume notice live (Flow 3, A-11)", async () => {
+test("an open page reconnects across a restart while the cut-off run is recovered in its conversation: its saved partial kept, a send queued behind it; a fresh conversation shows the resume notice live (Flows 3, 9, A-11)", async () => {
   const hold = gate();
+  const recovering = gate();
   let lost = false;
   const f = await fixture({
     reply: (prompt) =>
-      prompt === "cut" ? { deltas: HOSTILE_DELTAS, hold: hold.promise, final: "never shown" } : { deltas: ["fresh ", "reply"], delayMs: 400 },
+      prompt === "cut"
+        ? { deltas: HOSTILE_DELTAS, hold: hold.promise, final: "never shown" }
+        : prompt === recoveryMessage(null)
+          ? { deltas: ["recovered"], hold: recovering.promise, final: "recovered reply" }
+          : { deltas: ["fresh ", "reply"], delayMs: 400 },
     resumeSession: () => {
       if (lost) throw missingSessionError();
     },
@@ -399,18 +404,22 @@ test("an open page reconnects across a restart to the saved partial, held as Run
   hold.release();
   await until(async () => (await page.locator("p.live").count()) === 1, "the dropped connection");
   await until(async () => (await page.locator("p.live").count()) === 0, "the live connection again");
-  // Until M-22 resumes it, the cut-off run is held as Running with its saved partial (C-03).
-  await until(async () => ((await page.locator(".partial .text").textContent()) ?? "") === HOSTILE_DELTAS.join(""), "the saved partial");
-  assert.deepEqual(await messages(page), ["user: cut", `assistant partial: ${HOSTILE_DELTAS.join("")}`], "no duplicates and no restart notice");
-  assert.equal(await page.locator(".partial .text").innerText(), HOSTILE_DELTAS.join(""));
+  // The saved partial joined the history; the recovery streams its own reply after it (C-03).
+  await until(async () => ((await page.locator(".partial .text").textContent()) ?? "") === "recovered", "the recovery's live reply");
+  assert.deepEqual(await messages(page), ["user: cut", `assistant: ${HOSTILE_DELTAS.join("")}`, "assistant partial: recovered"], "no duplicates and no restart notice");
+  assert.equal(await page.locator(".message.assistant .text").first().innerText(), HOSTILE_DELTAS.join(""));
   assert.equal(await status(page), "Running");
   await assertNoInjection(page);
   assert.equal(await page.evaluate("window.__samePage"), true, "the same page, reconnected");
-  assert.equal(await disabled(page), false, "a held session accepts messages");
+  assert.equal(await disabled(page), false, "a recovering session accepts messages");
   await sendInPage(page, "after");
-  await until(async () => (await queued(page)).length === 1, "the send queued behind the held run");
+  await until(async () => (await queued(page)).length === 1, "the send queued behind the recovering run");
   assert.deepEqual(await queued(page), ["after | Queued"]);
   assert.ok(!f.agent.sent.some((s) => s.prompt === "after"), "nothing ran yet");
+  recovering.release();
+  await until(() => replied(page, 5), "the recovered run and the queued one");
+  assert.deepEqual(await messages(page), ["user: cut", `assistant: ${HOSTILE_DELTAS.join("")}`, "assistant: recovered reply", "user: after", "assistant: fresh reply"]);
+  assert.equal(await page.locator(".message.user .run-state").first().textContent(), "Done");
 
   lost = true;
   await page.goto(other);
@@ -426,7 +435,45 @@ test("an open page reconnects across a restart to the saved partial, held as Run
   assert.deepEqual(await messages(page), history, "the same history on load");
   assert.equal(page.url(), other);
   await page.goto(url);
-  assert.deepEqual(await queued(page), ["after | Queued"], "still queued on load");
+  assert.equal(await page.locator("section.queued").count(), 0, "nothing left queued");
+  assert.deepEqual(page.problems, []);
+  await page.close();
+});
+
+test("a run whose conversation is lost in a restart shows the blocked card live; Resume starts it fresh with the warning and finishes Done (Flow 9, C-02, A-03)", async () => {
+  const hold = gate();
+  let lost = false;
+  const f = await fixture({
+    reply: (prompt) =>
+      prompt === "long task" ? { deltas: ["half "], hold: hold.promise, final: "never shown" } : { deltas: [`Fresh: ${prompt.split("\n")[0]}`] },
+    resumeSession: () => {
+      if (lost) throw missingSessionError();
+    },
+  });
+  const page = await tab();
+  const url = await startSession(page, f.url, "long task");
+  await until(async () => ((await page.locator(".partial .text").textContent()) ?? "") === "half ", "the live partial");
+  lost = true;
+  await f.restart();
+  hold.release();
+  await until(async () => (await page.locator(".blocked-card").count()) === 1, "the blocked card, live");
+  assert.equal(await page.locator(".blocked-card .blocked-reason").textContent(), BLOCKED_NOTICES["context-lost"]);
+  assert.equal(await page.locator(".blocked-card .last-step").textContent(), "Last confirmed step: none");
+  assert.equal(await page.locator(".blocked-card .next-action").textContent(), BLOCKED_NEXT_ACTIONS["context-lost"]);
+  assert.equal(await page.locator(".message.user .run-state").textContent(), "Blocked");
+  assert.deepEqual(await messages(page), ["user: long task", "assistant: half ", `notice: ${BLOCKED_NOTICES["context-lost"]}`]);
+  assert.equal(await page.locator(".message.user .run-control.resume").count(), 1, "Resume");
+  assert.equal(await page.locator(".message.user .run-control.stop").count(), 1, "and Stop");
+  assert.deepEqual(f.agent.sent.map((s) => s.prompt), ["long task"], "nothing sent into the fallback conversation");
+  await page.reload();
+  assert.equal(await page.locator(".blocked-card .next-action").textContent(), BLOCKED_NEXT_ACTIONS["context-lost"], "the same card on load");
+
+  await Promise.all([page.waitForURL(url), page.locator(".message.user .run-control.resume button").click()]);
+  await until(async () => (await page.locator(".message.user .run-state").textContent()) === "Done", "the fresh run to finish");
+  await until(() => replied(page, 4), "the fresh reply");
+  assert.equal(await page.locator(".blocked-card").count(), 0, "no card once it ran");
+  assert.equal((await messages(page)).at(-1), `assistant: Fresh: ${CONTEXT_LOST_MESSAGE}`);
+  assert.deepEqual(f.agent.sent.map((s) => s.prompt), ["long task", `${CONTEXT_LOST_MESSAGE}\n\nlong task`]);
   assert.deepEqual(page.problems, []);
   await page.close();
 });

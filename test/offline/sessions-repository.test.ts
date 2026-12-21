@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { AgentError } from "../../src/agent/agent.ts";
 import type { Agent, AgentTool } from "../../src/agent/agent.ts";
-import { NOTICES, RESTART_NOTICE, branchFor, createSessions, isRepository, noticeFor } from "../../src/sessions/sessions.ts";
+import { NOTICES, RESTART_NOTICE, branchFor, createSessions, isRepository, noticeFor, recoveryMessage } from "../../src/sessions/sessions.ts";
 import type { SessionEvent, SessionsOptions } from "../../src/sessions/sessions.ts";
 import { assertSession } from "../../src/store/store.ts";
 import type { StoredSession } from "../../src/store/store.ts";
@@ -478,7 +478,7 @@ test("clone-failed lets the next send retry; worktree-missing stops every turn w
   assert.equal(lost.requests.length, 2);
 });
 
-test("a call running at shutdown is saved as pending and its late finish changes nothing; the running run reloads held, not as a failed v0.5 turn (C-03, A-11)", async () => {
+test("a call running at shutdown is saved as pending and its late finish changes nothing; the running run is recovered with the call interrupted, not as a failed v0.5 turn (C-03, A-11, Flow 9)", async () => {
   const gate = createGate();
   const runner = createFakeRunner([
     async () => {
@@ -506,14 +506,19 @@ test("a call running at shutdown is saved as pending and its late finish changes
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(store.saved.get(created.id)?.messages.length, 1, "the late finish saved nothing");
 
-  const second = createSessions(createScriptedAgent(), store, tokenStub(), toolOptions(scriptedWorkspaces()));
+  const agent2 = createScriptedAgent({ saved: ["conversation-1"] });
+  const second = createSessions(agent2, store, tokenStub(), toolOptions(scriptedWorkspaces()));
   await second.load();
+  await waitFor(() => second.get(created.id)?.state === "idle", "the recovered run finishes");
   const view = second.get(created.id);
-  // Recovering it (an interrupted entry and the restart text) is M-22's; until then it holds the session.
-  assert.deepEqual(view?.messages, [{ role: "user", text: "test it", runId: created.runId }]);
-  assert.equal(view?.state, "running");
+  assert.deepEqual(view?.messages.slice(0, 2), [
+    { role: "user", text: "test it", runId: created.runId },
+    { role: "tool", text: "", toolName: "run_command", summary: "npm test", status: "interrupted" },
+  ]);
   assert.equal(view?.notice, null);
-  assert.deepEqual(view?.runningTool, { toolName: "run_command", summary: "npm test" });
+  assert.equal(view?.runningTool, null);
+  assert.deepEqual(agent2.resumeIds, ["conversation-1"]);
+  assert.deepEqual(agent2.sent.map((s) => s.prompt), [recoveryMessage("run_command")]);
 });
 
 test("a turn that fails during a call keeps it once as interrupted, before the notice; the call's late finish is ignored", async () => {

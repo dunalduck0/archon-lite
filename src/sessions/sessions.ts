@@ -6,11 +6,11 @@ import { AgentError, errorTypeName } from "../agent/agent.ts";
 import type { Agent, AgentTool, Conversation, OpenOptions } from "../agent/agent.ts";
 import type { Identity } from "../identity/identity.ts";
 import { SESSION_FORMAT_VERSION, cutToolText, isGithubId, sessionStateOf } from "../store/store.ts";
-import type { PendingTool, RunFence, RunState, SessionStore, StoredMessage, StoredRun, StoredSession, ToolStatus } from "../store/store.ts";
+import type { BlockedReason, PendingTool, RunFence, RunState, SessionStore, StoredMessage, StoredRun, StoredSession, ToolStatus } from "../store/store.ts";
 import type { ToolContext, ToolReport, Tools } from "../tools/tools.ts";
 import type { Workspaces } from "../workspaces/workspaces.ts";
 
-export type { RunState } from "../store/store.ts";
+export type { BlockedReason, RunState } from "../store/store.ts";
 
 /** The legacy turn state: `running` while a run is queued or running, `failed` after a failed run. */
 export type SessionState = "idle" | "running" | "failed";
@@ -67,6 +67,15 @@ export interface RunView {
   canResume: boolean;
   /** Its last question is still open: waiting for an answer, or asked by the execution still running (C-03). */
   asking: boolean;
+  /** A blocked run's card (C-02); null otherwise. */
+  blocked: BlockedCard | null;
+}
+
+/** Why a run is blocked, as its notice, and its last confirmed step: its last tool entry that finished, if any (C-03). */
+export interface BlockedCard {
+  reason: BlockedReason;
+  notice: string;
+  lastStep: { toolName: string; summary: string; status: ToolStatus } | null;
 }
 
 export interface SessionView extends SessionSummary {
@@ -189,7 +198,8 @@ export interface Sessions {
   subscribe(scope: Scope, listener: (event: SessionEvent) => void): () => void;
   /**
    * Reads every saved session; call once, before serving. A v0.5 session saved running loads as
-   * failed with the restart notice; runs load as saved, and queued runs of free sessions start.
+   * failed with the restart notice; runs load as saved, and each running run is saved for recovery
+   * (or blocked) before this resolves; recoveries, then queued runs of free sessions, start.
    */
   load(): Promise<void>;
   /** Shutdown (not Stop): saves running runs as running and waits for every save; nothing acts afterwards. */
@@ -245,6 +255,24 @@ export function noticeFor(kind: FailureKind, repository: string | null): string 
 
 /** Failures that end even a run that asked: access must be restored before it can go on (C-03). */
 const AUTHORIZATION_KINDS: ReadonlySet<FailureKind> = new Set(["signin-needed", "copilot-refused", "github-refused"]);
+
+/** What a recovery execution sends once its conversation resumes (C-03); the tool clause only if a call was cut off. */
+export function recoveryMessage(toolName: string | null): string {
+  const tool = toolName === null ? "" : ` Your last tool call (${toolName}) may not have finished.`;
+  return `The server restarted while you were working.${tool} Check the working copy and continue.`;
+}
+
+/** Comes before the prompt when the author resumes a run blocked by `context-lost`, in a fresh conversation (C-03). */
+export const CONTEXT_LOST_MESSAGE = "Earlier context for this task was lost in a restart. Check the working copy before repeating anything.";
+
+/** Each block's fixed notice (C-03). */
+export const BLOCKED_NOTICES: Readonly<Record<BlockedReason, string>> = {
+  "context-lost": "The conversation could not be resumed after a restart.",
+  "no-progress": "The run was recovered 3 times after restarts without progress.",
+};
+
+/** The recovery in a row, without a new tool entry or reply, that blocks the run with `no-progress` (C-03). */
+export const NO_PROGRESS_LIMIT = 3;
 
 /** Ends a v0.5 turn that was cut off by a restart. */
 export const RESTART_NOTICE = "The server restarted during this reply. Send again.";
@@ -349,6 +377,8 @@ interface SessionRecord {
   stopping: { runId: string; done: Promise<void> } | null;
   /** A stopped execution still ending: it holds the session and its slot until then (C-03). */
   draining: boolean;
+  /** A running run loaded from the store, waiting for its recovery execution (Flow 9). */
+  recovery: Recovery | null;
   /** Saves of this session, one after another. */
   chain: Promise<unknown>;
   /** A best-effort save waiting in the chain; it saves the state current when it runs. */
@@ -369,6 +399,24 @@ class WorkingCopyFailure extends Error {
     super(kind);
     this.kind = kind;
   }
+}
+
+/** A continuing execution's saved conversation could not be resumed; nothing was sent (C-03). */
+class ContextLost extends Error {}
+
+/**
+ * How an execution opens its conversation (C-03): `start` (a run's first execution) resumes the
+ * session's conversation or starts a new one with RESUME_NOTICE; `continue` (a recovery, Resume or
+ * answer) must resume it, else the run blocks with `context-lost`; `fresh` starts a new one.
+ */
+type OpenMode = "start" | "continue" | "fresh";
+
+/** A running run loaded from the store: saved for recovery (its epoch raised) once `message` is known. */
+interface Recovery {
+  runId: string;
+  /** What the recovery execution sends, and how it opens; unset until the recovery is saved. */
+  message?: string;
+  mode?: OpenMode;
 }
 
 /** A copy of the record whose runs and messages can change without touching it. */
@@ -431,6 +479,7 @@ export function createSessions(
       starting: null,
       stopping: null,
       draining: false,
+      recovery: null,
       chain: Promise.resolve(),
       pendingSave: undefined,
       checkpoint: undefined,
@@ -495,13 +544,15 @@ export function createSessions(
   /**
    * Saves the session with `change` applied, and applies it in memory only once saved, so nothing
    * acts on an unsaved run or epoch (A-30, A-31). `change` must give the same result both times;
-   * it may return the fence the save must pass instead of the running run's.
+   * it may return the fence the save must pass instead of the running run's. `result` learns whether the save was fenced.
    */
-  function commit(record: SessionRecord, change: (draft: SessionRecord) => RunFence | void): Promise<boolean> {
+  function commit(record: SessionRecord, change: (draft: SessionRecord) => RunFence | void, result?: { outcome?: "saved" | "fenced" | "failed" }): Promise<boolean> {
     return enqueue(record, async () => {
       const draft = draftOf(record);
       const fence = change(draft);
-      if ((await write(stored(draft), fence ?? undefined)) !== "saved") return false;
+      const outcome = await write(stored(draft), fence ?? undefined);
+      if (result) result.outcome = outcome;
+      if (outcome !== "saved") return false;
       change(record);
       return true;
     });
@@ -562,7 +613,15 @@ export function createSessions(
       canStop: run.state === "queued" || holds(run),
       canResume: (run.state === "stopped" || run.state === "blocked") && freeFor(record, run.id),
       asking: run.question !== undefined,
+      blocked: run.state === "blocked" && run.blockedReason !== undefined ? blockedCard(record, run.id, run.blockedReason) : null,
     }));
+  }
+
+  /** The card of a blocked run: its reason, notice and last confirmed step, its last tool entry not cut off (C-02, C-03). */
+  function blockedCard(record: SessionRecord, runId: string, reason: BlockedReason): BlockedCard {
+    const step = record.messages.findLast((m) => m.runId === runId && m.role === "tool" && m.status !== "interrupted");
+    const lastStep = step?.toolName !== undefined && step.status !== undefined ? { toolName: step.toolName, summary: step.summary ?? "", status: step.status } : null;
+    return { reason, notice: BLOCKED_NOTICES[reason], lastStep };
   }
 
   function emit(id: string, event: SessionEvent): void {
@@ -592,10 +651,11 @@ export function createSessions(
 
   // Scheduling --------------------------------------------------------------
 
-  /** A free session with a queued run joins the ready order once (C-03). */
+  /** A free session with a queued run, or a recovery not yet executing, joins the ready order once (C-03). */
   function markReady(record: SessionRecord): void {
-    if (stopped || held(record) || !oldestQueued(record) || ready.includes(record)) return;
-    ready.push(record);
+    if (stopped || ready.includes(record)) return;
+    const waiting = record.recovery !== null ? record.starting === null && record.execution === null : !held(record) && oldestQueued(record) !== undefined;
+    if (waiting) ready.push(record);
   }
 
   /** Starts ready sessions' oldest queued runs while slots are free, in ready order (A-04, A-34). */
@@ -628,6 +688,7 @@ export function createSessions(
    * that cannot be saved the run stays queued at the front of the ready order and starts are paused.
    */
   async function dispatch(record: SessionRecord): Promise<void> {
+    if (record.recovery !== null) return dispatchRecovery(record, record.recovery);
     const run = oldestQueued(record);
     if (!run || held(record)) return;
     const runId = run.id;
@@ -672,14 +733,120 @@ export function createSessions(
       emitRuns(record);
       return;
     }
-    const execution: Execution = { runId, abort: new AbortController(), conversation: null, settled: Promise.resolve(), calls: new Set() };
-    record.execution = execution;
-    emit(record.id, { type: "turn-started", id: record.id, runId, prompt: run.prompt, ...(resumed ? { resumed: true as const } : {}) });
-    touch(record, startedAt);
     // A run continuing after its answer sends the answer, saved as its last entry, even across a restart.
     const last = record.messages.findLast((m) => m.runId === runId);
-    const message = !resumed ? run.prompt : last?.role === "answer" ? answerMessage(last.text) : RESUME_MESSAGE;
-    execution.settled = execute(record, run, execution, message);
+    // A Resume of a run blocked by `context-lost` (Stops since aside) starts over in a fresh conversation (C-03).
+    const lastStep = record.messages.findLast((m) => m.runId === runId && !(m.role === "notice" && m.kind === "stopped"));
+    const fresh = resumed && lastStep?.role === "notice" && lastStep.kind === "context-lost";
+    if (!resumed) begin(record, run, startedAt, false, run.prompt, "start");
+    else if (fresh) begin(record, run, startedAt, true, `${CONTEXT_LOST_MESSAGE}\n\n${run.prompt}`, "fresh");
+    else begin(record, run, startedAt, true, last?.role === "answer" ? answerMessage(last.text) : RESUME_MESSAGE, "continue");
+  }
+
+  /** Creates the run's execution, already saved running in a slot, and starts it sending `message`. */
+  function begin(record: SessionRecord, run: StoredRun, startedAt: Date, resumed: boolean, message: string, mode: OpenMode): void {
+    const execution: Execution = { runId: run.id, abort: new AbortController(), conversation: null, settled: Promise.resolve(), calls: new Set() };
+    record.execution = execution;
+    emit(record.id, { type: "turn-started", id: record.id, runId: run.id, prompt: run.prompt, ...(resumed ? { resumed: true as const } : {}) });
+    touch(record, startedAt);
+    execution.settled = execute(record, run, execution, message, mode);
+  }
+
+  /**
+   * Saves a loaded running run for recovery before anything acts (A-31): its cut-off call recorded
+   * `interrupted` and its partial reply kept in the history, its epoch raised and the recovery
+   * counted, or the run blocked with `no-progress` on the third in a row (C-03). Unsaved, the
+   * recovery stays pending; fenced, a newer process has the run and this one leaves it.
+   */
+  async function prepareRecovery(record: SessionRecord, recovery: Recovery): Promise<void> {
+    const { runId } = recovery;
+    const run = record.runs.find((r) => r.id === runId);
+    if (run?.state !== "running") {
+      record.recovery = null;
+      return;
+    }
+    // The restart message only into the run's own conversation: with none, or nothing of the run sent yet, its prompt (C-03).
+    // It was sent if it left anything after its prompt, or opened the conversation itself (the session holds nothing else).
+    const last = record.messages.findLast((m) => m.runId === runId);
+    const opened = record.sdkSessionId !== null && record.messages.every((m) => m.runId === runId);
+    const sent = opened || record.pendingTool !== null || Boolean(record.partial) || (last !== undefined && last !== record.messages.find((m) => m.runId === runId && m.role === "user"));
+    const continuing = sent && record.sdkSessionId !== null;
+    recovery.message = !continuing
+      ? run.prompt
+      : last?.role === "answer" && !record.partial && record.pendingTool === null
+        ? answerMessage(last.text)
+        : recoveryMessage(record.pendingTool?.toolName ?? null);
+    recovery.mode = continuing ? "continue" : "start";
+    const result: { outcome?: "saved" | "fenced" | "failed" } = {};
+    await commit(
+      record,
+      (r) => {
+        const target = r.runs.find((x) => x.id === runId);
+        if (target?.state !== "running") return;
+        const fence = { runId, epoch: target.epoch };
+        // A tool call cut off by the restart joins the history once, before the partial reply (C-03).
+        if (r.pendingTool !== null) r.messages.push({ role: "tool", text: "", ...r.pendingTool, status: "interrupted", runId });
+        if (r.partial) r.messages.push({ role: "assistant", text: r.partial, runId });
+        r.partial = "";
+        r.pendingTool = null;
+        target.epoch += 1;
+        target.recoveries += 1;
+        if (target.recoveries >= NO_PROGRESS_LIMIT) block(r, target, "no-progress");
+        r.eventSeq++;
+        return fence;
+      },
+      result,
+    );
+    if (result.outcome === "failed") {
+      delete recovery.message;
+      delete recovery.mode;
+      return;
+    }
+    if (result.outcome === "fenced" || run.state !== "running") record.recovery = null;
+  }
+
+  /**
+   * Starts a recovery execution in a slot (Flow 9.3): the recovery is saved first if loading could
+   * not save it, then the run continues under its author, its prompt already in the history.
+   */
+  async function dispatchRecovery(record: SessionRecord, recovery: Recovery): Promise<void> {
+    if (record.starting !== null || record.execution !== null) return;
+    active++;
+    if (recovery.message === undefined) {
+      record.starting = recovery.runId;
+      await prepareRecovery(record, recovery);
+      record.starting = null;
+    }
+    const run = record.runs.find((r) => r.id === recovery.runId);
+    const { message, mode } = recovery;
+    if (stopped || record.recovery !== recovery || run?.state !== "running" || message === undefined || mode === undefined) {
+      active--;
+      if (stopped) return;
+      if (record.recovery === recovery) {
+        // Its save failed: it goes first once starts resume (Flow 5).
+        ready.unshift(record);
+        pauseStarts();
+      } else {
+        markReady(record);
+        pump();
+      }
+      emitRuns(record);
+      return;
+    }
+    record.recovery = null;
+    begin(record, run, new Date(), true, message, mode);
+  }
+
+  /** Blocks the run with `reason`: its notice joins the history and any open question is cancelled (C-03). */
+  function block(record: SessionRecord, run: StoredRun, reason: BlockedReason): void {
+    const notice = BLOCKED_NOTICES[reason];
+    run.state = "blocked";
+    run.blockedReason = reason;
+    delete run.question;
+    record.messages.push({ role: "notice", text: notice, kind: reason, runId: run.id });
+    record.notice = notice;
+    record.partial = null;
+    record.pendingTool = null;
   }
 
   /** Ends the execution: the run finished as `outcome`, its slot released and the next run started. */
@@ -725,6 +892,12 @@ export function createSessions(
     else if (current()) act();
   }
 
+  /** A new tool entry or reply is progress: the run's count of fruitless recoveries starts over (C-03). */
+  function resetRecoveries(record: SessionRecord, runId: string): void {
+    const run = record.runs.find((r) => r.id === runId);
+    if (run) run.recoveries = 0;
+  }
+
   /** A call's start becomes the pending tool (saved); its finish becomes a tool entry before the reply (C-03). */
   function reportTool(record: SessionRecord, runId: string, event: ToolReport): void {
     const { name: toolName, summary } = event;
@@ -739,6 +912,7 @@ export function createSessions(
       const text = cutToolText(event.output);
       record.pendingTool = null;
       record.messages.push({ role: "tool", text, toolName, summary, status: event.status, runId });
+      resetRecoveries(record, runId);
       record.eventSeq++;
       emit(record.id, { type: "tool-finished", id: record.id, toolName, summary, status: event.status, text });
     }
@@ -824,12 +998,12 @@ export function createSessions(
    * run first prepares its working copy and opens with the session's tools; no run has a time
    * limit of its own, only its steps do (C-04).
    */
-  async function startConversation(record: SessionRecord, run: StoredRun, execution: Execution, current: () => boolean, live: () => Promise<boolean>): Promise<Conversation | undefined> {
+  async function startConversation(record: SessionRecord, run: StoredRun, execution: Execution, current: () => boolean, live: () => Promise<boolean>, mode: OpenMode): Promise<Conversation | undefined> {
     const token = identity.tokenFor(run.authorId);
     if (token === undefined || token === "expired") throw new SigninNeeded();
     const runTools = await sessionTools(record, run, execution, current, live, token);
     if (!(await live())) return undefined;
-    const resumeId = record.sdkSessionId ?? undefined;
+    const resumeId = mode === "fresh" ? undefined : (record.sdkSessionId ?? undefined);
     const open: OpenOptions = { user: { githubId: run.authorId, token } };
     if (resumeId !== undefined) open.resumeId = resumeId;
     if (runTools !== undefined) open.tools = runTools;
@@ -837,6 +1011,11 @@ export function createSessions(
     if (!(await live())) {
       conversation.cancel();
       return undefined;
+    }
+    // A continuation never goes on in a conversation that lacks the run's context: nothing is sent (C-03).
+    if (mode === "continue" && resumeId !== undefined && !conversation.resumed) {
+      conversation.cancel();
+      throw new ContextLost();
     }
     execution.conversation = conversation;
     let changed = conversation.id !== record.sdkSessionId;
@@ -856,7 +1035,7 @@ export function createSessions(
    * moved on is dropped (A-31). While a Stop of the run is being saved it acts on nothing: its
    * callbacks and each later step wait to learn whether the Stop was saved.
    */
-  async function execute(record: SessionRecord, run: StoredRun, execution: Execution, message: string): Promise<void> {
+  async function execute(record: SessionRecord, run: StoredRun, execution: Execution, message: string, mode: OpenMode): Promise<void> {
     const runId = run.id;
     const current = () => !stopped && record.execution === execution && record.stopping?.runId !== runId;
     const live = async () => {
@@ -866,11 +1045,12 @@ export function createSessions(
     try {
       // Nothing is prepared or opened with the author's token while a Stop of the run is being saved.
       if (!(await live())) return;
-      const conversation = await startConversation(record, run, execution, current, live);
+      const conversation = await startConversation(record, run, execution, current, live, mode);
       if (!conversation || !(await live())) return;
       const final = await conversation.send(message, (text) =>
         whenKnown(record, runId, current, () => {
           record.partial += text;
+          run.recoveries = 0;
           emit(record.id, { type: "reply-delta", id: record.id, text });
           scheduleCheckpoint(record, current);
         }),
@@ -885,12 +1065,19 @@ export function createSessions(
       finish(record, run, "done", { type: "turn-finished", id: record.id, reply: final });
     } catch (error) {
       if (!(await live())) return;
-      const { kind, typeName } = failureOf(error);
-      log(`session ${record.id} turn failed: ${kind} (${typeName})`);
       // A call still running when the run failed joins the history once, before the partial reply.
       if (record.pendingTool !== null) record.messages.push({ role: "tool", text: "", ...record.pendingTool, status: "interrupted", runId });
       const partial = record.partial || null;
       if (partial) record.messages.push({ role: "assistant", text: partial, runId });
+      // A continuation that lost its conversation blocks for the author, asked or not (C-03).
+      if (error instanceof ContextLost) {
+        log(`session ${record.id} run blocked: context-lost`);
+        block(record, run, "context-lost");
+        release(record, { type: "turn-failed", id: record.id, partial, notice: BLOCKED_NOTICES["context-lost"] });
+        return;
+      }
+      const { kind, typeName } = failureOf(error);
+      log(`session ${record.id} turn failed: ${kind} (${typeName})`);
       // Once asked, only an authorization failure ends the run; any other end waits for the answer (C-03).
       if (run.question !== undefined && !AUTHORIZATION_KINDS.has(kind)) {
         wait(record, run, partial);
@@ -1072,6 +1259,11 @@ export function createSessions(
     if (!saved) return "unavailable";
     if (prior === "finished") return "ended";
     if (prior === "stopped") return "ok";
+    // A recovery not yet executing never will (A-32).
+    if (record.recovery?.runId === runId) {
+      record.recovery = null;
+      if (ready.includes(record)) ready.splice(ready.indexOf(record), 1);
+    }
     const execution = record.execution;
     if (execution?.runId === runId) {
       record.execution = null;
@@ -1113,6 +1305,8 @@ export function createSessions(
       target.state = "queued";
       delete target.endedAt;
       delete target.blockedReason;
+      // The author's Resume starts the count of fruitless recoveries over (C-03).
+      target.recoveries = 0;
       r.eventSeq++;
       r.lastActivity = at;
     });
@@ -1162,7 +1356,7 @@ export function createSessions(
   /**
    * Turns a saved session back into a record. A session without runs cut off mid-turn (v0.5)
    * becomes failed with the restart notice; one with runs loads as saved, runs included, and a
-   * running run keeps its partial reply and holds the session until it is recovered (M-22).
+   * running run keeps its partial reply and cut-off call until its recovery is saved (Flow 9).
    */
   function recover(saved: StoredSession): SessionRecord {
     const record = newRecord(saved.id, saved.title, saved.authorId);
@@ -1175,10 +1369,12 @@ export function createSessions(
     record.worktree = saved.worktree ?? null;
     record.runs = saved.runs.map((run) => ({ ...run }));
     record.eventSeq = saved.eventSeq;
-    if (saved.state === "running" && saved.runs.length > 0) {
+    const running = record.runs.find((run) => run.state === "running");
+    if (running) {
       record.partial = saved.partial ?? "";
       record.pendingTool = saved.pendingTool ? { ...saved.pendingTool } : null;
-    } else if (saved.state === "running") {
+      record.recovery = { runId: running.id };
+    } else if (saved.state === "running" && saved.runs.length === 0) {
       // A tool call cut off by the restart joins the history once, before the partial reply (C-03).
       if (saved.pendingTool) {
         const { toolName, summary } = saved.pendingTool;
@@ -1243,10 +1439,16 @@ export function createSessions(
         records.set(record.id, record);
         for (const run of record.runs) requests.set(requestKey(run.authorId, run.requestId), { record, runId: run.id });
       }
-      // Queued runs of free sessions start in submission order (Flow 9.4).
+      // Running runs are saved for recovery, each with a new epoch, before anything acts or is served (Flow 9.3, A-31).
+      const recovering = [...records.values()].filter((record) => record.recovery !== null);
+      await Promise.all(recovering.map((record) => (record.recovery ? prepareRecovery(record, record.recovery) : undefined)));
+      // Recoveries take slots first, the earliest started first; then queued runs of free sessions in submission order (Flow 9.4).
+      const startedAt = (record: SessionRecord) => record.runs.find((run) => run.id === record.recovery?.runId)?.startedAt ?? "";
       const waiting = [...records.values()].filter((record) => !held(record) && oldestQueued(record) !== undefined);
       const createdAt = (record: SessionRecord) => oldestQueued(record)?.createdAt ?? "";
-      for (const record of waiting.sort((a, b) => (createdAt(a) < createdAt(b) ? -1 : createdAt(a) > createdAt(b) ? 1 : 0))) markReady(record);
+      const byTime = (time: (record: SessionRecord) => string) => (a: SessionRecord, b: SessionRecord) => (time(a) < time(b) ? -1 : time(a) > time(b) ? 1 : 0);
+      for (const record of recovering.filter((r) => r.recovery !== null).sort(byTime(startedAt))) markReady(record);
+      for (const record of waiting.sort(byTime(createdAt))) markReady(record);
       pump();
     },
 

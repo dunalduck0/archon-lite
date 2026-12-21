@@ -29,7 +29,7 @@ import {
   sessionsFolder,
   slotsFor,
 } from "../../src/main.ts";
-import { RESTART_NOTICE } from "../../src/sessions/sessions.ts";
+import { BLOCKED_NOTICES, RESTART_NOTICE } from "../../src/sessions/sessions.ts";
 import { OWNER_ID } from "../support/store-records.ts";
 import { GITHUB_ENV, fakeIo, freePort, occupiedPort, stopCli } from "../support/cli.ts";
 import type { FakeGitHub } from "../support/fake-github.ts";
@@ -556,7 +556,7 @@ test("runCli: saved sessions that cannot be read at all stop startup with one li
   await assertPortReleased(port);
 });
 
-test("abrupt termination mid-reply: the restart shows the last periodic save and holds the cut-off run for recovery, not as a failed v0.5 turn; a send queues behind it", async (t) => {
+test("abrupt termination mid-reply: the restart shows the last periodic save and tries to recover the cut-off run; with its conversation lost it is blocked once, not failed as a v0.5 turn; a send queues behind it", async (t) => {
   const data = await testDataDir();
   t.after(() => data.remove());
   const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", crashServerFile, data.dir], {
@@ -598,30 +598,38 @@ test("abrupt termination mid-reply: the restart shows the last periodic save and
   assert.match(stderr, CAPACITY_AND_SCOPES, "the crash server logged nothing but the capacity and sign-in scopes lines");
   await assertPortReleased(port);
 
-  // Restart in this process on the same folder; the SDK's earlier sessions are gone, as after a lost runtime.
+  // Restart in this process on the same folder; the SDK's earlier sessions are gone, as after a lost runtime,
+  // so the recovery blocks the cut-off run with context-lost instead of starting it over (M-22).
   const agent = createScriptedAgent();
   for (const round of [1, 2]) {
     const logs: string[] = [];
     const { port: again, value: server } = await onFreePort((p) => startTestServer({ port: p, agent, dataDir: data.dir, log: (line) => logs.push(line) }));
     try {
-      const home = await request(again, { headers: cookie });
-      // Recovering the run is M-22's; until then it keeps its saved partial and holds the session.
-      assert.match(home.body, /state-running">Running</, `round ${round}: listed as running`);
-      const page = (await request(again, { path: `/sessions/${id}`, headers: cookie })).body;
-      assert.match(page, /<div class="text">first second<\/div>/, "the last saved partial");
+      let page = "";
+      const deadline = Date.now() + 10000;
+      while (!/class="blocked-card"/.test((page = (await request(again, { path: `/sessions/${id}`, headers: cookie })).body))) {
+        if (Date.now() > deadline) throw new Error(`round ${round}: the cut-off run was not blocked`);
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.match((await request(again, { headers: cookie })).body, /state-blocked">Blocked</, `round ${round}: listed as blocked`);
+      assert.match(page, /<div class="text">first second<\/div>/, "the last saved partial joined the history");
+      assert.equal(count(page, BLOCKED_NOTICES["context-lost"]), 2, "the blocked notice entry and the card's reason");
       assert.equal(count(page, RESTART_NOTICE), 0, "no v0.5 restart notice");
       if (round === 2) {
         assert.equal((await request(again, { path: `/sessions/${id}/messages`, form: { prompt: "again" }, headers: cookie })).status, 303);
         const after = (await request(again, { path: `/sessions/${id}`, headers: cookie })).body;
-        assert.match(after, /<h2>Queued \(1\)<\/h2><ol><li data-run="[0-9a-f-]{36}">again</, "queued behind the held run");
+        assert.match(after, /<h2>Queued \(1\)<\/h2><ol><li data-run="[0-9a-f-]{36}">again</, "queued behind the blocked run");
       }
-      assert.match(`${logs.join("\n")}\n`, CAPACITY_LINE, "nothing logged but the capacity line");
+      const capacity = logs.findIndex((line) => CAPACITY_LINE.test(`${line}\n`));
+      assert.notEqual(capacity, -1, "the capacity line");
+      assert.deepEqual(logs.toSpliced(capacity, 1), round === 1 ? [`session ${id} run blocked: context-lost`] : [], "nothing else logged");
     } finally {
       await server.close();
     }
     await assertPortReleased(again);
   }
-  assert.deepEqual(agent.resumeIds, [], "nothing runs while the cut-off run holds the session");
+  assert.equal(agent.resumeIds.length, 1, "one resume was tried; the blocked run waits for its author after that");
+  assert.equal(agent.sent.length, 0, "nothing was sent into a fresh conversation");
 });
 
 test("runCli refuses a wildcard or malformed ARCHON_HOST with one line and exit code 1, before anything is created", async (t) => {
