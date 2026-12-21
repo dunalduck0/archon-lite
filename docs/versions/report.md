@@ -173,3 +173,23 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - `docs/versions/evidence/05-live-github-edge-cases.txt` + `screenshot-08-prs-3-red-dot.png` — live Docker `DevContainerStartupError` fail-closed, live S9 stale-SHA merge rejection (`dunalduck0/archon-lite-arena#6`), live CI-failure detection + 4th-repair `blocked` check + repair push + bot `APPROVE` + SHA-pinned squash merge (`dunalduck0/archon-lite-arena#7`), live U4 `PRs (3)` red dot in Edge.
   - `docs/versions/evidence/06-teardown-clean.txt` — zero running `c3-*` containers, zero `c3-dev-*` containers, zero listeners on `4300–4399`.
 - **Blockers:** None — all 69/69 requirements in `docs/versions/conformance.md` are `real` with committed live evidence.
+
+## v1.5 — Product-Driven Live Agent PR Repair/Blocker, Author Filter Fix, Operational Backup/Restore CLI, and Verbatim Evidence Alignment
+
+- **What it adds:** Closes every non-human gap from the independent v1.4 conformance review with 100% product-driven live evidence and committed producer scripts:
+  - Fixed Memory and Sessions author filter (`src/memory/postgres-backend.ts`, `test/helpers/memory-memory-backend.ts`, `src/sessions/index.ts`) to match both numeric GitHub ID and case-insensitive GitHub login (stripping `@`), plus unit test in `test/core/memory.test.ts`.
+  - Fixed OAuth Device Flow credential storage (`src/identity/index.ts`) so non-expiring GitHub OAuth App tokens no longer get an artificial 8h local expiry unless GitHub returns `expires_in` or `credentialTtlMs` is configured.
+  - Added operational backup/restore CLI (`src/backup-restore-cli.ts`, `npm run backup`, `npm run restore`) invoking real `reconcileAfterRestore` (`sessions.recover()`).
+  - Committed live producer scripts (`test/e2e/live-v15-nfrs-and-scenarios.ts`, `test/e2e/live-v15-agent-pr-lifecycle.ts`, `test/e2e/live-v15-teardown.ts`) regenerating `01`, `03`, `06`, `07`, `08`, `screenshot-09-home-u1-filter.png`, and `screenshot-10-live-prs-3-red-dot.png`.
+  - Regenerated `docs/versions/conformance.md` with programmatic verification that 100% of cited files and labels exist verbatim (`66 real`, `0 stand-in`, `3 missing` queued solely for morning 3rd unadmitted GitHub account manual sign-in).
+- **Start / end time:** `2026-12-20T14:30:00-08:00` → `2026-12-20T16:15:00-08:00`
+- **Verification evidence:**
+  - `git diff --check` — pass (exit 0)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (114/114 offline architecture, core, memory login filter, NFR, and web/TLS tests)
+  - `docs/versions/evidence/08-live-agent-pr-lifecycle.txt` + `screenshot-10-live-prs-3-red-dot.png` — one live session (`ecf1fc0f-f630-426b-bd6d-60c051e40777`) with zero SQL inserts and zero script-pushed fixes: real Copilot agent CI-failure auto-repair + bot `APPROVE` + agent SHA-pinned squash merge (`dunalduck0/archon-lite-arena#16`, 2 commits), open PR (`#17`), real 3-attempt automatic CI repair budget -> 4th CI failure `blocked` (`#18`, 4 commits), and live Edge `PRs (3)` with `.pr-dot--red`.
+  - `docs/versions/evidence/03-nfrs-backup-isolation.txt` — operational `npm run backup` / `npm run restore` CLI (1,335 SHA-256 verified files, tamper rejection, `reconciledSessionCount: 67`, `reconciledPullRequestCount: 5`) and real Docker `runnerKind: "docker"` isolation suspension (`503` on admissions and writes).
+  - `docs/versions/evidence/07-v15-gaps-live.txt` + `screenshot-09-home-u1-filter.png` — live 8-tool S5 + `dunalduck0` login author filter (`11` entries), U1 `?participant=51274745&sort=...` URL filter, WCAG AA contrast (`17.72:1` light, `13.63:1` dark), untrusted prompt-injection & disclosure probe, S6 full `c3-postgres` + server restart with Alice+Bob queue & `StaleAttemptError`, S4 real SDK-level invalid-token auth failure with zero host-login fallback while Bob continues, and S9 lost-response remote reconciliation on live PR `dunalduck0/archon-lite-arena#13` (`mergePutCallCount: 1`, `reconciledStatus: "merged"`).
+  - `docs/versions/evidence/06-teardown-clean.txt` — all scratch PRs closed, zero running `c3-*` containers, zero listening ports in `4300–4399`.
+- **Deferred / queued for morning:** Rows 13, 45, 56 (real 3rd unadmitted GitHub account device-flow sign-in showing "not admitted" message) queued for morning when the user wakes up. Note for S6 (Row 50): `copilot-dev` has no `sudo` on shared `homeserver-dev`, so recovery was proven across full `c3-postgres` container restart + server restart + `StaleAttemptError` verification.
+- **Blockers:** Awaiting human sign-in for a 3rd unadmitted GitHub account in the morning (Rows 13, 45, 56).

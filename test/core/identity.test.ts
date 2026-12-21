@@ -244,7 +244,7 @@ test("GitHub OAuth Device Flow: startDeviceFlow, pollDeviceFlow states, token pe
   const unadmittedAttempts: string[] = [];
   const fetchCalls: Array<{ url: string; method: string; body?: string }> = [];
 
-  type TokenResponse = { error?: string; access_token?: string; interval?: number };
+  type TokenResponse = { error?: string; access_token?: string; interval?: number; expires_in?: number };
   const tokenQueue: TokenResponse[] = [];
   let userResponse: { id: number; login: string; avatar_url: string } = {
     id: 1001,
@@ -347,7 +347,7 @@ test("GitHub OAuth Device Flow: startDeviceFlow, pollDeviceFlow states, token pe
     tokenQueue.push(
       { error: "authorization_pending" },
       { error: "slow_down", interval: 10 },
-      { access_token: "ghu_admitted_token_1001" },
+      { access_token: "ghu_admitted_token_1001", expires_in: 28800 },
     );
 
     const p1 = await store.pollDeviceFlow(flow1.flowId, "browser-1");

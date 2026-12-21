@@ -675,13 +675,14 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
           throw error;
         }
 
-        const grantTtlMs =
+        const expiresAtIso =
           typeof tokenBody.expires_in === "number" &&
           Number.isFinite(tokenBody.expires_in) &&
           tokenBody.expires_in > 0
-            ? Math.floor(tokenBody.expires_in) * 1000
-            : credentialTtlMs;
-        const expiresAtIso = new Date(nowFn() + grantTtlMs).toISOString();
+            ? new Date(nowFn() + Math.floor(tokenBody.expires_in) * 1000).toISOString()
+            : config.credentialTtlMs !== undefined
+              ? new Date(nowFn() + credentialTtlMs).toISOString()
+              : null;
 
         const wantsGithub = flow.grant === "github" || flow.grant === "all";
         const wantsCopilot = flow.grant === "copilot" || flow.grant === "all";

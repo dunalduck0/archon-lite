@@ -2111,21 +2111,29 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
 
       const creatorId =
         filters?.creatorId !== undefined && filters.creatorId.trim().length > 0
-          ? filters.creatorId.trim()
+          ? filters.creatorId.trim().replace(/^@+/, "").toLowerCase()
           : undefined;
       const participantId =
         filters?.participantId !== undefined && filters.participantId.trim().length > 0
-          ? filters.participantId.trim()
+          ? filters.participantId.trim().replace(/^@+/, "").toLowerCase()
           : undefined;
 
       const filtered: InternalSession[] = [];
       for (const session of sessions.values()) {
-        if (creatorId !== undefined && session.creatorId !== creatorId) {
+        if (
+          creatorId !== undefined &&
+          session.creatorId.toLowerCase() !== creatorId &&
+          session.creatorLogin.toLowerCase() !== creatorId
+        ) {
           continue;
         }
         if (
           participantId !== undefined &&
-          !session.participants.some((p) => p.githubId === participantId)
+          !session.participants.some(
+            (p) =>
+              p.githubId.toLowerCase() === participantId ||
+              p.login.toLowerCase() === participantId,
+          )
         ) {
           continue;
         }

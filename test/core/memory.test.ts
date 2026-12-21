@@ -71,6 +71,11 @@ test("C-05 memory store redacts secrets before storage, supports search/query/re
   assert.equal(readBack.authorId, "1001");
   assert.equal(readBack.authorLogin, "alice");
 
+  // Query by author matches both numeric ID and case-insensitive GitHub login (with optional @)
+  const byLogin = await memory.query({ authorId: "@Alice" });
+  assert.ok(byLogin.length >= 1);
+  assert.ok(byLogin.every((e) => e.authorId === "1001"));
+
   await memory.dispose();
 });
 

@@ -146,8 +146,11 @@ export function createPostgresMemoryBackend(databaseUrl: string): MemoryBackend 
       const params: unknown[] = [];
 
       if (filters.authorId !== undefined) {
-        params.push(filters.authorId);
-        conditions.push(`author_id = $${params.length}`);
+        const cleanAuthor = filters.authorId.replace(/^@+/, "");
+        params.push(cleanAuthor);
+        conditions.push(
+          `(author_id = $${params.length} OR LOWER(author_login) = LOWER($${params.length}))`,
+        );
       }
       if (filters.sourceSessionId !== undefined) {
         params.push(filters.sourceSessionId);

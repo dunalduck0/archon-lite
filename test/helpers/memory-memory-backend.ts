@@ -106,8 +106,14 @@ export function createMemoryBackend(): MemoryBackend {
         filters.createdBefore !== undefined ? Date.parse(filters.createdBefore) : undefined;
 
       const filtered: StoredMemoryEntry[] = [];
+      const cleanAuthorFilter =
+        filters.authorId !== undefined ? filters.authorId.replace(/^@+/, "").toLowerCase() : undefined;
       for (const entry of entries.values()) {
-        if (filters.authorId !== undefined && entry.authorId !== filters.authorId) {
+        if (
+          cleanAuthorFilter !== undefined &&
+          entry.authorId.toLowerCase() !== cleanAuthorFilter &&
+          entry.authorLogin.toLowerCase() !== cleanAuthorFilter
+        ) {
           continue;
         }
         if (

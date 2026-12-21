@@ -8,6 +8,8 @@
   },
   "scripts": {
     "start": "node src/index.ts",
+    "backup": "node src/backup-restore-cli.ts backup",
+    "restore": "node src/backup-restore-cli.ts restore",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/architecture test/core test/web",
     "test:e2e": "node --test test/e2e/e2e.test.ts",
