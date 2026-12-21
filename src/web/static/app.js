@@ -238,14 +238,10 @@
     if (!view || data.id !== view.id) return;
     if (type === "runs-changed") {
       view.runs = data.runs;
-      view.state = data.state;
       view.status = data.status;
-      view.eventSeq = data.seq;
     } else if (type === "turn-started") {
       view.messages.push({ role: "user", text: data.prompt, runId: data.runId });
-      view.state = "running";
       view.partial = "";
-      view.notice = null;
       view.runningTool = null;
     } else if (type === "notice") {
       view.messages.push({ role: "notice", text: data.text });
@@ -274,7 +270,6 @@
       if (data.partial) view.messages.push({ role: "assistant", text: data.partial });
       view.messages.push({ role: "notice", text: data.notice });
       view.partial = null;
-      view.notice = data.notice;
       view.runningTool = null;
     }
     renderSession();

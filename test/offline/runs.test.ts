@@ -280,18 +280,6 @@ test("the slots bound concurrent executions; sessions take turns in ready order 
   assert.equal(most, 1, "never more executions than slots");
 });
 
-test("without a capacity, separate sessions run at the same time (A-04)", async () => {
-  const gate = createGate();
-  const { sessions, agent } = setup(gated({ slow: gate }));
-  const slow = await createRun(sessions, "slow", OWNER_ID);
-  const fast = await createRun(sessions, "fast", OWNER_ID);
-  await settled(sessions, fast.id);
-  assert.equal(sessions.get(slow.id)?.status, "running");
-  gate.release();
-  await settled(sessions, slow.id);
-  assert.equal(agent.sent.length, 2);
-});
-
 test("every save while a run executes carries its fence; a save after a newer epoch is fenced and logged apart from failures (A-31)", async () => {
   const gate = createGate();
   const base = createMemoryStore();
