@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { openOAuthGrantStore } from '../src/conversation/oauth-grant-store.ts';
 import { createOAuthPendingDispatch } from '../src/server/oauth-pending-dispatch.ts';
 import { createOAuthPendingRequests, requireOAuthControlsSchema } from '../src/server/oauth-pending-requests.ts';
-import { githubOAuth } from '../src/server/oauth-provider.ts';
+import { githubAccount } from '../src/server/oauth-provider.ts';
 import { createOAuthValidationSlot } from '../src/server/oauth-validation-slot.ts';
 import { createOAuthValidationStore } from '../src/server/oauth-validation-store.ts';
 import { oauthRepositoryBinding } from '../src/server/start-oauth.ts';
@@ -16,6 +16,64 @@ import { assertFree, disposablePostgres, sql } from './c4-postgres.ts';
 
 const frozenIdentity = '126 files: 85261eadd303dd68a8ad1e77178e3805dd7b3e5cdb9b84772aeeddc6698ae912';
 const alice = 51274745;
+
+test('cutover refuses old pending work and dispatches shared-target work to its original authors', { timeout: 5_000 }, async () => {
+  const bob = 371530974;
+  const target = { repositoryId: 1506026676, repository: 'dunalduck0/archon-lite-arena-c4' };
+  const old = [
+    { accountId: alice, repositoryId: 1504639944, repository: 'dunalduck0/archon-lite-arena' },
+    { accountId: bob, repositoryId: 1504658988, repository: 'dunalduck2/archon-lite-arena-bob' },
+  ];
+  const rows = [...old, ...[alice, bob].map(accountId => ({ accountId, ...target }))].map((row, i) => ({
+    ...row, ordinal: String(i + 1), sessionId: 'session', generation: randomUUID(), content: `synthetic ${row.accountId}`,
+  }));
+  const settled = Promise.withResolvers<void>();
+  const phases: [string, boolean, string][] = [];
+  const proofs: string[] = [];
+  const sent: string[] = [];
+  const worker = createOAuthPendingDispatch({
+    binding: oauthRepositoryBinding,
+    store: {
+      async pendingReady() { return phases.length < rows.length; },
+      async claimPending() {
+        const row = rows[phases.length];
+        return {
+          attemptId: row.generation, claim: row,
+          async intent() { return true; },
+          async settle(intent, phase) {
+            phases.push([row.ordinal, intent, phase]);
+            if (phases.length === rows.length) settled.resolve();
+            return true;
+          },
+        };
+      },
+    },
+    grants: { async selectGeneration(id, generation) {
+      assert.equal(rows[phases.length].accountId, id);
+      assert.equal(rows[phases.length].generation, generation);
+      return { token: `synthetic_${id}` };
+    } },
+    slot: { async runPending(_signal, work, finish) {
+      const result = await work();
+      assert.equal(await finish(result), true);
+      return result;
+    } },
+    async account(token) {
+      proofs.push(token);
+      const id = [alice, bob].find(id => token === `synthetic_${id}`);
+      return id ? { status: 'verified', id, login: `synthetic-${id}` } : { status: 'rejected' };
+    },
+    async isAllowed() { return true; },
+    async prepare() {
+      return { ready: true, async send(content) { sent.push(content); return 'completed'; }, async retire() { return true; } };
+    },
+  });
+  const work = worker.start();
+  try { await Promise.race([settled.promise, work]); } finally { await worker.close(); }
+  assert.deepEqual(phases, [['1', false, 'refused'], ['2', false, 'refused'], ['3', true, 'complete'], ['4', true, 'complete']]);
+  assert.deepEqual(proofs, [alice, alice, bob, bob].map(id => `synthetic_${id}`));
+  assert.deepEqual(sent, [alice, bob].map(id => `synthetic ${id}`));
+});
 
 test('stopped-app dispatch installation and acknowledgment-loss recovery', { timeout: 150_000 }, async t => {
   const baseline = process.env.C4_DISPATCH_BASELINE;
@@ -67,11 +125,11 @@ test('stopped-app dispatch installation and acknowledgment-loss recovery', { tim
           createOAuthPendingDispatch({
             store: activeStore, grants: active, slot, binding: oauthRepositoryBinding,
             isAllowed: async () => true,
-            account: githubOAuth(async (url, init) => {
+            account: githubAccount(async (url, init) => {
               assert.ok(String(url) === 'https://api.github.com/user' &&
                 new Headers(init?.headers).get('authorization') === `Bearer ${token}`);
               return Response.json({ id: alice, login: 'synthetic-alice' });
-            }).account,
+            }),
             async prepare() {
               runs++;
               return {
@@ -253,7 +311,7 @@ test('stopped-app dispatch installation and acknowledgment-loss recovery', { tim
       }
       let proofs = 0;
       let sends = 0;
-      const provider = githubOAuth(async (url, init) => {
+      const account = githubAccount(async (url, init) => {
         assert.ok(String(url) === 'https://api.github.com/user' &&
           new Headers(init?.headers).get('authorization') === 'Bearer synthetic_dispatch_replacement');
         proofs++;
@@ -272,7 +330,7 @@ test('stopped-app dispatch installation and acknowledgment-loss recovery', { tim
             } };
           },
         },
-        grants: installed, slot, account: provider.account, binding: oauthRepositoryBinding,
+        grants: installed, slot, account, binding: oauthRepositoryBinding,
         async isAllowed(accountId, sessionId) {
           const result = await sql(db.settings, client => client.query(`SELECT FROM public.c4_session s
             JOIN public.c4_membership m USING (workspace_id) WHERE s.id = $1 AND m.actor = $2`,

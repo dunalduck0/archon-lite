@@ -91,11 +91,10 @@ test('upgrades a verified v0.14 provision, retaining its original workspace, gra
       const sessionId: string = before.sessions[0].id;
       const alice = {
         accountId: accounts[0], generation: bindings[0].generation, sessionId, requestId: randomUUID(),
-        repositoryId: 1504639944, repository: 'dunalduck0/archon-lite-arena', content: validation.fixedValidationContent,
+        repositoryId: 1506026676, repository: 'dunalduck0/archon-lite-arena-c4', content: validation.fixedValidationContent,
       };
       const bob = {
         ...alice, accountId: accounts[1], generation: bindings[1].generation,
-        repositoryId: 1504658988, repository: 'dunalduck2/archon-lite-arena-bob',
       };
       const missing = { ...alice, requestId: randomUUID() };
       const accepted = { status: 'queued' };

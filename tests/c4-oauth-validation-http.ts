@@ -14,6 +14,8 @@ import { oauthAccountActor, openOAuthWorkspaceReads } from '../src/conversation/
 import { createCopilotAccessRunner } from '../src/model/copilot-access.ts';
 import { oauthAdmission } from '../src/server/oauth-admission.ts';
 import { requireOAuthControlsSchema } from '../src/server/oauth-pending-requests.ts';
+import { observePullRequest } from '../src/server/oauth-pr-observation.ts';
+import { checkRepositoryMetadata } from '../src/server/oauth-repository-metadata.ts';
 import { listenOAuth, oauthOrigin } from '../src/server/oauth-http.ts';
 import { githubOAuth } from '../src/server/oauth-provider.ts';
 import { createOAuthValidationQueue } from '../src/server/oauth-validation-queue.ts';
@@ -25,10 +27,36 @@ import { withWriterAckFault } from './c4-postgres-ack.ts';
 
 const alice = 51274745;
 const bob = 371530974;
+const expectedRepository = { id: 1506026676, full_name: 'dunalduck0/archon-lite-arena-c4' };
 const login = 'fixture-author';
 const token = (id: number) => `synthetic_${id}`;
 const cookie = (kind: string, value: string) => `__Host-c4-oauth-${kind}=${value}`;
 const input = (requestId: string, content = fixedValidationContent) => JSON.stringify({ requestId, content });
+
+test('cutover observes the exact shared target with separate synthetic author credentials', async () => {
+  const expected = [[alice, 41, 'open', 'Open'], [bob, 42, 'closed', 'Closed']] as const;
+  const root = `https://api.github.com/repos/${expectedRepository.full_name}`;
+  const calls: [number, string][] = [];
+  const options = oauthMetadataOptions(async (url, init) => {
+    const author = expected.find(([id]) => new Headers(init?.headers).get('authorization') === `Bearer ${token(id)}`);
+    assert.ok(author && init?.method === 'GET' && init.redirect === 'error' && init.cache === 'no-store');
+    const [id, number, state] = author;
+    calls.push([id, String(url)]);
+    if (url === root) return Response.json({ ...expectedRepository, permissions: { pull: id === alice } });
+    assert.equal(url, `${root}/pulls/${number}`);
+    return Response.json({ number, state, merged: false, base: { repo: expectedRepository } });
+  });
+  const signal = new AbortController().signal;
+  for (const [id, number, , status] of expected) {
+    const binding = options.binding(id);
+    assert.ok(binding);
+    assert.equal(await checkRepositoryMetadata(binding, token(id), signal, options.request),
+      id === alice ? 'Matching metadata visible; GitHub reports pull permission' : 'Matching metadata visible');
+    assert.deepEqual(await observePullRequest(binding, number, token(id), signal, options.request, async () => () => true),
+      { status, url: `https://github.com/${expectedRepository.full_name}/pull/${number}` });
+  }
+  assert.deepEqual(calls, [[alice, root], [alice, `${root}/pulls/41`], [bob, root], [bob, `${root}/pulls/42`]]);
+});
 
 function client(cert: Buffer) {
   return (path: string, headers: RequestOptions['headers'] = {}, method = 'GET', body?: string | Buffer) => {
@@ -142,10 +170,6 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
       } : {}), ...extra,
     }, 'POST', body);
     let unexpected = 0, outage = false, offset = 0;
-    const bindings = new Map([
-      [alice, { id: 1504639944, full_name: 'dunalduck0/archon-lite-arena' }],
-      [bob, { id: 1504658988, full_name: 'dunalduck2/archon-lite-arena-bob' }],
-    ]);
     let accountReply: ((id: number) => Response | Promise<Response>) | undefined;
     let repositoryReply: ((id: number) => Response | Promise<Response>) | undefined;
     const calls: string[] = [];
@@ -156,18 +180,17 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
           calls.push(`account:${id}`);
           return accountReply ? accountReply(id) : outage ? new Response(null, { status: 503 }) : Response.json({ id, login });
         }
-        const binding = bindings.get(id);
-        if (binding && url === `https://api.github.com/repos/${binding.full_name}`) {
+        if (url === `https://api.github.com/repos/${expectedRepository.full_name}`) {
           calls.push(`repository:${id}`);
           return repositoryReply ? repositoryReply(id) : Response.json({
-            ...binding, permissions: { pull: id === alice, admin: true }, description: 'private sentinel',
+            ...expectedRepository, permissions: { pull: id === alice, admin: true }, description: 'private sentinel',
           });
         }
       }
       unexpected++;
       return new Response(null, { status: 500 });
     };
-    const provider = githubOAuth(transport);
+    const provider = githubOAuth('C4SyntheticClient01', transport);
     const fault = await withWriterAckFault(() => openOAuthGrantStore(settings, key, requireOAuthControlsSchema));
     const grants = owner = fault.value;
     const first = await grants.commit(alice, token(alice));
@@ -848,8 +871,8 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     }
     assert.equal((await post(pendingPath, peer, pendingInput).done).status, 201, 'the same UUID belongs independently to Bob');
     assert.deepEqual((await pendingRows()).map(row => [row.account_id, row.repository_id, row.repository]), [
-      [String(alice), '1504639944', 'dunalduck0/archon-lite-arena'],
-      [String(bob), '1504658988', 'dunalduck2/archon-lite-arena-bob'],
+      [String(alice), '1506026676', 'dunalduck0/archon-lite-arena-c4'],
+      [String(bob), '1506026676', 'dunalduck0/archon-lite-arena-c4'],
     ]);
     await expectHolder(get(`/api/sessions/${untouched}/oauth-holder`, peer), alice);
     await expectHolder(post(claim, author).done, alice);
@@ -1296,7 +1319,7 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
       repositoryReply = async () => {
         entered.resolve();
         await release.promise;
-        return status === 200 ? Response.json(bindings.get(bob)) : new Response('private sentinel', { status });
+        return status === 200 ? Response.json(expectedRepository) : new Response('private sentinel', { status });
       };
       const response = post(metadata, cookies).done;
       try {
@@ -1390,9 +1413,9 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     assert.equal((await post(reconcile, peer, input(secondId)).done).text, '{"status":"complete"}');
     assert.deepEqual(await rows(), [
       { account_id: String(alice), request_id: firstId, session_id: sessionId, generation: first.generation,
-        repository_id: '1504639944', repository: 'dunalduck0/archon-lite-arena', content: fixedValidationContent },
+        repository_id: '1506026676', repository: 'dunalduck0/archon-lite-arena-c4', content: fixedValidationContent },
       { account_id: String(bob), request_id: secondId, session_id: sessionId, generation: second.generation,
-        repository_id: '1504658988', repository: 'dunalduck2/archon-lite-arena-bob', content: fixedValidationContent },
+        repository_id: '1506026676', repository: 'dunalduck0/archon-lite-arena-c4', content: fixedValidationContent },
     ]);
     assert.equal(calls.filter(value => value.startsWith('repository:')).length, beforeQueue);
     cursor = calls.length;

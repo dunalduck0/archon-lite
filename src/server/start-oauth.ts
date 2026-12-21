@@ -8,15 +8,12 @@ import { oauthAdmission } from './oauth-admission.ts';
 import { listenOAuth, oauthOrigin } from './oauth-http.ts';
 import { requireOAuthControlsSchema } from './oauth-pending-requests.ts';
 import { githubOAuth } from './oauth-provider.ts';
+import { oauthRepositoryAccounts, oauthRepositoryBinding } from './oauth-repository-binding.ts';
 import { createOAuthValidationQueue } from './oauth-validation-queue.ts';
 import { createOAuthValidationSlot } from './oauth-validation-slot.ts';
 import { createOAuthValidationStore } from './oauth-validation-store.ts';
 
-const recordedRepositories = new Map([
-  [51274745, { repositoryId: 1504639944, repository: 'dunalduck0/archon-lite-arena' }],
-  [371530974, { repositoryId: 1504658988, repository: 'dunalduck2/archon-lite-arena-bob' }],
-]);
-export const oauthRepositoryBinding = (accountId: number) => recordedRepositories.get(accountId);
+export { oauthRepositoryBinding } from './oauth-repository-binding.ts';
 
 export function oauthMetadataOptions(request: typeof fetch = fetch) {
   return { binding: oauthRepositoryBinding, request };
@@ -42,6 +39,8 @@ export async function startOAuth() {
   // The LAN process cannot host the loopback-only author runner, and no isolated transport is qualified.
   if (dispatchFlag === '1')
     throw new Error('Pending dispatch requires a qualified author runtime and approved transport');
+  const github = githubQuotaFetch();
+  const provider = githubOAuth(process.env.C4_OAUTH_CLIENT_ID, github);
   const [database, cert, key, grantKey] = await Promise.all([
     readDatabaseSettings(), privateFile('C4_TLS_CERT_FILE'), privateFile('C4_TLS_KEY_FILE'), readOAuthGrantKey(),
   ]);
@@ -56,11 +55,8 @@ export async function startOAuth() {
       const { createCopilotAccessRuntime } = await import('../model/copilot-access.ts');
       return createCopilotAccessRuntime({ runtimeDirectory, cliExecutable })(attempt);
     }, store) : undefined;
-  const github = githubQuotaFetch();
-  const provider = githubOAuth(github);
-  const roster = [51274745, 371530974];
   const isAllowed = async (accountId: number, sessionId: string) =>
-    roster.includes(accountId) && !!await reads.read(oauthAccountActor(accountId), sessionId);
+    oauthRepositoryAccounts.includes(accountId) && !!await reads.read(oauthAccountActor(accountId), sessionId);
   const queue = fixedEnabled && slot ? createOAuthValidationQueue({
     store,
     grants,
@@ -69,7 +65,7 @@ export async function startOAuth() {
     isAllowed,
     observe: stage => console.log(`OAuth Copilot validation: ${stage}`),
   }) : undefined;
-  const identity = oauthAdmission(provider, grants, roster, reads.isMember, undefined, {
+  const identity = oauthAdmission(provider, grants, oauthRepositoryAccounts, reads.isMember, undefined, {
     slot: fixedEnabled ? slot : undefined,
     observe: stage => console.log(`OAuth Copilot access: ${stage}`),
     observeRecovery: process.env.C4_OAUTH_RECOVERY_DIAGNOSTICS === '1'

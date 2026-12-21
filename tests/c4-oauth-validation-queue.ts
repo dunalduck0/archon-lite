@@ -14,17 +14,75 @@ import { createCopilotAccessRunner } from '../src/model/copilot-access.ts';
 import { createOAuthValidationQueue } from '../src/server/oauth-validation-queue.ts';
 import { createOAuthValidationSlot } from '../src/server/oauth-validation-slot.ts';
 import { createOAuthValidationStore, fixedValidationContent } from '../src/server/oauth-validation-store.ts';
+import { oauthMetadataOptions, oauthValidationRoutes } from '../src/server/start-oauth.ts';
 import { arenaScratch, assertFree, disposablePostgres, sql } from './c4-postgres.ts';
 import { withWriterAckFault } from './c4-postgres-ack.ts';
 
-const alice = { accountId: 51274745, repositoryId: 1504639944, repository: 'dunalduck0/archon-lite-arena' };
-const bob = { accountId: 371530974, repositoryId: 1504658988, repository: 'dunalduck2/archon-lite-arena-bob' };
+const repository = { repositoryId: 1506026676, repository: 'dunalduck0/archon-lite-arena-c4' };
+const alice = { accountId: 51274745, ...repository };
+const bob = { accountId: 371530974, ...repository };
 const sessionId = 'abcdefghijklmnopqrstuvwx';
 const binding = (author = alice) => ({
   ...author, sessionId, content: fixedValidationContent, generation: randomUUID(), requestId: randomUUID(),
 });
 
 const childMode = process.argv[2] === '--queue-crash';
+if (!childMode) test('cutover submits both exact bindings and denies outsiders without touching storage', async () => {
+  const submitted: Parameters<ReturnType<typeof createOAuthValidationQueue>['submit']>[0][] = [];
+  const routes = oauthValidationRoutes({ async submit(row) { submitted.push(row); return { status: 'queued' }; } }, {
+    async lookup() { return 'missing'; }, async status() { return []; },
+  });
+  const metadata = oauthMetadataOptions();
+  for (const author of [alice, bob]) {
+    const request = binding(author);
+    const unsolicited = { ...request, repositoryId: 7, repository: 'wrong/target' };
+    assert.deepEqual(await routes.submit(unsolicited), { status: 'queued' });
+    assert.deepEqual(submitted.at(-1), request);
+    assert.deepEqual(metadata.binding(author.accountId), repository);
+  }
+  assert.equal(await routes.submit({ ...binding(), accountId: 42 }), 'forbidden');
+  assert.equal(metadata.binding(42), undefined);
+  assert.equal(submitted.length, 2);
+});
+
+if (!childMode) test('cutover never dispatches old, partially matching, outsider or swapped-proof rows', async () => {
+  const oldAlice = { repositoryId: 1504639944, repository: 'dunalduck0/archon-lite-arena' };
+  const oldBob = { repositoryId: 1504658988, repository: 'dunalduck2/archon-lite-arena-bob' };
+  const rows = [
+    { ...binding(), ...oldAlice },
+    { ...binding(bob), ...oldBob },
+    { ...binding(), repositoryId: oldAlice.repositoryId },
+    { ...binding(bob), repository: oldBob.repository },
+    { ...binding(), accountId: 42 },
+    binding(bob),
+  ].map((row, i) => ({ ...row, ordinal: String(i + 1) }));
+  const rejected: string[] = [];
+  const disabled: [number, string][] = [];
+  const proofs: string[] = [];
+  const queue = createOAuthValidationQueue({
+    store: {
+      async next() { return rows[rejected.length]; },
+      async reject(ordinal) { rejected.push(ordinal); return true; },
+      async submit() { assert.fail('startup must not resubmit'); },
+      async intent() { assert.fail('denied rows must not record a send intent'); },
+    },
+    grants: {
+      async selectGeneration(id) { return { token: `synthetic_${id}` }; },
+      async disable(id, generation) { disabled.push([id, generation]); return true; },
+    },
+    async account(token) {
+      proofs.push(token);
+      return { status: 'verified', id: alice.accountId, login: 'synthetic-alice' };
+    },
+    async isAllowed() { return true; },
+    slot: { async runValidation() { assert.fail('denied rows must not reach the runner'); } },
+  });
+  try { await queue.start(); } finally { await queue.close(); }
+  assert.deepEqual(rejected, rows.map(row => row.ordinal));
+  assert.deepEqual(proofs, [`synthetic_${bob.accountId}`]);
+  assert.deepEqual(disabled, [[bob.accountId, rows.at(-1)?.generation]]);
+});
+
 if (!childMode) test('startup and confirmed admission dispatch with no browser context', { timeout: 2_000 }, async () => {
   const first = { ...binding(), ordinal: '1' };
   const second = { ...binding(bob), ordinal: '2' };
@@ -249,11 +307,11 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
       let request = await f.seed(owner);
       // Test the durable dispatch boundary, not the later HTTP input boundary.
       await f.query('UPDATE public.c4_oauth_validation SET repository_id = $1 WHERE request_id = $2',
-        [bob.repositoryId, request.requestId]);
+        [1504658988, request.requestId]);
       assert.deepEqual(await check(request), { status: 'failed' });
       request = await f.seed(owner);
       await f.query('UPDATE public.c4_oauth_validation SET repository = $1 WHERE request_id = $2',
-        [bob.repository, request.requestId]);
+        ['dunalduck2/archon-lite-arena-bob', request.requestId]);
       assert.deepEqual(await check(request), { status: 'failed' });
       request = await f.seed(owner);
       assert.deepEqual(await check(request, { isAllowed: async () => false }), { status: 'failed' });

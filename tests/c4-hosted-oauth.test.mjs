@@ -356,7 +356,7 @@ test('provider uses fixed HTTPS destinations and only the verified account ID, r
     new Response(null, { status: 401 }),
     new Response(null, { status: 503 }),
   ];
-  const provider = githubOAuth(async (url, init) => { calls.push([url, init]); return script.shift(); });
+  const provider = githubOAuth('C4SyntheticClient01', async (url, init) => { calls.push([url, init]); return script.shift(); });
   assert.deepEqual(await provider.begin(signal), { ...device, interval: 5000, lifetime: 900_000 });
   assert.deepEqual(await provider.exchange(device.deviceCode, signal), { status: 'denied' });
   assert.equal((await provider.exchange(device.deviceCode, signal)).status, 'granted');
@@ -368,9 +368,30 @@ test('provider uses fixed HTTPS destinations and only the verified account ID, r
     'https://github.com/login/oauth/access_token', ...Array(3).fill('https://api.github.com/user'),
   ]);
   assert.ok(calls.every(([, options]) => options.redirect === 'error'));
-  assert.equal(calls[0][1].body.has('scope'), false);
+  assert.deepEqual([...calls[0][1].body], [['client_id', 'C4SyntheticClient01']]);
+  for (const [, options] of calls.slice(1, 3)) {
+    assert.deepEqual([...options.body], [
+      ['client_id', 'C4SyntheticClient01'], ['device_code', device.deviceCode],
+      ['grant_type', 'urn:ietf:params:oauth:grant-type:device_code'],
+    ]);
+  }
   assert.ok(calls.slice(0, 3).every(([, options]) => options.headers.Authorization === undefined));
   assert.ok(calls.slice(3).every(([, options]) => options.headers.Authorization === `Bearer ${synthetic}`));
+});
+
+test('a different explicit client is used by both device requests without adding form fields', async () => {
+  const forms = [];
+  const provider = githubOAuth('Iv1.C4SyntheticClient02', async (_url, init) => {
+    forms.push([...init.body]);
+    return Response.json({ error: 'authorization_pending' });
+  });
+  assert.equal(await provider.begin(signal), undefined);
+  assert.equal((await provider.exchange(device.deviceCode, signal)).status, 'pending');
+  assert.deepEqual(forms, [
+    [['client_id', 'Iv1.C4SyntheticClient02']],
+    [['client_id', 'Iv1.C4SyntheticClient02'], ['device_code', device.deviceCode],
+      ['grant_type', 'urn:ietf:params:oauth:grant-type:device_code']],
+  ]);
 });
 
 function harness(overrides = {}, access, metadata) {

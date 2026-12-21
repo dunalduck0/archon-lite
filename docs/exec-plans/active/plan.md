@@ -14,6 +14,8 @@ Use the [disposable recovery checks](pr-recovery.md#test-approach) under [Enviro
 
 ## Roadmap
 
+Independent of the version roadmap: [arena c4 fixture and OAuth cutover](arena-c4-fixture.md#roadmap). Its operator gates confer no product release or dispatch authority.
+
 ```mermaid
 flowchart TD
   subgraph Windows["Windows localhost chat · released"]
@@ -168,6 +170,7 @@ flowchart TD
 - M-31 — [Controlled hosted-to-offline runner evidence](joined-runner.md#progress-log). Production activation and joined fault-matrix cases remain open. No milestone prerequisites.
 - M-32 — [Controlled exact-head check-run evidence](pr-check-runs.md#progress-log). Formal review and CI evidence outstanding; no milestone prerequisites.
 - M-33 — [Controlled reconciliation evidence](pr-recovery.md#progress-log). No production integration; formal review and CI evidence outstanding. No milestone prerequisites.
+- [T-35–T-42](arena-c4-fixture.md#milestones) — Separately assigned fixture setup, product prerequisites, worktree repin and paired acceptance; no v0.34 dependency or scope change.
 
 ## Progress log
 
@@ -224,3 +227,4 @@ flowchart TD
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed controlled M-30 evidence and independent M-31 after proxy approval of v0.31 including bounded fixed framing and prepare-before-prompt. No implementation approval or change to prior holds.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed independent M-32 from `2f90d96`. Targeted controlled proof only; no closure of ordinary regression, review or activation holds.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed independent M-33 from `90c4351`. Design only; prior holds unchanged.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Linked separate arena c4 cutover from `1d871a0`; no live, implementation or publication evidence.

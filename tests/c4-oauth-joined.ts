@@ -12,7 +12,7 @@ import { openOAuthWorkspaceReads, oauthAccountActor } from '../src/conversation/
 import { attemptFrame, attemptReader } from '../src/model/runner/index.ts';
 import { createOAuthPendingDispatch } from '../src/server/oauth-pending-dispatch.ts';
 import { createOAuthPendingRequests, requireOAuthControlsSchema } from '../src/server/oauth-pending-requests.ts';
-import { githubOAuth } from '../src/server/oauth-provider.ts';
+import { githubAccount } from '../src/server/oauth-provider.ts';
 import { createOAuthValidationSlot } from '../src/server/oauth-validation-slot.ts';
 import { createOAuthValidationStore } from '../src/server/oauth-validation-store.ts';
 import { oauthRepositoryBinding } from '../src/server/start-oauth.ts';
@@ -163,7 +163,7 @@ if (process.platform === 'linux') {
       const pending = createOAuthPendingRequests(owner, oauthRepositoryBinding, true);
       const phase = async (id: string) => sql(db.settings, async client => (await client.query<{ phase: string }>(
         'SELECT phase FROM c4_oauth_dispatch.attempt WHERE attempt_id = $1', [id])).rows[0]?.phase);
-      const provider = githubOAuth(async (url, init) => {
+      const account = githubAccount(async (url, init) => {
         assert.ok(String(url) === 'https://api.github.com/user' &&
           new Headers(init?.headers).get('authorization') === `Bearer ${token}`);
         return Response.json({ id: accountId, login: 'synthetic-alice' });
@@ -175,7 +175,7 @@ if (process.platform === 'linux') {
         const expect = mode === 'joined' ? 'complete' : 'ambiguous';
         let claims = 0, prepared = false, sends = 0, retired = false;
         const worker = createOAuthPendingDispatch({
-          store, grants: owner, slot, binding: oauthRepositoryBinding, account: provider.account,
+          store, grants: owner, slot, binding: oauthRepositoryBinding, account,
           isAllowed: async (account, sessionId) => account === accountId && !!await read.read(actor, sessionId),
           async prepare(id, signal) {
             assert.equal(await phase(id), 'claimed');

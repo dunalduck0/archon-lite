@@ -15,7 +15,7 @@ import { oauthAdmission } from '../src/server/oauth-admission.ts';
 import { listenOAuth, oauthOrigin } from '../src/server/oauth-http.ts';
 import { requireOAuthControlsSchema } from '../src/server/oauth-pending-requests.ts';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
-import { githubOAuth } from '../src/server/oauth-provider.ts';
+import { githubAccount, githubOAuth } from '../src/server/oauth-provider.ts';
 import { createCopilotAccessRunner, createCopilotAccessRuntime } from '../src/model/copilot-access.ts';
 import { createOAuthValidationQueue } from '../src/server/oauth-validation-queue.ts';
 import { createOAuthValidationSlot } from '../src/server/oauth-validation-slot.ts';
@@ -28,6 +28,7 @@ import { hostedPrepare } from './runner/hosted.ts';
 const accounts = [51274745, 371530974];
 const marker = (account: number) => `c4_synthetic_oauth_placeholder_${account}`;
 const login = (account: number) => `fixture-${account}`;
+const expectedRepository = { id: 1506026676, full_name: 'dunalduck0/archon-lite-arena-c4' };
 
 async function prChecks(settings: Awaited<ReturnType<typeof readDatabaseSettings>>, grantKey: Buffer,
   cert: Buffer, tlsKey: Buffer, mark: (file: string, value?: string) => Promise<void>, marked: (file: string) => boolean) {
@@ -40,12 +41,11 @@ async function prChecks(settings: Awaited<ReturnType<typeof readDatabaseSettings
     const bearer = new Headers(init?.headers).get('authorization');
     const account = accounts.find(value => bearer === `Bearer ${marker(value)}`);
     const action = actions.getStore();
-    const binding = account && oauthRepositoryBinding(account);
     const refuse = () => {
       console.log('Unexpected PR checks fixture call.');
       return new Response(null, { status: 500 });
     };
-    if (!account || !binding || init?.method !== 'GET' || init.redirect !== 'error' || init.body !== undefined) return refuse();
+    if (!account || init?.method !== 'GET' || init.redirect !== 'error' || init.body !== undefined) return refuse();
     if (!action) {
       if (url !== 'https://api.github.com/user') return refuse();
       console.log(`PR checks admission ${account}.`);
@@ -53,7 +53,7 @@ async function prChecks(settings: Awaited<ReturnType<typeof readDatabaseSettings
     }
     const { number } = action;
     if (number < 41 || number > 48 || account !== accounts[[43, 48].includes(number) ? 1 : 0]) return refuse();
-    const repo = `https://api.github.com/repos/${binding.repository}`;
+    const repo = `https://api.github.com/repos/${expectedRepository.full_name}`;
     const step = action.step++;
     const hold = async () => {
       await mark(`pr-hold-${number}`);
@@ -71,7 +71,7 @@ async function prChecks(settings: Awaited<ReturnType<typeof readDatabaseSettings
       console.log(`PR checks ${number} PR ${account}.`);
       if (number === 47) await hold();
       return Response.json({ number, state: [43, 44].includes(number) ? 'closed' : 'open', merged: number === 44,
-        base: { repo: { id: binding.repositoryId + Number(number === 45), full_name: binding.repository } },
+        base: { repo: { ...expectedRepository, id: expectedRepository.id + Number(number === 45) } },
         head: { sha: number === 44 ? sha.toUpperCase() : sha, repo: { full_name: 'synthetic/not-the-base' } },
         html_url: 'https://private.invalid/private-pr' });
     }
@@ -87,7 +87,7 @@ async function prChecks(settings: Awaited<ReturnType<typeof readDatabaseSettings
       name: '<private checks fixture>', details_url: 'https://private.invalid/private-check',
     })) });
   };
-  const identity = oauthAdmission(githubOAuth(transport), grants, accounts, reads.isMember, undefined,
+  const identity = oauthAdmission(githubOAuth('C4SyntheticClient01', transport), grants, accounts, reads.isMember, undefined,
     undefined, oauthMetadataOptions(transport), oauthRepositoryBinding);
   try {
     for (const [i, account] of accounts.entries()) {
@@ -178,24 +178,22 @@ async function main() {
   const observation = new AsyncLocalStorage<{ number: number; proofs: number; verified?: { account: number; count: number } }>();
   const repositoryCalls = new Map<number, number>();
   const observationCalls = new Map<number, number>();
-  const expectedRepositories = [
-    { id: 1504639944, full_name: 'dunalduck0/archon-lite-arena' },
-    { id: 1504658988, full_name: 'dunalduck2/archon-lite-arena-bob' },
-  ];
   const metadataEnabled = phase === 'before' || phase === 'after';
   let active: number | undefined;
   let path: 'probe' | 'queue' | undefined;
   if (!liveExisting) await mkdir(runtime, { mode: 0o700 });
   const reads = await openOAuthWorkspaceReads(settings);
   const grants = await openOAuthGrantStore(settings, key, requireOAuthControlsSchema);
+  const clientId = 'C4SyntheticClient01';
   const transport: typeof fetch = async (url, init) => {
-    if (phase === 'profile-sign-in' && init?.method === 'POST' && init.redirect === 'error') {
+    if (phase === 'profile-sign-in' && init?.method === 'POST' && init.redirect === 'error' &&
+        init.body instanceof URLSearchParams && init.body.get('client_id') === clientId) {
       if (url === 'https://github.com/login/device/code') {
         console.log('Profile device started.');
         return Response.json({ device_code: 'c4-profile-device', user_code: 'C4SY-TEST', interval: 1,
           expires_in: 60, verification_uri: 'https://github.com/login/device' });
       }
-      if (url === 'https://github.com/login/oauth/access_token' && init.body instanceof URLSearchParams &&
+      if (url === 'https://github.com/login/oauth/access_token' &&
           init.body.get('device_code') === 'c4-profile-device') {
         if (!marked('profile-authorize')) return Response.json({ error: 'authorization_pending' });
         console.log('Profile device exchanged.');
@@ -225,9 +223,8 @@ async function main() {
         return Response.json({ id: account, login: login(account) });
       }
       if (account && metadataEnabled) {
-        const repository = expectedRepositories[accounts.indexOf(account)];
         const pr = [41, 42, 43, 44, 45, 46].find(number =>
-          url === `https://api.github.com/repos/${repository.full_name}/pulls/${number}`);
+          url === `https://api.github.com/repos/${expectedRepository.full_name}/pulls/${number}`);
         if (phase === 'before' && pr !== undefined && ([42, 46].includes(pr) ? account === accounts[1] : account === accounts[0])) {
           assert.equal(init.body, undefined);
           assert.equal(init.cache, 'no-store');
@@ -247,9 +244,9 @@ async function main() {
             await mark('pr-released');
           }
           return Response.json({ number: pr, state: [42, 43].includes(pr) ? 'closed' : 'open', merged: pr === 43,
-            base: { repo: repository }, html_url: 'https://other.invalid/private', url: 'javascript:privateSentinel()' });
+            base: { repo: expectedRepository }, html_url: 'https://other.invalid/private', url: 'javascript:privateSentinel()' });
         }
-        if (url === `https://api.github.com/repos/${repository.full_name}`) {
+        if (url === `https://api.github.com/repos/${expectedRepository.full_name}`) {
           const count = (repositoryCalls.get(account) ?? 0) + 1;
           repositoryCalls.set(account, count);
           console.log(`Controlled OAuth repository ${account} ${count}.`);
@@ -262,7 +259,7 @@ async function main() {
             signal.throwIfAborted();
             await mark('metadata-released');
           }
-          return Response.json({ ...repository, permissions: { pull: account === accounts[0], push: true },
+          return Response.json({ ...expectedRepository, permissions: { pull: account === accounts[0], push: true },
             description: 'private metadata sentinel' });
         }
       }
@@ -270,7 +267,12 @@ async function main() {
     console.log('Unexpected controlled OAuth call.');
     return new Response(null, { status: 500 });
   };
-  const provider = liveExisting ? githubOAuth() : githubOAuth(transport);
+  const existing = phase === 'existing' || liveExisting;
+  const provider = existing ? {
+    account: githubAccount(liveExisting ? fetch : transport),
+    async begin() { throw new Error('Existing-state device start refused'); },
+    async exchange() { throw new Error('Existing-state device exchange refused'); },
+  } : githubOAuth(clientId, transport);
   const run = liveExisting && cli ? createCopilotAccessRuntime({ runtimeDirectory: runtime, cliExecutable: cli }) :
     createCopilotAccessRunner(async () => ({
     parent: runtime, sdkVersion: '2.0.13-preview.3',
@@ -360,17 +362,12 @@ async function main() {
     observe: stage => console.log(`Unexpected controlled queue outcome: ${stage}.`),
   });
   const hour = 60 * 60_000;
-  const existing = phase === 'existing' || liveExisting;
   const dispatch = joined ? createOAuthPendingDispatch({
     store, grants, slot: shared, account: provider.account, binding: oauthRepositoryBinding,
     isAllowed: async (account, session) => accounts.includes(account) && !!await reads.read(oauthAccountActor(account), session),
     prepare: await hostedPrepare(),
   }) : undefined;
-  const identity = oauthAdmission(existing ? {
-    account: provider.account,
-    async begin() { throw new Error('Existing-state device start refused'); },
-    async exchange() { throw new Error('Existing-state device exchange refused'); },
-  } : provider, grants, accounts, async actor => {
+  const identity = oauthAdmission(provider, grants, accounts, async actor => {
     const allowed = await reads.isMember(actor);
     if (profileReopen) console.log(allowed ? 'Profile membership allowed.' : 'Profile membership denied.');
     return allowed;

@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { openOAuthGrantStore } from '../conversation/oauth-grant-store.ts';
 import type { OAuthProvider } from './oauth-provider.ts';
+import { oauthRepositoryBinding } from './oauth-repository-binding.ts';
 import { runtimeSafe, type createOAuthValidationSlot } from './oauth-validation-slot.ts';
 import { fixedValidationContent, type createOAuthValidationStore } from './oauth-validation-store.ts';
 
@@ -14,10 +15,6 @@ type Options = {
   observe?(status: 'unavailable' | 'fenced'): void;
 };
 
-const repositories = new Map([
-  [51274745, { id: 1504639944, name: 'dunalduck0/archon-lite-arena' }],
-  [371530974, { id: 1504658988, name: 'dunalduck2/archon-lite-arena-bob' }],
-]);
 const proofLifetime = 5 * 60 * 1000;
 
 export function createOAuthValidationQueue({ store, grants, account, slot, isAllowed, observe }: Options) {
@@ -28,12 +25,12 @@ export function createOAuthValidationQueue({ store, grants, account, slot, isAll
 
   async function dispatch(row: NonNullable<Awaited<ReturnType<Store['next']>>>) {
     const { ordinal, accountId, sessionId, generation } = row;
-    const repo = repositories.get(accountId);
+    const repo = oauthRepositoryBinding(accountId);
     async function reject() {
       return !signal.aborted && await store.reject(ordinal) ? 'continue' : 'stop';
     }
 
-    if (!repo || repo.id !== row.repositoryId || repo.name !== row.repository ||
+    if (!repo || repo.repositoryId !== row.repositoryId || repo.repository !== row.repository ||
         row.content !== fixedValidationContent) return reject();
 
     async function exact(check: AbortSignal) {

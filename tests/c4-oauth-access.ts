@@ -99,7 +99,7 @@ test('real OAuth HTTPS and PostgreSQL fence the explicit, synthetic Copilot acti
     let proofToken: string | undefined;
     let proofs = 0, unexpected = 0;
     let proofMode: 'valid' | 'wrong-id' | 'bad-login' | 'outage' = 'valid';
-    const provider = githubOAuth(async (url, init) => {
+    const provider = githubOAuth('C4SyntheticClient01', async (url, init) => {
       const actor = actors.find(person => new Headers(init?.headers).get('authorization') === `Bearer ${person.token}`);
       if (url !== 'https://api.github.com/user' || !actor || init?.method !== 'GET' || init.redirect !== 'error') {
         unexpected++;

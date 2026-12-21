@@ -13,6 +13,7 @@ import { openOAuthGrantStore } from '../src/conversation/oauth-grant-store.ts';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
 import { oauthAdmission } from '../src/server/oauth-admission.ts';
 import { requireOAuthControlsSchema } from '../src/server/oauth-pending-requests.ts';
+import { requireOAuthClientId } from '../src/server/oauth-provider.ts';
 import { http, origin } from './c4-hosted-support.ts';
 import { arenaScratch, assertFree, disposablePostgres, sql } from './c4-postgres.ts';
 import { attachHostedLauncher, isolateHostedApp } from './runner/hosted.ts';
@@ -177,6 +178,7 @@ try {
   if (prChecks) assert.ok(isAbsolute(tls));
   assert.ok(rehearsal === undefined || (controlled && (profileReopen || rehearsal === 'existing' || rehearsal === 'existing-abort')));
   assert.ok(!process.env.NODE_DEBUG);
+  const clientId = mode === '--live' ? requireOAuthClientId(process.env.C4_OAUTH_CLIENT_ID) : undefined;
   const cli = process.env.C4_OAUTH_ACCESS_CLI;
   assert.ok(joined || controlled || prChecks || (cli && isAbsolute(cli)));
   const env = {
@@ -252,8 +254,8 @@ try {
       `SELECT account_id::text, session_id, repository_id::text, repository, content, state
        FROM public.c4_oauth_validation ORDER BY ordinal`)).rows);
     assert.deepEqual(rows, [{
-      account_id: String(aliceID), session_id: sessions[0].id, repository_id: '1504639944',
-      repository: 'dunalduck0/archon-lite-arena', content: 'copilot-validation-v1', state: 'complete',
+      account_id: String(aliceID), session_id: sessions[0].id, repository_id: '1506026676',
+      repository: 'dunalduck0/archon-lite-arena-c4', content: 'copilot-validation-v1', state: 'complete',
     }]);
     assert.ok(await candidate() === digest);
   } else {
@@ -347,7 +349,8 @@ try {
   }
   async function begin(phase: string) {
     const child = app = launch(controlled || prChecks ? ['tests/c4-oauth-controlled.ts', phase, runtime] : ['src/server/start-hosted.ts'],
-      controlled || prChecks ? childEnv : { ...childEnv, C4_OAUTH_ACCESS_CLI: cli, C4_OAUTH_ACCESS_DIR: runtime });
+      controlled || prChecks ? childEnv : { ...childEnv, C4_OAUTH_CLIENT_ID: clientId,
+        C4_OAUTH_ACCESS_CLI: cli, C4_OAUTH_ACCESS_DIR: runtime });
     return bound(child);
   }
   async function ready() {
@@ -528,7 +531,7 @@ try {
       await waitFor('existing-result');
       assert.deepEqual(await rows(), [{
         account_id: String(aliceID), session_id: sessionId, generation: stored.generations[0],
-        repository_id: '1504639944', repository: 'dunalduck0/archon-lite-arena',
+        repository_id: '1506026676', repository: 'dunalduck0/archon-lite-arena-c4',
         content: 'copilot-validation-v1', state: 'complete',
       }]);
       assert.deepEqual(app.lines().filter(line => line.startsWith('Controlled SDK ')), runtimeSequence('queue', aliceID));
@@ -581,8 +584,8 @@ try {
       `SELECT account_id::text, session_id, repository_id::text, repository, content, state, ordinal::text, version::text
        FROM public.c4_oauth_pending WHERE request_id <> $1 ORDER BY ordinal`, [dispatchReadbackId])).rows);
     const expectedPending = (state: string, version: string) => [{
-      account_id: String(aliceID), session_id: sessionId, repository_id: '1504639944',
-      repository: 'dunalduck0/archon-lite-arena', content: 'Pending <b>literal</b> 🐈', ordinal: '1', state, version,
+      account_id: String(aliceID), session_id: sessionId, repository_id: '1506026676',
+      repository: 'dunalduck0/archon-lite-arena-c4', content: 'Pending <b>literal</b> 🐈', ordinal: '1', state, version,
     }];
     const admissionCalls = app.lines();
     assert.deepEqual(admissionCalls, ['Controlled fixed queue select.',
@@ -781,10 +784,10 @@ try {
     await put('pr-verified');
     stage = 'both accepted bindings, probe exclusion and confirmed retirement';
     await waitFor('validations-complete');
-    const expected = [[aliceID, 1504639944, 'dunalduck0/archon-lite-arena'],
-      [bobID, 1504658988, 'dunalduck2/archon-lite-arena-bob']].map(([account, repository, name], i) => ({
+    const expected = [aliceID, bobID].map((account, i) => ({
       account_id: String(account), session_id: sessionId, generation: admitted.generations[i],
-      repository_id: String(repository), repository: name, content: 'copilot-validation-v1', state: 'complete',
+      repository_id: '1506026676', repository: 'dunalduck0/archon-lite-arena-c4',
+      content: 'copilot-validation-v1', state: 'complete',
     }));
     assert.deepEqual(await validations(), expected);
     const calls = [...runtimeSequence('probe', bobID).filter(line => !line.includes(' sent ')),

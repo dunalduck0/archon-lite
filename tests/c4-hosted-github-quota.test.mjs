@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { githubQuotaFetch } from '../src/server/github-quota.ts';
-import { githubOAuth } from '../src/server/oauth-provider.ts';
+import { githubAccount } from '../src/server/oauth-provider.ts';
 import { observePullRequest } from '../src/server/oauth-pr-observation.ts';
 
 const user = 'https://api.github.com/user';
@@ -18,20 +18,20 @@ test('exhausted primary quota stops identity and PR reads until reset without re
       return new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '40' } });
     return Response.json({ id: 1, login: 'fixture' });
   }, () => time);
-  const provider = githubOAuth(request);
-  assert.deepEqual(await provider.account('fixture_alice', signal), { status: 'unavailable' });
+  const account = githubAccount(request);
+  assert.deepEqual(await account('fixture_alice', signal), { status: 'unavailable' });
   for (let i = 0; i < 10; i++) {
-    assert.deepEqual(await provider.account('fixture_alice', signal), { status: 'unavailable' });
+    assert.deepEqual(await account('fixture_alice', signal), { status: 'unavailable' });
     assert.deepEqual(await observePullRequest(binding, 1, 'fixture_alice', signal, request, async () => () => true),
       { status: 'Unavailable' });
   }
   assert.deepEqual(calls, [user]);
-  assert.equal((await provider.account('fixture_bob', signal)).status, 'verified');
+  assert.equal((await account('fixture_bob', signal)).status, 'verified');
   time = 39_999;
-  assert.deepEqual(await provider.account('fixture_alice', signal), { status: 'unavailable' });
+  assert.deepEqual(await account('fixture_alice', signal), { status: 'unavailable' });
   assert.equal(calls.length, 2);
   time++;
-  assert.equal((await provider.account('fixture_alice', signal)).status, 'verified');
+  assert.equal((await account('fixture_alice', signal)).status, 'verified');
   assert.equal(calls.length, 3);
 });
 

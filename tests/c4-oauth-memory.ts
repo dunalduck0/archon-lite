@@ -95,7 +95,7 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
       const grants = await openOAuthGrantStore(db.settings, key, requireOAuthControlsSchema);
       try {
         const { secret } = await grants.commit(alice, 'synthetic_memory_grant');
-        const provider = githubOAuth(async (url, init) => {
+        const provider = githubOAuth('C4SyntheticClient01', async (url, init) => {
           assert.ok(url === 'https://api.github.com/user' && init?.method === 'GET');
           return Response.json({ id: alice, login: 'synthetic' });
         });
@@ -242,7 +242,7 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
       const tokens = new Map<number, string>();
       const activity: number[] = [];
       let offset = 0;
-      const provider = githubOAuth(async (url, init) => {
+      const provider = githubOAuth('C4SyntheticClient01', async (url, init) => {
         assert.ok(url === 'https://api.github.com/user' && init?.method === 'GET', 'unexpected provider request');
         const account = [alice, bob].find(id => new Headers(init.headers).get('authorization') === `Bearer synthetic_${id}`);
         assert.ok(account);

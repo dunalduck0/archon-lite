@@ -1,4 +1,3 @@
-const clientId = 'Ov23lir7EqEd0valI9UY';
 export const verificationUrl = 'https://github.com/login/device';
 const codeUrl = 'https://github.com/login/device/code';
 const tokenUrl = 'https://github.com/login/oauth/access_token';
@@ -41,25 +40,50 @@ const seconds = (value: unknown) =>
 const validToken = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_]{1,2048}$/.test(value);
 
-export function githubOAuth(request: typeof fetch = fetch): OAuthProvider {
-  async function send(url: string, signal: AbortSignal, form?: URLSearchParams, token?: string) {
-    try {
-      return await request(url, {
-        method: form ? 'POST' : 'GET', body: form, redirect: 'error', cache: 'no-store',
-        headers: {
-          Accept: token ? 'application/vnd.github+json' : 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28' } : {}),
-        },
-        signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
-      });
-    } catch {
-      return undefined;
-    }
-  }
+export function requireOAuthClientId(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 128 || !/^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)?$/.test(value))
+    throw new Error('Missing or invalid C4_OAUTH_CLIENT_ID');
+  return value;
+}
 
+async function send(request: typeof fetch, url: string, signal: AbortSignal, form?: URLSearchParams, token?: string) {
+  try {
+    return await request(url, {
+      method: form ? 'POST' : 'GET', body: form, redirect: 'error', cache: 'no-store',
+      headers: {
+        Accept: token ? 'application/vnd.github+json' : 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28' } : {}),
+      },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+export function githubAccount(request: typeof fetch = fetch): OAuthProvider['account'] {
+  return async (token, signal) => {
+    if (!validToken(token)) return { status: 'rejected' };
+    const response = await send(request, userUrl, signal, undefined, token);
+    if (!response?.ok) {
+      await response?.body?.cancel().catch(() => undefined);
+      return { status: response?.status === 401 ? 'rejected' : 'unavailable' };
+    }
+    const scopes = response.headers.get('x-oauth-scopes');
+    const data = new Map<string, unknown>(await payload(response));
+    const id = data.get('id'), login = data.get('login');
+    if (scopes?.trim()) return { status: 'rejected' };
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return { status: 'unavailable' };
+    return typeof login === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login)
+      ? { status: 'verified', id, login } : { status: 'verified', id };
+  };
+}
+
+export function githubOAuth(value: string | undefined, request: typeof fetch = fetch): OAuthProvider {
+  const clientId = requireOAuthClientId(value);
   return {
     async begin(signal) {
-      const response = await send(codeUrl, signal, new URLSearchParams({ client_id: clientId }));
+      const response = await send(request, codeUrl, signal, new URLSearchParams({ client_id: clientId }));
       if (!response?.ok) {
         await response?.body?.cancel().catch(() => undefined);
         return undefined;
@@ -75,7 +99,7 @@ export function githubOAuth(request: typeof fetch = fetch): OAuthProvider {
     },
     async exchange(deviceCode, signal) {
       const requestedAt = Date.now();
-      const response = await send(tokenUrl, signal, new URLSearchParams({
+      const response = await send(request, tokenUrl, signal, new URLSearchParams({
         client_id: clientId, device_code: deviceCode, grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
       }));
       if (!response) return { status: 'unavailable' };
@@ -101,20 +125,6 @@ export function githubOAuth(request: typeof fetch = fetch): OAuthProvider {
       }
       return { status: 'denied' };
     },
-    async account(token, signal) {
-      if (!validToken(token)) return { status: 'rejected' };
-      const response = await send(userUrl, signal, undefined, token);
-      if (!response?.ok) {
-        await response?.body?.cancel().catch(() => undefined);
-        return { status: response?.status === 401 ? 'rejected' : 'unavailable' };
-      }
-      const scopes = response.headers.get('x-oauth-scopes');
-      const data = new Map<string, unknown>(await payload(response));
-      const id = data.get('id'), login = data.get('login');
-      if (scopes?.trim()) return { status: 'rejected' };
-      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return { status: 'unavailable' };
-      return typeof login === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login)
-        ? { status: 'verified', id, login } : { status: 'verified', id };
-    },
+    account: githubAccount(request),
   };
 }

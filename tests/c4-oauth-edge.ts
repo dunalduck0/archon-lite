@@ -1238,12 +1238,12 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       assert.equal(await prLink(page).getAttribute('target'), '_blank');
     }
   };
-  await verifyPR(a, 41, 'Open', 'dunalduck0/archon-lite-arena');
+  await verifyPR(a, 41, 'Open', 'dunalduck0/archon-lite-arena-c4');
   assert.equal(await prStatus(b).textContent(), '');
   assert.equal(await prLink(b).count(), 0);
-  await verifyPR(b, 42, 'Closed', 'dunalduck2/archon-lite-arena-bob');
+  await verifyPR(b, 42, 'Closed', 'dunalduck0/archon-lite-arena-c4');
   assert.equal(await prStatus(a).textContent(), 'Open');
-  await verifyPR(a, 43, 'Merged', 'dunalduck0/archon-lite-arena');
+  await verifyPR(a, 43, 'Merged', 'dunalduck0/archon-lite-arena-c4');
   await verifyPR(a, 44, 'Unavailable');
   assert.equal(await prStatus(b).textContent(), 'Closed');
   const postPR = (page: Page, body: string, path = observationPath) => page.evaluate(async ({ path, body }) => {
@@ -1733,8 +1733,8 @@ async function joinedPair(a: BrowserContext, b: BrowserContext) {
 
 async function prChecksPair(alice: BrowserContext, bob: BrowserContext) {
   const [a, b] = [alice.pages()[0], bob.pages()[0]];
-  const people = [{ page: a, context: alice, name: 'alice', actor: 'github-51274745', repo: 'dunalduck0/archon-lite-arena' },
-    { page: b, context: bob, name: 'bob', actor: 'github-371530974', repo: 'dunalduck2/archon-lite-arena-bob' }] as const;
+  const people = [{ page: a, context: alice, name: 'alice', actor: 'github-51274745' },
+    { page: b, context: bob, name: 'bob', actor: 'github-371530974' }] as const;
   const forbidden: string[] = [];
   const posted: (string | null)[] = [];
   let detail = '';
@@ -1801,11 +1801,11 @@ async function prChecksPair(alice: BrowserContext, bob: BrowserContext) {
   };
   await cleared(a);
   await cleared(b);
-  const verify = async ({ page, repo }: typeof people[number], number: number, status: string, counts?: [number, number, number]) => {
+  const verify = async ({ page }: typeof people[number], number: number, status: string, counts?: [number, number, number]) => {
     stage = `stable explicit PR checks observation ${number}`;
     await numberInput(page).fill(String(number));
     const [reply] = await Promise.all([response(page), numberInput(page).press('Enter')]);
-    const url = status === 'Unavailable' ? undefined : `https://github.com/${repo}/pull/${number}`;
+    const url = status === 'Unavailable' ? undefined : `https://github.com/dunalduck0/archon-lite-arena-c4/pull/${number}`;
     const checks = counts && { sha, pending: counts[0], completedSuccess: counts[1], completedOther: counts[2] };
     const text = checks ? `${status} — Partial check runs for observed head; head may have changed: ${sha}; Pending: ${counts[0]}; Completed-success: ${counts[1]}; Completed-other: ${counts[2]}.`
       : status;

@@ -32,7 +32,8 @@ test('explicit controls upgrade preserves populated v0.19 and gates no-CLI OAuth
   const keyFile = join(root, 'oauth.key'), wrong = join(root, 'wrong.key');
   const cert = join(root, 'cert.pem'), tls = join(root, 'key.pem');
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, C4_DATABASE_FILE: db.settingsFile, C4_OAUTH_KEY_FILE: keyFile };
-  const hosted = { ...env, C4_HOSTED_MODE: 'oauth', C4_TLS_CERT_FILE: cert, C4_TLS_KEY_FILE: tls };
+  const hosted = { ...env, C4_HOSTED_MODE: 'oauth', C4_OAUTH_CLIENT_ID: 'C4SyntheticClient01',
+    C4_TLS_CERT_FILE: cert, C4_TLS_KEY_FILE: tls };
   function provision(cwd: string, args: string[], file = keyFile) {
     const { status, stderr } = spawnSync(process.execPath, ['src/server/oauth-provision.ts', ...args], {
       cwd, env: { ...env, C4_OAUTH_KEY_FILE: file }, encoding: 'utf8', timeout: 12_000,
