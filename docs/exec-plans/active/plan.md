@@ -1,6 +1,6 @@
 # Archon-Lite arena c4
 
-**Goal:** [List and preview OAuth Session artifacts](../../design-docs/design.md#26-list-and-preview-oauth-session-artifacts) on frozen controlled v0.25. Current members can read literal text without holding the turn.
+**Goal:** [Qualify one app send and volatile runtime](../../design-docs/design.md#27-qualify-one-app-send-and-volatile-runtime) offline on frozen controlled v0.26. Pending requests stay undispatched.
 
 ## Execution policy
 
@@ -10,7 +10,7 @@ Use exact-candidate arena evidence, not production named CI or review gates. Hos
 
 ## Test approach
 
-Use the [controlled artifact checks](oauth-artifacts.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
+Use the [offline runner checks](runner.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
 
 ## Roadmap
 
@@ -94,6 +94,9 @@ flowchart TD
   subgraph OAuthArtifacts["Round 2 · controlled Session artifacts"]
     M26["M-26 List and preview OAuth Session artifacts"]
   end
+  subgraph Runner["Round 2 · offline runner qualification"]
+    M27["M-27 Qualify one app send and volatile runtime"]
+  end
   M01 --> M02
   M02 --> M03
   M03 --> M04
@@ -139,7 +142,8 @@ flowchart TD
 - M-23 — [Create or revise an OAuth Workspace Memory note](memory-saves.md#milestones), [controlled evidence only](memory-saves.md#progress-log), simplification review blocked. No milestone prerequisites.
 - M-24 — [Query OAuth Workspace Memory](memory-query.md#milestones), [controlled evidence only](memory-query.md#progress-log). No milestone prerequisites.
 - M-25 — [Query retained OAuth Sessions](session-query.md#milestones), [controlled evidence only](session-query.md#progress-log). No milestone prerequisites.
-- M-26 — [List and preview OAuth Session artifacts](oauth-artifacts.md#milestones), planned on frozen controlled v0.25. No milestone prerequisites.
+- M-26 — [List and preview OAuth Session artifacts](oauth-artifacts.md#milestones), [controlled evidence only](oauth-artifacts.md#progress-log). No milestone prerequisites.
+- M-27 — [Qualify one app send and volatile runtime](runner.md#milestones), started on frozen controlled v0.26. Volatile-only device proof approved; positive controlled preflight still required. No milestone prerequisites.
 
 ## Progress log
 
@@ -188,3 +192,5 @@ flowchart TD
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-23 controlled evidence and independent M-24. Design and map approved; no implementation approval or change to earlier holds.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed controlled M-24 evidence and independent M-25. Proxy approved the saved flow 25 scope, not implementation or broader target parity. Earlier holds unchanged.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed controlled M-25 evidence and independent M-26. Proxy approved the complete saved v0.26 design and map. No implementation approval or change to earlier holds.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Indexed controlled M-26 evidence and independent M-27 after proxy design approval. No implementation approval or change to earlier holds.
+- 2026-12-21 — PLAN UPDATED IN PLACE. M-27 [preflight revision](runner.md#progress-log) indexed; no qualification or dispatch approval.

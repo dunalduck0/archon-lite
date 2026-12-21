@@ -197,3 +197,11 @@
 - **Adds:** Current Session members can list and preview immutable text artifacts regardless of turn ownership. Preview renders literal text only. An explicit offline command installs isolated empty storage; there is no product artifact write or legacy import.
 - **Verification:** The [117-input candidate](../exec-plans/active/oauth-artifacts.md#progress-log) passed both package gates, actual Ubuntu PostgreSQL and HTTPS artifact suites, and the bounded pinned Edge pair on unchanged retry. Controlled checks covered Session isolation, authority loss, restart, stale browser response clearing and absent read side effects. Disposable resources were removed. No live provider activity.
 - **Deferred:** Artifact creation, target UI conformance, independent review and live acceptance.
+
+## v0.27 — Single application send and volatile runtime (controlled checkpoint)
+
+- **Window:** 2026-12-21, approximately 06:40–07:27 PST (UTC−08:00).
+- **Artifacts:** [Design](../design-docs/design.md#27-qualify-one-app-send-and-volatile-runtime) and [M-27](../exec-plans/active/runner.md) (2,081 words); release snapshots deferred.
+- **Adds:** An opt-in runner can issue one prompt-bearing application RPC after admission, with no replay and a positively verified volatile, swap-blocked scratch boundary. Fixed execution is unchanged. Free-text queue dispatch is not connected yet.
+- **Verification:** The [126-input candidate](../exec-plans/active/runner.md#progress-log) passed actual no-network rootless Ubuntu CLI qualification and both package gates. The fixture reproduced a provider retry after one RPC, verified no application resend after ambiguity and showed fresh empty scratch after SIGKILL. Unknown retirement blocked new admission. No real provider or credential use.
+- **Deferred:** Durable pending dispatch integration, live Copilot behavior and independent review. The controlled adapter does not prove provider exactly-once delivery or remote non-retention.

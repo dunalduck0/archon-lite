@@ -205,3 +205,11 @@
 | Adopt the legacy artifact store or install at startup? | No. Use a separate verified empty OAuth store with an explicit offline operation, and harness-only synthetic seeds. |
 | What does preview permit? | Read only from the addressed Session with current membership before read and disclosure. Screen whole fields, render literal text, and provide no download, mutation or model/tool behavior. |
 | Approve implementation and publication? | Yes, for this controlled checkpoint, with unchanged bounded retries on synthetic pair failures and no live acceptance claim. |
+
+## v0.27
+
+| Question | Arena proxy decision |
+|---|---|
+| Can the app promise exactly one provider delivery? | No. Promise one prompt-bearing application RPC per authorized attempt and no replay after ambiguity. Treat SDK/provider retries and remote retention as outside that guarantee. |
+| Is ordinary scratch and graceful deletion sufficient? | No. Require proven private volatile, swap-blocked scratch and confirmed retirement. The opt-in profile may accept canonical kernel random devices with positively verified namespace and device identity; fixed policy stays unchanged. |
+| Approve implementation and publication? | Yes, for the offline-qualified runner and local checkpoint only. A separate increment connects pending dispatch. |
