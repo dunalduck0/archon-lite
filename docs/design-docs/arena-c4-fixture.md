@@ -134,7 +134,6 @@ These are future operator commands, not commands run for this document. Use Bash
    {
      "required_status_checks": {
        "strict": true,
-       "contexts": [],
        "checks": [{"context": "arena-c4-node", "app_id": <observed_app_id>}]
      },
      "enforce_admins": true,
