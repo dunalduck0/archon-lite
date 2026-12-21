@@ -66,7 +66,7 @@ export class Sessions {
     this.pullRequests = new PullRequests(store, githubPR, { get: () => this.redactor }, { admission: () => this.shared ? actor => this.actor(actor) : undefined, credential: actor => this.identity?.credential?.(actor.id), now, policy: this.policy });
     if (now && store) store.now = now;
     if (identity && adapter) adapter.identity = identity;
-    this.active = new Map(); this.draining = new Map();
+    this.active = new Map(); this.draining = new Map(); this.prReaders = new Map();
   }
   attachIdentity(identity) { this.identity = identity; this.shared = true; if (this.adapter) this.adapter.identity = identity; if (!this.pullRequests.githubPR) this.pullRequests.githubPR = new GitHubPR({ identity, policy: this.policy }); }
   async init() {
@@ -114,6 +114,7 @@ export class Sessions {
     const next = previous.catch(() => []).then(async () => {
       const results = await this.pullRequests.poll(scope);
       for (const follow of results) if (follow.blocker === 'checks_failing' || follow.blocker === 'changes_requested') await this.dispatchFeedback(follow);
+      if (!scope) await this.pullRequests.observeReaders(this.prReaders);
       return results;
     });
     this.polling = next;
@@ -476,7 +477,17 @@ export class Sessions {
     const reader = await this.artifactReader(id, actor);
     return { ...reader, runId, generation, active: () => this.active.get(`${id}:${runId}`)?.generation === generation };
   }
-  async listPullRequests(id, options = {}, actor) { return this.pullRequests.list(options, await this.artifactReader(id, actor)); }
+  async listPullRequests(id, options = {}, actor) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) return this.pullRequests.list(options, await this.artifactReader(id, actor));
+    const { live, ...bounds } = options;
+    const scope = await this.artifactReader(id, actor);
+    const result = await this.pullRequests.list(bounds, scope);
+    if (live && this.shared && this.store.prFollowClaim) {
+      this.prReaders.set(id, { scope, at: Date.now() });
+      if (this.prReaders.size > 100) this.prReaders.delete(this.prReaders.keys().next().value);
+    }
+    return result;
+  }
   async artifactReader(id, actor) {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session ID.');
     if (this.shared) actor = await this.actor(actor);

@@ -317,7 +317,7 @@ async function renderPRs(id) {
   const area = content.querySelector('#pull-requests');
   if (!area) return;
   try {
-    const value = await api(`/api/sessions/${id}/pull-requests`);
+    const value = await api(`/api/sessions/${id}/pull-requests?live=1`);
     if (current !== id || !area.isConnected) return;
     const items = value.pullRequests || [];
     const snapshot = JSON.stringify(items);

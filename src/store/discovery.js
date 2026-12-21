@@ -27,6 +27,7 @@ const actor = (value, current) => {
   if (!id(value)) throw new ServiceError(400, 'Invalid discovery actor.');
   return value;
 };
+const actorMatches = (value, expected) => value?.id === expected || typeof value?.login === 'string' && value.login.toLowerCase() === expected.toLowerCase();
 const state = value => {
   if (value !== undefined && typeof value !== 'string' && !Array.isArray(value)) throw new ServiceError(400, 'Invalid discovery status.');
   const items = typeof value === 'string' ? value.split(',') : Array.isArray(value) ? value : [];
@@ -105,8 +106,8 @@ export function discover(values, options = {}, current) {
   const records = [];
   for (const value of values) {
     const row = sessionMetadata(value);
-    if (query.creator !== undefined && (query.creator ? row.creator?.id !== query.creator : !!row.creator)) continue;
-    if (query.participant !== undefined && (query.participant ? !row.participants.some(actor => actor.id === query.participant) : row.participants.length > 0)) continue;
+    if (query.creator !== undefined && (query.creator ? !actorMatches(row.creator, query.creator) : !!row.creator)) continue;
+    if (query.participant !== undefined && (query.participant ? !row.participants.some(actor => actorMatches(actor, query.participant)) : row.participants.length > 0)) continue;
     if (query.status.length && !query.status.some(status => row.states.includes(status))) continue;
     if (query.repository && !(value.runs || []).some(run => typeof run.repository === 'string' && run.repository.toLowerCase() === query.repository)) continue;
     const created = Date.parse(row.createdAt); const activity = Date.parse(row.activityAt);

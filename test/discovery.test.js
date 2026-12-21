@@ -186,6 +186,18 @@ test('A-05 A-07 A-09 A-10 T-08 protected discovery filters before limits and per
   for (const options of [{ creator: ['alice', 'bob'] }, { participant: { id: 'alice' } }, { search: ['needle'] }, { status: ['active', {}] }]) await assert.rejects(sessions.list(options, alice), error => error.status === 400);
 });
 
+test('S5 Sessions creator and participant filters match real GitHub logins and IDs', async t => {
+  const store = new Store(await temporary(t));
+  const actor = { id: '51274745', login: 'dunalduck0' };
+  const sessions = new Sessions(store, adapter(), { shared: true, identity: { admitted: async () => true } });
+  const id = (await sessions.create(actor)).id;
+  for (const value of ['dunalduck0', 'DUNALDUCK0', '51274745', 'me']) {
+    assert.deepEqual((await sessions.query({ creator: value }, actor)).map(item => item.id), [id]);
+    assert.deepEqual((await sessions.query({ participant: value }, actor)).map(item => item.id), [id]);
+  }
+  assert.deepEqual(await sessions.query({ creator: 'different' }, actor), []);
+});
+
 test('A-05 A-08 A-10 T-08 protected HTTP search never exposes titles to denied actors', async t => {
   const store = new Store(await temporary(t));
   const roster = [alice, bob];

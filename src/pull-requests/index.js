@@ -741,6 +741,42 @@ export class PullRequests {
       return Promise.all(values.slice(bounds.offset, bounds.offset + bounds.limit).map(async entry => menuMetadata(await protectPR(entry, this.currentRedactor()), data.follows || [], data.entries)));
     });
   }
+  async observeReaders(readers) {
+    if (!this.store?.pullRequestsSupported || !this.githubPR?.status) return;
+    const now = Date.now();
+    for (const [sessionId, reader] of readers) {
+      if (now - reader.at > 120000) { readers.delete(sessionId); continue; }
+      try {
+        await this.store.prReaderAccess(reader.scope, async data => {
+          const linked = data.entries.filter(entry => entry.sessionId === sessionId && entry.operation === 'pr_open' && entry.state === 'linked' && entry.pr && !data.follows.some(follow => follow.intentId === entry.id && follow.state === 'waiting')).slice(0, 20);
+          let count = 0;
+          for (const entry of linked) {
+            const headSha = entry.repairedHeadSha || entry.headSha;
+            const key = `${sessionId}:${entry.id}:${headSha}`;
+            if (this.readerObservations?.get(key) > now - 30000) continue;
+            if (count >= 5) break;
+            count++;
+            if (!this.readerObservations) this.readerObservations = new Map();
+            if (this.readerObservations.size > 1000) this.readerObservations.delete(this.readerObservations.keys().next().value);
+            this.readerObservations.set(key, now);
+            try {
+              const remote = await this.githubPR.status({ intentId: entry.id, repository: entry.repository, base: entry.base, head: entry.head, number: entry.pr.number, url: entry.pr.url, headSha, actor: entry.actor, caller: 'reader' });
+              const safe = (await protectPR({ lifecycle: lifecycle(remote, headSha) }, this.currentRedactor())).lifecycle;
+              if (safe.state === 'unknown' && safe.ci === 'unknown' && !safe.gateBlockers.length) continue;
+              const timestamp = new Date().toISOString();
+              entry.lifecycle = { ...safe, observedAt: timestamp };
+              entry.observation = { state: safe.state === 'head_changed' ? 'head_changed' : safe.ci, ci: safe.ci, headSha, ...(safe.observedHeadSha ? { observedHeadSha: safe.observedHeadSha } : {}), observedAt: timestamp };
+              await data.save();
+            } catch (error) {
+              if (!(error instanceof ServiceError)) throw error;
+            }
+          }
+        });
+      } catch (error) {
+        if (!(error instanceof ServiceError)) throw error;
+      }
+    }
+  }
   async observe(input, scope) {
     return this.refresh(input, scope, 'observe');
   }

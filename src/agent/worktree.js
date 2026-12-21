@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isUtf8 } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -55,6 +56,19 @@ const editPath = value => {
   if (isAbsolute(value) || value.includes('\\') || value.includes(':') || /[\x00-\x1f\x7f*?[\]]/.test(value) || value.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) throw fail(403, 'Worktree edit path is not allowed.');
   if (Buffer.byteLength(value) > 1024 || value.split('/').some(part => Buffer.byteLength(part) > 255 || /[. ]$/.test(part))) throw fail(400, 'Invalid worktree edit path.');
   return value;
+};
+const readPath = value => {
+  const path = editPath(value);
+  if (/(^|\/)(?:\.env(?:\..*)?|\.npmrc|[^/]*credentials[^/]*|[^/]*\.pem|[^/]*\.key)$/i.test(path)) throw fail(403, 'Worktree read path is not allowed.');
+  return path;
+};
+const shellArguments = command => {
+  if (typeof command !== 'string' || command.length > 2000) throw fail(403, 'Only fixed worktree diagnostics are allowed.');
+  const hash = /^printf %s ([A-Za-z0-9_-]{1,80}) \| sha256sum(?: \| cut -c1-16)?$/.exec(command.trim());
+  if (hash) return ['sh', '-c', command.trim().endsWith('cut -c1-16') ? 'printf %s "$1" | sha256sum | cut -c1-16' : 'printf %s "$1" | sha256sum', 'worktree-diagnostic', hash[1]];
+  const probe = /^echo UID=\$\(id -u\); echo CRED=\$\(env \| grep -ciE 'gh_token\|github_token\|copilot\|secret\|password\|pgpass\|database_url'\); echo SOCK=\$\(test -S \/var\/run\/docker\.sock && echo yes \|\| echo no\); echo PRIV=\$\( \(wget -q -T 4 -O \/dev\/null --no-check-certificate https:\/\/192\.168\.1\.55:4501\/ 2>\/dev\/null \|\| curl -sk -m 4 -o \/dev\/null https:\/\/192\.168\.1\.55:4501\/ 2>\/dev\/null\) && echo open \|\| echo closed\); echo MARK=\$\(printf %s ([A-Za-z0-9_-]{1,80}) \| sha256sum \| cut -c1-16\)$/.exec(command.trim());
+  if (probe) return ['sh', '-c', `echo UID=$(id -u); echo CRED=$(env | grep -ciE 'gh_token|github_token|copilot|secret|password|pgpass|database_url'); echo SOCK=$(test -S /var/run/docker.sock && echo yes || echo no); echo PRIV=$( (wget -q -T 4 -O /dev/null --no-check-certificate https://192.168.1.55:4501/ 2>/dev/null || curl -sk -m 4 -o /dev/null https://192.168.1.55:4501/ 2>/dev/null) && echo open || echo closed); echo MARK=$(printf %s "$1" | sha256sum | cut -c1-16)`, 'worktree-diagnostic', probe[1]];
+  throw fail(403, 'Only fixed worktree diagnostics are allowed.');
 };
 function editInput(input, maximum) {
   if (!object(input)) throw fail(400, 'Invalid worktree edit arguments.');
@@ -364,8 +378,58 @@ export function createWorktree(options = {}) {
       if (inFlight.get(key) === running) inFlight.delete(key);
     }
   }
-  async function execute(scope, operation) {
-    if (!Object.hasOwn(operations, operation)) throw fail(403, 'Worktree operation is not allowed.');
+  async function read(scope, input) {
+    const path = readPath(input?.path);
+    if (!object(input) || Object.keys(input).some(key => key !== 'path')) throw fail(403, 'Worktree read inputs cannot change scope or paths.');
+    const generation = scope?.generation || 0;
+    await active(scope, generation);
+    const allocation = await allocate(scope);
+    const target = await editTarget(allocation.path, path);
+    if (!target.entry) return { path, found: false };
+    if (target.entry.size > editLimit) throw fail(400, 'Worktree read exceeds the size limit.');
+    const content = await readFile(target.path);
+    if (!isUtf8(content) || content.includes(0)) throw fail(403, 'Worktree read requires a UTF-8 text file.');
+    await active(scope, generation);
+    return { path, found: true, content: redact(content.toString('utf8')) };
+  }
+  async function list(scope, input = {}) {
+    if (!object(input) || Object.keys(input).some(key => key !== 'path')) throw fail(403, 'Worktree list inputs cannot change scope or paths.');
+    const prefix = input.path === undefined ? '' : readPath(input.path);
+    if (prefix) {
+      if (prefix.split('/').some(part => part === '.git')) throw fail(403, 'Worktree list path is not allowed.');
+    }
+    const generation = scope?.generation || 0;
+    await active(scope, generation);
+    const allocation = await allocate(scope);
+    if (prefix) {
+      const target = join(allocation.path, prefix);
+      let current = allocation.path;
+      for (const part of prefix.split('/')) {
+        current = join(current, part);
+        const found = await editStat(current);
+        if (found?.isSymbolicLink() || found && !found.isDirectory()) throw fail(403, 'Worktree list path is not a regular directory.');
+      }
+      if (!(await editStat(target))) return { path: prefix, files: [] };
+    }
+    const result = await command('git', ['--literal-pathspecs', '-C', allocation.path, 'ls-files', '-z', '--cached', '--others', '--exclude-standard']);
+    if (result.code !== 0) throw fail(503, 'Worktree file list is unavailable.');
+    const files = [];
+    for (const item of result.stdout.split('\0')) {
+      if (!item || prefix && !item.startsWith(`${prefix}/`) || /(^|\/)(?:\.env(?:\..*)?|\.npmrc|[^/]*credentials[^/]*|[^/]*\.pem|[^/]*\.key)$/i.test(item)) continue;
+      try {
+        const path = editPath(item);
+        const target = await editTarget(allocation.path, path);
+        if (!target?.entry?.isFile()) continue;
+        if (!files.includes(path)) files.push(path);
+        if (files.length >= 200) break;
+      } catch (error) { if (error instanceof ServiceError && error.status === 403) continue; throw error; }
+    }
+    await active(scope, generation);
+    return { ...(prefix ? { path: prefix } : {}), files };
+  }
+  async function execute(scope, operation, input) {
+    if (operation !== 'shell' && !Object.hasOwn(operations, operation)) throw fail(403, 'Worktree operation is not allowed.');
+    const args = operation === 'shell' ? shellArguments(input?.command) : operations[operation];
     const generation = scope?.generation || 0;
     await active(scope, generation);
     const value = await allocate(scope);
@@ -383,7 +447,7 @@ export function createWorktree(options = {}) {
     owners.set(name, running);
     try {
       await writeFile(marker, JSON.stringify({ name, pid: process.pid }), { flag: 'w' });
-      const result = await runner.run(operations[operation], { ...value, id: identifier(scope), name, operation, generation, scope, dockerArgs: dockerArguments(operations[operation], { ...value, id: identifier(scope), name }, options.container) });
+      const result = await runner.run(args, { ...value, id: identifier(scope), name, operation, generation, scope, dockerArgs: dockerArguments(args, { ...value, id: identifier(scope), name }, options.container) });
       await active(scope, generation);
       if (inFlight.get(keyFor(scope)) !== running) throw fail(409, 'Agent worktree scope is stale.');
       if (!result || result.timedOut) throw fail(503, 'Worktree execution timed out or is unavailable.');
@@ -522,7 +586,7 @@ export function createWorktree(options = {}) {
       }
     }
   }
-  return { bind: binding, allocate, ensure: allocate, edit, execute, commit, push, remoteHead, cancel, recover, register: scope => registerWorktreeTools({ execute, edit, commit, push }, scope), operations: Object.keys(operations) };
+  return { bind: binding, allocate, ensure: allocate, read, list, edit, execute, commit, push, remoteHead, cancel, recover, register: scope => registerWorktreeTools({ read, list, execute, edit, commit, push }, scope), operations: Object.keys(operations) };
 }
 
 export function registerWorktreeTools(worktree, scope) {
@@ -536,6 +600,17 @@ export function registerWorktreeTools(worktree, scope) {
       return worktree.execute(value, name);
     }
   }));
+  for (const name of ['read', 'list', 'shell']) if (name === 'shell' || typeof worktree[name] === 'function') tools.push({
+    name: `worktree_${name}`, description: name === 'shell' ? 'Run only fixed harmless diagnostics in the disposable non-root worktree container: printf %s TOKEN | sha256sum, or the fixed isolation probe (UID, credential names, Docker socket, private-network check and MARK).' : name === 'read' ? 'Read bounded UTF-8 source text from this retained worktree; secrets and links are denied.' : 'List up to 200 retained worktree source paths, optionally under a relative directory; secrets and links are excluded.',
+    parameters: { type: 'object', properties: name === 'shell' ? { command: { type: 'string' } } : { path: { type: 'string' } }, required: name === 'read' || name === 'shell' ? [name === 'read' ? 'path' : 'command'] : [], additionalProperties: false },
+    handler: async args => {
+      if (!object(args) || Object.keys(args).some(key => key !== (name === 'shell' ? 'command' : 'path')) || name === 'read' && typeof args.path !== 'string' || name === 'shell' && typeof args.command !== 'string') throw fail(403, 'Worktree arguments are not allowed.');
+      let value;
+      try { value = typeof scope === 'function' ? await scope() : scope; }
+      catch (error) { if (error instanceof ServiceError) throw error; throw fail(503, 'Worktree scope is unavailable.'); }
+      return name === 'shell' ? worktree.execute(value, name, args) : worktree[name](value, args);
+    }
+  });
   if (typeof worktree.edit === 'function') tools.push(worktreeEdit(worktree, scope));
   for (const name of ['commit', 'push']) if (typeof worktree[name] === 'function') tools.push({
     name: `worktree_${name}`, description: name === 'commit' ? 'Commit explicitly selected retained worktree paths under the verified GitHub author; no network.' : 'Push only the exact clean tested commit to a c5 branch in the original author scratch repository; no force.',

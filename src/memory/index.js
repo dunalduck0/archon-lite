@@ -56,7 +56,7 @@ export class Memory {
     const rows = [];
     for (const value of values) {
       const entry = await protectMemory(value, this.redactor);
-      if (query.author !== undefined && (query.author ? entry.author?.id !== query.author : !!entry.author)) continue;
+      if (query.author !== undefined && (query.author ? entry.author?.id !== query.author && entry.author?.login?.toLowerCase() !== query.author.toLowerCase() : !!entry.author)) continue;
       const created = Date.parse(entry.createdAt); const updated = Date.parse(entry.updatedAt);
       if (query.createdFrom !== undefined && created < query.createdFrom || query.createdTo !== undefined && created > query.createdTo || query.updatedFrom !== undefined && updated < query.updatedFrom || query.updatedTo !== undefined && updated > query.updatedTo) continue;
       if (query.exact) { const target = query.dateField === 'created' ? created : updated; if (target < query.exact[0] || target > query.exact[1]) continue; }

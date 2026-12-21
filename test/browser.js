@@ -361,6 +361,12 @@ try {
   const menu = bobPage.locator('#pull-requests');
   assert.equal(await menu.getByRole('heading', { name: 'PRs (1)', exact: true }).count(), 1);
   assert.equal(await menu.locator('[data-status=unknown]').count(), 1);
+  await waitFor(() => sharedSessions.prReaders.has(sharedUrl.split('/').at(-1)));
+  github.state.ci = 'failing';
+  await sharedSessions.pullRequests.observeReaders(sharedSessions.prReaders);
+  await menu.locator('[data-status=failing]').waitFor();
+  assert.equal(await menu.getByText('failing', { exact: true }).count(), 1);
+  github.state.ci = 'unknown';
   const statusPR = calls[2].tools.find(tool => tool.name === 'pr_status');
   const prHostile = '<img src=x onerror=window.c5Unsafe=true> ghp_1234567890abcdefghijklmnopqrstuvwxyz';
   github.state.lifecycle = { state: 'open', headSha: args.headSha, ci: 'passing', checks: [{ name: prHostile, state: 'passing', required: true }, { name: 'optional', state: 'failing', required: false }], reviews: [{ author: '<script>review</script>', state: 'APPROVED' }], reviewRequests: [{ login: '<b>request</b>' }, { name: 'security-team', type: 'team' }], gateBlockers: ['review_requested'] };
@@ -405,10 +411,10 @@ try {
   assert.equal(await bobPage.locator('#pull-requests').count(), 0);
   await bobPage.goto(sharedUrl);
   await menu.getByRole('heading', { name: 'PRs (1)', exact: true }).waitFor();
-  assert.equal(github.state.calls.filter(item => item.operation === 'status').length, 2);
+  assert.equal(github.state.calls.filter(item => item.operation === 'status').length, 3);
   const stored = (await sharedSessions.listPullRequests(sharedUrl.split('/').at(-1), {}, roster[1]))[0];
   let displayed = [stored];
-  await bobPage.route('**/api/sessions/*/pull-requests', route => route.fulfill({ json: { pullRequests: displayed } }));
+  await bobPage.route('**/api/sessions/*/pull-requests*', route => route.fulfill({ json: { pullRequests: displayed } }));
   for (const url of ['https://github.com/owner/repo/pull/1/extra', 'https://evil.test/owner/repo/pull/1', 'http://github.com/owner/repo/pull/1', 'https://github.com/owner/repo/pull/0']) {
     displayed = [{ ...stored, pr: { number: 1, url } }];
     await bobPage.reload();
@@ -423,7 +429,7 @@ try {
   assert.equal(await menu.locator('#pr-list').isHidden(), true);
   await menu.getByRole('button', { name: 'PRs (3)', exact: true }).click();
   assert.equal(await menu.locator('#pr-list').isVisible(), true);
-  await bobPage.unroute('**/api/sessions/*/pull-requests');
+  await bobPage.unroute('**/api/sessions/*/pull-requests*');
   await bobPage.reload();
   await menu.getByRole('heading', { name: 'PRs (1)', exact: true }).waitFor();
   const dispatches = calls.length;
@@ -580,7 +586,7 @@ try {
   assert.equal(await alicePage.getByText('c'.repeat(40), { exact: true }).count(), 1);
   assert.equal(await menu.locator('img,script,b,form').count(), 0);
   assert.equal(menuRequests.some(([url, method]) => url.includes('/pull-requests') && method !== 'GET'), false);
-  assert.equal(github.state.calls.filter(item => item.operation === 'status').length, 2);
+  assert.equal(github.state.calls.filter(item => item.operation === 'status').length, 3);
   await alicePage.goto(sharedOrigin);
   await alicePage.getByRole('textbox', { name: 'First task' }).fill('First task from the New session box');
   await alicePage.getByRole('button', { name: 'New session' }).click();

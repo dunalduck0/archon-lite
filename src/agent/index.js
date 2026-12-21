@@ -160,7 +160,7 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
               if (request?.kind === 'custom-tool' && tools?.some(tool => name === tool.name || name === `custom:${tool.name}`)) return { kind: 'approve-once' };
               return { kind: 'reject' };
             },
-            systemMessage: { mode: 'append', content: tools ? `Use only the scoped tools: ${tools.map(tool => tool.name).join(', ')}. Do not access repositories or perform external actions.` : 'Respond only to the text prompt. Do not use tools, access repositories, or perform external actions.' }
+            systemMessage: { mode: 'append', content: tools ? `Use only the scoped tools: ${tools.map(tool => tool.name).join(', ')}.${author?.id ? ` Current actor: ${author.login || author.id} (ID: ${author.id}).` : ''} Use worktree tools for this run's repository and PR tools only for this run's linked PRs. Do not search unrelated sessions unless requested, or report another session's PR as this run's result. Do not perform external actions outside these tools.` : 'Respond only to the text prompt. Do not use tools, access repositories, or perform external actions.' }
           };
           if (requested) {
             retirementKey = requested;

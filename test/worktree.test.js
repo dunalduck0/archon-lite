@@ -149,7 +149,7 @@ test('M-29 only fixed operations and disposable non-root networkless Docker; no 
   const { worktree, docker } = setup(root, { [ar]: path });
   const current = scope();
   const tools = Object.fromEntries(register(worktree, () => current).map(tool => [tool.name, tool.handler]));
-  assert.deepEqual(Object.keys(tools), ['worktree_status', 'worktree_diff', 'worktree_test', 'worktree_typecheck', 'worktree_build', 'worktree_edit', 'worktree_commit', 'worktree_push']);
+  assert.deepEqual(Object.keys(tools), ['worktree_status', 'worktree_diff', 'worktree_test', 'worktree_typecheck', 'worktree_build', 'worktree_read', 'worktree_list', 'worktree_shell', 'worktree_edit', 'worktree_commit', 'worktree_push']);
   assert.deepEqual(worktree.register(() => current).map(tool => tool.name), Object.keys(tools));
   assert.equal((await tools.worktree_status({})).stdout, ' M test.js\n');
   assert.match((await tools.worktree_diff({})).stdout, /diff --git/);
@@ -176,6 +176,32 @@ test('M-29 only fixed operations and disposable non-root networkless Docker; no 
   await writeFile(join(noBuild, 'package.json'), '{"scripts":{"test":"node test.js"}}');
   git(noBuild, 'add', '.'); git(noBuild, 'commit', '-qm', 'no build');
   await assert.rejects(setup(root, { [ar]: noBuild }).worktree.execute(scope(alice, 'no-build'), 'build'), e => e.status === 400);
+});
+
+test('S7/S8 retained source reads and fixed diagnostics are scoped and bounded', async t => {
+  const root = await temp(t); const path = await source(root, 'source', ar);
+  const { worktree, docker } = setup(root, { [ar]: path });
+  const current = scope();
+  const tools = Object.fromEntries(worktree.register(() => current).map(tool => [tool.name, tool.handler]));
+  assert.deepEqual(await tools.worktree_read({ path: 'test.js' }), { path: 'test.js', found: true, content: 'console.log("fixture");\n' });
+  assert.deepEqual(await tools.worktree_read({ path: 'missing.js' }), { path: 'missing.js', found: false });
+  assert.deepEqual(await tools.worktree_list({}), { files: ['package.json', 'test.js'] });
+  await tools.worktree_edit({ operation: 'create', path: 'src/new.js', content: 'safe ghp_1234567890abcdefghijklmnopqrstuvwxyz\n' });
+  assert.deepEqual(await tools.worktree_list({ path: 'src' }), { path: 'src', files: ['src/new.js'] });
+  assert.equal((await tools.worktree_read({ path: 'src/new.js' })).content, 'safe [REDACTED]\n');
+  await assert.rejects(tools.worktree_read({ path: '.env' }), error => error.status === 403);
+  await assert.rejects(tools.worktree_read({ path: '../outside' }), error => error.status === 403);
+  await assert.rejects(tools.worktree_read({ path: 'src', actor: 'foreign' }), error => error.status === 403);
+  await tools.worktree_shell({ command: 'printf %s s7b-token | sha256sum' });
+  assert.deepEqual(docker.calls.at(-1).args, ['sh', '-c', 'printf %s "$1" | sha256sum', 'worktree-diagnostic', 's7b-token']);
+  assert(docker.calls.at(-1).context.dockerArgs.includes('--network'));
+  const probe = "echo UID=$(id -u); echo CRED=$(env | grep -ciE 'gh_token|github_token|copilot|secret|password|pgpass|database_url'); echo SOCK=$(test -S /var/run/docker.sock && echo yes || echo no); echo PRIV=$( (wget -q -T 4 -O /dev/null --no-check-certificate https://192.168.1.55:4501/ 2>/dev/null || curl -sk -m 4 -o /dev/null https://192.168.1.55:4501/ 2>/dev/null) && echo open || echo closed); echo MARK=$(printf %s s7-token | sha256sum | cut -c1-16)";
+  await tools.worktree_shell({ command: probe });
+  assert.equal(docker.calls.at(-1).args.at(-1), 's7-token');
+  assert.match(docker.calls.at(-1).args[2], /echo UID=/);
+  await assert.rejects(tools.worktree_shell({ command: 'sh' }), error => error.status === 403);
+  await assert.rejects(tools.worktree_shell({ command: 'printf %s x; cat /etc/passwd | sha256sum' }), error => error.status === 403);
+  await assert.rejects(tools.worktree_shell({ command: probe.replace('192.168.1.55', '127.0.0.1') }), error => error.status === 403);
 });
 
 test('M-29 cancellation and late completion are fenced and retained work survives cleanup/restart', async t => {

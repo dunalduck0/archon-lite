@@ -9,10 +9,14 @@ import { listener } from './tls.js';
 const web = fileURLToPath(new URL('../../web/', import.meta.url));
 const file = (res, name) => res.sendFile(name, { root: web });
 const asyncRoute = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res, next)).catch(next);
-const listQuery = (query, label = 'artifact') => {
+const listQuery = (query, label = 'artifact', live = false) => {
   const invalid = () => new ServiceError(400, `Invalid ${label} limit or offset.`);
-  if (Object.keys(query).some(key => !['limit', 'offset'].includes(key))) throw invalid();
+  if (Object.keys(query).some(key => !['limit', 'offset', ...(live ? ['live'] : [])].includes(key))) throw invalid();
   const options = {};
+  if (live && query.live !== undefined) {
+    if (query.live !== '1') throw invalid();
+    options.live = true;
+  }
   for (const key of ['limit', 'offset']) if (query[key] !== undefined) {
     if (typeof query[key] !== 'string' || !/^\d+$/.test(query[key])) throw invalid();
     options[key] = Number(query[key]);
@@ -124,7 +128,7 @@ export function createApp(sessions, identity) {
   }));
   app.get('/api/sessions/:id/pull-requests', asyncRoute(async (req, res) => {
     if (!sessions.listPullRequests) throw new ServiceError(503, 'Pull requests unavailable.');
-    const options = listQuery(req.query, 'pull request');
+    const options = listQuery(req.query, 'pull request', true);
     res.json({ pullRequests: await sessions.listPullRequests(req.params.id, options, req.actor) });
   }));
   app.post('/api/sessions/:id/tasks', asyncRoute(async (req, res) => {

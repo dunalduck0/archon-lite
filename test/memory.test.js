@@ -127,6 +127,21 @@ test('A-02 A-07 A-10 T-10 Memory redaction, stale generations and PostgreSQL-onl
   await assert.rejects(new Memory(direct).read('legacy'), error => error.status === 503);
 });
 
+test('S5 Memory author-only query matches a GitHub login independently of numeric actor ID', async t => {
+  const store = fakeStore(await temporary(t));
+  const adapter = controlled();
+  const actor = { id: '51274745', login: 'dunalduck0' };
+  const sessions = new Sessions(store, adapter, { shared: true, identity: { admitted: async () => true } });
+  const id = (await sessions.create(actor)).id;
+  await sessions.submit(id, 'Alice', 'r', actor);
+  const tools = handlers(adapter.calls[0].tools);
+  const created = await tools.memory_create({ requestId: 'r', text: 'decision: blue' });
+  for (const author of ['dunalduck0', 'DUNALDUCK0', '51274745', 'me']) {
+    assert.deepEqual((await tools.memory_query({ author })).map(entry => entry.id), [created.id]);
+  }
+  assert.deepEqual(await tools.memory_query({ author: 'different' }), []);
+});
+
 test('A-10 T-10 PostgreSQL Memory write independently fails closed at the Store boundary', async () => {
   const store = new PostgresStore('postgres://localhost/c5');
   store.redactor = async () => { throw new Error('private redactor failure'); };

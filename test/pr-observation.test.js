@@ -29,6 +29,31 @@ const setup = async (t, githubPR, shared = false) => {
 const status = code => error => error.status === code;
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
+test('U4 live PR menu observes linked CI without enabling repair or follow', async t => {
+  const calls = []; let ci = 'failing';
+  const github = {
+    async open(fields) { return { number: 3, url: `https://github.com/${fields.repository}/pull/3` }; },
+    async status(fields) { calls.push(fields); return { state: 'open', headSha: sha, ci, checks: [{ name: 'test', state: ci, required: true }], reviews: [], reviewRequests: [], gateBlockers: [] }; }
+  };
+  const c = await setup(t, github, true);
+  c.sessions.store.prFollowClaim = async () => [];
+  const opened = await c.tools.pr_open({ ...args(), repository: 'dunalduck0/archon-lite-arena-c5', head: 'c5/test' });
+  assert.equal((await c.sessions.listPullRequests(c.id, {}, alice))[0].ci, 'unknown');
+  assert.equal(calls.length, 0);
+  await c.sessions.listPullRequests(c.id, { live: true }, bob);
+  await c.sessions.pullRequests.observeReaders(c.sessions.prReaders);
+  assert.equal(calls.length, 1); assert.deepEqual(calls[0].actor, alice); assert.equal(calls[0].caller, 'reader');
+  const listed = (await c.sessions.listPullRequests(c.id, {}, bob))[0];
+  assert.equal(listed.id, opened.id); assert.equal(listed.ci, 'failing'); assert.equal(listed.prState, 'open');
+  assert.equal(listed.follow, undefined);
+  ci = 'passing';
+  await c.sessions.pullRequests.observeReaders(c.sessions.prReaders);
+  assert.equal(calls.length, 1);
+  c.sessions.pullRequests.readerObservations.clear();
+  await c.sessions.pullRequests.observeReaders(c.sessions.prReaders);
+  assert.equal(calls.length, 2); assert.equal((await c.sessions.listPullRequests(c.id, {}, bob))[0].ci, 'passing');
+});
+
 test('M-55 GitHub quota honors remaining/reset and retry-after per actor and reports safe call counts', async () => {
   let time = 1700000000000; let calls = 0; let mode = 'primary';
   const actor = { id: 'alice', login: 'Alice' }; const bob = { id: 'bob', login: 'Bob' };
