@@ -70,7 +70,7 @@ LibreChat's interface is the visual reference: coder-friendly, quiet and consist
 **Proposals:**
 
 - A **Files** button opens a side panel that holds only a collapsible tree.
-- The tree merges every SDK session the session's runs used. If a new file's path is already taken in the session's tree, Sessions gives it a new name, such as `report-2.md`, and keeps that name.
+- The tree merges every SDK session the session's runs used. If a new file's path is already taken in the session's tree, Sessions gives it a new name, such as `report-2.md`, and keeps that name. Relative links and images in a rendered file resolve inside its own SDK session's folder, then map to those files' names in the tree; Code view shows the file unchanged.
 - Hovering a file shows its author and last-modified time. The tree updates as files appear.
 - Each text or image file links to `/sessions/<id>/files/<path>`, which opens in a new tab.
 

@@ -12,7 +12,6 @@ Archon-Lite is a self-hosted coding agent that a small team shares through one b
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress. Written by `plan-feature`.
 - [PR workflow](docs/pr-workflow.md): how reviews and PRs work.
 - [README](README.md): repository overview and the PostgreSQL image mirror used by CI.
-- [Workspace preparation](docker/workspace/preparation.md): how operators approve, prepare and verify reusable npm inputs.
 
 ## Layout
 
