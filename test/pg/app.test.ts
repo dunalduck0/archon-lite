@@ -24,7 +24,7 @@ import { createGate } from "../support/scripted-agent.ts";
 import type { ScriptedSdkOptions } from "../support/scripted-sdk.ts";
 import { assertPortReleased, request } from "../support/server-fixture.ts";
 import type { RequestOptions } from "../support/server-fixture.ts";
-import { OWNER, STRANGER, sessionCookieHeader, signInFlow, startGitHub } from "../support/sign-in.ts";
+import { OWNER, SCOPES_LINE, STRANGER, sessionCookieHeader, signInFlow, startGitHub } from "../support/sign-in.ts";
 import type { FakeGitHub } from "../support/fake-github.ts";
 import { OWNER_ID, formatOne, storedSession } from "../support/store-records.ts";
 import { waitFor } from "../support/wait.ts";
@@ -379,7 +379,9 @@ test("Flow 5: during a database outage health, pages and cookies keep working; n
     assert.deepEqual(sdk(), ["before the outage", "in flight"], "nothing ran for the refused prompts");
     await waitFor(() => first.failed.some((l) => l === `session ${id} save failed: 42P01`), "the failed save line");
     assert.deepEqual(first.failed.filter((l) => l.startsWith("sign-in save failed:")), ["sign-in save failed: 42P01"]);
-    for (const line of first.failed) {
+    // The sign-in during the outage logs its granted scopes once (T-06), never the token.
+    assert.deepEqual(first.failed.filter((l) => l.startsWith("github scopes:")), [SCOPES_LINE]);
+    for (const line of first.failed.filter((l) => l !== SCOPES_LINE)) {
       assert.match(line, /^(session [0-9a-f-]{36} save failed: [0-9A-Z]{5}|sign-in save failed: 42P01|database connection lost \([0-9A-Z]+\))$/);
     }
   } finally {
