@@ -8,6 +8,28 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
 
 ## Current v2.1 candidate — live acceptance still required
 
+**Round 4 corrections (candidate):** Independent Edge testing exposed three
+remaining defects on `98c4018`: image entrypoint handling misinterpreted
+`node --test`, rebasing a repair onto moved main rewrote published PR history,
+and 41 stale PRs starved the current session's whole dropdown.
+The runner now explicitly selects the requested executable as Docker's
+entrypoint, preserving literal argv. Push fetches the published branch before
+normalization, refuses divergent local history, and merges moved main after
+publication rather than rewriting remote ancestors. Visible SSE sessions get
+two of four author observation slots; waiting work and background refresh
+retain slots, unchanged 20-second spacing and the existing quota ceiling.
+
+Verification: typecheck; 44 GitHub/session tests; 176 Windows offline passes
+and one Linux-only skip; 177 Ubuntu Node 24 offline passes; 12 disposable Edge
+journeys. The first combined offline/Edge run failed one Git integration
+case under concurrent load; the full offline-only rerun passed, rather than
+claiming the first run passed. Actual rootless `node --test` succeeds using
+both the pinned image and `node:24-alpine`, with the production ACL tool PATH.
+An initial scratch run omitted that PATH and failed safely before startup.
+The regression preserves published ancestry through four pushes and a moved
+main; the fake-clock CI test refreshes all three visible PRs ahead of 40 old
+records within 120 seconds without bursts. Fresh live proof remains pending.
+
 **Latest delivery:** `98c4018b7129e1f403bd850232c5eccc9b263ae1` is running
 unchanged at <https://192.168.1.55:4343>, ready for the independent full retest.
 Fresh [C3 PR 9](https://github.com/dunalduck0/archon-lite-arena-c3/pull/9)

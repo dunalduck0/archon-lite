@@ -1262,7 +1262,31 @@ export function createLiveGitHubAdapter(
         );
       }
 
-      // Fetch origin/<baseBranch> and cleanly rebase if baseBranch moved.
+      // Fetch the published run branch before deciding what can be rewritten.
+      // A moved base must not turn a repair into a force-push of published commits.
+      const branchRef = `refs/remotes/origin/${branch}`;
+      let publishedBranchExists = false;
+      try {
+        await runGitCommand(["-C", worktreePath, "fetch", "origin", "--",
+          `refs/heads/${branch}:${branchRef}`], { env });
+        publishedBranchExists = true;
+      } catch (error) {
+        const detail = extractExecErrorText(error, redactor);
+        if (isGitAuthFailureText(detail)) throw new GitHubAuthError(
+          `GitHub fetch authorization failed for "${authorLogin}". Please sign in with GitHub again.`);
+        if (!/couldn't find remote ref|no such ref/i.test(detail)) {
+          throw new GitHubAdapterError(`Failed to fetch published branch "${branch}": ${detail}`, { statusCode: 502 });
+        }
+      }
+      if (publishedBranchExists) {
+        try {
+          await runGitCommand(["-C", worktreePath, "merge-base", "--is-ancestor", branchRef, "HEAD"], { env });
+        } catch {
+          throw new GitHubConflictError(`Local changes diverge from published branch "${branch}". Reconcile its history before pushing; no remote history was replaced.`);
+        }
+      }
+
+      // Rebase only before publication; merge a moved base into published history.
       let baseRefExists = false;
       try {
         await runGitCommand(
@@ -1321,20 +1345,21 @@ export function createLiveGitHubAdapter(
                 `user.name=${authorLogin}`,
                 "-c",
                 `user.email=${authorEmail}`,
-                "rebase",
+                publishedBranchExists ? "merge" : "rebase",
+                ...(publishedBranchExists ? ["--no-edit"] : []),
                 `refs/remotes/origin/${baseBranch}`,
               ],
               { env },
             );
           } catch (error) {
             try {
-              await runGitCommand(["-C", worktreePath, "rebase", "--abort"], { env });
+              await runGitCommand(["-C", worktreePath, publishedBranchExists ? "merge" : "rebase", "--abort"], { env });
             } catch {
               // Best-effort abort.
             }
             const errText = extractExecErrorText(error, redactor);
             throw new GitHubConflictError(
-              `Failed to cleanly rebase branch "${branch}" onto moved origin/${baseBranch}: ${errText}`,
+              `Failed to cleanly ${publishedBranchExists ? "merge" : "rebase"} moved origin/${baseBranch} into branch "${branch}": ${errText}`,
             );
           }
         }

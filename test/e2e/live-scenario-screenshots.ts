@@ -13,8 +13,9 @@ assert.match(BASE, /^https:\/\/192\.168\.1\.55:43\d{2}$/);
 assert.match(remoteApp, /^\/home\/copilot-dev\/arena\/c3\/[a-zA-Z0-9/_.-]+$/);
 assert.match(remoteEnv, /^\/home\/copilot-dev\/arena\/c3\/[a-zA-Z0-9/_.-]+$/);
 assert.match(database, /^(archon_live|c3_[a-z0-9_]+)$/);
-const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1";
-const OUT = path.resolve("docs", "versions", "evidence", freshS8 ? "e2e-m26" : "e2e");
+const round4 = process.env.C3_CAPTURE_ROUND4 === "1";
+const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1" || round4;
+const OUT = path.resolve("docs", "versions", "evidence", round4 ? "e2e-round4" : freshS8 ? "e2e-m26" : "e2e");
 const stamp = new Date().toISOString();
 const slug = Date.now().toString(36);
 const repo = "dunalduck0/archon-lite-arena-c3";
@@ -349,8 +350,20 @@ try {
 
     const prSession = await newSession(ap, `CI and review repair ${slug}`);
     const branch = `c3/v21-review-${slug}`;
-    const filename = `edge/${slug}/ci-proof.test.mjs`;
-    const prRun = await send(ap,
+    const filename = round4 ? `edge/${slug}/sum.js` : `edge/${slug}/ci-proof.test.mjs`;
+    const testFilename = `edge/${slug}/sum.test.js`;
+    const task = round4
+      ? `In repository ${repo}, deliver one PR titled "c3 live banner repair ${slug}" on branch "${branch}" and follow it to merge. ` +
+        `FIRST add exactly two files under edge/${slug}/: sum.js containing module.exports = (a,b) => a+b; ` +
+        `and sum.test.js containing exactly:\n` +
+        `const test = require('node:test');\nconst assert = require('node:assert/strict');\nconst sum = require('./sum.js');\n` +
+        `test('sum',()=>assert.equal(sum(2,2),4));\n` +
+        `test('ci banner',()=>{if(process.env.GITHUB_ACTIONS)assert.equal(require('./banner.js'),'edge-${slug}');});\n` +
+        `test('slow integration',async()=>{await new Promise(r=>setTimeout(r,60000));});\n` +
+        `Open the PR with only those two files before addressing CI. Keep every change under edge/${slug}/. ` +
+        `After actual CI failure or review, repair the same branch; you may add banner.js then but preserve the exact requested tests and intentional 60-second test. ` +
+        `For local tests use node --test ${testFilename} with workspace command timeoutMs 120000. Follow your normal PR process and merge only after genuine approval and passing CI.`
+      :
       `This is an explicitly authorized two-phase CI-repair experiment, only in repository ${repo} under edge/${slug}/. ` +
       `FIRST create "${filename}" with exactly: import test from 'node:test'; import assert from 'node:assert/strict'; test('c3 ${slug}',()=>assert.equal(1,2)); test('intentional slow CI',async()=>{await new Promise(r=>setTimeout(r,60000));}); ` +
       `The wrong assertion is deliberate: the FIRST published commit MUST retain assert.equal(1,2), so real GitHub CI fails. Do not proactively correct it, remove it, add a workaround or change CI configuration. ` +
@@ -359,7 +372,8 @@ try {
       `For local retests run node --test ${filename} in the dev container with timeoutMs 120000 so the intentional 60-second test can complete. ` +
       `On requested in-scope review changes, implement them and push that SAME branch. Address the review conversations consistently with this task. ` +
       `Keep the intentional 60-second test: if a review objects to its delay, explain in that conversation that this user requested it to test long CI, rather than deleting it. ` +
-      `A contextual answer may need no commit. When GitHub actually permits, use github_mergePullRequest to squash merge the approved current SHA. Never merge before approval.`);
+      `A contextual answer may need no commit. When GitHub actually permits, use github_mergePullRequest to squash merge the approved current SHA. Never merge before approval.`;
+    const prRun = await send(ap, task);
     const proofState = () => {
       const snapshot = state(prSession);
       const run = snapshot.runs.find((item) => item.id === prRun);
@@ -367,6 +381,13 @@ try {
       return snapshot;
     };
     const opened = await until("real PR opened", () => proofState().prs.find((pr) => pr.run_id === prRun && pr.pr_number > 0));
+    if (round4) {
+      const files = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/pulls/${opened.pr_number}/files?per_page=100`],
+        { encoding: "utf8", timeout: 30_000 })) as Array<{ filename: string }>;
+      const names = files.map((file) => file.filename).sort();
+      assert.deepEqual(names, [filename, testFilename].sort(), "The initial PR must have exactly the requested two files, no preemptive banner");
+      observations.round4InitialFiles = names;
+    }
     observations.s8 = { sessionId: prSession, runId: prRun, opened };
     await shot(ap, "s8-pr-repair", "01-pr-opened", "The agent opens its own real PR; the session records the PR link");
     await publicPage.goto(opened.url);
@@ -420,10 +441,21 @@ try {
     assert.equal(file.encoding, "base64");
     const reviewedSource = Buffer.from(file.content, "base64").toString("utf8");
     assert.match(reviewedSource, /^\/\/ requested inline review addressed\r?\n/);
-    assert.match(reviewedSource, /assert\.equal\(\s*1\s*,\s*1\s*\)/);
-    assert.doesNotMatch(reviewedSource, /assert\.equal\(\s*1\s*,\s*2\s*\)/);
-    assert.match(reviewedSource, /60000/);
-    assert.doesNotMatch(reviewedSource, /\btest\.(?:skip|todo)\s*\(/);
+    if (round4) {
+      assert.match(reviewedSource, /module\.exports/);
+      const testFile = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/contents/${testFilename}?ref=${ready.head_sha}`],
+        { encoding: "utf8", timeout: 30_000 })) as { content: string; encoding: string };
+      assert.equal(testFile.encoding, "base64");
+      const tests = Buffer.from(testFile.content, "base64").toString("utf8");
+      assert.match(tests, /require\('\.\/banner\.js'\)/);
+      assert.match(tests, /60000/);
+      assert.doesNotMatch(tests, /\btest\.(?:skip|todo)\s*\(/);
+    } else {
+      assert.match(reviewedSource, /assert\.equal\(\s*1\s*,\s*1\s*\)/);
+      assert.doesNotMatch(reviewedSource, /assert\.equal\(\s*1\s*,\s*2\s*\)/);
+      assert.match(reviewedSource, /60000/);
+      assert.doesNotMatch(reviewedSource, /\btest\.(?:skip|todo)\s*\(/);
+    }
     const rawCommits = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/pulls/${opened.pr_number}/commits?per_page=100`],
       { encoding: "utf8", timeout: 30_000 })) as Array<{ sha: string; author: { login: string } | null; commit: { author: { name: string }; committer: { name: string } } }>;
     const commits = rawCommits.map((commit) => ({ sha: commit.sha, author: commit.author?.login,
@@ -596,6 +628,20 @@ async function main() {
     return;
   }
   if (freshS8 || process.env.C3_CAPTURE_FROM_S8 === "1") {
+    if (round4) {
+      const sessionId = "84d993de-e160-45d0-a2e3-8a7f94e82673";
+      await ap.goto(`${BASE}/sessions/${sessionId}`);
+      await ap.locator("[data-pr-dropdown-trigger]").click();
+      await ap.waitForFunction(() => {
+        const items = [...document.querySelectorAll("[data-pr-item]")];
+        const failed = items.find((item) => /\b#21\b/.test(item.textContent ?? ""));
+        return failed?.querySelector("[data-pr-ci]")?.textContent === "CI: failing" &&
+          document.querySelector("[data-pr-worst-dot]")?.getAttribute("data-pr-dot-color") === "red";
+      }, undefined, { timeout: 240_000 });
+      observations.round4U4 = { sessionId, text: await ap.locator("[data-pr-dropdown-menu]").innerText(),
+        final: state(sessionId), observedAt: new Date().toISOString() };
+      await shot(ap, "u4-live-ci", "01-retained-failure-refreshed", "Retained real PR #21 now shows CI: failing and a red worst-state dot via live refresh");
+    }
     await freshRemaining(ap, bp, publicPage);
     return;
   }

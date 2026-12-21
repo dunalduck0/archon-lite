@@ -514,6 +514,53 @@ test("M-26 Stop during inline resolution preflight fences the actual external mu
   } finally { release(); await sessions.dispose(); await memory.dispose(); await identity.dispose(); await base.dispose(); }
 });
 
+test("live pollers refresh every visible dropdown PR ahead of an old backlog without bursting", async (t) => {
+  const identity = await createTestIdentity();
+  const observed: Array<{ pr: number; at: number }> = [];
+  const github = {
+    ...createStandinGitHubAdapter(), mode: "live" as const,
+    async getPullRequestStatus(input: import("../../src/github/index.ts").GetPullRequestStatusInput) {
+      observed.push({ pr: input.prNumber, at: Date.now() });
+      return { intentId: input.intentId ?? "", unresolvedReviewThreads: 0, repo: input.repo, prNumber: input.prNumber, branch: "feature",
+        url: `https://github.com/acme/visible/pull/${input.prNumber}`, title: "PR", headSha: "abcdef0",
+        status: input.prNumber === 43 ? "ci_failed" as const : "open" as const,
+        ciStatus: input.prNumber === 43 ? "failing" as const : "passing" as const,
+        checksPassed: input.prNumber !== 43, reviewsApproved: false, branchProtectionSatisfied: false,
+        updatedAt: new Date().toISOString() };
+    },
+  };
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const sessions = createTestSessionStore({ identity, github, adapter: createMockAdapter(async () => { await held; }) });
+  t.after(async () => { release(); await sessions.dispose(); await identity.dispose(); });
+  const backlog = await sessions.createSession(ALICE, { repository: "acme/visible" });
+  const visible = await sessions.createSession(ALICE, { repository: "acme/visible" });
+  const runs = await Promise.all([sessions.submitPrompt(backlog.id, ALICE, "hold"), sessions.submitPrompt(visible.id, ALICE, "hold")]);
+  await waitFor(async () => (await sessions.getSession(backlog.id)).runs[0]?.status === "running" &&
+    (await sessions.getSession(visible.id)).runs[0]?.status === "running" ? true : undefined);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  for (let number = 1; number <= 43; number++) {
+    const index = number <= 40 ? 0 : 1;
+    const sessionId = index === 0 ? backlog.id : visible.id;
+    const run = (await sessions.getSession(sessionId)).runs[0]!;
+    const scope = { sessionId, runId: runs[index]!.run.id, attemptId: run.attemptId, intentId: `visible-${number}` };
+    await sessions.recordPrIntent({ ...scope, repo: "acme/visible", branch: `feature-${number}`, title: "PR", headSha: "abcdef0" });
+    await sessions.updatePrIntent({ ...scope, prNumber: number, status: "open" });
+  }
+  const events: SessionEvent[] = [];
+  const unsubscribe = sessions.subscribe(visible.id, (event) => events.push(event));
+  for (let tick = 0; tick < 12; tick++) {
+    t.mock.timers.tick(10_000);
+    for (let turn = 0; turn < 10; turn++) await new Promise(setImmediate);
+  }
+  assert.deepEqual([...new Set(observed.filter((item) => item.pr >= 41).map((item) => item.pr))].sort(), [41, 42, 43]);
+  assert.ok(observed.some((item) => item.pr <= 40), "background PRs retain a share of the budget");
+  assert.ok(observed.slice(1).every((item, index) => item.at - observed[index]!.at >= 20_000));
+  assert.equal((await sessions.listSessionPullRequests(visible.id)).find((pr) => pr.prNumber === 43)?.ciStatus, "failing");
+  assert.ok(events.some((event) => event.type === "pr.updated" && event.pullRequest.prNumber === 43 && event.pullRequest.ciStatus === "failing"));
+  unsubscribe();
+});
+
 test("live pollers stagger startup, prioritize actionable PRs over a backlog without starving it, and honor quota waits", async (t) => {
   const identity = await createTestIdentity();
   const observed: Array<{ author: string | undefined; pr: number; at: number }> = [];

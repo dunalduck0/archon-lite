@@ -30,6 +30,51 @@ async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
   }
 }
 
+test("M-26 Docker command forwarding overrides the image entrypoint and preserves every argument literally", async () => {
+  await withTempDir(async (worktreePath) => {
+    const calls: RecordedCliCall[] = [];
+    const runner = createDockerDevContainerRunner({
+      prepareWorktree: async () => {},
+      execCommand: async (binary, options) => {
+        calls.push({ binary, args: [...options.args], env: { ...options.env } });
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    const commands = [
+      { command: "node", args: ["--test", "--test-timeout=120000", "edge/slow integration.test.js"] },
+      { command: "node", args: ["-e", "console.log(process.argv.slice(1))", "--", "", "two words", "'quoted'", "$HOME", "; echo not-a-shell", "--test"] },
+      { command: "npm", args: ["test", "--", "--runInBand"] },
+      { command: "git", args: ["diff", "--", "a file.js"] },
+      { command: "sh", args: ["-c", "printf '%s\\n' \"$1\"", "script-name", "literal argument"] },
+      { command: "/usr/bin/env", args: ["--", "node", "--version"] },
+      { command: "true", args: [] },
+    ];
+    for (const [index, command] of commands.entries()) {
+      const result = await runner.runCommand({
+        ...command, runId: "command-forwarding", worktreePath, timeoutMs: 120_000,
+      });
+      assert.equal(result.exitCode, 0);
+      const run = calls[index * 2]!;
+      const imageIndex = run.args.indexOf(DEFAULT_DEVCONTAINER_IMAGE);
+      const entrypointIndex = run.args.indexOf("--entrypoint");
+      assert.ok(entrypointIndex > 0 && entrypointIndex < imageIndex,
+        "Docker must explicitly select the requested executable, not inherit an image entrypoint that may reinterpret flags");
+      assert.equal(run.args[entrypointIndex + 1], command.command);
+      assert.deepEqual(run.args.slice(imageIndex + 1), command.args,
+        "all arguments, including flags, empty strings, whitespace and shell metacharacters, must remain separate literal argv entries");
+      assert.equal(run.args[run.args.indexOf("--user") + 1], "node");
+      assert.ok(run.args.includes("--network=none"));
+      assert.ok(run.args.includes("--memory=512m"));
+      assert.ok(run.args.includes("--cpus=1"));
+      assert.ok(run.args.includes("--pids-limit=128"));
+      assert.ok(run.args.includes("--cap-drop=ALL"));
+      assert.ok(run.args.includes("--security-opt=no-new-privileges"));
+      assert.equal(run.args.filter((arg) => arg === "--mount").length, 1);
+      assert.deepEqual(calls[index * 2 + 1]!.args, ["rm", "-f", result.containerName]);
+    }
+  });
+});
+
 test("DockerDevContainerRunner enforces A-08 profile, ignores repo devcontainer.json, and runs docker rm -f on success, failure, timeout, and AbortSignal", async () => {
   await withTempDir(async (worktreeDir) => {
     // Write a hostile repo .devcontainer/devcontainer.json that MUST be ignored.
@@ -135,7 +180,7 @@ test("DockerDevContainerRunner enforces A-08 profile, ignores repo devcontainer.
         runCall.args[mountIdx + 1],
         `type=bind,source=${realWorktree},target=/workspace`,
       );
-      // Command and args appear strictly after the fixed operator image
+      // The executable is the explicit entrypoint; only its arguments follow the fixed image.
       const imageIdx = runCall.args.indexOf(DEFAULT_DEVCONTAINER_IMAGE);
       assert.ok(imageIdx > mountIdx);
       const dockerFlags = runCall.args.slice(0, imageIdx);
@@ -147,7 +192,8 @@ test("DockerDevContainerRunner enforces A-08 profile, ignores repo devcontainer.
       assert.ok(!runCall.args.some((a) => a.includes("evil/untrusted")));
       assert.equal(runCall.env.DATABASE_URL, undefined);
       assert.equal(runCall.env.ARCHON_COOKIE_SECRET, undefined);
-      assert.deepEqual(runCall.args.slice(imageIdx + 1), ["node", "-e", "console.log('hi')"]);
+      assert.equal(runCall.args[runCall.args.indexOf("--entrypoint") + 1], "node");
+      assert.deepEqual(runCall.args.slice(imageIdx + 1), ["-e", "console.log('hi')"]);
 
       // Explicit docker rm -f cleanup
       assert.deepEqual(rmCall.args, ["rm", "-f", "c3-dev-run-alpha-1-1"]);
@@ -411,6 +457,9 @@ test("DockerDevContainerRunner maps the actual non-root UID and confines inherit
         if (options.args.includes("id -u; cat /proc/self/uid_map")) {
           probes++;
           assert.ok(!options.args.includes("--mount"));
+          assert.equal(options.args[options.args.indexOf("--entrypoint") + 1], "sh");
+          assert.deepEqual(options.args.slice(options.args.indexOf(DEFAULT_DEVCONTAINER_IMAGE) + 1),
+            ["-c", "id -u; cat /proc/self/uid_map"]);
           return { exitCode: 0, stdout: `1000\n0 ${process.getuid!()} 1\n1 165536 65536\n`, stderr: "" };
         }
         return { exitCode: 0, stdout: "", stderr: "" };

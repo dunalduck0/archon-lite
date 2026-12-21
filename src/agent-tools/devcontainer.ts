@@ -285,7 +285,8 @@ export function createDockerDevContainerRunner(
             "run", "--rm", "--pull=never", "--name", probeName, "--user", user,
             "--network=none", "--memory=512m", "--cpus=1", "--pids-limit=128",
             "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            image, "sh", "-c", "id -u; cat /proc/self/uid_map",
+            "--entrypoint", "sh",
+            image, "-c", "id -u; cat /proc/self/uid_map",
           ],
           env: buildMinimalDockerHostEnv(), signal: preparationSignal,
         });
@@ -433,8 +434,12 @@ export function createDockerDevContainerRunner(
         "/workspace",
         "--mount",
         `type=bind,source=${realWorktreePath},target=/workspace`,
-        image,
+        // Execute the requested program directly. An inherited image entrypoint
+        // may rewrite argv (or let env parse program flags as its own options).
+        // Docker receives each argument separately; no shell or env wrapper.
+        "--entrypoint",
         request.command,
+        image,
         ...request.args,
       ];
 

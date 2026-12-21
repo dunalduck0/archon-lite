@@ -1469,9 +1469,14 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           const run = context.session.runs.find((candidate) => candidate.id === context.runId);
           return run?.status === "waiting" && run.waitingReason === "pr" && run.waitingPrIntentId === context.intentId;
         });
+        const visible = candidates.filter(([, context]) => context.session.listeners.size > 0);
         const count = prAuthorPollCount.get(authorId) ?? 0;
-        // Prioritize actionable runs without starving background PR display updates.
-        const selected = (active.length > 0 && count % 4 !== 3 ? active : candidates)[0];
+        // Two slots refresh the open session's whole dropdown, one advances
+        // waiting work, and one ages the backlog. All retain the author budget.
+        const pool = visible.length > 0
+          ? count % 4 < 2 ? visible : count % 4 === 2 && active.length > 0 ? active : candidates
+          : active.length > 0 && count % 4 !== 3 ? active : candidates;
+        const selected = pool[0];
         if (selected?.[0] !== key) return;
         selected[1].lastPolledAt = now;
         prAuthorPollCount.set(authorId, count + 1);

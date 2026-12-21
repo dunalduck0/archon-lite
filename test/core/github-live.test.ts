@@ -511,7 +511,19 @@ test("live pushes attribute container-created commits to the original author wit
     await guestCommit("three.txt");
     await github.pushBranch(input);
     assert.equal((await runGitCommand(["-C", bareDir, "rev-parse", "refs/heads/feat/authorship^"], { env })).stdout.trim(), first.headSha);
-    assert.equal((await runGitCommand(["-C", bareDir, "rev-parse", "main"], { env })).stdout.trim(), base);
+    // Another PR merges while this PR is being repaired. Its published ancestry
+    // must survive both the base update and the next author-normalized repair.
+    const secondHead = (await runGitCommand(["-C", bareDir, "rev-parse", "refs/heads/feat/authorship"], { env })).stdout.trim();
+    await pushCommitToBareMain(bareDir, "other-pr.txt", "Merged independently\n", "Another PR merged");
+    const movedBase = (await runGitCommand(["-C", bareDir, "rev-parse", "main"], { env })).stdout.trim();
+    await runGitCommand(["-C", worktreePath, "update-ref", "-d", "refs/remotes/origin/feat/authorship"], { env });
+    await guestCommit("four.txt");
+    const third = await github.pushBranch(input);
+    await runGitCommand(["-C", bareDir, "merge-base", "--is-ancestor", secondHead, third.headSha], { env });
+    await runGitCommand(["-C", bareDir, "merge-base", "--is-ancestor", movedBase, third.headSha], { env });
+    await guestCommit("five.txt");
+    const fourth = await github.pushBranch(input);
+    await runGitCommand(["-C", bareDir, "merge-base", "--is-ancestor", third.headSha, fourth.headSha], { env });
     assert.equal(fs.readFileSync(path.join(worktreePath, "one.txt"), "utf8"), "one.txt\n");
     assert.equal((await runGitCommand(["-C", worktreePath, "status", "--porcelain"], { env })).stdout.trim(), "");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
