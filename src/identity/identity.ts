@@ -453,11 +453,22 @@ export async function openIdentity(options: IdentityOptions): Promise<Identity> 
     log(scopesLine(scopes, "sign-in"));
     const stored: StoredUser = { ...account, sealedToken, updatedAt: new Date(now()).toISOString() };
     try {
-      await store.saveUser(stored);
+      await saveGrant(stored);
     } catch (error) {
       // The grant holds until the next restart (C-10, A-18).
       log(`sign-in save failed: ${codeOf(error)}`);
     }
+  }
+
+  /**
+   * Grant writes reach the store one at a time, in order, and a write whose grant a newer one has
+   * replaced in memory is skipped, so the newest grant is the one a restart finds (T-06).
+   */
+  let grantWrites: Promise<unknown> = Promise.resolve();
+  function saveGrant(user: StoredUser): Promise<void> {
+    const write = grantWrites.then(() => (users.get(user.githubId)?.sealedToken === user.sealedToken ? store.saveUser(user) : undefined));
+    grantWrites = write.catch(() => {});
+    return write;
   }
 
   /** Forgets sign-ins whose code has expired, stopping their pollers. */
@@ -509,15 +520,17 @@ export async function openIdentity(options: IdentityOptions): Promise<Identity> 
     users.set(githubId, { ...known, sealedToken });
     log(scopesLine(found.scopes, "stored grant"));
     try {
-      await store.saveUser({ githubId, login: known.login, avatarUrl: known.avatarUrl, sealedToken, updatedAt: new Date(now()).toISOString() });
+      await saveGrant({ githubId, login: known.login, avatarUrl: known.avatarUrl, sealedToken, updatedAt: new Date(now()).toISOString() });
     } catch (error) {
       log(`github scopes save failed: ${codeOf(error)}`);
     }
   }
 
-  for (const [githubId, known] of users) {
-    const grant = openGrant(sealKey, githubId, known.sealedToken);
-    if (grant !== undefined && grant.scopes === undefined && (grant.expiresAt === null || grant.expiresAt > now())) void checkScopes(githubId, known.sealedToken, grant);
+  // Only the owner's grant is ever checked; another account's stored token is never sent (A-19).
+  const owner = users.get(ownerId);
+  if (owner !== undefined) {
+    const grant = openGrant(sealKey, ownerId, owner.sealedToken);
+    if (grant !== undefined && grant.scopes === undefined && (grant.expiresAt === null || grant.expiresAt > now())) void checkScopes(ownerId, owner.sealedToken, grant);
   }
 
   return {

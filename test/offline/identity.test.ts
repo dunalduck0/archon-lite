@@ -667,3 +667,56 @@ test("close() during the stored-grant check logs nothing and records nothing (T-
   assert.deepEqual(s.logs, []);
   assert.equal((await storedGrant(s))?.scopes, undefined);
 });
+
+test("a sign-in during the stored-grant check's save is the grant that stays: Identity's grant writes reach the store in order (T-06)", async () => {
+  let hold: Promise<void> | undefined;
+  let held = 0;
+  let saved = 0;
+  const s = await setup({
+    store: (files) => ({
+      ...files,
+      saveUser: async (user) => {
+        const gate = hold;
+        hold = undefined;
+        if (gate) {
+          held++;
+          await gate;
+        }
+        await files.saveUser(user);
+        saved++;
+      },
+    }),
+  });
+  await signedIn(s);
+  const old = s.github.issuedTokens[0] ?? "";
+  await storeUnscopedGrant(s, old);
+  let release = () => {};
+  hold = new Promise((resolve) => (release = resolve));
+  const before = saved;
+  const again = await s.reopen();
+  const deadline = Date.now() + 5000;
+  while (held === 0 && Date.now() < deadline) await pause(5);
+  assert.equal(held, 1, "the check's save is waiting on the store");
+  await signedIn(s, again);
+  const fresh = s.github.issuedTokens.at(-1) ?? "";
+  assert.notEqual(fresh, old);
+  release();
+  while (saved < before + 2 && Date.now() < deadline) await pause(5);
+  assert.equal(saved, before + 2, "both saves reached the store");
+  assert.equal((await storedGrant(s))?.token, fresh, "the newer sign-in's grant is stored, not the checked one");
+  assert.equal((await s.reopen()).tokenFor(OWNER_ID), fresh, "and kept across a restart");
+});
+
+test("the stored-grant check asks GitHub only about the owner's grant, never another account's (T-06, A-19)", async () => {
+  const s = await setup();
+  await signIn(s, { as: STRANGER.id });
+  const strangers = s.github.issuedTokens[0] ?? "";
+  const key = await sealKeyOf(s.dataDir);
+  await s.store.saveUser({ githubId: STRANGER.id, login: STRANGER.login, avatarUrl: "", sealedToken: sealGrant(key, STRANGER.id, { token: strangers, expiresAt: null }), updatedAt: new Date(s.clock.at).toISOString() });
+  s.logs.length = 0;
+  const lookups = userLookups(s.github);
+  await s.reopen();
+  await pause(50);
+  assert.equal(userLookups(s.github), lookups, "no GET /user with a stored token that is not the owner's");
+  assert.deepEqual(s.logs, []);
+});
