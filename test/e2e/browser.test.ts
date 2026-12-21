@@ -519,15 +519,15 @@ test("a repository session: validation copy, repository and branch, literal expa
   await page.close();
 });
 
-test("Stop during a scripted command kills it and keeps the call as interrupted; a queued prompt is withdrawn; Resume once free finishes Done (Flow 7, A-32)", async () => {
+test("Stop during a scripted command kills it and keeps the call as interrupted; a withdrawn prompt never runs; the next queued run waits for the kill; Resume once free finishes Done (Flow 7, A-32)", async () => {
   const remote = await testDataDir();
   remotes.push(remote);
   bareRepo(remote.dir, "c1-fixture", "demo", { "README.md": "# demo\n" });
+  const killed = gate();
   const runner = createFakeRunner([
     (_request, signal) =>
       new Promise((resolve) => {
-        if (signal?.aborted) return resolve("cancelled");
-        signal?.addEventListener("abort", () => resolve("cancelled"), { once: true });
+        signal?.addEventListener("abort", () => void killed.promise.then(() => resolve("cancelled")), { once: true });
       }),
   ]);
   const f = await fixture({
@@ -550,24 +550,34 @@ test("Stop during a scripted command kills it and keeps the call as interrupted;
   assert.equal(await page.locator(".message.user .run-control.stop button").textContent(), "Stop");
 
   await sendInPage(page, "later");
-  await until(async () => (await queued(page)).join() === "later | Queued", "the queued prompt");
-  await Promise.all([page.waitForURL(url), page.locator("section.queued .run-control.stop button").click()]);
+  await until(async () => (await queued(page)).length === 1, "the first queued prompt");
+  await sendInPage(page, "withdrawn");
+  await until(async () => (await queued(page)).join() === "later | Queued,withdrawn | Queued", "both queued prompts");
+  await Promise.all([page.waitForURL(url), page.locator("section.queued li").nth(1).locator(".run-control.stop button").click()]);
   await until(async () => (await page.locator("section.withdrawn li .run-state").allTextContents()).join() === "Stopped", "the withdrawn prompt");
-  assert.equal(await page.locator("section.queued").count(), 0);
+  assert.deepEqual(await queued(page), ["later | Queued"]);
   assert.equal(runner.signals[0]?.aborted, false, "the command still runs");
 
   await Promise.all([page.waitForURL(url), page.locator(".message.user .run-control.stop button").click()]);
   await until(async () => runner.signals[0]?.aborted === true, "the fake runner to see the kill");
-  await until(async () => (await page.locator(".message.user .run-control.resume").count()) === 1, "Resume once the session is free");
   assert.deepEqual(await messages(page), ["user: build", "tool tool-interrupted: ", "notice: Stopped by the author."]);
   assert.equal(await page.locator(".message.user .run-state").textContent(), "Stopped");
   assert.equal(await page.locator(".message.tool summary").textContent(), "run_command · sleep 60 · interrupted");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(await queued(page), ["later | Queued"], "the next run waits while the command is being killed");
+  assert.deepEqual(f.agent.sent.map((s) => s.prompt), ["build"]);
 
-  await Promise.all([page.waitForURL(url), page.locator(".message.user .run-control.resume button").click()]);
-  await until(async () => (await page.locator(".message.user .run-state").textContent()) === "Done", "the resumed run to finish");
-  await until(() => replied(page, 4), "the reply");
-  assert.deepEqual(await messages(page), ["user: build", "tool tool-interrupted: ", "notice: Stopped by the author.", "assistant: Resumed and done."]);
-  assert.deepEqual(f.agent.sent.map((s) => s.prompt), ["build", RESUME_MESSAGE], "the withdrawn prompt never ran; Resume sent the continuation once");
+  killed.release();
+  await until(() => replied(page, 5), "the next queued run's reply");
+  assert.deepEqual((await messages(page)).slice(3), ["user: later", "assistant: Reply to: later"]);
+  assert.equal(await page.locator("section.queued").count(), 0);
+
+  await until(async () => (await page.locator("li.message.user .run-control.resume").count()) === 1, "Resume once the session is free");
+  await Promise.all([page.waitForURL(url), page.locator("li.message.user .run-control.resume button").click()]);
+  await until(async () => (await page.locator("li.message.user .run-state").first().textContent()) === "Done", "the resumed run to finish");
+  await until(() => replied(page, 6), "the resumed reply");
+  assert.equal((await messages(page)).at(-1), "assistant: Resumed and done.");
+  assert.deepEqual(f.agent.sent.map((s) => s.prompt), ["build", "later", RESUME_MESSAGE], "the withdrawn prompt never ran; Resume sent the continuation once");
   assert.equal(runner.requests.length, 1, "the command was not run again");
   assert.deepEqual(page.problems, []);
   await page.close();

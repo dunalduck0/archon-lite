@@ -277,6 +277,8 @@ interface Execution {
   conversation: Conversation | null;
   /** Settles when the execution has returned, cancelled or not. */
   settled: Promise<void>;
+  /** Its tool calls still in progress: Stop's handoff waits for them too (Flow 7). */
+  calls: Set<Promise<string>>;
 }
 
 interface SessionRecord {
@@ -438,10 +440,10 @@ export function createSessions(
     return result;
   }
 
-  /** One save; failures and fenced saves are logged by code only. Never rejects. */
-  async function write(session: StoredSession): Promise<"saved" | "fenced" | "failed"> {
+  /** One save, fenced by the running run's epoch unless `fence` is given; failures and fenced saves are logged by code only. Never rejects. */
+  async function write(session: StoredSession, fence = fenceOf(session)): Promise<"saved" | "fenced" | "failed"> {
     try {
-      const result = await store.save(session, fenceOf(session));
+      const result = await store.save(session, fence);
       if (result === "fenced") log(`session ${session.id} save fenced`);
       return result;
     } catch (error) {
@@ -461,13 +463,14 @@ export function createSessions(
 
   /**
    * Saves the session with `change` applied, and applies it in memory only once saved, so nothing
-   * acts on an unsaved run or epoch (A-30, A-31). `change` must give the same result both times.
+   * acts on an unsaved run or epoch (A-30, A-31). `change` must give the same result both times;
+   * it may return the fence the save must pass instead of the running run's.
    */
-  function commit(record: SessionRecord, change: (draft: SessionRecord) => void): Promise<boolean> {
+  function commit(record: SessionRecord, change: (draft: SessionRecord) => RunFence | void): Promise<boolean> {
     return enqueue(record, async () => {
       const draft = draftOf(record);
-      change(draft);
-      if ((await write(stored(draft))) !== "saved") return false;
+      const fence = change(draft);
+      if ((await write(stored(draft), fence ?? undefined)) !== "saved") return false;
       change(record);
       return true;
     });
@@ -634,7 +637,7 @@ export function createSessions(
       emitRuns(record);
       return;
     }
-    const execution: Execution = { runId, abort: new AbortController(), conversation: null, settled: Promise.resolve() };
+    const execution: Execution = { runId, abort: new AbortController(), conversation: null, settled: Promise.resolve(), calls: new Set() };
     record.execution = execution;
     emit(record.id, { type: "turn-started", id: record.id, runId, prompt: run.prompt, ...(resumed ? { resumed: true as const } : {}) });
     touch(record, startedAt);
@@ -662,9 +665,18 @@ export function createSessions(
 
   // Executions ---------------------------------------------------------------
 
+  /**
+   * Runs `act` while the execution is current; while a Stop of its run is being saved, once that
+   * is known: dropped if the Stop was saved (A-31), done in order if it was refused (Flow 5).
+   */
+  function whenKnown(record: SessionRecord, runId: string, current: () => boolean, act: () => void): void {
+    const stopping = record.stopping;
+    if (stopping?.runId === runId) void stopping.done.then(() => whenKnown(record, runId, current, act));
+    else if (current()) act();
+  }
+
   /** A call's start becomes the pending tool (saved); its finish becomes a tool entry before the reply (C-03). */
-  function reportTool(record: SessionRecord, runId: string, current: () => boolean, event: ToolReport): void {
-    if (!current()) return;
+  function reportTool(record: SessionRecord, runId: string, event: ToolReport): void {
     const { name: toolName, summary } = event;
     if (event.phase === "started") {
       record.pendingTool = { toolName, summary };
@@ -707,7 +719,17 @@ export function createSessions(
     const login = profile.login;
     const runAuthorId = run.authorId;
     const context = () => (current() ? { authorId: record.authorId, runAuthorId, login, worktree, signal } : undefined);
-    return tools.forSession(record.id, context, (event) => reportTool(record, run.id, current, event));
+    const report = (event: ToolReport) => whenKnown(record, run.id, current, () => reportTool(record, run.id, event));
+    return tools.forSession(record.id, context, report).map((tool) => ({
+      ...tool,
+      run(args: unknown) {
+        const call = tool.run(args);
+        execution.calls.add(call);
+        const done = () => execution.calls.delete(call);
+        call.then(done, done);
+        return call;
+      },
+    }));
   }
 
   /**
@@ -746,7 +768,7 @@ export function createSessions(
   /**
    * One execution of a running run, sending `message`; anything it reports once its epoch has
    * moved on is dropped (A-31). While a Stop of the run is being saved it acts on nothing: its
-   * callbacks are dropped and each later step waits to learn whether the Stop was saved.
+   * callbacks and each later step wait to learn whether the Stop was saved.
    */
   async function execute(record: SessionRecord, run: StoredRun, execution: Execution, message: string): Promise<void> {
     const runId = run.id;
@@ -758,12 +780,13 @@ export function createSessions(
     try {
       const conversation = await startConversation(record, run, execution, current, live);
       if (!conversation || !(await live())) return;
-      const final = await conversation.send(message, (text) => {
-        if (!current()) return;
-        record.partial += text;
-        emit(record.id, { type: "reply-delta", id: record.id, text });
-        scheduleCheckpoint(record, current);
-      });
+      const final = await conversation.send(message, (text) =>
+        whenKnown(record, runId, current, () => {
+          record.partial += text;
+          emit(record.id, { type: "reply-delta", id: record.id, text });
+          scheduleCheckpoint(record, current);
+        }),
+      );
       if (!(await live())) return;
       record.messages.push({ role: "assistant", text: final, runId });
       finish(record, run, "done", { type: "turn-finished", id: record.id, reply: final });
@@ -929,12 +952,15 @@ export function createSessions(
         // A run withdrawn before it started leaves no entry: its prompt never joined the history.
         if (prior !== "queued") r.messages.push({ role: "notice", text: STOPPED_NOTICE, kind: "stopped", runId });
         target.state = "stopped";
+        // Saved only over the epoch it stops: a newer execution saved elsewhere fences it (A-31).
+        const fence = { runId, epoch: target.epoch };
         target.epoch += 1;
         target.endedAt = at.toISOString();
         delete target.blockedReason;
         r.notice = null;
         r.eventSeq++;
         r.lastActivity = at;
+        return fence;
       });
     } finally {
       record.stopping = null;
@@ -957,7 +983,8 @@ export function createSessions(
         pump();
         emitRuns(record);
       };
-      void execution.settled.then(ended, ended);
+      // The slot is handed on once the execution and the calls it cut off (a command being killed) have ended.
+      void execution.settled.then(() => Promise.allSettled(execution.calls)).then(ended, ended);
     }
     if (oldestQueued(record) === undefined && ready.includes(record)) ready.splice(ready.indexOf(record), 1);
     markReady(record);

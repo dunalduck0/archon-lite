@@ -159,6 +159,31 @@ test("Stop of a repository run kills its command, records the call as interrupte
   assert.equal(store.saved.get(run.id)?.messages.length, 3, "no tool entry was added after the Stop");
 });
 
+test("a queued run starts only once the stopped run's command has ended, not just its reply (Flow 7, A-31)", async () => {
+  const ended = createGate();
+  const runner = createFakeRunner([
+    (_request, signal) =>
+      new Promise((resolve) => {
+        signal?.addEventListener("abort", () => void ended.promise.then(() => resolve("cancelled")), { once: true });
+      }),
+  ]);
+  const workspaces: Workspaces = { ...inertWorkspaces(), prepare: async () => ({ worktree: "/data/worktrees/fixed" }) };
+  const tools = createTools({ workspaces, container: runner, log: () => {} });
+  const { sessions, agent } = setup({ reply: (prompt) => (prompt === "build" ? { toolCalls: [{ name: "run_command", args: { command: "sleep 100" } }] } : { deltas: [`Reply to: ${prompt}`] }) }, { workspaces, tools });
+  const run = await createRun(sessions, "build", OWNER_ID, "c1-fixture/demo");
+  await waitFor(() => (sessions.get(run.id)?.runningTool ?? null) !== null, "the command to start");
+  const next = await sendRun(sessions, run.id, "next", OWNER_ID);
+  assert.equal(await sessions.stop(run.id, run.runId, OWNER_ID), "ok");
+  assert.equal(runner.signals[0]?.aborted, true, "the command is being killed");
+  await sleep(60);
+  assert.deepEqual(agent.sent.map((s) => s.prompt), ["build"], "the next run waits while the killed command is still ending");
+  assert.deepEqual(statuses(sessions, run.id), ["stopped", "queued"]);
+  ended.release();
+  await waitFor(() => statuses(sessions, run.id)?.[1] === "done", "the next run to finish");
+  assert.deepEqual(agent.sent.map((s) => s.prompt), ["build", "next"]);
+  assert.equal(next.state, "queued");
+});
+
 test("a queued run withdrawn while waiting for capacity never starts; it leaves no entry and Resume of a run that never started sends its prompt (C-03)", async () => {
   const gate = createGate();
   const { sessions, agent, store } = setup(gated({ busy: gate }), { capacity: slots(1) });
@@ -281,6 +306,49 @@ test("a Stop or Resume that cannot be saved is unavailable and changes nothing: 
   gate.release();
   await waitFor(() => statuses(sessions, run.id)?.[0] === "done", "the reply to finish");
   assert.equal(sessions.get(run.id)?.messages.at(-1)?.text, "long: final");
+});
+
+test("a Stop whose save fails keeps what the reply did meanwhile: its deltas and the finished call are kept once the save is refused (Flow 5)", async () => {
+  const command = createGate();
+  const runner = createFakeRunner([async () => (await command.promise, { exitCode: 0, output: "built", truncated: false })]);
+  const workspaces: Workspaces = { ...inertWorkspaces(), prepare: async () => ({ worktree: "/data/worktrees/fixed" }) };
+  const tools = createTools({ workspaces, container: runner, log: () => {} });
+  const { sessions, agent, store } = setup({ reply: () => ({ toolCalls: [{ name: "run_command", args: { command: "make" } }], deltas: ["one", " two"], delayMs: 20 }) }, { workspaces, tools });
+  const run = await createRun(sessions, "build", OWNER_ID, "c1-fixture/demo");
+  const events: SessionEvent[] = [];
+  sessions.subscribe({ id: run.id }, (event) => events.push(event));
+  await waitFor(() => (sessions.get(run.id)?.runningTool ?? null) !== null, "the command to start");
+  store.down = true;
+  store.delayMs = 120;
+  const stopping = sessions.stop(run.id, run.runId, OWNER_ID);
+  await sleep(10);
+  command.release();
+  await sleep(80);
+  assert.equal(await stopping, "unavailable");
+  store.down = false;
+  store.delayMs = 0;
+  assert.deepEqual(agent.cancelled, [], "nothing was cancelled");
+  await waitFor(() => statuses(sessions, run.id)?.[0] === "done", "the reply to finish");
+  assert.deepEqual(
+    events.filter((e) => e.type === "tool-finished" || e.type === "reply-delta").map((e) => e.type),
+    ["tool-finished", "reply-delta", "reply-delta"],
+    "the call's finish and every delta reached the page",
+  );
+  assert.deepEqual(sessions.get(run.id)?.messages.slice(1).map((m) => `${m.role}${"status" in m ? `:${m.status}` : ""}: ${m.text}`), ["tool:ok: Exit code 0\nbuilt", "assistant: one two"]);
+});
+
+test("a Stop by an instance behind a newer saved epoch is fenced: nothing is saved or cancelled (A-31)", async () => {
+  const gate = createGate();
+  const { sessions, agent, store } = setup(gated({ long: gate }));
+  const run = await createRun(sessions, "long", OWNER_ID);
+  await waitFor(() => sessions.get(run.id)?.partial === "long: first", "the reply to stream");
+  const newer = savedRun(store, run.id, run.runId);
+  assert.ok(newer);
+  newer.epoch += 1; // another instance started a newer execution of the run
+  assert.equal(await sessions.stop(run.id, run.runId, OWNER_ID), "unavailable");
+  assert.deepEqual(agent.cancelled, [], "nothing was cancelled");
+  assert.deepEqual([savedRun(store, run.id, run.runId)?.state, savedRun(store, run.id, run.runId)?.epoch], ["running", newer.epoch], "the newer execution's save stays");
+  gate.release();
 });
 
 test("a stopped run survives a restart and can be resumed there; a Resume that cannot be saved leaves it stopped (Flow 5, Flow 7)", async () => {
