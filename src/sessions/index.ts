@@ -916,6 +916,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           type: "assistant.delta",
           sessionId: session.id,
           runId: run.id,
+          attemptId: run.attemptId,
           turnId: assistantTurn.id,
           delta: safeDelta,
           content: assistantTurn.content,
@@ -977,6 +978,15 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       session.activeRun?.attemptId === attemptId &&
       run.attemptId === attemptId &&
       run.status === "running";
+
+    const logFencedStaleCallback = (kind: string): void => {
+      if (disposed) {
+        return;
+      }
+      console.warn(
+        `[A-05 fence] dropped stale ${kind} callback: sessionId=${session.id} runId=${run.id} callbackAttemptId=${attemptId} currentAttemptId=${run.attemptId} currentStatus=${run.status}`,
+      );
+    };
 
     try {
       let credential: string | undefined;
@@ -1043,11 +1053,16 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
             });
           },
           onDelta: (delta: string) => {
-            if (!isCurrentAttempt() || delta.length === 0) {
+            if (delta.length === 0) {
+              return;
+            }
+            if (!isCurrentAttempt()) {
+              logFencedStaleCallback("onDelta");
               return;
             }
             void withSessionLock(session, async () => {
               if (!isCurrentAttempt()) {
+                logFencedStaleCallback("onDelta.locked");
                 return;
               }
               let safeDelta: string;
@@ -1068,10 +1083,12 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           },
           onQuestion: (questionPrompt: string) => {
             if (!isCurrentAttempt()) {
+              logFencedStaleCallback("onQuestion");
               return;
             }
             return withSessionLock(session, async () => {
               if (!isCurrentAttempt()) {
+                logFencedStaleCallback("onQuestion.locked");
                 return;
               }
               let flushed: string;
@@ -1129,10 +1146,12 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           },
           onBlocked: (reason: string) => {
             if (!isCurrentAttempt()) {
+              logFencedStaleCallback("onBlocked");
               return;
             }
             void withSessionLock(session, async () => {
               if (!isCurrentAttempt()) {
+                logFencedStaleCallback("onBlocked.locked");
                 return;
               }
               let flushed: string;
@@ -1186,6 +1205,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
 
       await withSessionLock(session, async () => {
         if (!isCurrentAttempt()) {
+          logFencedStaleCallback("completion");
           return;
         }
         let flushed: string;
@@ -1272,6 +1292,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     } catch (error) {
       await withSessionLock(session, async () => {
         if (!isCurrentAttempt()) {
+          logFencedStaleCallback("error");
           return;
         }
         try {

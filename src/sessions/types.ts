@@ -303,6 +303,7 @@ export type CommittedSessionEvent =
       type: "assistant.delta";
       sessionId: string;
       runId: string;
+      attemptId: number;
       turnId: string;
       delta: string;
       content: string;

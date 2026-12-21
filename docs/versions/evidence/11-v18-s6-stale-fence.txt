@@ -1,0 +1,171 @@
+(node:2463869) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.
+(Use `node --trace-warnings ...` to show where the warning was created)
+=== V1.8 ROW 50 (S6) LIVE STALE-CALLBACK FENCE EVIDENCE ===
+{
+  "producedBy": "test/e2e/live-v18-s6-proof.ts",
+  "executedAt": "2026-12-21T10:53:33.386Z",
+  "serverUrl": "https://192.168.1.55:4343",
+  "sessionId": "f308b910-e4d8-4290-b84c-0c4df0a83621",
+  "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+  "stopSentAt": "2026-12-21T10:53:17.339Z",
+  "preStopAttempt1DeltaCount": 11,
+  "postStopDeltaCount": 267,
+  "postStopDeltaAttemptIds": [
+    3
+  ],
+  "postStopAttempt1LeakCount": 0,
+  "postStopMissingAttemptIdCount": 0,
+  "fencedStaleCallbackLogCount": 2,
+  "fencedStaleCallbackLogs": [
+    "[stderr 2026-12-21T10:53:17.329Z] [A-05 fence] dropped stale onDelta callback: sessionId=f308b910-e4d8-4290-b84c-0c4df0a83621 runId=e701b646-6b87-4d8b-9634-9f38e8fcd8a5 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped",
+    "[stderr 2026-12-21T10:53:17.884Z] [A-05 fence] dropped stale error callback: sessionId=f308b910-e4d8-4290-b84c-0c4df0a83621 runId=e701b646-6b87-4d8b-9634-9f38e8fcd8a5 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped"
+  ],
+  "rawSseWindowAroundStop": [
+    {
+      "receivedAt": "2026-12-21T10:53:17.259Z",
+      "id": "9",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 1,
+      "status": null,
+      "deltaPreview": "MVCC "
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:17.272Z",
+      "id": "10",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 1,
+      "status": null,
+      "deltaPreview": "(Multi-Version "
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:17.281Z",
+      "id": "11",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 1,
+      "status": null,
+      "deltaPreview": "Concurrency Control)\n\n"
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:17.312Z",
+      "id": "12",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 1,
+      "status": null,
+      "deltaPreview": "PostgreSQL "
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:17.327Z",
+      "id": "13",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 1,
+      "status": null,
+      "deltaPreview": "l"
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:17.341Z",
+      "id": "14",
+      "event": "run.status",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 2,
+      "status": "stopped"
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:19.373Z",
+      "id": "15",
+      "event": "run.status",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 2,
+      "status": "queued"
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:19.394Z",
+      "id": "16",
+      "event": "run.status",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 3,
+      "status": "running"
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:22.200Z",
+      "id": "17",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 3,
+      "status": null,
+      "deltaPreview": "# "
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:22.208Z",
+      "id": "18",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 3,
+      "status": null,
+      "deltaPreview": "PostgreSQL "
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:22.219Z",
+      "id": "19",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 3,
+      "status": null,
+      "deltaPreview": "Internals: MVCC, "
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:22.229Z",
+      "id": "20",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 3,
+      "status": null,
+      "deltaPreview": "WAL, "
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:22.239Z",
+      "id": "21",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 3,
+      "status": null,
+      "deltaPreview": "Checkpoints, and "
+    }
+  ],
+  "rawSseFinalFrames": [
+    {
+      "receivedAt": "2026-12-21T10:53:32.071Z",
+      "id": "282",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 3,
+      "status": null,
+      "deltaPreview": "aggressive-enough "
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:32.658Z",
+      "id": "283",
+      "event": "assistant.delta",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 3,
+      "status": null,
+      "deltaPreview": "autovacuum."
+    },
+    {
+      "receivedAt": "2026-12-21T10:53:32.668Z",
+      "id": "284",
+      "event": "run.status",
+      "runId": "e701b646-6b87-4d8b-9634-9f38e8fcd8a5",
+      "attemptId": 3,
+      "status": "finished"
+    }
+  ]
+}
+=== VERBATIM SERVER LOG ===
+[stdout 2026-12-21T10:53:13.128Z] Archon-Lite listening on https://192.168.1.55:4343 (adapter: live, maxConcurrentRuns: 7, cpus: 8, ramMiB: 15222)
+[stderr 2026-12-21T10:53:17.329Z] [A-05 fence] dropped stale onDelta callback: sessionId=f308b910-e4d8-4290-b84c-0c4df0a83621 runId=e701b646-6b87-4d8b-9634-9f38e8fcd8a5 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped
+[stderr 2026-12-21T10:53:17.884Z] [A-05 fence] dropped stale error callback: sessionId=f308b910-e4d8-4290-b84c-0c4df0a83621 runId=e701b646-6b87-4d8b-9634-9f38e8fcd8a5 callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped

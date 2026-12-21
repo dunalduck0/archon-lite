@@ -225,3 +225,17 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - `docs/versions/evidence/06-teardown-clean.txt` — includes `# Produced by:` header, zero running `c3-*` containers, zero listeners on `4300–4399`.
 - **Deferred / queued for morning:** Row 48 (S4 real GitHub-side Copilot revocation while Bob's run is concurrently in flight) and Rows 13, 45, 56 (real 3rd unadmitted GitHub account device-flow sign-in) remain queued for when the user wakes up.
 - **Blockers:** Awaiting human action in the morning for Row 48 (real GitHub-side Copilot revocation) and Rows 13, 45, 56 (3rd unadmitted GitHub account device sign-in).
+
+## v1.8 — Observable A-05 Stale-Callback Fence (`attemptId` + Server Logs) & Evidence Honesty Cleanup
+
+- **What it adds:** Closes the final 2 non-human items from the independent v1.7 conformance review (`63 real / 3 stand-in / 3 missing` → `65 real / 1 stand-in / 3 missing`):
+  - **Row 50 (S6 observable stale-callback fence):** Added top-level `attemptId: number` to `assistant.delta` SSE events (`src/sessions/types.ts`, `src/sessions/index.ts`, forwarded by `src/web/index.ts`) so leak assertions can actually fail, and added `[A-05 fence]` stderr logging in `src/sessions/index.ts` whenever a stale callback (`onDelta`, `onQuestion`, `onBlocked`, `completion`, `error`) is dropped after Stop/Resume. Proved live on `homeserver-dev` via `test/e2e/live-v18-s6-proof.ts` (`docs/versions/evidence/11-v18-s6-stale-fence.txt`): captured raw SSE window around Stop (`11` pre-stop deltas tagged `attemptId: 1`, `267` post-stop deltas all tagged `attemptId: 3`, `postStopAttempt1LeakCount: 0`, `postStopMissingAttemptIdCount: 0`) and verbatim server stderr showing 2 attempt-1 callbacks actively arriving after Stop and being rejected (`[A-05 fence] dropped stale onDelta callback: ... callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped` and `[A-05 fence] dropped stale error callback: ... callbackAttemptId=1 currentAttemptId=2 currentStatus=stopped`).
+  - **Row 2 (evidence honesty):** Regenerated `docs/versions/evidence/06-teardown-clean.txt` directly from `test/e2e/live-v15-teardown.ts` (matching its producer header); corrected Row 68 to state that `08-live-agent-pr-lifecycle.txt` records `#16` `MERGED` and `#17`/`#18` `CLOSED` at post-run `gh pr view`; and clarified in Row 11 that `V15_S4_SDK_AUTH_FAILURE`'s invalid token came from the v1.5 PostgreSQL `identity_credentials` tamper.
+- **Verification evidence:**
+  - `git diff --check` — pass (exit 0)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (114/114 offline tests)
+  - `docs/versions/evidence/11-v18-s6-stale-fence.txt` — produced by `test/e2e/live-v18-s6-proof.ts` on `homeserver-dev`.
+  - `docs/versions/evidence/06-teardown-clean.txt` — produced by `test/e2e/live-v15-teardown.ts` (`(none)` running `c3-*` containers, `(none)` listeners on `4300–4399`).
+- **Deferred / queued for morning:** Row 48 (S4 real GitHub-side Copilot revocation while Bob's run is concurrently in flight) and Rows 13, 45, 56 (real 3rd unadmitted GitHub account device-flow sign-in) remain queued for when the user wakes up.
+- **Blockers:** Awaiting human action in the morning for Row 48 and Rows 13, 45, 56.
