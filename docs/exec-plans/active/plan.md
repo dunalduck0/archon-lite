@@ -238,12 +238,13 @@ leave product attribution to DELIVERY-EVIDENCE.
 
 #### M-26 — S8 inline review repair (code-feature)
 
-**Status:** Delivered for independent acceptance — parent verified and deployed
-`98c4018b7129e1f403bd850232c5eccc9b263ae1`; fresh live S8 passes, including
-actual failing CI and uncoached conversation completion. Worker local gates,
-Ubuntu gates and focused real-PG round-trip pass. Full independent acceptance
-and human-gated S4 remain outstanding; historical review limitations below
-remain explicit. No live access, deployment or publication was done by worker.
+**Status:** Round-4 corrections delivered for independent acceptance —
+parent verified and deployed `802ee4bbf45a9369c449bd1cc76f418d80bd110f`.
+Fresh exact two-file/missing-banner S8, three-repair S8B and no-reload live-CI
+U4 proofs pass. Local/Ubuntu gates and real rootless pinned-image command
+forwarding pass. Full independent acceptance and human-gated S4 remain
+outstanding; historical review limitations below remain explicit.
+No live access, deployment or publication was done by worker.
 
 **Depends on:** None. The only required input is the integrated, tested
 quota-safe runtime at `6c14b434219ffa0895e5743d79104ba946905a02`, already

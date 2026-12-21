@@ -65,3 +65,22 @@ Results and screenshots are written under
 waits. An ordinary successful merge is not recorded as uncertain-response S9
 evidence. This targeted proof supplements, rather than replaces, the independent
 full user-scenario retest.
+
+For the round-4 regression, use `C3_CAPTURE_ROUND4=1` instead of
+`C3_CAPTURE_FRESH_S8`. It first checks the retained three-PR session's failing
+CI badge and red dot, then opens exactly `sum.js` and `sum.test.js`, without
+`banner.js`. Real CI must fail on the missing banner before the agent repairs
+it, handles Bob's inline request, and merges the genuinely approved head.
+The slow test remains unchanged. Evidence goes to `e2e-round4/`.
+
+Separately, `C3_CAPTURE_ROUND4_BUDGET=1` requests three successive real review
+repairs on one PR, checks each published head and attempt count, then posts a
+fourth request and requires a budget-exhausted blocker without a fourth push.
+Evidence goes to `e2e-round4-budget/`. Run these against the reported deployed
+SHA and retain failures honestly; a selector failure is not a product pass.
+
+`C3_CAPTURE_ROUND4_CI=1` creates three actual open PRs with a controlled
+CI-only failure in the third, then intentionally blocks their run to leave
+them unmodified. It requires all three pending badges to reach the browser,
+then watches two passing badges, one failing badge and a red dot over the
+same SSE page without reloading. Evidence goes to `e2e-round4-ci/`.

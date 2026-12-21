@@ -113,6 +113,8 @@ built-in host shell/filesystem access. Queries filter before limits; writes are
 redacted, idempotent and attempt-fenced. Author-authenticated Git provisions the
 worktree. Builds use only the isolated non-root container; failure blocks and
 cleanup removes the container without discarding edits.
+Select the requested executable explicitly as the Docker entrypoint and pass
+each command argument literally; image entrypoints must not reinterpret flags.
 
 ### 4. Live PR lifecycle, reconciliation, repair budget, and SHA-pinned merge
 
@@ -121,6 +123,10 @@ Publish PR updates while releasing capacity during waits. CI and review repairs
 share three durable attempts; a fourth blocks. Questions need no commit.
 Recheck the current head, checks, reviews and unresolved threads before
 SHA-pinned squash merge. Reconcile uncertain effects before retrying; ambiguity blocks.
+Before a repair push, fetch the published run branch and verify it remains an
+ancestor of local HEAD. Only unpublished commits may be normalized or rebased.
+If main moves after publication, merge it into the run branch without replacing
+published ancestors. Conflicts/divergence stop safely rather than force-pushing.
 
 ### 5. Artifacts tree and safe new-tab file viewer
 
@@ -140,7 +146,11 @@ Old callbacks cannot commit. Theme synchronization avoids FOUC.
 
 Live polling shares one observation slot per author every 20 seconds, staggered
 at startup; retained nonterminal PRs still refresh after runs end. Backlogs
-increase individual refresh latency. C-08 honors Retry-After, Remaining and
+increase individual refresh latency. When a session has an active SSE listener,
+two of each four author slots rotate through all of its PRs, not just the PR
+currently controlling a waiting run. One slot advances waiting work and one
+refreshes the oldest background observation; empty groups yield their slots.
+C-08 honors Retry-After, Remaining and
 Reset, reserves low quota for writes, and keeps throttled runs waiting without
 consuming repairs or asking for sign-in. Token/URL-scoped ETags refund 304s.
 A conservative rolling 900-cost author budget includes reads/writes and

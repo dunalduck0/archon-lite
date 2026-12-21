@@ -14,8 +14,10 @@ assert.match(remoteApp, /^\/home\/copilot-dev\/arena\/c3\/[a-zA-Z0-9/_.-]+$/);
 assert.match(remoteEnv, /^\/home\/copilot-dev\/arena\/c3\/[a-zA-Z0-9/_.-]+$/);
 assert.match(database, /^(archon_live|c3_[a-z0-9_]+)$/);
 const round4 = process.env.C3_CAPTURE_ROUND4 === "1";
-const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1" || round4;
-const OUT = path.resolve("docs", "versions", "evidence", round4 ? "e2e-round4" : freshS8 ? "e2e-m26" : "e2e");
+const round4Budget = process.env.C3_CAPTURE_ROUND4_BUDGET === "1";
+const round4Ci = process.env.C3_CAPTURE_ROUND4_CI === "1";
+const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1" || round4 || round4Budget || round4Ci;
+const OUT = path.resolve("docs", "versions", "evidence", round4Ci ? "e2e-round4-ci" : round4Budget ? "e2e-round4-budget" : round4 ? "e2e-round4" : freshS8 ? "e2e-m26" : "e2e");
 const stamp = new Date().toISOString();
 const slug = Date.now().toString(36);
 const repo = "dunalduck0/archon-lite-arena-c3";
@@ -568,6 +570,99 @@ async function freshPrMenu(ap: Page, bp: Page) {
   }
 }
 
+async function proveRound4Budget(ap: Page) {
+  const sessionId = await newSession(ap, `Round 4 three-repair cap ${slug}`);
+  const filename = `edge/${slug}/sum.js`;
+  const runId = await send(ap, `In ${repo}, add ${filename} containing module.exports = (a,b) => a+b; ` +
+    `Open one PR titled "c3 three review repairs ${slug}" on branch c3/three-repairs-${slug}. ` +
+    `Follow normal PR review handling and address in-scope review requests on the same branch. ` +
+    `Keep every change under edge/${slug}/. Do not request approval or merge without genuine approval.`);
+  const current = () => {
+    const snapshot = state(sessionId);
+    return { snapshot, run: snapshot.runs.find((run) => run.id === runId)!,
+      pr: snapshot.prs.find((pr) => pr.run_id === runId) };
+  };
+  let pr = await until("three-repair PR opened", () => {
+    const value = current();
+    assert.ok(!["blocked", "failed"].includes(value.run.status), value.run.error_message ?? value.run.status);
+    return value.pr?.pr_number ? value.pr : undefined;
+  });
+  const initial = pr;
+  const repairs: Array<{ review: ReturnType<typeof bobReview>; head: string; attempts: number }> = [];
+  observations.round4Budget = { sessionId, runId, initial, repairs };
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await until("repair run yields before next review", () => {
+      const value = current();
+      assert.ok(!["blocked", "failed"].includes(value.run.status), value.run.error_message ?? value.run.status);
+      return value.run.status === "waiting" ? true : undefined;
+    }, 240_000);
+    const before = pr.head_sha;
+    const review = bobReview(pr.pr_number, before, "REQUEST_CHANGES",
+      `Add // review ${attempt} as the first line of ${filename}.`);
+    pr = await until(`repair ${attempt} pushes on same PR`, () => {
+      const value = current();
+      assert.ok(!["blocked", "failed"].includes(value.run.status), value.run.error_message ?? value.run.status);
+      return value.pr && value.pr.head_sha !== before && value.pr.repair_attempts >= attempt ? value.pr : undefined;
+    }, 480_000);
+    assert.equal(pr.pr_number, initial.pr_number);
+    assert.equal(pr.repair_attempts, attempt);
+    repairs.push({ review, head: pr.head_sha, attempts: pr.repair_attempts });
+    await ap.reload();
+    await shot(ap, "s8b-three-repairs", `0${attempt}-repair`, `Review repair ${attempt} is published without replacing remote history`);
+  }
+  await until("third repair yields", () => current().run.status === "waiting" ? true : undefined, 240_000);
+  const fourthReview = bobReview(pr.pr_number, pr.head_sha, "REQUEST_CHANGES",
+    `Add // review 4 as the first line of ${filename}.`);
+  const final = await until("fourth requested repair is blocked", () => {
+    const value = current();
+    assert.notEqual(value.run.status, "failed");
+    return value.run.status === "blocked" ? value : undefined;
+  }, 360_000);
+  assert.equal(final.pr!.repair_attempts, 3);
+  assert.equal(final.pr!.head_sha, pr.head_sha);
+  assert.match(final.run.error_message ?? "", /3\/3|budget exhausted/i);
+  await ap.reload();
+  await shot(ap, "s8b-three-repairs", "04-blocked-on-fourth", "Three repairs complete; the fourth request, not the third, exhausts the shared budget");
+  observations.round4Budget = { sessionId, runId, initial, repairs, fourthReview, final: final.snapshot };
+  save();
+}
+
+async function proveRound4Ci(ap: Page) {
+  const sessionId = await newSession(ap, `Round 4 three live CI states ${slug}`);
+  const runId = await send(ap, `Controlled UI observation in ${repo}, only under edge/${slug}/. ` +
+    `Create exactly three separate PRs on branches c3/ci-one-${slug}, c3/ci-two-${slug}, c3/ci-three-${slug}. ` +
+    `For the first PR add one.md with a harmless note, push and open it. For the second add two.md, push and open it on its own branch. ` +
+    `Only for the third add failure.test.mjs containing import test from 'node:test'; import assert from 'node:assert/strict'; test('controlled CI-only failure',()=>{if(process.env.GITHUB_ACTIONS)assert.equal(1,2);}); ` +
+    `Push and open the third PR. Do not repair the deliberately failing test, change CI or merge any PR. ` +
+    `After all three PRs exist, use sessions_block with reason "Controlled live CI observation; leave all three PRs open and the failing test unchanged" and next action "Read the live PRs dropdown".`);
+  const opened = await until("three actual CI-observation PRs", () => {
+    const snapshot = state(sessionId);
+    const run = snapshot.runs.find((run) => run.id === runId)!;
+    assert.notEqual(run.status, "failed", run.error_message ?? "run failed");
+    const prs = snapshot.prs.filter((pr) => pr.run_id === runId);
+    return prs.length === 3 && prs.every((pr) => pr.pr_number) ? prs : undefined;
+  }, 360_000);
+  await ap.locator("[data-pr-dropdown-trigger]").click();
+  await ap.waitForFunction(() => document.querySelectorAll("[data-pr-item]").length === 3 &&
+    [...document.querySelectorAll("[data-pr-ci]")].some((item) => item.textContent === "CI: pending"));
+  const initialText = await ap.locator("[data-pr-dropdown-menu]").innerText();
+  assert.match(initialText, /CI: pending/, "The proof must observe pending CI before its live transition");
+  observations.round4Ci = { sessionId, runId, opened, initialText, initiallyPendingAt: new Date().toISOString() };
+  await shot(ap, "u4-live-ci", "01-pending", "Three real open PRs initially show pending CI");
+  // Keep this page and its SSE connection; do not reload to obtain final states.
+  await ap.waitForFunction(() => {
+    const items = [...document.querySelectorAll("[data-pr-item]")];
+    const states = items.map((item) => item.querySelector("[data-pr-ci]")?.textContent);
+    return states.filter((state) => state === "CI: passing").length === 2 &&
+      states.filter((state) => state === "CI: failing").length === 1 &&
+      document.querySelector("[data-pr-worst-dot]")?.getAttribute("data-pr-dot-color") === "red";
+  }, undefined, { timeout: 480_000 });
+  observations.round4Ci = { sessionId, runId, opened, initialText,
+    finalText: await ap.locator("[data-pr-dropdown-menu]").innerText(),
+    final: state(sessionId), observedAt: new Date().toISOString(), reloadedForFinalState: false };
+  await shot(ap, "u4-live-ci", "02-live-failure", "Without reloading, two checks pass, the third fails and the dropdown dot turns red");
+}
+
 async function main() {
   const publicCtx = await context("public");
   const publicPage = await publicCtx.newPage();
@@ -585,6 +680,14 @@ async function main() {
   const bobCtx = await context("bob", bob);
   const ap = await aliceCtx.newPage();
   const bp = await bobCtx.newPage();
+  if (round4Ci) {
+    await proveRound4Ci(ap);
+    return;
+  }
+  if (round4Budget) {
+    await proveRound4Budget(ap);
+    return;
+  }
   if (process.env.C3_CAPTURE_UI === "1") {
     const priorPr = observations.s8 as { sessionId: string; opened: { pr_number: number } };
     assert.match(priorPr.sessionId, /^[a-f0-9-]{36}$/);
@@ -634,7 +737,7 @@ async function main() {
       await ap.locator("[data-pr-dropdown-trigger]").click();
       await ap.waitForFunction(() => {
         const items = [...document.querySelectorAll("[data-pr-item]")];
-        const failed = items.find((item) => /\b#21\b/.test(item.textContent ?? ""));
+        const failed = items.find((item) => item.querySelector(".pr-item-ref")?.textContent?.endsWith("#21"));
         return failed?.querySelector("[data-pr-ci]")?.textContent === "CI: failing" &&
           document.querySelector("[data-pr-worst-dot]")?.getAttribute("data-pr-dot-color") === "red";
       }, undefined, { timeout: 240_000 });
@@ -746,6 +849,8 @@ try {
 } finally {
   for (const { page, id } of activeRuns) {
     if (page.isClosed()) continue;
+    const status = await page.locator(`[data-run-badge="${id}"]`).textContent().catch(() => null);
+    if (!status || !["queued", "running", "waiting"].includes(status.trim())) continue;
     const button = page.locator(`[data-stop-run="${id}"]`);
     if (await button.isVisible().catch(() => false)) {
       await button.click().catch((error: unknown) => {

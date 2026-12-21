@@ -8,6 +8,32 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
 
 ## Current v2.1 candidate — live acceptance still required
 
+**Round 4 delivered and frozen:** `802ee4bbf45a9369c449bd1cc76f418d80bd110f`
+is running at <https://192.168.1.55:4343>, started `2026-12-21T22:16:49.907Z`.
+Fresh Edge proofs pass all three reported regressions:
+[C3 PR 23](https://github.com/dunalduck0/archon-lite-arena-c3/pull/23)
+opened with exactly the two requested files, actually failed CI on the missing
+banner, repaired that same PR, retained the exact 60-second test, handled
+review and three conversations, and merged only the genuinely approved head.
+Concurrent bot feedback initiated its first continuation; this run is not
+claimed as new evidence of the separate `ci_failed` continuation key.
+[C3 PR 25](https://github.com/dunalduck0/archon-lite-arena-c3/pull/25)
+published three distinct review repairs, then remained blocked on the fourth
+request with no fourth push. A fresh three-PR session watched #29/#30/#31
+change from all pending to passing/passing/failing and red over SSE, with no
+page reload. The original U4 session also renders #21 failing and red.
+
+All 116 prior browser sessions and both pre-restart cookies were retained,
+with no configuration/database change or new sign-in. Evidence and screenshots:
+`evidence/37-round4-delivery.json`, `evidence/e2e-round4/`,
+`evidence/e2e-round4-budget/`, and `evidence/e2e-round4-ci/`.
+Proof-driver failures are recorded: incorrect retained-U4 selectors, an
+initial DOM-settlement race, and cleanup stopping a previously captured
+blocked run. Corrected fresh proofs passed without a runtime redeployment;
+the final budget run remains blocked. Older blocked/diverged cases were not
+manually reset or repaired. S4 remains human-gated; independent full retest
+and optional independent simplification remain outstanding.
+
 **Round 4 corrections (candidate):** Independent Edge testing exposed three
 remaining defects on `98c4018`: image entrypoint handling misinterpreted
 `node --test`, rebasing a repair onto moved main rewrote published PR history,

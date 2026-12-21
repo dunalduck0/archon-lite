@@ -1,0 +1,42 @@
+{
+  "capturedAt": "2026-12-21T22:38:58.294Z",
+  "baseUrl": "https://192.168.1.55:4343",
+  "revision": "802ee4bbf45a9369c449bd1cc76f418d80bd110f",
+  "storedGrantVerification": {
+    "alice": {
+      "githubId": "51274745",
+      "login": "dunalduck0",
+      "http": 200
+    },
+    "bob": {
+      "githubId": "371530974",
+      "login": "dunalduck2",
+      "http": 200
+    }
+  },
+  "captureError": "The proof must observe pending CI before its live transition",
+  "finishedAt": "2026-12-21T22:39:37.256Z",
+  "steps": [
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "image": "s1-shared-session/01-sign-in-page.png",
+      "url": "https://192.168.1.55:4343/login"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "s4-copilot-revocation",
+      "label": "Real revocation",
+      "note": "SKIPPED: the user's GitHub-side revoke is not authorized yet. Service-rejection regression coverage is not a live revoke; no stored token is deleted or overwritten."
+    },
+    {
+      "scenario": "capture-status",
+      "label": "Capture stopped",
+      "note": "The proof must observe pending CI before its live transition"
+    }
+  ]
+}

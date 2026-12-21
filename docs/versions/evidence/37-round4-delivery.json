@@ -1,0 +1,101 @@
+{
+  "revision": "802ee4bbf45a9369c449bd1cc76f418d80bd110f",
+  "url": "https://192.168.1.55:4343",
+  "startedAt": "2026-12-21T22:16:49.907Z",
+  "deployedAt": "2026-12-21T22:17:02.523Z",
+  "pid": 3745741,
+  "preservation": {
+    "previousBrowserSessionRowsRetained": 116,
+    "aliceAndBobSamePreRestartCookiesHttp": 200,
+    "configurationUnchanged": true,
+    "databaseRestarted": false,
+    "freshSignInRequired": false
+  },
+  "fixes": {
+    "S8": "Select the requested command explicitly as Docker entrypoint; preserve literal arguments including --test.",
+    "S8B": "Fetch the published run branch before author normalization; preserve published ancestors by merging, not rebasing, moved main. Reject divergent local history without force-pushing.",
+    "U4": "Give visible SSE sessions two of four author polling slots across all their PRs, retaining waiting and backlog slots, 20-second spacing and quota guards."
+  },
+  "verification": {
+    "windowsTypecheck": "pass",
+    "targetedGitHubAndSessionPassed": 44,
+    "windowsOfflinePassed": 176,
+    "windowsLinuxOnlySkipped": 1,
+    "ubuntuNode": "24.24.0",
+    "ubuntuTypecheck": "pass",
+    "ubuntuOfflinePassed": 177,
+    "disposableHeadlessEdgeJourneysPassed": 12,
+    "realRootlessNodeTest": {
+      "defaultPinnedDigest": "pass",
+      "node24Alpine": "pass",
+      "productionAclToolPathUsed": true
+    },
+    "gitAncestryRegression": "Four real pushes preserve published ancestors through an independently moved main, including a deliberately missing remote tracking ref.",
+    "visiblePollRegression": "All three visible PRs refresh ahead of 40 retained PRs within 120 fake-clock seconds, without author bursts."
+  },
+  "liveS8": {
+    "result": "pass",
+    "pullRequest": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/23",
+    "sessionId": "87e0a1d2-4e74-4165-aacb-af09f4d18ca5",
+    "initialFiles": ["edge/mxxug7eg/sum.js", "edge/mxxug7eg/sum.test.js"],
+    "initialFailedHead": "7396d763ca7d25b2db5a43e7addd6260e89a878c",
+    "bannerRepairHead": "65445927c3e238fedb82a0d2152e4e6c7e251615",
+    "reviewRepairApprovedHead": "755c01513227a2cde3daf3a869f0a1ad7c1600dd",
+    "resolvedThreads": 3,
+    "primaryAuthorAndCommitterOfAllThreeCommits": "dunalduck0",
+    "samePrMerged": true,
+    "mergeCommit": "d90d7636ac65a00bfffdbd3589516ebff81e64dd",
+    "finalRun": "finished",
+    "finishedAt": "2026-12-21T22:35:10.395Z",
+    "evidence": "e2e-round4/observations.json",
+    "qualification": "CI genuinely failed before the banner repair. Concurrent inline bot feedback initiated the first continuation; no new persisted ci_failed continuation key is claimed for this run."
+  },
+  "liveS8B": {
+    "result": "pass",
+    "pullRequest": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/25",
+    "sessionId": "227c4be3-0e11-4f7d-b424-faebb71d83ad",
+    "repairHeads": [
+      "c572d743ca3421555fe69a8af1bbcf58551fc661",
+      "5e7d4d3f8268616562b91584fd3d86838fe51caa",
+      "fac58e4207599e1cff66d839721d9ec88059fba2"
+    ],
+    "attempts": 3,
+    "fourthRequest": "blocked without a fourth push",
+    "finishedAt": "2026-12-21T22:38:18.674Z",
+    "evidence": "e2e-round4-budget/observations.json"
+  },
+  "retainedU4": {
+    "sessionId": "84d993de-e160-45d0-a2e3-8a7f94e82673",
+    "pr19": "passing",
+    "pr20": "passing",
+    "pr21": "failing",
+    "worstDot": "red",
+    "observedAt": "2026-12-21T22:26:00.806Z",
+    "qualification": "The stored states had already refreshed before deployment; this screenshot verifies their correct browser rendering, not the new scheduler's transition latency."
+  },
+  "freshLiveU4": {
+    "result": "pass",
+    "sessionId": "a797fcb3-a1d7-4169-954d-0fc8e484146e",
+    "pullRequests": [29, 30, 31],
+    "initialBrowserState": "All three CI badges pending",
+    "finalBrowserState": "29 passing, 30 passing, 31 failing; worst-state dot red",
+    "reloadedForFinalState": false,
+    "observedAt": "2026-12-21T22:44:46.067Z",
+    "run": "Intentionally blocked by the user task so no automatic repair could mask observation",
+    "evidence": "e2e-round4-ci/observations.json"
+  },
+  "proofDriverIssues": [
+    "Two retained-U4 selector waits timed out because the regex used word boundaries around #21 in concatenated DOM text. Direct inspection showed correct product states; the selector now reads the reference element.",
+    "The first successful budget capture was later changed from blocked to stopped by its cleanup. Cleanup now stops only queued/running/waiting runs. A second full proof on PR25 preserves blocked.",
+    "The first fresh-U4 driver asserted before its three PR events reached the browser. The retry waits for the actual pending DOM before observing final states.",
+    "An initial real-rootless scratch check omitted the production ACL tool PATH and failed safely before startup; both image checks passed with the real service PATH.",
+    "One integrated offline test failed while Edge ran concurrently; the isolated full offline rerun passed."
+  ],
+  "outstanding": [
+    "Independent retest of this deployed build",
+    "S4 requires human grant revocation",
+    "No fresh S9 response-loss injection; prior independent pass and regression guards remain the evidence",
+    "Historical already-blocked runs were not manually repaired or reset",
+    "Independent optional simplification review was not performed"
+  ]
+}

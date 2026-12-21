@@ -1,0 +1,126 @@
+{
+  "capturedAt": "2026-12-21T22:40:10.227Z",
+  "baseUrl": "https://192.168.1.55:4343",
+  "revision": "802ee4bbf45a9369c449bd1cc76f418d80bd110f",
+  "storedGrantVerification": {
+    "alice": {
+      "githubId": "51274745",
+      "login": "dunalduck0",
+      "http": 200
+    },
+    "bob": {
+      "githubId": "371530974",
+      "login": "dunalduck2",
+      "http": 200
+    }
+  },
+  "round4Ci": {
+    "sessionId": "a797fcb3-a1d7-4169-954d-0fc8e484146e",
+    "runId": "77bcd498-cdfc-41ed-b3f1-dcad83286336",
+    "opened": [
+      {
+        "run_id": "77bcd498-cdfc-41ed-b3f1-dcad83286336",
+        "pr_number": 30,
+        "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/30",
+        "status": "open",
+        "repair_attempts": 0,
+        "head_sha": "3382ea30245cb4e967c47b0a4a8c680a419e957c",
+        "branch": "c3/ci-two-mxxuyiur"
+      },
+      {
+        "run_id": "77bcd498-cdfc-41ed-b3f1-dcad83286336",
+        "pr_number": 31,
+        "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/31",
+        "status": "open",
+        "repair_attempts": 0,
+        "head_sha": "790ab49147d141a629119f5f682ffbcb98b82005",
+        "branch": "c3/ci-three-mxxuyiur"
+      },
+      {
+        "run_id": "77bcd498-cdfc-41ed-b3f1-dcad83286336",
+        "pr_number": 29,
+        "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/29",
+        "status": "open",
+        "repair_attempts": 0,
+        "head_sha": "2efd8d8c6f08d52249f3e4a6c53dfb6f17e21114",
+        "branch": "c3/ci-one-mxxuyiur"
+      }
+    ],
+    "initialText": "dunalduck0/archon-lite-arena-c3#29\nopen\nControlled CI observation: one\nopen\nCI: pending\nby dunalduck0\nOpen\ndunalduck0/archon-lite-arena-c3#30\nopen\nControlled CI observation: two\nopen\nCI: pending\nby dunalduck0\nOpen\ndunalduck0/archon-lite-arena-c3#31\nopen\nControlled CI observation: three (failing test)\nopen\nCI: pending\nby dunalduck0\nOpen",
+    "finalText": "dunalduck0/archon-lite-arena-c3#29\nopen\nControlled CI observation: one\nopen\nCI: passing\nby dunalduck0\nOpen\ndunalduck0/archon-lite-arena-c3#30\nopen\nControlled CI observation: two\nopen\nCI: passing\nby dunalduck0\nOpen\ndunalduck0/archon-lite-arena-c3#31\nci_failed\nControlled CI observation: three (failing test)\nopen\nCI: failing\nby dunalduck0\nOpen",
+    "final": {
+      "runs": [
+        {
+          "id": "77bcd498-cdfc-41ed-b3f1-dcad83286336",
+          "status": "blocked",
+          "author_login": "dunalduck0",
+          "attempt_id": 2,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/77bcd498-cdfc-41ed-b3f1-dcad83286336",
+          "error_message": "Controlled live CI observation; leave all three PRs open and the failing test unchanged\nNext action: Read the live PRs dropdown"
+        }
+      ],
+      "prs": [
+        {
+          "run_id": "77bcd498-cdfc-41ed-b3f1-dcad83286336",
+          "pr_number": 31,
+          "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/31",
+          "status": "ci_failed",
+          "repair_attempts": 0,
+          "head_sha": "790ab49147d141a629119f5f682ffbcb98b82005",
+          "branch": "c3/ci-three-mxxuyiur"
+        },
+        {
+          "run_id": "77bcd498-cdfc-41ed-b3f1-dcad83286336",
+          "pr_number": 29,
+          "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/29",
+          "status": "open",
+          "repair_attempts": 0,
+          "head_sha": "2efd8d8c6f08d52249f3e4a6c53dfb6f17e21114",
+          "branch": "c3/ci-one-mxxuyiur"
+        },
+        {
+          "run_id": "77bcd498-cdfc-41ed-b3f1-dcad83286336",
+          "pr_number": 30,
+          "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/30",
+          "status": "open",
+          "repair_attempts": 0,
+          "head_sha": "3382ea30245cb4e967c47b0a4a8c680a419e957c",
+          "branch": "c3/ci-two-mxxuyiur"
+        }
+      ]
+    },
+    "observedAt": "2026-12-21T22:44:46.067Z",
+    "reloadedForFinalState": false
+  },
+  "finishedAt": "2026-12-21T22:44:47.084Z",
+  "steps": [
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "image": "s1-shared-session/01-sign-in-page.png",
+      "url": "https://192.168.1.55:4343/login"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "s4-copilot-revocation",
+      "label": "Real revocation",
+      "note": "SKIPPED: the user's GitHub-side revoke is not authorized yet. Service-rejection regression coverage is not a live revoke; no stored token is deleted or overwritten."
+    },
+    {
+      "scenario": "u4-live-ci",
+      "label": "Three real open PRs initially show pending CI",
+      "image": "u4-live-ci/01-pending.png",
+      "url": "https://192.168.1.55:4343/sessions/a797fcb3-a1d7-4169-954d-0fc8e484146e"
+    },
+    {
+      "scenario": "u4-live-ci",
+      "label": "Without reloading, two checks pass, the third fails and the dropdown dot turns red",
+      "image": "u4-live-ci/02-live-failure.png",
+      "url": "https://192.168.1.55:4343/sessions/a797fcb3-a1d7-4169-954d-0fc8e484146e"
+    }
+  ]
+}
