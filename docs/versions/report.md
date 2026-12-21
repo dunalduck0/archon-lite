@@ -133,3 +133,11 @@ Continued from v1.9 at `40b7581`. Identity looks up the checkout grant itself. S
 The bare URL was cloned once. Git exited 0 with no prompt. That attempt is `51274745 bare stopped`. It was not replayed. The revised URL `https://x-access-token@github.com/dunalduck0/archon-lite-arena.git` was tried once. Git again exited 0 with no password prompt, so no branch or SHA was recorded and no commits read ran. That attempt is `51274745 revised stopped`. A public repository does not challenge, so askpass cannot prove the grant. No second token channel was opened. No push. Bob was not cloned. Stage `c2-170491a6-5727-4fee-99a0-2c8990f0a1a6` was removed.
 
 Windows Node 24.24.0 `npm test` passed 41/41. Ubuntu `node test/remote.js offline` passed 41/41. `node test/browser.js device` passed. `c2-grants-db` stayed up. No 401 and no new device code. Simplification review stayed with the contestant. Authenticated git checkout, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.
+
+## v1.11 | 04:05:06–05:00:29 | Authenticated repository read | 2922 design / 9989 plan words
+
+Continued from v1.10 at `2253fe3`. The Edge proof is withdrawn until morning because a browser session still requires device flow, and the user is absent. No browser session was minted. Identity read Alice's repository with the stored grant. Sessions did not receive it. The grant was not copied to Windows.
+
+The one sequence ran once. Default branch `main`. Commits SHA `95c1b492b4fe038317ae32aaa50712eefe0011e2`. A public read of that branch returned the same SHA. `README.md` matched by zip entry name. The archive was not unpacked and was removed. No second sequence. This is not a git checkout. The stopped clones were not replayed.
+
+Windows Node 24 `node test/remote.js read-test` passed. Ubuntu `node test/probe-read.js --alice-once` exited 0. `c2-grants-db` stayed up. No 401 and no new device code. Simplification review stayed with the contestant. The Edge proof, authenticated git checkout, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.

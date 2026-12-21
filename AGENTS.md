@@ -14,6 +14,7 @@
 
 ## Retained scope
 
+- [v1.10](docs/versions/design-v1.10.md): author-bound git checkout. Stopped; do not retry.
 - [v1.9](docs/versions/design-v1.9.md): author-bound Copilot client and one confined file.
 - [v1.8](docs/versions/design-v1.8.md): failed-check repair and shared budget.
 - [v1.7](docs/versions/design-v1.7.md): probe review and merge.
@@ -42,15 +43,17 @@
 
 ## Environments
 
-- [Active scope](docs/design-docs/design.md#1-purpose-and-scope): retain earlier tests; the bare-URL clone is not proof; one revised Alice read-only scratch clone that must show a password prompt; no anonymous fallback, new Edge proof, GitHub write, pull request, merge, repair, device code, or SDK prompt.
+- [Active scope](docs/design-docs/design.md#1-purpose-and-scope): retain earlier tests; do not retry the stopped checkout; withdraw the Edge proof and queue it for morning; one authenticated read of the default branch of dunalduck0/archon-lite-arena, then that branch's zipball once, using the stored Alice grant and the existing API client; no Bob read, Bob prompt, git clone, askpass retry, anonymous fallback, GitHub write, pull request, merge, repair, SDK prompt, device code, or product fake-client switch.
 - [Windows development](package.json): Node 24, offline tests and headless Edge with separate profiles for retained protected proof.
 - [Ubuntu CI](.github/workflows/ci.yml): Node 24, `npm ci` and `npm test --if-present`, database-independent and offline.
 - [Offline boundaries](docs/design-docs/design.md#author-bound-git-checkout): tests may inject a base URL, loopback double, client factory and git spawn; no product fake options.
 - [Deployment](test/remote.js): only `homeserver-dev`, Ubuntu 26, Node 24; trusted SSH, fresh `~/arena/c2/c2-UUID/`, `src`, `test` and package manifests only.
 - [Isolation](test/database.js): `c2-` names, ports 4200–4299, rootless Docker ≤1 GB per container; only disposable synthetic test data on free loopback 4203–4299.
 - [Live store](docs/design-docs/design.md#4-system-invariants): leave Ubuntu `c2-grants-db` running at `127.0.0.1:4202`; never export grants.
-- [Web proof](test/browser.js): loopback backend or direct pinned `https://192.168.1.55:4201` with random per-run `X-C2-Key` via SSH on every LAN request; no tunnels.
-- [Live boundary](docs/design-docs/design.md#author-bound-git-checkout): do not replay `https://github.com/dunalduck0/archon-lite-arena.git`; one revised Alice clone of `https://x-access-token@github.com/dunalduck0/archon-lite-arena.git` into a new empty `c2-v110-` directory on Ubuntu, with a helper-answered password prompt; record the branch and HEAD only if they match one authenticated API read; if that response is lost or the SHA differs, stop and do not clone again; no Bob clone; record 401 and stop that author.
+- [Web proof](test/browser.js): loopback backend or direct pinned `https://192.168.1.55:4201` with random per-run `X-C2-Key` via SSH on every LAN request; that header is not identity; no tunnels.
+- [Edge proof](docs/design-docs/design.md#headless-edge-proof): withdrawn and queued for morning. A fresh browser profile has no Alice session. The product issues that session only after device authorization. The per-run header is not identity. Do not mint a browser session without device flow. The user is absent, so do not start one.
+- [Repository read](docs/design-docs/design.md#authenticated-repository-read): one sequence where Alice's grant is already stored; existing API client; default branch of dunalduck0/archon-lite-arena, then one zipball; record the branch, the commit SHA, and that the archive contains README.md; do not unpack over an existing directory; remove the archive after the check; a lost response, mismatch, or 401 stops and is not retried. Bob is not read live.
+- [Live boundary](docs/design-docs/design.md#author-bound-git-checkout): the bare-URL clone of `https://github.com/dunalduck0/archon-lite-arena.git` and the revised askpass clone into `c2-v110-` on Ubuntu both stopped; do not retry either; those clones are not proof; this version's read is not a git checkout; no Bob clone and no askpass retry; record 401 and stop that author; no device flow.
 - [Artifact and Markdown proof](docs/versions/plan-v0.6.md#milestones): Ubuntu integration and Windows Edge commands and expected outcomes.
 - [Container proof](docs/versions/plan-v0.7.md#milestones): isolated non-root checks with pinned image, no network, secrets or host fallback.
 - [Deployment and restore](docs/versions/plan-v1.0.md#milestones): retained protected operator modes, measured capacity, recovery and cleanup.

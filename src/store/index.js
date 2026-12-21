@@ -101,6 +101,10 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
         author text PRIMARY KEY, request_id text NOT NULL,
         state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped'))
       );
+      CREATE TABLE IF NOT EXISTS read_attempts (
+        author text PRIMARY KEY,
+        state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped'))
+      );
       CREATE TABLE IF NOT EXISTS checkout_attempts (
         author text NOT NULL,
         attempt text NOT NULL DEFAULT 'bare',
@@ -350,6 +354,35 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       await db.query(`UPDATE checkout_attempts SET state=$2
         WHERE author=$1 AND attempt='revised' AND state='unresolved'`, [String(author), state]);
     }),
+    readGate: (author, repository, options, gate) => serial(async () => {
+      if (typeof gate !== 'function' || options?.token || options?.row || options?.grant) {
+        return { ok: false, denial: 'Repository denied', calls: 0, signIn: false, readme: false };
+      }
+      return gate(id => loadProbeGrant(one, id), author, repository, { login: options?.login });
+    }),
+    readAuthor: (author, repository, options, resolve) => serial(async () => {
+      if (typeof resolve !== 'function' || options?.token || options?.row || options?.grant) {
+        return { ok: false, denial: 'Repository denied', calls: 0, signIn: false, readme: false };
+      }
+      return resolve(id => loadProbeGrant(one, id), author, repository, {
+        api: options?.api,
+        fetch: options?.fetch,
+        login: options?.login
+      });
+    }),
+    claimRead: author => transaction(async () => {
+      if (!/^[1-9]\d{0,19}$/.test(String(author ?? ''))) throw Error('Invalid');
+      const busy = await one(`SELECT count(*)::int AS n FROM runs WHERE ${occupied}`);
+      if (busy.n) return { claimed: false };
+      const inserted = await one(`INSERT INTO read_attempts(author, state)
+        VALUES($1,'unresolved') ON CONFLICT (author) DO NOTHING RETURNING author`, [String(author)]);
+      return { claimed: !!inserted };
+    }),
+    finishRead: (author, state) => transaction(async () => {
+      if (state !== 'accepted' && state !== 'stopped') throw Error('Invalid');
+      await db.query(`UPDATE read_attempts SET state=$2
+        WHERE author=$1 AND state='unresolved'`, [String(author), state]);
+    }),
     claimToolPrompt: (author, requestId) => transaction(async () => {
       if (!/^[1-9]\d{0,19}$/.test(String(author ?? '')) || typeof requestId !== 'string' || !requestId) throw Error('Invalid');
       const inserted = await one(`INSERT INTO copilot_tool_prompts(author, request_id, state)
@@ -364,6 +397,7 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
     async close() {
       closed = true;
       await tail;
+      try { await db.query('SELECT pg_advisory_unlock(4201)'); } catch { /* already closed */ }
       await db.end();
     },
     list: () => serial(() => rows(`

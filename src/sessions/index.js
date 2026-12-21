@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { openStore } from '../store/index.js';
 import { generate, lifecycle, liveClient, standin } from '../model/index.js';
-import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, fixtureIdentity, githubBrowser, githubPolicy, isolation } from '../identity/index.js';
+import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, fixtureIdentity, githubBrowser, githubPolicy, isolation, readGate, readVerifiedAuthor } from '../identity/index.js';
 import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
 import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
@@ -473,6 +473,49 @@ export async function sessions(config, onLoss = () => {}) {
         return { ...evidence, ok: false, stopped: 'withheld', branch: null, sha: null };
       }
       return evidence;
+    },
+    async proveRead(input) {
+      if (!config.github || !config.exclusive || config.clientFactory) throw Error('Repository denied');
+      const author = admit(input?.author);
+      const allowed = ['author', 'login', 'repository', 'api', 'fetch'];
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => !allowed.includes(key))) throw Error('Repository denied');
+      if (await store.occupied()) throw Error('Repository denied');
+      const gate = await store.readGate(author, input.repository, { login: input.login }, readGate);
+      const evidence = result => {
+        const checked = {
+          ok: result?.ok === true && result?.readme === true,
+          denial: result?.denial ?? null,
+          stopped: result?.stopped ?? null,
+          status: Number.isInteger(result?.status) ? result.status : null,
+          calls: Number.isInteger(result?.calls) ? result.calls : 0,
+          signIn: result?.signIn === true,
+          branch: typeof result?.branch === 'string' ? result.branch : null,
+          sha: typeof result?.sha === 'string' ? result.sha : null,
+          readme: result?.readme === true
+        };
+        if (checked.branch && check(checked.branch) !== checked.branch) checked.branch = null;
+        if (checked.sha && check(checked.sha) !== checked.sha) checked.sha = null;
+        if (!checked.ok || !checked.branch || !checked.sha || !checked.readme) {
+          return { ...checked, ok: false, branch: null, sha: null, readme: false, stopped: checked.denial ? null : (checked.stopped ?? 'withheld') };
+        }
+        return checked;
+      };
+      if (!gate?.ok) return evidence(gate);
+      const claim = await store.claimRead(author);
+      if (!claim?.claimed) throw Error('Repository denied');
+      let result;
+      try {
+        result = evidence(await store.readAuthor(author, input.repository, {
+          login: input.login, api: input.api, fetch: input.fetch
+        }, readVerifiedAuthor));
+        return result;
+      } catch (error) {
+        if (error?.message === 'Repository denied') throw error;
+        result = evidence({ stopped: 'unavailable' });
+        return result;
+      } finally {
+        await store.finishRead(author, result?.ok ? 'accepted' : 'stopped').catch(() => {});
+      }
     },
     async proveCheckout(input) {
       if (!config.github || !config.exclusive || config.clientFactory) throw Error('Repository denied');

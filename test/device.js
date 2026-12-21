@@ -373,6 +373,85 @@ export function repairProtocol(state = {}) {
 }
 
 // Test-only commits read. The raw path keeps slash encoding; this is not a product stand-in.
+export function storedZip(names, text = 'archon-lite\n') {
+  const data = Buffer.from(text);
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const name of names) {
+    const named = Buffer.from(name);
+    const local = Buffer.alloc(30 + named.length + data.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(named.length, 26);
+    named.copy(local, 30);
+    data.copy(local, 30 + named.length);
+    const central = Buffer.alloc(46 + named.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(named.length, 28);
+    central.writeUInt32LE(offset, 42);
+    named.copy(central, 46);
+    locals.push(local);
+    centrals.push(central);
+    offset += local.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(names.length, 8);
+  end.writeUInt16LE(names.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}
+
+export function readProtocol(state = {}) {
+  const commits = commitsProtocol(state);
+  state.calls = state.calls ?? [];
+  return request => {
+    const raw = String(request.url ?? '').split('?')[0];
+    const authorization = request.headers.authorization ?? request.headers.Authorization ?? '';
+    const repo = request.method === 'GET' ? /^\/repos\/([^/]+\/[^/]+)$/.exec(raw) : null;
+    const zip = request.method === 'GET' ? /^\/repos\/([^/]+\/[^/]+)\/zipball\/(.+)$/.exec(raw) : null;
+    if (repo || zip) {
+      const stage = repo ? 'repo' : 'zip';
+      state.calls.push({ method: 'GET', path: raw, authorization, stage });
+      if (state.dropStage === stage) {
+        state.dropStage = null;
+        return { drop: true };
+      }
+      if (state.statusStage === stage) {
+        const status = state.failStatus;
+        state.statusStage = null;
+        state.failStatus = null;
+        return { status, body: '{}' };
+      }
+      if (repo && state.headerStage === 'repo') {
+        const headers = state.headers;
+        state.headerStage = null;
+        state.headers = null;
+        return { status: 302, headers, body: '' };
+      }
+      if (repo) {
+        return { body: JSON.stringify({
+          full_name: state.fullName ?? repo[1],
+          default_branch: state.branch ?? null
+        }) };
+      }
+      if (state.zipLocation) return { status: 302, headers: { Location: state.zipLocation }, body: '' };
+      if (state.zip) return { status: 200, type: 'application/zip', body: state.zip };
+      return { status: 404, body: '{}' };
+    }
+    return commits(request);
+  };
+}
+
 export function commitsProtocol(state = {}) {
   state.calls = state.calls ?? [];
   return request => {

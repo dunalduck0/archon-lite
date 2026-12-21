@@ -138,3 +138,12 @@
 - Bare URL did not prompt? That attempt is stopped, not proof, and must not be replayed. It does not consume the revised clone.
 - Revised URL? `https://x-access-token@github.com/<owner>/<repo>.git`, no password in the URL. Process-only `-c credential.helper=`, `-c core.askPass=<launcher>`, `GIT_ASKPASS`, and `GIT_TERMINAL_PROMPT=0`. Required evidence is one password prompt. A missing prompt stops. No anonymous fallback and no second token channel.
 - Approve the revised M-26, M-27 and M-28? Yes. One revised live clone only. The stopped bare-URL attempt does not block it and must not be replayed.
+
+## v1.11
+
+- Approve the one Edge submission, AGENTS.md scope, and the workflow sentence? Yes. Do not retry either checkout. No pull request, merge, push, or device code.
+- Which row matches the file? The existing `runs` row. The composer body is exactly `archon-lite c2 v1.11 tool` plus a newline, and the tool writes that same body. A mismatch stops. Do not submit again.
+- Browser session for that proof? Do not mint one without device flow. The user is absent, so do not start a device flow. Withdraw the Edge proof and queue it for morning.
+- Replacement proof? Yes. On Ubuntu only, one stored-grant read of Alice's default branch, then one zipball. Record the branch, the commits SHA, and that zip entry names include `README.md`. Do not unpack. Do not copy the grant to Windows. A missing name, mismatch, or lost response stops and is not retried.
+- Archive directory? The commits response supplies the full SHA. Do not require that SHA in the zip directory name. Accept `README.md` or a name ending `/README.md`.
+- Approve M-29, M-30 and M-31 as written? Yes. Prove the read offline, then one Ubuntu sequence, and do not retry it.

@@ -23,7 +23,7 @@ const ssh = (cmd, input) => execFileSync('ssh', [...trust, host, cmd],
   { input, stdio: [input ? 'pipe' : 'ignore', 'inherit', 'inherit'] });
 
 export async function remote(mode, run) {
-  assert.ok(['offline', 'edge', 'live', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout'].includes(mode));
+  assert.ok(['offline', 'edge', 'live', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout', 'read-test', 'read'].includes(mode));
   const dir = `c2-${randomUUID()}`;
   const cd = 'cd ~/arena/c2 && ';
   const archive = execFileSync('tar', ['-cf', '-', 'src', 'test', 'package.json', 'package-lock.json']);
@@ -36,6 +36,12 @@ export async function remote(mode, run) {
       });
       return;
     }
+    if (mode === 'read') {
+      execFileSync('ssh', [...trust, host, root + 'tar -xf - && npm ci --no-audit --no-fund && node test/probe-read.js --alice-once'], {
+        input: archive, stdio: ['pipe', 'inherit', 'inherit'], timeout: 300000
+      });
+      return;
+    }
     ssh(root + 'tar -xf - && npm ci --no-audit --no-fund && npm test --if-present', archive);
     if (mode === 'offline') return;
     if (mode === 'restore') return ssh(root + 'node test/restore.js');
@@ -43,6 +49,7 @@ export async function remote(mode, run) {
     if (mode === 'isolation') return ssh(root + 'node --test test/isolation.js');
     if (mode === 'postgres') return ssh(root + 'npm run test:postgres');
     if (mode === 'store') return ssh(root + 'node test/database.js store');
+    if (mode === 'read-test') return ssh(root + 'node test/database.js read-test');
     const child = spawn('ssh', [...trust, host, root + `node test/database.js ${mode}`], { stdio: ['pipe', 'pipe', 'inherit'] });
     const done = once(child, 'exit');
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -71,6 +78,6 @@ export async function remote(mode, run) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const mode = process.argv[2] ?? 'offline';
-  assert.ok(['offline', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout'].includes(mode));
+  assert.ok(['offline', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout', 'read-test', 'read'].includes(mode));
   await remote(mode);
 }

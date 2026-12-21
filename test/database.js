@@ -1342,6 +1342,252 @@ async function proveAuthorCheckout({ phase, alice, bob, users, baseUrl, commitSt
   }
 }
 
+async function proveRepositoryRead() {
+  const { createServer } = await import('node:http');
+  const { existsSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { sessions, githubProduct } = await import('../src/sessions/index.js');
+  const { githubPolicy, scratchRepositories } = await import('../src/identity/index.js');
+  const { openStore } = await import('../src/store/index.js');
+  const { deviceDouble, readProtocol, storedZip } = await import('./device.js');
+  const { publicLine, runAliceRead } = await import('./probe-read.js');
+  const alice = '51274745';
+  const bob = '371530974';
+  const aliceRepo = scratchRepositories.dunalduck0;
+  const bobRepo = scratchRepositories.dunalduck2;
+  const branch = 'release/2026';
+  const sha = 'c'.repeat(40);
+  const aliceToken = `gho_${randomUUID()}`;
+  const bobToken = `gho_${randomUUID()}`;
+  const digest = value => createHash('sha256').update(String(value)).digest('hex');
+  assert.equal(docker('exec', id, 'cat', '/sys/fs/cgroup/memory.max'), '536870912');
+  assert.notEqual(dbPort, '4202');
+  const held = { zip: storedZip(['short/README.md']) };
+  const downloads = [];
+  const download = createServer((req, res) => {
+    downloads.push({ authorization: req.headers.authorization ?? '', cookie: req.headers.cookie ?? '' });
+    res.writeHead(200, { 'Content-Type': 'application/zip' });
+    res.end(held.zip);
+  });
+  const downloadUrl = await new Promise((resolve, reject) => {
+    download.once('error', reject);
+    download.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${download.address().port}/archive`));
+  });
+  const state = { branch, sha, calls: [], zipLocation: downloadUrl };
+  const doubled = deviceDouble(readProtocol(state));
+  const baseUrl = await doubled.listen();
+  let app;
+  try {
+    stage = 'repository read';
+    await (await connect()).end();
+    const policy = githubPolicy();
+    const seeded = await openStore(() => {}, policy);
+    await seeded.close();
+    const db = await connect();
+    try {
+      await db.query(`INSERT INTO members(id) VALUES($1),($2)`, [alice, bob]);
+      await db.query(`INSERT INTO github_accounts(login, id) VALUES('dunalduck0',$1),('dunalduck2',$2)`, [alice, bob]);
+      await db.query(`INSERT INTO github_grants(author, login, token, version, expires_at)
+        VALUES($1,'dunalduck0',$2,$3, clock_timestamp() + interval '8 hours'),
+              ($4,'dunalduck2',$5,$6, clock_timestamp() + interval '8 hours')`,
+      [alice, aliceToken, randomUUID(), bob, bobToken, randomUUID()]);
+      await db.query(`INSERT INTO checkout_attempts(author, attempt, state) VALUES($1,'bare','stopped'),($1,'revised','stopped')`, [alice]);
+    } finally { await db.end(); }
+    async function counts(sql, args = []) {
+      const client = await connect();
+      try { return (await client.query(sql, args)).rows; }
+      finally { await client.end(); }
+    }
+    async function stops() {
+      return counts(`SELECT attempt, state FROM checkout_attempts WHERE author=$1 ORDER BY attempt`, [alice]);
+    }
+    const preserved = [
+      { attempt: 'bare', state: 'stopped' },
+      { attempt: 'revised', state: 'stopped' }
+    ];
+    assert.equal((await counts('SELECT count(*)::int AS n FROM browsers'))[0].n, 0);
+    assert.deepEqual(await stops(), preserved);
+    app = await sessions(githubProduct({ env: process.env, exclusive: true }));
+    const before = () => doubled.requests.length;
+    async function denied(input) {
+      const mark = before();
+      const result = await app.proveRead({ ...input, api: baseUrl });
+      assert.equal(result.denial, 'Repository denied');
+      assert.equal(result.calls, 0);
+      assert.equal(JSON.stringify(result).includes(aliceToken), false);
+      assert.equal(JSON.stringify(result).includes(bobToken), false);
+      assert.equal(doubled.requests.length, mark);
+      assert.equal((await counts('SELECT count(*)::int AS n FROM read_attempts'))[0].n, 0);
+    }
+    await denied({ author: alice, login: 'dunalduck0', repository: bobRepo });
+    await denied({ author: alice, login: 'dunalduck2', repository: aliceRepo });
+    await denied({ author: bob, login: 'dunalduck2', repository: bobRepo });
+    await denied({ author: '404404', login: 'dunalduck0', repository: aliceRepo });
+    await denied({ author: '9', login: 'mallory', repository: aliceRepo });
+    const account = await connect();
+    try { await account.query('DELETE FROM github_accounts WHERE id=$1', [alice]); }
+    finally { await account.end(); }
+    await denied({ author: alice, login: 'dunalduck0', repository: aliceRepo });
+    const restoreAccount = await connect();
+    try { await restoreAccount.query(`INSERT INTO github_accounts(login, id) VALUES('dunalduck0',$1)`, [alice]); }
+    finally { await restoreAccount.end(); }
+    const missing = await connect();
+    try { await missing.query('DELETE FROM github_grants WHERE author=$1', [alice]); }
+    finally { await missing.end(); }
+    await denied({ author: alice, login: 'dunalduck0', repository: aliceRepo });
+    const restoreGrant = await connect();
+    try {
+      await restoreGrant.query(`INSERT INTO github_grants(author, login, token, version, expires_at)
+        VALUES($1,'dunalduck0',$2,$3, clock_timestamp() + interval '8 hours')`, [alice, aliceToken, randomUUID()]);
+    } finally { await restoreGrant.end(); }
+    const denial = await connect();
+    try { await denial.query(`INSERT INTO github_denials(id) VALUES($1)`, [alice]); }
+    finally { await denial.end(); }
+    await denied({ author: alice, login: 'dunalduck0', repository: aliceRepo });
+    const clearDenial = await connect();
+    try { await clearDenial.query('DELETE FROM github_denials WHERE id=$1', [alice]); }
+    finally { await clearDenial.end(); }
+    const revoked = await connect();
+    try { await revoked.query('UPDATE github_grants SET revoked=true WHERE author=$1', [alice]); }
+    finally { await revoked.end(); }
+    await denied({ author: alice, login: 'dunalduck0', repository: aliceRepo });
+    const restoreRevoke = await connect();
+    try { await restoreRevoke.query('UPDATE github_grants SET revoked=false WHERE author=$1', [alice]); }
+    finally { await restoreRevoke.end(); }
+    const busy = await connect();
+    try {
+      await busy.query(`INSERT INTO sessions(session_id, creator, holder) VALUES('occupied-read','5150','5150')`);
+      await busy.query(`INSERT INTO runs(request_id, session_id, text, author, status) VALUES('occupied-read','occupied-read','queued work',$1,'queued')`, [alice]);
+    } finally { await busy.end(); }
+    const busyMark = before();
+    await assert.rejects(() => app.proveRead({ author: alice, login: 'dunalduck0', repository: aliceRepo, api: baseUrl }), /Repository denied/);
+    assert.equal(doubled.requests.length, busyMark);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM read_attempts'))[0].n, 0);
+    const clearBusy = await connect();
+    try {
+      await clearBusy.query(`DELETE FROM runs WHERE request_id='occupied-read'`);
+      await clearBusy.query(`DELETE FROM sessions WHERE session_id='occupied-read'`);
+    } finally { await clearBusy.end(); }
+    await app.close();
+    app = null;
+    const constructed = [];
+    const factory = await sessions(githubProduct({
+      env: process.env, exclusive: true, factory: () => { constructed.push('sdk'); throw Error('sdk'); }
+    }));
+    try {
+      const mark = before();
+      await assert.rejects(() => factory.proveRead({ author: alice, login: 'dunalduck0', repository: aliceRepo, api: baseUrl }), /Repository denied/);
+      assert.equal(constructed.length, 0);
+      assert.equal(doubled.requests.length, mark);
+    } finally { await factory.close(); }
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_repairs'))[0].n, 0);
+    assert.deepEqual(await stops(), preserved);
+    const lostStore = await sessions(githubProduct({ env: process.env, exclusive: true }));
+    await lostStore.close();
+    await assert.rejects(() => lostStore.proveRead({ author: alice, login: 'dunalduck0', repository: aliceRepo, api: baseUrl }), /Unavailable|Repository denied/);
+    assert.equal(doubled.requests.some(request => String(request.url).includes('/login/')), false);
+    const unresolved = await connect();
+    try { await unresolved.query(`INSERT INTO read_attempts(author, state) VALUES($1,'unresolved')`, [alice]); }
+    finally { await unresolved.end(); }
+    app = await sessions(githubProduct({ env: process.env, exclusive: true }));
+    await assert.rejects(() => app.proveRead({ author: alice, login: 'dunalduck0', repository: aliceRepo, api: baseUrl }), /Repository denied/);
+    assert.equal((await counts(`SELECT state FROM read_attempts WHERE author=$1`, [alice]))[0].state, 'unresolved');
+    assert.deepEqual(await stops(), preserved);
+    const clearUnresolved = await connect();
+    try { await clearUnresolved.query('DELETE FROM read_attempts WHERE author=$1', [alice]); }
+    finally { await clearUnresolved.end(); }
+    await app.close();
+    app = null;
+    const archive = join(process.cwd(), 'c2-read.zip');
+    writeFileSync(archive, 'forced-failure');
+    state.dropStage = 'zip';
+    const lost = await runAliceRead({ rehearse: true, api: baseUrl });
+    assert.equal(lost.exitCode, 1);
+    assert.equal(lost.result?.stopped, 'response-lost');
+    assert.equal(lost.result?.signIn, false);
+    assert.equal(lost.line, null);
+    assert.equal(existsSync(archive), false);
+    assert.equal(JSON.stringify(lost.result).includes(aliceToken), false);
+    const againLost = await runAliceRead({ rehearse: true, api: baseUrl });
+    assert.equal(againLost.exitCode, 1);
+    assert.equal(againLost.stop, 'stopped');
+    const clearLost = await connect();
+    try { await clearLost.query('DELETE FROM read_attempts WHERE author=$1', [alice]); }
+    finally { await clearLost.end(); }
+    held.zip = storedZip(['README.md.bak', 'readme.md']);
+    state.dropStage = null;
+    const missingName = await runAliceRead({ rehearse: true, api: baseUrl });
+    assert.equal(missingName.result?.stopped, 'readme');
+    assert.equal(missingName.result?.readme, false);
+    assert.equal(publicLine(missingName.result), null);
+    assert.equal(existsSync(archive), false);
+    const againName = await runAliceRead({ rehearse: true, api: baseUrl });
+    assert.equal(againName.exitCode, 1);
+    const clearName = await connect();
+    try { await clearName.query('DELETE FROM read_attempts WHERE author=$1', [alice]); }
+    finally { await clearName.end(); }
+    state.failStatus = 401;
+    state.statusStage = 'repo';
+    const rejected = await runAliceRead({ rehearse: true, api: baseUrl });
+    assert.equal(rejected.result?.signIn, true);
+    assert.equal(rejected.result?.status, 401);
+    assert.equal(rejected.stop, 'sign-in 401');
+    assert.equal(doubled.requests.some(request => String(request.url).includes('/login/')), false);
+    assert.equal(JSON.stringify(rejected).includes(aliceToken), false);
+    const againRejected = await runAliceRead({ rehearse: true, api: baseUrl });
+    assert.equal(againRejected.exitCode, 1);
+    const clearRejected = await connect();
+    try { await clearRejected.query('DELETE FROM read_attempts WHERE author=$1', [alice]); }
+    finally { await clearRejected.end(); }
+    state.failStatus = null;
+    state.statusStage = null;
+    held.zip = storedZip(['short/README.md']);
+    assert.equal(publicLine({ ok: true, readme: true, branch, sha: aliceToken }), null);
+    assert.equal(publicLine({ ok: true, readme: true, branch: 'http://evil', sha }), null);
+    assert.equal(publicLine({ ok: true, readme: true, branch, sha }), `read ${branch} ${sha} README.md`);
+    app = await sessions(githubProduct({ env: process.env, exclusive: true }));
+    const mark = before();
+    const callsBefore = state.calls.length;
+    const downloadsBefore = downloads.length;
+    const raced = await Promise.allSettled([
+      app.proveRead({ author: alice, login: 'dunalduck0', repository: aliceRepo, api: baseUrl }),
+      app.proveRead({ author: alice, login: 'dunalduck0', repository: aliceRepo, api: baseUrl })
+    ]);
+    const accepted = raced.filter(item => item.status === 'fulfilled' && item.value.ok === true);
+    assert.equal(accepted.length, 1);
+    assert.equal(accepted[0].value.branch, branch);
+    assert.equal(accepted[0].value.sha, sha);
+    assert.equal(accepted[0].value.readme, true);
+    assert.equal(accepted[0].value.calls, 3);
+    assert.equal(JSON.stringify(accepted[0].value).includes(aliceToken), false);
+    assert.equal(raced.filter(item => item.status === 'rejected').length, 1);
+    const freshCalls = state.calls.slice(callsBefore);
+    assert.equal(freshCalls.length, 3);
+    assert.equal(freshCalls.every(call => digest(call.authorization) === digest(`Bearer ${aliceToken}`)), true);
+    assert.equal(downloads.length, downloadsBefore + 1);
+    assert.equal(downloads.at(-1).authorization, '');
+    assert.equal(downloads.at(-1).cookie, '');
+    assert.equal(doubled.requests.length, mark + 3);
+    assert.equal((await counts(`SELECT state FROM read_attempts WHERE author=$1`, [alice]))[0].state, 'accepted');
+    assert.deepEqual(await stops(), preserved);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_repairs'))[0].n, 0);
+    await app.close();
+    app = null;
+    const restarted = await runAliceRead({ rehearse: true, api: baseUrl });
+    assert.equal(restarted.exitCode, 1);
+    assert.equal(restarted.stop, 'stopped');
+    assert.equal((await counts(`SELECT state FROM read_attempts WHERE author=$1`, [alice]))[0].state, 'accepted');
+    assert.deepEqual(await stops(), preserved);
+    assert.equal(doubled.requests.some(request => String(request.url).includes('/login/')), false);
+    console.error('repository read: pass');
+  } finally {
+    if (app) await app.close().catch(() => {});
+    await doubled.close();
+    await new Promise(resolve => download.close(resolve));
+    rmSync(join(process.cwd(), 'c2-read.zip'), { force: true });
+  }
+}
+
 async function correlateDevice() {
   const { openStore } = await import('../src/store/index.js');
   const { githubPolicy, githubSignIn, grantFailure, mergeVerifiedAuthor, probeVerifiedAuthor, pullVerifiedAuthor, repairFailing, repairPassing, repairVerifiedAuthor, scratchRepositories } = await import('../src/identity/index.js');
@@ -1849,7 +2095,7 @@ async function correlateDevice() {
 
 try {
   assert.equal(process.platform, 'linux');
-  assert.ok(['test', 'edge', 'live', 'store', 'device'].includes(mode));
+  assert.ok(['test', 'edge', 'live', 'store', 'device', 'read-test'].includes(mode));
   if (mode === 'live') {
     assert.match(process.version, /^v24\./);
     const release = readFileSync('/etc/os-release', 'utf8');
@@ -1867,6 +2113,13 @@ try {
       if (!listening(port)) { dbPort = String(port); break; }
     }
     if (!dbPort) throw Error('No free arena port');
+  } else if (mode === 'read-test') {
+    if (listening(4202)) grantsHeld = true;
+    dbPort = '';
+    for (let port = 4203; port <= 4299; port++) {
+      if (!listening(port)) { dbPort = String(port); break; }
+    }
+    if (!dbPort || dbPort === '4202' || listening(dbPort)) throw Error('No free arena port');
   } else checkPorts();
   Object.assign(process.env, {
     C2_CAPACITY: '4',
@@ -1898,6 +2151,13 @@ try {
     await (await connect()).end();
     execFileSync(process.execPath, ['--test', '--test-concurrency=1', 'test/platform.test.js',
       'test/store.test.js', 'test/web.test.js', 'test/isolation.js', 'test/repository.js'], { stdio: 'inherit' });
+  } else if (mode === 'read-test') {
+    delete process.env.C2_OAUTH;
+    delete process.env.C2_SDK;
+    delete process.env.C2_IDS;
+    delete process.env.C2_COPILOT_GRANTS;
+    delete process.env.C2_REPOSITORY_GRANTS;
+    await proveRepositoryRead();
   } else if (mode === 'device') {
     delete process.env.C2_OAUTH;
     delete process.env.C2_SDK;

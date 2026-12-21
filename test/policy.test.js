@@ -1694,3 +1694,179 @@ test('author checkout stops without another clone, read, or secret', async () =>
     rmSync(place.dir, { recursive: true, force: true });
   }
 });
+
+test('author repository read accepts README by entry name and stops without retry', async () => {
+  const { createHash, randomUUID } = await import('node:crypto');
+  const { createServer } = await import('node:http');
+  const { readdirSync, readFileSync } = await import('node:fs');
+  const { authorRepositoryRead } = await import('../src/identity/read.js');
+  const { deviceDouble, readProtocol, storedZip } = await import('./device.js');
+  const source = readFileSync(new URL('../src/identity/read.js', import.meta.url), 'utf8');
+  const digest = value => createHash('sha256').update(String(value)).digest('hex');
+  const token = `gho_${randomUUID()}`;
+  const sha = 'b'.repeat(40);
+  const branch = 'release/2026';
+  const repository = 'dunalduck0/archon-lite-arena';
+  const row = { login: 'dunalduck0', token, revoked: false };
+  const before = new Set(readdirSync('.'));
+  assert.equal(source.includes('writeFileSync'), false);
+  assert.equal(source.includes('child_process'), false);
+  assert.equal(source.includes('console.'), false);
+  assert.equal(source.includes('codeload.github.com'), true);
+  const held = { zip: storedZip(['short/README.md']) };
+  const downloads = [];
+  const download = createServer((req, res) => {
+    downloads.push({
+      authorization: req.headers.authorization ?? '',
+      cookie: req.headers.cookie ?? '',
+      url: req.url
+    });
+    res.writeHead(200, { 'Content-Type': 'application/zip' });
+    res.end(held.zip);
+  });
+  const downloadUrl = await new Promise((resolve, reject) => {
+    download.once('error', reject);
+    download.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${download.address().port}/archive`));
+  });
+  const state = { branch, sha, calls: [], zipLocation: downloadUrl };
+  const doubled = deviceDouble(readProtocol(state));
+  const fetched = [];
+  const fetchImpl = async (url, init) => {
+    const target = String(url);
+    fetched.push(target);
+    if (!target.startsWith('http://127.0.0.1:')) throw Error('refused');
+    return fetch(url, init);
+  };
+  try {
+    const base = await doubled.listen();
+    const read = await authorRepositoryRead(row, repository, { api: base, fetch: fetchImpl });
+    assert.equal(read.ok, true);
+    assert.equal(read.readme, true);
+    assert.equal(read.branch, branch);
+    assert.equal(read.sha, sha);
+    assert.equal(read.calls, 3);
+    assert.equal(read.signIn, false);
+    assert.equal(read.denial, null);
+    assert.equal(state.calls.length, 3);
+    assert.deepEqual(state.calls.map(call => call.method), ['GET', 'GET', 'GET']);
+    assert.equal(state.calls[0].path, `/repos/${repository}`);
+    assert.equal(state.calls[1].path, `/repos/${repository}/commits/${encodeURIComponent(branch)}`);
+    assert.equal(state.calls[2].path, `/repos/${repository}/zipball/${encodeURIComponent(branch)}`);
+    assert.equal(state.calls.every(call => digest(call.authorization) === digest(`Bearer ${token}`)), true);
+    assert.equal(downloads.length, 1);
+    assert.equal(downloads[0].authorization, '');
+    assert.equal(downloads[0].cookie, '');
+    assert.equal(downloads[0].url.includes(token), false);
+    assert.equal(JSON.stringify(read).includes(token), false);
+    assert.equal(JSON.stringify(read).includes('http'), false);
+    assert.equal(fetched.some(url => url.startsWith(downloadUrl) && url.includes(token)), false);
+    held.zip = storedZip(['README.md']);
+    state.calls.length = 0;
+    downloads.length = 0;
+    const exact = await authorRepositoryRead(row, repository, { api: base, fetch: fetchImpl });
+    assert.equal(exact.ok, true);
+    assert.equal(exact.readme, true);
+    assert.equal(exact.sha, sha);
+    assert.equal(downloads.length, 1);
+    for (const names of [
+      ['readme.md'],
+      ['README.md.bak'],
+      ['NOTREADME.md'],
+      ['docs/README.md.txt'],
+      ['short/README.md/extra']
+    ]) {
+      held.zip = storedZip(names);
+      state.calls.length = 0;
+      const lookalike = await authorRepositoryRead(row, repository, { api: base, fetch: fetchImpl });
+      assert.equal(lookalike.ok, false);
+      assert.equal(lookalike.stopped, 'readme');
+      assert.equal(lookalike.readme, false);
+      assert.equal(lookalike.branch, null);
+      assert.equal(lookalike.sha, null);
+      assert.equal(lookalike.calls, 3);
+      assert.equal(JSON.stringify(lookalike).includes(token), false);
+    }
+    held.zip = Buffer.from('not-a-zip');
+    const unreadable = await authorRepositoryRead(row, repository, { api: base, fetch: fetchImpl });
+    assert.equal(unreadable.stopped, 'archive');
+    assert.equal(unreadable.calls, 3);
+    const quiet = fetched.length;
+    state.calls.length = 0;
+    state.fullName = 'other/archon-lite-arena';
+    const mismatched = await authorRepositoryRead(row, repository, { api: base, fetch: fetchImpl });
+    assert.equal(mismatched.stopped, 'repository');
+    assert.equal(mismatched.calls, 1);
+    state.fullName = null;
+    state.calls.length = 0;
+    state.sha = 'abc';
+    const incomplete = await authorRepositoryRead(row, repository, { api: base, fetch: fetchImpl });
+    assert.equal(incomplete.stopped, 'sha');
+    assert.equal(incomplete.calls, 2);
+    assert.equal(state.calls.some(call => call.path.includes('/zipball/')), false);
+    state.sha = sha;
+    state.branch = `../${token}`;
+    const unsafe = await authorRepositoryRead(row, repository, { api: base, fetch: fetchImpl });
+    assert.equal(unsafe.stopped, 'withheld');
+    assert.equal(unsafe.calls, 1);
+    assert.equal(unsafe.branch, null);
+    assert.equal(JSON.stringify(unsafe).includes(token), false);
+    state.branch = branch;
+    const denied = await authorRepositoryRead(row, 'dunalduck2/archon-lite-arena-bob', { api: base, fetch: fetchImpl });
+    assert.equal(denied.denial, 'Repository denied');
+    assert.equal(denied.calls, 0);
+    const missing = await authorRepositoryRead({ login: 'dunalduck0', revoked: false }, repository, { api: base, fetch: fetchImpl });
+    assert.equal(missing.denial, 'Repository denied');
+    assert.equal(missing.calls, 0);
+    state.zipLocation = 'https://example.invalid/secret-archive';
+    const redirected = await authorRepositoryRead(row, repository, { api: base, fetch: fetchImpl });
+    assert.equal(redirected.stopped, 'redirect');
+    assert.equal(redirected.calls, 3);
+    assert.equal(JSON.stringify(redirected).includes('example.invalid'), false);
+    assert.equal(JSON.stringify(redirected).includes('secret-archive'), false);
+    assert.equal(fetched.some(url => url.includes('example.invalid')), false);
+    state.zipLocation = downloadUrl;
+    state.headerStage = 'repo';
+    state.headers = { Location: downloadUrl };
+    const beforeDownload = downloads.length;
+    const meta = await authorRepositoryRead(row, repository, { api: base, fetch: fetchImpl });
+    assert.equal(meta.stopped, 'redirect');
+    assert.equal(meta.calls, 1);
+    assert.equal(downloads.length, beforeDownload);
+    assert.equal(JSON.stringify(meta).includes(downloadUrl), false);
+    state.headers = null;
+    for (const stage of ['repo', 'commits', 'zip']) {
+      for (const status of [401, 403, 404]) {
+        state.calls.length = 0;
+        if (stage === 'commits') state.status = status;
+        else {
+          state.statusStage = stage;
+          state.failStatus = status;
+        }
+        const stopped = await authorRepositoryRead(row, repository, { api: base, fetch: fetchImpl });
+        assert.equal(stopped.stopped, 'http');
+        assert.equal(stopped.signIn, status === 401);
+        assert.equal(stopped.status, status);
+        assert.equal(stopped.ok, false);
+        assert.equal(stopped.calls, stage === 'repo' ? 1 : stage === 'commits' ? 2 : 3);
+        assert.equal(state.calls.length, stopped.calls);
+        assert.equal(JSON.stringify(stopped).includes(token), false);
+      }
+    }
+    for (const stage of ['repo', 'commits', 'zip']) {
+      state.calls.length = 0;
+      if (stage === 'commits') state.drop = true;
+      else state.dropStage = stage;
+      const dropped = await authorRepositoryRead(row, repository, { api: base, fetch: fetchImpl });
+      assert.equal(dropped.stopped, 'response-lost');
+      assert.equal(dropped.signIn, false);
+      assert.equal(dropped.calls, stage === 'repo' ? 1 : stage === 'commits' ? 2 : 3);
+      assert.equal(state.calls.length, dropped.calls);
+    }
+    assert.equal(fetched.length >= quiet, true);
+    assert.equal([...before].every(name => readdirSync('.').includes(name)), true);
+    assert.equal(readdirSync('.').some(name => name.endsWith('.zip')), false);
+  } finally {
+    await doubled.close();
+    await new Promise(resolve => download.close(resolve));
+  }
+});
