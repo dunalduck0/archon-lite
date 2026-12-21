@@ -82,7 +82,7 @@ Summarize the item, covered IDs, changes, checks and results, decisions, blocker
   "plan": "<full absolute path to the owning plan file under docs/exec-plans/active/>",
   "items": ["M-01"],
   "changed_files": ["<full absolute path to each created or updated file>"],
-  "verified_commands": ["<configured gate command from the plan's Verification gate>"],
+  "verified_commands": ["<configured gate command, e.g. npm run gate>"],
   "blockers": []
 }
 ```

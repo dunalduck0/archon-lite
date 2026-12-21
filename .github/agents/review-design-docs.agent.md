@@ -33,7 +33,7 @@ Review these sources against each other, following explicit references to specs 
 
 ## Check the level of detail
 
-A design states observable behavior, ownership and the contracts between components, and leaves private implementation choices open. Flag mechanisms it prescribes, such as headers or iframe attributes, and suggest the outcome to state instead, leaving the mechanism to the owning component. For example: "§8 prescribes headers and iframe attributes; state the outcome instead (opening an artifact never runs code or loads remote content) and leave the mechanism to Web."
+A design states observable behavior, ownership and the contracts between components, and leaves private implementation choices open. Flag a prescribed mechanism and suggest the outcome instead, leaving the mechanism to the owning component. For example, "send a Content-Security-Policy header" becomes "opened artifacts never run scripts or load remote content".
 
 Check that each trust boundary, such as who holds credentials or which untrusted input enters which component, has an owner and a stated outcome or invariant.
 
