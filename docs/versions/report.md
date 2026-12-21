@@ -11,6 +11,8 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - M-36: original-author Stop now accepts blocked runs, cancels/fences stale callbacks and preserves explicit Resume. The blocked state itself was fixture input; product HTTP and disposable Edge controls were exercised. CI Edge installation was changed from Playwright’s unsupported Ubuntu 26 ffmpeg dependency to direct Microsoft Edge apt setup; CI [50802893733](https://github.com/dunalduck0/archon-lite/actions/runs/50802893733) passed including Edge.
 - M-37: SDK completion no longer imposes 60 seconds. The installed SDK 1.0.34 supports an unbounded timer through `Infinity`; explicit Stop still aborts and fences it. Global measured concurrency remains missing.
 - M-38: fixed `worktree_commit` commits explicit retained paths under the verified original GitHub author; `worktree_push` uses that author’s grant, a clean exact tested HEAD and a `c5/` scratch branch only. A real local Git commit and injected Git push prove gating; no live GitHub write occurred. Push intent/outcome is not yet in the durable PR ledger.
+- M-39: `pr_repair` accepts bounded model-selected edits for known CI/review failures, applies them to the original worktree, commits/tests and pushes the same branch; retries replay the same digest. The focused test injects the worktree; automatic feedback-to-model dispatch and live repair remain unproven.
+- The intermittent T-17 fixture timing failure was stabilized by awaiting the terminal callback’s committed promise instead of polling disk state every 10ms. Full offline: 165 passed/1 optional local Docker skip; typecheck and whitespace passed.
 
 ## Version 0.1
 

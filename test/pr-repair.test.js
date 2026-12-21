@@ -58,6 +58,27 @@ test('M-11 counts distinct CI/review failures, replays without spending and bloc
   await assert.rejects(call.pr_repair({ ...input(c, 'override'), reviewer: 'override' }), status(403));
 });
 
+test('M-39 explicit model-selected code edits repair the original worktree and tested same branch', async t => {
+  const c = await setup(t); const call = tools(c.adapter.calls[0]); const calls = [];
+  c.sessions.worktree = {
+    async edit(scope, input) { calls.push(['edit', scope.actor.id, input]); },
+    async commit(scope, input) { calls.push(['commit', scope.actor.id, input]); return { headSha: 'c'.repeat(40) }; },
+    async execute(scope, operation) { calls.push(['execute', scope.actor.id, operation]); return { code: 0 }; },
+    async push(scope, input) { calls.push(['push', scope.actor.id, input]); }
+  };
+  c.remote.state.status = { ...ready(), ci: 'failing', checks: [{ name: 'test', state: 'failing', required: true }] };
+  const edits = [{ path: 'src/fix.js', content: 'safe fix\n' }];
+  const repaired = await call.pr_repair({ ...input(c, 'code'), edits });
+  assert.equal(repaired.state, 'confirmed'); assert.equal(repaired.headSha, 'c'.repeat(40));
+  assert.deepEqual(calls.map(value => value[0]), ['edit', 'commit', 'execute', 'push']);
+  assert.equal(calls.every(value => value[1] === 'alice'), true);
+  assert.deepEqual(calls[0][2], { operation: 'update', path: 'src/fix.js', content: 'safe fix\n' });
+  assert.deepEqual(calls[3][2], { headSha: 'c'.repeat(40), branch: 'c5/test' });
+  assert.equal((await call.pr_repair({ ...input(c, 'code'), edits })).headSha, 'c'.repeat(40));
+  assert.equal(calls.length, 4);
+  await assert.rejects(call.pr_repair({ ...input(c, 'code'), edits: [{ path: 'other.js', content: 'changed' }] }), status(409));
+});
+
 test('M-11 reconciles lost reviewer and merge requests without duplicate writes or budget consumption', async t => {
   const c = await setup(t); const call = tools(c.adapter.calls[0]);
   c.remote.state.loss = true;

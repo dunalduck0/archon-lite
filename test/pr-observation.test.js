@@ -275,15 +275,30 @@ test('T-17 bounded metadata and immutable association, and Fixture observes expl
   const entries = await c.sessions.store.prEntries();
   entries[0].pr.number = 999;
   await assert.rejects(c.sessions.store.prWrite(entries), status(409));
-  const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixture: fixtureStart, fixtureDelay: 60 }), { githubPR: createPRSimulator() });
+  const events = []; let completion;
+  const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixture: (task, emit, delay, failure, tools) => fixtureStart(task, event => {
+    events.push(event);
+    const pending = emit(event);
+    if (['result', 'failure'].includes(event.type)) completion.resolve(pending);
+    return pending;
+  }, delay, failure, tools), fixtureDelay: 60 }), { githubPR: createPRSimulator() });
+  const terminal = async () => {
+    completion = deferred();
+    let timer;
+    try { await Promise.race([completion.promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Fixture completion timed out')), 10000); })]); }
+    catch (error) { assert.fail(`${error.message}: ${JSON.stringify(events)}`); }
+    finally { clearTimeout(timer); }
+  };
   const id = (await fixture.create()).id;
+  const firstCompletion = terminal();
   await fixture.submit(id, `fixture:tools [{"name":"pr_open","args":${JSON.stringify(args())}}]`);
-  for (let i = 0; i < 6000 && !['completed', 'failed'].includes((await fixture.load(id)).runs[0].state); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await firstCompletion;
   assert.equal((await fixture.load(id)).runs[0].state, 'completed');
   const intent = (await fixture.listPullRequests(id))[0].id;
   const task = `fixture:tools [{"name":"pr_observe","args":{"intentId":"${intent}"}}]`;
+  const secondCompletion = terminal();
   await fixture.submit(id, task);
-  for (let i = 0; i < 6000 && !['completed', 'failed'].includes((await fixture.load(id)).runs[1].state); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await secondCompletion;
   assert.equal((await fixture.load(id)).runs[1].state, 'completed');
   assert.equal((await fixture.load(id)).runs[1].events.at(-1).text.includes('unknown'), true);
 });

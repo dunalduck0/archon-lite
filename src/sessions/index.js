@@ -261,7 +261,16 @@ export class Sessions {
       try { grant = await this.identity.credential(actor.id); } catch { throw new ServiceError(503, 'GitHub pull request authorization is unavailable.'); }
       if (!grant?.token || grant.scopes && !grant.scopes.includes('repo') && !grant.scopes.includes('public_repo')) throw new ServiceError(503, 'GitHub pull request authorization is unavailable.');
       await this.store.prAccess({ sessionId: id, runId, generation, actor, shared: this.shared, allowWaiting: true, active, checkAdmission }, data => { if (!data.active) throw new ServiceError(409, 'Agent tool scope is stale.'); });
-    }, wait: () => this.prWait(id, runId, generation, actor), release: () => this.prRelease(id, runId, generation, actor) };
+    }, wait: () => this.prWait(id, runId, generation, actor), release: () => this.prRelease(id, runId, generation, actor), ...(this.worktree ? { codeRepair: async input => {
+      const scope = await this.worktreeScope(id, runId, generation, actor);
+      if (input.repository !== scope.repository) throw new ServiceError(403, 'Pull request repair is outside the original worktree repository.');
+      for (const edit of input.edits) await this.worktree.edit(scope, { operation: 'update', ...edit });
+      const committed = await this.worktree.commit(scope, { message: `Repair PR #${input.number} feedback`, paths: input.edits.map(edit => edit.path) });
+      const test = await this.worktree.execute(scope, 'test');
+      if (test?.code !== 0) return { failure: 'test' };
+      await this.worktree.push(scope, { headSha: committed.headSha, branch: input.branch });
+      return { headSha: committed.headSha };
+    } } : {}) };
   }
   async prWait(id, runId, generation, actor) {
     let changed = false;

@@ -137,6 +137,15 @@ const reviewArguments = input => {
   if (Object.keys(input).some(key => !['intentId', 'requestId'].includes(key)) || !validId(input.intentId) || !validId(input.requestId)) throw failure(400, 'Invalid pull request intent or request ID.');
   return { intentId: input.intentId, requestId: input.requestId };
 };
+const repairArguments = input => {
+  if (object(input) && Object.hasOwn(input, 'edits')) {
+    const { edits, ...value } = input;
+    const args = reviewArguments(value);
+    if (!Array.isArray(edits) || !edits.length || edits.length > 20 || edits.some(edit => !object(edit) || Object.keys(edit).some(key => !['path', 'content'].includes(key)) || typeof edit.path !== 'string' || !edit.path || edit.path.length > 1024 || typeof edit.content !== 'string' || Buffer.byteLength(edit.content) > 65536) || new Set(edits.map(edit => edit.path)).size !== edits.length) throw failure(400, 'Invalid pull request repair edits.');
+    return { ...args, edits };
+  }
+  return reviewArguments(input);
+};
 const followArguments = input => {
   if (!object(input)) throw failure(400, 'Invalid pull request arguments.');
   if (Object.keys(input).some(key => /sql|history|control|impersonat/i.test(key) || ['sessionId', 'runId', 'generation', 'actor', 'author', 'actorId', 'authorId', 'operation'].includes(key))) throw failure(403, 'Pull request runtime scope cannot be changed.');
@@ -206,7 +215,7 @@ const publicReview = entry => {
   const { fieldsHash, dispatched, ...value } = entry;
   return value;
 };
-const publicRepair = entry => Object.fromEntries(['id', 'sessionId', 'runId', 'operation', 'requestId', 'intentId', 'actor', 'state', 'attempt', 'failure', 'targetId', 'createdAt', 'confirmedAt'].filter(key => Object.hasOwn(entry, key)).map(key => [key, entry[key]]));
+const publicRepair = entry => Object.fromEntries(['id', 'sessionId', 'runId', 'operation', 'requestId', 'intentId', 'actor', 'state', 'attempt', 'failure', 'targetId', 'headSha', 'createdAt', 'confirmedAt'].filter(key => Object.hasOwn(entry, key)).map(key => [key, entry[key]]));
 const repairFailure = value => {
   if (!object(value)) return undefined;
   if (value.state === 'head_changed') return 'head_changed';
@@ -219,6 +228,7 @@ const repairTarget = (entries, parent) => entries.filter(entry => entry.intentId
 const repairAttempts = (entries, parent) => entries.filter(entry => repairOperation(entry) && entry.attempted === true && entry.prUrl === parent.pr.url);
 const repairKeys = (entry, scope, parent, args) => {
   if (entry.actor?.id !== scope.actor.id || entry.intentId !== args.intentId || entry.sessionId !== scope.sessionId || entry.runId !== scope.runId || parent?.id !== entry.intentId) throw conflict();
+  if (entry.codeHash && args.edits && entry.codeHash !== taskHash(JSON.stringify(args.edits)) || !entry.codeHash && args.edits) throw conflict();
 };
 const reviewResult = (value, reviewer, lookup = false) => {
   if (value?.ambiguous === true || value?.state === 'ambiguous') throw conflict();
@@ -811,7 +821,7 @@ export class PullRequests {
     });
   }
   async repair(input, scope) {
-    const args = reviewArguments(input);
+    const args = repairArguments(input);
     if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw failure(403, 'Pull request runtime scope is required.');
     if (!this.store?.pullRequestsSupported) throw failure(503, 'Pull requests are unavailable for this Store.');
     scope = { ...scope, allowWaiting: true };
@@ -868,11 +878,21 @@ export class PullRequests {
             if (!knownFailure) throw failure(409, 'No known pull request lifecycle failure to repair.');
             entry = await this.repairBegin(parent, scope, args, target, knownFailure);
             if (entry.state === 'blocked') return publicRepair(await protectPR(entry, this.currentRedactor()));
+            if (args.edits && ['checks_failing', 'changes_requested'].includes(knownFailure)) {
+              if (!scope.codeRepair) throw failure(503, 'Worktree code repair is unavailable.');
+              if (scope.release) { await scope.release(); waiting = false; }
+              const repaired = await scope.codeRepair({ edits: args.edits, repository: parent.repository, branch: parent.head, number: parent.pr.number });
+              if (repaired?.failure === 'test') return this.repairFinish(entry, scope, 'blocked', 'code_test_failed');
+              if (!sha(repaired?.headSha)) throw unavailable();
+              return this.repairFinish(entry, scope, 'confirmed', undefined, repaired.headSha);
+            }
+            if (args.edits) throw failure(409, 'Pull request feedback does not require a code repair.');
             return this.repairFinish(entry, scope, 'blocked', knownFailure);
           }
           entry = await this.repairBegin(parent, scope, args, target, known);
         }
         if (entry.state === 'blocked') return publicRepair(await protectPR(entry, this.currentRedactor()));
+        if (args.edits && target) throw failure(409, 'Code repair cannot target a pending reviewer or merge operation.');
         if (reviewOperation(target)) {
           const find = adapter.reviewRequestFind || adapter.findReviewRequest;
           let remote;
@@ -919,13 +939,13 @@ export class PullRequests {
       if (attempts.length >= 3) {
         entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'blocked', attempt: 3, failure: 'attempt_limit', createdAt: new Date().toISOString() };
       } else {
-        entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'pending', attempt: attempts.length + 1, attempted: true, ...(target ? { targetId: target.id } : {}), ...(failure ? { failure } : {}), createdAt: new Date().toISOString() };
+        entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'pending', attempt: attempts.length + 1, attempted: true, ...(target ? { targetId: target.id } : {}), ...(failure ? { failure } : {}), ...(args.edits ? { codeHash: taskHash(JSON.stringify(args.edits)) } : {}), createdAt: new Date().toISOString() };
       }
       data.entries.push(entry); await data.save();
     });
     return entry;
   }
-  async repairFinish(entry, scope, state, failure) {
+  async repairFinish(entry, scope, state, failure, headSha) {
     let result;
     await this.store.prAccess(scope, async data => {
       if (!data.active && !scope.recovery) throw stale();
@@ -934,6 +954,7 @@ export class PullRequests {
       if (current.state === 'confirmed' || current.state === 'blocked') { result = current; return; }
       current.state = state;
       if (failure) current.failure = failure;
+      if (headSha) current.headSha = headSha;
       if (state === 'confirmed') current.confirmedAt = new Date().toISOString();
       await data.save(); result = current;
     });

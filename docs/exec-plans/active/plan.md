@@ -30,6 +30,8 @@ Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair ea
 
 **M-38:** Add fixed original-author Git commit and tested exact-HEAD push tools. Keep Git operations inside the retained scratch worktree and use only the original author’s grant for a `c5/` branch; never force or write from host-global credentials. Test real local Git commits and injected push only; durable push intent/outcome is separate.
 
+**M-39:** Let `pr_repair` apply bounded model-selected edits for known CI/review failures, then commit/test/push on the original same branch. Keep raw feedback untrusted and do not treat it as tool authorization. Automatic feedback-to-model dispatch remains separate.
+
 ## Roadmap
 
 M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-34 are done. M-35 is independent of discovery and live gates. Keep both continuation triggers and SDK proof together: neither registry selection nor adapter resume alone establishes original-run continuity.
