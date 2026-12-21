@@ -32,7 +32,14 @@ function bounded<T>(signal: AbortSignal, work: Promise<T>) {
   });
 }
 
-async function restricted(session: CopilotSession, workspace: string, signal: AbortSignal) {
+type Session = Pick<CopilotSession, 'rpc' | 'sessionId' | 'permissionModeResult' | 'on' | 'send'>;
+type Client = Pick<CopilotClient, 'start' | 'stop' | 'getStatus' | 'getAuthStatus'> & {
+  createSession(options: Parameters<CopilotClient['createSession']>[0]): Promise<Session>;
+};
+type MakeClient = (options: CopilotClientOptions) => Client;
+const makeSDK: MakeClient = options => new CopilotClient(options);
+
+async function restricted(session: Session, workspace: string, signal: AbortSignal) {
   await session.rpc.tools.initializeAndValidate();
   signal.throwIfAborted();
   const [tools, mcp, configured, mode, allowAll, snapshot, context] = await Promise.all([
@@ -58,13 +65,35 @@ async function syncDirectory(path: string) {
 
 // Opt-in offline profile only. The trusted launcher owns the outer container
 // fence; no automatic recovery or reuse of a prior send intent is provided.
-export function createVolatileRunner(config: Parameters<typeof resolveVolatileRuntime>[0] & {
-  providerPort: number;
-  deadlineMs?: number;
-}, makeClient = (options: CopilotClientOptions) => new CopilotClient(options)) {
-  return async ({ prompt, signal: authority, isCurrent, confirmSendIntent }: RunnerAttempt): Promise<Result> => {
+type Config = Parameters<typeof resolveVolatileRuntime>[0] & { deadlineMs?: number };
+type AuthorAttempt = RunnerAttempt & {
+  token: string;
+  login: string;
+  authorizeSend(signal: AbortSignal): Promise<boolean>;
+};
+type Profile = { kind: 'offline'; providerPort: number } |
+  { kind: 'author'; token: string; login: string; authorizeSend: AuthorAttempt['authorizeSend'] };
+
+export function createVolatileRunner(config: Config & { providerPort: number }, makeClient: MakeClient = makeSDK) {
+  return (attempt: RunnerAttempt) => runVolatile(config, makeClient, { kind: 'offline', providerPort: config.providerPort }, attempt);
+}
+
+export function createAuthorRunner(config: Config, makeClient: MakeClient = makeSDK) {
+  return ({ token, login, authorizeSend, ...attempt }: AuthorAttempt) =>
+    runVolatile(config, makeClient, { kind: 'author', token, login, authorizeSend }, attempt);
+}
+
+function matchesAuthor(value: { host?: string; login?: string } | null | undefined, login: string) {
+  return typeof value?.login === 'string' && value.login.toLowerCase() === login.toLowerCase() &&
+    (value.host === 'https://github.com' || value.host === 'https://github.com/' || value.host === 'github.com');
+}
+
+async function runVolatile(config: Config, makeClient: MakeClient, profile: Profile,
+  { prompt, signal: authority, isCurrent, confirmSendIntent }: RunnerAttempt): Promise<Result> {
     const deadlineMs = config.deadlineMs ?? 60_000;
-    if (!Number.isSafeInteger(config.providerPort) || config.providerPort < 1 || config.providerPort > 65535 ||
+    if ((profile.kind === 'offline' ? !Number.isSafeInteger(profile.providerPort) ||
+          profile.providerPort < 1 || profile.providerPort > 65535 :
+        !/^[A-Za-z0-9_]{1,2048}$/.test(profile.token) || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(profile.login)) ||
         !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 60_000 ||
         typeof prompt !== 'string' || !prompt.isWellFormed() || !prompt.trim() ||
         Buffer.byteLength(prompt) > 16_384 || authority.aborted) {
@@ -98,7 +127,7 @@ export function createVolatileRunner(config: Parameters<typeof resolveVolatileRu
     const dirs = [...new Set([workspace, state, logs, env.HOME, env.TMPDIR, env.XDG_RUNTIME_DIR, env.XDG_CONFIG_HOME,
       env.XDG_CACHE_HOME, env.XDG_DATA_HOME, env.XDG_STATE_HOME, env.GH_CONFIG_DIR])];
     let supervisor: Awaited<ReturnType<typeof runtime.supervise>> | undefined;
-    let client: CopilotClient | undefined;
+    let client: Client | undefined;
     let started = false;
     const setup = (async () => {
       await syncDirectory(config.scratch);
@@ -110,9 +139,11 @@ export function createVolatileRunner(config: Parameters<typeof resolveVolatileRu
       ]);
       signal.throwIfAborted();
       client = makeClient({
-        mode: 'empty', github: { useLoggedInUser: false }, observability: { logLevel: 'none' },
+        mode: 'empty', github: { useLoggedInUser: false, ...(profile.kind === 'author' && { token: profile.token }) },
+        observability: { logLevel: 'none' },
         runtime: RuntimeConnection.forSpawnedStdio({
-          path: supervisor.path, args: [fileURLToPath(new URL('./stdio.ts', import.meta.url)), ...supervisor.args],
+          path: supervisor.path, args: [fileURLToPath(new URL(profile.kind === 'author' ? './stdio-author.ts' : './stdio.ts',
+            import.meta.url)), ...supervisor.args],
           env, workingDirectory: workspace, baseDirectory: state,
         }),
       });
@@ -126,12 +157,21 @@ export function createVolatileRunner(config: Parameters<typeof resolveVolatileRu
       await bounded(signal, sdk.start());
       const pin = await bounded(signal, sdk.getStatus());
       if (pin.version === '1.0.129' && pin.protocolVersion === 4 && await current()) {
+        if (profile.kind === 'author') {
+          const processAuth = await bounded(signal, sdk.getAuthStatus());
+          if (!matchesAuthor(processAuth, profile.login) || processAuth.isAuthenticated !== true ||
+              (processAuth.authType !== 'env' && processAuth.authType !== 'token')) throw new Error('unproven author source');
+        }
         const sessionId = randomUUID();
         const session = await bounded(signal, sdk.createSession({
-          sessionId, github: { capi: { enabled: false }, telemetryEnabled: false },
-          inference: { providers: [{ name: 'fixture', baseUrl: `http://127.0.0.1:${config.providerPort}/v1`,
-            apiKey: 'fixture', wireApi: 'completions' }], models: [{ id: 'gpt-4o', provider: 'fixture' }] },
-          model: 'fixture/gpt-4o', workingDirectory: workspace, configDirectory: state, enableConfigDiscovery: false,
+          sessionId,
+          ...(profile.kind === 'offline' ? {
+            github: { capi: { enabled: false }, telemetryEnabled: false },
+            inference: { providers: [{ name: 'fixture', baseUrl: `http://127.0.0.1:${profile.providerPort}/v1`,
+              apiKey: 'fixture', wireApi: 'completions' }], models: [{ id: 'gpt-4o', provider: 'fixture' }] },
+            model: 'fixture/gpt-4o',
+          } : { github: { token: profile.token, capi: { enabled: true }, telemetryEnabled: false } }),
+          workingDirectory: workspace, configDirectory: state, enableConfigDiscovery: false,
           tools: { availableTools: [], excludedTools: ['builtin:*', 'mcp:*', 'custom:*'] }, mcp: { servers: {} },
           systemMessage: { mode: 'customize', sections: { environment_context: { action: 'remove' } } },
           instructions: { skipCustomInstructions: true, onDemandDiscovery: false },
@@ -140,9 +180,22 @@ export function createVolatileRunner(config: Parameters<typeof resolveVolatileRu
             memory: { enabled: false } }, permissions: { mode: 'manual', onRequest: denyPermission },
           events: { streaming: false },
         }));
+        if (profile.kind === 'author') {
+          const [auth, active] = await bounded(signal, Promise.all([
+            session.rpc.gitHubAuth.getStatus(), session.rpc.account.getActive(),
+          ]));
+          if (!matchesAuthor(auth, profile.login) || auth.isAuthenticated !== true ||
+              auth.hasGitHubToken !== true || auth.authType !== 'token' || !active ||
+              !matchesAuthor(active, profile.login) || active.kind !== 'gitHub' || active.authSource !== 'token' ||
+              active.supportsInference !== true || typeof active.accountId !== 'string' || !active.accountId ||
+              active.derivedFrom !== undefined || (active.health !== undefined && active.health !== 'available')) {
+            throw new Error('unproven author session');
+          }
+        }
         if (session.sessionId === sessionId && await bounded(signal, restricted(session, workspace, signal))) {
           status = await oneTurn(session, prompt, signal, async () => {
             if (!await current() || await bounded(signal, confirmSendIntent(signal)) !== true) return false;
+            if (profile.kind === 'author' && await bounded(signal, profile.authorizeSend(signal)) !== true) return false;
             await bounded(signal, runtime.verifyRoots(root, dirs));
             return await current();
           });
@@ -174,5 +227,4 @@ export function createVolatileRunner(config: Parameters<typeof resolveVolatileRu
     }
     if (status === 'completed' && authority.aborted) status = 'ambiguous';
     return { status, retirement: 'confirmed' };
-  };
 }

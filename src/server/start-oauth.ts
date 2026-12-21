@@ -35,6 +35,12 @@ export function oauthValidationRoutes(queue: Pick<ReturnType<typeof createOAuthV
 
 export async function startOAuth() {
   if (process.platform !== 'linux') throw new Error('Hosted OAuth requires Linux');
+  const dispatchFlag = process.env.C4_OAUTH_PENDING_DISPATCH;
+  if (dispatchFlag !== undefined && dispatchFlag !== '0' && dispatchFlag !== '1')
+    throw new Error('Invalid pending dispatch opt-in');
+  // The LAN process cannot host the loopback-only author runner, and no isolated transport is qualified.
+  if (dispatchFlag === '1')
+    throw new Error('Pending dispatch requires a qualified author runtime and approved transport');
   const [database, cert, key, grantKey] = await Promise.all([
     readDatabaseSettings(), privateFile('C4_TLS_CERT_FILE'), privateFile('C4_TLS_KEY_FILE'), readOAuthGrantKey(),
   ]);
@@ -42,25 +48,27 @@ export async function startOAuth() {
   const grants = await openOAuthGrantStore(database, grantKey, requireOAuthControlsSchema);
   const store = createOAuthValidationStore(grants);
   const { C4_OAUTH_ACCESS_DIR: runtimeDirectory, C4_OAUTH_ACCESS_CLI: cliExecutable } = process.env;
-  const slot = runtimeDirectory && cliExecutable ?
+  const fixedEnabled = !!runtimeDirectory && !!cliExecutable;
+  const slot = fixedEnabled ?
     createOAuthValidationSlot(join(homedir(), 'arena/c4'), async attempt => {
+      if (!runtimeDirectory || !cliExecutable) return { status: 'unavailable' };
       const { createCopilotAccessRuntime } = await import('../model/copilot-access.ts');
       return createCopilotAccessRuntime({ runtimeDirectory, cliExecutable })(attempt);
     }, store) : undefined;
   const provider = githubOAuth();
   const roster = [51274745, 371530974];
-  const queue = slot && createOAuthValidationQueue({
+  const isAllowed = async (accountId: number, sessionId: string) =>
+    roster.includes(accountId) && !!await reads.read(oauthAccountActor(accountId), sessionId);
+  const queue = fixedEnabled && slot ? createOAuthValidationQueue({
     store,
     grants,
     account: provider.account,
     slot,
-    async isAllowed(accountId, sessionId) {
-      return roster.includes(accountId) && !!await reads.read(oauthAccountActor(accountId), sessionId);
-    },
+    isAllowed,
     observe: stage => console.log(`OAuth Copilot validation: ${stage}`),
-  });
+  }) : undefined;
   const identity = oauthAdmission(provider, grants, roster, reads.isMember, undefined, {
-    slot,
+    slot: fixedEnabled ? slot : undefined,
     observe: stage => console.log(`OAuth Copilot access: ${stage}`),
     observeRecovery: process.env.C4_OAUTH_RECOVERY_DIAGNOSTICS === '1'
       ? stage => console.log(`OAuth browser recovery: ${stage}`)

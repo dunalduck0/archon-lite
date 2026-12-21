@@ -561,8 +561,19 @@ function pendingDenied(status) {
   return true;
 }
 
-const requestState = value => value === 'pending' || value === 'stopped';
-const requestLabel = state => state === 'pending' ? 'Pending — not dispatched' : 'Stopped — not dispatched';
+const controllableRequest = value => value === 'pending' || value === 'stopped';
+const requestLabels = {
+  pending: 'Pending — not dispatched',
+  stopped: 'Stopped — not dispatched',
+  claimed: 'Claimed for execution',
+  send_unconfirmed: 'Send not confirmed — do not resend',
+  complete: 'Completion confirmed',
+  ambiguous: 'Outcome uncertain — do not resend',
+  refused: 'Execution refused',
+  blocked: 'Execution blocked — do not resend',
+};
+const requestState = value => typeof value === 'string' && Object.hasOwn(requestLabels, value);
+const requestLabel = state => requestLabels[state];
 const requestVersion = value => typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) &&
   (value.length < 19 || value <= '9223372036854775807');
 const requestIdValid = value => typeof value === 'string' &&
@@ -583,7 +594,7 @@ async function refreshPending() {
     if (status !== 200 || !Array.isArray(body?.requests) || body.requests.length > 20 ||
         !body.requests.every(item => requestState(item?.status) &&
           /^github-[1-9]\d{0,15}$/.test(item.author) && typeof item.content === 'string' &&
-          (item.author === viewerActor ? requestIdValid(item.requestId) && requestVersion(item.version) :
+          (item.author === viewerActor && controllableRequest(item.status) ? requestIdValid(item.requestId) && requestVersion(item.version) :
             item.requestId === undefined && item.version === undefined))) throw new Error();
     for (const row of body.requests) {
       const item = document.createElement('li');
@@ -592,7 +603,7 @@ async function refreshPending() {
       const state = document.createElement('p');
       state.textContent = requestLabel(row.status);
       item.append(text, state);
-      if (row.author === viewerActor) {
+      if (row.author === viewerActor && controllableRequest(row.status)) {
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = row.status === 'pending' ? 'Stop' : 'Resume';
@@ -626,7 +637,8 @@ async function controlRequest(action) {
       body: JSON.stringify(checking ? { requestId } : { requestId, version }),
     });
     if (!pendingVisible() || pendingDenied(status)) return;
-    if (status === 200 && requestState(body?.status) && requestVersion(body.version) &&
+    if (status === 200 && requestState(body?.status) &&
+        (controllableRequest(body.status) ? requestVersion(body.version) : body.version === undefined) &&
         (checking || body.status === (action === 'stop' ? 'stopped' : 'pending'))) {
       requestControl = undefined;
       requestControlNotice.textContent = requestLabel(body.status);
@@ -663,10 +675,10 @@ async function submitPending(reconcile) {
       ...post, signal: pendingLifetime.signal, headers: { 'Content-Type': 'application/json' }, body: pendingDraft,
     });
     if (!pendingVisible() || pendingDenied(status)) return;
-    if (status === (reconcile ? 200 : 201) && (body?.status === 'pending' || (reconcile && body?.status === 'stopped'))) {
+    if (status === (reconcile ? 200 : 201) && (reconcile ? requestState(body?.status) : body?.status === 'pending')) {
       pendingDraft = undefined;
       pendingContent.value = '';
-      pendingNotice.textContent = 'Pending request recorded.';
+      pendingNotice.textContent = controllableRequest(body.status) ? 'Pending request recorded.' : requestLabel(body.status);
       void refreshPending();
       return;
     }

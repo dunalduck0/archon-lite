@@ -1,10 +1,11 @@
 import { installOAuthMemory, oauthMemoryCatalog, requireOAuthMemory, upgradeOAuthMemory } from '../conversation/note-store.ts';
-import { installOAuthArtifacts } from '../conversation/oauth-artifact-store.ts';
+import { installOAuthArtifacts, requireOAuthArtifacts } from '../conversation/oauth-artifact-store.ts';
 import { installOAuthGrantSchema, readOAuthGrantKey, requireOAuthGrantSchema } from '../conversation/oauth-grant-store.ts';
 import { readDatabaseSettings } from '../conversation/private-input.ts';
 import { acquireWriter } from '../conversation/snapshot-store.ts';
 import { oauthAccountActor, requireOAuthWorkspace, requirePristineDatabase, seedOAuthWorkspace } from '../conversation/workspace-store.ts';
 import { installOAuthControlsSchema, installOAuthPendingSchema, requireOAuthControlsSchema, requireOAuthPendingSchema } from './oauth-pending-requests.ts';
+import { installOAuthDispatch } from './oauth-pending-install.ts';
 import { installOAuthValidationSchema } from './oauth-validation-store.ts';
 
 try {
@@ -14,13 +15,14 @@ try {
   const memory = process.argv.length === 3 && process.argv[2] === '--install-memory';
   const memoryUpgrade = process.argv.length === 3 && process.argv[2] === '--upgrade-memory';
   const artifacts = process.argv.length === 3 && process.argv[2] === '--install-artifacts';
-  if (!validation && !pending && !controls && !memory && !memoryUpgrade && !artifacts && process.argv.length !== 2)
+  const dispatch = process.argv.length === 3 && process.argv[2] === '--install-dispatch';
+  if (!validation && !pending && !controls && !memory && !memoryUpgrade && !artifacts && !dispatch && process.argv.length !== 2)
     throw new Error('Unexpected operands');
   const key = await readOAuthGrantKey();
   const writer = await acquireWriter(await readDatabaseSettings());
   try {
     await writer.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
-    if (memory || memoryUpgrade || artifacts) {
+    if (memory || memoryUpgrade || artifacts || dispatch) {
       await writer.query('LOCK TABLE ONLY public.c4_membership IN SHARE MODE');
       await requireOAuthWorkspace(writer);
       await requireOAuthGrantSchema(writer, key);
@@ -34,7 +36,11 @@ try {
         count(*) = 2 AND bool_and(workspace_id = 1 AND actor = ANY($1::text[])) AS valid
         FROM public.c4_membership`, [[51274745, 371530974].map(oauthAccountActor)]);
       if (rows[0]?.valid !== true) throw new Error('Incompatible OAuth Memory membership');
-      if (artifacts) {
+      if (dispatch) {
+        await requireOAuthMemory(writer, 2);
+        await requireOAuthArtifacts(writer);
+        await installOAuthDispatch(writer.query);
+      } else if (artifacts) {
         await requireOAuthMemory(writer, 2);
         await installOAuthArtifacts(writer);
       } else if (memoryUpgrade) await upgradeOAuthMemory(writer);
@@ -124,12 +130,13 @@ try {
       await installOAuthPendingSchema(writer.query);
       await requireOAuthPendingSchema(writer.query);
     } else if (controls) await installOAuthControlsSchema(writer.query);
-    else if (!memory && !memoryUpgrade && !artifacts) await installOAuthValidationSchema(writer);
+    else if (!memory && !memoryUpgrade && !artifacts && !dispatch) await installOAuthValidationSchema(writer);
     if ((await writer.query('COMMIT')).command !== 'COMMIT') throw new Error('Unconfirmed provision');
   } finally {
     await writer.close();
   }
-  console.log(artifacts ? 'Private OAuth artifact installation confirmed.' :
+  console.log(dispatch ? 'Private OAuth pending dispatch installation confirmed.' :
+    artifacts ? 'Private OAuth artifact installation confirmed.' :
     memoryUpgrade ? 'Private OAuth Memory receipt upgrade confirmed.' :
     memory ? 'Private OAuth Memory installation confirmed.' :
     controls ? 'Private OAuth controls upgrade confirmed.' : pending ? 'Private OAuth pending upgrade confirmed.' :

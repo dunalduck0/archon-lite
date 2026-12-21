@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import type { Writer } from '../conversation/snapshot-store.ts';
 import type { openOAuthGrantStore } from '../conversation/oauth-grant-store.ts';
+import { dispatchFence, dispatchInstalled, dispatchRows, requireDispatchDiagnostics } from './oauth-pending-install.ts';
 
 export const fixedValidationContent = 'copilot-validation-v1';
 
@@ -82,14 +84,69 @@ export function createOAuthValidationStore(owner: Pick<Awaited<ReturnType<typeof
   }
 
   return {
+    pendingReady() {
+      return run(async ({ query }) => {
+        if (!await dispatchInstalled(query)) return false;
+        const { rows } = await query<{ ready: boolean }>(`SELECT EXISTS (
+          SELECT FROM ${dispatchRows} d JOIN public.c4_oauth_pending p USING (ordinal)
+          WHERE d.phase = 'eligible' AND p.state = 'pending') AS ready`);
+        return rows[0]?.ready === true;
+      });
+    },
     clearToStart() {
       return run(async ({ query }) => {
+        const installed = await dispatchInstalled(query);
         const { rows } = await query<{ clear: boolean }>(
-          `SELECT NOT EXISTS (SELECT FROM ${table} WHERE ${fenced}) AS clear`);
+          `SELECT NOT EXISTS (SELECT FROM ${table} WHERE ${fenced})${installed
+            ? ` AND NOT EXISTS (SELECT FROM ${dispatchRows} WHERE ${dispatchFence})` : ''} AS clear`);
         const clear = rows[0]?.clear;
         if (typeof clear !== 'boolean') throw unavailable();
         return clear;
       });
+    },
+    async claimPending() {
+      const attemptId = randomUUID();
+      const claim = await run(async ({ query }) => {
+        if (!await dispatchInstalled(query)) return;
+        await requireDispatchDiagnostics(query);
+        const { rows: [row] } = await query<DispatchRow>(`SELECT p.ordinal, p.account_id, p.session_id,
+          d.generation, p.repository_id, p.repository, p.content
+          FROM ${dispatchRows} d JOIN public.c4_oauth_pending p USING (ordinal)
+          WHERE d.phase = 'eligible' AND p.state = 'pending'
+            AND NOT EXISTS (SELECT FROM ${table} WHERE ${fenced})
+            AND NOT EXISTS (SELECT FROM ${dispatchRows} WHERE ${dispatchFence})
+          ORDER BY p.ordinal LIMIT 1 FOR UPDATE OF d, p`);
+        if (!row) return;
+        if ((await query(`UPDATE ${dispatchRows} SET phase = 'claimed', attempt_id = $2
+          WHERE ordinal = $1 AND phase = 'eligible'`, [row.ordinal, attemptId])).rowCount !== 1) throw unavailable();
+        return {
+          ordinal: row.ordinal, accountId: Number(row.account_id), sessionId: row.session_id,
+          generation: row.generation, repositoryId: Number(row.repository_id), repository: row.repository, content: row.content,
+        };
+      });
+      if (!claim) return;
+      const keys = [claim.ordinal, attemptId];
+      const where = 'ordinal = $1 AND attempt_id = $2';
+      return {
+        claim,
+        async intent() {
+          return run(async ({ query, hasGeneration }) => {
+            if (!await dispatchInstalled(query) || !await member(query, claim.accountId, claim.sessionId, true) ||
+                !await hasGeneration(claim.accountId, claim.generation)) return false;
+            return (await query(`UPDATE ${dispatchRows} SET phase = 'send_intent'
+              WHERE ${where} AND phase = 'claimed'
+              AND NOT EXISTS (SELECT FROM ${table} WHERE ${fenced})`, keys)).rowCount === 1;
+          });
+        },
+        async settle(intent: boolean, status: 'complete' | 'ambiguous' | 'refused' | 'blocked') {
+          if ((status === 'complete' || status === 'ambiguous') && !intent) return false;
+          return run(async ({ query }) => {
+            if (!await dispatchInstalled(query)) return false;
+            return (await query(`UPDATE ${dispatchRows} SET phase = $3
+              WHERE ${where} AND phase = $4`, [...keys, status, intent ? 'send_intent' : 'claimed'])).rowCount === 1;
+          });
+        },
+      };
     },
     async submit(input: Binding) {
       const binding = { ...input };

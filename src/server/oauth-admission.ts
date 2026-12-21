@@ -58,7 +58,7 @@ export const clearOAuthCookies = () => [bindingName, sessionName, recoveryName].
 
 export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: readonly number[],
   isMember: (actor: string) => Promise<boolean>, timing = { now: Date.now, pause }, access: AccessOptions = {},
-  metadata?: MetadataOptions, pendingBinding?: PendingBinding) {
+  metadata?: MetadataOptions, pendingBinding?: PendingBinding, pendingEnabled = false) {
   const ids = new Set(roster);
   if (!ids.size || ids.size > 10 || ids.size !== roster.length ||
       roster.some(id => !Number.isSafeInteger(id) || id < 1)) throw new Error('Invalid OAuth roster');
@@ -69,7 +69,7 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
   let activeAccess: { session: Session; controller: AbortController; done: Promise<AccessOutcome> } | undefined;
   const recentStarts: number[] = [];
   const now = timing.now;
-  const pendingRequests = pendingBinding && createOAuthPendingRequests(grants, pendingBinding);
+  const pendingRequests = pendingBinding && createOAuthPendingRequests(grants, pendingBinding, pendingEnabled);
   const allowed = (id: number) => ids.has(id) && isMember(oauthAccountActor(id));
   const active = (browser: string, attempt: Attempt) =>
     attempts.get(browser) === attempt && !attempt.controller.signal.aborted && now() < attempt.expiresAt;

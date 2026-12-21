@@ -27,6 +27,7 @@ const run = interruption();
 const signal = AbortSignal.any([run.signal, AbortSignal.timeout(controlled ? 210_000 : 1_140_000)]);
 const startPath = '/auth/device/start';
 const recoverPath = '/auth/device/recover';
+const dispatchReadbackId = '3746db30-1cc6-43a6-9245-2d55f2018595';
 const start = (page: Page) => page.getByRole('button', { name: 'Sign in with GitHub', exact: true });
 const recover = (page: Page) => page.getByRole('button', { name: 'Continue in this browser', exact: true });
 const access = (page: Page) => page.getByRole('button', { name: 'Test Copilot access', exact: true });
@@ -36,18 +37,18 @@ let stage = 'private run inputs';
 let checkpoint = false;
 let completed = false;
 
-function remote(args: string, operation = signal) {
+function remote(args: string, operation = signal, timeout = 15_000) {
   // The only shell interpolation is the strictly validated supervisor run ID.
   return command('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
     '-o', 'ClearAllForwardings=yes', 'homeserver-dev',
-    `cd "$HOME/arena/c4/${ownRun}" || exit 1; ${args}`], { timeout: 15_000, maxBuffer: 2_048, signal: operation });
+    `cd "$HOME/arena/c4/${ownRun}" || exit 1; ${args}`], { timeout, maxBuffer: 2_048, signal: operation });
 }
 async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' | 'access-bob' | 'done' | 'abort' |
   'release-alice' | 'release-probe' | 'validations-complete' | 'age-eight' | 'age-day' |
   'seeded' | 'existing-absent' | 'existing-stop' | 'existing-authorized' | 'existing-result' | 'eligible' |
   'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata' | 'claim-transferred' | 'claim-returned' | 'control-stopped' |
   'memory-created' | 'memory-before' | 'memory-after' | 'memory-saved' | 'memory-query-checked' |
-  'artifacts-empty' | 'artifacts-checked',
+  'artifacts-empty' | 'artifacts-checked' | 'dispatch-claimed-read' | 'dispatch-ambiguous-read',
   operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
@@ -60,17 +61,20 @@ async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'acces
   'alice-sending' | 'probe-sending' | 'metadata-sending' | 'absent-ok' | 'profile-recovery-ready' |
   'profile-recovery-ok' | 'claim-checked' | 'controls-checked' | 'pending-checked' |
   'memory-created-checked' | 'memory-before-checked' | 'memory-after-checked' | 'memory-saved-checked' |
-  'memory-query-durable' | 'artifacts-seeded', timeout: number) {
-  const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+  'memory-query-durable' | 'artifacts-seeded' | 'dispatch-claimed' | 'dispatch-ambiguous' |
+  'dispatch-readback-checked', timeout: number) {
+  const deadline = AbortSignal.timeout(timeout);
+  const bounded = AbortSignal.any([signal, deadline]);
   try {
-    for (;;) {
-      const { stdout, stderr } = await remote(`if test -f ${file}; then printf ready; fi`, bounded);
-      assert.ok(!stderr && (stdout === '' || stdout === 'ready'));
-      if (stdout === 'ready') return;
-      await delay(700, undefined, { signal: bounded });
-    }
+    // Poll in the owned run directory, not by opening a new SSH connection
+    // for every sample. Bound both ends in case the connection is lost.
+    const { stdout, stderr } = await remote(
+      `timeout ${timeout / 1_000}s sh -c 'while test -d "$PWD" && test ! -f abort; do ` +
+      `if test -f ${file}; then printf ready; exit 0; fi; sleep 0.1; done; exit 1'`,
+      bounded, timeout);
+    assert.ok(!stderr && stdout === 'ready');
   } catch (error) {
-    const outcome = bounded.aborted ? 'deadline or interruption'
+    const outcome = signal.aborted ? 'run deadline or interruption' : deadline.aborted ? 'checkpoint deadline'
       : error instanceof Error && error.name === 'AssertionError' ? 'unexpected status output' : 'SSH failed';
     throw new Error(`Checkpoint ${file}: ${outcome}.`);
   }
@@ -422,9 +426,15 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     for (const label of labels) await page.locator('#validation-results').getByText(label, { exact: true }).first().waitFor();
     assert.deepEqual(await page.locator('#validation-results li').allTextContents(), labels);
   };
-  const signOut = async (page: Page, context: BrowserContext) => {
-    const saved = await currentCookies(context);
-    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  const revoke = async (page: Page) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(item => item.url() === `${origin}/api/logout` && item.request().method() === 'POST',
+        { timeout: 8_000 }),
+      page.getByRole('button', { name: 'Sign out', exact: true }).click(),
+    ]);
+    assert.equal(response.status(), 200);
+  };
+  const verifySignedOut = async (page: Page, context: BrowserContext, saved: Awaited<ReturnType<typeof currentCookies>>) => {
     await page.waitForURL(`${origin}/login`);
     await start(page).waitFor();
     assert.equal((await validation(page)).status, 401);
@@ -434,6 +444,11 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     await result(page, 'Not admitted.');
     assert.ok(!await page.locator('#device').isVisible());
     await context.clearCookies();
+  };
+  const signOut = async (page: Page, context: BrowserContext) => {
+    const saved = await currentCookies(context);
+    await revoke(page);
+    await verifySignedOut(page, context, saved);
   };
 
   stage = 'explicit requester-only retained Session search and protected navigation';
@@ -1076,16 +1091,17 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     await result(a, 'Change not confirmed. Check request status; do not resend.');
   } finally { await stopCDP.detach(); }
   assert.ok(stopResponseLost && await controlButton(a, 'Stop').isDisabled());
-  for (const { page } of people) {
+  // Both readers can verify the committed Stop independently. Neither may
+  // reconcile or Resume until both the durable and UI checks have completed.
+  await send('control-stopped');
+  await Promise.all([waitFor('controls-checked', 8_000), ...people.map(async ({ page }) => {
     await refreshRequests(page);
     await sharedState(page, 'Stopped');
-  }
+  })]);
   assert.ok(await controlButton(a, 'Resume').isDisabled());
   assert.equal(await controlButton(b, 'Resume').count(), 0);
   assert.ok(await checkStatus(a).isVisible() && !await checkStatus(b).isVisible());
   assert.deepEqual(pendingPosts, ['0:record', '0:stop']);
-  await send('control-stopped');
-  await waitFor('controls-checked', 8_000);
   const protectedCheck = async (page: Page, state: string, version: string) => {
     const [response] = await Promise.all([
       page.waitForResponse(item => item.url() === `${origin}${pendingPath}/status`, { timeout: 8_000 }),
@@ -1112,6 +1128,42 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await checkHolder(b, people[0].actor);
   await send('claim-returned');
   await waitFor('pending-checked', 8_000);
+
+  stage = 'redacted claimed and ambiguous request readback without controls or replay';
+  const dispatchRow = (page: Page) => page.locator('#pending-list li').filter({
+    hasText: 'Synthetic dispatch projection',
+  });
+  const dispatchStatus = (page: Page) => page.evaluate(async ({ path, id }) => {
+    const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: id }), signal: AbortSignal.timeout(4_000) });
+    return { status: response.status, cache: response.headers.get('cache-control'), text: await response.text() };
+  }, { path: `${pendingPath}/status`, id: dispatchReadbackId });
+  for (const [phase, label] of [['claimed', 'Claimed for execution'],
+    ['ambiguous', 'Outcome uncertain — do not resend']] as const) {
+    await waitFor(`dispatch-${phase}`, 8_000);
+    for (const page of [a, b]) {
+      const [list] = await Promise.all([
+        page.waitForResponse(item => item.url() === `${origin}${pendingPath}` && item.request().method() === 'GET'),
+        refreshRequests(page),
+      ]);
+      assert.equal(list.status(), 200);
+      assert.equal(list.headers()['cache-control'], 'private, no-store');
+      const { requests } = await list.json();
+      assert.deepEqual(requests.filter((row: { status: string }) => row.status === phase),
+        [{ author: people[0].actor, content: 'Synthetic dispatch projection', status: phase }]);
+      await dispatchRow(page).getByText(label, { exact: true }).waitFor();
+      assert.equal(await dispatchRow(page).getByRole('button').count(), 0);
+    }
+    assert.deepEqual(await dispatchStatus(a), {
+      status: 200, cache: 'private, no-store', text: JSON.stringify({ status: phase }),
+    });
+    const peer = await dispatchStatus(b);
+    assert.equal(peer.status, 404);
+    assert.equal(peer.cache, 'private, no-store');
+    assert.ok(!peer.text.includes(phase) && !peer.text.includes(dispatchReadbackId));
+    await send(`dispatch-${phase}-read`);
+  }
+  await waitFor('dispatch-readback-checked', 8_000);
 
   stage = 'explicit requester-only metadata, reload and independent failure';
   const checkMetadata = async (requester: Page, peer: Page, expected: string) => {
@@ -1209,18 +1261,22 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     const other = await bContext.newPage();
     await visit(other, detail);
     await metadataButton(other).waitFor();
+    const saved = await currentCookies(bContext);
     const late = b.waitForResponse(item => item.url() === metadata, { timeout: 10_000 });
     void late.catch(() => undefined);
     try {
-      await metadataButton(b).click();
-      await waitFor('metadata-sending', 5_000);
-      await signOut(other, bContext);
+      stage = 'held repository result: await the controlled provider barrier';
+      await Promise.all([waitFor('metadata-sending', 5_000), metadataButton(b).click()]);
+      stage = 'held repository result: confirm second-tab revocation before release';
+      await revoke(other);
       await send('release-metadata');
+      stage = 'held repository result: verify redacted denial and stale-cookie rejection';
       const refused = await late;
       assert.ok(refused.status() === 403 && await refused.text() === '{"error":{"code":"metadata_denied"}}');
       await metadataButton(b).waitFor({ state: 'hidden' });
       assert.equal(await metadataResult(b).textContent(), '');
       assert.equal(await metadataResult(a).textContent(), '');
+      await verifySignedOut(other, bContext, saved);
     } finally { await other.close(); }
     stage = 'Bob completes after logout and probe retirement';
     await send('release-probe');
@@ -1295,6 +1351,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await controlButton(a, 'Stop').click();
   await result(a, 'Change not confirmed. Check request status; do not resend.');
   await protectedCheck(a, 'stopped', '4');
+  await dispatchRow(a).getByText('Outcome uncertain — do not resend', { exact: true }).waitFor();
   stage = 'logout clears a delayed Sessions query and denies stale navigation';
   const [logoutFilter, staleFilter] = await Promise.all([aContext.newPage(), aContext.newPage()]);
   try {
@@ -1313,6 +1370,8 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     assert.equal((await read(staleFilter, `/api${detail}`)).status, 401);
   } finally { await Promise.all([logoutFilter, staleFilter].map(page => page.close())); }
   assert.equal(await searchBox(a).isVisible(), false);
+  await refreshRequests(a);
+  await dispatchRow(a).waitFor({ state: 'detached' });
   assert.equal((await statusRequest(a)).status, 401);
   assert.deepEqual(await statusRequest(b), { status: 200, text: '{"status":"stopped","version":"4"}' });
   assert.equal((await validation(b)).status, 200);
@@ -1327,6 +1386,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   assert.deepEqual(artifactRequests[1].slice(beforeLogout), ['detail']);
   assert.equal((await validation(a)).status, 401);
   assert.deepEqual(pendingPosts, ['0:record', '0:stop', '0:status', '0:reconcile', '0:resume',
+    '0:status', '1:status', '0:status', '1:status',
     '1:status', '1:stop', '0:stop', '0:status', '0:status', '1:status']);
   assert.deepEqual(counts, [{ starts: 0, submits: 1, recovers: 6, external: 0, metadata: 2, searches: 2 },
     { starts: 0, submits: 1, recovers: 5, external: 0, metadata: 2, searches: 2 }]);

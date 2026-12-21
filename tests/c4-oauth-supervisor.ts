@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { createHash, randomBytes, X509Certificate } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -22,6 +22,7 @@ const controlled = mode === '--controlled';
 const existingOnly = mode === '--queue-existing';
 const rehearsal = process.env.C4_OAUTH_REHEARSAL;
 const profileReopen = rehearsal === 'profile-reopen' || rehearsal === 'profile-reopen-headed';
+const dispatchReadbackId = '3746db30-1cc6-43a6-9245-2d55f2018595';
 const cancel = new AbortController();
 const stop = () => cancel.abort();
 process.once('SIGINT', stop);
@@ -197,6 +198,8 @@ try {
     assert.ok(upgraded.stdout === 'Private OAuth Memory receipt upgrade confirmed.\n' && !upgraded.stderr);
     const artifacts = await run('src/server/oauth-provision.ts', childEnv, '--install-artifacts');
     assert.ok(artifacts.stdout === 'Private OAuth artifact installation confirmed.\n' && !artifacts.stderr);
+    const dispatch = await run('src/server/oauth-provision.ts', childEnv, '--install-dispatch');
+    assert.ok(dispatch.stdout === 'Private OAuth pending dispatch installation confirmed.\n' && !dispatch.stderr);
     await sql(fixture.settings, async client => {
       await client.query('BEGIN');
       await client.query('UPDATE public.c4_session SET title = $2 WHERE id = $1',
@@ -378,7 +381,7 @@ try {
     await Promise.all(['alice-fixture', 'bob-fixture'].map(name => rm(join(control, name))));
     const pending = () => sql(fixture.settings, async connection => (await connection.query(
       `SELECT account_id::text, session_id, repository_id::text, repository, content, state, ordinal::text, version::text
-       FROM public.c4_oauth_pending ORDER BY ordinal`)).rows);
+       FROM public.c4_oauth_pending WHERE request_id <> $1 ORDER BY ordinal`, [dispatchReadbackId])).rows);
     const expectedPending = (state: string, version: string) => [{
       account_id: String(aliceID), session_id: sessionId, repository_id: '1504639944',
       repository: 'dunalduck0/archon-lite-arena', content: 'Pending <b>literal</b> 🐈', ordinal: '1', state, version,
@@ -508,12 +511,14 @@ try {
     await put('memory-query-durable');
     stage = 'one confirmed Stop with dropped HTTP response and no external effects';
     await waitFor('control-stopped');
+    stage = 'verify durable Stop, unchanged ownership and no external effects before acknowledging';
     assert.deepEqual(await pending(), expectedPending('stopped', '2'));
     assert.equal((await reads.read(alice[0].claimant, sessionId))?.claimant, `github-${bobID}`);
     assert.deepEqual(await grantState(), admitted);
     assert.deepEqual(await validations(), []);
     assert.deepEqual(app.lines(), admissionCalls);
     await put('controls-checked');
+    stage = 'confirmed Stop readback, Resume and return of the original claim';
     await waitFor('claim-returned');
     assert.ok(await snapshot() === before);
     assert.deepEqual(await grantState(), admitted);
@@ -521,6 +526,32 @@ try {
     assert.deepEqual(await pending(), expectedPending('pending', '3'));
     assert.deepEqual(app.lines(), admissionCalls);
     await put('pending-checked');
+    stage = 'redacted browser readback from seeded dispatch phases';
+    const attemptId = randomUUID();
+    // Projection fixture only: no worker, send intent or author runtime is started.
+    await sql(fixture.settings, async connection => {
+      const { rowCount } = await connection.query(`WITH fixture AS (
+        INSERT INTO public.c4_oauth_pending
+          (account_id, request_id, session_id, repository_id, repository, content, state, version)
+        SELECT account_id, $1::uuid, session_id, repository_id, repository, 'Synthetic dispatch projection', 'pending', 1
+        FROM public.c4_oauth_pending WHERE ordinal = 1 RETURNING ordinal)
+        INSERT INTO c4_oauth_dispatch.attempt (ordinal, generation, phase, attempt_id)
+        SELECT ordinal, $2::uuid, 'claimed', $3::uuid FROM fixture`, [dispatchReadbackId, admitted.generations[0], attemptId]);
+      assert.equal(rowCount, 1);
+    });
+    await put('dispatch-claimed');
+    await waitFor('dispatch-claimed-read');
+    await sql(fixture.settings, async connection => {
+      assert.equal((await connection.query(`UPDATE c4_oauth_dispatch.attempt SET phase = 'ambiguous'
+        WHERE attempt_id = $1 AND phase = 'claimed'`, [attemptId])).rowCount, 1);
+    });
+    await put('dispatch-ambiguous');
+    await waitFor('dispatch-ambiguous-read');
+    assert.deepEqual(await validations(), []);
+    assert.deepEqual(app.lines(), admissionCalls);
+    await put('dispatch-readback-checked');
+    const dispatchPhase = () => sql(fixture.settings, async connection => (await connection.query<{ phase: string }>(
+      'SELECT phase FROM c4_oauth_dispatch.attempt WHERE attempt_id = $1', [attemptId])).rows.map(row => row.phase));
     stage = 'both accepted bindings, probe exclusion and confirmed retirement';
     await waitFor('validations-complete');
     const expected = [[aliceID, 1504639944, 'dunalduck0/archon-lite-arena'],
@@ -534,6 +565,7 @@ try {
       ...runtimeSequence('queue', bobID)];
     assert.deepEqual(sdkLines(app.lines()), calls);
     assert.ok(app.lines().includes('Controlled fixed queue slot.') && app.lines().includes('Controlled fixed probe slot.'));
+    assert.ok(await exists(join(control, 'metadata-released')), 'Held metadata did not reach provider release');
     onlyExpectedCalls(app.lines());
     verifyMetadata(app.lines());
     assert.ok((await readdir(runtime)).length === 0 && !await exists(join(control, 'copilot-access-ownership')));
@@ -546,6 +578,7 @@ try {
     stage = 'same-volume PostgreSQL and application restart';
     await fixture.restart();
     assert.deepEqual(await validations(), expected);
+    assert.deepEqual(await dispatchPhase(), ['ambiguous']);
     assert.deepEqual(await pending(), expectedPending('pending', '3'));
     assert.deepEqual(await artifactState(), seededArtifacts);
     app = await begin('after');
@@ -558,6 +591,7 @@ try {
     assert.deepEqual(app.lines(), recoveryCalls);
     assert.deepEqual(await validations(), expected);
     assert.deepEqual(await pending(), expectedPending('stopped', '4'));
+    assert.deepEqual(await dispatchPhase(), ['ambiguous']);
     const signedOut = await grantState();
     assert.deepEqual(signedOut, { ...admitted, bindings: 0 });
     assert.ok(await snapshot() === before && await candidate() === digest);

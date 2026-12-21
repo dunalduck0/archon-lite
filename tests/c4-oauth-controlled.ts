@@ -128,6 +128,8 @@ async function main() {
             const signal = AbortSignal.any([stopping.signal, AbortSignal.timeout(7_500),
               ...(init.signal ? [init.signal] : [])]);
             while (!marked('release-metadata')) await delay(50, undefined, { signal });
+            signal.throwIfAborted();
+            await mark('metadata-released');
           }
           return Response.json({ ...repository, permissions: { pull: account === accounts[0], push: true },
             description: 'private metadata sentinel' });
@@ -216,7 +218,7 @@ async function main() {
   const fixedActivity = (event: 'queue select' | 'queue slot' | 'probe slot') => {
     if (phase === 'before') console.log(`Controlled fixed ${event}.`);
   };
-  const slot: typeof shared = {
+  const slot: Pick<typeof shared, 'runProbe' | 'runValidation'> = {
     runProbe(attempt) { fixedActivity('probe slot'); return shared.runProbe(attempt); },
     runValidation(attempt, finish) { fixedActivity('queue slot'); return shared.runValidation(attempt, finish); },
   };

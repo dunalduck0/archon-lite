@@ -205,3 +205,10 @@
 - **Adds:** An opt-in runner can issue one prompt-bearing application RPC after admission, with no replay and a positively verified volatile, swap-blocked scratch boundary. Fixed execution is unchanged. Free-text queue dispatch is not connected yet.
 - **Verification:** The [126-input candidate](../exec-plans/active/runner.md#progress-log) passed actual no-network rootless Ubuntu CLI qualification and both package gates. The fixture reproduced a provider retry after one RPC, verified no application resend after ambiguity and showed fresh empty scratch after SIGKILL. Unknown retirement blocked new admission. No real provider or credential use.
 - **Deferred:** Durable pending dispatch integration, live Copilot behavior and independent review. The controlled adapter does not prove provider exactly-once delivery or remote non-retention.
+
+## v0.28 — Pending dispatch groundwork (partial checkpoint)
+
+- **Artifacts:** [Design](../design-docs/design.md#28-execute-a-newly-eligible-oauth-session-request), [M-28 controlled evidence](../exec-plans/active/pending-dispatch.md#progress-log), and the [interim target conformance matrix](conformance.md).
+- **Adds:** Durable eligibility, original-author binding, shared fencing, claim/intent, settlement and protected status. Production rejects attempts to enable the incomplete path at startup; normal OAuth remains record-only for pending requests.
+- **Evidence:** Actual PostgreSQL lost-intent-ack and lost-settlement-ack cases demonstrated that unresolved work holds the shared fence across restart without replay. The controlled pinned Windows Edge pair read back redacted claimed and ambiguous states; those rows were seeded, not executed via the browser. The real isolated runner qualification remains offline BYOK only.
+- **Blocker:** The LAN app cannot itself pass the loopback-only author runner guard. It needs a separately owned launcher/runner transport and positive CAPI credential-source, authorized egress and retirement proof. No provider, GitHub effect, or live acceptance is claimed.

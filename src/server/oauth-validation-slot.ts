@@ -29,8 +29,8 @@ export function createOAuthValidationSlot(parent: string, run: (attempt: AccessA
     await syncParent();
   }
 
-  async function execute(attempt: AccessAttempt, finish?: Finish): Promise<SlotResult> {
-    if (attempt.signal.aborted) return { status: 'denied' };
+  async function execute(signal: AbortSignal, work: () => Promise<AccessResult>, finish?: Finish): Promise<SlotResult> {
+    if (signal.aborted) return { status: 'denied' };
     if (occupied) return { status: 'busy' };
     occupied = true;
     try {
@@ -47,13 +47,13 @@ export function createOAuthValidationSlot(parent: string, run: (attempt: AccessA
       // Positive clearance is separate from dequeue. Read only after taking
       // ownership, and do not hold a database transaction across runtime work.
       const clear = await store.clearToStart().catch(() => undefined);
-      if (clear !== true || attempt.signal.aborted) {
+      if (clear !== true || signal.aborted) {
         await release(); // Only this fresh, unused fence; never touch a predecessor.
         return { status: clear === false ? 'fenced' : clear !== true ? 'unavailable' : 'denied' };
       }
 
       let result: AccessResult;
-      try { result = await run(attempt); } catch { result = { status: 'retirement-unconfirmed' }; }
+      try { result = await work(); } catch { result = { status: 'retirement-unconfirmed' }; }
       // Even if retirement failed, the original writer may record a blocked
       // outcome. A failed or unacknowledged settlement cannot release ownership.
       const settled = !finish || await finish(result) === true;
@@ -71,20 +71,23 @@ export function createOAuthValidationSlot(parent: string, run: (attempt: AccessA
 
   return {
     runProbe({ token, login, signal, isCurrent }: ProbeAttempt) {
-      return execute({ token, login, signal, isCurrent });
+      return execute(signal, () => run({ token, login, signal, isCurrent }));
     },
     runValidation(attempt: ValidationAttempt, finish: Finish): Promise<SlotResult> {
       if (typeof attempt.confirmSendIntent !== 'function' || typeof finish !== 'function') {
         return Promise.resolve({ status: 'unavailable' });
       }
       const lifetime = new AbortController();
-      return execute({
+      return execute(attempt.signal, () => run({
         ...attempt,
         confirmSendIntent: check => attempt.confirmSendIntent(AbortSignal.any([check, lifetime.signal])),
-      }, result => {
+      }), result => {
         lifetime.abort(); // No new intent may start after the runner returns.
         return finish(result);
       });
+    },
+    runPending(signal: AbortSignal, work: () => Promise<AccessResult>, finish: Finish) {
+      return execute(signal, work, finish);
     },
   };
 }

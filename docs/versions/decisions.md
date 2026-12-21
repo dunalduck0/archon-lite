@@ -213,3 +213,10 @@
 | Can the app promise exactly one provider delivery? | No. Promise one prompt-bearing application RPC per authorized attempt and no replay after ambiguity. Treat SDK/provider retries and remote retention as outside that guarantee. |
 | Is ordinary scratch and graceful deletion sufficient? | No. Require proven private volatile, swap-blocked scratch and confirmed retirement. The opt-in profile may accept canonical kernel random devices with positively verified namespace and device identity; fixed policy stays unchanged. |
 | Approve implementation and publication? | Yes, for the offline-qualified runner and local checkpoint only. A separate increment connects pending dispatch. |
+
+## v0.28
+
+| Question | Arena proxy decision |
+|---|---|
+| Enable production dispatch from the LAN process? | No. Fail startup if enabled until a separately isolated author process and approved transport can be positively verified. Keep record-only admission and the fixed lanes unchanged when disabled. |
+| Can the PostgreSQL, Edge and BYOK evidence be joined into a live claim? | No. They independently prove durable fencing, redacted readback and controlled runner behavior. None proves the production CAPI composition. Publish as partial only. |

@@ -1,6 +1,7 @@
 import { hasSecret, uuid } from '../conversation/note-store.ts';
 import type { openOAuthGrantStore } from '../conversation/oauth-grant-store.ts';
 import type { Writer } from '../conversation/snapshot-store.ts';
+import { dispatchInstalled, dispatchRows, requireDispatchDiagnostics } from './oauth-pending-install.ts';
 
 const table = 'public.c4_oauth_pending';
 const unavailable = () => new Error('Private OAuth pending storage unavailable');
@@ -15,16 +16,25 @@ type Binding = { repositoryId: number; repository: string };
 export type PendingBinding = (accountId: number) => Binding | undefined;
 type Grants = Pick<Awaited<ReturnType<typeof openOAuthGrantStore>>, 'sessionTransaction'>;
 type Authority = Parameters<Grants['sessionTransaction']>[0];
-type State = 'pending' | 'stopped';
-type Status = { status: State; version: string };
+type State = 'pending' | 'stopped' | 'claimed' | 'send_unconfirmed' | 'complete' | 'ambiguous' | 'refused' | 'blocked';
+type Status = { status: State; version?: string };
 type Pending = { author: string; content: string; status: State; requestId?: string; version?: string };
 type Outcome = Pending[] | Status | State | 'missing' | 'conflict' | 'not_holder';
 const validState = (state: string): state is State => state === 'pending' || state === 'stopped';
+function dispatchState(state: string, phase: string | null | undefined): State {
+  if (!validState(state)) throw unavailable();
+  switch (phase) {
+    case undefined: case null: case 'eligible': return state;
+    case 'send_intent': return 'send_unconfirmed';
+    case 'claimed': case 'complete': case 'ambiguous': case 'refused': case 'blocked': return phase;
+    default: throw unavailable();
+  }
+}
 const validVersion = (version: string) => /^[1-9]\d{0,18}$/.test(version) &&
   (version.length < 19 || version <= '9223372036854775807');
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-function validContent(content: string) {
+export function validPendingContent(content: string) {
   return content.isWellFormed() && content.length > 0 && !content.includes('\0') &&
     Buffer.byteLength(content) <= 512 && !hasSecret({ title: '', body: content });
 }
@@ -41,7 +51,7 @@ export function decodePendingInput(body: Buffer): Input | undefined {
     if (!match || match[1] === match[3]) return;
     const entries = match[1] === 'requestId' ? [match[2], match[4]] : [match[4], match[2]];
     const [requestId, content] = entries.map((value): unknown => JSON.parse(value));
-    if (typeof requestId === 'string' && uuid.test(requestId) && typeof content === 'string' && validContent(content))
+    if (typeof requestId === 'string' && uuid.test(requestId) && typeof content === 'string' && validPendingContent(content))
       return { requestId, content };
   } catch {
     // Nothing from refused input is written or echoed.
@@ -148,61 +158,73 @@ export async function installOAuthControlsSchema(query: Writer['query']) {
   await requireOAuthControlsSchema(query);
 }
 
-export function createOAuthPendingRequests(grants: Grants, binding: PendingBinding) {
+export function createOAuthPendingRequests(grants: Grants, binding: PendingBinding, enabled = false) {
   return async (authority: Authority, action: PendingAction) => {
     const { accountId, id } = authority;
     const readOnly = action.kind === 'list' || action.kind === 'lookup' || action.kind === 'status';
     const result = await grants.sessionTransaction<Outcome>(authority, readOnly,
       async ({ query, actor, claimant, current }) => {
+        const installed = await dispatchInstalled(query);
+        const phase = installed ? `, (SELECT phase FROM ${dispatchRows} d WHERE d.ordinal = p.ordinal) AS phase` : '';
+        const projection = `state, version::text${phase}`;
         if (action.kind === 'list') {
-          const { rows } = await query<{ account_id: string; content: string; state: string; request_id: string; version: string }>(
-            `SELECT account_id, content, state, request_id, version::text
-            FROM ${table} WHERE session_id = $1 ORDER BY ordinal DESC LIMIT $2`, [id, listLimit]);
-          return rows.map(({ account_id, content, state, request_id, version }) => {
-            if (!validState(state) || !Number.isSafeInteger(Number(account_id)) || Number(account_id) < 1 ||
-                !validContent(content)) throw unavailable();
+          const { rows } = await query<{ account_id: string; content: string; state: string; request_id: string;
+            version: string; phase?: string | null }>(
+            `SELECT account_id, content, state, request_id, version::text${phase}
+            FROM ${table} p WHERE session_id = $1 ORDER BY ordinal DESC LIMIT $2`, [id, listLimit]);
+          return rows.map(({ account_id, content, state, request_id, version, phase }) => {
+            const status = dispatchState(state, phase);
+            if (!Number.isSafeInteger(Number(account_id)) || Number(account_id) < 1 ||
+                !validPendingContent(content)) throw unavailable();
             if (Number(account_id) === accountId) {
               if (!uuid.test(request_id) || !validVersion(version)) throw unavailable();
-              return { author: actor, content, status: state, requestId: request_id, version };
+              return { author: actor, content, status, ...(validState(status) && { requestId: request_id, version }) };
             }
-            return { author: `github-${account_id}`, content, status: state };
+            return { author: `github-${account_id}`, content, status };
           });
         }
         if ('requestId' in action) {
           const where = 'account_id = $1 AND request_id = $2 AND session_id = $3';
           const values = [accountId, action.requestId, id];
-          const projection = 'state, version::text';
-          type Row = { state: string; version: string };
+          type Row = { state: string; version: string; phase?: string | null };
           if (!current()) return 'missing';
           const result = action.kind === 'status' ?
-            await query<Row>(`SELECT ${projection} FROM ${table} WHERE ${where}`, values) :
+            await query<Row>(`SELECT ${projection} FROM ${table} p WHERE ${where}`, values) :
             await query<Row>(`UPDATE ${table} SET state = $5, version = version + 1
-              WHERE ${where} AND state = $4 AND version = $6 RETURNING ${projection}`,
+              WHERE ${where} AND state = $4 AND version = $6 ${installed
+                ? `AND NOT EXISTS (SELECT FROM ${dispatchRows} d WHERE d.ordinal = ${table}.ordinal AND d.phase <> 'eligible')`
+                : ''} RETURNING state, version::text`,
             [...values, ...(action.kind === 'stop' ? ['pending', 'stopped'] : ['stopped', 'pending']), action.version]);
           const row = result.rows[0];
           if (!row) return action.kind === 'status' ? 'missing' : 'conflict';
-          if (!validState(row.state) || !validVersion(row.version)) throw unavailable();
-          return { status: row.state, version: row.version };
+          if (!validVersion(row.version)) throw unavailable();
+          const status = dispatchState(row.state, row.phase);
+          return validState(status) ? { status, version: row.version } : { status };
         }
         const { requestId, content } = action.input;
         if (action.kind === 'lookup') {
-          const { rows } = await query<{ session_id: string; content: string; state: string }>(`SELECT session_id, content, state
-            FROM ${table} WHERE account_id = $1 AND request_id = $2`, [accountId, requestId]);
+          const { rows } = await query<{ session_id: string; content: string; state: string; phase?: string | null }>(
+            `SELECT session_id, content, state${phase}
+            FROM ${table} p WHERE account_id = $1 AND request_id = $2`, [accountId, requestId]);
           const row = rows[0];
           if (!row) return 'missing';
-          if (!validState(row.state)) throw unavailable();
-          return row.session_id === id && row.content === content ? row.state : 'conflict';
+          return row.session_id === id && row.content === content ? dispatchState(row.state, row.phase) : 'conflict';
         }
         const repo = binding(accountId);
         if (!repo || claimant !== actor) return 'not_holder';
         const existing = await query(`SELECT 1 FROM ${table} WHERE account_id = $1 AND request_id = $2`,
           [accountId, requestId]);
         if (existing.rowCount) return 'conflict';
+        const eligible = enabled && installed;
+        if (eligible) await requireDispatchDiagnostics(query);
         if (!current()) return 'not_holder';
-        const inserted = await query(`INSERT INTO ${table}
+        const inserted = await query<{ ordinal: string }>(`INSERT INTO ${table}
           (account_id, request_id, session_id, repository_id, repository, content, state, version)
-          VALUES ($1, $2, $3, $4, $5, $6, 'pending', 1)`, [accountId, requestId, id, repo.repositoryId, repo.repository, content]);
+          VALUES ($1, $2, $3, $4, $5, $6, 'pending', 1) RETURNING ordinal`,
+        [accountId, requestId, id, repo.repositoryId, repo.repository, content]);
         if (inserted.rowCount !== 1) throw unavailable();
+        if (eligible && (await query(`INSERT INTO ${dispatchRows} (ordinal, generation, phase)
+          VALUES ($1, $2, 'eligible')`, [inserted.rows[0].ordinal, authority.generation])).rowCount !== 1) throw unavailable();
         return 'pending';
       });
     if (!result?.current()) return;
