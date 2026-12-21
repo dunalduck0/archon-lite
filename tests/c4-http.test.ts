@@ -30,6 +30,11 @@ test('real HTTP protects the browser boundary before admission and preserves ord
     assert.match(initial.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
     assert.deepEqual(await initial.json(), { messages: [], pending: false, error: null });
     assert.doesNotMatch(await (await fetch(origin)).text(), /session-search|Search retained Sessions/);
+    for (const [action, method] of [['oauth-claim', 'POST'], ['oauth-holder', 'GET']]) {
+      assert.equal((await fetch(`${origin}/api/sessions/${'z'.repeat(24)}/${action}`, {
+        method, headers: { origin },
+      })).status, 404);
+    }
     for (const init of [{}, { method: 'POST', headers: { origin, 'content-type': 'text/plain; charset=utf-8' },
       body: 'synthetic search' }]) {
       assert.equal((await fetch(`${origin}/api/sessions/search`, init)).status, 404);

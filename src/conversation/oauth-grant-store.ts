@@ -1,9 +1,10 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { privateFile } from './private-input.ts';
 import { acquireWriter, type DatabaseSettings, type Writer } from './snapshot-store.ts';
-import { requireOAuthWorkspace } from './workspace-store.ts';
+import { oauthAccountActor, requireOAuthWorkspace, sessionIdPattern } from './workspace-store.ts';
 
 const unavailable = () => new Error('Private OAuth storage unavailable');
+const claimRevoked = Symbol('claim revoked');
 const recoveryLifetime = 7 * 24 * 60 * 60 * 1000;
 const validAccount = (id: number) => Number.isSafeInteger(id) && id > 0;
 const validGrant = (token: string) => typeof token === 'string' && /^[!-~]{1,8192}$/.test(token);
@@ -97,7 +98,7 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
   const writer = await acquireWriter(settings).catch(() => { throw unavailable(); });
   let tail: Promise<unknown> = Promise.resolve();
   let stopping = false;
-  function run<T>(action: () => Promise<T>, readOnly = false) {
+  function run<T>(action: () => Promise<T>, readOnly = false, beforeCommit?: (value: T) => void) {
     const result = tail.then(async () => {
       if (stopping) throw unavailable();
       let committing = false;
@@ -107,16 +108,17 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
         await requireOAuthWorkspace(writer);
         await verifyKey(writer, expectedKeyCheck);
         const value = await action();
+        beforeCommit?.(value);
         committing = true;
         if ((await writer.query('COMMIT')).command !== 'COMMIT') throw unavailable();
         return value;
-      } catch {
+      } catch (error) {
         // Never reconcile an unknown COMMIT into authority. On a confirmed
         // rollback the connection may still serve other, independent records.
         if (committing || (await writer.query('ROLLBACK').catch(() => undefined))?.command !== 'ROLLBACK') {
           writer.lose();
           await writer.close();
-        }
+        } else if (error === claimRevoked) throw error;
         throw unavailable();
       }
     });
@@ -136,6 +138,13 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
         !Buffer.isBuffer(row.verifier) || row.verifier.length !== 32 ||
         !timingSafeEqual(row.verifier, verifier(digest, accountId, expiresAt))) throw unavailable();
     return { accountId, expiresAt };
+  }
+
+  function validUntil(accountId: number, generation: string, recoveryExpiry: number, row: GrantRow | undefined) {
+    if (!row || row.generation !== generation) return undefined;
+    unseal(accountId, row); // Authenticate all grant metadata without exporting plaintext.
+    const expiresAt = Math.min(recoveryExpiry, grantExpiry(row) ?? recoveryExpiry);
+    return !row.disabled && Number.isSafeInteger(expiresAt) && Date.now() < expiresAt ? expiresAt : undefined;
   }
 
   async function disableRow(accountId: number, row: GrantRow, token: string) {
@@ -166,6 +175,42 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
     throw unavailable();
   }
   return {
+    async claimSession(secret: string, accountId: number, generation: string, id: string, fresh: () => boolean) {
+      if (!validSecret(secret) || !validAccount(accountId) || !sessionIdPattern.test(id)) return false;
+      const actor = oauthAccountActor(accountId);
+      let expiry = Infinity;
+      const current = () => !stopping && fresh() && Date.now() < expiry;
+      try {
+        return await run(async () => {
+          if (!current()) return false;
+          const binding = await recovery(digestSecret(secret));
+          if (binding?.accountId !== accountId) return false;
+          expiry = binding.expiresAt;
+          if (!current()) return false;
+          const row = await grant(accountId);
+          const until = validUntil(accountId, generation, expiry, row);
+          if (until === undefined) return false;
+          expiry = until;
+          if (!current()) return false;
+
+          const session = (await writer.query<{ claimant: string }>(`SELECT claimant FROM public.c4_session
+            WHERE workspace_id = 1 AND id = $1 FOR UPDATE`, [id])).rows[0];
+          if (!session || !current()) return false;
+          const member = await writer.query(`SELECT 1 FROM public.c4_membership
+            WHERE workspace_id = 1 AND actor = $1 FOR SHARE`, [actor]);
+          if (member.rowCount !== 1 || !current()) return false;
+          if (session.claimant !== actor && (await writer.query(`UPDATE public.c4_session SET claimant = $1
+            WHERE workspace_id = 1 AND id = $2`, [actor, id])).rowCount !== 1) throw unavailable();
+          return true;
+        }, false, claimed => {
+          // Also covers authority lost while UPDATE was waiting. Never commit it.
+          if (claimed && !current()) throw claimRevoked;
+        });
+      } catch (error) {
+        if (error === claimRevoked) return false;
+        throw error;
+      }
+    },
     selectGeneration(accountId: number, generation: string) {
       if (!validAccount(accountId)) throw unavailable();
       return run(() => exactGrant(accountId, generation));
@@ -207,11 +252,7 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
       return run(async () => {
         const binding = await recovery(digestSecret(secret), false);
         if (binding?.accountId !== accountId) return undefined;
-        const row = await grant(accountId, false);
-        if (!row || row.generation !== generation) return undefined;
-        unseal(accountId, row); // Authenticate all grant metadata without exporting plaintext.
-        const expiresAt = Math.min(binding.expiresAt, grantExpiry(row) ?? binding.expiresAt);
-        return !row.disabled && Number.isSafeInteger(expiresAt) && Date.now() < expiresAt ? expiresAt : undefined;
+        return validUntil(accountId, generation, binding.expiresAt, await grant(accountId, false));
       }, true);
     },
     async recover(secret: string) {

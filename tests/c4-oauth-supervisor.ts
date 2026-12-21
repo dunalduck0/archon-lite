@@ -350,6 +350,18 @@ try {
       remaining <= 7 * 86_400_000 && remaining > 7 * 86_400_000 - 240_000));
     await Promise.all(['alice-fixture', 'bob-fixture'].map(name => rm(join(control, name))));
     await put('access-ready');
+    stage = 'explicit claim transfer and return without other changes';
+    await waitFor('claim-transferred');
+    assert.equal((await reads.read(alice[0].claimant, sessionId))?.claimant, `github-${bobID}`);
+    assert.deepEqual(await grantState(), admitted);
+    assert.deepEqual(await validations(), []);
+    assert.deepEqual(sdkLines(app.lines()), []);
+    assert.deepEqual(repositoryLines(app.lines()), []);
+    await put('claim-checked');
+    await waitFor('claim-returned');
+    assert.ok(await snapshot() === before);
+    assert.deepEqual(await grantState(), admitted);
+    assert.deepEqual(await validations(), []);
     stage = 'both accepted bindings, probe exclusion and confirmed retirement';
     await waitFor('validations-complete');
     const expected = [[aliceID, 1504639944, 'dunalduck0/archon-lite-arena'],

@@ -45,7 +45,7 @@ function remote(args: string, operation = signal) {
 async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' | 'access-bob' | 'done' | 'abort' |
   'release-alice' | 'release-probe' | 'validations-complete' | 'age-eight' | 'age-day' |
   'seeded' | 'existing-absent' | 'existing-stop' | 'existing-authorized' | 'existing-result' | 'eligible' |
-  'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata',
+  'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata' | 'claim-transferred' | 'claim-returned',
   operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
@@ -56,7 +56,7 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
 }
 async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'access-alice-ok' | 'access-bob-ok' |
   'alice-sending' | 'probe-sending' | 'metadata-sending' | 'absent-ok' | 'profile-recovery-ready' |
-  'profile-recovery-ok', timeout: number) {
+  'profile-recovery-ok' | 'claim-checked', timeout: number) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   try {
     for (;;) {
@@ -328,6 +328,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     { page: b, context: bContext, fixture: 'bob-fixture', actor: 'github-371530974' },
   ] as const;
   const counts = people.map(() => ({ starts: 0, submits: 0, recovers: 0, external: 0, metadata: 0, searches: 0 }));
+  const claims = people.map(() => ({ posts: 0, reads: 0 }));
   const searchPath = '/api/sessions/search';
   const metadataButton = (page: Page) => page.getByRole('button', { name: 'Check repository metadata', exact: true });
   const metadataResult = (page: Page) => page.locator('#metadata-result');
@@ -353,8 +354,10 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   for (const [i, { page, context, fixture, actor }] of people.entries()) {
     context.on('request', request => {
       if (!request.url().startsWith(`${origin}/`)) counts[i].external++;
-      if (request.method() !== 'POST') return;
       const path = new URL(request.url()).pathname;
+      if (path.endsWith('/oauth-holder') && request.method() === 'GET') claims[i].reads++;
+      if (request.method() !== 'POST') return;
+      if (path.endsWith('/oauth-claim')) claims[i].posts++;
       if (path === searchPath) counts[i].searches++;
       if (path === startPath) counts[i].starts++;
       if (path === recoverPath) counts[i].recovers++;
@@ -475,6 +478,56 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   assert.ok(counts.every(count => count.submits === 0));
   await send('admitted');
   await waitFor('access-ready', 12_000);
+
+  stage = 'explicit transfer, withheld HTTP response, current holder and explicit return';
+  const claimPath = `/api${detail}/oauth-claim`;
+  const holderPath = `/api${detail}/oauth-holder`;
+  const claimButton = (page: Page) => page.getByRole('button', { name: 'Claim', exact: true });
+  const holderText = (page: Page, actor: string) => result(page, `Current holder: ${actor}`);
+  const holderProjection = async (response: Awaited<ReturnType<Page['waitForResponse']>>, actor: string) => {
+    assert.ok(response.status() === 200 && response.headers()['cache-control'] === 'private, no-store');
+    assert.ok(await response.text() === JSON.stringify({ claimant: actor }), 'holder response must be redacted');
+  };
+  const checkHolder = async (page: Page, actor: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(item => item.url() === `${origin}${holderPath}` && item.request().method() === 'GET',
+        { timeout: 8_000 }),
+      page.getByRole('button', { name: 'Check current holder', exact: true }).click(),
+    ]);
+    await holderProjection(response, actor);
+    await holderText(page, actor);
+  };
+  await Promise.all([holderText(a, people[0].actor), holderText(b, people[0].actor)]);
+  assert.deepEqual(claims, [{ posts: 0, reads: 0 }, { posts: 0, reads: 0 }]);
+  const claimCdp = await bContext.newCDPSession(b);
+  let claimResponseLost = false;
+  claimCdp.on('Fetch.requestPaused', async event => {
+    try {
+      claimResponseLost = event.request.method === 'POST' && event.responseStatusCode === 200 &&
+        !event.request.hasPostData;
+      await claimCdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' });
+    } catch { claimResponseLost = false; }
+  });
+  await claimCdp.send('Fetch.enable', { patterns: [{ urlPattern: `${origin}${claimPath}`, requestStage: 'Response' }] });
+  try {
+    await claimButton(b).click();
+    await result(b, 'Claim not confirmed. Check current holder; do not resend.');
+  } finally { await claimCdp.detach(); }
+  assert.ok(claimResponseLost && await claimButton(b).isDisabled());
+  await holderText(b, 'unknown');
+  await checkHolder(b, people[1].actor);
+  await checkHolder(a, people[1].actor);
+  assert.deepEqual(claims, [{ posts: 0, reads: 1 }, { posts: 1, reads: 1 }], 'readback must not resend');
+  await send('claim-transferred');
+  await waitFor('claim-checked', 8_000);
+  const [returned] = await Promise.all([
+    a.waitForResponse(item => item.url() === `${origin}${claimPath}`, { timeout: 8_000 }),
+    claimButton(a).click(),
+  ]);
+  await holderProjection(returned, people[0].actor);
+  await holderText(a, people[0].actor);
+  await checkHolder(b, people[0].actor);
+  await send('claim-returned');
 
   stage = 'explicit requester-only metadata, reload and independent failure';
   const checkMetadata = async (requester: Page, peer: Page, expected: string) => {
@@ -621,6 +674,12 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await signInPage(b, detail);
   assert.equal((await validation(b)).status, 401);
   assert.equal(await queueButton(b).count(), 0);
+  assert.equal(await claimButton(b).count(), 0);
+  for (const [url, method] of [[holderPath, 'GET'], [claimPath, 'POST']]) {
+    assert.equal(await b.evaluate(async ({ url, method }) =>
+      (await fetch(url, { method, signal: AbortSignal.timeout(4_000) })).status, { url, method }), 401);
+  }
+  assert.deepEqual(claims, [{ posts: 1, reads: 1 }, { posts: 2, reads: 3 }]);
   assert.equal(await searchBox(a).isVisible(), false);
   assert.equal(await b.evaluate(async url => (await fetch(url, {
     method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: 'Shared passage',

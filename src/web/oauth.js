@@ -6,6 +6,11 @@ let copyAttempt = 0;
 let accessAttempt;
 const accessButton = field('copilot-access');
 const detail = /^\/sessions\/([A-Za-z0-9_-]{24})$/.exec(location.pathname);
+const claimPanel = field('session-claim');
+const claimButton = field('claim-session');
+const holderButton = field('read-holder');
+const claimLifetime = new AbortController();
+let holderPending = false;
 const searchForm = field('session-search');
 const searchQuery = field('search-query');
 const searchStatus = field('search-status');
@@ -91,6 +96,10 @@ async function load() {
   field('viewer').textContent = `Signed in as ${viewer}`;
   if (detail) {
     field('title').textContent = data.title;
+    if (!claimLifetime.signal.aborted) {
+      showHolder(data.claimant);
+      claimPanel.hidden = false;
+    }
     field('back').hidden = false;
     for (const turn of data.turns) {
       const item = document.createElement('li');
@@ -122,7 +131,58 @@ function leave() {
   clearValidation();
   clearMetadata();
   clearSearch();
+  clearClaim();
 }
+
+function showHolder(claimant) {
+  const known = typeof claimant === 'string' && /^github-[1-9]\d{0,15}$/.test(claimant) &&
+    Number.isSafeInteger(Number(claimant.slice(7)));
+  field('session-holder').textContent = known ? `Current holder: ${claimant}` : 'Current holder: unknown';
+  claimButton.disabled = !known;
+  return known;
+}
+
+function clearClaim() {
+  claimLifetime.abort();
+  claimPanel.hidden = true;
+  field('session-holder').textContent = '';
+  field('claim-status').textContent = '';
+}
+
+async function checkHolder(claim) {
+  const { signal } = claimLifetime;
+  if (!detail || claimPanel.hidden || signal.aborted || holderPending || (claim && claimButton.disabled)) return;
+  holderPending = true;
+  holderButton.disabled = true;
+  showHolder();
+  const notice = field('claim-status');
+  notice.textContent = claim ? 'Claiming…' : 'Checking current holder…';
+  try {
+    const path = `/api/sessions/${detail[1]}/${claim ? 'oauth-claim' : 'oauth-holder'}`;
+    const { status, body } = await request(path, { ...(claim ? post : {}), signal });
+    if (signal.aborted) return;
+    if (status === 401 || status === 403) {
+      clearClaim();
+      message('Sign-in or Session access could not be verified. Current holder unknown.');
+      return;
+    }
+    if (status === 200 && showHolder(body?.claimant)) {
+      notice.textContent = '';
+      return;
+    }
+  } catch {
+    // A lost response says nothing about the database; never issue a retry.
+  } finally {
+    holderPending = false;
+    if (!signal.aborted) holderButton.disabled = false;
+  }
+  if (!signal.aborted) notice.textContent = claim
+    ? 'Claim not confirmed. Check current holder; do not resend.'
+    : 'Current holder could not be verified.';
+}
+
+claimButton.addEventListener('click', () => checkHolder(true));
+holderButton.addEventListener('click', () => checkHolder(false));
 
 function resetSearch() {
   searchAttempt?.abort();
@@ -191,6 +251,7 @@ metadataButton.addEventListener('click', async () => {
     if (signal.aborted) return;
     if (status === 401 || status === 403) {
       clearMetadata();
+      clearClaim();
       message('Reload to check your sign-in and Session access.');
     } else if (status === 200 && metadataOutcomes.has(body.status)) {
       metadataResult.textContent = body.status;
@@ -225,6 +286,7 @@ function validationDenied(status) {
   if (status !== 401 && status !== 403) return false;
   clearValidation();
   clearMetadata();
+  clearClaim();
   message('Reload to check your sign-in and Session access.');
   return true;
 }
@@ -308,6 +370,7 @@ accessButton.addEventListener('click', async () => {
     } else if (result.status === 401 || code === 'access_denied') {
       accessButton.hidden = true;
       clearMetadata();
+      clearClaim();
       message('Copilot access denied. Reload to check your sign-in and Session access.');
     } else if (code === 'access_busy') {
       message('A Copilot access test is already in progress.');

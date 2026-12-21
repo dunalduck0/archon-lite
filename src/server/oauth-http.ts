@@ -17,6 +17,7 @@ const authority = new URL(oauthOrigin);
 const detail = /^\/(api\/)?sessions\/([A-Za-z0-9_-]{24})$/;
 const copilotAccess = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-access$/;
 const repositoryMetadata = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/repository-metadata$/;
+const sessionClaim = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/(oauth-claim|oauth-holder)$/;
 const copilotValidation = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-validation(\/reconcile)?$/;
 const maxValidationBytes = 256;
 const searchPath = '/api/sessions/search';
@@ -83,7 +84,8 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const path = req.url ?? '';
     const metadataId = method === 'POST' ? repositoryMetadata.exec(path)?.[1] : undefined;
     const searchRoute = path.split('?', 1)[0] === searchPath;
-    if (metadataId || searchRoute) res.setHeader('Cache-Control', 'private, no-store');
+    const claimRoute = sessionClaim.exec(path.split('?', 1)[0]);
+    if (metadataId || searchRoute || claimRoute) res.setHeader('Cache-Control', 'private, no-store');
     const origins = request.origin ?? [];
     if (request.host?.length !== 1 || request.host[0] !== authority.host || origins.length > 1 ||
         (origins.length === 1 && origins[0] !== oauthOrigin) || (method === 'POST' && origins.length !== 1) ||
@@ -128,6 +130,32 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
       : lengths.length > 0 && lengths.join() !== '0')) return fail(res, 400, 'invalid_request');
     const state = oauthCookies(request.cookie ?? []);
     if (!state) return fail(res, 401, 'unauthorized');
+    if (claimRoute) {
+      const [exact, id, action] = claimRoute;
+      const claiming = action === 'oauth-claim';
+      if (exact !== path || !sessionIdPattern.test(id) || method !== (claiming ? 'POST' : 'GET'))
+        return fail(res, 404, 'invalid_request');
+      if (!state.browser || !state.session || !state.recovery) return fail(res, 401, 'unauthorized');
+      const { browser, session, recovery } = state;
+      const abort = new AbortController();
+      res.once('close', () => abort.abort());
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]);
+      const deny = () => { if (!res.destroyed) fail(res, 403, 'claim_denied'); };
+      if (res.destroyed) return;
+      if (claiming && !await identity.claimSession(browser, session, recovery, id, signal)) return deny();
+      if (res.destroyed) return;
+      const authorize = () => identity.authorizeSearch(browser, session, recovery, signal);
+      const before = await authorize();
+      if (!before?.current()) return deny();
+      const current = await reads.read(before.actor, id);
+      if (!current || !before.current()) return deny();
+      const after = await authorize();
+      if (res.destroyed) return;
+      const { claimant } = current;
+      if (!before.current() || !after?.current() || !/^github-[1-9]\d{0,15}$/.test(claimant) ||
+          !Number.isSafeInteger(Number(claimant.slice(7)))) return deny();
+      return json(res, 200, { claimant });
+    }
     if (method === 'GET' && path === '/oauth.js') {
       res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
       return res.end(script);

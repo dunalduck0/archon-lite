@@ -151,6 +151,19 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
     return attempt?.result.status === 'signed_in' ? attempt.result.recovery : undefined;
   }
 
+  function localAuthority(browser: string, token: string, recovery: string, signal: AbortSignal) {
+    const session = sessions.get(token);
+    if (!session || session.browser !== browser || session.recovery !== recovery) return undefined;
+    const { accountId, generation, checkedAt, expiresAt } = session;
+    const actor = oauthAccountActor(accountId);
+    const fresh = () => {
+      const time = now();
+      return !signal.aborted && !shutdown.signal.aborted && sessions.get(token) === session && ids.has(accountId) &&
+        time < expiresAt && time >= checkedAt && time - checkedAt < proofLifetime;
+    };
+    return { accountId, generation, actor, fresh };
+  }
+
   return {
     async start(browser: string): Promise<Result> {
       sweep();
@@ -262,19 +275,18 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
       }
     },
     async authorizeSearch(browser: string, token: string, recovery: string, signal: AbortSignal) {
-      const session = sessions.get(token);
-      if (!session || session.browser !== browser || session.recovery !== recovery) return undefined;
-      const { accountId, generation, checkedAt, expiresAt } = session;
-      const actor = oauthAccountActor(accountId);
-      const fresh = () => {
-        const time = now();
-        return !signal.aborted && !shutdown.signal.aborted && sessions.get(token) === session && ids.has(accountId) &&
-          time < expiresAt && time >= checkedAt && time - checkedAt < proofLifetime;
-      };
+      const authority = localAuthority(browser, token, recovery, signal);
+      if (!authority) return undefined;
+      const { accountId, generation, actor, fresh } = authority;
       if (!fresh() || !await isMember(actor) || !fresh()) return undefined;
       const validUntil = await grants.searchValidUntil(recovery, accountId, generation);
       const current = () => validUntil !== undefined && Date.now() < validUntil && fresh();
       return current() ? { actor, current } : undefined;
+    },
+    async claimSession(browser: string, token: string, recovery: string, id: string, signal: AbortSignal) {
+      const authority = localAuthority(browser, token, recovery, signal);
+      if (!authority?.fresh()) return false;
+      return grants.claimSession(recovery, authority.accountId, authority.generation, id, authority.fresh);
     },
     async repositoryMetadata(browser: string, token: string, isSessionMember: (actor: string) => Promise<boolean>,
       request: AbortSignal) {

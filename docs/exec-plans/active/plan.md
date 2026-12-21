@@ -1,6 +1,6 @@
 # Archon-Lite arena c4
 
-**Goal:** Add [Search retained Sessions](../../design-docs/design.md#17-search-retained-sessions) to controlled `6604219` without changing metadata or either Copilot action.
+**Goal:** Add [OAuth Session Claim](../../design-docs/design.md#18-claim-an-oauth-session) to exact controlled `f8ab5fd` without changing accepted work or earlier live gates.
 
 ## Execution policy
 
@@ -10,7 +10,7 @@ Use exact-candidate arena evidence, not production named CI or review gates. Hos
 
 ## Test approach
 
-Use the [controlled search checks](session-search.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
+Use the [controlled Claim checks](session-claim.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
 
 ## Roadmap
 
@@ -67,6 +67,9 @@ flowchart TD
   subgraph Search["Round 2 · controlled Session search"]
     M17["M-17 Search retained Sessions"]
   end
+  subgraph Claim["Round 2 · controlled Session Claim"]
+    M18["M-18 Claim an OAuth Session"]
+  end
   M01 --> M02
   M02 --> M03
   M03 --> M04
@@ -103,7 +106,8 @@ flowchart TD
 - M-14 — [Test Copilot access for this author](copilot-access.md#milestones), complete; depends only on [M-13](oauth.md#milestones).
 - M-15 — [Queue fixed validation and check status](oauth-validation.md#milestones), controlled checkpoint only; T-25 partial, T-24 deferred. Depends only on [M-14](copilot-access.md#milestones).
 - M-16 — [Check repository metadata](repository-metadata.md#milestones), controlled only. Depends on [M-14](copilot-access.md#milestones) with the frozen v0.15 input, not M-15 completion.
-- M-17 — [Search retained Sessions](session-search.md#milestones), planned. Depends only on the [M-16 controlled checkpoint](repository-metadata.md#progress-log).
+- M-17 — [Search retained Sessions](session-search.md#milestones), [controlled only](session-search.md#progress-log). Depends only on the [M-16 controlled checkpoint](repository-metadata.md#progress-log).
+- M-18 — [Claim an OAuth Session](session-claim.md#milestones), planned independently on the frozen input. No milestone prerequisites.
 
 ## Progress log
 
@@ -143,3 +147,4 @@ flowchart TD
 - 2026-12-20 — PLAN UPDATED IN PLACE. [M-15 corrective assignment and live hold](oauth-validation.md#milestones) synchronized; milestone dependencies unchanged.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Added M-16 from controlled `51bd0f6`; no change to the recovery hold or live gates.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Added M-17 from controlled `6604219`. No search proof or change to prior live holds.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Recorded controlled search evidence and planned independent M-18 from `f8ab5fd`. No Claim implementation or acceptance yet.

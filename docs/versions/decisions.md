@@ -133,3 +133,11 @@
 |---|---|
 | Is a recorded target enough, or must this increment prove GitHub repository permission? | A fixed recorded repository is enough. Select the corresponding scratch repository server-side for each verified author. Record its numeric ID and name; do not fetch contents, request scopes, or claim permission proof. |
 | Approve the saved design and repository map? | Yes. Keep one serial execution slot shared with the probe. Prove both authors' bindings in controlled tests, then at most one live Alice prompt under existing authority. Bob's live queued work remains outstanding. Do not obtain fresh consent in this increment or turn a retained grant into browser authority. |
+
+## v0.18
+
+| Question | Arena proxy decision |
+|---|---|
+| Does claiming transfer control over accepted work? | No. Last committed explicit claim wins; same-holder claim is a no-op. Claim changes only the holder. |
+| How should a browser handle an uncertain claim? | Read the currently committed holder through the protected route; never repeat the POST automatically. |
+| Approve implementation and publication? | Yes, for the guarded handoff and readback only. Publish the exact candidate as a controlled checkpoint, not a release or independent review result. |

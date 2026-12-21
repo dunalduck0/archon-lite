@@ -241,6 +241,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
       return fields.get(id);
     };
     const reply = Promise.withResolvers();
+    const holder = Promise.withResolvers();
     const logout = Promise.withResolvers();
     const location = { pathname, replace() {}, reload() {} };
     runInNewContext(script, {
@@ -249,8 +250,10 @@ test('only an authorized detail exposes the opt-in action and the browser discar
       async fetch(path, options) {
         calls.push({ path, options });
         if (path === '/api/logout') return logout.promise;
+        if (path.endsWith('/oauth-holder')) return holder.promise;
         if (options.method === 'POST') return reply.promise;
-        return authorized ? Response.json({ viewer: 'fixture', data: pathname === '/' ? [] : { title: 'Session', turns: [] } })
+        return authorized ? Response.json({ viewer: 'github-1',
+          data: pathname === '/' ? [] : { title: 'Session', claimant: 'github-2', turns: [] } })
           : new Response('{}', { status: 401 });
       },
     });
@@ -258,6 +261,8 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     return { button: field('copilot-access'), metadata: field('repository-metadata'),
       search: field('session-search'), query: field('search-query'), results: field('search-results'),
       searchStatus: field('search-status'),
+      claim: field('claim-session'), claimPanel: field('session-claim'), holder: field('session-holder'),
+      readHolder: field('read-holder'), claimStatus: field('claim-status'), holderReply: holder,
       metadataResult: field('metadata-result'), signOut: field('logout'), status: field('status'), calls, reply, logout };
   }
   for (const [path, authorized] of [['/', true], [detail, false]]) {
@@ -265,9 +270,55 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     assert.equal(view.button.hidden, true);
     await view.button.click();
     assert.equal(view.metadata.hidden, true);
+    assert.equal(view.claimPanel.hidden, true);
     assert.equal(view.calls.length, 1);
   }
   const view = await page(detail, true);
+  assert.equal(view.claimPanel.hidden, false, 'authorized detail must expose the current holder and Claim');
+  assert.equal(view.holder.textContent, 'Current holder: github-2');
+  const ambiguous = await page(detail, true);
+  const pending = ambiguous.claim.click();
+  await ambiguous.claim.click();
+  await ambiguous.readHolder.click();
+  assert.equal(ambiguous.calls.length, 2, 'only one in-flight request');
+  assert.equal(ambiguous.calls[1].path, `/api${detail}/oauth-claim`);
+  assert.equal(ambiguous.calls[1].options.method, 'POST');
+  assert.equal(ambiguous.calls[1].options.body, undefined);
+  ambiguous.reply.reject(new Error('response lost'));
+  await pending;
+  assert.equal(ambiguous.holder.textContent, 'Current holder: unknown');
+  assert.match(ambiguous.claimStatus.textContent, /Check current holder; do not resend/);
+  await ambiguous.claim.click();
+  assert.equal(ambiguous.calls.length, 2);
+  const reading = ambiguous.readHolder.click();
+  assert.equal(ambiguous.calls[2].path, `/api${detail}/oauth-holder`);
+  assert.equal(ambiguous.calls[2].options.method, undefined);
+  ambiguous.holderReply.resolve(Response.json({ claimant: 'github-1' }));
+  await reading;
+  assert.equal(ambiguous.holder.textContent, 'Current holder: github-1');
+  assert.equal(ambiguous.claimStatus.textContent, '');
+  assert.equal(ambiguous.claim.disabled, false);
+  assert.equal(ambiguous.calls.length, 3);
+
+  const denied = await page(detail, true);
+  const checkingHolder = denied.readHolder.click();
+  denied.holderReply.resolve(Response.json({ error: { code: 'claim_denied' } }, { status: 403 }));
+  await checkingHolder;
+  assert.equal(denied.claimPanel.hidden, true);
+  assert.equal(denied.holder.textContent, '');
+
+  for (const action of ['claim', 'readHolder']) {
+    const late = await page(detail, true);
+    const outstanding = late[action].click();
+    const leaving = late.signOut.click();
+    assert.equal(late.calls[1].options.signal.aborted, true);
+    (action === 'claim' ? late.reply : late.holderReply).resolve(Response.json({ claimant: 'github-1' }));
+    await outstanding;
+    assert.equal(late.claimPanel.hidden, true);
+    assert.equal(late.holder.textContent, '');
+    late.logout.resolve(Response.json({ ok: true }));
+    await leaving;
+  }
   assert.equal(view.button.hidden, false);
   assert.equal(view.calls.length, 1);
   const click = view.button.click();
