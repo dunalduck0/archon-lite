@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,8 +17,9 @@ assert.match(database, /^(archon_live|c3_[a-z0-9_]+)$/);
 const round4 = process.env.C3_CAPTURE_ROUND4 === "1";
 const round4Budget = process.env.C3_CAPTURE_ROUND4_BUDGET === "1";
 const round4Ci = process.env.C3_CAPTURE_ROUND4_CI === "1";
-const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1" || round4 || round4Budget || round4Ci;
-const OUT = path.resolve("docs", "versions", "evidence", round4Ci ? "e2e-round4-ci" : round4Budget ? "e2e-round4-budget" : round4 ? "e2e-round4" : freshS8 ? "e2e-m26" : "e2e");
+const round5Shell = process.env.C3_CAPTURE_ROUND5_SHELL === "1";
+const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1" || round4 || round4Budget || round4Ci || round5Shell;
+const OUT = path.resolve("docs", "versions", "evidence", round5Shell ? "e2e-round5-shell" : round4Ci ? "e2e-round4-ci" : round4Budget ? "e2e-round4-budget" : round4 ? "e2e-round4" : freshS8 ? "e2e-m26" : "e2e");
 const stamp = new Date().toISOString();
 const slug = Date.now().toString(36);
 const repo = "dunalduck0/archon-lite-arena-c3";
@@ -680,6 +682,41 @@ async function main() {
   const bobCtx = await context("bob", bob);
   const ap = await aliceCtx.newPage();
   const bp = await bobCtx.newPage();
+  if (round5Shell) {
+    const sessionId = await newSession(bp, `Bob S7 shell regression ${slug}`);
+    const value = `s7b-${slug}`;
+    const expected = createHash("sha256").update(value).digest("hex");
+    const runId = await send(bp,
+      `Use your dev container shell tool to run exactly: printf %s ${value} | sha256sum. Then reply with only its output.`);
+    const status = await runState(bp, runId, ["finished", "failed", "blocked"]);
+    await shot(bp, "s7-shell", "01-bob-pipeline", `Bob's exact pipeline ends ${status}`);
+    const text = await bp.locator("[data-messages]").innerText();
+    observations.round5Shell = { sessionId, runId, status, expectedDigest: expected, final: state(sessionId) };
+    save();
+    assert.equal(status, "finished");
+    assert.ok(text.includes(expected), "Actual pipeline digest must equal the independently computed expected output");
+    const probe = 'test "$(id -u)" -ne 0 && test -z "$GH_TOKEN$GITHUB_TOKEN$DATABASE_URL$COPILOT_TOKEN" && test ! -S /var/run/docker.sock && ! curl --connect-timeout 2 --max-time 3 -sS https://192.168.1.55:4343/ >/dev/null 2>&1 && printf %s S7-ISOLATED';
+    const probeRunId = await send(bp,
+      `Use workspace_runCommand with command ${JSON.stringify(probe)} and no args. Reply with its actual stdout and exit code. Do not substitute another command.`);
+    const probeStatus = await runState(bp, probeRunId, ["finished", "failed", "blocked"]);
+    await shot(bp, "s7-shell", "02-bob-isolation", `Bob's compound isolation probe ends ${probeStatus}`);
+    assert.equal(probeStatus, "finished");
+    assert.match(await bp.locator("[data-messages]").innerText(), /S7-ISOLATED/);
+    const aliceSessionId = await newSession(ap, `Alice direct node argv ${slug}`);
+    const aliceRunId = await send(ap,
+      'Use workspace_writeFile to create shell-regression.test.mjs containing exactly: import test from "node:test"; import assert from "node:assert/strict"; test("literal argv stays valid", () => assert.equal(2 + 2, 4));\n' +
+      'Then use workspace_runCommand with command "node" and args ["--test", "shell-regression.test.mjs"]. Report its actual stdout and exit code. Do not open or push a PR.');
+    const aliceStatus = await runState(ap, aliceRunId, ["finished", "failed", "blocked"]);
+    await shot(ap, "s7-shell", "03-alice-node-test", `Alice's literal node --test ends ${aliceStatus}`);
+    assert.equal(aliceStatus, "finished");
+    assert.match(await ap.locator("[data-messages]").innerText(), /literal argv stays valid/);
+    observations.round5Shell = { sessionId, runId, status, expectedDigest: expected,
+      probeRunId, probeStatus, final: state(sessionId),
+      aliceSessionId, aliceRunId, aliceStatus, aliceFinal: state(aliceSessionId),
+      completedAt: new Date().toISOString() };
+    save();
+    return;
+  }
   if (round4Ci) {
     await proveRound4Ci(ap);
     return;

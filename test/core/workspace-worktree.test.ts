@@ -11,6 +11,7 @@ import {
   AgentToolScopeError,
   DevContainerStartupError,
   createAgentTools,
+  createDockerDevContainerRunner,
   } from "../../src/agent-tools/index.ts";
 import {
   createCopilotAdapter,
@@ -278,6 +279,36 @@ test("C-02 + C-06 per-run Git worktrees: isolates runs from each other and sourc
         AgentToolScopeError,
       );
       assert.equal(fs.existsSync(path.join(outsideDir, "pwn.txt")), false);
+
+      const dockerCalls: Array<readonly string[]> = [];
+      const shellTools = createAgentTools({
+        sessions,
+        memory,
+        devContainerRunner: createDockerDevContainerRunner({
+          prepareWorktree: async () => {},
+          execCommand: async (_binary, options) => {
+            dockerCalls.push([...options.args]);
+            return { exitCode: 0, stdout: "", stderr: "" };
+          },
+        }),
+      });
+      for (const input of [
+        { command: "printf %s s7b-regression | sha256sum" },
+        { command: "id -u; test ! -S /var/run/docker.sock; printf '%s\\n' \"$HOME\"", args: [] },
+        { command: "node", args: ["--test", "a file.test.js", "$HOME", "; echo not-shell"] },
+      ]) {
+        await shellTools.invokeTool(ctx1, "workspace.runCommand", input);
+        const run = dockerCalls.at(-2)!;
+        const entrypoint = run.indexOf("--entrypoint");
+        const hasArgv = (input.args?.length ?? 0) > 0;
+        assert.equal(run[entrypoint + 1], hasArgv ? input.command : "sh");
+        assert.deepEqual(run.slice(entrypoint + 3),
+          hasArgv ? input.args : ["-c", input.command]);
+        assert.ok(run.includes("--network=none"));
+        assert.equal(run[run.indexOf("--user") + 1], "node");
+        assert.equal(run.filter((arg) => arg === "--mount").length, 1);
+        assert.equal(dockerCalls.at(-1)![0], "rm");
+      }
 
       // Stop invalidates attemptId: stale handlers cannot read, write, or launch commands
       await sessions.stopRun(s1.id, run1.id, ALICE);

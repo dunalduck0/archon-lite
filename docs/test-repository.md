@@ -84,3 +84,10 @@ CI-only failure in the third, then intentionally blocks their run to leave
 them unmodified. It requires all three pending badges to reach the browser,
 then watches two passing badges, one failing badge and a red dot over the
 same SSE page without reloading. Evidence goes to `e2e-round4-ci/`.
+
+`C3_CAPTURE_ROUND5_SHELL=1` reproduces Bob's exact `printf | sha256sum`
+request, checks its independently computed digest, then runs a compound
+non-root/credential/socket/network isolation probe. Alice separately exercises
+literal `node --test` argv. It uses no GitHub writes and records fresh Edge
+screenshots/states in `e2e-round5-shell/`; set `C3_CAPTURE_REVISION` to the
+full deployed SHA.

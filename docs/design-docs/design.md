@@ -115,6 +115,10 @@ worktree. Builds use only the isolated non-root container; failure blocks and
 cleanup removes the container without discarding edits.
 Select the requested executable explicitly as the Docker entrypoint and pass
 each command argument literally; image entrypoints must not reinterpret flags.
+At the agent tool boundary, omitted or empty `args` means a shell command line:
+invoke the container's `sh` with `["-c", command]`. Nonempty `args` means a
+direct executable with literal argv (including `node --test` flags). Shell
+interpretation never occurs on the host; both modes retain identical isolation.
 
 ### 4. Live PR lifecycle, reconciliation, repair budget, and SHA-pinned merge
 

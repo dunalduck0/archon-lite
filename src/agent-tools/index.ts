@@ -966,11 +966,14 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
       parameters: {
         type: "object",
         properties: {
-          command: { type: "string", description: "Executable name inside the container." },
+          command: {
+            type: "string",
+            description: "Shell command line inside the container when args is omitted or empty; otherwise the executable name.",
+          },
           args: {
             type: "array",
             items: { type: "string" },
-            description: "Command arguments.",
+            description: "Nonempty args selects direct executable mode: every argument stays literal. Omit or pass [] to run command through the container's sh -c.",
           },
           timeoutMs: {
             type: "integer",
@@ -1050,8 +1053,8 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
               const result = await devContainerRunner.runCommand({
                 runId: ctx.runId,
                 worktreePath,
-                command,
-                args: cmdArgs,
+                command: cmdArgs.length > 0 ? command : "sh",
+                args: cmdArgs.length > 0 ? cmdArgs : ["-c", command],
                 ...(timeoutMs !== undefined ? { timeoutMs } : {}),
                 ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
               });

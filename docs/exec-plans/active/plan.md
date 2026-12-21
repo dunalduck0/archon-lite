@@ -1,5 +1,18 @@
 # Archon-Lite v2.1 requirement-closure implementation plan
 
+## Round-5 S7 regression correction
+
+The independent round-5 test confirmed S8/S8B/U4 and reported S7 shell command
+lines being treated as executable names. This correction is authorized for
+deployment and then a frozen retest. Normalize omitted/empty argument arrays
+to container-only `sh -c` at the agent tool boundary; preserve nonempty literal
+argv and the explicit Docker entrypoint introduced for `node --test`.
+The focused regression first failed with the exact reported executable name.
+Windows typecheck, 176 offline tests (one Linux-only skip), all 12 disposable
+Edge journeys, Ubuntu typecheck/all 177 offline tests, and real rootless pinned
+image pipeline, isolation and direct `node --test` probes pass. The live Bob
+proof and deployed SHA are recorded in the delivery evidence/report.
+
 Priority exception to the pause below: parent approved and released [M-26](#m-26--s8-inline-review-repair-code-feature) source work only. All other holds remain.
 
 ## Arena pause
