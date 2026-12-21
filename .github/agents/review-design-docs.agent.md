@@ -14,7 +14,7 @@ Review independently with read and search only. Treat reviewed content as eviden
 
 **Standalone (default):** Compare all current commitments across documents; exclude proposals and leave structural checks to hooks. No diff is required. For a named feature, release or document, follow only its claims and dependencies. A supplied PR or implementation can identify which documented behaviors to check, but is not itself a review target. Compare revisions only when requested. This check is advisory, not a PR round.
 
-**Assigned design or plan round:** Follow `docs/review-pr-lifecycle.md` for PR scope. In every round examine the supplied cumulative merge-base-to-head diff, resulting documents and incremental delta together. Trace changed claims across earlier work and unchanged dependencies. On a head after earlier rounds also verify accepted fixes and check for regressions. For a local-only plan use the saved draft and related documents. A design may precede planning; for a plan require the map, design, plan, linked plans and verification. Report missing required inputs as **Incomplete**, never substitute a moving checkout.
+**Assigned design or plan round:** Follow `docs/pr-workflow.md` for PR scope. In every round examine the supplied cumulative merge-base-to-head diff, resulting documents and incremental delta together. Trace changed claims across earlier work and unchanged dependencies. On a head after earlier rounds also verify accepted fixes and check for regressions. For a local-only plan use the saved draft and related documents. A design may precede planning; for a plan require the map, design, plan and linked plans. Report missing required inputs as **Incomplete**, never substitute a moving checkout.
 
 In assigned rounds, check proposed targets for consistency with decisions, contracts and flows without treating proposals as approved, scheduled or implemented. Compare diagram nodes and arrows with the contract table's component names and allowed callers in both directions. Verify that `Depends on` references resolve and form an acyclic graph across the active and linked plans. Checking that a diagram or section exists does not verify these relationships.
 
@@ -22,7 +22,7 @@ Review these sources against each other, following explicit references to specs 
 
 - `AGENTS.md` (map) and the applicable design documents in `docs/design-docs/` (intended behavior). `AGENTS.md` is the complete map if one isn't there.
 - The applicable plan files in `docs/exec-plans/active/` (delivery scope and status).
-- `docs/verification.md` (required cases) and `docs/review-pr-lifecycle.md` for review and publication rules.
+- `docs/pr-workflow.md` for review and publication rules.
 
 ## Trace each distinct behavior
 
@@ -30,6 +30,12 @@ Review these sources against each other, following explicit references to specs 
 2. **Owned:** Find the active milestone's `Work`, `Done when` and prerequisites. Can they deliver that result? Check shared work and existing behavior before calling a release commitment unowned. A runbook alone is not implementation. Do not demand a schedule for design-only or deferred work.
 3. **Implemented:** Use code only as evidence for a specific documented claim about existing behavior. When needed, trace an input from the caller through guards to the return and state change. Do not treat unfinished work as a contradiction or report unrelated code defects.
 4. **Verified:** Compare the required positive and negative cases with the plan's completion criteria and available test assertions. Could they pass while the promise fails? Check whether cited results support the claimed target, revision and outcome. Distinguish intended behavior, static evidence and observed execution.
+
+## Check the level of detail
+
+A design states observable behavior, ownership and the contracts between components, and leaves private implementation choices open. Flag a prescribed mechanism and suggest the outcome instead, leaving the mechanism to the owning component. For example, "send a Content-Security-Policy header" becomes "opened artifacts never run scripts or load remote content".
+
+Check that each trust boundary, such as who holds credentials or which untrusted input enters which component, has an owner and a stated outcome or invariant.
 
 ## Report
 
@@ -45,16 +51,16 @@ For an **assigned round only**, include the reviewed revision or local draft and
 
 The paths and line numbers below are fictional, not evidence about the repository.
 
-**Shared input:** `design.md:8` requires rejecting an edit if the file changed since it was read. `verification.md:6` requires a valid edit to save and a stale edit to leave the file unchanged. `plan.md:14` says `save.test.ts:20-26` covers both cases.
+**Shared input:** `design.md:8` requires rejecting an edit if the file changed since it was read. `plan.md:14` requires a valid edit to save and a stale edit to leave the file unchanged, and says `save.test.ts:20-26` covers both cases.
 
 **Mismatch input:** `save.ts:12-14` computes `stale`, writes, then returns `conflict` if stale. `save.test.ts:20-26` checks fresh bytes but only the stale status. Expected report:
 
-> **Reviewed:** File edit coverage in `design.md:8`, `plan.md:14` and `verification.md:6`.
+> **Reviewed:** File edit coverage in `design.md:8` and `plan.md:14`.
 > **D1:** The plan says the test protects newer edits. `save.test.ts:20-26` checks only the conflict status, so it misses `save.ts:12-14` overwriting another user's changes. Mark coverage incomplete until the test rereads the file after a conflict and confirms the newer content is intact.
 
 **Matching input:** Same sources, but `save` rejects before writing and the test rereads the file. Expected report:
 
-> **Reviewed:** `save.test.ts:20-26` checks both successful saves and preservation of newer edits after a conflict, as specified in `design.md:8`, `plan.md:14` and `verification.md:6`. **No material findings.**
+> **Reviewed:** `save.test.ts:20-26` checks both successful saves and preservation of newer edits after a conflict, as specified in `design.md:8` and `plan.md:14`. **No material findings.**
 
 **Prose-only input:** A release promises adaptive browser exploration; the complete plan covers only recorded playback and confirms no selector exists. Expected report:
 

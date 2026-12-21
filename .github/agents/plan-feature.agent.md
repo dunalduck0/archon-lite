@@ -52,7 +52,7 @@ Map file responsibilities and interfaces first. For each ordered `M-XX` mileston
 
 - **Depends on:** only real prerequisites, including the owning plan file for references across plan files. Order is not a dependency.
 - **Owns:** exact files or bounded directories, including checks and fixtures. Serialize overlapping edits.
-- **Work:** the outcome, relevant contract and invariant references (`C-XX`/`A-XX`, or component names and `INV-N` when the design has no such IDs), existing mechanisms to reuse, and what the unit consumes and provides. Use the design's exact names, types and fixed values; link rather than copy. Leave private implementation choices open.
+- **Work:** the outcome, relevant contract and invariant references (component names and `INV-N`), existing mechanisms to reuse, and what the unit consumes and provides. Use the design's exact names, types and fixed values; link rather than copy. Leave private implementation choices open.
 - **Done when:** name the design's §6 scenarios it proves and the relevant §4 invariants, the exact command, the concrete place that command runs, and the observable success and failure behavior. Each unit must pass without relying on later work.
 
 Draw a Mermaid flowchart of milestones, one subgraph per phase, with arrows only from Depends on, pointing from prerequisite to dependent.
@@ -88,7 +88,7 @@ The `/design` skill or the owning session opens the saved plan's PR and runs its
 
 Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, the verification evidence from steps 1 and 4 and blockers. After fixing review findings, also report each finding's disposition and how you verified the fix. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with open blockers or unresolved decisions. Implementation requires explicit user approval.
 
-After writing, even for a draft with open blockers, end with this fenced block. Use real absolute paths, include every linked plan file in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. If the design has no `C-XX`/`A-XX` IDs, list exact plain-text names (without Markdown formatting) from its Component table in `contracts` and its `INV-N` IDs in `invariants`. Verify every reference against the saved design; the Stop hook checks only that a plan artifact was written:
+After writing, even for a draft with open blockers, end with this fenced block. Use real absolute paths, include every linked plan file in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. List exact plain-text names (without Markdown formatting) from the design's Component table in `contracts` and its `INV-N` IDs in `invariants`. Verify every reference against the saved design; the Stop hook checks only that a plan artifact was written:
 
 ```planning-handoff-json
 {
@@ -100,8 +100,8 @@ After writing, even for a draft with open blockers, end with this fenced block. 
     "plan": "<full absolute path to docs/exec-plans/active/plan.md>",
     "feature_plans": []
   },
-  "contracts": ["C-01"],
-  "invariants": ["A-01"],
+  "contracts": ["Web"],
+  "invariants": ["INV-1"],
   "milestones": ["M-01", "T-01"]
 }
 ```
