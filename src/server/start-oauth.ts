@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { openOAuthGrantStore, readOAuthGrantKey } from '../conversation/oauth-grant-store.ts';
 import { privateFile, readDatabaseSettings } from '../conversation/private-input.ts';
 import { oauthAccountActor, openOAuthWorkspaceReads } from '../conversation/workspace-store.ts';
+import { githubQuotaFetch } from './github-quota.ts';
 import { oauthAdmission } from './oauth-admission.ts';
 import { listenOAuth, oauthOrigin } from './oauth-http.ts';
 import { requireOAuthControlsSchema } from './oauth-pending-requests.ts';
@@ -55,7 +56,8 @@ export async function startOAuth() {
       const { createCopilotAccessRuntime } = await import('../model/copilot-access.ts');
       return createCopilotAccessRuntime({ runtimeDirectory, cliExecutable })(attempt);
     }, store) : undefined;
-  const provider = githubOAuth();
+  const github = githubQuotaFetch();
+  const provider = githubOAuth(github);
   const roster = [51274745, 371530974];
   const isAllowed = async (accountId: number, sessionId: string) =>
     roster.includes(accountId) && !!await reads.read(oauthAccountActor(accountId), sessionId);
@@ -73,7 +75,7 @@ export async function startOAuth() {
     observeRecovery: process.env.C4_OAUTH_RECOVERY_DIAGNOSTICS === '1'
       ? stage => console.log(`OAuth browser recovery: ${stage}`)
       : undefined,
-  }, oauthMetadataOptions(), oauthRepositoryBinding);
+  }, oauthMetadataOptions(github), oauthRepositoryBinding);
   try {
     const server = await listenOAuth(reads, identity, cert, key, queue && oauthValidationRoutes(queue, store));
     const stop = () => {
