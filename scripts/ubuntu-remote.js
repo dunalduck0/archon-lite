@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, openSync } from 'node:fs';
 import { mkdir, readFile, readdir, readlink, rm, stat, writeFile } from 'node:fs/promises';
-import { createHash, randomBytes } from 'node:crypto';
+import { createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -478,18 +478,42 @@ async function observeArtifacts() {
   }
 }
 const liveAccounts = [{ id: '51274745', login: 'dunalduck0' }, { id: '371530974', login: 'dunalduck2' }];
-async function liveIdentity() {
+async function liveIdentity(readOnly = false) {
   const value = await state();
   if (value && (value.identity !== 'shared' || value.backend !== 'postgres' || value.oauth !== 'github' || value.mode !== 'sdk')) fail('Live observation requires owned shared PostgreSQL, real DEVICE OAuth and SDK mode.');
+  if (readOnly) {
+    if (value) {
+      const processState = await owned(value);
+      const listener = await portFor(value);
+      if (processState && (!listener || !await health())) fail('Owned Web listener or readiness is unavailable.');
+    } else if ((await listeners()).length) fail('Port 4501 is occupied without owned metadata; no takeover.');
+    if (!await dbState() || !(await dbStatus()).ready) fail('Follow preflight requires owned ready PostgreSQL and its preserved volume.');
+  }
   const { GitHubOAuth, Identity, grantCipher } = await import(join(source, 'src', 'identity', 'index.js'));
   const { createStore } = await import(join(source, 'src', 'store', 'index.js'));
   const { GitHubPR } = await import(join(source, 'src', 'pull-requests', 'index.js'));
   const store = createStore({ backend: 'postgres', url: await databaseUrl() });
-  await store.init();
-  const oauth = new GitHubOAuth({ device: true });
-  const identity = new Identity(store, { oauth, seed: liveAccounts, cipher: await grantCipher(data) });
-  await identity.init();
-  return { store, oauth, identity, github: new GitHubPR({ identity }) };
+  try {
+    if (!readOnly) await store.init();
+    else await store.health();
+    const oauth = new GitHubOAuth({ device: true });
+    let cipher;
+    if (readOnly) {
+      let key;
+      try { key = await readFile(join(data, 'identity-grant.key')); } catch { fail('Stored DEVICE grant key is unavailable; no key was created.'); }
+      if (key.length !== 32) fail('Stored DEVICE grant key is invalid.');
+      cipher = { open(value) {
+        const raw = Buffer.from(value, 'base64');
+        if (raw.length < 29) fail('Stored DEVICE grant is invalid.');
+        const decipher = createDecipheriv('aes-256-gcm', key, raw.subarray(0, 12));
+        decipher.setAuthTag(raw.subarray(12, 28));
+        return JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'));
+      } };
+    } else cipher = await grantCipher(data);
+    const identity = new Identity(store, { oauth, seed: readOnly ? [] : liveAccounts, cipher });
+    if (!readOnly) await identity.init();
+    return { store, oauth, identity, github: new GitHubPR({ identity }) };
+  } catch (error) { await store.close().catch(() => {}); throw error; }
 }
 async function livePreflight() {
   const input = JSON.parse(process.argv[4] || '{}');
@@ -512,6 +536,44 @@ async function livePreflight() {
       accounts.push({ id: verified.id, login: verified.login, repository, ...(supplied ? { head: supplied.head, sha: supplied.sha } : {}) });
     }
     emit({ accounts });
+  } finally { await deployment.store.close(); }
+}
+async function followPreflight() {
+  const { followPreflightOptions, followGrantState, followGrantFailure, followScratch, followPreflightResult } = await import(join(source, 'scripts', 'ubuntu.js'));
+  const raw = JSON.parse(process.argv[4] || '{}');
+  if (raw.id && raw.id !== id) fail('Follow preflight deployment ID mismatch.');
+  const input = followPreflightOptions(['--id', id, ...Object.entries(raw).flatMap(([key, value]) => key === 'id' ? [] : [`--${key}-head`, value.head, `--${key}-sha`, value.sha])]);
+  const deployment = await liveIdentity(true);
+  try {
+    const accounts = [];
+    for (const [index, account] of liveAccounts.entries()) {
+      const repository = index ? 'dunalduck2/archon-lite-arena-bob' : 'dunalduck0/archon-lite-arena';
+      const stored = await deployment.store.account(account.id);
+      if (stored && (stored.id !== account.id || stored.login?.toLowerCase() !== account.login || stored.admitted !== true)) fail('Stored DEVICE account ownership or admission mismatch.');
+      const encrypted = stored ? await deployment.store.grant(account.id) : null;
+      const grant = followGrantState(encrypted, deployment.identity.cipher);
+      const value = { id: account.id, login: account.login, repository, grant };
+      if (grant.state === 'valid') {
+        let token;
+        try {
+          token = await deployment.github.credential(account);
+          const verified = await deployment.oauth.account({ token });
+          if (verified.id !== account.id || verified.login.toLowerCase() !== account.login) fail('Independent GitHub DEVICE identity mismatch.');
+          value.verified = true;
+        } catch (error) {
+          if (error.message === 'Independent GitHub DEVICE identity mismatch.') throw error;
+          value.grant = followGrantFailure(grant, error);
+        }
+        if (value.verified) {
+          const supplied = input[index ? 'bob' : 'alice'];
+          Object.assign(value, await followScratch({ github: deployment.github, token, account, repository, supplied, enumerate: !input.alice && !input.bob }));
+        }
+      }
+      accounts.push(value);
+    }
+    const result = followPreflightResult(accounts);
+    result.database = { ready: true, volume: (await dbStatus()).volume, volumePresent: true };
+    emit(result);
   } finally { await deployment.store.close(); }
 }
 async function liveHttp() {
@@ -577,6 +639,7 @@ try {
     case 'observe': await observe(); break;
     case 'observe-artifacts': await observeArtifacts(); break;
     case 'live-preflight': await livePreflight(); break;
+    case 'follow-preflight': await followPreflight(); break;
     case 'live-http': await liveHttp(); break;
     case 'live-github': await liveGithub(); break;
     case 'cleanup': await cleanup(); break;

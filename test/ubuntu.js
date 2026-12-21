@@ -16,7 +16,8 @@ const storeOnly = process.argv.includes('--store-only');
 const selectionCheck = process.argv.includes('--selection-check');
 const sdkFlag = process.argv.includes('--sdk');
 const liveStatusFlag = process.argv.includes('--live-status');
-const backend = databaseOnly || storeOnly || selectionCheck ? 'postgres' : ubuntu.backendSelection();
+const followPreflightFlag = process.argv.includes('--follow-preflight');
+const backend = databaseOnly || storeOnly || selectionCheck || followPreflightFlag ? 'postgres' : ubuntu.backendSelection();
 const identity = process.env.IDENTITY_MODE || 'shared';
 const shared = identity === 'shared';
 const options = { backend, identity, ...(shared ? { oauth: 'standin', seed: 'synthetic' } : {}) };
@@ -1044,6 +1045,14 @@ async function liveStatus() {
   assert.equal(correlation.independent.headSha, linked.headSha);
   console.log(`PASS: live status nonce=${nonce} session=${aliceSession} runs=${runs.map(run => run.id).join(',')} intent=${linked.id} pr=${linked.pr.number} sha=${linked.headSha} bob=${bobLinked?.pr.number || 'reader'} independent=Edge/HTTP/SQL/GitHub`);
 }
+async function followPreflight() {
+  if (selectionCheck || databaseOnly || storeOnly || sdkFlag || forced || liveStatusFlag) throw new Error('Follow preflight cannot combine with live status, offline, forced or synthetic flags.');
+  const input = ubuntu.followPreflightOptions(process.argv.slice(2));
+  if (!await remoteExists(input.id)) throw new Error('Follow preflight requires the existing owned PostgreSQL/grant deployment.');
+  const result = await ubuntu.liveFollowPreflight(input.id, input);
+  console.log(JSON.stringify(result));
+  if (!result.ok) process.exitCode = result.failure === 'no_candidate' ? 2 : 1;
+}
 function selectionChecks() {
   assert.equal(ubuntu.backendSelection(''), 'postgres');
   assert.equal(ubuntu.backendSelection('postgres'), 'postgres');
@@ -1060,7 +1069,9 @@ function selectionChecks() {
   assert.throws(() => ubuntu.observationQuery("x' OR true"), /session ID/);
 }
 try {
-  if (liveStatusFlag) {
+  if (followPreflightFlag) {
+    try { await followPreflight(); } catch (error) { console.error(error.message.replace(/(?:token|credential|password)[^\n]*/gi, '[redacted]')); process.exitCode = 1; }
+  } else if (liveStatusFlag) {
     await liveStatus();
     completed = true;
   } else if (selectionCheck) {

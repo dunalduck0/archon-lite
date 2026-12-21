@@ -139,3 +139,8 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - Verification: offline 104/104, typecheck, disposable standalone/shared Edge and whitespace passed; owned Ubuntu real PostgreSQL `--pr-sql` passed for M-18 protected HTTP projection/controls and M-17 polling; optional M-19 real PostgreSQL race/restart passed (1/1), including explicit/automatic dedupe and lost-response recovery. Independent quality and security reviews approved.
 - Live v0.8 evidence retained separately: scratch PR #5 was explicitly merged through the real adapter at tested head `ad9e4da647b53b043d0da3a315a10863dc025f5d` and GitHub-confirmed result `74027ddcca88f44d0f3179334e17dbb91ff10bdd`; not an end-to-end SDK automatic follow/merge proof.
 - Deferred: M-20 existing disposable head preflight, M-21 Bob live follow and M-22 Alice unattended end-to-end merge. No new DEVICE sign-in was requested; stored grants were reused.
+
+## M-20 continuation
+
+- 2026-12-21: implemented read-only follow preflight, exact head/PR inventory and sanitized per-account stored grant expiry. Offline 112/112, typecheck and whitespace passed; independent quality/security review approved, including the grant-expiry race fix.
+- Real owned Ubuntu PostgreSQL preflight returned `grant_unavailable` (expected exit 1), `ready: true`, preserved volume `c5-postgres-c5-78dc4bdcc6094e38b08bc9308f4ac5b0-data`, and both stored grant expiries; no GitHub mutation or sign-in was issued. Bob manual sign-in queued for morning; Alice remains blocked at the token limit.

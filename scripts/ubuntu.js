@@ -46,6 +46,146 @@ export function liveStatusOptions(args = []) {
   if (result.number !== undefined && !result.session) throw new Error('--number requires --session.');
   return result;
 }
+const followHead = value => typeof value === 'string' && value.startsWith('c5/') && value.length <= 255 && !value.endsWith('/') && !value.endsWith('.') && !value.includes('..') && !value.includes('@{') && !/[\s\x00-\x20\x7f~^:?*[\]\\]/.test(value) && !value.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock'));
+const followSha = value => typeof value === 'string' && /^[a-fA-F0-9]{40}$/.test(value);
+const sameFollowSha = (left, right) => followSha(left) && followSha(right) && left.toLowerCase() === right.toLowerCase();
+const followFailure = message => { throw new Error(message); };
+export function followPreflightOptions(args = []) {
+  const result = {}; const known = new Set(['--id', '--alice-head', '--alice-sha', '--bob-head', '--bob-sha']);
+  for (let index = 0; index < args.length; index++) {
+    const flag = args[index];
+    if (flag === '--follow-preflight') continue;
+    if (!known.has(flag)) followFailure(`Unsupported follow preflight flag: ${flag}`);
+    const value = args[++index];
+    if (!value || value.startsWith('--')) followFailure(`Missing value for ${flag}.`);
+    if (flag === '--id') { if (!valid(value)) followFailure('Invalid deployment ID.'); if (result.id) followFailure('Duplicate deployment ID.'); result.id = value; continue; }
+    const account = flag.includes('alice') ? 'alice' : 'bob'; const field = flag.endsWith('-head') ? 'head' : 'sha';
+    if (field === 'head' && !followHead(value)) followFailure('Invalid scratch head; use an existing c5/ branch.');
+    if (field === 'sha' && !followSha(value)) followFailure('Invalid head SHA.');
+    (result[account] ||= {});
+    if (result[account][field]) followFailure(`Duplicate ${flag}.`);
+    result[account][field] = value;
+  }
+  if (!result.id) followFailure('Follow preflight requires --id for the owned PostgreSQL/grant deployment.');
+  for (const account of ['alice', 'bob']) if (result[account] && (!result[account].head || !result[account].sha)) followFailure(`Follow ${account} head requires its exact SHA.`);
+  return result;
+}
+export function followGrantState(encrypted, cipher, now = Date.now()) {
+  if (!encrypted) return { state: 'missing' };
+  let grant;
+  try {
+    grant = cipher.open(encrypted);
+    if (typeof grant?.token !== 'string' || !grant.token) return { state: 'invalid' };
+    if (grant.expiresAt !== undefined && (typeof grant.expiresAt !== 'string' || !Number.isFinite(Date.parse(grant.expiresAt)))) return { state: 'invalid' };
+  } catch { return { state: 'invalid' }; }
+  if (grant.expiresAt && Date.parse(grant.expiresAt) <= now) return { state: 'expired', expiresAt: grant.expiresAt };
+  return { state: 'valid', ...(grant.expiresAt ? { expiresAt: grant.expiresAt } : {}) };
+}
+export function followGrantFailure(grant, error, now = Date.now()) {
+  if (grant?.state === 'valid' && (grant.expiresAt && Date.parse(grant.expiresAt) <= now || error?.status === 403 && /authorization expired/i.test(error.message || ''))) return { ...grant, state: 'expired' };
+  return { ...grant, state: 'unavailable' };
+}
+const followRef = (value, head) => {
+  if (value?.ref !== `refs/heads/${head}` || value.object?.type !== 'commit' || !followSha(value.object.sha)) followFailure('Independent GitHub scratch head is unavailable.');
+  return value.object.sha;
+};
+const followPage = (value, path) => {
+  if (!Array.isArray(value?.data)) followFailure('Independent GitHub scratch inventory is unavailable.');
+  if (value.link !== undefined && value.link !== null && typeof value.link !== 'string') followFailure('Independent GitHub scratch inventory pagination is unavailable.');
+  if (typeof value.link === 'string' && /(?:^|[;,])\s*rel\s*=\s*"?next"?/i.test(value.link)) {
+    const next = value.link.split(',').map(item => item.trim()).find(item => /(?:^|;)\s*rel\s*=\s*"?next"?/i.test(item));
+    const url = next?.match(/^<([^>]+)>/)?.[1];
+    try {
+      const target = new URL(url);
+      const route = new URL(path, 'https://api.github.com').pathname;
+      if (target.origin !== 'https://api.github.com' || target.pathname !== route && !target.pathname.startsWith('/repositories/') || target.pathname.startsWith('/repositories/') && !route.endsWith(target.pathname.split('/').slice(3).join('/'))) followFailure();
+    } catch { followFailure('Independent GitHub scratch inventory pagination is unavailable.'); }
+    return true;
+  }
+  return false;
+};
+async function followPages(github, token, path) {
+  const values = []; let next = false;
+  for (let index = 1; index <= 10; index++) {
+    const response = await github.request(token, `${path}${path.includes('?') ? '&' : '?'}per_page=100${index > 1 ? `&page=${index}` : ''}`, { read: true });
+    next = followPage(response, path);
+    if (response.data.length > 100) followFailure('Independent GitHub scratch inventory is unavailable.');
+    values.push(...response.data);
+    if (!next) return values;
+    if (index === 10 || response.data.length === 0) followFailure('Independent GitHub scratch inventory pagination is unavailable.');
+  }
+  return values;
+}
+function followPR(value, repository, head) {
+  if (!Number.isSafeInteger(value?.number) || value.number < 1 || !['open', 'closed'].includes(value.state) || value.base?.ref !== 'main' || value.head?.ref !== head || value.base?.repo?.full_name && value.base.repo.full_name.toLowerCase() !== repository || value.head?.repo?.full_name && value.head.repo.full_name.toLowerCase() !== repository || value.html_url !== `https://github.com/${repository}/pull/${value.number}`) followFailure('Independent GitHub PR history identity mismatch.');
+  if (!followSha(value.head?.sha)) followFailure('Independent GitHub PR history head SHA is unavailable.');
+  return { number: value.number, state: value.merged === true || value.merged_at ? 'merged' : value.state, legacy: repository === 'dunalduck0/archon-lite-arena' && [3, 5].includes(value.number) };
+}
+function followPolicy(account, status, headSha) {
+  if (account.login !== 'dunalduck0') return { required: false, state: status.state, ci: 'unknown', blockers: status.state === 'head_changed' || !sameFollowSha(status.headSha, headSha) ? ['head_changed'] : [] };
+  const blockers = new Set();
+  if (status.state === 'head_changed' || !sameFollowSha(status.headSha, headSha)) return { required: true, state: 'head_changed', ci: 'unknown', blockers: ['head_changed'] };
+  if (status.state !== 'open') blockers.add('pr_not_open');
+  const checks = Array.isArray(status.checks) ? status.checks.filter(check => check?.required === true || /(?:^|[ /])test$/i.test(check?.name || '')) : [];
+  if (!checks.some(check => /(?:^|[ /])test$/i.test(check.name || ''))) blockers.add('checks_unknown');
+  else if (checks.some(check => check.state === 'failing')) blockers.add('checks_failing');
+  else if (checks.some(check => check.state === 'pending')) blockers.add('checks_pending');
+  else if (checks.some(check => check.state !== 'passing' || !sameFollowSha(check.headSha, headSha))) blockers.add('checks_unknown');
+  const reviews = Array.isArray(status.reviews) ? status.reviews : [];
+  if (reviews.some(review => review?.state === 'CHANGES_REQUESTED')) blockers.add('changes_requested');
+  else if (!reviews.some(review => review?.state === 'APPROVED' && sameFollowSha(review.headSha, headSha))) blockers.add('review_unknown');
+  if (status.reviewRequests?.length) blockers.add('review_requested');
+  if (status.mergeable !== true || status.mergeableState !== 'clean') blockers.add(status.mergeableState === 'behind' ? 'branch_behind' : ['blocked', 'dirty', 'unstable'].includes(status.mergeableState) ? 'branch_blocked' : 'branch_unknown');
+  if (Array.isArray(status.gateBlockers)) for (const item of status.gateBlockers) if (typeof item === 'string' && item !== 'pr_not_open') blockers.add(item);
+  return { required: true, state: status.state, ci: status.ci === 'passing' && !blockers.has('checks_unknown') && !blockers.has('checks_failing') && !blockers.has('checks_pending') ? 'passing' : ['pending', 'failing'].includes(status.ci) ? status.ci : 'unknown', blockers: [...blockers] };
+}
+export async function followScratch({ github, token, account, repository, supplied, enumerate = false }) {
+  if (!token || !['dunalduck0', 'dunalduck2'].includes(account?.login) || repository !== (account.login === 'dunalduck0' ? 'dunalduck0/archon-lite-arena' : 'dunalduck2/archon-lite-arena-bob')) followFailure('Independent GitHub scratch target mismatch.');
+  const owner = repository.split('/')[0];
+  const target = (await github.request(token, `/repos/${repository}`, { read: true })).data;
+  if (target?.full_name?.toLowerCase() !== repository || target.default_branch !== 'main' || target.owner?.login?.toLowerCase() !== owner) followFailure('Independent GitHub scratch target mismatch.');
+  const main = followRef((await github.request(token, `/repos/${repository}/git/ref/heads/main`, { read: true })).data, 'main');
+  const heads = [];
+  if (supplied) {
+    if (!followHead(supplied.head) || !followSha(supplied.sha)) followFailure('Invalid explicit scratch head or SHA.');
+    const sha = followRef((await github.request(token, `/repos/${repository}/git/ref/heads/${encodeURIComponent(supplied.head)}`, { read: true })).data, supplied.head);
+    if (!sameFollowSha(sha, supplied.sha)) followFailure('Independent GitHub scratch head SHA mismatch.');
+    heads.push({ head: supplied.head, sha });
+  } else if (enumerate) {
+    const refs = await followPages(github, token, `/repos/${repository}/git/matching-refs/heads/c5/`);
+    for (const value of refs) {
+      if (typeof value?.ref !== 'string' || !value.ref.startsWith('refs/heads/')) followFailure('Independent GitHub scratch inventory ref is unavailable.');
+      const head = value.ref.slice('refs/heads/'.length);
+      if (head.startsWith('c5/') && !followHead(head)) followFailure('Independent GitHub scratch inventory head is invalid.');
+      if (!followHead(head)) continue;
+      heads.push({ head, sha: followRef(value, head) });
+    }
+    heads.sort((a, b) => a.head.localeCompare(b.head));
+  }
+  const result = [];
+  for (const candidate of heads) {
+    if (result.some(item => item.head === candidate.head)) followFailure('Independent GitHub scratch inventory has a duplicate head.');
+    const comparison = (await github.request(token, `/repos/${repository}/compare/${main}...${candidate.sha}`, { read: true })).data;
+    if (!Number.isSafeInteger(comparison?.ahead_by) || comparison.ahead_by < 0 || !Number.isSafeInteger(comparison.behind_by) || comparison.behind_by < 0 || !['ahead', 'behind', 'diverged', 'identical'].includes(comparison.status) || comparison.status === 'identical' && (comparison.ahead_by !== 0 || comparison.behind_by !== 0) || comparison.status === 'ahead' && (comparison.ahead_by === 0 || comparison.behind_by !== 0) || comparison.status === 'behind' && (comparison.ahead_by !== 0 || comparison.behind_by === 0) || comparison.status === 'diverged' && (!comparison.ahead_by || !comparison.behind_by)) followFailure('Independent GitHub comparison to main is unavailable.');
+    const history = (await followPages(github, token, `/repos/${repository}/pulls?state=all&base=main&head=${encodeURIComponent(`${owner}:${candidate.head}`)}`)).map(value => followPR(value, repository, candidate.head));
+    const policies = [];
+    for (const item of history.filter(item => !item.legacy)) {
+      const status = await github.status({ repository, base: 'main', head: candidate.head, headSha: candidate.sha, number: item.number, actor: account }, true);
+      if (!status || typeof status.state !== 'string') followFailure('Independent GitHub PR policy is unavailable.');
+      policies.push(followPolicy(account, status, candidate.sha));
+    }
+    const consumed = history.length > 0;
+    const policy = policies.length ? { ...policies[0], blockers: [...new Set(policies.flatMap(item => item.blockers))] } : { required: account.login === 'dunalduck0', state: 'unused', ci: 'unknown', blockers: [] };
+    const reason = consumed ? 'consumed' : comparison.ahead_by === 0 ? 'not_ahead' : comparison.behind_by ? 'behind_main' : undefined;
+    result.push({ ...candidate, aheadBy: comparison.ahead_by, behindBy: comparison.behind_by, history, ...(consumed ? { consumed: true } : {}), policy, eligible: !reason && policy.blockers.length === 0, ...(reason ? { reason } : {}) });
+  }
+  return { repository, main, heads: result };
+}
+export function followPreflightResult(accounts) {
+  const grants = accounts.filter(account => account.grant?.state !== 'valid');
+  const candidates = accounts.flatMap(account => (account.heads || []).filter(head => head.eligible).map(head => ({ account: account.login, repository: account.repository, head: head.head, sha: head.sha })));
+  return { ok: !grants.length && candidates.length > 0, ...(grants.length ? { failure: 'grant_unavailable' } : !candidates.length ? { failure: 'no_candidate' } : {}), accounts, candidates };
+}
 export function pullRequestObservationQuery(session) {
   if (!sessionId(session)) throw new Error('Invalid observed session ID.');
   return `SELECT COALESCE(jsonb_agg(jsonb_build_object('id',p.id,'sessionId',p.session_id,'runId',p.run_id,'requestId',p.request_id,'operation',p.operation,'state',p.state,'actor',p.data->'actor','repository',p.data->'repository','base',p.data->'base','head',p.data->'head','headSha',p.data->'headSha','pr',p.data->'pr','lifecycle',p.data->'lifecycle') ORDER BY p.created_at,p.id),'[]'::jsonb) FROM c5_pull_requests p WHERE p.session_id='${session}';`;
@@ -262,6 +402,7 @@ export async function observePostgresPullRequests(id, session) {
   return JSON.parse(result.rows[0]);
 }
 export async function livePreflight(id, options) { return invoke(id, 'live-preflight', JSON.stringify(options)); }
+export async function liveFollowPreflight(id, options) { return invoke(id, 'follow-preflight', JSON.stringify(options)); }
 export async function liveGithub(id, account, repository, number) {
   if (!['alice', 'bob'].includes(account) || !['dunalduck0/archon-lite-arena', 'dunalduck2/archon-lite-arena-bob'].includes(repository) || !Number.isSafeInteger(number) || number < 1) throw new Error('Invalid live GitHub observation.');
   return invoke(id, 'live-github', JSON.stringify({ account, repository, number }));
