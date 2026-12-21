@@ -138,6 +138,12 @@ const reviewArguments = input => {
   return { intentId: input.intentId, requestId: input.requestId };
 };
 const repairArguments = input => {
+  if (object(input) && Object.hasOwn(input, 'comment')) {
+    const { comment, ...value } = input;
+    const args = reviewArguments(value);
+    if (typeof comment !== 'string' || !comment.trim() || comment.length > 4000) throw failure(400, 'Invalid pull request comment.');
+    return { ...args, comment };
+  }
   if (object(input) && Object.hasOwn(input, 'edits')) {
     const { edits, ...value } = input;
     const args = reviewArguments(value);
@@ -461,6 +467,29 @@ export class GitHubPR {
     }
     if (pr.state === 'open' || pr.state === 'closed') return { found: false, definitive: true };
     throw unavailable();
+  }
+  async commentFind(value) {
+    this.allowed(value, value.actor);
+    if (!Number.isSafeInteger(value.number) || value.number < 1 || typeof value.comment !== 'string') throw unavailable();
+    const token = await this.credential(value.actor);
+    await this.reviewHead(token, value);
+    const response = await this.request(token, `/repos/${value.repository}/issues/${value.number}/comments?per_page=100`, { read: true });
+    const data = page(response, true);
+    if (data.length >= 100 || typeof response.link === 'string' && /(?:^|[;,])\s*rel\s*=\s*"?next"?/i.test(response.link)) throw unavailable();
+    const found = data.filter(item => {
+      if (!object(item) || typeof item.body !== 'string' || typeof item.user?.login !== 'string' || !Number.isSafeInteger(item.id) || item.id < 1) throw unavailable();
+      return item.user.login.toLowerCase() === value.actor.login?.toLowerCase() && item.body === value.comment;
+    });
+    return found.length ? { found: true, id: found[0].id } : { found: false, definitive: true };
+  }
+  async comment(value) {
+    this.allowed(value, value.actor);
+    if (!Number.isSafeInteger(value.number) || value.number < 1 || typeof value.comment !== 'string') throw unavailable();
+    const token = await this.credential(value.actor);
+    await this.reviewHead(token, value);
+    const data = page(await this.request(token, `/repos/${value.repository}/issues/${value.number}/comments`, { method: 'POST', body: JSON.stringify({ body: value.comment }) }));
+    if (!Number.isSafeInteger(data.id) || data.id < 1 || data.body !== value.comment || data.user?.login?.toLowerCase() !== value.actor.login?.toLowerCase()) throw unavailable();
+    return { id: data.id };
   }
 }
 
@@ -824,6 +853,7 @@ export class PullRequests {
     const args = repairArguments(input);
     if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw failure(403, 'Pull request runtime scope is required.');
     if (!this.store?.pullRequestsSupported) throw failure(503, 'Pull requests are unavailable for this Store.');
+    if (args.comment !== undefined) return this.comment(args, scope);
     scope = { ...scope, allowWaiting: true };
     const key = `pr-lifecycle:${scope.sessionId}:${args.intentId}`;
     const lock = this.store.prOperationLock ? operation => this.store.prOperationLock(key, operation) : operation => operation();
@@ -933,6 +963,55 @@ export class PullRequests {
         return this.repairFinish(entry, scope, 'pending');
       } finally { if (waiting) await scope.release?.(); }
     }));
+  }
+  async comment(args, scope) {
+    if (typeof this.githubPR?.commentFind !== 'function' || typeof this.githubPR?.comment !== 'function') throw unavailable();
+    const safe = await sanitized(args.comment, this.currentRedactor());
+    if (safe !== args.comment) throw failure(403, 'Pull request comment contains sensitive content.');
+    const hash = taskHash(JSON.stringify([args.intentId, args.comment]));
+    const key = `pr-comment:${scope.sessionId}:${args.intentId}`;
+    const lock = this.store.prOperationLock ? operation => this.store.prOperationLock(key, operation) : operation => operation();
+    const publicComment = entry => ({ intentId: entry.intentId, requestId: entry.requestId, state: entry.state, ...(entry.commentId ? { id: entry.commentId } : {}) });
+    return this.store.prLock(() => lock(async () => {
+      let entry; let parent; let replay = false;
+      await this.store.prAccess(scope, async data => {
+        entry = data.entries.find(item => item.sessionId === scope.sessionId && item.runId === scope.runId && item.operation === 'pr_comment' && item.requestId === args.requestId);
+        parent = data.entries.find(item => item.sessionId === scope.sessionId && item.id === args.intentId && item.operation === 'pr_open');
+        if (entry) {
+          if (entry.intentId !== args.intentId || entry.actor?.id !== scope.actor.id || entry.fieldsHash !== hash) throw conflict();
+          if (entry.state === 'confirmed') { replay = true; return; }
+        }
+        if (!parent) throw failure(404, 'Pull request intent not found.');
+        if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may comment.');
+        if (!parent.pr) throw failure(409, 'Pull request is not linked.');
+        if (!data.active) throw stale();
+        if (!entry) {
+          entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_comment', requestId: args.requestId, intentId: parent.id, actor: actor(scope.actor), fieldsHash: hash, body: safe, state: 'pending', createdAt: new Date().toISOString() };
+          data.entries.push(entry); await data.save();
+        }
+      });
+      if (replay) return publicComment(entry);
+      const value = { repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, comment: args.comment };
+      let remote;
+      try { remote = await this.githubPR.commentFind(value); } catch (error) { if (error instanceof ServiceError && [403, 409].includes(error.status)) throw error; throw unavailable(); }
+      if (remote?.found === true && Number.isSafeInteger(remote.id) && remote.id > 0) return this.commentConfirm(entry, scope, remote.id);
+      if (remote?.found !== false || remote.definitive !== true) throw unavailable();
+      let result;
+      try { result = await this.githubPR.comment(value); } catch (error) { if (error instanceof ServiceError && [403, 409].includes(error.status)) throw error; throw unavailable(); }
+      if (!Number.isSafeInteger(result?.id) || result.id < 1) throw unavailable();
+      return this.commentConfirm(entry, scope, result.id);
+    }));
+  }
+  async commentConfirm(entry, scope, id) {
+    let result;
+    await this.store.prAccess(scope, async data => {
+      if (!data.active && !scope.recovery) throw stale();
+      const current = data.entries.find(item => item.id === entry.id);
+      if (!current) throw conflict();
+      if (current.state === 'confirmed' && current.commentId !== id) throw conflict();
+      current.state = 'confirmed'; current.commentId = id; await data.save(); result = current;
+    });
+    return { intentId: result.intentId, requestId: result.requestId, state: result.state, id };
   }
   async repairBegin(parent, scope, args, target, failure) {
     let entry;
@@ -1122,16 +1201,25 @@ export class PullRequests {
     const pending = await this.store.prPending();
     for (const entry of pending) {
       try {
-        const key = `pr-lifecycle:${entry.sessionId}:${entry.intentId}`;
+        const key = `${entry.operation === 'pr_comment' ? 'pr-comment' : 'pr-lifecycle'}:${entry.sessionId}:${entry.intentId}`;
         const run = async () => {
           const admission = this.options.admission?.();
-          const scope = { sessionId: entry.sessionId, runId: entry.runId, actor: entry.actor, recovery: true, ...(mergeOperation(entry) ? { recoverFollow: true } : {}), ...(admission ? { checkAdmission: () => admission(entry.actor) } : {}) };
+          const scope = { sessionId: entry.sessionId, runId: entry.runId, actor: entry.actor, recovery: true, ...(mergeOperation(entry) || entry.operation === 'pr_comment' ? { recoverFollow: true } : {}), ...(admission ? { checkAdmission: () => admission(entry.actor) } : {}) };
           let current;
           await this.store.prAccess(scope, async data => {
             current = data.entries.find(item => item.id === entry.id);
             if (!current || current.pr || current.state !== 'pending' || !data.recoverable) { current = undefined; return; }
           });
           if (!current) return;
+          if (current.operation === 'pr_comment') {
+            if (typeof this.githubPR?.commentFind !== 'function' || typeof current.body !== 'string') return;
+            let parent;
+            await this.store.prAccess(scope, async data => { parent = data.entries.find(item => item.id === current.intentId && item.operation === 'pr_open' && item.pr); });
+            if (!parent || parent.runId !== current.runId || parent.actor?.id !== current.actor?.id) return;
+            const remote = await this.githubPR.commentFind({ repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, comment: current.body });
+            if (remote?.found === true && Number.isSafeInteger(remote.id) && remote.id > 0) await this.commentConfirm(current, scope, remote.id);
+            return;
+          }
           if (repairOperation(current)) {
             if (!current.targetId) { if (current.failure) await this.repairFinish(current, scope, 'blocked', current.failure); return; }
             let parent; let target;
@@ -1180,7 +1268,7 @@ export class PullRequests {
           const found = await this.lookup(current, original);
           if (found) await this.link(current, found, scope);
         };
-        await this.store.prLock(() => (reviewOperation(entry) || mergeOperation(entry) || repairOperation(entry)) && this.store.prOperationLock ? this.store.prOperationLock(key, run) : run());
+        await this.store.prLock(() => (reviewOperation(entry) || mergeOperation(entry) || repairOperation(entry) || entry.operation === 'pr_comment') && this.store.prOperationLock ? this.store.prOperationLock(key, run) : run());
       } catch { /* Recovery never restarts execution or exposes adapter failures. */ }
     }
   }

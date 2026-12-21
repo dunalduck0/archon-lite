@@ -127,6 +127,33 @@ test('M-46 code repair retries a lost push without re-editing or re-committing t
   assert.deepEqual(calls, ['edit', 'commit', 'test', 'push', 'test', 'remote']);
 });
 
+test('M-47 PR question answers reconcile by author and body without spending code repair attempts', async t => {
+  const c = await setup(t); const call = tools(c.adapter.calls[0]); let sends = 0; let remote = null; let loss = true;
+  c.remote.commentFind = async value => ({ found: remote !== null, ...(remote ? { id: remote } : { definitive: true }), ...(value.comment ? {} : {}) });
+  c.remote.comment = async value => { sends++; assert.equal(value.actor.id, 'alice'); assert.equal(value.comment, 'No code change is needed.'); remote = 19; if (loss) { loss = false; throw new Error('lost response'); } return { id: remote }; };
+  const args = { ...input(c, 'answer'), comment: 'No code change is needed.' };
+  await assert.rejects(call.pr_repair(args), /GitHub PR adapter unavailable/);
+  assert.equal((await call.pr_repair(args)).id, 19);
+  assert.equal(sends, 1);
+  assert.equal((await call.pr_repair(args)).state, 'confirmed');
+  assert.equal(sends, 1);
+  await assert.rejects(call.pr_repair({ ...args, comment: 'different' }), status(409));
+  await assert.rejects(call.pr_repair({ ...input(c, 'secret'), comment: 'ghp_1234567890abcdefghijklmnopqrstuvwxyz' }), status(403));
+  await assert.rejects(call.pr_repair({ ...args, edits: [{ path: 'a', content: 'b' }] }), status(400));
+  assert.equal((await c.sessions.store.prPending()).filter(item => item.operation === 'pr_repair').length, 0);
+});
+
+test('M-47 stopped run recovery confirms a lost PR comment without resending', async t => {
+  const c = await setup(t); const call = tools(c.adapter.calls[0]); let sends = 0;
+  c.remote.commentFind = async () => ({ found: sends > 0, ...(sends ? { id: 20 } : { definitive: true }) });
+  c.remote.comment = async () => { sends++; throw new Error('lost response'); };
+  await assert.rejects(call.pr_repair({ ...input(c, 'recover'), comment: 'No change required.' }), /GitHub PR adapter unavailable/);
+  await c.sessions.stop(c.id, c.run.id, alice);
+  await c.sessions.pullRequests.recover();
+  assert.equal(sends, 1);
+  assert.equal((await c.sessions.store.prPending()).filter(item => item.operation === 'pr_comment').length, 0);
+});
+
 test('M-11 reconciles lost reviewer and merge requests without duplicate writes or budget consumption', async t => {
   const c = await setup(t); const call = tools(c.adapter.calls[0]);
   c.remote.state.loss = true;

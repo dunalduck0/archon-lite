@@ -149,6 +149,24 @@ test('M-08 real GitHub status checks exact SHA, gates, pagination and safe error
   await assert.rejects(github.status({ ...value, head: 'main' }), status(403));
 });
 
+test('M-47 real GitHub PR comment lookup and write use the exact head and original author', async () => {
+  const repository = 'dunalduck0/archon-lite-arena'; const actor = { id: 'alice', login: 'dunalduck0' };
+  const value = { repository, base: 'main', head: 'c5/test', headSha: sha, number: 3, actor, comment: 'No code change.' };
+  let remote = null; let changed = false; const calls = [];
+  const github = new GitHubPR({ identity: { credential: async () => ({ token: 'token', scopes: ['repo'] }) }, fetcher: async (url, options) => {
+    calls.push([url, options.method, options.body]);
+    const data = url.endsWith('/pulls/3') ? { state: 'open', head: { sha: changed ? 'b'.repeat(40) : sha } } : options.method === 'POST' ? (remote = { id: 19, body: JSON.parse(options.body).body, user: { login: 'dunalduck0' } }) : remote ? [remote] : [{ id: 18, body: value.comment, user: { login: 'other' } }];
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => data };
+  } });
+  assert.deepEqual(await github.commentFind(value), { found: false, definitive: true });
+  assert.deepEqual(await github.comment(value), { id: 19 });
+  assert.deepEqual(await github.commentFind(value), { found: true, id: 19 });
+  assert.equal(calls.filter(([, method]) => method === 'POST').length, 1);
+  changed = true;
+  await assert.rejects(github.comment(value), error => error.status === 409);
+  assert.equal(calls.filter(([, method]) => method === 'POST').length, 1);
+});
+
 test('T-17 registered observation explicitly checks linked SHA and persists safe CI separately', async t => {
   const simulator = createPRSimulator();
   const c = await setup(t, simulator);

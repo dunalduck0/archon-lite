@@ -46,6 +46,8 @@ Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair ea
 
 **M-46:** Resume the original SDK once for each known PR feedback blocker/head, at most three dispatches per follow. Keep the active tool scope while repairing a prior blocked merge; expose bounded, redacted changes-requested review text as untrusted data. Reconcile a lost repair push without editing or committing again; a passing test clears a prior failed/blocked verification only when the repair is confirmed. Live GitHub/SDK continuation remains separate.
 
+**M-47:** `pr_repair` can answer a linked PR question with bounded safe comment text without edits or spending a repair attempt. Record pending/confirmed, reconcile exact author/body before retry and refuse changed heads or unsafe content.
+
 ## Roadmap
 
 M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-34 are done. M-35 is independent of discovery and live gates. Keep both continuation triggers and SDK proof together: neither registry selection nor adapter resume alone establishes original-run continuity.

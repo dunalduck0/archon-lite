@@ -123,6 +123,25 @@ async function feedbackIntegration() {
   assert.equal(calls.length, 2);
   await first.close(); await second.close(); await observer.end();
 }
+async function commentIntegration() {
+  const observer = new pg.Client({ connectionString: url }); await observer.connect();
+  const adapter = { select: () => ({ mode: 'fixture' }), start() { return { cancel() {} }; } };
+  let remote = null;
+  const githubPR = { async open(value) { return { number: 3, url: `https://github.com/${value.repository}/pull/3` }; }, async commentFind() { return remote ? { found: true, id: remote } : { found: false, definitive: true }; }, async comment() { remote = 19; throw new Error('lost response'); } };
+  const sessions = new Sessions(makeStore(), adapter, { shared: true, identity: { admitted: async () => true }, githubPR });
+  const actor = { id: 'alice', login: 'dunalduck0' };
+  const id = (await sessions.create(actor)).id;
+  const run = await sessions.submit(id, 'comment integration', 'comment-integration', actor);
+  const scope = await sessions.prScope(id, run.id, 0, actor);
+  const opened = await sessions.pullRequests.open({ requestId: 'open-comment', repository: 'dunalduck0/archon-lite-arena', base: 'main', head: 'c5/comment', headSha: 'a'.repeat(40), title: 'Comment integration' }, scope);
+  const repair = await sessions.prReviewScope(id, run.id, 0, actor);
+  await assert.rejects(sessions.pullRequests.repair({ intentId: opened.id, requestId: 'comment', comment: 'No code change needed.' }, repair), /GitHub PR adapter unavailable/);
+  assert.equal((await observer.query("SELECT state FROM c5_pull_requests WHERE operation='pr_comment' AND run_id=$1", [run.id])).rows[0].state, 'pending');
+  await sessions.stop(id, run.id, actor);
+  await sessions.pullRequests.recover();
+  assert.deepEqual((await observer.query("SELECT state,data->>'commentId' AS comment FROM c5_pull_requests WHERE operation='pr_comment' AND run_id=$1", [run.id])).rows, [{ state: 'confirmed', comment: '19' }]);
+  await sessions.close(); await observer.end();
+}
 async function backupRecovery() {
   const root = await mkdtemp(join(tmpdir(), 'c5-backup-')); const data = join(root, 'data'); const destination = join(root, 'backup'); const source = join(root, 'source');
   const container = `c5-postgres-${deployment}`; const target = 'c5-postgres-backup';
@@ -278,8 +297,9 @@ await pullRequestsIntegration(url);
 await identityIntegration(url, helper);
 await activeRecovery();
 await feedbackIntegration();
+await commentIntegration();
 await backupRecovery();
-console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery / registered active SDK exact ID restart / durable feedback dispatch and replay / real PostgreSQL backup restore and retained protected key and worktree data');
+console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery / registered active SDK exact ID restart / durable feedback dispatch and replay / PR comment recovery / real PostgreSQL backup restore and retained protected key and worktree data');
 
 for (const server of servers) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); }
 for (const sessions of services) await sessions.close();
