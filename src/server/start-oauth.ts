@@ -40,15 +40,15 @@ export async function startOAuth() {
   ]);
   const reads = await openOAuthWorkspaceReads(database);
   const grants = await openOAuthGrantStore(database, grantKey, requireOAuthControlsSchema);
+  const store = createOAuthValidationStore(grants);
   const { C4_OAUTH_ACCESS_DIR: runtimeDirectory, C4_OAUTH_ACCESS_CLI: cliExecutable } = process.env;
   const slot = runtimeDirectory && cliExecutable ?
     createOAuthValidationSlot(join(homedir(), 'arena/c4'), async attempt => {
       const { createCopilotAccessRuntime } = await import('../model/copilot-access.ts');
       return createCopilotAccessRuntime({ runtimeDirectory, cliExecutable })(attempt);
-    }) : undefined;
+    }, store) : undefined;
   const provider = githubOAuth();
   const roster = [51274745, 371530974];
-  const store = createOAuthValidationStore(grants);
   const queue = slot && createOAuthValidationQueue({
     store,
     grants,

@@ -157,3 +157,11 @@
 | Does control follow the holder or browser? | Neither. Stop and Resume require current authority for the original author, including from another independently authorized browser. Peers still read shared status. |
 | What does Stop mean while there is no dispatcher? | Record a durable stopped state for the same request; Resume returns it to pending. Require matching revision and reconcile uncertainty by protected readback, not replay. |
 | Approve implementation and publication? | Yes, for undispatched requests, explicit additive migration, and controlled publication only. No cancellation or execution claim. |
+
+## v0.21
+
+| Question | Arena proxy decision |
+|---|---|
+| Enable free-text dispatch now? | No. Keep it off until runtime non-retention and no-retry behavior can be substantiated. Harden the existing fixed paths without changing their prompts. |
+| Release the shared slot as soon as the runner returns? | No. Require proven retirement, no unresolved intent and confirmed settlement when needed. Preserve the fence on uncertainty. |
+| Approve implementation and publication? | Yes, for fixed fencing with controlled verification only. Use public locked dependency reads if private offline metadata is incomplete; no live provider or release. |

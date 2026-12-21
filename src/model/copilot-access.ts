@@ -248,6 +248,7 @@ export function createCopilotAccessRunner(
       // A late cleanup after a deadline cannot reopen the fence.
       retirement.throwIfAborted();
       await rmdir(fence);
+      await syncDirectory(runtime.parent);
     } catch {
       return { status: 'retirement-unconfirmed' };
     }

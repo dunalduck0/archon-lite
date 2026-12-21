@@ -176,11 +176,11 @@ test('access proves the exact grant again and logout cancels the active attempt 
   const lab = harness({ async account(token) {
     proofs.push(token);
     return { status: 'verified', id: alice, login: 'test-author' };
-  } }, { async run(attempt) {
+  } }, { slot: { async runProbe(attempt) {
     entered.resolve(attempt);
     await release.promise;
     return { status: 'completed', retirement: 'confirmed' };
-  } });
+  } } });
   const gate = lab.create();
   try {
     await gate.start('a');

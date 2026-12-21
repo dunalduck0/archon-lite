@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { fork, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { openOAuthGrantStore, readOAuthGrantKey } from '../src/conversation/oauth-grant-store.ts';
@@ -62,7 +63,7 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
     },
     async isAllowed() { return true; },
     slot: {
-      async runValidation(attempt) {
+      async runValidation(attempt, finish) {
         if (busy) {
           busy = false;
           return { status: 'busy' };
@@ -72,7 +73,9 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
         assert.equal(await attempt.isCurrent(attempt.signal), true);
         order.push(attempt.token);
         if (order.length === 2) admitted.resolve();
-        return { status: 'completed', retirement: 'confirmed' };
+        const result = { status: 'completed', retirement: 'confirmed' } as const;
+        assert.equal(await finish(result), true);
+        return result;
       },
     },
   });
@@ -100,6 +103,7 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
     send(): Promise<void>;
     start?(): Promise<void>;
     retire?(): Promise<void>;
+    attemptMs?: number;
     source?: 'token' | 'oauth';
     missingReply?: boolean;
   }) {
@@ -148,7 +152,7 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
           },
         };
       },
-    }), { attemptMs: 8_000, retirementMs: 300 });
+    }), { attemptMs: controls.attemptMs ?? 8_000, retirementMs: 300 });
   }
 
   async function fixture(t: { after(clean: () => Promise<void>): void }) {
@@ -187,9 +191,10 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
       return request;
     }
     function queue(owner: Owner, runner: Runner, overrides?: Partial<Options>) {
+      const store = createOAuthValidationStore(owner);
       return createOAuthValidationQueue({
-        store: createOAuthValidationStore(owner), grants: owner, account, isAllowed,
-        slot: createOAuthValidationSlot(slotRoot, runner), ...overrides,
+        store, grants: owner, account, isAllowed,
+        slot: createOAuthValidationSlot(slotRoot, runner, store), ...overrides,
       });
     }
     const states = async () => (await query('SELECT state FROM public.c4_oauth_validation ORDER BY ordinal')).rows;
@@ -321,7 +326,7 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
         async send() { sending.resolve(); },
         missingReply: true,
         retire: () => retire.promise,
-      }));
+      }), createOAuthValidationStore(owner));
       const worker = f.queue(owner, controlledRunner(f.runtime, { async send() { assert.fail(); } }), { slot });
       const drain = worker.start();
       await sending.promise;
@@ -361,12 +366,220 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
     } finally { await owner.close(); }
   });
 
+  const probe = { token: token(alice.accountId), login, signal: new AbortController().signal, isCurrent: async () => true };
+
+  async function waitForLock(f: Awaited<ReturnType<typeof fixture>>, statement: string) {
+    const deadline = AbortSignal.timeout(2_000);
+    for (;;) {
+      const { rowCount } = await f.query(`SELECT 1 FROM pg_stat_activity
+        WHERE application_name = 'c4-transcript-writer' AND wait_event_type = 'Lock' AND query LIKE $1`, [statement]);
+      if (rowCount === 1) return;
+      await delay(20, undefined, { signal: deadline });
+    }
+  }
+
+  if (!childMode) test('ownership precedes blocked clearance; unconfirmed and unreadable clearance never enter', {
+    timeout: 65_000,
+  }, async t => {
+    const f = await fixture(t);
+    const owner = await f.open();
+    let entries = 0, starts = 0, sends = 0;
+    const run = controlledRunner(f.runtime, { async start() { starts++; }, async send() { sends++; } });
+    const runner: Runner = attempt => { entries++; return run(attempt); };
+    const fence = join(f.slotRoot, 'copilot-access-ownership');
+    try {
+      const store = createOAuthValidationStore(owner);
+      const slot = createOAuthValidationSlot(f.slotRoot, runner, store);
+      const locked = Promise.withResolvers<void>();
+      const unlock = Promise.withResolvers<void>();
+      const lock = sql(f.db.settings, async connection => {
+        await connection.query('BEGIN');
+        await connection.query('LOCK TABLE public.c4_oauth_validation IN ACCESS EXCLUSIVE MODE');
+        locked.resolve();
+        await unlock.promise;
+        await connection.query('COMMIT');
+      });
+      await Promise.race([locked.promise, lock]);
+      const running = slot.runProbe(probe);
+      try {
+        await waitForLock(f, 'SELECT NOT EXISTS (%');
+        assert.ok((await stat(fence)).isDirectory());
+        assert.deepEqual({ entries, starts, sends }, { entries: 0, starts: 0, sends: 0 });
+        const competitor = createOAuthValidationSlot(f.slotRoot, runner, store);
+        assert.deepEqual(await competitor.runProbe(probe), { status: 'fenced' });
+      } finally {
+        unlock.resolve();
+        await Promise.all([lock, running]);
+      }
+      assert.deepEqual(await running, { status: 'completed', retirement: 'confirmed' });
+      assert.deepEqual({ entries, starts, sends }, { entries: 1, starts: 1, sends: 1 });
+    } finally { await owner.close(); }
+    const fault = await withWriterAckFault(f.open);
+    try {
+      const slot = createOAuthValidationSlot(f.slotRoot, runner, createOAuthValidationStore(fault.value));
+      fault.arm();
+      assert.deepEqual(await slot.runProbe(probe), { status: 'unavailable' });
+      assert.equal(fault.dropped(), true);
+      assert.deepEqual(await f.states(), []);
+      assert.deepEqual(await readdir(f.slotRoot), []);
+    } finally { await fault.value.close(); }
+    const reopened = await f.open();
+    try {
+      await f.query('DROP INDEX public.c4_one_oauth_validation_fence');
+      const slot = createOAuthValidationSlot(f.slotRoot, runner, createOAuthValidationStore(reopened));
+      assert.deepEqual(await slot.runProbe(probe), { status: 'unavailable' });
+      assert.deepEqual({ entries, starts, sends }, { entries: 1, starts: 1, sends: 1 });
+      assert.deepEqual(await readdir(f.slotRoot), []);
+    } finally { await reopened.close(); }
+  });
+
+  if (!childMode) test('timed-out runner keeps ownership through a real late intent and original settlement', {
+    timeout: 65_000,
+  }, async t => {
+    const f = await fixture(t);
+    const owner = await f.open();
+    const request = await f.seed(owner);
+    const locked = Promise.withResolvers<void>();
+    const unlock = Promise.withResolvers<void>();
+    const returned = Promise.withResolvers<void>();
+    const settling = Promise.withResolvers<void>();
+    const completeSettlement = Promise.withResolvers<void>();
+    const lock = sql(f.db.settings, async connection => {
+      await connection.query('BEGIN');
+      await connection.query('SELECT ordinal FROM public.c4_oauth_validation FOR UPDATE');
+      locked.resolve();
+      await unlock.promise;
+      await connection.query('COMMIT');
+    });
+    const store = createOAuthValidationStore(owner);
+    let entries = 0, starts = 0, sends = 0, settlements = 0;
+    const run = controlledRunner(f.runtime, { attemptMs: 1_000,
+      async start() { starts++; }, async send() { sends++; } });
+    const runner: Runner = async attempt => {
+      entries++;
+      const result = await run(attempt);
+      returned.resolve();
+      return result;
+    };
+    const slot = createOAuthValidationSlot(f.slotRoot, runner, store);
+    const worker = f.queue(owner, runner, { slot, store: {
+      ...store,
+      async intent(ordinal) {
+        const intent = await store.intent(ordinal);
+        assert.ok(intent);
+        return { async settle(outcome) {
+          settlements++;
+          assert.deepEqual(outcome, { replyReceived: false, retirementConfirmed: true });
+          settling.resolve();
+          await completeSettlement.promise;
+          return intent.settle(outcome);
+        } };
+      },
+    } });
+    try {
+      await Promise.race([locked.promise, lock]);
+      const draining = worker.start();
+      await waitForLock(f, "UPDATE public.c4_oauth_validation SET state = 'send_intent'%");
+      await Promise.race([returned.promise, draining]);
+      assert.deepEqual(await f.states(), [{ state: 'queued' }]);
+      assert.deepEqual(await readdir(f.runtime), []);
+      assert.deepEqual(await readdir(f.slotRoot), ['copilot-access-ownership']);
+      assert.deepEqual(await slot.runProbe(probe), { status: 'busy' });
+      assert.deepEqual({ entries, starts, sends, settlements }, { entries: 1, starts: 1, sends: 0, settlements: 0 });
+      unlock.resolve();
+      await Promise.all([lock, Promise.race([settling.promise, draining])]);
+      assert.deepEqual(await f.states(), [{ state: 'send_intent' }]);
+      assert.deepEqual(await readdir(f.slotRoot), ['copilot-access-ownership']);
+      assert.deepEqual(await slot.runProbe(probe), { status: 'busy' });
+      completeSettlement.resolve();
+      await draining;
+      assert.deepEqual(await store.lookup(request), { status: 'failed' });
+      assert.deepEqual(await readdir(f.slotRoot), []);
+      assert.deepEqual({ entries, starts, sends, settlements }, { entries: 1, starts: 1, sends: 0, settlements: 1 });
+      assert.deepEqual(await slot.runProbe(probe), { status: 'completed', retirement: 'confirmed' });
+      assert.deepEqual({ entries, starts, sends, settlements }, { entries: 2, starts: 2, sends: 1, settlements: 1 });
+    } finally {
+      unlock.resolve();
+      completeSettlement.resolve();
+      try { await Promise.all([lock, worker.close()]); } finally { await owner.close(); }
+    }
+  });
+
+  if (!childMode) test('writer termination during retirement cannot settle or release ownership', {
+    timeout: 65_000,
+  }, async t => {
+    const f = await fixture(t);
+    const owner = await f.open();
+    const retiring = Promise.withResolvers<void>();
+    const retired = Promise.withResolvers<void>();
+    let entries = 0, sends = 0;
+    const run = controlledRunner(f.runtime, {
+      async send() { sends++; },
+      async retire() { retiring.resolve(); await retired.promise; },
+    });
+    const runner: Runner = attempt => { entries++; return run(attempt); };
+    const worker = f.queue(owner, runner);
+    try {
+      await f.seed(owner);
+      const draining = worker.start();
+      await Promise.race([retiring.promise, draining]);
+      assert.deepEqual(await f.states(), [{ state: 'send_intent' }]);
+      assert.deepEqual((await f.query(`SELECT pg_terminate_backend(pid, 1000) AS terminated
+        FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'c4-transcript-writer'`)).rows,
+      [{ terminated: true }]);
+      retired.resolve();
+      await draining;
+      assert.deepEqual(await f.states(), [{ state: 'send_intent' }]);
+      assert.deepEqual(await readdir(f.runtime), []);
+      assert.deepEqual(await readdir(f.slotRoot), ['copilot-access-ownership']);
+    } finally {
+      retired.resolve();
+      try { await worker.close(); } finally { await owner.close(); }
+    }
+    const reopened = await f.open();
+    const newWorker = f.queue(reopened, runner);
+    try {
+      const slot = createOAuthValidationSlot(f.slotRoot, runner, createOAuthValidationStore(reopened));
+      assert.deepEqual(await slot.runProbe(probe), { status: 'fenced' });
+      await newWorker.start();
+      assert.deepEqual({ entries, sends }, { entries: 1, sends: 1 });
+    } finally {
+      try { await newWorker.close(); } finally { await reopened.close(); }
+    }
+  });
+
+  if (!childMode) for (const marker of ['send_intent', 'retirement_unconfirmed']) {
+    test(`durable ${marker} alone stops both entries before the runner`, { timeout: 65_000 }, async t => {
+      const f = await fixture(t);
+      const owner = await f.open();
+      try {
+        await f.seed(owner);
+        let entries = 0, starts = 0, sends = 0;
+        const run = controlledRunner(f.runtime, { async start() { starts++; }, async send() { sends++; } });
+        const runner: Runner = attempt => { entries++; return run(attempt); };
+        const slot = createOAuthValidationSlot(f.slotRoot, runner, createOAuthValidationStore(owner));
+        const worker = f.queue(owner, runner, { slot, async account(value, signal) {
+          // A real next() already selected work before this competing marker appeared.
+          assert.deepEqual(await readdir(f.slotRoot), []);
+          assert.equal((await f.query('UPDATE public.c4_oauth_validation SET state = $1', [marker])).rowCount, 1);
+          return account(value, signal);
+        } });
+        try { await worker.start(); } finally { await worker.close(); }
+        assert.deepEqual(await readdir(f.slotRoot), []);
+        assert.deepEqual(await slot.runProbe(probe), { status: 'fenced' });
+        assert.deepEqual(await f.states(), [{ state: marker }]);
+        assert.deepEqual({ entries, starts, sends }, { entries: 0, starts: 0, sends: 0 });
+      } finally { await owner.close(); }
+    });
+  }
+
   const crashPoints = [
     { at: 'before-slot', state: 'queued', calls: 0, resumes: 2 },
     { at: 'before-intent', state: 'queued', calls: 0, resumes: 0 },
     { at: 'after-intent', state: 'send_intent', calls: 0, resumes: 0 },
+    { at: 'after-intent-commit-lost', state: 'send_intent', calls: 0, resumes: 0 },
     { at: 'after-send', state: 'send_intent', calls: 1, resumes: 0 },
-    { at: 'after-outcome-commit', state: 'complete', calls: 1, resumes: 1 },
+    { at: 'after-outcome-commit', state: 'complete', calls: 1, resumes: 0 },
   ];
 
   if (!childMode) for (const point of crashPoints) test(`SIGKILL ${point.at}: restart with same volume, never replay a possible send`, {
@@ -389,6 +602,10 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
       ]);
       assert.deepEqual(checkpoint, { at: point.at, calls: point.calls });
       assert.deepEqual(await f.states(), [{ state: point.state }, { state: 'queued' }]);
+      if (point.at === 'after-outcome-commit') {
+        assert.deepEqual(await readdir(f.slotRoot), ['copilot-access-ownership'],
+          'settlement COMMIT acknowledgment was lost; ownership must remain');
+      }
       assert.equal(child.kill('SIGKILL'), true);
       assert.deepEqual(await exited, [null, 'SIGKILL']);
     } finally {
@@ -403,11 +620,13 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
       const observed: string[] = [];
       let sends = 0;
       const runner = controlledRunner(newRuntime, { async send() { sends++; } });
-      const worker = f.queue(owner, attempt => { observed.push(attempt.token); return runner(attempt); });
+      const observedRunner: Runner = attempt => { observed.push(attempt.token); return runner(attempt); };
+      const slot = createOAuthValidationSlot(f.slotRoot, observedRunner, createOAuthValidationStore(owner));
+      const worker = f.queue(owner, observedRunner, { slot });
+      if (!point.resumes) assert.deepEqual(await slot.runProbe(probe), { status: 'fenced' });
       try { await worker.start(); } finally { await worker.close(); }
       assert.equal(sends, point.resumes);
-      assert.deepEqual(observed, point.resumes === 2 ? [token(alice.accountId), token(bob.accountId)] :
-        point.resumes === 1 ? [token(bob.accountId)] : []);
+      assert.deepEqual(observed, point.resumes === 2 ? [token(alice.accountId), token(bob.accountId)] : []);
       assert.deepEqual(await f.states(), point.resumes ?
         [{ state: 'complete' }, { state: 'complete' }] : [{ state: point.state }, { state: 'queued' }]);
     } finally { await owner.close(); }
@@ -440,10 +659,11 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
       grants: owner,
       async account(value, signal) { await checkpoint('before-slot'); return account(value, signal); },
       async isAllowed(id, session) { return !!await reads.read(oauthAccountActor(id), session); },
-      slot: createOAuthValidationSlot(join(root, 'shared'), runner),
+      slot: createOAuthValidationSlot(join(root, 'shared'), runner, store),
       store: {
         ...store,
         async intent(ordinal) {
+          if (at === 'after-intent-commit-lost') fault.arm();
           const intent = await store.intent(ordinal);
           assert.ok(intent);
           await checkpoint('after-intent');
@@ -461,6 +681,11 @@ if (!childMode) test('startup and confirmed admission dispatch with no browser c
     // Keep the worker alive even after the fault closes its database connection.
     process.on('message', () => {});
     await worker.start();
+    if (at === 'after-intent-commit-lost') {
+      assert.equal(fault.dropped(), true);
+      assert.deepEqual(await readdir(join(root, 'shared')), ['copilot-access-ownership']);
+      await checkpoint(at);
+    }
     await owner.close();
     process.disconnect?.();
     process.exitCode = 1;

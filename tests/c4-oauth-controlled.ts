@@ -203,7 +203,8 @@ async function main() {
       },
     };
   });
-  const slot = createOAuthValidationSlot(ownership, async attempt => {
+  const store = createOAuthValidationStore(grants);
+  const shared = createOAuthValidationSlot(ownership, async attempt => {
     assert.equal(path, undefined);
     path = attempt.confirmSendIntent ? 'queue' : 'probe';
     try {
@@ -211,10 +212,17 @@ async function main() {
       if (liveExisting) console.log(`Existing-state runtime ${result.status}.`);
       return result;
     } finally { path = undefined; }
-  });
-  const store = createOAuthValidationStore(grants);
+  }, store);
+  const fixedActivity = (event: 'queue select' | 'queue slot' | 'probe slot') => {
+    if (phase === 'before') console.log(`Controlled fixed ${event}.`);
+  };
+  const slot: typeof shared = {
+    runProbe(attempt) { fixedActivity('probe slot'); return shared.runProbe(attempt); },
+    runValidation(attempt, finish) { fixedActivity('queue slot'); return shared.runValidation(attempt, finish); },
+  };
   const queue = createOAuthValidationQueue({
-    store, grants, slot, account: provider.account,
+    store: { ...store, next() { fixedActivity('queue select'); return store.next(); } },
+    grants, slot, account: provider.account,
     isAllowed: async (account, session) => accounts.includes(account) && !!await reads.read(oauthAccountActor(account), session),
     observe: stage => console.log(`Unexpected controlled queue outcome: ${stage}.`),
   });

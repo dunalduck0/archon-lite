@@ -1,16 +1,16 @@
 # Archon-Lite arena c4
 
-**Goal:** Add [Stop and Resume for undispatched OAuth requests](../../design-docs/design.md#20-stop-or-resume-an-undispatched-oauth-request) to the frozen v0.19 checkpoint without changing execution or earlier live gates.
+**Goal:** [Fence the fixed one-shot and fixed queue](../../design-docs/design.md#21-fence-the-fixed-one-shot-and-fixed-queue) on frozen v0.20. Pending requests stay record-only.
 
 ## Execution policy
 
 Approval covers design and planning only. After explicit implementation approval, `code-feature` can proceed in one isolated worktree without Alice recovery, [queue live acceptance](oauth-validation.md#milestones) or [metadata observation](repository-metadata.md#separate-morning-live-check). Serialize overlapping edits and hosted runs; keep candidates and evidence separate. No outreach, consent, product PRs, Git publication or live checks. Only an eventual controlled checkpoint by the contestant, not a release. Released assignments are historical. Scenario and invariant references mean End-to-end flows and Architecture invariants.
 
-Use exact-candidate arena evidence, not production named CI or review gates. Hosted CI is not a prerequisite. Only [default package CI](../../../.github/workflows/ci.yml) runs on push (Linux Node 24, `npm ci`, `npm test --if-present`). Leave `docs/target/` and `docs/versions/` untouched.
+Use exact-candidate arena evidence, not production named CI or review gates. Hosted CI is not a prerequisite. [Default package CI](../../../.github/workflows/ci.yml) covers pushes and pull requests (Linux Node 24, `npm ci`, `npm test --if-present`). Leave `docs/target/` and `docs/versions/` untouched.
 
 ## Test approach
 
-Use the [controlled request checks](request-controls.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
+Use the [controlled fixed execution checks](fixed-fence.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
 
 ## Roadmap
 
@@ -76,6 +76,9 @@ flowchart TD
   subgraph Controls["Round 2 · controlled undispatched requests"]
     M20["M-20 Stop or Resume an undispatched OAuth request"]
   end
+  subgraph Fence["Round 2 · controlled fixed execution"]
+    M21["M-21 Fence the fixed one-shot and fixed queue"]
+  end
   M01 --> M02
   M02 --> M03
   M03 --> M04
@@ -115,7 +118,8 @@ flowchart TD
 - M-17 — [Search retained Sessions](session-search.md#milestones), [controlled only](session-search.md#progress-log). Depends only on the [M-16 controlled checkpoint](repository-metadata.md#progress-log).
 - M-18 — [Claim an OAuth Session](session-claim.md#milestones), [controlled evidence only](session-claim.md#progress-log), independent review unresolved. No milestone prerequisites.
 - M-19 — [Record a pending OAuth Session request](pending-requests.md#milestones), [controlled evidence only](pending-requests.md#progress-log), review unresolved. No milestone prerequisites.
-- M-20 — [Stop or Resume an undispatched OAuth request](request-controls.md#milestones), independent on frozen v0.19. No milestone prerequisites.
+- M-20 — [Stop or Resume an undispatched OAuth request](request-controls.md#milestones), [controlled evidence only](request-controls.md#progress-log), review unresolved. No milestone prerequisites.
+- M-21 — [Fence the fixed one-shot and fixed queue](fixed-fence.md#milestones), independent on frozen v0.20. No milestone prerequisites.
 
 ## Progress log
 
@@ -158,3 +162,4 @@ flowchart TD
 - 2026-12-21 — PLAN UPDATED IN PLACE. Recorded controlled search evidence and planned independent M-18 from `f8ab5fd`. No Claim implementation or acceptance yet.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Linked controlled Claim evidence and added independent M-19. No change to prior review or live status; no implementation approval.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-19 controlled evidence and independent M-20. Design and planning only; earlier review and live gaps remain open.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-20 controlled evidence and independent M-21. No implementation approval or change to prior review or live holds.

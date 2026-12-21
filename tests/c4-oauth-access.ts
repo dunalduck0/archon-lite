@@ -62,6 +62,7 @@ test('real OAuth HTTPS and PostgreSQL fence the explicit, synthetic Copilot acti
     });
     grants = await openOAuthGrantStore(settings, await readFile(keyFile));
     const store = grants;
+    const validation = createOAuthValidationStore(grants);
     const reads = await openOAuthWorkspaceReads(settings);
     const workspace = await inspectWorkspace(settings);
     const workspaceId: string = workspace.sessions[0].id;
@@ -121,7 +122,7 @@ test('real OAuth HTTPS and PostgreSQL fence the explicit, synthetic Copilot acti
     app = await listenOAuth(reads, oauthAdmission(provider, store, [alice.id, bob.id], reads.isMember, timing, {
       slot: createOAuthValidationSlot(root, createCopilotAccessRuntime({
         runtimeDirectory, cliExecutable: join(root, 'missing-executable'),
-      })), observe,
+      }), validation), observe,
     }), cert, tlsKey);
     const refusedBrowser = await recover(aliceRecovery);
     assert.equal((await read(refusedBrowser)).status, 200);
@@ -182,7 +183,7 @@ test('real OAuth HTTPS and PostgreSQL fence the explicit, synthetic Copilot acti
         },
       };
     });
-    const slot = createOAuthValidationSlot(root, run);
+    const slot = createOAuthValidationSlot(root, run, validation);
     app = await listenOAuth(reads, oauthAdmission(provider, store, [alice.id, bob.id], reads.isMember, timing, { slot, observe }),
       cert, tlsKey);
     let aliceBrowser = await recover(aliceRecovery);
@@ -235,7 +236,6 @@ test('real OAuth HTTPS and PostgreSQL fence the explicit, synthetic Copilot acti
     };
     const retirement = hold();
     beforeRetirement = () => retirement.promise;
-    const validation = createOAuthValidationStore(store);
     const record = await store.recover(bobRecovery);
     assert.ok(record);
     const binding = { accountId: bob.id, generation: record.generation, requestId: randomUUID(), sessionId: workspaceId,
@@ -251,12 +251,21 @@ test('real OAuth HTTPS and PostgreSQL fence the explicit, synthetic Copilot acti
         return !!intent;
       },
     };
+    const settlement = hold();
+    const settling = Promise.withResolvers<void>();
+    const finish = async (result: { status: string }) => {
+      assert.equal(result.status, 'completed');
+      assert.ok(intent);
+      settling.resolve();
+      await settlement.promise;
+      return intent.settle({ replyReceived: true, retirementConfirmed: true });
+    };
     let completed = false;
     const first = post(action, aliceBrowser).done.then(result => { completed = true; return result; });
     await waitFor(() => retires === 2, 'successful SDK reply enters retirement');
     assert.equal(completed, false);
     assert.equal((await post(action, bobBrowser).done).status, 409);
-    assert.deepEqual(await slot.runValidation(validationAttempt), { status: 'busy' });
+    assert.deepEqual(await slot.runValidation(validationAttempt, finish), { status: 'busy' });
     assert.deepEqual(await validation.lookup(binding), { status: 'queued' });
     assert.equal((await read(bobBrowser)).status, 200);
     retirement.resolve();
@@ -274,14 +283,17 @@ test('real OAuth HTTPS and PostgreSQL fence the explicit, synthetic Copilot acti
       assert.equal((await query('SELECT state FROM public.c4_oauth_validation')).rows[0]?.state, 'send_intent');
     };
     assert.equal((await provider.account(bob.token, validationAttempt.signal)).status, 'verified');
-    const queuedResult = slot.runValidation(validationAttempt);
+    const queuedResult = slot.runValidation(validationAttempt, finish);
     await waitFor(() => retires === 3, 'queued synthetic send enters retirement');
     assert.equal((await post(action, aliceBrowser).done).status, 409);
     assert.equal(sends, 2);
     queueRetirement.resolve();
+    await settling.promise;
+    assert.equal((await post(action, aliceBrowser).done).status, 409);
+    assert.deepEqual(await validation.lookup(binding), { status: 'send_unconfirmed' });
+    settlement.resolve();
     assert.deepEqual(await queuedResult, { status: 'completed', retirement: 'confirmed' });
-    assert.ok(intent);
-    assert.equal(await intent.settle({ replyReceived: true, retirementConfirmed: true }), true);
+    assert.deepEqual(await validation.lookup(binding), { status: 'complete' });
     beforeReply = async () => {};
     stages.length = 0;
     beforeRetirement = async () => {};

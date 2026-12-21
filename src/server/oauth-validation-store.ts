@@ -82,6 +82,15 @@ export function createOAuthValidationStore(owner: Pick<Awaited<ReturnType<typeof
   }
 
   return {
+    clearToStart() {
+      return run(async ({ query }) => {
+        const { rows } = await query<{ clear: boolean }>(
+          `SELECT NOT EXISTS (SELECT FROM ${table} WHERE ${fenced}) AS clear`);
+        const clear = rows[0]?.clear;
+        if (typeof clear !== 'boolean') throw unavailable();
+        return clear;
+      });
+    },
     async submit(input: Binding) {
       const binding = { ...input };
       if (!validRequest(binding) || !uuid(binding.generation) || !validId(binding.repositoryId) ||

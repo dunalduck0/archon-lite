@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -335,6 +335,25 @@ test('unconfirmed retirement survives a fresh runtime instance and even late cle
     assert.equal(f.calls.send, 1);
     assert.equal(f.calls.start, 1);
   } finally { clearInterval(keepAlive); }
+});
+
+test('a confirmed process-group exit alone cannot override SDK or scratch failure', async t => {
+  const disposal = await fixture(t);
+  disposal.control.stopped = async () => [new Error('synthetic SDK disposal failure')];
+  assert.deepEqual(await disposal.make()(disposal.attempt), { status: 'retirement-unconfirmed' });
+  assert.equal(disposal.calls.retire, 1);
+  assert.deepEqual(await readdir(disposal.parent), ['copilot-access-attempt']);
+
+  const scratch = await fixture(t);
+  scratch.control.retired = async () => {
+    await writeFile(join(scratch.parent, 'copilot-access-attempt', 'synthetic-residue'), '', {
+      mode: 0o600, flag: 'wx',
+    });
+  };
+  assert.deepEqual(await scratch.make()(scratch.attempt), { status: 'retirement-unconfirmed' });
+  assert.equal(scratch.calls.retire, 1);
+  assert.deepEqual(await readdir(scratch.parent), ['copilot-access-attempt']);
+  assert.deepEqual(await scratch.make()(scratch.attempt), { status: 'fenced' });
 });
 
 test('never converts status labels, even matching process and Session labels, into source proof', () => {

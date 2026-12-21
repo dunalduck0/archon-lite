@@ -328,6 +328,7 @@ try {
     const repositoryLines = (lines: string[]) => lines.filter(line => line.startsWith('Controlled OAuth repository '));
     const onlyExpectedCalls = (lines: string[]) => assert.ok(lines.every(line =>
       /^Controlled (?:OAuth (?:identity|repository) (?:51274745|371530974) [1-9]\d*|SDK (?:queue|probe) (?:started|sent|disposed|retired) \d+)\.$/.test(line) ||
+      /^Controlled fixed (?:queue select|queue slot|probe slot)\.$/.test(line) ||
       ['account-verified', 'runtime-completed', 'runtime-credential-source-unproven'].some(state => line === accessStage(state))));
     const verifyMetadata = (lines: string[]) => {
       assert.deepEqual(repositoryLines(lines), [[aliceID, 1], [bobID, 1], [aliceID, 2], [bobID, 2]]
@@ -361,7 +362,8 @@ try {
       repository: 'dunalduck0/archon-lite-arena', content: 'Pending <b>literal</b> 🐈', ordinal: '1', state, version,
     }];
     const admissionCalls = app.lines();
-    assert.deepEqual(admissionCalls, [aliceID, bobID].map(account => `Controlled OAuth identity ${account} 1.`));
+    assert.deepEqual(admissionCalls, ['Controlled fixed queue select.',
+      ...[aliceID, bobID].map(account => `Controlled OAuth identity ${account} 1.`)]);
     assert.deepEqual(await pending(), []);
     await put('access-ready');
     stage = 'pending acknowledgment loss, claim transfer and author-only readback';
@@ -370,8 +372,7 @@ try {
     assert.deepEqual(await grantState(), admitted);
     assert.deepEqual(await validations(), []);
     assert.deepEqual(await pending(), expectedPending('pending', '1'));
-    assert.deepEqual(sdkLines(app.lines()), []);
-    assert.deepEqual(repositoryLines(app.lines()), []);
+    assert.deepEqual(app.lines(), admissionCalls);
     await put('claim-checked');
     stage = 'one confirmed Stop with dropped HTTP response and no external effects';
     await waitFor('control-stopped');
@@ -400,6 +401,7 @@ try {
       ...runtimeSequence('queue', aliceID), ...runtimeSequence('probe', aliceID),
       ...runtimeSequence('queue', bobID)];
     assert.deepEqual(sdkLines(app.lines()), calls);
+    assert.ok(app.lines().includes('Controlled fixed queue slot.') && app.lines().includes('Controlled fixed probe slot.'));
     onlyExpectedCalls(app.lines());
     verifyMetadata(app.lines());
     assert.ok((await readdir(runtime)).length === 0 && !await exists(join(control, 'copilot-access-ownership')));

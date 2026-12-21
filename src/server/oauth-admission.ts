@@ -2,11 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { openOAuthGrantStore } from '../conversation/oauth-grant-store.ts';
 import { oauthAccountActor } from '../conversation/workspace-store.ts';
-import type { AccessAttempt, AccessResult } from '../model/copilot-access.ts';
 import { verificationUrl, type OAuthProvider } from './oauth-provider.ts';
 import { checkRepositoryMetadata, type RepositoryBinding } from './oauth-repository-metadata.ts';
 import { createOAuthPendingRequests, type PendingAction, type PendingBinding } from './oauth-pending-requests.ts';
-import type { createOAuthValidationSlot } from './oauth-validation-slot.ts';
+import type { createOAuthValidationSlot, OAuthValidationRuntimeStatus } from './oauth-validation-slot.ts';
 
 export { decodePendingControl, decodePendingInput, maxPendingEnvelope } from './oauth-pending-requests.ts';
 export type { PendingAction } from './oauth-pending-requests.ts';
@@ -17,9 +16,7 @@ type RecoveryStage = 'missing-recovery-cookie' | 'attempt-limited' | 'recovery-r
   'authority-changed' | 'cancelled' | 'storage-unavailable' | 'session-issued' | 'session-limited';
 type AccessOptions = {
   slot?: Pick<ReturnType<typeof createOAuthValidationSlot>, 'runProbe'>;
-  // Only the controlled harness substitutes the external SDK boundary.
-  run?: (attempt: AccessAttempt) => Promise<AccessResult>;
-  observe?: (stage: 'account-verified' | `runtime-${AccessResult['status']}`) => void;
+  observe?: (stage: 'account-verified' | `runtime-${OAuthValidationRuntimeStatus}`) => void;
   observeRecovery?: (stage: RecoveryStage) => void;
 };
 type AccessOutcome = { status: 'completed'; current: () => boolean } |
@@ -362,7 +359,7 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
           }
           if (proof.status !== 'verified' || !proof.login) return { status: 'unavailable' };
           access.observe?.('account-verified');
-          const run = access.slot?.runProbe ?? access.run;
+          const run = access.slot?.runProbe;
           if (!run) return { status: 'unavailable' };
           const current = () => bound() && now() - provedAt < proofLifetime;
           let outage = false;

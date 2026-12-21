@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { openOAuthGrantStore } from '../conversation/oauth-grant-store.ts';
 import type { OAuthProvider } from './oauth-provider.ts';
-import type { createOAuthValidationSlot } from './oauth-validation-slot.ts';
+import { runtimeSafe, type createOAuthValidationSlot } from './oauth-validation-slot.ts';
 import { fixedValidationContent, type createOAuthValidationStore } from './oauth-validation-store.ts';
 
 type Store = ReturnType<typeof createOAuthValidationStore>;
@@ -84,28 +84,30 @@ export function createOAuthValidationQueue({ store, grants, account, slot, isAll
         return confirmed !== 'unavailable' && !!confirmed.intent && !signal.aborted && !check.aborted;
       },
     };
-    let result = await slot.runValidation(attempt);
+    let settled = false;
+    const finish: Parameters<Options['slot']['runValidation']>[1] = async result => {
+      // The runner may time out before SQL returns. Join the original intent
+      // under ownership; no readback can reconstruct its settlement capability.
+      const confirmed = await committing;
+      if (confirmed === 'unavailable') return false;
+      if (!confirmed?.intent) return true;
+      settled = await confirmed.intent.settle({
+        replyReceived: result.status === 'completed' && result.retirement === 'confirmed',
+        retirementConfirmed: runtimeSafe(result),
+      });
+      return settled;
+    };
+    let result = await slot.runValidation(attempt, finish);
     // Busy means the other path still owns the slot. Wait without polling
     // GitHub; the runner rechecks exact authority when it actually starts.
     while (result.status === 'busy' && !committing && !signal.aborted) {
       await delay(100, undefined, { signal });
       if (signal.aborted) return 'stop';
-      result = await slot.runValidation(attempt);
+      result = await slot.runValidation(attempt, finish);
     }
 
-    // The runner may time out before the transaction returns. Do not lose a
-    // late settlement capability or issue another dispatch while it is pending.
-    const confirmed = await committing;
-    const safe = result.status !== 'retirement-unconfirmed' && result.status !== 'fenced';
-    if (confirmed === 'unavailable') return safe ? 'unavailable' : 'fenced';
-    if (confirmed?.intent) {
-      const settled = await confirmed.intent.settle({
-        replyReceived: result.status === 'completed' && result.retirement === 'confirmed',
-        retirementConfirmed: safe && result.status !== 'busy',
-      });
-      return !safe ? 'fenced' : settled ? 'continue' : 'unavailable';
-    }
-    if (!safe) return 'fenced';
+    if (result.status !== 'busy' && !runtimeSafe(result)) return 'fenced';
+    if (settled) return 'continue';
     if (signal.aborted) return 'stop';
     if (outage) return 'unavailable';
     if (committing || authorityLost || result.status === 'credential-source-unproven' ||

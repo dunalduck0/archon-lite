@@ -1,14 +1,20 @@
 import { lstat, mkdir, open, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AccessAttempt, AccessResult } from '../model/copilot-access.ts';
+import type { createOAuthValidationStore } from './oauth-validation-store.ts';
 
 type ProbeAttempt = Omit<AccessAttempt, 'confirmSendIntent'>;
 type ValidationAttempt = ProbeAttempt & Required<Pick<AccessAttempt, 'confirmSendIntent'>>;
 type SlotResult = AccessResult | { status: 'busy' };
+type Finish = (result: AccessResult) => Promise<boolean>;
+export type OAuthValidationRuntimeStatus = AccessResult['status'];
+export const runtimeSafe = (result: AccessResult) =>
+  result.status !== 'retirement-unconfirmed' && result.status !== 'fenced';
 
 // Keep this guard outside replaceable runtime scratch and independent of the DB
 // writer connection. The runner still owns its per-attempt fence and group proof.
-export function createOAuthValidationSlot(parent: string, run: (attempt: AccessAttempt) => Promise<AccessResult>) {
+export function createOAuthValidationSlot(parent: string, run: (attempt: AccessAttempt) => Promise<AccessResult>,
+  store: Pick<ReturnType<typeof createOAuthValidationStore>, 'clearToStart'>) {
   const fence = join(parent, 'copilot-access-ownership');
   let occupied = false;
 
@@ -18,7 +24,12 @@ export function createOAuthValidationSlot(parent: string, run: (attempt: AccessA
     try { await directory.sync(); } finally { await directory.close(); }
   }
 
-  async function execute(attempt: AccessAttempt): Promise<SlotResult> {
+  async function release() {
+    await rmdir(fence);
+    await syncParent();
+  }
+
+  async function execute(attempt: AccessAttempt, finish?: Finish): Promise<SlotResult> {
     if (attempt.signal.aborted) return { status: 'denied' };
     if (occupied) return { status: 'busy' };
     occupied = true;
@@ -33,11 +44,22 @@ export function createOAuthValidationSlot(parent: string, run: (attempt: AccessA
       }
       await syncParent();
 
-      const result = await run(attempt);
-      if (result.status !== 'retirement-unconfirmed' && result.status !== 'fenced') {
-        await rmdir(fence);
-        await syncParent();
+      // Positive clearance is separate from dequeue. Read only after taking
+      // ownership, and do not hold a database transaction across runtime work.
+      const clear = await store.clearToStart().catch(() => undefined);
+      if (clear !== true || attempt.signal.aborted) {
+        await release(); // Only this fresh, unused fence; never touch a predecessor.
+        return { status: clear === false ? 'fenced' : clear !== true ? 'unavailable' : 'denied' };
       }
+
+      let result: AccessResult;
+      try { result = await run(attempt); } catch { result = { status: 'retirement-unconfirmed' }; }
+      // Even if retirement failed, the original writer may record a blocked
+      // outcome. A failed or unacknowledged settlement cannot release ownership.
+      const settled = !finish || await finish(result) === true;
+      if (!runtimeSafe(result)) return result;
+      if (!settled) return { status: 'fenced' };
+      await release();
       return result;
     } catch {
       // An unknown runner failure is not retirement proof. Leave ownership fenced.
@@ -51,9 +73,18 @@ export function createOAuthValidationSlot(parent: string, run: (attempt: AccessA
     runProbe({ token, login, signal, isCurrent }: ProbeAttempt) {
       return execute({ token, login, signal, isCurrent });
     },
-    runValidation(attempt: ValidationAttempt): Promise<SlotResult> {
-      if (typeof attempt.confirmSendIntent !== 'function') return Promise.resolve({ status: 'unavailable' });
-      return execute(attempt);
+    runValidation(attempt: ValidationAttempt, finish: Finish): Promise<SlotResult> {
+      if (typeof attempt.confirmSendIntent !== 'function' || typeof finish !== 'function') {
+        return Promise.resolve({ status: 'unavailable' });
+      }
+      const lifetime = new AbortController();
+      return execute({
+        ...attempt,
+        confirmSendIntent: check => attempt.confirmSendIntent(AbortSignal.any([check, lifetime.signal])),
+      }, result => {
+        lifetime.abort(); // No new intent may start after the runner returns.
+        return finish(result);
+      });
     },
   };
 }

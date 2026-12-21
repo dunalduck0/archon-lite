@@ -178,7 +178,7 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
         sendStarted.resolve();
         await allowReply.promise;
       }
-    }));
+    }), store);
     queue = createOAuthValidationQueue({ store, grants, slot, account: provider.account,
       isAllowed: async (id, session) => !!await reads.read(oauthAccountActor(id), session) });
     const routes = oauthValidationRoutes(queue, store);

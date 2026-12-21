@@ -149,3 +149,11 @@
 - **Adds:** The original author can Stop or Resume an undispatched task after handoff. Versioned transitions reject stale controls; protected readback handles unknown outcomes without replay. No provider cancellation or dispatch.
 - **Verification:** The [114-input candidate](../exec-plans/active/request-controls.md#progress-log) passed both package gates, Windows localhost Edge, 39 hosted and 30 migration/OAuth Ubuntu PostgreSQL tests, and pinned two-profile Edge. Actual PostgreSQL COMMIT acknowledgment loss and restart preserved the correct state; a separately authorized browser for the same account could read and act without shared cookies. Disposable resources were removed.
 - **Deferred:** Execution, live acceptance and independent review. This is not a release.
+
+## v0.21 — Shared fixed Copilot fencing (controlled checkpoint)
+
+- **Window:** 2026-12-21, approximately 03:18–03:45 PST (UTC−08:00).
+- **Artifacts:** [Design](../design-docs/design.md#21-fence-the-fixed-one-shot-and-fixed-queue) (2,144 words) and [M-21](../exec-plans/active/fixed-fence.md) (1,726 words); release snapshots deferred.
+- **Adds:** Both existing fixed Copilot paths check durable clearance while owning the shared slot. Queue ownership now spans retirement, late intent and settlement; uncertain settlement keeps both paths fenced. Pending tasks still do not dispatch.
+- **Verification:** The [114-input candidate](../exec-plans/active/fixed-fence.md#progress-log) passed both package gates, Windows localhost Edge and the actual Ubuntu hosted (39), serial OAuth (35) and runner (12) checks. The first pinned Edge pair timed out at readiness; the unchanged bounded rerun passed on both hosts. Disposable resources were removed. No live provider activity.
+- **Deferred:** Free-text runtime dispatch, live acceptance and independent review. Fixed prompts and controlled edges do not establish free-text non-retention or no-retry behavior in the real runtime.
